@@ -17,7 +17,7 @@ struct BackgroundCoverage {
     uint availability;
     uint diagnostic;
     uint reserved0;
-    uint reserved1;
+    uint terrainDisabled;
 };
 ConstantBuffer<BackgroundCoverage> g_background_coverage;
 
@@ -62,6 +62,7 @@ bool backgroundCellCovered(uint2 cell) {
 // remainder.
 bool backgroundCoveredByOpaqueTerrain(float2 fine_position) {
     if ((g_background_coverage.availability & kGridFrameHasResolvedCells) == 0u ||
+        g_background_coverage.terrainDisabled != 0u ||
         g_background_coverage.diagnostic != 0u) return false;
     if (!all(isfinite(fine_position)) || any(fine_position < 0.0) || any(fine_position >= 1024.0)) return false;
 

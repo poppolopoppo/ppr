@@ -1932,23 +1932,43 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(
             not make_error_code(fixture.device().createTexture(target_description, nullptr, target.writeRef())));
 
-        const auto capture = [&](const CameraSnapshot &camera_snapshot, const lighting::CH &ch) {
+        const auto capture = [&](const CameraSnapshot &camera_snapshot, const lighting::CH &ch,
+                                 rhi::ITexture *const native_target = nullptr, const bool terrain_draw_enabled = true) {
             PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(resolved_buffer, make_ch(ch)));
-            PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera_snapshot, false));
+            PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera_snapshot, native_target != nullptr));
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
-                if (const auto ec = grid.prepareBackgroundInputs(context, camera_snapshot, viewport, scissor)) {
-                    return ec;
-                }
-
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, grid.prepareBackgroundInputs(context, camera_snapshot, viewport, scissor));
                 return grid.prepareBackground(context, camera_snapshot, viewport, scissor);
             };
             const auto draw = [&](const DrawContext &context) -> std::error_code {
-                return grid.renderBackground(context);
+                return grid.renderBackground(context, terrain_draw_enabled);
             };
+
             DrawSubmission submission{"background receiver layers", DrawCallback{draw}};
             submission.m_viewport = viewport;
             submission.m_scissor = scissor;
-            PPR_TEST_ASSERT(not renderer.renderToTexture(*target, {submission}, {}, PreRenderCallback{prepare}));
+            if (native_target) {
+                const auto native_view = native_target->getDefaultView();
+                const auto resolve_view = defaultView(target);
+                PPR_TEST_ASSERT(native_view);
+                rhi::RenderPassColorAttachment attachment{};
+                attachment.view = native_view.get();
+                attachment.resolveTarget = resolve_view.get();
+                attachment.loadOp = rhi::LoadOp::Clear;
+                attachment.storeOp = rhi::StoreOp::Store;
+                for (float &component: attachment.clearValue) {
+                    component = 0.0f;
+                }
+
+                PPR_TEST_ASSERT(not renderer.render(
+                    string_literal{std::in_place, "background coverage before terrain"},
+                    rhi::RenderPassDesc{.colorAttachments = &attachment, .colorAttachmentCount = 1u}, {submission},
+                    PreRenderCallback{prepare}));
+            } else {
+                PPR_TEST_ASSERT(not renderer.renderToTexture(*target, {submission}, {}, PreRenderCallback{prepare}));
+            }
+
             grid.notifyFrameSubmitted(renderer.lastSubmittedFenceValue());
             PPR_TEST_ASSERT(not renderer.waitOnHost());
             return readTexture(fixture.device(), *target);
@@ -2017,6 +2037,33 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(std::abs(exterior[1] - 0.25f) <= 0.003f);
         PPR_TEST_ASSERT(std::abs(exterior[2] - 0.125f) <= 0.003f);
         PPR_TEST_ASSERT(std::abs(exterior[3] - 1.0f) <= 0.003f);
+
+        // Capture before terrain can overwrite the background. The interior
+        // and its adjacent edge cell have known uniform colors at all four
+        // native sample positions, so an ordinary resolve exposes any skip.
+        rhi::TextureDesc native_description = target_description;
+        native_description.type = rhi::TextureType::Texture2DMS;
+        native_description.sampleCount = 4u;
+        native_description.usage = rhi::TextureUsage::RenderTarget;
+        rhi::ComPtr<rhi::ITexture> native_target{};
+        PPR_TEST_ASSERT(
+            not make_error_code(fixture.device().createTexture(native_description, nullptr, native_target.writeRef())));
+
+        const auto field = uniformCH(float3{0.5f, 0.25f, 0.125f});
+        const auto with_terrain = capture(snapshot, field, native_target.get(), true);
+        const auto without_terrain = capture(snapshot, field, native_target.get(), false);
+        constexpr u32 kInteriorX = 52u;
+        constexpr u32 kEdgeCellX = 60u;
+        constexpr u32 kMidY = kEdge / 2u;
+        PPR_TEST_ASSERT(pixel(with_terrain, kInteriorX, kMidY) == std::array<float, 4u>{});
+        for (const auto &value:
+            {pixel(without_terrain, kInteriorX, kMidY), pixel(with_terrain, kEdgeCellX, kMidY),
+                pixel(without_terrain, kEdgeCellX, kMidY)}) {
+            PPR_TEST_ASSERT(std::abs(value[0] - 0.5f) <= 0.003f);
+            PPR_TEST_ASSERT(std::abs(value[1] - 0.25f) <= 0.003f);
+            PPR_TEST_ASSERT(std::abs(value[2] - 0.125f) <= 0.003f);
+            PPR_TEST_ASSERT(std::abs(value[3] - 1.0f) <= 0.003f);
+        }
 
         // The visual guard reads the production predicate directly. Optical
         // emission must not turn transport occupancy into opaque draw coverage.
@@ -2103,11 +2150,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         rhi::ShaderCursor coverage{};
         PPR_TEST_ASSERT(not make_error_code(cursor["g_background_coverage"].getDereferenced(coverage)));
-        for (u32 scenario = 0u; scenario < 4u; ++scenario) {
+        for (u32 scenario = 0u; scenario < 5u; ++scenario) {
             // Published ownership; no publication; diagnostic; fixture without
-            // committed ownership (the winner fallback must never be indexed).
+            // committed ownership; no later terrain writer.
             const std::array<u32, 4u> parameters{
-                scenario == 1u ? 0u : (scenario == 3u ? 1u : 3u), scenario == 2u ? 1u : 0u, 0u, 0u};
+                scenario == 1u ? 0u : (scenario == 3u ? 1u : 3u), scenario == 2u ? 1u : 0u, 0u,
+                scenario == 4u ? 1u : 0u};
             PPR_TEST_ASSERT(not make_error_code(coverage.setData(parameters.data(), sizeof(parameters))));
 
             rhi::ComPtr<rhi::ICommandEncoder> encoder{};

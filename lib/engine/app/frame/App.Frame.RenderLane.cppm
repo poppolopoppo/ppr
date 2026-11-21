@@ -86,6 +86,13 @@ export namespace pP {
 
     using GridWorldExecutor = std23::move_only_function<void(const GridWorldCommand &, GridWorldResult &)>;
 
+    // Scene draws only; preparation and transport are independent.
+    struct SceneVisibility {
+        bool m_background{true};
+        bool m_terrain{true};
+        bool m_particles{true};
+    };
+
     struct RenderFrameRequest {
         bool m_observe_grid{false};
         bool m_capture_final_frame{false};
@@ -100,6 +107,9 @@ export namespace pP {
         // lighting algorithm or alter the allocated cascade count.
         LightingInspectionSettings m_inspection{};
         i32 m_sky_hour{-1};
+        SceneVisibility m_scene{};
+        bool m_msaa_upsampling{true};
+
         std::shared_ptr<const FramePacket> m_packet{};
         DetachedUiDrawData m_ui{};
         GridPass::GridStagedFrame m_grid_stage{};
@@ -229,6 +239,8 @@ export namespace pP {
         // Value-only accepted reconstruction history role for this frame.
         // Absent when stage B was never attempted.
         std::optional<ReconstructionHistoryStamp> m_reconstruction{};
+        // Present only when stage B accepts the mode carried by the request.
+        std::optional<bool> m_accepted_upsampling{};
 
         // Same actual-present proof for the selected jointly committed resident
         // state. CPU preparation frames and every non-present fate leave it empty.

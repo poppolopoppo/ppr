@@ -125,6 +125,7 @@ export namespace pP {
             inline constexpr char32_t kChart{0xF201u};
             inline constexpr char32_t kFolder{0xF07Cu};
             inline constexpr char32_t kHelp{0xF059u};
+            inline constexpr char32_t kDebug{0xF188u};
 
 
             /// One inclusive span per referenced codepoint, handed to the
@@ -159,6 +160,7 @@ export namespace pP {
                 UIFontGlyphRange{.m_first = kChart, .m_last = kChart},
                 UIFontGlyphRange{.m_first = kFolder, .m_last = kFolder},
                 UIFontGlyphRange{.m_first = kHelp, .m_last = kHelp},
+                UIFontGlyphRange{.m_first = kDebug, .m_last = kDebug},
 
             };
 
@@ -196,6 +198,7 @@ export namespace pP {
             inline constexpr std::string_view kChartLabel{"\uf201 Performance###Performance"};
             inline constexpr std::string_view kFolderLabel{"\uf07c Workspace###Workspace"};
             inline constexpr std::string_view kHelpLabel{"\uf059 Help###Help"};
+            inline constexpr std::string_view kDebugLabel{"\uf188 Debug###Debug"};
 
             /// Every label above, for the vocabulary test: each label's
             /// leading codepoint must be baked and its hash must equal the
@@ -204,7 +207,8 @@ export namespace pP {
                 kCloseLabel, kReloadLabel, kSaveDocumentsLabel, kUndoLabel, kRedoLabel, kReloadDescriptorLabel,
                 kCubesLabel, kLeafLabel, kSlidersLabel, kMountainLabel, kGlobeLabel, kImageLabel, kLayersLabel,
                 kFileLabel, kPlayLabel, kPauseLabel, kStepLabel, kInspectLabel, kDigLabel, kDemolishLabel, kPushLabel,
-                kPullLabel, kSpawnLabel, kDestroyLabel, kSettingsLabel, kChartLabel, kFolderLabel, kHelpLabel};
+                kPullLabel, kSpawnLabel, kDestroyLabel, kSettingsLabel, kChartLabel, kFolderLabel, kHelpLabel,
+                kDebugLabel};
 
             /// Icon-only help affordance: the top bar's Help glyph without its
             /// words, so a caveat beside a label costs one baked glyph and the

@@ -487,7 +487,7 @@ namespace pP::colony {
         /// bar height for the side-panel layout.
         float drawTopBar_(
             const ColonyUiView &view, const std::span<const ColonyShortcut> shortcuts,
-            std::optional<ColonyIntent> &intent) {
+            std::optional<ColonyIntent> &intent, ColonyUiState &state) {
             const auto &colony = *view.m_colony;
 
             const ImGuiIO &io = ImGui::GetIO();
@@ -625,10 +625,11 @@ namespace pP::colony {
             const float ordinary_gap = flow.m_gap;
             const float management_width = framedWidth(ui::icons::kFolderLabel.data()) +
                                            framedWidth(ui::icons::kSettingsLabel.data()) +
+                                           framedWidth(ui::icons::kDebugLabel.data()) +
                                            framedWidth(ui::icons::kChartLabel.data()) +
                                            framedWidth(ui::icons::kHelpLabel.data()) +
                                            framedWidth("Menu") +
-                                           4.0f * ordinary_gap;
+                                           5.0f * ordinary_gap;
             if (flow.m_line_w + ordinary_gap + management_width <= flow.m_avail) {
                 flow.m_gap = flow.m_avail - flow.m_line_w - management_width;
             }
@@ -636,6 +637,60 @@ namespace pP::colony {
             management(ui::icons::kFolderLabel, EColonyIntent::open_workshop);
             flow.m_gap = ordinary_gap;
             management(ui::icons::kSettingsLabel, EColonyIntent::toggle_display);
+
+            flow.place(framedWidth(ui::icons::kDebugLabel.data()));
+            if (ImGui::Button(ui::icons::kDebugLabel.data())) {
+                ImGui::OpenPopup("##render_debug");
+            }
+
+            if (ImGui::BeginPopup("##render_debug")) {
+                if (ImGui::BeginMenu("Overlay")) {
+                    for (const auto &entry: lighting_diagnostic_domain.m_entries) {
+                        if (ImGui::MenuItem(
+                                entry.m_name.data(), nullptr, state.m_world_light.m_diagnostic == entry.m_value)) {
+                            state.m_world_light.m_diagnostic = entry.m_value;
+                        }
+                    }
+
+                    ImGui::EndMenu();
+                }
+
+                ImGui::TextDisabled("Pixel scale (1/P)");
+                ImGui::SetNextItemWidth(fs * 8.0f);
+                int pixel_scale = static_cast<int>(std::clamp(state.m_pixel_scale, 1u, 8u));
+                if (ImGui::SliderInt("##debug_pixel_scale", &pixel_scale, 1, 8)) {
+                    state.m_pixel_scale = static_cast<u32>(pixel_scale);
+                }
+
+                ImGui::Checkbox("4× MSAA upsampling", &state.m_msaa_upsampling);
+                ImGui::SetItemTooltip("Off renders one sample per resolved pixel without temporal reconstruction.");
+                if (not state.m_msaa_upsampling) {
+                    ImGui::TextDisabled("1× pixel debug — not the shipping image.");
+                }
+
+                ImGui::TextDisabled("Sky hour");
+                ImGui::SetNextItemWidth(fs * 8.0f);
+                int sky_hour = static_cast<int>(std::clamp(state.m_world_light.m_sky_hour, -1, 23));
+                if (ImGui::SliderInt("##debug_sky_hour", &sky_hour, -1, 23)) {
+                    state.m_world_light.m_sky_hour = static_cast<i32>(sky_hour);
+                }
+
+                if (ImGui::MenuItem("Simulation running", nullptr, not colony.m_paused)) {
+                    intent = ColonyIntent{.m_kind = EColonyIntent::pause_toggle};
+                }
+
+                ImGui::SeparatorText("Frame parts");
+                ImGui::MenuItem("Background", nullptr, &state.m_scene_visibility.m_background);
+                ImGui::SetItemTooltip("Hide the scene draw without removing the optical backdrop.");
+                ImGui::MenuItem("Terrain (opaque + translucent)", nullptr, &state.m_scene_visibility.m_terrain);
+                ImGui::SetItemTooltip("Terrain still participates in occupancy, backdrop rejection and lighting.");
+                ImGui::MenuItem("Particles (solid/liquid/gas)", nullptr, &state.m_scene_visibility.m_particles);
+                ImGui::SetItemTooltip("Particle projection, preparation, lighting and terrain retirement continue.");
+
+                ImGui::Checkbox("Bloom", &state.m_post.m_bloom);
+                ImGui::EndPopup();
+            }
+
             management(ui::icons::kChartLabel, EColonyIntent::toggle_performance);
             management(ui::icons::kHelpLabel, EColonyIntent::help);
 
@@ -1623,7 +1678,7 @@ namespace pP::colony {
                 .m_draft =
                     {draft.m_pacing, draft.m_cap_hz, draft.m_paced_vsync, draft.m_throttle_unfocused,
                         draft.m_window_mode, draft.m_monitor, draft.m_width, draft.m_height, draft.m_refresh_hz},
-                .m_pixelization = {state.m_pixel_scale},
+                .m_pixelization = {state.m_pixel_scale, state.m_msaa_upsampling},
                 .m_lighting_post =
                     {state.m_world_light.m_sky_hour, state.m_world_light.m_diagnostic, state.m_world_light.m_cascade,
                         state.m_post.m_auto_exposure, state.m_post.m_exposure_ev, state.m_post.m_adaptation_tau,
@@ -1708,7 +1763,7 @@ namespace pP::colony {
         const hal::ProfileScope scope{"Game.UI.Draw"};
         PPR_ASSERT(view.m_colony != nullptr);
         const ColonyPresentation &colony = *view.m_colony;
-        const float bar_height = drawTopBar_(view, shortcuts, intent);
+        const float bar_height = drawTopBar_(view, shortcuts, intent, state);
         const float rail_width = drawToolRail_(shortcuts, state, intent, bar_height);
         drawColonySummary_(colony, view, shortcuts, state, intent, bar_height, rail_width);
         drawPerformanceWindow_(view, state, bar_height);

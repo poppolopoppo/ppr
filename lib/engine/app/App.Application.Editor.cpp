@@ -460,23 +460,35 @@ namespace pP {
         m_sky_hour = sky_hour;
     }
 
-    std::error_code ApplicationEditor::ensureSceneDepth_(rhi::IDevice &device, const int2 raster_extent) {
+    void ApplicationEditor::setSceneVisibility(const SceneVisibility &visibility) noexcept {
+        m_scene_visibility = visibility;
+    }
+
+    void ApplicationEditor::setMsaaUpsampling(const bool enabled) noexcept {
+        m_msaa_upsampling = enabled;
+    }
+
+    std::error_code ApplicationEditor::ensureSceneDepth_(
+        rhi::IDevice &device, const int2 raster_extent, const u32 samples) {
         // One completion-gated depth target per ring slot. Stage A writes it
         // and stage B never reads it, but the slot a later frame rotates onto
         // must not be rewritten before its writer's fence completes.
         const u32 index = m_scene_depth_selected;
         SceneDepthSlot &slot = m_scene_depths[index];
-        if (slot.m_depth and slot.m_extent.x == raster_extent.x and slot.m_extent.y == raster_extent.y) {
+        if (slot.m_depth and
+            slot.m_extent.x == raster_extent.x and
+            slot.m_extent.y == raster_extent.y and
+            slot.m_depth->getDesc().sampleCount == samples) {
             return {};
         }
 
         rhi::TextureDesc depth{};
-        depth.type = rhi::TextureType::Texture2DMS;
+        depth.type = samples == 1u ? rhi::TextureType::Texture2D : rhi::TextureType::Texture2DMS;
         depth.size = {.width = safe_narrowing(raster_extent.x), .height = safe_narrowing(raster_extent.y), .depth = 1u};
         depth.arrayLength = 1u;
         depth.mipCount = 1u;
         depth.format = rhi::Format::D32Float;
-        depth.sampleCount = ReconstructionPass::kSampleCount;
+        depth.sampleCount = samples;
         depth.memoryType = rhi::MemoryType::DeviceLocal;
         depth.usage = rhi::TextureUsage::DepthStencil;
         depth.defaultState = rhi::ResourceState::DepthWrite;
@@ -506,7 +518,7 @@ namespace pP {
             m_post_output_texture = &post_output;
         }
 
-        return ensureSceneDepth_(device, raster_extent);
+        return ensureSceneDepth_(device, raster_extent, scene_color.getDesc().sampleCount);
     }
 
     void ApplicationEditor::releaseStageTargets_() noexcept {
@@ -1290,7 +1302,12 @@ namespace pP {
         if (result.m_reservation_epoch != 0u and result.m_reservation_epoch != reservationEpoch_()) {
             return;
         }
+
         Application::onLaneFrameConsumed_(result);
+        if (result.m_accepted_upsampling.has_value()) {
+            m_msaa_committed = *result.m_accepted_upsampling;
+        }
+
         if (result.m_surface_capture_attempted and result.m_surface_capture_sequence == m_frame_capture_sequence) {
             m_frame_capture_requested = false;
 
@@ -1405,6 +1422,7 @@ namespace pP {
             stage.m_settlement = FrameSettlement::kSubmitted;
             m_reconstruction->notifySubmitted(after);
             m_post_process->notifySubmitted(after);
+            out.m_accepted_upsampling = m_reconstruction->committedUpsampling();
             if (m_reconstruction) {
                 out.m_reconstruction = m_reconstruction->historyStamp();
                 out.m_reconstruction->m_frame = out.m_frame_id;
@@ -1505,6 +1523,8 @@ namespace pP {
             request.m_pixel_scale = m_pixel_scale;
             request.m_inspection = m_inspection;
             request.m_sky_hour = m_sky_hour;
+            request.m_scene = m_scene_visibility;
+            request.m_msaa_upsampling = m_msaa_upsampling;
             request.m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible;
             request.m_surface_capture_sequence = m_frame_capture_sequence;
             try {
@@ -1579,6 +1599,8 @@ namespace pP {
         inline_request.m_pixel_scale = m_pixel_scale;
         inline_request.m_inspection = m_inspection;
         inline_request.m_sky_hour = m_sky_hour;
+        inline_request.m_scene = m_scene_visibility;
+        inline_request.m_msaa_upsampling = m_msaa_upsampling;
         inline_request.m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible;
         inline_request.m_surface_capture_sequence = m_frame_capture_sequence;
         try {
@@ -1872,14 +1894,13 @@ namespace pP {
             }
 
             // Stage A/B inputs are selected here, before any attachment is
-            // evaluated: reconstruction proposes the padded/jittered scene
-            // camera and the next screen-history write; post selects its own
-            // resolved output cohort (so outputTexture() is valid below).
+            // evaluated. Reconstruction proposes the scene camera and render
+            // target; post selects its own resolved output cohort.
             active_identity = m_grid_pass->activeWorldIdentity();
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_reconstruction->beginFrame(
                             device, packet.m_camera, grid, active_identity, packet.m_render_camera_cut,
-                            renderer.completedFenceValue()));
+                            renderer.completedFenceValue(), not request.m_msaa_upsampling));
 
             const std::error_code post_begin = m_post_process->beginFrame(
                 device, grid.m_resolved, active_identity, renderer.completedFenceValue());
@@ -1919,21 +1940,23 @@ namespace pP {
                 return triangle_update;
             }
 
-            // Sample-rate categorical shading on the real 4x MSAA target. No
-            // alternate AA path exists; an unsupported device fails here.
-            const std::error_code grid_update = m_grid_pass->update(packet.m_delta_time, scene_camera, true);
+            const bool spatial_msaa = m_reconstruction->sceneTexture().getDesc().sampleCount ==
+                                      ReconstructionPass::kSampleCount;
+            const std::error_code grid_update = m_grid_pass->update(packet.m_delta_time, scene_camera, spatial_msaa);
             if (grid_update) {
                 discardUnsubmittedStages_();
                 return grid_update;
             }
 
-            const std::error_code attachments = resolveStageAttachments_(device, grid.m_raster);
+            const auto &scene_grid = m_reconstruction->effectiveGrid();
+            const std::error_code attachments = resolveStageAttachments_(device, scene_grid.m_raster);
             if (attachments) {
                 discardUnsubmittedStages_();
                 return attachments;
             }
         }
         const CameraSnapshot scene_camera = m_reconstruction->sceneCamera();
+        const PresentationGrid scene_grid = m_reconstruction->effectiveGrid();
         out_result.m_grid_staged_tiles = m_grid_pass->stagedTileCount();
         out_result.m_grid_cached_tiles = m_grid_pass->cachedTileCount();
 
@@ -1941,9 +1964,9 @@ namespace pP {
         // stage A: publication, lighting, scene and gas
         // ------------------------------------------------------------------
         const rhi::Viewport scene_viewport = rhi::Viewport::fromSize(
-            static_cast<float>(grid.m_raster.x), static_cast<float>(grid.m_raster.y));
+            static_cast<float>(scene_grid.m_raster.x), static_cast<float>(scene_grid.m_raster.y));
         const rhi::ScissorRect scene_scissor = rhi::ScissorRect::fromSize(
-            safe_narrowing(grid.m_raster.x), safe_narrowing(grid.m_raster.y));
+            safe_narrowing(scene_grid.m_raster.x), safe_narrowing(scene_grid.m_raster.y));
 
         // Named local closures: DrawSubmission stores a function_ref to them,
         // so a temporary closure would dangle the moment the full-expression
@@ -1964,8 +1987,13 @@ namespace pP {
                 // the optical particle class writes no depth, the opaque one
                 // does. The gas lane keeps its existing depth-disabled slot and
                 // blend. Do not rearrange this for profiling.
-                PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderBackground(context));
-                {
+                // Draw switches leave the optical backdrop, projection,
+                // lighting, particle preparation and terrain retirement intact.
+                if (request.m_scene.m_background) {
+                    PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderBackground(context, request.m_scene.m_terrain));
+                }
+
+                if (request.m_scene.m_particles) {
                     const hal::ProfileScope scope{"Scene.Particles"};
                     context.m_pass.pushDebugGroup("Scene.Particles", {});
                     PPR_DEFER {
@@ -1973,7 +2001,8 @@ namespace pP {
                     };
                     PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderSolidLiquidParticles(context));
                 }
-                {
+
+                if (request.m_scene.m_terrain) {
                     const hal::ProfileScope scope{"Scene.Materials"};
                     context.m_pass.pushDebugGroup("Scene.Materials", {});
                     PPR_DEFER {
@@ -1981,7 +2010,8 @@ namespace pP {
                     };
                     PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGpuIndirect(context));
                 }
-                {
+
+                if (request.m_scene.m_particles) {
                     const hal::ProfileScope scope{"Scene.Gas"};
                     context.m_pass.pushDebugGroup("Scene.Gas", {});
                     PPR_DEFER {
@@ -1989,7 +2019,8 @@ namespace pP {
                     };
                     PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGasParticles(context));
                 }
-                {
+
+                if (request.m_scene.m_terrain) {
                     const hal::ProfileScope scope{"Scene.Materials"};
                     context.m_pass.pushDebugGroup("Scene.Materials", {});
                     PPR_DEFER {
@@ -2087,9 +2118,8 @@ namespace pP {
         // ------------------------------------------------------------------
         if (out_result.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted) {
             const auto resolve_prepare = [&](const PreRenderContext &context) -> std::error_code {
-                // The reconstruction prepare selects and encodes the next
-                // history image; only then is its resolved view evaluated for
-                // the post pass in the same submission.
+                // Prepare the history or direct 1x scene view before post
+                // samples it in the same submission.
                 PPR_RETURN_ERROR_ON_FAIL(Editor, m_reconstruction->prepare(context));
                 return m_post_process->prepare(
                     context, m_reconstruction->resolved(), request.m_post, packet.m_active_elapsed);
@@ -2149,7 +2179,7 @@ namespace pP {
 
         if (present_picture) {
             const auto present_draw = [&](const DrawContext &context) -> std::error_code {
-                return m_post_process->present(context, grid);
+                return m_post_process->present(context, scene_grid);
             };
             const auto ui_encode = [&](const DrawContext &draw_context) -> std::error_code {
                 const CpuObservationScope cpu_ui{clock, cpu.m_ui_draw};

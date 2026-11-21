@@ -4520,6 +4520,7 @@ namespace demo {
             add("worldgen_seed", "42");
             add("world_lighting", "field");
             add("pixel.scale", std::to_string(m_ui_state.m_pixel_scale));
+            add("msaa.upsampling", msaaUpsamplingEffective() ? "on" : "off");
             add("world_light.sky_hour", std::to_string(m_ui_state.m_world_light.m_sky_hour));
             add("world_light.diagnostic", "off");
             add("post.auto_exposure", m_ui_state.m_post.m_auto_exposure ? "true" : "false");
@@ -5558,8 +5559,10 @@ namespace demo {
             // reads them, with no display transaction and no wait.
             game::applyPostProcessSettings(m_ui_state.m_post_process, m_ui_state.m_post);
             setPostProcessSettings(m_ui_state.m_post_process, m_ui_state.m_pixel_scale);
+            setMsaaUpsampling(m_ui_state.m_msaa_upsampling);
             setLightingInspectionSettings(
                 game::lightingInspectionFrom(m_ui_state.m_world_light), m_ui_state.m_world_light.m_sky_hour);
+            setSceneVisibility(m_ui_state.m_scene_visibility);
 
             return super_t::render();
         }

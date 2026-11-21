@@ -2021,7 +2021,8 @@ namespace pP::tests::detail {
             const int2 window{1919, 1079};
             const auto grid = makePresentationGrid(window, 2u);
             PPR_TEST_ASSERT(grid.has_value());
-            const auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
+            auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
+            camera.m_camera_mode = ECameraProjection::orthographic;
             const auto world = Gpu::worldIdentity(1u);
 
             PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
@@ -2063,6 +2064,27 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(std::abs(right[1] - 1.0f) <= 1.0e-5f);
             PPR_TEST_ASSERT(std::abs(centre[0] - (ax - 1.0f)) <= 1.0e-5f);
             PPR_TEST_ASSERT(std::abs(centre[1] - (1.0f - ay)) <= 1.0e-5f);
+
+            fixture.m_pass.discardUnsubmitted();
+
+            // The 1x bypass keeps the window framing but reports the resolved
+            // raster's pixel units. At P=2 the odd width sets the larger scale.
+            PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
+                fixture.m_rhi->getDevice(), camera, *grid, world, 0u, fixture.m_fence.completed(), true));
+            const auto &pixel_camera = fixture.m_pass.sceneCamera();
+            PPR_TEST_ASSERT(same(pixel_camera.m_viewport_size, float2{960.0f, 540.0f}));
+            PPR_TEST_ASSERT(std::abs(pixel_camera.m_ortho_scale - 1919.0f / 960.0f) <= 1.0e-6f);
+            PPR_TEST_ASSERT(same(pixel_camera.m_jitter, float2{0.0f, 0.0f}));
+
+            for (const float4 &point: world_points) {
+                const float4 expected = point * camera.m_view_projection;
+                const float4 unjittered = point * pixel_camera.m_view_projection;
+                const float4 rendered = point * pixel_camera.m_jittered_view_projection;
+                for (u32 component = 0u; component < 4u; ++component) {
+                    PPR_TEST_ASSERT(unjittered[component] == expected[component]);
+                    PPR_TEST_ASSERT(rendered[component] == expected[component]);
+                }
+            }
 
             fixture.m_pass.discardUnsubmitted();
 

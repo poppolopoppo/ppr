@@ -1129,6 +1129,86 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(exposure_two.m_world == attempt.m_world);
     };
 
+    PPR_UNIT_TEST (editor_reports_the_accepted_upsampling_state_across_switches) {
+        SettlementEditorApp test_app{std::span<const char *const>{}};
+        PPR_TEST_ASSERT(not test_app.boot());
+        bool torn_down = false;
+        PPR_DEFER {
+            if (not torn_down) {
+                std::ignore = test_app.teardown();
+            }
+        };
+
+        constexpr auto frame_delta = std::chrono::milliseconds{16};
+        const auto draw_frame = [&]() {
+            PPR_TEST_ASSERT(not test_app.tick(frame_delta));
+            PPR_TEST_ASSERT(not test_app.draw());
+            PPR_TEST_ASSERT(test_app.m_last_result.has_value());
+            return *test_app.m_last_result;
+        };
+        const auto assert_sample_count = [&](const u32 count) {
+            auto *const scene = test_app.getReconstructionPassForTest().sceneTextureForTest();
+            PPR_TEST_ASSERT(scene != nullptr);
+            PPR_TEST_ASSERT(scene->getDesc().sampleCount == count);
+        };
+
+        stageEditorChunk(test_app);
+        const RenderFrameResult first = draw_frame();
+        PPR_TEST_ASSERT(first.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(first.m_accepted_upsampling == true);
+        PPR_TEST_ASSERT(test_app.msaaUpsamplingEffective());
+        assert_sample_count(4u);
+
+        retainEditorTerrain(test_app);
+        test_app.setMsaaUpsampling(false);
+        const RenderFrameResult single = draw_frame();
+        PPR_TEST_ASSERT(single.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(single.m_accepted_upsampling == false);
+        PPR_TEST_ASSERT(not test_app.msaaUpsamplingEffective());
+        assert_sample_count(1u);
+        PPR_TEST_ASSERT(single.m_reconstruction.has_value());
+        const auto &stamp = *single.m_reconstruction;
+        PPR_TEST_ASSERT(not stamp.m_established);
+        PPR_TEST_ASSERT(stamp.m_grid.m_raster.x == stamp.m_grid.m_resolved.x);
+        PPR_TEST_ASSERT(stamp.m_grid.m_raster.y == stamp.m_grid.m_resolved.y);
+        PPR_TEST_ASSERT(stamp.m_grid.m_backing.x == stamp.m_grid.m_resolved.x);
+        PPR_TEST_ASSERT(stamp.m_grid.m_backing.y == stamp.m_grid.m_resolved.y);
+        const auto &reconstruction = test_app.getReconstructionPassForTest();
+        const auto &scene_desc = reconstruction.sceneTextureForTest()->getDesc();
+        PPR_TEST_ASSERT(scene_desc.size.width == static_cast<u32>(stamp.m_grid.m_resolved.x));
+        PPR_TEST_ASSERT(scene_desc.size.height == static_cast<u32>(stamp.m_grid.m_resolved.y));
+
+        Renderer &renderer = test_app.getRenderer();
+        auto rhi = test_app.getServices().get<IRhiService>();
+        PPR_TEST_ASSERT(rhi.isValid());
+        rhi::ComPtr<rhi::ITexture> filler{};
+        holdCreditsLeaving(renderer, rhi->getDevice(), 1u, filler);
+
+        retainEditorTerrain(test_app);
+        test_app.setMsaaUpsampling(true);
+        const RenderFrameResult rejected = draw_frame();
+        PPR_TEST_ASSERT(rejected.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kRejected);
+        PPR_TEST_ASSERT(not rejected.m_accepted_upsampling.has_value());
+        PPR_TEST_ASSERT(not test_app.msaaUpsamplingEffective());
+        assert_sample_count(1u);
+
+        releaseCredits(renderer, filler);
+        retainEditorTerrain(test_app);
+        const RenderFrameResult restored = draw_frame();
+        PPR_TEST_ASSERT(restored.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(restored.m_accepted_upsampling == true);
+        PPR_TEST_ASSERT(test_app.msaaUpsamplingEffective());
+        assert_sample_count(4u);
+        PPR_TEST_ASSERT(restored.m_reconstruction.has_value());
+        PPR_TEST_ASSERT(restored.m_reconstruction->m_established);
+        PPR_TEST_ASSERT(restored.m_reconstruction->m_reset);
+        PPR_TEST_ASSERT(restored.m_reconstruction->m_phase == 0u);
+
+        rhi.reset();
+        PPR_TEST_ASSERT(not test_app.teardown());
+        torn_down = true;
+    };
+
     PPR_UNIT_TEST (editor_scene_survives_a_rejected_resolve_and_settles_its_fence) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
@@ -2181,6 +2261,7 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::held_publication_keeps_the_last_accepted_lighting_attempt,
                 detail::WorldLightingSettlement::stale_publication_epoch_is_rejected_before_encode,
                 detail::WorldLightingSettlement::rejected_resolve_preserves_exposure_and_retained_picture,
+                detail::WorldLightingSettlement::editor_reports_the_accepted_upsampling_state_across_switches,
                 detail::WorldLightingSettlement::editor_scene_survives_a_rejected_resolve_and_settles_its_fence,
                 detail::WorldLightingSettlement::editor_inspection_stamp_matches_submitted_world_camera_and_revision,
                 detail::WorldLightingSettlement::editor_mid_history_edits_do_not_reset_or_contaminate,

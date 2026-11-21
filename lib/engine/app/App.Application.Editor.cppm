@@ -108,6 +108,14 @@ export namespace pP {
         // hours are rejected by the frame request before backend work.
         void setLightingInspectionSettings(const LightingInspectionSettings &settings, i32 sky_hour) noexcept;
 
+        // Session diagnostics; changes are snapshotted in the next request.
+        void setSceneVisibility(const SceneVisibility &visibility) noexcept;
+        void setMsaaUpsampling(bool enabled) noexcept;
+
+        [[nodiscard]] bool msaaUpsamplingEffective() const noexcept {
+            return m_msaa_committed;
+        }
+
         // Post-initialize only. Rebuilds the camera input mapping before
         // releasing the previous controller; the editor keeps camera ownership.
         [[nodiscard]] std::error_code replaceMainCameraController(
@@ -283,9 +291,8 @@ export namespace pP {
         Array<image::ImageAsset> m_images{};
         TrianglePass::UploadedScene m_uploaded_scene{};
 
-        // Lane-owned stage attachments. Reconstruction owns the padded 4x
-        // scene color; the editor owns one completion-gated depth target per
-        // ring slot at the same raster extent.
+        // Reconstruction owns scene color. Each completion-gated depth slot
+        // matches that scene's raster extent and sample count.
         struct SceneDepthSlot {
             rhi::ComPtr<rhi::ITexture> m_depth{};
             rhi::ComPtr<rhi::ITextureView> m_view{};
@@ -293,7 +300,7 @@ export namespace pP {
             FenceCompletionValue m_last_use{kFenceValueNone};
         };
 
-        [[nodiscard]] std::error_code ensureSceneDepth_(rhi::IDevice &device, int2 raster_extent);
+        [[nodiscard]] std::error_code ensureSceneDepth_(rhi::IDevice &device, int2 raster_extent, u32 samples);
         // Resolves the stage-A/B attachment views for this frame (scene color
         // and post output), recreating a cached view only when its texture
         // identity changed.
@@ -326,6 +333,9 @@ export namespace pP {
         u64 m_camera_cut_generation{};
         u32 m_scene_depth_cursor{};
         u32 m_scene_depth_selected{};
+        SceneVisibility m_scene_visibility{};
+        bool m_msaa_upsampling{true};
+        bool m_msaa_committed{true};
         // TESTS ONLY: arm the renderer's possibly-executed submit failure for
         // one stage (kRenderStage*) of the next executed frame. Production
         // never sets it; see setInjectedStageSubmitFailureForTest.

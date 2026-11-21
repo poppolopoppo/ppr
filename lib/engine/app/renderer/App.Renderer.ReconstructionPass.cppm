@@ -19,7 +19,8 @@ export namespace pP {
     /// Copyable proof of the reconstruction history role committed by one
     /// accepted stage-B submission. `m_reset` is true only when that frame's
     /// beginFrame chose a fresh history (first frame, world/camera cut or any
-    /// W/P/R/S/B change); it never transfers GPU storage.
+    /// W/P/R/S/B change, or a return from the 1x history bypass); it never
+    /// transfers GPU storage.
     struct ReconstructionHistoryStamp {
         GridWorldIdentity m_world{};
         u64 m_frame{};
@@ -110,17 +111,16 @@ export namespace pP {
         // caller suspension and are rejected rather than fabricated.
         [[nodiscard]] std::error_code beginFrame(
             rhi::IDevice &device, const CameraSnapshot &camera, const PresentationGrid &grid, GridWorldIdentity world,
-            u64 camera_cut, FenceCompletionValue completed);
+            u64 camera_cut, FenceCompletionValue completed, bool pixel_debug = false);
 
-        // Padded, phase-jittered snapshot for the scene pass. Valid after a
-        // successful beginFrame.
+        // Padded and jittered at 4x; original camera and resolved extent at 1x.
+        // Valid after a successful beginFrame.
         [[nodiscard]] const CameraSnapshot &sceneCamera() const noexcept;
-        // Sx by Sy, RGBA16F, 4-sample scene color target written by stage A.
+        [[nodiscard]] const PresentationGrid &effectiveGrid() const noexcept;
         [[nodiscard]] rhi::ITexture &sceneTexture() const noexcept;
 
-        // Encodes the Hable lattice reconstruction into the proposed write
-        // history. `resolved()` is readable by post-processing later in the
-        // same stage-B command buffer.
+        // Resolves into Hable history at 4x, or exposes the 1x scene as-is.
+        // `resolved()` is readable by post-processing in the same stage B.
         [[nodiscard]] std::error_code prepare(const PreRenderContext &context);
         [[nodiscard]] ResolvedHdrView resolved() const;
         // Returns the written history and scene target to their reader/writer
@@ -135,6 +135,11 @@ export namespace pP {
         void notifySubmitted(FenceCompletionValue submit_value) noexcept;
         void discardUnsubmitted() noexcept;
         [[nodiscard]] std::error_code collectCompleted(FenceCompletionValue completed);
+
+        // Read only after stage B has accepted a scene.
+        [[nodiscard]] bool committedUpsampling() const noexcept {
+            return not m_committed.m_pixel_debug;
+        }
 
         // ------------------------------------------------------------------
         // tests-only committed-state observations
@@ -171,10 +176,9 @@ export namespace pP {
         }
         // Read-only committed textures for non-contamination evidence. The
         // caller must prove GPU completion (renderer/host wait) before reading.
-        // The scene target is 4x MSAA and has no buffer-readable form; only the
-        // single-sample history is a readback source.
+        // The accepted scene target exists even in 1x mode without history.
         [[nodiscard]] rhi::ITexture *sceneTextureForTest() const noexcept {
-            return m_history_established ? m_committed.m_scene.get() : nullptr;
+            return m_committed.m_scene.get();
         }
         [[nodiscard]] rhi::ITexture *historyTextureForTest() const noexcept {
             return m_history_established ? m_committed.m_history[m_history_index].get() : nullptr;
@@ -193,6 +197,7 @@ export namespace pP {
             int2 m_backing_extent{zero_v};
             FenceCompletionValue m_scene_use{kFenceValueNone};
             FenceCompletionValue m_history_use{kFenceValueNone};
+            bool m_pixel_debug{};
         };
 
         // beginFrame proposes these values; prepare consumes them. Nothing here
@@ -214,15 +219,15 @@ export namespace pP {
         };
 
         [[nodiscard]] static CameraSnapshot makeSceneCamera_(
-            const CameraSnapshot &camera, const PresentationGrid &grid, float2 jitter) noexcept;
+            const CameraSnapshot &camera, const PresentationGrid &grid, float2 jitter, bool pixel_debug) noexcept;
         [[nodiscard]] static float2 phaseJitter_(u32 phase) noexcept;
         [[nodiscard]] static bool matchesExtents_(
-            const FrameResources &resources, const PresentationGrid &grid) noexcept;
+            const FrameResources &resources, const PresentationGrid &grid, bool pixel_debug) noexcept;
 
         [[nodiscard]] std::error_code createPrograms_(
             IShaderService &shader_service, rhi::IDevice &device, const std::filesystem::path &content_dir);
         [[nodiscard]] Expected<FrameResources> createResources_(
-            rhi::IDevice &device, const PresentationGrid &grid) const;
+            rhi::IDevice &device, const PresentationGrid &grid, bool pixel_debug) const;
         void deferResources_(FrameResources &&resources) noexcept;
         [[nodiscard]] FrameResources &pendingResources_() noexcept;
         [[nodiscard]] const FrameResources &pendingResources_() const noexcept;

@@ -72,6 +72,7 @@ export namespace pP::ui {
     /// display draft, its validation, or a transaction.
     struct PixelizationWidgetDraft {
         u32 &m_pixel_scale;
+        bool &m_msaa_upsampling;
     };
 
     /// Borrowed live sky and post fields; caller owns the values for the

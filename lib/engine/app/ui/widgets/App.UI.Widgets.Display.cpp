@@ -67,7 +67,7 @@ namespace pP::ui {
             // Window:
             "Mode", "Monitor", "Width", "Height", "Resolution", "Refresh",
             // Rendering:
-            "Pixel scale",
+            "Pixel scale", "4× MSAA upsampling",
             // Requested:
             "Cap", "Size", "Vsync", "Foreground CPU target", "Effective CPU target", "Unfocused slowing",
             // Device report:
@@ -681,6 +681,15 @@ namespace pP::ui {
                 state.m_pixelization.m_pixel_scale = static_cast<u32>(scale);
             }
             ImGui::SetItemTooltip("Render the scene at 1/P resolution and enlarge it by exactly P.");
+
+            beginValueRow("4× MSAA upsampling");
+            ImGui::Checkbox("##msaa_upsampling", &state.m_pixelization.m_msaa_upsampling);
+            ImGui::SetItemTooltip("Off renders one sample per resolved pixel without temporal reconstruction.");
+            if (not state.m_pixelization.m_msaa_upsampling) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("1× pixel debug — not the shipping image.");
+            }
+
             ImGui::EndTable();
         }
         noteText(

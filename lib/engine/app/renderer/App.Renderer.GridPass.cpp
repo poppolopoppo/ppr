@@ -4215,7 +4215,7 @@ namespace pP {
     }
 
     std::error_code GridPass::bindBackgroundFineCH_(
-        rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &has_resolved_cells) {
+        rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &has_resolved_cells, const bool terrain_draw_enabled) {
         // Coverage uses the terrain publication/ownership authority, independently
         // of the current-FineCH gate below. Bind the same resources on every root
         // from this module, including the bake whose entry never rejects coverage.
@@ -4232,12 +4232,14 @@ namespace pP {
             u32 m_availability{};
             u32 m_diagnostic{};
             u32 m_reserved0{};
-            u32 m_reserved1{};
+            u32 m_terrain_disabled{};
         } coverage{};
         static_assert(sizeof(BackgroundCoverage) == 16u and alignof(BackgroundCoverage) == 4u);
         static_assert(PPR_OFFSETOF(BackgroundCoverage, m_diagnostic) == 4u);
+        static_assert(PPR_OFFSETOF(BackgroundCoverage, m_terrain_disabled) == 12u);
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bindTerrainLighting_(cursor, coverage.m_availability));
         coverage.m_diagnostic = static_cast<u32>(m_world.m_diagnostic_mode);
+        coverage.m_terrain_disabled = terrain_draw_enabled ? 0u : 1u;
 
         if (m_world.m_lighting and
             m_world.m_lighting->hasPublishedCells() and
@@ -4727,7 +4729,8 @@ namespace pP {
         frame.m_has_background = 1u;
         frame.m_viewport[0] = 0.0f;
         frame.m_viewport[1] = 0.0f;
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_has_resolved_cells));
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_has_resolved_cells, true));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, (*pipeline)->m_slot_frame_cursors[selected].setData(&frame, sizeof(frame)));
         auto *const descriptors = m_world.m_texture_inventory->m_cache->descriptorBuffer();
         PPR_RETURN_ERROR_ON_FAIL(
@@ -4769,7 +4772,7 @@ namespace pP {
         return {};
     }
 
-    std::error_code GridPass::renderBackground(const DrawContext &context) {
+    std::error_code GridPass::renderBackground(const DrawContext &context, const bool terrain_draw_enabled) {
         if (not m_world.m_has_background) {
             return {};
         }
@@ -4806,7 +4809,8 @@ namespace pP {
             GridFrame frame{};
             fillBackgroundFrame_(frame);
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_has_resolved_cells));
+                GridPass,
+                bindBackgroundFineCH_(context.m_device, cursor, frame.m_has_resolved_cells, terrain_draw_enabled));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, (*pipeline)->m_slot_frame_cursors[slot].setData(&frame, sizeof(frame)));
             auto *const descriptors = m_world.m_texture_inventory->m_cache->descriptorBuffer();
             PPR_RETURN_ERROR_ON_FAIL(
@@ -4836,7 +4840,8 @@ namespace pP {
         rhi::ShaderCursor cursor{root};
         GridFrame frame{};
         fillOpticalFrame_(frame);
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_has_resolved_cells));
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_has_resolved_cells, true));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, (*pipeline)->m_slot_frame_cursors[slot].setData(&frame, sizeof(frame)));
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_backdrop"].setBinding(rhi::Binding(m_background_slots[slot].m_view)));

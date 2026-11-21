@@ -779,7 +779,7 @@ export namespace pP {
         [[nodiscard]] std::error_code prepareBackground(
             const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
             const rhi::ScissorRect &scissor);
-        [[nodiscard]] std::error_code renderBackground(const DrawContext &context);
+        [[nodiscard]] std::error_code renderBackground(const DrawContext &context, bool terrain_draw_enabled = true);
 
         // Restored instanced particle classes in plan order: the opaque
         // (depth-writing) class, then the optical (premultiplied) class. Both
@@ -1581,7 +1581,7 @@ export namespace pP {
         // field is live. With no current field the zero fallback is ensured and
         // bound, and the gate stays clear, so no unlit layer indexes it.
         [[nodiscard]] std::error_code bindBackgroundFineCH_(
-            rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &has_resolved_cells);
+            rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &has_resolved_cells, bool terrain_draw_enabled);
         void clearOpticalResources_() noexcept;
         [[nodiscard]] std::error_code ensureSpatialPrograms_(rhi::IDevice &device, bool reactive = false);
 

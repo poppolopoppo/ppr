@@ -1687,6 +1687,7 @@ descriptor = "earlier.toml"
         u32 window_height = 720u;
         u32 refresh_hz = 0u;
         u32 pixel_scale = 1u;
+        bool msaa_upsampling = true;
         i32 sky_hour = 12;
         ELightingDiagnostic diagnostic = ELightingDiagnostic::off;
         u32 cascade = 1u;
@@ -1706,7 +1707,7 @@ descriptor = "earlier.toml"
             .m_draft =
                 {pacing, cap_hz, paced_vsync, throttle_unfocused, window_mode, monitor, window_width, window_height,
                     refresh_hz},
-            .m_pixelization = {pixel_scale},
+            .m_pixelization = {pixel_scale, msaa_upsampling},
             .m_lighting_post =
                 {sky_hour, diagnostic, cascade, auto_exposure, exposure_ev, adaptation_tau, ev_min, ev_max, bloom,
                     bloom_intensity, bloom_threshold, sharpen, sharpen_strength},

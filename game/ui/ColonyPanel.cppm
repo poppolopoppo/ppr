@@ -186,6 +186,8 @@ export namespace pP::colony {
         /// resolution control P1..8, default 3.
         PostProcessSettings m_post_process{};
         u32 m_pixel_scale{3u};
+        SceneVisibility m_scene_visibility{};
+        bool m_msaa_upsampling{true};
 
         /// Live sky and post display settings, session-only: the host applies
         /// the post settings to the independent post state every frame and the retained
