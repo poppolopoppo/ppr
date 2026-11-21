@@ -171,7 +171,7 @@ void probeHitGather(uint3 id : SV_DispatchThreadID) {
     const uint stage = 7u;
     float4 ray = g_hit_segments[id.x];
     SegmentHit hit = traceSegmentDetailed(ray.xy, ray.zw, id.x, stage);
-    float3 rgb = traceGatheredRadiance(hit, id.x, stage);
+    float3 rgb = traceGatheredRadiance(hit);
     uint base = id.x * 9u;
     g_hit_results[base + 0u] = hit.m_cell;
     g_hit_results[base + 1u] = asuint(hit.m_interval.m_transmittance);

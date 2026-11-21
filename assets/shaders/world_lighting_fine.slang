@@ -167,7 +167,7 @@ bool fineReconstructProbe(uint2 probe, out CH result) {
             SegmentHit near_hit = traceSegmentDetailed(
                 fine_center + basis * kFineOriginOffset, exit_point, invocation, g_fine.m_status_record,
                 own_block_min, own_block_max);
-            near_hit.m_interval.m_radiance = traceGatheredRadiance(near_hit, invocation, g_fine.m_status_record);
+            near_hit.m_interval.m_radiance = traceGatheredRadiance(near_hit);
 
             Interval far_interval;
             far_interval.m_radiance = float3(0.0);

@@ -3153,6 +3153,8 @@ namespace pP::tests::detail::WorldLightingFine {
             return std::bit_cast<float>(words[ray * kWordsPerRay + 6u]);
         };
 
+        // This split field checks incident-side tap selection, not visibility
+        // between the hit face and the selected probe centres.
         const auto light = packed(4.0f, 0.0f);
         const auto black = packed(0.0f, 0.0f);
         const auto left = run(light, black, reflective, 0u);

@@ -86,7 +86,7 @@ void updateTerminal(uint2 pixel : SV_DispatchThreadID) {
         // zero remaining transmittance because the sky closes the path.
         radiance += hit.m_interval.m_transmittance == 1.0
                         ? worldLightingSkySectorMean(sector, kCascadeTerminalDirections, g_cascade.m_sky_hour)
-                        : traceGatheredRadiance(hit, invocation, g_cascade.m_status_record);
+                        : traceGatheredRadiance(hit);
     }
 
     Interval result;
@@ -151,7 +151,7 @@ void updateCascade(uint2 pixel : SV_DispatchThreadID) {
         SegmentHit hit = traceSegmentDetailed(
             start, parent_center + direction * end_distance, invocation, g_cascade.m_status_record);
         Interval near_interval = hit.m_interval;
-        near_interval.m_radiance = traceGatheredRadiance(hit, invocation, g_cascade.m_status_record);
+        near_interval.m_radiance = traceGatheredRadiance(hit);
 
         uint2 parent_group = uint2(parent) / 2u;
         uint parent_local = (uint(parent.x) % 2u) + 2u * (uint(parent.y) % 2u);

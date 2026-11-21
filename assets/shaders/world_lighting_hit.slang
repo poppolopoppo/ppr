@@ -4,8 +4,9 @@
 // ------------------------------------------------------------------
 // hit-side diffuse reflection from the accepted fine field
 // ------------------------------------------------------------------
-// Includers provide the tracer and g_fine_ch, g_source_materials, g_best_row
-// and g_cell_fill. The prior field is an SRV, including during Fine writes.
+// Includers provide SegmentHit, g_jump, g_resolved_cells, g_fine_ch,
+// g_source_materials, g_best_row and g_cell_fill. The prior field is an SRV,
+// including during Fine writes.
 static const int kHitFineEdge = 512;
 
 float3 hitFaceIrradiance(CH field, float2 normal) {
@@ -23,11 +24,10 @@ float3 hitFaceIrradiance(CH field, float2 normal) {
            field.m_coefficients[7] * (kInvSqrtPi / 15.0);
 }
 
-float3 hitIndirectIrradiance(SegmentHit hit, uint invocation, uint status_record) {
+float3 hitIndirectIrradiance(SegmentHit hit) {
     float2 fine = (hit.m_entry + hit.m_normal) * 0.5 - 0.5;
     int2 base = int2(floor(fine));
     float2 fraction = fine - float2(base);
-    float2 support_start = hit.m_entry + hit.m_normal * 0.001;
     float3 weighted = float3(0.0);
     float total_weight = 0.0;
 
@@ -43,9 +43,7 @@ float3 hitIndirectIrradiance(SegmentHit hit, uint invocation, uint status_record
         if (dot(centre - hit.m_entry, hit.m_normal) <= 0.0) continue;
         if (g_jump[int2(centre)] == 0u) continue;
 
-        SegmentHit support = traceSegmentDetailed(support_start, centre, invocation, status_record);
-        if (support.m_interval.m_transmittance != 1.0) continue;
-
+        // Tap eligibility checks the centre, not visibility along the segment.
         CH field = unpackCH(g_fine_ch[probe.y * kHitFineEdge + probe.x]);
         weighted += weight * hitFaceIrradiance(field, hit.m_normal);
         total_weight += weight;
@@ -55,7 +53,7 @@ float3 hitIndirectIrradiance(SegmentHit hit, uint invocation, uint status_record
     return total_weight > 0.0 ? max(weighted / total_weight, float3(0.0)) : float3(0.0);
 }
 
-float3 traceGatheredRadiance(SegmentHit hit, uint invocation, uint status_record) {
+float3 traceGatheredRadiance(SegmentHit hit) {
     float3 intrinsic = hit.m_interval.m_radiance;
     if (hit.m_cell == 0xffffffffu || all(hit.m_normal == float2(0.0))) return intrinsic;
 
@@ -64,7 +62,7 @@ float3 traceGatheredRadiance(SegmentHit hit, uint invocation, uint status_record
     if (!any(diffuse > float3(0.0))) return intrinsic;
 
     float fill = sourceFillFactor(g_best_row[hit.m_cell], g_cell_fill[hit.m_cell]);
-    return intrinsic + fill * diffuse * hitIndirectIrradiance(hit, invocation, status_record);
+    return intrinsic + fill * diffuse * hitIndirectIrradiance(hit);
 }
 
 #endif

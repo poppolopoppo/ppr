@@ -29,6 +29,8 @@
 
 ## Release evidence and decision boundaries
 
+**Post-checkpoint decision:** The Lighting Lab A/C visual comparison accepted removing the secondary face-to-probe trace in terminal, lower cascades, and Fine. This supersedes the clear-support-trace requirement above. The gather still uses positive incident-half-space taps with free probe centers, but does not test intervening occlusion. Primary trace diagnostics and inside/own-block handling remain. This decision does not establish a performance result for the shipping change.
+
 - **Verified locally:** `app.game` compiled in `clang-dev` and `clang-rel`; repeat builds did not compile or relink. The already-built game rendered and exited without warnings in both configurations after settling. Expected runtime Slang compilation is separate from C++ build work.
 - **Measured, not accepted for shipping:** Median FineCH increased from **2.308 ms to 4.449 ms** versus the display checkpoint. The native RenderDoc route disconnected before readiness, DXIL validation was unavailable because `dxc` was absent, and early-close behavior remains unresolved. No whole-suite, perceptual, or shipping acceptance is claimed.
 
