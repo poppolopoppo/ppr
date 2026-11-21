@@ -1,5 +1,5 @@
 // ------------------------------------------------------------------
-// fine CH reconstruction and in-place temporal accumulation
+// fine CH reconstruction and temporal accumulation
 // ------------------------------------------------------------------
 // 512x512 probes, one 32-byte record each. Every invocation gathers the four
 // clamped L1 probes around its fine centre, builds the 64 nominal L1
@@ -8,18 +8,19 @@
 // probe's retained interval at its own last trace direction, and fits one
 // signed circular harmonic field.
 //
-// The update reads only its own prior record and writes all 32 bytes of that
-// same record. There is no history copy and no neighbour read: source
-// preparation has already consumed the pre-update field, and scene readers run
-// after these writes.
+// The immutable accepted prior feeds both the hit-side gather and temporal
+// accumulation. Every invocation writes its full candidate record.
 #include "world_lighting_trace.slang"
 #include "world_lighting_schedule.slang"
 
-// The in-place fine field. It is also the binding the CH include samples in
-// angularMean, so it must be declared before that include.
-RWStructuredBuffer<PackedCH> g_fine_ch;
+StructuredBuffer<PackedCH> g_fine_ch;
+RWStructuredBuffer<PackedCH> g_fine_ch_out;
+StructuredBuffer<uint> g_best_row;
+StructuredBuffer<uint> g_cell_fill;
+StructuredBuffer<SourceMaterial> g_source_materials;
 
 #include "world_lighting_ch.slang"
+#include "world_lighting_hit.slang"
 
 struct FineFrame {
     uint m_frame_low;
@@ -166,6 +167,7 @@ bool fineReconstructProbe(uint2 probe, out CH result) {
             SegmentHit near_hit = traceSegmentDetailed(
                 fine_center + basis * kFineOriginOffset, exit_point, invocation, g_fine.m_status_record,
                 own_block_min, own_block_max);
+            near_hit.m_interval.m_radiance = traceGatheredRadiance(near_hit, invocation, g_fine.m_status_record);
 
             Interval far_interval;
             far_interval.m_radiance = float3(0.0);
@@ -198,11 +200,11 @@ void reconstructFine(uint2 probe : SV_DispatchThreadID) {
     CH reconstructed;
     bool valid = fineReconstructProbe(probe, reconstructed);
 
-    // Own prior record only: no neighbour is read during this dispatch.
+    // EMA uses this probe's accepted record, independently of its hit taps.
     PackedCH previous = g_fine_ch[index];
     if (!valid) {
         numericRecordFailure(g_fine.m_status_record, kNumericInvalidState, index);
-        g_fine_ch[index] = fineZeroCH();
+        g_fine_ch_out[index] = fineZeroCH();
         return;
     }
 
@@ -216,5 +218,5 @@ void reconstructFine(uint2 probe : SV_DispatchThreadID) {
     }
 
     // Every invocation writes all 32 bytes of its own record.
-    g_fine_ch[index] = packed;
+    g_fine_ch_out[index] = packed;
 }

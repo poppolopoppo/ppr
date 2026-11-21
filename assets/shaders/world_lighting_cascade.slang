@@ -13,6 +13,13 @@
 #include "world_lighting_sky.slang"
 #include "world_lighting_trace.slang"
 
+StructuredBuffer<PackedCH> g_fine_ch;
+StructuredBuffer<SourceMaterial> g_source_materials;
+StructuredBuffer<uint> g_best_row;
+StructuredBuffer<uint> g_cell_fill;
+
+#include "world_lighting_hit.slang"
+
 struct CascadeFrame {
     uint m_level;
     uint m_frame_low;
@@ -72,14 +79,14 @@ void updateTerminal(uint2 pixel : SV_DispatchThreadID) {
         // shared tracer slab-clips to the [0,1024) map, so this is the actual
         // forward map exit rather than a premature finite 1048.576-cell end.
         float2 end = start + direction * (2.0 * float(kCascadeEdge));
-        Interval interval = traceSegmentDetailed(start, end, invocation, g_cascade.m_status_record).m_interval;
+        SegmentHit hit = traceSegmentDetailed(start, end, invocation, g_cascade.m_status_record);
 
         // A clear segment (T=1) is the terminal sky; a hit or a contained
-        // numeric failure returns its cached radiance. Every terminal path has
+        // numeric failure uses the hit result. Every terminal path has
         // zero remaining transmittance because the sky closes the path.
-        radiance += interval.m_transmittance == 1.0
+        radiance += hit.m_interval.m_transmittance == 1.0
                         ? worldLightingSkySectorMean(sector, kCascadeTerminalDirections, g_cascade.m_sky_hour)
-                        : interval.m_radiance;
+                        : traceGatheredRadiance(hit, invocation, g_cascade.m_status_record);
     }
 
     Interval result;
@@ -141,10 +148,10 @@ void updateCascade(uint2 pixel : SV_DispatchThreadID) {
 
         int2 parent = clamp(base + offsets[tap], int2(0), int2(int(parent_edge) - 1));
         float2 parent_center = (float2(parent) + 0.5) * float(parent_spacing);
-        Interval near_interval = traceSegmentDetailed(
-                                     start, parent_center + direction * end_distance, invocation,
-                                     g_cascade.m_status_record)
-                                     .m_interval;
+        SegmentHit hit = traceSegmentDetailed(
+            start, parent_center + direction * end_distance, invocation, g_cascade.m_status_record);
+        Interval near_interval = hit.m_interval;
+        near_interval.m_radiance = traceGatheredRadiance(hit, invocation, g_cascade.m_status_record);
 
         uint2 parent_group = uint2(parent) / 2u;
         uint parent_local = (uint(parent.x) % 2u) + 2u * (uint(parent.y) % 2u);

@@ -2275,6 +2275,27 @@ namespace pP::tests::detail::WorldLightingProjection {
         PPR_TEST_ASSERT(pass.statusSlotPendingForTest(1u));
         PPR_TEST_ASSERT(not pass.collectCompleted(4u));
         PPR_TEST_ASSERT(not pass.statusSlotPendingForTest(1u));
+
+        // After ticket collection, a held A submission can still use slot 1.
+        // Two rejected preparations then move the attempt cursor elsewhere.
+        PPR_TEST_ASSERT(pass.holdAcceptedAttempt());
+        pass.notifySubmitted(5u);
+        for (const u32 slot: {2u, 0u}) {
+            auto rejected = encodeAttempt(fixture, pass, scene.m_inputs, 4u);
+            PPR_TEST_ASSERT(not rejected.m_prepare);
+            PPR_TEST_ASSERT(pass.statusSlotPendingForTest(slot));
+            pass.discardUnsubmitted();
+        }
+
+        // A held C reader still uses slot 1's acceleration, not slot 0.
+        PPR_TEST_ASSERT(pass.holdAcceptedAttempt());
+        pass.notifyReadSubmitted(6u);
+        auto third = encodeAttempt(fixture, pass, scene.m_inputs, 5u);
+        PPR_TEST_ASSERT(not third.m_prepare);
+        PPR_TEST_ASSERT(not pass.statusSlotPendingForTest(1u));
+        PPR_TEST_ASSERT(pass.statusSlotPendingForTest(2u));
+        pass.discardUnsubmitted();
+
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 }

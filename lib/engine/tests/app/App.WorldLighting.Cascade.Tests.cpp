@@ -368,21 +368,6 @@ namespace pP::tests::detail::WorldLightingCascade {
     // known prior-CH field
     // ------------------------------------------------------------------
 
-    using CHSampler = std::function<float3(u32 x, u32 y)>;
-
-    [[nodiscard]] rhi::ComPtr<rhi::IBuffer> makeCHField(Fixture &fixture, const CHSampler &sampler) {
-        std::vector<lighting::PackedCH> records(lighting::kFineCHRecordCount);
-        for (u32 y = 0u; y < lighting::kFineCHEdge; ++y) {
-            for (u32 x = 0u; x < lighting::kFineCHEdge; ++x) {
-                const auto word = lighting::packRGB9E5(sampler(x, y));
-                PPR_TEST_ASSERT(word.has_value());
-                records[static_cast<std::size_t>(y) * lighting::kFineCHEdge + x].m_words[0] = *word;
-            }
-        }
-
-        return makeShaderBuffer(fixture.device(), lighting::kFineCHBytes, sizeof(lighting::PackedCH), records.data());
-    }
-
     // ------------------------------------------------------------------
     // attempt driving
     // ------------------------------------------------------------------
@@ -392,7 +377,6 @@ namespace pP::tests::detail::WorldLightingCascade {
         const CategoricalMap &m_map;
         const std::array<lighting::SourceMaterial, kMaterialCount> &m_sources;
         const ThermalTable &m_thermal;
-        rhi::ComPtr<rhi::IBuffer> m_prior_ch{};
         rhi::ComPtr<rhi::IBuffer> m_palette{};
         rhi::ComPtr<rhi::IBuffer> m_source_palette{};
         rhi::ComPtr<rhi::IBuffer> m_terrain{};
@@ -409,7 +393,6 @@ namespace pP::tests::detail::WorldLightingCascade {
             result.m_visible_materials = m_palette;
             result.m_source_materials = m_source_palette;
             result.m_thermal_lut = m_thermal.m_buffer;
-            result.m_prior_ch = m_prior_ch;
             result.m_material_count = kMaterialCount;
             return result;
         }
@@ -1208,21 +1191,23 @@ namespace pP::tests::detail::WorldLightingCascade {
 
         const auto visuals = makePalette();
         auto sources = makeSourcePalette();
-        // 60,000 authored emission with unit diffuse reflectance.
+        // Both terms are finite, but their sum exceeds RGB9E5 range.
         sources[kEmissive] = *lighting::makeSourceMaterial(
             rgb(60'000.0f, 0.0f, 0.0f), 1.0, rgb(1.0f, 1.0f, 1.0f), rgb(1.0f, 1.0f, 1.0f), 0.0);
 
         ThermalTable thermal;
         thermal.load(fixture);
 
-        // A 65,000 DC field adds about 25,931 to the diffuse term, so the single
-        // resolved cell overflows the RGB9E5 representable range.
-        const auto prior_ch = makeCHField(fixture, [](const u32, const u32) { return rgb(65'000.0f, 0.0f, 0.0f); });
+        ThermalTable hot_thermal = thermal;
+        const u32 hot_row = ThermalTable::rowFor(4'000.0);
+        for (u32 row = hot_row - 2u; row <= hot_row + 2u; ++row) {
+            hot_thermal.writeRow(row, rgb(10'000.0f, 0.0f, 0.0f));
+        }
+        hot_thermal.upload(fixture);
 
         CategoricalMap map;
-        map.occupy(400u, 300u, kEmissive);
-        CascadeInputs inputs{visuals, map, sources, thermal};
-        inputs.m_prior_ch = prior_ch;
+        map.occupy(400u, 300u, kEmissive, 4'000.0);
+        CascadeInputs inputs{visuals, map, sources, hot_thermal};
         inputs.upload(fixture);
 
         WorldLightingPass pass;
@@ -1677,7 +1662,7 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
-    PPR_UNIT_TEST (source_metal_and_receive_only_cells_have_no_diffuse_feedback) {
+    PPR_UNIT_TEST (source_metal_emits_and_receive_only_stays_empty) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
@@ -1689,17 +1674,13 @@ namespace pP::tests::detail::WorldLightingCascade {
         ThermalTable thermal;
         thermal.load(fixture);
 
-        // A nonzero prior DC field would feed any non-metal diffuse receiver.
-        const auto prior_ch = makeCHField(fixture, [](const u32, const u32) { return rgb(0.8f, 0.4f, 0.2f); });
-
         CategoricalMap map;
         map.occupy(300u, 300u, kMetal);
         map.occupy(400u, 300u, kMetal, 3'000.0);
         map.occupy(500u, 300u, kReceiveOnly, 3'000.0);
-        map.occupy(600u, 300u, kOpaque);
+        map.occupy(600u, 300u, kOpaque, 200.0);
 
         CascadeInputs inputs{visuals, map, sources, thermal};
-        inputs.m_prior_ch = prior_ch;
         inputs.upload(fixture);
 
         WorldLightingPass pass;
@@ -1708,8 +1689,7 @@ namespace pP::tests::detail::WorldLightingCascade {
 
         const auto words = readWords(fixture, pass.sourceCellsForTest(), 0u, lighting::kSourceCellBytes);
 
-        // Pure metal: diffuse reflectance is zero, so a nonzero prior mean adds
-        // nothing and the authored emission is the entire source.
+        // Cold metal's authored emission is the entire source.
         PPR_TEST_ASSERT(words[cellIndex(300u, 300u)] == sources[kMetal].m_emission);
 
         // A hot pure metal adds its thermal emission but still no diffuse.
@@ -1722,8 +1702,8 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(words[cellIndex(500u, 300u)] == 0u);
         PPR_TEST_ASSERT(words[cellIndex(0u, 0u)] == 0u);
 
-        // The opaque diffuse receiver does take the prior mean.
-        PPR_TEST_ASSERT(words[cellIndex(600u, 300u)] != 0u);
+        // A cold opaque diffuser with no authored radiance is not a source.
+        PPR_TEST_ASSERT(words[cellIndex(600u, 300u)] == 0u);
 
         _.log(std::format("WORLD_LIGHTING_CASCADE source_metal diffuse=0 receive_only=0 hot_metal=emission+thermal"));
         PPR_TEST_ASSERT(not pass.shutdown());
@@ -1763,7 +1743,7 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
-    PPR_UNIT_TEST (source_known_dc_field_adds_diffuse_previous_mean) {
+    PPR_UNIT_TEST (intrinsic_source_is_independent_of_the_accepted_field) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
@@ -1775,82 +1755,28 @@ namespace pP::tests::detail::WorldLightingCascade {
         ThermalTable thermal;
         thermal.load(fixture);
 
-        // A spatially varying but slowly changing DC field: bilinear sampling at
-        // (cell+0.5)/2-0.5 with clamped edges, then C0*Y0.
-        const auto prior_ch = makeCHField(fixture, [](const u32 x, const u32 y) {
-            const float u = static_cast<float>(x) / 511.0f;
-            const float v = static_cast<float>(y) / 511.0f;
-            return rgb(0.1f + 0.5f * u, 0.2f + 0.3f * v, 0.4f);
-        });
-
         CategoricalMap map;
-        map.occupy(10u, 10u, kDiffuse);
-        map.occupy(500u, 400u, kDiffuse);
-        map.occupy(1'023u, 1'023u, kDiffuse);
+        map.fillRect(506u, 506u, 519u, 519u, kMetal);
+        map.fillRect(512u, 512u, 515u, 515u, 0u);
+        map.occupy(516u, 513u, kDiffuse, 200.0);
 
         CascadeInputs inputs{visuals, map, sources, thermal};
-        inputs.m_prior_ch = prior_ch;
         inputs.upload(fixture);
 
         WorldLightingPass pass;
         PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
         runFrame(fixture, pass, inputs.inputs(), 0u, 0, 1u);
 
-        const auto words = readWords(fixture, pass.sourceCellsForTest(), 0u, lighting::kSourceCellBytes);
-        constexpr float y0 = 0.39894228f;
+        const u64 fine_offset = (256u * lighting::kFineCHEdge + 257u) * sizeof(lighting::PackedCH);
+        const auto prior = readWords(fixture, pass.fineCHForTest(), fine_offset, sizeof(lighting::PackedCH));
+        PPR_TEST_ASSERT(prior[0u] != 0u);
 
-        const auto expected_source = [&](const u32 x, const u32 y) {
-            const double fine_x = (static_cast<double>(x) + 0.5) * 0.5 - 0.5;
-            const double fine_y = (static_cast<double>(y) + 0.5) * 0.5 - 0.5;
-            const i32 base_x = static_cast<i32>(std::floor(fine_x));
-            const i32 base_y = static_cast<i32>(std::floor(fine_y));
-            const double fraction_x = fine_x - base_x;
-            const double fraction_y = fine_y - base_y;
+        const u64 source_offset = cellIndex(516u, 513u) * sizeof(u32);
+        const auto cold = readWords(fixture, pass.sourceCellsForTest(), source_offset, sizeof(u32));
+        PPR_TEST_ASSERT(cold[0u] == sources[kDiffuse].m_emission);
 
-            double3 mean{0.0, 0.0, 0.0};
-            for (u32 tap = 0u; tap < 4u; ++tap) {
-                const i32 offset_x = static_cast<i32>(tap % 2u);
-                const i32 offset_y = static_cast<i32>(tap / 2u);
-                const double weight = (offset_x == 0 ? 1.0 - fraction_x : fraction_x) *
-                                      (offset_y == 0 ? 1.0 - fraction_y : fraction_y);
-                if (weight <= 0.0) {
-                    continue;
-                }
-
-                const u32 sample_x = static_cast<u32>((std::clamp) (base_x + offset_x, 0, 511));
-                const u32 sample_y = static_cast<u32>((std::clamp) (base_y + offset_y, 0, 511));
-                const float3 dc = lighting::unpackRGB9E5(*lighting::packRGB9E5(
-                    rgb(0.1f + 0.5f * static_cast<float>(sample_x) / 511.0f,
-                        0.2f + 0.3f * static_cast<float>(sample_y) / 511.0f, 0.4f)));
-                mean.x += static_cast<double>(dc.x) * weight;
-                mean.y += static_cast<double>(dc.y) * weight;
-                mean.z += static_cast<double>(dc.z) * weight;
-            }
-
-            const float3 diffuse = lighting::unpackRGB9E5(sources[kDiffuse].m_diffuse);
-            const float3 emission = lighting::unpackRGB9E5(sources[kDiffuse].m_emission);
-            const float3 thermal_value = thermal.sample(300.0);
-            return float3{
-                emission.x + thermal_value.x + diffuse.x * static_cast<float>(mean.x) * y0,
-                emission.y + thermal_value.y + diffuse.y * static_cast<float>(mean.y) * y0,
-                emission.z + thermal_value.z + diffuse.z * static_cast<float>(mean.z) * y0};
-        };
-
-        for (const std::array<u32, 2u> cell:
-            {std::array<u32, 2u>{10u, 10u}, std::array<u32, 2u>{500u, 400u}, std::array<u32, 2u>{1'023u, 1'023u}}) {
-            const float3 expected = expected_source(cell[0u], cell[1u]);
-            const float3 actual = lighting::unpackRGB9E5(words[cellIndex(cell[0u], cell[1u])]);
-            PPR_TEST_ASSERT(closeRGB9E5(actual, expected));
-        }
-
-        // Source preparation reads the pre-update field and never writes it.
-        // The supplied diagnostic field keeps its bytes; the owner's in-place
-        // field is written by fine reconstruction after the source dispatch.
-        const auto supplied = readWords(fixture, prior_ch.get(), 0u, 64u);
-        PPR_TEST_ASSERT(supplied[0u] != 0u);
-        PPR_TEST_ASSERT(pass.fineCHForTest() != nullptr);
-
-        _.log(std::format("WORLD_LIGHTING_CASCADE source_feedback emission+thermal+diffuse*previous_mean=y0_scale"));
+        runFrame(fixture, pass, inputs.inputs(), 1u, 0, 2u);
+        PPR_TEST_ASSERT(readWords(fixture, pass.sourceCellsForTest(), source_offset, sizeof(u32)) == cold);
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
@@ -2069,8 +1995,10 @@ namespace pP::tests::detail::WorldLightingCascade {
                 std::filesystem::current_path() / "shaders" / "world_lighting_cascade.slang", "g_resolved_cells") ==
             4u);
         PPR_TEST_ASSERT(
-            stride_of(std::filesystem::current_path() / "shaders" / "world_lighting_source.slang", "g_prior_ch") ==
+            stride_of(std::filesystem::current_path() / "shaders" / "world_lighting_cascade.slang", "g_fine_ch") ==
             32u);
+        PPR_TEST_ASSERT(
+            stride_of(std::filesystem::current_path() / "shaders" / "world_lighting_source.slang", "g_prior_ch") == 0u);
         PPR_TEST_ASSERT(
             stride_of(
                 std::filesystem::current_path() / "shaders" / "world_lighting_source.slang", "g_source_materials") ==
@@ -2163,9 +2091,9 @@ namespace pP::tests {
                 detail::WorldLightingCascade::terminal_sky_closes_every_path_with_zero_transmittance,
                 detail::WorldLightingCascade::terminal_traces_the_actual_map_exit_beyond_the_finite_end,
                 detail::WorldLightingCascade::source_reports_emission_without_cold_start_feedback,
-                detail::WorldLightingCascade::source_metal_and_receive_only_cells_have_no_diffuse_feedback,
+                detail::WorldLightingCascade::source_metal_emits_and_receive_only_stays_empty,
                 detail::WorldLightingCascade::source_hot_opaque_cell_reports_thermal_emission,
-                detail::WorldLightingCascade::source_known_dc_field_adds_diffuse_previous_mean,
+                detail::WorldLightingCascade::intrinsic_source_is_independent_of_the_accepted_field,
                 detail::WorldLightingCascade::cascade_lower_levels_merge_four_parent_sectors_with_spatial_weights,
                 detail::WorldLightingCascade::cascade_retains_unselected_intervals_and_orders_source_before_tracing,
                 detail::WorldLightingCascade::reflected_cascade_bindings_match_the_cpu_shapes,

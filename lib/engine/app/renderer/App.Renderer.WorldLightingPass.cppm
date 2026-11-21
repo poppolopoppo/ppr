@@ -124,7 +124,7 @@ export namespace pP {
         static constexpr u32 kTransportEntryCount{2u};
 
         // Coarse cascade transport: one persistent 40 MiB interval store, one
-        // 4 MiB RGB9E5 source cache and the single in-place 8 MiB fine CH field.
+        // 4 MiB RGB9E5 source cache and two 8 MiB fine CH fields.
         static constexpr u32 kCascadeLevels{lighting::kCascadeLevels};
         static constexpr u32 kCascadeRecordCount{lighting::kCascadeRecordCount};
         static constexpr u64 kCascadeBufferBytes{lighting::kCascadeBufferBytes};
@@ -167,7 +167,7 @@ export namespace pP {
         // Retains the exact input owners for this attempt, allocates the
         // world's resolved cells, and encodes clearWinners, reduceKeys,
         // reduceRows, resolveCells, the full-domain acceleration rebuild, the
-        // cached source, the scheduled L5-L1 cascade transport and the in-place
+        // intrinsic source, the scheduled L5-L1 cascade transport and then the
         // fine CH reconstruction in that order. Ring exhaustion is ordinary
         // non-admission: no pending status slot is overwritten. A second prepare
         // before the armed attempt is submitted or discarded is rejected
@@ -238,7 +238,7 @@ export namespace pP {
         // Normal availability query for production branching. True once the
         // world's resolved-cell/CH storage exists.
         [[nodiscard]] bool hasPublishedCells() const noexcept {
-            return m_resources and m_resources->m_resolved and m_resources->m_fine_ch;
+            return m_resources and m_resources->m_resolved and acceptedFineCH_() != nullptr;
         }
 
         // True when this attempt's fine CH reconstruction is armed for readers
@@ -247,7 +247,7 @@ export namespace pP {
         // publication keeps the last accepted field scorable.
         [[nodiscard]] bool currentFineCHAvailable() const noexcept {
             return m_resources and
-                   m_resources->m_fine_ch and
+                   publishedFineCH_() != nullptr and
                    (m_resources->m_held or
                        (m_resources->m_armed and m_resources->m_status[m_resources->m_attempt_slot].m_pending));
         }
@@ -332,7 +332,7 @@ export namespace pP {
         [[nodiscard]] bool statusSlotPendingForTest(u32 slot) const noexcept;
         [[nodiscard]] bool statusSlotSubmittedForTest(u32 slot) const noexcept;
         // Persistent coarse cascades (5x1,048,576 uint2), the RGB9E5 source
-        // cache and the single in-place fine CH field.
+        // cache and the accepted fine CH field.
         [[nodiscard]] rhi::IBuffer *cascadeIntervalsForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *sourceCellsForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *fineCHForTest() const noexcept;
@@ -403,18 +403,17 @@ export namespace pP {
                 m_cascade_roots{};
             std::array<ProjectionProgram, kFineEntryCount> m_fine_programs{};
             std::array<std::array<rhi::ComPtr<rhi::IShaderObject>, kStatusRingSize>, kFineEntryCount> m_fine_roots{};
-            // Retained inspection program and one binding root per status slot:
-            // a slot is reused only after its submission and C-stage readers
-            // completed, so its root is never rewritten while in flight.
+            // Slang-RHI snapshots these CPU roots into Vulkan/D3D12 command
+            // binding data at draw. The acceleration allocation, not the CPU
+            // root, needs its own GPU reader fence.
             InspectionProgram m_inspection{};
             std::array<rhi::ComPtr<rhi::IShaderObject>, kStatusRingSize> m_inspection_roots{};
-            // One ordered in-place 40 MiB interval store, one 4 MiB source cache
-            // and the single in-place 8 MiB fine CH field. They are created once
-            // per world and never reallocated per frame; there is no history
-            // copy or ping-pong field.
+            // The persistent interval store and intrinsic source cache update in place.
             rhi::ComPtr<rhi::IBuffer> m_cascades{};
             rhi::ComPtr<rhi::IBuffer> m_source{};
-            rhi::ComPtr<rhi::IBuffer> m_fine_ch{};
+            // Transport and EMA read the accepted field, while Fine writes the
+            // other field. The roles rotate only on accepted submission.
+            std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_fine_ch{};
             // Immutable binding owners that must outlive a consumed attempt
             // ticket: the derived source palette and the device thermal table.
             rhi::ComPtr<rhi::IBuffer> m_bound_source_materials{};
@@ -432,6 +431,8 @@ export namespace pP {
             i32 m_last_sky_hour{-1};
             u32 m_status_cursor{};
             u32 m_attempt_slot{};
+            u32 m_fine_read{};
+            u32 m_held_slot{kStatusRingSize};
             bool m_armed{};
             // This submission serves the last accepted attempt instead of running
             // a new one (a held particle publication). Cleared by the next
@@ -443,6 +444,10 @@ export namespace pP {
             rhi::ComPtr<rhi::ITexture> m_held_jump{};
             rhi::ComPtr<rhi::IBuffer> m_held_visible_materials{};
         };
+
+        [[nodiscard]] rhi::IBuffer *acceptedFineCH_() const noexcept;
+        [[nodiscard]] rhi::IBuffer *candidateFineCH_() const noexcept;
+        [[nodiscard]] rhi::IBuffer *publishedFineCH_() const noexcept;
 
         [[nodiscard]] std::error_code ensureResources_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureTransportResources_(rhi::IDevice &device);

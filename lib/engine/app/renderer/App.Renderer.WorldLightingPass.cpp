@@ -569,9 +569,8 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
         }
 
-        // Fine reconstruction runs after every source-preparation CH read and
-        // before scene readers. It reads only its own prior record and writes
-        // that record in place.
+        // Fine reads the same accepted prior as the cascades and writes a
+        // separate candidate before this submission's scene readers.
         if (auto encoding = encodeFine_(context); encoding) {
             discardUnsubmitted();
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
@@ -615,7 +614,8 @@ namespace pP {
                 continue;
             }
 
-            if (not slotFenceComplete(completed, attempt.m_submission)) {
+            if (not slotFenceComplete(completed, attempt.m_submission) or
+                not slotFenceComplete(completed, attempt.m_read_submission)) {
                 continue;
             }
 
@@ -637,9 +637,9 @@ namespace pP {
     }
 
     void WorldLightingPass::clearAttempt_(ProjectionStatusSlot &slot) noexcept {
+        // The reader fence belongs to the allocation, not the numeric ticket.
         slot.m_inputs = {};
         slot.m_submission = kFenceValueNone;
-        slot.m_read_submission = kFenceValueNone;
         slot.m_active_elapsed = {};
         slot.m_world_generation = 0u;
         slot.m_accepted_frame = 0u;
@@ -648,7 +648,16 @@ namespace pP {
     }
 
     void WorldLightingPass::notifySubmitted(const FenceCompletionValue value) noexcept {
-        if (not m_resources or not m_resources->m_armed) {
+        if (not m_resources) {
+            return;
+        }
+
+        if (not m_resources->m_armed) {
+            if (m_resources->m_held) {
+                auto &held = m_resources->m_status[m_resources->m_held_slot];
+                held.m_read_submission = std::max(held.m_read_submission, value);
+            }
+
             return;
         }
 
@@ -663,11 +672,13 @@ namespace pP {
         m_resources->m_accepted_active_elapsed = attempt.m_active_elapsed;
         m_resources->m_armed = false;
         m_resources->m_held = false;
+        m_resources->m_fine_read ^= 1u;
 
         // Retain the overlay inputs of the accepted attempt: collection clears the
         // slot, but a held publication must keep the inspection overlay decodable
         // from the last accepted attempt. Both are strong references to existing
         // world resources, never a new buffer.
+        m_resources->m_held_slot = m_resources->m_attempt_slot;
         m_resources->m_held_jump = attempt.m_jump;
         m_resources->m_held_visible_materials = attempt.m_inputs.m_visible_materials;
     }
@@ -693,6 +704,14 @@ namespace pP {
         }
 
         m_resources->m_inspection.m_last_use = std::max(m_resources->m_inspection.m_last_use, value);
+
+        if (m_resources->m_held) {
+            // A rejected prepare can move the attempt index without replacing
+            // the held acceleration allocation that the draw actually reads.
+            auto &held = m_resources->m_status[m_resources->m_held_slot];
+            held.m_read_submission = std::max(held.m_read_submission, value);
+            return;
+        }
 
         // Only the attempt this C-stage overlay actually decoded is extended.
         // Extending every earlier pending attempt would chain their reader
@@ -786,8 +805,9 @@ namespace pP {
     // ------------------------------------------------------------------
 
     std::error_code WorldLightingPass::bind(rhi::ShaderCursor &cursor) const {
+        auto *const field = publishedFineCH_();
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, m_resources and m_resources->m_resolved and m_resources->m_fine_ch
+            WorldLighting, m_resources and m_resources->m_resolved and field != nullptr
                                ? std::error_code{}
                                : std::make_error_code(std::errc::not_connected));
 
@@ -801,8 +821,7 @@ namespace pP {
             WorldLighting, cursor["g_resolved_cells"].setBinding(
                                rhi::Binding(resources.m_resolved, projectionRange(resources.m_resolved))));
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting,
-            cursor["g_fine_ch"].setBinding(rhi::Binding(resources.m_fine_ch, projectionRange(resources.m_fine_ch))));
+            WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting,
             cursor["g_source_materials"].setBinding(
@@ -830,10 +849,9 @@ namespace pP {
             WorldLighting,
             currentFineCHAvailable() ? std::error_code{} : std::make_error_code(std::errc::not_connected));
 
-        const auto &resources = *m_resources;
+        auto *const field = publishedFineCH_();
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting,
-            cursor["g_fine_ch"].setBinding(rhi::Binding(resources.m_fine_ch, projectionRange(resources.m_fine_ch))));
+            WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
         return {};
     }
 
@@ -910,7 +928,7 @@ namespace pP {
     bool WorldLightingPass::inspectionAvailable() const noexcept {
         if (not m_resources or
             not m_resources->m_resolved or
-            not m_resources->m_fine_ch or
+            acceptedFineCH_() == nullptr or
             not m_resources->m_source or
             not m_resources->m_cascades or
             not m_resources->m_inspection.m_program) {
@@ -1002,7 +1020,7 @@ namespace pP {
         rhi::ITexture *const jump = resources.m_held ? resources.m_held_jump.get() : attempt.m_jump.get();
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_resolved_cells", resources.m_resolved));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_visuals", visuals));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_fine_ch", resources.m_fine_ch));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_fine_ch", acceptedFineCH_()));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_source", resources.m_source));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cascades", resources.m_cascades));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, cursor["g_jump"].setBinding(rhi::Binding(jump)));
@@ -1051,7 +1069,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, m_resources and
                                    m_resources->m_resolved and
-                                   m_resources->m_fine_ch and
+                                   acceptedFineCH_() != nullptr and
                                    m_resources->m_source and
                                    m_resources->m_cascades and
                                    m_resources->m_inspection.m_program
@@ -1155,7 +1173,19 @@ namespace pP {
     }
 
     rhi::IBuffer *WorldLightingPass::fineCHForTest() const noexcept {
-        return m_resources ? m_resources->m_fine_ch.get() : nullptr;
+        return acceptedFineCH_();
+    }
+
+    rhi::IBuffer *WorldLightingPass::acceptedFineCH_() const noexcept {
+        return m_resources ? m_resources->m_fine_ch[m_resources->m_fine_read].get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::candidateFineCH_() const noexcept {
+        return m_resources ? m_resources->m_fine_ch[m_resources->m_fine_read ^ 1u].get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::publishedFineCH_() const noexcept {
+        return m_resources and m_resources->m_armed ? candidateFineCH_() : acceptedFineCH_();
     }
 
     u64 WorldLightingPass::acceptedFrameForTest() const noexcept {

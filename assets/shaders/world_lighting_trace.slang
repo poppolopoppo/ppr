@@ -14,8 +14,8 @@ static const float kTraceFar = 3.402823466e+38;
 StructuredBuffer<uint> g_resolved_cells;
 StructuredBuffer<TerrainVisual> g_visuals;
 [format("r8ui")] Texture2D<uint> g_jump;
-// One RGB9E5 outgoing-radiance word per native cell. Source preparation owns
-// the producer; tracing only decodes the cache.
+// One RGB9E5 intrinsic-radiance word per native cell. The hit gather adds
+// reflection separately; the geometric tracer only decodes this cache.
 StructuredBuffer<uint> g_cell_source;
 
 // One traced segment's decoded interval and the hit native cell (0xFFFFFFFF on
@@ -25,6 +25,9 @@ StructuredBuffer<uint> g_cell_source;
 struct SegmentHit {
     Interval m_interval;
     uint m_cell;
+    float2 m_entry;
+    // Outward cardinal normal; zero for a miss, interior start or own block.
+    float2 m_normal;
 };
 
 // ------------------------------------------------------------------
@@ -40,6 +43,8 @@ SegmentHit traceFailure(uint invocation, uint status_record) {
     failure.m_interval.m_radiance = float3(0.0, 0.0, 0.0);
     failure.m_interval.m_transmittance = 0.0;
     failure.m_cell = 0xffffffffu;
+    failure.m_entry = float2(0.0);
+    failure.m_normal = float2(0.0);
     return failure;
 }
 
@@ -48,6 +53,8 @@ SegmentHit traceClear() {
     clear.m_interval.m_radiance = float3(0.0, 0.0, 0.0);
     clear.m_interval.m_transmittance = 1.0;
     clear.m_cell = 0xffffffffu;
+    clear.m_entry = float2(0.0);
+    clear.m_normal = float2(0.0);
     return clear;
 }
 
@@ -104,6 +111,36 @@ int traceAdvanceAxis(float start, float delta, int cell, float next) {
 bool traceInOwnBlock(int2 cell, int2 own_block_min, int2 own_block_max) {
     return cell.x >= own_block_min.x && cell.x <= own_block_max.x && cell.y >= own_block_min.y &&
            cell.y <= own_block_max.y;
+}
+
+float2 traceAxisNormal(int axis, float2 delta) {
+    if (axis == 0) return float2(delta.x > 0.0 ? -1.0 : 1.0, 0.0);
+    if (axis == 1) return float2(0.0, delta.y > 0.0 ? -1.0 : 1.0);
+    return float2(0.0);
+}
+
+float2 traceNativeEntryNormal(float2 start, float2 delta, int2 cell, float entry_parameter) {
+    float face_x = float(cell.x + (delta.x < 0.0 ? 1 : 0));
+    float face_y = float(cell.y + (delta.y < 0.0 ? 1 : 0));
+
+    // An interior start has no incident face. A parallel component never
+    // enters through its boundary.
+    if (entry_parameter == 0.0) {
+        bool on_x = delta.x != 0.0 && start.x == face_x;
+        bool on_y = delta.y != 0.0 && start.y == face_y;
+        if (!on_x && !on_y) return float2(0.0);
+        if (!on_y) return traceAxisNormal(0, delta);
+        if (!on_x) return traceAxisNormal(1, delta);
+    } else {
+        // An aligned jump can exit through X exactly as the ray enters a
+        // native row through Y. Compare the hit cell's native face times.
+        float tx = delta.x == 0.0 ? -kTraceFar : (face_x - start.x) / delta.x;
+        float ty = delta.y == 0.0 ? -kTraceFar : (face_y - start.y) / delta.y;
+        if (tx > ty) return traceAxisNormal(0, delta);
+        if (ty > tx) return traceAxisNormal(1, delta);
+    }
+
+    return traceAxisNormal(abs(delta.x) >= abs(delta.y) ? 0 : 1, delta);
 }
 
 // ------------------------------------------------------------------
@@ -178,6 +215,8 @@ SegmentHit traceSegmentDetailed(
                 occluder.m_interval.m_radiance = float3(0.0, 0.0, 0.0);
                 occluder.m_interval.m_transmittance = 0.0;
                 occluder.m_cell = cell_index;
+                occluder.m_entry = float2(0.0);
+                occluder.m_normal = float2(0.0);
                 return occluder;
             }
 
@@ -187,6 +226,8 @@ SegmentHit traceSegmentDetailed(
             hit.m_interval.m_radiance = unpackRGB9E5(g_cell_source[cell_index]);
             hit.m_interval.m_transmittance = 0.0;
             hit.m_cell = cell_index;
+            hit.m_entry = start + previous * delta;
+            hit.m_normal = traceNativeEntryNormal(start, delta, cell, previous);
             return hit;
         }
 

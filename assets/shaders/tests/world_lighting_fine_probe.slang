@@ -154,3 +154,32 @@ void probeAngularMean(uint3 id : SV_DispatchThreadID) {
     float4 position = g_mean_positions[id.x];
     g_mean_results[id.x] = float4(angularMean(position.xy), 0.0);
 }
+
+// ------------------------------------------------------------------
+// production entry and incident-side gather
+// ------------------------------------------------------------------
+
+ConstantBuffer<CHProbeFrame> g_hit_probe;
+StructuredBuffer<float4> g_hit_segments;
+RWStructuredBuffer<uint> g_hit_results;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void probeHitGather(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= g_hit_probe.m_count) return;
+
+    const uint stage = 7u;
+    float4 ray = g_hit_segments[id.x];
+    SegmentHit hit = traceSegmentDetailed(ray.xy, ray.zw, id.x, stage);
+    float3 rgb = traceGatheredRadiance(hit, id.x, stage);
+    uint base = id.x * 9u;
+    g_hit_results[base + 0u] = hit.m_cell;
+    g_hit_results[base + 1u] = asuint(hit.m_interval.m_transmittance);
+    g_hit_results[base + 2u] = asuint(hit.m_normal.x);
+    g_hit_results[base + 3u] = asuint(hit.m_normal.y);
+    g_hit_results[base + 4u] = asuint(hit.m_entry.x);
+    g_hit_results[base + 5u] = asuint(hit.m_entry.y);
+    g_hit_results[base + 6u] = asuint(rgb.x);
+    g_hit_results[base + 7u] = asuint(rgb.y);
+    g_hit_results[base + 8u] = asuint(rgb.z);
+}

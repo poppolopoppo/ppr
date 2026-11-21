@@ -231,6 +231,12 @@ float3 unpackSourceDiffuse(SourceMaterial material) {
     return unpackRGB9E5(material.m_diffuse);
 }
 
+// A terrain-owned cell or unavailable particle fill keeps full strength.
+// Otherwise projection stores the cell volume in Q16, saturated here at one.
+float sourceFillFactor(uint winner, uint fill) {
+    return winner == 0xffffffffu || fill == 0u ? 1.0 : min(1.0, float(fill) / 65536.0);
+}
+
 // Resolved cell: material ID in bits 0-15, IEEE binary16 Kelvin in 16-31.
 // Material ID zero is the empty cell.
 uint unpackCellMaterial(uint cell) {

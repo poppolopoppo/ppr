@@ -269,9 +269,6 @@ export namespace pP::lighting {
     // buffers. m_terrain is the full-domain packed cell grid, m_visible_materials
     // is the admitted GridTerrainVisual palette, m_source_materials is the
     // eight-byte derived source palette and m_thermal_lut is the shared table.
-    // m_prior_ch optionally supplies a known DC field for diagnostics; production
-    // leaves it empty and source preparation reads the owner's single in-place
-    // fine CH field before fine reconstruction overwrites it.
     struct WorldLightingInputs {
         pP::GridParticleGpuView m_particles{};
         pP::GridParticlePresentationIdentity m_identity{};
@@ -279,7 +276,6 @@ export namespace pP::lighting {
         rhi::ComPtr<rhi::IBuffer> m_visible_materials{};
         rhi::ComPtr<rhi::IBuffer> m_source_materials{};
         rhi::ComPtr<rhi::IBuffer> m_thermal_lut{};
-        rhi::ComPtr<rhi::IBuffer> m_prior_ch{};
         u32 m_material_count{};
     };
 }

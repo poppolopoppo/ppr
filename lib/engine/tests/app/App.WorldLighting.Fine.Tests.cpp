@@ -247,7 +247,6 @@ namespace pP::tests::detail::WorldLightingFine {
         rhi::ComPtr<rhi::IBuffer> m_terrain{};
         rhi::ComPtr<rhi::IBuffer> m_thermal{};
         rhi::ComPtr<rhi::IBuffer> m_sources{};
-        rhi::ComPtr<rhi::IBuffer> m_prior_ch{};
 
         void uploadCommon(Fixture &fixture) {
             m_palette = makeShaderBuffer(
@@ -265,27 +264,12 @@ namespace pP::tests::detail::WorldLightingFine {
                 fixture.device(), sizeof(sources), sizeof(lighting::SourceMaterial), sources.data());
         }
 
-        // A supplied uniform DC field, used only by the interior-tap filter test.
-        void setUniformPriorCH(Fixture &fixture, const float3 value) {
-            const auto word = lighting::packRGB9E5(value);
-            PPR_TEST_ASSERT(word.has_value());
-            std::vector<lighting::PackedCH> records(lighting::kFineCHRecordCount);
-            for (auto &record: records) {
-                record.m_words.fill(0u);
-                record.m_words[0u] = *word;
-            }
-
-            m_prior_ch = makeShaderBuffer(
-                fixture.device(), lighting::kFineCHBytes, sizeof(lighting::PackedCH), records.data());
-        }
-
         [[nodiscard]] lighting::WorldLightingInputs inputs() const {
             lighting::WorldLightingInputs result{};
             result.m_terrain = m_terrain;
             result.m_visible_materials = m_palette;
             result.m_source_materials = m_sources;
             result.m_thermal_lut = m_thermal;
-            result.m_prior_ch = m_prior_ch;
             result.m_material_count = kMaterialCount;
             return result;
         }
@@ -1171,9 +1155,7 @@ namespace pP::tests::detail::WorldLightingFine {
     // field priming
     // ------------------------------------------------------------------
 
-    // Copies one packed record into the owner's in-place field before an
-    // attempt. Used to prove every byte is rewritten and that an invocation
-    // reads only its own prior record.
+    // Primes one record in the accepted storage before the next attempt.
     void primeFineRecord(
         Fixture &fixture, WorldLightingPass &pass, const u32 x, const u32 y, const lighting::PackedCH &record) {
         PPR_TEST_ASSERT(pass.fineCHForTest() != nullptr);
@@ -2765,7 +2747,7 @@ namespace pP::tests::detail::WorldLightingFine {
                 retained_directions));
     };
 
-    PPR_UNIT_TEST (fine_writes_all_bytes_and_reads_only_its_own_prior) {
+    PPR_UNIT_TEST (fine_rotates_only_accepted_fields_and_preserves_the_prior) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
@@ -2792,15 +2774,20 @@ namespace pP::tests::detail::WorldLightingFine {
         // Allocate the field with a definitely-unsubmitted attempt; the buffer
         // remains zero until a submitted frame executes.
         dropAttempt(fixture, pass, inputs.inputs(), 0u, 0.0, -1);
+        auto *const field_a = pass.fineCHForTest();
 
-        // Poison the target record with a non-zero AC pattern. The first fine
-        // field bypasses the blend, so every byte must be overwritten by the
-        // cold-start reconstruction.
+        // Poison the accepted input. The cold attempt must ignore that prior,
+        // publish the other field, and leave the input untouched.
         lighting::PackedCH poison{};
         poison.m_words.fill(0x7f7f7f7fu);
         primeFineRecord(fixture, pass, 210u, 310u, poison);
 
         runFrame(fixture, pass, inputs.inputs(), 0u, 0.0, -1, 1u);
+        auto *const field_b = pass.fineCHForTest();
+        PPR_TEST_ASSERT(field_b != field_a);
+        constexpr u64 kTargetOffset = (310u * kFineEdge + 210u) * sizeof(lighting::PackedCH);
+        const auto untouched = readWords(fixture, field_a, kTargetOffset, sizeof(lighting::PackedCH));
+        PPR_TEST_ASSERT(std::ranges::equal(untouched, poison.m_words));
 
         const auto first = readFineRecord(fixture, pass, 210u, 310u);
         PPR_TEST_ASSERT(first.m_words[0u] != poison.m_words[0u]);
@@ -2819,7 +2806,14 @@ namespace pP::tests::detail::WorldLightingFine {
 
         const double dt = 0.5;
         inputs.setSources(fixture, uniformSources(e1));
+        dropAttempt(fixture, pass, inputs.inputs(), 1u, dt, -1);
+        PPR_TEST_ASSERT(pass.fineCHForTest() == field_b);
+        PPR_TEST_ASSERT(readFineRecord(fixture, pass, 210u, 310u).m_words == first.m_words);
+
         runFrame(fixture, pass, inputs.inputs(), 1u, dt, -1, 2u);
+        PPR_TEST_ASSERT(pass.fineCHForTest() == field_a);
+        const auto old = readWords(fixture, field_b, kTargetOffset, sizeof(lighting::PackedCH));
+        PPR_TEST_ASSERT(std::ranges::equal(old, first.m_words));
 
         const float alpha = lighting::fineAccumulationWeight(dt);
         const float3 expected_target = e0 + (e1 - e0) * alpha;
@@ -2831,69 +2825,16 @@ namespace pP::tests::detail::WorldLightingFine {
         const float3 expected_neighbour = neighbour_prior + (e1 - neighbour_prior) * alpha;
         PPR_TEST_ASSERT(closeRGB9E5(fineAngularMean(readFineRecord(fixture, pass, 211u, 310u)), expected_neighbour));
 
-        // One in-place allocation, never replaced per frame.
-        PPR_TEST_ASSERT(pass.fineCHForTest() != nullptr);
-        PPR_TEST_ASSERT(pass.fineCHForTest()->getDesc().size == lighting::kFineCHBytes);
-        rhi::IBuffer *const stable = pass.fineCHForTest();
         runFrame(fixture, pass, inputs.inputs(), 2u, dt + 0.1, -1, 3u);
-        PPR_TEST_ASSERT(pass.fineCHForTest() == stable);
+        PPR_TEST_ASSERT(pass.fineCHForTest() == field_b);
 
-        _.log(std::format("WORLD_LIGHTING_FINE in_place all_32_bytes=true own_prior_only=true single_allocation=true"));
         PPR_TEST_ASSERT(not pass.shutdown());
-    };
-
-    PPR_UNIT_TEST (source_reads_precede_fine_writes_across_successive_frames) {
-        Fixture fixture;
-        PPR_DEFER {
-            fixture.shutdown();
-        };
-        fixture.initialize(_);
-
-        const auto visuals = makePalette();
-        CategoricalMap map;
-        map.fill(kDiffuse);
-        // A 4x4 vacuum pocket opens the probe's own block; the solid cell read
-        // below keeps only the pocket-side taps, so its incident mean is the
-        // uniform emitter field and not the solid's own bounce.
-        map.clearRect(512u, 512u, 515u, 515u);
-        const float3 emission = rgb(0.5f, 0.5f, 0.5f);
-        FineInputs inputs{visuals, map};
-        inputs.uploadCommon(fixture);
-
-        const auto diffuse_sources = [&] {
-            std::array<lighting::SourceMaterial, kMaterialCount> sources{};
-            const auto record = lighting::makeSourceMaterial(
-                emission, 1.0, rgb(1.0f, 1.0f, 1.0f), rgb(1.0f, 1.0f, 1.0f), 0.0);
-            PPR_TEST_ASSERT(record.has_value());
-            for (auto &source: sources) {
-                source = *record;
-            }
-
-            return sources;
-        }();
-
-        inputs.setSources(fixture, diffuse_sources);
-        WorldLightingPass pass;
         PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        dropAttempt(fixture, pass, inputs.inputs(), 0u, 0.0, -1);
+        const auto reset = readFineRecord(fixture, pass, 210u, 310u);
+        PPR_TEST_ASSERT(std::ranges::all_of(reset.m_words, [](const u32 word) { return word == 0u; }));
 
-        runFrame(fixture, pass, inputs.inputs(), 0u, 0.0, -1, 1u);
-        const auto cold_source = lighting::unpackRGB9E5(
-            readWords(fixture, pass.sourceCellsForTest(), cellIndex(516u, 513u) * 4u, 4u)[0u]);
-        PPR_TEST_ASSERT(closeRGB9E5(cold_source, emission));
-
-        const float3 field_mean = fineAngularMean(readFineRecord(fixture, pass, 256u, 256u));
-        PPR_TEST_ASSERT(closeRGB9E5(field_mean, emission));
-
-        // Frame 1's source must read the frame-0 field, not the field that this
-        // submission is about to write. With unit diffuse the expected source is
-        // emission + emission = 2*emission; reading the new field would give 3x.
-        runFrame(fixture, pass, inputs.inputs(), 1u, 0.25, -1, 2u);
-        const auto warm_source = lighting::unpackRGB9E5(
-            readWords(fixture, pass.sourceCellsForTest(), cellIndex(516u, 513u) * 4u, 4u)[0u]);
-        PPR_TEST_ASSERT(closeRGB9E5(warm_source, emission * 2.0f));
-        PPR_TEST_ASSERT(not closeRGB9E5(warm_source, emission * 3.0f));
-
-        _.log(std::format("WORLD_LIGHTING_FINE barriers source_pre_update=true fine_then_next_source=true"));
+        _.log("WORLD_LIGHTING_FINE accepted ping_pong preserves prior bytes");
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
@@ -3056,7 +2997,7 @@ namespace pP::tests::detail::WorldLightingFine {
 
         const auto visuals = makePalette();
         const float3 emitter = rgb(1.0f, 1.0f, 1.0f);
-        const float3 red_tint = rgb(0.7f, 0.05f, 0.05f);
+        const float3 red_tint = rgb(0.7f, 0.0f, 0.0f);
 
         CategoricalMap map = twoRoomWallMap();
         FineInputs inputs{visuals, map};
@@ -3066,63 +3007,180 @@ namespace pP::tests::detail::WorldLightingFine {
             rgb(0.0f, 0.0f, 0.0f), 0.0, rgb(1.0f, 1.0f, 1.0f), rgb(1.0f, 1.0f, 1.0f), 1.0);
         PPR_TEST_ASSERT(black_source.has_value());
         sources[kBlue] = *black_source;
-        inputs.setSources(fixture, sources);
-        const float3 diffuse = lighting::unpackRGB9E5(sources[kDiffuse].m_diffuse);
 
         WorldLightingPass pass;
-        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        const auto run_wall = [&](const std::array<lighting::SourceMaterial, kMaterialCount> &materials) {
+            inputs.setSources(fixture, materials);
+            PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
 
-        // Frame 0 writes the incident field; frame 1's source reads it.
-        runFrame(fixture, pass, inputs.inputs(), 0u, 0.0, -1, 1u);
-        const float3 left = fineAngularMean(readFineRecord(fixture, pass, 99u, 101u));
-        const float3 right = fineAngularMean(readFineRecord(fixture, pass, 100u, 101u));
+            std::array<lighting::PackedCH, 3u> lit{};
+            for (u32 frame = 0u; frame < lit.size(); ++frame) {
+                runFrame(fixture, pass, inputs.inputs(), frame, 0.5 * static_cast<double>(frame), -1, frame + 1u);
+                const auto dark = readFineRecord(fixture, pass, 100u, 99u);
+                PPR_TEST_ASSERT(std::ranges::all_of(dark.m_words, [](const u32 word) { return word == 0u; }));
+                lit[frame] = readFineRecord(fixture, pass, 100u, 101u);
+            }
 
-        // The shadow-side room probe is exactly black: no light crosses the
-        // two-cell wall.
-        const auto dark_probe = readFineRecord(fixture, pass, 100u, 99u);
-        for (const u32 word: dark_probe.m_words) {
-            PPR_TEST_ASSERT(word == 0u);
-        }
-
-        const auto sourceAt = [&](const u32 x, const u32 y) {
-            return lighting::unpackRGB9E5(
-                readWords(fixture, pass.sourceCellsForTest(), static_cast<u64>(cellIndex(x, y)) * 4u, 4u)[0u]);
+            PPR_TEST_ASSERT(not pass.shutdown());
+            return lit;
         };
 
-        runFrame(fixture, pass, inputs.inputs(), 1u, 0.5, -1, 2u);
+        // Leave emission, geometry, sky, and phase unchanged. Cold fields
+        // match; only the warm reflective run can gain bounced red light.
+        auto nonreflective = sources;
+        nonreflective[kDiffuse].m_diffuse = 0u;
+        const auto direct = run_wall(nonreflective);
+        const auto reflected = run_wall(sources);
+        const float3 cold = fineAngularMean(direct.front());
+        PPR_TEST_ASSERT(cold.x > 0.0f and cold.y > 0.0f and cold.z > 0.0f);
+        PPR_TEST_ASSERT(direct.front().m_words == reflected.front().m_words);
 
-        // The lit-side cell keeps only its two room-side taps: its source is
-        // exactly rho * the renormalised incident mean, with the interior wall
-        // tap dropped, and it stays red-dominant.
-        const float3 lit = sourceAt(200u, 201u);
-        const float3 incident = left * 0.25f + right * 0.75f;
-        PPR_TEST_ASSERT(closeRGB9E5(lit, diffuse * incident, 1.0e-2f));
-        PPR_TEST_ASSERT(lit.x > 0.0f);
-        PPR_TEST_ASSERT(lit.x > 10.0f * lit.y and lit.x > 10.0f * lit.z);
-        PPR_TEST_ASSERT(lit.x <= diffuse.x * emitter.x + 2.0e-3f);
+        const float3 direct_warm = fineAngularMean(direct.back());
+        const float3 reflected_warm = fineAngularMean(reflected.back());
+        PPR_TEST_ASSERT(reflected_warm.x > direct_warm.x + 0.004f);
+        _.log("WORLD_LIGHTING_FINE wall two_cell reflected_red=positive shadow=zero");
+    };
 
-        // The shadow-side cell stays exactly black, so the ratio is zero.
-        const float3 dark = sourceAt(200u, 200u);
-        PPR_TEST_ASSERT(dark.x == 0.0f and dark.y == 0.0f and dark.z == 0.0f);
-        PPR_TEST_ASSERT(dark.x < 0.05f * lit.x);
+    PPR_UNIT_TEST (opposite_face_gather_reads_only_incident_support) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
 
-        // A later accepted frame leaves the shadow side dark and the lit side
-        // still driven by the room, inside rho * L_room.
-        runFrame(fixture, pass, inputs.inputs(), 2u, 1.0, -1, 3u);
-        const float3 dark_warm = sourceAt(200u, 200u);
-        PPR_TEST_ASSERT(dark_warm.x == 0.0f and dark_warm.y == 0.0f and dark_warm.z == 0.0f);
-        const float3 lit_warm = sourceAt(200u, 201u);
-        PPR_TEST_ASSERT(lit_warm.x > 0.0f);
-        PPR_TEST_ASSERT(lit_warm.x <= diffuse.x * emitter.x + 2.0e-3f);
+        constexpr u32 kWallX = 512u;
+        constexpr u32 kWallY = 512u;
+        constexpr u32 kWallCell = kWallY * kEdge + kWallX;
+        constexpr u32 kCornerCell = 515u * kEdge + kWallX;
+        CategoricalMap map;
+        map.fillRect(kWallX, 0u, kWallX, kEdge - 1u, kDiffuse);
+        const auto visuals = makePalette();
+        FineInputs inputs{visuals, map};
+        inputs.uploadCommon(fixture);
 
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_FINE wall two_cell lit=({}, {}, {}) dark=({}, {}, {}) ratio=zero", lit.x, lit.y, lit.z,
-                dark.x, dark.y, dark.z));
+        std::array<lighting::SourceMaterial, kMaterialCount> reflective{};
+        reflective[kDiffuse].m_diffuse = *lighting::packRGB9E5(rgb(0.5f, 0.5f, 0.5f));
+        inputs.setSources(fixture, reflective);
+        WorldLightingPass pass;
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        runFrame(fixture, pass, inputs.inputs(), 0u, 0.0, -1, 1u);
+
+        // The third ray crosses X just before the adjacent Y boundary, even
+        // though its Y direction component is the larger of the two. The
+        // fourth leaves an empty jump block through X at an exact native
+        // corner, where the larger Y component must win the face tie.
+        const std::array rays{
+            float4{500.5f, 512.5f, 513.5f, 512.5f},
+            float4{525.5f, 512.5f, 511.5f, 512.5f},
+            float4{511.99993896484375f, 512.9998779296875f, 513.0f, 514.1f},
+            float4{511.5f, 513.5f, 512.5f, 516.5f},
+        };
+        auto &device = fixture.device();
+        auto segments = makeShaderBuffer(device, sizeof(rays), sizeof(float4), rays.data());
+        constexpr u32 kWordsPerRay = 9u;
+        auto results = makeStorageBuffer(device, rays.size() * kWordsPerRay * sizeof(u32), sizeof(u32));
+        std::array<NumericStatusRecord, kNumericStatusRecords> status{};
+        auto numeric = makeStorageBuffer(device, sizeof(status), sizeof(u32), status.data());
+        std::vector<u32> cell_words(kCells, 0u);
+        const auto fill = makeShaderBuffer(device, cell_words.size() * sizeof(u32), sizeof(u32), cell_words.data());
+        std::ranges::fill(cell_words, 0xffffffffu);
+        const auto winners = makeShaderBuffer(device, cell_words.size() * sizeof(u32), sizeof(u32), cell_words.data());
+
+        ProbeRunner probe = makeProbe(fixture, "probeHitGather");
+        const auto packed = [](const float dc, const float cosine) {
+            lighting::CH field{};
+            field.m_coefficients[0] = rgb(dc / static_cast<float>(kY0), 0.0f, 0.0f);
+            field.m_coefficients[1] = rgb(cosine, 0.0f, 0.0f);
+            const auto record = lighting::packCH(field);
+            PPR_TEST_ASSERT(record.has_value());
+            return *record;
+        };
+        const auto run = [&](const lighting::PackedCH &left, const lighting::PackedCH &right,
+                             const std::array<lighting::SourceMaterial, kMaterialCount> &materials, const u32 direct) {
+            std::vector<lighting::PackedCH> records(lighting::kFineCHRecordCount, right);
+            for (u32 y = 0u; y < kFineEdge; ++y) {
+                std::fill_n(records.begin() + y * kFineEdge, kFineEdge / 2u, left);
+            }
+
+            std::ranges::fill(cell_words, 0u);
+            cell_words[kWallCell] = direct;
+            cell_words[kCornerCell] = direct;
+            auto cell_source = makeShaderBuffer(
+                device, cell_words.size() * sizeof(u32), sizeof(u32), cell_words.data());
+            auto prior = makeShaderBuffer(device, lighting::kFineCHBytes, sizeof(lighting::PackedCH), records.data());
+            auto palette = makeShaderBuffer(
+                device, sizeof(materials), sizeof(lighting::SourceMaterial), materials.data());
+
+            rhi::ShaderCursor cursor{probe.m_root};
+            bindConstant(cursor, "g_hit_probe", std::array<u32, 4u>{static_cast<u32>(rays.size()), 0u, 0u, 0u});
+            bindBuffer(cursor, "g_hit_segments", segments);
+            bindBuffer(cursor, "g_hit_results", results);
+            bindBuffer(cursor, "g_fine_ch", prior);
+            bindBuffer(cursor, "g_resolved_cells", pass.resolvedCellsForTest());
+            bindBuffer(cursor, "g_cell_source", cell_source);
+            bindBuffer(cursor, "g_source_materials", palette);
+            bindBuffer(cursor, "g_numeric_status", numeric);
+            bindBuffer(cursor, "g_best_row", winners);
+            bindBuffer(cursor, "g_cell_fill", fill);
+            PPR_TEST_ASSERT(
+                not make_error_code(cursor["g_jump"].setBinding(rhi::Binding(pass.accelerationJumpForTest()))));
+
+            dispatchProbe(fixture, probe, 1u);
+            const auto diagnostics = readWords(fixture, numeric, 0u, sizeof(status));
+            for (u32 stage = 0u; stage < kNumericStatusRecords; ++stage) {
+                PPR_TEST_ASSERT(diagnostics[stage * kNumericStatusWords] == kNoNumericIndex);
+                PPR_TEST_ASSERT(diagnostics[stage * kNumericStatusWords + 1u] == kNoNumericIndex);
+            }
+
+            const auto words = readWords(fixture, results, 0u, rays.size() * kWordsPerRay * sizeof(u32));
+            constexpr std::array normal_x{-1.0f, 1.0f, -1.0f, 0.0f};
+            constexpr std::array normal_y{0.0f, 0.0f, 0.0f, -1.0f};
+            for (u32 ray = 0u; ray < rays.size(); ++ray) {
+                const u32 base = ray * kWordsPerRay;
+                PPR_TEST_ASSERT(words[base] == (ray == 3u ? kCornerCell : kWallCell));
+                PPR_TEST_ASSERT(words[base + 1u] == 0u);
+                PPR_TEST_ASSERT(std::bit_cast<float>(words[base + 2u]) == normal_x[ray]);
+                PPR_TEST_ASSERT(std::bit_cast<float>(words[base + 3u]) == normal_y[ray]);
+                PPR_TEST_ASSERT(std::bit_cast<float>(words[base + 4u]) == (ray == 1u ? 513.0f : 512.0f));
+            }
+
+            const float near_y = std::bit_cast<float>(words[2u * kWordsPerRay + 5u]);
+            PPR_TEST_ASSERT(near_y > 512.9999f and near_y < 513.0f);
+            PPR_TEST_ASSERT(std::bit_cast<float>(words[3u * kWordsPerRay + 5u]) == 515.0f);
+            return words;
+        };
+        const auto red = [](const std::vector<u32> &words, const u32 ray) {
+            return std::bit_cast<float>(words[ray * kWordsPerRay + 6u]);
+        };
+
+        const auto light = packed(4.0f, 0.0f);
+        const auto black = packed(0.0f, 0.0f);
+        const auto left = run(light, black, reflective, 0u);
+        const auto right = run(black, light, reflective, 0u);
+        PPR_TEST_ASSERT(std::abs(red(left, 0u) - 2.0f) < 0.01f and red(left, 1u) == 0.0f);
+        PPR_TEST_ASSERT(red(right, 0u) == 0.0f and std::abs(red(right, 1u) - 2.0f) < 0.01f);
+
+        const auto signed_field = packed(2.0f, std::sqrt(std::numbers::pi_v<float>));
+        const auto directional = run(signed_field, signed_field, reflective, 0u);
+        constexpr float kMoment = std::numbers::pi_v<float> / 8.0f;
+        PPR_TEST_ASSERT(std::abs(red(directional, 0u) - (1.0f - kMoment)) < 0.01f);
+        PPR_TEST_ASSERT(std::abs(red(directional, 1u) - (1.0f + kMoment)) < 0.01f);
+        PPR_TEST_ASSERT(std::abs(red(directional, 2u) - (1.0f - kMoment)) < 0.01f);
+
+        const std::array<lighting::SourceMaterial, kMaterialCount> black_palette{};
+        const auto direct = run(light, light, black_palette, *lighting::packRGB9E5(rgb(1.0f, 2.0f, 4.0f)));
+        const auto off = run(light, light, black_palette, 0u);
+        for (u32 ray = 0u; ray < rays.size(); ++ray) {
+            const u32 base = ray * kWordsPerRay;
+            PPR_TEST_ASSERT(red(direct, ray) == 1.0f and red(off, ray) == 0.0f);
+            PPR_TEST_ASSERT(std::bit_cast<float>(direct[base + 7u]) == 2.0f);
+            PPR_TEST_ASSERT(std::bit_cast<float>(direct[base + 8u]) == 4.0f);
+        }
+
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
-    PPR_UNIT_TEST (one_cell_wall_is_intentionally_thin_and_bounded) {
+    PPR_UNIT_TEST (single_cell_wall_keeps_the_sealed_side_dark_when_warm) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
@@ -3133,13 +3191,8 @@ namespace pP::tests::detail::WorldLightingFine {
         const float3 lit = rgb(2.0f, 2.0f, 0.0f);
         const float3 red_tint = rgb(0.7f, 0.05f, 0.05f);
 
-        // A single reflective wall row cannot be one-sided with the corner
-        // lattice: the wall cell keeps all four source taps, because each face
-        // probe's block holds one wall row plus one room row rather than an
-        // entirely occupied block. The wall therefore carries a bounded
-        // cross-side residual through its own source. The shadow room is sealed
-        // and has no emitter, so whatever its face receives is the wall's own
-        // reflected light, never a ray that crossed the wall.
+        // A reflective wall separates a lit room from a sealed black chamber.
+        // A single shared source word would let the visible wall emit on both sides.
         CategoricalMap map;
         map.fillRect(0u, 200u, 1023u, 200u, kDiffuse);
         map.fillRect(190u, 203u, 210u, 204u, kMetal);
@@ -3160,7 +3213,6 @@ namespace pP::tests::detail::WorldLightingFine {
 
         sources[kMetal] = *emissive;
         sources[kDiffuse] = *wall_record;
-        const float3 diffuse = lighting::unpackRGB9E5(sources[kDiffuse].m_diffuse);
 
         FineInputs inputs{visuals, map};
         inputs.uploadCommon(fixture);
@@ -3168,47 +3220,15 @@ namespace pP::tests::detail::WorldLightingFine {
 
         WorldLightingPass pass;
         PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
-        const auto sourceAt = [&](const u32 x, const u32 y) {
-            return lighting::unpackRGB9E5(
-                readWords(fixture, pass.sourceCellsForTest(), static_cast<u64>(cellIndex(x, y)) * 4u, 4u)[0u]);
-        };
-
-        runFrame(fixture, pass, inputs.inputs(), 0u, 0.0, -1, 1u);
-
-        // The lit face is driven by its own room. At this cold frame the wall
-        // cell's source is still zero, so the sealed shadow room is exactly
-        // black: no ray crosses the single wall cell.
-        const float3 lit_face = fineAngularMean(readFineRecord(fixture, pass, 100u, 100u));
-        PPR_TEST_ASSERT(lit_face.x > 0.0f and lit_face.y > 0.0f);
-        const auto dark_cold = readFineRecord(fixture, pass, 100u, 99u);
-        for (const u32 word: dark_cold.m_words) {
-            PPR_TEST_ASSERT(word == 0u);
+        for (u32 frame = 0u; frame < 3u; ++frame) {
+            runFrame(fixture, pass, inputs.inputs(), frame, 0.5 * static_cast<double>(frame), -1, frame + 1u);
+            const float3 lit_face = fineAngularMean(readFineRecord(fixture, pass, 100u, 100u));
+            const auto dark = readFineRecord(fixture, pass, 100u, 99u);
+            PPR_TEST_ASSERT(lit_face.x > 0.0f and lit_face.y > 0.0f);
+            PPR_TEST_ASSERT(std::ranges::all_of(dark.m_words, [](const u32 word) { return word == 0u; }));
         }
 
-        runFrame(fixture, pass, inputs.inputs(), 1u, 0.5, -1, 2u);
-
-        // The reflective wall cell is driven by the lit room and is red-tinted.
-        const float3 wall_source = sourceAt(200u, 200u);
-        PPR_TEST_ASSERT(wall_source.x > 0.0f);
-        PPR_TEST_ASSERT(wall_source.x > 5.0f * wall_source.y and wall_source.x > 5.0f * wall_source.z);
-        PPR_TEST_ASSERT(wall_source.x <= diffuse.x * lit.x + 2.0e-3f);
-
-        // The shadow face now receives the wall's own source: a bounded,
-        // intentional thin-wall residual, not zero and not a crossing ray. It
-        // cannot exceed the wall source, and the wall subtends at most the
-        // upper hemisphere from that face probe.
-        const float3 dark_face = fineAngularMean(readFineRecord(fixture, pass, 100u, 99u));
-        PPR_TEST_ASSERT(dark_face.x > 0.0f);
-        PPR_TEST_ASSERT(dark_face.x <= wall_source.x + 2.0e-3f);
-        PPR_TEST_ASSERT(dark_face.x <= 0.75f * wall_source.x + 2.0e-3f);
-        PPR_TEST_ASSERT(dark_face.x > 5.0f * dark_face.y and dark_face.x > 5.0f * dark_face.z);
-
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_FINE wall one_cell lit_face=({}, {}, {}) wall_source=({}, {}, {}) "
-                "shadow=({}, {}, {}) residual=bounded",
-                lit_face.x, lit_face.y, lit_face.z, wall_source.x, wall_source.y, wall_source.z, dark_face.x,
-                dark_face.y, dark_face.z));
+        _.log("WORLD_LIGHTING_FINE wall single_cell cold_and_warm shadow=zero");
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
@@ -3241,18 +3261,15 @@ namespace pP::tests::detail::WorldLightingFine {
             }
         }
 
-        // The lit wall cell carries real source, so the L1/far store does hold
-        // non-zero radiance that the black near interval must suppress; the
-        // probe stayed exactly zero above.
-        const float3 lit = lighting::unpackRGB9E5(
-            readWords(fixture, pass.sourceCellsForTest(), static_cast<u64>(cellIndex(200u, 201u)) * 4u, 4u)[0u]);
+        // The neighbouring room is still lit.
+        const float3 lit = fineAngularMean(readFineRecord(fixture, pass, 100u, 101u));
         PPR_TEST_ASSERT(lit.x > 0.0f);
 
         _.log("WORLD_LIGHTING_FINE wall mid_probe black=true far_leak=none frames=3");
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
-    PPR_UNIT_TEST (occupied_cell_drops_interior_taps_and_has_zero_incident) {
+    PPR_UNIT_TEST (solid_emitting_cell_does_not_restore_own_block_emission) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
@@ -3262,16 +3279,13 @@ namespace pP::tests::detail::WorldLightingFine {
         const auto visuals = makePalette();
         const float3 emission = rgb(0.5f, 0.75f, 1.0f);
 
-        // A solid diffuse field with a large supplied prior DC: every cell's
-        // four corner taps are interior probes, so the filter drops them all,
-        // the incident mean stays zero and the source is the authored emission
-        // on every frame. Without the drop the huge field would dominate.
+        // Intrinsic emission is present in the cache but must not undo the
+        // opaque black own-block policy at the centre of a solid volume.
         CategoricalMap map;
         map.fill(kDiffuse);
         FineInputs inputs{visuals, map};
         inputs.uploadCommon(fixture);
         inputs.setSources(fixture, uniformSources(emission, 0.0f));
-        inputs.setUniformPriorCH(fixture, rgb(50.0f, 50.0f, 50.0f));
 
         WorldLightingPass pass;
         PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
@@ -3288,7 +3302,7 @@ namespace pP::tests::detail::WorldLightingFine {
             }
         }
 
-        _.log("WORLD_LIGHTING_FINE source interior_taps=dropped incident=zero no_fixed_point");
+        _.log("WORLD_LIGHTING_FINE solid source=intrinsic own_block=black");
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
@@ -3436,6 +3450,7 @@ namespace pP::tests::detail::WorldLightingFine {
         };
 
         PPR_TEST_ASSERT(field_stride("g_fine_ch") == 32u);
+        PPR_TEST_ASSERT(field_stride("g_fine_ch_out") == 32u);
         PPR_TEST_ASSERT(field_stride("g_cascades") == 8u);
         PPR_TEST_ASSERT(field_stride("g_resolved_cells") == 4u);
         PPR_TEST_ASSERT(field_stride("g_cell_source") == 4u);
@@ -3479,7 +3494,7 @@ namespace pP::tests::detail::WorldLightingFine {
 
 namespace pP::tests {
     // ------------------------------------------------------------------
-    // fine CH reconstruction and in-place accumulation suite
+    // fine CH reconstruction and temporal accumulation suite
     // ------------------------------------------------------------------
 
     const UnitTest &world_lighting_fineTests() noexcept {
@@ -3498,15 +3513,15 @@ namespace pP::tests {
                 detail::WorldLightingFine::far_merge_and_clamped_edge_taps_match_the_oracle,
                 detail::WorldLightingFine::window_applied_once_across_multiple_ema_frames,
                 detail::WorldLightingFine::retained_l1_direction_identity_uses_the_probe_trace_frame,
-                detail::WorldLightingFine::fine_writes_all_bytes_and_reads_only_its_own_prior,
-                detail::WorldLightingFine::source_reads_precede_fine_writes_across_successive_frames,
+                detail::WorldLightingFine::fine_rotates_only_accepted_fields_and_preserves_the_prior,
                 detail::WorldLightingFine::occupied_own_block_is_an_opaque_black_occluder,
                 detail::WorldLightingFine::world_edge_solid_probe_is_black,
                 detail::WorldLightingFine::oracle_blackens_occupied_own_block_hits,
                 detail::WorldLightingFine::two_cell_wall_keeps_the_shadow_side_dark,
-                detail::WorldLightingFine::one_cell_wall_is_intentionally_thin_and_bounded,
+                detail::WorldLightingFine::opposite_face_gather_reads_only_incident_support,
+                detail::WorldLightingFine::single_cell_wall_keeps_the_sealed_side_dark_when_warm,
                 detail::WorldLightingFine::mid_wall_probe_is_black_with_no_far_leak,
-                detail::WorldLightingFine::occupied_cell_drops_interior_taps_and_has_zero_incident,
+                detail::WorldLightingFine::solid_emitting_cell_does_not_restore_own_block_emission,
                 detail::WorldLightingFine::fine_range_failure_reports_status_and_containment,
                 detail::WorldLightingFine::angular_mean_helper_matches_bilinear_oracle,
                 detail::WorldLightingFine::reflected_fine_bindings_match_the_cpu_shapes,

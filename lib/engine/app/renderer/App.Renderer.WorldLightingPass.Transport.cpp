@@ -23,13 +23,12 @@ namespace pP {
         // Mirrors SourceFrame in assets/shaders/world_lighting_source.slang.
         struct alignas(16) SourceStageFrame {
             u32 m_edge{WorldLightingPass::kWorldEdge};
-            u32 m_fine_edge{lighting::kFineCHEdge};
+            u32 m_reserved0{};
             u32 m_status_record{};
             u32 m_reserved{};
         };
 
         static_assert(sizeof(SourceStageFrame) == 16u and alignof(SourceStageFrame) == 16u);
-        static_assert(PPR_OFFSETOF(SourceStageFrame, m_fine_edge) == 4u);
         static_assert(PPR_OFFSETOF(SourceStageFrame, m_status_record) == 8u);
 
         // Mirrors CascadeFrame in assets/shaders/world_lighting_cascade.slang.
@@ -82,7 +81,7 @@ namespace pP {
                         static_cast<u32>(rhi::BufferUsage::UnorderedAccess) |
                         static_cast<u32>(rhi::BufferUsage::CopySource);
             if (copy_destination) {
-                // Only the in-place fine field needs an upload seam so tests can
+                // Only the fine fields need an upload seam so tests can
                 // prime one record; other transport storage is never copied to.
                 usage |= static_cast<u32>(rhi::BufferUsage::CopyDestination);
             }
@@ -280,12 +279,16 @@ namespace pP {
                                    resources.m_source, "world-lighting cached source"));
         }
 
-        if (not resources.m_fine_ch) {
+        for (auto &field: resources.m_fine_ch) {
+            if (field) {
+                continue;
+            }
+
             const std::vector<u8> zero(kFineCHBytes, 0u);
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldLighting, transportStorageBuffer(
                                    device, kFineCHBytes, static_cast<u32>(sizeof(lighting::PackedCH)), zero.data(),
-                                   resources.m_fine_ch, "world-lighting fine CH field", true));
+                                   field, "world-lighting fine CH field", true));
         }
 
         for (u32 slot = 0u; slot < kStatusRingSize; ++slot) {
@@ -329,34 +332,19 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, resources.m_cascades and
                                    resources.m_source and
-                                   resources.m_fine_ch and
+                                   acceptedFineCH_() != nullptr and
                                    inputs.m_source_materials and
                                    inputs.m_thermal_lut
                                ? std::error_code{}
                                : std::make_error_code(std::errc::not_connected));
 
-        // The source stage reads the field's pre-update DC. The owner's single
-        // in-place field is the production prior; a known DC field may still be
-        // supplied through the same optional publication slot for diagnostics.
-        // Every source read is ordered before fine reconstruction writes the
-        // field.
-        rhi::IBuffer *const prior_ch = inputs.m_prior_ch ? inputs.m_prior_ch.get() : resources.m_fine_ch.get();
-        if (inputs.m_prior_ch) {
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, prior_ch->getDesc().size == kFineCHBytes and
-                                       prior_ch->getDesc().elementSize == sizeof(lighting::PackedCH)
-                                   ? std::error_code{}
-                                   : std::make_error_code(std::errc::invalid_argument));
-        }
-
+        rhi::IBuffer *const prior_ch = acceptedFineCH_();
         const u64 accepted = resources.m_accepted_attempts;
         const u32 frame_low = static_cast<u32>(accepted);
         const u32 frame_high = static_cast<u32>(accepted >> 32u);
 
-        // Source preparation reads the pre-update field only. Fine
-        // reconstruction runs after every dispatch below, so all source and
-        // cascade dispatches observe the current materials plus the previous
-        // field's angular mean.
+        // The source cache is intrinsic. Only the trace stages sample the
+        // accepted field, which is never written by this submission.
         encoder.setBufferState(resources.m_source, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(attempt.m_status, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(inputs.m_source_materials, rhi::ResourceState::ShaderResource);
@@ -382,17 +370,13 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_visuals", inputs.m_visible_materials));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_cell_source", resources.m_source));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_numeric_status", attempt.m_status));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_source_materials", inputs.m_source_materials));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_cell_fill", resources.m_scratch[2u]));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_best_row", resources.m_scratch[1u]));
 
             rhi::ShaderCursor constants;
             if (entry == 0u) {
-                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_source_materials", inputs.m_source_materials));
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_thermal_lut", inputs.m_thermal_lut));
-                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_prior_ch", prior_ch));
-                // Fill-weighted transport source: the cell's own winner rank and
-                // the Q16 fill the projection accumulated for it. Both are
-                // read-only here and neither changes the winner selection.
-                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_cell_fill", resources.m_scratch[2u]));
-                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_best_row", resources.m_scratch[1u]));
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, cursor["g_source_frame"].getDereferenced(constants));
 
                 const SourceStageFrame values{.m_status_record = kNumericStageSource};
@@ -400,6 +384,7 @@ namespace pP {
                 return {};
             }
 
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_fine_ch", prior_ch));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind_buffer("g_cascades", resources.m_cascades));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, cursor["g_jump"].setBinding(rhi::Binding(attempt.m_jump)));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, cursor["g_cascade"].getDereferenced(constants));
@@ -491,7 +476,7 @@ namespace pP {
     }
 
     // ------------------------------------------------------------------
-    // fine CH reconstruction and in-place accumulation
+    // fine CH reconstruction and temporal accumulation
     // ------------------------------------------------------------------
 
     std::error_code WorldLightingPass::encodeFine_(const PreRenderContext &context) {
@@ -502,7 +487,8 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, resources.m_fine_programs[0u].m_program and
                                    resources.m_fine_roots[0u][resources.m_attempt_slot] and
-                                   resources.m_fine_ch and
+                                   acceptedFineCH_() != nullptr and
+                                   candidateFineCH_() != nullptr and
                                    resources.m_cascades and
                                    resources.m_source and
                                    attempt.m_jump
@@ -527,12 +513,11 @@ namespace pP {
             encoder.popDebugGroup();
         };
 
-        // Every source-preparation read of the prior CH DC has already been
-        // ordered before this barrier. The field is read and written only at
-        // the invocation's own record; there is no neighbour read or history
-        // copy.
+        // The cascade SRV remains immutable for both the hit gather and EMA.
+        // The other allocation receives a complete candidate, with no copy.
+        rhi::IBuffer *const candidate = candidateFineCH_();
         encoder.globalBarrier();
-        encoder.setBufferState(resources.m_fine_ch, rhi::ResourceState::UnorderedAccess);
+        encoder.setBufferState(candidate, rhi::ResourceState::UnorderedAccess);
 
         auto &root = *resources.m_fine_roots[0u][resources.m_attempt_slot];
         rhi::ShaderCursor cursor{&root};
@@ -546,7 +531,11 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_visuals", attempt.m_inputs.m_visible_materials));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_source", resources.m_source));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cascades", resources.m_cascades));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_fine_ch", resources.m_fine_ch));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_best_row", resources.m_scratch[1u]));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_fill", resources.m_scratch[2u]));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_source_materials", attempt.m_inputs.m_source_materials));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_fine_ch", acceptedFineCH_()));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_fine_ch_out", candidate));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_numeric_status", attempt.m_status));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, cursor["g_jump"].setBinding(rhi::Binding(attempt.m_jump)));
 
@@ -565,11 +554,10 @@ namespace pP {
             pass->dispatchCompute(kFineCHEdge / kFineDispatchThreads, kFineCHEdge / kFineDispatchThreads, 1u);
         }
 
-        // Fine write -> scene read dependency. The field stays an SRV for the
-        // scene/visible readers in this submission and for the next submitted
-        // frame's source preparation on the same ordered queue.
+        // Scene readers in this submission use the candidate. On acceptance
+        // it is also the next submission's prior on the same ordered queue.
         encoder.globalBarrier();
-        encoder.setBufferState(resources.m_fine_ch, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(candidate, rhi::ResourceState::ShaderResource);
         return {};
     }
 }
