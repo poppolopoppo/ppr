@@ -231,27 +231,20 @@ Discriminating experiment: temporarily bypass the bridge for the HRC transport
 (option 3) and re-check the one-cell wall. If the leak disappears, the bridge is
 confirmed as the cause and the transport is not at fault.
 
-## Implemented bridge rule (one-cell walls)
+## Rejected: probe occlusion rule (one-cell walls)
 
-Commit candidate: `hrcBridgeCH` now rejects a probe whose 2x2 block contains any
-opaque cell and publishes a dark record instead of the averaged fluence. Only
-open blocks carry light, so a wall blocks the half-resolution field at any
-thickness: a one-cell wall always occupies part of the probe that both sides
-would otherwise sample. The bridge reads `g_resolved_cells` and `g_visuals` and
-uses the same `hrcOptics(cell, false).opaque` predicate the trace uses, bound
-through `bridge_bind_if_present` so an entry point that does not reference a
-parameter is not an error.
+An implemented variant made `hrcBridgeCH` publish a dark record for any probe
+whose 2x2 block contained an opaque cell. It removed the one-cell-wall leak and
+cost under 0.1 ms of frame time in the A/B, but visual review rejected it:
+one-cell features were over-darkened, and that is worse for gameplay than the
+leak it removed. The rule was reverted; the bridge keeps the averaged record.
 
-Tradeoff: a probe block containing a wall no longer carries its open cells'
-light, so a one-probe dark seam follows walls in the displayed field. That is
-the bounded cost of keeping one probe per four cells; removing the seam requires
-a one-probe-per-cell bridge and a transport-aware sampler scale
-(`0.5` -> `1.0`, probe edge `512` -> `1024`) in `worldLighting_ch.slang` /
-`grid_tiles.slang` and their CPU frame mirrors.
-
-Test: `scalar_pilot_full_size_accepts_and_publishes` now asserts the probe that
-covers the opaque emissive cell is dark and that the bridge still publishes
-nonzero light somewhere in the field.
+Deferred with it: a one-probe-per-cell bridge. That requires the probe spacing to
+drop from two cells to one (`kFineCHEdge` 512 -> 1024) plus a transport-aware
+sampler scale (`world_lighting_ch.slang::angularMean`, `grid_tiles.slang::
+sampleFineCH`) and matching CPU frame mirrors. The earlier written options
+(occupancy-aware probes, RC-conformant reconstruction, native display) remain
+recorded above for a future increment, but none is in scope now.
 
 ## Barrier trim and its limit
 

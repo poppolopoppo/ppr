@@ -123,7 +123,9 @@ before and 12.83 ms after. The two clean causal results:
 
 - **Bridge occlusion cost:** A/B on the staged shader (cache verified) is
   below 0.1 ms of frame time, with identical counters on the repeat run. The
-  rule is not a performance concern.
+  rule was later reverted on visual review (it over-darkened one-cell features)
+  and the one-cell-wall leak is accepted for now; the measurement only records
+  that the rule was free to evaluate.
 - **Barrier trim:** the HRC chain drops from 13 to 5 explicit global barriers.
   SM-idle islands fell from 793 (408 ms) to 1 (0.2 ms) in 12 s and the maximum
   inter-submission gap from 1.03 ms to 0.021 ms, with GPU busy rising 19.01 ->

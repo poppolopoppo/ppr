@@ -697,34 +697,14 @@ namespace pP {
         auto *const bridge_field = candidateFineCH_();
         encoder.setBufferState(candidate, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_draw, rhi::ResourceState::ShaderResource);
-        encoder.setBufferState(resources.m_resolved, rhi::ResourceState::ShaderResource);
-        encoder.setBufferState(attempt.m_inputs.m_visible_materials, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(bridge_field, rhi::ResourceState::UnorderedAccess);
         const auto bridge_bind = [&](const char *const name, rhi::IBuffer *const buffer) -> std::error_code {
             return make_error_code(
                 rhi::ShaderCursor{bridge_root}[name].setBinding(rhi::Binding(buffer, transportRange(buffer))));
         };
-        // The bridge rejects probes whose block contains an opaque cell, so it
-        // reads the same resolved/material authority the trace uses. Parameters
-        // with no reference in this entry point are absent from its layout, not
-        // an unbound error.
-        const auto bridge_bind_if_present = [&](const char *const name, rhi::IBuffer *const buffer) {
-            const rhi::ShaderCursor entry = rhi::ShaderCursor{bridge_root}[name];
-            if (entry.isValid()) {
-                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind(name, buffer));
-            }
-            return std::error_code{};
-        };
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_result", candidate));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_quadrants", resources.m_hrc_draw));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_ch_out", bridge_field));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind_if_present("g_resolved_cells", resources.m_resolved));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, bridge_bind_if_present("g_visuals", attempt.m_inputs.m_visible_materials));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, bridge_bind_if_present("g_source_materials", attempt.m_inputs.m_source_materials));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, bridge_bind_if_present("g_thermal_lut", attempt.m_inputs.m_thermal_lut));
         rhi::ShaderCursor bridge_constants{};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, rhi::ShaderCursor{bridge_root}["g_hrc_stage"].getDereferenced(bridge_constants));

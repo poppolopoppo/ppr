@@ -444,27 +444,10 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     if (probe.x >= probe_edge || probe.y >= probe_edge) return;
 
     const uint2 base = probe * 2u;
-    // A probe covers a 2x2 native block at half the native resolution. When any
-    // cell of that block is opaque, the block straddles a wall, and its averaged
-    // fluence is light measured on one side of that wall. Publishing it lets the
-    // half-resolution display sample the same record on the far side, which is
-    // how a one-cell-thick feature leaks. Such probes publish a dark record
-    // instead, so only open blocks carry light and walls block the field at any
-    // thickness.
-    for (uint dy = 0u; dy < 2u; ++dy) {
-        for (uint dx = 0u; dx < 2u; ++dx) {
-            const uint2 cell = min(base + uint2(dx, dy), uint2(edge - 1u, edge - 1u));
-            if (hrcOptics(int2(cell), false).opaque) {
-                CH dark;
-                for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
-                    dark.m_coefficients[coefficient] = float3(0.0);
-                }
-                g_hrc_ch_out[probe.x + probe.y * probe_edge] = packCH(dark);
-                return;
-            }
-        }
-    }
-
+    // The probe averages its 2x2 native block. Blocking a mixed block here would
+    // over-darken one-cell features, which is worse in gameplay than the thin
+    // wall leak it removes, so the averaged record stays until a per-cell probe
+    // lattice exists.
     float3 quadrant_fluence[4];
     for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
         quadrant_fluence[quadrant] = float3(0.0);
