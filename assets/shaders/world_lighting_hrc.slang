@@ -4,6 +4,11 @@
 #include "world_lighting_sky.slang"
 #include "thermal_emission.slang"
 
+// Prior accepted fine field for one diffuse feedback iteration. The includer
+// must declare the resource before world_lighting_ch.slang.
+StructuredBuffer<PackedCH> g_fine_ch;
+#include "world_lighting_ch.slang"
+
 static const uint kHrcTrace = 0u;
 static const uint kHrcUp = 1u;
 static const uint kHrcTerminal = 2u;
@@ -41,6 +46,7 @@ struct HrcScalarRGB {
 };
 RWStructuredBuffer<HrcScalarRGB> g_hrc_accumulator;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_result;
+StructuredBuffer<HrcScalarRGB> g_hrc_quadrants;
 RWStructuredBuffer<PackedCH> g_hrc_ch_out;
 RWStructuredBuffer<uint> g_hrc_source;
 // Cone widths for 2, 4, ... directions, concatenated in that order.
@@ -61,34 +67,34 @@ struct HrcOptics {
 
 // Phase 1 fixtures are native-cell media, not visibility masks. The supplied
 // sigma is extinction per cell; source is already the asymptotic radiance.
-HrcOptics hrcOptics(int2 cell) {
+HrcOptics hrcOptics(int2 cell, bool withSource) {
     const uint edge = g_hrc_stage.edge;
     const uint scene = g_hrc_stage.scene;
     HrcOptics value = {float3(0.0), float3(0.0), false};
     if (scene != 0u) {
         if (scene == 1u || (scene == 2u && cell.x < int(edge / 2u))) {
             value.sigma = float3(0.05, 0.1, 0.2);
-            value.source = float3(1.0, 0.75, 0.5);
+            if (withSource) value.source = float3(1.0, 0.75, 0.5);
         } else if (scene == 2u) {
             value.sigma = float3(0.5, 0.3, 0.18);
-            value.source = float3(0.25, 0.5, 1.0);
+            if (withSource) value.source = float3(0.25, 0.5, 1.0);
         } else if (scene == 3u && cell.x == int(edge / 2u)) {
             value.opaque = true;
-            value.source = float3(1.0, 0.5, 0.25);
+            if (withSource) value.source = float3(1.0, 0.5, 0.25);
         } else if (scene == 4u && cell.x == int(edge / 2u)) {
             value.sigma = float3(9.010913, 8.605448, 8.317766);
         } else if (scene == 4u && cell.x == int(edge / 2u + 1u)) {
             value.opaque = true;
-            value.source = float3(256.0, 128.0, 64.0);
+            if (withSource) value.source = float3(256.0, 128.0, 64.0);
         } else if (scene == 5u) {
             value.sigma = float3(0.00005, 0.00010, 0.00020);
-            value.source = float3(1.0, 0.75, 0.5);
+            if (withSource) value.source = float3(1.0, 0.75, 0.5);
         } else if (scene == 6u && cell.x == 0 && cell.y < int(edge / 2u)) {
             value.sigma = float3(0.27, 0.08, 0.56);
-            value.source = float3(0.25, 1.0, 0.5);
+            if (withSource) value.source = float3(0.25, 1.0, 0.5);
         } else if (scene == 6u && cell.y == int(edge) - 1 && cell.x > int(edge / 2u)) {
             value.opaque = true;
-            value.source = float3(1.0, 0.125, 0.3);
+            if (withSource) value.source = float3(1.0, 0.125, 0.3);
         }
         return value;
     }
@@ -101,11 +107,15 @@ HrcOptics hrcOptics(int2 cell) {
         return value;
     }
 
-    const SourceMaterial material_source = g_source_materials[material];
-    const float3 emission = unpackSourceEmission(material_source);
-    const float3 thermal = thermalRGB(unpackCellTemperature(resolved));
-    const float fill = sourceFillFactor(g_best_row[index], g_cell_fill[index]);
-    value.source = fill * (emission + thermal);
+    if (withSource) {
+        const SourceMaterial material_source = g_source_materials[material];
+        const float3 emission = unpackSourceEmission(material_source);
+        const float3 thermal = thermalRGB(unpackCellTemperature(resolved));
+        const float fill = sourceFillFactor(g_best_row[index], g_cell_fill[index]);
+        // Intrinsic only. Reflected prior light is gathered at traced hit faces
+        // in hrcIntegrate, where an entry normal exists.
+        value.source = fill * (emission + thermal);
+    }
 
     if (visual.transportModel == 0x103u) {
         const float3 sigma =
@@ -168,13 +178,62 @@ uint hrcNativeIndex(int2 cell) {
     return uint(cell.x) + uint(cell.y) * g_hrc_stage.edge;
 }
 
-TaggedRay hrcIntegrate(int2 cell, float distance) {
-    const HrcOptics optics = hrcOptics(cell);
-    return integrateCell(optics.sigma, unpackRGB9E5(g_hrc_source[hrcNativeIndex(cell)]), distance, optics.opaque);
+// Sample the prior accepted bridge at a cell centre and project its first
+// directional harmonic onto the incident face. This mirrors the RC hit-face
+// gather and keeps prior light out of the isotropic source cache.
+float3 priorFaceIrradiance(int2 cell, float2 normal) {
+    const int edge = int(g_hrc_stage.edge);
+    if (any(cell < 0) || any(cell >= edge) || all(normal == float2(0.0))) return float3(0.0);
+
+    const int fine_edge = edge / 2;
+    const float2 fine = (float2(cell) + 0.5) * 0.5 - 0.5;
+    const int2 base = int2(floor(fine));
+    const float2 fraction = fine - float2(base);
+    float3 c0 = float3(0.0);
+    float3 c1 = float3(0.0);
+    float3 c2 = float3(0.0);
+    float total = 0.0;
+    for (uint tap = 0u; tap < 4u; ++tap) {
+        const int2 offset = int2(int(tap % 2u), int(tap / 2u));
+        const float weight =
+            (offset.x == 0 ? 1.0 - fraction.x : fraction.x) *
+            (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
+        if (weight <= 0.0) continue;
+        const int2 index = clamp(base + offset, int2(0), int2(fine_edge - 1));
+        const CH field = unpackCH(g_fine_ch[index.y * fine_edge + index.x]);
+        c0 += field.m_coefficients[0] * weight;
+        c1 += field.m_coefficients[1] * weight;
+        c2 += field.m_coefficients[2] * weight;
+        total += weight;
+    }
+    if (total <= 0.0) return float3(0.0);
+
+    c0 /= total;
+    c1 /= total;
+    c2 /= total;
+    const float3 mean = c0 * 0.39894228040143267794;
+    const float3 first = normal.x != 0.0 ? c1 * normal.x : c2 * normal.y;
+    return max(float3(0.0), mean + first * (0.78539816339744830962 * 0.56418958354775628694));
+}
+
+TaggedRay hrcIntegrate(int2 cell, float distance, float2 entry_normal) {
+    const HrcOptics optics = hrcOptics(cell, false);
+    const uint index = hrcNativeIndex(cell);
+    float3 source = unpackRGB9E5(g_hrc_source[index]);
+    if (optics.opaque && all(isfinite(entry_normal))) {
+        const int2 incident = cell + int2(int(entry_normal.x), int(entry_normal.y));
+        if (all(incident >= 0) && all(incident < int(g_hrc_stage.edge))) {
+            const uint material = g_resolved_cells[index] & 0xffffu;
+            const float fill = sourceFillFactor(g_best_row[index], g_cell_fill[index]);
+            source += fill * unpackSourceDiffuse(g_source_materials[material]) *
+                      priorFaceIrradiance(incident, entry_normal);
+        }
+    }
+    return integrateCell(optics.sigma, source, distance, optics.opaque);
 }
 
 void hrcWriteSource(int2 cell, uint index) {
-    const float3 source = hrcOptics(cell).source;
+    const float3 source = hrcOptics(cell, true).source;
     const uint category = rgb9e5PackCategory(source);
     if (category != 0u) {
         numericRecordFailure(g_hrc_stage.statusRecord, category - 1u, index);
@@ -214,6 +273,7 @@ TaggedRay hrcSegment(float2 start, float2 end, uint index, uint quadrant) {
     // point on a domain face to the cell on the interior side.
     p = clamp(p, int2(0), int2(bound));
     float at = first;
+    float2 entry_normal = float2(0.0);
     for (uint cell = 0u; cell < 16u; ++cell) {
         const int2 face = p + int2(step.x > 0 ? 1 : 0, step.y > 0 ? 1 : 0);
         const float tx = delta.x == 0.0 ? 2.0 : (float(face.x) - start.x) / delta.x;
@@ -221,13 +281,20 @@ TaggedRay hrcSegment(float2 start, float2 end, uint index, uint quadrant) {
         const float until = min(last, min(tx, ty));
         if (until < at || !isfinite(until)) break;
 
-        result = overTagged(result, hrcIntegrate(hrcWorld(p, quadrant), length * (until - at)));
+        result =
+            overTagged(result, hrcIntegrate(hrcWorld(p, quadrant), length * (until - at), entry_normal));
         // Clipped domain exits and corner crossings can land one float ULP
         // short of `last`; treat that as the exit instead of stepping outside
         // and reporting a false numeric failure.
         if (until >= last - 1.0e-4 || all(result.t == 0.0)) return result;
-        if (tx <= ty) p.x += step.x;
-        if (ty <= tx) p.y += step.y;
+        if (tx <= ty) {
+            p.x += step.x;
+            entry_normal = float2(-float(step.x), 0.0);
+        }
+        if (ty <= tx) {
+            p.y += step.y;
+            entry_normal = float2(0.0, -float(step.y));
+        }
         if (any(p < 0) || any(p > bound)) return result;
         at = until;
     }
@@ -327,7 +394,7 @@ float3 hrcDraw(int2 cell, uint index, uint quadrant) {
         const float3 merged = near.l * hrcCone(2u, side) + near.t * hrcLoadR(0u, far, parity, side, quadrant);
         sum += even ? 0.5 * (hrcLoadR(0u, parent, parity, side, quadrant) + merged) : merged;
     }
-    const TaggedRay local = hrcIntegrate(hrcWorld(cell, quadrant), 0.5);
+    const TaggedRay local = hrcIntegrate(hrcWorld(cell, quadrant), 0.5, float2(0.0));
     return local.l * (kSkyTwoPi * 0.25) + local.t * sum;
 }
 
@@ -347,14 +414,14 @@ HrcScalarRGB hrcFieldValue(float3 l, uint index) {
 
 float3 hrcFilter(int2 cell, uint index) {
     const int edge = int(g_hrc_stage.edge);
-    const HrcOptics center = hrcOptics(cell);
+    const HrcOptics center = hrcOptics(cell, false);
     float3 sum = hrcLoadDraw(index);
     float weight = 1.0;
     const int2 cross[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
     for (uint tap = 0u; tap < 4u; ++tap) {
         const int2 p = cell + cross[tap];
         if (any(p < 0) || any(p >= edge)) continue;
-        const HrcOptics neighbour = hrcOptics(p);
+        const HrcOptics neighbour = hrcOptics(p, false);
         if (center.opaque != neighbour.opaque || (!center.opaque && any(center.sigma != neighbour.sigma))) continue;
         sum += 0.25 * hrcLoadDraw(uint(p.x + p.y * edge));
         weight += 0.25;
@@ -377,20 +444,42 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     if (probe.x >= probe_edge || probe.y >= probe_edge) return;
 
     const uint2 base = probe * 2u;
-    float3 radiance = float3(0.0);
+    float3 quadrant_fluence[4];
+    for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
+        quadrant_fluence[quadrant] = float3(0.0);
+    }
     for (uint dy = 0u; dy < 2u; ++dy) {
         for (uint dx = 0u; dx < 2u; ++dx) {
             const uint2 cell = min(base + uint2(dx, dy), uint2(edge - 1u, edge - 1u));
-            const HrcScalarRGB value = g_hrc_result[cell.x + cell.y * edge];
-            radiance += float3(value.r, value.g, value.b);
+            const uint cell_index = cell.x + cell.y * edge;
+            for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
+                const HrcScalarRGB value = g_hrc_quadrants[(quadrant + 1u) * edge * edge + cell_index];
+                quadrant_fluence[quadrant] += float3(value.r, value.g, value.b);
+            }
         }
     }
+    for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
+        quadrant_fluence[quadrant] *= 0.25;
+    }
+
+    // The scalar resolve accumulates angular fluence over four quadrants. The
+    // existing material contract wants mean radiance, and the first circular
+    // harmonic recovers the normal-dependent lobe without claiming the order-4
+    // directional detail the scalar pilot does not carry.
+    const float kInvSqrtPi = 0.56418958354775628694;
+    const float kInvY0 = 2.50662827463100050242; // 1 / (1/sqrt(2*pi))
+    const float3 total = quadrant_fluence[0] + quadrant_fluence[1] + quadrant_fluence[2] + quadrant_fluence[3];
+    const float3 mean = total * (1.0 / 6.28318530717958647692);
+    const float3 cosine = (quadrant_fluence[0] - quadrant_fluence[2]) * kInvSqrtPi;
+    const float3 sine = (quadrant_fluence[1] - quadrant_fluence[3]) * kInvSqrtPi;
 
     CH field;
     for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
         field.m_coefficients[coefficient] = float3(0.0);
     }
-    field.m_coefficients[0] = radiance * (0.25 / 0.39894228040143267794);
+    field.m_coefficients[0] = mean * kInvY0;
+    field.m_coefficients[1] = cosine;
+    field.m_coefficients[2] = sine;
     g_hrc_ch_out[probe.x + probe.y * probe_edge] = packCH(field);
 }
 

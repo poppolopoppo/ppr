@@ -426,6 +426,25 @@ namespace pP {
             resources.m_hrc_program = std::move(compiled);
         }
 
+        for (auto &attempt: resources.m_status) {
+            if (attempt.m_hrc_timing) {
+                continue;
+            }
+
+            rhi::QueryPoolDesc queries{};
+            queries.type = rhi::QueryType::Timestamp;
+            queries.count = 2u;
+            queries.label = "HRC pass timings";
+            const std::error_code error = make_error_code(
+                device.createQueryPool(queries, attempt.m_hrc_timing.writeRef()));
+            if (error) {
+                // Timing is optional: an unsupported timestamp pool must not
+                // disable the lighting transport.
+                attempt.m_hrc_timing.setNull();
+                PPR_LOG_WARNING_ON_FAIL(WorldLighting, error);
+            }
+        }
+
         if (not resources.m_hrc_bridge_program.m_pipeline) {
             shader::SharedModule module{};
             PPR_RETURN_ERROR_ON_FAIL(
@@ -475,6 +494,7 @@ namespace pP {
             WorldLighting, storage(
                                resources.m_hrc_draw, kHrcAccumulatorPlanes * u64(kCellCount) * kHrcScalarStride,
                                kHrcScalarStride, "HRC native accumulator"));
+        const std::vector<u8> zero_ch(WorldLightingPass::kFineCHBytes, 0u);
         for (u32 field = 0u; field < 2u; ++field) {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldLighting,
@@ -485,10 +505,12 @@ namespace pP {
                 WorldLighting, storage(
                                    resources.m_hrc_outputs[field], u64(kCellCount) * kHrcScalarStride, kHrcScalarStride,
                                    "HRC scalar publication"));
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, storage(
-                                   resources.m_fine_ch[field], WorldLightingPass::kFineCHBytes,
-                                   sizeof(lighting::PackedCH), "HRC scalar CH bridge"));
+            if (not resources.m_fine_ch[field]) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldLighting, transportStorageBuffer(
+                                       device, WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH),
+                                       zero_ch.data(), resources.m_fine_ch[field], "HRC scalar CH bridge"));
+            }
         }
 
         if (not resources.m_hrc_cones) {
@@ -529,6 +551,18 @@ namespace pP {
             return make_error_code(
                 rhi::ShaderCursor{root}[name].setBinding(rhi::Binding(buffer, transportRange(buffer))));
         };
+        if (attempt.m_hrc_timing) {
+            const std::error_code error = make_error_code(attempt.m_hrc_timing->reset(0u, 2u));
+            if (error) {
+                // Timing is optional; a pool that cannot be reset is disabled
+                // instead of failing the lighting submission.
+                attempt.m_hrc_timing.setNull();
+                PPR_LOG_WARNING_ON_FAIL(WorldLighting, error);
+            } else {
+                encoder.writeTimestamp(attempt.m_hrc_timing, 0u);
+            }
+        }
+
         auto *const candidate = resources.m_hrc_outputs[resources.m_hrc_read ^ 1u].get();
         encoder.setBufferState(candidate, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(resources.m_source, rhi::ResourceState::UnorderedAccess);
@@ -539,6 +573,9 @@ namespace pP {
         encoder.setBufferState(attempt.m_inputs.m_visible_materials, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(attempt.m_inputs.m_source_materials, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(attempt.m_inputs.m_thermal_lut, rhi::ResourceState::ShaderResource);
+        rhi::IBuffer *const prior_ch = acceptedFineCH_();
+        encoder.setBufferState(prior_ch, rhi::ResourceState::ShaderResource);
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_fine_ch", prior_ch));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_intervals", resources.m_hrc_intervals));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_accumulator", resources.m_hrc_draw));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_result", candidate));
@@ -650,12 +687,14 @@ namespace pP {
             context.m_device.createRootShaderObject(resources.m_hrc_bridge_program.m_program, bridge_root.writeRef()));
         auto *const bridge_field = candidateFineCH_();
         encoder.setBufferState(candidate, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(resources.m_hrc_draw, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(bridge_field, rhi::ResourceState::UnorderedAccess);
         const auto bridge_bind = [&](const char *const name, rhi::IBuffer *const buffer) -> std::error_code {
             return make_error_code(
                 rhi::ShaderCursor{bridge_root}[name].setBinding(rhi::Binding(buffer, transportRange(buffer))));
         };
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_result", candidate));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_quadrants", resources.m_hrc_draw));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_ch_out", bridge_field));
         rhi::ShaderCursor bridge_constants{};
         PPR_RETURN_ERROR_ON_FAIL(
@@ -676,6 +715,9 @@ namespace pP {
         }
         encoder.globalBarrier();
         encoder.setBufferState(bridge_field, rhi::ResourceState::ShaderResource);
+        if (attempt.m_hrc_timing) {
+            encoder.writeTimestamp(attempt.m_hrc_timing, 1u);
+        }
         return {};
     }
 
