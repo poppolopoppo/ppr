@@ -231,3 +231,40 @@ Discriminating experiment: temporarily bypass the bridge for the HRC transport
 (option 3) and re-check the one-cell wall. If the leak disappears, the bridge is
 confirmed as the cause and the transport is not at fault.
 
+## Implemented bridge rule (one-cell walls)
+
+Commit candidate: `hrcBridgeCH` now rejects a probe whose 2x2 block contains any
+opaque cell and publishes a dark record instead of the averaged fluence. Only
+open blocks carry light, so a wall blocks the half-resolution field at any
+thickness: a one-cell wall always occupies part of the probe that both sides
+would otherwise sample. The bridge reads `g_resolved_cells` and `g_visuals` and
+uses the same `hrcOptics(cell, false).opaque` predicate the trace uses, bound
+through `bridge_bind_if_present` so an entry point that does not reference a
+parameter is not an error.
+
+Tradeoff: a probe block containing a wall no longer carries its open cells'
+light, so a one-probe dark seam follows walls in the displayed field. That is
+the bounded cost of keeping one probe per four cells; removing the seam requires
+a one-probe-per-cell bridge and a transport-aware sampler scale
+(`0.5` -> `1.0`, probe edge `512` -> `1024`) in `worldLighting_ch.slang` /
+`grid_tiles.slang` and their CPU frame mirrors.
+
+Test: `scalar_pilot_full_size_accepts_and_publishes` now asserts the probe that
+covers the opaque emissive cell is dark and that the bridge still publishes
+nonzero light somewhere in the field.
+
+## Barrier trim and its limit
+
+`encodeScalar_` no longer emits a duplicate global barrier after the source
+dispatch or after the bridge, and the sky, down-sweep and filter dispatches rely
+on the ping-pong radiance state transitions. Trace, up-sweep, draw and
+batch-reduce keep the global barrier because the interval pyramid and the native
+accumulator stay in one state across those steps, so a plain global barrier is
+the only ordering the current RHI offers.
+
+The remaining collapse needs a scoped barrier: `slang-rhi`'s encoder exposes
+`setBufferState` and `globalBarrier()` only. Per-level interval buffers with
+per-level transitions, or an engine RHI scoped-barrier extension, is a design
+change outside this increment.
+
+

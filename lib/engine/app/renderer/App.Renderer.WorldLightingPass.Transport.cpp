@@ -592,7 +592,8 @@ namespace pP {
         rhi::ShaderCursor constants{};
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, rhi::ShaderCursor{root}["g_hrc_stage"].getDereferenced(constants));
         u32 write = 0u;
-        const auto dispatch = [&](const HrcStageFrame &stage, const u32 records, const u32 planes) -> std::error_code {
+        const auto dispatch = [&](const HrcStageFrame &stage, const u32 records, const u32 planes,
+                                  const bool order_all_writes) -> std::error_code {
             const char *label = "WorldLighting.Hrc";
             switch (stage.m_stage) {
                 case EHrcStage::source: label = "WorldLighting.Hrc.Source"; break;
@@ -623,7 +624,14 @@ namespace pP {
             pass->bindPipeline(resources.m_hrc_program.m_pipeline, root);
             pass->dispatchCompute((records + 63u) / 64u, 1u, planes);
             pass->end();
-            encoder.globalBarrier();
+            if (order_all_writes) {
+                // Required only where the next dispatch reads a location this one
+                // wrote through a buffer that keeps one state across the step
+                // (the interval pyramid and the native accumulator). The
+                // down-sweep only hands radiance to the next level through the
+                // ping-pong transition, which already orders it.
+                encoder.globalBarrier();
+            }
             return {};
         };
 
@@ -638,8 +646,9 @@ namespace pP {
             .m_sky_hour = frame.m_sky_hour,
             .m_scene = 0u,
             .m_cell_size_m = frame.m_cell_size_m};
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 1u));
-        encoder.globalBarrier();
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 1u, false));
+        // The source stage only hands its writes to later readers through the
+        // transition below, which already orders them.
         encoder.setBufferState(resources.m_source, rhi::ResourceState::ShaderResource);
 
         // Reference dispatch strategy: one dispatch covers all four rotations
@@ -652,12 +661,12 @@ namespace pP {
             stage.m_stage = level < 2u ? EHrcStage::trace : EHrcStage::up;
             stage.m_offset = kHrcOffsets[level];
             stage.m_adjacent = level != 0u ? kHrcOffsets[level - 1u] : 0u;
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, hrcLevelRecords(level, true), 4u));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, hrcLevelRecords(level, true), 4u, true));
         }
 
         stage.m_stage = EHrcStage::sky;
         stage.m_status = kNumericStageCascade;
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, hrcLevelRecords(kHrcTop, false), 4u));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, hrcLevelRecords(kHrcTop, false), 4u, false));
         for (u32 reverse = kHrcTop; reverse != 0u; --reverse) {
             const u32 level = reverse - 1u;
             write ^= 1u;
@@ -665,19 +674,19 @@ namespace pP {
             stage.m_stage = EHrcStage::down;
             stage.m_offset = kHrcOffsets[level];
             stage.m_adjacent = kHrcOffsets[level + 1u];
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, hrcLevelRecords(level, false), 4u));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, hrcLevelRecords(level, false), 4u, false));
         }
 
         write ^= 1u;
         stage.m_stage = EHrcStage::draw;
         stage.m_status = kNumericStageFine;
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 4u));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 4u, true));
 
         stage.m_stage = EHrcStage::batch_reduce;
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 1u));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 1u, true));
 
         stage.m_stage = EHrcStage::filter;
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 1u));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 1u, false));
 
         // Publish a DC-only order-4 CH record so the existing visible material
         // and background readers can display the scalar pilot.
@@ -688,14 +697,34 @@ namespace pP {
         auto *const bridge_field = candidateFineCH_();
         encoder.setBufferState(candidate, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_draw, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(resources.m_resolved, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(attempt.m_inputs.m_visible_materials, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(bridge_field, rhi::ResourceState::UnorderedAccess);
         const auto bridge_bind = [&](const char *const name, rhi::IBuffer *const buffer) -> std::error_code {
             return make_error_code(
                 rhi::ShaderCursor{bridge_root}[name].setBinding(rhi::Binding(buffer, transportRange(buffer))));
         };
+        // The bridge rejects probes whose block contains an opaque cell, so it
+        // reads the same resolved/material authority the trace uses. Parameters
+        // with no reference in this entry point are absent from its layout, not
+        // an unbound error.
+        const auto bridge_bind_if_present = [&](const char *const name, rhi::IBuffer *const buffer) {
+            const rhi::ShaderCursor entry = rhi::ShaderCursor{bridge_root}[name];
+            if (entry.isValid()) {
+                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind(name, buffer));
+            }
+            return std::error_code{};
+        };
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_result", candidate));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_quadrants", resources.m_hrc_draw));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_ch_out", bridge_field));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind_if_present("g_resolved_cells", resources.m_resolved));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, bridge_bind_if_present("g_visuals", attempt.m_inputs.m_visible_materials));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, bridge_bind_if_present("g_source_materials", attempt.m_inputs.m_source_materials));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, bridge_bind_if_present("g_thermal_lut", attempt.m_inputs.m_thermal_lut));
         rhi::ShaderCursor bridge_constants{};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, rhi::ShaderCursor{bridge_root}["g_hrc_stage"].getDereferenced(bridge_constants));
@@ -713,7 +742,9 @@ namespace pP {
                 (WorldLightingPass::kFineCHEdge + 15u) / 16u, (WorldLightingPass::kFineCHEdge + 15u) / 16u, 1u);
             pass->end();
         }
-        encoder.globalBarrier();
+        // The transition below orders the bridge writes against the readers that
+        // consume the published CH field; a separate global barrier would repeat
+        // the same dependency at a wider scope.
         encoder.setBufferState(bridge_field, rhi::ResourceState::ShaderResource);
         if (attempt.m_hrc_timing) {
             encoder.writeTimestamp(attempt.m_hrc_timing, 1u);

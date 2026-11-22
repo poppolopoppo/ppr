@@ -101,6 +101,46 @@ Next steps, in order:
    levels across frames; the drain tail already leaves SM 19–23 % idle while
    raster work runs.
 
+## Round 2 after the bridge rule and barrier trim
+
+Same capture method, scene-controlled flags (`--pacing=uncapped`,
+`--throttle_unfocused=false`, 1280x720), repeated runs. Run-to-run spread on
+frame time is +/-0.5 ms and on a counter average +/-1.5 points, so only larger
+deltas are causal in this round.
+
+| | HRC before | HRC round 2 | RC before | RC round 2 |
+|---|---:|---:|---:|---:|
+| Frame p50 | 23.57 ms | 20.24 ms | 10.81 ms | 7.41 ms |
+| p95 | 29.96 ms | 27.18 ms | 20.4 ms | 9.71 ms |
+| GPU busy / frame | 19.01 ms | 19.56 ms | 7.82 ms | 4.69 ms |
+| Span coverage | 99.6 % | 99.5 % | 98.8 % | 98.9 % |
+| Max inter-submission gap | 1.03 ms | 0.021 ms | 3.07 ms | 2.14 ms |
+
+The cross-round frame drop is **scene-confounded**: RC, which touches neither
+changed path, fell by the same amount, and the rendered scene differs (draws per
+frame 248 -> 29). The scene-controlled gap is unchanged: HRC-RC was 12.76 ms
+before and 12.83 ms after. The two clean causal results:
+
+- **Bridge occlusion cost:** A/B on the staged shader (cache verified) is
+  below 0.1 ms of frame time, with identical counters on the repeat run. The
+  rule is not a performance concern.
+- **Barrier trim:** the HRC chain drops from 13 to 5 explicit global barriers.
+  SM-idle islands fell from 793 (408 ms) to 1 (0.2 ms) in 12 s and the maximum
+  inter-submission gap from 1.03 ms to 0.021 ms, with GPU busy rising 19.01 ->
+  19.56 ms/frame while the frame fell. The current non-busy inventory is
+  0.68 ms/frame (3.4 %) and no >= 0.2 ms bubble remains.
+
+After this round the limiter is inside the dispatches, not between them: busiest
+pipe 63.7 % at the median, issue 2.4 of 4, 60 of 64 warps resident, and
+register-limited CS warp launches in 88 % of samples (24.9 average, 70 max).
+Ranked next work: (1) Nsight Compute on the trace and down-sweep kernels to size
+the register/occupancy problem, (2) cut per-thread register pressure or split the
+trace kernels, (3) merge the three trace and three down levels to remove four of
+the five remaining barriers and their ramp/tail pairs, (4) async placement of the
+cascade against the drain valley. A scoped-barrier RHI seam is deprioritised to
+at most 0.7 ms/frame by these measurements.
+
+
 
 
 ## Review Focus
