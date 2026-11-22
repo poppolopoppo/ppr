@@ -485,3 +485,34 @@ Consequence: the 26 % distance-coding cost is the price of that precision, not
 an implementation defect. With the format ruled out, the remaining levers are
 the far-level reuse (~4.5 ms mean) and, at a much smaller scale, the ~10 %
 validation clamps.
+
+## Round 8: cache versus quadrant rotation (architecture review)
+
+Decision: implement the N=2 far-level cache first; reject quadrant rotation.
+
+- **Quadrant rotation is rejected.** The four planes are rotated directional
+  sectors. `hrcAccumulate` can sum mixed ages, but the bridge's cosine and sine
+  terms subtract opposing planes, so a mixture of ages can point the material
+  lobe in a direction that was never present. Its ideal saving is larger
+  (~16.3 ms for one quadrant, ~10.8 ms for a pair) but the artifact is worse than
+  a coherent one-update far hold, and it affects near lighting too.
+- **Cache visual behaviour.** A world-anchored far field produces no
+  camera-motion trail; the worst case is a moving bright emitter leaving a held
+  far patch for one update, and edits or sky-hour changes must force a refresh.
+  One-cell walls are unchanged because the cache adds no spatial blur and the
+  existing 2x2 bridge averaging remains.
+- **One temporal design, two responsibilities.** The transport cache persists
+  only the matched L5 intervals and resolved R5 needed by down L4, with 100 %
+  replacement on refresh and 100 % hold on reuse (no per-level EMA), keyed to
+  the accepted solve, world and closure, and forced fresh on cold start, world
+  or transport change, closure change and topology edits. Rejected attempts
+  advance neither cadence nor jitter phase. Jitter and the 512-square bridge
+  history stay a separate presentation-quality change, with the seed phase held
+  across a refresh/reuse pair because a reuse frame is not a second independent
+  far sample; the raw accepted CH remains the face-feedback input and the
+  smoothed CH is presentation output only.
+- **Deciding test.** A phase-locked N=1/N=2 replay that pans past a bright moving
+  emitter and closes a one-cell door on the reuse update, with a distant
+  directionally shaded receiver visible. Ship only if the fidelity gates pass,
+  the receiver shows no objectionable held light or lobe jump, and the saved GPU
+  time improves delivered pacing.
