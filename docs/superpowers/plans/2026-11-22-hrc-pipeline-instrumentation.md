@@ -443,6 +443,27 @@ category check saves about 9-10 %, at the cost of the per-record safety net.
 The remaining 2.2x over the gather is the pack/unpack and composition itself,
 so further codec micro-optimisation has a ceiling near 10 % of a level.
 
-Consequence: codec hot-path work is not the lever. The 8-byte format or the
-far-level reuse (~4.5 ms mean) are the only changes with room left; the latter
-is five to ten times larger and carries the stale-far-light risk.
+Distance-coding variant added to the same interleaved benchmark: storing `t`
+directly (o = 1 - t) instead of the `min(t, o)` plus tag coding runs at 0.72-0.74x
+the tagged kernel, repeatable. So of the 0.74 ms level: about 0.33 is the raw
+load/store substrate, about 0.22 is half pack/unpack and composition, about 0.19
+is the min/tag distance coding, and about 0.07 is the validation clamps.
+
+Format analysis:
+
+- Bytes and loads are not the cost: a plain 12-byte stream and the paired gather
+  cost the same, so an 8-byte layout saves a substrate that is not limiting.
+- An 8-byte layout needs RGB9E5 radiance plus 10-bit minifloat distances. RGB9E5
+  needs a shared exponent, which adds ALU to an ALU-bound codec, and a 5-bit
+  mantissa on the stored distance would cost ~3 % relative on transmittance.
+- The existing min/tag coding buys relative precision for `t` in the strong
+  extinction regime, but the absolute error is what multiplies far radiance.
+  Composing 1024 weak cells gives 5e-5 relative error for both codings; at
+  x = 7 per cell over 4 cells, direct-o is 31 % relative on a transmittance of
+  6.9e-13, i.e. an absolute radiance error below 2e-8 even for L = 65504.
+
+Conclusion: the 12-byte size is not the problem, but the min/tag distance coding
+is a real 26 % of the codec. Replacing it with direct-o is defensible on
+absolute-radiance evidence, at the cost of a codec-contract change (reference
+words, fixtures and validity rules). An 8-byte format is not supported by the
+measurements.

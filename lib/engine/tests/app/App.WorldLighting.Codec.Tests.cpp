@@ -2339,9 +2339,9 @@ namespace pP::tests {
             return bench;
         };
 
-        std::array<Bench, 5u> benches{
+        std::array<Bench, 6u> benches{
             makeBench("benchStream"), makeBench("benchGather"), makeBench("benchTagged"), makeBench("benchTaggedHalf"),
-            makeBench("benchTaggedTrusted")};
+            makeBench("benchTaggedTrusted"), makeBench("benchTaggedSimple")};
 
         const auto time_once = [&](Bench &bench) {
             const auto start = std::chrono::steady_clock::now();
@@ -2383,12 +2383,14 @@ namespace pP::tests {
         const double tagged = median(samples[2]);
         const double tagged_half = median(samples[3]);
         const double tagged_trusted = median(samples[4]);
+        const double tagged_simple = median(samples[5]);
         std::println(
             "HRC_BENCH_L6 records={} planes={} stream_ms={:.3f} gather_ms={:.3f} tagged_ms={:.3f} "
-            "tagged_half_ms={:.3f} tagged_trusted_ms={:.3f} gather_over_stream={:.2f} "
-            "tagged_over_gather={:.2f} half_over_tagged={:.2f} trusted_over_tagged={:.2f}",
-            kRecords, kPlanes, stream, gather, tagged, tagged_half, tagged_trusted, gather / stream, tagged / gather,
-            tagged_half / tagged, tagged_trusted / tagged);
+            "tagged_half_ms={:.3f} tagged_trusted_ms={:.3f} tagged_simple_ms={:.3f} "
+            "gather_over_stream={:.2f} tagged_over_gather={:.2f} half_over_tagged={:.2f} "
+            "trusted_over_tagged={:.2f} simple_over_tagged={:.2f}",
+            kRecords, kPlanes, stream, gather, tagged, tagged_half, tagged_trusted, tagged_simple, gather / stream,
+            tagged / gather, tagged_half / tagged, tagged_trusted / tagged, tagged_simple / tagged);
         PPR_TEST_ASSERT(stream > 0.0 and gather > 0.0 and tagged > 0.0);
     };
 

@@ -146,3 +146,42 @@ void benchTaggedTrusted(uint3 tid : SV_DispatchThreadID) {
 
     g_bench_out[record] = encodeTrusted(value);
 }
+
+// Distance-coding variant: store t directly (o = 1 - t) with no min/tag
+// compare, same 12-byte layout. Isolates the min/tag coding from the half
+// pack/unpack cost, which no storage format can avoid.
+TaggedWords encodeSimple(TaggedRay value) {
+    const uint3 l = uint3(packHalf(value.l.r), packHalf(value.l.g), packHalf(value.l.b));
+    const uint tr = packHalf(value.t.r);
+    const uint tg = packHalf(value.t.g);
+    const uint tb = packHalf(value.t.b);
+    return {l.r | (l.g << 16u), l.b | (tr << 16u), tg | (tb << 16u)};
+}
+
+TaggedRay decodeSimple(TaggedWords words) {
+    TaggedRay ray;
+    ray.l = float3(unpackHalf(words.rg & 0xffffu), unpackHalf(words.rg >> 16u), unpackHalf(words.bc & 0xffffu));
+    ray.t = float3(unpackHalf(words.bc >> 16u), unpackHalf(words.cc & 0xffffu), unpackHalf(words.cc >> 16u));
+    ray.o = 1.0 - ray.t;
+    return ray;
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void benchTaggedSimple(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= kBenchRecords) return;
+
+    const uint base = benchBase(tid);
+    const uint record = base + tid.x;
+    const uint child = 2u * tid.x;
+    const TaggedRay a = decodeSimple(g_bench_in[base + min(child, kBenchRecords - 1u)]);
+    const TaggedRay b = decodeSimple(g_bench_in[base + min(child + 1u, kBenchRecords - 1u)]);
+    TaggedRay value = overTagged(a, b);
+    if ((tid.x & 1u) != 0u) {
+        const TaggedRay c = decodeSimple(g_bench_in[base + min(child + 2u, kBenchRecords - 1u)]);
+        const TaggedRay d = decodeSimple(g_bench_in[base + min(child + 3u, kBenchRecords - 1u)]);
+        value = blendTaggedHalf(value, overTagged(c, d));
+    }
+
+    g_bench_out[record] = encodeSimple(value);
+}
