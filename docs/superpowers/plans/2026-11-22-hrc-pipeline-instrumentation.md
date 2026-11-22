@@ -640,3 +640,50 @@ two of its four planes now come from the previous accepted update instead of the
 just-written draw. Net saving on that sample is ~6 ms (27 %), not the 10.8 ms
 ideal. The visual gate (moving emitter crossing sectors, one-cell door closing on
 the inactive pair, glossy receiver) is still required before shipping.
+
+## Round 10: directional representation (bins versus circular harmonics)
+
+The published field is **2D circular harmonics**, not spherical: 9 coefficients
+are DC plus four cosine/sine pairs. `hrcBridgeCH` writes the mean and the first
+harmonic (`Q0-Q2`, `Q1-Q3`) and leaves six coefficients zero; materials
+interpolate and evaluate those coefficients, and `priorFaceIrradiance` projects
+the first harmonic onto a face normal.
+
+Assessment of a per-sector bin representation:
+
+- Bins remove the **signed subtraction**: each sector's fluence is stored
+  directly and shading integrates a nonnegative kernel (diffuse by normal,
+  specular by reflection and roughness), so increasing one bin cannot darken a
+  receiver through cancellation. That is the real gain.
+- Bins do **not** make four differently aged sectors describe one instant. A
+  bright emitter crossing a boundary can be present in both bins or in neither,
+  depending on update order, and a closed door can leave a stale glossy
+  highlight. Smooth angular interpolation is not smooth temporal motion.
+- Converting bins back into the same circular-harmonic coefficients at the
+  material fixes nothing; the linear projection would simply move from producer
+  to consumer.
+
+Best candidate: four **world-aligned 90-degree sectors** per probe (16 bytes per
+probe, 4 MiB per 512-square field against the current 32-byte, 8 MiB
+`PackedCH`). Both staggered parities contribute to the same sector; the
+quadrant-to-world rotation is applied once. Unaligned 4/6/8-bin sets need
+conservative redistribution, a per-probe cube map invents elevation the cascade
+does not have, and hemisphere pairs reintroduce a subtraction if an axis moment
+is derived from them.
+
+Scope: HRC only. Replace the bridge output with four averaged sector values,
+bilinearly sample corresponding bins across probes, define `angularMean` as
+`sum Q / 2pi`, and use the same normalized diffuse-sector integral for raw
+accepted face feedback. Keep the averaged 2x2 rule and leave RC's
+`fineReconstructProbe`/`chFinish` untouched; `grid_tiles.slang` is a CH consumer,
+not the fit site. Keep the existing signed-CH tests for RC and add bin checks for
+uniform-sky normalization, four rotated one-sector responses and sealed-wall
+feedback.
+
+Ranking: keep the implemented pair/CH path first (measured ~6 ms net saving);
+bins second (the ~16.3 ms figure is ideal directional work avoided versus full
+rate, not a measured net gain). The deciding experiment is a three-arm
+comparison - pair/CH, pair/bins, single/bins - moving a bright emitter
+diagonally across a sector boundary and closing a one-cell door onto a glossy
+receiver, recording sector ages, receiver brightness and highlight direction,
+dark-side decay and presented p50/p95.
