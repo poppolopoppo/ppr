@@ -2,7 +2,7 @@
 struct ProbeParameters {
     int2 m_extent;
     uint m_mode;
-    uint m_reserved;
+    uint m_scene_crop_lead;
     float4 m_base;
 };
 ConstantBuffer<ProbeParameters> g_probe;
@@ -26,7 +26,12 @@ ProbeOutput vertexReconstructionProbe(uint id : SV_VertexID) {
 [shader("fragment")]
 float4 fragmentReconstructionProbe(ProbeOutput input, uint sample : SV_SampleIndex) : SV_Target {
     float2 pixel = EvaluateAttributeAtSample(input.m_uv, sample) * float2(g_probe.m_extent);
-    int2 source = int2(floor(pixel));
+    int2 physical = int2(floor(pixel));
+    int2 source = physical - int2(int(g_probe.m_scene_crop_lead));
+    if (g_probe.m_mode == 2u) {
+        bool guard = any(source < int2(0)) || any(physical >= g_probe.m_extent - int2(2));
+        return float4(0.25, 0.5, guard ? 1.0 : 0.0, 1.0);
+    }
     if (g_probe.m_mode == 0u) {
         uint r = uint(source.x * 13 + source.y * 7 + int(sample) * 3) & 15u;
         uint g = uint(source.x * 5 + source.y * 11 + int(sample) * 7 + 3) & 15u;

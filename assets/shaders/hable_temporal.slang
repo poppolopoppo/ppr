@@ -4,27 +4,11 @@
 // the earlier spatial absolute-gradient snippet. Scene-linear and unexposed:
 // exposure, bloom and display encoding belong to PostProcessPass.
 //
-// Two entries share one parameter block and one binding set:
-//
-//   reconstructTemporalInterior  the proven-interior rectangle. Its block
-//                                residue selects one of four static stencils
-//                                whose seven distinct source samples are
-//                                loaded once and reused. No validation, no
-//                                fallback search, no border code.
-//   reconstructTemporalBorder    every other backing pixel, including B
-//                                padding and every extent too small to have an
-//                                interior. Unchanged generic lattice
-//                                derivation with the nearest-valid fallback.
-//
-// ReconstructionPass computes the rectangle on the CPU from the actual phase,
-// dispatches it first, then dispatches up to four disjoint border bands. Top
-// and bottom own the corners; left and right span only the interior's height.
-
 struct ReconstructionParameters {
     float4x4 m_current_inverse_view_projection;
     float4x4 m_previous_view_projection;
     int2 m_resolved_extent;
-    int2 m_raster_extent;
+    int2 m_scene_crop_origin;
     int2 m_backing_extent;
     int2 m_window_extent;
     int2 m_previous_window_extent;
@@ -33,10 +17,6 @@ struct ReconstructionParameters {
     uint m_previous_pixel_scale;
     uint m_history_valid;
     uint m_reserved0;
-    int2 m_interior_origin;
-    int2 m_interior_extent;
-    int2 m_border_origin;
-    int2 m_border_extent;
 };
 ConstantBuffer<ReconstructionParameters> g_reconstruction;
 
@@ -47,235 +27,20 @@ RWTexture2D<float4> g_history_next;
 // ------------------------------------------------------------------
 // sample pattern and lattice arithmetic
 // ------------------------------------------------------------------
-// Standard 4x pattern in raster top-left pixel coordinates, in sample-index
-// order. Node (1,0) is sample 0 at (3/8,1/8), and so on.
-float2 sampleOffset(int index) {
-    if (index == 0) { return float2(3.0 / 8.0, 1.0 / 8.0); }
-    if (index == 1) { return float2(7.0 / 8.0, 3.0 / 8.0); }
-    if (index == 2) { return float2(1.0 / 8.0, 5.0 / 8.0); }
-    return float2(5.0 / 8.0, 7.0 / 8.0);
-}
-
-int2 sampleNode(int index) {
-    if (index == 0) { return int2(1, 0); }
-    if (index == 1) { return int2(3, 1); }
-    if (index == 2) { return int2(0, 2); }
-    return int2(2, 3);
-}
-
-int floorDiv(int value, int divisor) {
-    // Do not rely on the sign convention of `%`: derive the remainder from
-    // the quotient so truncating and flooring division both normalize.
-    int quotient = value / divisor;
-    int remainder = value - quotient * divisor;
-    if (remainder < 0) { --quotient; }
-    return quotient;
-}
-
-int floorMod(int value, int divisor) {
-    return value - floorDiv(value, divisor) * divisor;
-}
-
 float luminance(float3 color) {
     return dot(color, float3(0.25, 0.5, 0.25));
 }
 
-int knownSampleIndex(int2 node) {
-    int rx = floorMod(node.x, 4);
-    int ry = floorMod(node.y, 4);
-    [unroll]
-    for (int index = 0; index < 4; ++index) {
-        int2 known = sampleNode(index);
-        if (rx == known.x && ry == known.y) { return index; }
-    }
-    return -1;
-}
-
-// Row residue determines the one known sample X residue in that row; column
-// residue determines the one known sample Y residue in that column.
-int knownXResidueForRow(int row_residue) {
-    [unroll]
-    for (int index = 0; index < 4; ++index) {
-        int2 known = sampleNode(index);
-        if (known.y == row_residue) { return known.x; }
-    }
-    return 0;
-}
-
-int knownYResidueForColumn(int column_residue) {
-    [unroll]
-    for (int index = 0; index < 4; ++index) {
-        int2 known = sampleNode(index);
-        if (known.x == column_residue) { return known.y; }
-    }
-    return 0;
-}
-
 // Shifted quarter-raster-pixel block base of one resolved pixel, with the
-// projection's +4j displacement applied. Shared by both entries.
+// projection's +4j displacement applied.
 int2 latticeBase(int2 pixel) {
     const int2 jitter_shift = int2(int(4.0 * g_reconstruction.m_jitter.x),
                                    int(4.0 * g_reconstruction.m_jitter.y));
     return int2(2 * pixel.x + jitter_shift.x, 2 * pixel.y + jitter_shift.y);
 }
 
-float2 stationaryPoint(int2 pixel, int sample, float2 jitter) {
-    return 2.0 * (float2(pixel) + sampleOffset(sample) - jitter);
-}
-
-bool sourceSampleValid(int2 pixel, int sample, out float2 stationary) {
-    stationary = stationaryPoint(pixel, sample, g_reconstruction.m_jitter);
-    return pixel.x >= 0 && pixel.y >= 0 && pixel.x < g_reconstruction.m_raster_extent.x &&
-           pixel.y < g_reconstruction.m_raster_extent.y && stationary.x >= 0.0 &&
-           stationary.x < float(g_reconstruction.m_resolved_extent.x) && stationary.y >= 0.0 &&
-           stationary.y < float(g_reconstruction.m_resolved_extent.y);
-}
-
 // ------------------------------------------------------------------
-// border sample resolution
-// ------------------------------------------------------------------
-// Nearest valid sample among the clamped source pixel and its clipped 3x3
-// neighbourhood, measured in stationary resolved space. Ties use source
-// row-major pixel then sample index. Positive extents always provide a
-// candidate (including R=1); false reports a contract error.
-bool nearestValidSample(int2 requested_pixel, int requested_sample, out int2 pixel, out int sample) {
-    const float2 requested = stationaryPoint(
-        requested_pixel, requested_sample, g_reconstruction.m_jitter);
-    const int2 centre = clamp(requested_pixel, int2(0), g_reconstruction.m_raster_extent - int2(1));
-
-    float best_distance = 3.402823466e+38;
-    int best_order = 0x7fffffff;
-    pixel = int2(0);
-    sample = 0;
-    bool found = false;
-    [unroll]
-    for (int offset_y = -1; offset_y <= 1; ++offset_y) {
-        [unroll]
-        for (int offset_x = -1; offset_x <= 1; ++offset_x) {
-            const int2 candidate_pixel = centre + int2(offset_x, offset_y);
-            if (candidate_pixel.x < 0 || candidate_pixel.y < 0 ||
-                candidate_pixel.x >= g_reconstruction.m_raster_extent.x ||
-                candidate_pixel.y >= g_reconstruction.m_raster_extent.y) {
-                continue;
-            }
-
-            [unroll]
-            for (int candidate_sample = 0; candidate_sample < 4; ++candidate_sample) {
-                float2 stationary;
-                if (!sourceSampleValid(candidate_pixel, candidate_sample, stationary)) { continue; }
-
-                const float2 delta = stationary - requested;
-                const float distance = dot(delta, delta);
-                const int order = candidate_pixel.y * g_reconstruction.m_raster_extent.x + candidate_pixel.x;
-                if (distance < best_distance || (distance == best_distance && order < best_order)) {
-                    best_distance = distance;
-                    best_order = order;
-                    pixel = candidate_pixel;
-                    sample = candidate_sample;
-                    found = true;
-                }
-            }
-        }
-    }
-    return found;
-}
-
-bool resolveValidSample(int2 pixel, int sample, out int2 resolved_pixel, out int resolved_sample) {
-    float2 stationary;
-    if (sourceSampleValid(pixel, sample, stationary)) {
-        resolved_pixel = pixel;
-        resolved_sample = sample;
-        return true;
-    }
-    return nearestValidSample(pixel, sample, resolved_pixel, resolved_sample);
-}
-
-bool resolveKnownNode(int2 node, out float3 color) {
-    color = float3(0.0, 0.0, 0.0);
-    const int known = knownSampleIndex(node);
-    if (known < 0) { return false; }
-
-    int2 requested = int2(floorDiv(node.x, 4), floorDiv(node.y, 4));
-    int2 pixel;
-    int sample;
-    if (!resolveValidSample(requested, known, pixel, sample)) { return false; }
-    color = g_scene.Load(pixel, sample).rgb;
-    return true;
-}
-
-// ------------------------------------------------------------------
-// border generic lattice
-// ------------------------------------------------------------------
-// One lattice node. Known nodes load their sample directly; otherwise the
-// closest known node on each side of the row and column supplies L,R,U,D.
-// Bounds union every contributing original sample, including both gradients.
-bool reconstructNode(int2 node, out float3 color, out float3 minimum, out float3 maximum) {
-    color = float3(0.0, 0.0, 0.0);
-    minimum = float3(0.0, 0.0, 0.0);
-    maximum = float3(0.0, 0.0, 0.0);
-    const int known = knownSampleIndex(node);
-    if (known >= 0) {
-        if (!resolveKnownNode(node, color)) { return false; }
-        minimum = color;
-        maximum = color;
-        return true;
-    }
-
-    const int row_residue = floorMod(node.y, 4);
-    const int column_residue = floorMod(node.x, 4);
-    const int x_residue = knownXResidueForRow(row_residue);
-    const int y_residue = knownYResidueForColumn(column_residue);
-    const int left_x = node.x - floorMod(node.x - x_residue, 4);
-    const int up_y = node.y - floorMod(node.y - y_residue, 4);
-
-    float3 left, right, up, down;
-    if (!resolveKnownNode(int2(left_x, node.y), left) ||
-        !resolveKnownNode(int2(left_x + 4, node.y), right) ||
-        !resolveKnownNode(int2(node.x, up_y), up) ||
-        !resolveKnownNode(int2(node.x, up_y + 4), down)) {
-        return false;
-    }
-
-    const float horizontal = max(1.0e-5, abs(luminance(left) - luminance(right)));
-    const float vertical = max(1.0e-5, abs(luminance(up) - luminance(down)));
-    const float weight = vertical / (horizontal + vertical);
-    color = weight * 0.5 * (left + right) + (1.0 - weight) * 0.5 * (up + down);
-
-    minimum = min(min(left, right), min(up, down));
-    maximum = max(max(left, right), max(up, down));
-    return true;
-}
-
-// Resolved pixel reconstruction: four lattice nodes with the projection's
-// +4j shift removed, averaged. Their original-sample bounds are unioned for
-// history clamping.
-bool reconstructResolved(int2 pixel, out float3 color, out float3 minimum, out float3 maximum) {
-    const int2 base = latticeBase(pixel);
-
-    color = float3(0.0, 0.0, 0.0);
-    minimum = float3(3.402823466e+38, 3.402823466e+38, 3.402823466e+38);
-    maximum = float3(-3.402823466e+38, -3.402823466e+38, -3.402823466e+38);
-    [unroll]
-    for (int dy = 0; dy < 2; ++dy) {
-        [unroll]
-        for (int dx = 0; dx < 2; ++dx) {
-            float3 node_color;
-            float3 node_minimum;
-            float3 node_maximum;
-            if (!reconstructNode(base + int2(dx, dy), node_color, node_minimum, node_maximum)) {
-                return false;
-            }
-            color += node_color;
-            minimum = min(minimum, node_minimum);
-            maximum = max(maximum, node_maximum);
-        }
-    }
-    color *= 0.25;
-    return true;
-}
-
-// ------------------------------------------------------------------
-// interior fixed stencil
+// guarded fixed stencil
 // ------------------------------------------------------------------
 // A block's residue (base & 3 per axis) fixes which of its four nodes is a
 // known sample and which row/column brackets the other three need. Each
@@ -291,7 +56,7 @@ bool reconstructResolved(int2 pixel, out float3 color, out float3 minimum, out f
 //   (0,2)  (0,0)s2   (1,0)s2  (0,0)s0   (0,1)s0  (-1,0)s3  (0,0)s3  (0,1)s2
 //   (2,2)  (0,0)s2   (1,0)s2  (0,-1)s3  (0,0)s3  (0,0)s1   (0,1)s1  (1,0)s3
 //
-// Node order is the generic loop's: (0,0), (1,0), (0,1), (1,1) in (dx,dy).
+// Node order is (0,0), (1,0), (0,1), (1,1) in (dx,dy).
 
 struct Reconstructed {
     float3 m_color;
@@ -307,7 +72,7 @@ Reconstructed knownValue(float3 color) {
     return value;
 }
 
-// Same diamond as the generic node: the luminance gradient across the row and
+// The luminance gradient across the row and
 // the column chooses the horizontal/vertical mean, and the bounds cover all
 // four contributing original samples.
 Reconstructed diamondValue(float3 left, float3 right, float3 up, float3 down) {
@@ -416,9 +181,9 @@ Reconstructed interiorResidue22(int2 origin) {
 // Interior resolved pixel: the block residue selects its static stencil.
 // Every referenced sample is valid by the dispatch contract, so this path
 // never validates an address and cannot fail.
-Reconstructed reconstructInterior(int2 pixel) {
+Reconstructed reconstructCurrent(int2 pixel) {
     const int2 base = latticeBase(pixel);
-    const int2 origin = int2(floorDiv(base.x, 4), floorDiv(base.y, 4));
+    const int2 origin = base / 4 + g_reconstruction.m_scene_crop_origin;
     const uint residue = uint(((base.x >> 1) & 1) | (base.y & 2));
 
     if (residue == 0) { return interiorResidue00(origin); }
@@ -491,8 +256,7 @@ bool sampleHistory(float2 previous_pixel, out float3 color) {
     return true;
 }
 
-// Reprojected history clamp and blend, then the history write. Shared by both
-// entries so the spatial split cannot change the temporal result.
+// Reprojected history clamp and blend, then the valid history write.
 void resolveTemporal(int2 pixel, float3 current, float3 minimum, float3 maximum) {
     const float2 current_pixel = float2(pixel) + 0.5;
     float3 result = current;
@@ -507,44 +271,25 @@ void resolveTemporal(int2 pixel, float3 current, float3 minimum, float3 maximum)
         }
     }
 
-    const bool valid = pixel.x < g_reconstruction.m_resolved_extent.x &&
-                       pixel.y < g_reconstruction.m_resolved_extent.y;
-    g_history_next[pixel] = float4(result, valid ? 1.0 : 0.0);
+    g_history_next[pixel] = float4(result, 1.0);
 }
 
 // ------------------------------------------------------------------
 // entries
 // ------------------------------------------------------------------
 
-// Interior dispatch domain, relative to m_interior_origin. The CPU-side
-// contract guarantees every stencil load is a valid sample.
+// The physical scene guard bounds every stencil load for the logical crop.
+// Backing padding is written explicitly and never read by reprojection.
 [numthreads(8, 8, 1)]
-void reconstructTemporalInterior(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= uint2(g_reconstruction.m_interior_extent))) { return; }
+void reconstructTemporal(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= uint2(g_reconstruction.m_backing_extent))) { return; }
 
-    const int2 pixel = g_reconstruction.m_interior_origin + int2(id.xy);
-    const Reconstructed current = reconstructInterior(pixel);
-    resolveTemporal(pixel, current.m_color, current.m_minimum, current.m_maximum);
-}
-
-// Every backing pixel the interior dispatch does not own: the border strips,
-// B padding and all tiny extents. Unchanged generic lattice and fallback.
-[numthreads(8, 8, 1)]
-void reconstructTemporalBorder(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= uint2(g_reconstruction.m_border_extent))) { return; }
-
-    // The CPU partition excludes the interior and assigns corners exactly once.
-    const int2 pixel = g_reconstruction.m_border_origin + int2(id.xy);
-
-    float3 current;
-    float3 minimum;
-    float3 maximum;
-    if (!reconstructResolved(pixel, current, minimum, maximum)) {
-        // Positive extents and the stated pattern always provide a candidate;
-        // a miss is a contract error and is marked invalid.
-        g_history_next[pixel] = float4(0.0, 0.0, 0.0, 0.0);
+    const int2 pixel = int2(id.xy);
+    if (any(pixel >= g_reconstruction.m_resolved_extent)) {
+        g_history_next[pixel] = float4(0.0);
         return;
     }
 
-    resolveTemporal(pixel, current, minimum, maximum);
+    const Reconstructed current = reconstructCurrent(pixel);
+    resolveTemporal(pixel, current.m_color, current.m_minimum, current.m_maximum);
 }

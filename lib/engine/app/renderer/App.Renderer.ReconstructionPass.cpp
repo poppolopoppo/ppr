@@ -35,7 +35,7 @@ namespace pP {
             float4x4 m_current_inverse_view_projection{identity_v};
             float4x4 m_previous_view_projection{identity_v};
             int2 m_resolved_extent{0, 0};
-            int2 m_raster_extent{0, 0};
+            int2 m_scene_crop_origin{0, 0};
             int2 m_backing_extent{0, 0};
             int2 m_window_extent{0, 0};
             int2 m_previous_window_extent{0, 0};
@@ -44,22 +44,15 @@ namespace pP {
             u32 m_previous_pixel_scale{};
             u32 m_history_valid{};
             u32 m_reserved0{};
-            int2 m_interior_origin{0, 0};
-            int2 m_interior_extent{0, 0};
-            int2 m_border_origin{0, 0};
-            int2 m_border_extent{0, 0};
         };
-        static_assert(sizeof(ReconstructionParameters) == 224u);
+        static_assert(sizeof(ReconstructionParameters) == 192u);
         static_assert(alignof(ReconstructionParameters) == 16u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_resolved_extent) == 128u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_scene_crop_origin) == 136u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_window_extent) == 160u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_jitter) == 168u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_pixel_scale) == 176u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_history_valid) == 184u);
-        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_interior_origin) == 192u);
-        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_interior_extent) == 200u);
-        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_border_origin) == 208u);
-        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_border_extent) == 216u);
 
         [[nodiscard]] rhi::SubresourceRange baseRange() noexcept {
             return {.layer = 0u, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
@@ -116,9 +109,6 @@ namespace pP {
             return {};
         }
 
-        // Both entries include the same parameter block and bindings; verifying
-        // the reflected layout once per program keeps the ABI check honest for
-        // each compiled target.
         [[nodiscard]] std::error_code validateParameterLayout(slang::IModule *const module) {
             auto *const layout = parameterLayout(module, "g_reconstruction");
             const bool size_matches = layout != nullptr and layout->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) ==
@@ -128,24 +118,18 @@ namespace pP {
                 hasFieldOffset(
                     layout, "m_resolved_extent", PPR_OFFSETOF(ReconstructionParameters, m_resolved_extent)) and
                 hasFieldOffset(
+                    layout, "m_scene_crop_origin", PPR_OFFSETOF(ReconstructionParameters, m_scene_crop_origin)) and
+                hasFieldOffset(
                     layout, "m_previous_window_extent",
                     PPR_OFFSETOF(ReconstructionParameters, m_previous_window_extent)) and
                 hasFieldOffset(layout, "m_jitter", PPR_OFFSETOF(ReconstructionParameters, m_jitter)) and
-                hasFieldOffset(layout, "m_history_valid", PPR_OFFSETOF(ReconstructionParameters, m_history_valid)) and
-                hasFieldOffset(
-                    layout, "m_interior_origin", PPR_OFFSETOF(ReconstructionParameters, m_interior_origin)) and
-                hasFieldOffset(
-                    layout, "m_interior_extent", PPR_OFFSETOF(ReconstructionParameters, m_interior_extent)) and
-                hasFieldOffset(layout, "m_border_origin", PPR_OFFSETOF(ReconstructionParameters, m_border_origin)) and
-                hasFieldOffset(layout, "m_border_extent", PPR_OFFSETOF(ReconstructionParameters, m_border_extent));
+                hasFieldOffset(layout, "m_history_valid", PPR_OFFSETOF(ReconstructionParameters, m_history_valid));
 
             PPR_RETURN_ERROR_ON_FAIL(
                 Reconstruction, fields_match ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
             return {};
         }
 
-        // Both kernels read one parameter block and one binding set; only the
-        // root object differs.
         [[nodiscard]] std::error_code configureResolveRoot(
             rhi::IShaderObject &root, const ReconstructionParameters &parameters,
             const rhi::ComPtr<rhi::ITextureView> &scene, const rhi::ComPtr<rhi::ITextureView> &previous,
@@ -164,6 +148,9 @@ namespace pP {
     // ------------------------------------------------------------------
     // phase and scene camera
     // ------------------------------------------------------------------
+
+    constexpr i32 kSceneGuardLead = 1;
+    constexpr i32 kSceneGuardExtra = kSceneGuardLead + 2;
 
     float2 ReconstructionPass::phaseJitter_(const u32 phase) noexcept {
         const u32 accepted = phase % kPhaseCount;
@@ -191,28 +178,27 @@ namespace pP {
             return scene;
         }
 
-        // Padding extends right/bottom, so only the positive clip edges move.
-        // The same signs as the engine's +Y-up clip and top-left pixel convention.
-        const float ax = static_cast<float>(grid.m_window.x) /
-                         static_cast<float>(grid.m_pixel_scale * static_cast<u32>(grid.m_backing.x));
-        const float ay = static_cast<float>(grid.m_window.y) /
-                         static_cast<float>(grid.m_pixel_scale * static_cast<u32>(grid.m_backing.y));
+        // The logical window retains its scale and starts one raster texel
+        // into the physical scene. Jitter moves only the scene, not history.
+        const float scale = 2.0f * static_cast<float>(grid.m_pixel_scale);
+        const float raster_x = static_cast<float>(grid.m_raster.x);
+        const float raster_y = static_cast<float>(grid.m_raster.y);
+        const float ax = static_cast<float>(grid.m_window.x) / (scale * raster_x);
+        const float ay = static_cast<float>(grid.m_window.y) / (scale * raster_y);
 
-        float4x4 padding = float4x4::identity();
-        padding[0][0] = ax;
-        padding[1][1] = ay;
-        padding[3][0] = ax - 1.0f;
-        padding[3][1] = 1.0f - ay;
+        float4x4 crop = float4x4::identity();
+        crop[0][0] = ax;
+        crop[1][1] = ay;
+        crop[3][0] = ax - 1.0f + 2.0f * kSceneGuardLead / raster_x;
+        crop[3][1] = 1.0f - ay - 2.0f * kSceneGuardLead / raster_y;
 
         // A positive raster jitter shifts the rendered image right/down.
-        const float2 ndc_jitter{
-            2.0f * jitter.x / static_cast<float>(grid.m_raster.x),
-            -2.0f * jitter.y / static_cast<float>(grid.m_raster.y)};
+        const float2 ndc_jitter{2.0f * jitter.x / raster_x, -2.0f * jitter.y / raster_y};
         float4x4 jitter_matrix = float4x4::identity();
         jitter_matrix[3][0] = ndc_jitter.x;
         jitter_matrix[3][1] = ndc_jitter.y;
 
-        scene.m_projection = camera.m_projection * padding;
+        scene.m_projection = camera.m_projection * crop;
         scene.m_jittered_projection = scene.m_projection * jitter_matrix;
         scene.m_view_projection = scene.m_view * scene.m_projection;
         scene.m_jittered_view_projection = scene.m_view * scene.m_jittered_projection;
@@ -221,6 +207,8 @@ namespace pP {
         scene.m_invert_jittered_view_projection = inverse(scene.m_jittered_view_projection);
         scene.m_jitter = ndc_jitter;
 
+        // Grid geometry and the backdrop consume the unjittered scene
+        // projection. Cull in that same physical frustum, not the logical crop.
         scene.m_frustum = makeZeroToOneFrustum(scene.m_view_projection);
         const float4x4 zero_to_one_vp = scene.m_view_projection * float4x4{
                                                                       float4{1.0f, 0.0f, 0.0f, 0.0f},
@@ -230,129 +218,6 @@ namespace pP {
                                                                   };
         scene.m_ray_frustum = RayFrustum(zero_to_one_vp);
         return scene;
-    }
-
-    // ------------------------------------------------------------------
-    // interior dispatch region
-    // ------------------------------------------------------------------
-    // A block references only the source pixels within one lattice pixel of its
-    // floor-divided origin, at any of the four sub-pixel sample positions. The
-    // reconstruction tests re-derive that reach, and the fallback reachability
-    // of the remaining pixels, from the independent lattice enumeration.
-
-    namespace {
-        constexpr i32 kLatticeReach{1};
-        constexpr std::array<float, 4> kAxisSampleOffsets{1.0f / 8.0f, 3.0f / 8.0f, 5.0f / 8.0f, 7.0f / 8.0f};
-
-        // Mirrors the shader's sourceSampleValid for one axis: an origin is
-        // interior only when its whole neighbourhood is inside the raster and
-        // every sample position lands inside the resolved extent.
-        [[nodiscard]] bool latticeAxisReferenceValid(
-            const i32 origin, const i32 raster, const i32 resolved, const float jitter) noexcept {
-            for (i32 reach = -kLatticeReach; reach <= kLatticeReach; ++reach) {
-                const i32 pixel = origin + reach;
-                if (pixel < 0 or pixel >= raster) {
-                    return false;
-                }
-
-                for (const float offset: kAxisSampleOffsets) {
-                    const float stationary = 2.0f * (static_cast<float>(pixel) + offset - jitter);
-                    if (stationary < 0.0f or stationary >= static_cast<float>(resolved)) {
-                        return false;
-                    }
-                }
-            }
-
-            return true;
-        }
-
-        // The valid origins form one interval: the lower and upper constraints
-        // are monotone, so the first admissible origin and the last describe
-        // every admissible one. Both scans stop within a few steps for a legal
-        // grid; only a grid with no interior at all inspects the full axis.
-        [[nodiscard]] std::optional<std::pair<i32, i32>> latticeAxisInterior(
-            const i32 raster, const i32 resolved, const float jitter) noexcept {
-            std::optional<i32> low;
-            for (i32 origin = 0; origin <= raster and not low.has_value(); ++origin) {
-                if (latticeAxisReferenceValid(origin, raster, resolved, jitter)) {
-                    low = origin;
-                }
-            }
-            if (not low.has_value()) {
-                return std::nullopt;
-            }
-
-            std::optional<i32> high;
-            for (i32 origin = raster - 1; origin >= *low and not high.has_value(); --origin) {
-                if (latticeAxisReferenceValid(origin, raster, resolved, jitter)) {
-                    high = origin;
-                }
-            }
-            if (not high.has_value()) {
-                return std::nullopt;
-            }
-
-            return std::pair{*low, *high};
-        }
-    }
-
-    ReconstructionPass::InteriorRegion ReconstructionPass::interiorRegion(
-        const PresentationGrid &grid, const float2 jitter) noexcept {
-        const auto x = latticeAxisInterior(grid.m_raster.x, grid.m_resolved.x, jitter.x);
-        const auto y = latticeAxisInterior(grid.m_raster.y, grid.m_resolved.y, jitter.y);
-        if (not x.has_value() or not y.has_value()) {
-            return {};
-        }
-
-        // A block origin maps to resolved pixels 2*o - shift/2 through
-        // 2*o + 1 - shift/2, where shift = int(4*jitter) is the integral phase
-        // displacement the shader's lattice base applies.
-        const i32 shift_x = static_cast<i32>(4.0f * jitter.x) / 2;
-        const i32 shift_y = static_cast<i32>(4.0f * jitter.y) / 2;
-        const i32 low_x = std::max(0, 2 * x->first - shift_x);
-        const i32 low_y = std::max(0, 2 * y->first - shift_y);
-        const i32 high_x = std::min(grid.m_backing.x - 1, 2 * x->second + 1 - shift_x);
-        const i32 high_y = std::min(grid.m_backing.y - 1, 2 * y->second + 1 - shift_y);
-        if (low_x > high_x or low_y > high_y) {
-            return {};
-        }
-
-        return InteriorRegion{
-            .m_origin = int2{low_x, low_y},
-            .m_extent = int2{high_x - low_x + 1, high_y - low_y + 1},
-        };
-    }
-
-    // ------------------------------------------------------------------
-    // border dispatch partition
-    // ------------------------------------------------------------------
-
-    std::array<ReconstructionPass::InteriorRegion, ReconstructionPass::kBorderRegionCount>
-    ReconstructionPass::borderRegions(const int2 backing, const InteriorRegion &interior) noexcept {
-        std::array<InteriorRegion, kBorderRegionCount> regions{};
-        if (interior.empty()) {
-            regions[0] = InteriorRegion{.m_origin = int2{0, 0}, .m_extent = backing};
-            return regions;
-        }
-
-        const int2 low = interior.m_origin;
-        const int2 high{low.x + interior.m_extent.x, low.y + interior.m_extent.y};
-
-        // Full-width top/bottom own the corners. Side bands only cover the
-        // interior's Y interval, so all four half-open rectangles are disjoint.
-        regions[0] = InteriorRegion{.m_origin = int2{0, 0}, .m_extent = int2{backing.x, low.y}};
-        regions[1] = InteriorRegion{.m_origin = int2{0, high.y}, .m_extent = int2{backing.x, backing.y - high.y}};
-        regions[2] = InteriorRegion{.m_origin = int2{0, low.y}, .m_extent = int2{low.x, interior.m_extent.y}};
-        regions[3] = InteriorRegion{
-            .m_origin = int2{high.x, low.y}, .m_extent = int2{backing.x - high.x, interior.m_extent.y}};
-
-        for (auto &region: regions) {
-            if (region.empty()) {
-                region = InteriorRegion{};
-            }
-        }
-
-        return regions;
     }
 
     // ------------------------------------------------------------------
@@ -409,35 +274,20 @@ namespace pP {
                                 content_dir / "shaders" / "hable_temporal.slang", "hable_temporal", module.writeRef()));
         PPR_RETURN_ERROR_ON_FAIL(Reconstruction, validateParameterLayout(module.get()));
 
-        // Both entries share the module's parameter block and bindings, but each
-        // gets its own program and pipeline so neither kernel inherits the
-        // other's register allocation.
-        const auto create_kernel = [&device, module = module.get()](
-                                       const char *const entry, const char *const label, const u32 regions,
-                                       ResolveKernel &kernel) -> std::error_code {
-            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, createProgram(device, module, entry, kernel.m_program));
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, createProgram(device, module.get(), "reconstructTemporal", m_resolve.m_program));
 
-            rhi::ComputePipelineDesc pipeline{};
-            pipeline.program = kernel.m_program;
-            pipeline.label = label;
+        rhi::ComputePipelineDesc pipeline{};
+        pipeline.program = m_resolve.m_program;
+        pipeline.label = "Hable reconstruction";
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, device.createComputePipeline(pipeline, m_resolve.m_pipeline.writeRef()));
+
+        for (auto &root: m_resolve.m_roots) {
             PPR_RETURN_ERROR_ON_FAIL(
-                Reconstruction, device.createComputePipeline(pipeline, kernel.m_pipeline.writeRef()));
+                Reconstruction, device.createRootShaderObject(m_resolve.m_program, root.writeRef()));
+        }
 
-            kernel.m_roots.resize(kFrameRingSlots * regions);
-            for (auto &root: kernel.m_roots) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Reconstruction, device.createRootShaderObject(kernel.m_program, root.writeRef()));
-            }
-
-            return {};
-        };
-
-        PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction,
-            create_kernel("reconstructTemporalInterior", "Hable reconstruction interior", 1u, m_interior));
-        PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction,
-            create_kernel("reconstructTemporalBorder", "Hable reconstruction border", kBorderRegionCount, m_border));
         return {};
     }
 
@@ -558,8 +408,7 @@ namespace pP {
         std::ignore = m_deferred_releases.drainAll();
         m_committed = FrameResources{};
         m_tentative.reset();
-        m_interior = ResolveKernel{};
-        m_border = ResolveKernel{};
+        m_resolve = ResolveKernel{};
         m_root_use = {};
 
         m_history_grid = {};
@@ -569,6 +418,7 @@ namespace pP {
         m_history_index = 0u;
         m_phase = 0u;
         m_history_established = false;
+        m_history_reset = false;
         m_root_cursor = 0u;
         m_pending = PendingFrame{};
         m_ready = false;
@@ -611,7 +461,31 @@ namespace pP {
         if (pixel_debug) {
             effective.m_raster = grid.m_resolved;
             effective.m_backing = grid.m_resolved;
+        } else {
+            constexpr i32 max_raster = std::numeric_limits<i32>::max() - kSceneGuardExtra;
+            PPR_RETURN_ERROR_ON_FAIL(
+                Reconstruction, grid.m_raster.x <= max_raster and grid.m_raster.y <= max_raster
+                                    ? std::error_code{}
+                                    : std::make_error_code(std::errc::value_too_large));
+            effective.m_raster += int2{kSceneGuardExtra, kSceneGuardExtra};
         }
+
+        const auto &limits = device.getInfo().limits;
+        const auto axis_fits = [&](const u32 axis, const i32 raster, const i32 backing) {
+            const auto scene = static_cast<u32>(raster);
+            const auto history = static_cast<u32>(backing);
+            return scene <= limits.maxTextureDimension2D and
+                   scene <= limits.maxFramebufferDimensions[axis] and
+                   scene <= limits.maxViewportDimensions[axis] and
+                   history <= limits.maxTextureDimension2D and
+                   (pixel_debug or (history + 7u) / 8u <= limits.maxComputeDispatchThreadGroups[axis]);
+        };
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, axis_fits(0u, effective.m_raster.x, effective.m_backing.x) and
+                                    axis_fits(1u, effective.m_raster.y, effective.m_backing.y)
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::value_too_large));
 
         // Extent and mode changes replace the cohort only on acceptance.
         PPR_ASSERT(not m_tentative);
@@ -624,8 +498,7 @@ namespace pP {
         const bool reset = not pixel_debug and (not m_history_established or
                                                    m_history_world != world or
                                                    m_history_camera_cut != camera_cut or
-                                                   m_history_grid != effective);
-        m_last_begin_reset = reset;
+                                                   m_history_grid != grid);
         const u32 phase = pixel_debug or reset ? 0u : (m_phase + 1u) % kPhaseCount;
         // With a reused committed pair, always write the non-committed member
         // so even a reset attempt cannot overwrite the accepted history bytes
@@ -635,7 +508,7 @@ namespace pP {
         m_pending = PendingFrame{};
         m_pending.m_camera = CameraSnapshot{camera};
         m_pending.m_scene_camera = makeSceneCamera_(camera, effective, phaseJitter_(phase), pixel_debug);
-        m_pending.m_grid = effective;
+        m_pending.m_grid = grid;
         m_pending.m_world = world;
         m_pending.m_camera_cut = camera_cut;
         m_pending.m_phase = phase;
@@ -658,9 +531,13 @@ namespace pP {
         return m_pending.m_scene_camera;
     }
 
-    const PresentationGrid &ReconstructionPass::effectiveGrid() const noexcept {
+    PresentationGrid ReconstructionPass::effectiveGrid() const noexcept {
         PPR_ASSERT(m_pending.m_active);
-        return m_pending.m_grid;
+        const FrameResources &resources = pendingResources_();
+        PresentationGrid effective = m_pending.m_grid;
+        effective.m_raster = resources.m_scene_extent;
+        effective.m_backing = resources.m_backing_extent;
+        return effective;
     }
 
     rhi::ITexture &ReconstructionPass::sceneTexture() const noexcept {
@@ -714,7 +591,7 @@ namespace pP {
         parameters.m_previous_view_projection = pending.m_history_valid ? m_history_camera.m_view_projection
                                                                         : pending.m_camera.m_view_projection;
         parameters.m_resolved_extent = pending.m_grid.m_resolved;
-        parameters.m_raster_extent = pending.m_grid.m_raster;
+        parameters.m_scene_crop_origin = int2{kSceneGuardLead, kSceneGuardLead};
         parameters.m_backing_extent = pending.m_grid.m_backing;
         parameters.m_window_extent = pending.m_grid.m_window;
         parameters.m_previous_window_extent = pending.m_history_valid ? m_history_grid.m_window
@@ -724,67 +601,24 @@ namespace pP {
         parameters.m_previous_pixel_scale = pending.m_history_valid ? m_history_grid.m_pixel_scale
                                                                     : pending.m_grid.m_pixel_scale;
         parameters.m_history_valid = pending.m_history_valid ? 1u : 0u;
-        const InteriorRegion interior = interiorRegion(pending.m_grid, jitter);
-        parameters.m_interior_origin = interior.m_origin;
-        parameters.m_interior_extent = interior.m_extent;
 
         PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction, configureResolveRoot(
-                                *m_interior.m_roots[pending.m_root], parameters, scene_view, previous_view, next_view));
-
-        const auto borders = borderRegions(pending.m_grid.m_backing, interior);
-        for (u32 index = 0u; index < borders.size(); ++index) {
-            if (borders[index].empty()) {
-                continue;
-            }
-
-            parameters.m_border_origin = borders[index].m_origin;
-            parameters.m_border_extent = borders[index].m_extent;
-            const u32 root = pending.m_root * kBorderRegionCount + index;
-            PPR_RETURN_ERROR_ON_FAIL(
-                Reconstruction,
-                configureResolveRoot(*m_border.m_roots[root], parameters, scene_view, previous_view, next_view));
-        }
+            Reconstruction,
+            configureResolveRoot(*m_resolve.m_roots[pending.m_root], parameters, scene_view, previous_view, next_view));
 
         const rhi::SubresourceRange range = baseRange();
         context.m_encoder.setTextureState(scene, range, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(previous, range, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(next, range, rhi::ResourceState::UnorderedAccess);
 
-        // The interior rectangle and the rest of the backing are disjoint and
-        // together cover every backing pixel, so each pixel is written once.
         const hal::ProfileScope scope{"Hable.Resolve"};
         context.m_encoder.pushDebugGroup("Hable.Resolve", {});
         PPR_DEFER {
             context.m_encoder.popDebugGroup();
         };
 
-        if (not interior.empty()) {
-            const hal::ProfileScope interior_scope{"Hable.Resolve.Interior"};
-            context.m_encoder.pushDebugGroup("Hable.Resolve.Interior", {});
-            PPR_DEFER {
-                context.m_encoder.popDebugGroup();
-            };
-            PPR_RETURN_ERROR_ON_FAIL(
-                Reconstruction, encodeDispatch_(m_interior, pending.m_root, interior.m_extent, context));
-        }
-
-        {
-            const hal::ProfileScope border_scope{"Hable.Resolve.Border"};
-            context.m_encoder.pushDebugGroup("Hable.Resolve.Border", {});
-            PPR_DEFER {
-                context.m_encoder.popDebugGroup();
-            };
-            for (u32 index = 0u; index < borders.size(); ++index) {
-                if (borders[index].empty()) {
-                    continue;
-                }
-
-                const u32 root = pending.m_root * kBorderRegionCount + index;
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Reconstruction, encodeDispatch_(m_border, root, borders[index].m_extent, context));
-            }
-        }
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, encodeDispatch_(m_resolve, pending.m_root, pending.m_grid.m_backing, context));
 
         // Post-processing in the same stage-B submission reads the written
         // history as a shader resource.
@@ -800,7 +634,7 @@ namespace pP {
         view.m_view = resources.m_pixel_debug ? resources.m_scene_view
                                               : resources.m_history_views[m_pending.m_write_index];
         view.m_world = m_pending.m_world;
-        view.m_backing = m_pending.m_grid.m_backing;
+        view.m_backing = resources.m_backing_extent;
         view.m_valid = m_pending.m_grid.m_resolved;
         return view;
     }
@@ -857,6 +691,7 @@ namespace pP {
         }
 
         m_history_established = not m_committed.m_pixel_debug;
+        m_history_reset = m_history_established and not m_pending.m_history_valid;
         m_history_index = m_pending.m_write_index;
         m_phase = m_pending.m_phase;
         m_history_world = m_pending.m_world;

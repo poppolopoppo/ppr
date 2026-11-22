@@ -34,7 +34,7 @@ namespace pP::tests::detail {
         namespace Oracle {
             // Standard 4x pattern in raster top-left coordinates, sample-index
             // order. Node (1,0) is sample 0 at (3/8,1/8), and so on.
-            const std::array<int2, 4> kSampleNodes{int2{1, 0}, int2{3, 1}, int2{0, 2}, int2{2, 3}};
+            const int2 kSceneCrop{1, 1};
             const std::array<float2, 4> kSamplePositions{
                 float2{3.0f / 8.0f, 1.0f / 8.0f}, float2{7.0f / 8.0f, 3.0f / 8.0f}, float2{1.0f / 8.0f, 5.0f / 8.0f},
                 float2{5.0f / 8.0f, 7.0f / 8.0f}};
@@ -42,8 +42,6 @@ namespace pP::tests::detail {
             struct Sample {
                 int2 m_pixel{0, 0};
                 u32 m_index{};
-
-                [[nodiscard]] bool operator==(const Sample &) const noexcept = default;
             };
 
             // Mango vectors have a user-provided empty default constructor, so
@@ -93,81 +91,13 @@ namespace pP::tests::detail {
                 return 4u;
             }
 
-            [[nodiscard]] float2 stationaryPoint(const int2 pixel, const u32 sample, const float2 jitter) noexcept {
-                return 2.0f * (float2{static_cast<float>(pixel.x), static_cast<float>(pixel.y)} +
-                                  kSamplePositions[sample] -
-                                  jitter);
-            }
-
-            [[nodiscard]] bool sourceSampleValid(
-                const int2 pixel, const u32 sample, const int2 raster_extent, const int2 resolved_extent,
-                const float2 jitter) noexcept {
-                const float2 stationary = stationaryPoint(pixel, sample, jitter);
-                return pixel.x >= 0 and
-                       pixel.y >= 0 and
-                       pixel.x < raster_extent.x and
-                       pixel.y < raster_extent.y and
-                       stationary.x >= 0.0f and
-                       stationary.y >= 0.0f and
-                       stationary.x < static_cast<float>(resolved_extent.x) and
-                       stationary.y < static_cast<float>(resolved_extent.y);
-            }
-
-            [[nodiscard]] std::optional<Sample> nearestValidSample(
-                const int2 requested_pixel, const u32 requested_sample, const int2 raster_extent,
-                const int2 resolved_extent, const float2 jitter) noexcept {
-                const float2 requested = stationaryPoint(requested_pixel, requested_sample, jitter);
-                const int2 clamped{
-                    std::clamp(requested_pixel.x, 0, raster_extent.x - 1),
-                    std::clamp(requested_pixel.y, 0, raster_extent.y - 1)};
-                const int2 low{std::max(0, clamped.x - 1), std::max(0, clamped.y - 1)};
-                const int2 high{
-                    std::min(raster_extent.x - 1, clamped.x + 1), std::min(raster_extent.y - 1, clamped.y + 1)};
-
-                float best_distance = std::numeric_limits<float>::max();
-                i32 best_order = std::numeric_limits<i32>::max();
-                std::optional<Sample> best{};
-                for (i32 y = low.y; y <= high.y; ++y) {
-                    for (i32 x = low.x; x <= high.x; ++x) {
-                        for (u32 sample = 0u; sample < kSamplePositions.size(); ++sample) {
-                            if (not sourceSampleValid(int2{x, y}, sample, raster_extent, resolved_extent, jitter)) {
-                                continue;
-                            }
-
-                            const float2 delta = stationaryPoint(int2{x, y}, sample, jitter) - requested;
-                            const float distance = delta.x * delta.x + delta.y * delta.y;
-                            const i32 order = y * raster_extent.x + x;
-                            if (distance < best_distance or (distance == best_distance and order < best_order)) {
-                                best_distance = distance;
-                                best_order = order;
-                                best = Sample{int2{x, y}, sample};
-                            }
-                        }
-                    }
-                }
-
-                return best;
-            }
-
-            [[nodiscard]] std::optional<Sample> resolveValidSample(
-                const int2 pixel, const u32 sample, const int2 raster_extent, const int2 resolved_extent,
-                const float2 jitter) noexcept {
-                if (sourceSampleValid(pixel, sample, raster_extent, resolved_extent, jitter)) {
-                    return Sample{pixel, sample};
-                }
-
-                return nearestValidSample(pixel, sample, raster_extent, resolved_extent, jitter);
-            }
-
-            [[nodiscard]] std::optional<Sample> resolveKnownNode(
-                const int2 node, const int2 raster_extent, const int2 resolved_extent, const float2 jitter) noexcept {
+            [[nodiscard]] std::optional<Sample> resolveKnownNode(const int2 node) noexcept {
                 const u32 known = knownIndex(node);
                 if (known == 4u) {
                     return std::nullopt;
                 }
 
-                return resolveValidSample(
-                    int2{floorDiv(node.x, 4), floorDiv(node.y, 4)}, known, raster_extent, resolved_extent, jitter);
+                return Sample{int2{floorDiv(node.x, 4), floorDiv(node.y, 4)}, known};
             }
 
             struct KnownNode {
@@ -178,43 +108,19 @@ namespace pP::tests::detail {
             // Brute-force scan in one lattice direction until a known node is
             // found. Known nodes repeat at most every four nodes, so eight steps
             // is a strict upper bound for both positive and negative nodes.
-            [[nodiscard]] std::optional<KnownNode> findNearestKnown(
-                const int2 node, const int2 direction, const int2 raster_extent, const int2 resolved_extent,
-                const float2 jitter) noexcept {
+            [[nodiscard]] std::optional<KnownNode> findNearestKnown(const int2 node, const int2 direction) noexcept {
                 for (i32 step = 1; step <= 8; ++step) {
                     const int2 candidate{node.x + direction.x * step, node.y + direction.y * step};
-                    if (knownIndex(candidate) == 4u) {
-                        continue;
-                    }
-
-                    const auto sample = resolveKnownNode(candidate, raster_extent, resolved_extent, jitter);
-                    if (not sample) {
-                        return std::nullopt;
-                    }
-                    return KnownNode{candidate, *sample};
-                }
-
-                return std::nullopt;
-            }
-
-            // Nearest known node in one direction without resolving its sample:
-            // the requested address, so a substituted border sample cannot hide
-            // an invalid reference.
-            [[nodiscard]] std::optional<int2> nearestKnownNode(const int2 node, const int2 direction) noexcept {
-                for (i32 step = 1; step <= 8; ++step) {
-                    const int2 candidate{node.x + direction.x * step, node.y + direction.y * step};
-                    if (knownIndex(candidate) != 4u) {
-                        return candidate;
+                    if (const auto sample = resolveKnownNode(candidate)) {
+                        return KnownNode{candidate, *sample};
                     }
                 }
 
                 return std::nullopt;
             }
 
-            // Raw source addresses one resolved pixel's block requests, before
-            // any validity substitution: one known sample and four brackets for
-            // each of the three missing nodes. Interior pixels must have all of
-            // them valid, which is what the border fallback exists for.
+            // One known sample and four geometric brackets for each unknown
+            // node. These are signed logical positions, including overscan.
             [[nodiscard]] std::vector<Sample> requestedReferences(const int2 pixel, const float2 jitter) {
                 const int2 shift{static_cast<i32>(4.0f * jitter.x), static_cast<i32>(4.0f * jitter.y)};
                 const int2 base{2 * pixel.x + shift.x, 2 * pixel.y + shift.y};
@@ -230,12 +136,9 @@ namespace pP::tests::detail {
                         }
 
                         for (const int2 &direction: {int2{-1, 0}, int2{1, 0}, int2{0, -1}, int2{0, 1}}) {
-                            const auto bracket = nearestKnownNode(node, direction);
+                            const auto bracket = findNearestKnown(node, direction);
                             PPR_TEST_ASSERT(bracket.has_value());
-                            const u32 bracket_sample = knownIndex(*bracket);
-                            PPR_TEST_ASSERT(bracket_sample != 4u);
-                            references.push_back(
-                                Sample{int2{floorDiv(bracket->x, 4), floorDiv(bracket->y, 4)}, bracket_sample});
+                            references.push_back(bracket->m_sample);
                         }
                     }
                 }
@@ -252,8 +155,11 @@ namespace pP::tests::detail {
             }
 
             [[nodiscard]] float3 loadSample(
-                const std::span<const float3> samples, const int2 raster_extent, const Sample &sample) noexcept {
-                return samples[sampleIndex(raster_extent, sample.m_pixel, sample.m_index)];
+                const std::span<const float3> samples, const int2 raster_extent, const Sample &sample) {
+                const int2 physical = sample.m_pixel + kSceneCrop;
+                PPR_TEST_ASSERT(physical.x >= 0 and physical.y >= 0);
+                PPR_TEST_ASSERT(physical.x < raster_extent.x and physical.y < raster_extent.y);
+                return samples[sampleIndex(raster_extent, physical, sample.m_index)];
             }
 
             [[nodiscard]] float luminance(const float3 color) noexcept {
@@ -261,24 +167,16 @@ namespace pP::tests::detail {
             }
 
             [[nodiscard]] std::optional<Value> reconstructNode(
-                const int2 node, const std::span<const float3> samples, const int2 raster_extent,
-                const int2 resolved_extent, const float2 jitter) noexcept {
-                const u32 known = knownIndex(node);
-                if (known != 4u) {
-                    const auto sample = resolveValidSample(
-                        int2{floorDiv(node.x, 4), floorDiv(node.y, 4)}, known, raster_extent, resolved_extent, jitter);
-                    if (not sample) {
-                        return std::nullopt;
-                    }
-
+                const int2 node, const std::span<const float3> samples, const int2 raster_extent) {
+                if (const auto sample = resolveKnownNode(node)) {
                     const float3 color = loadSample(samples, raster_extent, *sample);
                     return Value{color, color, color};
                 }
 
-                const auto left = findNearestKnown(node, int2{-1, 0}, raster_extent, resolved_extent, jitter);
-                const auto right = findNearestKnown(node, int2{1, 0}, raster_extent, resolved_extent, jitter);
-                const auto up = findNearestKnown(node, int2{0, -1}, raster_extent, resolved_extent, jitter);
-                const auto down = findNearestKnown(node, int2{0, 1}, raster_extent, resolved_extent, jitter);
+                const auto left = findNearestKnown(node, int2{-1, 0});
+                const auto right = findNearestKnown(node, int2{1, 0});
+                const auto up = findNearestKnown(node, int2{0, -1});
+                const auto down = findNearestKnown(node, int2{0, 1});
                 if (not left or not right or not up or not down) {
                     return std::nullopt;
                 }
@@ -300,7 +198,7 @@ namespace pP::tests::detail {
 
             [[nodiscard]] std::optional<Value> reconstructResolved(
                 const int2 pixel, const std::span<const float3> samples, const int2 raster_extent,
-                const int2 resolved_extent, const float2 jitter) noexcept {
+                const float2 jitter) {
                 const int2 shift{static_cast<i32>(4.0f * jitter.x), static_cast<i32>(4.0f * jitter.y)};
                 const int2 base{2 * pixel.x + shift.x, 2 * pixel.y + shift.y};
 
@@ -313,8 +211,7 @@ namespace pP::tests::detail {
                     -std::numeric_limits<float>::max()};
                 for (i32 dy = 0; dy < 2; ++dy) {
                     for (i32 dx = 0; dx < 2; ++dx) {
-                        const auto node = reconstructNode(
-                            int2{base.x + dx, base.y + dy}, samples, raster_extent, resolved_extent, jitter);
+                        const auto node = reconstructNode(int2{base.x + dx, base.y + dy}, samples, raster_extent);
                         if (not node) {
                             return std::nullopt;
                         }
@@ -329,151 +226,6 @@ namespace pP::tests::detail {
                 return Value{color, minimum, maximum};
             }
 
-            // ------------------------------------------------------------------
-            // fixed interior stencil mirror
-            // ------------------------------------------------------------------
-            // Literal mirror of hable_temporal.slang's four interior stencils:
-            // seven distinct loads addressed from the block origin, and the load
-            // indices each block node consumes in (left, right, up, down) order.
-            // A known node consumes only its own sample.
-            struct StencilLoad {
-                int2 m_offset{0, 0};
-                u32 m_sample{};
-
-                // Mango's SIMD equality does not instantiate for int2, so the
-                // comparison is written out over the components.
-                [[nodiscard]] bool operator==(const StencilLoad &other) const noexcept {
-                    return m_offset.x == other.m_offset.x and
-                           m_offset.y == other.m_offset.y and
-                           m_sample == other.m_sample;
-                }
-            };
-
-            struct StencilNode {
-                std::array<u32, 4> m_loads{};
-                bool m_known{};
-            };
-
-            struct Stencil {
-                std::array<StencilLoad, 7> m_loads{};
-                std::array<StencilNode, 4> m_nodes{};
-            };
-
-            [[nodiscard]] constexpr u32 stencilResidue(const int2 base) noexcept {
-                return static_cast<u32>(((base.x >> 1) & 1) | (base.y & 2));
-            }
-
-            [[nodiscard]] const Stencil &stencilFor(const u32 residue) noexcept {
-                static const std::array<Stencil, 4> kStencils{
-                    // Residues (0,0): known sample 0 at block node (1,0).
-                    Stencil{
-                        .m_loads =
-                            {StencilLoad{int2{-1, 0}, 0u}, StencilLoad{int2{0, 0}, 0u}, StencilLoad{int2{0, -1}, 2u},
-                                StencilLoad{int2{0, 0}, 2u}, StencilLoad{int2{-1, 0}, 1u}, StencilLoad{int2{0, 0}, 1u},
-                                StencilLoad{int2{0, 1}, 0u}},
-                        .m_nodes =
-                            {StencilNode{{0u, 1u, 2u, 3u}, false}, StencilNode{{1u, 0u, 0u, 0u}, true},
-                                StencilNode{{4u, 5u, 2u, 3u}, false}, StencilNode{{4u, 5u, 1u, 6u}, false}},
-                    },
-                    // Residues (2,0): known sample 1 at block node (1,1).
-                    Stencil{
-                        .m_loads =
-                            {StencilLoad{int2{0, 0}, 0u}, StencilLoad{int2{1, 0}, 0u}, StencilLoad{int2{0, -1}, 3u},
-                                StencilLoad{int2{0, 0}, 3u}, StencilLoad{int2{0, -1}, 1u}, StencilLoad{int2{0, 0}, 1u},
-                                StencilLoad{int2{-1, 0}, 1u}},
-                        .m_nodes =
-                            {StencilNode{{0u, 1u, 2u, 3u}, false}, StencilNode{{0u, 1u, 4u, 5u}, false},
-                                StencilNode{{6u, 5u, 2u, 3u}, false}, StencilNode{{5u, 0u, 0u, 0u}, true}},
-                    },
-                    // Residues (0,2): known sample 2 at block node (0,0).
-                    Stencil{
-                        .m_loads =
-                            {StencilLoad{int2{0, 0}, 2u}, StencilLoad{int2{1, 0}, 2u}, StencilLoad{int2{0, 0}, 0u},
-                                StencilLoad{int2{0, 1}, 0u}, StencilLoad{int2{-1, 0}, 3u}, StencilLoad{int2{0, 0}, 3u},
-                                StencilLoad{int2{0, 1}, 2u}},
-                        .m_nodes =
-                            {StencilNode{{0u, 0u, 0u, 0u}, true}, StencilNode{{0u, 1u, 2u, 3u}, false},
-                                StencilNode{{4u, 5u, 0u, 6u}, false}, StencilNode{{4u, 5u, 2u, 3u}, false}},
-                    },
-                    // Residues (2,2): known sample 3 at block node (0,1).
-                    Stencil{
-                        .m_loads =
-                            {StencilLoad{int2{0, 0}, 2u}, StencilLoad{int2{1, 0}, 2u}, StencilLoad{int2{0, -1}, 3u},
-                                StencilLoad{int2{0, 0}, 3u}, StencilLoad{int2{0, 0}, 1u}, StencilLoad{int2{0, 1}, 1u},
-                                StencilLoad{int2{1, 0}, 3u}},
-                        .m_nodes =
-                            {StencilNode{{0u, 1u, 2u, 3u}, false}, StencilNode{{0u, 1u, 4u, 5u}, false},
-                                StencilNode{{3u, 0u, 0u, 0u}, true}, StencilNode{{3u, 6u, 4u, 5u}, false}},
-                    },
-                };
-                return kStencils[residue];
-            }
-
-            [[nodiscard]] StencilLoad tapOf(const Sample &sample, const int2 origin) noexcept {
-                return StencilLoad{int2{sample.m_pixel.x - origin.x, sample.m_pixel.y - origin.y}, sample.m_index};
-            }
-
-            [[nodiscard]] Value diamondValue(
-                const float3 left, const float3 right, const float3 up, const float3 down) noexcept {
-                const float horizontal = std::max(1.0e-5f, std::abs(luminance(left) - luminance(right)));
-                const float vertical = std::max(1.0e-5f, std::abs(luminance(up) - luminance(down)));
-                const float weight = vertical / (horizontal + vertical);
-                return Value{
-                    weight * 0.5f * (left + right) + (1.0f - weight) * 0.5f * (up + down),
-                    pP::min(pP::min(left, right), pP::min(up, down)), pP::max(pP::max(left, right), pP::max(up, down))};
-            }
-
-            [[nodiscard]] Value accumulateNode(const Value accumulated, const Value node) noexcept {
-                return Value{
-                    accumulated.m_color + node.m_color, pP::min(accumulated.m_minimum, node.m_minimum),
-                    pP::max(accumulated.m_maximum, node.m_maximum)};
-            }
-
-            // Fixed-stencil reconstruction: each distinct sample is loaded once
-            // and reused by every node that references it. Operand order matches
-            // the generic path, so an interior pixel must be bit-identical.
-            [[nodiscard]] std::optional<Value> fixedStencilValue(
-                const int2 pixel, const std::span<const float3> samples, const int2 raster_extent,
-                const int2 resolved_extent, const float2 jitter) noexcept {
-                const int2 shift{static_cast<i32>(4.0f * jitter.x), static_cast<i32>(4.0f * jitter.y)};
-                const int2 base{2 * pixel.x + shift.x, 2 * pixel.y + shift.y};
-                const int2 origin{floorDiv(base.x, 4), floorDiv(base.y, 4)};
-                const Stencil &stencil = stencilFor(stencilResidue(base));
-
-                // Mango's SIMD default constructor is explicit, so this is
-                // default-initialised rather than value-initialised; the loop
-                // assigns every element before use.
-                std::array<float3, 7> loads;
-                for (std::size_t index = 0; index < loads.size(); ++index) {
-                    const StencilLoad &load = stencil.m_loads[index];
-                    const int2 source{origin.x + load.m_offset.x, origin.y + load.m_offset.y};
-                    if (not sourceSampleValid(source, load.m_sample, raster_extent, resolved_extent, jitter)) {
-                        return std::nullopt;
-                    }
-                    loads[index] = loadSample(samples, raster_extent, Sample{source, load.m_sample});
-                }
-
-                Value result{
-                    float3{0.0f, 0.0f, 0.0f},
-                    float3{
-                        std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
-                        std::numeric_limits<float>::max()},
-                    float3{
-                        -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(),
-                        -std::numeric_limits<float>::max()}};
-                for (const StencilNode &node: stencil.m_nodes) {
-                    const Value value =
-                        node.m_known ? Value{loads[node.m_loads[0]], loads[node.m_loads[0]], loads[node.m_loads[0]]}
-                                     : diamondValue(
-                                           loads[node.m_loads[0]], loads[node.m_loads[1]], loads[node.m_loads[2]],
-                                           loads[node.m_loads[3]]);
-                    result = accumulateNode(result, value);
-                }
-
-                result.m_color = result.m_color * 0.25f;
-                return result;
-            }
-
             [[nodiscard]] float3 probeColor(const int2 pixel, const u32 sample, const float tint) noexcept {
                 const u32 r = static_cast<u32>(pixel.x * 13 + pixel.y * 7 + static_cast<i32>(sample) * 3) & 15u;
                 const u32 g = static_cast<u32>(pixel.x * 5 + pixel.y * 11 + static_cast<i32>(sample) * 7 + 3) & 15u;
@@ -483,7 +235,8 @@ namespace pP::tests::detail {
                     static_cast<float>(b) / 16.0f * tint};
             }
 
-            [[nodiscard]] std::vector<float3> makeProbeSamples(const int2 raster_extent, const float tint = 1.0f) {
+            [[nodiscard]] std::vector<float3> makeProbeSamples(const int2 logical_raster, const float tint = 1.0f) {
+                const int2 raster_extent = logical_raster + int2{3, 3};
                 std::vector<float3> samples(
                     static_cast<std::size_t>(raster_extent.x) *
                     static_cast<std::size_t>(raster_extent.y) *
@@ -492,27 +245,7 @@ namespace pP::tests::detail {
                     for (i32 x = 0; x < raster_extent.x; ++x) {
                         for (u32 sample = 0u; sample < kSamplePositions.size(); ++sample) {
                             samples[sampleIndex(raster_extent, int2{x, y}, sample)] = probeColor(
-                                int2{x, y}, sample, tint);
-                        }
-                    }
-                }
-
-                return samples;
-            }
-
-            // Wide exponent spread and mixed signs: a dropped contributor or a
-            // changed association in the interior stencil would show in the low
-            // bits of the accumulated colour and bounds.
-            [[nodiscard]] std::vector<float3> makeWideRangeSamples(const int2 raster_extent) {
-                std::vector<float3> samples = makeProbeSamples(raster_extent, 1.0f);
-                for (i32 y = 0; y < raster_extent.y; ++y) {
-                    for (i32 x = 0; x < raster_extent.x; ++x) {
-                        for (u32 sample = 0u; sample < kSamplePositions.size(); ++sample) {
-                            float3 &value = samples[sampleIndex(raster_extent, int2{x, y}, sample)];
-                            const i32 exponent = (x * 3 + y * 5 + static_cast<i32>(sample)) % 7 - 3;
-                            value.x = std::ldexp(value.x + 0.125f, exponent);
-                            value.y = -std::ldexp(value.y + 0.0625f, 5);
-                            value.z = std::ldexp(value.z, -6);
+                                int2{x, y} - kSceneCrop, sample, tint);
                         }
                     }
                 }
@@ -620,15 +353,16 @@ namespace pP::tests::detail {
                 const u32 phase, const bool history_valid, const std::span<const float3> previous_history,
                 const PresentationGrid &previous_grid, const CameraSnapshot &previous_camera, const float tint = 1.0f) {
                 std::vector<float3> expected(
-                    static_cast<std::size_t>(grid.m_backing.x) * static_cast<std::size_t>(grid.m_backing.y));
+                    static_cast<std::size_t>(grid.m_backing.x) * static_cast<std::size_t>(grid.m_backing.y),
+                    float3{0.0f, 0.0f, 0.0f});
                 const float2 jitter{
                     0.5f * static_cast<float>(phase & 1u), 0.5f * static_cast<float>((phase >> 1u) & 1u)};
 
-                for (i32 y = 0; y < grid.m_backing.y; ++y) {
-                    for (i32 x = 0; x < grid.m_backing.x; ++x) {
+                const int2 physical_raster = grid.m_raster + int2{3, 3};
+                for (i32 y = 0; y < grid.m_resolved.y; ++y) {
+                    for (i32 x = 0; x < grid.m_resolved.x; ++x) {
                         const int2 pixel{x, y};
-                        const auto current = reconstructResolved(
-                            pixel, samples, grid.m_raster, grid.m_resolved, jitter);
+                        const auto current = reconstructResolved(pixel, samples, physical_raster, jitter);
                         PPR_TEST_ASSERT(current.has_value());
                         // The probe writes the hash pattern scaled by `tint`;
                         // reconstruction and its bounds are linear in the samples.
@@ -667,35 +401,6 @@ namespace pP::tests::detail {
         } // namespace Oracle
 
         // ------------------------------------------------------------------
-        // probe diagnostics
-        // ------------------------------------------------------------------
-        // Every reconstruction probe prints the failing tuple before asserting,
-        // so a failure names the frame, pixel and address instead of only a
-        // source line. `reference` is empty when the failure is not one address.
-
-        void reportReference(
-            const char *const probe, const PresentationGrid &grid, const u32 phase, const float2 jitter,
-            const int2 pixel, const ReconstructionPass::InteriorRegion &region, const int2 lattice_origin,
-            const u32 residue, const std::optional<Oracle::Sample> &reference, const char *const detail) {
-            std::cerr << "reconstruction " << probe << " W=(" << grid.m_window.x << ", " << grid.m_window.y
-                      << ") P=" << grid.m_pixel_scale << " R=(" << grid.m_resolved.x << ", " << grid.m_resolved.y
-                      << ") S=(" << grid.m_raster.x << ", " << grid.m_raster.y << ") B=(" << grid.m_backing.x << ", "
-                      << grid.m_backing.y << ") phase=" << phase << " jitter=(" << jitter.x << ", " << jitter.y
-                      << ") pixel=(" << pixel.x << ", " << pixel.y << ") region=origin(" << region.m_origin.x << ", "
-                      << region.m_origin.y << ")+extent(" << region.m_extent.x << ", " << region.m_extent.y
-                      << ") lattice_origin=(" << lattice_origin.x << ", " << lattice_origin.y << ") residue=" << residue
-                      << " reference=";
-            if (reference.has_value()) {
-                std::cerr << "(" << reference->m_pixel.x << ", " << reference->m_pixel.y
-                          << ") sample=" << reference->m_index;
-            } else {
-                std::cerr << "none";
-            }
-
-            std::cerr << " [" << detail << "]\n";
-        }
-
-        // ------------------------------------------------------------------
         // independent camera fixtures
         // ------------------------------------------------------------------
 
@@ -722,7 +427,7 @@ namespace pP::tests::detail {
             struct ProbeParameters {
                 int2 m_extent{0, 0};
                 u32 m_mode{};
-                u32 m_reserved{};
+                u32 m_scene_crop_lead{};
                 float4 m_base{0.0f, 0.0f, 0.0f, 0.0f};
             };
             static_assert(sizeof(ProbeParameters) == 32u);
@@ -875,6 +580,10 @@ namespace pP::tests::detail {
 
                 void renderScene(
                     const PresentationGrid &grid, const u32 mode, const float4 base, const bool wait = true) {
+                    const auto &effective = m_pass.effectiveGrid();
+                    PPR_TEST_ASSERT(same(effective.m_resolved, grid.m_resolved));
+                    const int2 raster = effective.m_raster;
+
                     rhi::SubresourceRange range{.layer = 0u, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
                     rhi::ComPtr<rhi::ITextureView> view = m_pass.sceneTexture().getDefaultView();
                     rhi::ComPtr<rhi::ICommandEncoder> encoder;
@@ -882,8 +591,9 @@ namespace pP::tests::detail {
                     encoder->setTextureState(&m_pass.sceneTexture(), range, rhi::ResourceState::RenderTarget);
 
                     ProbeParameters parameters{};
-                    parameters.m_extent = grid.m_raster;
+                    parameters.m_extent = raster;
                     parameters.m_mode = mode;
+                    parameters.m_scene_crop_lead = m_pass.sceneTexture().getDesc().sampleCount == 4u ? 1u : 0u;
                     parameters.m_base = base;
                     rhi::ShaderCursor cursor{m_probe_root};
                     rhi::ShaderCursor constants;
@@ -899,10 +609,10 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(pass != nullptr);
                     pass->setRenderState(
                         {.viewports = {rhi::Viewport::fromSize(
-                             static_cast<float>(grid.m_raster.x), static_cast<float>(grid.m_raster.y))},
+                             static_cast<float>(raster.x), static_cast<float>(raster.y))},
                             .viewportCount = 1u,
                             .scissorRects = {rhi::ScissorRect::fromSize(
-                                static_cast<u32>(grid.m_raster.x), static_cast<u32>(grid.m_raster.y))},
+                                static_cast<u32>(raster.x), static_cast<u32>(raster.y))},
                             .scissorRectCount = 1u,
                             .vertexBuffers = {},
                             .indexBuffer = {}});
@@ -1038,7 +748,8 @@ namespace pP::tests::detail {
                     submit(*encoder, true);
                 }
 
-                [[nodiscard]] std::vector<float3> dumpScene(const PresentationGrid &grid) {
+                [[nodiscard]] std::vector<float3> dumpScene() {
+                    const PresentationGrid &grid = m_pass.effectiveGrid();
                     auto &device = m_rhi->getDevice();
                     const u32 width = static_cast<u32>(grid.m_raster.x) * 4u;
                     const u32 height = static_cast<u32>(grid.m_raster.y);
@@ -1231,12 +942,9 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(floorDiv(5, 4) == 1 and floorMod(5, 4) == 1);
             PPR_TEST_ASSERT(floorDiv(-4, 4) == -1 and floorMod(-4, 4) == 0);
 
-            const int2 raster{4, 4};
-            const int2 resolved{8, 8};
-            const float2 jitter{0.0f, 0.0f};
             const std::array<int2, 4> first_block{int2{1, 0}, int2{3, 1}, int2{0, 2}, int2{2, 3}};
             for (u32 sample = 0u; sample < first_block.size(); ++sample) {
-                const auto mapped = resolveKnownNode(first_block[sample], raster, resolved, jitter);
+                const auto mapped = resolveKnownNode(first_block[sample]);
                 PPR_TEST_ASSERT(mapped.has_value());
                 PPR_TEST_ASSERT(same(mapped->m_pixel, int2(0, 0)));
                 PPR_TEST_ASSERT(mapped->m_index == sample);
@@ -1244,7 +952,7 @@ namespace pP::tests::detail {
 
             const std::array<int2, 4> second_block{int2{5, 4}, int2{7, 5}, int2{4, 6}, int2{6, 7}};
             for (u32 sample = 0u; sample < second_block.size(); ++sample) {
-                const auto mapped = resolveKnownNode(second_block[sample], raster, resolved, jitter);
+                const auto mapped = resolveKnownNode(second_block[sample]);
                 PPR_TEST_ASSERT(mapped.has_value());
                 PPR_TEST_ASSERT(same(mapped->m_pixel, int2(1, 1)));
                 PPR_TEST_ASSERT(mapped->m_index == sample);
@@ -1253,29 +961,25 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(knownIndex(int2{0, 0}) == 4u);
             PPR_TEST_ASSERT(knownIndex(int2{8, 8}) == 4u);
 
-            // A known node in the first negative block uses signed floor division;
-            // the requested pixel is outside the source and replicates to the
-            // nearest valid sample.
-            const auto negative = resolveValidSample(int2{-1, 0}, 0u, int2{2, 2}, int2{4, 4}, jitter);
+            // The first negative block keeps its identity in the leading guard.
+            const auto negative = resolveKnownNode(int2{-3, 0});
             PPR_TEST_ASSERT(negative.has_value());
-            PPR_TEST_ASSERT(same(negative->m_pixel, int2(0, 0)));
-            PPR_TEST_ASSERT(negative->m_index == 2u);
+            PPR_TEST_ASSERT(same(negative->m_pixel, int2(-1, 0)));
+            PPR_TEST_ASSERT(negative->m_index == 0u);
         };
 
         PPR_UNIT_TEST (lattice_diamond_interpolation_and_original_sample_bounds) {
             using namespace Oracle;
 
             const int2 raster{8, 8};
-            const int2 resolved{16, 16};
-            const float2 jitter{0.0f, 0.0f};
             std::vector<float3> samples(
                 static_cast<std::size_t>(raster.x) * static_cast<std::size_t>(raster.y) * 4u, float3{0.0f, 0.0f, 0.0f});
-            samples[sampleIndex(raster, int2{1, 2}, 0u)] = float3{1.0f, 0.0f, 0.0f};
-            samples[sampleIndex(raster, int2{2, 2}, 0u)] = float3{0.0f, 1.0f, 0.0f};
-            samples[sampleIndex(raster, int2{2, 1}, 2u)] = float3{0.0f, 0.0f, 1.0f};
-            samples[sampleIndex(raster, int2{2, 2}, 2u)] = float3{0.5f, 0.5f, 0.5f};
+            samples[sampleIndex(raster, int2{1, 2} + kSceneCrop, 0u)] = float3{1.0f, 0.0f, 0.0f};
+            samples[sampleIndex(raster, int2{2, 2} + kSceneCrop, 0u)] = float3{0.0f, 1.0f, 0.0f};
+            samples[sampleIndex(raster, int2{2, 1} + kSceneCrop, 2u)] = float3{0.0f, 0.0f, 1.0f};
+            samples[sampleIndex(raster, int2{2, 2} + kSceneCrop, 2u)] = float3{0.5f, 0.5f, 0.5f};
 
-            const auto node = reconstructNode(int2{8, 8}, samples, raster, resolved, jitter);
+            const auto node = reconstructNode(int2{8, 8}, samples, raster);
             PPR_TEST_ASSERT(node.has_value());
             // dh = dv = 0.25, so wh = 0.5 and the result is the four-sample mean.
             assertClose(node->m_color, float3{0.375f, 0.375f, 0.375f}, 1.0e-6f);
@@ -1283,38 +987,12 @@ namespace pP::tests::detail {
             assertClose(node->m_maximum, float3{1.0f, 1.0f, 1.0f}, 1.0e-6f);
 
             // A directly known node contributes only its own sample.
-            samples[sampleIndex(raster, int2{1, 1}, 0u)] = float3{0.25f, 0.5f, 0.75f};
-            const auto known = reconstructNode(int2{5, 4}, samples, raster, resolved, jitter);
+            samples[sampleIndex(raster, int2{1, 1} + kSceneCrop, 0u)] = float3{0.25f, 0.5f, 0.75f};
+            const auto known = reconstructNode(int2{5, 4}, samples, raster);
             PPR_TEST_ASSERT(known.has_value());
             assertClose(known->m_color, float3{0.25f, 0.5f, 0.75f}, 1.0e-6f);
             assertClose(known->m_minimum, known->m_color, 1.0e-6f);
             assertClose(known->m_maximum, known->m_color, 1.0e-6f);
-        };
-
-        PPR_UNIT_TEST (lattice_boundary_replication_and_tie_order) {
-            using namespace Oracle;
-
-            // Two equally near valid samples at stationary distance sqrt(3.25):
-            // row-major source pixel then sample index chooses (0,0), sample 3.
-            const auto tie = nearestValidSample(int2{1, 1}, 2u, int2{2, 1}, int2{3, 2}, float2{0.5f, 0.0f});
-            PPR_TEST_ASSERT(tie.has_value());
-            PPR_TEST_ASSERT(same(tie->m_pixel, int2(0, 0)));
-            PPR_TEST_ASSERT(tie->m_index == 3u);
-
-            // R=1 has a valid candidate for every requested sample and phase.
-            for (u32 phase = 0u; phase < 4u; ++phase) {
-                const float2 jitter = Gpu::phaseJitter(phase);
-                for (u32 sample = 0u; sample < 4u; ++sample) {
-                    for (i32 y = -1; y <= 1; ++y) {
-                        for (i32 x = -1; x <= 1; ++x) {
-                            const auto resolved = nearestValidSample(
-                                int2{x, y}, sample, int2{1, 1}, int2{1, 1}, jitter);
-                            PPR_TEST_ASSERT(resolved.has_value());
-                            PPR_TEST_ASSERT(same(resolved->m_pixel, int2(0, 0)));
-                        }
-                    }
-                }
-            }
         };
 
         PPR_UNIT_TEST (lattice_stationary_positions_do_not_drift) {
@@ -1353,9 +1031,6 @@ namespace pP::tests::detail {
         PPR_UNIT_TEST (lattice_geometric_scan_brackets_unknown_nodes) {
             using namespace Oracle;
 
-            const int2 raster{16, 16};
-            const int2 resolved{32, 32};
-            const float2 jitter{0.0f, 0.0f};
             u32 checked = 0u;
             for (i32 y = -9; y <= 9; ++y) {
                 for (i32 x = -9; x <= 9; ++x) {
@@ -1365,10 +1040,10 @@ namespace pP::tests::detail {
                     }
                     ++checked;
 
-                    const auto left = findNearestKnown(node, int2{-1, 0}, raster, resolved, jitter);
-                    const auto right = findNearestKnown(node, int2{1, 0}, raster, resolved, jitter);
-                    const auto up = findNearestKnown(node, int2{0, -1}, raster, resolved, jitter);
-                    const auto down = findNearestKnown(node, int2{0, 1}, raster, resolved, jitter);
+                    const auto left = findNearestKnown(node, int2{-1, 0});
+                    const auto right = findNearestKnown(node, int2{1, 0});
+                    const auto up = findNearestKnown(node, int2{0, -1});
+                    const auto down = findNearestKnown(node, int2{0, 1});
                     PPR_TEST_ASSERT(left and right and up and down);
                     PPR_TEST_ASSERT(left->m_node.y == node.y and left->m_node.x < node.x);
                     PPR_TEST_ASSERT(right->m_node.y == node.y and right->m_node.x > node.x);
@@ -1445,571 +1120,63 @@ namespace pP::tests::detail {
         };
 
         // ------------------------------------------------------------------
-        // interior/border split and fixed stencil
+        // guarded lattice bounds
         // ------------------------------------------------------------------
 
-        PPR_UNIT_TEST (lattice_interior_region_is_fallback_free_and_bounded) {
-            using namespace Oracle;
-
-            // The interior rectangle is where the production interior kernel may
-            // run: every source sample its block requests must already be valid,
-            // so no border resolution or fallback can be reached there. These
-            // pixels are also within one lattice pixel of the block origin, which
-            // is the reach the CPU rule assumes.
-            std::array<int2, 12> windows{
-                int2{37, 21}, int2{33, 17}, int2{23, 15}, int2{19, 13}, int2{40, 24}, int2{5, 5}, int2{17, 33},
-                int2{15, 23}, int2{13, 19}, int2{1, 1}, int2{2, 2}, int2{3, 3}};
-            u32 interior_frames = 0u;
-            for (const int2 &window: windows) {
-                for (const u32 scale: {1u, 2u, 3u}) {
-                    const auto grid = makePresentationGrid(window, scale);
+        PPR_UNIT_TEST (guarded_lattice_contains_every_reference) {
+            for (const i32 width: {1, 2, 11, 12}) {
+                for (const i32 height: {1, 2, 7, 8}) {
+                    const auto grid = makePresentationGrid(int2{width, height}, 1u);
                     PPR_TEST_ASSERT(grid.has_value());
+                    const int2 physical_extent = grid->m_raster + int2{3, 3};
+
                     for (u32 phase = 0u; phase < 4u; ++phase) {
                         const float2 jitter = Gpu::phaseJitter(phase);
-                        const ReconstructionPass::InteriorRegion region = ReconstructionPass::interiorRegion(
-                            *grid, jitter);
-
-                        PPR_TEST_ASSERT(region.m_origin.x >= 0 and region.m_origin.y >= 0);
-                        PPR_TEST_ASSERT(region.m_origin.x + region.m_extent.x <= grid->m_backing.x);
-                        PPR_TEST_ASSERT(region.m_origin.y + region.m_extent.y <= grid->m_backing.y);
-                        if (not region.empty()) {
-                            ++interior_frames;
-                        }
-
-                        // Dispatch partition: model the two entries' rounded-up
-                        // 8x8 domains and their local extent guards,
-                        // then require exactly one write per backing pixel and
-                        // none outside it. An empty rectangle must contribute no
-                        // interior write at all.
-                        std::vector<u32> writes(
-                            static_cast<std::size_t>(grid->m_backing.x) * static_cast<std::size_t>(grid->m_backing.y),
-                            0u);
-                        u32 outside_writes = 0u;
-                        const auto write = [&](const int2 pixel) {
-                            if (pixel.x < 0 or
-                                pixel.y < 0 or
-                                pixel.x >= grid->m_backing.x or
-                                pixel.y >= grid->m_backing.y) {
-                                ++outside_writes;
-                                return;
-                            }
-
-                            ++writes
-                                [static_cast<std::size_t>(pixel.y) * static_cast<std::size_t>(grid->m_backing.x) +
-                                    static_cast<std::size_t>(pixel.x)];
-                        };
-
-                        u32 interior_dispatch_writes = 0u;
-                        if (not region.empty()) {
-                            const u32 groups_x = (static_cast<u32>(region.m_extent.x) + 7u) / 8u;
-                            const u32 groups_y = (static_cast<u32>(region.m_extent.y) + 7u) / 8u;
-                            for (u32 id_y = 0u; id_y < groups_y * 8u; ++id_y) {
-                                for (u32 id_x = 0u; id_x < groups_x * 8u; ++id_x) {
-                                    if (id_x >= static_cast<u32>(region.m_extent.x) or
-                                        id_y >= static_cast<u32>(region.m_extent.y)) {
-                                        continue;
-                                    }
-
-                                    write(
-                                        int2{
-                                            region.m_origin.x + static_cast<i32>(id_x),
-                                            region.m_origin.y + static_cast<i32>(id_y)});
-                                    ++interior_dispatch_writes;
-                                }
-                            }
-                        }
-
-                        const auto borders = ReconstructionPass::borderRegions(grid->m_backing, region);
-                        u32 border_dispatches = 0u;
-                        for (const auto &border: borders) {
-                            if (border.empty()) {
-                                continue;
-                            }
-
-                            ++border_dispatches;
-                            PPR_TEST_ASSERT(
-                                border.m_origin.x == 0 or
-                                border.m_origin.y == 0 or
-                                border.m_origin.x + border.m_extent.x == grid->m_backing.x or
-                                border.m_origin.y + border.m_extent.y == grid->m_backing.y);
-
-                            const u32 groups_x = (static_cast<u32>(border.m_extent.x) + 7u) / 8u;
-                            const u32 groups_y = (static_cast<u32>(border.m_extent.y) + 7u) / 8u;
-                            for (u32 id_y = 0u; id_y < groups_y * 8u; ++id_y) {
-                                for (u32 id_x = 0u; id_x < groups_x * 8u; ++id_x) {
-                                    if (id_x >= static_cast<u32>(border.m_extent.x) or
-                                        id_y >= static_cast<u32>(border.m_extent.y)) {
-                                        continue;
-                                    }
-
-                                    const int2 pixel{
-                                        border.m_origin.x + static_cast<i32>(id_x),
-                                        border.m_origin.y + static_cast<i32>(id_y)};
-                                    PPR_TEST_ASSERT(not region.contains(pixel));
-                                    write(pixel);
-                                }
-                            }
-                        }
-
-                        if (region.empty()) {
-                            PPR_TEST_ASSERT(border_dispatches == 1u);
-                            PPR_TEST_ASSERT(same(borders[0].m_origin, int2{0, 0}));
-                            PPR_TEST_ASSERT(same(borders[0].m_extent, grid->m_backing));
-                        }
-
-                        PPR_TEST_ASSERT(outside_writes == 0u);
-                        PPR_TEST_ASSERT(
-                            interior_dispatch_writes == (region.empty() ? 0u
-                                                                        : static_cast<u32>(region.m_extent.x) *
-                                                                              static_cast<u32>(region.m_extent.y)));
-                        for (i32 y = 0; y < grid->m_backing.y; ++y) {
-                            for (i32 x = 0; x < grid->m_backing.x; ++x) {
-                                const int2 pixel{x, y};
-                                const std::size_t offset = static_cast<std::size_t>(y) *
-                                                               static_cast<std::size_t>(grid->m_backing.x) +
-                                                           static_cast<std::size_t>(x);
-                                if (writes[offset] != 1u) {
-                                    reportReference(
-                                        "interior-region", *grid, phase, jitter, pixel, region, int2{-1, -1}, 0u,
-                                        std::nullopt, "dispatch partition wrote the pixel a number of times != 1");
-                                }
-                                PPR_TEST_ASSERT(writes[offset] == 1u);
-
-                                // Every frame-edge pixel belongs to a border band.
-                                if (x == 0 or y == 0 or x == grid->m_backing.x - 1 or y == grid->m_backing.y - 1) {
-                                    PPR_TEST_ASSERT(not region.contains(pixel));
-                                    u32 border_owners = 0u;
-                                    for (const auto &border: borders) {
-                                        border_owners += border.contains(pixel) ? 1u : 0u;
-                                    }
-
-                                    PPR_TEST_ASSERT(border_owners == 1u);
-                                }
-
-                                // The border bands write exactly the complement.
-                                PPR_TEST_ASSERT(
-                                    region.contains(pixel) == (x >= region.m_origin.x and
-                                                                  y >= region.m_origin.y and
-                                                                  x < region.m_origin.x + region.m_extent.x and
-                                                                  y < region.m_origin.y + region.m_extent.y));
-                                if (not region.contains(pixel)) {
-                                    continue;
-                                }
-
-                                const int2 shift{static_cast<i32>(4.0f * jitter.x), static_cast<i32>(4.0f * jitter.y)};
-                                const int2 base{2 * x + shift.x, 2 * y + shift.y};
-                                const int2 origin{floorDiv(base.x, 4), floorDiv(base.y, 4)};
-                                const u32 residue = stencilResidue(base);
-                                const auto references = requestedReferences(pixel, jitter);
+                        for (i32 y = 0; y < height; ++y) {
+                            for (i32 x = 0; x < width; ++x) {
+                                const auto references = Oracle::requestedReferences(int2{x, y}, jitter);
                                 PPR_TEST_ASSERT(references.size() == 13u);
-                                for (const Sample &reference: references) {
-                                    const bool valid = sourceSampleValid(
-                                        reference.m_pixel, reference.m_index, grid->m_raster, grid->m_resolved, jitter);
-                                    if (not valid) {
-                                        reportReference(
-                                            "interior-region", *grid, phase, jitter, pixel, region, origin, residue,
-                                            reference, "interior pixel references an invalid source sample");
-                                    }
-                                    PPR_TEST_ASSERT(valid);
-
-                                    const bool reached = std::abs(reference.m_pixel.x - origin.x) <= 1 and
-                                                         std::abs(reference.m_pixel.y - origin.y) <= 1;
-                                    if (not reached) {
-                                        reportReference(
-                                            "interior-region", *grid, phase, jitter, pixel, region, origin, residue,
-                                            reference, "reference lies outside the one-pixel lattice reach");
-                                    }
-                                    PPR_TEST_ASSERT(reached);
+                                for (const auto &reference: references) {
+                                    const int2 physical = reference.m_pixel + Oracle::kSceneCrop;
+                                    PPR_TEST_ASSERT(physical.x >= 0 and physical.x < physical_extent.x);
+                                    PPR_TEST_ASSERT(physical.y >= 0 and physical.y < physical_extent.y);
                                 }
                             }
                         }
                     }
                 }
-            }
-
-            PPR_TEST_ASSERT(interior_frames > 0u);
-        };
-
-        PPR_UNIT_TEST (lattice_interior_default_region_is_canonical_empty) {
-            // `interiorRegion` answers every empty case with `InteriorRegion{}`.
-            // Mango vectors have a user-provided empty default constructor, so
-            // the zero components must be explicit: an empty region carrying
-            // stale bounds makes the border kernel skip a phantom rectangle.
-            const ReconstructionPass::InteriorRegion fresh{};
-            PPR_TEST_ASSERT(fresh.m_origin.x == 0 and fresh.m_origin.y == 0);
-            PPR_TEST_ASSERT(fresh.m_extent.x == 0 and fresh.m_extent.y == 0);
-            PPR_TEST_ASSERT(fresh.empty());
-            for (const int2 &pixel: {int2{0, 0}, int2{1, 1}, int2{-1, -1}}) {
-                PPR_TEST_ASSERT(not fresh.contains(pixel));
-            }
-
-            // Construction over previously nonempty storage: the same bytes must
-            // come back canonical, so a zeroed stack page cannot hide an omitted
-            // write.
-            const auto populated_grid = makePresentationGrid(int2{33, 17}, 3u);
-            PPR_TEST_ASSERT(populated_grid.has_value());
-            const ReconstructionPass::InteriorRegion populated = ReconstructionPass::interiorRegion(
-                *populated_grid, Gpu::phaseJitter(0u));
-            PPR_TEST_ASSERT(not populated.empty());
-            std::optional<ReconstructionPass::InteriorRegion> reused = populated;
-            reused.emplace();
-            PPR_TEST_ASSERT(reused->m_origin.x == 0 and reused->m_origin.y == 0);
-            PPR_TEST_ASSERT(reused->m_extent.x == 0 and reused->m_extent.y == 0);
-            PPR_TEST_ASSERT(reused->empty());
-
-            // The production empty result is canonical too, not merely empty().
-            const auto empty_grid = makePresentationGrid(int2{5, 5}, 1u);
-            PPR_TEST_ASSERT(empty_grid.has_value());
-            for (u32 phase = 0u; phase < 4u; ++phase) {
-                const ReconstructionPass::InteriorRegion region = ReconstructionPass::interiorRegion(
-                    *empty_grid, Gpu::phaseJitter(phase));
-                PPR_TEST_ASSERT(region.m_origin.x == 0 and region.m_origin.y == 0);
-                PPR_TEST_ASSERT(region.m_extent.x == 0 and region.m_extent.y == 0);
-                PPR_TEST_ASSERT(region.empty());
-            }
-        };
-
-        PPR_UNIT_TEST (lattice_interior_empty_axes_are_border_only) {
-            // Frames where one axis has no admissible origin: tiny windows, the
-            // P3 asymmetric windows and their transposes (which put the empty
-            // span on X instead of Y). Every such result must be canonically
-            // empty and contain no backing pixel, independent of the previous
-            // call, so a stale rectangle can never route work to the interior
-            // kernel or hide pixels from the border kernel.
-            const auto assert_empty = [](const PresentationGrid &grid, const u32 phase) {
-                const ReconstructionPass::InteriorRegion region = ReconstructionPass::interiorRegion(
-                    grid, Gpu::phaseJitter(phase));
-                PPR_TEST_ASSERT(region.m_origin.x == 0 and region.m_origin.y == 0);
-                PPR_TEST_ASSERT(region.m_extent.x == 0 and region.m_extent.y == 0);
-                PPR_TEST_ASSERT(region.empty());
-                const auto borders = ReconstructionPass::borderRegions(grid.m_backing, region);
-                PPR_TEST_ASSERT(same(borders[0].m_origin, int2{0, 0}));
-                PPR_TEST_ASSERT(same(borders[0].m_extent, grid.m_backing));
-                for (std::size_t index = 1u; index < borders.size(); ++index) {
-                    PPR_TEST_ASSERT(borders[index].empty());
-                }
-
-                for (i32 y = 0; y < grid.m_backing.y; ++y) {
-                    for (i32 x = 0; x < grid.m_backing.x; ++x) {
-                        PPR_TEST_ASSERT(not region.contains(int2{x, y}));
-                    }
-                }
-            };
-
-            for (const int2 &window: {int2{1, 1}, int2{2, 2}, int2{3, 3}, int2{5, 5}}) {
-                const auto grid = makePresentationGrid(window, 1u);
-                PPR_TEST_ASSERT(grid.has_value());
-                for (u32 phase = 0u; phase < 4u; ++phase) {
-                    assert_empty(*grid, phase);
-                }
-            }
-
-            // Empty Y span at P3, with a nonempty frame on either side of each
-            // empty one. Phases 0 and 1 keep extent (6, 2).
-            const auto tall = makePresentationGrid(int2{33, 17}, 3u);
-            PPR_TEST_ASSERT(tall.has_value());
-            for (const u32 phase: {0u, 1u, 2u, 3u, 0u, 1u}) {
-                const ReconstructionPass::InteriorRegion region = ReconstructionPass::interiorRegion(
-                    *tall, Gpu::phaseJitter(phase));
-                if (phase == 0u or phase == 1u) {
-                    PPR_TEST_ASSERT(not region.empty());
-                    PPR_TEST_ASSERT(region.m_extent.x == 6 and region.m_extent.y == 2);
-                } else {
-                    assert_empty(*tall, phase);
-                }
-            }
-
-            // The transpose puts the empty span on X: phases 1 and 3 have no
-            // admissible origin, phases 0 and 2 keep extent (2, 6).
-            const auto wide = makePresentationGrid(int2{17, 33}, 3u);
-            PPR_TEST_ASSERT(wide.has_value());
-            for (const u32 phase: {1u, 0u, 3u, 2u, 1u, 0u}) {
-                const ReconstructionPass::InteriorRegion region = ReconstructionPass::interiorRegion(
-                    *wide, Gpu::phaseJitter(phase));
-                if (phase == 0u or phase == 2u) {
-                    PPR_TEST_ASSERT(not region.empty());
-                    PPR_TEST_ASSERT(region.m_extent.x == 2 and region.m_extent.y == 6);
-                } else {
-                    assert_empty(*wide, phase);
-                }
-            }
-
-            // Every P3 phase is empty for these window pairs.
-            for (const int2 &window: {int2{23, 15}, int2{15, 23}, int2{19, 13}, int2{13, 19}}) {
-                const auto grid = makePresentationGrid(window, 3u);
-                PPR_TEST_ASSERT(grid.has_value());
-                for (const u32 phase: {0u, 1u, 2u, 3u}) {
-                    assert_empty(*grid, phase);
-                }
-            }
-        };
-
-        PPR_UNIT_TEST (lattice_border_absorbs_invalid_taps) {
-            using namespace Oracle;
-
-            // W=5x5, P1, phase 0 gives R=5, S=3, B=6: no origin has a fully
-            // valid neighbourhood, so the interior rectangle is canonical empty
-            // and pixel (2,3) belongs to the border kernel. Its block still has
-            // reconstructible taps, one of which is invalid: source (1,2)
-            // sample 2 is raster-valid but its stationary Y is 5.25 >= R=5. A
-            // stale interior rectangle would hand this pixel to the fixed
-            // stencil, which correctly refuses it.
-            const auto grid = makePresentationGrid(int2{5, 5}, 1u);
-            PPR_TEST_ASSERT(grid.has_value());
-            PPR_TEST_ASSERT(
-                same(grid->m_resolved, int2{5, 5}) and
-                same(grid->m_raster, int2{3, 3}) and
-                same(grid->m_backing, int2{6, 6}));
-
-            const float2 jitter = Gpu::phaseJitter(0u);
-            const ReconstructionPass::InteriorRegion region = ReconstructionPass::interiorRegion(*grid, jitter);
-            PPR_TEST_ASSERT(region.empty());
-
-            const int2 pixel{2, 3};
-            PPR_TEST_ASSERT(not region.contains(pixel));
-
-            const auto references = requestedReferences(pixel, jitter);
-            std::optional<Sample> invalid;
-            for (const Sample &reference: references) {
-                if (not sourceSampleValid(
-                        reference.m_pixel, reference.m_index, grid->m_raster, grid->m_resolved, jitter)) {
-                    invalid = reference;
-                }
-            }
-
-            PPR_TEST_ASSERT(invalid.has_value());
-            PPR_TEST_ASSERT(same(invalid->m_pixel, int2{1, 2}) and invalid->m_index == 2u);
-            const float2 stationary = stationaryPoint(invalid->m_pixel, invalid->m_index, jitter);
-            PPR_TEST_ASSERT(
-                stationary.x >= 0.0f and
-                stationary.x < static_cast<float>(grid->m_resolved.x) and
-                stationary.y >= static_cast<float>(grid->m_resolved.y));
-
-            const auto samples = makeProbeSamples(grid->m_raster, 1.0f);
-            const auto fixed = fixedStencilValue(pixel, samples, grid->m_raster, grid->m_resolved, jitter);
-            const auto generic = reconstructResolved(pixel, samples, grid->m_raster, grid->m_resolved, jitter);
-            PPR_TEST_ASSERT(not fixed.has_value());
-            PPR_TEST_ASSERT(generic.has_value());
-        };
-
-        PPR_UNIT_TEST (lattice_border_fallback_stays_reachable) {
-            using namespace Oracle;
-
-            // Border pixels still exercise the nearest-valid substitution the
-            // interior kernel no longer carries. Every such reference must find a
-            // candidate, because positive extents always provide one.
-            u32 fallback_pixels = 0u;
-            for (const int2 &window: {int2{37, 21}, int2{33, 17}, int2{23, 15}, int2{5, 5}, int2{1, 1}}) {
-                const auto grid = makePresentationGrid(window, 2u);
-                PPR_TEST_ASSERT(grid.has_value());
-                for (u32 phase = 0u; phase < 4u; ++phase) {
-                    const float2 jitter = Gpu::phaseJitter(phase);
-                    const ReconstructionPass::InteriorRegion region = ReconstructionPass::interiorRegion(*grid, jitter);
-                    for (i32 y = 0; y < grid->m_backing.y; ++y) {
-                        for (i32 x = 0; x < grid->m_backing.x; ++x) {
-                            const int2 pixel{x, y};
-                            if (region.contains(pixel)) {
-                                continue;
-                            }
-
-                            const auto references = requestedReferences(pixel, jitter);
-                            bool substituted = false;
-                            for (const Sample &reference: references) {
-                                if (sourceSampleValid(
-                                        reference.m_pixel, reference.m_index, grid->m_raster, grid->m_resolved,
-                                        jitter)) {
-                                    continue;
-                                }
-
-                                substituted = true;
-                                const auto resolved_sample = resolveValidSample(
-                                    reference.m_pixel, reference.m_index, grid->m_raster, grid->m_resolved, jitter);
-                                if (not resolved_sample.has_value()) {
-                                    reportReference(
-                                        "border-fallback", *grid, phase, jitter, pixel, region, int2{-1, -1}, 0u,
-                                        reference, "no valid substitute exists");
-                                }
-                                PPR_TEST_ASSERT(resolved_sample.has_value());
-
-                                const bool substitute_valid = sourceSampleValid(
-                                    resolved_sample->m_pixel, resolved_sample->m_index, grid->m_raster,
-                                    grid->m_resolved, jitter);
-                                if (not substitute_valid) {
-                                    reportReference(
-                                        "border-fallback", *grid, phase, jitter, pixel, region, int2{-1, -1}, 0u,
-                                        *resolved_sample, "the substitute is not a valid sample");
-                                }
-                                PPR_TEST_ASSERT(substitute_valid);
-                            }
-
-                            if (substituted) {
-                                ++fallback_pixels;
-                            }
-                        }
-                    }
-                }
-            }
-
-            PPR_TEST_ASSERT(fallback_pixels > 0u);
-        };
-
-        PPR_UNIT_TEST (lattice_interior_fixed_stencil_matches_generic_bit_exact) {
-            using namespace Oracle;
-
-            // The interior kernel loads each distinct sample once and reuses it
-            // across the block. For an interior pixel this must reproduce the
-            // generic derivation exactly: the same addresses, the same diamond
-            // arithmetic and the same accumulation order.
-            std::array<bool, 4> residue_checked{};
-            for (const int2 &window: {int2{37, 21}, int2{40, 24}, int2{23, 15}}) {
-                for (const u32 scale: {1u, 2u, 3u}) {
-                    const auto grid = makePresentationGrid(window, scale);
-                    PPR_TEST_ASSERT(grid.has_value());
-                    const auto samples = makeWideRangeSamples(grid->m_raster);
-                    for (u32 phase = 0u; phase < 4u; ++phase) {
-                        const float2 jitter = Gpu::phaseJitter(phase);
-                        const ReconstructionPass::InteriorRegion region = ReconstructionPass::interiorRegion(
-                            *grid, jitter);
-                        if (region.empty()) {
-                            continue;
-                        }
-
-                        for (i32 y = 0; y < grid->m_backing.y; ++y) {
-                            for (i32 x = 0; x < grid->m_backing.x; ++x) {
-                                const int2 pixel{x, y};
-                                if (not region.contains(pixel)) {
-                                    continue;
-                                }
-
-                                const int2 shift{static_cast<i32>(4.0f * jitter.x), static_cast<i32>(4.0f * jitter.y)};
-                                const int2 base{2 * x + shift.x, 2 * y + shift.y};
-                                const int2 origin{floorDiv(base.x, 4), floorDiv(base.y, 4)};
-                                const u32 residue = stencilResidue(base);
-
-                                const auto generic = reconstructResolved(
-                                    pixel, samples, grid->m_raster, grid->m_resolved, jitter);
-                                if (not generic.has_value()) {
-                                    reportReference(
-                                        "fixed-stencil", *grid, phase, jitter, pixel, region, origin, residue,
-                                        std::nullopt, "generic reconstruction returned no value");
-                                }
-                                PPR_TEST_ASSERT(generic.has_value());
-
-                                const auto fixed = fixedStencilValue(
-                                    pixel, samples, grid->m_raster, grid->m_resolved, jitter);
-                                if (not fixed.has_value()) {
-                                    // Name the tap the interior contract must have
-                                    // excluded instead of only reporting a miss.
-                                    std::optional<Sample> invalid;
-                                    for (const StencilLoad &load: stencilFor(residue).m_loads) {
-                                        const int2 source{origin.x + load.m_offset.x, origin.y + load.m_offset.y};
-                                        if (not sourceSampleValid(
-                                                source, load.m_sample, grid->m_raster, grid->m_resolved, jitter)) {
-                                            invalid = Sample{source, load.m_sample};
-                                            break;
-                                        }
-                                    }
-
-                                    reportReference(
-                                        "fixed-stencil", *grid, phase, jitter, pixel, region, origin, residue, invalid,
-                                        "fixed stencil returned no value for an interior pixel");
-                                }
-                                PPR_TEST_ASSERT(fixed.has_value());
-
-                                PPR_TEST_ASSERT(
-                                    std::bit_cast<u32>(fixed->m_color.x) == std::bit_cast<u32>(generic->m_color.x));
-                                PPR_TEST_ASSERT(
-                                    std::bit_cast<u32>(fixed->m_color.y) == std::bit_cast<u32>(generic->m_color.y));
-                                PPR_TEST_ASSERT(
-                                    std::bit_cast<u32>(fixed->m_color.z) == std::bit_cast<u32>(generic->m_color.z));
-                                PPR_TEST_ASSERT(
-                                    std::bit_cast<u32>(fixed->m_minimum.x) == std::bit_cast<u32>(generic->m_minimum.x));
-                                PPR_TEST_ASSERT(
-                                    std::bit_cast<u32>(fixed->m_minimum.y) == std::bit_cast<u32>(generic->m_minimum.y));
-                                PPR_TEST_ASSERT(
-                                    std::bit_cast<u32>(fixed->m_minimum.z) == std::bit_cast<u32>(generic->m_minimum.z));
-                                PPR_TEST_ASSERT(
-                                    std::bit_cast<u32>(fixed->m_maximum.x) == std::bit_cast<u32>(generic->m_maximum.x));
-                                PPR_TEST_ASSERT(
-                                    std::bit_cast<u32>(fixed->m_maximum.y) == std::bit_cast<u32>(generic->m_maximum.y));
-                                PPR_TEST_ASSERT(
-                                    std::bit_cast<u32>(fixed->m_maximum.z) == std::bit_cast<u32>(generic->m_maximum.z));
-
-                                // Pin the literal stencil against the generic
-                                // derivation once per residue class.
-                                if (residue_checked[residue]) {
-                                    continue;
-                                }
-                                residue_checked[residue] = true;
-
-                                const Stencil &stencil = stencilFor(residue);
-                                const auto references = requestedReferences(pixel, jitter);
-
-                                // Seven distinct loads, exactly the generic
-                                // reference set.
-                                std::vector<StencilLoad> distinct;
-                                for (const Sample &reference: references) {
-                                    const StencilLoad load = tapOf(reference, origin);
-                                    if (std::find(distinct.begin(), distinct.end(), load) == distinct.end()) {
-                                        distinct.push_back(load);
-                                    }
-                                }
-                                PPR_TEST_ASSERT(distinct.size() == stencil.m_loads.size());
-                                for (const StencilLoad &load: distinct) {
-                                    PPR_TEST_ASSERT(
-                                        std::find(stencil.m_loads.begin(), stencil.m_loads.end(), load) !=
-                                        stencil.m_loads.end());
-                                }
-
-                                // Node taps are the generic row/column brackets.
-                                for (u32 node_index = 0u; node_index < 4u; ++node_index) {
-                                    const int2 node{
-                                        base.x + static_cast<i32>(node_index & 1u),
-                                        base.y + static_cast<i32>(node_index >> 1u)};
-                                    const StencilNode &stencil_node = stencil.m_nodes[node_index];
-                                    const u32 known = knownIndex(node);
-                                    if (known != 4u) {
-                                        PPR_TEST_ASSERT(stencil_node.m_known);
-                                        PPR_TEST_ASSERT(
-                                            stencil.m_loads[stencil_node.m_loads[0]] ==
-                                            tapOf(
-                                                Sample{int2{floorDiv(node.x, 4), floorDiv(node.y, 4)}, known}, origin));
-                                        continue;
-                                    }
-
-                                    PPR_TEST_ASSERT(not stencil_node.m_known);
-                                    const std::array<int2, 4> directions{
-                                        int2{-1, 0}, int2{1, 0}, int2{0, -1}, int2{0, 1}};
-                                    for (u32 tap = 0u; tap < directions.size(); ++tap) {
-                                        const auto bracket = nearestKnownNode(node, directions[tap]);
-                                        PPR_TEST_ASSERT(bracket.has_value());
-                                        const u32 bracket_sample = knownIndex(*bracket);
-                                        PPR_TEST_ASSERT(bracket_sample != 4u);
-                                        PPR_TEST_ASSERT(
-                                            stencil.m_loads[stencil_node.m_loads[tap]] ==
-                                            tapOf(
-                                                Sample{
-                                                    int2{floorDiv(bracket->x, 4), floorDiv(bracket->y, 4)},
-                                                    bracket_sample},
-                                                origin));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Every residue class was exercised, so all four literal stencils
-            // are pinned against the generic derivation.
-            for (const bool checked: residue_checked) {
-                PPR_TEST_ASSERT(checked);
             }
         };
 
         // ------------------------------------------------------------------
         // GPU: production pass against the independent oracle
         // ------------------------------------------------------------------
+
+        void assertSceneCrop(
+            const CameraSnapshot &logical, const CameraSnapshot &scene, const PresentationGrid &grid,
+            const float2 jitter) {
+            const float resolved_scale = 2.0f * static_cast<float>(grid.m_pixel_scale);
+            const float2 crop_size{
+                static_cast<float>(grid.m_window.x) / resolved_scale,
+                static_cast<float>(grid.m_window.y) / resolved_scale};
+            for (const float y: {0.0f, 1.0f}) {
+                for (const float x: {0.0f, 1.0f}) {
+                    const float4 world = float4{2.0f * x - 1.0f, 1.0f - 2.0f * y, 0.5f, 1.0f} *
+                                         logical.m_invert_view_projection;
+                    const float2 crop_point{1.0f + x * crop_size.x, 1.0f + y * crop_size.y};
+                    for (const bool jittered: {false, true}) {
+                        const float4 clip = world *
+                                            (jittered ? scene.m_jittered_view_projection : scene.m_view_projection);
+                        const float2 raster{
+                            0.5f * (clip.x / clip.w + 1.0f) * scene.m_viewport_size.x,
+                            0.5f * (1.0f - clip.y / clip.w) * scene.m_viewport_size.y};
+                        const float2 expected = jittered ? crop_point + jitter : crop_point;
+                        PPR_TEST_ASSERT(std::abs(raster.x - expected.x) <= 2.0e-4f);
+                        PPR_TEST_ASSERT(std::abs(raster.y - expected.y) <= 2.0e-4f);
+                    }
+                }
+            }
+        }
 
         PPR_UNIT_TEST (gpu_exact_extents_projection_and_caller_suspension) {
             Gpu::Fixture fixture;
@@ -2030,40 +1197,11 @@ namespace pP::tests::detail {
             const rhi::TextureDesc &scene = fixture.m_pass.sceneTexture().getDesc();
             PPR_TEST_ASSERT(scene.format == rhi::Format::RGBA16Float);
             PPR_TEST_ASSERT(scene.sampleCount == 4u);
-            PPR_TEST_ASSERT(scene.size.width == 480u and scene.size.height == 270u);
-            PPR_TEST_ASSERT(same(fixture.m_pass.sceneCamera().m_viewport_size, float2{480.0f, 270.0f}));
+            PPR_TEST_ASSERT(scene.size.width == 483u and scene.size.height == 273u);
+            PPR_TEST_ASSERT(same(fixture.m_pass.sceneCamera().m_viewport_size, float2{483.0f, 273.0f}));
             PPR_TEST_ASSERT(same(fixture.m_pass.sceneCamera().m_jitter, float2{0.0f, 0.0f}));
-
-            // Padding extends right/bottom: compose the same world→clip mapping
-            // with the approved clip-space padding transform.
-            const float ax = static_cast<float>(window.x) / (2.0f * 960.0f);
-            const float ay = static_cast<float>(window.y) / (2.0f * 540.0f);
-            float4x4 pad = float4x4::identity();
-            pad[0][0] = ax;
-            pad[1][1] = ay;
-            pad[3][0] = ax - 1.0f;
-            pad[3][1] = 1.0f - ay;
-            const std::array<float4, 3> world_points{
-                float4{0.0f, 0.0f, 0.0f, 1.0f},
-                float4{static_cast<float>(window.x), static_cast<float>(window.y), 0.0f, 1.0f},
-                float4{static_cast<float>(window.x) * 0.5f, static_cast<float>(window.y) * 0.5f, 0.0f, 1.0f}};
-            for (const float4 &point: world_points) {
-                const float4 actual = point * fixture.m_pass.sceneCamera().m_projection;
-                const float4 expected = (point * camera.m_projection) * pad;
-                for (u32 component = 0u; component < 4u; ++component) {
-                    PPR_TEST_ASSERT(std::abs(actual[component] - expected[component]) <= 1.0e-5f);
-                }
-            }
-
-            const float4 left = (world_points[0] * camera.m_projection) * pad;
-            const float4 right = (world_points[1] * camera.m_projection) * pad;
-            const float4 centre = (world_points[2] * camera.m_projection) * pad;
-            PPR_TEST_ASSERT(std::abs(left[0] + 1.0f) <= 1.0e-5f);
-            PPR_TEST_ASSERT(std::abs(left[1] - (1.0f - 2.0f * ay)) <= 1.0e-5f);
-            PPR_TEST_ASSERT(std::abs(right[0] - (2.0f * ax - 1.0f)) <= 1.0e-5f);
-            PPR_TEST_ASSERT(std::abs(right[1] - 1.0f) <= 1.0e-5f);
-            PPR_TEST_ASSERT(std::abs(centre[0] - (ax - 1.0f)) <= 1.0e-5f);
-            PPR_TEST_ASSERT(std::abs(centre[1] - (1.0f - ay)) <= 1.0e-5f);
+            PPR_TEST_ASSERT(same(fixture.m_pass.effectiveGrid().m_backing, int2{960, 540}));
+            assertSceneCrop(camera, fixture.m_pass.sceneCamera(), *grid, float2{0.0f, 0.0f});
 
             fixture.m_pass.discardUnsubmitted();
 
@@ -2072,11 +1210,14 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                 fixture.m_rhi->getDevice(), camera, *grid, world, 0u, fixture.m_fence.completed(), true));
             const auto &pixel_camera = fixture.m_pass.sceneCamera();
+            const auto &pixel_scene = fixture.m_pass.sceneTexture().getDesc();
+            PPR_TEST_ASSERT(pixel_scene.sampleCount == 1u);
+            PPR_TEST_ASSERT(pixel_scene.size.width == 960u and pixel_scene.size.height == 540u);
             PPR_TEST_ASSERT(same(pixel_camera.m_viewport_size, float2{960.0f, 540.0f}));
             PPR_TEST_ASSERT(std::abs(pixel_camera.m_ortho_scale - 1919.0f / 960.0f) <= 1.0e-6f);
             PPR_TEST_ASSERT(same(pixel_camera.m_jitter, float2{0.0f, 0.0f}));
 
-            for (const float4 &point: world_points) {
+            for (const float4 &point: {float4{0.0f, 0.0f, 0.0f, 1.0f}, float4{1919.0f, 1079.0f, 0.0f, 1.0f}}) {
                 const float4 expected = point * camera.m_view_projection;
                 const float4 unjittered = point * pixel_camera.m_view_projection;
                 const float4 rendered = point * pixel_camera.m_jittered_view_projection;
@@ -2088,7 +1229,7 @@ namespace pP::tests::detail {
 
             fixture.m_pass.discardUnsubmitted();
 
-            // All four phases on the smallest legal grid (R=1, S=1, B=2).
+            // All four phases on the smallest legal grid (R=1, physical S=4, B=2).
             const auto single = makePresentationGrid(int2{1, 1}, 1u);
             PPR_TEST_ASSERT(single.has_value());
             const auto single_camera = makeOrthoCamera(int2{1, 1}, float3{0.0f, 0.0f, -1.0f});
@@ -2096,15 +1237,21 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                     fixture.m_rhi->getDevice(), single_camera, *single, world, 0u, fixture.m_fence.completed()));
                 const float2 jitter = Gpu::phaseJitter(phase);
-                PPR_TEST_ASSERT(same(
-                    fixture.m_pass.sceneCamera().m_jitter, float2{2.0f * jitter.x / 1.0f, -2.0f * jitter.y / 1.0f}));
+                PPR_TEST_ASSERT(same(fixture.m_pass.sceneCamera().m_jitter, float2{0.5f * jitter.x, -0.5f * jitter.y}));
+                assertSceneCrop(single_camera, fixture.m_pass.sceneCamera(), *single, jitter);
                 const auto result = fixture.finishFrame(*single, 1u, float4{0.5f, 0.5f, 0.5f, 1.0f});
+                PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_grid == *single);
                 PPR_TEST_ASSERT(same(result.m_view.m_valid, int2(1, 1)));
                 PPR_TEST_ASSERT(same(result.m_view.m_backing, int2(2, 2)));
                 const auto pixels = fixture.readResolved(result.m_view, *single);
                 PPR_TEST_ASSERT(pixels.m_rgb.size() == 4u);
                 PPR_TEST_ASSERT(pixels.m_alpha[0] > 0.5f);
                 PPR_TEST_ASSERT(pixels.m_alpha[3] < 0.5f);
+                Gpu::assertClose(pixels.m_rgb[0], float3{0.5f, 0.5f, 0.5f}, 1.0e-3f);
+                for (std::size_t index = 1u; index < pixels.m_rgb.size(); ++index) {
+                    PPR_TEST_ASSERT(pixels.m_alpha[index] == 0.0f);
+                    Gpu::assertClose(pixels.m_rgb[index], float3{0.0f, 0.0f, 0.0f}, 0.0f);
+                }
             }
 
             // Zero-framebuffer suspension is never a fabricated extent.
@@ -2113,6 +1260,15 @@ namespace pP::tests::detail {
                 fixture.m_pass.beginFrame(
                     fixture.m_rhi->getDevice(), single_camera, zero, world, 0u, fixture.m_fence.completed()) ==
                 std::errc::invalid_argument);
+
+            // A representable tuple is not necessarily a legal GPU extent.
+            const auto oversized = makePresentationGrid(int2{std::numeric_limits<i32>::max() - 1, 1}, 1u);
+            PPR_TEST_ASSERT(oversized.has_value());
+            PPR_TEST_ASSERT(
+                fixture.m_pass.beginFrame(
+                    fixture.m_rhi->getDevice(), single_camera, *oversized, world, 0u, fixture.m_fence.completed()) ==
+                std::errc::value_too_large);
+            PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_grid == *single);
         };
 
         PPR_UNIT_TEST (gpu_lattice_matches_independent_oracle_all_phases) {
@@ -2130,7 +1286,6 @@ namespace pP::tests::detail {
             const auto samples = Oracle::makeProbeSamples(grid->m_raster, 1.0f);
 
             std::vector<float3> previous_history;
-            std::vector<float3> previous_current;
             bool history_valid = false;
             CameraSnapshot previous_camera{};
 
@@ -2171,13 +1326,60 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                 fixture.m_rhi->getDevice(), camera, *grid, world, 0u, fixture.m_fence.completed()));
             fixture.renderScene(*grid, 0u, float4{0.0f, 0.0f, 0.0f, 1.0f});
-            const auto actual = fixture.dumpScene(*grid);
+            const auto actual = fixture.dumpScene();
             fixture.m_pass.discardUnsubmitted();
 
             const auto expected = Oracle::makeProbeSamples(grid->m_raster, 1.0f);
             PPR_TEST_ASSERT(actual.size() == expected.size());
             for (std::size_t index = 0u; index < actual.size(); ++index) {
                 Gpu::assertClose(actual[index], expected[index], 1.0e-3f);
+            }
+        };
+
+        PPR_UNIT_TEST (gpu_rendered_guard_contributes_on_all_sides) {
+            Gpu::Fixture fixture;
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const auto world = Gpu::worldIdentity(12u);
+            for (const int2 &window: {int2{19, 13}, int2{20, 13}, int2{19, 14}}) {
+                const auto grid = makePresentationGrid(window, 1u);
+                PPR_TEST_ASSERT(grid.has_value());
+                std::array<float, 4> edge_max{};
+
+                for (u32 phase = 0u; phase < 4u; ++phase) {
+                    const float pan = phase >= 2u ? 0.25f : 0.0f;
+                    const auto camera = makeOrthoCamera(window, float3{pan, 0.0f, -1.0f});
+                    PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
+                        fixture.m_rhi->getDevice(), camera, *grid, world, 0u, fixture.m_fence.completed()));
+                    assertSceneCrop(camera, fixture.m_pass.sceneCamera(), *grid, Gpu::phaseJitter(phase));
+                    const auto frame = fixture.finishFrame(*grid, 2u, float4{0.0f, 0.0f, 0.0f, 1.0f});
+                    PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_phase == phase);
+
+                    const auto pixels = fixture.readResolved(frame.m_view, *grid);
+                    const auto blue = [&](const i32 x, const i32 y) {
+                        const auto index = static_cast<std::size_t>(y * grid->m_backing.x + x);
+                        return static_cast<float>(pixels.m_rgb[index].z);
+                    };
+
+                    for (i32 y = 1; y + 1 < window.y; ++y) {
+                        edge_max[0] = std::max(edge_max[0], blue(0, y));
+                        edge_max[1] = std::max(edge_max[1], blue(window.x - 1, y));
+                    }
+
+                    for (i32 x = 1; x + 1 < window.x; ++x) {
+                        edge_max[2] = std::max(edge_max[2], blue(x, 0));
+                        edge_max[3] = std::max(edge_max[3], blue(x, window.y - 1));
+                    }
+
+                    PPR_TEST_ASSERT(blue(window.x / 2, window.y / 2) == 0.0f);
+                }
+
+                for (const float maximum: edge_max) {
+                    PPR_TEST_ASSERT(maximum > 0.0f);
+                }
             }
         };
 
@@ -2416,24 +1618,28 @@ namespace pP::tests::detail {
             check(*grid1, camera, world1, 1u, 0.7f);
 
             // W-only change (same P/R/S/B) resets.
-            const auto grid_w = makePresentationGrid(int2{22, 13}, 2u);
+            const int2 window_only{24, 16};
+            const auto grid_w = makePresentationGrid(window_only, 2u);
             PPR_TEST_ASSERT(grid_w.has_value());
-            camera = makeOrthoCamera(int2{22, 13}, float3{0.0f, 0.0f, -1.0f});
+            PPR_TEST_ASSERT(same(grid_w->m_resolved, grid1->m_resolved));
+            PPR_TEST_ASSERT(same(grid_w->m_raster, grid1->m_raster));
+            PPR_TEST_ASSERT(same(grid_w->m_backing, grid1->m_backing));
+            camera = makeOrthoCamera(window_only, float3{0.0f, 0.0f, -1.0f});
             check(*grid_w, camera, world1, 1u, 0.2f);
             check(*grid_w, camera, world1, 1u, 0.3f);
 
             // Ordinary pan and zoom reproject; exposure/bloom/sky have no input
             // here, so an unchanged pass configuration also keeps history.
-            camera = makeOrthoCamera(int2{22, 13}, float3{0.3f, 0.0f, -1.0f});
+            camera = makeOrthoCamera(window_only, float3{0.3f, 0.0f, -1.0f});
             check(*grid_w, camera, world1, 1u, 0.9f);
-            camera = makeOrthoCamera(int2{22, 13}, float3{0.3f, 0.0f, -1.0f}, 1.5f);
+            camera = makeOrthoCamera(window_only, float3{0.3f, 0.0f, -1.0f}, 1.5f);
             check(*grid_w, camera, world1, 1u, 0.6f);
             check(*grid_w, camera, world1, 1u, 0.5f);
 
             // P-only change (window unchanged) also resets.
-            const auto grid_p = makePresentationGrid(int2{22, 13}, 1u);
+            const auto grid_p = makePresentationGrid(window_only, 1u);
             PPR_TEST_ASSERT(grid_p.has_value());
-            camera = makeOrthoCamera(int2{22, 13}, float3{0.3f, 0.0f, -1.0f});
+            camera = makeOrthoCamera(window_only, float3{0.3f, 0.0f, -1.0f});
             check(*grid_p, camera, world1, 1u, 0.35f);
             check(*grid_p, camera, world1, 1u, 0.45f);
         };
@@ -2551,7 +1757,7 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(after_discard.m_rgb[index].z == committed.m_rgb[index].z);
             }
 
-            // A same-extent reset request (W-only change, identical S/B) reuses
+            // A same-allocation reset request (changed W/R, identical S/B) reuses
             // the committed pair but writes its non-committed member, so even
             // that definite discard leaves the accepted history bytes intact.
             const auto grid_w = makePresentationGrid(int2{18, 11}, 1u);
@@ -2572,10 +1778,11 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                 fixture.m_rhi->getDevice(), camera0, *grid0, world, 0u, fixture.m_fence.completed()));
             const float2 jitter = Gpu::phaseJitter(2u);
+            const int2 physical_raster = grid0->m_raster + int2{3, 3};
             PPR_TEST_ASSERT(same(
                 fixture.m_pass.sceneCamera().m_jitter, float2{
-                                                           2.0f * jitter.x / static_cast<float>(grid0->m_raster.x),
-                                                           -2.0f * jitter.y / static_cast<float>(grid0->m_raster.y)}));
+                                                           2.0f * jitter.x / static_cast<float>(physical_raster.x),
+                                                           -2.0f * jitter.y / static_cast<float>(physical_raster.y)}));
             const auto result = fixture.finishFrame(*grid0, 0u, float4{0.0f, 0.0f, 0.0f, 0.6f});
             const auto expected = Oracle::expectedFrame(
                 samples, *grid0, camera0, 2u, true, committed.m_rgb, *grid0, camera0, 0.6f);
@@ -2695,17 +1902,11 @@ namespace pP::tests::detail {
                 lattice_known_nodes_and_signed_floor_division,
                 lattice_geometric_scan_brackets_unknown_nodes,
                 lattice_diamond_interpolation_and_original_sample_bounds,
-                lattice_boundary_replication_and_tie_order,
                 lattice_stationary_positions_do_not_drift,
                 motion_weight_curve,
                 history_footprint_and_poison_padding_excluded,
                 history_requires_every_nonzero_weight_texel_inside_r,
-                lattice_interior_region_is_fallback_free_and_bounded,
-                lattice_interior_default_region_is_canonical_empty,
-                lattice_interior_empty_axes_are_border_only,
-                lattice_border_absorbs_invalid_taps,
-                lattice_border_fallback_stays_reachable,
-                lattice_interior_fixed_stencil_matches_generic_bit_exact,
+                guarded_lattice_contains_every_reference,
             });
         };
 
@@ -2714,6 +1915,7 @@ namespace pP::tests::detail {
                 gpu_exact_extents_projection_and_caller_suspension,
                 gpu_probe_samples_match_cpu_pattern,
                 gpu_lattice_matches_independent_oracle_all_phases,
+                gpu_rendered_guard_contributes_on_all_sides,
                 gpu_constant_color_every_phase,
                 gpu_temporal_motion_and_offscreen_history,
                 gpu_padding_history_is_never_read,

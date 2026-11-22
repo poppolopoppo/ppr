@@ -56,50 +56,6 @@ export namespace pP {
         static constexpr float kMinCurrentWeight{0.05f};
         static constexpr float kMaxCurrentWeight{0.25f};
 
-        // ------------------------------------------------------------------
-        // interior dispatch contract
-        // ------------------------------------------------------------------
-        // A resolved pixel is interior when every source sample its lattice
-        // block references is a valid sample, so it cannot reach the border
-        // fallback. The rectangle is conservative sufficient coverage: it admits
-        // one pixel of lattice neighbourhood at all four sub-pixel positions, so
-        // some fallback-free edge pixels remain in the border domain. The border
-        // kernel owns every backing pixel outside the rectangle, hence the two
-        // dispatch domains are disjoint and exhaustive, including when the
-        // rectangle is empty.
-        //
-        // Mango vectors have a user-provided empty default constructor, so `{}`
-        // leaves their components indeterminate; the zero values below are
-        // explicit and every `InteriorRegion{}` is a canonical empty rectangle.
-        struct InteriorRegion {
-            int2 m_origin{0, 0};
-            int2 m_extent{0, 0};
-
-            [[nodiscard]] bool empty() const noexcept {
-                return m_extent.x <= 0 or m_extent.y <= 0;
-            }
-
-            [[nodiscard]] bool contains(const int2 pixel) const noexcept {
-                const int2 offset{pixel.x - m_origin.x, pixel.y - m_origin.y};
-                return offset.x >= 0 and offset.y >= 0 and offset.x < m_extent.x and offset.y < m_extent.y;
-            }
-        };
-
-        /// Conservative phase-dependent interior rectangle in backing
-        /// coordinates for one frame's jitter, or a canonical zero origin/extent
-        /// when no axis admits a fully valid lattice neighbourhood. `prepare`
-        /// dispatches it ahead of the border domain; the reconstruction tests
-        /// prove it against the independent lattice derivation.
-        [[nodiscard]] static InteriorRegion interiorRegion(const PresentationGrid &grid, float2 jitter) noexcept;
-
-        static constexpr u32 kBorderRegionCount = 4u;
-
-        /// Disjoint top/bottom/left/right complement of an interiorRegion result.
-        /// Empty bands are canonical empty rectangles; an empty interior returns
-        /// the full backing in the first slot and three empty slots.
-        [[nodiscard]] static std::array<InteriorRegion, kBorderRegionCount> borderRegions(
-            int2 backing, const InteriorRegion &interior) noexcept;
-
         [[nodiscard]] std::error_code initialize(
             IShaderService &shader_service, const std::filesystem::path &content_dir);
         [[nodiscard]] std::error_code shutdown();
@@ -113,10 +69,11 @@ export namespace pP {
             rhi::IDevice &device, const CameraSnapshot &camera, const PresentationGrid &grid, GridWorldIdentity world,
             u64 camera_cut, FenceCompletionValue completed, bool pixel_debug = false);
 
-        // Padded and jittered at 4x; original camera and resolved extent at 1x.
-        // Valid after a successful beginFrame.
+        // At 4x the scene camera and raster include the physical guard, while
+        // window/resolved/backing stay logical. At 1x only the resolved raster
+        // is rendered, with original framing. Valid after beginFrame.
         [[nodiscard]] const CameraSnapshot &sceneCamera() const noexcept;
-        [[nodiscard]] const PresentationGrid &effectiveGrid() const noexcept;
+        [[nodiscard]] PresentationGrid effectiveGrid() const noexcept;
         [[nodiscard]] rhi::ITexture &sceneTexture() const noexcept;
 
         // Resolves into Hable history at 4x, or exposes the 1x scene as-is.
@@ -151,13 +108,19 @@ export namespace pP {
         /// Must be called after `notifySubmitted`/`discardUnsubmitted` has
         /// settled the frame; it reads no GPU resource.
         [[nodiscard]] ReconstructionHistoryStamp historyStamp() const noexcept {
+            PresentationGrid grid = m_history_grid;
+            if (m_committed.m_pixel_debug) {
+                grid.m_raster = grid.m_resolved;
+                grid.m_backing = grid.m_resolved;
+            }
+
             return ReconstructionHistoryStamp{
                 .m_world = m_history_world,
-                .m_grid = m_history_grid,
+                .m_grid = grid,
                 .m_index = m_history_index,
                 .m_phase = m_phase,
                 .m_established = m_history_established,
-                .m_reset = m_last_begin_reset};
+                .m_reset = m_history_reset};
         }
         [[nodiscard]] bool historyEstablishedForTest() const noexcept {
             return m_history_established;
@@ -236,23 +199,17 @@ export namespace pP {
         // ------------------------------------------------------------------
         // program and pass state
         // ------------------------------------------------------------------
-        // One kernel per dispatch domain: the interior entry carries the fixed
-        // stencil without border handling, the border entry the unchanged
-        // generic lattice. Each owns its pipeline and its root objects for the
-        // frame ring slots both kernels share.
         struct ResolveKernel {
             rhi::ComPtr<rhi::IShaderProgram> m_program{};
             rhi::ComPtr<rhi::IComputePipeline> m_pipeline{};
-            // Allocated once at initialization: one interior or four border
-            // roots per fence-protected frame slot, never mutated after encoding.
-            std::vector<rhi::ComPtr<rhi::IShaderObject>> m_roots{};
+            // One root per fence-protected frame slot, never mutated in flight.
+            std::array<rhi::ComPtr<rhi::IShaderObject>, kFrameRingSlots> m_roots{};
         };
 
         [[nodiscard]] static std::error_code encodeDispatch_(
             const ResolveKernel &kernel, u32 root, int2 extent, const PreRenderContext &context);
 
-        ResolveKernel m_interior{};
-        ResolveKernel m_border{};
+        ResolveKernel m_resolve{};
 
         DeferredReleaseQueue m_deferred_releases{};
 
@@ -271,7 +228,7 @@ export namespace pP {
         u32 m_history_index{};
         u32 m_phase{};
         bool m_history_established{};
-        bool m_last_begin_reset{};
+        bool m_history_reset{};
 
         // Per-frame root objects and the retirement cursor. Nothing is
         // destroyed before its readers complete.

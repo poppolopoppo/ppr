@@ -1192,6 +1192,13 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not test_app.msaaUpsamplingEffective());
         assert_sample_count(1u);
 
+        const auto after_rejection = reconstruction.historyStamp();
+        PPR_TEST_ASSERT(after_rejection.m_grid == stamp.m_grid);
+        PPR_TEST_ASSERT(after_rejection.m_world == stamp.m_world);
+        PPR_TEST_ASSERT(after_rejection.m_index == stamp.m_index and after_rejection.m_phase == stamp.m_phase);
+        PPR_TEST_ASSERT(after_rejection.m_established == stamp.m_established);
+        PPR_TEST_ASSERT(after_rejection.m_reset == stamp.m_reset);
+
         releaseCredits(renderer, filler);
         retainEditorTerrain(test_app);
         const RenderFrameResult restored = draw_frame();

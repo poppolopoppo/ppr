@@ -30,9 +30,11 @@ UNorm), while float targets remain display-linear for readback.
 
 The earlier Hable spatial prerequisite remains qualified in `spatial_msaa4.slang`.
 `engine.app:renderer.reconstruction_pass` now owns the always-on temporal Hable reconstruction:
-`ReconstructionPass` allocates the Sx by Sy RGBA16F 4-sample scene target and the
-Bx by By single-sample history pair, supplies the padded/jittered `CameraSnapshot`, reconstructs
-the quarter-pixel lattice over B, and exposes only the R valid rectangle to post-processing.
+`ReconstructionPass` allocates the `(Sx + 3) × (Sy + 3)` RGBA16F 4-sample scene
+target and the `Bx × By` single-sample history pair. The guarded scene camera
+keeps the logical crop at one leading raster texel and renders two trailing
+texels per axis. Stage-A depth, viewport and scissor use the physical raster;
+history, reprojection, post-processing and presentation remain logical.
 `beginFrame` proposes resources and phase without committing; `notifySceneSubmitted` pins stage-A
 scene writes; `notifySubmitted` commits camera/grid/cut/history role/phase.
 `historyStamp()` publishes that accepted role as a value-only observation
@@ -41,10 +43,9 @@ transfers no GPU storage. Camera cuts, world
 replacement and W/P/R/S/B changes reset screen history; pan/zoom reprojects; exposure, bloom and
 sky edits preserve it. There is no reactive image, velocity field or alternate AA mode. The
 `assets/shaders/hable_temporal.slang` kernel is the temporal article's algorithm, not the spatial
-snippet. `prepare` splits it into `Hable.Resolve.Interior` (a phase-derived rectangle whose every
-lattice reference is a valid sample, dispatched through a fixed seven-load stencil with no border
-code) and `Hable.Resolve.Border` (the complementary backing pixels, unchanged generic lattice and
-nearest-valid fallback) inside one stage-B submission.
+snippet. One `Hable.Resolve` dispatch reconstructs the valid rectangle from
+real 4× samples, including the guards, and writes zero to backing padding.
+The 1× bypass still renders directly at the resolved extent without guards.
 
 ### Submission boundary
 
