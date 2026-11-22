@@ -232,6 +232,35 @@ distinct values; specialize the native draw/trace segment families; fuse the
 quadrant resolve around output ownership to avoid writing and re-reading four
 12 B planes (48 MiB per pass); only then consider reducing record count.
 
+## Round 5: stage and level timings
+
+The timing pool now records one pair per stage and level and groups them into
+nine panel rows. First measured split (sanitizer build; shares are the signal,
+absolute values move 22-30 ms between runs):
+
+| Stage | ms | share |
+|---|---:|---:|
+| source | 0.03 | - |
+| trace L0+L1 | 2.46 | 11 % |
+| upsweep L2-L9 | 8.34 | 37 % |
+| sky | 0.89 | 4 % |
+| down L8-L0 | 5.82 | 26 % |
+| draw | 4.17 | 19 % |
+| accumulate | 0.16 | 1 % |
+| filter | 0.10 | - |
+| bridge | 0.39 | 2 % |
+
+Per level: upsweep 0.92-1.39 ms and down 0.50-0.93 ms, flat, because every level
+writes its full ~4.19 M interval records. The two sweeps are 63 % of the pass and
+the draw DDA 19 %, which reverses the earlier ranking: the record volume, not the
+native segment work, is the lever.
+
+Also fixed in this round: `hrcSegment` passed a quadrant-space entry normal into
+`hrcIntegrate`, which uses it as a world neighbour offset, so quadrants 1-3
+sampled the prior field at the wrong neighbour. `hrcWorldDirection` rotates it
+with the same matrix as `hrcWorld`.
+
+
 
 
 
