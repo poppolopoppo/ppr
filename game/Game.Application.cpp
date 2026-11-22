@@ -6806,8 +6806,39 @@ namespace demo {
                 }
             }
             settleCaptureFrame_(result);
-            if (result.m_gpu_timing) {
-                m_performance_widget.observeGpu(result.m_gpu_timing->m_submission, result.m_gpu_timing->m_milliseconds);
+            {
+                std::array<ui::GpuPassSample, 9u> passes{};
+                const u32 pass_count = std::min(result.m_gpu_pass_count, 8u);
+                float total = 0.0f;
+                for (u32 index = 0u; index < pass_count; ++index) {
+                    passes[index].m_label = result.m_gpu_pass_timings[index].m_label;
+                    passes[index].m_milliseconds = result.m_gpu_pass_timings[index].m_milliseconds;
+                    total += result.m_gpu_pass_timings[index].m_milliseconds;
+                }
+
+                // The HRC pass encodes into the scene submission, so its range is
+                // a breakdown of the scene entry rather than additional frame
+                // work. It is listed without contributing to the frame total.
+                u32 listed = pass_count;
+                if (result.m_hrc_gpu_timing and listed < passes.size()) {
+                    passes[listed].m_label = "WorldLighting.HRC";
+                    passes[listed].m_milliseconds = result.m_hrc_gpu_timing->m_milliseconds;
+                    ++listed;
+                }
+
+                if (result.m_gpu_timing) {
+                    const float reported = pass_count > 0u ? total : result.m_gpu_timing->m_milliseconds;
+                    m_performance_widget.observeGpu(result.m_gpu_timing->m_submission, reported);
+                    if (listed > 0u) {
+                        m_performance_widget.observeGpuPasses(
+                            result.m_gpu_timing->m_submission, std::span{passes}.first(listed));
+                    }
+                } else if (result.m_hrc_gpu_timing) {
+                    m_performance_widget.observeGpu(
+                        result.m_hrc_gpu_timing->m_submission, result.m_hrc_gpu_timing->m_milliseconds);
+                    m_performance_widget.observeGpuPasses(
+                        result.m_hrc_gpu_timing->m_submission, std::span{passes}.first(listed));
+                }
             }
             if (m_worldgen_acceptance and result.m_presented and not result.m_error and not result.m_dropped) {
                 ++m_acceptance_presentations;

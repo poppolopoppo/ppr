@@ -333,6 +333,9 @@ namespace pP {
         m_gpu_timestamp_frequency = static_cast<double>(device.getInfo().timestampFrequency);
         m_gpu_query_fences = {};
         m_gpu_query_surface_frames = {};
+        m_gpu_query_labels = {};
+        m_gpu_pass_timings = {};
+        m_gpu_pass_count = 0u;
         m_last_gpu_timing.reset();
         m_last_surface_gpu_timing.reset();
         if (m_gpu_timestamp_frequency > 0.0) {
@@ -522,14 +525,26 @@ namespace pP {
     }
 
     std::optional<GpuFrameTiming> Renderer::lastGpuFrameTiming() const noexcept {
-        return m_last_gpu_timing;
+        if (not m_last_gpu_timing) {
+            return m_last_surface_gpu_timing;
+        }
+        if (not m_last_surface_gpu_timing) {
+            return m_last_gpu_timing;
+        }
+        return m_last_surface_gpu_timing->m_submission > m_last_gpu_timing->m_submission ? m_last_surface_gpu_timing
+                                                                                         : m_last_gpu_timing;
     }
 
     std::optional<GpuFrameTiming> Renderer::lastSurfaceGpuFrameTiming() const noexcept {
         return m_last_surface_gpu_timing;
     }
 
-    std::optional<u32> Renderer::beginGpuTiming_(rhi::ICommandEncoder &encoder, const bool surface_frame) noexcept {
+    std::span<const GpuFrameTiming> Renderer::gpuPassTimings() const noexcept {
+        return std::span{m_gpu_pass_timings}.first(m_gpu_pass_count);
+    }
+
+    std::optional<u32> Renderer::beginGpuTiming_(
+        rhi::ICommandEncoder &encoder, const bool surface_frame, const string_literal label) noexcept {
         if (not m_gpu_timing_enabled) {
             return {};
         }
@@ -547,6 +562,7 @@ namespace pP {
                 return {};
             }
             m_gpu_query_surface_frames[slot] = surface_frame;
+            m_gpu_query_labels[slot] = std::string(label.view());
             encoder.writeTimestamp(m_gpu_queries, slot * 2u);
             return slot;
         }
@@ -584,13 +600,29 @@ namespace pP {
                 const double milliseconds = static_cast<double>(ticks[1] - ticks[0]) *
                                             1000.0 /
                                             m_gpu_timestamp_frequency;
-                const GpuFrameTiming timing{fence, static_cast<float>(milliseconds), m_gpu_query_surface_frames[slot]};
+                const GpuFrameTiming timing{
+                    fence, static_cast<float>(milliseconds), m_gpu_query_surface_frames[slot],
+                    m_gpu_query_labels[slot]};
                 if (not m_last_gpu_timing or fence > m_last_gpu_timing->m_submission)
                     m_last_gpu_timing = timing;
 
                 if (timing.m_surface_frame and
                     (not m_last_surface_gpu_timing or fence > m_last_surface_gpu_timing->m_submission))
                     m_last_surface_gpu_timing = timing;
+
+                u32 pass_slot = m_gpu_pass_count;
+                for (u32 index = 0u; index < m_gpu_pass_count; ++index) {
+                    if (m_gpu_pass_timings[index].m_label == timing.m_label) {
+                        pass_slot = index;
+                        break;
+                    }
+                }
+                if (pass_slot < m_gpu_pass_timings.size()) {
+                    m_gpu_pass_timings[pass_slot] = timing;
+                    if (pass_slot == m_gpu_pass_count) {
+                        ++m_gpu_pass_count;
+                    }
+                }
             }
             m_gpu_query_fences[slot] = kFenceValueNone;
         }
@@ -894,7 +926,7 @@ namespace pP {
         rhi::ComPtr<rhi::ICommandEncoder> encoder;
         PPR_RETURN_ERROR_ON_FAIL(Renderer, m_graphics_queue->createCommandEncoder(encoder.writeRef()));
 
-        const auto timing_slot = beginGpuTiming_(*encoder, false);
+        const auto timing_slot = beginGpuTiming_(*encoder, false, description);
         const FenceCompletionValue completed = m_frame_fence.completed();
         const auto wait_for_fence = [this](const FenceCompletionValue value) -> std::error_code {
             return m_frame_fence.waitFor(value);
@@ -1525,7 +1557,7 @@ namespace pP {
                 PPR_RETAIN_ERROR_ON_FAIL(
                     Renderer, first_err, m_graphics_queue->createCommandEncoder(encoder.writeRef()));
 
-                const auto timing_slot = not first_err ? beginGpuTiming_(*encoder, true) : std::nullopt;
+                const auto timing_slot = not first_err ? beginGpuTiming_(*encoder, true, description) : std::nullopt;
                 for (const BuiltSurfacePass &built: built_passes) {
                     if (first_err) {
                         break;

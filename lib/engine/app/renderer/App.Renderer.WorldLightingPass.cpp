@@ -447,6 +447,7 @@ namespace pP {
 
         std::ignore = m_inspection_releases.drainAll();
         m_resources.reset();
+        m_last_hrc_timing.reset();
         m_ready = false;
         m_device = nullptr;
     }
@@ -770,6 +771,30 @@ namespace pP {
         }
     }
 
+    void WorldLightingPass::collectHrcTiming_(ProjectionStatusSlot &slot) noexcept {
+        if (not slot.m_hrc_timing or slot.m_submission == kFenceValueNone or m_device == nullptr) {
+            return;
+        }
+
+        rhi::QueryResultState state{};
+        if (make_error_code(slot.m_hrc_timing->getResultState(0u, 2u, &state)) or
+            state != rhi::QueryResultState::Resolved) {
+            return;
+        }
+
+        std::array<u64, 2u> ticks{};
+        if (make_error_code(slot.m_hrc_timing->getResult(0u, 2u, ticks.data()))) {
+            return;
+        }
+        const double frequency = static_cast<double>(m_device->getInfo().timestampFrequency);
+        if (frequency <= 0.0 or ticks[1] < ticks[0]) {
+            return;
+        }
+
+        m_last_hrc_timing = HrcGpuTiming{
+            slot.m_submission, static_cast<float>(static_cast<double>(ticks[1] - ticks[0]) * 1000.0 / frequency)};
+    }
+
     std::error_code WorldLightingPass::inspectAttempt_(ProjectionStatusSlot &slot) {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting,
@@ -829,6 +854,7 @@ namespace pP {
                 continue;
             }
 
+            collectHrcTiming_(attempt);
             PPR_RETAIN_ERROR_ON_FAIL(WorldLighting, first_err, inspectAttempt_(attempt));
         }
 
@@ -1222,6 +1248,10 @@ namespace pP {
 
     rhi::IBuffer *WorldLightingPass::candidateFineCH_() const noexcept {
         return m_resources ? m_resources->m_fine_ch[m_resources->m_fine_read ^ 1u].get() : nullptr;
+    }
+
+    std::optional<WorldLightingPass::HrcGpuTiming> WorldLightingPass::lastHrcGpuTiming() const noexcept {
+        return m_last_hrc_timing;
     }
 
     WorldLightingPass::ScalarSample WorldLightingPass::scalarForTest() const noexcept {

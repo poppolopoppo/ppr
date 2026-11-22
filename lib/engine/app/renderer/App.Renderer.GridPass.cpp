@@ -3453,6 +3453,10 @@ namespace pP {
         return {};
     }
 
+    std::optional<WorldLightingPass::HrcGpuTiming> GridPass::lastWorldLightingHrcGpuTiming() const noexcept {
+        return m_world.m_lighting ? m_world.m_lighting->lastHrcGpuTiming() : std::nullopt;
+    }
+
     std::error_code GridPass::finalizeWorldLighting(const PreRenderContext &context) {
         if (not m_world.m_lighting) {
             return {};

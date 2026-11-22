@@ -370,7 +370,13 @@ export namespace pP {
             u64 m_accepted_attempt{};
         };
 
+        struct HrcGpuTiming {
+            u64 m_submission{};
+            float m_milliseconds{};
+        };
+
         [[nodiscard]] ScalarSample scalarForTest() const noexcept;
+        [[nodiscard]] std::optional<HrcGpuTiming> lastHrcGpuTiming() const noexcept;
 
     private:
         // ------------------------------------------------------------------
@@ -403,6 +409,7 @@ export namespace pP {
             // precede these next writers without a host wait.
             rhi::ComPtr<rhi::IBuffer> m_visibility{};
             rhi::ComPtr<rhi::ITexture> m_jump{};
+            rhi::ComPtr<rhi::IQueryPool> m_hrc_timing{};
             lighting::WorldLightingInputs m_inputs{};
             void *m_readback_mapped{};
             FenceCompletionValue m_submission{kFenceValueNone};
@@ -508,7 +515,9 @@ export namespace pP {
         [[nodiscard]] std::error_code encodeScalar_(const PreRenderContext &context, const WorldLightingFrame &frame);
         [[nodiscard]] std::error_code encodeFine_(const PreRenderContext &context);
         [[nodiscard]] std::error_code inspectAttempt_(ProjectionStatusSlot &slot);
+        void collectHrcTiming_(ProjectionStatusSlot &slot) noexcept;
         void clearAttempt_(ProjectionStatusSlot &slot) noexcept;
+        std::optional<HrcGpuTiming> m_last_hrc_timing{};
         void releaseResources_() noexcept;
 
         safe_ptr<IShaderService> m_shaders{};

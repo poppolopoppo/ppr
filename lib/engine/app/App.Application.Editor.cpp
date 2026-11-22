@@ -1770,10 +1770,33 @@ namespace pP {
         GridWorldIdentity active_identity{};
 
         PPR_DEFER {
-            out_result.m_gpu_timing = renderer.lastGpuFrameTiming();
+            const auto passes = renderer.gpuPassTimings();
+            out_result.m_gpu_pass_count = std::min(
+                static_cast<u32>(passes.size()), static_cast<u32>(out_result.m_gpu_pass_timings.size()));
+            for (u32 index = 0u; index < out_result.m_gpu_pass_count; ++index) {
+                out_result.m_gpu_pass_timings[index] = passes[index];
+            }
+
+            if (out_result.m_gpu_pass_count > 0u) {
+                float total = 0.0f;
+                u64 submission = 0u;
+                bool surface = false;
+                for (u32 index = 0u; index < out_result.m_gpu_pass_count; ++index) {
+                    const GpuFrameTiming &pass = out_result.m_gpu_pass_timings[index];
+                    total += pass.m_milliseconds;
+                    if (pass.m_submission > submission) {
+                        submission = pass.m_submission;
+                    }
+                    surface = surface or pass.m_surface_frame;
+                }
+                out_result.m_gpu_timing = GpuFrameTiming{submission, total, surface, "frame.total"};
+            } else {
+                out_result.m_gpu_timing = renderer.lastGpuFrameTiming();
+            }
             if (request.m_observe_grid and m_grid_pass) {
                 out_result.m_grid_observations = m_grid_pass->observations();
             }
+            out_result.m_hrc_gpu_timing = m_grid_pass ? m_grid_pass->lastWorldLightingHrcGpuTiming() : std::nullopt;
         };
         // Tests-only per-stage submit-failure seam: consumed by exactly this
         // executed frame. If the frame never reaches the armed stage (A was

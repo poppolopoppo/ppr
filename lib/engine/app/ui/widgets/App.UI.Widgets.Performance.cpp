@@ -114,6 +114,22 @@ namespace pP::ui {
         m_gpu = summarize(std::span{values}.first(m_gpu_samples.size()));
     }
 
+    void PerformanceWidget::observeGpuPasses(
+        const u64 submission, const std::span<const GpuPassSample> passes) noexcept {
+        if (submission <= m_gpu_pass_submission) {
+            return;
+        }
+        m_gpu_pass_submission = submission;
+
+        m_gpu_pass_count = 0u;
+        for (const GpuPassSample &pass: passes) {
+            if (m_gpu_pass_count == m_gpu_passes.size()) {
+                break;
+            }
+            m_gpu_passes[m_gpu_pass_count++] = pass;
+        }
+    }
+
     std::size_t PerformanceWidget::gpuSampleCount() const noexcept {
         return m_gpu_samples.size();
     }
@@ -215,6 +231,16 @@ namespace pP::ui {
                 },
                 const_cast<RingBuffer<float, kWindow> *>(&m_gpu_samples), checked_cast<int>(m_gpu_samples.size()),
                 m_gpu, width);
+        }
+
+        const auto passes = gpuPasses();
+        if (not passes.empty()) {
+            ImGui::SeparatorText("GPU passes");
+            for (const GpuPassSample &pass: passes) {
+                ImGui::TextUnformatted(pass.m_label.c_str());
+                ImGui::SameLine();
+                ImGui::Text("%6.3f ms", static_cast<double>(pass.m_milliseconds));
+            }
         }
     }
 }

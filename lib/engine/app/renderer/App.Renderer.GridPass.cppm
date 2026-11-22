@@ -928,6 +928,7 @@ export namespace pP {
 
         [[nodiscard]] std::error_code prepareWorldLighting(
             const PreRenderContext &context, const WorldLightingFrame &frame);
+        [[nodiscard]] std::optional<WorldLightingPass::HrcGpuTiming> lastWorldLightingHrcGpuTiming() const noexcept;
         [[nodiscard]] std::error_code finalizeWorldLighting(const PreRenderContext &context);
         [[nodiscard]] std::error_code bindWorldLighting(rhi::ShaderCursor &cursor) const;
         // C-stage retained inspection overlay. The active world owns the

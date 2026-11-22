@@ -81,6 +81,7 @@ export namespace pP {
         float m_milliseconds{};
         // Surface command buffer includes its preparation/draws, not standalone producer submits.
         bool m_surface_frame{};
+        std::string m_label{};
     };
 
     // Owned final surface bytes, after every content/UI pass. Already encoded
@@ -264,6 +265,8 @@ export namespace pP {
         [[nodiscard]] u32 outstandingFrameCount() const noexcept;
         [[nodiscard]] std::optional<GpuFrameTiming> lastGpuFrameTiming() const noexcept;
         [[nodiscard]] std::optional<GpuFrameTiming> lastSurfaceGpuFrameTiming() const noexcept;
+        // Most recent completed timing for each distinct submission label.
+        [[nodiscard]] std::span<const GpuFrameTiming> gpuPassTimings() const noexcept;
 
 
         // Current surface generation for a window handle, or
@@ -450,10 +453,14 @@ export namespace pP {
         // fresh nonzero generation from this counter. Never reused, never
         // reset except by process restart.
         SurfaceGeneration m_surface_epoch{kSurfaceGenerationNone};
-        [[nodiscard]] std::optional<u32> beginGpuTiming_(rhi::ICommandEncoder &encoder, bool surface_frame) noexcept;
+        [[nodiscard]] std::optional<u32> beginGpuTiming_(
+            rhi::ICommandEncoder &encoder, bool surface_frame, string_literal label) noexcept;
         void collectGpuTimings_(FenceCompletionValue completed) noexcept;
         rhi::ComPtr<rhi::IQueryPool> m_gpu_queries{};
         std::array<FenceCompletionValue, 2u> m_gpu_query_fences{};
+        std::array<std::string, 2u> m_gpu_query_labels{};
+        std::array<GpuFrameTiming, 8u> m_gpu_pass_timings{};
+        u32 m_gpu_pass_count{};
         std::optional<GpuFrameTiming> m_last_gpu_timing{}, m_last_surface_gpu_timing{};
         double m_gpu_timestamp_frequency{};
         std::array<bool, 2u> m_gpu_query_surface_frames{};
