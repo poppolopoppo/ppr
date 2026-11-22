@@ -336,12 +336,16 @@ TaggedRay hrcPair(uint previous, int2 p, uint parity, uint first, int offset, ui
                       hrcLoadT(previous, base, p + int2(1, offset), parity, second, index, quadrant));
 }
 
-TaggedRay hrcUp(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
+// Level 0-1 trace: the only path that walks native cells. Keeping it out of the
+// upsample/down kernels lets those dispatches compile with their own (much
+// smaller) register footprint instead of inheriting the tracer's.
+TaggedRay hrcTraceInterval(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
     const int lateral = int(direction) - int(hrcDirections(level) / 2u);
-    if (g_hrc_stage.operation == kHrcTrace) {
-        return hrcSegment(hrcPoint(level, p, parity), hrcPoint(level, p + int2(1, lateral), parity), index, quadrant);
-    }
+    return hrcSegment(hrcPoint(level, p, parity), hrcPoint(level, p + int2(1, lateral), parity), index, quadrant);
+}
 
+TaggedRay hrcUpsampleInterval(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
+    const int lateral = int(direction) - int(hrcDirections(level) / 2u);
     p.x *= 2;
     const uint lower = direction / 2u;
     const int lo = int(floor(0.5 * float(lateral)));
@@ -352,16 +356,17 @@ TaggedRay hrcUp(uint level, int2 p, uint parity, uint direction, uint index, uin
     return blendTagged(g_hrc_stage.statusRecord, index, a, b, float2(0.5));
 }
 
-float3 hrcDown(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
+float3 hrcSkyTerminal(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
+    // No intrinsic R above the top stored R level. Carry only sky that actually
+    // crosses a top interval; black sky is the reference closure.
     const uint count = hrcDirections(level);
-    if (g_hrc_stage.operation == kHrcTerminal) {
-        // No intrinsic R above the top stored R level. Carry only sky that
-        // actually crosses a top interval; black sky is the reference closure.
-        const TaggedRay a = hrcLoadT(level, g_hrc_stage.intervalOffset, p, parity, direction, index, quadrant);
-        const TaggedRay b = hrcLoadT(level, g_hrc_stage.intervalOffset, p, parity, direction + 1u, index, quadrant);
-        return (0.5 * (a.t + b.t)) * hrcSkyIntegral(count, direction, quadrant);
-    }
+    const TaggedRay a = hrcLoadT(level, g_hrc_stage.intervalOffset, p, parity, direction, index, quadrant);
+    const TaggedRay b = hrcLoadT(level, g_hrc_stage.intervalOffset, p, parity, direction + 1u, index, quadrant);
+    return (0.5 * (a.t + b.t)) * hrcSkyIntegral(count, direction, quadrant);
+}
 
+float3 hrcDownMerge(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
+    const uint count = hrcDirections(level);
     const bool even = (p.x & 1) == 0;
     const int2 parent = int2(p.x / 2, p.y);
     float3 sum = float3(0.0);
@@ -487,53 +492,138 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     g_hrc_ch_out[probe.x + probe.y * probe_edge] = packCH(field);
 }
 
+// ------------------------------------------------------------------
+// stage entry points
+// ------------------------------------------------------------------
+
+// Each stage is its own entry point. The runtime stage switch that used to
+// share `hrcScalar` forced every dispatch to reserve registers for the widest
+// path in the module (the native tracer), which throttled launches on the
+// cheap 4-Mi-invocation draw and filter dispatches. One entry per stage keeps
+// each pipeline's register footprint to its own call graph.
+
+struct HrcIntervalThread {
+    uint m_direction;
+    int2 m_probe;
+    uint m_parity;
+    uint m_index;
+    uint m_quadrant;
+};
+
+bool hrcIntervalThread(uint3 tid, uint count, out HrcIntervalThread thread) {
+    const uint edge = g_hrc_stage.edge;
+    thread.m_index = tid.x;
+    thread.m_quadrant = g_hrc_stage.batchIntervalStride != 0u ? tid.z : g_hrc_stage.quadrant;
+    if (thread.m_index >= hrcWidth(g_hrc_stage.level) * edge * count) return false;
+
+    thread.m_direction = thread.m_index % count;
+    const uint probe = thread.m_index / count;
+    thread.m_parity = (probe % edge) / (edge / 2u);
+    thread.m_probe = int2(probe / edge, probe % (edge / 2u));
+    return true;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
-void hrcScalar(uint3 tid : SV_DispatchThreadID) {
+void hrcSource(uint3 tid : SV_DispatchThreadID) {
+    const uint edge = g_hrc_stage.edge;
+    if (tid.x >= edge * edge) return;
+    hrcWriteSource(int2(tid.x % edge, tid.x / edge), tid.x);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void hrcTrace(uint3 tid : SV_DispatchThreadID) {
+    HrcIntervalThread thread;
+    if (!hrcIntervalThread(tid, hrcDirections(g_hrc_stage.level) + 1u, thread)) return;
+
+    const TaggedRay value = hrcTraceInterval(
+        g_hrc_stage.level, thread.m_probe, thread.m_parity, thread.m_direction, thread.m_index,
+        thread.m_quadrant);
+    g_hrc_intervals[hrcIntervalBase(thread.m_quadrant) + g_hrc_stage.intervalOffset + thread.m_index] =
+        encodeTagged(g_hrc_stage.statusRecord, thread.m_index, value);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void hrcUpsweep(uint3 tid : SV_DispatchThreadID) {
+    HrcIntervalThread thread;
+    if (!hrcIntervalThread(tid, hrcDirections(g_hrc_stage.level) + 1u, thread)) return;
+
+    const TaggedRay value = hrcUpsampleInterval(
+        g_hrc_stage.level, thread.m_probe, thread.m_parity, thread.m_direction, thread.m_index,
+        thread.m_quadrant);
+    g_hrc_intervals[hrcIntervalBase(thread.m_quadrant) + g_hrc_stage.intervalOffset + thread.m_index] =
+        encodeTagged(g_hrc_stage.statusRecord, thread.m_index, value);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void hrcSky(uint3 tid : SV_DispatchThreadID) {
+    HrcIntervalThread thread;
+    if (!hrcIntervalThread(tid, hrcDirections(g_hrc_stage.level), thread)) return;
+
+    hrcStoreR(
+        thread.m_index,
+        hrcSkyTerminal(
+            g_hrc_stage.level, thread.m_probe, thread.m_parity, thread.m_direction, thread.m_index,
+            thread.m_quadrant),
+        thread.m_quadrant);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void hrcDown(uint3 tid : SV_DispatchThreadID) {
+    HrcIntervalThread thread;
+    if (!hrcIntervalThread(tid, hrcDirections(g_hrc_stage.level), thread)) return;
+
+    hrcStoreR(
+        thread.m_index,
+        hrcDownMerge(
+            g_hrc_stage.level, thread.m_probe, thread.m_parity, thread.m_direction, thread.m_index,
+            thread.m_quadrant),
+        thread.m_quadrant);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void hrcDrawCells(uint3 tid : SV_DispatchThreadID) {
+    const uint edge = g_hrc_stage.edge;
+    if (tid.x >= edge * edge) return;
+
+    const uint quadrant = g_hrc_stage.batchIntervalStride != 0u ? tid.z : g_hrc_stage.quadrant;
+    const int2 cell = int2(tid.x % edge, tid.x / edge);
+    const int2 p = hrcWorld(cell, quadrant);
+    const uint output = uint(p.x) + uint(p.y) * edge;
+    const float3 contribution = hrcDraw(cell, output, quadrant);
+    if (g_hrc_stage.batchIntervalStride != 0u) {
+        g_hrc_accumulator[(quadrant + 1u) * edge * edge + output] = hrcFieldValue(contribution, output);
+    } else {
+        const float3 prior = quadrant == 0u ? float3(0.0) : hrcLoadDraw(output);
+        g_hrc_accumulator[output] = hrcFieldValue(prior + contribution, output);
+    }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void hrcAccumulate(uint3 tid : SV_DispatchThreadID) {
     const uint index = tid.x;
     const uint edge = g_hrc_stage.edge;
-    const uint operation = g_hrc_stage.operation;
-    const uint level = g_hrc_stage.level;
-    const bool batched = g_hrc_stage.batchIntervalStride != 0u;
-    const uint quadrant = batched ? tid.z : g_hrc_stage.quadrant;
-    if (operation <= kHrcDown) {
-        const bool intervals = operation <= kHrcUp;
-        const uint count = hrcDirections(level) + (intervals ? 1u : 0u);
-        if (index >= hrcWidth(level) * edge * count) return;
+    if (index >= edge * edge) return;
 
-        const uint dir = index % count;
-        const uint probe = index / count;
-        const uint parity = (probe % edge) / (edge / 2u);
-        const int2 p = int2(probe / edge, probe % (edge / 2u));
-        if (intervals) {
-            const TaggedRay value = hrcUp(level, p, parity, dir, index, quadrant);
-            const uint target = hrcIntervalBase(quadrant) + g_hrc_stage.intervalOffset + index;
-            g_hrc_intervals[target] = encodeTagged(g_hrc_stage.statusRecord, index, value);
-        } else {
-            hrcStoreR(index, hrcDown(level, p, parity, dir, index, quadrant), quadrant);
-        }
-    } else if (index < edge * edge) {
-        const int2 cell = int2(index % edge, index / edge);
-        if (operation == kHrcWriteSource) {
-            hrcWriteSource(cell, index);
-        } else if (operation == kHrcDraw) {
-            const int2 p = hrcWorld(cell, quadrant);
-            const uint output = uint(p.x) + uint(p.y) * edge;
-            const float3 contribution = hrcDraw(cell, output, quadrant);
-            if (batched) {
-                g_hrc_accumulator[(quadrant + 1u) * edge * edge + output] = hrcFieldValue(contribution, output);
-            } else {
-                const float3 prior = quadrant == 0u ? float3(0.0) : hrcLoadDraw(output);
-                g_hrc_accumulator[output] = hrcFieldValue(prior + contribution, output);
-            }
-        } else if (operation == kHrcAccumulateBatch) {
-            float3 sum = float3(0.0);
-            for (uint quadrant_index = 0u; quadrant_index < 4u; ++quadrant_index) {
-                sum += hrcLoadDraw((quadrant_index + 1u) * edge * edge + index);
-            }
-            g_hrc_accumulator[index] = hrcFieldValue(sum, index);
-        } else {
-            g_hrc_result[index] = hrcFieldValue(hrcFilter(cell, index), index);
-        }
+    float3 sum = float3(0.0);
+    for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
+        sum += hrcLoadDraw((quadrant + 1u) * edge * edge + index);
     }
+    g_hrc_accumulator[index] = hrcFieldValue(sum, index);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void hrcFilterCells(uint3 tid : SV_DispatchThreadID) {
+    const uint index = tid.x;
+    const uint edge = g_hrc_stage.edge;
+    if (index >= edge * edge) return;
+
+    g_hrc_result[index] = hrcFieldValue(hrcFilter(int2(index % edge, index / edge), index), index);
 }

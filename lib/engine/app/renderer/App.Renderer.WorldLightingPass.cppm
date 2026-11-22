@@ -156,6 +156,9 @@ export namespace pP {
         static constexpr u32 kCascadeEntryCount{3u};
         static constexpr u32 kFineEntryCount{1u};
         static constexpr u32 kFineDispatchThreads{8u};
+        // One pipeline per scalar-HRC stage. Sharing one entry point forced every
+        // dispatch to reserve the tracer's registers.
+        static constexpr u32 kHrcEntryCount{8u};
 
         // Retained inspection: one fullscreen diagnostic draw in the C stage.
         // The cascade selection is an atlas level, never an active count.
@@ -451,7 +454,7 @@ export namespace pP {
             // other field. The roles rotate only on accepted submission.
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_fine_ch{};
             // The scalar candidate never aliases the last accepted output.
-            ProjectionProgram m_hrc_program{};
+            std::array<ProjectionProgram, kHrcEntryCount> m_hrc_programs{};
             // Converts the scalar field to the DC-only fine-CH records visible
             // materials and backgrounds already consume.
             ProjectionProgram m_hrc_bridge_program{};

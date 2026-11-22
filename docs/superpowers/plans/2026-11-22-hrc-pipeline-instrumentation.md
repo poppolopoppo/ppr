@@ -127,10 +127,16 @@ before and 12.83 ms after. The two clean causal results:
   and the one-cell-wall leak is accepted for now; the measurement only records
   that the rule was free to evaluate.
 - **Barrier trim:** the HRC chain drops from 13 to 5 explicit global barriers.
-  SM-idle islands fell from 793 (408 ms) to 1 (0.2 ms) in 12 s and the maximum
-  inter-submission gap from 1.03 ms to 0.021 ms, with GPU busy rising 19.01 ->
-  19.56 ms/frame while the frame fell. The current non-busy inventory is
-  0.68 ms/frame (3.4 %) and no >= 0.2 ms bubble remains.
+  In that round SM-idle islands read 793 (408 ms) -> 1 (0.2 ms) and the maximum
+  inter-submission gap 1.03 ms -> 0.021 ms, with GPU busy rising 19.01 ->
+  19.56 ms/frame while the frame fell.
+
+  **Correction (round 3):** that window had 29 draws per frame, a degenerate
+  fixed scene. At 85-247 draws the SM-idle inventory scales with the draw count
+  (0.24 ms/frame at 86 draws, 0.70-0.81 ms at 208-247), and the unchanged RC
+  transport shows the same regression, so "bubbles eliminated" was a scene
+  artefact rather than evidence about the barrier trim. The code-level 13 -> 5
+  reduction stands; its frame effect is not established.
 
 After this round the limiter is inside the dispatches, not between them: busiest
 pipe 63.7 % at the median, issue 2.4 of 4, 60 of 64 warps resident, and
@@ -141,6 +147,49 @@ trace kernels, (3) merge the three trace and three down levels to remove four of
 the five remaining barriers and their ramp/tail pairs, (4) async placement of the
 cascade against the drain valley. A scoped-barrier RHI seam is deprioritised to
 at most 0.7 ms/frame by these measurements.
+
+## Round 3: one pipeline per stage
+
+Nsight Compute is not installed on this host, so the register count per kernel
+cannot be read directly. The structural cause was visible in the source instead:
+`hrcScalar` was one entry point with a runtime stage switch over source, trace,
+up, sky, down, draw, accumulate and filter, so every dispatch inherited the
+tracer's register allocation. The eight 4-Mi-thread draw and 1-Mi-thread filter
+dispatches paid the tracer's footprint for work that only reads and blends.
+
+Each stage is now its own entry point (`hrcSource`, `hrcTrace`, `hrcUpsweep`,
+`hrcSky`, `hrcDown`, `hrcDrawCells`, `hrcAccumulate`, `hrcFilterCells`), linked as
+a single-entry program with its own pipeline and root. The stage-specific leaf
+functions replaced the `operation`-switched `hrcUp`/`hrcDown`, so the tracer is
+no longer present in the other kernels' call graphs. Dispatch sizes, ordering,
+binding sets and the barrier trim are unchanged.
+
+Behaviour is bit-identical on the full-size test (field maximum 21.991148) and
+`world_lighting_codec` passes. GPU measurement of the split is recorded by the
+profiling round that follows this change; it cannot be separated from scene drift
+beyond the +/-0.5 ms frame resolution.
+
+Measured result:
+
+- **Register limiter removed (attributable).** `CS Warp Can't Launch - Register
+  Limited` went from 24.9 average / 88 % of samples non-zero to 8.4 and 6.4 /
+  22 % and 19 %. On load-normalised samples (warps >= 30 resident) the average
+  fell 28.3 -> 10.8 / 8.7. RC, whose encode path is untouched, stayed high
+  (52-53 % non-zero), so the signal is transport-controlled.
+- **No frame-time gain.** GPU busy per frame is unchanged (19.56 -> 19.75 / 19.26
+  ms) and loaded-sample residency is unchanged (57.7 -> 56.0 / 57.1 warps of 64);
+  issue moved 2.59 -> 2.15 / 2.34 inst/clk inside that round's own environment
+  drift. The split removed a launch limiter without adding steady-state
+  occupancy, which is consistent with it having blocked ramp/tail waves only.
+- **No encoding regression.** Barriers 199.8 -> 199.8, descriptor updates
+  2739.4 -> 2739.0, set allocations 148.4 -> 148.4, submits 3.5. Only
+  `vkCmdBindPipeline` moved +7/frame, the per-stage binds that previously reused
+  one already-bound program. No pipeline is created in the frame loop.
+- **Attribution limit.** This round's scene was 7x heavier (draws 29 -> 208-215)
+  and foreign GPU clients were resident (idle clocks 1245 MHz), so the measured
+  +2-3 ms is environment, not the split; RC drifted the same way.
+
+
 
 
 
