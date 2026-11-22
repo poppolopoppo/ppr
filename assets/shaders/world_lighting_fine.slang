@@ -91,6 +91,19 @@ PackedCH fineEncodeCH(
 // ------------------------------------------------------------------
 bool fineReconstructProbe(uint2 probe, out CH result) {
     float2 fine_center = (float2(probe) + 0.5) * 2.0;
+    int2 own_block_max = int2(fine_center);
+    int2 own_block_min = own_block_max - 1;
+    // Jump zero marks a transport-occupied authored cell. With all four
+    // occupied, the near trace cannot leave the probe's own block.
+    if (g_jump[own_block_min] == 0u && g_jump[int2(own_block_max.x, own_block_min.y)] == 0u &&
+        g_jump[int2(own_block_min.x, own_block_max.y)] == 0u && g_jump[own_block_max] == 0u) {
+        // Zero only the fresh fit. The caller still blends and validates the prior.
+        for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
+            result.m_coefficients[coefficient] = float3(0.0);
+        }
+        return true;
+    }
+
     float2 relative = fine_center * 0.25 - 0.5;
 
     // The clamped L1 index is derived before its centre, group, validity, trace
@@ -111,9 +124,6 @@ bool fineReconstructProbe(uint2 probe, out CH result) {
     // self-occluder in the near trace, so the probe sees its room light but no
     // radiance can cross the wall. Vacuum cells in the block stay transparent.
     // The coarse and cascade traces keep the ordinary rule.
-    int2 own_block_min = int2(fine_center) - 1;
-    int2 own_block_max = int2(fine_center);
-
     CHAccumulator accumulator = chAccumulator();
     for (uint tap = 0u; tap < 4u; ++tap) {
         // Bilinear tap offset in the order the CH field sample uses.

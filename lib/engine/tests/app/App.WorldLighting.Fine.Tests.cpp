@@ -2896,6 +2896,42 @@ namespace pP::tests::detail::WorldLightingFine {
             PPR_TEST_ASSERT(word == 0u);
         }
 
+        // The occupied shortcut can replace the fresh fit, not the accepted
+        // field. Preserve signed coefficients as the whole prior decays.
+        lighting::CH prior{};
+        prior.m_coefficients.fill(rgb(0.0f, 0.0f, 0.0f));
+        prior.m_coefficients[0u] = rgb(1.0f, 0.5f, 0.25f);
+        prior.m_coefficients[1u] = rgb(-0.25f, 0.125f, -0.125f);
+        const auto packed_prior = lighting::packCH(prior);
+        PPR_TEST_ASSERT(packed_prior.has_value());
+        primeFineRecord(fixture, pass, 100u, 100u, *packed_prior);
+
+        constexpr double dt = 0.25;
+        runFrame(fixture, pass, inputs.inputs(), 1u, dt, -1, 2u);
+        const auto warm = readFineRecord(fixture, pass, 100u, 100u);
+        const auto retained = lighting::unpackCH(*packed_prior);
+        const auto actual = lighting::unpackCH(warm);
+        const float retain = 1.0f - lighting::fineAccumulationWeight(dt);
+        for (u32 coefficient = 0u; coefficient < actual.m_coefficients.size(); ++coefficient) {
+            const float3 expected = retained.m_coefficients[coefficient] * retain;
+            const float3 observed = actual.m_coefficients[coefficient];
+            PPR_TEST_ASSERT(std::abs(observed.x - expected.x) <= 5.0e-3f);
+            PPR_TEST_ASSERT(std::abs(observed.y - expected.y) <= 5.0e-3f);
+            PPR_TEST_ASSERT(std::abs(observed.z - expected.z) <= 5.0e-3f);
+        }
+
+        // One vacant cell must defeat the shortcut. Its quadrant still sees
+        // the blue emitter ring even though three own-block cells are black.
+        CategoricalMap partial_map = map;
+        partial_map.clearRect(201u, 201u, 201u, 201u);
+        FineInputs partial_inputs{visuals, partial_map};
+        partial_inputs.uploadCommon(fixture);
+        partial_inputs.setSources(
+            fixture, twoRegionSources(room_emission, kRed, own_emission, 1.0f, rgb(1.0f, 1.0f, 1.0f)));
+        runFrame(fixture, pass, partial_inputs.inputs(), 2u, 20.0, -1, 3u);
+        const float3 partial = fineAngularMean(readFineRecord(fixture, pass, 100u, 100u));
+        PPR_TEST_ASSERT(partial.z > 0.05f and partial.z < room_emission.z);
+
         // The same probe with a vacant block sees the room through an ordinary
         // hit: only occupied block cells occlude.
         CategoricalMap vacant_map = map;
@@ -2904,7 +2940,7 @@ namespace pP::tests::detail::WorldLightingFine {
         vacant_inputs.uploadCommon(fixture);
         vacant_inputs.setSources(
             fixture, twoRegionSources(room_emission, kRed, own_emission, 1.0f, rgb(1.0f, 1.0f, 1.0f)));
-        runFrame(fixture, pass, vacant_inputs.inputs(), 1u, 20.0, -1, 2u);
+        runFrame(fixture, pass, vacant_inputs.inputs(), 3u, 40.0, -1, 4u);
         const float3 open = fineAngularMean(readFineRecord(fixture, pass, 100u, 100u));
         PPR_TEST_ASSERT(closeRGB9E5(open, room_emission));
         PPR_TEST_ASSERT(not closeRGB9E5(open, own_emission));
@@ -3222,16 +3258,66 @@ namespace pP::tests::detail::WorldLightingFine {
 
         WorldLightingPass pass;
         PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
-        for (u32 frame = 0u; frame < 3u; ++frame) {
+        constexpr u32 kAcceptedUpdates = 20u;
+        constexpr float kMaxLeakRatio = 0.02f;
+        float cold_red = 0.0f;
+        float cold_green = 0.0f;
+        float peak_red = 0.0f;
+        float peak_green = 0.0f;
+        u32 peak_red_frame = 0u;
+        u32 peak_green_frame = 0u;
+        bool color_controls_valid = true;
+
+        for (u32 frame = 0u; frame < kAcceptedUpdates; ++frame) {
             runFrame(fixture, pass, inputs.inputs(), frame, 0.5 * static_cast<double>(frame), -1, frame + 1u);
             const float3 lit_face = fineAngularMean(readFineRecord(fixture, pass, 100u, 100u));
             const auto dark = readFineRecord(fixture, pass, 100u, 99u);
-            PPR_TEST_ASSERT(lit_face.x > 0.0f and lit_face.y > 0.0f);
-            PPR_TEST_ASSERT(std::ranges::all_of(dark.m_words, [](const u32 word) { return word == 0u; }));
+            const float3 dark_face = fineAngularMean(dark);
+
+            if (frame == 0u) {
+                PPR_TEST_ASSERT(std::ranges::all_of(dark.m_words, [](const u32 word) { return word == 0u; }));
+                cold_red = lit_face.x;
+                cold_green = lit_face.y;
+                // The direct emitter is 2.0 in R/G; require a substantial
+                // measured reference in each channel, not just a nonzero divisor.
+                PPR_TEST_ASSERT(std::isfinite(cold_red) and cold_red >= 0.5f);
+                PPR_TEST_ASSERT(std::isfinite(cold_green) and cold_green >= 0.5f);
+            }
+
+            color_controls_valid = color_controls_valid and
+                                   std::isfinite(lit_face.x) and
+                                   lit_face.x > 0.0f and
+                                   std::isfinite(lit_face.y) and
+                                   lit_face.y > 0.0f and
+                                   lit_face.z == 0.0f and
+                                   std::isfinite(dark_face.x) and
+                                   dark_face.x >= 0.0f and
+                                   std::isfinite(dark_face.y) and
+                                   dark_face.y >= 0.0f and
+                                   dark_face.z == 0.0f;
+
+            if (dark_face.x > peak_red) {
+                peak_red = dark_face.x;
+                peak_red_frame = frame;
+            }
+            if (dark_face.y > peak_green) {
+                peak_green = dark_face.y;
+                peak_green_frame = frame;
+            }
         }
 
-        _.log("WORLD_LIGHTING_FINE wall single_cell cold_and_warm shadow=zero");
+        _.log(
+            std::format(
+                "WORLD_LIGHTING_FINE wall single_cell updates={} cold_lit=({:.9g},{:.9g}) "
+                "peak_dark_r={:.9g} frame={} ratio={:.6f} peak_dark_g={:.9g} frame={} ratio={:.6f} cap={:.2f} "
+                "color_controls_valid={}",
+                kAcceptedUpdates, cold_red, cold_green, peak_red, peak_red_frame, peak_red / cold_red, peak_green,
+                peak_green_frame, peak_green / cold_green, kMaxLeakRatio, color_controls_valid));
+
         PPR_TEST_ASSERT(not pass.shutdown());
+        PPR_TEST_ASSERT(color_controls_valid);
+        PPR_TEST_ASSERT(peak_red <= kMaxLeakRatio * cold_red);
+        PPR_TEST_ASSERT(peak_green <= kMaxLeakRatio * cold_green);
     };
 
     PPR_UNIT_TEST (mid_wall_probe_is_black_with_no_far_leak) {
