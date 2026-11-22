@@ -54,6 +54,54 @@ Measured on `clang-rel`, map1024/seed42, HRC transport, steady state:
 The face-aware prior gather costs ~0.5 ms of the HRC pass (~3%), above the
 0.12 ms run-to-run spread of repeated identical runs, and ~0.4 ms of frame time.
 
+## Measured bottleneck (nsys 2026.5.1, TU104, GPU hardware counters)
+
+Capture: `nsys launch` → `nsys start` after the ~26 s startup, so the window is
+pure steady state; `-t vulkan --vulkan-gpu-workload=individual` with
+`--gpu-metrics-set=tu10x-gfxt` (89 metrics) for the counter runs. Per-dispatch
+GPU ranges are not available: `VULKAN_WORKLOAD` exposes only `vkQueueSubmit`.
+
+| Steady state | HRC | RC |
+|---|---:|---:|
+| Median frame (present→present) | **23.57 ms** (42 fps) | **10.81 ms** (92 fps) |
+| p95 frame | 29.96 ms | 20.4 ms |
+| GPU busy per frame (SMs Active × frame) | 19.4 ms | 7.3 ms |
+| GPU work-span coverage | 99.6 % | 98.8 % |
+| Submissions per frame | 3.5 | 3.46 |
+
+HRC counters (avg / p50 / p95): SM Throughput 46 / 59 / 70 %, ALU 38 / 44 / 66 %,
+FMA 26 / 31 / 45 %, L2 20 / 18 / 49 %, DRAM read 20 / 13 / 54 % (≈89 GB/s avg),
+DRAM write 11 / 12 / 20 %, issue 2.1 / 2.0 / 3.0 of 4 slots, resident warps
+43 / 54 / 63 of 64, L2 hit 64 %. `CS Warp Can't Launch – Register Limited` is
+non-zero in 77 % of samples (avg 22 %).
+
+Per frame HRC records 200 dispatches, 248 draws and **203 pipeline barriers** on
+one queue (104,942 barriers vs 103,252 dispatches over 516 frames); async compute
+in flight is 0.2 %. The frame folds into a compute phase (0–7 ms, ALU 50 %+),
+a streaming phase (8–15 ms, DRAM read 22→34 %), and a drain tail (16–22 ms, SM
+19–23 %, resident warps 44→22).
+
+Verdict: HRC is **GPU-throughput-bound by structural serialization** — a
+continuous, nearly one-backend-barrier-per-dispatch chain — not by bandwidth
+(DRAM 20 %), ALU (38 %), occupancy (43 of 64 warps resident), or CPU submission
+(no Vulkan call blocks; process CPU ≈25 % of one core). The earlier "~8.3 ms"
+expectation is not reproducible in this configuration: RC measures 10.8 ms and
+HRC 23.6 ms. CPU descriptor churn (2,756 `vkUpdateDescriptorSets` per frame) and
+Slang reflection during binding are jitter headroom, not the frame limiter.
+
+Next steps, in order:
+
+1. Nsight Compute handoff on the trace and down-sweep dispatches: achieved
+   occupancy, registers/thread, stall reasons. The register-limited counter is a
+   signal, not yet a per-kernel fact.
+2. Collapse the dispatch/barrier chain: one dispatch per level (plane from
+   workgroup ID) and a minimum-scope barrier per level instead of one full
+   backend barrier per dispatch.
+3. Move the cascade off the draw critical path (second queue) or amortize upper
+   levels across frames; the drain tail already leaves SM 19–23 % idle while
+   raster work runs.
+
+
 
 ## Review Focus
 

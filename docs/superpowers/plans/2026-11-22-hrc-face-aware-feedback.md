@@ -166,7 +166,11 @@ Run the game with HRC, start a new Lighting Lab, and inspect a closed room with 
 
 - [ ] **Step 3: Performance check**
 
-Run the 240-submission timing probe and an nsys capture. Confirm the prior face gather did not reintroduce the per-cell/per-trace regression: frame median should remain near the pre-change baseline (~8.3 ms in the latest capture).
+Run the 240-submission timing probe and an nsys capture. The measured HRC frame
+baseline is 23.6 ms median (RC 10.8 ms) with 99.6 % GPU work-span coverage and no
+saturated unit; the gather was measured at ~0.5 ms by A/B. Confirm the gather did
+not reintroduce the per-cell prior regression rather than comparing against the
+obsolete 8.3 ms figure.
 
 ### Task 5: Commit
 
@@ -184,4 +188,46 @@ git commit -m "lighting: gather HRC indirect light at traced hit faces"
 - Normal-facing response is inverted or missing.
 - The prior term is still present in the source cache or is double-counted.
 - Full-size numeric status faults.
-- Frame median regresses materially from the 8.3 ms baseline without a measured tradeoff.
+- Frame median regresses materially from the measured 23.6 ms HRC baseline (RC
+  10.8 ms) without a measured tradeoff.
+
+## Outcome and remaining thin-feature leak
+
+Implemented and committed as `96485ae7`. Visual review confirmed the isotropic
+leak is gone for normal-width features and that normal response and indirect
+light are preserved. One-cell-thick walls still leak.
+
+Read-only analysis of the remaining leak (hypothesis, not yet measured):
+
+- The HRC bridge publishes 512 probes per axis (`lighting::kFineCHEdge`), while
+  the native field is 1024 cells per axis (`WorldLightingPass::kWorldEdge`).
+  `hrcBridgeCH` averages the four native cells of each `2x2` block into one
+  record; a one-cell wall is therefore always split across a probe that both
+  sides sample.
+- The display samples that field bilinearly at half resolution
+  (`grid_tiles.slang::sampleFineCH`: `fine = world_cell_position * 0.5 - 0.5`),
+  so a wall face reads probe light gathered from the open cell beside it.
+- The RC path does not have this artifact because `world_lighting_fine.slang`
+  rebuilds each probe with a per-probe frame, the probe's own block occupancy
+  and a near trace (`fineReconstructProbe`). The HRC bridge writes no occupancy
+  or frame information; it only averages the scalar quadrants.
+
+Candidate directions, cheapest first:
+
+1. **Occupancy-aware bridge.** Emit a probe only from cells matching the
+   receiving side, and mark probes whose `2x2` block is mixed as local-only
+   (no far contribution). Contained change in `hrcBridgeCH`, but it also dims
+   the open side of a mixed block.
+2. **Reuse the RC reconstruction contract.** Feed the HRC native radiance
+   through the same probe-frame/occupancy reconstruction the RC path uses so
+   the displayed CH obeys the same occlusion rules. Larger, but removes the
+   second, divergent CH semantics.
+3. **Pilot-only native display.** Bind the native `g_hrc_result` field for the
+   HRC transport and shade at cell resolution, accepting the loss of directional
+   detail. Fastest visual proof that the bridge is the leak, and a useful
+   discriminating experiment before committing to 1 or 2.
+
+Discriminating experiment: temporarily bypass the bridge for the HRC transport
+(option 3) and re-check the one-cell wall. If the leak disappears, the bridge is
+confirmed as the cause and the transport is not at fault.
+
