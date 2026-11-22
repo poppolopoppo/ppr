@@ -242,8 +242,8 @@ absolute values move 22-30 ms between runs):
 |---|---:|---:|
 | source | 0.03 | - |
 | trace L0+L1 | 2.46 | 11 % |
-| upsweep L2-L9 | 8.34 | 37 % |
-| sky | 0.89 | 4 % |
+| upsweep L2-L9 | 8.34 | 37 % (79 % in a second run that read 17.51 ms) |
+| sky | 0.89 | 4 % (measured with `sky_hour = -1`, i.e. black sky) |
 | down L8-L0 | 5.82 | 26 % |
 | draw | 4.17 | 19 % |
 | accumulate | 0.16 | 1 % |
@@ -251,9 +251,23 @@ absolute values move 22-30 ms between runs):
 | bridge | 0.39 | 2 % |
 
 Per level: upsweep 0.92-1.39 ms and down 0.50-0.93 ms, flat, because every level
-writes its full ~4.19 M interval records. The two sweeps are 63 % of the pass and
-the draw DDA 19 %, which reverses the earlier ranking: the record volume, not the
-native segment work, is the lever.
+writes its full ~4.19 M interval records. The two sweeps are 63 % of the pass in
+one run and 79 % in another (the upsweep sample moved 8.34 -> 17.51 ms), and the
+draw DDA is 19 %, so the record volume rather than the native segment work is the
+lever. The probe runs with black sky, so the 0.89 ms sky figure is not evidence
+for caching analytic sky integrals, and the printed per-stage values are the last
+sample rather than medians.
+
+Refined recommendation from the architecture review: refresh the far levels
+(L5-L9) every other accepted frame and keep L0-L4 current. A reuse frame skips
+5.445 ms of upsweep, 0.892 ms of terminal sky and 2.653 ms of down L8-L5 in the
+first capture: 8.99 ms gross, a 4.50 ms mean saving at N=2, at the cost of stale
+far lighting between refreshes. Persist the L5 interval slice and the resolved R5
+from the same accepted refresh, because down L4 needs both and the radiance
+ping-pong overwrites R5. Alternative levers rank lower: top-7 trims 3.64 ms every
+frame but cuts top reach from 1024 to 256 native cells, and a 12 -> 8 byte
+interval saves ~176 MiB of logical writes with no defensible millisecond estimate
+yet.
 
 Also fixed in this round: `hrcSegment` passed a quadrant-space entry normal into
 `hrcIntegrate`, which uses it as a world neighbour offset, so quadrants 1-3
