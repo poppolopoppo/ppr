@@ -480,6 +480,11 @@ export namespace pP {
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_fine_ch{};
             // The scalar candidate never aliases the last accepted output.
             std::array<ProjectionProgram, kHrcEntryCount> m_hrc_programs{};
+            // Time slicing: an accepted attempt solves one opposite quadrant
+            // pair (0/2 or 1/3). m_hrc_pair_cold keeps the first accepted solve
+            // full so all four planes are seeded before alternating.
+            u32 m_hrc_pair{};
+            u32 m_hrc_pair_cold{1u};
             // Converts the scalar field to the DC-only fine-CH records visible
             // materials and backgrounds already consume.
             ProjectionProgram m_hrc_bridge_program{};

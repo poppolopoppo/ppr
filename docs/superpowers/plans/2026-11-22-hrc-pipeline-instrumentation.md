@@ -603,3 +603,40 @@ highlight. Decision test: bright emitter crossing opposing sectors with a
 one-cell door closing between the two solves, glossy receiver, all three
 schedules against full rate; judge worst pulse and time to darkness in
 milliseconds.
+
+## Round 9: opposite-pair time slicing implemented
+
+The pass now solves one opposite quadrant pair per accepted attempt after a full
+seeding solve:
+
+- `ProjectionResources::m_hrc_pair` selects pair (0,2) or (1,3);
+  `m_hrc_pair_cold` keeps the first accepted solve of a world/transport full so
+  all four planes exist before alternating.
+- The stage frame grows to 64 bytes with `m_quadrant_base` and
+  `m_quadrant_stride`; batched quadrant selection is `base + stride * tid.z`, so
+  a full solve is 0/1 with four planes and a pair is 0 or 1 with stride 2 and two
+  planes. Non-batched reduced harnesses keep using `m_quadrant`.
+- The cadence advances only in the accepted submission path; a new world
+  generation resets it to a full solve, and rejected (unsubmitted) attempts never
+  reach it.
+- Accumulate, filter, bridge and the published scalar field still run every
+  attempt and read all four planes, so the display always sees a complete field;
+  the inactive pair keeps its previously published planes.
+
+Measured on the full-size timing probe (sanitizer build, last sample):
+
+| | full solve (round 5) | pair solve |
+|---|---:|---:|
+| total | 22.37 ms | 16.43 ms |
+| trace | 2.46 | 1.71 |
+| upsweep | 8.34 | 5.24 |
+| sky | 0.89 | 0.17 |
+| down | 5.82 | 4.35 |
+| draw | 4.17 | 2.00 |
+| accumulate | 0.16 | 2.60 |
+
+The directional stages fall by 25-40 %, not 50 %, and `accumulate` grows because
+two of its four planes now come from the previous accepted update instead of the
+just-written draw. Net saving on that sample is ~6 ms (27 %), not the 10.8 ms
+ideal. The visual gate (moving emitter crossing sectors, one-cell door closing on
+the inactive pair, glossy receiver) is still required before shipping.

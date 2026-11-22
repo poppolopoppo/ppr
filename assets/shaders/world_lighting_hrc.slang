@@ -31,6 +31,10 @@ struct HrcStage {
     float cellSize;
     uint uniformSky;
     uint batchIntervalStride; // zero for the serialized production shape
+    // Batched quadrant selection: quadrant = base + stride * tid.z. The full
+    // solve uses 0/1, an opposite pair uses base 0 or 1 with stride 2.
+    uint quadrantBase;
+    uint quadrantStride;
 };
 
 ConstantBuffer<HrcStage> g_hrc_stage;
@@ -526,7 +530,9 @@ struct HrcIntervalThread {
 bool hrcIntervalThread(uint3 tid, uint count, out HrcIntervalThread thread) {
     const uint edge = g_hrc_stage.edge;
     thread.m_index = tid.x;
-    thread.m_quadrant = g_hrc_stage.batchIntervalStride != 0u ? tid.z : g_hrc_stage.quadrant;
+    thread.m_quadrant = g_hrc_stage.batchIntervalStride != 0u
+                            ? g_hrc_stage.quadrantBase + g_hrc_stage.quadrantStride * tid.z
+                            : g_hrc_stage.quadrant;
     if (thread.m_index >= hrcWidth(g_hrc_stage.level) * edge * count) return false;
 
     thread.m_direction = thread.m_index % count;
@@ -604,7 +610,9 @@ void hrcDrawCells(uint3 tid : SV_DispatchThreadID) {
     const uint edge = g_hrc_stage.edge;
     if (tid.x >= edge * edge) return;
 
-    const uint quadrant = g_hrc_stage.batchIntervalStride != 0u ? tid.z : g_hrc_stage.quadrant;
+    const uint quadrant = g_hrc_stage.batchIntervalStride != 0u
+                              ? g_hrc_stage.quadrantBase + g_hrc_stage.quadrantStride * tid.z
+                              : g_hrc_stage.quadrant;
     const int2 cell = int2(tid.x % edge, tid.x / edge);
     const int2 p = hrcWorld(cell, quadrant);
     const uint output = uint(p.x) + uint(p.y) * edge;

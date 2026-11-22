@@ -111,14 +111,22 @@ namespace pP {
             float m_cell_size_m{1.0f};
             u32 m_uniform_sky{};
             u32 m_batch_interval_stride{};
+            // Batched quadrant selection: base + stride * tid.z. The full solve
+            // uses 0/1; an opposite pair uses base 0 or 1 with stride 2.
+            u32 m_quadrant_base{};
+            u32 m_quadrant_stride{1u};
+            u32 m_reserved0{};
+            u32 m_reserved1{};
         };
 
-        static_assert(sizeof(HrcStageFrame) == 48u and alignof(HrcStageFrame) == 16u);
+        static_assert(sizeof(HrcStageFrame) == 64u and alignof(HrcStageFrame) == 16u);
         static_assert(PPR_OFFSETOF(HrcStageFrame, m_offset) == 16u and PPR_OFFSETOF(HrcStageFrame, m_scene) == 32u);
         static_assert(
             PPR_OFFSETOF(HrcStageFrame, m_cell_size_m) == 36u and
             PPR_OFFSETOF(HrcStageFrame, m_uniform_sky) == 40u and
-            PPR_OFFSETOF(HrcStageFrame, m_batch_interval_stride) == 44u);
+            PPR_OFFSETOF(HrcStageFrame, m_batch_interval_stride) == 44u and
+            PPR_OFFSETOF(HrcStageFrame, m_quadrant_base) == 48u and
+            PPR_OFFSETOF(HrcStageFrame, m_quadrant_stride) == 52u);
 
         constexpr u32 kHrcTop = WorldLightingPass::kHrcTop;
         constexpr u32 kHrcIntervalStride = 12u;
@@ -692,12 +700,20 @@ namespace pP {
         PPR_DEFER {
             encoder.popDebugGroup();
         };
+        // Time slicing: the first accepted solve after a world/transport change
+        // is full so all four planes are seeded; afterwards one opposite pair is
+        // solved per accepted attempt. The DC sum stays populated because the
+        // other pair keeps its published planes.
+        const bool full_solve = resources.m_hrc_pair_cold > 0u;
+        const u32 directional_planes = full_solve ? 4u : 2u;
         HrcStageFrame stage{
             .m_stage = EHrcStage::source,
             .m_status = kNumericStageSource,
             .m_sky_hour = frame.m_sky_hour,
             .m_scene = 0u,
-            .m_cell_size_m = frame.m_cell_size_m};
+            .m_cell_size_m = frame.m_cell_size_m,
+            .m_quadrant_base = full_solve ? 0u : resources.m_hrc_pair,
+            .m_quadrant_stride = full_solve ? 1u : 2u};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false, kHrcTimingSource));
         // The source stage only hands its writes to later readers through the
@@ -718,13 +734,15 @@ namespace pP {
             const u32 entry = trace ? kHrcEntryTrace : kHrcEntryUpsweep;
             const u32 timing_pair = trace ? kHrcTimingTraceFirst + level : kHrcTimingUpsweepFirst + (level - 2u);
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, dispatch(entry, stage, hrcLevelRecords(level, true), 4u, true, timing_pair));
+                WorldLighting,
+                dispatch(entry, stage, hrcLevelRecords(level, true), directional_planes, true, timing_pair));
         }
 
         stage.m_stage = EHrcStage::sky;
         stage.m_status = kNumericStageCascade;
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, dispatch(kHrcEntrySky, stage, hrcLevelRecords(kHrcTop, false), 4u, false, kHrcTimingSky));
+            WorldLighting,
+            dispatch(kHrcEntrySky, stage, hrcLevelRecords(kHrcTop, false), directional_planes, false, kHrcTimingSky));
         for (u32 reverse = kHrcTop; reverse != 0u; --reverse) {
             const u32 level = reverse - 1u;
             write ^= 1u;
@@ -734,13 +752,15 @@ namespace pP {
             stage.m_adjacent = kHrcOffsets[level + 1u];
             const u32 timing_pair = kHrcTimingDownFirst + (kHrcTop - 1u - level);
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, dispatch(kHrcEntryDown, stage, hrcLevelRecords(level, false), 4u, false, timing_pair));
+                WorldLighting,
+                dispatch(kHrcEntryDown, stage, hrcLevelRecords(level, false), directional_planes, false, timing_pair));
         }
 
         write ^= 1u;
         stage.m_stage = EHrcStage::draw;
         stage.m_status = kNumericStageFine;
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(kHrcEntryDraw, stage, kCellCount, 4u, true, kHrcTimingDraw));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, dispatch(kHrcEntryDraw, stage, kCellCount, directional_planes, true, kHrcTimingDraw));
 
         stage.m_stage = EHrcStage::batch_reduce;
         PPR_RETURN_ERROR_ON_FAIL(

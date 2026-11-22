@@ -703,6 +703,19 @@ namespace pP {
         m_resources->m_armed = false;
         m_resources->m_held = false;
         if (m_resources->m_transport == EWorldLightingTransport::scalar_hrc_pilot) {
+            // A new world has no valid opposite pair yet, so seed all four
+            // planes before alternating. Otherwise advance the schedule only on
+            // an accepted attempt; rejected attempts leave it untouched.
+            if (attempt.m_world_generation != m_resources->m_hrc_accepted_world) {
+                m_resources->m_hrc_pair = 0u;
+                m_resources->m_hrc_pair_cold = 1u;
+            }
+            if (m_resources->m_hrc_pair_cold > 0u) {
+                --m_resources->m_hrc_pair_cold;
+            } else {
+                m_resources->m_hrc_pair ^= 1u;
+            }
+
             m_resources->m_hrc_read ^= 1u;
             m_resources->m_hrc_accepted_world = attempt.m_world_generation;
         }

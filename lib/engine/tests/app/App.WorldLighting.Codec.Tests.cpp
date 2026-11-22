@@ -1457,9 +1457,13 @@ namespace pP::tests::detail::WorldLightingCodec {
         float m_cell_size_m{1.0f};
         u32 m_uniform_sky{};
         u32 m_batch_interval_stride{};
+        u32 m_quadrant_base{};
+        u32 m_quadrant_stride{1u};
+        u32 m_reserved0{};
+        u32 m_reserved1{};
     };
 
-    static_assert(sizeof(HrcStageMirror) == 48u and alignof(HrcStageMirror) == 16u);
+    static_assert(sizeof(HrcStageMirror) == 64u and alignof(HrcStageMirror) == 16u);
     static_assert(PPR_OFFSETOF(HrcStageMirror, m_interval_offset) == 16u);
     static_assert(
         PPR_OFFSETOF(HrcStageMirror, m_scene) == 32u and
