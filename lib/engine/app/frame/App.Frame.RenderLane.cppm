@@ -226,7 +226,7 @@ export namespace pP {
         std::optional<RenderCpuObservations> m_cpu_observations{};
         std::optional<GpuFrameTiming> m_gpu_timing{};
         std::optional<WorldLightingPass::HrcGpuTiming> m_hrc_gpu_timing{};
-        std::array<GpuFrameTiming, 8u> m_gpu_pass_timings{};
+        std::array<GpuFrameTiming, 16u> m_gpu_pass_timings{};
         u32 m_gpu_pass_count{};
         std::optional<GridPassObservations> m_grid_observations{};
 

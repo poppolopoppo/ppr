@@ -776,23 +776,53 @@ namespace pP {
             return;
         }
 
+        constexpr u32 query_count = 2u * kHrcTimingPairCount;
         rhi::QueryResultState state{};
-        if (make_error_code(slot.m_hrc_timing->getResultState(0u, 2u, &state)) or
+        if (make_error_code(slot.m_hrc_timing->getResultState(0u, query_count, &state)) or
             state != rhi::QueryResultState::Resolved) {
             return;
         }
 
-        std::array<u64, 2u> ticks{};
-        if (make_error_code(slot.m_hrc_timing->getResult(0u, 2u, ticks.data()))) {
+        std::array<u64, query_count> ticks{};
+        if (make_error_code(slot.m_hrc_timing->getResult(0u, query_count, ticks.data()))) {
             return;
         }
         const double frequency = static_cast<double>(m_device->getInfo().timestampFrequency);
-        if (frequency <= 0.0 or ticks[1] < ticks[0]) {
+        if (frequency <= 0.0) {
             return;
         }
 
-        m_last_hrc_timing = HrcGpuTiming{
-            slot.m_submission, static_cast<float>(static_cast<double>(ticks[1] - ticks[0]) * 1000.0 / frequency)};
+        HrcGpuTiming timing{};
+        timing.m_submission = slot.m_submission;
+        for (u32 pair = 0u; pair < kHrcTimingPairCount; ++pair) {
+            const u64 begin = ticks[2u * pair];
+            const u64 end = ticks[2u * pair + 1u];
+            if (end < begin) {
+                continue;
+            }
+
+            const float milliseconds = static_cast<float>(static_cast<double>(end - begin) * 1000.0 / frequency);
+            timing.m_pairs[pair] = milliseconds;
+            timing.m_milliseconds += milliseconds;
+        }
+
+        const auto sum_pairs = [&](const u32 first, const u32 count) {
+            float total = 0.0f;
+            for (u32 pair = first; pair < first + count; ++pair) {
+                total += timing.m_pairs[pair];
+            }
+            return total;
+        };
+        timing.m_stages[0] = timing.m_pairs[kHrcTimingSource];
+        timing.m_stages[1] = sum_pairs(kHrcTimingTraceFirst, 2u);
+        timing.m_stages[2] = sum_pairs(kHrcTimingUpsweepFirst, kHrcTop - 1u);
+        timing.m_stages[3] = timing.m_pairs[kHrcTimingSky];
+        timing.m_stages[4] = sum_pairs(kHrcTimingDownFirst, kHrcTop);
+        timing.m_stages[5] = timing.m_pairs[kHrcTimingDraw];
+        timing.m_stages[6] = timing.m_pairs[kHrcTimingAccumulate];
+        timing.m_stages[7] = timing.m_pairs[kHrcTimingFilter];
+        timing.m_stages[8] = timing.m_pairs[kHrcTimingBridge];
+        m_last_hrc_timing = timing;
     }
 
     std::error_code WorldLightingPass::inspectAttempt_(ProjectionStatusSlot &slot) {

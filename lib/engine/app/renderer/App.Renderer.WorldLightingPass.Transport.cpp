@@ -38,6 +38,7 @@ namespace pP {
             "hrcSource", "hrcTrace", "hrcUpsweep", "hrcSky", "hrcDown", "hrcDrawCells", "hrcAccumulate",
             "hrcFilterCells"};
 
+
         // ------------------------------------------------------------------
         // cascade storage and dispatch plumbing
         // ------------------------------------------------------------------
@@ -119,7 +120,7 @@ namespace pP {
             PPR_OFFSETOF(HrcStageFrame, m_uniform_sky) == 40u and
             PPR_OFFSETOF(HrcStageFrame, m_batch_interval_stride) == 44u);
 
-        constexpr u32 kHrcTop = 9u;
+        constexpr u32 kHrcTop = WorldLightingPass::kHrcTop;
         constexpr u32 kHrcIntervalStride = 12u;
         constexpr u32 kHrcRadianceStride = 8u;
         constexpr u32 kHrcScalarStride = 12u;
@@ -464,7 +465,7 @@ namespace pP {
 
             rhi::QueryPoolDesc queries{};
             queries.type = rhi::QueryType::Timestamp;
-            queries.count = 2u;
+            queries.count = 2u * WorldLightingPass::kHrcTimingPairCount;
             queries.label = "HRC pass timings";
             const std::error_code error = make_error_code(
                 device.createQueryPool(queries, attempt.m_hrc_timing.writeRef()));
@@ -593,14 +594,13 @@ namespace pP {
             return make_error_code(entry.setBinding(rhi::Binding(buffer, transportRange(buffer))));
         };
         if (attempt.m_hrc_timing) {
-            const std::error_code error = make_error_code(attempt.m_hrc_timing->reset(0u, 2u));
+            const std::error_code error = make_error_code(
+                attempt.m_hrc_timing->reset(0u, 2u * WorldLightingPass::kHrcTimingPairCount));
             if (error) {
                 // Timing is optional; a pool that cannot be reset is disabled
                 // instead of failing the lighting submission.
                 attempt.m_hrc_timing.setNull();
                 PPR_LOG_WARNING_ON_FAIL(WorldLighting, error);
-            } else {
-                encoder.writeTimestamp(attempt.m_hrc_timing, 0u);
             }
         }
 
@@ -636,7 +636,7 @@ namespace pP {
 
         u32 write = 0u;
         const auto dispatch = [&](const u32 entry, const HrcStageFrame &stage, const u32 records, const u32 planes,
-                                  const bool order_all_writes) -> std::error_code {
+                                  const bool order_all_writes, const u32 timing_pair) -> std::error_code {
             const char *label = "WorldLighting.Hrc";
             switch (stage.m_stage) {
                 case EHrcStage::source: label = "WorldLighting.Hrc.Source"; break;
@@ -664,12 +664,18 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(root, "g_hrc_r_in", in));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(root, "g_hrc_r_out", out));
 
+            if (attempt.m_hrc_timing) {
+                encoder.writeTimestamp(attempt.m_hrc_timing, 2u * timing_pair);
+            }
             auto *const pass = encoder.beginComputePass();
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldLighting, pass != nullptr ? std::error_code{} : std::make_error_code(std::errc::io_error));
             pass->bindPipeline(resources.m_hrc_programs[entry].m_pipeline, root);
             pass->dispatchCompute((records + 63u) / 64u, 1u, planes);
             pass->end();
+            if (attempt.m_hrc_timing) {
+                encoder.writeTimestamp(attempt.m_hrc_timing, 2u * timing_pair + 1u);
+            }
             if (order_all_writes) {
                 // Required only where the next dispatch reads a location this one
                 // wrote through a buffer that keeps one state across the step
@@ -692,7 +698,8 @@ namespace pP {
             .m_sky_hour = frame.m_sky_hour,
             .m_scene = 0u,
             .m_cell_size_m = frame.m_cell_size_m};
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false, kHrcTimingSource));
         // The source stage only hands its writes to later readers through the
         // transition below, which already orders them.
         encoder.setBufferState(resources.m_source, rhi::ResourceState::ShaderResource);
@@ -707,14 +714,17 @@ namespace pP {
             stage.m_stage = level < 2u ? EHrcStage::trace : EHrcStage::up;
             stage.m_offset = kHrcOffsets[level];
             stage.m_adjacent = level != 0u ? kHrcOffsets[level - 1u] : 0u;
-            const u32 entry = level < 2u ? kHrcEntryTrace : kHrcEntryUpsweep;
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(entry, stage, hrcLevelRecords(level, true), 4u, true));
+            const bool trace = level < 2u;
+            const u32 entry = trace ? kHrcEntryTrace : kHrcEntryUpsweep;
+            const u32 timing_pair = trace ? kHrcTimingTraceFirst + level : kHrcTimingUpsweepFirst + (level - 2u);
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, dispatch(entry, stage, hrcLevelRecords(level, true), 4u, true, timing_pair));
         }
 
         stage.m_stage = EHrcStage::sky;
         stage.m_status = kNumericStageCascade;
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, dispatch(kHrcEntrySky, stage, hrcLevelRecords(kHrcTop, false), 4u, false));
+            WorldLighting, dispatch(kHrcEntrySky, stage, hrcLevelRecords(kHrcTop, false), 4u, false, kHrcTimingSky));
         for (u32 reverse = kHrcTop; reverse != 0u; --reverse) {
             const u32 level = reverse - 1u;
             write ^= 1u;
@@ -722,20 +732,23 @@ namespace pP {
             stage.m_stage = EHrcStage::down;
             stage.m_offset = kHrcOffsets[level];
             stage.m_adjacent = kHrcOffsets[level + 1u];
+            const u32 timing_pair = kHrcTimingDownFirst + (kHrcTop - 1u - level);
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, dispatch(kHrcEntryDown, stage, hrcLevelRecords(level, false), 4u, false));
+                WorldLighting, dispatch(kHrcEntryDown, stage, hrcLevelRecords(level, false), 4u, false, timing_pair));
         }
 
         write ^= 1u;
         stage.m_stage = EHrcStage::draw;
         stage.m_status = kNumericStageFine;
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(kHrcEntryDraw, stage, kCellCount, 4u, true));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(kHrcEntryDraw, stage, kCellCount, 4u, true, kHrcTimingDraw));
 
         stage.m_stage = EHrcStage::batch_reduce;
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(kHrcEntryAccumulate, stage, kCellCount, 1u, true));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, dispatch(kHrcEntryAccumulate, stage, kCellCount, 1u, true, kHrcTimingAccumulate));
 
         stage.m_stage = EHrcStage::filter;
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(kHrcEntryFilter, stage, kCellCount, 1u, false));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, dispatch(kHrcEntryFilter, stage, kCellCount, 1u, false, kHrcTimingFilter));
 
         // Publish a DC-only order-4 CH record so the existing visible material
         // and background readers can display the scalar pilot.
@@ -763,6 +776,10 @@ namespace pP {
             encoder.popDebugGroup();
         };
         {
+            if (attempt.m_hrc_timing) {
+                encoder.writeTimestamp(attempt.m_hrc_timing, 2u * kHrcTimingBridge);
+            }
+
             auto *const pass = encoder.beginComputePass();
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldLighting, pass != nullptr ? std::error_code{} : std::make_error_code(std::errc::io_error));
@@ -776,7 +793,7 @@ namespace pP {
         // the same dependency at a wider scope.
         encoder.setBufferState(bridge_field, rhi::ResourceState::ShaderResource);
         if (attempt.m_hrc_timing) {
-            encoder.writeTimestamp(attempt.m_hrc_timing, 1u);
+            encoder.writeTimestamp(attempt.m_hrc_timing, 2u * kHrcTimingBridge + 1u);
         }
         return {};
     }

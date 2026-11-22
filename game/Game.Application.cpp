@@ -6807,7 +6807,7 @@ namespace demo {
             }
             settleCaptureFrame_(result);
             {
-                std::array<ui::GpuPassSample, 9u> passes{};
+                std::array<ui::GpuPassSample, 16u> passes{};
                 const u32 pass_count = std::min(result.m_gpu_pass_count, 8u);
                 float total = 0.0f;
                 for (u32 index = 0u; index < pass_count; ++index) {
@@ -6816,14 +6816,20 @@ namespace demo {
                     total += result.m_gpu_pass_timings[index].m_milliseconds;
                 }
 
-                // The HRC pass encodes into the scene submission, so its range is
-                // a breakdown of the scene entry rather than additional frame
-                // work. It is listed without contributing to the frame total.
+                // The HRC pass encodes into the scene submission, so its ranges are
+                // a breakdown of the scene entry rather than additional frame work.
+                // They are listed without contributing to the frame total.
                 u32 listed = pass_count;
-                if (result.m_hrc_gpu_timing and listed < passes.size()) {
-                    passes[listed].m_label = "WorldLighting.HRC";
-                    passes[listed].m_milliseconds = result.m_hrc_gpu_timing->m_milliseconds;
-                    ++listed;
+                if (result.m_hrc_gpu_timing) {
+                    static constexpr std::array<const char *, WorldLightingPass::kHrcStageGroupCount> kStageLabels{
+                        "HRC.Source", "HRC.Trace", "HRC.Upsweep", "HRC.Sky", "HRC.Down", "HRC.Draw", "HRC.Accumulate",
+                        "HRC.Filter", "HRC.Bridge"};
+                    for (u32 stage = 0u; stage < result.m_hrc_gpu_timing->m_stages.size() and listed < passes.size();
+                        ++stage) {
+                        passes[listed].m_label = kStageLabels[stage];
+                        passes[listed].m_milliseconds = result.m_hrc_gpu_timing->m_stages[stage];
+                        ++listed;
+                    }
                 }
 
                 if (result.m_gpu_timing) {

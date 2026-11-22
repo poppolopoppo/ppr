@@ -1946,6 +1946,25 @@ namespace pP::tests::detail::WorldLightingCascade {
             "submit_p95={:.3f} collect_median={:.3f} collect_p95={:.3f}",
             kSamples, kWarmup, sample.m_accepted_attempt, total[0], total[1], total[2], prepare[1], prepare[2],
             submitted[1], submitted[2], collected[1], collected[2]);
+
+        const auto timing = pass.lastHrcGpuTiming();
+        if (timing) {
+            const auto &stage = timing->m_stages;
+            std::println(
+                "HRC_SCALAR_STAGES total={:.3f} source={:.3f} trace={:.3f} upsweep={:.3f} sky={:.3f} "
+                "down={:.3f} draw={:.3f} accumulate={:.3f} filter={:.3f} bridge={:.3f}",
+                timing->m_milliseconds, stage[0], stage[1], stage[2], stage[3], stage[4], stage[5], stage[6], stage[7],
+                stage[8]);
+            PPR_TEST_ASSERT(timing->m_milliseconds > 0.0f);
+            const float grouped = std::ranges::fold_left(stage, 0.0f, std::plus{});
+            PPR_TEST_ASSERT(std::abs(grouped - timing->m_milliseconds) <= 1.0e-3f * timing->m_milliseconds + 1.0e-3f);
+
+            std::string pairs{"HRC_SCALAR_PAIRS"};
+            for (const float value: timing->m_pairs) {
+                pairs += std::format(" {:.3f}", value);
+            }
+            std::println("{}", pairs);
+        }
     };
 
     PPR_UNIT_TEST (intrinsic_source_is_independent_of_the_accepted_field) {

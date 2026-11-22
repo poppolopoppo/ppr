@@ -159,6 +159,22 @@ export namespace pP {
         // One pipeline per scalar-HRC stage. Sharing one entry point forced every
         // dispatch to reserve the tracer's registers.
         static constexpr u32 kHrcEntryCount{8u};
+        // Scalar-HRC pyramid top level. Levels 0..kHrcTop exist; the trace runs
+        // on 0-1, the upsweep on 2..kHrcTop and the down-sweep on kHrcTop-1..0.
+        static constexpr u32 kHrcTop{9u};
+        // Timestamp pair order inside one accepted attempt: source, trace L0,
+        // trace L1, upsweep L2..kHrcTop, sky, down kHrcTop-1..L0, draw,
+        // accumulate, filter, bridge.
+        static constexpr u32 kHrcTimingSource{0u};
+        static constexpr u32 kHrcTimingTraceFirst{1u};
+        static constexpr u32 kHrcTimingUpsweepFirst{3u};
+        static constexpr u32 kHrcTimingSky{kHrcTimingUpsweepFirst + kHrcTop - 1u};
+        static constexpr u32 kHrcTimingDownFirst{kHrcTimingSky + 1u};
+        static constexpr u32 kHrcTimingDraw{kHrcTimingDownFirst + kHrcTop};
+        static constexpr u32 kHrcTimingAccumulate{kHrcTimingDraw + 1u};
+        static constexpr u32 kHrcTimingFilter{kHrcTimingAccumulate + 1u};
+        static constexpr u32 kHrcTimingBridge{kHrcTimingFilter + 1u};
+        static constexpr u32 kHrcTimingPairCount{kHrcTimingBridge + 1u};
 
         // Retained inspection: one fullscreen diagnostic draw in the C stage.
         // The cascade selection is an atlas level, never an active count.
@@ -373,9 +389,18 @@ export namespace pP {
             u64 m_accepted_attempt{};
         };
 
+        // One timestamp pair per scalar stage/level, grouped for display.
+        static constexpr u32 kHrcStageGroupCount{9u};
+
         struct HrcGpuTiming {
             u64 m_submission{};
             float m_milliseconds{};
+            // Source, trace L0-L1, upsweep L2-L9, sky, down L8-L0, draw,
+            // accumulate, filter, bridge.
+            std::array<float, kHrcStageGroupCount> m_stages{};
+            // Per-pair values in submission order: source, trace L0/L1,
+            // upsweep L2..L9, sky, down L8..L0, draw, accumulate, filter, bridge.
+            std::array<float, kHrcTimingPairCount> m_pairs{};
         };
 
         [[nodiscard]] ScalarSample scalarForTest() const noexcept;

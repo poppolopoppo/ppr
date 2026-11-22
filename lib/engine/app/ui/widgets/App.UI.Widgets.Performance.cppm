@@ -33,7 +33,7 @@ export namespace pP::ui {
     class PerformanceWidget {
     public:
         static constexpr std::size_t kWindow = 240u;
-        static constexpr std::size_t kGpuPassCapacity = 8u;
+        static constexpr std::size_t kGpuPassCapacity = 16u;
         static constexpr float kBudgetMs = 1000.0f / 60.0f;
 
         void observe(float frame_ms, float render_ms) noexcept;

@@ -144,6 +144,19 @@ int2 hrcWorld(int2 cell, uint quadrant) {
     }
 }
 
+// Directions rotate with the same matrix as cells (no translation). The trace
+// steps in quadrant space but hrcIntegrate works in world cells, so the entry
+// normal must cross the same rotation before it addresses a neighbour or
+// projects a CH lobe.
+float2 hrcWorldDirection(float2 direction, uint quadrant) {
+    switch (quadrant) {
+        case 1u: return float2(-direction.y, direction.x);
+        case 2u: return float2(-direction.x, -direction.y);
+        case 3u: return float2(direction.y, -direction.x);
+        default: return direction;
+    }
+}
+
 uint hrcWidth(uint level) { return (g_hrc_stage.edge / 2u) >> level; }
 uint hrcDirections(uint level) { return 2u << level; }
 float hrcCone(uint count, uint direction) { return g_hrc_cones[count - 2u + direction]; }
@@ -282,7 +295,7 @@ TaggedRay hrcSegment(float2 start, float2 end, uint index, uint quadrant) {
         if (until < at || !isfinite(until)) break;
 
         result =
-            overTagged(result, hrcIntegrate(hrcWorld(p, quadrant), length * (until - at), entry_normal));
+            overTagged(result, hrcIntegrate(hrcWorld(p, quadrant), length * (until - at), hrcWorldDirection(entry_normal, quadrant)));
         // Clipped domain exits and corner crossings can land one float ULP
         // short of `last`; treat that as the exit instead of stepping outside
         // and reporting a false numeric failure.
