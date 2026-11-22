@@ -1506,9 +1506,31 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
             std::filesystem::current_path() / "shaders" / "world_lighting_hrc.slang", "world_lighting_hrc",
             module.writeRef()));
-        constexpr std::array names{"hrcScalar"};
-        const auto program = makeProgram(device, module, names);
-        const auto pipeline = makeComputePipeline(device, program);
+        // The production shader exposes one entry point per stage. The reduced
+        // harness mirrors that mapping instead of the retired single entry.
+        constexpr std::array<const char *, 8u> entry_names{
+            "hrcSource", "hrcTrace", "hrcUpsweep", "hrcSky", "hrcDown", "hrcDrawCells", "hrcAccumulate",
+            "hrcFilterCells"};
+        const auto entry_for = [](const u32 operation) -> u32 {
+            switch (operation) {
+                case 0u: return 1u; // kHrcTrace
+                case 1u: return 2u; // kHrcUp
+                case 2u: return 3u; // kHrcTerminal
+                case 3u: return 4u; // kHrcDown
+                case 4u: return 5u; // kHrcDraw
+                case 6u: return 6u; // kHrcAccumulateBatch
+                case 7u: return 0u; // kHrcWriteSource
+                default: return 7u; // kHrcFilter
+            }
+        };
+        std::array<rhi::ComPtr<rhi::IShaderProgram>, entry_names.size()> programs{};
+        std::array<rhi::ComPtr<rhi::IComputePipeline>, entry_names.size()> pipelines{};
+        for (u32 entry = 0u; entry < entry_names.size(); ++entry) {
+            const char *single[]{entry_names[entry]};
+            programs[entry] = makeProgram(device, module, single);
+            const auto stage_pipeline = makeComputePipeline(device, programs[entry]);
+            pipelines[entry] = stage_pipeline.m_pipeline;
+        }
 
         HrcScalarResult result;
         std::array<float, (4u << kHrcTestTop) - 2u> widths{};
@@ -1556,8 +1578,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         std::vector<rhi::ComPtr<rhi::IShaderObject>> roots;
         u32 write = 0u;
         const auto dispatch = [&](const HrcStageMirror &stage, const u32 count, const u32 groups_z = 1u) {
+            const u32 entry = entry_for(stage.m_operation);
             auto &root = roots.emplace_back();
-            PPR_TEST_ASSERT(not make_error_code(device.createRootShaderObject(program, root.writeRef())));
+            PPR_TEST_ASSERT(not make_error_code(device.createRootShaderObject(programs[entry], root.writeRef())));
             rhi::ShaderCursor constants{};
             PPR_TEST_ASSERT(not make_error_code(rhi::ShaderCursor{root}["g_hrc_stage"].getDereferenced(constants)));
             PPR_TEST_ASSERT(not make_error_code(constants.setData(&stage, sizeof(stage))));
@@ -1575,7 +1598,7 @@ namespace pP::tests::detail::WorldLightingCodec {
 
             auto *const pass = encoder->beginComputePass();
             PPR_TEST_ASSERT(pass != nullptr);
-            pass->bindPipeline(pipeline.m_pipeline, root);
+            pass->bindPipeline(pipelines[entry], root);
             pass->dispatchCompute((count + 63u) / 64u, 1u, groups_z);
             pass->end();
             encoder->globalBarrier();
@@ -2263,6 +2286,81 @@ namespace pP::tests {
         return group;
     }
 
+    // ------------------------------------------------------------------
+    // upsweep microbenchmark
+    // ------------------------------------------------------------------
+
+    // Separates the three cost components of one HRC upsweep level at the
+    // production level-6 geometry: a pure 12-byte stream, the paired two/four
+    // child gather with a raw store, and the same gather through the production
+    // interval codec.
+    PPR_UNIT_TEST (hrc_upsweep_level6_microbenchmark) {
+        detail::WorldLightingCodec::Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        constexpr u32 kPlanes = 4u;
+        constexpr u32 kRecords = 8u * 1024u * 129u;
+        constexpr u64 kRecordBytes = 12u;
+        constexpr u64 kBytes = u64(kPlanes) * kRecords * kRecordBytes;
+
+        const std::vector<u8> zero(static_cast<std::size_t>(kBytes), 0u);
+        auto input = detail::WorldLightingCodec::makeStorageBuffer(fixture.device(), kBytes, kRecordBytes, zero.data());
+        auto output = detail::WorldLightingCodec::makeStorageBuffer(fixture.device(), kBytes, kRecordBytes);
+        auto status = detail::WorldLightingCodec::makeStorageBuffer(fixture.device(), 64u, sizeof(u32));
+
+        shader::SharedModule module{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "tests" / "world_lighting_hrc_upsweep_bench.slang",
+            "world_lighting_hrc_upsweep_bench", module.writeRef())));
+
+        const auto measure = [&](const char *const entry) {
+            const char *names[]{entry};
+            auto program = detail::WorldLightingCodec::makeProgram(fixture.device(), module, names);
+            auto pipeline = detail::WorldLightingCodec::makeComputePipeline(fixture.device(), program);
+            detail::WorldLightingCodec::bindBuffer(*pipeline.m_root, "g_bench_in", input);
+            detail::WorldLightingCodec::bindBuffer(*pipeline.m_root, "g_bench_out", output);
+            const rhi::ShaderCursor status_cursor = rhi::ShaderCursor{pipeline.m_root.get()}["g_numeric_status"];
+            if (status_cursor.isValid()) {
+                detail::WorldLightingCodec::bindBuffer(*pipeline.m_root, "g_numeric_status", status);
+            }
+
+            constexpr u32 kWarmup = 2u;
+            constexpr u32 kSamples = 9u;
+            std::array<double, kSamples> samples{};
+            for (u32 index = 0u; index < kWarmup + kSamples; ++index) {
+                const auto start = std::chrono::steady_clock::now();
+                auto encoder = detail::WorldLightingCodec::makeEncoder(fixture);
+                {
+                    auto *const pass = encoder->beginComputePass();
+                    PPR_TEST_ASSERT(pass != nullptr);
+                    pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
+                    pass->dispatchCompute((kRecords + 63u) / 64u, 1u, kPlanes);
+                    pass->end();
+                }
+                detail::WorldLightingCodec::submit(fixture, *encoder);
+                if (index >= kWarmup) {
+                    samples[index - kWarmup] =
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                }
+            }
+
+            std::ranges::sort(samples);
+            return samples[kSamples / 2u];
+        };
+
+        const double stream = measure("benchStream");
+        const double gather = measure("benchGather");
+        const double tagged = measure("benchTagged");
+        std::println(
+            "HRC_BENCH_L6 records={} planes={} stream_ms={:.3f} gather_ms={:.3f} tagged_ms={:.3f} "
+            "gather_over_stream={:.2f} tagged_over_gather={:.2f}",
+            kRecords, kPlanes, stream, gather, tagged, gather / stream, tagged / gather);
+        PPR_TEST_ASSERT(stream > 0.0 and gather > 0.0 and tagged > 0.0);
+    };
+
     const UnitTest &world_lighting_hrc_gateTests() noexcept {
         static const UnitTest group = UnitTest::Named("world_lighting_hrc_gate") / [](UnitTest::IRun &run) {
             run.recurse({
@@ -2296,6 +2394,7 @@ namespace pP::tests {
                 detail::WorldLightingCodec::gpu_reduced_serialized_matches_batched_at_asymmetric_boundaries,
                 detail::WorldLightingCodec::gpu_reduced_hrc_binding_range_and_pool_pressure_probe,
                 detail::WorldLightingCodec::gpu_hrc_full_descriptor_requirements_without_world_allocation,
+                hrc_upsweep_level6_microbenchmark,
             });
         };
         return group;
