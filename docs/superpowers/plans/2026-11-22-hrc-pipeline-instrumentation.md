@@ -516,3 +516,60 @@ Decision: implement the N=2 far-level cache first; reject quadrant rotation.
   directionally shaded receiver visible. Ship only if the fidelity gates pass,
   the receiver shows no objectionable held light or lobe jump, and the saved GPU
   time improves delivered pacing.
+
+### Revision after the dynamic-scene objection
+
+The coordinator rejected the cache on the ground that a physics-driven scene
+forces a refresh nearly every accepted update, making the cache today's solve
+plus bookkeeping and invalidation. The review accepted that and revised the
+ranking for this workload:
+
+1. opposite-pair alternation (N=2);
+2. fixed-cadence far-band hold, only if pair artifacts fail;
+3. single-quadrant rotation (N=4);
+4. spatial tiles last.
+
+A far-band *fade* is not a scheduler: holding saves work, blending does not
+refresh visibility, and fading stored radiance toward black biases a static
+scene. Adaptive refresh reintroduces the invalidation problem.
+
+Expected saving: ~10.8 ms of the measured 21.69 ms directional work, an ideal
+GPU figure, not a promised frame-time gain; the dispatch count barely changes
+(selected dispatches carry two z planes instead of four).
+
+Player-visible behaviour of the pair schedule: update planes (0,2) together and
+(1,3) together. Each opposing subtraction then represents a real axis at one
+instant, but the bridge combines an x-axis from one update with a y-axis from
+another. DC is the current pair's sum plus the old pair's sum (not a 50/50 blend
+of complete frames), so a bright emitter concentrated in one sector can hold and
+then jump, and a source crossing between pairs can briefly brighten or dim. On a
+glossy or normal-mapped receiver, diagonal motion can expose a one-update kink
+in the lobe; a closing door can leave a false diagonal highlight or a sliver on
+the dark side. The native filter does not repair it because the bridge reads the
+planes directly. This is still preferable to N=4, which mixes ages inside the
+opposing subtractions too.
+
+Implementation order:
+
+1. Keep N=1 as the control, disable jitter/history, seed all four planes on cold
+   start or world/transport replacement.
+2. Solve two sectors across every directional stage, preserve the opposite
+   accepted draw planes, publish all four atomically after acceptance.
+3. Ordinary particle motion and door edits do not force a full solve; their
+   one-update error is what the test judges.
+4. A rejected attempt must neither overwrite accepted planes nor advance the
+   schedule.
+5. Only after the test passes: one coherent seed-jitter phase per two-update
+   cycle, shared by both pair solves; persistent planes stay raw; face-aware
+   multibounce reads the raw accepted CH, never display history.
+6. Presentation smoothing, if still needed, applies only to the published
+   display CH and is change-rejected.
+
+Decision test: a bright emitter moving diagonally past a one-cell door onto a
+directionally shaded receiver, closing the door immediately after the pair
+carrying the strongest light updated. Compare N=1 and N=2 by accepted update;
+record the four raw quadrant fluences, bridge DC/cosine/sine, dark-side and
+highlight crops, and GPU pair-stage plus presented-frame p50/p95. Pass only if
+the fidelity gates hold, the stale direct component clears on its next scheduled
+update with feedback off, the feedback-on replay shows no objectionable false
+highlight or brightness pulse, and frame time improves without a p95 regression.
