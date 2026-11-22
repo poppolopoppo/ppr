@@ -449,7 +449,6 @@ namespace pP::matter {
         PPR_DEFER {
             encoder.popDebugGroup();
         };
-        encoder.globalBarrier();
         PPR_RETURN_ERROR_ON_FAIL(MatterGpu, state.encode(encoder, 6u, 0u, 1, destination_a, 0u, roots));
         return {};
     }
