@@ -573,3 +573,33 @@ highlight crops, and GPU pair-stage plus presented-frame p50/p95. Pass only if
 the fidelity gates hold, the stale direct component clears on its next scheduled
 update with feedback off, the feedback-on replay shows no objectionable false
 highlight or brightness pulse, and frame time improves without a p95 regression.
+
+### Gated single-quadrant publish: assessed, not adopted
+
+Proposal: solve one quadrant per accepted update (25 % work) but publish an
+opposite pair only once both sides exist, so a publish happens every two updates
+and each axis refreshes every four. Assessment:
+
+- Atomic publication prevents a half-written pair but does not make the two
+  samples simultaneous. The opposing subtraction becomes `Q0(t-1) - Q2(t)`, a
+  lighting state the scene never had: an emitter crossing between the sectors can
+  cancel the lobe while boosting DC, or briefly miss both.
+- A door closing between the two solves can publish a pre-close lit sector beside
+  a post-close dark one, and that pair is not replaced for four accepted
+  updates. Pair alternation replaces both sides within two.
+- Publish stepping: sector ages are 0,1,2,3 at publication and 1,2,3,4 on the
+  following hold, so the lighting pattern changes at half the accepted cadence
+  while geometry keeps moving.
+- A coherent 25 % variant exists: latch an immutable transport-input snapshot
+  (optics, emission, sky, raw prior CH) for two solves and compute both sides
+  from it. It makes the subtraction exact for an older snapshot but retains the
+  publish stepping and the door delay, and costs a retained input version.
+
+Final ranking for a physics-driven scene: opposite-pair alternation (~10.8 ms
+ideal) first; fixed N=2 far-band hold (~4.5 ms) if near-field directional
+response fails; gated single quadrant (~16.3 ms) only if the extra saving
+materially improves delivered pacing without a visible pulse or post-close
+highlight. Decision test: bright emitter crossing opposing sectors with a
+one-cell door closing between the two solves, glossy receiver, all three
+schedules against full rate; judge worst pulse and time to darkness in
+milliseconds.
