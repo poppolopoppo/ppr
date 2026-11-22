@@ -407,3 +407,26 @@ git add lib/engine/app/renderer/App.Renderer.cppm lib/engine/app/renderer/App.Re
         game/Game.Application.cpp lib/engine/app/ui/widgets/App.UI.Widgets.Performance.cpp
 git commit -m "renderer: report labelled GPU frame and pass timings"
 ```
+
+## Round 6: level-6 upsweep microbenchmark
+
+Three kernels share the production level-6 geometry (8 probes x 1024 rows x 129
+interval directions, four quadrant planes), median of nine dispatches after two
+warmups, sanitizer build:
+
+| Kernel | ms | vs stream |
+|---|---:|---:|
+| `benchStream` (one 12 B load, one 12 B store) | 0.323 | 1.00 |
+| `benchGather` (paired two/four-child read, raw 12 B store) | 0.328 | 1.02 |
+| `benchTagged` (same gather through decode/compose/blend/encode) | 0.748 | 2.28 |
+
+The paired gather costs the same as a plain stream, while the interval codec more
+than doubles the kernel. At this level the sweep cost is encode/decode and
+composition, not store bandwidth or gather latency. The gather uses mip-like
+child addresses rather than the production sheared offsets, so it bounds the
+read-pattern cost rather than reproducing it.
+
+Consequence: codec hot-path work (a specialized 0.5 blend, fewer validity
+branches, cheaper distance coding, or a measured 8-byte format) is the
+next targeted change; far-level reuse remains the larger mean-time lever at
+~4.5 ms but carries the stale-far-light risk.
