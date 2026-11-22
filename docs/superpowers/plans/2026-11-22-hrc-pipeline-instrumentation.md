@@ -467,3 +467,21 @@ is a real 26 % of the codec. Replacing it with direct-o is defensible on
 absolute-radiance evidence, at the cost of a codec-contract change (reference
 words, fixtures and validity rules). An 8-byte format is not supported by the
 measurements.
+
+## Round 7: direct-o distance coding rejected by the fidelity gate
+
+The direct-o coding was implemented (store the opacity, derive t = 1 - o) and
+the codec suite rejected it, so it is reverted.
+
+`gpu_tagged_paths_meet_stage_and_analytic_gates` fails on the bright path: a
+front with t = 1.83e-4 (o = 0.99982) rounds the stored opacity to exactly 1.0 in
+half, so the reconstructed transmittance becomes 0 and the 256-radiance source
+behind it is extinguished completely. Measured error: T 1.83e-4 -> 0 and
+radiance 0.0234 -> 0 against a 0.01 absolute gate. The min/tag coding exists
+precisely to keep relative precision in both regimes (it stores the smaller of t
+and o), and 16 bits cannot express both regimes without it.
+
+Consequence: the 26 % distance-coding cost is the price of that precision, not
+an implementation defect. With the format ruled out, the remaining levers are
+the far-level reuse (~4.5 ms mean) and, at a much smaller scale, the ~10 %
+validation clamps.
