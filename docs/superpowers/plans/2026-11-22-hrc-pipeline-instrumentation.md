@@ -126,7 +126,10 @@ before and 12.83 ms after. The two clean causal results:
   rule was later reverted on visual review (it over-darkened one-cell features)
   and the one-cell-wall leak is accepted for now; the measurement only records
   that the rule was free to evaluate.
-- **Barrier trim:** the HRC chain drops from 13 to 5 explicit global barriers.
+- **Barrier trim:** the scalar chain drops from 26 explicit global barriers (24 stage barriers plus
+  the caller's duplicate and the bridge's trailing one) to 12: source, all ten
+  trace/upsample levels, draw and accumulate keep one; sky, the nine down levels,
+  the filter and the bridge rely on state transitions.
   In that round SM-idle islands read 793 (408 ms) -> 1 (0.2 ms) and the maximum
   inter-submission gap 1.03 ms -> 0.021 ms, with GPU busy rising 19.01 ->
   19.56 ms/frame while the frame fell.
@@ -135,7 +138,7 @@ before and 12.83 ms after. The two clean causal results:
   fixed scene. At 85-247 draws the SM-idle inventory scales with the draw count
   (0.24 ms/frame at 86 draws, 0.70-0.81 ms at 208-247), and the unchanged RC
   transport shows the same regression, so "bubbles eliminated" was a scene
-  artefact rather than evidence about the barrier trim. The code-level 13 -> 5
+  artefact rather than evidence about the barrier trim. The code-level 26 -> 12
   reduction stands; its frame effect is not established.
 
 After this round the limiter is inside the dispatches, not between them: busiest
@@ -188,6 +191,47 @@ Measured result:
 - **Attribution limit.** This round's scene was 7x heavier (draws 29 -> 208-215)
   and foreign GPU clients were resident (idle clocks 1245 MHz), so the measured
   +2-3 ms is environment, not the split; RC drifted the same way.
+
+## Round 4: reference review (external architecture oracle)
+
+An independent review compared the pilot with the repo's HRC author survey and
+the engine RC baseline. Its quantification of the work explains the 12.8 ms gap
+better than any launch or barrier effect:
+
+- Level geometry halves probes in x only, keeps both y parities, and doubles
+  angular resolution from 2 to 1024 cones per quadrant. `D+1` interval rays bound
+  `D` cones, so four quadrants produce just under 44 Mi interval records at 12 B,
+  about 528 MiB written per solve, plus ~320 MiB of 8 B radiance through the sky
+  and nine down levels.
+- Draw also traces: two short DDA segments per cell per quadrant (8.39 M segment
+  calls) plus 4.19 M local half-cell integrations.
+- The upper levels are not cheap: every level still writes ~4.19 M records.
+- The four z planes are four angular domains in one dispatch, not redundant
+  work.
+
+Corrections it raised, accepted after checking the source:
+
+- The SPD halo argument used the level-2 direction count. At level 9,
+  `lateral = -512..511` and `lo = -256..256` parity rows, so a tile-local walk
+  needs a far larger halo than stated. This strengthens, not weakens, the
+  rejection of an SPD-style in-place pyramid.
+- `hrcSegment` steps in quadrant space but passes a quadrant-space entry normal
+  to `hrcIntegrate`, which uses it as a world neighbour offset and as the CH
+  projection axis. Quadrants 1-3 therefore sample the prior field at the wrong
+  neighbour and project onto the wrong axis. This is a real defect in the
+  face-aware feedback and needs a rotated one-sided wall test.
+- The bridge comment claiming a DC-only record is stale: it writes DC plus the
+  first cosine/sine coefficients and reads the unfiltered quadrant planes, so the
+  native filter cannot affect the CH that materials consume.
+
+Recommended first change: per-stage and per-level GPU timestamps, extending the
+existing fence-owned pair, so the next optimization targets the stage that
+actually carries the gap. Then, in order: cache the sky cone integral per
+(level, direction, quadrant, sky hour) - 4.19 M terminal calls resolve only 4,096
+distinct values; specialize the native draw/trace segment families; fuse the
+quadrant resolve around output ownership to avoid writing and re-reading four
+12 B planes (48 MiB per pass); only then consider reducing record count.
+
 
 
 
