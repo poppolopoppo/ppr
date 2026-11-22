@@ -107,6 +107,8 @@ export namespace pP {
         // lighting algorithm or alter the allocated cascade count.
         LightingInspectionSettings m_inspection{};
         i32 m_sky_hour{-1};
+        EWorldLightingTransport m_transport{EWorldLightingTransport::radiance_cascades};
+        float m_cell_size_m{1.0f};
         SceneVisibility m_scene{};
         bool m_msaa_upsampling{true};
 

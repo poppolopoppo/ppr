@@ -20,6 +20,17 @@ export namespace pP {
     // owned world-lighting owner values
     // ------------------------------------------------------------------
 
+    // Select once per cold world; a live mode change is not admitted.
+    enum class EWorldLightingTransport : u8 {
+        radiance_cascades,
+        scalar_hrc_pilot
+    };
+
+    inline constexpr config::EnumDomain<EWorldLightingTransport, 2u> world_lighting_transport_domain{{
+        config::EnumEntry<EWorldLightingTransport>{EWorldLightingTransport::radiance_cascades, "rc"},
+        config::EnumEntry<EWorldLightingTransport>{EWorldLightingTransport::scalar_hrc_pilot, "hrc"},
+    }};
+
     // One accepted lighting attempt's input values. The projection is
     // camera-free and time-independent; the transport stage consumes the
     // selected sky hour. m_active_elapsed is the application's cumulative
@@ -32,6 +43,10 @@ export namespace pP {
     struct WorldLightingFrame {
         TimeSpan m_active_elapsed{};
         i32 m_sky_hour{-1};
+        EWorldLightingTransport m_transport{EWorldLightingTransport::radiance_cascades};
+        // Native-cell physical size in metres. HRC media use it to convert
+        // authored sigma-per-metre into inverse native-cell extinction.
+        float m_cell_size_m{1.0f};
     };
 
     // ------------------------------------------------------------------
@@ -131,6 +146,12 @@ export namespace pP {
         static constexpr u32 kSourceCellBytes{lighting::kSourceCellBytes};
         static constexpr u32 kFineCHEdge{lighting::kFineCHEdge};
         static constexpr u32 kFineCHRecordCount{lighting::kFineCHRecordCount};
+
+        // Pilot-only owner-authorized allowance for the RHI's retained
+        // descriptor and bindless pools. The backend exposes descriptor counts
+        // but not their backing bytes; the observed inventory is two pools.
+        // This is a bounded pilot risk, not a production accounting result.
+        static constexpr u64 kHrcSharedBindingAllowanceBytes{2u * 1024u * 1024u};
         static constexpr u64 kFineCHBytes{lighting::kFineCHBytes};
         static constexpr u32 kCascadeEntryCount{3u};
         static constexpr u32 kFineEntryCount{1u};
@@ -343,6 +364,14 @@ export namespace pP {
         // Last validated prepare sky selection, independent of submission.
         [[nodiscard]] i32 lastPreparedSkyHourForTest() const noexcept;
 
+        struct ScalarSample {
+            rhi::IBuffer *m_field{};
+            u64 m_world_generation{};
+            u64 m_accepted_attempt{};
+        };
+
+        [[nodiscard]] ScalarSample scalarForTest() const noexcept;
+
     private:
         // ------------------------------------------------------------------
         // projection ownership
@@ -414,6 +443,16 @@ export namespace pP {
             // Transport and EMA read the accepted field, while Fine writes the
             // other field. The roles rotate only on accepted submission.
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_fine_ch{};
+            // The scalar candidate never aliases the last accepted output.
+            ProjectionProgram m_hrc_program{};
+            // Converts the scalar field to the DC-only fine-CH records visible
+            // materials and backgrounds already consume.
+            ProjectionProgram m_hrc_bridge_program{};
+            rhi::ComPtr<rhi::IBuffer> m_hrc_intervals{};
+            rhi::ComPtr<rhi::IBuffer> m_hrc_cones{};
+            rhi::ComPtr<rhi::IBuffer> m_hrc_draw{};
+            std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_hrc_radiance{};
+            std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_hrc_outputs{};
             // Immutable binding owners that must outlive a consumed attempt
             // ticket: the derived source palette and the device thermal table.
             rhi::ComPtr<rhi::IBuffer> m_bound_source_materials{};
@@ -426,6 +465,7 @@ export namespace pP {
             // baseline nor m_accepted_attempts.
             TimeSpan m_accepted_active_elapsed{};
             u64 m_attempt_sequence{};
+            u64 m_hrc_accepted_world{};
             // Last successfully validated prepare input; tests-only positive
             // control that the retained sky selection reached this pass.
             i32 m_last_sky_hour{-1};
@@ -433,6 +473,8 @@ export namespace pP {
             u32 m_attempt_slot{};
             u32 m_fine_read{};
             u32 m_held_slot{kStatusRingSize};
+            u32 m_hrc_read{};
+            std::optional<EWorldLightingTransport> m_transport{};
             bool m_armed{};
             // This submission serves the last accepted attempt instead of running
             // a new one (a held particle publication). Cleared by the next
@@ -452,6 +494,8 @@ export namespace pP {
         [[nodiscard]] std::error_code ensureResources_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureTransportResources_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureCascadeResources_(rhi::IDevice &device);
+        [[nodiscard]] std::error_code preflightScalarPilot_(rhi::IDevice &device) const;
+        [[nodiscard]] std::error_code ensureScalarResources_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureInspectionPipeline_(
             const DrawContext &context, const RenderPipelineSignature &signature, bool encode_srgb);
         [[nodiscard]] std::error_code encodeInspection_(
@@ -461,6 +505,7 @@ export namespace pP {
         [[nodiscard]] std::error_code encodeProjection_(const PreRenderContext &context);
         [[nodiscard]] std::error_code encodeAcceleration_(const PreRenderContext &context);
         [[nodiscard]] std::error_code encodeCascades_(const PreRenderContext &context, const WorldLightingFrame &frame);
+        [[nodiscard]] std::error_code encodeScalar_(const PreRenderContext &context, const WorldLightingFrame &frame);
         [[nodiscard]] std::error_code encodeFine_(const PreRenderContext &context);
         [[nodiscard]] std::error_code inspectAttempt_(ProjectionStatusSlot &slot);
         void clearAttempt_(ProjectionStatusSlot &slot) noexcept;

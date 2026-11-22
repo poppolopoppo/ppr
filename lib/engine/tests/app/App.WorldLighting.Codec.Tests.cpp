@@ -3,6 +3,7 @@ module;
 #include "pP/Macros.h"
 #include "pP/UnitTest.h"
 #include <slang.h>
+#include <slang-rhi.h>
 
 module engine.tests.app;
 
@@ -1016,6 +1017,1007 @@ namespace pP::tests::detail::WorldLightingCodec {
     };
 
     // ------------------------------------------------------------------
+    // isolated HRC interval representation qualification
+    // ------------------------------------------------------------------
+
+    using HrcWords = std::array<u32, 3u>;
+    static_assert(sizeof(HrcWords) == 12u and alignof(HrcWords) == 4u);
+
+    template<std::size_t count>
+    [[nodiscard]] std::array<HrcWords, count> hrcGateProbe(
+        UnitTest::IRun &run, const char *const entry, const char *const asset = "world_lighting_hrc_gate",
+        const u32 invalid = kNoNumericIndex, const u32 range = kNoNumericIndex) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(run);
+        auto &device = fixture.device();
+
+        shader::SharedModule module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "tests" / std::format("{}.slang", asset), asset,
+            module.writeRef()));
+
+        const std::array names{entry};
+        const auto program = makeProgram(device, module, names);
+        const auto pipeline = makeComputePipeline(device, program);
+        std::array<HrcWords, count> result{};
+        const auto output = makeStorageBuffer(device, sizeof(result), sizeof(HrcWords));
+        constexpr NumericStatusRecord clean_status{};
+        const auto status = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), &clean_status);
+        bindBuffer(*pipeline.m_root, "g_hrc_gate", output);
+        bindBuffer(*pipeline.m_root, "g_numeric_status", status);
+
+        auto encoder = makeEncoder(fixture);
+        auto *const pass = encoder->beginComputePass();
+        PPR_TEST_ASSERT(pass != nullptr);
+        pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
+        pass->dispatchCompute(1u, 1u, 1u);
+        pass->end();
+        submit(fixture, *encoder);
+
+        NumericStatusRecord reported{};
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(status, 0u, sizeof(reported), &reported)));
+        PPR_TEST_ASSERT(reported.m_invalid_index == invalid and reported.m_range_index == range);
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(output, 0u, sizeof(result), result.data())));
+        return result;
+    }
+
+    PPR_UNIT_TEST (gpu_interval_words_and_stride) {
+        const auto actual = hrcGateProbe<6u>(_, "fixedWords");
+        constexpr std::array<HrcWords, 6u> expected{{
+            {0x3c02'3c00u, 0x0000'0002u, 0x0001'3c00u},
+            {0x4000'7bffu, 0x3800'0000u, 0x0000'0002u},
+            {0x0000'0000u, 0x3c00'0000u, 0x3c00'3c00u},
+            {0x3c02'3c00u, 0x0000'0002u, 0x0001'3c00u},
+            {0x4000'7bffu, 0x3800'0000u, 0x0000'0002u},
+            {0x0000'0000u, 0x3c00'0000u, 0x3c00'3c00u},
+        }};
+
+        PPR_TEST_ASSERT(actual == expected);
+    };
+
+    PPR_UNIT_TEST (gpu_weak_colored_slab_meets_whole_path_gate) {
+        // Level 1 is directly traced over four cells. Each higher level
+        // composes two adjacent equal segments for an aligned, homogeneous ray.
+        constexpr std::array sigma{0.00005f, 0.00010f, 0.00020f};
+        constexpr std::array source{1.0f, 0.75f, 0.5f};
+        constexpr double radiance_scale = 1.0;
+        constexpr double tolerance_t = 0.01;
+        constexpr double tolerance_l = 0.01 * radiance_scale;
+        const auto stages = hrcGateProbe<9u>(_, "weakSlab");
+
+        const auto channelValue = [](const HrcWords &words, const u32 index) {
+            return static_cast<u16>(words[index / 2u] >> (16u * (index % 2u)));
+        };
+        const auto quantize = [](const float value) {
+            const auto record = packInterval(makeInterval(value, 0.0f, 0.0f, 0.0f));
+            PPR_TEST_ASSERT(record.has_value());
+            return static_cast<int>(intervalHalf(*record, 0u, false));
+        };
+
+        bool stages_pass = true;
+        for (u32 level = 0u; level < stages.size(); ++level) {
+            const u32 length = 2u << level;
+            for (u32 channel = 0u; channel < sigma.size(); ++channel) {
+                float expected_t = 1.0f;
+                float expected_l = 0.0f;
+                if (level < 2u) {
+                    const float cell_t = std::exp(-sigma[channel]);
+                    const float cell_l = source[channel] * -std::expm1(-sigma[channel]);
+                    for (u32 cell = 0u; cell < length; ++cell) {
+                        expected_l += expected_t * cell_l;
+                        expected_t *= cell_t;
+                    }
+                } else {
+                    const auto &parent = stages[level - 1u];
+                    const float t = halfValue(channelValue(parent, channel + 3u));
+                    const float l = halfValue(channelValue(parent, channel));
+                    expected_l = l + t * l;
+                    expected_t = t * t;
+                }
+
+                const int measured_l = channelValue(stages[level], channel);
+                const int measured_t = channelValue(stages[level], channel + 3u);
+                const int oracle_l = quantize(expected_l);
+                const int oracle_t = quantize(expected_t);
+                if (std::abs(measured_l - oracle_l) > 1 or std::abs(measured_t - oracle_t) > 1) {
+                    _.log(
+                        std::format(
+                            "HRC_STAGE_MISMATCH level={} channel={} L={:04x}/{:04x} T={:04x}/{:04x}", level, channel,
+                            measured_l, oracle_l, measured_t, oracle_t));
+                    stages_pass = false;
+                }
+            }
+        }
+
+        constexpr u32 final_length = 512u;
+        bool passes = true;
+        for (u32 channel = 0u; channel < sigma.size(); ++channel) {
+            const double analytic_t = std::exp(-static_cast<double>(sigma[channel]) * final_length);
+            const double analytic_l = static_cast<double>(source[channel]) * (1.0 - analytic_t);
+            const double measured_t = static_cast<double>(halfValue(channelValue(stages.back(), channel + 3u)));
+            const double measured_l = static_cast<double>(halfValue(channelValue(stages.back(), channel)));
+            const double error_t = std::abs(measured_t - analytic_t);
+            const double error_l = std::abs(measured_l - analytic_l);
+
+            _.log(
+                std::format(
+                    "HRC_WEAK_SLAB channel={} length={} T={} analytic_T={} error_T={} L={} analytic_L={} error_L={}",
+                    channel, final_length, measured_t, analytic_t, error_t, measured_l, analytic_l, error_l));
+            passes = (error_t <= tolerance_t and error_l <= tolerance_l) and passes;
+        }
+
+        PPR_TEST_ASSERT(stages_pass and passes);
+    };
+
+    // ------------------------------------------------------------------
+    // HRC half-opacity representation qualification
+    // ------------------------------------------------------------------
+
+    constexpr char kHrcOpacityGate[] = "world_lighting_hrc_opacity_gate";
+
+    [[nodiscard]] u16 hrcComponent(const HrcWords &words, const u32 index) {
+        return static_cast<u16>(words[index / 2u] >> (16u * (index % 2u)));
+    }
+
+    [[nodiscard]] int hrcOracleHalf(const double value) {
+        const auto record = packInterval(makeInterval(static_cast<float>(value), 0.0f, 0.0f, 0.0f));
+        PPR_TEST_ASSERT(record.has_value());
+        return intervalHalf(*record, 0u, false);
+    }
+
+    PPR_UNIT_TEST (gpu_opacity_words_and_stride) {
+        const auto actual = hrcGateProbe<8u>(_, "opacityWords", kHrcOpacityGate);
+        constexpr std::array<HrcWords, 8u> expected{{
+            {0x3c02'3c00u, 0x0000'0002u, 0x0001'3c00u},
+            {0x4000'7bffu, 0x3800'0000u, 0x0000'0002u},
+            {0u, 0u, 0u},
+            {0u, 0x3c00'0000u, 0x3bff'3c00u},
+            {0x3c02'3c00u, 0x0000'0002u, 0x0001'3c00u},
+            {0x4000'7bffu, 0x3800'0000u, 0x0000'0002u},
+            {0u, 0u, 0u},
+            {0u, 0x3c00'0000u, 0x3bff'3c00u},
+        }};
+
+        PPR_TEST_ASSERT(actual == expected);
+    };
+
+    struct HrcReferenceRay {
+        double m_l;
+        double m_t;
+    };
+
+    [[nodiscard]] HrcReferenceRay hrcReferenceOver(const HrcReferenceRay near, const HrcReferenceRay far) {
+        return {near.m_l + near.m_t * far.m_l, near.m_t * far.m_t};
+    }
+
+    [[nodiscard]] HrcReferenceRay hrcReferenceSlab(const double sigma, const double source, const u32 distance) {
+        const double depth = sigma * static_cast<double>(distance);
+        return {source * -std::expm1(-depth), std::exp(-depth)};
+    }
+
+    PPR_UNIT_TEST (gpu_opacity_paths_meet_stage_and_analytic_gates) {
+        constexpr std::array<float, 3u> weak_sigma{0.00005f, 0.00010f, 0.00020f};
+        constexpr std::array<float, 3u> weak_source{1.0f, 0.75f, 0.5f};
+        constexpr std::array<float, 3u> strong_sigma{0.003f, 0.006f, 0.012f};
+        constexpr std::array<float, 3u> strong_source{0.25f, 0.5f, 1.0f};
+        constexpr std::array<double, 3u> front_t{0x1p-13, 0x1.8p-13, 0x1p-12};
+        constexpr std::array<double, 3u> bright_l{256.0, 128.0, 64.0};
+        constexpr double tolerance = 0.01;
+        const auto stages = hrcGateProbe<23u>(_, "opacityPaths", kHrcOpacityGate);
+
+        bool stage_ok = true;
+        bool analytic_ok = true;
+        for (u32 channel = 0u; channel < weak_sigma.size(); ++channel) {
+            const auto read = [&](const u32 index) -> HrcReferenceRay {
+                const auto &words = stages[index];
+                return {
+                    static_cast<double>(halfValue(hrcComponent(words, channel))),
+                    1.0 - static_cast<double>(halfValue(hrcComponent(words, channel + 3u))),
+                };
+            };
+            const auto check_stage = [&](const u32 index, const HrcReferenceRay expected) {
+                const int stored_l = hrcComponent(stages[index], channel);
+                const int stored_o = hrcComponent(stages[index], channel + 3u);
+                const int oracle_l = hrcOracleHalf(expected.m_l);
+                const int oracle_o = hrcOracleHalf(1.0 - expected.m_t);
+                if (std::abs(stored_l - oracle_l) > 1 or std::abs(stored_o - oracle_o) > 1) {
+                    _.log(
+                        std::format(
+                            "HRC_OPACITY_STAGE_MISMATCH index={} channel={} L={:04x}/{:04x} O={:04x}/{:04x}", index,
+                            channel, stored_l, oracle_l, stored_o, oracle_o));
+                    stage_ok = false;
+                }
+            };
+            const auto check_path = [&](const char *const label, const u32 index, const HrcReferenceRay expected) {
+                const auto actual = read(index);
+                const double error_t = std::abs(actual.m_t - expected.m_t);
+                const double error_l = std::abs(actual.m_l - expected.m_l);
+                _.log(
+                    std::format(
+                        "HRC_OPACITY_PATH {} channel={} T={} analytic_T={} error_T={} L={} analytic_L={} error_L={}",
+                        label, channel, actual.m_t, expected.m_t, error_t, actual.m_l, expected.m_l, error_l));
+                analytic_ok = (error_t <= tolerance and error_l <= tolerance) and analytic_ok;
+            };
+
+            const auto weak = [&](const u32 length) {
+                return hrcReferenceSlab(
+                    static_cast<double>(weak_sigma[channel]), static_cast<double>(weak_source[channel]), length);
+            };
+            const auto strong = [&](const u32 length) {
+                return hrcReferenceSlab(
+                    static_cast<double>(strong_sigma[channel]), static_cast<double>(strong_source[channel]), length);
+            };
+
+            for (u32 level = 0u; level < 9u; ++level) {
+                check_stage(
+                    level, level < 2u ? weak(2u << level) : hrcReferenceOver(read(level - 1u), read(level - 1u)));
+                const auto decoded = read(level);
+                _.log(
+                    std::format(
+                        "HRC_OPACITY_WEAK_STAGE level={} channel={} Lbits={:04x} Obits={:04x} T={} L={}", level,
+                        channel, hrcComponent(stages[level], channel), hrcComponent(stages[level], channel + 3u),
+                        decoded.m_t, decoded.m_l));
+            }
+
+            for (u32 level = 0u; level < 8u; ++level) {
+                const u32 index = 9u + level;
+                check_stage(
+                    index, level < 2u ? strong(2u << level) : hrcReferenceOver(read(index - 1u), read(index - 1u)));
+            }
+
+            check_stage(17u, hrcReferenceOver(read(7u), read(16u)));
+            check_stage(18u, hrcReferenceOver(read(16u), read(7u)));
+            const auto first = read(17u);
+            const auto second = read(18u);
+            check_stage(19u, {0.25 * first.m_l + 0.75 * second.m_l, 0.25 * first.m_t + 0.75 * second.m_t});
+
+            const HrcReferenceRay front{0.0, front_t[channel]};
+            const HrcReferenceRay bright{bright_l[channel], 1.0};
+            check_stage(20u, front);
+            check_stage(21u, bright);
+            check_stage(22u, hrcReferenceOver(read(20u), read(21u)));
+
+            const auto layered = hrcReferenceOver(weak(256u), strong(256u));
+            const auto reversed = hrcReferenceOver(strong(256u), weak(256u));
+            check_path("weak", 8u, weak(512u));
+            check_path("layered", 17u, layered);
+            check_path(
+                "weighted", 19u, {0.25 * layered.m_l + 0.75 * reversed.m_l, 0.25 * layered.m_t + 0.75 * reversed.m_t});
+            check_path("bright", 22u, hrcReferenceOver(front, bright));
+        }
+
+        PPR_TEST_ASSERT(stage_ok and analytic_ok);
+    };
+
+    // ------------------------------------------------------------------
+    // HRC tagged endpoint qualification
+    // ------------------------------------------------------------------
+
+    constexpr char kHrcTaggedGate[] = "world_lighting_hrc_tagged_gate";
+
+    [[nodiscard]] double hrcTaggedT(const u16 code) {
+        const double distance = static_cast<double>(halfValue(static_cast<u16>(code & 0x7fffu)));
+        return (code & 0x8000u) == 0u ? distance : 1.0 - distance;
+    }
+
+    [[nodiscard]] double hrcDistanceUlp(const double t) {
+        const auto code = static_cast<u16>(hrcOracleHalf((std::min) (t, 1.0 - t)));
+        const auto neighbour = static_cast<u16>(code == 0x3800u ? code - 1u : code + 1u);
+        return std::abs(static_cast<double>(halfValue(code)) - static_cast<double>(halfValue(neighbour)));
+    }
+
+    PPR_UNIT_TEST (gpu_tagged_words_and_stride) {
+        const auto actual = hrcGateProbe<8u>(_, "taggedWords", kHrcTaggedGate);
+        constexpr std::array<HrcWords, 4u> expected{{
+            {0x3c02'3c00u, 0x0000'0002u, 0x0001'8000u},
+            {0x4000'7bffu, 0x3800'0000u, 0x0002'8001u},
+            {0u, 0x37ff'0000u, 0x3800'b7ffu},
+            {0u, 0u, 0x3800'8002u},
+        }};
+
+        for (u32 index = 0u; index < expected.size(); ++index) {
+            std::println(
+                "HRC_TAGGED_FIXED {} {:08x} {:08x} {:08x}", index, actual[index][0], actual[index][1],
+                actual[index][2]);
+            PPR_TEST_ASSERT(actual[index] == expected[index]);
+            PPR_TEST_ASSERT(actual[index + 4u] == expected[index]);
+        }
+    };
+
+    PPR_UNIT_TEST (gpu_tagged_rejects_invalid_codes_and_inputs) {
+        // An isolated dispatch per fault avoids one atomic minimum masking a
+        // different check. The invalid-code probe also exercises both tags.
+        std::ignore = hrcGateProbe<1u>(_, "taggedNoncanonical", kHrcTaggedGate, 0u);
+        std::ignore = hrcGateProbe<1u>(_, "taggedInvalidMagnitude", kHrcTaggedGate, 0u);
+        std::ignore = hrcGateProbe<1u>(_, "taggedInvalidWeight", kHrcTaggedGate, 0u);
+        std::ignore = hrcGateProbe<1u>(_, "taggedInvalidT", kHrcTaggedGate, 0u);
+        std::ignore = hrcGateProbe<1u>(_, "taggedOverflow", kHrcTaggedGate, kNoNumericIndex, 0u);
+    };
+
+    PPR_UNIT_TEST (gpu_tagged_paths_meet_stage_and_analytic_gates) {
+        constexpr std::array<float, 3u> weak_sigma{0.00005f, 0.00010f, 0.00020f};
+        constexpr std::array<float, 3u> weak_source{1.0f, 0.75f, 0.5f};
+        constexpr std::array<float, 3u> strong_sigma{0.003f, 0.006f, 0.012f};
+        constexpr std::array<float, 3u> strong_source{0.25f, 0.5f, 1.0f};
+        constexpr std::array<double, 3u> front_t{0x1p-13, 0x1.8p-13, 0x1p-12};
+        constexpr std::array<double, 3u> bright_l{256.0, 128.0, 64.0};
+        constexpr std::array<double, 3u> a_t{0.125, 0.75, 0.25}, b_t{0.875, 0.25, 0.75};
+        constexpr std::array<double, 3u> a_l{0.25, 0.5, 0.75}, b_l{1.0, 0.125, 0.375};
+        constexpr double tolerance = 0.01;
+        const auto stages = hrcGateProbe<28u>(_, "taggedPaths", kHrcTaggedGate);
+
+        bool stage_ok = true;
+        bool analytic_ok = true;
+        for (u32 channel = 0u; channel < weak_sigma.size(); ++channel) {
+            const auto read = [&](const u32 index) -> HrcReferenceRay {
+                const auto &words = stages[index];
+                return {
+                    static_cast<double>(halfValue(hrcComponent(words, channel))),
+                    hrcTaggedT(hrcComponent(words, channel + 3u)),
+                };
+            };
+            const auto check_stage = [&](const u32 index, const HrcReferenceRay expected) {
+                const auto actual = read(index);
+                const u16 stored_c = hrcComponent(stages[index], channel + 3u);
+                const int stored_l = hrcComponent(stages[index], channel);
+                const double error_t = std::abs(actual.m_t - expected.m_t);
+                const bool endpoint_ok = (expected.m_t != 0.0 or stored_c == 0x0000u) and
+                                         (expected.m_t != 1.0 or stored_c == 0x8000u);
+                const bool pass = endpoint_ok and
+                                  error_t <= hrcDistanceUlp(expected.m_t) and
+                                  std::abs(stored_l - hrcOracleHalf(expected.m_l)) <= 1;
+
+                _.log(
+                    std::format(
+                        "HRC_TAGGED_STAGE index={} channel={} Lbits={:04x} Cbits={:04x} T={} L={} oracle_T={} oracle_L={} pass={}",
+                        index, channel, stored_l, stored_c, actual.m_t, actual.m_l, expected.m_t, expected.m_l, pass));
+                stage_ok = stage_ok and pass;
+            };
+            const auto check_path = [&](const char *const label, const u32 index, const HrcReferenceRay expected) {
+                const auto actual = read(index);
+                const double error_t = std::abs(actual.m_t - expected.m_t);
+                const double error_l = std::abs(actual.m_l - expected.m_l);
+                std::println(
+                    "HRC_TAGGED_PATH {} channel={} T={} analytic_T={} error_T={} L={} analytic_L={} error_L={}", label,
+                    channel, actual.m_t, expected.m_t, error_t, actual.m_l, expected.m_l, error_l);
+                analytic_ok = (error_t <= tolerance and error_l <= tolerance) and analytic_ok;
+            };
+            const auto weak = [&](const u32 length) {
+                return hrcReferenceSlab(
+                    static_cast<double>(weak_sigma[channel]), static_cast<double>(weak_source[channel]), length);
+            };
+            const auto strong = [&](const u32 length) {
+                return hrcReferenceSlab(
+                    static_cast<double>(strong_sigma[channel]), static_cast<double>(strong_source[channel]), length);
+            };
+
+            for (u32 level = 0u; level < 9u; ++level) {
+                const u32 strong_index = level + 9u;
+                check_stage(
+                    level, level < 2u ? weak(2u << level) : hrcReferenceOver(read(level - 1u), read(level - 1u)));
+                check_stage(
+                    strong_index, level < 2u ? strong(2u << level)
+                                             : hrcReferenceOver(read(strong_index - 1u), read(strong_index - 1u)));
+            }
+
+            const HrcReferenceRay front{0.0, front_t[channel]};
+            const HrcReferenceRay bright{bright_l[channel], 1.0};
+            constexpr HrcReferenceRay opaque{0.0, 0.0};
+            const HrcReferenceRay a{a_l[channel], a_t[channel]};
+            const HrcReferenceRay b{b_l[channel], b_t[channel]};
+            const HrcReferenceRay weighted{0.25 * a.m_l + 0.75 * b.m_l, 0.25 * a.m_t + 0.75 * b.m_t};
+
+            check_stage(18u, hrcReferenceOver(read(7u), read(16u)));
+            check_stage(19u, front);
+            check_stage(20u, bright);
+            check_stage(21u, hrcReferenceOver(read(19u), read(20u)));
+            check_stage(22u, opaque);
+            check_stage(23u, hrcReferenceOver(read(22u), read(20u)));
+            check_stage(24u, a);
+            check_stage(25u, b);
+
+            const auto first = read(24u);
+            const auto second = read(25u);
+            check_stage(26u, {0.25 * first.m_l + 0.75 * second.m_l, 0.25 * first.m_t + 0.75 * second.m_t});
+            check_stage(27u, hrcReferenceOver(read(26u), read(9u)));
+
+            check_path("weak", 8u, weak(512u));
+            check_path("strong", 17u, strong(512u));
+            check_path("layered", 18u, hrcReferenceOver(weak(256u), strong(256u)));
+            check_path("bright", 21u, hrcReferenceOver(front, bright));
+            check_path("opaque", 23u, opaque);
+            check_path("weighted", 26u, weighted);
+            check_path("weighted_then_serial", 27u, hrcReferenceOver(weighted, strong(2u)));
+
+            const bool crosses_midpoint = (hrcComponent(stages[9u], channel + 3u) & 0x8000u) != 0u and
+                                          (hrcComponent(stages[16u], channel + 3u) & 0x8000u) == 0u;
+            stage_ok = stage_ok and crosses_midpoint;
+        }
+
+        PPR_TEST_ASSERT(stage_ok and analytic_ok);
+    };
+
+    // ------------------------------------------------------------------
+    // reduced-domain HRC sweep and native resolve
+    // ------------------------------------------------------------------
+
+    struct alignas(16) HrcStageMirror {
+        u32 m_edge{};
+        u32 m_level{};
+        u32 m_quadrant{};
+        u32 m_operation{};
+        u32 m_interval_offset{};
+        u32 m_adjacent_offset{};
+        u32 m_status_record{};
+        i32 m_sky_hour{-1};
+        u32 m_scene{};
+        float m_cell_size_m{1.0f};
+        u32 m_uniform_sky{};
+        u32 m_batch_interval_stride{};
+    };
+
+    static_assert(sizeof(HrcStageMirror) == 48u and alignof(HrcStageMirror) == 16u);
+    static_assert(PPR_OFFSETOF(HrcStageMirror, m_interval_offset) == 16u);
+    static_assert(
+        PPR_OFFSETOF(HrcStageMirror, m_scene) == 32u and
+        PPR_OFFSETOF(HrcStageMirror, m_cell_size_m) == 36u and
+        PPR_OFFSETOF(HrcStageMirror, m_uniform_sky) == 40u and
+        PPR_OFFSETOF(HrcStageMirror, m_batch_interval_stride) == 44u);
+
+    constexpr u32 kHrcTestEdge = 16u;
+    constexpr u32 kHrcTestTop = 3u;
+    constexpr u32 kHrcTestCells = kHrcTestEdge * kHrcTestEdge;
+    using HrcRgb = std::array<float, 3u>;
+    using HrcField = std::array<HrcRgb, kHrcTestCells>;
+    static_assert(sizeof(HrcRgb) == 12u and alignof(HrcRgb) == 4u);
+
+    struct HrcScalarResult {
+        HrcField m_draw{};
+        HrcField m_filter{};
+        std::array<u32, kHrcTestCells> m_source{};
+        std::array<u32, kHrcTestCells> m_empty_source{};
+        std::vector<HrcWords> m_intervals;
+        std::array<u32, kHrcTestTop + 1u> m_offsets{};
+    };
+
+    [[nodiscard]] u32 hrcTestCount(const u32 level, const bool intervals) {
+        return ((kHrcTestEdge / 2u) >> level) * kHrcTestEdge * ((2u << level) + u32(intervals));
+    }
+
+    struct HrcBindingProbe {
+        u32 m_range_multiplier{1u};
+        u32 m_extra_source_bindings{};
+    };
+
+    [[nodiscard]] HrcScalarResult hrcRunScalar(
+        UnitTest::IRun &run, const u32 scene, const bool uniform_sky, const u32 quadrants = 4u, const i32 sky_hour = -1,
+        const bool batched = false, const bool check_source_transition = false, const HrcBindingProbe bindings = {}) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(run);
+        auto &device = fixture.device();
+
+        shader::SharedModule module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "world_lighting_hrc.slang", "world_lighting_hrc",
+            module.writeRef()));
+        constexpr std::array names{"hrcScalar"};
+        const auto program = makeProgram(device, module, names);
+        const auto pipeline = makeComputePipeline(device, program);
+
+        HrcScalarResult result;
+        std::array<float, (4u << kHrcTestTop) - 2u> widths{};
+        u32 records = 0u;
+        for (u32 level = 0u; level <= kHrcTestTop; ++level) {
+            result.m_offsets[level] = records;
+            records += hrcTestCount(level, true);
+
+            const u32 count = 2u << level;
+            const float half = 0.5f * static_cast<float>(count);
+            for (u32 dir = 0u; dir < count; ++dir) {
+                const float lo = (static_cast<float>(dir) - half) / half;
+                widths[count - 2u + dir] = std::atan(lo + 1.0f / half) - std::atan(lo);
+            }
+        }
+
+        PPR_TEST_ASSERT(not batched or quadrants == 4u);
+        const u32 sets = batched ? 4u : 1u;
+        const u32 stored_records = records * sets;
+        result.m_intervals.resize(stored_records);
+        const auto intervals = makeStorageBuffer(
+            device, stored_records * sizeof(HrcWords) * bindings.m_range_multiplier, sizeof(HrcWords));
+        constexpr u32 radiance_stride = 8u;
+        const std::array radiance{
+            makeStorageBuffer(
+                device, sets * kHrcTestCells * radiance_stride * bindings.m_range_multiplier, radiance_stride),
+            makeStorageBuffer(
+                device, sets * kHrcTestCells * radiance_stride * bindings.m_range_multiplier, radiance_stride),
+        };
+        const auto draw = makeStorageBuffer(device, (batched ? 5u : 1u) * sizeof(HrcField), sizeof(HrcRgb));
+        const auto filter = makeStorageBuffer(device, sizeof(HrcField), sizeof(HrcRgb));
+        std::array<u32, kHrcTestCells> poison;
+        poison.fill(0xffff'ffffu);
+        const auto source = makeStorageBuffer(device, sizeof(poison), sizeof(u32), poison.data());
+        const auto previous_source = check_source_transition ? makeStorageBuffer(device, sizeof(poison), sizeof(u32))
+                                                             : rhi::ComPtr<rhi::IBuffer>{};
+        const auto cones = makeStorageBuffer(device, sizeof(widths), sizeof(float), widths.data());
+        constexpr NumericStatusRecord clean_status{};
+        const auto status = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), &clean_status);
+
+        auto encoder = makeEncoder(fixture);
+        encoder->setBufferState(cones, rhi::ResourceState::ShaderResource);
+        // Keep the roots alive for the whole submission. The reduced harness
+        // gives each recorded stage its own constants and buffer roles.
+        std::vector<rhi::ComPtr<rhi::IShaderObject>> roots;
+        u32 write = 0u;
+        const auto dispatch = [&](const HrcStageMirror &stage, const u32 count, const u32 groups_z = 1u) {
+            auto &root = roots.emplace_back();
+            PPR_TEST_ASSERT(not make_error_code(device.createRootShaderObject(program, root.writeRef())));
+            rhi::ShaderCursor constants{};
+            PPR_TEST_ASSERT(not make_error_code(rhi::ShaderCursor{root}["g_hrc_stage"].getDereferenced(constants)));
+            PPR_TEST_ASSERT(not make_error_code(constants.setData(&stage, sizeof(stage))));
+
+            bindBuffer(*root, "g_hrc_intervals", intervals);
+            bindBuffer(*root, "g_hrc_r_in", radiance[write ^ 1u]);
+            bindBuffer(*root, "g_hrc_r_out", radiance[write]);
+            bindBuffer(*root, "g_hrc_accumulator", draw);
+            bindBuffer(*root, "g_hrc_result", filter);
+            bindBuffer(*root, "g_hrc_source", source);
+            bindBuffer(*root, "g_hrc_cones", cones);
+            bindBuffer(*root, "g_numeric_status", status);
+            encoder->setBufferState(radiance[write ^ 1u], rhi::ResourceState::ShaderResource);
+            encoder->setBufferState(radiance[write], rhi::ResourceState::UnorderedAccess);
+
+            auto *const pass = encoder->beginComputePass();
+            PPR_TEST_ASSERT(pass != nullptr);
+            pass->bindPipeline(pipeline.m_pipeline, root);
+            pass->dispatchCompute((count + 63u) / 64u, 1u, groups_z);
+            pass->end();
+            encoder->globalBarrier();
+        };
+
+        const HrcStageMirror prepare_source{.m_edge = kHrcTestEdge, .m_operation = 7u, .m_scene = scene};
+        dispatch(prepare_source, kHrcTestCells);
+        // Each pass exercises the complete concrete HRC layout. Only one
+        // group executes; it rewrites the same already-valid source prefix.
+        for (u32 binding = 0u; binding < bindings.m_extra_source_bindings; ++binding) {
+            dispatch(prepare_source, 1u);
+        }
+
+        const u32 batches = batched ? 1u : quadrants;
+        for (u32 quadrant = 0u; quadrant < batches; ++quadrant) {
+            HrcStageMirror stage{
+                .m_edge = kHrcTestEdge,
+                .m_quadrant = quadrant,
+                .m_sky_hour = sky_hour,
+                .m_scene = scene,
+                .m_uniform_sky = static_cast<u32>(uniform_sky),
+                .m_batch_interval_stride = batched ? records : 0u};
+            for (u32 level = 0u; level <= kHrcTestTop; ++level) {
+                stage.m_level = level;
+                stage.m_operation = level < 2u ? 0u : 1u;
+                stage.m_interval_offset = result.m_offsets[level];
+                stage.m_adjacent_offset = level == 0u ? 0u : result.m_offsets[level - 1u];
+                dispatch(stage, hrcTestCount(level, true), sets);
+            }
+
+            stage.m_operation = 2u;
+            dispatch(stage, hrcTestCount(kHrcTestTop, false), sets);
+            for (u32 reverse = kHrcTestTop; reverse > 0u; --reverse) {
+                const u32 level = reverse - 1u;
+                write ^= 1u;
+                stage.m_level = level;
+                stage.m_operation = 3u;
+                stage.m_interval_offset = result.m_offsets[level];
+                stage.m_adjacent_offset = result.m_offsets[level + 1u];
+                dispatch(stage, hrcTestCount(level, false), sets);
+            }
+
+            write ^= 1u;
+            stage.m_operation = 4u;
+            dispatch(stage, kHrcTestCells, sets);
+        }
+
+        if (batched) {
+            const HrcStageMirror reduce{.m_edge = kHrcTestEdge, .m_operation = 6u};
+            dispatch(reduce, kHrcTestCells);
+        }
+
+        const HrcStageMirror final_stage{.m_edge = kHrcTestEdge, .m_operation = 5u, .m_scene = scene};
+        dispatch(final_stage, kHrcTestCells);
+        if (check_source_transition) {
+            encoder->setBufferState(source, rhi::ResourceState::CopySource);
+            encoder->setBufferState(previous_source, rhi::ResourceState::CopyDestination);
+            encoder->copyBuffer(previous_source, 0u, source, 0u, sizeof(poison));
+            encoder->setBufferState(source, rhi::ResourceState::UnorderedAccess);
+            const HrcStageMirror empty_source{.m_edge = kHrcTestEdge, .m_operation = 7u};
+            dispatch(empty_source, kHrcTestCells);
+        }
+        submit(fixture, *encoder);
+
+        NumericStatusRecord reported{};
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(status, 0u, sizeof(reported), &reported)));
+        run.log(std::format("HRC_SCALAR_STATUS invalid={} range={}", reported.m_invalid_index, reported.m_range_index));
+        PPR_TEST_ASSERT(reported.m_invalid_index == kNoNumericIndex and reported.m_range_index == kNoNumericIndex);
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(draw, 0u, sizeof(HrcField), result.m_draw.data())));
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(filter, 0u, sizeof(HrcField), result.m_filter.data())));
+        PPR_TEST_ASSERT(not make_error_code(
+            device.readBuffer(intervals, 0u, stored_records * sizeof(HrcWords), result.m_intervals.data())));
+        if (check_source_transition) {
+            PPR_TEST_ASSERT(
+                not make_error_code(device.readBuffer(previous_source, 0u, sizeof(poison), result.m_source.data())));
+            PPR_TEST_ASSERT(
+                not make_error_code(device.readBuffer(source, 0u, sizeof(poison), result.m_empty_source.data())));
+        }
+        return result;
+    }
+
+    PPR_UNIT_TEST (gpu_reduced_source_overwrites_poison_and_emitting_to_empty) {
+        const auto fixture = hrcRunScalar(_, 4u, false, 4u, -1, false, true);
+        const auto bright = packRGB9E5(float3{256.0f, 128.0f, 64.0f});
+        PPR_TEST_ASSERT(bright.has_value());
+
+        for (u32 index = 0u; index < kHrcTestCells; ++index) {
+            const bool emitter = index % kHrcTestEdge == kHrcTestEdge / 2u + 1u;
+            PPR_TEST_ASSERT(fixture.m_source[index] == (emitter ? *bright : 0u));
+            PPR_TEST_ASSERT(fixture.m_empty_source[index] == 0u);
+        }
+    };
+
+    PPR_UNIT_TEST (scalar_pilot_admits_then_rejects_missing_inputs_before_publication) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        const auto encoder = makeEncoder(fixture);
+        const PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+        const WorldLightingFrame pilot{.m_transport = EWorldLightingTransport::scalar_hrc_pilot};
+
+        // The owner-authorized shared RHI binding allowance admits the pilot;
+        // missing projection inputs are rejected before any publication.
+        PPR_TEST_ASSERT(pass.prepare(context, lighting::WorldLightingInputs{}, pilot) == std::errc::not_connected);
+        PPR_TEST_ASSERT(pass.scalarForTest().m_field == nullptr);
+        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 0u);
+        PPR_TEST_ASSERT(pass.sourceCellsForTest() == nullptr);
+        PPR_TEST_ASSERT(pass.accelerationJumpForTest() == nullptr);
+        PPR_TEST_ASSERT(pass.fineCHForTest() == nullptr and not pass.currentFineCHAvailable());
+        PPR_TEST_ASSERT(not pass.holdAcceptedAttempt() and not pass.inspectionAvailable());
+
+        rhi::ShaderCursor absent{};
+        PPR_TEST_ASSERT(pass.bindFineCH(absent) == std::errc::not_connected);
+        PPR_TEST_ASSERT(pass.bind(absent) == std::errc::not_connected);
+    };
+
+    PPR_UNIT_TEST (gpu_reduced_scalar_vacuum_sky_corners_and_quadrants) {
+        const auto black = hrcRunScalar(_, 0u, false);
+        const auto sky = hrcRunScalar(_, 0u, true);
+        const auto quadrant = hrcRunScalar(_, 0u, true, 1u);
+        const auto outdoor = hrcRunScalar(_, 0u, false, 4u, 12);
+        constexpr std::array colors{0.25, 0.5, 1.0};
+        constexpr double turn = 2.0 * std::numbers::pi;
+        constexpr std::array sky_rgb{0.2, 0.5, 1.0};
+        constexpr std::array sun_rgb{20.0, 10.0, 2.0};
+        const double sun_integral = (std::atan(8.0 * (turn - 5.0)) - std::atan(-40.0)) / 8.0;
+
+        for (u32 index = 0u; index < kHrcTestCells; ++index) {
+            for (u32 channel = 0u; channel < colors.size(); ++channel) {
+                PPR_TEST_ASSERT(black.m_draw[index][channel] == 0.0f);
+                PPR_TEST_ASSERT(black.m_filter[index][channel] == 0.0f);
+                PPR_TEST_ASSERT(
+                    std::abs(static_cast<double>(sky.m_draw[index][channel]) - turn * colors[channel]) < 0.01);
+                PPR_TEST_ASSERT(
+                    std::abs(static_cast<double>(sky.m_filter[index][channel]) - turn * colors[channel]) < 0.01);
+                PPR_TEST_ASSERT(
+                    std::abs(static_cast<double>(quadrant.m_draw[index][channel]) - 0.25 * turn * colors[channel]) <
+                    0.01);
+                const double incident = (sky_rgb[channel] * turn + sun_rgb[channel] * sun_integral) * turn * 5.0 / 6.0;
+                PPR_TEST_ASSERT(std::abs(static_cast<double>(outdoor.m_draw[index][channel]) - incident) < 0.03);
+            }
+        }
+    };
+
+    PPR_UNIT_TEST (gpu_reduced_scalar_optics_rotation_and_native_filter) {
+        const auto homogeneous = hrcRunScalar(_, 1u, false);
+        const auto layered = hrcRunScalar(_, 2u, false, 1u);
+        const auto opaque = hrcRunScalar(_, 3u, false);
+        constexpr std::array sigma{0.05, 0.1, 0.2};
+        constexpr std::array source{1.0, 0.75, 0.5};
+        constexpr std::array strong_sigma{0.5, 0.3, 0.18};
+        constexpr std::array strong_source{0.25, 0.5, 1.0};
+        constexpr std::array wall{1.0, 0.5, 0.25};
+
+        // The two traced levels include both parities, not an interleaved
+        // approximation of one. Horizontal rays are analytic native slabs.
+        for (u32 level = 0u; level < 2u; ++level) {
+            const u32 directions = 2u << level;
+            for (u32 parity = 0u; parity < 2u; ++parity) {
+                const u32 record = layered.m_offsets[level] +
+                                   parity * (kHrcTestEdge / 2u) * (directions + 1u) +
+                                   directions / 2u;
+                for (u32 channel = 0u; channel < sigma.size(); ++channel) {
+                    const auto expected = hrcReferenceSlab(sigma[channel], source[channel], directions);
+                    const auto &words = layered.m_intervals[record];
+                    PPR_TEST_ASSERT(std::abs(hrcTaggedT(hrcComponent(words, channel + 3u)) - expected.m_t) <= 0.01);
+                    PPR_TEST_ASSERT(
+                        std::abs(static_cast<double>(halfValue(hrcComponent(words, channel))) - expected.m_l) <= 0.01);
+                }
+            }
+        }
+
+        // The horizontal top interval stops at the actual exit (x=16), not
+        // at the biased probe endpoint (x=16.501).
+        const auto &top = layered.m_intervals[layered.m_offsets[kHrcTestTop] + (1u << kHrcTestTop)];
+        for (u32 channel = 0u; channel < sigma.size(); ++channel) {
+            const double weak_depth = sigma[channel] * 7.499;
+            const HrcReferenceRay near{source[channel] * -std::expm1(-weak_depth), std::exp(-weak_depth)};
+            const auto far = hrcReferenceSlab(strong_sigma[channel], strong_source[channel], 8u);
+            const auto expected = hrcReferenceOver(near, far);
+            PPR_TEST_ASSERT(std::abs(hrcTaggedT(hrcComponent(top, channel + 3u)) - expected.m_t) <= 0.01);
+            PPR_TEST_ASSERT(
+                std::abs(static_cast<double>(halfValue(hrcComponent(top, channel))) - expected.m_l) <= 0.01);
+        }
+
+        bool filtering_changes_neighbours = false;
+        for (u32 y = 0u; y < kHrcTestEdge; ++y) {
+            for (u32 x = 0u; x < kHrcTestEdge; ++x) {
+                const u32 index = y * kHrcTestEdge + x;
+                const u32 rotated = x * kHrcTestEdge + kHrcTestEdge - 1u - y;
+                const bool is_wall = x == kHrcTestEdge / 2u;
+                for (u32 channel = 0u; channel < sigma.size(); ++channel) {
+                    PPR_TEST_ASSERT(
+                        std::abs(homogeneous.m_draw[index][channel] - homogeneous.m_draw[rotated][channel]) < 0.01f);
+                    float weighted = opaque.m_draw[index][channel];
+                    float weights = 1.0f;
+                    const auto tap = [&](const u32 tap_x, const u32 tap_y) {
+                        if (tap_x >= kHrcTestEdge or tap_y >= kHrcTestEdge or (tap_x == kHrcTestEdge / 2u) != is_wall) {
+                            return;
+                        }
+                        weighted += 0.25f * opaque.m_draw[tap_y * kHrcTestEdge + tap_x][channel];
+                        weights += 0.25f;
+                    };
+                    tap(x - 1u, y);
+                    tap(x + 1u, y);
+                    tap(x, y - 1u);
+                    tap(x, y + 1u);
+                    const float filtered = opaque.m_filter[index][channel];
+                    PPR_TEST_ASSERT(std::abs(filtered - weighted / weights) < 1.0e-5f);
+                    filtering_changes_neighbours |= std::abs(filtered - opaque.m_draw[index][channel]) > 1.0e-4f;
+                    if (is_wall) {
+                        PPR_TEST_ASSERT(
+                            std::abs(static_cast<double>(filtered) - 2.0 * std::numbers::pi * wall[channel]) < 1.0e-5);
+                    }
+                }
+            }
+        }
+        PPR_TEST_ASSERT(filtering_changes_neighbours);
+    };
+
+    PPR_UNIT_TEST (gpu_reduced_serialized_matches_batched_at_asymmetric_boundaries) {
+        const auto serialized = hrcRunScalar(_, 6u, false, 4u, 7);
+        const auto batched = hrcRunScalar(_, 6u, false, 4u, 7, true);
+        const auto records = serialized.m_intervals.size();
+        PPR_TEST_ASSERT(batched.m_intervals.size() == 4u * records);
+
+        // The serialized pyramid holds the fourth quadrant when complete.
+        PPR_TEST_ASSERT(
+            std::ranges::equal(serialized.m_intervals, std::span{batched.m_intervals}.subspan(3u * records)));
+        PPR_TEST_ASSERT(serialized.m_draw == batched.m_draw);
+        PPR_TEST_ASSERT(serialized.m_filter == batched.m_filter);
+
+        // Non-degenerate colored fixture: the opposing corners must not
+        // collapse to the same value or a scalar monochrome field.
+        PPR_TEST_ASSERT(serialized.m_draw.front() != serialized.m_draw.back());
+        PPR_TEST_ASSERT(serialized.m_draw.front()[0] != serialized.m_draw.front()[1]);
+    };
+
+    PPR_UNIT_TEST (gpu_reduced_hrc_binding_range_and_pool_pressure_probe) {
+        // API-dump replay distinguishes three devices in this fixed order:
+        // baseline extent, doubled bound buffer ranges, and pool pressure.
+        const auto regular = hrcRunScalar(_, 6u, false);
+        const auto padded = hrcRunScalar(_, 6u, false, 4u, -1, false, false, {.m_range_multiplier = 2u});
+        const auto pressure = hrcRunScalar(_, 6u, false, 4u, -1, false, false, {.m_extra_source_bindings = 540u});
+
+        PPR_TEST_ASSERT(regular.m_intervals == padded.m_intervals and regular.m_intervals == pressure.m_intervals);
+        PPR_TEST_ASSERT(regular.m_draw == padded.m_draw and regular.m_draw == pressure.m_draw);
+        PPR_TEST_ASSERT(regular.m_filter == padded.m_filter and regular.m_filter == pressure.m_filter);
+    };
+
+    // ------------------------------------------------------------------
+    // unbound full-size descriptor requirements
+    // ------------------------------------------------------------------
+
+    struct HrcLedgerBytes {
+        u64 m_payload{};
+        u64 m_rounded{};
+
+        void add(const HrcLedgerBytes amount) {
+            m_payload += amount.m_payload;
+            m_rounded += amount.m_rounded;
+        }
+    };
+
+    PPR_UNIT_TEST (gpu_hrc_full_descriptor_requirements_without_world_allocation) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        auto &device = fixture.device();
+
+        constexpr u32 edge = WorldLightingPass::kWorldEdge;
+        constexpr u64 cells = WorldLightingPass::kCellCount;
+        constexpr u32 slots = WorldLightingPass::kStatusRingSize;
+        constexpr u64 mib = 1024u * 1024u;
+        constexpr u64 core_limit = 160u * mib;
+        constexpr u64 transport_limit = 208u * mib;
+        constexpr u64 pilot_total_limit = 256u * mib;
+        constexpr u64 transport_reserve = 2u * mib;
+        constexpr u64 total_reserve = 8u * mib;
+        constexpr u64 shared_binding_allowance = WorldLightingPass::kHrcSharedBindingAllowanceBytes;
+        // Phase 1 no longer gates on the pilot memory envelope: the reference
+        // batching shape holds four rotations and a five-plane accumulator.
+        constexpr u64 quadrants = 4u;
+        constexpr u64 accumulator_planes = quadrants + 1u;
+        constexpr auto storage = static_cast<rhi::BufferUsage>(
+            static_cast<u32>(rhi::BufferUsage::ShaderResource) |
+            static_cast<u32>(rhi::BufferUsage::UnorderedAccess) |
+            static_cast<u32>(rhi::BufferUsage::CopySource));
+        constexpr auto initialized_storage = static_cast<rhi::BufferUsage>(
+            static_cast<u32>(storage) | static_cast<u32>(rhi::BufferUsage::CopyDestination));
+        const auto query_buffer = [&](const char *const name, const u64 bytes, const u32 stride, const u32 count,
+                                      const rhi::BufferUsage usage = rhi::BufferUsage::None,
+                                      const rhi::MemoryType memory = rhi::MemoryType::DeviceLocal) {
+            rhi::BufferDesc desc{};
+            desc.size = bytes;
+            desc.elementSize = stride;
+            desc.memoryType = memory;
+            desc.usage = usage == rhi::BufferUsage::None ? storage : usage;
+            ::rhi::ResourceMemoryRequirements requirements{};
+            PPR_TEST_ASSERT(not make_error_code(device.getBufferMemoryRequirements(desc, &requirements)));
+            PPR_TEST_ASSERT(requirements.size >= bytes and requirements.alignment != 0u);
+            std::println(
+                "HRC_LEDGER {} count={} stride={} payload_each={} rounded_each={} align={}", name, count, stride, bytes,
+                requirements.size, requirements.alignment);
+            return HrcLedgerBytes{bytes * count, requirements.size * count};
+        };
+
+        u64 interval_records = 0u;
+        for (u32 level = 0u; level <= 9u; ++level) {
+            const u64 records = ((edge / 2u) >> level) * edge * ((2u << level) + 1u);
+            std::println("HRC_LEDGER_LEVEL {} records={} logical_bytes={}", level, records, records * sizeof(HrcWords));
+            interval_records += records;
+        }
+        auto core = query_buffer("intervals", interval_records * sizeof(HrcWords), sizeof(HrcWords), quadrants);
+        core.add(query_buffer("ping_pong_radiance", cells * 8u, 8u, 2u * quadrants));
+
+        auto transport = core;
+        transport.add(query_buffer("gpu_written_source", WorldLightingPass::kSourceCellBytes, sizeof(u32), 1u));
+        const auto reserved_ch = query_buffer(
+            "charge_only_future_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), 2u,
+            initialized_storage);
+        transport.add(query_buffer("native_accumulator", cells * sizeof(HrcRgb), sizeof(HrcRgb), accumulator_planes));
+        transport.add(query_buffer("native_candidate_and_accepted", cells * sizeof(HrcRgb), sizeof(HrcRgb), 2u));
+        transport.add(query_buffer(
+            "direct_mapped_cone_widths", (2048u - 2u) * sizeof(float), sizeof(float), 1u,
+            rhi::BufferUsage::ShaderResource, rhi::MemoryType::Upload));
+
+        HrcLedgerBytes shared{};
+        shared.add(query_buffer("projection_words", cells * sizeof(u32), sizeof(u32), 4u));
+        shared.add(query_buffer(
+            "empty_metadata", sizeof(GridParticleMetadataRow), sizeof(GridParticleMetadataRow), 1u,
+            initialized_storage));
+        shared.add(query_buffer("visibility", WorldLightingPass::kVisibilityBufferBytes, 8u, slots));
+        shared.add(query_buffer(
+            "numeric_status", WorldLightingPass::kStatusAttemptBytes, sizeof(u32), slots, initialized_storage));
+        shared.add(query_buffer(
+            "status_readback", WorldLightingPass::kStatusAttemptBytes, 0u, slots, rhi::BufferUsage::CopyDestination,
+            rhi::MemoryType::ReadBack));
+
+        rhi::TextureDesc jump{};
+        jump.type = rhi::TextureType::Texture2D;
+        jump.size = {edge, edge, 1u};
+        jump.arrayLength = 1u;
+        jump.mipCount = 1u;
+        jump.format = rhi::Format::R8Uint;
+        jump.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::ShaderResource) |
+            static_cast<u32>(rhi::TextureUsage::UnorderedAccess) |
+            static_cast<u32>(rhi::TextureUsage::CopySource));
+        ::rhi::ResourceMemoryRequirements jump_requirements{};
+        PPR_TEST_ASSERT(not make_error_code(device.getTextureMemoryRequirements(jump, &jump_requirements)));
+        PPR_TEST_ASSERT(jump_requirements.size >= cells);
+        shared.add({cells * slots, jump_requirements.size * slots});
+        std::println(
+            "HRC_LEDGER jump count={} payload_each={} rounded_each={} align={}", slots, cells, jump_requirements.size,
+            jump_requirements.alignment);
+
+        auto total = transport;
+        total.add(shared);
+        auto charged_transport = transport;
+        charged_transport.add(reserved_ch);
+        auto charged_total = total;
+        charged_total.add(reserved_ch);
+        std::println(
+            "HRC_LEDGER_TOTAL core={}/{} transport={}/{} shared={}/{} total={}/{}", core.m_payload, core.m_rounded,
+            transport.m_payload, transport.m_rounded, shared.m_payload, shared.m_rounded, total.m_payload,
+            total.m_rounded);
+        // The ordinary projection path passes initData for its metadata and
+        // status buffers. Vulkan stages even a tiny nonempty upload in a
+        // device upload page of at least DeviceDesc::stagingHeapPageSize;
+        // Slang-RHI retains one empty standard page after the upload retires.
+        // Query this shared backing once, without creating it or a world.
+        if (device.getDeviceType() == rhi::DeviceType::Vulkan) {
+            const ::rhi::DeviceDesc defaults{};
+            constexpr auto staging_usage = static_cast<rhi::BufferUsage>(
+                static_cast<u32>(rhi::BufferUsage::CopySource) | static_cast<u32>(rhi::BufferUsage::CopyDestination));
+            const auto staging = query_buffer(
+                "shared_retained_upload_page", defaults.stagingHeapPageSize, 0u, 1u, staging_usage,
+                rhi::MemoryType::Upload);
+            const u64 floor = charged_total.m_rounded + staging.m_rounded;
+            constexpr u64 limit_with_reserve = pilot_total_limit - total_reserve;
+            std::println(
+                "HRC_LEDGER_PREFLIGHT descriptors_and_shared_page={} ceiling={} reserve={} allowed={} fits={}", floor,
+                pilot_total_limit, total_reserve, limit_with_reserve, floor <= limit_with_reserve);
+
+            // Reusing the normal source/CH resource initialization uploads
+            // 4 + 8 + 8 MiB. Vulkan retains each staging handle on its init
+            // queue fence; all three requests can arrive before any retires.
+            // The second CH request then needs a transport-only second page.
+            constexpr u64 first_two_uploads = WorldLightingPass::kSourceCellBytes + WorldLightingPass::kFineCHBytes;
+            constexpr u64 three_uploads = first_two_uploads + WorldLightingPass::kFineCHBytes;
+            PPR_TEST_ASSERT(first_two_uploads <= staging.m_payload and three_uploads > staging.m_payload);
+
+            const u64 required_startup_transport = charged_transport.m_rounded + staging.m_rounded;
+            const u64 required_startup_total = floor + staging.m_rounded;
+            std::println(
+                "HRC_LEDGER_EAGER_INIT uploads={}+{}+{} extra_page={} transport={} transport_allowed={} total={} "
+                "total_allowed={} fits={}",
+                WorldLightingPass::kSourceCellBytes, WorldLightingPass::kFineCHBytes, WorldLightingPass::kFineCHBytes,
+                staging.m_rounded, required_startup_transport, transport_limit - transport_reserve,
+                required_startup_total, limit_with_reserve,
+                required_startup_transport <= transport_limit - transport_reserve and
+                    required_startup_total <= limit_with_reserve);
+
+            std::println(
+                "HRC_LEDGER_GPU_INIT_KNOWN core_actual={} core_charged={} transport_actual={} transport_charged={} "
+                "total_actual={} total_charged={} ch_actual=0 ch_charge={} upper_bound=false",
+                core.m_rounded, core.m_rounded, transport.m_rounded, charged_transport.m_rounded,
+                total.m_rounded + staging.m_rounded, floor, reserved_ch.m_rounded);
+        }
+
+        // Descriptor assertions are not an allocation authorization.
+        // Timing, transient binding and deferred resources are not included.
+        // The retained descriptor/bindless pools are charged once as shared
+        // RHI overhead under the owner-authorized pilot allowance. The RHI
+        // exposes counts, not backing bytes; this is a bounded pilot risk, not
+        // a production accounting result.
+        std::println(
+            "HRC_LEDGER_SHARED_BINDING allowance={} charged_total={} allowed={} fits={}", shared_binding_allowance,
+            charged_total.m_rounded, pilot_total_limit - total_reserve,
+            charged_total.m_rounded + shared_binding_allowance <= pilot_total_limit - total_reserve);
+        // Phase 1 reports the reference-batched footprint. The pilot memory
+        // ceilings are not gates after the owner discarded the budget; keep the
+        // historical limits visible in the log only.
+        std::println(
+            "HRC_LEDGER_BATCHED quadrants={} accumulator_planes={} core={} transport={} total={} "
+            "historical_limits={}/{}/{}",
+            quadrants, accumulator_planes, core.m_rounded, charged_transport.m_rounded, charged_total.m_rounded,
+            core_limit, transport_limit, pilot_total_limit);
+    };
+
+    // ------------------------------------------------------------------
     // committed thermal table and binary64 reference
     // ------------------------------------------------------------------
 
@@ -1256,6 +2258,44 @@ namespace pP::tests {
                 detail::WorldLightingCodec::gpu_interval_category_accepts_fp16_maximum_and_rejects_above,
                 detail::WorldLightingCodec::binary64_reference_calibration_and_committed_table,
                 detail::WorldLightingCodec::gpu_thermal_sampling_matches_binary64_for_every_half_kelvin,
+            });
+        };
+        return group;
+    }
+
+    const UnitTest &world_lighting_hrc_gateTests() noexcept {
+        static const UnitTest group = UnitTest::Named("world_lighting_hrc_gate") / [](UnitTest::IRun &run) {
+            run.recurse({
+                detail::WorldLightingCodec::gpu_interval_words_and_stride,
+                detail::WorldLightingCodec::gpu_weak_colored_slab_meets_whole_path_gate,
+            });
+        };
+        return group;
+    }
+
+    const UnitTest &world_lighting_hrc_opacity_gateTests() noexcept {
+        static const UnitTest group = UnitTest::Named("world_lighting_hrc_opacity_gate") / [](UnitTest::IRun &run) {
+            run.recurse({
+                detail::WorldLightingCodec::gpu_opacity_words_and_stride,
+                detail::WorldLightingCodec::gpu_opacity_paths_meet_stage_and_analytic_gates,
+            });
+        };
+        return group;
+    }
+
+    const UnitTest &world_lighting_hrc_tagged_gateTests() noexcept {
+        static const UnitTest group = UnitTest::Named("world_lighting_hrc_tagged_gate") / [](UnitTest::IRun &run) {
+            run.recurse({
+                detail::WorldLightingCodec::gpu_tagged_words_and_stride,
+                detail::WorldLightingCodec::gpu_tagged_rejects_invalid_codes_and_inputs,
+                detail::WorldLightingCodec::gpu_tagged_paths_meet_stage_and_analytic_gates,
+                detail::WorldLightingCodec::gpu_reduced_scalar_vacuum_sky_corners_and_quadrants,
+                detail::WorldLightingCodec::gpu_reduced_source_overwrites_poison_and_emitting_to_empty,
+                detail::WorldLightingCodec::scalar_pilot_admits_then_rejects_missing_inputs_before_publication,
+                detail::WorldLightingCodec::gpu_reduced_scalar_optics_rotation_and_native_filter,
+                detail::WorldLightingCodec::gpu_reduced_serialized_matches_batched_at_asymmetric_boundaries,
+                detail::WorldLightingCodec::gpu_reduced_hrc_binding_range_and_pool_pressure_probe,
+                detail::WorldLightingCodec::gpu_hrc_full_descriptor_requirements_without_world_allocation,
             });
         };
         return group;

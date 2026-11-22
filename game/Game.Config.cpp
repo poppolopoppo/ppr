@@ -199,6 +199,12 @@ namespace pP::game {
                 config::Assignment{
                     "game.world_light.cascade", "panel",
                     config::SourceValue::integer(static_cast<i64>(settings.m_cascade)), origin, 2u});
+            layer.m_assignments.push_back(
+                config::Assignment{
+                    "game.world_light.transport", "panel",
+                    config::SourceValue::text(
+                        std::string{world_lighting_transport_domain.nameOf(settings.m_transport)}),
+                    origin, 3u});
             return layer;
         }
     } // namespace
@@ -238,6 +244,10 @@ namespace pP::game {
         append(
             "game.world_light.cascade", "Inspection cascade atlas level (1-5); not an active cascade count.",
             "world-light-cascade", false);
+        append(
+            "game.world_light.transport",
+            "Cold-world lighting transport (rc or hrc); applies on the next world generation.", "world-light-transport",
+            false);
 
         append(
             "game.pixel.scale", "Pixelization factor P (1..8): render the scene at 1/P resolution and enlarge it.",

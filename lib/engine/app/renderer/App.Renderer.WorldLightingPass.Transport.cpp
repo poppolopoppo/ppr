@@ -1,5 +1,6 @@
 module;
 #include "pP/Macros.h"
+#include <slang.h>
 
 module engine.app;
 
@@ -63,6 +64,58 @@ namespace pP {
         static_assert(PPR_OFFSETOF(FineStageFrame, m_frame_high) == 4u);
         static_assert(PPR_OFFSETOF(FineStageFrame, m_fine_edge) == 8u);
         static_assert(PPR_OFFSETOF(FineStageFrame, m_status_record) == 12u);
+
+        enum class EHrcStage : u32 {
+            trace,
+            up,
+            sky,
+            down,
+            draw,
+            filter,
+            batch_reduce,
+            source
+        };
+
+        struct alignas(16) HrcStageFrame {
+            u32 m_edge{WorldLightingPass::kWorldEdge};
+            u32 m_level{};
+            u32 m_quadrant{};
+            EHrcStage m_stage{};
+            u32 m_offset{};
+            u32 m_adjacent{};
+            u32 m_status{};
+            i32 m_sky_hour{-1};
+            u32 m_scene{0u};
+            float m_cell_size_m{1.0f};
+            u32 m_uniform_sky{};
+            u32 m_batch_interval_stride{};
+        };
+
+        static_assert(sizeof(HrcStageFrame) == 48u and alignof(HrcStageFrame) == 16u);
+        static_assert(PPR_OFFSETOF(HrcStageFrame, m_offset) == 16u and PPR_OFFSETOF(HrcStageFrame, m_scene) == 32u);
+        static_assert(
+            PPR_OFFSETOF(HrcStageFrame, m_cell_size_m) == 36u and
+            PPR_OFFSETOF(HrcStageFrame, m_uniform_sky) == 40u and
+            PPR_OFFSETOF(HrcStageFrame, m_batch_interval_stride) == 44u);
+
+        constexpr u32 kHrcTop = 9u;
+        constexpr u32 kHrcIntervalStride = 12u;
+        constexpr u32 kHrcRadianceStride = 8u;
+        constexpr u32 kHrcScalarStride = 12u;
+
+        [[nodiscard]] constexpr u32 hrcLevelRecords(const u32 level, const bool intervals) noexcept {
+            return ((WorldLightingPass::kWorldEdge / 2u) >> level) *
+                   WorldLightingPass::kWorldEdge *
+                   ((2u << level) + u32(intervals));
+        }
+
+        constexpr auto kHrcOffsets = [] {
+            std::array<u32, kHrcTop + 2u> offsets{};
+            for (u32 level = 0u; level <= kHrcTop; ++level) {
+                offsets[level + 1u] = offsets[level] + hrcLevelRecords(level, true);
+            }
+            return offsets;
+        }();
         static_assert(PPR_OFFSETOF(FineStageFrame, m_current_weight) == 16u);
         static_assert(PPR_OFFSETOF(FineStageFrame, m_first_field) == 20u);
 
@@ -158,6 +211,10 @@ namespace pP {
                                        resources.m_transport_programs[entry].m_program,
                                        resources.m_transport_roots[entry][slot].writeRef()));
             }
+        }
+
+        if (resources.m_transport == EWorldLightingTransport::scalar_hrc_pilot) {
+            return ensureScalarResources_(device);
         }
 
         return ensureCascadeResources_(device);
@@ -315,6 +372,310 @@ namespace pP {
             }
         }
 
+        return {};
+    }
+
+    // ------------------------------------------------------------------
+    // scalar pilot resources and sweep
+    // ------------------------------------------------------------------
+
+    std::error_code WorldLightingPass::preflightScalarPilot_(rhi::IDevice &device) const {
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, device.getDeviceType() == rhi::DeviceType::Vulkan
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::operation_not_supported));
+
+        // The RHI exposes descriptor counts but not the backing bytes of its
+        // retained descriptor and bindless pools. The owner explicitly
+        // authorized a bounded pilot allowance for that shared RHI overhead;
+        // it is charged to the total-pass ledger and is not a production
+        // accounting result. The ledger test asserts the resulting bound.
+        PPR_LOG(
+            WorldLighting, info, "scalar HRC pilot admitted under the owner-authorized shared RHI binding allowance",
+            {{"allowance_bytes", WorldLightingPass::kHrcSharedBindingAllowanceBytes}});
+        return {};
+    }
+
+    std::error_code WorldLightingPass::ensureScalarResources_(rhi::IDevice &device) {
+        auto &resources = *m_resources;
+        if (not resources.m_hrc_program.m_pipeline) {
+            shader::SharedModule module{};
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting,
+                m_shaders->loadModuleFromFile(
+                    m_root / "shaders" / "world_lighting_hrc.slang", "world_lighting_hrc", module.writeRef()));
+            shader::ComPtr<slang::IEntryPoint> point{};
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, module->findEntryPointByName("hrcScalar", point.writeRef()));
+
+            slang::IComponentType *points[]{point.get()};
+            rhi::ShaderProgramDesc program{};
+            program.linkingStyle = rhi::LinkingStyle::SingleProgram;
+            program.slangGlobalScope = module.get();
+            program.slangEntryPoints = points;
+            program.slangEntryPointCount = 1u;
+            shader::Diagnose diagnostics;
+            ProjectionProgram compiled{};
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting,
+                device.createShaderProgram(program, compiled.m_program.writeRef(), diagnostics.writeRef()));
+
+            rhi::ComputePipelineDesc pipeline{};
+            pipeline.program = compiled.m_program;
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, device.createComputePipeline(pipeline, compiled.m_pipeline.writeRef()));
+            resources.m_hrc_program = std::move(compiled);
+        }
+
+        if (not resources.m_hrc_bridge_program.m_pipeline) {
+            shader::SharedModule module{};
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting,
+                m_shaders->loadModuleFromFile(
+                    m_root / "shaders" / "world_lighting_hrc.slang", "world_lighting_hrc", module.writeRef()));
+            shader::ComPtr<slang::IEntryPoint> point{};
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, module->findEntryPointByName("hrcBridgeCH", point.writeRef()));
+
+            slang::IComponentType *points[]{point.get()};
+            rhi::ShaderProgramDesc program{};
+            program.linkingStyle = rhi::LinkingStyle::SingleProgram;
+            program.slangGlobalScope = module.get();
+            program.slangEntryPoints = points;
+            program.slangEntryPointCount = 1u;
+            ProjectionProgram compiled{};
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, device.createShaderProgram(program, compiled.m_program.writeRef()));
+
+            rhi::ComputePipelineDesc pipeline{};
+            pipeline.program = compiled.m_program;
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, device.createComputePipeline(pipeline, compiled.m_pipeline.writeRef()));
+            resources.m_hrc_bridge_program = std::move(compiled);
+        }
+
+        const auto storage = [&](rhi::ComPtr<rhi::IBuffer> &target, const u64 bytes, const u32 stride,
+                                 const char *const label) -> std::error_code {
+            if (target) {
+                return {};
+            }
+
+            return transportStorageBuffer(device, bytes, stride, nullptr, target, label);
+        };
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, storage(resources.m_source, kSourceCellBytes, sizeof(u32), "HRC GPU-written source"));
+        // The reference batches all four rotations (and both parities) in one
+        // grid. The production shape therefore holds four interval pyramids,
+        // four radiance planes per ping-pong buffer, and one four-quadrant draw
+        // accumulator plus its resolved copy.
+        constexpr u64 kHrcQuadrants = 4u;
+        constexpr u64 kHrcAccumulatorPlanes = kHrcQuadrants + 1u;
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, storage(
+                               resources.m_hrc_intervals, kHrcQuadrants * u64(kHrcOffsets.back()) * kHrcIntervalStride,
+                               kHrcIntervalStride, "HRC interval pyramid"));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, storage(
+                               resources.m_hrc_draw, kHrcAccumulatorPlanes * u64(kCellCount) * kHrcScalarStride,
+                               kHrcScalarStride, "HRC native accumulator"));
+        for (u32 field = 0u; field < 2u; ++field) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting,
+                storage(
+                    resources.m_hrc_radiance[field], kHrcQuadrants * u64(kCellCount) * kHrcRadianceStride,
+                    kHrcRadianceStride, "HRC down-sweep radiance"));
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, storage(
+                                   resources.m_hrc_outputs[field], u64(kCellCount) * kHrcScalarStride, kHrcScalarStride,
+                                   "HRC scalar publication"));
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, storage(
+                                   resources.m_fine_ch[field], WorldLightingPass::kFineCHBytes,
+                                   sizeof(lighting::PackedCH), "HRC scalar CH bridge"));
+        }
+
+        if (not resources.m_hrc_cones) {
+            std::array<float, (4u << kHrcTop) - 2u> widths{};
+            for (u32 count = 2u; count <= (2u << kHrcTop); count *= 2u) {
+                const float half = 0.5f * static_cast<float>(count);
+                for (u32 dir = 0u; dir < count; ++dir) {
+                    const float lo = (static_cast<float>(dir) - half) / half;
+                    widths[count - 2u + dir] = std::atan(lo + 1.0f / half) - std::atan(lo);
+                }
+            }
+
+            // Directly mapped upload memory: this small read-only table does
+            // not stage a copy in the device-local upload heap.
+            rhi::BufferDesc desc{};
+            desc.size = sizeof(widths);
+            desc.elementSize = sizeof(float);
+            desc.memoryType = rhi::MemoryType::Upload;
+            desc.usage = rhi::BufferUsage::ShaderResource;
+            desc.defaultState = rhi::ResourceState::ShaderResource;
+            desc.label = "HRC cone weights (host-visible)";
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, device.createBuffer(desc, widths.data(), resources.m_hrc_cones.writeRef()));
+        }
+
+        return {};
+    }
+
+    std::error_code WorldLightingPass::encodeScalar_(const PreRenderContext &context, const WorldLightingFrame &frame) {
+        auto &resources = *m_resources;
+        auto &attempt = resources.m_status[resources.m_attempt_slot];
+        auto &encoder = context.m_encoder;
+        rhi::ComPtr<rhi::IShaderObject> root{};
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, context.m_device.createRootShaderObject(resources.m_hrc_program.m_program, root.writeRef()));
+
+        const auto bind = [&](const char *const name, rhi::IBuffer *const buffer) -> std::error_code {
+            return make_error_code(
+                rhi::ShaderCursor{root}[name].setBinding(rhi::Binding(buffer, transportRange(buffer))));
+        };
+        auto *const candidate = resources.m_hrc_outputs[resources.m_hrc_read ^ 1u].get();
+        encoder.setBufferState(candidate, rhi::ResourceState::UnorderedAccess);
+        encoder.setBufferState(resources.m_source, rhi::ResourceState::UnorderedAccess);
+        encoder.setBufferState(attempt.m_status, rhi::ResourceState::UnorderedAccess);
+        encoder.setBufferState(resources.m_resolved, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(resources.m_scratch[1u], rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(resources.m_scratch[2u], rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(attempt.m_inputs.m_visible_materials, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(attempt.m_inputs.m_source_materials, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(attempt.m_inputs.m_thermal_lut, rhi::ResourceState::ShaderResource);
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_intervals", resources.m_hrc_intervals));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_accumulator", resources.m_hrc_draw));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_result", candidate));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_source", resources.m_source));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_cones", resources.m_hrc_cones));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_numeric_status", attempt.m_status));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_resolved_cells", resources.m_resolved));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_visuals", attempt.m_inputs.m_visible_materials));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_source_materials", attempt.m_inputs.m_source_materials));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_thermal_lut", attempt.m_inputs.m_thermal_lut));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_fill", resources.m_scratch[2u]));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_best_row", resources.m_scratch[1u]));
+
+        rhi::ShaderCursor constants{};
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, rhi::ShaderCursor{root}["g_hrc_stage"].getDereferenced(constants));
+        u32 write = 0u;
+        const auto dispatch = [&](const HrcStageFrame &stage, const u32 records, const u32 planes) -> std::error_code {
+            const char *label = "WorldLighting.Hrc";
+            switch (stage.m_stage) {
+                case EHrcStage::source: label = "WorldLighting.Hrc.Source"; break;
+                case EHrcStage::trace: label = "WorldLighting.Hrc.Trace"; break;
+                case EHrcStage::up: label = "WorldLighting.Hrc.Up"; break;
+                case EHrcStage::sky: label = "WorldLighting.Hrc.Sky"; break;
+                case EHrcStage::down: label = "WorldLighting.Hrc.Down"; break;
+                case EHrcStage::draw: label = "WorldLighting.Hrc.Draw"; break;
+                case EHrcStage::batch_reduce: label = "WorldLighting.Hrc.Accumulate"; break;
+                case EHrcStage::filter: label = "WorldLighting.Hrc.Filter"; break;
+            }
+            encoder.pushDebugGroup(label, {});
+            PPR_DEFER {
+                encoder.popDebugGroup();
+            };
+
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, constants.setData(&stage, sizeof(stage)));
+            auto *const in = resources.m_hrc_radiance[write ^ 1u].get();
+            auto *const out = resources.m_hrc_radiance[write].get();
+            encoder.setBufferState(in, rhi::ResourceState::ShaderResource);
+            encoder.setBufferState(out, rhi::ResourceState::UnorderedAccess);
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_r_in", in));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_r_out", out));
+
+            auto *const pass = encoder.beginComputePass();
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, pass != nullptr ? std::error_code{} : std::make_error_code(std::errc::io_error));
+            pass->bindPipeline(resources.m_hrc_program.m_pipeline, root);
+            pass->dispatchCompute((records + 63u) / 64u, 1u, planes);
+            pass->end();
+            encoder.globalBarrier();
+            return {};
+        };
+
+        const hal::ProfileScope sweep{"App.Pass.WorldLighting.HrcScalar"};
+        encoder.pushDebugGroup("WorldLighting.HrcScalar", {});
+        PPR_DEFER {
+            encoder.popDebugGroup();
+        };
+        HrcStageFrame stage{
+            .m_stage = EHrcStage::source,
+            .m_status = kNumericStageSource,
+            .m_sky_hour = frame.m_sky_hour,
+            .m_scene = 0u,
+            .m_cell_size_m = frame.m_cell_size_m};
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 1u));
+        encoder.globalBarrier();
+        encoder.setBufferState(resources.m_source, rhi::ResourceState::ShaderResource);
+
+        // Reference dispatch strategy: one dispatch covers all four rotations
+        // (both parities are rows of the same grid) for a level. The source,
+        // final quadrant accumulation and native filter are single-plane.
+        stage.m_batch_interval_stride = kHrcOffsets.back();
+        stage.m_status = kNumericStageTerminal;
+        for (u32 level = 0u; level <= kHrcTop; ++level) {
+            stage.m_level = level;
+            stage.m_stage = level < 2u ? EHrcStage::trace : EHrcStage::up;
+            stage.m_offset = kHrcOffsets[level];
+            stage.m_adjacent = level != 0u ? kHrcOffsets[level - 1u] : 0u;
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, hrcLevelRecords(level, true), 4u));
+        }
+
+        stage.m_stage = EHrcStage::sky;
+        stage.m_status = kNumericStageCascade;
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, hrcLevelRecords(kHrcTop, false), 4u));
+        for (u32 reverse = kHrcTop; reverse != 0u; --reverse) {
+            const u32 level = reverse - 1u;
+            write ^= 1u;
+            stage.m_level = level;
+            stage.m_stage = EHrcStage::down;
+            stage.m_offset = kHrcOffsets[level];
+            stage.m_adjacent = kHrcOffsets[level + 1u];
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, hrcLevelRecords(level, false), 4u));
+        }
+
+        write ^= 1u;
+        stage.m_stage = EHrcStage::draw;
+        stage.m_status = kNumericStageFine;
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 4u));
+
+        stage.m_stage = EHrcStage::batch_reduce;
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 1u));
+
+        stage.m_stage = EHrcStage::filter;
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(stage, kCellCount, 1u));
+
+        // Publish a DC-only order-4 CH record so the existing visible material
+        // and background readers can display the scalar pilot.
+        rhi::ComPtr<rhi::IShaderObject> bridge_root{};
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting,
+            context.m_device.createRootShaderObject(resources.m_hrc_bridge_program.m_program, bridge_root.writeRef()));
+        auto *const bridge_field = candidateFineCH_();
+        encoder.setBufferState(candidate, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(bridge_field, rhi::ResourceState::UnorderedAccess);
+        const auto bridge_bind = [&](const char *const name, rhi::IBuffer *const buffer) -> std::error_code {
+            return make_error_code(
+                rhi::ShaderCursor{bridge_root}[name].setBinding(rhi::Binding(buffer, transportRange(buffer))));
+        };
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_result", candidate));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_ch_out", bridge_field));
+        rhi::ShaderCursor bridge_constants{};
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, rhi::ShaderCursor{bridge_root}["g_hrc_stage"].getDereferenced(bridge_constants));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_constants.setData(&stage, sizeof(stage)));
+        encoder.pushDebugGroup("WorldLighting.Hrc.Bridge", {});
+        PPR_DEFER {
+            encoder.popDebugGroup();
+        };
+        {
+            auto *const pass = encoder.beginComputePass();
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, pass != nullptr ? std::error_code{} : std::make_error_code(std::errc::io_error));
+            pass->bindPipeline(resources.m_hrc_bridge_program.m_pipeline, bridge_root);
+            pass->dispatchCompute(
+                (WorldLightingPass::kFineCHEdge + 15u) / 16u, (WorldLightingPass::kFineCHEdge + 15u) / 16u, 1u);
+            pass->end();
+        }
+        encoder.globalBarrier();
+        encoder.setBufferState(bridge_field, rhi::ResourceState::ShaderResource);
         return {};
     }
 

@@ -748,6 +748,26 @@ namespace pP::ui {
             }
 
             {
+                beginValueRow("Lighting transport");
+                const bool hrc = lp.m_transport == EWorldLightingTransport::scalar_hrc_pilot;
+                const char *const preview = hrc ? "HRC (scalar pilot)" : "RC (radiance cascades)";
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::BeginCombo("##lighting_transport", preview)) {
+                    const DisplayComboScope combo_scope{};
+                    if (ImGui::Selectable("RC (radiance cascades)", not hrc)) {
+                        lp.m_transport = EWorldLightingTransport::radiance_cascades;
+                    }
+                    if (ImGui::Selectable("HRC (scalar pilot)", hrc)) {
+                        lp.m_transport = EWorldLightingTransport::scalar_hrc_pilot;
+                    }
+                }
+                ImGui::SetItemTooltip(
+                    "%s\n%s", "game.world_light.transport",
+                    "Cold-world selection. A live world keeps its transport; generate a new world to apply. "
+                    "HRC currently publishes scalar lighting only.");
+            }
+
+            {
                 beginValueRow("Auto exposure");
                 ImGui::Checkbox("##post_auto_exposure", &lp.m_auto_exposure);
                 ImGui::SetItemTooltip("Adapt exposure from a scene luminance histogram.");

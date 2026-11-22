@@ -243,6 +243,10 @@ export namespace pP::game {
         i32 m_sky_hour{8};
         ELightingDiagnostic m_diagnostic{ELightingDiagnostic::off};
         u32 m_cascade{1u};
+        /// Cold-world lighting transport. HRC is the scalar pilot and has no
+        /// directional CH; the display panel records the selection, and a new
+        /// world generation applies it. A live world keeps its cold transport.
+        EWorldLightingTransport m_transport{EWorldLightingTransport::radiance_cascades};
 
         [[nodiscard]] static constexpr auto describe() {
             using namespace config;
@@ -268,6 +272,13 @@ export namespace pP::game {
                         "Inspection cascade atlas level (1-5); not an active cascade-count setting", "World lighting",
                         EMutability::runtime, ESource::all, true},
                     Range<u32>{WorldLightingPass::kInspectionCascadeMin, WorldLightingPass::kInspectionCascadeMax}),
+                field(
+                    &WorldLightDisplaySettings::m_transport,
+                    Metadata{
+                        "game.world_light.transport",
+                        "Cold-world lighting transport (rc or hrc); applies on the next world generation",
+                        "World lighting", EMutability::runtime, ESource::all, true},
+                    world_lighting_transport_domain),
             };
         }
     };

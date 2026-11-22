@@ -625,6 +625,11 @@ namespace demo {
         bool m_exercise_capabilities_valid{};
         DisplayCapabilities m_exercise_capabilities{};
         std::error_code m_exercise_capabilities_error{};
+        // Cold-world lighting transport committed from the display draft when a
+        // new world generation becomes active. The live world keeps the
+        // transport it was created with; the panel is a next-world selector.
+        EWorldLightingTransport m_world_light_transport{EWorldLightingTransport::radiance_cascades};
+        u64 m_world_light_transport_generation{std::numeric_limits<u64>::max()};
         bool m_exercise_identity_queried{};
         std::string m_exercise_backend{};
         std::string m_exercise_gpu{};
@@ -4307,6 +4312,12 @@ namespace demo {
             m_ui_state.m_world_light = world_light;
             m_ui_state.m_pixel_scale = pixel.m_pixel_scale;
             m_ui_state.m_post = post;
+            m_world_light_transport = world_light.m_transport;
+            // Seed the editor before the first loaded-world lighting attempt.
+            // The cold-world transport must not be introduced after the pass
+            // has already initialised the other transport.
+            setLightingInspectionSettings(
+                game::lightingInspectionFrom(world_light), world_light.m_sky_hour, world_light.m_transport);
         }
 
         /// Isolated persistence location selected at the executable boundary.
@@ -4523,6 +4534,8 @@ namespace demo {
             add("msaa.upsampling", msaaUpsamplingEffective() ? "on" : "off");
             add("world_light.sky_hour", std::to_string(m_ui_state.m_world_light.m_sky_hour));
             add("world_light.diagnostic", "off");
+            add("world_light.transport",
+                std::string{world_lighting_transport_domain.nameOf(m_ui_state.m_world_light.m_transport)});
             add("post.auto_exposure", m_ui_state.m_post.m_auto_exposure ? "true" : "false");
             add("post.exposure_ev", std::format("{:.6f}", m_ui_state.m_post.m_exposure_ev));
             add("post.adaptation_tau", std::format("{:.6f}", m_ui_state.m_post.m_adaptation_tau));
@@ -5560,8 +5573,17 @@ namespace demo {
             game::applyPostProcessSettings(m_ui_state.m_post_process, m_ui_state.m_post);
             setPostProcessSettings(m_ui_state.m_post_process, m_ui_state.m_pixel_scale);
             setMsaaUpsampling(m_ui_state.m_msaa_upsampling);
+            if (m_driver) {
+                const u64 generation = m_driver->worldGeneration();
+                if (generation != m_world_light_transport_generation) {
+                    m_world_light_transport_generation = generation;
+                    m_world_light_transport = m_ui_state.m_world_light.m_transport;
+                }
+            }
+            const float cell_size_m = m_driver ? 1.0f / static_cast<float>(m_driver->cellsPerMetre()) : 1.0f;
             setLightingInspectionSettings(
-                game::lightingInspectionFrom(m_ui_state.m_world_light), m_ui_state.m_world_light.m_sky_hour);
+                game::lightingInspectionFrom(m_ui_state.m_world_light), m_ui_state.m_world_light.m_sky_hour,
+                m_world_light_transport, cell_size_m);
             setSceneVisibility(m_ui_state.m_scene_visibility);
 
             return super_t::render();

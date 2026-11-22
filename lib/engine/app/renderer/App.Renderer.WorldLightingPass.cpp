@@ -68,6 +68,10 @@ namespace pP {
             "clear_winners", "reduce_keys", "reduce_rows", "resolve_cells", "prepare_source", "update_terminal",
             "update_cascade", "reconstruct_fine"};
 
+        constexpr std::array<const char *, kNumericStatusRecords> kScalarNumericStageNames{
+            "clear_winners", "reduce_keys", "reduce_rows", "resolve_cells", "hrc_source", "hrc_trace_up",
+            "hrc_sky_down", "hrc_draw_filter"};
+
         constexpr std::array<const char *, WorldLightingPass::kTransportEntryCount> kTransportEntries{
             "buildVisibility", "buildJump"};
 
@@ -506,12 +510,28 @@ namespace pP {
                                ? std::make_error_code(std::errc::operation_not_permitted)
                                : std::error_code{});
 
+        auto &transport = m_resources->m_transport;
+        const bool scalar = frame.m_transport == EWorldLightingTransport::scalar_hrc_pilot;
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, scalar or frame.m_transport == EWorldLightingTransport::radiance_cascades
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::invalid_argument));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, not transport or *transport == frame.m_transport
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::operation_not_permitted));
+        if (scalar and not transport) {
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, preflightScalarPilot_(context.m_device));
+        }
+
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, validateProjectionInputs(inputs));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, validateSourceInputs(inputs));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, frame.m_sky_hour >= -1 and frame.m_sky_hour <= 23
                                ? std::error_code{}
                                : std::make_error_code(std::errc::invalid_argument));
+        transport = frame.m_transport;
+
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, ensureResources_(context.m_device));
 
         // A real attempt supersedes any held presentation: the projection runs
@@ -559,6 +579,15 @@ namespace pP {
         if (auto encoding = encodeAcceleration_(context); encoding) {
             discardUnsubmitted();
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
+        }
+
+        if (scalar) {
+            if (auto encoding = encodeScalar_(context, frame); encoding) {
+                discardUnsubmitted();
+                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
+            }
+
+            return {};
         }
 
         // Source preparation, then L5 through L1 with explicit dependencies
@@ -672,6 +701,10 @@ namespace pP {
         m_resources->m_accepted_active_elapsed = attempt.m_active_elapsed;
         m_resources->m_armed = false;
         m_resources->m_held = false;
+        if (m_resources->m_transport == EWorldLightingTransport::scalar_hrc_pilot) {
+            m_resources->m_hrc_read ^= 1u;
+            m_resources->m_hrc_accepted_world = attempt.m_world_generation;
+        }
         m_resources->m_fine_read ^= 1u;
 
         // Retain the overlay inputs of the accepted attempt: collection clears the
@@ -760,9 +793,12 @@ namespace pP {
             const u32 index = invalid ? status.m_invalid_index : status.m_range_index;
             const std::error_code reported = invalid ? make_error_code(std::errc::state_not_recoverable)
                                                      : make_error_code(std::errc::result_out_of_range);
+            const auto &stage_names = m_resources->m_transport == EWorldLightingTransport::scalar_hrc_pilot
+                                          ? kScalarNumericStageNames
+                                          : kNumericStageNames;
             PPR_LOG(
                 WorldLighting, error, "world-lighting numeric status failure",
-                {{"category", invalid ? "invalid_state" : "range_error"}, {"stage", kNumericStageNames[record]},
+                {{"category", invalid ? "invalid_state" : "range_error"}, {"stage", stage_names[record]},
                     {"index", index}, {"accepted_frame", slot.m_accepted_frame},
                     {"model_attempt", m_resources->m_attempt_sequence}, {"world_generation", slot.m_world_generation}});
             if (not first_err) {
@@ -1169,7 +1205,11 @@ namespace pP {
     }
 
     rhi::IBuffer *WorldLightingPass::sourceCellsForTest() const noexcept {
-        return m_resources ? m_resources->m_source.get() : nullptr;
+        // The scalar source is single-buffered working data, not part of the
+        // accepted scalar publication. Never offer it through the RC seam.
+        return m_resources and m_resources->m_transport != EWorldLightingTransport::scalar_hrc_pilot
+                   ? m_resources->m_source.get()
+                   : nullptr;
     }
 
     rhi::IBuffer *WorldLightingPass::fineCHForTest() const noexcept {
@@ -1182,6 +1222,19 @@ namespace pP {
 
     rhi::IBuffer *WorldLightingPass::candidateFineCH_() const noexcept {
         return m_resources ? m_resources->m_fine_ch[m_resources->m_fine_read ^ 1u].get() : nullptr;
+    }
+
+    WorldLightingPass::ScalarSample WorldLightingPass::scalarForTest() const noexcept {
+        if (not m_resources or
+            m_resources->m_transport != EWorldLightingTransport::scalar_hrc_pilot or
+            m_resources->m_accepted_attempts == 0u) {
+            return {};
+        }
+
+        const auto &resources = *m_resources;
+        return {
+            resources.m_hrc_outputs[resources.m_hrc_read].get(), resources.m_hrc_accepted_world,
+            resources.m_accepted_attempts};
     }
 
     rhi::IBuffer *WorldLightingPass::publishedFineCH_() const noexcept {
