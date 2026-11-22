@@ -132,6 +132,14 @@ TaggedRay blendTagged(uint record, uint index, TaggedRay a, TaggedRay b, float2 
     return value;
 }
 
+// Fixed equal-weight blend for the upsweep's paired children. The weights are
+// compile-time 0.5/0.5, so the generic weight validation cannot fail here and
+// is not paid per record.
+TaggedRay blendTaggedHalf(TaggedRay a, TaggedRay b) {
+    TaggedRay value = {0.5 * (a.l + b.l), 0.5 * (a.t + b.t), 0.5 * (a.o + b.o)};
+    return value;
+}
+
 // Source is asymptotic radiance, not an emission density. A zero-sigma
 // channel therefore contributes no radiance; no fill factor is applied here.
 TaggedRay integrateCell(float3 sigma, float3 source, float length, bool opaque) {

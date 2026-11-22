@@ -2316,48 +2316,79 @@ namespace pP::tests {
             std::filesystem::current_path() / "shaders" / "tests" / "world_lighting_hrc_upsweep_bench.slang",
             "world_lighting_hrc_upsweep_bench", module.writeRef())));
 
-        const auto measure = [&](const char *const entry) {
+        struct Bench {
+            rhi::ComPtr<rhi::IComputePipeline> m_pipeline;
+            rhi::ComPtr<rhi::IShaderObject> m_root;
+        };
+        const auto makeBench = [&](const char *const entry) {
             const char *names[]{entry};
             auto program = detail::WorldLightingCodec::makeProgram(fixture.device(), module, names);
-            auto pipeline = detail::WorldLightingCodec::makeComputePipeline(fixture.device(), program);
-            detail::WorldLightingCodec::bindBuffer(*pipeline.m_root, "g_bench_in", input);
-            detail::WorldLightingCodec::bindBuffer(*pipeline.m_root, "g_bench_out", output);
-            const rhi::ShaderCursor status_cursor = rhi::ShaderCursor{pipeline.m_root.get()}["g_numeric_status"];
+            Bench bench{};
+            rhi::ComputePipelineDesc description{};
+            description.program = program;
+            PPR_TEST_ASSERT(
+                not make_error_code(fixture.device().createComputePipeline(description, bench.m_pipeline.writeRef())));
+            PPR_TEST_ASSERT(
+                not make_error_code(fixture.device().createRootShaderObject(program, bench.m_root.writeRef())));
+            detail::WorldLightingCodec::bindBuffer(*bench.m_root, "g_bench_in", input);
+            detail::WorldLightingCodec::bindBuffer(*bench.m_root, "g_bench_out", output);
+            const rhi::ShaderCursor status_cursor = rhi::ShaderCursor{bench.m_root.get()}["g_numeric_status"];
             if (status_cursor.isValid()) {
-                detail::WorldLightingCodec::bindBuffer(*pipeline.m_root, "g_numeric_status", status);
+                detail::WorldLightingCodec::bindBuffer(*bench.m_root, "g_numeric_status", status);
             }
-
-            constexpr u32 kWarmup = 2u;
-            constexpr u32 kSamples = 9u;
-            std::array<double, kSamples> samples{};
-            for (u32 index = 0u; index < kWarmup + kSamples; ++index) {
-                const auto start = std::chrono::steady_clock::now();
-                auto encoder = detail::WorldLightingCodec::makeEncoder(fixture);
-                {
-                    auto *const pass = encoder->beginComputePass();
-                    PPR_TEST_ASSERT(pass != nullptr);
-                    pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
-                    pass->dispatchCompute((kRecords + 63u) / 64u, 1u, kPlanes);
-                    pass->end();
-                }
-                detail::WorldLightingCodec::submit(fixture, *encoder);
-                if (index >= kWarmup) {
-                    samples[index - kWarmup] =
-                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-                }
-            }
-
-            std::ranges::sort(samples);
-            return samples[kSamples / 2u];
+            return bench;
         };
 
-        const double stream = measure("benchStream");
-        const double gather = measure("benchGather");
-        const double tagged = measure("benchTagged");
+        std::array<Bench, 5u> benches{
+            makeBench("benchStream"), makeBench("benchGather"), makeBench("benchTagged"), makeBench("benchTaggedHalf"),
+            makeBench("benchTaggedTrusted")};
+
+        const auto time_once = [&](Bench &bench) {
+            const auto start = std::chrono::steady_clock::now();
+            auto encoder = detail::WorldLightingCodec::makeEncoder(fixture);
+            {
+                auto *const pass = encoder->beginComputePass();
+                PPR_TEST_ASSERT(pass != nullptr);
+                pass->bindPipeline(bench.m_pipeline, bench.m_root);
+                pass->dispatchCompute((kRecords + 63u) / 64u, 1u, kPlanes);
+                pass->end();
+            }
+            detail::WorldLightingCodec::submit(fixture, *encoder);
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        };
+
+        for (u32 warmup = 0u; warmup < 2u; ++warmup) {
+            for (Bench &bench: benches) {
+                std::ignore = time_once(bench);
+            }
+        }
+
+        // Interleave the kernels round by round so clock or client drift hits
+        // every variant equally instead of one block of samples.
+        constexpr u32 kRounds = 9u;
+        std::array<std::array<double, kRounds>, benches.size()> samples{};
+        for (u32 round = 0u; round < kRounds; ++round) {
+            for (u32 index = 0u; index < benches.size(); ++index) {
+                samples[index][round] = time_once(benches[index]);
+            }
+        }
+
+        const auto median = [&](const std::array<double, kRounds> &values) {
+            auto sorted = values;
+            std::ranges::sort(sorted);
+            return sorted[kRounds / 2u];
+        };
+        const double stream = median(samples[0]);
+        const double gather = median(samples[1]);
+        const double tagged = median(samples[2]);
+        const double tagged_half = median(samples[3]);
+        const double tagged_trusted = median(samples[4]);
         std::println(
             "HRC_BENCH_L6 records={} planes={} stream_ms={:.3f} gather_ms={:.3f} tagged_ms={:.3f} "
-            "gather_over_stream={:.2f} tagged_over_gather={:.2f}",
-            kRecords, kPlanes, stream, gather, tagged, gather / stream, tagged / gather);
+            "tagged_half_ms={:.3f} tagged_trusted_ms={:.3f} gather_over_stream={:.2f} "
+            "tagged_over_gather={:.2f} half_over_tagged={:.2f} trusted_over_tagged={:.2f}",
+            kRecords, kPlanes, stream, gather, tagged, tagged_half, tagged_trusted, gather / stream, tagged / gather,
+            tagged_half / tagged, tagged_trusted / tagged);
         PPR_TEST_ASSERT(stream > 0.0 and gather > 0.0 and tagged > 0.0);
     };
 

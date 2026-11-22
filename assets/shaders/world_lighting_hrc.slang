@@ -366,7 +366,7 @@ TaggedRay hrcUpsampleInterval(uint level, int2 p, uint parity, uint direction, u
 
     const TaggedRay a = hrcPair(level - 1u, p, parity, lower, lo, lower + 1u, index, quadrant);
     const TaggedRay b = hrcPair(level - 1u, p, parity, lower + 1u, lo + 1, lower, index, quadrant);
-    return blendTagged(g_hrc_stage.statusRecord, index, a, b, float2(0.5));
+    return blendTaggedHalf(a, b);
 }
 
 float3 hrcSkyTerminal(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {

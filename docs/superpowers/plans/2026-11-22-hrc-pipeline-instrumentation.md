@@ -426,7 +426,23 @@ composition, not store bandwidth or gather latency. The gather uses mip-like
 child addresses rather than the production sheared offsets, so it bounds the
 read-pattern cost rather than reproducing it.
 
-Consequence: codec hot-path work (a specialized 0.5 blend, fewer validity
-branches, cheaper distance coding, or a measured 8-byte format) is the
-next targeted change; far-level reuse remains the larger mean-time lever at
-~4.5 ms but carries the stale-far-light risk.
+Follow-up with the kernels interleaved round by round (9 rounds, medians,
+repeatable across runs):
+
+| Kernel | ms | ratio |
+|---|---:|---:|
+| stream | 0.327 | 1.00 |
+| gather | 0.333 | 1.02 |
+| tagged (generic blend) | 0.744 | 2.27 |
+| tagged with fixed 0.5 blend | 0.748 | 1.00 vs tagged |
+| tagged with trusted encode/decode | 0.679 | 0.91 vs tagged |
+
+The generic blend validation is free; the specialized blend is kept because it
+is simpler, not because it is faster. Skipping the encode clamps and the decode
+category check saves about 9-10 %, at the cost of the per-record safety net.
+The remaining 2.2x over the gather is the pack/unpack and composition itself,
+so further codec micro-optimisation has a ceiling near 10 % of a level.
+
+Consequence: codec hot-path work is not the lever. The 8-byte format or the
+far-level reuse (~4.5 ms mean) are the only changes with room left; the latter
+is five to ten times larger and carries the stale-far-light risk.
