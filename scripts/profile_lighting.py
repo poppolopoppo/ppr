@@ -45,6 +45,7 @@ except ImportError:  # pragma: no cover - Windows import compatibility
 SCHEMA_VERSION = 1
 
 TOOL_SYSTEMS = "systems"
+SYSTEMS_BACKTRACES = ("fp", "dwarf")
 TOOL_GRAPHICS = "graphics"
 WORKLOADS = ("frozen", "live")
 
@@ -617,6 +618,59 @@ class CaptureConfig:
     shutdown_grace: float = SHUTDOWN_GRACE_SECONDS
     working_directory: Path | None = None
     environment: dict[str, str] = field(default_factory=dict)
+    backtrace: str | None = None
+
+
+def _linux_executable_mappings(pid: int, executable: os.stat_result) -> dict[str, Any] | None:
+    if sys.platform != "linux" or pid <= 0:
+        return None
+
+    proc = Path("/proc") / str(pid)
+    expected = (executable.st_dev, executable.st_ino)
+
+    def matches_file(path: Path | str) -> bool:
+        current = os.stat(path)
+        return (current.st_dev, current.st_ino) == expected
+
+    def matches_executable() -> bool:
+        return matches_file(proc / "exe")
+
+    def verified_executable_path() -> str | None:
+        path = os.readlink(proc / "exe")
+        # Procfs pathname escaping is ambiguous for a literal backslash.
+        if not os.path.isabs(path) or "\\" in path or "\n" in path or path.endswith(" (deleted)"):
+            return None
+        return path if matches_file(path) else None
+
+    try:
+        if not matches_executable():
+            return None
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        ranges = []
+        fallback_path = None
+        with (proc / "maps").open(encoding=sys.getfilesystemencoding(), errors="surrogateescape") as mappings:
+            for line in mappings:
+                address, permissions, offset, device, inode, *pathname = line.rstrip("\n").split(maxsplit=5)
+                if permissions[:3] != "r-x" or int(inode) != expected[1]:
+                    continue
+                major, minor = (int(part, 16) for part in device.split(":"))
+                if os.makedev(major, minor) != expected[0]:
+                    # Some filesystems (e.g. btrfs) report the backing device
+                    # in maps rather than the file's stat device.
+                    if not pathname:
+                        continue
+                    path = fallback_path or verified_executable_path()
+                    if path is None or pathname[0] != path:
+                        continue
+                    fallback_path = path
+                start, end = (int(part, 16) for part in address.split("-"))
+                ranges.append({"start": start, "end": end, "file_offset": int(offset, 16)})
+        if ranges and matches_executable() and (fallback_path is None or fallback_path == verified_executable_path()):
+            return {"pid": pid, "page_size": page_size, "ranges": ranges}
+    except (OSError, ValueError, OverflowError):
+        # The diagnostic is optional (e.g. procfs restrictions or target exit).
+        pass
+    return None
 
 
 class _OwnedProcess:
@@ -777,6 +831,12 @@ def capture(config: CaptureConfig) -> dict[str, Any]:
         raise ProfileError(f"unknown capture tool {config.tool!r}", cause="invalid-invocation")
     if config.workload not in WORKLOADS:
         raise ProfileError(f"unknown profiling workload {config.workload!r}", cause="invalid-invocation")
+    if config.backtrace is not None:
+        if config.tool != TOOL_SYSTEMS:
+            raise ProfileError("--backtrace is only supported with --tool systems", cause="invalid-invocation")
+        if config.backtrace not in SYSTEMS_BACKTRACES:
+            raise ProfileError(f"unknown Systems backtrace mode {config.backtrace!r}", cause="invalid-invocation")
+    systems_backtrace = config.backtrace or "fp"
     executable = config.executable.expanduser().resolve()
     if not executable.is_file():
         raise ProfileError(f"application executable not found: {executable}", cause="invalid-invocation")
@@ -813,6 +873,7 @@ def capture(config: CaptureConfig) -> dict[str, Any]:
     started = time.monotonic()
     started_utc = _utc_now()
 
+    executable_stat = executable.stat()
     manifest: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "capture": {
@@ -825,7 +886,7 @@ def capture(config: CaptureConfig) -> dict[str, Any]:
         "identity": {
             **git_identity(find_repository(executable) or find_repository(Path.cwd()) or output),
             "executable": str(executable),
-            "executable_bytes": executable.stat().st_size,
+            "executable_bytes": executable_stat.st_size,
             "executable_sha256": sha256_file(executable),
             "build_preset": build_preset_from_path(executable),
         },
@@ -856,6 +917,8 @@ def capture(config: CaptureConfig) -> dict[str, Any]:
         "commands": {},
         "deviations": [],
     }
+    if config.tool == TOOL_SYSTEMS:
+        manifest["collection"]["backtrace"] = systems_backtrace
 
     app_arguments = _app_arguments(config, output)
     owned: list[_OwnedProcess] = []
@@ -949,12 +1012,16 @@ def capture(config: CaptureConfig) -> dict[str, Any]:
             manifest["application_pid"] = pid
 
             if config.tool == TOOL_SYSTEMS:
+                if pid is not None:
+                    mappings = _linux_executable_mappings(pid, executable_stat)
+                    if mappings is not None:
+                        manifest["collection"]["executable_mappings"] = mappings
                 start_argv = [
                     str(config.nsys),
                     "start",
                     f"--session={session}",
                     "--sample=process-tree",
-                    "--backtrace=fp",
+                    f"--backtrace={systems_backtrace}",
                     f"--output={output / 'systems'}",
                 ]
                 manifest["commands"]["start"] = start_argv
@@ -1656,6 +1723,24 @@ def _analysis_identity(input_directory: Path) -> tuple[dict[str, Any], dict[str,
     return manifest, ready, final_state
 
 
+def _systems_backtrace_from_manifest(manifest: dict[str, Any]) -> str | None:
+    collection = manifest.get("collection") or {}
+    if "backtrace" in collection:
+        mode = collection["backtrace"]
+        return mode if mode in SYSTEMS_BACKTRACES else None
+
+    start = (manifest.get("commands") or {}).get("start")
+    if isinstance(start, list):
+        modes = [
+            arg.removeprefix("--backtrace=")
+            for arg in start
+            if isinstance(arg, str) and arg.startswith("--backtrace=")
+        ]
+        if len(modes) == 1 and modes[0] in SYSTEMS_BACKTRACES:
+            return modes[0]
+    return None
+
+
 def analyze(input_directory: Path, output_directory: Path, number_format: str | None = None) -> dict[str, Any]:
     input_directory = input_directory.expanduser().resolve()
     output_directory = output_directory.expanduser().resolve()
@@ -1781,6 +1866,8 @@ def analyze(input_directory: Path, output_directory: Path, number_format: str | 
         "artifacts": manifest.get("artifacts", {}),
         "vendor": vendor.get("vendor"),
     }
+    if tool == TOOL_SYSTEMS:
+        collection["backtrace"] = _systems_backtrace_from_manifest(manifest)
 
     metrics = sorted(
         vendor["metrics"],
@@ -1913,6 +2000,17 @@ def _identity_differences(baseline: dict[str, Any], candidate: dict[str, Any]) -
         right = (candidate.get(section) or {}).get(key)
         if left != right:
             differences.append({"field": f"{section}.{key}", "baseline": left, "candidate": right})
+    left_collection = baseline.get("collection") or {}
+    right_collection = candidate.get("collection") or {}
+    if left_collection.get("tool") == right_collection.get("tool") == TOOL_SYSTEMS:
+        left = left_collection.get("backtrace")
+        right = right_collection.get("backtrace")
+        unknown = left not in SYSTEMS_BACKTRACES or right not in SYSTEMS_BACKTRACES
+        if unknown or left != right:
+            mismatch = {"field": "collection.backtrace", "baseline": left, "candidate": right}
+            if unknown:
+                mismatch["reason"] = "Systems backtrace mode not verified for both captures"
+            differences.append(mismatch)
     for section, key in (("identity", "camera"), ("identity", "settings")):
         left = (baseline.get(section) or {}).get(key)
         right = (candidate.get(section) or {}).get(key)
@@ -1969,14 +2067,14 @@ def compare(baseline_directory: Path, candidate_directory: Path, output_director
         "conclusion": (
             "like-for-like"
             if not differences
-            else "not like-for-like: identities differ; descriptive comparison only"
+            else "not like-for-like: identities differ or are unverified; descriptive comparison only"
         ),
         "identity_differences": differences,
         "baseline": {
             "identity": baseline.get("identity"),
             "collection": {
                 key: (baseline.get("collection") or {}).get(key)
-                for key in ("tool", "mode", "clocks", "metric_set", "observed_complete_frames")
+                for key in ("tool", "mode", "clocks", "metric_set", "backtrace", "observed_complete_frames")
             },
             "validation": baseline.get("validation"),
         },
@@ -1984,7 +2082,7 @@ def compare(baseline_directory: Path, candidate_directory: Path, output_director
             "identity": candidate.get("identity"),
             "collection": {
                 key: (candidate.get("collection") or {}).get(key)
-                for key in ("tool", "mode", "clocks", "metric_set", "observed_complete_frames")
+                for key in ("tool", "mode", "clocks", "metric_set", "backtrace", "observed_complete_frames")
             },
             "validation": candidate.get("validation"),
         },
@@ -2034,6 +2132,7 @@ def main(argv: list[str]) -> int:
     capture_parser.add_argument("--ngfx", default=None)
     capture_parser.add_argument("--architecture", default=None)
     capture_parser.add_argument("--metric-set", default=None)
+    capture_parser.add_argument("--backtrace", choices=SYSTEMS_BACKTRACES, help="Systems CPU unwinder (default: fp)")
 
     analyze_parser = subparsers.add_parser("analyze", help="normalize retained vendor exports offline")
     analyze_parser.add_argument("--input", type=Path, required=True)
@@ -2074,6 +2173,7 @@ def main(argv: list[str]) -> int:
                 ngfx=Path(record["tools"][TOOL_GRAPHICS]["path"]) if record["tools"][TOOL_GRAPHICS]["path"] else None,
                 architecture=arguments.architecture or _default_architecture(record),
                 metric_set=arguments.metric_set or _default_metric_set(record),
+                backtrace=arguments.backtrace,
             )
             manifest = capture(config)
             print(

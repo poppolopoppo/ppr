@@ -265,7 +265,11 @@ status, finalized trace path and cleanup outcome. The supervisor writes
 - **Systems**: `nsys launch --session-new=… --trace=vulkan,osrt
   --vulkan-gpu-workload=individual`, wait for readiness, `nsys start`, collect
   2 s, `nsys stop`, export SQLite, then the ordinary application quit. The
-  named session is owned by this capture only.
+  named session is owned by this capture only. CPU sampling is process-tree;
+  `--backtrace fp` is the default. `--backtrace dwarf` is an opt-in diagnostic
+  passed to `nsys start`, not `launch`. The effective mode is in
+  `manifest.json` (`collection.backtrace` and `commands.start`). Graphics
+  rejects an explicit `--backtrace`.
 - **Graphics**: `ngfx --activity="GPU Trace Profiler" --start-with-ngfx-sdk
   --limit-to-frames=8 --max-duration-ms=2000 --set-gpu-clocks=unaltered
   --auto-export …` with the discovered architecture and metric set (Turing
@@ -279,6 +283,71 @@ interleaved builds, tests or captures. Bounds are 180 s readiness, 2 s
 collection, 120 s export/finalization and 480 s total; an interrupted capture
 requests graceful shutdown, terminates only the processes it owns, and retains
 partial native output.
+
+### Systems CPU stacks on Linux
+
+Use the existing unstripped `clang-rel-profile` executable and its staged
+assets, for example:
+
+```sh
+python3 scripts/profile_lighting.py capture --tool systems \
+    --exe out/build/clang-rel-profile/game/app.game \
+    --output out/profile/cpu-dwarf-live --workload live --backtrace dwarf
+```
+
+For attribution, select the readiness PID’s main and `RenderLane` threads and
+periodic **running** samples in the steady capture window. Exclude scheduling
+stacks from those counts. A native report can mark an outer synthetic frame
+`[Broken backtraces]` while retaining useful callers, and a blank symbol can
+still have a valid captured PC. Keep missing PCs, unnamed PCs, and external
+driver/runtime frames separate from first-party frames (including when
+Slang-RHI is linked into `app.game`).
+
+Resolve retained executable PCs offline with the **captured** PIE ELF, not a
+later rebuild. Match its SHA-256 to `identity.executable_sha256` in the
+manifest. If an independent build ID is available from the report/module
+or a separate debug file, require it to match too; older reports may not
+supply one. At readiness, Linux
+Systems captures can record `collection.executable_mappings`: the PID, page
+size, and executable file-backed `r-x` ranges (`start`, `end`, `file_offset`
+in bytes). The procfs executable must match the staged file’s stat device
+and inode. Each mapping must also match the inode. If its reported device
+differs (as on some btrfs mounts), the mapping must name exactly the absolute
+pathname from `/proc/<pid>/exe`, and stat of that verified pathname must
+match the staged device and inode. Missing, deleted, ambiguous, or
+unverifiable fallback paths are not used. Capture is still valid without
+the optional field.
+
+```sh
+readelf -n "$elf"           # GNU Build ID
+readelf -lW "$elf"          # PT_LOAD virtual addresses and file offsets
+llvm-symbolizer --obj="$elf" --demangle --no-inlines "$elf_vaddr"
+```
+
+For an absolute runtime PC, select the saved range containing it. Compute
+the PC’s file offset as `file_offset + (pc - start)` from that range, and
+match it to an executable `PT_LOAD` using the recorded page size (mapping
+starts can be page-rounded). The sampled offset must lie within the
+segment’s file-backed interval `[p_offset, p_offset + p_filesz)`. Leave
+ambiguous or unmatched mappings unresolved. Otherwise pass
+`p_vaddr + (pc_file_offset - p_offset)` to `llvm-symbolizer`. Do not assume
+the text mapping start is the PIE bias. If the report already gives an ELF
+virtual address, use it directly. For older reports without mappings, use a
+per-run page-aligned bias only if two or more independently identified named
+PCs and their ELF symbol ranges uniquely agree; otherwise leave those PCs
+unresolved. On the audited `e611b43e…` ELF, VMA `0x8e6d4e` resolves to
+`GpuSolver::State::bindAndDispatch`.
+
+`--no-inlines` keeps one result per captured PC for stack-depth counts.
+Symbolization can name retained frames; it cannot recover unrecorded callers.
+Do not modify the native report. Unwinder sample counts and thread mix are
+not measurements of capture overhead or application performance.
+
+`analyze` retains the effective Systems backtrace mode. For older manifests
+it uses only an explicit `--backtrace=fp` or `--backtrace=dwarf` in the
+recorded start argv; otherwise the mode is unknown. `compare` requires both
+Systems modes to be known and equal for a like-for-like comparison. PID
+and ASLR mappings are diagnostic data, not comparison identity.
 
 ### Artifacts and analysis
 
@@ -348,9 +417,9 @@ reorders it. `WorldLighting.ResolveCells` (projection/resolve),
 through `.L1` (the terminal dispatch is L5, then one dispatch per level),
 `WorldLighting.FineCH`, `Scene.Materials`, `Scene.Gas`, `Hable.Resolve`,
 `Post.Exposure`, `Post.Bloom`, `Post.AgX`, `Present.Scene`, `Present.UI` and the
-existing `PBMPM.Tick`. `Hable.Resolve` additionally carries the child ranges
-`Hable.Resolve.Interior` and `Hable.Resolve.Border`, one per reconstruction
-dispatch domain; the parent remains the required contract marker.
+existing `PBMPM.Tick`. Use `Hable.Resolve` as the required marker for the
+whole reconstruction resolve. Child ranges are implementation details and
+are not required for capture validation or timing comparisons.
 `WorldLighting.Status` and `Particles.*` remain as
 additional production ranges.
 

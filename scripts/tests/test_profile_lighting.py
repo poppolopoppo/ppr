@@ -21,6 +21,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "profile_lighting.py"
 SPEC = importlib.util.spec_from_file_location("profile_lighting", SCRIPT)
@@ -194,6 +195,7 @@ def fake_nsys_script(directory: Path, app: Path, systems_fixture: Path) -> Path:
                 completed = subprocess.run([sys.executable, str(APP), *passthrough])
                 sys.exit(completed.returncode)
             if command == "start":
+                print(" ".join(arguments))
                 output = Path(next(a.split("=", 1)[1] for a in arguments if a.startswith("--output=")))
                 output.with_suffix(".nsys-rep").write_bytes(b"fake native report")
                 sys.exit(0)
@@ -405,6 +407,42 @@ class SystemsAnalysisTests(unittest.TestCase):
         cpu_ranges = [entry for entry in analysis["ranges"] if entry["queue"] == "cpu"]
         self.assertTrue(all("not GPU execution" in entry["provenance"] for entry in cpu_ranges))
 
+    def test_compare_requires_matching_known_unwinder_but_ignores_mappings(self) -> None:
+        source = copy_systems_fixture(self.root / "capture")
+        write_capture_identity(source, "systems")
+        manifest_path = source / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+
+        def analyze(name: str, collection: dict, start: list[str]) -> Path:
+            manifest["collection"] = {
+                **collection,
+                "executable_mappings": {
+                    "pid": len(name),
+                    "page_size": 4096,
+                    "ranges": [{"start": 4096 * len(name), "end": 4096 * (len(name) + 1), "file_offset": 4096}],
+                },
+            }
+            manifest["commands"] = {"start": start}
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            output = self.root / name
+            lighting.analyze(source, output)
+            return output
+
+        baseline = analyze("baseline", {"backtrace": "fp"}, [])
+        relocated = analyze("relocated", {"backtrace": "fp"}, [])
+        legacy = analyze("legacy", {}, ["nsys", "start", "--backtrace=fp"])
+        dwarf = analyze("dwarf", {"backtrace": "dwarf"}, [])
+        unknown = analyze("unknown", {}, ["nsys", "start"])
+        self.assertTrue(lighting.compare(baseline, relocated, self.root / "matched")["comparable"])
+        self.assertTrue(lighting.compare(baseline, legacy, self.root / "legacy-matched")["comparable"])
+        different = lighting.compare(baseline, dwarf, self.root / "different")
+        self.assertFalse(different["comparable"])
+        self.assertEqual(different["identity_differences"], [
+            {"field": "collection.backtrace", "baseline": "fp", "candidate": "dwarf"},
+        ])
+        self.assertFalse(lighting.compare(baseline, unknown, self.root / "unverified")["comparable"])
+        self.assertFalse(lighting.compare(unknown, unknown, self.root / "both-unverified")["comparable"])
+
     def test_unknown_schema_fails_with_the_observed_version(self) -> None:
         capture_dir = copy_systems_fixture(self.root / "capture")
         write_capture_identity(capture_dir, "systems")
@@ -586,11 +624,59 @@ class CaptureSupervisionTests(unittest.TestCase):
         analysis = lighting.analyze(other, other)
         self.assertEqual(analysis["identity"]["backend"], "d3d12")
 
-    def test_manifest_has_no_gpu_metric_set_for_systems(self) -> None:
-        output = self.root / "systems-set"
-        manifest = lighting.capture(self._config(output, environment={"PPR_FAKE_APP_MODE": "ready"}))
-        self.assertIsNone(manifest["collection"]["metric_set"])
-        self.assertIsNone(manifest["collection"]["architecture"])
+    def test_systems_backtrace_selection_and_graphics_rejection(self) -> None:
+        for mode, override in (("fp", {}), ("dwarf", {"backtrace": "dwarf"})):
+            with self.subTest(mode=mode):
+                output = self.root / mode
+                manifest = lighting.capture(
+                    self._config(output, environment={"PPR_FAKE_APP_MODE": "ready"}, **override)
+                )
+                flag = f"--backtrace={mode}"
+                self.assertIn(flag, (output / "profiler.start.log").read_text().split())
+                self.assertIn(flag, manifest["commands"]["start"])
+                self.assertFalse(any(arg.startswith("--backtrace=") for arg in manifest["commands"]["launch"]))
+                self.assertEqual(manifest["collection"]["backtrace"], mode)
+                # The fake app is a script; /proc/<pid>/exe is its interpreter.
+                self.assertNotIn("executable_mappings", manifest["collection"])
+                self.assertIsNone(manifest["collection"]["metric_set"])
+                self.assertIsNone(manifest["collection"]["architecture"])
+
+        output = self.root / "graphics"
+        with self.assertRaises(lighting.ProfileError) as raised:
+            lighting.capture(self._config(output, tool="graphics", backtrace="fp"))
+        self.assertEqual(raised.exception.cause, "invalid-invocation")
+        self.assertFalse(output.exists())
+
+        if sys.platform == "linux":
+            proc = self.root / "proc"
+            target = proc / "42"
+            target.mkdir(parents=True)
+            (target / "exe").symlink_to(self.app)
+            file = self.app.stat()
+            device = f"{os.major(file.st_dev):x}:{os.minor(file.st_dev):x}"
+            other_device = f"{os.major(file.st_dev):x}:{os.minor(file.st_dev) ^ 1:x}"
+            other_path = target / "same-inode"
+            os.link(self.app, other_path)
+            (target / "maps").write_text(
+                f"1000-2000 r-xp 00001000 {device} {file.st_ino}\n"
+                f"2000-3000 r--p 00002000 {device} {file.st_ino}\n"
+                f"3000-4000 r-xp 00003000 {other_device} {file.st_ino}\n"
+                f"4000-5000 r-xp 00004000 {device} {file.st_ino + 1}\n"
+                f"5000-6000 r-xp 00098000 {other_device} {file.st_ino} {self.app}\n"
+                f"6000-7000 r-xp 00006000 {other_device} {file.st_ino} {other_path}\n"
+                f"7000-8000 r-xp 00007000 {other_device} {file.st_ino} {self.app} (deleted)\n"
+            )
+            with patch.object(lighting, "Path", return_value=proc):
+                mapping = lighting._linux_executable_mappings(42, file)
+                mismatch = lighting._linux_executable_mappings(42, self.nsys.stat())
+            self.assertIsNotNone(mapping)
+            self.assertEqual(mapping["pid"], 42)
+            self.assertEqual(mapping["page_size"], os.sysconf("SC_PAGE_SIZE"))
+            self.assertEqual(mapping["ranges"], [
+                {"start": 0x1000, "end": 0x2000, "file_offset": 0x1000},
+                {"start": 0x5000, "end": 0x6000, "file_offset": 0x98000},
+            ])
+            self.assertIsNone(mismatch)
 
     def test_stop_then_export_then_quit_order(self) -> None:
         output = self.root / "ordered"
