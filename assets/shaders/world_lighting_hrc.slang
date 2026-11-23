@@ -35,6 +35,9 @@ struct HrcStage {
     // solve uses 0/1, an opposite pair uses base 0 or 1 with stride 2.
     uint quadrantBase;
     uint quadrantStride;
+    // One golden-ratio seed phase per four-quadrant cycle; zero disables it.
+    uint jitterSequence;
+    uint reserved;
 };
 
 ConstantBuffer<HrcStage> g_hrc_stage;
@@ -136,6 +139,17 @@ HrcOptics hrcOptics(int2 cell, bool withSource) {
         value.opaque = true;
     }
     return value;
+}
+
+
+// Bounded subcell offset for the traced seed position. One sequence number is
+// shared by all four quadrants of a cycle so the bridge's opposing-sector
+// differences see the same sample geometry.
+float2 hrcJitterOffset(uint sequence) {
+    if (sequence == 0u) return float2(0.0);
+    const float a = frac(float(sequence) * 0.6180339887498949);
+    const float b = frac(float(sequence) * 0.3819660112501051);
+    return (float2(a, b) - 0.5) * 0.5;
 }
 
 int2 hrcWorld(int2 cell, uint quadrant) {
@@ -358,7 +372,10 @@ TaggedRay hrcPair(uint previous, int2 p, uint parity, uint first, int offset, ui
 // smaller) register footprint instead of inheriting the tracer's.
 TaggedRay hrcTraceInterval(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
     const int lateral = int(direction) - int(hrcDirections(level) / 2u);
-    return hrcSegment(hrcPoint(level, p, parity), hrcPoint(level, p + int2(1, lateral), parity), index, quadrant);
+    const float2 jitter = hrcJitterOffset(g_hrc_stage.jitterSequence);
+    return hrcSegment(
+        hrcPoint(level, p, parity) + jitter, hrcPoint(level, p + int2(1, lateral), parity) + jitter, index,
+        quadrant);
 }
 
 TaggedRay hrcUpsampleInterval(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
@@ -408,11 +425,13 @@ float3 hrcDraw(int2 cell, uint index, uint quadrant) {
     // Keep parity rows separate. A negative row is exterior, not the last
     // row in the previous parity's allocation.
     const int2 parent = int2(x / 2, (cell.y - int(parity) - (x & 1)) / 2);
-    const float2 start = hrcPoint(0u, parent, parity) + (even ? float2(-0.98, 0.0) : float2(0.02, 1.0));
+    const float2 jitter = hrcJitterOffset(g_hrc_stage.jitterSequence);
+    const float2 start =
+        hrcPoint(0u, parent, parity) + (even ? float2(-0.98, 0.0) : float2(0.02, 1.0)) + jitter;
     float3 sum = float3(0.0);
     for (uint side = 0u; side < 2u; ++side) {
         const int2 far = parent + int2(1, side == 0u ? (even ? -1 : 0) : 1);
-        const TaggedRay near = hrcSegment(start, hrcPoint(0u, far, parity), index, quadrant);
+        const TaggedRay near = hrcSegment(start, hrcPoint(0u, far, parity) + jitter, index, quadrant);
         const float3 merged = near.l * hrcCone(2u, side) + near.t * hrcLoadR(0u, far, parity, side, quadrant);
         sum += even ? 0.5 * (hrcLoadR(0u, parent, parity, side, quadrant) + merged) : merged;
     }

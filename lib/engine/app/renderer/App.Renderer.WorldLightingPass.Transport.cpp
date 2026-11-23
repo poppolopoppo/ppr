@@ -115,8 +115,8 @@ namespace pP {
             // uses 0/1; an opposite pair uses base 0 or 1 with stride 2.
             u32 m_quadrant_base{};
             u32 m_quadrant_stride{1u};
-            u32 m_reserved0{};
-            u32 m_reserved1{};
+            u32 m_jitter_sequence{};
+            u32 m_reserved{};
         };
 
         static_assert(sizeof(HrcStageFrame) == 64u and alignof(HrcStageFrame) == 16u);
@@ -126,7 +126,8 @@ namespace pP {
             PPR_OFFSETOF(HrcStageFrame, m_uniform_sky) == 40u and
             PPR_OFFSETOF(HrcStageFrame, m_batch_interval_stride) == 44u and
             PPR_OFFSETOF(HrcStageFrame, m_quadrant_base) == 48u and
-            PPR_OFFSETOF(HrcStageFrame, m_quadrant_stride) == 52u);
+            PPR_OFFSETOF(HrcStageFrame, m_quadrant_stride) == 52u and
+            PPR_OFFSETOF(HrcStageFrame, m_jitter_sequence) == 56u);
 
         constexpr u32 kHrcTop = WorldLightingPass::kHrcTop;
         constexpr u32 kHrcIntervalStride = 12u;
@@ -713,7 +714,10 @@ namespace pP {
             .m_scene = 0u,
             .m_cell_size_m = frame.m_cell_size_m,
             .m_quadrant_base = full_solve ? 0u : resources.m_hrc_quadrant,
-            .m_quadrant_stride = 1u};
+            .m_quadrant_stride = 1u,
+            // One seed phase per four-quadrant cycle, advanced only by
+            // accepted attempts.
+            .m_jitter_sequence = static_cast<u32>(resources.m_accepted_attempts / 4u)};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false, kHrcTimingSource));
         // The source stage only hands its writes to later readers through the

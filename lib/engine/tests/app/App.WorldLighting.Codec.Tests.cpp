@@ -1459,8 +1459,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         u32 m_batch_interval_stride{};
         u32 m_quadrant_base{};
         u32 m_quadrant_stride{1u};
-        u32 m_reserved0{};
-        u32 m_reserved1{};
+        u32 m_jitter_sequence{};
+        u32 m_reserved{};
     };
 
     static_assert(sizeof(HrcStageMirror) == 64u and alignof(HrcStageMirror) == 16u);
