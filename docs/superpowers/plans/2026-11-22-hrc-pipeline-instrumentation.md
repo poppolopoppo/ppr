@@ -893,3 +893,19 @@ Next cycle:
 Eight-to-CH4 needs no extra persistent field; it replaces the bridge output at
 the same CH stride. Its distinctive cost is retaining the two native cone
 contributions across quadrant visits. It is worth testing, not yet shipping.
+
+## Round 21: staircase located at the bridge
+
+`hrc_shadow_edge_transect` freezes a wall shadow on a receiver line and compares
+the filtered native field with the bridge DC reconstructed bilinearly (the
+material's lookup). Window x=512..520 across a one-cell wall at x=515:
+
+- native: 0.312, 0.282, 0.312, 0, 0, ... - a hard one-cell cliff at the wall.
+- bridge DC: 0.052, 0.044, 0.030, 0.017, 0.0056, 0, ... - a four-cell decay.
+
+Measured edge width: native 0 cells, bridge 4 cells; the lit-side level is about
+six times lower in the bridge field. The staircase is therefore a bridge and
+reconstruction artifact (2x2 averaging plus bilinear DC lookup), not a native
+transport artifact. The native field is the cleaner reference, which points to a
+native DC/detail correction or a higher-resolution publication rather than a
+different interpolation filter.

@@ -1991,6 +1991,131 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(l6_nonzero);
     };
 
+    // Freeze an oblique-adjacent shadow on a receiver line and compare the
+    // native field against the bridge DC reconstructed bilinearly, which is what
+    // the material samples. Reports contour position and 10-90% edge width.
+    PPR_UNIT_TEST (hrc_shadow_edge_transect) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        const auto visuals = makePalette();
+        const auto sources = makeSourcePalette();
+        ThermalTable thermal;
+        thermal.load(fixture);
+
+        CategoricalMap map;
+        map.occupy(500u, 512u, kEmissive);
+        for (u32 y = 496u; y <= 528u; ++y) {
+            map.occupy(515u, y, kOpaque);
+        }
+        CascadeInputs inputs{visuals, map, sources, thermal};
+        inputs.upload(fixture);
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+
+        pass.setAcceptedFrameForTest(0u);
+        WorldLightingFrame frame{};
+        frame.m_transport = EWorldLightingTransport::scalar_hrc_pilot;
+        frame.m_sky_hour = -1;
+        auto encoder = makeEncoder(fixture);
+        PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+        PPR_TEST_ASSERT(not pass.prepare(context, inputs.inputs(), frame));
+        PPR_TEST_ASSERT(not pass.finalize(context));
+        submit(fixture, *encoder);
+        pass.notifySubmitted(1u);
+        PPR_TEST_ASSERT(not pass.collectCompleted(1u));
+
+        const auto sample = pass.scalarForTest();
+        PPR_TEST_ASSERT(sample.m_field != nullptr);
+        auto *const ch_field = pass.fineCHForTest();
+        PPR_TEST_ASSERT(ch_field != nullptr);
+
+        const auto native = [&](const u32 x, const u32 y) {
+            const auto words = readWords(fixture, sample.m_field, static_cast<u64>(cellIndex(x, y)) * 12u, 12u);
+            return std::bit_cast<float>(words[0]) + std::bit_cast<float>(words[1]) + std::bit_cast<float>(words[2]);
+        };
+        const auto bridgeDC = [&](const float2 position) {
+            const float2 fine = position * 0.5f - 0.5f;
+            const int2 base = int2(static_cast<int>(std::floor(fine.x)), static_cast<int>(std::floor(fine.y)));
+            const float2 fraction = fine - float2(static_cast<float>(base.x), static_cast<float>(base.y));
+            float total = 0.0f;
+            float weight_sum = 0.0f;
+            for (u32 tap = 0u; tap < 4u; ++tap) {
+                const int2 offset = int2(static_cast<int>(tap % 2u), static_cast<int>(tap / 2u));
+                const float weight = (offset.x == 0 ? 1.0f - fraction.x : fraction.x) *
+                                     (offset.y == 0 ? 1.0f - fraction.y : fraction.y);
+                if (weight <= 0.0f) {
+                    continue;
+                }
+                const int2 index = int2(clamp(base.x + offset.x, 0, 511), clamp(base.y + offset.y, 0, 511));
+                const auto words = readWords(fixture, ch_field, static_cast<u64>(index.y * 512 + index.x) * 32u, 32u);
+                lighting::PackedCH packed{};
+                std::memcpy(&packed, words.data(), sizeof(packed));
+                const lighting::CH ch = lighting::unpackCH(packed);
+                total += (ch.m_coefficients[0].x + ch.m_coefficients[0].y + ch.m_coefficients[0].z) *
+                         0.39894228040143267794f *
+                         weight;
+                weight_sum += weight;
+            }
+            return weight_sum > 0.0f ? total / weight_sum : 0.0f;
+        };
+
+        constexpr u32 kY = 512u;
+        // Start after the emitter cell so the profile is monotonic into the
+        // wall shadow at x = 515.
+        constexpr u32 kX0 = 512u;
+        constexpr u32 kX1 = 520u;
+        std::array<float, kX1 - kX0 + 1u> native_profile{};
+        std::array<float, kX1 - kX0 + 1u> bridge_profile{};
+        for (u32 x = kX0; x <= kX1; ++x) {
+            native_profile[x - kX0] = native(x, kY);
+            bridge_profile[x - kX0] = bridgeDC(float2(static_cast<float>(x) + 0.5f, static_cast<float>(kY) + 0.5f));
+        }
+
+        const auto edge = [](const std::array<float, kX1 - kX0 + 1u> &profile) {
+            float minimum = profile[0];
+            float maximum = profile[0];
+            for (const float value: profile) {
+                minimum = (std::min) (minimum, value);
+                maximum = (std::max) (maximum, value);
+            }
+            const auto crossing = [&](const float fraction) {
+                const float threshold = minimum + fraction * (maximum - minimum);
+                for (u32 index = 0u; index < profile.size(); ++index) {
+                    if (profile[index] <= threshold) {
+                        return static_cast<float>(kX0 + index);
+                    }
+                }
+                return static_cast<float>(kX1);
+            };
+            return std::array{crossing(0.9f), crossing(0.5f), crossing(0.1f)};
+        };
+        const auto native_edge = edge(native_profile);
+        const auto bridge_edge = edge(bridge_profile);
+        std::println(
+            "HRC_EDGE_TRANSECT native=(x90={},x50={},x10={},width={}) bridge=(x90={},x50={},x10={},width={})",
+            native_edge[0], native_edge[1], native_edge[2], native_edge[2] - native_edge[0], bridge_edge[0],
+            bridge_edge[1], bridge_edge[2], bridge_edge[2] - bridge_edge[0]);
+        std::string native_line{"HRC_EDGE_NATIVE"};
+        std::string bridge_line{"HRC_EDGE_BRIDGE"};
+        for (u32 index = 0u; index < native_profile.size(); ++index) {
+            native_line += std::format(" {:.4g}", native_profile[index]);
+            bridge_line += std::format(" {:.4g}", bridge_profile[index]);
+        }
+        std::println("{}", native_line);
+        std::println("{}", bridge_line);
+
+        PPR_TEST_ASSERT(native_edge[1] > 0.0f and bridge_edge[1] > 0.0f);
+        PPR_TEST_ASSERT(native_edge[2] >= native_edge[0] and bridge_edge[2] >= bridge_edge[0]);
+    };
+
     PPR_UNIT_TEST (scalar_pilot_full_size_timing_probe) {
         Fixture fixture;
         PPR_DEFER {
@@ -2448,6 +2573,7 @@ namespace pP::tests {
                 detail::WorldLightingCascade::source_hot_opaque_cell_reports_thermal_emission,
                 detail::WorldLightingCascade::scalar_pilot_full_size_accepts_and_publishes,
                 detail::WorldLightingCascade::hrc_probe_representation_capture,
+                detail::WorldLightingCascade::hrc_shadow_edge_transect,
                 detail::WorldLightingCascade::scalar_pilot_full_size_timing_probe,
                 detail::WorldLightingCascade::intrinsic_source_is_independent_of_the_accepted_field,
                 detail::WorldLightingCascade::cascade_lower_levels_merge_four_parent_sectors_with_spatial_weights,
