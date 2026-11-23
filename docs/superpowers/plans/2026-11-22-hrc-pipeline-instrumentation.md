@@ -724,3 +724,34 @@ Risk is now entirely visual and larger than for the pair schedule: three of the
 four planes are stale on every update, and the bridge subtracts opposing planes,
 so the lobe can invert while sectors move. The diagonal-emitter and one-cell-door
 replay is mandatory before this is accepted.
+
+## Round 12: sweep micro-optimisations measured
+
+Two candidates from the sweep list were implemented and measured on `clang-rel`
+with the stage probe (medians; single quadrant per accepted frame, baseline
+total 5.81 ms, upsweep 2.07, down 1.41, draw 0.72):
+
+| Variant | total | upsweep | down | draw |
+|---|---:|---:|---:|---:|
+| baseline | 5.81 | 2.07 | 1.41 | 0.72 |
+| trusted codec, 64-thread groups | 5.76 | **1.73** | 1.38 | 0.79 |
+| trusted codec, 128-thread groups | 5.92 | 1.89 | 1.35 | 0.80 |
+
+The trusted pyramid-internal encode/decode removes ~16 % of the upsweep
+(~0.34 ms) at the cost of the per-record validity branches, which remain on the
+trace and scene-facing writes. 128-thread groups made the draw stage worse
+(+11 %) and the total slightly worse, so the workgroup size stays at 64.
+
+Two further candidates from the same list were rejected on mechanism:
+
+- **Direction-pair reuse in the upsweep is small.** Even and odd directions do
+  not share a pair value: `hrcPair` differs in its second operand (`lower` vs
+  `lower+1`). They share only the first `hrcLoadT`, so the saving is one of six
+  child decodes per direction pair (~17 % of decode work), not half the gathers.
+- **Upper-radiance reuse in the down sweep has no same-thread reuse**: each side
+  reads a different `hrcLoadT`/`hrcLoadR`. Cross-thread reuse needs a
+  row-major group mapping and a y-band of shared memory whose width grows with
+  the direction count, so it is a mapping redesign rather than a local change.
+
+The remaining sweep lever is time slicing the far levels (~0.5-0.7 ms) or
+reducing the level count, not micro-optimising the per-record codec further.

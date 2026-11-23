@@ -327,7 +327,7 @@ uint hrcRadianceBase(uint quadrant) {
 TaggedRay hrcLoadT(uint level, uint offset, int2 p, uint parity, uint direction, uint index, uint quadrant) {
     if (!hrcInGrid(level, p)) return referenceT(float3(0.0), float3(1.0));
     const uint address = hrcIntervalBase(quadrant) + offset + hrcIndex(level, p, parity, direction, true);
-    return decodeTagged(g_hrc_stage.statusRecord, index, g_hrc_intervals[address]);
+    return decodeTaggedTrusted(g_hrc_intervals[address]);
 }
 
 float3 hrcLoadR(uint level, int2 p, uint parity, uint direction, uint quadrant) {
@@ -573,7 +573,7 @@ void hrcUpsweep(uint3 tid : SV_DispatchThreadID) {
         g_hrc_stage.level, thread.m_probe, thread.m_parity, thread.m_direction, thread.m_index,
         thread.m_quadrant);
     g_hrc_intervals[hrcIntervalBase(thread.m_quadrant) + g_hrc_stage.intervalOffset + thread.m_index] =
-        encodeTagged(g_hrc_stage.statusRecord, thread.m_index, value);
+        encodeTaggedTrusted(value);
 }
 
 [shader("compute")]

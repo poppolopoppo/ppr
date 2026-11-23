@@ -115,6 +115,41 @@ TaggedRay decodeTagged(uint record, uint index, TaggedWords words) {
     return ray;
 }
 
+
+// Pyramid-internal trusted paths. Values stored by encodeTagged are already
+// clamped finite radiance/opacity, so the strict category and validity
+// branches cannot fire on data the cascade itself produced. The trace and the
+// scene-facing writes keep the strict paths.
+TaggedRay decodeTaggedTrusted(TaggedWords words) {
+    TaggedRay ray;
+    ray.l = float3(unpackHalf(words.rg & 0xffffu), unpackHalf(words.rg >> 16u), unpackHalf(words.bc & 0xffffu));
+    ray.t = float3(1.0);
+    ray.o = float3(0.0);
+    float tr = 1.0;
+    float or_ = 0.0;
+    if (decodeDistance(words.bc >> 16u, tr, or_)) {
+        ray.t.r = tr;
+        ray.o.r = or_;
+    }
+    if (decodeDistance(words.cc & 0xffffu, tr, or_)) {
+        ray.t.g = tr;
+        ray.o.g = or_;
+    }
+    if (decodeDistance(words.cc >> 16u, tr, or_)) {
+        ray.t.b = tr;
+        ray.o.b = or_;
+    }
+    return ray;
+}
+
+TaggedWords encodeTaggedTrusted(TaggedRay value) {
+    const float3 radiance = clamp(value.l, float3(0.0), float3(65504.0));
+    const uint3 l = uint3(packHalf(radiance.r), packHalf(radiance.g), packHalf(radiance.b)) & 0x7fffu;
+    const uint cr = encodeDistance(value.t.r, value.o.r);
+    const uint cg = encodeDistance(value.t.g, value.o.g);
+    const uint cb = encodeDistance(value.t.b, value.o.b);
+    return {l.r | (l.g << 16u), l.b | (cr << 16u), cg | (cb << 16u)};
+}
 TaggedRay overTagged(TaggedRay near, TaggedRay far) {
     TaggedRay value = {near.l + near.t * far.l, near.t * far.t, near.o + near.t * far.o};
     return value;
