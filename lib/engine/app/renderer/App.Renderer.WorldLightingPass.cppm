@@ -48,8 +48,9 @@ export namespace pP {
         // authored sigma-per-metre into inverse native-cell extinction.
         float m_cell_size_m{1.0f};
         // Scalar bridge arm: 0 = four-quadrant DC + first harmonic, 1 = eight
-        // sector CH4 projection. Experimental; production stays at 0.
-        u32 m_bridge_arm{};
+        // sector CH4 projection. Production ships arm 1; arm 0 remains the
+        // selectable control for the rendered/timed comparison.
+        u32 m_bridge_arm{1u};
     };
 
     // ------------------------------------------------------------------
