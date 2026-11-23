@@ -408,6 +408,7 @@ export namespace pP {
         // Published four-bin HRC field, for the representation capture.
         [[nodiscard]] rhi::IBuffer *hrcBinsForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *hrcOctantBinsForTest() const noexcept;
+        [[nodiscard]] rhi::IBuffer *hrcL6RadianceForTest() const noexcept;
         // True when the published fine field is the four-bin HRC representation
         // rather than the RC circular-harmonic field.
         [[nodiscard]] bool usesFineBins() const noexcept;
@@ -492,6 +493,8 @@ export namespace pP {
             // two draw cones) and their per-probe RGB9E5 publication.
             rhi::ComPtr<rhi::IBuffer> m_hrc_octants{};
             rhi::ComPtr<rhi::IBuffer> m_hrc_probe_octants{};
+            // Diagnostic capture: level-6 directional radiance per quadrant.
+            rhi::ComPtr<rhi::IBuffer> m_hrc_l6{};
             // The scalar candidate never aliases the last accepted output.
             std::array<ProjectionProgram, kHrcEntryCount> m_hrc_programs{};
             // Time slicing: an accepted attempt solves one quadrant, rotating

@@ -1941,6 +1941,54 @@ namespace pP::tests::detail::WorldLightingCascade {
             octant[0].x, octant[0].y, octant[0].z, octant[1].x, octant[1].y, octant[1].z, octant[2].x, octant[2].y,
             octant[2].z, octant[3].x, octant[3].y, octant[3].z, octant[4].x, octant[4].y, octant[4].z, octant[5].x,
             octant[5].y, octant[5].z, octant[6].x, octant[6].y, octant[6].z, octant[7].x, octant[7].y, octant[7].z);
+
+        auto *const l6 = pass.hrcL6RadianceForTest();
+        PPR_TEST_ASSERT(l6 != nullptr);
+        constexpr u64 l6_edge = WorldLightingPass::kWorldEdge;
+        // L6 probe: x spacing is 128 native cells, y is one native row per
+        // y index with two parity rows. Cell (512,512) is parity 0, p.y = 256.
+        const u64 l6_probe_x = 512u / 128u;
+        const u64 l6_probe_y = 512u / 2u;
+        const u64 l6_index = (l6_probe_x * l6_edge + l6_probe_y) * 128u;
+        const auto l6_words = readWords(fixture, l6, l6_index * 8u, 128u * 8u);
+        // Local IEEE-754 half decode; the lighting helper is not exported here.
+        const auto half_to_float = [](const u16 half) -> float {
+            const u32 sign = (half & 0x8000u) << 16u;
+            const u32 exponent = (half >> 10u) & 0x1fu;
+            const u32 mantissa = half & 0x3ffu;
+            u32 bits = 0u;
+            if (exponent == 0u) {
+                if (mantissa == 0u) {
+                    bits = sign;
+                } else {
+                    u32 shifted = mantissa;
+                    u32 shift = 0u;
+                    while ((shifted & 0x400u) == 0u) {
+                        shifted <<= 1u;
+                        ++shift;
+                    }
+                    bits = sign | ((127u - 15u - shift) << 23u) | ((shifted & 0x3ffu) << 13u);
+                }
+            } else if (exponent == 31u) {
+                bits = sign | 0x7f800000u | (mantissa << 13u);
+            } else {
+                bits = sign | ((exponent + (127u - 15u)) << 23u) | (mantissa << 13u);
+            }
+            return std::bit_cast<float>(bits);
+        };
+        std::string l6_line{"HRC_PROBE_L6 dirs=128 values="};
+        bool l6_nonzero = false;
+        for (u32 dir = 0u; dir < 128u; ++dir) {
+            const u32 low = l6_words[2u * dir];
+            const u32 high = l6_words[2u * dir + 1u];
+            const float r = half_to_float(static_cast<u16>(low & 0xffffu));
+            const float g = half_to_float(static_cast<u16>(low >> 16u));
+            const float b = half_to_float(static_cast<u16>(high & 0xffffu));
+            l6_nonzero = l6_nonzero or r != 0.0f or g != 0.0f or b != 0.0f;
+            l6_line += std::format("{:.5g},{:.5g},{:.5g};", r, g, b);
+        }
+        std::println("{}", l6_line);
+        PPR_TEST_ASSERT(l6_nonzero);
     };
 
     PPR_UNIT_TEST (scalar_pilot_full_size_timing_probe) {

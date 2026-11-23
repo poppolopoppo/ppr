@@ -573,6 +573,16 @@ namespace pP {
                 WorldLighting, transportStorageBuffer(
                                    device, probe_octant_bytes, 32u, zero_probe.data(), resources.m_hrc_probe_octants,
                                    "HRC octant bins"));
+
+            const u64 l6_records = u64((WorldLightingPass::kWorldEdge / 2u) >> 6u) *
+                                   WorldLightingPass::kWorldEdge *
+                                   128u;
+            const u64 l6_bytes = 4u * l6_records * 8u;
+            const std::vector<u8> zero_l6(static_cast<std::size_t>(l6_bytes), 0u);
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting,
+                transportStorageBuffer(
+                    device, l6_bytes, 8u, zero_l6.data(), resources.m_hrc_l6, "HRC diagnostic level-6 radiance"));
         }
 
         if (not resources.m_hrc_bins[0u]) {
@@ -677,6 +687,7 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_best_row", resources.m_scratch[1u]));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_octants", resources.m_hrc_octants));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_octant_bins", resources.m_hrc_probe_octants));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_l6_out", resources.m_hrc_l6));
         }
 
         u32 write = 0u;

@@ -56,6 +56,7 @@ RWStructuredBuffer<HrcScalarRGB> g_hrc_accumulator;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_result;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_octants;
 RWStructuredBuffer<uint4> g_hrc_octant_bins;
+RWStructuredBuffer<uint2> g_hrc_l6_out;
 StructuredBuffer<HrcScalarRGB> g_hrc_quadrants;
 RWStructuredBuffer<PackedCH> g_hrc_ch_out;
 RWStructuredBuffer<uint4> g_hrc_bins_out;
@@ -625,12 +626,17 @@ void hrcDown(uint3 tid : SV_DispatchThreadID) {
     HrcIntervalThread thread;
     if (!hrcIntervalThread(tid, hrcDirections(g_hrc_stage.level), thread)) return;
 
-    hrcStoreR(
-        thread.m_index,
-        hrcDownMerge(
-            g_hrc_stage.level, thread.m_probe, thread.m_parity, thread.m_direction, thread.m_index,
-            thread.m_quadrant),
+    const float3 radiance = hrcDownMerge(
+        g_hrc_stage.level, thread.m_probe, thread.m_parity, thread.m_direction, thread.m_index,
         thread.m_quadrant);
+    hrcStoreR(thread.m_index, radiance, thread.m_quadrant);
+    // Diagnostic capture: retain one level's directional radiance so the
+    // offline experiment can compare dense directions against the sector means.
+    if (g_hrc_stage.captureOctants != 0u && g_hrc_stage.level == 6u) {
+        const uint records = ((g_hrc_stage.edge / 2u) >> 6u) * g_hrc_stage.edge * 128u;
+        g_hrc_l6_out[thread.m_quadrant * records + thread.m_index] =
+            uint2(packHalf(radiance.x) | (packHalf(radiance.y) << 16u), packHalf(radiance.z));
+    }
 }
 
 [shader("compute")]

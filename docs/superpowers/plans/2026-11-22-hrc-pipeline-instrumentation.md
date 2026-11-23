@@ -828,3 +828,24 @@ production representation. The remaining stage-2 piece is the dense native
 evidence: retain one radiance level (for example L6, 129 directions per
 quadrant) in a diagnostic buffer during the down-sweep so the offline fit can
 compare dense observations against the eight sector means.
+
+## Round 19: dense level-6 radiance captured
+
+The down-sweep retains level-6 radiance for the active quadrant in a diagnostic
+buffer (four quadrants x 8 x 1024 x 128 records, 8 B each, 33.6 MiB) when the
+capture gate is set. The probe capture reads the 128 directions of the L6 probe
+containing the emitter, decoded to RGB.
+
+Captured at the same probe (cell 512,512 -> L6 probe x=4, y=256, parity 0), the
+first directions read about (0.0157, 0.0079, 0.0039) rising smoothly to
+(0.0173, 0.0086, 0.0043) - the emitter's angular profile at the dense sample,
+against the eight sector means captured in round 18.
+
+The decisive inputs now all exist in one test run: four bins, eight sectors,
+dense L6 directions and the CH record. The offline experiment can fit CH4 and
+the two-lobe mixture from each input and compare highlight angle, peak and width
+across normal and roughness sweeps.
+
+Diagnostic costs while enabled: 96 MiB of sector planes, 33.6 MiB of L6
+radiance, doubled draw writes, one extra 512-square dispatch and the down-sweep
+capture store.

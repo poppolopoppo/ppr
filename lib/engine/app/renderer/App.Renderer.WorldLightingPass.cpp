@@ -1340,6 +1340,10 @@ namespace pP {
         return m_resources ? m_resources->m_hrc_probe_octants.get() : nullptr;
     }
 
+    rhi::IBuffer *WorldLightingPass::hrcL6RadianceForTest() const noexcept {
+        return m_resources ? m_resources->m_hrc_l6.get() : nullptr;
+    }
+
     WorldLightingPass::ScalarSample WorldLightingPass::scalarForTest() const noexcept {
         if (not m_resources or
             m_resources->m_transport != EWorldLightingTransport::scalar_hrc_pilot or
