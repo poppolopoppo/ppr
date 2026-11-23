@@ -2049,9 +2049,6 @@ namespace pP::tests::detail::WorldLightingCascade {
                 const auto octants = readWords(
                     fixture, pass.hrcOctantBinsForTest(), u64(256u * 512u + 256u) * 32u, 32u);
                 const auto ch_words = readWords(fixture, pass.fineCHForTest(), u64(256u * 512u + 256u) * 32u, 32u);
-                lighting::PackedCH packed{};
-                std::memcpy(&packed, ch_words.data(), sizeof(packed));
-                const lighting::CH ch = lighting::unpackCH(packed);
                 const std::array<float3, 4u> sectors{
                     lighting::unpackRGB9E5(bins[0]), lighting::unpackRGB9E5(bins[1]), lighting::unpackRGB9E5(bins[2]),
                     lighting::unpackRGB9E5(bins[3])};
@@ -2061,15 +2058,15 @@ namespace pP::tests::detail::WorldLightingCascade {
                     lighting::unpackRGB9E5(octants[4]), lighting::unpackRGB9E5(octants[5]),
                     lighting::unpackRGB9E5(octants[6]), lighting::unpackRGB9E5(octants[7])};
 
-                std::println(
-                    "HRC_ARM_SWEEP bearing={} emitter=({},{}) q=({},{});({},{});({},{});({},{}) "
-                    "oct={};{};{};{};{};{};{};{} ch=({},{});({},{});({},{})",
-                    bearing, emitter_x, emitter_y, sectors[0].x, sectors[0].y, sectors[1].x, sectors[1].y, sectors[2].x,
-                    sectors[2].y, sectors[3].x, sectors[3].y, octant[0].x, octant[0].y, octant[1].x, octant[1].y,
-                    octant[2].x, octant[2].y, octant[3].x, octant[3].y, octant[4].x, octant[4].y, octant[5].x,
-                    octant[5].y, octant[6].x, octant[6].y, octant[7].x, octant[7].y, ch.m_coefficients[0].x,
-                    ch.m_coefficients[0].y, ch.m_coefficients[1].x, ch.m_coefficients[1].y, ch.m_coefficients[2].x,
-                    ch.m_coefficients[2].y);
+                std::string sector_line = std::format("HRC_ARM_SECTORS bearing={} arm={} q=", bearing, arm);
+                for (const float3 &value: sectors) {
+                    sector_line += std::format("({:.6g},{:.6g},{:.6g});", value.x, value.y, value.z);
+                }
+                sector_line += " oct=";
+                for (const float3 &value: octant) {
+                    sector_line += std::format("({:.6g},{:.6g},{:.6g});", value.x, value.y, value.z);
+                }
+                std::println("{}", sector_line);
                 std::println(
                     "HRC_ARM_RAW bearing={} arm={} words={:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x}",
                     bearing, arm, ch_words[0], ch_words[1], ch_words[2], ch_words[3], ch_words[4], ch_words[5],

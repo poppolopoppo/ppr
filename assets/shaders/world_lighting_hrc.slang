@@ -556,16 +556,20 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
         }
         float3 mean8 = float3(0.0);
         for (uint sector = 0u; sector < 8u; ++sector) {
-            octant_mean[sector] *= 0.25;
+            // The 2x2 average is a spatially averaged sector integral, not a
+            // sector mean; divide by the sector width before projecting.
+            octant_mean[sector] *= 1.0 / 3.14159265358979323846;
             mean8 += octant_mean[sector];
         }
         mean8 *= 0.125;
         field.m_coefficients[0] = mean8 * kInvY0;
         // sin/cos of the sector centres for m = 1..4, precomputed constants.
-        const float kSectorCos[8] = {0.9238795, 0.3826834, -0.3826834, -0.9238795,
-                                     -0.9238795, -0.3826834, 0.3826834, 0.9238795};
-        const float kSectorSin[8] = {0.3826834, 0.9238795, 0.9238795, 0.3826834,
-                                     -0.3826834, -0.9238795, -0.9238795, -0.3826834};
+        // Storage sector s0 spans -45..0 degrees (centre -22.5), so the
+        // centres are -22.5 + 45*s, not +22.5 + 45*s.
+        const float kSectorCos[8] = {0.9238795, 0.9238795, 0.3826834, -0.3826834,
+                                     -0.9238795, -0.9238795, -0.3826834, 0.3826834};
+        const float kSectorSin[8] = {-0.3826834, 0.3826834, 0.9238795, 0.9238795,
+                                     0.3826834, -0.3826834, -0.9238795, -0.9238795};
         for (uint m = 1u; m <= 4u; ++m) {
             float3 cosine_sum = float3(0.0);
             float3 sine_sum = float3(0.0);
