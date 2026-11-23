@@ -707,13 +707,13 @@ namespace pP {
             // planes before alternating. Otherwise advance the schedule only on
             // an accepted attempt; rejected attempts leave it untouched.
             if (attempt.m_world_generation != m_resources->m_hrc_accepted_world) {
-                m_resources->m_hrc_pair = 0u;
-                m_resources->m_hrc_pair_cold = 1u;
+                m_resources->m_hrc_quadrant = 0u;
+                m_resources->m_hrc_quadrant_cold = 1u;
             }
-            if (m_resources->m_hrc_pair_cold > 0u) {
-                --m_resources->m_hrc_pair_cold;
+            if (m_resources->m_hrc_quadrant_cold > 0u) {
+                --m_resources->m_hrc_quadrant_cold;
             } else {
-                m_resources->m_hrc_pair ^= 1u;
+                m_resources->m_hrc_quadrant = (m_resources->m_hrc_quadrant + 1u) & 3u;
             }
 
             m_resources->m_hrc_read ^= 1u;

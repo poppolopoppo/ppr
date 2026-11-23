@@ -701,19 +701,19 @@ namespace pP {
             encoder.popDebugGroup();
         };
         // Time slicing: the first accepted solve after a world/transport change
-        // is full so all four planes are seeded; afterwards one opposite pair is
-        // solved per accepted attempt. The DC sum stays populated because the
-        // other pair keeps its published planes.
-        const bool full_solve = resources.m_hrc_pair_cold > 0u;
-        const u32 directional_planes = full_solve ? 4u : 2u;
+        // is full so all four planes are seeded; afterwards one quadrant is
+        // solved per accepted attempt, rotating 0-3. The DC sum stays populated
+        // because the other three planes keep their published values.
+        const bool full_solve = resources.m_hrc_quadrant_cold > 0u;
+        const u32 directional_planes = full_solve ? 4u : 1u;
         HrcStageFrame stage{
             .m_stage = EHrcStage::source,
             .m_status = kNumericStageSource,
             .m_sky_hour = frame.m_sky_hour,
             .m_scene = 0u,
             .m_cell_size_m = frame.m_cell_size_m,
-            .m_quadrant_base = full_solve ? 0u : resources.m_hrc_pair,
-            .m_quadrant_stride = full_solve ? 1u : 2u};
+            .m_quadrant_base = full_solve ? 0u : resources.m_hrc_quadrant,
+            .m_quadrant_stride = 1u};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false, kHrcTimingSource));
         // The source stage only hands its writes to later readers through the

@@ -687,3 +687,40 @@ comparison - pair/CH, pair/bins, single/bins - moving a bright emitter
 diagonally across a sector boundary and closing a one-cell door onto a glossy
 receiver, recording sector ages, receiver brightness and highlight direction,
 dark-side decay and presented p50/p95.
+
+## Round 11: one quadrant per accepted frame
+
+The coordinator chose to keep the circular-harmonic field and the existing
+bridge but update exactly **one quadrant per accepted frame** (0 -> 1 -> 2 -> 3),
+to see the visual result and the gain before investing in a bin representation.
+
+Implementation: the first accepted solve of a world/transport is still full so
+all four planes are seeded; afterwards `directional_planes = 1` and the stage
+frame selects the rotating quadrant through `m_quadrant_base`. Accumulate,
+filter, bridge and the published scalar field run every attempt over all four
+planes.
+
+Measured on `clang-rel` with a temporary stderr probe (medians over the run):
+
+| Stage | single quadrant |
+|---|---:|
+| total | **5.81 ms** |
+| source | 0.05 |
+| trace | 0.56 |
+| upsweep | 2.07 |
+| sky | 0.07 |
+| down | 1.41 |
+| draw | 0.72 |
+| accumulate | 0.16 |
+| filter | 0.10 |
+| bridge | 0.17 |
+
+The delivered app-loop frame interval in the same run was p50 **9.27 ms**
+(p90 17.06), against ~18.9 ms for the full solve in an earlier rel run. The HRC
+GPU work falls from ~19.5 ms to 5.8 ms, so the pass stops being the frame
+limiter and the frame roughly halves.
+
+Risk is now entirely visual and larger than for the pair schedule: three of the
+four planes are stale on every update, and the bridge subtracts opposing planes,
+so the lobe can invert while sectors move. The diagonal-emitter and one-cell-door
+replay is mandatory before this is accepted.
