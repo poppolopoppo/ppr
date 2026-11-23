@@ -2041,7 +2041,23 @@ namespace pP::tests::detail::WorldLightingCascade {
             const auto words = readWords(fixture, sample.m_field, static_cast<u64>(cellIndex(x, y)) * 12u, 12u);
             return std::bit_cast<float>(words[0]) + std::bit_cast<float>(words[1]) + std::bit_cast<float>(words[2]);
         };
-        const auto bridgeDC = [&](const float2 position) {
+        const auto tapWeight = [&](const int2 probe, const u32 receiver_material) {
+            if (receiver_material == 0xffffffffu) {
+                return 1.0f;
+            }
+            for (u32 dy = 0u; dy < 2u; ++dy) {
+                for (u32 dx = 0u; dx < 2u; ++dx) {
+                    const u32 cx = static_cast<u32>((std::clamp) (probe.x * 2 + static_cast<int>(dx), 0, 1023));
+                    const u32 cy = static_cast<u32>((std::clamp) (probe.y * 2 + static_cast<int>(dy), 0, 1023));
+                    const u32 material = map.m_words[cellIndex(cx, cy)] & 0xffffu;
+                    if (material != 0u && material != receiver_material) {
+                        return 0.0f;
+                    }
+                }
+            }
+            return 1.0f;
+        };
+        const auto bridgeDC = [&](const float2 position, const u32 receiver_material) {
             const float2 fine = position * 0.5f - 0.5f;
             const int2 base = int2(static_cast<int>(std::floor(fine.x)), static_cast<int>(std::floor(fine.y)));
             const float2 fraction = fine - float2(static_cast<float>(base.x), static_cast<float>(base.y));
@@ -2049,12 +2065,16 @@ namespace pP::tests::detail::WorldLightingCascade {
             float weight_sum = 0.0f;
             for (u32 tap = 0u; tap < 4u; ++tap) {
                 const int2 offset = int2(static_cast<int>(tap % 2u), static_cast<int>(tap / 2u));
-                const float weight = (offset.x == 0 ? 1.0f - fraction.x : fraction.x) *
-                                     (offset.y == 0 ? 1.0f - fraction.y : fraction.y);
+                float weight = (offset.x == 0 ? 1.0f - fraction.x : fraction.x) *
+                               (offset.y == 0 ? 1.0f - fraction.y : fraction.y);
                 if (weight <= 0.0f) {
                     continue;
                 }
                 const int2 index = int2(clamp(base.x + offset.x, 0, 511), clamp(base.y + offset.y, 0, 511));
+                weight *= tapWeight(index, receiver_material);
+                if (weight <= 0.0f) {
+                    continue;
+                }
                 const auto words = readWords(fixture, ch_field, static_cast<u64>(index.y * 512 + index.x) * 32u, 32u);
                 lighting::PackedCH packed{};
                 std::memcpy(&packed, words.data(), sizeof(packed));
@@ -2076,7 +2096,9 @@ namespace pP::tests::detail::WorldLightingCascade {
         std::array<float, kX1 - kX0 + 1u> bridge_profile{};
         for (u32 x = kX0; x <= kX1; ++x) {
             native_profile[x - kX0] = native(x, kY);
-            bridge_profile[x - kX0] = bridgeDC(float2(static_cast<float>(x) + 0.5f, static_cast<float>(kY) + 0.5f));
+            const u32 receiver_material = map.m_words[cellIndex(x, kY)] & 0xffffu;
+            bridge_profile[x - kX0] = bridgeDC(
+                float2(static_cast<float>(x) + 0.5f, static_cast<float>(kY) + 0.5f), receiver_material);
         }
 
         const auto edge = [](const std::array<float, kX1 - kX0 + 1u> &profile) {

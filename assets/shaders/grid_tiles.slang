@@ -805,9 +805,24 @@ uint resolvedCellIndex(float2 fine_position) {
     return uint(cell.y) * kResolvedEdge + uint(cell.x);
 }
 
+// A probe block that contains a cell of a different nonempty material is on
+// the far side of a wall for this receiver. Rejecting it keeps the 2x2 bridge
+// average from smearing a shadow across that wall.
+float fineTapWeight(int2 probe, uint receiver_material) {
+    if (receiver_material == 0xffffffffu) return 1.0;
+    for (uint dy = 0u; dy < 2u; ++dy) {
+        for (uint dx = 0u; dx < 2u; ++dx) {
+            const int2 cell = clamp(probe * 2 + int2(int(dx), int(dy)), int2(0), int2(int(kResolvedEdge) - 1));
+            const uint material = g_resolved_cells[cell.y * int(kResolvedEdge) + cell.x] & 0xffffu;
+            if (material != 0u && material != receiver_material) return 0.0;
+        }
+    }
+    return 1.0;
+}
+
 // Decode all nine coefficients at each bilinear tap, then interpolate them at
 // the continuous shading location before any directional evaluation.
-CH sampleFineCH(float2 world_cell_position) {
+CH sampleFineCH(float2 world_cell_position, uint receiver_material = 0xffffffffu) {
     float2 fine = world_cell_position * 0.5 - 0.5;
     int2 base = int2(floor(fine));
     float2 fraction = fine - float2(base);
@@ -824,6 +839,7 @@ CH sampleFineCH(float2 world_cell_position) {
         float3 q1 = float3(0.0);
         float3 q2 = float3(0.0);
         float3 q3 = float3(0.0);
+        float weight_sum = 0.0;
         for (uint tap = 0u; tap < 4u; ++tap) {
             int2 offset = int2(int(tap % 2u), int(tap / 2u));
             float weight =
@@ -831,12 +847,20 @@ CH sampleFineCH(float2 world_cell_position) {
                 (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
             if (weight <= 0.0) continue;
             int2 index = clamp(base + offset, int2(0), last);
+            weight *= fineTapWeight(index, receiver_material);
+            if (weight <= 0.0) continue;
             uint4 bins = g_fine_bins[index.y * int(kFineCHEdge) + index.x];
             q0 += unpackRGB9E5(bins.x) * weight;
             q1 += unpackRGB9E5(bins.y) * weight;
             q2 += unpackRGB9E5(bins.z) * weight;
             q3 += unpackRGB9E5(bins.w) * weight;
+            weight_sum += weight;
         }
+        if (weight_sum <= 0.0) return result;
+        q0 /= weight_sum;
+        q1 /= weight_sum;
+        q2 /= weight_sum;
+        q3 /= weight_sum;
         const float3 mean = (q0 + q1 + q2 + q3) * (0.15915494309189533577);
         const float3 cosine = (q0 - q2) * 0.56418958354775628694;
         const float3 sine = (q1 - q3) * 0.56418958354775628694;
@@ -846,6 +870,7 @@ CH sampleFineCH(float2 world_cell_position) {
         return result;
     }
 
+    float weight_sum = 0.0;
     for (uint tap = 0u; tap < 4u; ++tap) {
         int2 offset = int2(int(tap % 2u), int(tap / 2u));
         float weight =
@@ -854,12 +879,19 @@ CH sampleFineCH(float2 world_cell_position) {
         if (weight <= 0.0) continue;
 
         int2 index = clamp(base + offset, int2(0), last);
+        weight *= fineTapWeight(index, receiver_material);
+        if (weight <= 0.0) continue;
         CH decoded = unpackCH(g_fine_ch[index.y * int(kFineCHEdge) + index.x]);
         for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
             result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
         }
+        weight_sum += weight;
     }
 
+    if (weight_sum <= 0.0) return result;
+    for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
+        result.m_coefficients[coefficient] /= weight_sum;
+    }
     return result;
 }
 
@@ -1356,7 +1388,7 @@ float4 shadeGridReactive(
         if (active_optical) reactive_coverage = 1;
         return categoricalMaterialSurface(
             resolved_material, resolved, input.fine_position, gradient_x, gradient_y,
-            sampleFineCH(input.fine_position), g_textures, g_sampler, point_sample);
+            sampleFineCH(input.fine_position, resolved_material), g_textures, g_sampler, point_sample);
     }
 
     // ------------------------------------------------------------------

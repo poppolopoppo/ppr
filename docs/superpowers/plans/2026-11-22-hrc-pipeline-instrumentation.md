@@ -909,3 +909,29 @@ reconstruction artifact (2x2 averaging plus bilinear DC lookup), not a native
 transport artifact. The native field is the cleaner reference, which points to a
 native DC/detail correction or a higher-resolution publication rather than a
 different interpolation filter.
+
+## Round 22: material-aware reconstruction against the 512 field
+
+Native resolution is out of scope, so the reconstruction was fixed instead: a
+bilinear tap is rejected when its 2x2 probe block contains a cell of a
+different nonempty material (the receiver's side of a wall), and the remaining
+weights are renormalised. The same rule runs in the CH and bin paths; the
+categorical material call passes the receiver's resolved material.
+
+Same transect (x = 512..520, wall at 515):
+
+| | native | bilinear bridge | material-aware bridge |
+|---|---:|---:|---:|
+| edge width | 0 cells | 4 cells | **1 cell** |
+
+The bridge profile becomes 0.052, 0.051, 0.051, 0.017, 0 - a one-cell drop
+instead of a four-cell decay. The absolute lit-side level remains lower than
+the native scalar because the native field is a cone-integrated scalar while the
+bridge DC is an angular mean; that difference is a scale convention, not a
+filter defect.
+
+Cost: four resolved-cell reads per tap (16 per material sample) plus branches.
+The rule uses the material identity as the occupancy proxy; a receiver whose own
+material matches a wall, and material-transition edges, need their own test
+before this is accepted. The full-size tests do not exercise the material
+shader, so this needs a real-scene profile and visual check.
