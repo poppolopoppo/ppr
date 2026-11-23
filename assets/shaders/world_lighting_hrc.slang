@@ -35,15 +35,6 @@ struct HrcStage {
     // solve uses 0/1, an opposite pair uses base 0 or 1 with stride 2.
     uint quadrantBase;
     uint quadrantStride;
-    // One golden-ratio seed phase per four-quadrant cycle; zero disables it.
-    uint jitterSequence;
-    // Bridge history weight; 1 disables the blend (first accepted field).
-    float historyWeight;
-    // Bitmask of quadrants solved by this attempt (0xF when seeding).
-    uint quadrantMask;
-    uint reserved0;
-    uint reserved1;
-    uint reserved2;
 };
 
 ConstantBuffer<HrcStage> g_hrc_stage;
@@ -60,8 +51,6 @@ struct HrcScalarRGB {
 RWStructuredBuffer<HrcScalarRGB> g_hrc_accumulator;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_result;
 StructuredBuffer<HrcScalarRGB> g_hrc_quadrants;
-RWStructuredBuffer<float4> g_hrc_bins;
-RWStructuredBuffer<PackedCH> g_hrc_display;
 RWStructuredBuffer<PackedCH> g_hrc_ch_out;
 RWStructuredBuffer<uint> g_hrc_source;
 // Cone widths for 2, 4, ... directions, concatenated in that order.
@@ -147,17 +136,6 @@ HrcOptics hrcOptics(int2 cell, bool withSource) {
         value.opaque = true;
     }
     return value;
-}
-
-
-// Bounded subcell offset for the traced seed position. One sequence number is
-// shared by all four quadrants of a cycle so the bridge's opposing-sector
-// differences see the same sample geometry.
-float2 hrcJitterOffset(uint sequence) {
-    if (sequence == 0u) return float2(0.0);
-    const float a = frac(float(sequence) * 0.6180339887498949);
-    const float b = frac(float(sequence) * 0.3819660112501051);
-    return (float2(a, b) - 0.5) * 0.5;
 }
 
 int2 hrcWorld(int2 cell, uint quadrant) {
@@ -380,10 +358,7 @@ TaggedRay hrcPair(uint previous, int2 p, uint parity, uint first, int offset, ui
 // smaller) register footprint instead of inheriting the tracer's.
 TaggedRay hrcTraceInterval(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
     const int lateral = int(direction) - int(hrcDirections(level) / 2u);
-    const float2 jitter = hrcJitterOffset(g_hrc_stage.jitterSequence);
-    return hrcSegment(
-        hrcPoint(level, p, parity) + jitter, hrcPoint(level, p + int2(1, lateral), parity) + jitter, index,
-        quadrant);
+    return hrcSegment(hrcPoint(level, p, parity), hrcPoint(level, p + int2(1, lateral), parity), index, quadrant);
 }
 
 TaggedRay hrcUpsampleInterval(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
@@ -433,13 +408,11 @@ float3 hrcDraw(int2 cell, uint index, uint quadrant) {
     // Keep parity rows separate. A negative row is exterior, not the last
     // row in the previous parity's allocation.
     const int2 parent = int2(x / 2, (cell.y - int(parity) - (x & 1)) / 2);
-    const float2 jitter = hrcJitterOffset(g_hrc_stage.jitterSequence);
-    const float2 start =
-        hrcPoint(0u, parent, parity) + (even ? float2(-0.98, 0.0) : float2(0.02, 1.0)) + jitter;
+    const float2 start = hrcPoint(0u, parent, parity) + (even ? float2(-0.98, 0.0) : float2(0.02, 1.0));
     float3 sum = float3(0.0);
     for (uint side = 0u; side < 2u; ++side) {
         const int2 far = parent + int2(1, side == 0u ? (even ? -1 : 0) : 1);
-        const TaggedRay near = hrcSegment(start, hrcPoint(0u, far, parity) + jitter, index, quadrant);
+        const TaggedRay near = hrcSegment(start, hrcPoint(0u, far, parity), index, quadrant);
         const float3 merged = near.l * hrcCone(2u, side) + near.t * hrcLoadR(0u, far, parity, side, quadrant);
         sum += even ? 0.5 * (hrcLoadR(0u, parent, parity, side, quadrant) + merged) : merged;
     }
@@ -533,43 +506,7 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     field.m_coefficients[0] = mean * kInvY0;
     field.m_coefficients[1] = cosine;
     field.m_coefficients[2] = sine;
-    // Raw accepted field: the face-feedback path reads this, never the
-    // presentation history.
     g_hrc_ch_out[probe.x + probe.y * probe_edge] = packCH(field);
-
-    // Presentation history. Each quadrant bin is smoothed only on the attempt
-    // that solves it; held bins keep their value, so a held sector is never
-    // counted as new evidence. The display CH is rebuilt from the smoothed
-    // bins every attempt.
-    const uint bin = probe.x + probe.y * probe_edge;
-    const uint bins = probe_edge * probe_edge;
-    const uint mask = g_hrc_stage.quadrantMask;
-    const float weight = saturate(g_hrc_stage.historyWeight);
-    float3 smoothed[4];
-    for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
-        const uint address = quadrant * bins + bin;
-        float4 prior = g_hrc_bins[address];
-        float4 next = prior;
-        if ((mask & (1u << quadrant)) != 0u) {
-            const float3 current = quadrant_fluence[quadrant];
-            next = (weight >= 1.0) ? float4(current, 1.0) : float4(lerp(prior.rgb, current, weight), 1.0);
-        }
-        g_hrc_bins[address] = next;
-        smoothed[quadrant] = next.rgb;
-    }
-
-    const float3 display_total = smoothed[0] + smoothed[1] + smoothed[2] + smoothed[3];
-    const float3 display_mean = display_total * (1.0 / 6.28318530717958647692);
-    const float3 display_cosine = (smoothed[0] - smoothed[2]) * kInvSqrtPi;
-    const float3 display_sine = (smoothed[1] - smoothed[3]) * kInvSqrtPi;
-    CH display;
-    for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
-        display.m_coefficients[coefficient] = float3(0.0);
-    }
-    display.m_coefficients[0] = display_mean * kInvY0;
-    display.m_coefficients[1] = display_cosine;
-    display.m_coefficients[2] = display_sine;
-    g_hrc_display[bin] = packCH(display);
 }
 
 // ------------------------------------------------------------------

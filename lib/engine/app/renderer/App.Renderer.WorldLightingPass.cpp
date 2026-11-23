@@ -709,7 +709,6 @@ namespace pP {
             if (attempt.m_world_generation != m_resources->m_hrc_accepted_world) {
                 m_resources->m_hrc_quadrant = 0u;
                 m_resources->m_hrc_quadrant_cold = 1u;
-                m_resources->m_hrc_history_first = true;
             }
             if (m_resources->m_hrc_quadrant_cold > 0u) {
                 --m_resources->m_hrc_quadrant_cold;
@@ -717,7 +716,6 @@ namespace pP {
                 m_resources->m_hrc_quadrant = (m_resources->m_hrc_quadrant + 1u) & 3u;
             }
 
-            m_resources->m_hrc_history_first = false;
             m_resources->m_hrc_read ^= 1u;
             m_resources->m_hrc_accepted_world = attempt.m_world_generation;
         }
@@ -912,7 +910,7 @@ namespace pP {
     // ------------------------------------------------------------------
 
     std::error_code WorldLightingPass::bind(rhi::ShaderCursor &cursor) const {
-        auto *const field = consumerFineCH_();
+        auto *const field = publishedFineCH_();
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, m_resources and m_resources->m_resolved and field != nullptr
                                ? std::error_code{}
@@ -956,7 +954,7 @@ namespace pP {
             WorldLighting,
             currentFineCHAvailable() ? std::error_code{} : std::make_error_code(std::errc::not_connected));
 
-        auto *const field = consumerFineCH_();
+        auto *const field = publishedFineCH_();
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
         return {};
@@ -1314,15 +1312,6 @@ namespace pP {
 
     rhi::IBuffer *WorldLightingPass::publishedFineCH_() const noexcept {
         return m_resources and m_resources->m_armed ? candidateFineCH_() : acceptedFineCH_();
-    }
-
-    rhi::IBuffer *WorldLightingPass::consumerFineCH_() const noexcept {
-        if (m_resources and
-            m_resources->m_transport == EWorldLightingTransport::scalar_hrc_pilot and
-            m_resources->m_hrc_display) {
-            return m_resources->m_hrc_display.get();
-        }
-        return publishedFineCH_();
     }
 
     u64 WorldLightingPass::acceptedFrameForTest() const noexcept {
