@@ -1994,6 +1994,85 @@ namespace pP::tests::detail::WorldLightingCascade {
     // Freeze an oblique-adjacent shadow on a receiver line and compare the
     // native field against the bridge DC reconstructed bilinearly, which is what
     // the material samples. Reports contour position and 10-90% edge width.
+    // 1A: move an emitter around a fixed receiver and capture the four bins,
+    // eight sectors and the stored CH at each bearing. The three bridge arms
+    // are offline fits of the same captured probe data.
+    PPR_UNIT_TEST (hrc_bridge_arm_sweep) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        const auto visuals = makePalette();
+        const auto sources = makeSourcePalette();
+        ThermalTable thermal;
+        thermal.load(fixture);
+
+        constexpr u32 kReceiverX = 512u;
+        constexpr u32 kReceiverY = 512u;
+        constexpr float kRadius = 32.0f;
+
+        for (u32 bearing = 5u; bearing <= 85u; bearing += 5u) {
+            const double radians = static_cast<double>(bearing) * 3.14159265358979323846 / 180.0;
+            const double offset_x = std::cos(radians) * static_cast<double>(kRadius);
+            const double offset_y = std::sin(radians) * static_cast<double>(kRadius);
+            const i32 emitter_x = static_cast<i32>(static_cast<double>(kReceiverX) + offset_x);
+            const i32 emitter_y = static_cast<i32>(static_cast<double>(kReceiverY) + offset_y);
+            PPR_TEST_ASSERT(emitter_x >= 0 and emitter_y >= 0);
+
+            CategoricalMap map;
+            map.occupy(static_cast<u32>(emitter_x), static_cast<u32>(emitter_y), kEmissive);
+            CascadeInputs inputs{visuals, map, sources, thermal};
+            inputs.upload(fixture);
+
+            WorldLightingPass pass;
+            PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not pass.shutdown());
+            };
+
+            pass.setAcceptedFrameForTest(0u);
+            WorldLightingFrame frame{};
+            frame.m_transport = EWorldLightingTransport::scalar_hrc_pilot;
+            frame.m_sky_hour = -1;
+            auto encoder = makeEncoder(fixture);
+            PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+            PPR_TEST_ASSERT(not pass.prepare(context, inputs.inputs(), frame));
+            PPR_TEST_ASSERT(not pass.finalize(context));
+            submit(fixture, *encoder);
+            pass.notifySubmitted(1u);
+            PPR_TEST_ASSERT(not pass.collectCompleted(1u));
+
+            const auto bins = readWords(fixture, pass.hrcBinsForTest(), u64(256u * 512u + 256u) * 16u, 16u);
+            const auto octants = readWords(fixture, pass.hrcOctantBinsForTest(), u64(256u * 512u + 256u) * 32u, 32u);
+            const auto ch_words = readWords(fixture, pass.fineCHForTest(), u64(256u * 512u + 256u) * 32u, 32u);
+            lighting::PackedCH packed{};
+            std::memcpy(&packed, ch_words.data(), sizeof(packed));
+            const lighting::CH ch = lighting::unpackCH(packed);
+            const std::array<float3, 4u> sectors{
+                lighting::unpackRGB9E5(bins[0]), lighting::unpackRGB9E5(bins[1]), lighting::unpackRGB9E5(bins[2]),
+                lighting::unpackRGB9E5(bins[3])};
+            const std::array<float3, 8u> octant{
+                lighting::unpackRGB9E5(octants[0]), lighting::unpackRGB9E5(octants[1]),
+                lighting::unpackRGB9E5(octants[2]), lighting::unpackRGB9E5(octants[3]),
+                lighting::unpackRGB9E5(octants[4]), lighting::unpackRGB9E5(octants[5]),
+                lighting::unpackRGB9E5(octants[6]), lighting::unpackRGB9E5(octants[7])};
+
+            std::println(
+                "HRC_ARM_SWEEP bearing={} emitter=({},{}) q=({},{});({},{});({},{});({},{}) "
+                "oct={};{};{};{};{};{};{};{} ch=({},{});({},{});({},{})",
+                bearing, emitter_x, emitter_y, sectors[0].x, sectors[0].y, sectors[1].x, sectors[1].y, sectors[2].x,
+                sectors[2].y, sectors[3].x, sectors[3].y, octant[0].x, octant[0].y, octant[1].x, octant[1].y,
+                octant[2].x, octant[2].y, octant[3].x, octant[3].y, octant[4].x, octant[4].y, octant[5].x, octant[5].y,
+                octant[6].x, octant[6].y, octant[7].x, octant[7].y, ch.m_coefficients[0].x, ch.m_coefficients[0].y,
+                ch.m_coefficients[1].x, ch.m_coefficients[1].y, ch.m_coefficients[2].x, ch.m_coefficients[2].y);
+            std::println(
+                "HRC_ARM_RAW bearing={} words={:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x}", bearing,
+                ch_words[0], ch_words[1], ch_words[2], ch_words[3], ch_words[4], ch_words[5], ch_words[6], ch_words[7]);
+        }
+    };
+
     PPR_UNIT_TEST (hrc_shadow_edge_transect) {
         Fixture fixture;
         PPR_DEFER {
@@ -2596,6 +2675,7 @@ namespace pP::tests {
                 detail::WorldLightingCascade::scalar_pilot_full_size_accepts_and_publishes,
                 detail::WorldLightingCascade::hrc_probe_representation_capture,
                 detail::WorldLightingCascade::hrc_shadow_edge_transect,
+                detail::WorldLightingCascade::hrc_bridge_arm_sweep,
                 detail::WorldLightingCascade::scalar_pilot_full_size_timing_probe,
                 detail::WorldLightingCascade::intrinsic_source_is_independent_of_the_accepted_field,
                 detail::WorldLightingCascade::cascade_lower_levels_merge_four_parent_sectors_with_spatial_weights,
