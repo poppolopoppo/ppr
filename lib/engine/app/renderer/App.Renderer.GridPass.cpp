@@ -4029,7 +4029,6 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, bindSurfaceBuffers_(context.m_device, cursor, true, availability, &pipeline));
         frame.m_has_resolved_cells = availability;
-        frame.m_lighting_bins = m_world.m_lighting and m_world.m_lighting->usesFineBins() ? 1u : 0u;
         fillOpticalFrame_(frame);
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, pipeline.m_slot_frame_cursors[m_tile_ring_cursor].setData(&frame, sizeof(frame)));
@@ -4090,7 +4089,6 @@ namespace pP {
         frame.m_camera_forward_z = m_camera_view.m_forward.z;
         frame.m_camera_ortho = m_camera_view.m_camera_mode == ECameraProjection::orthographic ? 1u : 0u;
         frame.m_has_resolved_cells = availability;
-        frame.m_lighting_bins = m_world.m_lighting and m_world.m_lighting->usesFineBins() ? 1u : 0u;
         fillOpticalFrame_(frame);
 
         PPR_RETURN_ERROR_ON_FAIL(GridPass, frame_cursor.setData(&frame, sizeof(GridFrame)));

@@ -32,12 +32,11 @@ namespace pP {
             kHrcEntryDraw = 5u,
             kHrcEntryAccumulate = 6u,
             kHrcEntryFilter = 7u,
-            kHrcEntryOctants = 8u,
         };
 
         inline constexpr std::array<const char *, WorldLightingPass::kHrcEntryCount> kHrcEntryNames{
             "hrcSource", "hrcTrace", "hrcUpsweep", "hrcSky", "hrcDown", "hrcDrawCells", "hrcAccumulate",
-            "hrcFilterCells", "hrcOctantBins"};
+            "hrcFilterCells"};
 
 
         // ------------------------------------------------------------------
@@ -116,8 +115,6 @@ namespace pP {
             // uses 0/1; an opposite pair uses base 0 or 1 with stride 2.
             u32 m_quadrant_base{};
             u32 m_quadrant_stride{1u};
-            u32 m_capture_octants{};
-            u32 m_bridge_arm{};
         };
 
         static_assert(sizeof(HrcStageFrame) == 64u and alignof(HrcStageFrame) == 16u);
@@ -127,9 +124,7 @@ namespace pP {
             PPR_OFFSETOF(HrcStageFrame, m_uniform_sky) == 40u and
             PPR_OFFSETOF(HrcStageFrame, m_batch_interval_stride) == 44u and
             PPR_OFFSETOF(HrcStageFrame, m_quadrant_base) == 48u and
-            PPR_OFFSETOF(HrcStageFrame, m_quadrant_stride) == 52u and
-            PPR_OFFSETOF(HrcStageFrame, m_capture_octants) == 56u and
-            PPR_OFFSETOF(HrcStageFrame, m_bridge_arm) == 60u);
+            PPR_OFFSETOF(HrcStageFrame, m_quadrant_stride) == 52u);
 
         constexpr u32 kHrcTop = WorldLightingPass::kHrcTop;
         constexpr u32 kHrcIntervalStride = 12u;
@@ -567,35 +562,7 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldLighting, transportStorageBuffer(
                                    device, octant_bytes, kHrcScalarStride, zero_octants.data(), resources.m_hrc_octants,
-                                   "HRC diagnostic octants"));
-            const u64 probe_octant_bytes = u64(WorldLightingPass::kFineCHEdge) * WorldLightingPass::kFineCHEdge * 32u;
-            const std::vector<u8> zero_probe(static_cast<std::size_t>(probe_octant_bytes), 0u);
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, transportStorageBuffer(
-                                   device, probe_octant_bytes, 32u, zero_probe.data(), resources.m_hrc_probe_octants,
-                                   "HRC octant bins"));
-
-            const u64 l6_records = u64((WorldLightingPass::kWorldEdge / 2u) >> 6u) *
-                                   WorldLightingPass::kWorldEdge *
-                                   128u;
-            const u64 l6_bytes = 4u * l6_records * 8u;
-            const std::vector<u8> zero_l6(static_cast<std::size_t>(l6_bytes), 0u);
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting,
-                transportStorageBuffer(
-                    device, l6_bytes, 8u, zero_l6.data(), resources.m_hrc_l6, "HRC diagnostic level-6 radiance"));
-        }
-
-        if (not resources.m_hrc_bins[0u]) {
-            const u64 bin_stride = 4u * sizeof(u32);
-            const u64 bin_bytes = u64(WorldLightingPass::kFineCHEdge) * WorldLightingPass::kFineCHEdge * bin_stride;
-            const std::vector<u8> zero_bins(static_cast<std::size_t>(bin_bytes), 0u);
-            for (u32 field = 0u; field < 2u; ++field) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, transportStorageBuffer(
-                                       device, bin_bytes, static_cast<u32>(bin_stride), zero_bins.data(),
-                                       resources.m_hrc_bins[field], "HRC four-bin field"));
-            }
+                                   "HRC draw sectors"));
         }
 
         if (not resources.m_hrc_cones) {
@@ -672,7 +639,6 @@ namespace pP {
         for (auto &root: roots) {
             rhi::IShaderObject *const object = root.get();
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_fine_ch", prior_ch));
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_fine_bins", acceptedHrcBins_()));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_intervals", resources.m_hrc_intervals));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_accumulator", resources.m_hrc_draw));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_result", candidate));
@@ -687,8 +653,6 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_cell_fill", resources.m_scratch[2u]));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_best_row", resources.m_scratch[1u]));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_octants", resources.m_hrc_octants));
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_octant_bins", resources.m_hrc_probe_octants));
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_l6_out", resources.m_hrc_l6));
         }
 
         u32 write = 0u;
@@ -762,9 +726,7 @@ namespace pP {
             .m_scene = 0u,
             .m_cell_size_m = frame.m_cell_size_m,
             .m_quadrant_base = full_solve ? 0u : resources.m_hrc_quadrant,
-            .m_quadrant_stride = 1u,
-            .m_capture_octants = 1u,
-            .m_bridge_arm = frame.m_bridge_arm};
+            .m_quadrant_stride = 1u};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false, kHrcTimingSource));
         // The source stage only hands its writes to later readers through the
@@ -813,10 +775,6 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, dispatch(kHrcEntryDraw, stage, kCellCount, directional_planes, true, kHrcTimingDraw));
 
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, dispatch(
-                               kHrcEntryOctants, stage, WorldLightingPass::kFineCHEdge * WorldLightingPass::kFineCHEdge,
-                               1u, false, kHrcTimingOctants));
 
         stage.m_stage = EHrcStage::batch_reduce;
         PPR_RETURN_ERROR_ON_FAIL(
@@ -842,10 +800,8 @@ namespace pP {
                 rhi::ShaderCursor{bridge_root}[name].setBinding(rhi::Binding(buffer, transportRange(buffer))));
         };
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_result", candidate));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_quadrants", resources.m_hrc_draw));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_bridge_octants", resources.m_hrc_octants));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_ch_out", bridge_field));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_bins_out", candidateHrcBins_()));
         rhi::ShaderCursor bridge_constants{};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, rhi::ShaderCursor{bridge_root}["g_hrc_stage"].getDereferenced(bridge_constants));

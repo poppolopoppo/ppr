@@ -47,10 +47,6 @@ export namespace pP {
         // Native-cell physical size in metres. HRC media use it to convert
         // authored sigma-per-metre into inverse native-cell extinction.
         float m_cell_size_m{1.0f};
-        // Scalar bridge arm: 0 = four-quadrant DC + first harmonic, 1 = eight
-        // sector CH4 projection. Production ships arm 1; arm 0 remains the
-        // selectable control for the rendered/timed comparison.
-        u32 m_bridge_arm{1u};
     };
 
     // ------------------------------------------------------------------
@@ -162,7 +158,7 @@ export namespace pP {
         static constexpr u32 kFineDispatchThreads{8u};
         // One pipeline per scalar-HRC stage. Sharing one entry point forced every
         // dispatch to reserve the tracer's registers.
-        static constexpr u32 kHrcEntryCount{9u};
+        static constexpr u32 kHrcEntryCount{8u};
         // Scalar-HRC pyramid top level. Levels 0..kHrcTop exist; the trace runs
         // on 0-1, the upsweep on 2..kHrcTop and the down-sweep on kHrcTop-1..0.
         static constexpr u32 kHrcTop{9u};
@@ -178,8 +174,7 @@ export namespace pP {
         static constexpr u32 kHrcTimingAccumulate{kHrcTimingDraw + 1u};
         static constexpr u32 kHrcTimingFilter{kHrcTimingAccumulate + 1u};
         static constexpr u32 kHrcTimingBridge{kHrcTimingFilter + 1u};
-        static constexpr u32 kHrcTimingOctants{kHrcTimingBridge + 1u};
-        static constexpr u32 kHrcTimingPairCount{kHrcTimingOctants + 1u};
+        static constexpr u32 kHrcTimingPairCount{kHrcTimingBridge + 1u};
 
         // Retained inspection: one fullscreen diagnostic draw in the C stage.
         // The cascade selection is an atlas level, never an active count.
@@ -409,13 +404,6 @@ export namespace pP {
         };
 
         [[nodiscard]] ScalarSample scalarForTest() const noexcept;
-        // Published four-bin HRC field, for the representation capture.
-        [[nodiscard]] rhi::IBuffer *hrcBinsForTest() const noexcept;
-        [[nodiscard]] rhi::IBuffer *hrcOctantBinsForTest() const noexcept;
-        [[nodiscard]] rhi::IBuffer *hrcL6RadianceForTest() const noexcept;
-        // True when the published fine field is the four-bin HRC representation
-        // rather than the RC circular-harmonic field.
-        [[nodiscard]] bool usesFineBins() const noexcept;
         [[nodiscard]] std::optional<HrcGpuTiming> lastHrcGpuTiming() const noexcept;
 
     private:
@@ -490,15 +478,9 @@ export namespace pP {
             // Transport and EMA read the accepted field, while Fine writes the
             // other field. The roles rotate only on accepted submission.
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_fine_ch{};
-            // Four RGB9E5 sector bins per fine probe, published alongside the CH
-            // record while the bin path is validated. Index follows m_fine_read.
-            std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_hrc_bins{};
-            // Diagnostic capture: eight native sector planes (four quadrants x
-            // two draw cones) and their per-probe RGB9E5 publication.
+            // Eight native draw sectors (two per quadrant) that feed the CH4
+            // bridge. Written by the draw, read by the bridge.
             rhi::ComPtr<rhi::IBuffer> m_hrc_octants{};
-            rhi::ComPtr<rhi::IBuffer> m_hrc_probe_octants{};
-            // Diagnostic capture: level-6 directional radiance per quadrant.
-            rhi::ComPtr<rhi::IBuffer> m_hrc_l6{};
             // The scalar candidate never aliases the last accepted output.
             std::array<ProjectionProgram, kHrcEntryCount> m_hrc_programs{};
             // Time slicing: an accepted attempt solves one quadrant, rotating

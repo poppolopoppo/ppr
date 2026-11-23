@@ -836,7 +836,7 @@ namespace pP {
         timing.m_stages[7] = timing.m_pairs[kHrcTimingFilter];
         // The diagnostic octant publication is charged to the bridge group so
         // the grouped sum still equals the pass total.
-        timing.m_stages[8] = timing.m_pairs[kHrcTimingBridge] + timing.m_pairs[kHrcTimingOctants];
+        timing.m_stages[8] = timing.m_pairs[kHrcTimingBridge];
         m_last_hrc_timing = timing;
     }
 
@@ -929,13 +929,6 @@ namespace pP {
                                rhi::Binding(resources.m_resolved, projectionRange(resources.m_resolved))));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
-        if (auto *const bins = publishedHrcBins_(); bins != nullptr) {
-            const rhi::ShaderCursor bins_cursor = cursor["g_fine_bins"];
-            if (bins_cursor.isValid()) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, bins_cursor.setBinding(rhi::Binding(bins, projectionRange(bins))));
-            }
-        }
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting,
             cursor["g_source_materials"].setBinding(
@@ -966,13 +959,6 @@ namespace pP {
         auto *const field = publishedFineCH_();
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
-        if (auto *const bins = publishedHrcBins_(); bins != nullptr) {
-            const rhi::ShaderCursor bins_cursor = cursor["g_fine_bins"];
-            if (bins_cursor.isValid()) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, bins_cursor.setBinding(rhi::Binding(bins, projectionRange(bins))));
-            }
-        }
         return {};
     }
 
@@ -1309,40 +1295,12 @@ namespace pP {
         return m_resources ? m_resources->m_fine_ch[m_resources->m_fine_read ^ 1u].get() : nullptr;
     }
 
-    rhi::IBuffer *WorldLightingPass::acceptedHrcBins_() const noexcept {
-        return m_resources ? m_resources->m_hrc_bins[m_resources->m_fine_read].get() : nullptr;
-    }
-
-    rhi::IBuffer *WorldLightingPass::candidateHrcBins_() const noexcept {
-        return m_resources ? m_resources->m_hrc_bins[m_resources->m_fine_read ^ 1u].get() : nullptr;
-    }
-
-    rhi::IBuffer *WorldLightingPass::publishedHrcBins_() const noexcept {
-        return m_resources and m_resources->m_armed ? candidateHrcBins_() : acceptedHrcBins_();
-    }
-
-    bool WorldLightingPass::usesFineBins() const noexcept {
-        return m_resources and m_resources->m_transport == EWorldLightingTransport::scalar_hrc_pilot;
-    }
-
     std::optional<WorldLightingPass::HrcGpuTiming> WorldLightingPass::lastHrcGpuTiming() const noexcept {
         return m_last_hrc_timing;
     }
 
-    rhi::IBuffer *WorldLightingPass::hrcBinsForTest() const noexcept {
-        if (not m_resources or m_resources->m_transport != EWorldLightingTransport::scalar_hrc_pilot) {
-            return nullptr;
-        }
-        return publishedHrcBins_();
-    }
 
-    rhi::IBuffer *WorldLightingPass::hrcOctantBinsForTest() const noexcept {
-        return m_resources ? m_resources->m_hrc_probe_octants.get() : nullptr;
-    }
 
-    rhi::IBuffer *WorldLightingPass::hrcL6RadianceForTest() const noexcept {
-        return m_resources ? m_resources->m_hrc_l6.get() : nullptr;
-    }
 
     WorldLightingPass::ScalarSample WorldLightingPass::scalarForTest() const noexcept {
         if (not m_resources or

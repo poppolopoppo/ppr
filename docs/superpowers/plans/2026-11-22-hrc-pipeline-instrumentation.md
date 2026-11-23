@@ -935,3 +935,24 @@ The rule uses the material identity as the occupancy proxy; a receiver whose own
 material matches a wall, and material-transition edges, need their own test
 before this is accepted. The full-size tests do not exercise the material
 shader, so this needs a real-scene profile and visual check.
+
+## Round 23: arm 1 shipped, experiment paths deleted
+
+The paired profile decided it: arm 1 (eight draw sectors to order-4 CH) stays.
+Frame p50 +0.105 ms mean over six order-balanced pairs (SD 0.50, inside the A/A
+and scene drift), GPU busy +0.19 ms/frame, and a repeatable DRAM-read increase
+of +2.23 points average / +14.2 points p95 (about +100 MB/frame of uncached
+sector reads). The work is view-independent because the bridge walks the whole
+probe grid; only a DRAM-saturated scene could cost more.
+
+Deleted with this decision: the four-quadrant bridge arm and its selector, the
+four RGB9E5 bin publication and every consumer branch, the octant-bins
+diagnostic entry and field, the level-6 capture buffer and writes, the
+representation/sweep capture tests and their accessors, the lighting-bins frame
+flag, and the four-bin test expectations.
+
+Kept: the eight draw-sector planes (now production: the draw writes them, the
+bridge reads them), the packed CH accepted/candidate pair, the trusted interval
+paths, the single-quadrant schedule, stage timestamps and the timing probe, the
+occupancy-aware reconstruction (still unprofiled, pending its own decision), and
+RC with its cascade/fine/CH responsibilities and tests.

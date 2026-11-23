@@ -749,13 +749,6 @@ export namespace pP {
             // prepare constants. Bit 1 is never set without bit 0 and never while
             // the zero fallback is bound.
             u32 m_has_resolved_cells{};
-            // 1 when the bound fine field is four RGB9E5 sector bins rather than
-            // a PackedCH field. The material and background readers branch on
-            // it; RC keeps the CH path.
-            u32 m_lighting_bins{};
-            u32 m_reserved0{};
-            u32 m_reserved1{};
-            u32 m_reserved2{};
         };
 
         // Shared two-bit availability word, mirrored by the shader's
@@ -764,7 +757,7 @@ export namespace pP {
         static constexpr u32 kFrameHasResolvedCells{1u};
         static constexpr u32 kFrameHasParticleOwnership{2u};
 
-        static_assert(sizeof(GridFrame) == 352u);
+        static_assert(sizeof(GridFrame) == 336u);
         static_assert(alignof(GridFrame) == 16u);
         // Mango matrices have non-trivial copy/destruction; their established
         // row-major wire representation is pinned by these size/offset checks.

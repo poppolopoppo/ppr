@@ -7,7 +7,6 @@
 // Prior accepted fine field for one diffuse feedback iteration. The includer
 // must declare the resource before world_lighting_ch.slang.
 StructuredBuffer<PackedCH> g_fine_ch;
-StructuredBuffer<uint4> g_hrc_fine_bins;
 #include "world_lighting_ch.slang"
 
 static const uint kHrcTrace = 0u;
@@ -36,10 +35,6 @@ struct HrcStage {
     // solve uses 0/1, an opposite pair uses base 0 or 1 with stride 2.
     uint quadrantBase;
     uint quadrantStride;
-    // Nonzero enables the eight-sector diagnostic publication.
-    uint captureOctants;
-    // 0 = four-quadrant DC + first harmonic; 1 = eight-sector CH4 projection.
-    uint bridgeArm;
 };
 
 ConstantBuffer<HrcStage> g_hrc_stage;
@@ -56,13 +51,9 @@ struct HrcScalarRGB {
 RWStructuredBuffer<HrcScalarRGB> g_hrc_accumulator;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_result;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_octants;
-RWStructuredBuffer<uint4> g_hrc_octant_bins;
-RWStructuredBuffer<uint2> g_hrc_l6_out;
-StructuredBuffer<HrcScalarRGB> g_hrc_quadrants;
 // Read-side view of the eight draw sectors for the arm-1 bridge.
 StructuredBuffer<HrcScalarRGB> g_hrc_bridge_octants;
 RWStructuredBuffer<PackedCH> g_hrc_ch_out;
-RWStructuredBuffer<uint4> g_hrc_bins_out;
 RWStructuredBuffer<uint> g_hrc_source;
 // Cone widths for 2, 4, ... directions, concatenated in that order.
 StructuredBuffer<float> g_hrc_cones;
@@ -217,10 +208,9 @@ float3 priorFaceIrradiance(int2 cell, float2 normal) {
     const float2 fine = (float2(cell) + 0.5) * 0.5 - 0.5;
     const int2 base = int2(floor(fine));
     const float2 fraction = fine - float2(base);
-    float3 q0 = float3(0.0);
-    float3 q1 = float3(0.0);
-    float3 q2 = float3(0.0);
-    float3 q3 = float3(0.0);
+    float3 c0 = float3(0.0);
+    float3 c1 = float3(0.0);
+    float3 c2 = float3(0.0);
     float total = 0.0;
     for (uint tap = 0u; tap < 4u; ++tap) {
         const int2 offset = int2(int(tap % 2u), int(tap / 2u));
@@ -229,22 +219,19 @@ float3 priorFaceIrradiance(int2 cell, float2 normal) {
             (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
         if (weight <= 0.0) continue;
         const int2 index = clamp(base + offset, int2(0), int2(fine_edge - 1));
-        const uint4 bins = g_hrc_fine_bins[index.y * fine_edge + index.x];
-        q0 += unpackRGB9E5(bins.x) * weight;
-        q1 += unpackRGB9E5(bins.y) * weight;
-        q2 += unpackRGB9E5(bins.z) * weight;
-        q3 += unpackRGB9E5(bins.w) * weight;
+        const CH field = unpackCH(g_fine_ch[index.y * fine_edge + index.x]);
+        c0 += field.m_coefficients[0] * weight;
+        c1 += field.m_coefficients[1] * weight;
+        c2 += field.m_coefficients[2] * weight;
         total += weight;
     }
     if (total <= 0.0) return float3(0.0);
 
-    q0 /= total;
-    q1 /= total;
-    q2 /= total;
-    q3 /= total;
-    const float3 mean = (q0 + q1 + q2 + q3) * (1.0 / 6.28318530717958647692);
-    const float3 first = normal.x != 0.0 ? (q0 - q2) * 0.56418958354775628694 * normal.x
-                                         : (q1 - q3) * 0.56418958354775628694 * normal.y;
+    c0 /= total;
+    c1 /= total;
+    c2 /= total;
+    const float3 mean = c0 * 0.39894228040143267794;
+    const float3 first = normal.x != 0.0 ? c1 * normal.x : c2 * normal.y;
     return max(float3(0.0), mean + first * (0.78539816339744830962 * 0.56418958354775628694));
 }
 
@@ -482,12 +469,13 @@ float3 hrcFilter(int2 cell, uint index) {
 }
 
 // ------------------------------------------------------------------
-// scalar-to-fine-CH bridge
+// eight-sector to fine-CH bridge
 // ------------------------------------------------------------------
-// The scalar pilot resolves native-cell radiance. Existing visible material
-// and background readers consume the packed 512-square order-4 CH field. Write
-// an isotropic DC record per 2-cell probe: the normal-dependent AC terms are
-// zero until Phase 2 produces a directional resolve.
+// The draw keeps its two cone contributions per quadrant as eight 45-degree
+// sectors. This projects them into the packed 512-square order-4 CH field with
+// a fixed matrix: sector centres are -22.5 + 45*s, the width is pi/4, and the
+// fourth-order cosine is identically zero for this alignment. The DC sum
+// matches the four-quadrant total.
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
@@ -496,110 +484,64 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     if (probe.x >= probe_edge || probe.y >= probe_edge) return;
 
     const uint2 base = probe * 2u;
-    // The probe averages its 2x2 native block. Blocking a mixed block here would
-    // over-darken one-cell features, which is worse in gameplay than the thin
-    // wall leak it removes, so the averaged record stays until a per-cell probe
-    // lattice exists.
-    float3 quadrant_fluence[4];
-    for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
-        quadrant_fluence[quadrant] = float3(0.0);
+    float3 octant_mean[8];
+    for (uint sector = 0u; sector < 8u; ++sector) {
+        octant_mean[sector] = float3(0.0);
     }
     for (uint dy = 0u; dy < 2u; ++dy) {
         for (uint dx = 0u; dx < 2u; ++dx) {
             const uint2 cell = min(base + uint2(dx, dy), uint2(edge - 1u, edge - 1u));
             const uint cell_index = cell.x + cell.y * edge;
-            for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
-                const HrcScalarRGB value = g_hrc_quadrants[(quadrant + 1u) * edge * edge + cell_index];
-                quadrant_fluence[quadrant] += float3(value.r, value.g, value.b);
+            for (uint sector = 0u; sector < 8u; ++sector) {
+                const HrcScalarRGB value = g_hrc_bridge_octants[sector * edge * edge + cell_index];
+                octant_mean[sector] += float3(value.r, value.g, value.b);
             }
         }
     }
-    for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
-        quadrant_fluence[quadrant] *= 0.25;
-    }
 
-    // The scalar resolve accumulates angular fluence over four quadrants. The
-    // existing material contract wants mean radiance, and the first circular
-    // harmonic recovers the normal-dependent lobe without claiming the order-4
-    // directional detail the scalar pilot does not carry.
-    const float kInvSqrtPi = 0.56418958354775628694;
+    float3 mean = float3(0.0);
+    for (uint sector = 0u; sector < 8u; ++sector) {
+        // The 2x2 average is a spatially averaged sector integral, not a sector
+        // mean; divide by the sector width before projecting.
+        octant_mean[sector] *= 1.0 / 3.14159265358979323846;
+        mean += octant_mean[sector];
+    }
+    mean *= 0.125;
+
     const float kInvY0 = 2.50662827463100050242; // 1 / (1/sqrt(2*pi))
-    const float3 total = quadrant_fluence[0] + quadrant_fluence[1] + quadrant_fluence[2] + quadrant_fluence[3];
-    const float3 mean = total * (1.0 / 6.28318530717958647692);
-    const float3 cosine = (quadrant_fluence[0] - quadrant_fluence[2]) * kInvSqrtPi;
-    const float3 sine = (quadrant_fluence[1] - quadrant_fluence[3]) * kInvSqrtPi;
+    const float kSectorCos[8] = {0.9238795, 0.9238795, 0.3826834, -0.3826834,
+                                 -0.9238795, -0.9238795, -0.3826834, 0.3826834};
+    const float kSectorSin[8] = {-0.3826834, 0.3826834, 0.9238795, 0.9238795,
+                                 0.3826834, -0.3826834, -0.9238795, -0.9238795};
 
     CH field;
     for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
         field.m_coefficients[coefficient] = float3(0.0);
     }
     field.m_coefficients[0] = mean * kInvY0;
-    field.m_coefficients[1] = cosine;
-    field.m_coefficients[2] = sine;
-
-    if (g_hrc_stage.bridgeArm != 0u) {
-        // Eight-sector CH4: project the two draw cones of each quadrant with
-        // the fixed sector matrix. Sector centres are 22.5 + 45*s degrees.
-        float3 octant_mean[8];
+    for (uint m = 1u; m <= 4u; ++m) {
+        float3 cosine_sum = float3(0.0);
+        float3 sine_sum = float3(0.0);
         for (uint sector = 0u; sector < 8u; ++sector) {
-            octant_mean[sector] = float3(0.0);
-        }
-        for (uint dy = 0u; dy < 2u; ++dy) {
-            for (uint dx = 0u; dx < 2u; ++dx) {
-                const uint2 cell = min(base + uint2(dx, dy), uint2(edge - 1u, edge - 1u));
-                const uint cell_index = cell.x + cell.y * edge;
-                for (uint sector = 0u; sector < 8u; ++sector) {
-                    const HrcScalarRGB value = g_hrc_bridge_octants[sector * edge * edge + cell_index];
-                    octant_mean[sector] += float3(value.r, value.g, value.b);
-                }
+            const float c = kSectorCos[sector];
+            const float s = kSectorSin[sector];
+            float cm = 1.0;
+            float sm = 0.0;
+            for (uint step_index = 0u; step_index < m; ++step_index) {
+                const float next_c = cm * c - sm * s;
+                sm = sm * c + cm * s;
+                cm = next_c;
             }
+            cosine_sum += octant_mean[sector] * cm;
+            sine_sum += octant_mean[sector] * sm;
         }
-        float3 mean8 = float3(0.0);
-        for (uint sector = 0u; sector < 8u; ++sector) {
-            // The 2x2 average is a spatially averaged sector integral, not a
-            // sector mean; divide by the sector width before projecting.
-            octant_mean[sector] *= 1.0 / 3.14159265358979323846;
-            mean8 += octant_mean[sector];
-        }
-        mean8 *= 0.125;
-        field.m_coefficients[0] = mean8 * kInvY0;
-        // sin/cos of the sector centres for m = 1..4, precomputed constants.
-        // Storage sector s0 spans -45..0 degrees (centre -22.5), so the
-        // centres are -22.5 + 45*s, not +22.5 + 45*s.
-        const float kSectorCos[8] = {0.9238795, 0.9238795, 0.3826834, -0.3826834,
-                                     -0.9238795, -0.9238795, -0.3826834, 0.3826834};
-        const float kSectorSin[8] = {-0.3826834, 0.3826834, 0.9238795, 0.9238795,
-                                     0.3826834, -0.3826834, -0.9238795, -0.9238795};
-        for (uint m = 1u; m <= 4u; ++m) {
-            float3 cosine_sum = float3(0.0);
-            float3 sine_sum = float3(0.0);
-            for (uint sector = 0u; sector < 8u; ++sector) {
-                // cos(m*theta), sin(m*theta) via the base angle and m-fold
-                // recurrence, using the precomputed base pair.
-                float c = kSectorCos[sector];
-                float s = kSectorSin[sector];
-                float cm = 1.0;
-                float sm = 0.0;
-                for (uint step_index = 0u; step_index < m; ++step_index) {
-                    const float next_c = cm * c - sm * s;
-                    sm = sm * c + cm * s;
-                    cm = next_c;
-                }
-                cosine_sum += octant_mean[sector] * cm;
-                sine_sum += octant_mean[sector] * sm;
-            }
-            const float kSector = 2.0 * sin(float(m) * 0.39269908169872415481) / (float(m) * 1.7724538509055160273);
-            field.m_coefficients[2u * m - 1u] = kSector * cosine_sum;
-            field.m_coefficients[2u * m] = kSector * sine_sum;
-        }
-        // The fourth-order cosine integrates to zero for this alignment.
-        field.m_coefficients[7] = float3(0.0);
+        const float kSector = 2.0 * sin(float(m) * 0.39269908169872415481) / (float(m) * 1.7724538509055160273);
+        field.m_coefficients[2u * m - 1u] = kSector * cosine_sum;
+        field.m_coefficients[2u * m] = kSector * sine_sum;
     }
+    field.m_coefficients[7] = float3(0.0);
 
     g_hrc_ch_out[probe.x + probe.y * probe_edge] = packCH(field);
-    g_hrc_bins_out[probe.x + probe.y * probe_edge] = uint4(
-        packRGB9E5(quadrant_fluence[0]), packRGB9E5(quadrant_fluence[1]),
-        packRGB9E5(quadrant_fluence[2]), packRGB9E5(quadrant_fluence[3]));
 }
 
 // ------------------------------------------------------------------
@@ -689,17 +631,12 @@ void hrcDown(uint3 tid : SV_DispatchThreadID) {
     HrcIntervalThread thread;
     if (!hrcIntervalThread(tid, hrcDirections(g_hrc_stage.level), thread)) return;
 
-    const float3 radiance = hrcDownMerge(
-        g_hrc_stage.level, thread.m_probe, thread.m_parity, thread.m_direction, thread.m_index,
+    hrcStoreR(
+        thread.m_index,
+        hrcDownMerge(
+            g_hrc_stage.level, thread.m_probe, thread.m_parity, thread.m_direction, thread.m_index,
+            thread.m_quadrant),
         thread.m_quadrant);
-    hrcStoreR(thread.m_index, radiance, thread.m_quadrant);
-    // Diagnostic capture: retain one level's directional radiance so the
-    // offline experiment can compare dense directions against the sector means.
-    if (g_hrc_stage.captureOctants != 0u && g_hrc_stage.level == 6u) {
-        const uint records = ((g_hrc_stage.edge / 2u) >> 6u) * g_hrc_stage.edge * 128u;
-        g_hrc_l6_out[thread.m_quadrant * records + thread.m_index] =
-            uint2(packHalf(radiance.x) | (packHalf(radiance.y) << 16u), packHalf(radiance.z));
-    }
 }
 
 [shader("compute")]
@@ -718,42 +655,13 @@ void hrcDrawCells(uint3 tid : SV_DispatchThreadID) {
     const float3 contribution = sides.m_side[0] + sides.m_side[1];
     if (g_hrc_stage.batchIntervalStride != 0u) {
         g_hrc_accumulator[(quadrant + 1u) * edge * edge + output] = hrcFieldValue(contribution, output);
-        if (g_hrc_stage.captureOctants != 0u) {
-            const uint octant = (quadrant * 2u) * edge * edge + output;
-            g_hrc_octants[octant] = hrcFieldValue(sides.m_side[0], output);
-            g_hrc_octants[octant + edge * edge] = hrcFieldValue(sides.m_side[1], output);
-        }
+        const uint octant = (quadrant * 2u) * edge * edge + output;
+        g_hrc_octants[octant] = hrcFieldValue(sides.m_side[0], output);
+        g_hrc_octants[octant + edge * edge] = hrcFieldValue(sides.m_side[1], output);
     } else {
         const float3 prior = quadrant == 0u ? float3(0.0) : hrcLoadDraw(output);
         g_hrc_accumulator[output] = hrcFieldValue(prior + contribution, output);
     }
-}
-
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void hrcOctantBins(uint3 tid : SV_DispatchThreadID) {
-    const uint edge = g_hrc_stage.edge;
-    const uint probe_edge = edge / 2u;
-    if (tid.x >= probe_edge * probe_edge) return;
-    const uint2 probe = uint2(tid.x % probe_edge, tid.x / probe_edge);
-
-    const uint2 base = probe * 2u;
-    uint packed[8];
-    for (uint sector = 0u; sector < 8u; ++sector) {
-        float3 sum = float3(0.0);
-        for (uint dy = 0u; dy < 2u; ++dy) {
-            for (uint dx = 0u; dx < 2u; ++dx) {
-                const uint2 cell = min(base + uint2(dx, dy), uint2(edge - 1u, edge - 1u));
-                const HrcScalarRGB value = g_hrc_octants[sector * edge * edge + cell.x + cell.y * edge];
-                sum += float3(value.r, value.g, value.b);
-            }
-        }
-        packed[sector] = packRGB9E5(sum * 0.25);
-    }
-
-    const uint index = probe.x + probe.y * probe_edge;
-    g_hrc_octant_bins[2u * index] = uint4(packed[0], packed[1], packed[2], packed[3]);
-    g_hrc_octant_bins[2u * index + 1u] = uint4(packed[4], packed[5], packed[6], packed[7]);
 }
 
 [shader("compute")]
