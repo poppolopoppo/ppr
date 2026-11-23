@@ -849,3 +849,47 @@ across normal and roughness sweeps.
 Diagnostic costs while enabled: 96 MiB of sector planes, 33.6 MiB of L6
 radiance, doubled draw writes, one extra 512-square dispatch and the down-sweep
 capture store.
+
+## Round 20: synthesis and next development cycle
+
+Evidence corrections accepted:
+
+- Stage medians (0.05+0.56+1.73+0.07+1.38+0.79+0.16+0.10+0.17) sum to 5.01 ms,
+  not the 5.76 total quoted earlier; a sum of medians is not a median of totals.
+  Neither figure supports calling the HRC chain 0.5-0.7 ms of the delivered
+  frame without matched captures and a stated boundary definition.
+- The bins-vs-CH profile was an A/A; it is a repeatability observation, not
+  timing-neutrality evidence. Material bytes are 64 vs 128 per four-tap lookup,
+  not per tap; the background's +48 bytes is useful payload, not measured DRAM.
+  Dual publication adds storage and writes with no demonstrated saving.
+- The engine capture's reference is the eight-sector piecewise-constant field,
+  not the incoming light at the receiver. Relative to it, eight-to-CH4 cuts the
+  FWHM error from 73.4 to 27.8 degrees and the sweep error from 8.37 to 2.61
+  percent, both peaking at 225 degrees. The mixture's peak is +30 percent, not
+  +15. The emitter sat on the probe footprint; this was not a tracking test.
+  L6 served only to verify cone-width normalisation.
+
+Next cycle:
+
+1A (priority) - qualify the bridge on three arms with the same 32-byte CH
+   output and evaluator: current four-quadrant DC+first-harmonic, four to CH4
+   by analytic sector projection, and eight to CH4. Move an emitter around a
+   fixed receiver at 5-85 degrees, acquire a dense full-circle near-traced
+   reference over the same 2x2 footprint, compare same-time first and then under
+   the production schedule; measure highlight angle/height/FWHM over roughness,
+   diffuse response and boundary pulses; verify the arm by shader hash and
+   readback; profile on matched replays.
+1B (parallel) - locate the staircase before changing the filter: freeze an
+   oblique shadow on a flat receiver and compare the native quadrant sum, the
+   bilinear bridge DC and the material shading before screen history, with
+   contour deviation and 10-90 percent width. Only if the native field is
+   cleaner should a native DC/detail correction be tested; IQ smooth weights are
+   a cheap independent A/B.
+2 - validate the winning bridge under the single-quadrant schedule with a moving
+   emitter and a door closing after its sector update.
+3 - separate RC retirement from CH retirement. If eight-to-CH4 wins, CH is the
+   publication contract and deleting it is not a cleanup step.
+
+Eight-to-CH4 needs no extra persistent field; it replaces the bridge output at
+the same CH stride. Its distinctive cost is retaining the two native cone
+contributions across quadrant visits. It is worth testing, not yet shipping.
