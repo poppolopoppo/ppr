@@ -404,6 +404,9 @@ export namespace pP {
         };
 
         [[nodiscard]] ScalarSample scalarForTest() const noexcept;
+        // True when the published fine field is the four-bin HRC representation
+        // rather than the RC circular-harmonic field.
+        [[nodiscard]] bool usesFineBins() const noexcept;
         [[nodiscard]] std::optional<HrcGpuTiming> lastHrcGpuTiming() const noexcept;
 
     private:
@@ -534,6 +537,7 @@ export namespace pP {
         [[nodiscard]] rhi::IBuffer *candidateFineCH_() const noexcept;
         [[nodiscard]] rhi::IBuffer *acceptedHrcBins_() const noexcept;
         [[nodiscard]] rhi::IBuffer *candidateHrcBins_() const noexcept;
+        [[nodiscard]] rhi::IBuffer *publishedHrcBins_() const noexcept;
         [[nodiscard]] rhi::IBuffer *publishedFineCH_() const noexcept;
 
         [[nodiscard]] std::error_code ensureResources_(rhi::IDevice &device);

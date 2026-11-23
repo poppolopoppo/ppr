@@ -7,6 +7,7 @@
 // Prior accepted fine field for one diffuse feedback iteration. The includer
 // must declare the resource before world_lighting_ch.slang.
 StructuredBuffer<PackedCH> g_fine_ch;
+StructuredBuffer<uint4> g_hrc_fine_bins;
 #include "world_lighting_ch.slang"
 
 static const uint kHrcTrace = 0u;
@@ -207,9 +208,10 @@ float3 priorFaceIrradiance(int2 cell, float2 normal) {
     const float2 fine = (float2(cell) + 0.5) * 0.5 - 0.5;
     const int2 base = int2(floor(fine));
     const float2 fraction = fine - float2(base);
-    float3 c0 = float3(0.0);
-    float3 c1 = float3(0.0);
-    float3 c2 = float3(0.0);
+    float3 q0 = float3(0.0);
+    float3 q1 = float3(0.0);
+    float3 q2 = float3(0.0);
+    float3 q3 = float3(0.0);
     float total = 0.0;
     for (uint tap = 0u; tap < 4u; ++tap) {
         const int2 offset = int2(int(tap % 2u), int(tap / 2u));
@@ -218,19 +220,22 @@ float3 priorFaceIrradiance(int2 cell, float2 normal) {
             (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
         if (weight <= 0.0) continue;
         const int2 index = clamp(base + offset, int2(0), int2(fine_edge - 1));
-        const CH field = unpackCH(g_fine_ch[index.y * fine_edge + index.x]);
-        c0 += field.m_coefficients[0] * weight;
-        c1 += field.m_coefficients[1] * weight;
-        c2 += field.m_coefficients[2] * weight;
+        const uint4 bins = g_hrc_fine_bins[index.y * fine_edge + index.x];
+        q0 += unpackRGB9E5(bins.x) * weight;
+        q1 += unpackRGB9E5(bins.y) * weight;
+        q2 += unpackRGB9E5(bins.z) * weight;
+        q3 += unpackRGB9E5(bins.w) * weight;
         total += weight;
     }
     if (total <= 0.0) return float3(0.0);
 
-    c0 /= total;
-    c1 /= total;
-    c2 /= total;
-    const float3 mean = c0 * 0.39894228040143267794;
-    const float3 first = normal.x != 0.0 ? c1 * normal.x : c2 * normal.y;
+    q0 /= total;
+    q1 /= total;
+    q2 /= total;
+    q3 /= total;
+    const float3 mean = (q0 + q1 + q2 + q3) * (1.0 / 6.28318530717958647692);
+    const float3 first = normal.x != 0.0 ? (q0 - q2) * 0.56418958354775628694 * normal.x
+                                         : (q1 - q3) * 0.56418958354775628694 * normal.y;
     return max(float3(0.0), mean + first * (0.78539816339744830962 * 0.56418958354775628694));
 }
 

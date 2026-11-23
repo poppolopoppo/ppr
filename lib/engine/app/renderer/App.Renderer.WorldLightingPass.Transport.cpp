@@ -639,6 +639,7 @@ namespace pP {
         for (auto &root: roots) {
             rhi::IShaderObject *const object = root.get();
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_fine_ch", prior_ch));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_fine_bins", acceptedHrcBins_()));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_intervals", resources.m_hrc_intervals));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_accumulator", resources.m_hrc_draw));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_result", candidate));

@@ -774,3 +774,18 @@ The review organised the remaining work:
 The review warns that only the bridge's output write halves; the bridge read and
 the background mean do not, so the change is argued on allocation and material
 read reduction, not on a claimed 2x device-bandwidth win.
+
+## Round 16: HRC consumers read the four bins
+
+Materials (`sampleFineCH`), the background mean and `priorFaceIrradiance` now
+read the four RGB9E5 bins when the HRC transport publishes them. The material
+and background branches are selected by `GridFrame::m_lighting_bins`; the HRC
+pass binds `g_hrc_fine_bins` to the accepted bins for face feedback. The CH
+record is still written and bound, so the two representations can be compared
+without a second code path; removing it follows the profiling arm.
+
+The bins project to the existing DC + first-harmonic contract inside the
+consumer, so the material response is unchanged while the published read
+halves from 32 to 16 bytes per probe tap. The background mean reads four bin
+words where the CH path read one DC word, which the review already flagged as a
+background-side regression; the profile must decide the net.

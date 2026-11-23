@@ -927,6 +927,13 @@ namespace pP {
                                rhi::Binding(resources.m_resolved, projectionRange(resources.m_resolved))));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
+        if (auto *const bins = publishedHrcBins_(); bins != nullptr) {
+            const rhi::ShaderCursor bins_cursor = cursor["g_fine_bins"];
+            if (bins_cursor.isValid()) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldLighting, bins_cursor.setBinding(rhi::Binding(bins, projectionRange(bins))));
+            }
+        }
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting,
             cursor["g_source_materials"].setBinding(
@@ -957,6 +964,13 @@ namespace pP {
         auto *const field = publishedFineCH_();
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
+        if (auto *const bins = publishedHrcBins_(); bins != nullptr) {
+            const rhi::ShaderCursor bins_cursor = cursor["g_fine_bins"];
+            if (bins_cursor.isValid()) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldLighting, bins_cursor.setBinding(rhi::Binding(bins, projectionRange(bins))));
+            }
+        }
         return {};
     }
 
@@ -1299,6 +1313,14 @@ namespace pP {
 
     rhi::IBuffer *WorldLightingPass::candidateHrcBins_() const noexcept {
         return m_resources ? m_resources->m_hrc_bins[m_resources->m_fine_read ^ 1u].get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::publishedHrcBins_() const noexcept {
+        return m_resources and m_resources->m_armed ? candidateHrcBins_() : acceptedHrcBins_();
+    }
+
+    bool WorldLightingPass::usesFineBins() const noexcept {
+        return m_resources and m_resources->m_transport == EWorldLightingTransport::scalar_hrc_pilot;
     }
 
     std::optional<WorldLightingPass::HrcGpuTiming> WorldLightingPass::lastHrcGpuTiming() const noexcept {

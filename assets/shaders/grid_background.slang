@@ -7,6 +7,7 @@
 // ------------------------------------------------------------------
 // The CH helper expects the fine-field binding to exist before it is included.
 StructuredBuffer<PackedCH> g_fine_ch;
+StructuredBuffer<uint4> g_fine_bins;
 #include "world_lighting_ch.slang"
 
 // Same 336-byte per-slot frame mirror as GridPass::GridFrame. Row vectors,
@@ -132,7 +133,29 @@ float3 backgroundLayerRadiance(float3 linear_rgb, float2 world, float2 camera, f
     // returning black: above the world that edge is open sky, so the background
     // layer standing in for the sky is lit by the sky integral the cascades
     // already solved rather than by nothing.
-    return linear_rgb * angularMean(clamp(shifted_cells, float2(0.0), float2(1023.0)));
+    const float2 sample_cells = clamp(shifted_cells, float2(0.0), float2(1023.0));
+    if (g_grid_frame.m_lighting_bins != 0u) {
+        // Background only needs the mean: sum of the four bins over 2*pi.
+        const float2 fine = sample_cells * 0.5 - 0.5;
+        const int2 base = int2(floor(fine));
+        const float2 fraction = fine - float2(base);
+        const int2 last = int2(int(kFineCHEdge) - 1);
+        float3 total = float3(0.0);
+        for (uint tap = 0u; tap < 4u; ++tap) {
+            const int2 offset = int2(int(tap % 2u), int(tap / 2u));
+            const float weight =
+                (offset.x == 0 ? 1.0 - fraction.x : fraction.x) *
+                (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
+            if (weight <= 0.0) continue;
+            const int2 index = clamp(base + offset, int2(0), last);
+            const uint4 bins = g_fine_bins[index.y * int(kFineCHEdge) + index.x];
+            total += (unpackRGB9E5(bins.x) + unpackRGB9E5(bins.y) + unpackRGB9E5(bins.z) +
+                      unpackRGB9E5(bins.w)) * weight;
+        }
+        return linear_rgb * (total * (0.15915494309189533577));
+    }
+
+    return linear_rgb * angularMean(sample_cells);
 }
 
 float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample,

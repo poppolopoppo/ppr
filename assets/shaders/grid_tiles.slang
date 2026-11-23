@@ -303,6 +303,7 @@ StructuredBuffer<uint> g_resolved_cells;
 // prepare pass's fused target is its only consumer now.
 StructuredBuffer<uint> g_best_row;
 StructuredBuffer<PackedCH> g_fine_ch;
+StructuredBuffer<uint4> g_fine_bins;
 #include "world_lighting_ch.slang"
 #include "thermal_emission.slang"
 #include "world_lighting_material.slang"
@@ -814,6 +815,35 @@ CH sampleFineCH(float2 world_cell_position) {
     CH result;
     for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
         result.m_coefficients[coefficient] = float3(0.0);
+    }
+
+    // Four RGB9E5 sector bins: decode per tap, accumulate fluence, then project
+    // into the same DC + first-harmonic contract the CH path uses.
+    if (g_grid_frame.m_lighting_bins != 0u) {
+        float3 q0 = float3(0.0);
+        float3 q1 = float3(0.0);
+        float3 q2 = float3(0.0);
+        float3 q3 = float3(0.0);
+        for (uint tap = 0u; tap < 4u; ++tap) {
+            int2 offset = int2(int(tap % 2u), int(tap / 2u));
+            float weight =
+                (offset.x == 0 ? 1.0 - fraction.x : fraction.x) *
+                (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
+            if (weight <= 0.0) continue;
+            int2 index = clamp(base + offset, int2(0), last);
+            uint4 bins = g_fine_bins[index.y * int(kFineCHEdge) + index.x];
+            q0 += unpackRGB9E5(bins.x) * weight;
+            q1 += unpackRGB9E5(bins.y) * weight;
+            q2 += unpackRGB9E5(bins.z) * weight;
+            q3 += unpackRGB9E5(bins.w) * weight;
+        }
+        const float3 mean = (q0 + q1 + q2 + q3) * (0.15915494309189533577);
+        const float3 cosine = (q0 - q2) * 0.56418958354775628694;
+        const float3 sine = (q1 - q3) * 0.56418958354775628694;
+        result.m_coefficients[0] = mean * 2.50662827463100050242;
+        result.m_coefficients[1] = cosine;
+        result.m_coefficients[2] = sine;
+        return result;
     }
 
     for (uint tap = 0u; tap < 4u; ++tap) {
