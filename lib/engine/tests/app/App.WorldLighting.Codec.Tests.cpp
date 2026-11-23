@@ -1459,8 +1459,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         u32 m_batch_interval_stride{};
         u32 m_quadrant_base{};
         u32 m_quadrant_stride{1u};
-        u32 m_reserved0{};
-        u32 m_reserved1{};
+        u32 m_capture_octants{};
+        u32 m_reserved{};
     };
 
     static_assert(sizeof(HrcStageMirror) == 64u and alignof(HrcStageMirror) == 16u);
@@ -1572,6 +1572,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         const auto previous_source = check_source_transition ? makeStorageBuffer(device, sizeof(poison), sizeof(u32))
                                                              : rhi::ComPtr<rhi::IBuffer>{};
         const auto cones = makeStorageBuffer(device, sizeof(widths), sizeof(float), widths.data());
+        const auto octants = makeStorageBuffer(device, 8u * kHrcTestCells * sizeof(HrcRgb), sizeof(HrcRgb));
+        const auto octant_bins = makeStorageBuffer(device, kHrcTestCells * 8u, 4u);
         constexpr NumericStatusRecord clean_status{};
         const auto status = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), &clean_status);
 
@@ -1597,6 +1599,8 @@ namespace pP::tests::detail::WorldLightingCodec {
             bindBuffer(*root, "g_hrc_source", source);
             bindBuffer(*root, "g_hrc_cones", cones);
             bindBuffer(*root, "g_numeric_status", status);
+            bindBuffer(*root, "g_hrc_octants", octants);
+            bindBuffer(*root, "g_hrc_octant_bins", octant_bins);
             encoder->setBufferState(radiance[write ^ 1u], rhi::ResourceState::ShaderResource);
             encoder->setBufferState(radiance[write], rhi::ResourceState::UnorderedAccess);
 

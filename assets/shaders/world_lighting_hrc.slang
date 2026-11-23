@@ -36,6 +36,9 @@ struct HrcStage {
     // solve uses 0/1, an opposite pair uses base 0 or 1 with stride 2.
     uint quadrantBase;
     uint quadrantStride;
+    // Nonzero enables the eight-sector diagnostic publication.
+    uint captureOctants;
+    uint reserved;
 };
 
 ConstantBuffer<HrcStage> g_hrc_stage;
@@ -51,6 +54,8 @@ struct HrcScalarRGB {
 };
 RWStructuredBuffer<HrcScalarRGB> g_hrc_accumulator;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_result;
+RWStructuredBuffer<HrcScalarRGB> g_hrc_octants;
+RWStructuredBuffer<uint4> g_hrc_octant_bins;
 StructuredBuffer<HrcScalarRGB> g_hrc_quadrants;
 RWStructuredBuffer<PackedCH> g_hrc_ch_out;
 RWStructuredBuffer<uint4> g_hrc_bins_out;
@@ -407,7 +412,13 @@ float3 hrcDownMerge(uint level, int2 p, uint parity, uint direction, uint index,
     return sum;
 }
 
-float3 hrcDraw(int2 cell, uint index, uint quadrant) {
+struct HrcDrawSides {
+    float3 m_side[2];
+};
+
+// The two draw cones kept separate. Summing them reproduces the previous
+// quadrant value; the local base term is split evenly so each sector owns half.
+HrcDrawSides hrcDrawSides(int2 cell, uint index, uint quadrant) {
     const int x = cell.x + 1;
     const bool even = (x & 1) == 0;
     const uint parity = uint((x ^ cell.y) & 1);
@@ -415,15 +426,24 @@ float3 hrcDraw(int2 cell, uint index, uint quadrant) {
     // row in the previous parity's allocation.
     const int2 parent = int2(x / 2, (cell.y - int(parity) - (x & 1)) / 2);
     const float2 start = hrcPoint(0u, parent, parity) + (even ? float2(-0.98, 0.0) : float2(0.02, 1.0));
-    float3 sum = float3(0.0);
+    const TaggedRay local = hrcIntegrate(hrcWorld(cell, quadrant), 0.5, float2(0.0));
+    const float3 base = local.l * (kSkyTwoPi * 0.125);
+    HrcDrawSides sides;
+    sides.m_side[0] = float3(0.0);
+    sides.m_side[1] = float3(0.0);
     for (uint side = 0u; side < 2u; ++side) {
         const int2 far = parent + int2(1, side == 0u ? (even ? -1 : 0) : 1);
         const TaggedRay near = hrcSegment(start, hrcPoint(0u, far, parity), index, quadrant);
         const float3 merged = near.l * hrcCone(2u, side) + near.t * hrcLoadR(0u, far, parity, side, quadrant);
-        sum += even ? 0.5 * (hrcLoadR(0u, parent, parity, side, quadrant) + merged) : merged;
+        const float3 transport = even ? 0.5 * (hrcLoadR(0u, parent, parity, side, quadrant) + merged) : merged;
+        sides.m_side[side] = base + local.t * transport;
     }
-    const TaggedRay local = hrcIntegrate(hrcWorld(cell, quadrant), 0.5, float2(0.0));
-    return local.l * (kSkyTwoPi * 0.25) + local.t * sum;
+    return sides;
+}
+
+float3 hrcDraw(int2 cell, uint index, uint quadrant) {
+    const HrcDrawSides sides = hrcDrawSides(cell, index, quadrant);
+    return sides.m_side[0] + sides.m_side[1];
 }
 
 float3 hrcLoadDraw(uint index) {
@@ -625,13 +645,46 @@ void hrcDrawCells(uint3 tid : SV_DispatchThreadID) {
     const int2 cell = int2(tid.x % edge, tid.x / edge);
     const int2 p = hrcWorld(cell, quadrant);
     const uint output = uint(p.x) + uint(p.y) * edge;
-    const float3 contribution = hrcDraw(cell, output, quadrant);
+    const HrcDrawSides sides = hrcDrawSides(cell, output, quadrant);
+    const float3 contribution = sides.m_side[0] + sides.m_side[1];
     if (g_hrc_stage.batchIntervalStride != 0u) {
         g_hrc_accumulator[(quadrant + 1u) * edge * edge + output] = hrcFieldValue(contribution, output);
+        if (g_hrc_stage.captureOctants != 0u) {
+            const uint octant = (quadrant * 2u) * edge * edge + output;
+            g_hrc_octants[octant] = hrcFieldValue(sides.m_side[0], output);
+            g_hrc_octants[octant + edge * edge] = hrcFieldValue(sides.m_side[1], output);
+        }
     } else {
         const float3 prior = quadrant == 0u ? float3(0.0) : hrcLoadDraw(output);
         g_hrc_accumulator[output] = hrcFieldValue(prior + contribution, output);
     }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void hrcOctantBins(uint3 tid : SV_DispatchThreadID) {
+    const uint edge = g_hrc_stage.edge;
+    const uint probe_edge = edge / 2u;
+    if (tid.x >= probe_edge * probe_edge) return;
+    const uint2 probe = uint2(tid.x % probe_edge, tid.x / probe_edge);
+
+    const uint2 base = probe * 2u;
+    uint packed[8];
+    for (uint sector = 0u; sector < 8u; ++sector) {
+        float3 sum = float3(0.0);
+        for (uint dy = 0u; dy < 2u; ++dy) {
+            for (uint dx = 0u; dx < 2u; ++dx) {
+                const uint2 cell = min(base + uint2(dx, dy), uint2(edge - 1u, edge - 1u));
+                const HrcScalarRGB value = g_hrc_octants[sector * edge * edge + cell.x + cell.y * edge];
+                sum += float3(value.r, value.g, value.b);
+            }
+        }
+        packed[sector] = packRGB9E5(sum * 0.25);
+    }
+
+    const uint index = probe.x + probe.y * probe_edge;
+    g_hrc_octant_bins[2u * index] = uint4(packed[0], packed[1], packed[2], packed[3]);
+    g_hrc_octant_bins[2u * index + 1u] = uint4(packed[4], packed[5], packed[6], packed[7]);
 }
 
 [shader("compute")]

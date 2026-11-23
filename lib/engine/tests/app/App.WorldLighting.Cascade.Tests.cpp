@@ -1919,6 +1919,15 @@ namespace pP::tests::detail::WorldLightingCascade {
         }
         PPR_TEST_ASSERT(nonzero);
 
+        auto *const octants = pass.hrcOctantBinsForTest();
+        PPR_TEST_ASSERT(octants != nullptr);
+        const auto octant_words = readWords(fixture, octants, u64(256u * 512u + 256u) * 32u, 32u);
+        const std::array<float3, 8u> octant{
+            lighting::unpackRGB9E5(octant_words[0]), lighting::unpackRGB9E5(octant_words[1]),
+            lighting::unpackRGB9E5(octant_words[2]), lighting::unpackRGB9E5(octant_words[3]),
+            lighting::unpackRGB9E5(octant_words[4]), lighting::unpackRGB9E5(octant_words[5]),
+            lighting::unpackRGB9E5(octant_words[6]), lighting::unpackRGB9E5(octant_words[7])};
+
         std::println(
             "HRC_PROBE_CAPTURE probe=(256,256) bins=[({},{},{}),({},{},{}),({},{},{}),({},{},{})] "
             "ch_dc=({},{},{}) ch_c1=({},{},{}) ch_s1=({},{},{})",
@@ -1926,6 +1935,12 @@ namespace pP::tests::detail::WorldLightingCascade {
             sector[2].z, sector[3].x, sector[3].y, sector[3].z, ch.m_coefficients[0].x, ch.m_coefficients[0].y,
             ch.m_coefficients[0].z, ch.m_coefficients[1].x, ch.m_coefficients[1].y, ch.m_coefficients[1].z,
             ch.m_coefficients[2].x, ch.m_coefficients[2].y, ch.m_coefficients[2].z);
+        std::println(
+            "HRC_PROBE_OCTANTS s0=({},{},{}) s1=({},{},{}) s2=({},{},{}) s3=({},{},{}) "
+            "s4=({},{},{}) s5=({},{},{}) s6=({},{},{}) s7=({},{},{})",
+            octant[0].x, octant[0].y, octant[0].z, octant[1].x, octant[1].y, octant[1].z, octant[2].x, octant[2].y,
+            octant[2].z, octant[3].x, octant[3].y, octant[3].z, octant[4].x, octant[4].y, octant[4].z, octant[5].x,
+            octant[5].y, octant[5].z, octant[6].x, octant[6].y, octant[6].z, octant[7].x, octant[7].y, octant[7].z);
     };
 
     PPR_UNIT_TEST (scalar_pilot_full_size_timing_probe) {

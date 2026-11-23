@@ -809,3 +809,22 @@ evidence: retain one radiance level (for example L6, 129 directions per
 quadrant) in a diagnostic buffer during the down-sweep, split the draw's two
 cone contributions into eight sectors, and fit CH4 and the adaptive two-lobe
 mixture from each input offline.
+
+## Round 18: eight-sector split captured
+
+`hrcDraw` now returns its two cone contributions separately, and the draw writes
+eight native sector planes (four quadrants x two sides) when the diagnostic gate
+is set. A new `hrcOctantBins` entry averages 2x2 cells per sector and publishes
+eight RGB9E5 words per 512-square probe. The probe capture reads them.
+
+Same probe as round 17:
+octants = (0.393,0.196,0.099) x4, (0.785,0.393,0.197), (1.180,0.590,0.293) x2,
+(0.785,0.393,0.197); quadrant sums s0+s1 = 0.785 and s4+s5 = 1.965 reproduce the
+four-bin field exactly, which validates the split.
+
+Costs while the diagnostic is enabled: 96 MiB of sector planes, doubled draw
+writes, and one extra 512-square dispatch. It is a capture path, not the
+production representation. The remaining stage-2 piece is the dense native
+evidence: retain one radiance level (for example L6, 129 directions per
+quadrant) in a diagnostic buffer during the down-sweep so the offline fit can
+compare dense observations against the eight sector means.

@@ -834,7 +834,9 @@ namespace pP {
         timing.m_stages[5] = timing.m_pairs[kHrcTimingDraw];
         timing.m_stages[6] = timing.m_pairs[kHrcTimingAccumulate];
         timing.m_stages[7] = timing.m_pairs[kHrcTimingFilter];
-        timing.m_stages[8] = timing.m_pairs[kHrcTimingBridge];
+        // The diagnostic octant publication is charged to the bridge group so
+        // the grouped sum still equals the pass total.
+        timing.m_stages[8] = timing.m_pairs[kHrcTimingBridge] + timing.m_pairs[kHrcTimingOctants];
         m_last_hrc_timing = timing;
     }
 
@@ -1332,6 +1334,10 @@ namespace pP {
             return nullptr;
         }
         return publishedHrcBins_();
+    }
+
+    rhi::IBuffer *WorldLightingPass::hrcOctantBinsForTest() const noexcept {
+        return m_resources ? m_resources->m_hrc_probe_octants.get() : nullptr;
     }
 
     WorldLightingPass::ScalarSample WorldLightingPass::scalarForTest() const noexcept {

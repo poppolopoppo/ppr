@@ -158,7 +158,7 @@ export namespace pP {
         static constexpr u32 kFineDispatchThreads{8u};
         // One pipeline per scalar-HRC stage. Sharing one entry point forced every
         // dispatch to reserve the tracer's registers.
-        static constexpr u32 kHrcEntryCount{8u};
+        static constexpr u32 kHrcEntryCount{9u};
         // Scalar-HRC pyramid top level. Levels 0..kHrcTop exist; the trace runs
         // on 0-1, the upsweep on 2..kHrcTop and the down-sweep on kHrcTop-1..0.
         static constexpr u32 kHrcTop{9u};
@@ -174,7 +174,8 @@ export namespace pP {
         static constexpr u32 kHrcTimingAccumulate{kHrcTimingDraw + 1u};
         static constexpr u32 kHrcTimingFilter{kHrcTimingAccumulate + 1u};
         static constexpr u32 kHrcTimingBridge{kHrcTimingFilter + 1u};
-        static constexpr u32 kHrcTimingPairCount{kHrcTimingBridge + 1u};
+        static constexpr u32 kHrcTimingOctants{kHrcTimingBridge + 1u};
+        static constexpr u32 kHrcTimingPairCount{kHrcTimingOctants + 1u};
 
         // Retained inspection: one fullscreen diagnostic draw in the C stage.
         // The cascade selection is an atlas level, never an active count.
@@ -406,6 +407,7 @@ export namespace pP {
         [[nodiscard]] ScalarSample scalarForTest() const noexcept;
         // Published four-bin HRC field, for the representation capture.
         [[nodiscard]] rhi::IBuffer *hrcBinsForTest() const noexcept;
+        [[nodiscard]] rhi::IBuffer *hrcOctantBinsForTest() const noexcept;
         // True when the published fine field is the four-bin HRC representation
         // rather than the RC circular-harmonic field.
         [[nodiscard]] bool usesFineBins() const noexcept;
@@ -486,6 +488,10 @@ export namespace pP {
             // Four RGB9E5 sector bins per fine probe, published alongside the CH
             // record while the bin path is validated. Index follows m_fine_read.
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_hrc_bins{};
+            // Diagnostic capture: eight native sector planes (four quadrants x
+            // two draw cones) and their per-probe RGB9E5 publication.
+            rhi::ComPtr<rhi::IBuffer> m_hrc_octants{};
+            rhi::ComPtr<rhi::IBuffer> m_hrc_probe_octants{};
             // The scalar candidate never aliases the last accepted output.
             std::array<ProjectionProgram, kHrcEntryCount> m_hrc_programs{};
             // Time slicing: an accepted attempt solves one quadrant, rotating
