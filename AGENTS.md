@@ -7,6 +7,15 @@ skill. The active OMO preset configuration is the sole authority for agent,
 skill, command, and MCP permissions—do not duplicate or infer those permissions
 here.
 
+## Project status
+
+PPR is developed by one person, and the game has never been released. PPR's
+data formats are not frozen, and backward compatibility with earlier
+development versions is not assumed. Update the current implementation and its
+consumers together instead of adding legacy readers, compatibility shims, or
+migration frameworks by default. If existing development data must be
+preserved, prefer a one-off conversion over a permanent migration path.
+
 ## Repository facts
 
 PPR is a high-performance real-time C++23 engine built with C++20 modules.
@@ -78,10 +87,17 @@ report unavailable tooling without treating its checks as passed.
   local implementation when indirection adds no present value; keep ownership
   and dependencies explicit.
 - Implement the smallest complete solution to the current requirement, including
-  required failure and teardown behavior. Do not add speculative extension points,
-  configuration, generic frameworks, or fallback paths.
+  required failure and teardown behavior. Follow YAGNI: do not add speculative
+  extension points, configuration, generic frameworks, or fallback paths.
 - Keep changes focused. Do not generalize unrelated code or extract shared helpers
   solely because implementations look similar.
+- Keep temporary experiments small and isolated. Once an experiment answers its
+  question, integrate what is needed into the owning subsystem and remove the
+  superseded experimental code rather than leaving parallel paths.
+- Apply YAGNI to documentation too. Document current behavior, requirements, and
+  decisions that matter now. Update the owning document instead of duplicating
+  guidance, remove superseded instructions, and label proposals and experiments
+  as such rather than presenting them as supported behavior.
 
 ## Runtime cost
 
