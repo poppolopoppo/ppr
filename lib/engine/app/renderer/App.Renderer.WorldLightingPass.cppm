@@ -43,7 +43,7 @@ export namespace pP {
     struct WorldLightingFrame {
         TimeSpan m_active_elapsed{};
         i32 m_sky_hour{-1};
-        EWorldLightingTransport m_transport{EWorldLightingTransport::radiance_cascades};
+        EWorldLightingTransport m_transport{EWorldLightingTransport::scalar_hrc_pilot};
         // Native-cell physical size in metres. HRC media use it to convert
         // authored sigma-per-metre into inverse native-cell extinction.
         float m_cell_size_m{1.0f};

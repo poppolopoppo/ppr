@@ -755,3 +755,22 @@ Two further candidates from the same list were rejected on mechanism:
 
 The remaining sweep lever is time slicing the far levels (~0.5-0.7 ms) or
 reducing the level count, not micro-optimising the per-record codec further.
+
+## Round 15: HRC default and the organised next tasks
+
+HRC (the scalar pilot) is now the default cold-world transport in both the pass
+frame and the game light settings; RC stays selectable as the comparison arm.
+`game.tests` pass with the new default.
+
+The review organised the remaining work:
+
+| Order | Task | Control and acceptance |
+|---|---|---|
+| 0 | Finish the default change and freeze a clang-rel replay (camera path, sky, exposure, particle seed, accepted-update sequence). | HRC/CH + bilinear + zero offset is the causal baseline; RC is a visual reference only. |
+| 1 | Publish and consume four RGB9E5 bins for HRC (16-byte record, per-bin independent exponents), replacing the HRC CH allocation. Keep bilinear and zero offset. | HRC/CH vs HRC/bins on the same replay; fidelity gates plus a profiling band of 16 B/record and an 8 MiB pair; reject a repeatable p50/p95 regression outside the A/A band. |
+| 2 | Diagnostic display-lookup offset in the visible material and background (`p = (world + offset) * 0.5 - 0.5`), seven-phase, amplitude 0.25/0.5/1.0 cell. | Offset 0 vs each amplitude at matched phases; ship only for a straighter contour at equal or narrower 10-90 % edge width without flicker or trails; restore zero afterwards. |
+| 3 | IQ fractional-coordinate smoothing `s = f*f*(3-2f)` in the same sampler, same four taps. | Bins/bilinear vs bins/smooth at zero offset; ship only if contour error improves without widening the edge or dimming a thin feature. |
+
+The review warns that only the bridge's output write halves; the bridge read and
+the background mean do not, so the change is argued on allocation and material
+read reduction, not on a claimed 2x device-bandwidth win.

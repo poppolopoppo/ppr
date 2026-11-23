@@ -764,7 +764,7 @@ namespace pP::game::tests::detail::compat {
         PPR_TEST_ASSERT(normal->m_world_light.m_value.m_sky_hour == 8);
         PPR_TEST_ASSERT(normal->m_world_light.m_value.m_diagnostic == ELightingDiagnostic::off);
         PPR_TEST_ASSERT(normal->m_world_light.m_value.m_cascade == 1u);
-        PPR_TEST_ASSERT(normal->m_world_light.m_value.m_transport == EWorldLightingTransport::radiance_cascades);
+        PPR_TEST_ASSERT(normal->m_world_light.m_value.m_transport == EWorldLightingTransport::scalar_hrc_pilot);
         PPR_TEST_ASSERT(normal->m_pixel.m_value.m_pixel_scale == 3u);
         PPR_TEST_ASSERT(normal->m_post.m_value.m_auto_exposure);
         PPR_TEST_ASSERT(normal->m_post.m_value.m_exposure_ev == 0.0f);
@@ -890,7 +890,7 @@ namespace pP::game::tests::detail::compat {
         PPR_TEST_ASSERT(defaults.m_sky_hour == 8);
         PPR_TEST_ASSERT(defaults.m_diagnostic == ELightingDiagnostic::off);
         PPR_TEST_ASSERT(defaults.m_cascade == 1u);
-        PPR_TEST_ASSERT(defaults.m_transport == EWorldLightingTransport::radiance_cascades);
+        PPR_TEST_ASSERT(defaults.m_transport == EWorldLightingTransport::scalar_hrc_pilot);
         const PixelDisplaySettings pixel_defaults{};
         PPR_TEST_ASSERT(pixel_defaults.m_pixel_scale == 3u);
 

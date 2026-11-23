@@ -243,10 +243,10 @@ export namespace pP::game {
         i32 m_sky_hour{8};
         ELightingDiagnostic m_diagnostic{ELightingDiagnostic::off};
         u32 m_cascade{1u};
-        /// Cold-world lighting transport. HRC is the scalar pilot and has no
-        /// directional CH; the display panel records the selection, and a new
-        /// world generation applies it. A live world keeps its cold transport.
-        EWorldLightingTransport m_transport{EWorldLightingTransport::radiance_cascades};
+        /// Cold-world lighting transport. HRC is the default transport; the
+        /// display panel records the selection, and a new world generation
+        /// applies it. A live world keeps its cold transport.
+        EWorldLightingTransport m_transport{EWorldLightingTransport::scalar_hrc_pilot};
 
         [[nodiscard]] static constexpr auto describe() {
             using namespace config;
