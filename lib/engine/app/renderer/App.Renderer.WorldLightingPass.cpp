@@ -1327,6 +1327,13 @@ namespace pP {
         return m_last_hrc_timing;
     }
 
+    rhi::IBuffer *WorldLightingPass::hrcBinsForTest() const noexcept {
+        if (not m_resources or m_resources->m_transport != EWorldLightingTransport::scalar_hrc_pilot) {
+            return nullptr;
+        }
+        return publishedHrcBins_();
+    }
+
     WorldLightingPass::ScalarSample WorldLightingPass::scalarForTest() const noexcept {
         if (not m_resources or
             m_resources->m_transport != EWorldLightingTransport::scalar_hrc_pilot or

@@ -789,3 +789,23 @@ consumer, so the material response is unchanged while the published read
 halves from 32 to 16 bytes per probe tap. The background mean reads four bin
 words where the CH path read one DC word, which the review already flagged as a
 background-side regression; the profile must decide the net.
+
+## Round 17: engine probe capture
+
+`hrc_probe_representation_capture` runs one HRC submission on a scene with an
+emissive cell and reads the published representation at the probe covering it:
+four RGB9E5 sector bins plus the CH record. First capture:
+
+bins = [(0.785,0.393,0.197), (0.785,0.393,0.197), (1.965,0.980,0.492),
+        (1.965,0.980,0.492)]
+ch_dc = (2.195,1.094,0.547)  ch_c1 = (-0.665,-0.330,-0.167)  ch_s1 = same as c1
+
+Cross-check: sum(bins)/(2pi) = (0.875,0.4375,0.21875); x kInvY0 = 2.193, which
+matches ch_dc, and (q0-q2)*kInvSqrtPi = -0.665 matches c1. The equal c1/s1 and
+the pairwise equal bins come from the scene's diagonal symmetry, not an error.
+
+Stage 2 of the decisive experiment still needs the dense/native directional
+evidence: retain one radiance level (for example L6, 129 directions per
+quadrant) in a diagnostic buffer during the down-sweep, split the draw's two
+cone contributions into eight sectors, and fit CH4 and the adaptive two-lobe
+mixture from each input offline.

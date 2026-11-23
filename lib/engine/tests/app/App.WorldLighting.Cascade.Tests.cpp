@@ -1862,6 +1862,72 @@ namespace pP::tests::detail::WorldLightingCascade {
                 corner_a[2], corner_b[0], corner_b[1], corner_b[2]));
     };
 
+    // Captures the published representation at one probe so the offline
+    // representation experiment runs on engine data rather than synthetic
+    // fields: four RGB9E5 sector bins and the CH record for the same probe.
+    PPR_UNIT_TEST (hrc_probe_representation_capture) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        const auto visuals = makePalette();
+        const auto sources = makeSourcePalette();
+        ThermalTable thermal;
+        thermal.load(fixture);
+
+        CategoricalMap map;
+        map.occupy(512u, 512u, kEmissive);
+        map.occupy(256u, 512u, kDiffuse);
+        CascadeInputs inputs{visuals, map, sources, thermal};
+        inputs.upload(fixture);
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+
+        pass.setAcceptedFrameForTest(0u);
+        WorldLightingFrame frame{};
+        frame.m_transport = EWorldLightingTransport::scalar_hrc_pilot;
+        frame.m_sky_hour = -1;
+        auto encoder = makeEncoder(fixture);
+        PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+        PPR_TEST_ASSERT(not pass.prepare(context, inputs.inputs(), frame));
+        PPR_TEST_ASSERT(not pass.finalize(context));
+        submit(fixture, *encoder);
+        pass.notifySubmitted(1u);
+        PPR_TEST_ASSERT(not pass.collectCompleted(1u));
+
+        auto *const bins = pass.hrcBinsForTest();
+        PPR_TEST_ASSERT(bins != nullptr);
+        const auto bin_words = readWords(fixture, bins, u64(256u * 512u + 256u) * 16u, 16u);
+        const auto ch_words = readWords(fixture, pass.fineCHForTest(), u64(256u * 512u + 256u) * 32u, 32u);
+
+        const std::array<float3, 4u> sector{
+            lighting::unpackRGB9E5(bin_words[0]), lighting::unpackRGB9E5(bin_words[1]),
+            lighting::unpackRGB9E5(bin_words[2]), lighting::unpackRGB9E5(bin_words[3])};
+        lighting::PackedCH packed{};
+        std::memcpy(&packed, ch_words.data(), sizeof(packed));
+        const lighting::CH ch = lighting::unpackCH(packed);
+
+        bool nonzero = false;
+        for (const auto &value: sector) {
+            nonzero = nonzero or value.x != 0.0f or value.y != 0.0f or value.z != 0.0f;
+        }
+        PPR_TEST_ASSERT(nonzero);
+
+        std::println(
+            "HRC_PROBE_CAPTURE probe=(256,256) bins=[({},{},{}),({},{},{}),({},{},{}),({},{},{})] "
+            "ch_dc=({},{},{}) ch_c1=({},{},{}) ch_s1=({},{},{})",
+            sector[0].x, sector[0].y, sector[0].z, sector[1].x, sector[1].y, sector[1].z, sector[2].x, sector[2].y,
+            sector[2].z, sector[3].x, sector[3].y, sector[3].z, ch.m_coefficients[0].x, ch.m_coefficients[0].y,
+            ch.m_coefficients[0].z, ch.m_coefficients[1].x, ch.m_coefficients[1].y, ch.m_coefficients[1].z,
+            ch.m_coefficients[2].x, ch.m_coefficients[2].y, ch.m_coefficients[2].z);
+    };
+
     PPR_UNIT_TEST (scalar_pilot_full_size_timing_probe) {
         Fixture fixture;
         PPR_DEFER {
@@ -2318,6 +2384,7 @@ namespace pP::tests {
                 detail::WorldLightingCascade::source_metal_emits_and_receive_only_stays_empty,
                 detail::WorldLightingCascade::source_hot_opaque_cell_reports_thermal_emission,
                 detail::WorldLightingCascade::scalar_pilot_full_size_accepts_and_publishes,
+                detail::WorldLightingCascade::hrc_probe_representation_capture,
                 detail::WorldLightingCascade::scalar_pilot_full_size_timing_probe,
                 detail::WorldLightingCascade::intrinsic_source_is_independent_of_the_accepted_field,
                 detail::WorldLightingCascade::cascade_lower_levels_merge_four_parent_sectors_with_spatial_weights,

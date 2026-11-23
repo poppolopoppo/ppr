@@ -404,6 +404,8 @@ export namespace pP {
         };
 
         [[nodiscard]] ScalarSample scalarForTest() const noexcept;
+        // Published four-bin HRC field, for the representation capture.
+        [[nodiscard]] rhi::IBuffer *hrcBinsForTest() const noexcept;
         // True when the published fine field is the four-bin HRC representation
         // rather than the RC circular-harmonic field.
         [[nodiscard]] bool usesFineBins() const noexcept;
