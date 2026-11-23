@@ -485,10 +485,17 @@ export namespace pP {
             // all four planes are seeded before the rotation starts.
             u32 m_hrc_quadrant{};
             u32 m_hrc_quadrant_cold{1u};
+            // The first accepted field bypasses the bridge history blend.
+            bool m_hrc_history_first{true};
             // Converts the scalar field to the DC-only fine-CH records visible
             // materials and backgrounds already consume.
             ProjectionProgram m_hrc_bridge_program{};
             rhi::ComPtr<rhi::IBuffer> m_hrc_intervals{};
+            // Presentation history: four smoothed per-probe quadrant bins and
+            // the display CH rebuilt from them. The raw accepted CH stays the
+            // face-feedback input.
+            rhi::ComPtr<rhi::IBuffer> m_hrc_bins{};
+            rhi::ComPtr<rhi::IBuffer> m_hrc_display{};
             rhi::ComPtr<rhi::IBuffer> m_hrc_cones{};
             rhi::ComPtr<rhi::IBuffer> m_hrc_draw{};
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_hrc_radiance{};
@@ -530,6 +537,10 @@ export namespace pP {
         [[nodiscard]] rhi::IBuffer *acceptedFineCH_() const noexcept;
         [[nodiscard]] rhi::IBuffer *candidateFineCH_() const noexcept;
         [[nodiscard]] rhi::IBuffer *publishedFineCH_() const noexcept;
+        // Field the material/background consumers sample. For the scalar pilot
+        // this is the presentation-history CH; other transports publish one
+        // accepted field.
+        [[nodiscard]] rhi::IBuffer *consumerFineCH_() const noexcept;
 
         [[nodiscard]] std::error_code ensureResources_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureTransportResources_(rhi::IDevice &device);

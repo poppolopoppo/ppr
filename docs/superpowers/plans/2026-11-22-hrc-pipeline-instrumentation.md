@@ -801,3 +801,28 @@ probe positions are untouched. The stage frame carries `m_jitter_sequence`,
 computed as `accepted_attempts / 4`, so all four quadrants of a cycle share one
 phase and it advances only on acceptance; sequence zero (the seeding cycle)
 disables it.
+
+## Round 14: presentation EMA per quadrant
+
+The bridge now keeps four smoothed per-probe quadrant bins and rebuilds the
+display CH from them every attempt. A bin is blended only on the attempt that
+solves its quadrant (the stage frame carries the solved-quadrant mask), so a
+held sector is never counted as new evidence. The first accepted field replaces
+all four bins (weight 1). The raw accepted CH is unchanged and remains the
+`priorFaceIrradiance` input; material and background consumers now bind the
+display field through `consumerFineCH_()`.
+
+Weights: 1/16 per attempt, which is about 0.23 per four-attempt quadrant cycle.
+Storage: 4 x 512^2 float4 bins (16 MiB) and one 8 MiB display CH.
+
+The review rejected screen-space probe jitter for the staircase: the renderer
+already jitters the raster, resolves 4x MSAA and accumulates reprojected screen
+history, but that antialiases the image of the light field and cannot recover a
+shadow boundary lost when four native cells were averaged into one probe. The
+staircase hypothesis is the 2x2 box average plus bilinear reconstruction, which
+loses the edge position inside a block. Decisive diagnostic: freeze an oblique
+shadow on a flat receiver and compare the native quadrant sum, the bridge DC
+reconstruction and the final material shading, measuring contour deviation and
+10-90% edge width. Ranked remedies: native-cell detail (1024^2 CH, 32 MiB) or a
+native DC correction, guided reconstruction, light-field jitter with a
+position-aware reconstruction, staggered lattices; more TAA is a poor fit.

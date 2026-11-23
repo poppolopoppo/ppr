@@ -116,10 +116,14 @@ namespace pP {
             u32 m_quadrant_base{};
             u32 m_quadrant_stride{1u};
             u32 m_jitter_sequence{};
-            u32 m_reserved{};
+            float m_history_weight{1.0f};
+            u32 m_quadrant_mask{};
+            u32 m_reserved0{};
+            u32 m_reserved1{};
+            u32 m_reserved2{};
         };
 
-        static_assert(sizeof(HrcStageFrame) == 64u and alignof(HrcStageFrame) == 16u);
+        static_assert(sizeof(HrcStageFrame) == 80u and alignof(HrcStageFrame) == 16u);
         static_assert(PPR_OFFSETOF(HrcStageFrame, m_offset) == 16u and PPR_OFFSETOF(HrcStageFrame, m_scene) == 32u);
         static_assert(
             PPR_OFFSETOF(HrcStageFrame, m_cell_size_m) == 36u and
@@ -127,7 +131,9 @@ namespace pP {
             PPR_OFFSETOF(HrcStageFrame, m_batch_interval_stride) == 44u and
             PPR_OFFSETOF(HrcStageFrame, m_quadrant_base) == 48u and
             PPR_OFFSETOF(HrcStageFrame, m_quadrant_stride) == 52u and
-            PPR_OFFSETOF(HrcStageFrame, m_jitter_sequence) == 56u);
+            PPR_OFFSETOF(HrcStageFrame, m_jitter_sequence) == 56u and
+            PPR_OFFSETOF(HrcStageFrame, m_history_weight) == 60u and
+            PPR_OFFSETOF(HrcStageFrame, m_quadrant_mask) == 64u);
 
         constexpr u32 kHrcTop = WorldLightingPass::kHrcTop;
         constexpr u32 kHrcIntervalStride = 12u;
@@ -554,6 +560,26 @@ namespace pP {
             }
         }
 
+        if (not resources.m_hrc_display) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, transportStorageBuffer(
+                                   device, WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), zero_ch.data(),
+                                   resources.m_hrc_display, "HRC display CH"));
+        }
+
+        if (not resources.m_hrc_bins) {
+            const u64 bin_stride = 4u * sizeof(float);
+            const u64 bin_bytes = 4u *
+                                  u64(WorldLightingPass::kFineCHEdge) *
+                                  WorldLightingPass::kFineCHEdge *
+                                  bin_stride;
+            const std::vector<u8> zero_bins(static_cast<std::size_t>(bin_bytes), 0u);
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, transportStorageBuffer(
+                                   device, bin_bytes, static_cast<u32>(bin_stride), zero_bins.data(),
+                                   resources.m_hrc_bins, "HRC presentation bins"));
+        }
+
         if (not resources.m_hrc_cones) {
             std::array<float, (4u << kHrcTop) - 2u> widths{};
             for (u32 count = 2u; count <= (2u << kHrcTop); count *= 2u) {
@@ -717,7 +743,9 @@ namespace pP {
             .m_quadrant_stride = 1u,
             // One seed phase per four-quadrant cycle, advanced only by
             // accepted attempts.
-            .m_jitter_sequence = static_cast<u32>(resources.m_accepted_attempts / 4u)};
+            .m_jitter_sequence = static_cast<u32>(resources.m_accepted_attempts / 4u),
+            .m_history_weight = resources.m_hrc_history_first ? 1.0f : 0.0625f,
+            .m_quadrant_mask = full_solve ? 0xFu : (1u << resources.m_hrc_quadrant)};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false, kHrcTimingSource));
         // The source stage only hands its writes to later readers through the
@@ -791,6 +819,8 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_result", candidate));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_quadrants", resources.m_hrc_draw));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_ch_out", bridge_field));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_bins", resources.m_hrc_bins));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_display", resources.m_hrc_display));
         rhi::ShaderCursor bridge_constants{};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, rhi::ShaderCursor{bridge_root}["g_hrc_stage"].getDereferenced(bridge_constants));
