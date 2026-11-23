@@ -38,7 +38,8 @@ struct HrcStage {
     uint quadrantStride;
     // Nonzero enables the eight-sector diagnostic publication.
     uint captureOctants;
-    uint reserved;
+    // 0 = four-quadrant DC + first harmonic; 1 = eight-sector CH4 projection.
+    uint bridgeArm;
 };
 
 ConstantBuffer<HrcStage> g_hrc_stage;
@@ -58,6 +59,8 @@ RWStructuredBuffer<HrcScalarRGB> g_hrc_octants;
 RWStructuredBuffer<uint4> g_hrc_octant_bins;
 RWStructuredBuffer<uint2> g_hrc_l6_out;
 StructuredBuffer<HrcScalarRGB> g_hrc_quadrants;
+// Read-side view of the eight draw sectors for the arm-1 bridge.
+StructuredBuffer<HrcScalarRGB> g_hrc_bridge_octants;
 RWStructuredBuffer<PackedCH> g_hrc_ch_out;
 RWStructuredBuffer<uint4> g_hrc_bins_out;
 RWStructuredBuffer<uint> g_hrc_source;
@@ -533,6 +536,62 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     field.m_coefficients[0] = mean * kInvY0;
     field.m_coefficients[1] = cosine;
     field.m_coefficients[2] = sine;
+
+    if (g_hrc_stage.bridgeArm != 0u) {
+        // Eight-sector CH4: project the two draw cones of each quadrant with
+        // the fixed sector matrix. Sector centres are 22.5 + 45*s degrees.
+        float3 octant_mean[8];
+        for (uint sector = 0u; sector < 8u; ++sector) {
+            octant_mean[sector] = float3(0.0);
+        }
+        for (uint dy = 0u; dy < 2u; ++dy) {
+            for (uint dx = 0u; dx < 2u; ++dx) {
+                const uint2 cell = min(base + uint2(dx, dy), uint2(edge - 1u, edge - 1u));
+                const uint cell_index = cell.x + cell.y * edge;
+                for (uint sector = 0u; sector < 8u; ++sector) {
+                    const HrcScalarRGB value = g_hrc_bridge_octants[sector * edge * edge + cell_index];
+                    octant_mean[sector] += float3(value.r, value.g, value.b);
+                }
+            }
+        }
+        float3 mean8 = float3(0.0);
+        for (uint sector = 0u; sector < 8u; ++sector) {
+            octant_mean[sector] *= 0.25;
+            mean8 += octant_mean[sector];
+        }
+        mean8 *= 0.125;
+        field.m_coefficients[0] = mean8 * kInvY0;
+        // sin/cos of the sector centres for m = 1..4, precomputed constants.
+        const float kSectorCos[8] = {0.9238795, 0.3826834, -0.3826834, -0.9238795,
+                                     -0.9238795, -0.3826834, 0.3826834, 0.9238795};
+        const float kSectorSin[8] = {0.3826834, 0.9238795, 0.9238795, 0.3826834,
+                                     -0.3826834, -0.9238795, -0.9238795, -0.3826834};
+        for (uint m = 1u; m <= 4u; ++m) {
+            float3 cosine_sum = float3(0.0);
+            float3 sine_sum = float3(0.0);
+            for (uint sector = 0u; sector < 8u; ++sector) {
+                // cos(m*theta), sin(m*theta) via the base angle and m-fold
+                // recurrence, using the precomputed base pair.
+                float c = kSectorCos[sector];
+                float s = kSectorSin[sector];
+                float cm = 1.0;
+                float sm = 0.0;
+                for (uint step_index = 0u; step_index < m; ++step_index) {
+                    const float next_c = cm * c - sm * s;
+                    sm = sm * c + cm * s;
+                    cm = next_c;
+                }
+                cosine_sum += octant_mean[sector] * cm;
+                sine_sum += octant_mean[sector] * sm;
+            }
+            const float kSector = 2.0 * sin(float(m) * 0.39269908169872415481) / (float(m) * 1.7724538509055160273);
+            field.m_coefficients[2u * m - 1u] = kSector * cosine_sum;
+            field.m_coefficients[2u * m] = kSector * sine_sum;
+        }
+        // The fourth-order cosine integrates to zero for this alignment.
+        field.m_coefficients[7] = float3(0.0);
+    }
+
     g_hrc_ch_out[probe.x + probe.y * probe_edge] = packCH(field);
     g_hrc_bins_out[probe.x + probe.y * probe_edge] = uint4(
         packRGB9E5(quadrant_fluence[0]), packRGB9E5(quadrant_fluence[1]),

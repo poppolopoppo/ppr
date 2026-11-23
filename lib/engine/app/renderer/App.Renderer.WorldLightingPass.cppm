@@ -47,6 +47,9 @@ export namespace pP {
         // Native-cell physical size in metres. HRC media use it to convert
         // authored sigma-per-metre into inverse native-cell extinction.
         float m_cell_size_m{1.0f};
+        // Scalar bridge arm: 0 = four-quadrant DC + first harmonic, 1 = eight
+        // sector CH4 projection. Experimental; production stays at 0.
+        u32 m_bridge_arm{};
     };
 
     // ------------------------------------------------------------------

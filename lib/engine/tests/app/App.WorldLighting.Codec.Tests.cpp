@@ -1460,7 +1460,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         u32 m_quadrant_base{};
         u32 m_quadrant_stride{1u};
         u32 m_capture_octants{};
-        u32 m_reserved{};
+        u32 m_bridge_arm{};
     };
 
     static_assert(sizeof(HrcStageMirror) == 64u and alignof(HrcStageMirror) == 16u);

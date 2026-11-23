@@ -117,7 +117,7 @@ namespace pP {
             u32 m_quadrant_base{};
             u32 m_quadrant_stride{1u};
             u32 m_capture_octants{};
-            u32 m_reserved{};
+            u32 m_bridge_arm{};
         };
 
         static_assert(sizeof(HrcStageFrame) == 64u and alignof(HrcStageFrame) == 16u);
@@ -128,7 +128,8 @@ namespace pP {
             PPR_OFFSETOF(HrcStageFrame, m_batch_interval_stride) == 44u and
             PPR_OFFSETOF(HrcStageFrame, m_quadrant_base) == 48u and
             PPR_OFFSETOF(HrcStageFrame, m_quadrant_stride) == 52u and
-            PPR_OFFSETOF(HrcStageFrame, m_capture_octants) == 56u);
+            PPR_OFFSETOF(HrcStageFrame, m_capture_octants) == 56u and
+            PPR_OFFSETOF(HrcStageFrame, m_bridge_arm) == 60u);
 
         constexpr u32 kHrcTop = WorldLightingPass::kHrcTop;
         constexpr u32 kHrcIntervalStride = 12u;
@@ -762,7 +763,8 @@ namespace pP {
             .m_cell_size_m = frame.m_cell_size_m,
             .m_quadrant_base = full_solve ? 0u : resources.m_hrc_quadrant,
             .m_quadrant_stride = 1u,
-            .m_capture_octants = 1u};
+            .m_capture_octants = 1u,
+            .m_bridge_arm = frame.m_bridge_arm};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false, kHrcTimingSource));
         // The source stage only hands its writes to later readers through the
@@ -833,6 +835,7 @@ namespace pP {
         auto *const bridge_field = candidateFineCH_();
         encoder.setBufferState(candidate, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_draw, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(resources.m_hrc_octants, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(bridge_field, rhi::ResourceState::UnorderedAccess);
         const auto bridge_bind = [&](const char *const name, rhi::IBuffer *const buffer) -> std::error_code {
             return make_error_code(
@@ -840,6 +843,7 @@ namespace pP {
         };
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_result", candidate));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_quadrants", resources.m_hrc_draw));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_bridge_octants", resources.m_hrc_octants));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_ch_out", bridge_field));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_bins_out", candidateHrcBins_()));
         rhi::ShaderCursor bridge_constants{};
