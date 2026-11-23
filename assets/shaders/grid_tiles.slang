@@ -54,6 +54,10 @@ struct GridFrame {
     // is bound, so it alone authorizes reading the 1-Mi-cell grid. Consumers
     // that only need the categorical publication test the word as nonzero.
     uint m_has_resolved_cells;
+    uint m_lighting_bins;
+    uint m_reserved0;
+    uint m_reserved1;
+    uint m_reserved2;
 };
 static const uint kGridFrameHasResolvedCells = 1u;
 static const uint kGridFrameHasParticleOwnership = 2u;

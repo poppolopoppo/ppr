@@ -1293,6 +1293,14 @@ namespace pP {
         return m_resources ? m_resources->m_fine_ch[m_resources->m_fine_read ^ 1u].get() : nullptr;
     }
 
+    rhi::IBuffer *WorldLightingPass::acceptedHrcBins_() const noexcept {
+        return m_resources ? m_resources->m_hrc_bins[m_resources->m_fine_read].get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::candidateHrcBins_() const noexcept {
+        return m_resources ? m_resources->m_hrc_bins[m_resources->m_fine_read ^ 1u].get() : nullptr;
+    }
+
     std::optional<WorldLightingPass::HrcGpuTiming> WorldLightingPass::lastHrcGpuTiming() const noexcept {
         return m_last_hrc_timing;
     }

@@ -553,6 +553,18 @@ namespace pP {
             }
         }
 
+        if (not resources.m_hrc_bins[0u]) {
+            const u64 bin_stride = 4u * sizeof(u32);
+            const u64 bin_bytes = u64(WorldLightingPass::kFineCHEdge) * WorldLightingPass::kFineCHEdge * bin_stride;
+            const std::vector<u8> zero_bins(static_cast<std::size_t>(bin_bytes), 0u);
+            for (u32 field = 0u; field < 2u; ++field) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldLighting, transportStorageBuffer(
+                                       device, bin_bytes, static_cast<u32>(bin_stride), zero_bins.data(),
+                                       resources.m_hrc_bins[field], "HRC four-bin field"));
+            }
+        }
+
         if (not resources.m_hrc_cones) {
             std::array<float, (4u << kHrcTop) - 2u> widths{};
             for (u32 count = 2u; count <= (2u << kHrcTop); count *= 2u) {
@@ -787,6 +799,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_result", candidate));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_quadrants", resources.m_hrc_draw));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_ch_out", bridge_field));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bridge_bind("g_hrc_bins_out", candidateHrcBins_()));
         rhi::ShaderCursor bridge_constants{};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, rhi::ShaderCursor{bridge_root}["g_hrc_stage"].getDereferenced(bridge_constants));

@@ -42,6 +42,10 @@ struct GridFrame {
     float m_camera_forward_z;
     uint m_camera_ortho;
     uint m_has_resolved_cells;
+    uint m_lighting_bins;
+    uint m_reserved0;
+    uint m_reserved1;
+    uint m_reserved2;
 };
 ConstantBuffer<GridFrame> g_grid_frame;
 Texture2D<float4> g_backdrop;

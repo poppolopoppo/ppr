@@ -52,6 +52,7 @@ RWStructuredBuffer<HrcScalarRGB> g_hrc_accumulator;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_result;
 StructuredBuffer<HrcScalarRGB> g_hrc_quadrants;
 RWStructuredBuffer<PackedCH> g_hrc_ch_out;
+RWStructuredBuffer<uint4> g_hrc_bins_out;
 RWStructuredBuffer<uint> g_hrc_source;
 // Cone widths for 2, 4, ... directions, concatenated in that order.
 StructuredBuffer<float> g_hrc_cones;
@@ -507,6 +508,9 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     field.m_coefficients[1] = cosine;
     field.m_coefficients[2] = sine;
     g_hrc_ch_out[probe.x + probe.y * probe_edge] = packCH(field);
+    g_hrc_bins_out[probe.x + probe.y * probe_edge] = uint4(
+        packRGB9E5(quadrant_fluence[0]), packRGB9E5(quadrant_fluence[1]),
+        packRGB9E5(quadrant_fluence[2]), packRGB9E5(quadrant_fluence[3]));
 }
 
 // ------------------------------------------------------------------

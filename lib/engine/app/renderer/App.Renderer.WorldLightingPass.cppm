@@ -43,7 +43,7 @@ export namespace pP {
     struct WorldLightingFrame {
         TimeSpan m_active_elapsed{};
         i32 m_sky_hour{-1};
-        EWorldLightingTransport m_transport{EWorldLightingTransport::scalar_hrc_pilot};
+        EWorldLightingTransport m_transport{EWorldLightingTransport::radiance_cascades};
         // Native-cell physical size in metres. HRC media use it to convert
         // authored sigma-per-metre into inverse native-cell extinction.
         float m_cell_size_m{1.0f};
@@ -478,6 +478,9 @@ export namespace pP {
             // Transport and EMA read the accepted field, while Fine writes the
             // other field. The roles rotate only on accepted submission.
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_fine_ch{};
+            // Four RGB9E5 sector bins per fine probe, published alongside the CH
+            // record while the bin path is validated. Index follows m_fine_read.
+            std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_hrc_bins{};
             // The scalar candidate never aliases the last accepted output.
             std::array<ProjectionProgram, kHrcEntryCount> m_hrc_programs{};
             // Time slicing: an accepted attempt solves one quadrant, rotating
@@ -529,6 +532,8 @@ export namespace pP {
 
         [[nodiscard]] rhi::IBuffer *acceptedFineCH_() const noexcept;
         [[nodiscard]] rhi::IBuffer *candidateFineCH_() const noexcept;
+        [[nodiscard]] rhi::IBuffer *acceptedHrcBins_() const noexcept;
+        [[nodiscard]] rhi::IBuffer *candidateHrcBins_() const noexcept;
         [[nodiscard]] rhi::IBuffer *publishedFineCH_() const noexcept;
 
         [[nodiscard]] std::error_code ensureResources_(rhi::IDevice &device);
