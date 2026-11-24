@@ -75,7 +75,7 @@ namespace pP {
 
         for (auto *const buffer:
             {resources.m_scratch[0u].get(), resources.m_scratch[1u].get(), resources.m_scratch[2u].get(),
-                resources.m_resolved.get(), attempt.m_status.get()}) {
+                resources.m_resolved.get(), resources.m_cell_role.get(), attempt.m_status.get()}) {
             encoder.setBufferState(buffer, rhi::ResourceState::UnorderedAccess);
         }
 
@@ -108,6 +108,7 @@ namespace pP {
                                                                : resources.m_empty_metadata.get()));
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_best_row", resources.m_scratch[1u]));
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_resolved", resources.m_resolved));
+                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_role_out", resources.m_cell_role));
             } else {
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_metadata", particles.m_metadata->m_rows));
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_numerical", particles.m_numerical));
@@ -152,6 +153,7 @@ namespace pP {
         }
 
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, dispatch(3u, cell_groups));
+        encoder.setBufferState(resources.m_cell_role, rhi::ResourceState::ShaderResource);
         return {};
     }
 }

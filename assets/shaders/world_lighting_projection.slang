@@ -35,6 +35,9 @@ RWStructuredBuffer<uint> g_best_key;
 RWStructuredBuffer<uint> g_best_row;
 RWStructuredBuffer<uint> g_cell_fill;
 RWStructuredBuffer<uint> g_resolved;
+// One role word per native cell: 0 empty, 1 terrain, 2 particle. ResolveCells
+// overwrites every cell, so this grid never needs a clear.
+RWStructuredBuffer<uint> g_cell_role_out;
 
 // Q16 fixed-point quantum of one cell's physical fill. A uint32 accumulator
 // wraps only after 2^32 quantum units, i.e. 65536 cell-volumes of fill in one
@@ -212,15 +215,24 @@ void resolveCells(uint3 id: SV_DispatchThreadID) {
     if (id.x >= cells) return;
 
     // Every cell is overwritten: terrain, the selected particle's packed
-    // material/temperature word, or the all-zero empty cell.
+    // material/temperature word, or the all-zero empty cell. The role records
+    // which of those produced it, so no later stage infers ownership from a
+    // winner grid or a palette flag.
     uint resolved = g_terrain[id.x];
-    if (resolved == 0u) {
+    uint role = 0u;
+    if (resolved != 0u) {
+        role = 1u;
+    } else {
         uint row = g_best_row[id.x];
         if (row != 0xffffffffu) {
             uint word = g_metadata[row].materialTemperature;
-            if ((word & 0xffffu) != 0u) resolved = word;
+            if ((word & 0xffffu) != 0u) {
+                resolved = word;
+                role = 2u;
+            }
         }
     }
 
     g_resolved[id.x] = resolved;
+    g_cell_role_out[id.x] = role;
 }

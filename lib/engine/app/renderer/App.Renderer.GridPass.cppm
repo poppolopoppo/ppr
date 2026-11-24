@@ -645,6 +645,8 @@ export namespace pP {
         // it is derived from the actual committed-grid binding outcome.
         static constexpr u32 kFrameHasResolvedCells{1u};
         static constexpr u32 kFrameHasParticleOwnership{2u};
+        // The per-cell role publication (empty/terrain/particle) is available.
+        static constexpr u32 kFrameHasCellRoles{8u};
 
         static_assert(sizeof(GridFrame) == 336u);
         static_assert(alignof(GridFrame) == 16u);

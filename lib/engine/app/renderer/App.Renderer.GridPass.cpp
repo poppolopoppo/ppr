@@ -3626,7 +3626,8 @@ namespace pP {
         // inspection programs) need no binding.
         const rhi::ShaderCursor ownership = cursor["g_best_row"];
         const rhi::ShaderCursor fill = cursor["g_cell_fill"];
-        if (not ownership.isValid() and not fill.isValid()) {
+        const rhi::ShaderCursor roles = cursor["g_cell_role"];
+        if (not ownership.isValid() and not fill.isValid() and not roles.isValid()) {
             return {};
         }
 
@@ -3643,6 +3644,9 @@ namespace pP {
         }
         if (fill.isValid()) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, fill.setBinding(rhi::Binding(fallback, makeFullRange(fallback))));
+        }
+        if (roles.isValid()) {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, roles.setBinding(rhi::Binding(fallback, makeFullRange(fallback))));
         }
         return {};
     }
@@ -3715,6 +3719,12 @@ namespace pP {
             if (ownership_bound) {
                 availability |= kFrameHasParticleOwnership;
                 m_terrain_ownership_fallback_used = false;
+            }
+
+            bool roles_bound = false;
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindCellRoles(cursor, roles_bound));
+            if (roles_bound) {
+                availability |= kFrameHasCellRoles;
             }
             return {};
         }
