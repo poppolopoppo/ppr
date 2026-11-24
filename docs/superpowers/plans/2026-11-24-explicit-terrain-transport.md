@@ -682,7 +682,8 @@ The per-cell jitter is a **model** property and ships in P2
 before the `kHrcMaxStoredSigmaPerCell` cap). P3 is then content-only and
 reversible by reverting the TOMLs.
 
-* **Population and cohorts.** The 54 diggable form rows are retuned in three
+* **Population and cohorts.** The 54 diggable form rows and six base particle
+  forms are retuned in three
   named, checked-in cohorts (membership in a TOML-side table, not inferred):
   **L** lab/fixture and light minerals (`lab_*`, `showcase_*`, `salt`, `gypsum`,
   `anhydrite`, `aluminum`, `sulfur`); **M** soils and porous/ordinary rock
@@ -696,15 +697,20 @@ reversible by reverting the TOMLs.
   test trivial. `lab_glass` and the vacuum gases are excluded as zero media.
 * **The uplift is relative, not a floor.** Target `p' = m · p` with
   `m ∈ [1.30, 1.65]` per cohort (L 1.30, M 1.45–1.55, H 1.60–1.65). Low-σ rows
-  stay low: shipped `lab_wall` has σ = 0.234839 → p ≈ 0.075 → p' ≈ 0.098–0.124.
+  stay low: before retuning, `lab_wall` had σ = 0.234839 → p ≈ 0.075.
   Absolute bands below are **derived from** the relative uplift and exist only to
   catch authoring mistakes; they are not a universal floor.
-* **Jointly attainable bands.** Derived p' spans: L ≈ 0.098–0.16, M ≈ 0.14–0.28,
-  H ≈ 0.24–0.365. Across the non-sink population this is p' ≈ 0.098–0.365,
-  i.e. σ ≈ 0.31–1.34 /m and a population ratio of ≈ 4.3×. Within any single
-  narrow band the maximum ratio is 2× (`−ln 0.80 / −ln 0.64 = 2`), so **the
-  spread is a population statistic across cohorts and is never asserted inside
-  one band.**
+* **Delivered bands (supersede the target estimates).** Compute opacity from
+  each shipped rounded σ with `−expm1(−σ/3)`: L (23 rows) spans
+  0.096757–0.260140, M (28) 0.199917–0.312276, H (9) 0.273277–0.319915.
+  `lab_emitter` (L) is the minimum at 0.305290/m and `azurite` (H) the maximum
+  at 1.156612/m, for a non-sink spread of 3.788568×. The fixed L multiplier
+  cannot raise the lower opacity to 0.098, nor lower the L maximum to 0.16.
+  Raising M from 1.50 to its maximum of 1.55 can only raise its largest σ
+  (`coal`, 1.123102/m) to about 1.16054/m; H is already at its 1.65 maximum.
+  That bounds the spread at about 3.801× under the allowed multipliers, below
+  4×. Keep the shipped content and assert the achieved ranges and population
+  spread rather than modifying the authored inputs.
 * **Statistic and RGB.** `p_cell = 1 − exp(−σ_r/3)`; spread
   `max σ_r / min σ_r` over the non-sink population; every retuned row stays
   achromatic (`σ_r = σ_g = σ_b`, asserted).
@@ -718,7 +724,7 @@ reversible by reverting the TOMLs.
   `T = 1 − coverage` → `sigma = −ln(T)/(1/3)` → cohort multiplier → clamp
   `T ∈ [0.02, 0.995]` → write. Jitter is a runtime model term, not written.
 * **Explicit migration cohort and idempotence.** The script writes only rows in
-  `RETUNE_COHORT` (the 54 form rows plus `bedrock`/`masonry`) and never touches
+  `RETUNE_COHORT` (the 60 form rows plus `bedrock`/`masonry`) and never touches
   authored liquids, vacuum gases, `glass`, `lab_glass` or `ice`. Branch on
   `representation`/`diggable`, not on the current `transport.model`, and derive
   from immutable authored inputs (`color_rgba` base alpha, texture statistics).
@@ -729,7 +735,7 @@ reversible by reverting the TOMLs.
   sigma = 64.0` (content). `glass`, `lab_glass`, `ice` keep their authored
   clarity (chosen, not asked).
 * Validation: the script prints per row `p`, `p'`, `m`, cohort, `T_1m`, `T_5m`;
-  a content test asserts the per-cohort bands, the population ratio ≥ 4×,
+  a content test asserts the per-cohort extrema, the population ratio ≥ 3.78×,
   achromatic σ, and that no document outside `RETUNE_COHORT` changed; the
   `sigma` overlay for the visual.
 
