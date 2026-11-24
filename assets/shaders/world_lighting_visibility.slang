@@ -102,7 +102,7 @@ void buildVisibility(uint2 local : SV_GroupThreadID, uint2 group : SV_GroupID) {
         uint resolved = g_resolved_cells[cell.y * kVisibilityEdge + cell.x];
         uint material = resolved & 0xffffu;
         TerrainVisual visual = g_visuals[material];
-        if (!resolvedCellOccupied(resolved, visual)) continue;
+        if (!resolvedCellOccupied(resolved, visual, false)) continue;
 
         uint bit = (q.x & 7u) + 8u * (q.y & 7u);
         uint mask = (q.x >> 3u) + 4u * (q.y >> 3u);
@@ -157,7 +157,7 @@ void buildJump(uint2 cell : SV_DispatchThreadID) {
     TerrainVisual visual = g_visuals[material];
 
     uint jump = 0u;
-    if (!resolvedCellOccupied(resolved, visual)) {
+    if (!resolvedCellOccupied(resolved, visual, false)) {
         // Largest aligned empty square containing this cell, in the reference's
         // priority order. Each promoted mask is a superset of the previous one.
         jump = 1u;

@@ -80,7 +80,6 @@ namespace pP::colony {
                     visual.m_sigma_per_m[2] = static_cast<float>(transport.m_sigma_b_per_m);
                 }
 
-                PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateGridMaterialOptics(visual));
                 visual.m_ior = static_cast<float>(material.m_ior);
                 visual.m_normal_scale = static_cast<float>(material.m_normal_scale);
                 visual.m_refraction_depth_m = static_cast<float>(material.m_refraction_depth_m);
@@ -94,6 +93,21 @@ namespace pP::colony {
                 } else if (material.m_phase == EMaterialPhase::liquid) {
                     visual.m_surface_flags |= kGridSurfaceParticleLiquid;
                 }
+
+                // A diggable terrain material keeps its opaque terrain optics
+                // and publishes a separate translucent form for the particle it
+                // becomes after digging. The flag authorizes the substitution;
+                // particle-representation materials already carry their own form.
+                if (material.m_particle_optics) {
+                    const auto &optics = *material.m_particle_optics;
+                    visual.m_surface_flags |= kGridSurfaceParticleForm;
+                    visual.m_particle_opacity = static_cast<float>(optics.m_opacity);
+                    visual.m_particle_sigma_per_m[0] = static_cast<float>(optics.m_sigma_r_per_m);
+                    visual.m_particle_sigma_per_m[1] = static_cast<float>(optics.m_sigma_g_per_m);
+                    visual.m_particle_sigma_per_m[2] = static_cast<float>(optics.m_sigma_b_per_m);
+                }
+
+                PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateGridMaterialOptics(visual));
 
                 if (material.m_albedo_texture) {
                     const auto textures = presentation.textures();

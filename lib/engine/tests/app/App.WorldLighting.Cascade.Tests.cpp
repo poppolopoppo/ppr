@@ -808,7 +808,7 @@ namespace pP::tests::detail::WorldLightingCascade {
             // The probe includes the real cascade module, so every global of the
             // program needs a binding even though only the schedule helpers read.
             const std::array<u32, 1u> dummy_word{0u};
-            const std::array<u8, 96u> dummy_visual{};
+            const std::array<u8, sizeof(GridTerrainVisual)> dummy_visual{};
             const std::array<u32, 2u> dummy_cascade{0u, 0u};
             const std::vector<u32> status_words(kNumericStatusRecords * 8u, kNoNumericIndex);
             auto resolved = makeShaderBuffer(m_fixture.device(), sizeof(dummy_word), sizeof(u32), dummy_word.data());

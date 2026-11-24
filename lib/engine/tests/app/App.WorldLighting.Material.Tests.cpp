@@ -1549,7 +1549,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(resolved_buffer, std::move(fine_ch)));
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, false));
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
-                return grid.prepareGpuParticles(context);
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
+                return grid.prepareParticleSurface(context, snapshot, viewport, scissor);
             };
             const auto draw = [&](const DrawContext &context) -> std::error_code {
                 if (const auto ec = grid.render(context))
@@ -3381,156 +3382,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
     };
 
     // ------------------------------------------------------------------
-    // per-instance particle descriptions and shapes
+    // particle material identity and draw state
     // ------------------------------------------------------------------
 
-    PPR_UNIT_TEST (particle_descriptions_use_the_rows_own_phase_material) {
-        // Nonvisual selection-helper assertions: no device, no pixels. Two
-        // solids in one cell and two liquids in one cell resolve to their own
-        // palette entries, and the helper takes no cell argument, so no resolved
-        // destination cell or winner material can substitute for the row's id.
-        GridTerrainVisual solid_a{};
-        solid_a.m_material_id = 11u;
-        solid_a.m_texture_index = 3u;
-        solid_a.m_normal_texture_index = 7u;
-        solid_a.m_color_rgba = 0xff8040ffu;
-        solid_a.m_roughness = 0.2f;
-        solid_a.m_metallic = 0.1f;
-        solid_a.m_surface_flags = kGridSurfaceParticleSolid;
-
-        GridTerrainVisual solid_b = solid_a;
-        solid_b.m_material_id = 12u;
-        solid_b.m_texture_index = 4u;
-        solid_b.m_normal_texture_index = 8u;
-        solid_b.m_color_rgba = 0x40ff80ffu;
-        solid_b.m_roughness = 0.7f;
-        solid_b.m_metallic = 0.9f;
-
-        GridTerrainVisual liquid_a{};
-        liquid_a.m_material_id = 21u;
-        liquid_a.m_texture_index = 5u;
-        liquid_a.m_color_rgba = 0x2040ffffu;
-        liquid_a.m_ior = 1.333f;
-        liquid_a.m_refraction_depth_m = 0.2f;
-        liquid_a.m_sigma_per_m[0] = 0.1f;
-        liquid_a.m_sigma_per_m[1] = 0.2f;
-        liquid_a.m_sigma_per_m[2] = 0.3f;
-        liquid_a.m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend;
-
-        GridTerrainVisual liquid_b = liquid_a;
-        liquid_b.m_material_id = 22u;
-        liquid_b.m_texture_index = 6u;
-        liquid_b.m_color_rgba = 0xffff40ffu;
-        liquid_b.m_ior = 1.51f;
-        liquid_b.m_refraction_depth_m = 0.35f;
-        liquid_b.m_sigma_per_m[0] = 0.9f;
-        liquid_b.m_sigma_per_m[1] = 0.8f;
-        liquid_b.m_sigma_per_m[2] = 0.7f;
-
-        // The blend class and the phase are independent: an opaque liquid (the
-        // magma-like case) carries the liquid phase without the optical-blend
-        // bit, and an optical solid carries the solid phase with it.
-        GridTerrainVisual opaque_liquid = liquid_a;
-        opaque_liquid.m_material_id = 23u;
-        opaque_liquid.m_color_rgba = 0xff2000ffu;
-        opaque_liquid.m_ior = 1.2f;
-        opaque_liquid.m_surface_flags = kGridSurfaceParticleLiquid;
-
-        GridTerrainVisual optical_solid = solid_a;
-        optical_solid.m_material_id = 13u;
-        optical_solid.m_color_rgba = 0x80ffffffu;
-        optical_solid.m_opacity = 0.6f;
-        optical_solid.m_surface_flags = kGridSurfaceParticleSolid | kGridSurfaceOpticalBlend;
-
-        const std::array<GridTerrainVisual, 6u> palette{
-            solid_a, solid_b, liquid_a, liquid_b, opaque_liquid, optical_solid};
-        // A class nibble rides bits 12..15 of the same word; the description
-        // selection must read the material from its own row regardless.
-        const auto row = [](const u32 material, const u32 class_flags) {
-            const auto canonical = lighting::packCell(static_cast<u16>(material), 300.0);
-            PPR_TEST_ASSERT(canonical.has_value());
-            return (*canonical & 0xfffu) | (class_flags << 12u) | (*canonical & 0xffff'0000u);
-        };
-
-        const u32 row_a = row(11u, 0u);
-        const u32 row_b = row(12u, 0u);
-        const u32 row_liquid_a = row(21u, 2u);
-        const u32 row_liquid_b = row(22u, 2u);
-
-        // Two solids in one cell: distinct sampled albedo identity (texture
-        // index), tint and roughness, each from its own entry.
-        const auto first = selectParticleDescription(palette, row_a, EGridParticlePhase::solid);
-        const auto second = selectParticleDescription(palette, row_b, EGridParticlePhase::solid);
-        PPR_TEST_ASSERT(first.selected() and second.selected());
-        PPR_TEST_ASSERT(first.m_description.m_visual == &palette[0u]);
-        PPR_TEST_ASSERT(second.m_description.m_visual == &palette[1u]);
-        PPR_TEST_ASSERT(first.m_description.m_phase == EGridParticlePhase::solid);
-        PPR_TEST_ASSERT(
-            first.m_description.m_visual->m_texture_index != second.m_description.m_visual->m_texture_index and
-            first.m_description.m_visual->m_color_rgba != second.m_description.m_visual->m_color_rgba and
-            first.m_description.m_visual->m_roughness != second.m_description.m_visual->m_roughness);
-        // The canonical packCell word is rebuilt from the row, never a cell word.
-        const auto expected_a = lighting::packCell(11u, 300.0);
-        PPR_TEST_ASSERT(expected_a.has_value());
-        PPR_TEST_ASSERT(first.m_description.m_canonical_word == *expected_a);
-
-        // Two liquids: distinct IOR, absorption and tint identity.
-        const auto liquid_first = selectParticleDescription(palette, row_liquid_a, EGridParticlePhase::liquid);
-        const auto liquid_second = selectParticleDescription(palette, row_liquid_b, EGridParticlePhase::liquid);
-        PPR_TEST_ASSERT(liquid_first.selected() and liquid_second.selected());
-        PPR_TEST_ASSERT(liquid_first.m_description.m_visual == &palette[2u]);
-        PPR_TEST_ASSERT(liquid_second.m_description.m_visual == &palette[3u]);
-        PPR_TEST_ASSERT(
-            liquid_first.m_description.m_visual->m_ior != liquid_second.m_description.m_visual->m_ior and
-            liquid_first.m_description.m_visual->m_color_rgba != liquid_second.m_description.m_visual->m_color_rgba);
-        for (u32 channel = 0u; channel < 3u; ++channel) {
-            PPR_TEST_ASSERT(
-                liquid_first.m_description.m_visual->m_sigma_per_m[channel] !=
-                liquid_second.m_description.m_visual->m_sigma_per_m[channel]);
-        }
-
-        // The phase flags choose the description family: a liquid passed to the
-        // solid branch is a reject, never a solid shade, and vice versa.
-        PPR_TEST_ASSERT(
-            selectParticleDescription(palette, row_liquid_a, EGridParticlePhase::solid).m_reject ==
-            EGridParticleDescriptionReject::phase_mismatch);
-        PPR_TEST_ASSERT(
-            selectParticleDescription(palette, row_a, EGridParticlePhase::liquid).m_reject ==
-            EGridParticleDescriptionReject::phase_mismatch);
-
-        // The family follows the material's phase, never the blend/draw class.
-        // An opaque liquid (liquid phase, no optical-blend bit, so the opaque
-        // depth-writing class draws it) still takes the liquid description and is
-        // never selected as solid.
-        const auto opaque_liquid_liquid = selectParticleDescription(palette, row(23u, 0u), EGridParticlePhase::liquid);
-        PPR_TEST_ASSERT(opaque_liquid_liquid.selected());
-        PPR_TEST_ASSERT(opaque_liquid_liquid.m_description.m_visual == &palette[4u]);
-        PPR_TEST_ASSERT(opaque_liquid_liquid.m_description.m_phase == EGridParticlePhase::liquid);
-        PPR_TEST_ASSERT(
-            selectParticleDescription(palette, row(23u, 0u), EGridParticlePhase::solid).m_reject ==
-            EGridParticleDescriptionReject::phase_mismatch);
-        // An optical solid (solid phase with the optical-blend bit, so the
-        // blended class draws it) still takes the solid description.
-        const auto optical_solid_solid = selectParticleDescription(palette, row(13u, 2u), EGridParticlePhase::solid);
-        PPR_TEST_ASSERT(optical_solid_solid.selected());
-        PPR_TEST_ASSERT(optical_solid_solid.m_description.m_visual == &palette[5u]);
-        PPR_TEST_ASSERT(optical_solid_solid.m_description.m_phase == EGridParticlePhase::solid);
-        PPR_TEST_ASSERT(
-            selectParticleDescription(palette, row(13u, 2u), EGridParticlePhase::liquid).m_reject ==
-            EGridParticleDescriptionReject::phase_mismatch);
-
-        // D9 identity guard: an id the palette does not carry rejects instead of
-        // falling back to entry 0 or to another material's description.
-        PPR_TEST_ASSERT(
-            selectParticleDescription(palette, row(77u, 0u), EGridParticlePhase::solid).m_reject ==
-            EGridParticleDescriptionReject::unknown_material);
-        PPR_TEST_ASSERT(
-            selectParticleDescription(palette, row(0u, 0u), EGridParticlePhase::solid).m_reject ==
-            EGridParticleDescriptionReject::unknown_material);
-        PPR_TEST_ASSERT(particleMaterialVisual(palette, row(77u, 0u)) == nullptr);
-        // Every row resolves through its own id, never a shared entry.
-        PPR_TEST_ASSERT(particleMaterialVisual(palette, row_b)->m_material_id == 12u);
-        PPR_TEST_ASSERT(particleMaterialVisual(palette, row_liquid_b)->m_material_id == 22u);
+    PPR_UNIT_TEST (particle_palette_lookup_never_falls_back_to_another_material) {
+        const std::array palette{GridTerrainVisual{.m_material_id = 11u}, GridTerrainVisual{.m_material_id = 12u}};
+        PPR_TEST_ASSERT(particleMaterialVisual(palette, 0x5cb0200cu) == &palette[1u]);
+        PPR_TEST_ASSERT(particleMaterialVisual(palette, 0x5cb0204du) == nullptr);
     };
 
     PPR_UNIT_TEST (particle_classes_declare_their_state_and_draw_once_per_class) {
@@ -3682,7 +3540,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto scissor = rhi::ScissorRect::fromSize(64u, 64u);
         PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
         const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
-            return grid.prepareGpuParticles(context);
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
+            return grid.prepareParticleSurface(context, snapshot, viewport, scissor);
         };
         // The frame draws like the scene families: the legacy tile first, then
         // the restored particle classes. The terrain draw also creates the cell
@@ -3736,6 +3595,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // opaque class (solid and opaque-liquid rows), the blended class and the
         // gas lane.
         PPR_TEST_ASSERT(particle_draws_after == particle_draws_before + 3u);
+        PPR_TEST_ASSERT(after.m_particle_root_bindings <= 3u);
         // Every published material is in the palette, so the identity guard has
         // nothing to count here; an absent id is covered by the selection
         // helper's `unknown_material` case.
@@ -3754,11 +3614,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(class_of(packed[1u]) == 2u);
         PPR_TEST_ASSERT(class_of(packed[3u]) == 1u);
         PPR_TEST_ASSERT((packed[2u].m_material_flags_temperature & 0xfffu) == 3u);
-        const auto opaque_liquid_description = selectParticleDescription(
-            stage.m_terrain_visuals, packed[2u].m_material_flags_temperature, EGridParticlePhase::liquid);
-        PPR_TEST_ASSERT(
-            opaque_liquid_description.selected() and
-            opaque_liquid_description.m_description.m_phase == EGridParticlePhase::liquid);
 
         auto *const gas = grid.particlePipelineForTest(EGridParticleDrawClass::gas);
         auto *const opaque = grid.particlePipelineForTest(EGridParticleDrawClass::opaque);
@@ -3796,10 +3651,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             optical_desc.multisample.sampleCount == 1u and
             gas_desc.multisample.sampleCount == 1u);
 
-        // Declaration order of the per-draw selector both particle stages read:
-        // pass, particle_class, surface_phase_mask, pad2. Field 2 was the single
-        // admitted lane material before the phase/class cutover; it is the phase
-        // mask now, so a material-id compare cannot silently reappear.
+        // Terrain pass and gas class selectors share the scalar block.
         shader::SharedModule module{};
         PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
             std::filesystem::current_path() / "shaders" / "grid_tiles.slang", "grid_tiles", module.writeRef()));
@@ -3819,7 +3671,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         constexpr std::array<std::pair<const char *, u32>, 4u> switch_fields{{
             {"pass", 0u},
             {"particle_class", 4u},
-            {"surface_phase_mask", 8u},
+            {"pad", 8u},
             {"pad2", 12u},
         }};
         PPR_TEST_ASSERT(switch_layout->getFieldCount() == static_cast<unsigned>(switch_fields.size()));
@@ -3848,9 +3700,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(lane_layout->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == 16u);
         constexpr std::array<std::pair<const char *, u32>, 4u> lane_fields{{
             {"m_pixel_world", 0u},
-            {"m_phase_mask", 4u},
-            {"m_composite_class", 8u},
-            {"m_pad", 12u},
+            {"m_composite_class", 4u},
+            {"m_pad0", 8u},
+            {"m_pad1", 12u},
         }};
         PPR_TEST_ASSERT(lane_layout->getFieldCount() == static_cast<unsigned>(lane_fields.size()));
         for (u32 index = 0u; index < lane_fields.size(); ++index) {
@@ -3892,11 +3744,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(field->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM) == filter_fields[index].second);
         }
 
-        // The contour cues now read one shared stored axis: the prepare pass owns
-        // g_orientation_previous/g_orientation_current and the draw owns
-        // g_particle_orientation. The Q16 fill grid is no longer a draw input, so
-        // the draw declares the winner grid only; no per-instance field was added
-        // to the 24-byte row.
+        // The draw consumes the prepared conic, not orientation history or the
+        // fill grid. Terrain exclusion still consumes the winner grid.
         u32 best_row_bindings = 0u;
         u32 cell_fill_bindings = 0u;
         u32 orientation_bindings = 0u;
@@ -3914,7 +3763,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         PPR_TEST_ASSERT(best_row_bindings >= 1u);
         PPR_TEST_ASSERT(cell_fill_bindings == 0u);
-        PPR_TEST_ASSERT(orientation_bindings == 1u);
+        PPR_TEST_ASSERT(orientation_bindings == 0u);
 
         _.log(
             std::format(
@@ -4069,7 +3918,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto viewport = rhi::Viewport::fromSize(64.0f, 64.0f);
         const auto scissor = rhi::ScissorRect::fromSize(64u, 64u);
         const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
-            return grid.prepareGpuParticles(context);
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
+            return grid.prepareParticleSurface(context, snapshot, viewport, scissor);
         };
         const auto draw = [&](const DrawContext &context) -> std::error_code {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.render(context));
@@ -4417,8 +4267,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const auto viewport = rhi::Viewport::fromSize(64.0f, 64.0f);
         const auto scissor = rhi::ScissorRect::fromSize(64u, 64u);
+        CameraSnapshot surface_camera{};
+        const auto updateCamera = [&](const CameraSnapshot &camera) {
+            surface_camera = camera;
+            return grid.update(TimeSpan{}, camera);
+        };
         const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
-            return grid.prepareGpuParticles(context);
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
+            return grid.prepareParticleSurface(context, surface_camera, viewport, scissor);
         };
         const auto draw = [&](const DrawContext &context) -> std::error_code {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.render(context));
@@ -4510,7 +4366,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         // Camera A: a 4 m window centred on x = 0, so x in [-2, 2], y in [-1, 3].
         // The left row at x = 1 is inside; the right row at x = 9 is 7 m outside.
-        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshotFor(0.0f, 0.0625f)));
+        PPR_TEST_ASSERT(not updateCamera(snapshotFor(0.0f, 0.0625f)));
         PPR_TEST_ASSERT(not encode());
         PPR_TEST_ASSERT(grid.particlePresentationForTest() == EParticlePresentation::current);
         PPR_TEST_ASSERT(grid.particlePackedCountForTest() == 2u);
@@ -4654,7 +4510,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto dispatches_before_hold = grid.observations().m_dispatch_commands;
         PPR_TEST_ASSERT(not encode());
         const auto unchanged = grid.observations();
-        PPR_TEST_ASSERT(unchanged.m_dispatch_commands == dispatches_before_hold);
+        PPR_TEST_ASSERT(unchanged.m_dispatch_commands == dispatches_before_hold + 2u);
         PPR_TEST_ASSERT(grid.particleHoldAttemptsForTest() == 1u);
         PPR_TEST_ASSERT(grid.particleBuffersForTest() == retained_buffers);
         PPR_TEST_ASSERT(grid.particlePackedEpochForTest() == packed_epoch);
@@ -4671,7 +4527,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // Both retained rows are inside with at least 3 m of margin against the
         // 3.0625 r = 0.153 m cull radius, so the row that camera A culled must
         // appear, and the recull costs the existing three dispatches.
-        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshotFor(5.0f, 0.25f)));
+        PPR_TEST_ASSERT(not updateCamera(snapshotFor(5.0f, 0.25f)));
         const auto dispatches_before_recull = grid.observations().m_dispatch_commands;
         PPR_TEST_ASSERT(not encode());
         PPR_TEST_ASSERT(grid.particleHoldAttemptsForTest() == 2u);
@@ -4681,7 +4537,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto slot_one_ids = readIds(2u);
         checkIds("recull slot 1", slot_one_ids);
         PPR_TEST_ASSERT(slot_one_ids == Array<u32>{0u, 1u});
-        PPR_TEST_ASSERT(grid.observations().m_dispatch_commands == dispatches_before_recull + 3u);
+        PPR_TEST_ASSERT(grid.observations().m_dispatch_commands == dispatches_before_recull + 5u);
         PPR_TEST_ASSERT(grid.particlePackedEpochForTest() == packed_epoch);
         PPR_TEST_ASSERT(grid.particlePackEncodesForTest() == packed_encodes);
         PPR_TEST_ASSERT(grid.particlePackedCountForTest() == 2u);
@@ -4693,7 +4549,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // Camera B: the same 4 m window centred on x = 8, so x in [6, 10]. The
         // right row stays and the left row leaves the frustum, while the retained
         // publication identity is unchanged.
-        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshotFor(8.0f, 0.0625f)));
+        PPR_TEST_ASSERT(not updateCamera(snapshotFor(8.0f, 0.0625f)));
         PPR_TEST_ASSERT(not encode());
         PPR_TEST_ASSERT(grid.particleHoldAttemptsForTest() == 3u);
         const auto slot_two_ids = readIds(1u);
@@ -4706,7 +4562,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         // Back to camera C: the third ring slot, so every prepared slot has been
         // written by a held recull root rather than only by the pack frame.
-        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshotFor(5.0f, 0.25f)));
+        PPR_TEST_ASSERT(not updateCamera(snapshotFor(5.0f, 0.25f)));
         PPR_TEST_ASSERT(not encode());
         PPR_TEST_ASSERT(grid.particleHoldAttemptsForTest() == 4u);
         const auto slot_three_ids = readIds(2u);
@@ -4728,19 +4584,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
         };
         prepareWithoutSubmit(snapshotFor(8.0f, 0.0625f));
         const auto committed_buffers = grid.particleBuffersForTest();
-        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshotFor(5.0f, 0.25f)));
+        PPR_TEST_ASSERT(not updateCamera(snapshotFor(5.0f, 0.25f)));
         const auto dispatches_after_rejection = grid.observations().m_dispatch_commands;
         PPR_TEST_ASSERT(not encode());
-        PPR_TEST_ASSERT(grid.observations().m_dispatch_commands == dispatches_after_rejection);
+        PPR_TEST_ASSERT(grid.observations().m_dispatch_commands == dispatches_after_rejection + 2u);
         PPR_TEST_ASSERT(grid.particleBuffersForTest() == committed_buffers);
         PPR_TEST_ASSERT(readIds(2u) == slot_one_ids);
         PPR_TEST_ASSERT(grid.particlePackedEpochForTest() == packed_epoch);
         PPR_TEST_ASSERT(grid.particlePackEncodesForTest() == packed_encodes);
 
-        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshotFor(8.0f, 0.0625f)));
+        PPR_TEST_ASSERT(not updateCamera(snapshotFor(8.0f, 0.0625f)));
         const auto dispatches_before_retry = grid.observations().m_dispatch_commands;
         PPR_TEST_ASSERT(not encode());
-        PPR_TEST_ASSERT(grid.observations().m_dispatch_commands == dispatches_before_retry + 3u);
+        PPR_TEST_ASSERT(grid.observations().m_dispatch_commands == dispatches_before_retry + 5u);
         PPR_TEST_ASSERT(readIds(1u)[0u] == 1u);
 
         _.log(
@@ -4904,8 +4760,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const auto viewport = rhi::Viewport::fromSize(64.0f, 64.0f);
         const auto scissor = rhi::ScissorRect::fromSize(64u, 64u);
+        CameraSnapshot surface_camera{};
+        const auto updateCamera = [&](const CameraSnapshot &camera) {
+            surface_camera = camera;
+            return grid.update(TimeSpan{}, camera);
+        };
         const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
-            return grid.prepareGpuParticles(context);
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
+            return grid.prepareParticleSurface(context, surface_camera, viewport, scissor);
         };
         const auto draw = [&](const DrawContext &context) -> std::error_code {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.render(context));
@@ -4970,7 +4832,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         // Camera A: a 4 m window at (0, 1). The six selected rows are at (1, 1); the
         // other 4091 rows are at (2000, 2000) and cannot enter either window.
-        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshotFor(0.0f, 0.0625f)));
+        PPR_TEST_ASSERT(not updateCamera(snapshotFor(0.0f, 0.0625f)));
         PPR_TEST_ASSERT(not encode());
         PPR_TEST_ASSERT(grid.particlePresentationForTest() == EParticlePresentation::current);
         PPR_TEST_ASSERT(grid.particlePackedCountForTest() == row_count);
@@ -4999,10 +4861,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         live->store(view.m_device_epoch + 1u, std::memory_order_release);
         PPR_TEST_ASSERT(not view.current());
         PPR_TEST_ASSERT(not grid.applyGpuParticleView(view));
-        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshotFor(0.0f, 0.078125f)));
+        PPR_TEST_ASSERT(not updateCamera(snapshotFor(0.0f, 0.078125f)));
         const auto dispatches_before_recull = grid.observations().m_dispatch_commands;
         PPR_TEST_ASSERT(not encode());
-        PPR_TEST_ASSERT(grid.observations().m_dispatch_commands == dispatches_before_recull + 3u);
+        PPR_TEST_ASSERT(grid.observations().m_dispatch_commands == dispatches_before_recull + 5u);
         PPR_TEST_ASSERT(grid.particlePackEncodesForTest() == packed_encodes);
         PPR_TEST_ASSERT(grid.particlePackedEpochForTest() == packed_epoch);
         const auto recull_ids = readIds();
@@ -5159,7 +5021,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto viewport = rhi::Viewport::fromSize(64.0f, 64.0f);
         const auto scissor = rhi::ScissorRect::fromSize(64u, 64u);
         const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
-            return grid.prepareGpuParticles(context);
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
+            return grid.prepareParticleSurface(context, camera, viewport, scissor);
         };
         const auto draw = [&](const DrawContext &context) -> std::error_code {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.render(context));
@@ -5246,22 +5109,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(grid.particlePackedEpochForTest() == packed_epoch);
         PPR_TEST_ASSERT(grid.particlePackedCountForTest() == 2u);
 
-        // Revoke B so the next frame is a hold of A. Admission must be derived from
-        // A's accepted metadata; deriving it from the rejected incoming inventory
-        // would drop the liquid lane and hand A's rows to the direct classes.
+        // Revoke B so the next frame is a hold of A. The accepted metadata
+        // still controls which composite classes draw the retained rows.
         live_b->store(view_b.m_device_epoch + 1u, std::memory_order_release);
         PPR_TEST_ASSERT(not view_b.current());
         PPR_TEST_ASSERT(not grid.applyGpuParticleView(view_b));
         PPR_TEST_ASSERT(grid.particlePresentationForTest() == EParticlePresentation::held);
         const auto dispatches_before_hold = grid.observations().m_dispatch_commands;
         PPR_TEST_ASSERT(not encode());
-        PPR_TEST_ASSERT(grid.observations().m_dispatch_commands == dispatches_before_hold);
+        PPR_TEST_ASSERT(grid.observations().m_dispatch_commands == dispatches_before_hold + 2u);
         PPR_TEST_ASSERT(grid.particlePresentationForTest() == EParticlePresentation::held);
         PPR_TEST_ASSERT(grid.particleSurfaceAdmitted());
         PPR_TEST_ASSERT(grid.particleSurfaceClassMask() == (1u << static_cast<u32>(EGridParticleDrawClass::opaque)));
-        // The admitted phase mask and the class come from the retained accepted
-        // owner, so a rejected incoming solid inventory cannot re-route A's rows.
-        PPR_TEST_ASSERT(grid.particleSurfaceTargetsForTest().m_phase_mask == 1u);
         const rhi::IndirectDrawArguments held_args = readArgs();
         PPR_TEST_ASSERT(held_args.instanceCount == 2u);
         PPR_TEST_ASSERT(readIds(2u) == accepted_ids);
@@ -5501,11 +5360,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         stage.m_uploads.push_back(std::move(upload));
         PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
 
-        // The terrain passes shade from the published resolved cells, so the
-        // same opaque cell is published there (the particle hard clip reads the
-        // cell atlas above). Every other cell is vacuum and the fine CH field is
-        // an explicit zero, which is what the particle's solid description
-        // decodes here.
+        // Publish the opaque cell together with its terrain ownership. The
+        // solid field excludes it at quadrature, smoothing and composite.
         Array<u32> resolved(static_cast<std::size_t>(WorldLightingPass::kCellCount), 0u);
         const auto terrain_cell = lighting::packCell(2u, 300.0);
         PPR_TEST_ASSERT(terrain_cell.has_value());
@@ -5516,6 +5372,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         auto fine_ch_buffer = makeBuffer(
             fixture.device(), fine_ch.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), fine_ch.data());
         PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(std::move(resolved_buffer), std::move(fine_ch_buffer)));
+        const Array<u32> winners(resolved.size(), 0xffffffffu);
+        auto owners = makeBuffer(fixture.device(), winners.size() * sizeof(u32), sizeof(u32), winners.data());
+        PPR_TEST_ASSERT(not grid.setParticleOwnershipForTest(std::move(owners)));
 
         const auto live = std::make_shared<std::atomic<u64>>(1u);
         u64 publication = 0u;
@@ -5591,7 +5450,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 if (const auto ec = grid.prepareGpuVisibility(context)) {
                     return ec;
                 }
-                return grid.prepareGpuParticles(context);
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
+                return grid.prepareParticleSurface(context, snapshot, viewport, scissor);
             };
             // Production order (plan §3): particles (opaque then optical) ->
             // terrain opaque -> gas -> terrain translucent. The vacuum particle
@@ -5656,111 +5516,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(occupied_changed == 0u);
     };
 
-    PPR_UNIT_TEST (particle_shapes_share_one_support_bound) {
-        // Arithmetic probe for the revised (P1) geometry: 2.0x support, the C1
-        // falloff, the 3.0625 r_m cull margin that also covers the retained 1.5x
-        // flow stretch, and the saturated seeded radial falloff (final solid
-        // coverage is conditional; see particle_plateau_coverage_is_conditional).
-        // The same constants are mirrored in grid_particle_native.slang for the
-        // draw geometry and the prepare cull.
-        constexpr double r_cell = 0.28209479177387814; // sqrt(0.25/pi) for volume 0.25
-        const float rounded_support = gridParticleRoundedSquareSupport(
-            kGridParticleSolidHalfExtentScale, kGridParticleSolidCornerScale);
-
-        PPR_TEST_ASSERT(kGridParticleSupportScale == 2.0f);
-        PPR_TEST_ASSERT(kGridParticleCullRadiusScale == 3.0625f);
-        PPR_TEST_ASSERT(kGridParticleStretchCap == 1.5f);
-        PPR_TEST_ASSERT(kGridParticleCoverageFloor == 1.0f / 255.0f);
-        PPR_TEST_ASSERT(std::abs(rounded_support - kGridParticleSupportScale) <= 1.0e-4f);
-        // max(support, kStretchCap * support) = 3.000 r <= 3.0625 r.
-        PPR_TEST_ASSERT(rounded_support * kGridParticleStretchCap <= kGridParticleCullRadiusScale);
-        // Cell units at the reference radius: a = 0.4305 cell, c = 0.1076 cell.
-        PPR_TEST_ASSERT(std::abs(double(kGridParticleSolidHalfExtentScale) * r_cell - 0.4305) <= 5.0e-4);
-        PPR_TEST_ASSERT(std::abs(double(kGridParticleSolidCornerScale) * r_cell - 0.1076) <= 5.0e-4);
-
-        // The falloff is C1: value 1 up to R_in = (2/3) R, 0 at R and beyond, the
-        // half-coverage contour at rho = 5/6, and (numerically) zero slope at
-        // both joins.
-        constexpr float epsilon = 1.0e-4f;
-        const float inner = kGridParticleFalloffInnerFraction;
-        PPR_TEST_ASSERT(gridParticleFalloff(0.0f) == 1.0f);
-        PPR_TEST_ASSERT(gridParticleFalloff(inner) == 1.0f);
-        PPR_TEST_ASSERT(std::abs(gridParticleFalloff(5.0f / 6.0f) - 0.5f) <= 1.0e-4f);
-        PPR_TEST_ASSERT(gridParticleFalloff(1.0f) == 0.0f);
-        PPR_TEST_ASSERT(gridParticleFalloff(1.5f) == 0.0f);
-        PPR_TEST_ASSERT((gridParticleFalloff(inner) - gridParticleFalloff(inner + epsilon)) / epsilon <= 1.0e-2f);
-        PPR_TEST_ASSERT((gridParticleFalloff(1.0f) - gridParticleFalloff(1.0f - epsilon)) / epsilon <= 1.0e-2f);
-
-        // Coverage is now a shading quantity consumed by the premultiplied blend,
-        // not a discard test: the opaque class composites this same continuous
-        // falloff, so the old 0.5 contour is half coverage rather than a cut. Only
-        // the negligible-fringe floor is discarded, which keeps the radial falloff
-        // plateau, the support and the shape exactly where they were.
-        const auto opaque_coverage = [](const float rho) { return gridParticleFalloff(rho); };
-        PPR_TEST_ASSERT(std::abs(opaque_coverage(5.0f / 6.0f) - 0.5f) <= 1.0e-4f);
-        PPR_TEST_ASSERT(opaque_coverage(5.0f / 6.0f) > kGridParticleCoverageFloor);
-        PPR_TEST_ASSERT(opaque_coverage(0.0f) == 1.0f);
-        PPR_TEST_ASSERT(opaque_coverage(inner) == 1.0f);
-        PPR_TEST_ASSERT(opaque_coverage(1.0f) == 0.0f);
-        PPR_TEST_ASSERT(opaque_coverage(1.5f) == 0.0f);
-        PPR_TEST_ASSERT(opaque_coverage(1.0f) <= kGridParticleCoverageFloor);
-        PPR_TEST_ASSERT(kGridParticleCoverageFloor > 0.0f);
-        float previous_coverage = opaque_coverage(inner);
-        for (u32 step = 1u; step <= 96u; ++step) {
-            const float rho = static_cast<float>(double(inner) + (1.0 - double(inner)) * double(step) / 96.0);
-            const float coverage = opaque_coverage(rho);
-            PPR_TEST_ASSERT(coverage < previous_coverage);
-            previous_coverage = coverage;
-        }
-        PPR_TEST_ASSERT(previous_coverage == 0.0f);
-
-        // The seeded interior's radial falloff is saturated: the axis midpoint
-        // (0.25 cell) and the diagonal midpoint / cell centre (0.3536 cell) are all
-        // inside R_in, so a packed body is fully opaque in the radial term by
-        // construction (plan §5.2). The final solid composite additionally
-        // multiplies the SDF rim and the terrain complement, so its opacity is
-        // exactly 1 only in the conditional regime above. Overlapping particles
-        // union their coverages through the premultiplied One/InvSrcAlpha
-        // composite, so "opaque" here means the union of these continuous coverage
-        // terms, not a discard test.
-        const double support_cell = double(kGridParticleSupportScale) * r_cell;
-        const double rho_axis = 0.25 / support_cell;
-        const double rho_diagonal = 0.35355339059327373 / support_cell;
-        PPR_TEST_ASSERT(rho_axis < double(kGridParticleFalloffInnerFraction));
-        PPR_TEST_ASSERT(rho_diagonal < double(kGridParticleFalloffInnerFraction));
-        const auto union_coverage = [](const double rho, const u32 contributors) {
-            const double coverage = double(gridParticleFalloff(static_cast<float>(rho)));
-            return 1.0 - std::pow(1.0 - coverage, double(contributors));
-        };
-        PPR_TEST_ASSERT(union_coverage(rho_axis, 2u) >= 0.99);
-        PPR_TEST_ASSERT(union_coverage(rho_diagonal, 2u) >= 0.98);
-        PPR_TEST_ASSERT(union_coverage(rho_diagonal, 4u) >= 0.99);
-
-        // Rejected variants, kept recorded: the rounded square of half-extent
-        // a = R (keeping the 0.25 a corner fraction) needs 2.621x the physical
-        // radius, the unrounded square of a = R needs 2.828x and the earlier
-        // 0.5-cell half-extent square needs 2.507x. All three exceed the adopted
-        // 2.0 r support, so they remain rejected as appearance (a bigger
-        // silhouette and more fill); the raised 3.0625 r margin no longer makes
-        // them cull-infeasible, which is why they are compared to the support.
-        PPR_TEST_ASSERT(
-            gridParticleRoundedSquareSupport(
-                kGridParticleSupportScale, kGridParticleSolidCornerFraction * kGridParticleSupportScale) >
-            kGridParticleSupportScale);
-        PPR_TEST_ASSERT(1.41421356237309505f * kGridParticleSupportScale > kGridParticleSupportScale);
-        PPR_TEST_ASSERT(1.41421356237309505f * 0.5f / float(r_cell) > kGridParticleSupportScale);
-
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_MATERIAL particle_shape support={:.4f} stretched={:.4f} cull={:.4f} "
-                "half_extent={:.4f} corner={:.4f} half_extent_cell={:.4f} corner_cell={:.4f} "
-                "rho_axis={:.4f} rho_diagonal={:.4f}",
-                rounded_support, rounded_support * kGridParticleStretchCap, kGridParticleCullRadiusScale,
-                kGridParticleSolidHalfExtentScale, kGridParticleSolidCornerScale,
-                double(kGridParticleSolidHalfExtentScale) * r_cell, double(kGridParticleSolidCornerScale) * r_cell,
-                rho_axis, rho_diagonal));
-    };
-
     // ------------------------------------------------------------------
     // optional flow cue: direction and magnitude mapping
     // ------------------------------------------------------------------
@@ -5788,44 +5543,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return 1.0f + (kGridParticleStretchCap - 1.0f) * saturated;
     }
 
-    // The metric divides the flow-axis coordinate by k and leaves the cross-flow
-    // coordinate untouched, so the un-stretched distance and falloff evaluated at
-    // the result describe the shape stretched by k along the flow. k == 1
-    // returns the sample point untouched, so the zero-motion shape is today's.
-    [[nodiscard]] constexpr FlowPoint gridParticleFlowLocal(
-        const FlowPoint local, const FlowPoint flow, const float stretch) noexcept {
-        if (not (stretch > 1.0f))
-            return local;
-
-        const double along = local.x * flow.x + local.y * flow.y;
-        const double shrink = 1.0 - 1.0 / static_cast<double>(stretch);
-        return {local.x - shrink * along * flow.x, local.y - shrink * along * flow.y};
-    }
-
-    // The inverse metric: where a point of the un-stretched shape lands after the
-    // stretch. The largest such reach is the half-extent the billboard and the
-    // cull margin have to cover.
-    [[nodiscard]] constexpr FlowPoint gridParticleFlowWorld(
-        const FlowPoint base, const FlowPoint flow, const float stretch) noexcept {
-        if (not (stretch > 1.0f))
-            return base;
-
-        const double along = base.x * flow.x + base.y * flow.y;
-        const double grow = static_cast<double>(stretch) - 1.0;
-        return {base.x + grow * along * flow.x, base.y + grow * along * flow.y};
-    }
-
-    [[nodiscard]] FlowPoint gridParticleDirection(const double angle) noexcept {
-        return {std::cos(angle), std::sin(angle)};
-    }
-
     [[nodiscard]] double gridParticleLength(const FlowPoint point) noexcept {
         return std::sqrt(point.x * point.x + point.y * point.y);
-    }
-
-    // rho = |point| / R of the un-stretched falloff, for a point in r units.
-    [[nodiscard]] double gridParticleRho(const FlowPoint point) noexcept {
-        return gridParticleLength(point) / double(kGridParticleSupportScale);
     }
 
     // ------------------------------------------------------------------
@@ -5997,107 +5716,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return true;
     }
 
-    // Angular contour radius k(theta) in rho units, exactly as the shader ships
-    // it: the raw expression clamped to the band's defensive limits. The clamp is
-    // inert for b = 0.3999 except within about 0.76 degrees of the normal
-    // direction, so `gridParticleTangentContourUnclamped` below is what the
-    // endpoint assertions compare against.
-    [[nodiscard]] constexpr float gridParticleTangentContourUnclamped(
-        const float cos_squared, const float strength = 1.0f) noexcept {
-        const float bias = kGridParticleTangentContourBias * strength;
-        return kGridParticleTangentContourScale * (1.0f + bias * (cos_squared - 0.5f));
-    }
-
-    [[nodiscard]] constexpr float gridParticleTangentContour(
-        const float cos_squared, const float strength = 1.0f) noexcept {
-        const float raw = gridParticleTangentContourUnclamped(cos_squared, strength);
-        return raw < kGridParticleTangentContourMinimum ? kGridParticleTangentContourMinimum
-                                                        : (raw > 1.0f ? 1.0f : raw);
-    }
-
-    // Mirror of grid_tiles.slang particleTangentFalloff: the resting C1 smoothstep
-    // evaluated on a Mobius-warped band coordinate whose 0.5 crossing is k(theta).
-    // The plateau and the support are returned explicitly, exactly as the shader
-    // does, so the mirror is total on the same domain; the plateau here is the
-    // radial falloff plateau, before the solid rim and terrain complement
-    // multiply it. `strength` scales b toward 0 (the energy gate); at 0 the
-    // contour is exactly k0.
-    [[nodiscard]] double gridParticleTangentFalloff(
-        const FlowPoint local, const FlowPoint tangent, const double strength = 1.0) noexcept {
-        const double rho = gridParticleRho(local);
-        const double inner = double(kGridParticleFalloffInnerFraction);
-        const double closure = double(kGridParticleTangentJoinClosure);
-        if (rho <= inner + closure)
-            return 1.0;
-        if (rho >= 1.0 - closure)
-            return 0.0;
-
-        const double length = gridParticleLength(local);
-        const double direction_x = local.x / length;
-        const double direction_y = local.y / length;
-        const double cosine = direction_x * tangent.x + direction_y * tangent.y;
-        const double contour = double(
-            gridParticleTangentContour(static_cast<float>(cosine * cosine), static_cast<float>(strength)));
-        const double u = (rho - inner) / (1.0 - inner);
-        const double u_contour = (contour - inner) / (1.0 - inner);
-        const double warp = 2.0 - 1.0 / u_contour;
-        const double w = u * (1.0 - warp) / (1.0 - warp * u);
-        const double t = 1.0 - w;
-        return t * t * (3.0 - 2.0 * t);
-    }
-
-    // Mirror of the fragment's shaded falloff: the resting value everywhere
-    // outside the open band or without a tangent, the warped contour only inside
-    // it. This is the contract that keeps the plateau and the support byte-exact.
-    [[nodiscard]] float gridParticleShadedFalloff(
-        const FlowPoint local, const FlowPoint tangent, const bool has_tangent, const float strength = 1.0f) noexcept {
-        const float resting = gridParticleFalloff(static_cast<float>(gridParticleRho(local)));
-        if (not has_tangent or not (resting > 0.0f) or not (resting < 1.0f))
-            return resting;
-
-        return static_cast<float>(gridParticleTangentFalloff(local, tangent, double(strength)));
-    }
-
-    // Mirror of grid_tiles.slang particleSolidDistance: the signed distance to
-    // the solid rounded-square boundary, in the same r units as `local`. Negative
-    // inside the solid, zero on the boundary and positive outside it.
-    [[nodiscard]] float gridParticleSolidDistance(const FlowPoint local) noexcept {
-        const float half_extent = kGridParticleSolidInnerHalfExtentScale;
-        const float offset_x = static_cast<float>(std::abs(local.x)) - half_extent;
-        const float offset_y = static_cast<float>(std::abs(local.y)) - half_extent;
-        const float outside_x = (std::max) (offset_x, 0.0f);
-        const float outside_y = (std::max) (offset_y, 0.0f);
-        return std::sqrt(outside_x * outside_x + outside_y * outside_y) +
-               (std::min) ((std::max) (offset_x, offset_y), 0.0f) -
-               kGridParticleSolidCornerScale;
-    }
-
-    // Mirror of the fragment's analytic rim: a liquid keeps the full shape term,
-    // while a solid crosses from 1 to 0 over `rim_width` (the pixel footprint in
-    // local r units, derived from ddx/ddy in the shader). On the SDF boundary the
-    // coverage is exactly 0.5, which is what replaces the old hard cut.
-    [[nodiscard]] float gridParticleShapeCoverage(
-        const FlowPoint local, const float rim_width, const bool liquid) noexcept {
-        if (liquid)
-            return 1.0f;
-
-        const float width = (std::max) (rim_width, 1.0e-6f);
-        const float coverage = 0.5f - gridParticleSolidDistance(local) / width;
-        return (std::min) ((std::max) (coverage, 0.0f), 1.0f);
-    }
-
-    // The fragment's full pre-blend coverage, mirrored in the shader's float
-    // order: falloff * shape_coverage * (1 - terrain_coverage). The plateau, the
-    // support and a liquid's numbers are asserted through this, not through a
-    // rewritten expression.
-    [[nodiscard]] float gridParticleEdgeCoverage(
-        const FlowPoint local, const FlowPoint tangent, const bool has_tangent, const bool liquid,
-        const float rim_width, const float terrain_coverage) noexcept {
-        const float falloff = gridParticleShadedFalloff(local, tangent, has_tangent);
-        const float shape = gridParticleShapeCoverage(local, rim_width, liquid);
-        return falloff * shape * (1.0f - terrain_coverage);
-    }
-
     // ------------------------------------------------------------------
     // screen-space particle density kernel and composite mirror
     // ------------------------------------------------------------------
@@ -6126,6 +5744,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
     inline constexpr double kDensityAmplitude = kPi *
                                                 kDensitySecondMoment /
                                                 (kDensitySurfaceRadiusScale * kDensitySurfaceRadiusScale);
+    inline constexpr double kDensityAmplitudeSolid = 0.4836220099489416;
+    inline constexpr double kDensitySolidHalfExtentQ = (kDensityDirectSupportScale / 1.3106) /
+                                                       kDensitySurfaceRadiusScale;
+    inline constexpr double kDensitySolidCornerQ = 0.25 * kDensitySolidHalfExtentQ;
+
     inline constexpr double kDensityStretchCap = 1.5;
     inline constexpr double kDensityBiasCap = 0.3999;
     inline constexpr double kDensityThreshold = 5.0 / 28.0;
@@ -6164,6 +5787,21 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const double along = (offset.x * kernel.m_axis.x + offset.y * kernel.m_axis.y) / kernel.m_stretch;
         const double across = (-offset.x * kernel.m_axis.y + offset.y * kernel.m_axis.x) / kernel.m_ratio;
         return std::sqrt(along * along + across * across);
+    }
+
+    // Symmetric square root of the inverse conic in normalized coordinates.
+    [[nodiscard]] std::array<double, 3u> densityShapeRoot(const double a, const double b, const double c) noexcept {
+        const double sdet = std::sqrt(a * c - b * b);
+        const double scale = std::sqrt(a + c + 2.0 * sdet);
+        return {(a + sdet) / scale, b / scale, (c + sdet) / scale};
+    }
+
+    [[nodiscard]] double densitySolidRho(const Double2 q) noexcept {
+        constexpr double inner = kDensitySolidHalfExtentQ - kDensitySolidCornerQ;
+        const double x = std::abs(q.x) - inner;
+        const double y = std::abs(q.y) - inner;
+        const double outside = std::hypot((std::max) (x, 0.0), (std::max) (y, 0.0));
+        return 1.0 + outside + (std::min) ((std::max) (x, y), 0.0) - kDensitySolidCornerQ;
     }
 
     // w(x) at one world-plane offset in support-radius units. Exactly 0 at and
@@ -6637,14 +6275,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return maximum - minimum;
     }
 
-    PPR_UNIT_TEST (particle_flow_cue_stretches_the_major_axis_only) {
-        // Appearance probe for the retained flow cue: the drawn shape stretches
-        // along the stored orientation axis by at most k = 1.5, the minor semi-axis
-        // stays the sealed support R, and the 3.0625 r cull margin covers both.
-        // The per-cell sampler below now feeds the prepare pass's one target per
-        // accepted publication; the draw decodes the stored axis (see the
-        // particle_orientation_* cases).
-        const float support = kGridParticleSupportScale;
+    PPR_UNIT_TEST (particle_flow_cue_maps_motion_to_bounded_stretch) {
         const float cap = kGridParticleStretchCap;
 
         // Magnitude map: exactly 1 at rest, exactly the cap at and beyond the
@@ -6662,113 +6293,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
             previous = stretch;
         }
 
-        // Support: the major semi-axis is k R = 3.000 r and the minor semi-axis is
-        // R = 2.000 r, so max(major, minor) stays inside the 3.0625 r cull margin
-        // that the prepare `visible()` test applies. Zero motion (k = 1) keeps the
-        // un-stretched support.
-        const float major = support * cap;
-        const float minor = support;
-        PPR_TEST_ASSERT(std::abs(major - 3.0f) <= 1.0e-6f and minor == 2.0f);
-        PPR_TEST_ASSERT((std::max) (major, minor) <= kGridParticleCullRadiusScale);
-        PPR_TEST_ASSERT(gridParticleFlowStretch(0.0f) * support == support);
-
-        // Billboards and the stretch: the quad half-extent is R * k, and every
-        // point of the stretched shape lands inside it, so the shape is clipped by
-        // neither its own quad nor the frustum.
-        constexpr u32 kDirections = 16u;
-        constexpr u32 kBoundarySamples = 8u;
-        for (u32 direction = 0u; direction < kDirections; ++direction) {
-            const FlowPoint flow = gridParticleDirection(2.0 * kPi * double(direction) / double(kDirections));
-
-            // The flow-aligned boundary point reaches exactly k R.
-            const FlowPoint tip = gridParticleFlowWorld({flow.x * double(minor), flow.y * double(minor)}, flow, cap);
-            PPR_TEST_ASSERT(std::abs(gridParticleLength(tip) - double(major)) <= 1.0e-6);
-            // The cross-flow boundary point does not move at all: the minor axis
-            // stays R for every direction, so the diagonal seam stays closed.
-            const FlowPoint side = gridParticleFlowWorld({-flow.y * double(minor), flow.x * double(minor)}, flow, cap);
-            PPR_TEST_ASSERT(std::abs(side.x + flow.y * double(minor)) <= 1.0e-12);
-            PPR_TEST_ASSERT(std::abs(side.y - flow.x * double(minor)) <= 1.0e-12);
-
-            for (u32 sample = 0u; sample < kBoundarySamples; ++sample) {
-                const FlowPoint base = gridParticleDirection(2.0 * kPi * double(sample) / double(kBoundarySamples));
-                const FlowPoint world = gridParticleFlowWorld(
-                    {base.x * double(minor), base.y * double(minor)}, flow, cap);
-                PPR_TEST_ASSERT(gridParticleLength(world) <= double(major) + 1.0e-6);
-            }
-        }
-
-        // Containment makes the seeded interior of plan §5.2 direction-free: the
-        // stretched shape contains the un-stretched one, so a lattice midpoint
-        // (0.25 cell), a diagonal midpoint and a cell centre (0.3536 cell) keep
-        // alpha = 1 for every flow direction and every offset direction.
-        constexpr double r_cell = 0.28209479177387814; // sqrt(0.25/pi) for volume 0.25
-        constexpr std::array<double, 2u> distances{0.25, 0.35355339059327373};
-        const double inner = double(kGridParticleFalloffInnerFraction);
-        for (u32 direction = 0u; direction < kDirections; ++direction) {
-            const FlowPoint flow = gridParticleDirection(2.0 * kPi * double(direction) / double(kDirections));
-            for (u32 offset = 0u; offset < kDirections; ++offset) {
-                const FlowPoint axis = gridParticleDirection(2.0 * kPi * double(offset) / double(kDirections));
-                for (const double distance: distances) {
-                    const FlowPoint local = gridParticleFlowLocal(
-                        {axis.x * distance / r_cell, axis.y * distance / r_cell}, flow, cap);
-                    const double rho = gridParticleRho(local);
-                    const double isotropic = distance / r_cell / double(support);
-
-                    PPR_TEST_ASSERT(rho <= inner);
-                    PPR_TEST_ASSERT(rho <= isotropic + 1.0e-12);
-                    PPR_TEST_ASSERT(gridParticleFalloff(static_cast<float>(rho)) == 1.0f);
-                }
-            }
-        }
-
-        // Deterministic: the same row and direction produce the same shape.
-        const FlowPoint sample_local{0.37, -1.21};
-        const FlowPoint sample_flow = gridParticleDirection(0.7);
-        const FlowPoint first = gridParticleFlowLocal(sample_local, sample_flow, 1.17f);
-        const FlowPoint second = gridParticleFlowLocal(sample_local, sample_flow, 1.17f);
-        PPR_TEST_ASSERT(first.x == second.x and first.y == second.y);
-        PPR_TEST_ASSERT(first.x != sample_local.x or first.y != sample_local.y);
-
-        // No invariant moved beyond the bounded constant change: the shared
-        // support, the raised cull, the cap and the falloff/coverage floor
-        // constants are the ones the sealing proof, the phase shapes, the
-        // occlusion decision and the material/transport contracts use.
-        PPR_TEST_ASSERT(kGridParticleSupportScale == 2.0f);
-        PPR_TEST_ASSERT(kGridParticleCullRadiusScale == 3.0625f);
         PPR_TEST_ASSERT(kGridParticleStretchCap == 1.5f);
         PPR_TEST_ASSERT(kGridParticleMotionReference == 0.06f);
-        PPR_TEST_ASSERT(kGridParticleFalloffInnerFraction == 2.0f / 3.0f);
-        PPR_TEST_ASSERT(kGridParticleCoverageFloor == 1.0f / 255.0f);
-
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_MATERIAL particle_flow major={:.4f} minor={:.4f} cull={:.4f} "
-                "reference={:.3f} stretch@reference={:.4f}",
-                major, minor, kGridParticleCullRadiusScale, kGridParticleMotionReference,
-                gridParticleFlowStretch(kGridParticleMotionReference)));
     };
 
     PPR_UNIT_TEST (particle_flow_cue_is_the_identity_at_zero_motion) {
-        // The seed and paused cases: a row whose published motion is zero draws
-        // today's un-stretched disk/rounded square, bit for bit, so a world that
-        // has not stepped and a paused world look exactly as they do today.
+        // A zero-motion cue leaves the prepared conic unstretched.
         PPR_TEST_ASSERT(gridParticleFlowStretch(0.0f) == 1.0f);
-
-        constexpr u32 kDirections = 8u;
-        constexpr std::array<FlowPoint, 4u> locals{{{0.0, 0.0}, {2.0, 0.0}, {-1.25, 0.75}, {0.3, -1.9}}};
-        for (u32 direction = 0u; direction < kDirections; ++direction) {
-            const FlowPoint flow = gridParticleDirection(2.0 * kPi * double(direction) / double(kDirections));
-            for (const FlowPoint local: locals) {
-                const FlowPoint identity = gridParticleFlowLocal(local, flow, gridParticleFlowStretch(0.0f));
-                PPR_TEST_ASSERT(identity.x == local.x and identity.y == local.y);
-            }
-        }
-
-        // The vertex extent at k = 1 is the unchanged binary32 expression, so the
-        // billboard itself is bit-identical and no direction is consulted.
-        const float radius = 0.2821f;
-        const float extent = radius * (kGridParticleSupportScale * gridParticleFlowStretch(0.0f));
-        PPR_TEST_ASSERT(std::bit_cast<u32>(extent) == std::bit_cast<u32>(radius * kGridParticleSupportScale));
 
         // The cue reads the existing motion pair of the 24-byte row and adds no
         // storage, so the packet, solver and export layout are untouched.
@@ -6797,7 +6328,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const FlowPoint zero_sample = gridParticleFlowMotion(flat_zero, FlowPoint{4.3, 5.7}, FlowPoint{0.25, -0.5});
         PPR_TEST_ASSERT(zero_sample.x == 0.0 and zero_sample.y == 0.0);
         PPR_TEST_ASSERT(std::bit_cast<u32>(gridParticleSampleStretch(zero_sample)) == std::bit_cast<u32>(1.0f));
-        PPR_TEST_ASSERT(gridParticleFlowLocal(FlowPoint{0.37, -1.21}, FlowPoint{1.0, 0.0}, 1.0f).x == 0.37);
         PPR_TEST_ASSERT(gridParticleFlowStretch(std::sqrt(2.0f) * 64.0f) == kGridParticleStretchCap);
         // An entirely empty field falls back to the row's own motion exactly.
         const FlowPoint fallback = gridParticleFlowMotion(empty, FlowPoint{4.3, 5.7}, FlowPoint{0.0, 0.0});
@@ -6807,10 +6337,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
             std::bit_cast<u64>(fallback_moving.x) == std::bit_cast<u64>(0.021) and
             std::bit_cast<u64>(fallback_moving.y) == std::bit_cast<u64>(-0.004));
 
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_MATERIAL particle_flow_zero extent={:.6f} unchanged={:.6f} increment={:.6f}", extent,
-                radius * kGridParticleSupportScale, increment));
     };
 
     PPR_UNIT_TEST (particle_flow_cue_samples_a_per_cell_motion_field) {
@@ -7279,144 +6805,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 largest_stretch, with_zero.x));
     };
 
-    PPR_UNIT_TEST (particle_tangent_contour_stays_inside_the_support) {
-        // Appearance probe for the Task 11 increment 1 cue: the outer contour is
-        // retargeted along a surface tangent, but only inside the band between the
-        // plateau and the support, so the painted radius, the plateau, the support
-        // and the cull cannot move for any orientation.
-        constexpr u32 kDirections = 32u;
-        constexpr double r_cell = 0.28209479177387814; // sqrt(0.25/pi) for volume 0.25
-        const double support = double(kGridParticleSupportScale);
-        const double inner = double(kGridParticleFalloffInnerFraction);
-
-        // The angular edge and its legal band. k0 = 5/6 is the resting 0.5
-        // contour; b = 0.3999 is the strongest four-decimal bias whose endpoints
-        // stay strictly inside [2/3, 1] in binary32. The ending guard is the one
-        // the shader's static_assert and the CPU twin's static_assert encode:
-        // k_min > 2/3 (the falloff warp divides by that band offset) and
-        // k_max <= 1 (the contour cannot pass the support radius).
-        const float contour_scale = kGridParticleTangentContourScale;
-        const float contour_bias = kGridParticleTangentContourBias;
-        const float contour_maximum = contour_scale * (1.0f + 0.5f * contour_bias);
-        const float contour_minimum = contour_scale * (1.0f - 0.5f * contour_bias);
-        const float plateau = static_cast<float>(2.0 / 3.0);
-        PPR_TEST_ASSERT(contour_scale == 5.0f / 6.0f);
-        PPR_TEST_ASSERT(contour_bias == 0.3999f);
-        PPR_TEST_ASSERT(contour_minimum > plateau);
-        PPR_TEST_ASSERT(contour_maximum <= 1.0f);
-        // The endpoints the plan's arithmetic pins, in float32: 0.666708350 and
-        // 0.999958277. b = 0.40 would make contour_minimum == plateau exactly,
-        // which is the degenerate case the constants avoid.
-        PPR_TEST_ASSERT(std::abs(contour_minimum - 0.66670835f) <= 1.0e-7f);
-        PPR_TEST_ASSERT(std::abs(contour_maximum - 0.99995828f) <= 1.0e-7f);
-        PPR_TEST_ASSERT(contour_minimum - plateau >= 4.0e-5f);
-
-        // Shipped (clamped) contour: the defensive clamp raises only the minor
-        // endpoint, from 0.666708 to 0.666767, and does not move the major one.
-        PPR_TEST_ASSERT(kGridParticleTangentContourMinimum == kGridParticleFalloffInnerFraction + 1.0e-4f);
-        PPR_TEST_ASSERT(gridParticleTangentContour(0.0f) == kGridParticleTangentContourMinimum);
-        PPR_TEST_ASSERT(gridParticleTangentContour(1.0f) == contour_maximum);
-        PPR_TEST_ASSERT(std::abs(double(gridParticleTangentContour(0.0f)) - 0.66676670) <= 1.0e-7);
-        PPR_TEST_ASSERT(std::abs(double(gridParticleTangentContour(1.0f)) - 0.99995828) <= 1.0e-7);
-        // It bites only within about 0.76 degrees of the normal direction: the
-        // clamp threshold solves k0*(1 + b*(cos^2 - 1/2)) == minimum.
-        const double contour_step = double(kGridParticleTangentContourMinimum) - double(contour_minimum);
-        const double clamp_cosine_squared = contour_step / (double(contour_scale) * double(contour_bias));
-        const double clamp_angle_from_normal = std::asin(std::sqrt(clamp_cosine_squared));
-        PPR_TEST_ASSERT(clamp_cosine_squared > 0.0);
-        PPR_TEST_ASSERT(clamp_angle_from_normal <= 1.0 * kPi / 180.0);
-        // ... and the angle is the plan's recorded 0.758 degrees.
-        PPR_TEST_ASSERT(std::abs(clamp_angle_from_normal * 180.0 / kPi - 0.758) <= 0.01);
-
-        // At span64 that is the documented 1.4997 : 1 silhouette aspect (1.49984
-        // before the clamp).
-        PPR_TEST_ASSERT(
-            std::abs(double(gridParticleTangentContour(1.0f)) / double(gridParticleTangentContour(0.0f)) - 1.49971) <=
-            1.0e-4);
-        PPR_TEST_ASSERT(std::abs(double(contour_maximum) / double(contour_minimum) - 1.49984) <= 1.0e-4);
-        // The support and cull constants are the retained ones, and the join
-        // closure is a round-off hair rather than a shape knob.
-        PPR_TEST_ASSERT(kGridParticleSupportScale == 2.0f);
-        PPR_TEST_ASSERT(kGridParticleCullRadiusScale == 3.0625f);
-        PPR_TEST_ASSERT(kGridParticleTangentJoinClosure > 0.0f and kGridParticleTangentJoinClosure < 1.0e-3f);
-
-        // The angular edge is a constant of the constants, not of the orientation.
-        const double major = double(gridParticleTangentContour(1.0f));
-        const double minor = double(gridParticleTangentContour(0.0f));
-
-        for (u32 index = 0u; index < kDirections; ++index) {
-            const FlowPoint tangent = gridParticleDirection(2.0 * kPi * double(index) / double(kDirections));
-            const FlowPoint normal{-tangent.y, tangent.x};
-
-            // The 0.5 contour sits exactly at k(theta) along the tangent and across
-            // it, so the silhouette is the angular edge and nothing else.
-            const FlowPoint major_point{major * support * tangent.x, major * support * tangent.y};
-            const FlowPoint minor_point{minor * support * normal.x, minor * support * normal.y};
-            PPR_TEST_ASSERT(std::abs(gridParticleTangentFalloff(major_point, tangent) - 0.5) <= 1.0e-9);
-            PPR_TEST_ASSERT(std::abs(gridParticleTangentFalloff(minor_point, tangent) - 0.5) <= 1.0e-9);
-
-            // Painted radius: exactly zero at the support radius in every direction
-            // and positive just inside it, so nothing is drawn beyond R. The endpoint
-            // is the contour function's own contract, not only the fragment's
-            // short-circuit, so it is asserted directly for this real tangent. The
-            // sampled point's rounded length can land a few ulps inside R, which is
-            // what the join closure covers.
-            for (u32 sample = 0u; sample < kDirections; ++sample) {
-                const FlowPoint direction = gridParticleDirection(2.0 * kPi * double(sample) / double(kDirections));
-                const FlowPoint at_support{support * direction.x, support * direction.y};
-                const FlowPoint just_inside{0.999 * support * direction.x, 0.999 * support * direction.y};
-
-                PPR_TEST_ASSERT(gridParticleTangentFalloff(at_support, tangent) == 0.0);
-                PPR_TEST_ASSERT(gridParticleShadedFalloff(at_support, tangent, true) == 0.0f);
-                PPR_TEST_ASSERT(gridParticleShadedFalloff(just_inside, tangent, true) > 0.0f);
-            }
-
-            // Monotone and bounded outwards along a fixed ray.
-            float previous = gridParticleShadedFalloff(FlowPoint{0.0, 0.0}, tangent, true);
-            PPR_TEST_ASSERT(previous == 1.0f);
-            for (u32 step = 1u; step <= 100u; ++step) {
-                const double rho = double(step) / 100.0;
-                const float alpha = gridParticleShadedFalloff(
-                    FlowPoint{rho * support * 0.7, rho * support * 0.7}, tangent, true);
-                PPR_TEST_ASSERT(alpha <= previous and alpha >= 0.0f and alpha <= 1.0f);
-                previous = alpha;
-            }
-        }
-
-        // The seeded interior is untouched for every orientation: the axis
-        // midpoint (0.25 cell), the diagonal midpoint and the cell centre
-        // (0.3536 cell) stay at alpha = 1, so no tangent can open the seam.
-        constexpr std::array<double, 2u> distances{0.25, 0.35355339059327373};
-        for (u32 index = 0u; index < kDirections; ++index) {
-            const FlowPoint tangent = gridParticleDirection(2.0 * kPi * double(index) / double(kDirections));
-            for (u32 offset = 0u; offset < kDirections; ++offset) {
-                const FlowPoint axis = gridParticleDirection(2.0 * kPi * double(offset) / double(kDirections));
-                for (const double distance: distances) {
-                    const FlowPoint local{distance / r_cell * axis.x, distance / r_cell * axis.y};
-
-                    PPR_TEST_ASSERT(gridParticleRho(local) <= inner);
-                    PPR_TEST_ASSERT(gridParticleShadedFalloff(local, tangent, true) == 1.0f);
-                }
-            }
-        }
-
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_MATERIAL particle_tangent major={:.4f} minor={:.4f} inner={:.4f} cull={:.4f}",
-                gridParticleTangentContour(1.0f), gridParticleTangentContour(0.0f), inner,
-                kGridParticleCullRadiusScale));
-    };
-
     PPR_UNIT_TEST (particle_tangent_follows_the_fill_field) {
         // The tangent comes from the committed per-cell Q16 fill field, read on a
         // 3x3 stencil: the four levels a boundary carries (0.25 / 0.5 / 0.75 /
         // 1.0) instead of one bit. A surface gives an outward normal (minus the
         // field gradient) and a tangent perpendicular to it; a flat field gives
         // none. The prepare pass now evaluates this once per accepted publication
-        // and stores the shared axis; the draw decodes it (see the
+        // and stores the shared axis for the prepared conic (see the
         // particle_orientation_* cases).
         const FlowPoint centre{4.5, 5.5}; // a cell centre, so the bilinear weights collapse
-        const double support = double(kGridParticleSupportScale);
 
         // Half-planes of owned cells at full fill. The fill rises into the body, so
         // the outward normal points away from it. A full/empty step is also the
@@ -7552,47 +6949,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
         };
         const double fill_rotation = worst_rotation(fill_ramp, ramp_flipped);
         const double mask_rotation = worst_rotation(mask_step, mask_flipped);
-        const double contour_bias_product = double(kGridParticleTangentContourScale) *
-                                            double(kGridParticleTangentContourBias);
-        const double fill_contour_step = contour_bias_product * std::abs(std::sin(fill_rotation));
-        const double mask_contour_step = contour_bias_product * std::abs(std::sin(mask_rotation));
         PPR_TEST_ASSERT(std::abs(fill_rotation - 0.24498) <= 1.0e-4);
         PPR_TEST_ASSERT(std::abs(mask_rotation - 0.76617) <= 1.0e-4);
-        PPR_TEST_ASSERT(fill_contour_step <= 0.081);
-        PPR_TEST_ASSERT(mask_contour_step >= 2.5 * fill_contour_step);
-        // The tangent stays unit length under the update, so the bounded step is a
-        // rotation of the same silhouette rather than a change of its shape family.
+
         FlowPoint after_flip{};
         PPR_TEST_ASSERT(gridParticleSurfaceTangent(ramp_flipped, FlowPoint{4.5, 4.5}, after_flip));
         PPR_TEST_ASSERT(std::abs(gridParticleLength(after_flip) - 1.0) <= 1.0e-12);
 
-        // The painted silhouette follows that tangent: at the same radius the
-        // alpha is larger along the tangent than across it, and rotating the
-        // surface rotates the long axis.
         const FlowPoint left_tangent{0.0, 1.0};
-        const FlowPoint below_tangent{-1.0, 0.0};
-        const double radius = 0.9 * support;
-        const FlowPoint along{0.0, radius};
-        const FlowPoint across{radius, 0.0};
-        PPR_TEST_ASSERT(
-            gridParticleShadedFalloff(along, left_tangent, true) >
-            gridParticleShadedFalloff(across, left_tangent, true));
-        PPR_TEST_ASSERT(
-            gridParticleShadedFalloff(across, below_tangent, true) >
-            gridParticleShadedFalloff(along, below_tangent, true));
-
-        // The contour function is total on its own domain: the exact centre (where
-        // |local| == 0) is the plateau and the support is the endpoint, so a future
-        // reuse cannot evaluate the warp outside the band. The support is closed by
-        // the join-closure hair because |local| is a rounded length.
-        PPR_TEST_ASSERT(kGridParticleTangentJoinClosure > 0.0f and kGridParticleTangentJoinClosure < 1.0e-3f);
-        PPR_TEST_ASSERT(gridParticleTangentFalloff(FlowPoint{0.0, 0.0}, left_tangent) == 1.0);
-        PPR_TEST_ASSERT(gridParticleTangentFalloff(FlowPoint{support, 0.0}, left_tangent) == 0.0);
-        PPR_TEST_ASSERT(gridParticleTangentFalloff(FlowPoint{1.5 * support, 0.0}, left_tangent) == 0.0);
-
-        // Flat fields have no surface: the dense interior (at any fill level), the
-        // empty exterior and an isolated particle keep today's falloff byte for
-        // byte, and the fragment's zero-tangent path is a no-op.
+        // Flat fields, including an isolated particle, supply no tangent cue.
         const auto flat_empty = [](const int, const int) { return 0.0; };
         const auto flat_full = [](const int, const int) { return 1.0; };
         const auto flat_quarter = [](const int, const int) { return 0.25; };
@@ -7602,24 +6967,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(not gridParticleSurfaceTangent(field, centre, none));
             PPR_TEST_ASSERT(none.x == 0.0 and none.y == 0.0);
 
-            constexpr std::array<double, 6u> radii{0.3, 0.5, 0.6666667, 0.8, 0.9, 1.0};
-            for (const double rho: radii) {
-                const FlowPoint local{rho * support, 0.0};
-                const u32 resting = std::bit_cast<u32>(gridParticleFalloff(static_cast<float>(gridParticleRho(local))));
-
-                PPR_TEST_ASSERT(std::bit_cast<u32>(gridParticleShadedFalloff(local, none, false)) == resting);
-            }
         };
         expect_no_tangent(flat_empty);
         expect_no_tangent(flat_full);
         expect_no_tangent(flat_quarter);
         expect_no_tangent(isolated);
-
-        // The no-op assertions above cannot pass vacuously: a real tangent does
-        // change the same sample.
-        const FlowPoint sample{0.0, 1.5};
-        const u32 resting_sample = std::bit_cast<u32>(gridParticleFalloff(static_cast<float>(gridParticleRho(sample))));
-        PPR_TEST_ASSERT(std::bit_cast<u32>(gridParticleShadedFalloff(sample, left_tangent, true)) != resting_sample);
 
         // Deterministic: the same field and centre produce the same tangent bit
         // for bit. The stencil weights are fixed by the centre, so the sums have a
@@ -7637,11 +6989,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
             std::format(
                 "WORLD_LIGHTING_MATERIAL particle_tangent_field left=({:.4f},{:.4f}) diagonal=({:.4f},{:.4f}) "
                 "offset=({:.4f},{:.4f}) centre_gradient={:.4f} offset_gradient={:.4f} fill_gradient={:.4f} "
-                "quantum_gradient={:.4f} ramp=({:.4f},{:.4f}) fill_rotation={:.5f} mask_rotation={:.5f} "
-                "fill_contour_step={:.5f} mask_contour_step={:.5f}",
+                "quantum_gradient={:.4f} ramp=({:.4f},{:.4f}) fill_rotation={:.5f} mask_rotation={:.5f}",
                 left_tangent.x, left_tangent.y, first_tangent.x, first_tangent.y, offset_tangent.x, offset_tangent.y,
                 centre_gradient, offset_gradient, fill_gradient, quantum_gradient, ramp_reference.x, ramp_reference.y,
-                fill_rotation, mask_rotation, fill_contour_step, mask_contour_step));
+                fill_rotation, mask_rotation));
     };
 
     PPR_UNIT_TEST (particle_tangent_energy_gate_fades_weak_fields) {
@@ -7700,24 +7051,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(std::abs(gradient - 2.0) <= 1.0e-12);
         PPR_TEST_ASSERT(strength == 0.5);
 
-        // b_eff = b * strength never exceeds b, and at strength 0 the contour is
-        // exactly k0 for every direction: the cue becomes the resting circle.
-        const float k0 = kGridParticleTangentContourScale;
-        for (const float cosine_squared: {0.0f, 0.25f, 0.5f, 1.0f}) {
-            PPR_TEST_ASSERT(gridParticleTangentContour(cosine_squared, 0.0f) == k0);
-        }
-        PPR_TEST_ASSERT(gridParticleTangentContour(1.0f, 1.0f) == gridParticleTangentContourUnclamped(1.0f));
-        const float half_bias = gridParticleTangentContour(1.0f, 0.5f);
-        PPR_TEST_ASSERT(half_bias > k0 and half_bias < gridParticleTangentContour(1.0f));
-
-        // The painted band at strength 0 is the resting radial falloff (within the
-        // binary32 k0 quantisation), so an ambiguous field does not open a new
-        // shape; it only loses the angular retarget.
-        const FlowPoint outer{0.0, 0.9 * double(kGridParticleSupportScale)};
-        PPR_TEST_ASSERT(
-            std::abs(gridParticleShadedFalloff(outer, FlowPoint{1.0, 0.0}, true, 0.0f) - gridParticleFalloff(0.9f)) <=
-            1.0e-6f);
-
         // Deterministic: the gate is a pure function of the same field.
         double first_strength = 0.0;
         double second_strength = 0.0;
@@ -7737,25 +7070,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 gridParticleTangentStrength(2.0)));
     };
 
-    PPR_UNIT_TEST (particle_tangent_gate_sequence_reduces_weak_flips_only) {
-        // Mechanism evidence, not scene statistics: two scripted synthetic
-        // sequences at one fixed sample point, over consecutive "publications".
-        // The weak sequence models the owner-reported failure (the only gradient
-        // is a particle-sized quantum whose axis flips between x and y); the strong
-        // sequence models a real surface whose axis still flips between two
-        // coherent publications. Displacement uses the maximum over sample
-        // directions of the half-coverage contour move,
-        //   dk = k0 * (b_i + b_j)/2 * max_theta |cos^2(theta-axis_j) -
-        //                                            cos^2(theta-axis_i)|,
-        // where the maximum is |sin(axis angle)| for two unoriented axes (1 for
-        // the 90-degree flips here). It does not establish that the owner's scene
-        // is weak-gradient dominated, and it does not bound temporal acceptance.
-        constexpr double k0 = double(kGridParticleTangentContourScale);
-        const double unconditional_bias = double(kGridParticleTangentContourBias);
-        constexpr double r_cell = 0.28209479177387814; // sqrt(0.25/pi) for volume 0.25
-        const double r_px_span64 = double(kGridParticleSupportScale) * r_cell * (720.0 / 64.0);
-        PPR_TEST_ASSERT(std::abs(r_px_span64 - 6.347) <= 1.0e-3);
-
+    PPR_UNIT_TEST (particle_tangent_gate_admits_only_strong_axis_flips) {
+        // Both fields can flip the measured axis by 90 degrees, but only
+        // coherent, full-fill edges may deform the prepared conic.
         struct Step {
             double m_gradient{};
             double m_strength{};
@@ -7794,22 +7111,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
             const double cross = left.m_tangent.x * right.m_tangent.y - left.m_tangent.y * right.m_tangent.x;
             return (std::min) (std::abs(cross), 1.0);
         };
-        const auto displacement = [&](const Step &left, const Step &right, const bool gated) {
-            const double left_bias = gated ? double(left.m_bias) : unconditional_bias;
-            const double right_bias = gated ? double(right.m_bias) : unconditional_bias;
-            return k0 * 0.5 * (left_bias + right_bias) * axis_sine(left, right);
-        };
-        const auto worst_step = [&](const auto &steps, const bool gated) {
-            double worst = 0.0;
-            for (u32 index = 1u; index < steps.size(); ++index)
-                worst = (std::max) (worst, displacement(steps[index - 1u], steps[index], gated));
-            return worst;
-        };
 
         // Weak-field failure mode: eight publications alternating an x pair and a
         // y pair of +/-0.25 cells (one fill quantum) around a 0.25 baseline. The
         // raw gradient is exactly 1.0 in every step, so the gate's strength is 0
-        // and b_eff is 0: the resting round contour in every publication.
+        // and b_eff is 0 in every publication.
         std::array<Step, 8u> weak{};
         for (u32 index = 0u; index < weak.size(); ++index) {
             weak[index] = index % 2u == 0u ? sample(weak_x) : sample(weak_y);
@@ -7832,261 +7138,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 std::bit_cast<u32>(strong[index].m_bias) == std::bit_cast<u32>(kGridParticleTangentContourBias));
         }
 
-        const double weak_before = worst_step(weak, false);
-        const double weak_after = worst_step(weak, true);
-        const double strong_before = worst_step(strong, false);
-        const double strong_after = worst_step(strong, true);
-        const double unconditional = k0 * unconditional_bias;
-
-        // `k0 * b` is the unclamped proxy for a 90-degree axis flip; the shipped
-        // contour is clamped at the minor endpoint, so the movement the eye sees is
-        // the span of the clamped contour, which is slightly smaller and is what the
-        // proxy bounds.
-        const float clamped_flip = gridParticleTangentContour(1.0f, 1.0f) - gridParticleTangentContour(0.0f, 1.0f);
-        PPR_TEST_ASSERT(std::abs(double(clamped_flip) - 0.33319163) <= 1.0e-7);
-        PPR_TEST_ASSERT(double(clamped_flip) <= unconditional);
-
-        // Before the gate any 90-degree flip moved the contour by k0*b. The gate
-        // reduces the weak sequence to zero (strength 0 throughout), and leaves
-        // the strong sequence at exactly the old worst case: only cell history can
-        // bound the latter, so this test does not claim closure for it.
-        PPR_TEST_ASSERT(std::abs(weak_before - unconditional) <= 1.0e-9);
-        PPR_TEST_ASSERT(std::abs(strong_before - unconditional) <= 1.0e-9);
-        PPR_TEST_ASSERT(weak_after <= 0.0034);
-        PPR_TEST_ASSERT(std::abs(strong_after - unconditional) <= 1.0e-9);
-
-        for (u32 index = 0u; index < weak.size(); ++index) {
-            const double before = index == 0u ? 0.0 : displacement(weak[index - 1u], weak[index], false);
-            const double after = index == 0u ? 0.0 : displacement(weak[index - 1u], weak[index], true);
-            _.log(
-                std::format(
-                    "WORLD_LIGHTING_MATERIAL particle_tangent_sequence weak step={} G={:.6f} strength={:.6f} "
-                    "b_eff={:.6f} axis=({:.4f},{:.4f}) axis_turn={:.6f} before_R={:.6f} after_R={:.6f}",
-                    index, weak[index].m_gradient, weak[index].m_strength, double(weak[index].m_bias),
-                    weak[index].m_tangent.x, weak[index].m_tangent.y,
-                    std::asin(axis_sine(index == 0u ? weak[index] : weak[index - 1u], weak[index])), before, after));
-        }
-        for (u32 index = 0u; index < strong.size(); ++index) {
-            const double before = index == 0u ? 0.0 : displacement(strong[index - 1u], strong[index], false);
-            const double after = index == 0u ? 0.0 : displacement(strong[index - 1u], strong[index], true);
-            _.log(
-                std::format(
-                    "WORLD_LIGHTING_MATERIAL particle_tangent_sequence strong step={} G={:.6f} strength={:.6f} "
-                    "b_eff={:.6f} axis=({:.4f},{:.4f}) axis_turn={:.6f} before_R={:.6f} after_R={:.6f}",
-                    index, strong[index].m_gradient, strong[index].m_strength, double(strong[index].m_bias),
-                    strong[index].m_tangent.x, strong[index].m_tangent.y,
-                    std::asin(axis_sine(index == 0u ? strong[index] : strong[index - 1u], strong[index])), before,
-                    after));
+        for (u32 index = 1u; index < weak.size(); ++index) {
+            PPR_TEST_ASSERT(axis_sine(weak[index - 1u], weak[index]) == 1.0);
         }
 
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_MATERIAL particle_tangent_sequence summary R_px_span64={:.4f} "
-                "weak_before_R={:.6f} weak_after_R={:.6f} weak_before_px={:.4f} weak_after_px={:.4f} "
-                "strong_before_R={:.6f} strong_after_R={:.6f} strong_before_px={:.4f} strong_after_px={:.4f}",
-                r_px_span64, weak_before, weak_after, weak_before * r_px_span64, weak_after * r_px_span64,
-                strong_before, strong_after, strong_before * r_px_span64, strong_after * r_px_span64));
-    };
-
-    PPR_UNIT_TEST (particle_plateau_coverage_is_conditional) {
-        // Reconciles the plan's "opaque in the plateau" claim with the final
-        // composite: the radial falloff is exactly 1 for rho <= 2/3, but final solid
-        // coverage also multiplies the solid SDF rim and (1 - terrain coverage). The
-        // claim is therefore conditional, not universal. No behaviour changes here:
-        // the coarse-zoom case is the intended analytic rim, not a defect.
-        const float support = kGridParticleSupportScale;
-        constexpr float r_cell = 0.28209479177387814f;
-        const FlowPoint interior{double(0.2f * support), 0.0};
-        const FlowPoint plateau_edge{double((2.0f / 3.0f) * support), 0.0};
-
-        // The radial falloff itself is still exactly 1 at both plateau samples; any
-        // coverage below 1 is the rim/terrain multiplier, not a moved plateau.
-        PPR_TEST_ASSERT(gridParticleFalloff(0.2f) == 1.0f);
-        PPR_TEST_ASSERT(gridParticleFalloff(2.0f / 3.0f) == 1.0f);
-
-        // Conditional claim: at a rim half-width <= 0.15 r (rim width 0.30 r, the
-        // fine span64 regime) and zero terrain coverage, final solid coverage is
-        // exactly 1 across the radial plateau, including its flat edge.
-        constexpr float fine_rim = 0.30f;
-        PPR_TEST_ASSERT(0.5f * fine_rim <= 0.15f);
-        for (const FlowPoint local: {interior, plateau_edge}) {
-            PPR_TEST_ASSERT(gridParticleShapeCoverage(local, fine_rim, false) == 1.0f);
-            PPR_TEST_ASSERT(gridParticleEdgeCoverage(local, FlowPoint{}, false, false, fine_rim, 0.0f) == 1.0f);
+        for (u32 index = 1u; index < strong.size(); ++index) {
+            PPR_TEST_ASSERT(axis_sine(strong[index - 1u], strong[index]) == 1.0);
         }
-
-        // The shipped span64 rim (0.3151 r, half-width 0.1576 r) still saturates the
-        // same two samples, so the fine claim is not a special-case constant.
-        const float span64_rim = 64.0f / 720.0f / r_cell;
-        PPR_TEST_ASSERT(std::abs(span64_rim - 0.3151f) <= 1.0e-4f);
-        for (const FlowPoint local: {interior, plateau_edge}) {
-            PPR_TEST_ASSERT(gridParticleEdgeCoverage(local, FlowPoint{}, false, false, span64_rim, 0.0f) == 1.0f);
-        }
-
-        // Coarse zoom (span220, rim 1.0832 r) is the documented exception: the rim
-        // reaches into the plateau. The flat plateau edge is 0.1927 r inside the SDF
-        // and is only 0.6779 covered; rho = 0.5 is 0.9856; the deep interior still
-        // saturates. Asserted rather than pretending the unconditional claim holds.
-        const float span220_rim = 220.0f / 720.0f / r_cell;
-        PPR_TEST_ASSERT(std::abs(span220_rim - 1.0832f) <= 1.0e-4f);
-        PPR_TEST_ASSERT(
-            std::abs(gridParticleEdgeCoverage(plateau_edge, FlowPoint{}, false, false, span220_rim, 0.0f) - 0.67789f) <=
-            1.0e-4f);
-        PPR_TEST_ASSERT(
-            std::abs(
-                gridParticleEdgeCoverage(
-                    FlowPoint{double(0.5f * support), 0.0}, FlowPoint{}, false, false, span220_rim, 0.0f) -
-                0.98563f) <= 1.0e-4f);
-        PPR_TEST_ASSERT(gridParticleEdgeCoverage(interior, FlowPoint{}, false, false, span220_rim, 0.0f) == 1.0f);
-
-        // The terrain complement is the second multiplier: even deep in the radial
-        // plateau, partial terrain coverage makes final coverage partial by exactly
-        // (1 - terrain coverage).
-        PPR_TEST_ASSERT(gridParticleEdgeCoverage(interior, FlowPoint{}, false, false, fine_rim, 0.5f) == 0.5f);
-
-        // The coarse case is the rim and nothing else: the radial falloff remains
-        // exactly 1 there.
-        PPR_TEST_ASSERT(gridParticleFalloff(2.0f / 3.0f) == 1.0f);
-        PPR_TEST_ASSERT(gridParticleShapeCoverage(plateau_edge, span220_rim, false) < 1.0f);
-
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_MATERIAL particle_plateau fine_rim={:.4f} span64={:.4f} span220={:.4f} "
-                "edge_span220={:.5f} mid_span220={:.5f}",
-                fine_rim, span64_rim, span220_rim,
-                gridParticleEdgeCoverage(plateau_edge, FlowPoint{}, false, false, span220_rim, 0.0f),
-                gridParticleEdgeCoverage(
-                    FlowPoint{double(0.5f * support), 0.0}, FlowPoint{}, false, false, span220_rim, 0.0f)));
-    };
-
-    PPR_UNIT_TEST (particle_solid_rim_is_analytic_coverage) {
-        // The solid's rounded-square SDF is a coverage term now, not a binary
-        // reject: flats and corners cross the boundary through the same one-pixel
-        // ramp, while a liquid keeps the falloff disk unchanged. The rim width
-        // below is one pixel of the 720-px review raster at span64
-        // (64/720 cell = 0.3151 r). The shader derives that width from
-        // ddx/ddy(local) and never hardcodes it; at span220 one pixel is 1.0832 r.
-        constexpr float r_cell = 0.28209479177387814f;
-        const float rim_width = 64.0f / 720.0f / r_cell;
-        const float support = kGridParticleSupportScale;
-        const float half_extent = kGridParticleSolidHalfExtentScale;
-        const double diagonal = 1.0 / std::sqrt(2.0);
-
-        // The flat boundary is the SDF zero at |x| = a, i.e. rho = a / 2 = 0.763.
-        // The old hard cut dropped the resting falloff 0.7977 there in one step.
-        const FlowPoint flat_boundary{double(half_extent), 0.0};
-        const float flat_rho = half_extent / support;
-        const float resting_falloff = gridParticleFalloff(flat_rho);
-        PPR_TEST_ASSERT(std::abs(gridParticleSolidDistance(flat_boundary)) <= 1.0e-6f);
-        PPR_TEST_ASSERT(std::abs(flat_rho - 0.763f) <= 1.0e-4f);
-        PPR_TEST_ASSERT(std::abs(resting_falloff - 0.7977f) <= 1.0e-4f);
-
-        // On the boundary the ramp is exactly half: 0.5 * 0.7977, where the old
-        // rule produced the full 0.7977 -> 0 step.
-        const float boundary_shape = gridParticleShapeCoverage(flat_boundary, rim_width, false);
-        const float boundary_coverage = gridParticleEdgeCoverage(
-            flat_boundary, FlowPoint{}, false, false, rim_width, 0.0f);
-        PPR_TEST_ASSERT(boundary_shape == 0.5f);
-        PPR_TEST_ASSERT(std::abs(boundary_coverage - 0.5f * resting_falloff) <= 1.0e-5f);
-        PPR_TEST_ASSERT(std::abs(boundary_coverage - 0.39884f) <= 1.0e-4f);
-
-        // One pixel across the flat: still full on the inner side, half on the
-        // boundary, and below the depth-write floor on the outer side. The step
-        // is distributed over the ramp instead of quantised to MSAA levels.
-        const auto flat_at = [&](const float offset_px) {
-            return FlowPoint{double(half_extent) + double(offset_px) * double(rim_width), 0.0};
-        };
-        const float inner_shape = gridParticleShapeCoverage(flat_at(-0.5f), rim_width, false);
-        const float inner_coverage = gridParticleEdgeCoverage(
-            flat_at(-0.5f), FlowPoint{}, false, false, rim_width, 0.0f);
-        const float outer_shape = gridParticleShapeCoverage(flat_at(0.5f), rim_width, false);
-        const float outer_coverage = gridParticleEdgeCoverage(
-            flat_at(0.5f), FlowPoint{}, false, false, rim_width, 0.0f);
-        PPR_TEST_ASSERT(inner_shape >= 0.9999f);
-        PPR_TEST_ASSERT(inner_coverage >= 0.99f);
-        PPR_TEST_ASSERT(outer_shape <= 1.0e-6f);
-        PPR_TEST_ASSERT(outer_coverage <= kGridParticleCoverageFloor);
-        PPR_TEST_ASSERT(inner_coverage > boundary_coverage and boundary_coverage > outer_coverage);
-
-        // The whole ramp is monotone across that pixel and reaches exactly 0 one
-        // footprint outside the boundary, so no re-brightening survives the cut.
-        float previous_flat = gridParticleEdgeCoverage(flat_at(-1.0f), FlowPoint{}, false, false, rim_width, 0.0f);
-        for (u32 step = 1u; step <= 8u; ++step) {
-            const float offset_px = -1.0f + 2.0f * static_cast<float>(step) / 8.0f;
-            const float coverage = gridParticleEdgeCoverage(
-                flat_at(offset_px), FlowPoint{}, false, false, rim_width, 0.0f);
-            PPR_TEST_ASSERT(coverage <= previous_flat);
-            previous_flat = coverage;
-        }
-        PPR_TEST_ASSERT(previous_flat == 0.0f);
-
-        // Deep inside the solid (rho = 0.2, on an axis and in the corner region)
-        // the ramp saturates to exactly 1.0 in float32, so the composite is
-        // bit-identical to the pre-change resting falloff.
-        const FlowPoint plateau_axis{double(0.2f * support), 0.0};
-        const FlowPoint plateau_corner{double(0.2f * support) * diagonal, double(0.2f * support) * diagonal};
-        for (const FlowPoint plateau: {plateau_axis, plateau_corner}) {
-            PPR_TEST_ASSERT(gridParticleShapeCoverage(plateau, rim_width, false) == 1.0f);
-            const float expected = gridParticleShadedFalloff(plateau, FlowPoint{}, false);
-            const float coverage = gridParticleEdgeCoverage(plateau, FlowPoint{}, false, false, rim_width, 0.0f);
-            PPR_TEST_ASSERT(std::bit_cast<u32>(coverage) == std::bit_cast<u32>(expected));
-        }
-        PPR_TEST_ASSERT(gridParticleFalloff(0.2f) == 1.0f);
-
-        // The identity holds wherever the ramp saturates, not only on the
-        // plateau: at rho = 0.9 on the corner ray the falloff is already below 1
-        // but the shape term is still exactly 1.
-        const FlowPoint interior{double(0.9f * support) * diagonal, double(0.9f * support) * diagonal};
-        const float interior_falloff = gridParticleShadedFalloff(interior, FlowPoint{}, false);
-        PPR_TEST_ASSERT(gridParticleShapeCoverage(interior, rim_width, false) == 1.0f);
-        PPR_TEST_ASSERT(interior_falloff > 0.0f and interior_falloff < 1.0f);
-        PPR_TEST_ASSERT(
-            std::bit_cast<u32>(gridParticleEdgeCoverage(interior, FlowPoint{}, false, false, rim_width, 0.0f)) ==
-            std::bit_cast<u32>(interior_falloff));
-
-        // At and beyond R the falloff is exactly 0, so the coverage is 0 and the
-        // floor is the only cut: the support did not move.
-        for (const float rho: {1.0f, 1.05f}) {
-            const FlowPoint local{double(rho * support), 0.0};
-            PPR_TEST_ASSERT(gridParticleEdgeCoverage(local, FlowPoint{}, false, false, rim_width, 0.0f) == 0.0f);
-        }
-        const FlowPoint support_corner{double(1.05f * support) * diagonal, double(1.05f * support) * diagonal};
-        PPR_TEST_ASSERT(gridParticleEdgeCoverage(support_corner, FlowPoint{}, false, false, rim_width, 0.0f) == 0.0f);
-
-        // Coverage falls monotonically from the centre out through a flat and
-        // through a corner, so no flat or diagonal re-brightens before the support.
-        const auto assert_descending = [&](const FlowPoint direction) {
-            float previous = gridParticleEdgeCoverage(FlowPoint{}, FlowPoint{}, false, false, rim_width, 0.0f);
-            PPR_TEST_ASSERT(previous == 1.0f);
-            for (u32 step = 1u; step <= 240u; ++step) {
-                const float rho = static_cast<float>(step) / 200.0f;
-                const FlowPoint local{
-                    direction.x * double(rho) * double(support), direction.y * double(rho) * double(support)};
-                const float coverage = gridParticleEdgeCoverage(local, FlowPoint{}, false, false, rim_width, 0.0f);
-                PPR_TEST_ASSERT(coverage <= previous);
-                previous = coverage;
-            }
-            PPR_TEST_ASSERT(previous == 0.0f);
-        };
-        assert_descending(FlowPoint{1.0, 0.0});
-        assert_descending(FlowPoint{diagonal, diagonal});
-
-        // A liquid has no SDF term: shape coverage is exactly 1 everywhere, so its
-        // composite is the pre-change falloff*(1 - terrain) bit for bit.
-        for (const float rho: {0.1f, 0.5f, 0.763f, 0.9f, 1.0f}) {
-            const FlowPoint local{double(rho * support), 0.0};
-            PPR_TEST_ASSERT(gridParticleShapeCoverage(local, rim_width, true) == 1.0f);
-            const float expected = gridParticleShadedFalloff(local, FlowPoint{}, false) * 0.75f;
-            PPR_TEST_ASSERT(
-                std::bit_cast<u32>(gridParticleEdgeCoverage(local, FlowPoint{}, false, true, rim_width, 0.25f)) ==
-                std::bit_cast<u32>(expected));
-        }
-
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_MATERIAL particle_solid_rim flat_rho={:.4f} resting={:.4f} boundary={:.4f} "
-                "rim_span64_r={:.4f} rim_span220_r={:.4f} inner={:.4f} outer={:.4f}",
-                flat_rho, resting_falloff, boundary_coverage, rim_width, 220.0f / 720.0f / r_cell, inner_coverage,
-                outer_coverage));
     };
 
     PPR_UNIT_TEST (particle_surface_constants_match_revision_five) {
@@ -8243,6 +7301,33 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 peak, kDensityThreshold, crossing_rho, apparent_cells, half_peak));
     };
 
+    PPR_UNIT_TEST (particle_surface_solid_shape_metric) {
+        constexpr double sqrt2 = 1.4142135623730951;
+        PPR_TEST_ASSERT(std::abs(kDensitySolidHalfExtentQ - 1.0000459116281257) < 1.0e-4);
+        PPR_TEST_ASSERT(std::abs(kDensitySolidCornerQ - 0.25001147790703143) < 1.0e-4);
+        PPR_TEST_ASSERT(std::abs(double(kGridParticleSolidHalfExtentQ) - kDensitySolidHalfExtentQ) < 1.0e-6);
+        PPR_TEST_ASSERT(std::abs(double(kGridParticleSolidCornerQ) - kDensitySolidCornerQ) < 1.0e-6);
+
+        // The axis half-extent is the shared support R; the diagonal reaches
+        // kParticleRoundedSquareSupport * R and the quad extent covers it.
+        const double diagonal = sqrt2 * kDensitySolidHalfExtentQ - kDensitySolidCornerQ * (sqrt2 - 1.0);
+        PPR_TEST_ASSERT(std::abs(diagonal - 1.3107203463222274) < 1.0e-4);
+        PPR_TEST_ASSERT(std::abs(densitySolidRho({kDensitySolidHalfExtentQ, 0.0}) - 1.0) < 1.0e-12);
+        PPR_TEST_ASSERT(std::abs(densitySolidRho({diagonal / sqrt2, diagonal / sqrt2}) - 1.0) < 1.0e-14);
+        PPR_TEST_ASSERT(densitySolidRho({0.8, 0.0}) < 1.0);
+        PPR_TEST_ASSERT(densitySolidRho({1.1, 0.0}) > 1.0);
+
+        const auto diagonal_root = densityShapeRoot(1.0, 0.0, 4.0);
+        PPR_TEST_ASSERT(diagonal_root[0u] == 1.0 and diagonal_root[1u] == 0.0 and diagonal_root[2u] == 2.0);
+
+        // The same eigenvalues rotated by 45 degrees; the root transforms
+        // (2, 1) to (2.5, 0.5), whose squared norm is the original quadratic.
+        const auto root = densityShapeRoot(2.5, -1.5, 2.5);
+        const Double2 q{2.0 * root[0u] + root[1u], 2.0 * root[1u] + root[2u]};
+        PPR_TEST_ASSERT(q.x == 2.5 and q.y == 0.5);
+        PPR_TEST_ASSERT(q.x * q.x + q.y * q.y == 6.5);
+    };
+
     PPR_UNIT_TEST (particle_surface_integrated_weight_is_the_reference_area) {
         // Two different claims, asserted with the tools each one needs.
         //
@@ -8337,6 +7422,24 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     name, volume, coarse, coarse_error / volume, fine, fine_error / volume, std::abs(coarse - fine),
                     quad_coarse_relative, quad_fine_relative));
         }
+
+        // Integrate the area with SDF <= -t/3 against the profile derivative
+        // 6t(1-t). The inset's corner radius vanishes before the band ends,
+        // after which the eroded cross-section is square.
+        const auto eroded_side_integral = [](const double side, const double end) {
+            const double h2 = end * end;
+            const double h3 = h2 * end;
+            const double h4 = h3 * end;
+            const double h5 = h4 * end;
+            return 6.0 * (side * side * (h2 / 2.0 - h3 / 3.0) -
+                             2.0 * side * (h3 / 3.0 - h4 / 4.0) / 3.0 +
+                             (h4 / 4.0 - h5 / 5.0) / 9.0);
+        };
+        const double square_profile = 4.0 * eroded_side_integral(kDensitySolidHalfExtentQ, 1.0) -
+                                      (4.0 - kPi) *
+                                          eroded_side_integral(kDensitySolidCornerQ, 3.0 * kDensitySolidCornerQ);
+        const double support = radius * kDensitySurfaceRadiusScale;
+        PPR_TEST_ASSERT(std::abs(kDensityAmplitudeSolid * square_profile * support * support - volume) <= 1.0e-15);
     };
 
     PPR_UNIT_TEST (particle_surface_kernel_is_zero_at_and_beyond_the_support) {
@@ -8986,6 +8089,31 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "WORLD_LIGHTING_MATERIAL particle_surface_terrain_mask none={:.12f} one_excluded={:.12f} "
                 "all_excluded={:.12f} centre={:.12f}",
                 masked(none), masked(std::array<bool, 4u>{true, false, false, false}), masked(all), centre_weight));
+
+        const auto masked_solid = [&](const std::array<bool, 4u> &excluded) {
+            double weight = 0.0;
+            for (u32 corner = 0u; corner < 4u; ++corner) {
+                if (excluded[corner]) {
+                    continue;
+                }
+
+                const Double2 sample = densityQuadratureOffset(corner);
+                const double rho = densitySolidRho({sample.x * pixel / support, sample.y * pixel / support});
+                const double t = std::clamp((1.0 - rho) / kDensityBandFraction, 0.0, 1.0);
+                weight += densityRamp(t) * kDensityAmplitudeSolid;
+            }
+
+            return 0.25 * weight;
+        };
+
+        const double solid = masked_solid(none);
+        PPR_TEST_ASSERT(solid > 0.0 and solid <= kDensityAmplitudeSolid);
+        PPR_TEST_ASSERT(masked_solid(all) == 0.0);
+        for (u32 corner = 0u; corner < 4u; ++corner) {
+            std::array<bool, 4u> one{};
+            one[corner] = true;
+            PPR_TEST_ASSERT(std::abs(masked_solid(one) - 0.75 * solid) <= 1.0e-15);
+        }
     };
 
     // ------------------------------------------------------------------
@@ -9048,9 +8176,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
         double m_x_m{};
         double m_y_m{};
         double m_radius_m{0.28209479177387814};
+        double m_temperature_k{300.0};
+
         // The row's own material id. Every distinct id the cohort publishes gets a
         // palette entry, so a cohort can exercise several admitted materials.
         u32 m_material{1u};
+        float m_displacement_x{};
+        float m_displacement_y{};
         bool m_enabled{true};
     };
 
@@ -9075,7 +8207,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         float m_emissive_g{};
         float m_emissive_b{};
         float m_emissive_strength{};
+        float m_form_opacity{-1.0f};
         u32 m_color_rgba{0x0000'ffffu};
+        bool m_solid{};
     };
 
     struct DensityCohortSpec {
@@ -9092,11 +8226,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // a real non-constant texture through its seeded UV.
         std::vector<DensityMaterialSpec> m_materials{};
         std::vector<image::ImageAsset> m_images{};
+        std::optional<std::array<float, 3u>> m_radiance{};
+
         // Subpixel camera translation in raster pixels (+x right, +y down).
         double m_camera_offset_px{};
-        // When true the draw callback encodes the direct classes without the
-        // composite; used to prove routed rows emit no direct instances.
-        bool m_direct_only{};
+        // Submit prepared rows once without the surface passes before the
+        // normal measured frames, and require the public draw to reject them.
+        bool m_check_missing_surface{};
     };
 
     struct DensityFrameResult {
@@ -9118,7 +8254,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         std::vector<std::array<double, 4u>> m_marker{};
         std::vector<float> m_composite{}; // premultiplied RGBA per composite pixel
         u32 m_raster{};
-        u32 m_phase_mask{};
         u32 m_class_mask{};
         float m_pixel_world{};
         // The smoothing scale the frame actually used: its own raster samples per
@@ -9139,7 +8274,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const u32 raster) {
         DensityFrameResult result{};
         result.m_raster = raster;
-        result.m_phase_mask = targets.m_phase_mask;
         result.m_class_mask = targets.m_class_mask;
         result.m_pixel_world = targets.m_pixel_world;
         result.m_samples_per_cell = targets.m_samples_per_cell;
@@ -9241,11 +8375,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return result;
     }
 
+    using DensityFrameTiming = std::array<double, 9u>;
+
     // Runs `frames` frames of one cohort and returns each frame's readback. A
     // `hold_after_first` run advances the shared live epoch after the first
     // accepted frame so the next preparation takes the retained-row hold path.
+    // Timing runs skip intermediate readbacks and report warm samples only.
     [[nodiscard]] std::vector<DensityFrameResult> runDensityCohort(
-        const DensityCohortSpec &spec, const u32 frames, const bool hold_after_first = false) {
+        const DensityCohortSpec &spec, const u32 frames, const bool hold_after_first = false,
+        std::vector<DensityFrameTiming> *const timings = nullptr) {
         std::vector<DensityFrameResult> results;
         Fixture fixture{};
         fixture.initialize();
@@ -9262,6 +8400,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         auto &device = fixture.device();
         const u32 raster = spec.m_raster;
+        rhi::ComPtr<rhi::IQueryPool> queries;
+        if (timings != nullptr) {
+            rhi::QueryPoolDesc description{};
+            description.type = rhi::QueryType::Timestamp;
+            description.count = 12u;
+            PPR_TEST_ASSERT(not make_error_code(device.createQueryPool(description, queries.writeRef())));
+            PPR_TEST_ASSERT(not grid.setParticleTimingQueriesForTest(queries, renderer.completedFenceValue()));
+        }
 
         // One palette entry per distinct material the cohort publishes, so a
         // cohort can stage several admitted liquids of one class or of both
@@ -9344,6 +8490,16 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 if (authored->m_repeat) {
                     visual.m_surface_flags |= kGridSurfaceTextureRepeat;
                 }
+
+                if (authored->m_solid) {
+                    visual.m_surface_flags &= ~kGridSurfaceParticleLiquid;
+                    visual.m_surface_flags |= kGridSurfaceParticleSolid;
+                }
+
+                if (authored->m_form_opacity >= 0.0f) {
+                    visual.m_surface_flags |= kGridSurfaceParticleForm;
+                    visual.m_particle_opacity = authored->m_form_opacity;
+                }
             }
 
             stage.m_terrain_visuals.push_back(visual);
@@ -9382,7 +8538,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             const auto &particle = spec.m_particles[row];
             rows[row].m_id_low = static_cast<u32>(row) + 1u;
             rows[row].m_source_row = static_cast<u32>(row);
-            const auto packed_temperature = lighting::packCell(static_cast<u16>(particle.m_material), 300.0);
+            const auto packed_temperature = lighting::packCell(
+                static_cast<u16>(particle.m_material), particle.m_temperature_k);
             PPR_TEST_ASSERT(packed_temperature.has_value());
             rows[row].m_material_temperature = *packed_temperature;
             // The pack validator admits a committed row only with a finite,
@@ -9393,6 +8550,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             // cells with the shared origin of three.
             hot[row][0u] = static_cast<float>(particle.m_x_m) + 3.0f;
             hot[row][1u] = static_cast<float>(particle.m_y_m) + 3.0f;
+            hot[row][2u] = particle.m_displacement_x;
+            hot[row][3u] = particle.m_displacement_y;
             hot[row][15u] = particle.m_enabled ? 1.0f : 0.0f;
             cold[row][0u] = 2.0f;
             cold[row][1u] = static_cast<float>(std::numbers::pi * particle.m_radius_m * particle.m_radius_m);
@@ -9462,6 +8621,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         PPR_TEST_ASSERT(not staged_frame);
         PPR_TEST_ASSERT(not grid.applyGpuParticleView(view));
+
+        if (spec.m_radiance) {
+            const auto &rgb = *spec.m_radiance;
+            const auto ch = lighting::packCH(uniformCH(float3{rgb[0u], rgb[1u], rgb[2u]}));
+            PPR_TEST_ASSERT(ch.has_value());
+
+            const Array<u32> empty_cells(static_cast<std::size_t>(WorldLightingPass::kCellCount), 0u);
+            const Array<lighting::PackedCH> fine_ch(lighting::kFineCHRecordCount, *ch);
+            auto resolved = makeBuffer(device, empty_cells.size() * sizeof(u32), sizeof(u32), empty_cells.data());
+            auto coefficients = makeBuffer(
+                device, fine_ch.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), fine_ch.data());
+            PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(std::move(resolved), std::move(coefficients)));
+        }
 
         CameraModel model{};
         model.m_camera_mode = ECameraProjection::orthographic;
@@ -9540,35 +8712,48 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto viewport = rhi::Viewport::fromSize(static_cast<float>(raster), static_cast<float>(raster));
         const auto scissor = rhi::ScissorRect::fromSize(raster, raster);
 
-        for (u32 frame = 0u; frame < frames; ++frame) {
-            if (hold_after_first and frame == 1u) {
+        const u32 missing_frames = spec.m_check_missing_surface ? 1u : 0u;
+        for (u32 frame = 0u; frame < frames + missing_frames; ++frame) {
+            const bool missing_surface = frame < missing_frames;
+            if (hold_after_first and frame == missing_frames + 1u) {
                 // The solver bumped its live epoch: the retained publication is
                 // no longer current, so this frame must present its own rows.
                 live_epoch->fetch_add(1u, std::memory_order_release);
             }
 
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, false));
+            if (queries) {
+                PPR_TEST_ASSERT(not make_error_code(queries->reset(0u, 12u)));
+            }
+
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareBackgroundInputs(context, snapshot, viewport, scissor));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareBackground(context, snapshot, viewport, scissor));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
+                if (missing_surface) {
+                    return {};
+                }
+
+                if (queries) {
+                    context.m_encoder.writeTimestamp(queries, 8u);
+                }
+
                 return grid.prepareParticleSurface(context, snapshot, viewport, scissor);
             };
+
+            std::error_code missing_surface_error{};
             const auto draw = [&](const DrawContext &context) -> std::error_code {
-                if (spec.m_direct_only) {
-                    return grid.renderDirectParticleClassesForTest(context);
+                if (missing_surface) {
+                    // Settle the prepared row upload normally; only the draw
+                    // result is the expected failure under test.
+                    PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.render(context));
+                    missing_surface_error = grid.renderSolidLiquidParticles(context);
+                    return {};
                 }
 
-                // Class order is the contract: opaque first, optical second, each
-                // reconstructing the same label and rejecting the other class.
-                if (grid.particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque)) {
-                    PPR_RETURN_ERROR_ON_FAIL(
-                        GridPass, grid.renderParticleSurface(context, EGridParticleDrawClass::opaque));
-                }
-
-                if (grid.particleSurfaceClassAdmitted(EGridParticleDrawClass::optical)) {
-                    PPR_RETURN_ERROR_ON_FAIL(
-                        GridPass, grid.renderParticleSurface(context, EGridParticleDrawClass::optical));
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.renderSolidLiquidParticles(context));
+                if (queries) {
+                    context.m_pass.writeTimestamp(queries, 11u);
                 }
 
                 return {};
@@ -9591,6 +8776,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             depth_attachment.depthStoreOp = rhi::StoreOp::Store;
             depth_attachment.depthClearValue = 1.0f;
 
+            const auto cpu_start = std::chrono::steady_clock::now();
             PPR_TEST_ASSERT(not renderer.render(
                 string_literal{std::in_place, "grid particle density fixture"},
                 rhi::RenderPassDesc{
@@ -9599,11 +8785,42 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     .depthStencilAttachment = &depth_attachment,
                 },
                 {submission}, PreRenderCallback{prepare}));
+            const double cpu_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cpu_start).count();
             grid.notifyFrameSubmitted(renderer.lastSubmittedFenceValue());
             PPR_TEST_ASSERT(not renderer.waitOnHost());
+            if (queries and frame >= 3u) {
+                PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+                const auto gpu = renderer.lastGpuFrameTiming();
+                PPR_TEST_ASSERT(gpu and gpu->m_submission == renderer.lastSubmittedFenceValue());
+
+                std::array<u64, 12u> ticks{};
+                for (const u32 index: {8u, 7u, 3u, 2u, 5u, 6u, 10u, 4u, 11u}) {
+                    PPR_TEST_ASSERT(not make_error_code(queries->getResult(index, 1u, &ticks[index])));
+                }
+
+                const double hz = static_cast<double>(device.getInfo().timestampFrequency);
+                PPR_TEST_ASSERT(hz > 0.0);
+                const auto duration = [&](const u32 begin, const u32 end) {
+                    PPR_TEST_ASSERT(ticks[end] >= ticks[begin]);
+                    return 1000.0 * static_cast<double>(ticks[end] - ticks[begin]) / hz;
+                };
+                timings->push_back(
+                    {duration(8u, 7u), duration(7u, 3u), duration(3u, 2u), duration(2u, 5u), duration(5u, 6u),
+                        duration(10u, 4u), duration(10u, 11u), static_cast<double>(gpu->m_milliseconds), cpu_ms});
+            }
+
+            if (missing_surface) {
+                PPR_TEST_ASSERT(missing_surface_error == std::errc::operation_not_permitted);
+                continue;
+            }
+
             // The resolve target is the 1x image the pass writes at end-of-pass;
             // the readback samples that resolved texel, never the 4x surface.
-            results.push_back(readDensityFrame(device, grid.particleSurfaceTargetsForTest(), *scene_resolve, raster));
+            if (not queries or frame + 1u == frames) {
+                results.push_back(
+                    readDensityFrame(device, grid.particleSurfaceTargetsForTest(), *scene_resolve, raster));
+            }
         }
 
         return results;
@@ -9951,7 +9168,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         empty.m_particles.push_back(DensityParticleSpec{.m_enabled = false});
         const auto empty_frames = runDensityCohort(empty, 1u);
         PPR_TEST_ASSERT(empty_frames.size() == 1u);
-        PPR_TEST_ASSERT(empty_frames[0].m_phase_mask == 1u);
         PPR_TEST_ASSERT(empty_frames[0].m_class_mask == (1u << static_cast<u32>(EGridParticleDrawClass::opaque)));
         for (const float density: empty_frames[0].m_density)
             PPR_TEST_ASSERT(density == 0.0f);
@@ -10475,6 +9691,21 @@ namespace pP::tests::detail::WorldLightingMaterial {
         _.log(
             std::format(
                 "WORLD_LIGHTING_MATERIAL particle_surface_equal_distance labelled={} owner={}", labelled, material_a));
+
+        // Reverse the material IDs but keep the row order. An implementation
+        // that orders ties by material rather than stable row would now fail.
+        cohort.m_particles[0u].m_material = material_b;
+        cohort.m_particles[1u].m_material = material_a;
+        cohort.m_materials.push_back({.m_material = material_a, .m_solid = true});
+        cohort.m_materials.push_back({.m_material = material_b, .m_solid = true});
+        const auto tied_solid = runDensityCohort(cohort, 1u);
+
+        cohort.m_particles.pop_back();
+        const auto sole_solid = runDensityCohort(cohort, 1u);
+        PPR_TEST_ASSERT(tied_solid.size() == 1u and sole_solid.size() == 1u);
+        PPR_TEST_ASSERT(tied_solid.front().m_label == sole_solid.front().m_label);
+        PPR_TEST_ASSERT(tied_solid.front().m_density == sole_solid.front().m_density);
+        PPR_TEST_ASSERT(std::ranges::contains(tied_solid.front().m_label, material_b));
     };
 
     PPR_UNIT_TEST (particle_surface_authored_emission_is_added_once) {
@@ -10659,7 +9890,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto at = [&](const u32 x, const u32 y) { return std::size_t{y} * raster + x; };
 
         // Exactly one admitted class, and only the two published materials appear.
-        PPR_TEST_ASSERT(frame.m_phase_mask == 1u);
         PPR_TEST_ASSERT(frame.m_class_mask == (1u << static_cast<u32>(EGridParticleDrawClass::opaque)));
         for (const u32 label: frame.m_label) {
             PPR_TEST_ASSERT(label == 0u or label == 11u or label == 12u);
@@ -10697,6 +9927,21 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "D_b={:.6f} D_band={:.6f}",
                 frame.m_label[a_centre], frame.m_label[b_centre], frame.m_label[band], frame.m_density[a_centre],
                 frame.m_density[b_centre], frame.m_density[band]));
+
+        cohort.m_materials.push_back({.m_material = 11u, .m_color_rgba = 0xff0000ffu, .m_solid = true});
+        cohort.m_materials.push_back({.m_material = 12u, .m_color_rgba = 0x00ff00ffu, .m_solid = true});
+        cohort.m_radiance = std::array{0.7f, 0.7f, 0.7f};
+        const auto solids = runDensityCohort(cohort, 1u);
+        PPR_TEST_ASSERT(solids.size() == 1u);
+
+        const auto &solid = solids.front();
+        PPR_TEST_ASSERT(solid.m_label[a_centre] == 11u and solid.m_label[b_centre] == 12u);
+        PPR_TEST_ASSERT(solid.m_label[band] == 11u or solid.m_label[band] == 12u);
+        PPR_TEST_ASSERT(solid.m_density[band] > 0.0f and solid.m_density[band] <= 0.937f);
+
+        PPR_TEST_ASSERT(solid.m_composite[composite_a] > solid.m_composite[composite_a + 1u]);
+        PPR_TEST_ASSERT(solid.m_composite[composite_b] < solid.m_composite[composite_b + 1u]);
+        PPR_TEST_ASSERT(solid.m_composite[band * 4u + 3u] == 1.0f);
     };
 
     PPR_UNIT_TEST (particle_surface_two_classes_touch_at_one_owner_per_sample) {
@@ -10723,7 +9968,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         };
         const auto at = [&](const u32 x, const u32 y) { return std::size_t{y} * raster + x; };
 
-        PPR_TEST_ASSERT(frame.m_phase_mask == 1u);
         PPR_TEST_ASSERT(
             frame.m_class_mask == ((1u << static_cast<u32>(EGridParticleDrawClass::opaque)) |
                                       (1u << static_cast<u32>(EGridParticleDrawClass::optical))));
@@ -10754,7 +9998,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 frame.m_composite[optical_centre * 4u + 3u], stored_alpha, density));
     };
 
-    PPR_UNIT_TEST (particle_density_held_frame_repeats_the_field_and_the_lane_draws_directly_nowhere) {
+    PPR_UNIT_TEST (particle_density_held_frame_repeats_the_field) {
         // A held publication keeps its own packed rows and stable IDs; the density
         // field is a view-dependent render product, so the same rows and camera must
         // reproduce the same field exactly (no cue advance, no accumulation history).
@@ -10784,25 +10028,249 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(held[0].m_label[index] == held[1].m_label[index]);
         }
 
-        // The routed rows must also not be shaded directly: the direct classes draw
-        // the same prepared frame with no field, and the cleared label proves the
-        // exclusion (an admitted material drawn directly would still leave the
-        // field empty, so the label is asserted against the admitted value below).
-        PPR_TEST_ASSERT(held[0].m_phase_mask == 1u);
-
-        // The admitted lane's own rows must not be encoded by the direct classes.
-        // The same prepared frame with only the direct classes must leave the target
-        // at its cleared value everywhere.
-        DensityCohortSpec direct = cohort;
-        direct.m_direct_only = true;
-        const auto direct_frames = runDensityCohort(direct, 1u);
-        PPR_TEST_ASSERT(direct_frames.size() == 1u);
-        for (const float value: direct_frames[0].m_composite)
-            PPR_TEST_ASSERT(value == 0.0f);
         _.log(
             std::format(
-                "WORLD_LIGHTING_MATERIAL particle_density_hold rows=5 density_pixels={} direct_pixels={}",
-                held[0].m_density.size(), direct_frames[0].m_composite.size()));
+                "WORLD_LIGHTING_MATERIAL particle_density_hold rows=5 density_pixels={}", held[0].m_density.size()));
+    };
+
+    PPR_UNIT_TEST (particle_surface_requires_the_prepared_field) {
+        DensityCohortSpec cohort{};
+        cohort.m_check_missing_surface = true;
+        cohort.m_particles.push_back({.m_x_m = 4.0, .m_y_m = 4.0});
+
+        const auto frames = runDensityCohort(cohort, 1u);
+        PPR_TEST_ASSERT(frames.size() == 1u);
+
+        const auto &frame = frames.front();
+        const std::size_t centre = std::size_t{frame.m_raster / 2u} * (frame.m_raster + 1u);
+        PPR_TEST_ASSERT(frame.m_label[centre] == 1u);
+        PPR_TEST_ASSERT(frame.m_composite[centre * 4u + 3u] == 1.0f);
+    };
+
+    PPR_UNIT_TEST (particle_surface_solid_contour_matches_the_sdf) {
+        // Span 64 at 720 content pixels; the field raster is half that size.
+        constexpr double pitch = 64.0 / 360.0;
+        constexpr u32 raster = 96u;
+        constexpr u32 origin = raster / 2u;
+        const auto texel = [](const u32 x, const u32 y) { return std::size_t{y} * raster + x; };
+
+        DensityCohortSpec cohort{};
+        cohort.m_world_extent_m = static_cast<float>(raster * pitch);
+        cohort.m_raster = raster;
+        cohort.m_materials.push_back({.m_solid = true});
+        cohort.m_particles.push_back({.m_x_m = (origin + 0.5) * pitch, .m_y_m = (origin - 0.5) * pitch});
+
+        const auto frames = runDensityCohort(cohort, 1u);
+        PPR_TEST_ASSERT(frames.size() == 1u);
+        const auto &frame = frames.front();
+
+        // The calibrated unit reference-area particle covers .25 cell² before
+        // terrain clipping. At this alignment four-point quadrature resolves it
+        // to within one percent, including half-float storage.
+        const double integral = std::accumulate(frame.m_density.begin(), frame.m_density.end(), 0.0) * pitch * pitch;
+        PPR_TEST_ASSERT(std::abs(integral - 0.25) < 0.0025);
+        PPR_TEST_ASSERT(std::abs(frame.m_density[texel(origin, origin)] - 0.483622f) < 0.001f);
+
+        // The smoothed axial crossing is about .37 cell, inside the old
+        // .43-cell SDF support. This is outside marker reach. At the same raster
+        // phase, the two neighbours bracket the transition.
+        const auto alpha = [&frame, &texel](const u32 x) { return frame.m_composite[texel(x, origin) * 4u + 3u]; };
+        PPR_TEST_ASSERT(alpha(origin) == 1.0f);
+        PPR_TEST_ASSERT(alpha(origin + 1u) == 1.0f);
+        PPR_TEST_ASSERT(alpha(origin + 2u) > 0.0f);
+        PPR_TEST_ASSERT(alpha(origin + 3u) == 0.0f);
+
+        // The solid support bound is .4305 cell. The nearest quadrature probe at
+        // three raster steps is already outside it.
+        PPR_TEST_ASSERT(frame.m_density[texel(origin + 3u, origin)] == 0.0f);
+
+        float previous = 1.0f;
+        for (const double offset: {-0.25, -0.125, 0.0, 0.125, 0.25}) {
+            cohort.m_camera_offset_px = offset;
+            const auto shifted = runDensityCohort(cohort, 1u);
+            PPR_TEST_ASSERT(shifted.size() == 1u);
+            const float coverage = shifted.front().m_composite[texel(origin + 2u, origin) * 4u + 3u];
+            PPR_TEST_ASSERT(coverage <= previous);
+            previous = coverage;
+        }
+    };
+
+    PPR_UNIT_TEST (particle_surface_solid_thermal_is_added_once) {
+        DensityCohortSpec cohort{};
+        cohort.m_materials.push_back({.m_solid = true});
+        cohort.m_particles.push_back({.m_x_m = 4.0, .m_y_m = 4.0, .m_temperature_k = 0.0});
+        const auto cold = runDensityCohort(cohort, 1u);
+
+        cohort.m_particles.front().m_temperature_k = 4096.0;
+        const auto hot = runDensityCohort(cohort, 1u);
+        PPR_TEST_ASSERT(cold.size() == 1u and hot.size() == 1u);
+
+        const u32 raster = cold.front().m_raster;
+        const std::size_t centre = std::size_t{raster / 2u} * (raster + 1u) * 4u;
+        PPR_TEST_ASSERT(cold.front().m_composite[centre + 3u] == 1.0f);
+        PPR_TEST_ASSERT(hot.front().m_composite[centre + 3u] == 1.0f);
+
+        // The committed LUT's interpolated green radiance at exactly 4096 K.
+        // This tolerance covers the weighted sum, filtering and resolve in FP16.
+        constexpr float reference_green = 0.088840824f;
+        const float delta = hot.front().m_composite[centre + 1u] - cold.front().m_composite[centre + 1u];
+        PPR_TEST_ASSERT(std::abs(delta - reference_green) < 0.001f);
+    };
+
+    PPR_UNIT_TEST (particle_surface_solid_and_liquid_share_the_field_but_not_the_response) {
+        DensityCohortSpec cohort{};
+        cohort.m_materials.push_back({.m_color_rgba = 0xffffff'ffu, .m_solid = true});
+        cohort.m_materials.push_back({.m_material = 2u, .m_color_rgba = 0xff0000'ffu});
+        cohort.m_materials.push_back({.m_material = 3u, .m_color_rgba = 0xff0000'80u});
+        cohort.m_optical_materials.push_back(3u);
+        cohort.m_particles.push_back({.m_x_m = 2.0, .m_y_m = 4.0, .m_material = 1u});
+        cohort.m_particles.push_back({.m_x_m = 4.0, .m_y_m = 4.0, .m_material = 2u});
+        cohort.m_particles.push_back({.m_x_m = 6.0, .m_y_m = 4.0, .m_material = 3u});
+
+        cohort.m_radiance = std::array{0.0f, 0.0f, 0.0f};
+        const auto dark = runDensityCohort(cohort, 1u);
+        cohort.m_radiance = std::array{0.7f, 0.6f, 0.5f};
+        const auto lit = runDensityCohort(cohort, 1u);
+        PPR_TEST_ASSERT(dark.size() == 1u and lit.size() == 1u);
+
+        const auto &d = dark.front();
+        const auto &l = lit.front();
+        const u32 raster = d.m_raster;
+        const std::size_t left = std::size_t{raster / 2u} * raster + raster / 4u;
+        const std::size_t mid = left + raster / 4u;
+        const std::size_t right = mid + raster / 4u;
+        PPR_TEST_ASSERT(d.m_label == l.m_label);
+        PPR_TEST_ASSERT(l.m_label[left] == 1u and l.m_label[mid] == 2u and l.m_label[right] == 3u);
+        PPR_TEST_ASSERT(l.m_composite[left * 4u + 3u] == 1.0f);
+        PPR_TEST_ASSERT(l.m_composite[mid * 4u + 3u] == 1.0f);
+        PPR_TEST_ASSERT(std::abs(l.m_composite[right * 4u + 3u] - (128.0f / 255.0f)) < 0.003f);
+
+        PPR_TEST_ASSERT(d.m_composite[left * 4u] == 0.0f);
+        PPR_TEST_ASSERT(l.m_composite[left * 4u] > 0.05f);
+        PPR_TEST_ASSERT(l.m_composite[mid * 4u] == d.m_composite[mid * 4u]);
+        PPR_TEST_ASSERT(l.m_composite[right * 4u] == d.m_composite[right * 4u]);
+        PPR_TEST_ASSERT(d.m_composite[right * 4u] > 0.25f);
+
+        // A dug material whose base row is opaque admits only the optical
+        // composite when the role substitutes its authored particle opacity.
+        DensityCohortSpec dug{};
+        dug.m_raster = 128u;
+        dug.m_materials.push_back({.m_form_opacity = 0.35f, .m_solid = true});
+        dug.m_particles.push_back({.m_x_m = 4.0, .m_y_m = 4.0});
+        const auto particle_form = runDensityCohort(dug, 1u);
+        PPR_TEST_ASSERT(particle_form.size() == 1u);
+
+        const auto &form = particle_form.front();
+        const std::size_t centre = std::size_t{form.m_raster / 2u} * (form.m_raster + 1u);
+        PPR_TEST_ASSERT(form.m_class_mask == (1u << static_cast<u32>(EGridParticleDrawClass::optical)));
+        PPR_TEST_ASSERT(form.m_label[centre] == 1u);
+        PPR_TEST_ASSERT(std::abs(form.m_composite[centre * 4u + 3u] - 89.0f / 255.0f) < 0.003f);
+    };
+
+    PPR_UNIT_TEST (particle_surface_packed_boundary_coverage) {
+        constexpr double spacing = 0.70;
+        const bool timing = std::getenv("PPR_TEST_PARTICLE_HOLE_TIMING") != nullptr;
+        const u32 side = timing ? 40u : 16u;
+        const u32 raster = timing ? 540u : 128u;
+        constexpr std::array<std::string_view, 7u> layouts{
+            "liquid", "solid", "partitioned-liquid", "mixed", "mixed-classes", "partitioned-solid", "moving-mixed"};
+        u32 missed_samples = 0u;
+        u32 excess_opacity = 0u;
+
+        for (const u32 span: {64u, 220u, 1024u}) {
+            if (timing and span != 64u) {
+                continue;
+            }
+
+            for (u32 layout = 0u; layout < layouts.size(); ++layout) {
+                if (timing and layout != 3u) {
+                    continue;
+                }
+
+                DensityCohortSpec cohort{};
+                cohort.m_raster = raster;
+                const double pitch = double(span) / 540.0;
+                cohort.m_world_extent_m = static_cast<float>(pitch * double(raster));
+                const double middle = double(cohort.m_world_extent_m) * 0.5;
+                const bool moving = layout == 6u;
+                if (moving) {
+                    cohort.m_camera_offset_px = 0.375;
+                }
+
+                cohort.m_optical = layout != 4u;
+                cohort.m_optical_materials = layout == 4u ? std::vector<u32>{3u, 4u} : std::vector<u32>{2u, 3u, 4u};
+                for (u32 material = 1u; material <= 4u; ++material) {
+                    const bool solid = layout == 1u or layout == 5u or (layout >= 3u and material >= 3u);
+                    cohort.m_materials.push_back({
+                        .m_material = material,
+                        .m_color_rgba = material % 2u == 0u ? 0x60a0e080u : 0xd0804080u,
+                        .m_solid = solid,
+                    });
+                }
+
+                for (u32 y = 0u; y < side; ++y) {
+                    for (u32 x = 0u; x < side; ++x) {
+                        const u32 material = layout < 2u ? 1u : 1u + x % 2u + 2u * (y % 2u);
+                        cohort.m_particles.push_back({
+                            .m_x_m = middle + (double(x) - (double(side) - 1.0) * 0.5) * spacing,
+                            .m_y_m = middle + (double(y) - (double(side) - 1.0) * 0.5) * spacing,
+                            .m_material = material,
+                            .m_displacement_x = moving ? 0.024f : 0.0f,
+                            .m_displacement_y = moving ? -0.016f : 0.0f,
+                        });
+                    }
+                }
+
+                std::vector<DensityFrameTiming> timings;
+                const auto frames = runDensityCohort(cohort, timing ? 15u : 2u, true, timing ? &timings : nullptr);
+                PPR_TEST_ASSERT(frames.size() == (timing ? 1u : 2u));
+                const auto &frame = frames.back();
+                if (not timing) {
+                    PPR_TEST_ASSERT(frame.m_composite == frames.front().m_composite);
+                }
+
+                const double interior = (double(side) * 0.5 - 1.5) * spacing / pitch;
+                u32 total = 0u, empty = 0u, partial = 0u, labelled_empty = 0u, weak = 0u, holes_with_marker = 0u;
+                for (u32 y = 0u; y < raster; ++y) {
+                    for (u32 x = 0u; x < raster; ++x) {
+                        if (std::max(
+                                std::abs(double(x) + 0.5 - raster * 0.5), std::abs(double(y) + 0.5 - raster * 0.5)) >=
+                            interior) {
+                            continue;
+                        }
+
+                        const auto i = std::size_t{y} * raster + x;
+                        const float alpha = frame.m_composite[4u * i + 3u];
+                        ++total;
+                        empty += alpha == 0.0f ? 1u : 0u;
+                        partial += alpha > 0.0f and alpha < 0.49f ? 1u : 0u;
+                        excess_opacity += layout != 4u and alpha > 0.503f ? 1u : 0u;
+                        labelled_empty += frame.m_label[i] != 0u and frame.m_density[i] <= 1.0e-6f ? 1u : 0u;
+                        weak += double(frame.m_filtered_density[i]) <= kDensityThreshold ? 1u : 0u;
+                        holes_with_marker += alpha == 0.0f and frame.m_marker[i][2u] != 0.0 ? 1u : 0u;
+                    }
+                }
+
+                PPR_TEST_ASSERT(total > 0u);
+                std::println(
+                    "PARTICLE-HOLES span={} layout={} raster={} rows={} interior={} empty={} partial={} "
+                    "raw_labelled_empty={} weak_filtered={} empty_with_marker_record={}",
+                    span, layouts[layout], raster, side * side, total, empty, partial, labelled_empty, weak,
+                    holes_with_marker);
+                missed_samples += empty + partial;
+
+                for (const auto &sample: timings) {
+                    std::println(
+                        "PARTICLE-TIMING marker={:.5f} select={:.5f} accumulate={:.5f} filter_h={:.5f} filter_v={:.5f} "
+                        "composite={:.5f} interval={:.5f} gpu={:.5f} cpu={:.5f}",
+                        sample[0u], sample[1u], sample[2u], sample[3u], sample[4u], sample[5u], sample[6u], sample[7u],
+                        sample[8u]);
+                }
+            }
+        }
+
+        PPR_TEST_ASSERT(missed_samples == 0u);
+        PPR_TEST_ASSERT(excess_opacity == 0u);
     };
 
     // ------------------------------------------------------------------
@@ -12069,19 +11537,16 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::presentation_material_word_reconstructs_the_canonical_pack_cell_word,
                 detail::WorldLightingMaterial::presentation_position_precision_budget_pins_the_far_corner_quantum,
                 detail::WorldLightingMaterial::presentation_row_layout_matches_the_cpu_twin,
-                detail::WorldLightingMaterial::particle_descriptions_use_the_rows_own_phase_material,
-                detail::WorldLightingMaterial::particle_shapes_share_one_support_bound,
-                detail::WorldLightingMaterial::particle_solid_rim_is_analytic_coverage,
-                detail::WorldLightingMaterial::particle_flow_cue_stretches_the_major_axis_only,
+                detail::WorldLightingMaterial::particle_palette_lookup_never_falls_back_to_another_material,
+                detail::WorldLightingMaterial::particle_flow_cue_maps_motion_to_bounded_stretch,
                 detail::WorldLightingMaterial::particle_flow_cue_is_the_identity_at_zero_motion,
                 detail::WorldLightingMaterial::particle_flow_cue_samples_a_per_cell_motion_field,
                 detail::WorldLightingMaterial::particle_flow_cue_renormalises_partial_taps,
-                detail::WorldLightingMaterial::particle_tangent_contour_stays_inside_the_support,
                 detail::WorldLightingMaterial::particle_tangent_follows_the_fill_field,
                 detail::WorldLightingMaterial::particle_tangent_energy_gate_fades_weak_fields,
-                detail::WorldLightingMaterial::particle_tangent_gate_sequence_reduces_weak_flips_only,
-                detail::WorldLightingMaterial::particle_plateau_coverage_is_conditional,
+                detail::WorldLightingMaterial::particle_tangent_gate_admits_only_strong_axis_flips,
                 detail::WorldLightingMaterial::particle_surface_constants_match_revision_five,
+                detail::WorldLightingMaterial::particle_surface_solid_shape_metric,
                 detail::WorldLightingMaterial::particle_surface_isolated_neutral_draws_the_apparent_radius,
                 detail::WorldLightingMaterial::particle_surface_integrated_weight_is_the_reference_area,
                 detail::WorldLightingMaterial::particle_surface_kernel_is_zero_at_and_beyond_the_support,
@@ -12106,8 +11571,12 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::particle_surface_composite_uses_four_distinct_scene_samples,
                 detail::WorldLightingMaterial::particle_surface_two_materials_of_one_class_hold_one_label_per_texel,
                 detail::WorldLightingMaterial::particle_surface_two_classes_touch_at_one_owner_per_sample,
-                detail::WorldLightingMaterial::
-                    particle_density_held_frame_repeats_the_field_and_the_lane_draws_directly_nowhere,
+                detail::WorldLightingMaterial::particle_density_held_frame_repeats_the_field,
+                detail::WorldLightingMaterial::particle_surface_requires_the_prepared_field,
+                detail::WorldLightingMaterial::particle_surface_solid_contour_matches_the_sdf,
+                detail::WorldLightingMaterial::particle_surface_solid_thermal_is_added_once,
+                detail::WorldLightingMaterial::particle_surface_solid_and_liquid_share_the_field_but_not_the_response,
+                detail::WorldLightingMaterial::particle_surface_packed_boundary_coverage,
                 // Revision 7 world-space smoothing: the operator, the reference gap
                 // bridge, the droplet bound, sheet survival with the amplitude
                 // targets, and the held/re-filtered lifetime.

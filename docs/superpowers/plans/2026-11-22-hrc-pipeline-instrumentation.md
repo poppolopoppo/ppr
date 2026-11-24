@@ -956,3 +956,58 @@ bridge reads them), the packed CH accepted/candidate pair, the trusted interval
 paths, the single-quadrant schedule, stage timestamps and the timing probe, the
 occupancy-aware reconstruction (still unprofiled, pending its own decision), and
 RC with its cascade/fine/CH responsibilities and tests.
+
+## Round 24: translucent particle forms (solid debris)
+
+The black shadow lumps left after digging were solid particles entering the
+tracer as opaque walls. All particles now behave as translucent absorbing
+media; a material may keep an opaque terrain form and publish a different form
+for the particle it becomes.
+
+Content shape:
+
+- A particle-representation material with an opaque transport is rewritten in
+  place: `alpha_mode = "blend"`, tint alpha capped at 192, transport
+  `absorbing` with the derived sigma.
+- A diggable terrain material keeps its opaque terrain appearance and gains
+  `[appearance.particle_optics]` (`opacity`, `sigma_r/g/b_per_m`). The group is
+  valid only on a diggable terrain row; the published row carries the
+  `kGridSurfaceParticleForm` surface bit, and only a particle-owned cell
+  substitutes it.
+
+One-shot derivation (`scripts/Migrate-ParticleOptics.py`, stdlib only,
+dry-run by default): alpha-weighted linear Rec.709 luminance `Y` and mean
+alpha `a` of the stylized albedo; substituted tint `a_p = min(a, 192/255)`;
+`T = 1 - a_p a (0.10 + 0.20 (1 - Y))`; `sigma = -ln(T) / (1/3 m)`. This is a
+neutral art rule (77-92% transmission per nominal cell, darker albedo slightly
+more), not measured optics. Applied to 7 particle rows and 54 diggable terrain
+rows. Existing authored absorbing forms (water, brine, ice, steam, ...) and
+vacuum gases are untouched.
+
+Runtime:
+
+- `GridTerrainVisual` grows to 112 bytes with `m_particle_opacity` and
+  `m_particle_sigma_per_m[3]`; the shader mirrors, `MaterialColor` carrier
+  stride, static asserts and the reflected-layout tests move together.
+- `hcOptics` selects the particle form from the committed `g_best_row` and
+  treats a particle-owned cell as occupied matter whose absorbing form
+  integrates extinction. `resolvedCellOccupied` keeps the binary visibility
+  map's receive-only contract (that caller passes `particleOwned = false`).
+- Presentation selects the same particle form once per particle entry: tint
+  alpha is substituted (not multiplied), the row becomes optical and the
+  particle class/vertex filter admits it to the optical draw.
+
+The generated stylized textures were copied into `worldgen/default` (the
+stylized tree is temporary); the migration targets the shipped default pack.
+
+Deferred follow-up: unify solid and liquid particle surface boundary
+reconstruction. That is a heavier change, to be planned by oracle and
+implemented by gpt6.2-sol at high effort; flash retains the default sublane.
+
+Validation of Round 24 (focused): `engine.tests.app.world_lighting_{backend,
+projection,trace,cascade,fine,material,codec}`, their `_gpu_validation`
+entries, `functional_cpu`, `frame_stages`, `game.tests`, `game.tests.lighting_lab`
+and `game.tests.checkpoint_cpu` all pass (18/18, then the GridPass/lighting-lab
+subset after the staged-visual flag fix). The lighting lab launches with the
+migrated content without a GridPass validation failure. The interactive
+dug-debris visual check remains a user-facing acceptance step.

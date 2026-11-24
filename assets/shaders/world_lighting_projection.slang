@@ -108,7 +108,7 @@ ProjectionCandidate projectionCandidate(
     float distance2 = delta.x * delta.x + delta.y * delta.y;
     if (distance2 == 0.0) distance2 = 0.0;
 
-    TerrainVisual visual = g_visuals[material];
+    TerrainVisual visual = particleTerrainVisual(g_visuals[material]);
     bool receiveOnly = (visual.surfaceFlags & 1u) != 0u && visual.emissiveStrength == 0.0;
 
     result.cell = cell.y * edge + cell.x;

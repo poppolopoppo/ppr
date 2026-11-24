@@ -108,8 +108,12 @@ HrcOptics hrcOptics(int2 cell, bool withSource) {
     const uint index = hrcNativeIndex(cell);
     const uint resolved = g_resolved_cells[index];
     const uint material = resolved & 0xffffu;
-    const TerrainVisual visual = g_visuals[material];
-    if (!resolvedCellOccupied(resolved, visual)) {
+    // The committed winner grid of this same resolved snapshot: a particle-owned
+    // cell substitutes that material's particle form, so a dug solid attenuates
+    // light instead of becoming an opaque wall. Terrain-owned cells are unchanged.
+    const bool particle_owned = g_best_row[index] != 0xffffffffu;
+    TerrainVisual visual = particleTerrainVisual(g_visuals[material]);
+    if (!resolvedCellOccupied(resolved, visual, particle_owned)) {
         return value;
     }
 

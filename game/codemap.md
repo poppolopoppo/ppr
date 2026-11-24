@@ -156,11 +156,32 @@ The `lighting_lab` world record is one fixed 1024-square recipe owned by
 `colony/WorldGen.LightingLab.cpp`. `prepareWorld` builds its ordinary
 `sim::ChunkGrid`, catalog-keyed material blocks, initial matter columns and
 actor start without procedural rasterization, then constructs the normal
-`PreparedWorld`. All room geometry, emitters, seams, thermal/PBR swatches,
-basins and gas use normal simulation/presentation; no renderer branch
-recognizes the lab. Its first published frame applies the ordinary
-map-centred 1056-cell overview camera. `game.tests.lighting_lab` covers the
-exact recipe, deterministic content, particle seeds, checkpoint state and
+`PreparedWorld`. There is no lab-specific renderer branch. The spawn
+`(744.5, 16.5)` and map-centred 1056-cell overview are unchanged.
+
+| Fine-cell area | HRC station |
+|---|---|
+| `y=768`, `x=32/232/432/632/832` | Dark, aperture, emitter, colored L, and spectral panes |
+| `y=512`, `x=32/232/432/632/832` | Open/sealed/clear doors, one-cell seal control, and pillar ring |
+| `y=256`, `x=32/432/800/876` | Chunk seam, thermal/PBR swatches, 48×48 Cornell room, and 88×56 translucent pile room |
+| `y=32`, `x=32/152/272/392/512` | Sand, water, magma, cohesive clay, and compacting snow basins |
+| `y=32`, `x=752/872` | Sealed oxygen and steam chambers |
+
+Permanent walls use non-diggable `lab_seal`, an opaque cell material with no
+particle form. The `lab_wall` coupon at `(724,40)` remains an ordinary dig and
+rebuild target outside the rooms. The pillar room has one warm lamp centred at
+`(904,568)` and one ring of eight 9×9 pillars: four at axial radius 28 and four
+at diagonal offsets `(±20,±20)`. The spectral room uses a separate green-white
+lamp between an amber pane above and a cyan pane below; the horizontal paths
+remain open as controls. The pile room places a white lamp at `(920,298)` over
+three stepped rows of amber and cyan blocks. The panes and blocks use the same
+absorbing media. Until explicit medium participation replaces the current HRC
+receive-only rule, these media use emission strength `1` with RGB `(0,0,0)` to
+participate without glowing.
+
+`game.tests.lighting_lab` covers exact cells, complete seals, the single ring,
+the lamp and pane palette, transmission ordering, translucent pile colors and
+occupancy, deterministic seed columns, matter laws, checkpoint state, and
 1024 rendered admission.
 
 Retained picture settings are `game.world_light.sky_hour` (-1 black boundary),

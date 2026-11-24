@@ -987,7 +987,11 @@ namespace pP {
         color_attachment.view = target_view.get();
         applyColorAttachmentOps_(color_attachment, options);
 
-        const string_literal description{std::in_place, render_target.getDesc().label};
+        // A texture label is optional; an unlabeled target must not build an
+        // invalid string view for GPU timing and diagnostics.
+        const char *const target_label = render_target.getDesc().label != nullptr ? render_target.getDesc().label
+                                                                                  : "render target";
+        const string_literal description{std::in_place, target_label};
         return render(
             description,
             rhi::RenderPassDesc{

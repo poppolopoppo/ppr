@@ -199,7 +199,7 @@ SegmentHit traceSegmentDetailed(
         // The jump table is the occupancy test. `buildJump` writes zero exactly
         // when `resolvedCellOccupied` is true for the same resolved snapshot, so
         // one byte decides the whole step and the u32 cell record plus the
-        // 96-byte palette entry are sampled only on a collision. The pairing is
+        // 112-byte palette entry are sampled only on a collision. The pairing is
         // enforced by `WorldLightingPass::prepare`, which dispatches the
         // projection, `buildVisibility`, `buildJump` and every tracer in one
         // encoder with the resolved buffer written once at its head.

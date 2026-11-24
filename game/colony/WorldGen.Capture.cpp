@@ -224,7 +224,8 @@ namespace pP::colony {
                             WorldCapture, m_pass.prepareBackgroundInputs(context, snapshot, viewport, scissor));
                         PPR_RETURN_ERROR_ON_FAIL(
                             WorldCapture, m_pass.prepareBackground(context, snapshot, viewport, scissor));
-                        return m_pass.prepareGpuParticles(context);
+                        PPR_RETURN_ERROR_ON_FAIL(WorldCapture, m_pass.prepareGpuParticles(context));
+                        return m_pass.prepareParticleSurface(context, snapshot, viewport, scissor);
                     };
                     const auto draw = [&](const DrawContext &context) -> std::error_code {
                         PPR_RETURN_ERROR_ON_FAIL(WorldCapture, m_pass.renderBackground(context));

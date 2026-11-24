@@ -473,6 +473,49 @@ weight = 1.0
         }));
     };
 
+    // ------------------------------------------------------------------
+    // authored translucent particle form
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (material_particle_form_requires_a_diggable_terrain_row) {
+        const std::string base = "display_name='Particle form'\ncolor_rgba='ffffffff'\n";
+        const std::string form =
+            "[particle_optics]\nopacity=0.75\nsigma_r_per_m=0.5\nsigma_g_per_m=0.5\nsigma_b_per_m=0.5\n";
+        config::Diagnostics diagnostics;
+        const auto parsed = asset::importDescriptor<MaterialAppearance>({"appearance.toml", base + form}, diagnostics);
+        PPR_TEST_ASSERT(parsed.has_value() and parsed->m_value.m_particle_optics.has_value());
+        PPR_TEST_ASSERT(not validateMaterialParticleOptics(
+            *parsed->m_value.m_particle_optics, true, true, "appearance.toml", "appearance", diagnostics));
+
+        for (const auto &[terrain, diggable]:
+            {std::pair{true, false}, std::pair{false, true}, std::pair{false, false}}) {
+            config::Diagnostics errors;
+            const auto error = validateMaterialParticleOptics(
+                *parsed->m_value.m_particle_optics, terrain, diggable, "appearance.toml", "appearance", errors);
+            PPR_TEST_ASSERT(error != std::error_code{} and errors.hasErrors());
+        }
+
+        for (const auto &invalid:
+            {"[particle_optics]\nopacity=0.5\nsigma_r_per_m=0.5\n",
+                "[particle_optics]\nopacity=1.1\nsigma_r_per_m=0.5\nsigma_g_per_m=0.5\nsigma_b_per_m=0.5\n",
+                "[particle_optics]\nopacity=0.5\nsigma_r_per_m=-1.0\nsigma_g_per_m=0.5\nsigma_b_per_m=0.5\n"}) {
+            config::Diagnostics errors;
+            PPR_TEST_ASSERT(
+                not asset::importDescriptor<MaterialAppearance>({"appearance.toml", base + invalid}, errors));
+        }
+
+        config::Diagnostics underflow_errors;
+        const auto underflow = asset::importDescriptor<MaterialAppearance>(
+            {"appearance.toml",
+                base + "[particle_optics]\nopacity=0.5\nsigma_r_per_m=1e-100\nsigma_g_per_m=0.5\nsigma_b_per_m=0.5\n"},
+            underflow_errors);
+        PPR_TEST_ASSERT(underflow.has_value());
+        PPR_TEST_ASSERT(
+            validateMaterialParticleOptics(
+                *underflow->m_value.m_particle_optics, true, true, "appearance.toml", "appearance", underflow_errors) !=
+            std::error_code{});
+    };
+
     PPR_UNIT_TEST (canonical_material_identity) {
         auto source = fixtureSource();
         config::Diagnostics diagnostics;

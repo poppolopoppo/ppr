@@ -60,7 +60,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_ortho) == 328u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_has_resolved_cells) == 332u);
             PPR_TEST_ASSERT(sizeof(GridBackgroundLayer) == 32u);
-            PPR_TEST_ASSERT(sizeof(GridTerrainVisual) == 96u);
+            PPR_TEST_ASSERT(sizeof(GridTerrainVisual) == 112u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_filtered_mean_rgb) == 20u);
             PPR_TEST_ASSERT(sizeof(GridTerrainVisual::m_filtered_mean_rgb) == 12u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_normal_texture_index) == 32u);
@@ -69,6 +69,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_surface_flags) == 76u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_transport_model) == 80u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_sigma_per_m) == 84u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_particle_opacity) == 96u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_particle_sigma_per_m) == 100u);
             PPR_TEST_ASSERT(sizeof(math::ContourPoint) == 8u);
             PPR_TEST_ASSERT(sizeof(math::ContourTriangle) == 16u);
             PPR_TEST_ASSERT(sizeof(math::ContourCase) == 72u);
@@ -591,6 +593,24 @@ namespace pP::tests::detail {
         // indirect lane issues one single-instance arg per tile whose
         // startInstanceLocation is that tile's plan index. Staging runs
         // through the real submitTiles entry; everything stays device-free.
+        // A diggable terrain row may publish the separate translucent particle
+        // form without changing its opaque terrain optics.
+        PPR_UNIT_TEST (grid_staged_visual_accepts_a_translucent_particle_form) {
+            GridPass pass{};
+            GridPass::GridStagedFrame stage{};
+            stage.m_has_catalog = true;
+            GridTerrainVisual visual{};
+            visual.m_material_id = 1u;
+            visual.m_surface_flags = kGridSurfaceParticleSolid | kGridSurfaceParticleForm;
+            visual.m_transport_model = kGridTransportOpaqueV1;
+            visual.m_particle_opacity = 0.752941f;
+            visual.m_particle_sigma_per_m[0] = 0.5f;
+            visual.m_particle_sigma_per_m[1] = 0.5f;
+            visual.m_particle_sigma_per_m[2] = 0.5f;
+            stage.m_terrain_visuals.push_back(visual);
+            PPR_TEST_ASSERT(not pass.applyStagedFrame(stage));
+        };
+
         PPR_UNIT_TEST (grid_particle_rejection_preserves_the_retained_stage) {
             GridPass pass{};
             GridPass::GridStagedFrame original{};

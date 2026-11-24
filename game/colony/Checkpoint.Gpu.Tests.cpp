@@ -2288,33 +2288,26 @@ namespace pP::game::tests::detail::checkpoint {
         snapshot.m_has_camera_cut = false;
         const auto viewport = rhi::Viewport::fromSize(512.0f, 512.0f);
         const auto scissor = rhi::ScissorRect::fromSize(512u, 512u);
-        // Accepted solid coverage, mirrored from the renderer's own shared
-        // constants: a rounded square inscribed in the 2.0 r support circle with
-        // the C1 falloff. Solids composite that falloff premultiplied, so the
-        // half-coverage contour is the perceptual silhouette; the comparison
-        // below is that coverage, not the shader's negligible-fringe discard
-        // floor. A sample outside the contour is a legitimately open pore: the
-        // accepted P1 contract retires the categorical base under
-        // particle-owned cells, dug cavity cells are vacuum, and the retired
-        // base is not replaced by a cell fill.
-        constexpr float kAuthoredSilhouetteCoverage{0.5f};
-        const auto authoredSolidCoverage = [](const Point &centre, const Point &sample) {
-            const float radius = static_cast<float>(centre.radius);
-            const float half_extent = kGridParticleSolidHalfExtentScale * radius;
-            const float corner = kGridParticleSolidCornerScale * radius;
-            const float dx = static_cast<float>(sample.x - centre.x);
-            const float dy = static_cast<float>(sample.y - centre.y);
-            const float inset_x = std::max(std::abs(dx) - (half_extent - corner), 0.0f);
-            const float inset_y = std::max(std::abs(dy) - (half_extent - corner), 0.0f);
-            if (std::sqrt(inset_x * inset_x + inset_y * inset_y) > corner) {
-                return 0.0f;
-            }
-
-            return gridParticleFalloff(std::sqrt(dx * dx + dy * dy) / (kGridParticleSupportScale * radius));
+        // Neutral solid body reference before raster filtering. Only close
+        // contacts inside this threshold are required to paint; the smoothed
+        // boundary and marker may legitimately fill more of the void.
+        const auto authoredSolidBody = [](const Point &centre, const Point &sample) {
+            constexpr double support_scale = 1.5259485586443693;
+            constexpr double threshold_inset = 0.09316753739;
+            constexpr double corner = static_cast<double>(kGridParticleSolidCornerQ);
+            constexpr double inner = static_cast<double>(kGridParticleSolidHalfExtentQ) - corner;
+            const double support = centre.radius * support_scale;
+            const double x = std::abs(sample.x - centre.x) / support - inner;
+            const double y = std::abs(sample.y - centre.y) / support - inner;
+            const double distance = std::hypot(std::max(x, 0.0), std::max(y, 0.0)) +
+                                    std::min(std::max(x, y), 0.0) -
+                                    corner;
+            return distance <= -threshold_inset;
         };
+
         const auto authoredPaint = [&](const Point &sample) {
             for (const Point &centre: points) {
-                if (authoredSolidCoverage(centre, sample) >= kAuthoredSilhouetteCoverage) {
+                if (authoredSolidBody(centre, sample)) {
                     return true;
                 }
             }
@@ -2415,7 +2408,7 @@ namespace pP::game::tests::detail::checkpoint {
                         CheckpointTests, grid.prepareBackground(context, snapshot, viewport, scissor));
                     PPR_RETURN_ERROR_ON_FAIL(CheckpointTests, grid.prepareGpuParticles(context));
                     observe("prepared");
-                    return {};
+                    return grid.prepareParticleSurface(context, snapshot, viewport, scissor);
                 };
 
                 DrawSubmission submission{"actual dug solid frozen source", draw};
@@ -2637,7 +2630,7 @@ namespace pP::game::tests::detail::checkpoint {
                                 Point{0.0, -0.5, 0.0}}) {
                             const Point sample{
                                 point.x + offset.x * point.radius, point.y + offset.y * point.radius, 0.0};
-                            PPR_TEST_ASSERT(authoredSolidCoverage(point, sample) >= kAuthoredSilhouetteCoverage);
+                            PPR_TEST_ASSERT(authoredSolidBody(point, sample));
                             ++core_samples[0u];
                             if (nothingDrawn(sample)) {
                                 ++core_holes[0u];

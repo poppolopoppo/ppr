@@ -115,6 +115,22 @@ namespace pP {
                                                                  : std::make_error_code(std::errc::invalid_argument));
         }
 
+        if ((visual.m_surface_flags & kGridSurfaceParticleForm) != 0u) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, std::isfinite(visual.m_particle_opacity) and
+                                  visual.m_particle_opacity >= 0.0f and
+                                  visual.m_particle_opacity <= 1.0f
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::invalid_argument));
+
+            for (const float sigma: visual.m_particle_sigma_per_m) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, std::isfinite(sigma) and sigma >= 0.0f
+                                  ? std::error_code{}
+                                  : std::make_error_code(std::errc::invalid_argument));
+            }
+        }
+
         return {};
     }
 
@@ -163,7 +179,7 @@ namespace pP {
     }
 
     // ------------------------------------------------------------------
-    // per-instance particle descriptions
+    // particle palette identity
     // ------------------------------------------------------------------
 
     const GridTerrainVisual *particleMaterialVisual(
@@ -174,34 +190,6 @@ namespace pP {
         // g_terrain_visuals[material].m_material_id == material in the shader.
         const auto found = std::ranges::find(visuals, material, &GridTerrainVisual::m_material_id);
         return found == visuals.end() ? nullptr : &*found;
-    }
-
-    GridParticleDescriptionSelection selectParticleDescription(
-        const std::span<const GridTerrainVisual> visuals, const u32 material_flags_temperature,
-        const EGridParticlePhase phase) noexcept {
-        GridParticleDescriptionSelection selection{};
-        const GridTerrainVisual *const visual = particleMaterialVisual(visuals, material_flags_temperature);
-        // Finding D9: an absent material rejects the instance. It never falls
-        // back to palette entry 0 or to the resolved destination cell's material.
-        if (visual == nullptr) {
-            selection.m_reject = EGridParticleDescriptionReject::unknown_material;
-            return selection;
-        }
-
-        // The phase is authored on the row's own material. An unauthored phase
-        // keeps the solid description, exactly as the draw-time branch does.
-        const bool liquid = (visual->m_surface_flags & kGridSurfaceParticleLiquid) != 0u and
-                            (visual->m_surface_flags & kGridSurfaceParticleSolid) == 0u;
-        if ((phase == EGridParticlePhase::liquid) != liquid) {
-            selection.m_reject = EGridParticleDescriptionReject::phase_mismatch;
-            return selection;
-        }
-
-        selection.m_description = GridParticleDescription{
-            .m_visual = visual,
-            .m_phase = phase,
-            .m_canonical_word = (material_flags_temperature & 0xfffu) | (material_flags_temperature & 0xffff'0000u)};
-        return selection;
     }
 
     namespace {
@@ -626,7 +614,8 @@ namespace pP {
                                   (visual.m_surface_flags & ~(kGridSurfaceOpticalBlend |
                                                                 kGridSurfaceTextureRepeat |
                                                                 kGridSurfaceParticleSolid |
-                                                                kGridSurfaceParticleLiquid)) == 0u and
+                                                                kGridSurfaceParticleLiquid |
+                                                                kGridSurfaceParticleForm)) == 0u and
                                   (visual.m_surface_flags & (kGridSurfaceParticleSolid | kGridSurfaceParticleLiquid)) !=
                                       (kGridSurfaceParticleSolid | kGridSurfaceParticleLiquid) and
                                   (visual.m_normal_texture_index == 0xffffffffu or
@@ -657,42 +646,43 @@ namespace pP {
                                            m_world.m_boundary_material_id != stage.m_boundary_material_id;
 
         if (m_world.m_visuals_set) {
-            const bool same =
-                m_world.m_content_fingerprint == stage.m_content_fingerprint and
-                m_world.m_cell_size_m == stage.m_cell_size_m and
-                m_world.m_reference_thickness_m == stage.m_reference_thickness_m and
-                m_world.m_has_background == stage.m_has_background and
-                std::ranges::equal(
-                    m_world.m_background_layers, stage.m_background_layers,
-                    [](const GridBackgroundLayer &a, const GridBackgroundLayer &b) {
-                        return a.m_texture_index == b.m_texture_index and
-                               a.m_order == b.m_order and
-                               a.m_color_rgba == b.m_color_rgba and
-                               a.m_repeat_period_m == b.m_repeat_period_m and
-                               a.m_parallax_factor == b.m_parallax_factor;
-                    }) and
-                sameTerrainImages_(m_world.m_texture_inventory->m_images, stage.m_terrain_images) and
-                std::ranges::equal(
-                    m_world.m_terrain_visuals, stage.m_terrain_visuals,
-                    [](const GridTerrainVisual &a, const GridTerrainVisual &b) {
-                        return a.m_material_id == b.m_material_id and
-                               a.m_color_rgba == b.m_color_rgba and
-                               a.m_texture_index == b.m_texture_index and
-                               a.m_texture_period_m == b.m_texture_period_m and
-                               a.m_roundness == b.m_roundness and
-                               a.m_normal_texture_index == b.m_normal_texture_index and
-                               a.m_metallic == b.m_metallic and
-                               a.m_roughness == b.m_roughness and
-                               a.m_opacity == b.m_opacity and
-                               std::ranges::equal(a.m_emissive_rgb, b.m_emissive_rgb) and
-                               a.m_emissive_strength == b.m_emissive_strength and
-                               a.m_ior == b.m_ior and
-                               a.m_normal_scale == b.m_normal_scale and
-                               a.m_refraction_depth_m == b.m_refraction_depth_m and
-                               a.m_surface_flags == b.m_surface_flags and
-                               a.m_transport_model == b.m_transport_model and
-                               std::ranges::equal(a.m_sigma_per_m, b.m_sigma_per_m);
-                    });
+            const bool same = m_world.m_content_fingerprint == stage.m_content_fingerprint and
+                              m_world.m_cell_size_m == stage.m_cell_size_m and
+                              m_world.m_reference_thickness_m == stage.m_reference_thickness_m and
+                              m_world.m_has_background == stage.m_has_background and
+                              std::ranges::equal(
+                                  m_world.m_background_layers, stage.m_background_layers,
+                                  [](const GridBackgroundLayer &a, const GridBackgroundLayer &b) {
+                                      return a.m_texture_index == b.m_texture_index and
+                                             a.m_order == b.m_order and
+                                             a.m_color_rgba == b.m_color_rgba and
+                                             a.m_repeat_period_m == b.m_repeat_period_m and
+                                             a.m_parallax_factor == b.m_parallax_factor;
+                                  }) and
+                              sameTerrainImages_(m_world.m_texture_inventory->m_images, stage.m_terrain_images) and
+                              std::ranges::equal(
+                                  m_world.m_terrain_visuals, stage.m_terrain_visuals,
+                                  [](const GridTerrainVisual &a, const GridTerrainVisual &b) {
+                                      return a.m_material_id == b.m_material_id and
+                                             a.m_color_rgba == b.m_color_rgba and
+                                             a.m_texture_index == b.m_texture_index and
+                                             a.m_texture_period_m == b.m_texture_period_m and
+                                             a.m_roundness == b.m_roundness and
+                                             a.m_normal_texture_index == b.m_normal_texture_index and
+                                             a.m_metallic == b.m_metallic and
+                                             a.m_roughness == b.m_roughness and
+                                             a.m_opacity == b.m_opacity and
+                                             std::ranges::equal(a.m_emissive_rgb, b.m_emissive_rgb) and
+                                             a.m_emissive_strength == b.m_emissive_strength and
+                                             a.m_ior == b.m_ior and
+                                             a.m_normal_scale == b.m_normal_scale and
+                                             a.m_refraction_depth_m == b.m_refraction_depth_m and
+                                             a.m_surface_flags == b.m_surface_flags and
+                                             a.m_transport_model == b.m_transport_model and
+                                             std::ranges::equal(a.m_sigma_per_m, b.m_sigma_per_m) and
+                                             a.m_particle_opacity == b.m_particle_opacity and
+                                             std::ranges::equal(a.m_particle_sigma_per_m, b.m_particle_sigma_per_m);
+                                  });
             // Catalog changes require an independently prepared world bundle.
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, same ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
@@ -2738,15 +2728,12 @@ namespace pP {
                 out.m_background_target_bytes += static_cast<u64>(slot.m_width) * slot.m_height * 8u;
             }
         }
-        for (const auto *const pipeline:
-            {&m_particle_classes[0u].m_pipeline, &m_particle_classes[1u].m_pipeline,
-                &m_particle_classes[2u].m_pipeline}) {
-            if (*pipeline) {
-                for (auto *const buffer: (*pipeline)->m_slot_particle_buffers) {
-                    out.m_particle_root_bindings += buffer != nullptr ? 1u : 0u;
-                }
+        if (m_particle_gas_pipeline) {
+            for (auto *const buffer: m_particle_gas_pipeline->m_slot_particle_buffers) {
+                out.m_particle_root_bindings += buffer != nullptr ? 1u : 0u;
             }
         }
+
         return out;
     }
 
@@ -3770,31 +3757,21 @@ namespace pP {
 
     std::error_code GridPass::bindGridPass_(
         rhi::ShaderCursor &cursor, const u32 pass, const EGridParticleDrawClass particle_class) {
-        // CPU mirror of the Slang GridPassSwitch: the particle draw class and the
-        // admitted surface phase mask ride the same 16-byte constant buffer as the
-        // terrain pass selector, so the particle vertex and fragment stages both
-        // read the class of this draw and the direct classes reject every row whose
-        // own palette phase is routed to the surface, without a second constant
-        // buffer.
+        // CPU mirror of the 16-byte Slang GridPassSwitch.
         struct GridPassSwitch {
             u32 m_pass{};
             u32 m_particle_class{};
-            u32 m_surface_phase_mask{};
             u32 m_pad{};
+            u32 m_pad2{};
         };
         static_assert(sizeof(GridPassSwitch) == 16u and alignof(GridPassSwitch) == 4u);
         static_assert(PPR_OFFSETOF(GridPassSwitch, m_particle_class) == 4u);
-        static_assert(PPR_OFFSETOF(GridPassSwitch, m_surface_phase_mask) == 8u);
+        static_assert(PPR_OFFSETOF(GridPassSwitch, m_pad) == 8u);
+        static_assert(PPR_OFFSETOF(GridPassSwitch, m_pad2) == 12u);
 
         GridPassSwitch sw{};
         sw.m_pass = pass;
         sw.m_particle_class = static_cast<u32>(particle_class);
-        // The direct classes exclude the routed phases only on a frame whose
-        // surface field was encoded. A caller that draws particles without the
-        // surface preparation keeps every row direct, so no representation can
-        // disappear. The phase bits are the same word the surface passes receive.
-        sw.m_surface_phase_mask = m_particle_surface_ready ? m_world.m_particle_surface.m_phase_mask
-                                                           : kParticleSurfaceNoPhase;
         rhi::ShaderCursor constants{};
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_grid_pass"].getDereferenced(constants));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, constants.setData(&sw, sizeof(sw)));
@@ -4299,9 +4276,7 @@ namespace pP {
         auto &terrain_program = reactive ? m_reactive_shader_program : m_spatial_shader_program;
         auto &background_program = reactive ? m_reactive_background_program : m_background_spatial_program;
         auto &particle_gas_program = reactive ? m_reactive_particle_gas_program : m_gpu_particle_gas_spatial_program;
-        auto &particle_solid_liquid_program = reactive ? m_reactive_particle_solid_liquid_program
-                                                       : m_gpu_particle_solid_liquid_spatial_program;
-        if (terrain_program and background_program and particle_gas_program and particle_solid_liquid_program) {
+        if (terrain_program and background_program and particle_gas_program) {
             return {};
         }
 
@@ -4334,7 +4309,7 @@ namespace pP {
             return {};
         };
 
-        rhi::ComPtr<rhi::IShaderProgram> terrain, background, particles, solid_liquid;
+        rhi::ComPtr<rhi::IShaderProgram> terrain, background, particles;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, create(
                           "grid_tiles.slang", "grid_tiles", "vertexGridMain",
@@ -4348,13 +4323,7 @@ namespace pP {
             GridPass, create(
                           "grid_tiles.slang", "grid_tiles", "vertexParticleIndirectMain",
                           reactive ? "fragmentParticleReactive" : "fragmentParticleSpatial", particles));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, create(
-                          "grid_tiles.slang", "grid_tiles", "vertexParticleSolidLiquid",
-                          reactive ? "fragmentSolidLiquidReactive" : "fragmentSolidLiquidSpatial", solid_liquid));
-
         particle_gas_program = std::move(particles);
-        particle_solid_liquid_program = std::move(solid_liquid);
         terrain_program = std::move(terrain);
         background_program = std::move(background);
         return {};
@@ -4390,11 +4359,6 @@ namespace pP {
             GridPass, create(
                           "grid_tiles.slang", "grid_tiles", "vertexParticleIndirectMain", "fragmentParticleMain",
                           m_gpu_particle_gas_program));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, create(
-                          "grid_tiles.slang", "grid_tiles", "vertexParticleSolidLiquid", "fragmentSolidLiquidMain",
-                          m_gpu_particle_solid_liquid_program));
-
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, create(
                           "grid_background.slang", "grid_background", "vertexBackgroundMain", "fragmentBackgroundMain",
@@ -4510,75 +4474,28 @@ namespace pP {
     }
 
     Expected<GridPass::GridCachedPipeline *> GridPass::particlePipeline_(
-        rhi::IDevice &device, const RenderPipelineSignature &signature, const EGridParticleDrawClass draw_class) {
-        auto &entry = particleClass_(draw_class);
-        auto *const program = particleClassProgram_(draw_class);
+        rhi::IDevice &device, const RenderPipelineSignature &signature) {
+        auto *const program = m_spatial_msaa ? m_gpu_particle_gas_spatial_program.get()
+                                             : m_gpu_particle_gas_program.get();
 
-        // Plan §3: the gas lane keeps its existing depth-disabled premultiplied
-        // state; the restored particle classes test depth because every
-        // particle is coplanar with the terrain, and only the opaque one writes
-        // it. Both restored classes now blend premultiplied: each fragment's C1
-        // falloff is its analytic edge coverage, exactly as the terrain pipeline
-        // composites its marching-squares coverage per sample, so the opaque
-        // class shapes its edge by coverage instead of cutting at 0.5. Coplanar
-        // particles remain safe because the depth function is LessEqual, so
-        // every coplanar fragment composites rather than the first one winning.
-        //
-        // The gas fragment premultiplies only in the sample-rate entry
-        // (`point_sample ? color*opacity : color`), so its source factor follows
-        // the sampling policy exactly as the retired single lane did: Straight
-        // SrcAlpha for the x1 entry, One for the per-sample entry.
-        GridPipelineState state{};
-        switch (draw_class) {
-            case EGridParticleDrawClass::gas:
-                state = {
-                    .m_blend = true,
-                    .m_premultiplied = m_spatial_msaa,
-                    .m_depth_test = false,
-                    .m_depth_write = false,
-                    .m_label = "grid particle gas pipeline"};
-                break;
-            case EGridParticleDrawClass::opaque:
-                state = {
-                    .m_blend = true,
-                    .m_premultiplied = true,
-                    .m_depth_test = true,
-                    .m_depth_write = true,
-                    .m_label = "grid particle opaque pipeline"};
-                break;
-            case EGridParticleDrawClass::optical:
-                state = {
-                    .m_blend = true,
-                    .m_premultiplied = true,
-                    .m_depth_test = true,
-                    .m_depth_write = false,
-                    .m_label = "grid particle optical pipeline"};
-                break;
-        }
-
+        // Gas premultiplies only in the sample-rate entry.
+        const GridPipelineState state{
+            .m_blend = true,
+            .m_premultiplied = m_spatial_msaa,
+            .m_depth_test = false,
+            .m_depth_write = false,
+            .m_label = "grid particle gas pipeline"};
         return opticalPipeline_(
-            device, signature, program, entry.m_key, entry.m_pipeline, state,
-            std::addressof(particleClassReactiveProgram_(draw_class)));
-    }
-
-    rhi::IShaderProgram *GridPass::particleClassProgram_(const EGridParticleDrawClass draw_class) const noexcept {
-        const bool gas = draw_class == EGridParticleDrawClass::gas;
-        if (m_spatial_msaa) {
-            return gas ? m_gpu_particle_gas_spatial_program.get() : m_gpu_particle_solid_liquid_spatial_program.get();
-        }
-
-        return gas ? m_gpu_particle_gas_program.get() : m_gpu_particle_solid_liquid_program.get();
-    }
-
-    rhi::ComPtr<rhi::IShaderProgram> &GridPass::particleClassReactiveProgram_(
-        const EGridParticleDrawClass draw_class) noexcept {
-        return draw_class == EGridParticleDrawClass::gas ? m_reactive_particle_gas_program
-                                                         : m_reactive_particle_solid_liquid_program;
+            device, signature, program, m_particle_gas_key, m_particle_gas_pipeline, state,
+            std::addressof(m_reactive_particle_gas_program));
     }
 
     rhi::IRenderPipeline *GridPass::particlePipelineForTest(const EGridParticleDrawClass draw_class) const noexcept {
-        const auto &entry = particleClass_(draw_class);
-        return entry.m_pipeline ? entry.m_pipeline->m_pipeline.get() : nullptr;
+        const auto &entry = draw_class == EGridParticleDrawClass::gas ? m_particle_gas_pipeline
+                            : draw_class == EGridParticleDrawClass::opaque
+                                ? m_particle_surface_composite_opaque_pipeline
+                                : m_particle_surface_composite_optical_pipeline;
+        return entry ? entry->m_pipeline.get() : nullptr;
     }
 
     std::error_code GridPass::prepareBackgroundInputs(
@@ -4884,22 +4801,17 @@ namespace pP {
         m_reactive_shader_program.setNull();
         m_reactive_background_program.setNull();
         m_reactive_particle_gas_program.setNull();
-        m_reactive_particle_solid_liquid_program.setNull();
         m_shader_service = nullptr;
         m_content_dir.clear();
         m_device = nullptr;
         m_spatial_msaa = false;
         m_cached_spatial_msaa = false;
         m_spatial_supported = false;
-        for (auto &particles: m_particle_classes) {
-            particles.m_pipeline.reset();
-            particles.m_key.reset();
-        }
+        m_particle_gas_pipeline.reset();
+        m_particle_gas_key.reset();
 
         m_gpu_particle_gas_program.setNull();
         m_gpu_particle_gas_spatial_program.setNull();
-        m_gpu_particle_solid_liquid_program.setNull();
-        m_gpu_particle_solid_liquid_spatial_program.setNull();
         m_particle_prepare_programs = {};
         m_world.m_gpu_particles.reset();
         m_particle_census_program = {};

@@ -119,12 +119,13 @@ namespace pP {
                                    : std::make_error_code(std::errc::invalid_argument));
 
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, inputs.m_material_count > 0u and
-                                       inputs.m_material_count <= 65536u and
-                                       visuals->getDesc().elementSize == 96u and
-                                       visuals->getDesc().size >= static_cast<u64>(inputs.m_material_count) * 96u
-                                   ? std::error_code{}
-                                   : std::make_error_code(std::errc::invalid_argument));
+                WorldLighting,
+                inputs.m_material_count > 0u and
+                        inputs.m_material_count <= 65536u and
+                        visuals->getDesc().elementSize == sizeof(GridTerrainVisual) and
+                        visuals->getDesc().size >= static_cast<u64>(inputs.m_material_count) * sizeof(GridTerrainVisual)
+                    ? std::error_code{}
+                    : std::make_error_code(std::errc::invalid_argument));
 
             const auto &particles = inputs.m_particles;
             const bool published = particles.m_numerical or particles.m_readonly or particles.m_metadata;

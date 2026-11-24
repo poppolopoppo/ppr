@@ -1398,7 +1398,7 @@ namespace pP::tests::detail::WorldLightingTrace {
         for (const auto &[name, stride]: std::array<std::pair<const char *, u32>, 3u>{{
                  {"g_visibility", 8u},
                  {"g_resolved_cells", 4u},
-                 {"g_visuals", 96u},
+                 {"g_visuals", 112u},
              }}) {
             auto *const type = element(name);
             PPR_TEST_ASSERT(type != nullptr);

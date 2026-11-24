@@ -1559,7 +1559,7 @@ namespace pP::tests::detail {
 
                 PPR_RETURN_ERROR_ON_FAIL(GridMaterialGate, grid.prepareGpuParticles(context));
                 prepared_particles = grid.particleBuffersForTest();
-                return std::error_code{};
+                return grid.prepareParticleSurface(context, snapshot, viewport, scissor);
             };
             const auto draw_content = [&](const DrawContext &context) -> std::error_code {
                 if (const auto ec = grid.renderBackground(context)) {
@@ -2594,6 +2594,10 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                                               rhi::ScissorRect::fromSize(width, height)));
                     PPR_RETURN_ERROR_ON_FAIL(GridMaterialGate, grid->prepareGpuParticles(context));
                     PPR_RETURN_ERROR_ON_FAIL(GridMaterialGate, grid->prepareGpuVisibility(context));
+                    const auto viewport = rhi::Viewport::fromSize(float(width), float(height));
+                    const auto scissor = rhi::ScissorRect::fromSize(width, height);
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        GridMaterialGate, grid->prepareParticleSurface(context, *camera, viewport, scissor));
                 }
 
                 const rhi::SubresourceRange range{.layer = 0u, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
@@ -4037,7 +4041,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(grid.observations().m_particle_instances == 2u);
             // Three class pipelines (gas, opaque, optical) each retain at most
             // one binding per ring slot.
-            PPR_TEST_ASSERT(grid.observations().m_particle_root_bindings <= 9u);
+            PPR_TEST_ASSERT(grid.observations().m_particle_root_bindings <= 3u);
             stage.m_particle_batches[0].m_particles = std::make_shared<const Array<GridParticleInstance>>();
             PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
             for (u32 frame = 0u; frame < 6u; ++frame) {
@@ -4049,7 +4053,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             log_particle_resources("empty", empty);
             PPR_TEST_ASSERT(empty.m_particle_instances == 0u);
             PPR_TEST_ASSERT(empty.m_particle_buffer_bytes == 324u);
-            PPR_TEST_ASSERT(empty.m_particle_root_bindings <= 9u);
+            PPR_TEST_ASSERT(empty.m_particle_root_bindings <= 3u);
             PPR_TEST_ASSERT(empty.m_background_targets == 3u);
             PPR_TEST_ASSERT(empty.m_background_target_bytes == 3u * 64u * 64u * 8u);
             _.log(
@@ -4116,7 +4120,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
         };
 
         // ------------------------------------------------------------------
-        // resident circle masks, ordering and source revocation
+        // resident particle coverage, ownership and source revocation
         // ------------------------------------------------------------------
 
         PPR_UNIT_TEST (grid_resident_circle_mask_motion_overlap_occlusion_and_leases) {
@@ -4131,11 +4135,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 PPR_TEST_ASSERT(not renderer->waitOnHost());
                 PPR_TEST_ASSERT(not grid.shutdown());
             };
-            // The restored particle classes shade a blended instance through the
-            // optical liquid description (a seed row is a moving row, never a gas
-            // row). A black tint keeps the composite exactly `clear * (1 - a)`,
-            // which is what the retired mask lane produced with its black CH
-            // environment, so every probe below keeps its expected value.
+            // This black optical liquid shows coverage by attenuating the
+            // clear color. The liquid response does not sample fine CH.
             GridTerrainVisual visual{};
             visual.m_material_id = 1u;
             visual.m_color_rgba = 0x000000ffu;
@@ -4165,17 +4166,15 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             static_assert(sizeof(Hot) == kGridParticleNumericalStride and sizeof(Cold) == kGridParticleReadonlyStride);
             std::array<Hot, 2u> hot{};
             std::array<Cold, 2u> cold{};
-            // The restored liquid disk's support is R = 2.0 r, where the retired
-            // mask filled the whole authored radius (its 64/62 quad padding only
-            // extended the transparent border). Scaling the authored volume by
-            // 1/2.0^2 keeps every drawn footprint at the previously probed
-            // extent, so the pixel assertions below stay exact.
-            constexpr float kMaskSupportMatch = 0.25f;
+            // Author a 0.75 m physical radius. With the deferred liquid kernel
+            // and filter, the body spans about 1 m from the center: at 16 px/m
+            // the 12 px probes are inside it and the 20 px probes are outside.
+            constexpr float kBodyRadius = 0.75f;
             for (u32 row = 0u; row < 2u; ++row) {
                 hot[row].fields[0u] = 67.0f;
                 hot[row].fields[1u] = 67.0f;
                 hot[row].fields[15u] = 1.0f;
-                cold[row].fields[1u] = std::numbers::pi_v<float> * kMaskSupportMatch;
+                cold[row].fields[1u] = std::numbers::pi_v<float> * kBodyRadius * kBodyRadius;
                 cold[row].fields[3u + row] = 1.0f;
             }
 
@@ -4308,24 +4307,27 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             hot[0u].fields[0u] = 67.0f;
             publish(2u);
             const auto overlap = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
-            const auto mixed = gateTexel_(overlap, 64u, 64u);
-            for (u32 channel = 0u; channel < 3u; ++channel) {
-                PPR_TEST_ASSERT(std::abs(int(mixed[channel]) - int(std::lround(clear[channel] * 0.25))) <= 2);
-            }
+            // At 17.5 px, two coincident supports cross the body threshold
+            // where one does not. The center still applies mean opacity once.
+            PPR_TEST_ASSERT(gateTexel_(overlap, 64u, 64u) == centre);
+            PPR_TEST_ASSERT(gateTexel_(circle, 81u, 64u) == gateTexel_(background, 81u, 64u));
+            PPR_TEST_ASSERT(texelDist_(gateTexel_(overlap, 81u, 64u), gateTexel_(background, 81u, 64u)) > 2u);
+
             rhi::IndirectDrawArguments args{};
             const auto buffers = grid.particleBuffersForTest();
             PPR_TEST_ASSERT(not make_error_code(device.readBuffer(buffers[1u], 0u, sizeof(args), &args)));
             PPR_TEST_ASSERT(args.vertexCountPerInstance == 6u and args.instanceCount == 2u);
             saveGridQa_(overlap, "particle-overlap-native");
 
-            // The later green disk sits inside an earlier quad's transparent
-            // corner. Fragments the analytic shape rejects must neither paint nor
-            // occlude it.
+            // A second row lies inside the first row's padded quad but outside
+            // its body. Its center must still appear.
             hot[1u].fields[0u] = 67.85f;
             hot[1u].fields[1u] = 67.85f;
-            cold[1u].fields[1u] = std::numbers::pi_v<float> * 0.0625f * kMaskSupportMatch;
+            constexpr float kCornerRadius = 0.125f;
+            cold[1u].fields[1u] = std::numbers::pi_v<float> * kCornerRadius * kCornerRadius;
             publish(2u);
             const auto corner = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
+            PPR_TEST_ASSERT(gateTexel_(circle, 77u, 50u) == gateTexel_(background, 77u, 50u));
             PPR_TEST_ASSERT(gateTexel_(corner, 77u, 50u)[1] < gateTexel_(background, 77u, 50u)[1]);
 
             publish(1u);
@@ -4333,8 +4335,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(gateTexel_(zoomed_out, 76u, 64u) == gateTexel_(background, 76u, 64u));
             const auto aspect = drawOpticalGrid_(
                 grid, 60.0f, 62.0f, 8.0f, 128u, nullptr, nullptr, nullptr, 1u, nullptr, false, 0u, 0u, true, 0.0f, 64u);
-            // Width8 at128 pixels gives16 pixels/metre on both axes. A radius1
-            // disk must contain +/-12 and exclude +/-20 in the128x64 viewport.
+            // Width 8 at 128 pixels gives 16 pixels/metre on both axes. The
+            // body must contain +/-12 and exclude +/-20 in the 128x64 viewport.
             PPR_TEST_ASSERT(texelDist_(gateTexel_(aspect, 64u, 32u), clear) > 2u);
             for (const int direction: {-1, 1}) {
                 PPR_TEST_ASSERT(texelDist_(gateTexel_(aspect, u32(64 + direction * 12), 32u), clear) > 2u);
@@ -4354,25 +4356,37 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(texelDist_(gateTexel_(pixelized, 64u, 64u), gateTexel_(pixelized, 80u, 80u)) > 2u);
             saveGridQa_(pixelized, "particle-circle-pixelized");
 
-            // An isolated solid cell has a rectangular occupied corner when
-            // contours are off, and a cut corner when contours are enabled.
+            // The field clips to the committed opaque cell, not the legacy
+            // contour ramp. Publish the resolved cell and its no-winner entry
+            // together; the other three quadrants of the disk remain in vacuum.
             stage.m_uploads[0u].m_cell_materials[64u * 128u + 64u] = 2u;
-            for (const bool contours: {false, true}) {
-                stage.m_has_catalog = contours;
-                PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
-                publish(0u);
-                const auto terrain = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
-                publish(1u);
-                const auto occupied = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
-                PPR_TEST_ASSERT(gateTexel_(occupied, 72u, 56u) == gateTexel_(terrain, 72u, 56u));
-                if (contours) {
-                    PPR_TEST_ASSERT(texelDist_(gateTexel_(occupied, 65u, 62u), gateTexel_(terrain, 65u, 62u)) > 2u);
-                } else {
-                    PPR_TEST_ASSERT(gateTexel_(occupied, 65u, 62u) == gateTexel_(terrain, 65u, 62u));
-                }
+            PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
+            Array<u32> resolved(WorldLightingPass::kCellCount, 0u);
+            const auto terrain_cell = lighting::packCell(2u, 300.0);
+            PPR_TEST_ASSERT(terrain_cell.has_value());
+            resolved[64u * WorldLightingPass::kWorldEdge + 64u] = *terrain_cell;
 
-                saveGridQa_(occupied, contours ? "particle-terrain-contour" : "particle-terrain-discrete");
+            const Array<lighting::PackedCH> fine_ch(lighting::kFineCHRecordCount, lighting::PackedCH{});
+            const Array<u32> winners(resolved.size(), 0xffffffffu);
+            PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(
+                buffer(sizeof(u32), safe_narrowing(resolved.size()), resolved.data()),
+                buffer(sizeof(lighting::PackedCH), safe_narrowing(fine_ch.size()), fine_ch.data())));
+            PPR_TEST_ASSERT(not grid.setParticleOwnershipForTest(
+                buffer(sizeof(u32), safe_narrowing(winners.size()), winners.data())));
+
+            publish(0u);
+            const auto terrain = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
+            publish(1u);
+            const auto occupied = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
+
+            for (const auto &[x, y]: {std::pair{72u, 56u}, std::pair{65u, 62u}}) {
+                PPR_TEST_ASSERT(texelDist_(gateTexel_(circle, x, y), gateTexel_(background, x, y)) > 2u);
+                PPR_TEST_ASSERT(texelDist_(gateTexel_(terrain, x, y), gateTexel_(background, x, y)) > 2u);
+                PPR_TEST_ASSERT(gateTexel_(occupied, x, y) == gateTexel_(terrain, x, y));
             }
+
+            PPR_TEST_ASSERT(texelDist_(gateTexel_(occupied, 56u, 56u), gateTexel_(terrain, 56u, 56u)) > 2u);
+            saveGridQa_(occupied, "particle-terrain-categorical");
 
             const auto before = grid.observations();
             drawOpticalGridOnly_(grid, 3000.0f, 3000.0f, 8.0f);

@@ -296,7 +296,7 @@ PackedInterval packInterval(Interval value) {
 // ------------------------------------------------------------------
 // visible palette classification
 // ------------------------------------------------------------------
-// 96-byte GridTerrainVisual mirror. Acceleration and source preparation read
+// 112-byte GridTerrainVisual mirror. Acceleration and source preparation read
 // the same authored classification; the projection consumes it through this
 // definition too.
 struct TerrainVisual {
@@ -318,16 +318,37 @@ struct TerrainVisual {
     uint surfaceFlags;
     uint transportModel;
     float sigma[3];
+    float particleOpacity;
+    float particleSigma[3];
 };
 
 static const uint kOpticalBlendSurfaceFlag = 1u;
+static const uint kParticleFormSurfaceFlag = 16u;
+
+// The particle form of one material row. Presence of the authored form turns a
+// dug terrain material into the same translucent medium a liquid particle
+// already is: optical blend, absorbing extinction, and the authored particle
+// alpha. A particle-representation material carries no form flag because its
+// base row already is its particle form.
+TerrainVisual particleTerrainVisual(TerrainVisual visual) {
+    if ((visual.surfaceFlags & kParticleFormSurfaceFlag) == 0u) return visual;
+    visual.surfaceFlags |= kOpticalBlendSurfaceFlag;
+    visual.transportModel = 0x103u;
+    visual.sigma[0] = visual.particleSigma[0];
+    visual.sigma[1] = visual.particleSigma[1];
+    visual.sigma[2] = visual.particleSigma[2];
+    return visual;
+}
 
 // Occupancy is opaque classification, not brightness or a nonzero material ID:
 // material zero is empty, a non-emissive receive-only (optical blend) surface is
 // transparent, and every other resolved material is opaque regardless of its
-// emission.
-bool resolvedCellOccupied(uint resolved, TerrainVisual visual) {
+// emission. A particle-owned cell is the exception: it is always occupied matter
+// and its translucent form integrates extinction instead of ending the ray, so
+// the tracer must not turn it into an opaque wall.
+bool resolvedCellOccupied(uint resolved, TerrainVisual visual, bool particleOwned) {
     if ((resolved & 0xffffu) == 0u) return false;
+    if (particleOwned) return true;
 
     bool receiveOnly =
         (visual.surfaceFlags & kOpticalBlendSurfaceFlag) != 0u && visual.emissiveStrength == 0.0;

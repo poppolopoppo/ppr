@@ -299,7 +299,7 @@ namespace pP::tests::detail::WorldLightingProjection {
             visuals[kEmissiveLiquid].m_emissive_rgb[2] = 0.5f;
             visuals[kEmissiveLiquid].m_emissive_strength = 2.0f;
 
-            m_visuals = makeShaderBuffer(device, sizeof(visuals), 96u, visuals.data());
+            m_visuals = makeShaderBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
 
             // The same accepted attempt now also prepares the cached source, so
             // the world's full publication set is present: the source palette
@@ -1527,7 +1527,7 @@ namespace pP::tests::detail::WorldLightingProjection {
                  // TerrainVisual / GridTerrainVisual: material, rgba, texture index/period, roundness,
                  // filteredMean[3], normal index, metallic/roughness/opacity, emissive[3]/strength,
                  // ior, normal scale, refraction depth, surface flags, transport model, sigma[3]: 24 * 4.
-                 {"g_visuals", 96u},
+                 {"g_visuals", 112u},
                  {"g_terrain", 4u},
                  {"g_best_key", 4u},
                  {"g_best_row", 4u},
@@ -1580,9 +1580,11 @@ namespace pP::tests::detail::WorldLightingProjection {
             return std::numeric_limits<u32>::max();
         };
 
-        for (const auto &[element, field, expected]: std::array<std::tuple<const char *, const char *, u32>, 7u>{{
+        for (const auto &[element, field, expected]: std::array<std::tuple<const char *, const char *, u32>, 9u>{{
                  {"g_visuals", "emissiveStrength", 60u},
                  {"g_visuals", "surfaceFlags", 76u},
+                 {"g_visuals", "particleOpacity", 96u},
+                 {"g_visuals", "particleSigma", 100u},
                  {"g_metadata", "materialTemperature", 12u},
                  {"g_metadata", "sourceRow", 8u},
                  {"g_metadata", "physicalFillBits", 28u},

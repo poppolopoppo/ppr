@@ -269,29 +269,32 @@ owners through the existing frame fence, including world retirement.
 `App.Renderer.GridPass.Particles.cpp` owns `grid_particle_prepare.slang`: one pack
 dispatch on source changes, then three stable frustum-compaction dispatches per
 frame. Scratch is O(N), bounded by the global 1M-particle capacity; numerical
-rows never reorder. Direct particle draws coexist with the liquid surface lane
-below; the sampled disk remains for gas and explicit legacy phase fixtures. Gas retains
+rows never reorder. Gas is the only direct particle draw; its sampled disk retains
 cold28/palette RGB and multiplies it by the current fine-CH angular mean; it alpha-composites
 over the already shaded scene without relighting the background, adding an
 ambient floor, or contributing authored/thermal transport emission. Phase flags
 are derived for every material, including terrain elements that become particles
 after digging. Radius in metres remains `cell_size_m * sqrt(volume_cells / pi)`.
 World-lighting projection selects one categorical material per native cell for
-the resolved-cell terrain path; it does not retire the current liquid surface lane.
+the resolved-cell terrain path, not the non-gas surface field below.
 
-`App.Renderer.GridPass.ParticleSurface.cpp` owns the liquid surface lane over the
+`App.Renderer.GridPass.ParticleSurface.cpp` owns the shared non-gas surface field over the
 same prepared rows and indirect arguments: a minimum-presence marker pass
 (`vertexParticleSurfaceMarker`/`fragmentParticleSurfaceMarker`, one 1.7071-raster
 sample candidate per admitted row into an 8-byte-per-texel RGBA16Unorm winner
-record), a label selection pass (L/Z), an additive attribute accumulation (Q/G), the
+record), a weight-qualified label selection pass (L/Z), an additive attribute accumulation (Q/G/T), the
 two separable world-width smoothing dispatches and the per-scene-sample deferred
-composite. The composite unions the physical body with the marker as
+composite. Coverage also retains and smooths the sum across labels in T.a:
+subthreshold material seams can reach the body threshold together without mixing
+reflectance, normals, radiance or opacity. The composite unions the physical body with the marker as
 `C = max(B, F)` and the body wins every tie, so a particle the density field cannot
 resolve at far zoom still keeps a 3-content-pixel half-coverage dot while a
-resolved body keeps its own binary occupancy and attributes bit for bit. The label,
-its synthetic depth, the two attribute sums, the marker record and the two
+resolved body keeps its own binary occupancy and attributes. Liquids use the disk
+metric and optical response; solids use the conic-deformed rounded-square metric
+and categorical CH response with reconstructed thermal radiance. The label,
+its synthetic depth, the three attribute sums, the marker record and the two
 smoothing bundles live in one completion-fenced ring slot and are rewritten every
-rendered frame.
+rendered frame. Callers prepare the field before drawing non-gas particles.
 
 Historical: Task 11 retired `App.Renderer.GridPass.Fluids.cpp`, `App.Renderer.GridPass.Solids.cpp`,
 `grid_liquid_kernel.slang`, `grid_solid_kernel.slang`, `grid_fluid_filter.slang`,

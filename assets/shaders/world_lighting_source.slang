@@ -43,13 +43,17 @@ void prepareSource(uint2 cell : SV_DispatchThreadID) {
     uint index = cell.y * g_source_frame.m_edge + cell.x;
     uint resolved = g_resolved_cells[index];
     uint material = resolved & 0xffffu;
-    TerrainVisual visual = g_visuals[material];
+    TerrainVisual visual = particleTerrainVisual(g_visuals[material]);
+    // A particle-owned cell is occupied matter even when its particle form is a
+    // non-emissive translucent medium, and its canonical temperature must still
+    // publish as a transport source.
+    bool particle_owned = g_best_row[index] != 0xffffffffu;
 
     // The shared classification owns both rules: material zero is empty and a
     // receive-only transparent surface (including gas) is not a transport
     // source. Such cells neither emit nor diffuse, so thermal transport is not
     // evaluated for them.
-    if (!resolvedCellOccupied(resolved, visual)) {
+    if (!resolvedCellOccupied(resolved, visual, particle_owned)) {
         g_cell_source[index] = 0u;
         return;
     }

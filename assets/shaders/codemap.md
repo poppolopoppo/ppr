@@ -114,12 +114,15 @@ strictly ahead.
 `tests/world_lighting_cascade_probe.slang` exposes the real cascade schedule
 (phase, selected probe, derived age/actual trace frame, phase fraction and
 direction) for the `app/world_lighting_cascade/` group. The
-`world_lighting_codec.slang` mirror also owns the 96-byte `TerrainVisual`
+`world_lighting_codec.slang` mirror also owns the 112-byte `TerrainVisual`
 classification row and `resolvedCellOccupied`, shared by projection,
 acceleration and tracing, plus the explicit binary16/RGB9E5/interval/CH
 encoders (`packHalf`, `packRGB9E5`, `intervalPackCategory`, `packInterval`,
 `chPackCategory`, `packCH`) that mirror the host codecs for the producer
-stages.
+stages. `TerrainVisual` carries the optional translucent particle form
+(`particleOpacity`/`particleSigma`); `particleTerrainVisual` substitutes it for
+a particle-owned cell, and `resolvedCellOccupied(..., particleOwned)` keeps that
+cell occupied so the tracer integrates extinction instead of terminating.
 
 `world_lighting_ch.slang` is the include-only orthonormal circular-harmonic
 basis and weighted sample fit: `chAccumulate` takes an angle and remains the
@@ -151,10 +154,10 @@ material-UV seed; the palette tint is decoded from the row's own element at
 shading time. `grid_tiles.slang` shares the particle quad helper.
 Historical: Task 11 retired the old smooth solid/liquid splat, filter and composite
 route (`grid_liquid_kernel.slang`, `grid_solid_kernel.slang`, `grid_fluid_filter.slang`).
-That retirement does not describe the current liquid surface lane: `grid_tiles.slang`
+That retirement does not describe the current non-gas surface field: `grid_tiles.slang`
 now supplies marker, selection, accumulation and deferred composite entries, owned by
-`App.Renderer.GridPass.ParticleSurface.cpp`; see Key Files below. Direct gas/solid
-draws and categorical resolved-cell world lighting coexist with that lane.
+`App.Renderer.GridPass.ParticleSurface.cpp`; see Key Files below. Gas remains
+direct, and categorical resolved-cell world lighting is independent.
 
 `world_lighting_material.slang` is the include-only visible response:
 `diffuseIrradiance(CH, float3)` and `specularRadiance(CH, float3, float)` implement
@@ -307,13 +310,14 @@ bloom and metering cohorts are reused only through accepted-submit fences.
 
 - `mesh_bindless.slang` - the live bindless static-mesh vertex/fragment program.
 - `grid_tiles.slang` - the live debug-grid tile vertex/fragment program
-  (`vertexGridMain` + `fragmentGridMain`) and particle lanes: direct gas/solid classes
-  plus the current liquid surface reconstruction's minimum-presence marker
+  (`vertexGridMain` + `fragmentGridMain`) and particle lanes: direct gas and the
+  non-gas surface field's minimum-presence marker
   (`vertexParticleSurfaceMarker` + `fragmentParticleSurfaceMarker`), label selection
   (`fragmentParticleSurfaceSelect`), attribute accumulation (`fragmentParticleSurfaceAccumulate`) and
   per-scene-sample deferred composite (`fragmentParticleSurfaceComposite`).
-- `grid_particle_density.slang` - include-only screen-space particle-surface mathematics: the revision-5 shared
-  radius (R = 1.525948559 r), A_2 = 10/(7 pi) normalized anisotropic cubic sigmoid, retained 5/28 threshold,
+- `grid_particle_density.slang` - include-only screen-space particle-surface mathematics: shared
+  radius (R = 1.525948559 r), area-normalized cubic sigmoid over the liquid disk or
+  solid rounded-square metric, retained 5/28 threshold,
   squared-radius selection metric, binary body occupancy (B = [D > theta], no per-sample ramp) and the
   revision-8 minimum-presence marker (F = saturate((R - d) / (R - core)) unioned as max(B, F), radius in raster
   samples = 2 content pixels, with the winner record's fourth channel carrying the sample's linear energy

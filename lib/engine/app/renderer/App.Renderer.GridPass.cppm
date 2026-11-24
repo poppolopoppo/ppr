@@ -55,6 +55,10 @@ export namespace pP {
     inline constexpr u32 kGridSurfaceTextureRepeat = 2u;
     inline constexpr u32 kGridSurfaceParticleSolid = 4u;
     inline constexpr u32 kGridSurfaceParticleLiquid = 8u;
+    // The material publishes a separate translucent particle form. It is a
+    // terrain-form flag: only a particle-owned cell substitutes the particle
+    // opacity/sigma, so intact terrain keeps its authored opaque optics.
+    inline constexpr u32 kGridSurfaceParticleForm = 16u;
 
     // Tagged version1 authored transport, independent of visual alpha/IOR/phase.
     inline constexpr u32 kGridTransportUnavailable = 0u;
@@ -82,8 +86,12 @@ export namespace pP {
         u32 m_surface_flags{};
         u32 m_transport_model{kGridTransportUnavailable};
         float m_sigma_per_m[3]{};
+        // Meaningful only with kGridSurfaceParticleForm: the particle form's
+        // tint-alpha substitution and per-metre absorbing extinction.
+        float m_particle_opacity{1.0f};
+        float m_particle_sigma_per_m[3]{};
     };
-    static_assert(sizeof(GridTerrainVisual) == 96u);
+    static_assert(sizeof(GridTerrainVisual) == 112u);
     static_assert(std::is_standard_layout_v<GridTerrainVisual> and std::is_trivially_copyable_v<GridTerrainVisual>);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_transport_model) == 80u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_sigma_per_m) == 84u);
@@ -97,6 +105,8 @@ export namespace pP {
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_normal_scale) == 68u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_refraction_depth_m) == 72u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_surface_flags) == 76u);
+    static_assert(PPR_OFFSETOF(GridTerrainVisual, m_particle_opacity) == 96u);
+    static_assert(PPR_OFFSETOF(GridTerrainVisual, m_particle_sigma_per_m) == 100u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_roundness) == 16u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_filtered_mean_rgb) == 20u);
     static_assert(alignof(GridTerrainVisual) == 16u);
@@ -217,51 +227,8 @@ export namespace pP {
     // publication and this twin carries only the mapping.
     inline constexpr float kGridParticleMotionReference{0.06f};
 
-    // One C1 radial falloff for both phases, from rho = |p - centre| / R: alpha is
-    // 1 for rho <= 2/3, smoothstep(1, 2/3, rho) for 2/3 < rho < 1 and 0 beyond.
-    // Both restored classes composite this falloff premultiplied as their edge
-    // coverage, so the silhouette is the coverage itself rather than a discard at
-    // alpha = 0.5; its resting half-coverage contour is rho = 5/6, and the
-    // optional tangent cue moves that contour per angle inside [2/3, 1] and
-    // touches neither join. Every seeded-lattice point sits inside R_in, so a
-    // packed interior's *radial falloff* is saturated; the final solid coverage
-    // also multiplies the SDF rim and the terrain complement, so it is exactly 1
-    // only where those leave the plateau untouched.
-    inline constexpr float kGridParticleFalloffInnerFraction{2.0f / 3.0f};
-    // Negligible-fringe floor for depth writes, not a shape threshold: a fragment
-    // is cut only when its premultiplied edge coverage is at or below this, so the
-    // C1 falloff's vanishing tail writes nothing while the silhouette keeps its
-    // analytic coverage. The tail ends ≈0.077 px inside the support at span64
-    // (≈0.022 px at span220), below any 8-bit LSB.
-    inline constexpr float kGridParticleCoverageFloor{1.0f / 255.0f};
-
-    // Tangent-aligned contour cue (Task 11 increment 1, appearance only). The
-    // half-coverage contour radius, in rho units, is
-    // k(theta) = k0 * (1 + b_eff*(cos^2(theta) - 1/2)) measured from the surface
-    // tangent read from the committed per-cell Q16 fill field. b_eff = b *
-    // strength, where strength is the energy gate above, so an ambiguous field
-    // renders round (b_eff = 0, k(theta) = k0 exactly) and b_eff never exceeds b.
-    // k0 = 5/6 is the resting 0.5 contour. b = 0.3999 is the strongest
-    // four-decimal bias whose endpoints stay strictly inside the legal band in
-    // binary32 - k_max = 0.999958277 along the tangent and k_min = 0.666708350
-    // across it, a 1.49984 : 1 aspect (1.49971 : 1 after the defensive clamp).
-    // b = 0.40 is degenerate rather than merely stronger: 0.83333331f *
-    // 0.80000001f rounds to exactly float32(2/3), so k_min would sit ON the
-    // plateau while the shader's warp divides by (contour - 2/3). k_min > 2/3 is
-    // the *finite-band* requirement; k_max <= 1 is the *support* requirement.
-    // Both ends inside [2/3, 1] means only the band is reshaped: plateau, support
-    // radius R, interior coverage, the diagonal seam and the 3.0625 r cull are
-    // untouched for any orientation. Fixed source values; no tuning UI and no
-    // second strength knob.
-    inline constexpr float kGridParticleTangentContourScale{5.0f / 6.0f};
+    // The conic preparation's maximum tangent bias.
     inline constexpr float kGridParticleTangentContourBias{0.3999f};
-    // Defensive clamp of the contour radius, in rho units: one 1e-4 hair above
-    // the plateau and the support exactly. With the maximum b it is nearly inert -
-    // it bites only within about 0.76 degrees of the normal direction, raising
-    // k_min from 0.666708 to 0.666767 - and any weaker b_eff is more inert still.
-    // It removes any possibility of a zero band offset or of a contour at the
-    // support for any legal bias.
-    inline constexpr float kGridParticleTangentContourMinimum{kGridParticleFalloffInnerFraction + 1.0e-4f};
     // A gradient magnitude at or below this is "no surface": the numerical guard
     // against dividing by zero, not a confidence threshold. One particle-sized
     // fill quantum (0.25 cell of volume) changes one stencil cell and moves the
@@ -275,26 +242,20 @@ export namespace pP {
     // for P2 appearance calibration, not measured thresholds.
     inline constexpr float kGridParticleTangentConfidenceLow{1.0f};
     inline constexpr float kGridParticleTangentConfidenceHigh{3.0f};
-    // Round-off closure of the tangent contour's two joins, relative to R. |local|
-    // is a rounded length, so a sample constructed exactly at the support radius can
-    // arrive a few ulps inside it and the warp would return a denormal alpha there
-    // instead of 0. This is a numerical closure, not a shape or strength knob: about
-    // eight binary32 ulps at rho = 1 (1.2e-7) and 1e-6 R, i.e. 0.002 px at span64.
-    inline constexpr float kGridParticleTangentJoinClosure{1.0e-6f};
-
-    // Solid: a rounded square inscribed in the R circle. It is the Minkowski sum
-    // of a square of half-extent a-c and a disk of radius c, so its support is
-    // S = sqrt(2)*a - c*(sqrt(2)-1). With c = 0.25 a, S = 1.3106 a, giving
-    // a = R/1.3106 = 1.5260 r (0.4305 cell at r = 0.2821 cell) and
-    // c = 0.25 a (0.1076 cell). Liquid: a disk of radius R, support exactly R.
+    // Solid: the axis half-extent is the shared surface radius R, so an isolated
+    // solid's apparent width matches the liquid disk; the diagonal reaches
+    // kGridParticleRoundedSquareSupport * R. The quad extent multiplies by that
+    // diagonal factor for solids.
     inline constexpr float kGridParticleRoundedSquareSupport{1.3106f};
+    inline constexpr float kGridParticleSurfaceRadiusScale{1.5259485586443693f};
     inline constexpr float kGridParticleSolidHalfExtentScale{
         kGridParticleSupportScale / kGridParticleRoundedSquareSupport};
     inline constexpr float kGridParticleSolidCornerFraction{0.25f};
     inline constexpr float kGridParticleSolidCornerScale{
         kGridParticleSolidCornerFraction * kGridParticleSolidHalfExtentScale};
-    inline constexpr float kGridParticleSolidInnerHalfExtentScale{
-        kGridParticleSolidHalfExtentScale - kGridParticleSolidCornerScale};
+    inline constexpr float kGridParticleSolidHalfExtentQ{
+        kGridParticleSolidHalfExtentScale / kGridParticleSurfaceRadiusScale};
+    inline constexpr float kGridParticleSolidCornerQ{kGridParticleSolidCornerScale / kGridParticleSurfaceRadiusScale};
 
     // Support radius of a rounded square of half-extent `half_extent` and corner
     // radius `corner`, in units of r.
@@ -304,12 +265,11 @@ export namespace pP {
         return root_two * half_extent - corner * (root_two - 1.0f);
     }
 
-    // C1 falloff mirror of grid_tiles.slang's particleFalloff, in rho units.
-    [[nodiscard]] constexpr float gridParticleFalloff(const float rho) noexcept {
-        const float t = (1.0f - rho) / (1.0f - kGridParticleFalloffInnerFraction);
-        const float clamped = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-        return clamped * clamped * (3.0f - 2.0f * clamped);
-    }
+    static_assert(
+        gridParticleRoundedSquareSupport(kGridParticleSolidHalfExtentQ, kGridParticleSolidCornerQ) >=
+            kGridParticleRoundedSquareSupport - 5.0e-4f and
+        gridParticleRoundedSquareSupport(kGridParticleSolidHalfExtentQ, kGridParticleSolidCornerQ) <=
+            kGridParticleRoundedSquareSupport + 5.0e-4f);
 
     // Every shape's support must stay inside the 3.0625 r cull margin, including
     // the retained stretch, and the rounded square must be inscribed exactly in
@@ -344,41 +304,10 @@ export namespace pP {
         2.5066f > kGridParticleSupportScale,
         "the rejected 0.5-cell half-extent square (2.507 r) is larger than the adopted support; keep it rejected");
 
-    // The tangent contour never leaves the legal band: its minor radius cannot cut
-    // into the plateau (and cannot reach it either - the shader's warp divides by
-    // the band offset, so equality is a zero denominator and a NaN alpha) and its
-    // major radius cannot exceed the support circle. The shader carries the same
-    // pair as statement-scope static_asserts in particleTangentFalloff.
-    static_assert(
-        kGridParticleTangentContourScale * (1.0f - 0.5f * kGridParticleTangentContourBias) >
-            kGridParticleFalloffInnerFraction,
-        "the tangent contour's minor radius must stay strictly above the plateau: the warp divides by the"
-        " band offset");
-    static_assert(
-        kGridParticleTangentContourScale * (1.0f + 0.5f * kGridParticleTangentContourBias) <= 1.0f,
-        "the tangent contour's major radius must stay inside the support radius R");
-    // The defensive clamp sits inside the same band, so it can only raise the
-    // minor endpoint and can never move the major one.
-    static_assert(
-        kGridParticleTangentContourMinimum > kGridParticleFalloffInnerFraction and
-            kGridParticleTangentContourMinimum <= kGridParticleTangentContourScale and
-            kGridParticleTangentContourScale * (1.0f + 0.5f * kGridParticleTangentContourBias) <= 1.0f,
-        "the defensive contour clamp must stay inside the legal band");
-    // The energy gate only scales the bias down: strength is 0 below the low edge
-    // and 1 above the high edge, so the maximum-bias proof above still bounds
-    // every b_eff the fragment can use.
     static_assert(
         kGridParticleTangentConfidenceLow > 0.0f and
             kGridParticleTangentConfidenceLow < kGridParticleTangentConfidenceHigh,
         "the tangent energy gate needs a positive, increasing strength band");
-    // The join closure must exceed the binary32 ulp at rho = 1 (so a sample built
-    // exactly at R is closed) and stay invisible (well under a thousandth of R).
-    static_assert(
-        kGridParticleTangentJoinClosure > 4.0f * 1.1920929e-7f,
-        "the tangent join closure must exceed the binary32 ulp at the support radius");
-    static_assert(
-        kGridParticleTangentJoinClosure < 1.0e-3f,
-        "the tangent join closure must stay far below any visible radius change");
 
     // ------------------------------------------------------------------
     // particle publication state
@@ -417,50 +346,10 @@ export namespace pP {
         optical = 2u
     };
 
-    // Phase of a particle material, read from the authored surface flags of the
-    // instance's own material. An unauthored phase keeps the solid description.
-    enum class EGridParticlePhase : u8 {
-        solid,
-        liquid
-    };
-
-    // One per-instance presentation description. m_visual borrows the palette
-    // record for the row's own material id; it is never entry 0 or the resolved
-    // destination cell's material.
-    struct GridParticleDescription {
-        const GridTerrainVisual *m_visual{};
-        EGridParticlePhase m_phase{EGridParticlePhase::solid};
-        // Canonical packCell word rebuilt from the row: material | temperature << 16.
-        u32 m_canonical_word{};
-    };
-
-    enum class EGridParticleDescriptionReject : u8 {
-        none,
-        unknown_material,
-        phase_mismatch,
-    };
-
-    struct GridParticleDescriptionSelection {
-        GridParticleDescription m_description{};
-        EGridParticleDescriptionReject m_reject{EGridParticleDescriptionReject::none};
-        [[nodiscard]] bool selected() const noexcept {
-            return m_reject == EGridParticleDescriptionReject::none;
-        }
-    };
-
     // The palette record for a row's own material, or nullptr when the palette
     // does not carry that id (finding D9). Never a fallback entry.
     [[nodiscard]] const GridTerrainVisual *particleMaterialVisual(
         std::span<const GridTerrainVisual> visuals, u32 material_flags_temperature) noexcept;
-
-    // Nonvisual selection of the phase-appropriate description for one row.
-    // The family is derived from the row's own surface flags, never from the
-    // draw class, so an opaque liquid (liquid phase without the optical-blend
-    // bit) still resolves to the liquid description and an optical solid to the
-    // solid one. Asking for the other family is a reject, which is how the
-    // "no liquid through the solid description" invariant is asserted.
-    [[nodiscard]] GridParticleDescriptionSelection selectParticleDescription(
-        std::span<const GridTerrainVisual> visuals, u32 material_flags_temperature, EGridParticlePhase phase) noexcept;
 
     // Derived eight-byte transport source for one admitted visible row. Linear
     // texture_mean is the existing filtered albedo mean; missing albedo passes
@@ -839,31 +728,20 @@ export namespace pP {
             return m_world.m_particle_surface.m_class_mask;
         }
 
-        // Tests-only: encodes both direct restored classes at their normal slots
-        // without the surface composite, so a fixture can prove every admitted
-        // phase material's rows emit no direct instances while the field is
-        // accumulated.
-        [[nodiscard]] std::error_code renderDirectParticleClassesForTest(const DrawContext &context) {
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, renderGpuParticleClass_(context, EGridParticleDrawClass::opaque));
-            return renderGpuParticleClass_(context, EGridParticleDrawClass::optical);
-        }
-
         // Test-only surface target readback after the caller proves completion.
-        // No production path reads these textures on the CPU. The first four are
-        // the accumulation field (the operator the splat passes produce); the
-        // `m_filtered_*` trio is the smoothed field the composite actually
-        // reconstructs, so a probe can compare before and after the filter;
-        // `m_marker` is the minimum-presence winner record the composite unions in.
+        // The splat outputs and the filtered field let probes compare before and
+        // after smoothing. The marker is the separate minimum-presence record.
         struct ParticleSurfaceTargetsForTest {
             rhi::ITexture *m_label{};
             rhi::ITexture *m_depth{};
             rhi::ITexture *m_base{};
             rhi::ITexture *m_normal{};
+            rhi::ITexture *m_thermal{};
             rhi::ITexture *m_filtered_label{};
             rhi::ITexture *m_filtered_base{};
             rhi::ITexture *m_filtered_normal{};
+            rhi::ITexture *m_filtered_thermal{};
             rhi::ITexture *m_marker{};
-            u32 m_phase_mask{};
             u32 m_class_mask{};
             float m_pixel_world{};
             // Raster samples per world native cell and the loaded halo of the last
@@ -874,9 +752,9 @@ export namespace pP {
         [[nodiscard]] ParticleSurfaceTargetsForTest particleSurfaceTargetsForTest() const noexcept {
             const ParticleSurfaceSlot &slot = m_particle_surface_slots[m_particle_surface_slot];
             return {
-                slot.m_label.get(), slot.m_depth.get(), slot.m_base.get(), slot.m_normal.get(),
+                slot.m_label.get(), slot.m_depth.get(), slot.m_base.get(), slot.m_normal.get(), slot.m_thermal.get(),
                 slot.m_vertical.m_label.get(), slot.m_vertical.m_base.get(), slot.m_vertical.m_normal.get(),
-                slot.m_marker.get(), m_world.m_particle_surface.m_phase_mask, m_world.m_particle_surface.m_class_mask,
+                slot.m_vertical.m_thermal.get(), slot.m_marker.get(), m_world.m_particle_surface.m_class_mask,
                 m_particle_surface_pixel_world, m_particle_surface_filter_samples_per_cell,
                 m_particle_surface_filter_halo};
         }
@@ -1362,18 +1240,16 @@ export namespace pP {
         // Every signature-keyed render pipeline cache this pass owns. Update,
         // submission accounting, retirement and backdrop release walk this one
         // list so a new lane cannot be missed by one of them.
-        [[nodiscard]] std::array<std::optional<GridCachedPipeline> *, 11u> cachedPipelines_() noexcept {
+        [[nodiscard]] std::array<std::optional<GridCachedPipeline> *, 9u> cachedPipelines_() noexcept {
             return {
-                &m_cached_pipeline, &m_particle_classes[0u].m_pipeline, &m_particle_classes[1u].m_pipeline,
-                &m_particle_classes[2u].m_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
+                &m_cached_pipeline, &m_particle_gas_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
                 &m_background_spatial_pipeline, &m_particle_surface_select_pipeline,
                 &m_particle_surface_accumulate_pipeline, &m_particle_surface_composite_opaque_pipeline,
                 &m_particle_surface_composite_optical_pipeline};
         }
-        [[nodiscard]] std::array<const std::optional<GridCachedPipeline> *, 11u> cachedPipelines_() const noexcept {
+        [[nodiscard]] std::array<const std::optional<GridCachedPipeline> *, 9u> cachedPipelines_() const noexcept {
             return {
-                &m_cached_pipeline, &m_particle_classes[0u].m_pipeline, &m_particle_classes[1u].m_pipeline,
-                &m_particle_classes[2u].m_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
+                &m_cached_pipeline, &m_particle_gas_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
                 &m_background_spatial_pipeline, &m_particle_surface_select_pipeline,
                 &m_particle_surface_accumulate_pipeline, &m_particle_surface_composite_opaque_pipeline,
                 &m_particle_surface_composite_optical_pipeline};
@@ -1415,7 +1291,7 @@ export namespace pP {
             float m_guard{};
             // The admitted surface phase mask the guard and exclusion were derived
             // for. A phase admission change is a different compaction answer.
-            u32 m_phase_mask{};
+            u32 m_surface_admitted{};
             u32 m_count{};
 
             [[nodiscard]] bool operator==(const ParticleCullKey &) const = default;
@@ -1533,8 +1409,7 @@ export namespace pP {
         // a rejected candidate can never be drawn or committed later. An ambiguous
         // submission never reaches these paths; it stays quarantined.
         void settleParticleAttempt_() noexcept;
-        [[nodiscard]] std::error_code renderGpuParticleClass_(
-            const DrawContext &context, EGridParticleDrawClass draw_class);
+        [[nodiscard]] std::error_code renderGpuGasParticles_(const DrawContext &context);
         void prepareChunkSlotMap_(bool retained_table);
         [[nodiscard]] std::error_code createOpticalPrograms_(
             IShaderService &service, rhi::IDevice &device, const std::filesystem::path &content_dir);
@@ -1560,12 +1435,8 @@ export namespace pP {
             rhi::IDevice &device, const RenderPipelineSignature &signature, rhi::IShaderProgram *program,
             std::optional<RenderPipelineKey> &key, std::optional<GridCachedPipeline> &cache, GridPipelineState state,
             rhi::ComPtr<rhi::IShaderProgram> *reactive_program = nullptr);
-        // One of the three particle draw classes with the state in plan §3: gas
-        // keeps its depth-disabled lane with the blend state its fragment entry
-        // implies, opaque tests and writes depth with blending off, optical
-        // tests depth without writing it and blends premultiplied.
         [[nodiscard]] Expected<GridCachedPipeline *> particlePipeline_(
-            rhi::IDevice &device, const RenderPipelineSignature &signature, EGridParticleDrawClass draw_class);
+            rhi::IDevice &device, const RenderPipelineSignature &signature);
         void fillOpticalFrame_(GridFrame &frame) const noexcept;
         // Ensures the zero resolved-cell/CH fallback the background and
         // material roots always declare. Idempotent; owns the creation so a
@@ -1720,43 +1591,13 @@ export namespace pP {
         rhi::ComPtr<rhi::IShaderProgram> m_gpu_particle_gas_program{};
         rhi::ComPtr<rhi::IShaderProgram> m_gpu_particle_gas_spatial_program{};
         rhi::ComPtr<rhi::IShaderProgram> m_reactive_particle_gas_program{};
-        rhi::ComPtr<rhi::IShaderProgram> m_gpu_particle_solid_liquid_program{};
-        rhi::ComPtr<rhi::IShaderProgram> m_gpu_particle_solid_liquid_spatial_program{};
-        rhi::ComPtr<rhi::IShaderProgram> m_reactive_particle_solid_liquid_program{};
-
-        // One signature-keyed pipeline per particle draw class. All three draw
-        // the same ids and indirect arguments and differ in program and state.
-        struct ParticleClassCache {
-            std::optional<RenderPipelineKey> m_key{};
-            std::optional<GridCachedPipeline> m_pipeline{};
-        };
-        static_assert(static_cast<u32>(EGridParticleDrawClass::optical) + 1u == 3u);
-        std::array<ParticleClassCache, 3u> m_particle_classes{};
-
-        [[nodiscard]] ParticleClassCache &particleClass_(const EGridParticleDrawClass draw_class) noexcept {
-            return m_particle_classes[static_cast<u32>(draw_class)];
-        }
-        [[nodiscard]] const ParticleClassCache &particleClass_(const EGridParticleDrawClass draw_class) const noexcept {
-            return m_particle_classes[static_cast<u32>(draw_class)];
-        }
-
-        // The program of one particle draw class for the current sampling policy.
-        [[nodiscard]] rhi::IShaderProgram *particleClassProgram_(EGridParticleDrawClass draw_class) const noexcept;
-        // The MRT entry point slot of one class, resolved by the pipeline helper
-        // after ensureSpatialPrograms_ has created it.
-        [[nodiscard]] rhi::ComPtr<rhi::IShaderProgram> &particleClassReactiveProgram_(
-            EGridParticleDrawClass draw_class) noexcept;
+        std::optional<RenderPipelineKey> m_particle_gas_key{};
+        std::optional<GridCachedPipeline> m_particle_gas_pipeline{};
 
         // ------------------------------------------------------------------
         // screen-space particle surface resources
         // ------------------------------------------------------------------
 
-        // The admitted phase bit of the surface reconstruction. It must equal
-        // grid_tiles.slang kParticleSurfacePhaseLiquid, which is the phase bit the
-        // splat vertex tests against each row's own palette material.
-        static constexpr u32 kParticleSurfacePhaseLiquid{1u};
-        // No admitted phase: every particle keeps its existing direct class.
-        static constexpr u32 kParticleSurfaceNoPhase{0u};
         // grid_particle_density.slang kParticleMarkerQuadRadius, in raster
         // samples: the marker's 1.0-raster-sample (2-content-pixel) coverage
         // radius plus the half-pixel diagonal that keeps every sample with F > 0
@@ -1765,18 +1606,17 @@ export namespace pP {
         // derives the same world extent from the frame's own pixel size.
         static constexpr float kParticleMarkerQuadRadiusPixels{1.70710678f};
 
-        // The admitted surface phases and classes. Derived from the palette and
+        // The admitted surface classes. Derived from the palette and
         // the publication's material inventory, never from a user selector or a
         // GPU readback, and it lives with the world so a world exchange cannot
         // inherit another world's admission.
         struct ParticleSurfaceLane {
-            // Phase bits whose rows route to the surface.
-            u32 m_phase_mask{kParticleSurfaceNoPhase};
-            // Bit (1u << static_cast<u32>(class)) for each admitted liquid class.
+            // Bit (1u << static_cast<u32>(class)) for each admitted class.
             u32 m_class_mask{0u};
+            bool m_admitted{};
 
             [[nodiscard]] bool admitted() const noexcept {
-                return m_phase_mask != kParticleSurfaceNoPhase;
+                return m_admitted;
             }
 
             [[nodiscard]] bool admits(const EGridParticleDrawClass draw_class) const noexcept {
@@ -1786,10 +1626,9 @@ export namespace pP {
             [[nodiscard]] bool operator==(const ParticleSurfaceLane &) const noexcept = default;
         };
 
-        // One L/Q/G bundle: the categorical label word plus the two premultiplied
-        // attribute sums, 20 bytes per raster texel. A slot holds three of them -
-        // the accumulation targets above and two smoothing scratch bundles - and
-        // the composite reads the last.
+        // One L/Q/G/T bundle: the categorical label word plus three weighted
+        // attribute sums, 28 bytes per raster texel. The composite reads the
+        // vertical filter's output bundle.
         struct ParticleSurfaceBundle {
             rhi::ComPtr<rhi::ITexture> m_label{};
             rhi::ComPtr<rhi::ITextureView> m_label_view{};
@@ -1797,14 +1636,23 @@ export namespace pP {
             rhi::ComPtr<rhi::ITextureView> m_base_view{};
             rhi::ComPtr<rhi::ITexture> m_normal{};
             rhi::ComPtr<rhi::ITextureView> m_normal_view{};
+            rhi::ComPtr<rhi::ITexture> m_thermal{};
+            rhi::ComPtr<rhi::ITextureView> m_thermal_view{};
 
             [[nodiscard]] bool complete() const noexcept {
-                return m_label and m_label_view and m_base and m_base_view and m_normal and m_normal_view;
+                return m_label and
+                       m_label_view and
+                       m_base and
+                       m_base_view and
+                       m_normal and
+                       m_normal_view and
+                       m_thermal and
+                       m_thermal_view;
             }
         };
 
         // One completion-selected surface bundle: the selection label and depth,
-        // the Q/G attribute pair, the marker winner record and the two separable
+        // the Q/G/T attributes, the marker winner record and the two separable
         // smoothing scratch bundles. Replaced only after this slot's last reader
         // completed; an in-flight bundle is never reused.
         struct ParticleSurfaceSlot {
@@ -1816,6 +1664,9 @@ export namespace pP {
             rhi::ComPtr<rhi::ITextureView> m_base_view{};
             rhi::ComPtr<rhi::ITexture> m_normal{};
             rhi::ComPtr<rhi::ITextureView> m_normal_view{};
+            rhi::ComPtr<rhi::ITexture> m_thermal{};
+            rhi::ComPtr<rhi::ITextureView> m_thermal_view{};
+
             // The minimum-presence winner record the composite reads beside the
             // filtered field: one RGBA16Unorm texel per raster pixel, 8 bytes. .xy
             // is the nearest liquid particle's centre as an offset from the texel
@@ -1827,7 +1678,7 @@ export namespace pP {
             rhi::ComPtr<rhi::ITexture> m_marker{};
             rhi::ComPtr<rhi::ITextureView> m_marker_view{};
             // Horizontal-pass output, then the final filtered field the composite
-            // reconstructs. 40 bytes per raster texel of added scratch per slot.
+            // reconstructs. 56 bytes per raster texel of scratch per slot.
             ParticleSurfaceBundle m_horizontal{};
             ParticleSurfaceBundle m_vertical{};
             FenceCompletionValue m_last_use{kFenceValueNone};
@@ -1886,6 +1737,8 @@ export namespace pP {
         // accumulation root never samples it.
         [[nodiscard]] std::error_code bindParticleSurfaceInputs_(
             rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &availability);
+        [[nodiscard]] std::error_code uploadParticleSurfaceFrame_(rhi::ShaderCursor &frame_cursor, u32 availability);
+
         // The three surface pipeline states. Selection (the label pass and the
         // marker pass) is an integer/no-blend strict-Less depth-writing pass,
         // attributes are additive One/One on every channel with no depth, and the
