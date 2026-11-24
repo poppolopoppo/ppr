@@ -57,6 +57,7 @@ struct GridFrame {
 };
 static const uint kGridFrameHasResolvedCells = 1u;
 static const uint kGridFrameHasParticleOwnership = 2u;
+static const uint kGridFrameHasCellRoles = 8u;
 static const uint kGridFrameHasParticleSurfaceFineCH = 4u;
 
 // CPU mirror GridTilePayload: 32 B = 16 rect + 4 material + 4 base
@@ -284,6 +285,9 @@ StructuredBuffer<uint> g_resolved_cells;
 // material. The Q16 fill accumulation of the same attempt is not read here: the
 // prepare pass's fused target is its only consumer now.
 StructuredBuffer<uint> g_best_row;
+// Per-cell role publication: 0 empty, 1 terrain, 2 particle. Read only when
+// kGridFrameHasCellRoles is set; otherwise the legacy winner grid is used.
+StructuredBuffer<uint> g_cell_role;
 StructuredBuffer<PackedCH> g_fine_ch;
 #include "world_lighting_ch.slang"
 #include "thermal_emission.slang"
@@ -786,24 +790,47 @@ uint resolvedCellIndex(float2 fine_position) {
     return uint(cell.y) * kResolvedEdge + uint(cell.x);
 }
 
-// A probe block that contains a cell of a different nonempty material is on
-// the far side of a wall for this receiver. Rejecting it keeps the 2x2 bridge
-// average from smearing a shadow across that wall.
-float fineTapWeight(int2 probe, uint receiver_material) {
-    if (receiver_material == 0xffffffffu) return 1.0;
+// Role publication first; the winner grid remains the fallback for fixtures
+// that have resolved cells but no role buffer.
+bool cellIsParticleOwned(uint index) {
+    if ((g_grid_frame.m_has_resolved_cells & kGridFrameHasCellRoles) != 0u) return g_cell_role[index] == 2u;
+    if ((g_grid_frame.m_has_resolved_cells & kGridFrameHasParticleOwnership) != 0u) {
+        return particleOwnsCell(index, g_best_row);
+    }
+    return false;
+}
+
+// A cell is a CH sink only when it is a genuinely light-tight, non-particle
+// terrain row. The translucent 54-row particle forms are media, so a CH tap
+// across one is no longer a wall and must not be rejected.
+bool resolvedCellIsSink(uint resolved) {
+    const uint material = resolved & 0xffffu;
+    if (material == 0u) return false;
+    const GridVisual visual = g_terrain_visuals[min(material, 65535u)];
+    if (visual.m_material_id != material) return false;
+    if ((visual.m_surface_flags & kSurfaceParticleForm) != 0u) return false;
+    return visual.m_transport_model == 0x102u || visual.m_transport_model == 0u;
+}
+
+// A probe block that contains a sink cell is on the far side of a light-tight
+// wall for a non-sink receiver. A sink receiver keeps its own taps.
+float fineTapWeight(int2 probe, bool receiver_is_sink) {
+    if (!receiver_is_sink) return 1.0;
     for (uint dy = 0u; dy < 2u; ++dy) {
         for (uint dx = 0u; dx < 2u; ++dx) {
             const int2 cell = clamp(probe * 2 + int2(int(dx), int(dy)), int2(0), int2(int(kResolvedEdge) - 1));
-            const uint material = g_resolved_cells[cell.y * int(kResolvedEdge) + cell.x] & 0xffffu;
-            if (material != 0u && material != receiver_material) return 0.0;
+            if (resolvedCellIsSink(g_resolved_cells[cell.y * int(kResolvedEdge) + cell.x])) return 0.0;
         }
     }
     return 1.0;
 }
 
 // Decode all nine coefficients at each bilinear tap, then interpolate them at
-// the continuous shading location before any directional evaluation.
-CH sampleFineCH(float2 world_cell_position, uint receiver_material = 0xffffffffu) {
+// the continuous shading location before any directional evaluation. If no tap
+// is rejected the accumulation is returned bit-identically; rejected taps are
+// renormalized by the surviving weight. If every tap is rejected, the
+// containing probe is returned, so a one-cell strip can never go black.
+CH sampleFineCH(float2 world_cell_position, bool receiver_is_sink = false) {
     float2 fine = world_cell_position * 0.5 - 0.5;
     int2 base = int2(floor(fine));
     float2 fraction = fine - float2(base);
@@ -813,6 +840,8 @@ CH sampleFineCH(float2 world_cell_position, uint receiver_material = 0xffffffffu
         result.m_coefficients[coefficient] = float3(0.0);
     }
 
+    float weight_sum = 0.0;
+    bool rejected = false;
     for (uint tap = 0u; tap < 4u; ++tap) {
         int2 offset = int2(int(tap % 2u), int(tap / 2u));
         float weight =
@@ -821,14 +850,26 @@ CH sampleFineCH(float2 world_cell_position, uint receiver_material = 0xffffffffu
         if (weight <= 0.0) continue;
 
         int2 index = clamp(base + offset, int2(0), last);
-        weight *= fineTapWeight(index, receiver_material);
-        if (weight <= 0.0) continue;
+        if (fineTapWeight(index, receiver_is_sink) <= 0.0) {
+            rejected = true;
+            continue;
+        }
+        weight_sum += weight;
         CH decoded = unpackCH(g_fine_ch[index.y * int(kFineCHEdge) + index.x]);
         for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
             result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
         }
     }
 
+    if (!rejected) return result;
+    if (weight_sum <= 0.0) {
+        const int2 containing = clamp(int2(floor(world_cell_position * 0.5)), int2(0), last);
+        return unpackCH(g_fine_ch[containing.y * int(kFineCHEdge) + containing.x]);
+    }
+
+    for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
+        result.m_coefficients[coefficient] /= weight_sum;
+    }
     return result;
 }
 
@@ -1308,8 +1349,8 @@ float4 shadeGridReactive(
         // opaque and the optical terrain pass below, which share this branch.
         // The bit is clear when no committed ownership grid is bound (a fixture
         // publication with no particle attempt), which keeps that surface.
-        if ((g_grid_frame.m_has_resolved_cells & kGridFrameHasParticleOwnership) != 0u &&
-            particleOwnsCell(resolved_index, g_best_row)) {
+        if ((g_grid_frame.m_has_resolved_cells & (kGridFrameHasParticleOwnership | kGridFrameHasCellRoles)) != 0u &&
+            cellIsParticleOwned(resolved_index)) {
             discard;
         }
 
@@ -1323,7 +1364,7 @@ float4 shadeGridReactive(
         if (active_optical) reactive_coverage = 1;
         return categoricalMaterialSurface(
             resolved_material, resolved, input.fine_position, gradient_x, gradient_y,
-            sampleFineCH(input.fine_position, resolved_material), g_textures, g_sampler, point_sample);
+            sampleFineCH(input.fine_position, resolvedCellIsSink(resolved)), g_textures, g_sampler, point_sample);
     }
 
     // ------------------------------------------------------------------
@@ -1886,15 +1927,18 @@ Texture2D<float4> g_particle_marker;
 // the same rule the direct particle entry applies as its whole-cell guarantee;
 // the surface field is the density of visible, non-occluded particle samples.
 bool terrainExcludesDensity(float2 fine_position) {
-    if ((g_grid_frame.m_has_resolved_cells&kGridFrameHasParticleOwnership)==0u) return false;
+    if ((g_grid_frame.m_has_resolved_cells & (kGridFrameHasParticleOwnership | kGridFrameHasCellRoles)) == 0u) {
+        return false;
+    }
     uint cell=resolvedCellIndex(fine_position);
     if (cell==0xffffffffu) return false;
     uint resolved=g_resolved_cells[cell];
     uint material=unpackCellMaterial(resolved);
     if (material==0u) return false;
     GridVisual visual=g_terrain_visuals[min(material,65535u)];
+    uint best_row=cellIsParticleOwned(cell) ? 0u : 0xffffffffu;
     return terrainOccludesParticle(material,visual.m_material_id,
-        (visual.m_surface_flags&kSurfaceOpticalBlend)!=0u,g_best_row[cell]);
+        (visual.m_surface_flags&kSurfaceOpticalBlend)!=0u,best_row);
 }
 
 // ------------------------------------------------------------------
@@ -2500,6 +2544,8 @@ float4 particleSurfaceComposite(float2 uv,float2 fine,SamplerState.Handle g_samp
     bool liquid=particleMaterialLiquid(visual);
     CH coefficients={};
     if (!liquid&&(g_grid_frame.m_has_resolved_cells&kGridFrameHasParticleSurfaceFineCH)!=0u) {
+        // A particle reconstructs its own field; it is not a terrain receiver,
+        // so the sink-wall rejection does not apply to this unmasked sample.
         coefficients=sampleFineCH(fine);
     }
 
