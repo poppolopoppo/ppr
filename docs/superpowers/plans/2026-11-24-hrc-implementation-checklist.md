@@ -72,12 +72,12 @@ Status at 2026-11-24. Source: `docs/superpowers/plans/2026-11-24-explicit-terrai
 ## P2 — explicit medium, stop and scatter
 
 - [x] Add the per-cell role publication (role buffer + resolve write)
-- [ ] Add the ordered medium truth table
+- [x] Add the ordered medium truth table
 - [x] Migrate presentation readers to the role grid (terrain exclusion, base retirement, background coverage)
-- [ ] Add the per-cell `HrcMediumRecord` (sigma/emission/scatter)
-- [ ] Implement `hrcMedium` from immutable inputs
-- [ ] Add exact-zero termination and the optical-depth clamp
-- [ ] Implement `openFraction` delta-transmission single scatter
+- [x] Add the per-cell `HrcMediumRecord` (sigma/source/scatter/flags)
+- [x] Implement the medium publication from immutable inputs
+- [x] Add exact-zero termination and the optical-depth clamp
+- [x] Implement `openFraction` delta-transmission single scatter
 - [ ] Add per-entry binding manifests and RW/SRV split
 - [ ] Migrate all ownership readers and availability gates
 - [ ] Add the medium/scatter/stop/lifecycle probes and frozen A/B

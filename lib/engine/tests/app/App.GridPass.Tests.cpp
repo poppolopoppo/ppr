@@ -1067,6 +1067,7 @@ namespace pP::tests {
             detail::GridTiles::grid_indirect_compaction_matches_visible_tiles,
             detail::GridTiles::grid_indirect_compaction_clamps_and_handles_empty,
             detail::GridTiles::grid_cpu_and_indirect_lanes_agree_on_plan,
+            detail::GridTiles::grid_staged_visual_accepts_a_translucent_particle_form,
             detail::GridTiles::grid_particle_rejection_preserves_the_retained_stage,
             detail::GridTiles::grid_moving_particles_allow_dense_chunks_and_closed_endpoints,
             detail::GridTiles::grid_particle_conic_quantisation_and_support_bound,

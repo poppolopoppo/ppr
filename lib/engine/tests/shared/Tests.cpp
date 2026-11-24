@@ -75,6 +75,13 @@ namespace pP::tests {
         watchdog_repeat.m_aliases.push_back("watchdog-repeat");
         schema.m_options.push_back(std::move(watchdog_repeat));
 
+        config::OptionDecl watchdog_abort{};
+        watchdog_abort.m_canonical = "test.watchdog_abort";
+        watchdog_abort.m_description =
+            "Abort after N consecutive stall reports with no completion (0 keeps report-only).";
+        watchdog_abort.m_aliases.push_back("watchdog-abort");
+        schema.m_options.push_back(std::move(watchdog_abort));
+
         return schema;
     }
 
@@ -201,6 +208,7 @@ namespace pP::tests {
 
             cli.m_context.m_watchdog_timeout = std::chrono::seconds(settings.m_watchdog_timeout_s);
             cli.m_context.m_watchdog_repeat = std::chrono::seconds(settings.m_watchdog_repeat_s);
+            cli.m_context.m_watchdog_abort_reports = settings.m_watchdog_abort_reports;
 
             return cli;
         }

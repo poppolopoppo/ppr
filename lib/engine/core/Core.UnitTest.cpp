@@ -34,8 +34,8 @@ namespace pP {
     // ------------------------------------------------------------------
 
     struct UnitTest::Watchdog {
-        explicit Watchdog(const TimeSpan timeout, const TimeSpan repeat) noexcept
-            : m_timeout(timeout), m_repeat(repeat) {
+        explicit Watchdog(const TimeSpan timeout, const TimeSpan repeat, const u32 abort_reports) noexcept
+            : m_timeout(timeout), m_repeat(repeat), m_abort_reports(abort_reports) {
             if (m_timeout <= TimeSpan{}) {
                 m_disabled = true;
                 return;
@@ -64,6 +64,7 @@ namespace pP {
 
                 const std::lock_guard scope_lock(m_mutex);
                 m_stack.push_back(Entry{.m_test = std::addressof(unit_test), .m_started = now, .m_last_report = now});
+                m_consecutive_reports = 0u;
                 ++m_gen;
             } catch (...) {
                 // Best-effort diagnostics only: skip this report.
@@ -93,6 +94,7 @@ namespace pP {
                 const std::lock_guard scope_lock(m_mutex);
                 if (not m_stack.empty()) {
                     m_stack.pop_back();
+                    m_consecutive_reports = 0u;
                     ++m_gen;
                 }
             } catch (...) {
@@ -115,7 +117,6 @@ namespace pP {
             hal::setThreadPriority(hal::EPriority::low);
 
             std::unique_lock lock(m_mutex);
-            std::ostringstream path;
 
             while (not st.stop_requested()) {
                 if (m_stack.empty()) {
@@ -130,23 +131,26 @@ namespace pP {
                 const auto elapsed = now - m_stack.back().m_started;
 
                 if (elapsed >= m_timeout and now - m_stack.back().m_last_report >= m_repeat and not m_stack.back().m_recurse) {
-                    try {
-                        path.clear();
-                        path.seekp(0);
+                    // Copy the path while the stack cannot move: the report is
+                    // printed after unlocking, so a view over live entries would
+                    // interleave with the next test's push/pop.
+                    std::string path_text;
 
+                    try {
                         bool first_elem = true;
                         for (const auto &entry: m_stack) {
                             if (not first_elem) {
-                                path << '/';
+                                path_text.push_back('/');
                             } else {
                                 first_elem = false;
                             }
 
                             const char *name = entry.m_test != nullptr ? entry.m_test->m_name : nullptr;
-                            path << (name != nullptr ? std::string_view(name) : std::string_view("<unknown>"));
+                            path_text.append(name != nullptr ? std::string_view(name) : std::string_view("<unknown>"));
                         }
 
                         m_stack.back().m_last_report = now;
+                        ++m_consecutive_reports;
                     } catch (...) {
                         // Best-effort diagnostics only (includes bad_alloc here).
                         lock.unlock();
@@ -155,14 +159,30 @@ namespace pP {
                         continue;
                     }
 
+                    const bool abort_run = m_abort_reports > 0u and m_consecutive_reports >= m_abort_reports;
+
                     lock.unlock();
                     try {
-                        std::println(
-                            std::cerr, " ⏳ test stalled: {} elapsed={} (timeout={})", path.view(), elapsed,
-                            m_timeout);
+                        if (abort_run) {
+                            std::println(
+                                std::cerr,
+                                " ⏳ test stalled: {} elapsed={} (timeout={}); no completion after {} reports — aborting",
+                                path_text, elapsed, m_timeout, m_consecutive_reports);
+                        } else {
+                            std::println(
+                                std::cerr, " ⏳ test stalled: {} elapsed={} (timeout={})", path_text, elapsed,
+                                m_timeout);
+                        }
                         std::cerr.flush();
                     } catch (...) {
                     }
+
+                    // A deadlock cannot be unwound through the blocked test
+                    // thread; failing the process is the only reliable stop.
+                    if (abort_run) {
+                        std::abort();
+                    }
+
                     lock.lock();
                     continue;
                 }
@@ -179,9 +199,11 @@ namespace pP {
 
         std::vector<Entry> m_stack{};
         u64 m_gen{0u};
+        u64 m_consecutive_reports{0u};
 
         const TimeSpan m_timeout{};
         const TimeSpan m_repeat{};
+        const u32 m_abort_reports{};
 
         bool m_disabled{false};
         std::jthread m_thread{};
@@ -337,7 +359,8 @@ namespace pP {
         : m_context(context), m_test(test), m_root(this) {
 
         if (m_context.m_watchdog_repeat > TimeSpan{} and m_context.m_watchdog_timeout > TimeSpan{}) {
-            m_watchdog = std::make_unique<Watchdog>(m_context.m_watchdog_timeout, m_context.m_watchdog_repeat);
+            m_watchdog = std::make_unique<Watchdog>(
+                m_context.m_watchdog_timeout, m_context.m_watchdog_repeat, m_context.m_watchdog_abort_reports);
         }
     }
 

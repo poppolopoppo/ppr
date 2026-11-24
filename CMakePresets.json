@@ -445,7 +445,7 @@
       "name": "msvc-dev",
       "inherits": "windows-test",
       "displayName": "MSVC Developer Tests",
-      "description": "Routine suite; excludes the opt-in GPU validation entries.",
+      "description": "Routine suite; runs the repeated-use gate; excludes debug-layer validation twins, long-horizon pressure entries and opt-in diagnostics.",
       "configurePreset": "msvc-dev",
       "output": {
         "outputOnFailure": true
@@ -456,7 +456,7 @@
       },
       "filter": {
         "exclude": {
-          "label": "gpu_validation"
+          "label": "gpu_validation|matter_long|diagnostic"
         }
       }
     },
@@ -493,7 +493,7 @@
       },
       "filter": {
         "exclude": {
-          "label": "gpu_validation"
+          "label": "gpu_validation|matter_long|diagnostic"
         }
       }
     },
@@ -501,7 +501,7 @@
       "name": "clang-dev",
       "inherits": "unix-like-test",
       "displayName": "Clang Developer Tests",
-      "description": "Routine suite; excludes the opt-in GPU validation entries.",
+      "description": "Routine suite; runs the repeated-use gate; excludes debug-layer validation twins, long-horizon pressure entries and opt-in diagnostics.",
       "configurePreset": "clang-dev",
       "output": {
         "outputOnFailure": true
@@ -512,7 +512,7 @@
       },
       "filter": {
         "exclude": {
-          "label": "gpu_validation"
+          "label": "gpu_validation|matter_long|diagnostic"
         }
       }
     },
@@ -531,6 +531,42 @@
       "filter": {
         "include": {
           "label": "gpu_validation"
+        }
+      }
+    },
+    {
+      "name": "msvc-long",
+      "inherits": "windows-test",
+      "displayName": "MSVC Long-Horizon Gates",
+      "description": "Long-horizon matter pressure, onset, convergence and recovery gates; run at phase end.",
+      "configurePreset": "msvc-dev",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "include": {
+          "label": "matter_long"
+        }
+      }
+    },
+    {
+      "name": "clang-dev-long",
+      "inherits": "unix-like-test",
+      "displayName": "Clang Long-Horizon Gates",
+      "description": "Long-horizon matter pressure, onset, convergence and recovery gates; run at phase end.",
+      "configurePreset": "clang-dev",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "include": {
+          "label": "matter_long"
         }
       }
     }

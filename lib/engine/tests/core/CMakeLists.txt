@@ -68,8 +68,15 @@ if (MSVC AND PPR_ENABLE_SANITIZER_ADDRESS)
     target_link_options(engine.tests.core PRIVATE "/alternatename:?__tlregdtor@@YAHXZ=__tlregdtor")
 endif ()
 
+# The core suite normally completes in 5-6 s. Its leaves are the only place the
+# channel, scheduler, context, allocator and I/O contracts run, so a deadlocked
+# leaf must fail fast and name itself instead of consuming the 300 s CTest
+# timeout and silently skipping every remaining leaf. Two consecutive 30 s
+# reports with no completion abort the process; the CTest timeout stays as the
+# backstop. Other entries keep the report-only default.
 ppr_add_test_entry(TARGET engine.tests.core
     LOOPS
+    ARGS --watchdog-abort 2
     TIMEOUT 300
     LABELS unit engine core
 )

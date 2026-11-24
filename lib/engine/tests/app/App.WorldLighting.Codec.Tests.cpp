@@ -1025,8 +1025,8 @@ namespace pP::tests::detail::WorldLightingCodec {
 
     template<std::size_t count>
     [[nodiscard]] std::array<HrcWords, count> hrcGateProbe(
-        UnitTest::IRun &run, const char *const entry, const char *const asset = "world_lighting_hrc_gate",
-        const u32 invalid = kNoNumericIndex, const u32 range = kNoNumericIndex) {
+        UnitTest::IRun &run, const char *const entry, const char *const asset, const u32 invalid = kNoNumericIndex,
+        const u32 range = kNoNumericIndex) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
@@ -1064,99 +1064,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         return result;
     }
 
-    PPR_UNIT_TEST (gpu_interval_words_and_stride) {
-        const auto actual = hrcGateProbe<6u>(_, "fixedWords");
-        constexpr std::array<HrcWords, 6u> expected{{
-            {0x3c02'3c00u, 0x0000'0002u, 0x0001'3c00u},
-            {0x4000'7bffu, 0x3800'0000u, 0x0000'0002u},
-            {0x0000'0000u, 0x3c00'0000u, 0x3c00'3c00u},
-            {0x3c02'3c00u, 0x0000'0002u, 0x0001'3c00u},
-            {0x4000'7bffu, 0x3800'0000u, 0x0000'0002u},
-            {0x0000'0000u, 0x3c00'0000u, 0x3c00'3c00u},
-        }};
-
-        PPR_TEST_ASSERT(actual == expected);
-    };
-
-    PPR_UNIT_TEST (gpu_weak_colored_slab_meets_whole_path_gate) {
-        // Level 1 is directly traced over four cells. Each higher level
-        // composes two adjacent equal segments for an aligned, homogeneous ray.
-        constexpr std::array sigma{0.00005f, 0.00010f, 0.00020f};
-        constexpr std::array source{1.0f, 0.75f, 0.5f};
-        constexpr double radiance_scale = 1.0;
-        constexpr double tolerance_t = 0.01;
-        constexpr double tolerance_l = 0.01 * radiance_scale;
-        const auto stages = hrcGateProbe<9u>(_, "weakSlab");
-
-        const auto channelValue = [](const HrcWords &words, const u32 index) {
-            return static_cast<u16>(words[index / 2u] >> (16u * (index % 2u)));
-        };
-        const auto quantize = [](const float value) {
-            const auto record = packInterval(makeInterval(value, 0.0f, 0.0f, 0.0f));
-            PPR_TEST_ASSERT(record.has_value());
-            return static_cast<int>(intervalHalf(*record, 0u, false));
-        };
-
-        bool stages_pass = true;
-        for (u32 level = 0u; level < stages.size(); ++level) {
-            const u32 length = 2u << level;
-            for (u32 channel = 0u; channel < sigma.size(); ++channel) {
-                float expected_t = 1.0f;
-                float expected_l = 0.0f;
-                if (level < 2u) {
-                    const float cell_t = std::exp(-sigma[channel]);
-                    const float cell_l = source[channel] * -std::expm1(-sigma[channel]);
-                    for (u32 cell = 0u; cell < length; ++cell) {
-                        expected_l += expected_t * cell_l;
-                        expected_t *= cell_t;
-                    }
-                } else {
-                    const auto &parent = stages[level - 1u];
-                    const float t = halfValue(channelValue(parent, channel + 3u));
-                    const float l = halfValue(channelValue(parent, channel));
-                    expected_l = l + t * l;
-                    expected_t = t * t;
-                }
-
-                const int measured_l = channelValue(stages[level], channel);
-                const int measured_t = channelValue(stages[level], channel + 3u);
-                const int oracle_l = quantize(expected_l);
-                const int oracle_t = quantize(expected_t);
-                if (std::abs(measured_l - oracle_l) > 1 or std::abs(measured_t - oracle_t) > 1) {
-                    _.log(
-                        std::format(
-                            "HRC_STAGE_MISMATCH level={} channel={} L={:04x}/{:04x} T={:04x}/{:04x}", level, channel,
-                            measured_l, oracle_l, measured_t, oracle_t));
-                    stages_pass = false;
-                }
-            }
-        }
-
-        constexpr u32 final_length = 512u;
-        bool passes = true;
-        for (u32 channel = 0u; channel < sigma.size(); ++channel) {
-            const double analytic_t = std::exp(-static_cast<double>(sigma[channel]) * final_length);
-            const double analytic_l = static_cast<double>(source[channel]) * (1.0 - analytic_t);
-            const double measured_t = static_cast<double>(halfValue(channelValue(stages.back(), channel + 3u)));
-            const double measured_l = static_cast<double>(halfValue(channelValue(stages.back(), channel)));
-            const double error_t = std::abs(measured_t - analytic_t);
-            const double error_l = std::abs(measured_l - analytic_l);
-
-            _.log(
-                std::format(
-                    "HRC_WEAK_SLAB channel={} length={} T={} analytic_T={} error_T={} L={} analytic_L={} error_L={}",
-                    channel, final_length, measured_t, analytic_t, error_t, measured_l, analytic_l, error_l));
-            passes = (error_t <= tolerance_t and error_l <= tolerance_l) and passes;
-        }
-
-        PPR_TEST_ASSERT(stages_pass and passes);
-    };
-
     // ------------------------------------------------------------------
-    // HRC half-opacity representation qualification
+    // HRC path reference oracles
     // ------------------------------------------------------------------
-
-    constexpr char kHrcOpacityGate[] = "world_lighting_hrc_opacity_gate";
 
     [[nodiscard]] u16 hrcComponent(const HrcWords &words, const u32 index) {
         return static_cast<u16>(words[index / 2u] >> (16u * (index % 2u)));
@@ -1167,22 +1077,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(record.has_value());
         return intervalHalf(*record, 0u, false);
     }
-
-    PPR_UNIT_TEST (gpu_opacity_words_and_stride) {
-        const auto actual = hrcGateProbe<8u>(_, "opacityWords", kHrcOpacityGate);
-        constexpr std::array<HrcWords, 8u> expected{{
-            {0x3c02'3c00u, 0x0000'0002u, 0x0001'3c00u},
-            {0x4000'7bffu, 0x3800'0000u, 0x0000'0002u},
-            {0u, 0u, 0u},
-            {0u, 0x3c00'0000u, 0x3bff'3c00u},
-            {0x3c02'3c00u, 0x0000'0002u, 0x0001'3c00u},
-            {0x4000'7bffu, 0x3800'0000u, 0x0000'0002u},
-            {0u, 0u, 0u},
-            {0u, 0x3c00'0000u, 0x3bff'3c00u},
-        }};
-
-        PPR_TEST_ASSERT(actual == expected);
-    };
 
     struct HrcReferenceRay {
         double m_l;
@@ -1197,100 +1091,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         const double depth = sigma * static_cast<double>(distance);
         return {source * -std::expm1(-depth), std::exp(-depth)};
     }
-
-    PPR_UNIT_TEST (gpu_opacity_paths_meet_stage_and_analytic_gates) {
-        constexpr std::array<float, 3u> weak_sigma{0.00005f, 0.00010f, 0.00020f};
-        constexpr std::array<float, 3u> weak_source{1.0f, 0.75f, 0.5f};
-        constexpr std::array<float, 3u> strong_sigma{0.003f, 0.006f, 0.012f};
-        constexpr std::array<float, 3u> strong_source{0.25f, 0.5f, 1.0f};
-        constexpr std::array<double, 3u> front_t{0x1p-13, 0x1.8p-13, 0x1p-12};
-        constexpr std::array<double, 3u> bright_l{256.0, 128.0, 64.0};
-        constexpr double tolerance = 0.01;
-        const auto stages = hrcGateProbe<23u>(_, "opacityPaths", kHrcOpacityGate);
-
-        bool stage_ok = true;
-        bool analytic_ok = true;
-        for (u32 channel = 0u; channel < weak_sigma.size(); ++channel) {
-            const auto read = [&](const u32 index) -> HrcReferenceRay {
-                const auto &words = stages[index];
-                return {
-                    static_cast<double>(halfValue(hrcComponent(words, channel))),
-                    1.0 - static_cast<double>(halfValue(hrcComponent(words, channel + 3u))),
-                };
-            };
-            const auto check_stage = [&](const u32 index, const HrcReferenceRay expected) {
-                const int stored_l = hrcComponent(stages[index], channel);
-                const int stored_o = hrcComponent(stages[index], channel + 3u);
-                const int oracle_l = hrcOracleHalf(expected.m_l);
-                const int oracle_o = hrcOracleHalf(1.0 - expected.m_t);
-                if (std::abs(stored_l - oracle_l) > 1 or std::abs(stored_o - oracle_o) > 1) {
-                    _.log(
-                        std::format(
-                            "HRC_OPACITY_STAGE_MISMATCH index={} channel={} L={:04x}/{:04x} O={:04x}/{:04x}", index,
-                            channel, stored_l, oracle_l, stored_o, oracle_o));
-                    stage_ok = false;
-                }
-            };
-            const auto check_path = [&](const char *const label, const u32 index, const HrcReferenceRay expected) {
-                const auto actual = read(index);
-                const double error_t = std::abs(actual.m_t - expected.m_t);
-                const double error_l = std::abs(actual.m_l - expected.m_l);
-                _.log(
-                    std::format(
-                        "HRC_OPACITY_PATH {} channel={} T={} analytic_T={} error_T={} L={} analytic_L={} error_L={}",
-                        label, channel, actual.m_t, expected.m_t, error_t, actual.m_l, expected.m_l, error_l));
-                analytic_ok = (error_t <= tolerance and error_l <= tolerance) and analytic_ok;
-            };
-
-            const auto weak = [&](const u32 length) {
-                return hrcReferenceSlab(
-                    static_cast<double>(weak_sigma[channel]), static_cast<double>(weak_source[channel]), length);
-            };
-            const auto strong = [&](const u32 length) {
-                return hrcReferenceSlab(
-                    static_cast<double>(strong_sigma[channel]), static_cast<double>(strong_source[channel]), length);
-            };
-
-            for (u32 level = 0u; level < 9u; ++level) {
-                check_stage(
-                    level, level < 2u ? weak(2u << level) : hrcReferenceOver(read(level - 1u), read(level - 1u)));
-                const auto decoded = read(level);
-                _.log(
-                    std::format(
-                        "HRC_OPACITY_WEAK_STAGE level={} channel={} Lbits={:04x} Obits={:04x} T={} L={}", level,
-                        channel, hrcComponent(stages[level], channel), hrcComponent(stages[level], channel + 3u),
-                        decoded.m_t, decoded.m_l));
-            }
-
-            for (u32 level = 0u; level < 8u; ++level) {
-                const u32 index = 9u + level;
-                check_stage(
-                    index, level < 2u ? strong(2u << level) : hrcReferenceOver(read(index - 1u), read(index - 1u)));
-            }
-
-            check_stage(17u, hrcReferenceOver(read(7u), read(16u)));
-            check_stage(18u, hrcReferenceOver(read(16u), read(7u)));
-            const auto first = read(17u);
-            const auto second = read(18u);
-            check_stage(19u, {0.25 * first.m_l + 0.75 * second.m_l, 0.25 * first.m_t + 0.75 * second.m_t});
-
-            const HrcReferenceRay front{0.0, front_t[channel]};
-            const HrcReferenceRay bright{bright_l[channel], 1.0};
-            check_stage(20u, front);
-            check_stage(21u, bright);
-            check_stage(22u, hrcReferenceOver(read(20u), read(21u)));
-
-            const auto layered = hrcReferenceOver(weak(256u), strong(256u));
-            const auto reversed = hrcReferenceOver(strong(256u), weak(256u));
-            check_path("weak", 8u, weak(512u));
-            check_path("layered", 17u, layered);
-            check_path(
-                "weighted", 19u, {0.25 * layered.m_l + 0.75 * reversed.m_l, 0.25 * layered.m_t + 0.75 * reversed.m_t});
-            check_path("bright", 22u, hrcReferenceOver(front, bright));
-        }
-
-        PPR_TEST_ASSERT(stage_ok and analytic_ok);
-    };
 
     // ------------------------------------------------------------------
     // HRC tagged endpoint qualification
@@ -2395,26 +2195,6 @@ namespace pP::tests {
             tagged / gather, tagged_half / tagged, tagged_trusted / tagged, tagged_simple / tagged);
         PPR_TEST_ASSERT(stream > 0.0 and gather > 0.0 and tagged > 0.0);
     };
-
-    const UnitTest &world_lighting_hrc_gateTests() noexcept {
-        static const UnitTest group = UnitTest::Named("world_lighting_hrc_gate") / [](UnitTest::IRun &run) {
-            run.recurse({
-                detail::WorldLightingCodec::gpu_interval_words_and_stride,
-                detail::WorldLightingCodec::gpu_weak_colored_slab_meets_whole_path_gate,
-            });
-        };
-        return group;
-    }
-
-    const UnitTest &world_lighting_hrc_opacity_gateTests() noexcept {
-        static const UnitTest group = UnitTest::Named("world_lighting_hrc_opacity_gate") / [](UnitTest::IRun &run) {
-            run.recurse({
-                detail::WorldLightingCodec::gpu_opacity_words_and_stride,
-                detail::WorldLightingCodec::gpu_opacity_paths_meet_stage_and_analytic_gates,
-            });
-        };
-        return group;
-    }
 
     const UnitTest &world_lighting_hrc_tagged_gateTests() noexcept {
         static const UnitTest group = UnitTest::Named("world_lighting_hrc_tagged_gate") / [](UnitTest::IRun &run) {

@@ -140,7 +140,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 set(ppr_matter_resident_filter "app/matter_gpu/resident_status_and_frozen_snapshot_preserve_full_state_without_feedback,app/matter_gpu/publication_validation_checks_every_scalar_and_matches_upload_admission,app/matter_gpu/resident_append_copies_the_current_prefix_and_uploads_only_new_rows,app/matter_runtime_gpu/resident_completion_keeps_metadata_and_freezes_exact_demand_snapshot,app/matter_gpu/terrain_position_rejection_is_recoverable_and_other_verdicts_stay_fatal")
@@ -196,7 +196,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -204,7 +204,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "app/matter_gpu/dense_water_magma_snow_resident_ticks_remain_finite"
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app gpu_validation matter_long
+    LABELS unit engine app gpu_device matter_long
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -212,7 +212,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "app/matter_gpu/sustained_snow_load_converges_without_inventory_loss"
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app gpu_validation matter_long
+    LABELS unit engine app gpu_device matter_long
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -220,7 +220,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "app/matter_gpu/elastic_one_percent_shear_release_diagnostic"
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app gpu_validation matter_long
+    LABELS unit engine app gpu_device matter_long diagnostic
 )
 
 # Report-only outcomes use the same PPR_PBMPM_COST_DIAGNOSTIC opt-in as
@@ -230,7 +230,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "app/matter_gpu/calibrated_loaded_clay_and_snow_diagnostic"
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app gpu_validation
+    LABELS unit engine app gpu_device diagnostic
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -239,7 +239,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -248,7 +248,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -257,7 +257,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -266,7 +266,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 # B1's three table leaves each belong to this one exact-path shard.
@@ -276,7 +276,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -285,7 +285,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -294,7 +294,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 # Iteration-count operating-point evidence (A4): one fixed scene measured at
@@ -309,7 +309,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "${ppr_matter_cost_filter}"
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation
+    LABELS unit engine app gpu_device diagnostic
 )
 
 # Iteration-count correctness evidence (A4): rest drift, compression decay,
@@ -323,7 +323,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "${ppr_matter_correctness_filter}"
     RESOURCE_LOCK gpu
     TIMEOUT 120
-    LABELS unit engine app gpu_validation
+    LABELS unit engine app gpu_device diagnostic
 )
 
 # Absolute-FP32 / fixed-point precision characterization (A2): one liquid row per
@@ -351,7 +351,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "${ppr_matter_precision_filter}"
     RESOURCE_LOCK gpu
     TIMEOUT 120
-    LABELS unit engine app gpu_validation
+    LABELS unit engine app gpu_device diagnostic
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -360,7 +360,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 unset(ppr_matter_terrain_filter)
@@ -402,7 +402,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 180
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -411,7 +411,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 180
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 unset(ppr_matter_runtime_filter)
@@ -423,7 +423,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 180
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 
@@ -457,13 +457,20 @@ ppr_add_test_entry(TARGET engine.tests.app
 # terminal 10.4s + focus 10.8s + busy 9.6s + precedence 3.0s + removal
 # 3.1s + sim 2.3s + child no-op); highest budget. The gpu lock keeps its
 # GPU-backed phases from contending with other device users.
+#
+# The three death-subprocess parents arm a child app and require its exact
+# fatal exit code. Under four concurrent ASan processes plus the eight-thread
+# worldgen preview the spawn can fail before the armed path runs, which is a
+# harness-environment flake, not a gate failure; the entry therefore runs
+# alone. The same isolation already applies to services_window.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME death_lifecycle
     FILTER "app/run_gate/unknown_completion_fail_stops_process,app/run_gate/unknown_completion_diag_fail_still_fail_stops,app/run_gate/unknown_completion_message_throw_still_fail_stops,app/run_gate/saturated_run_preserves_time_and_input,app/run_gate/terminal_probe_runs_zero_client_work,app/run_gate/busy_collection_failure_latches_first,app/run_gate/focus_loss_gain_ordered_across_busy,app/run_gate/first_error_precedence_clock_over_terminal,app/run_gate/removal_confirmed_preserves_first_error,app/run_gate/sim_catch_up_preserves_skipped_time,app/run_gate/unknown_completion_child_fatal,app/run_gate/monitor_change_and_revert_report_operational_errors"
     LOOPS
+    RUN_SERIAL
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # slow_gates ~68s loop-1 dev (two_runs 20.7s + healthy 10.0s + diag_fail
@@ -475,7 +482,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # Timing-sensitive display/window and lane tests claim both the device and the
@@ -486,7 +493,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu window
     TIMEOUT 900
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # GPU functional groups create device resources; the gpu lock serializes them
@@ -497,7 +504,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # CPU functional groups: sim_packet 16.9s + sub-second groups ~0.5s live
@@ -529,7 +536,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # shader 3.3s + renderer reinit/off-thread + imgui_live shutdown/reinit are
@@ -540,7 +547,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # window_input 4.2s + imgui_routing 3.1s + player_service 1.3s live loop-1;
@@ -557,7 +564,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     RUN_SERIAL
     RESOURCE_LOCK gpu window
     TIMEOUT 300
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # render_lane 0.4s + the 11 flat app/* leaves ~5.9s live loop-1; CPU-only, so
@@ -598,7 +605,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # Always-on temporal Hable reconstruction: padded extents, lattice oracle,
@@ -611,7 +618,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -637,7 +644,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 180
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -663,7 +670,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 240
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -690,7 +697,30 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 420
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
+)
+
+# The 250-frame warmup+sample histogram is measurement evidence, not a gate:
+# it asserts only elapsed > 0 and grouped-vs-total consistency. The consistency
+# check keeps a cheap routine leaf (scalar_pilot_timing_consistency); the
+# histogram stays available on demand here.
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME world_lighting_scalar_diagnostic
+    FILTER "app/world_lighting_scalar_diagnostic/scalar_pilot_full_size_timing_probe"
+    RESOURCE_LOCK gpu
+    TIMEOUT 300
+    LABELS unit engine app gpu_device diagnostic
+)
+
+# Formerly unregistered scalar leaves: current-path source, terminal and
+# intrinsic-source contracts that no routine entry selected. Opt-in evidence,
+# outside the repeated-use gate.
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME world_lighting_scalar_extra
+    FILTER "app/world_lighting_scalar_extra/source_buffer_contracts_are_validated_before_encoding,app/world_lighting_scalar_extra/source_and_transport_numeric_status_are_reported_and_settled,app/world_lighting_scalar_extra/source_reports_emission_without_cold_start_feedback,app/world_lighting_scalar_extra/source_hot_opaque_cell_reports_thermal_emission,app/world_lighting_scalar_extra/intrinsic_source_is_independent_of_the_accepted_field"
+    RESOURCE_LOCK gpu
+    TIMEOUT 300
+    LABELS unit engine app gpu_device diagnostic
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -715,7 +745,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 420
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -747,7 +777,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu window
     TIMEOUT 900
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -783,7 +813,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 420
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -799,17 +829,8 @@ set_tests_properties(engine.tests.app.world_lighting_codec_gpu_validation PROPER
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
 
-# The raw-half-T weak slab and direct-opacity paths are rejected codecs: their
-# rounding cannot meet the production tolerance. Keep them as expected-failure
-# controls, not as the acceptance gate. The production tagged codec above is
-# the must-pass signal-preservation gate.
-ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_hrc_negative_gates
-    FILTER "app/world_lighting_hrc_gate/,app/world_lighting_hrc_opacity_gate/"
-    LOOPS
-    RESOURCE_LOCK gpu
-    TIMEOUT 300
-    LABELS unit engine app
-)
-
-set_tests_properties(engine.tests.app.world_lighting_hrc_negative_gates PROPERTIES WILL_FAIL TRUE)
+# The raw-half-T weak slab and direct-opacity codecs cannot meet the production
+# tolerance; their expected-failure control entries were removed because
+# WILL_FAIL inverts any nonzero exit, including a crash, so a segfault in a
+# rejected-codec experiment was recorded as a pass. The production tagged codec
+# stays in `world_lighting_codec` and is the must-pass signal-preservation gate.

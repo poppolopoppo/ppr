@@ -344,7 +344,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         LOOPS
         RESOURCE_LOCK gpu
         TIMEOUT 180
-        LABELS unit game gpu_validation matter_fast
+        LABELS unit game gpu_device matter_fast
     )
     ppr_add_test_entry(TARGET game.tests
         NAME service_door_gpu
@@ -352,7 +352,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         LOOPS
         RESOURCE_LOCK gpu
         TIMEOUT 180
-        LABELS unit game gpu_validation matter_fast
+        LABELS unit game gpu_device matter_fast
     )
     ppr_add_test_entry(TARGET game.tests
         NAME element_calibration_gpu
@@ -363,7 +363,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         # liquid-comparison workload is evidence, not a per-change gate, so it
         # stays out of matter_fast and keeps a wide ceiling.
         TIMEOUT 400
-        LABELS unit game gpu_validation matter_long
+        LABELS unit game gpu_device matter_long
     )
     ppr_add_test_entry(TARGET game.tests
         NAME matter_edit_gpu
@@ -371,7 +371,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         LOOPS
         RESOURCE_LOCK gpu
         TIMEOUT 180
-        LABELS unit game gpu_validation matter_fast
+        LABELS unit game gpu_device matter_fast
     )
     ppr_add_test_entry(TARGET game.tests
         NAME matter_coverage_gpu
@@ -379,7 +379,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         LOOPS
         RESOURCE_LOCK gpu
         TIMEOUT 180
-        LABELS unit game gpu_validation matter_fast
+        LABELS unit game gpu_device matter_fast
     )
     ppr_add_test_entry(TARGET game.tests
         NAME matter_restore_gpu
@@ -387,7 +387,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         LOOPS
         RESOURCE_LOCK gpu
         TIMEOUT 180
-        LABELS unit game gpu_validation matter_fast
+        LABELS unit game gpu_device matter_fast
     )
     ppr_add_test_entry(TARGET game.tests
         NAME matter_schedule_restore_gpu
@@ -395,7 +395,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         LOOPS
         TIMEOUT 180
         RESOURCE_LOCK gpu
-        LABELS unit game gpu_validation matter_fast
+        LABELS unit game gpu_device matter_fast
     )
 
     ppr_add_test_entry(TARGET game.tests
@@ -404,7 +404,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         LOOPS
         RESOURCE_LOCK gpu
         TIMEOUT 180
-        LABELS unit game gpu_validation matter_fast
+        LABELS unit game gpu_device matter_fast
     )
 
     # Task 5 publication liveness: the device-free contract leaves, and the dug
@@ -424,7 +424,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         LOOPS
         RESOURCE_LOCK gpu
         TIMEOUT 450
-        LABELS unit game gpu_validation matter_fast
+        LABELS unit game gpu_device matter_fast
     )
 
     ppr_add_test_entry(TARGET game.tests
@@ -433,7 +433,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         LOOPS
         RESOURCE_LOCK gpu
         TIMEOUT 180
-        LABELS unit game gpu_validation matter_fast
+        LABELS unit game gpu_device matter_fast
     )
 
     # Separate process budgets cover developer sanitizer startup for each
@@ -447,7 +447,7 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         # ceiling timed out without any assertion failure. The 2750 s ceiling
         # keeps a 20% margin; assertions are unchanged.
         TIMEOUT 2750
-        LABELS unit game gpu_validation matter_long
+        LABELS unit game gpu_device matter_long
     )
     ppr_add_test_entry(TARGET game.tests
         NAME matter_pressure_onset_gpu
@@ -458,17 +458,19 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         # 300 s ceiling; the 370 s ceiling keeps a 21% margin and assertions
         # are unchanged.
         TIMEOUT 370
-        LABELS unit game gpu_validation matter_long
+        LABELS unit game gpu_device matter_long
     )
 
     # Heavy worldgen preview leaves: exact-visible-draft sample replay/export
-    # and whole-world crop formation checks. PROCESSORS 4 reserves four CTest
-    # scheduling slots for this entry.
+    # and whole-world crop formation checks. The crop leaf parallelizes inside
+    # the process (ParallelScheduler, up to eight workers); the entry itself
+    # claims one CTest slot so its ~233 s hides behind the serialized device
+    # chain instead of excluding every other entry for its whole duration.
     ppr_add_test_entry(TARGET game.tests
         NAME worldgen_preview
         FILTER "game/worldgen_preview/bounded_samples_replay_and_export_the_exact_visible_draft,game/worldgen_preview/whole_world_crops_preserve_production_formations_seams_and_matter"
         LOOPS
-        PROCESSORS 4
+        PROCESSORS 1
         TIMEOUT 600
         LABELS unit game worldgen
     )
