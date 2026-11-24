@@ -130,7 +130,7 @@ namespace pP {
         constexpr u32 kHrcIntervalStride = 12u;
         constexpr u32 kHrcRadianceStride = 8u;
         constexpr u32 kHrcScalarStride = 12u;
-        constexpr u32 kHrcMediumStride = 12u;
+        constexpr u32 kHrcMediumStride = 16u;
         constexpr u64 kHrcMediumBytes = static_cast<u64>(WorldLightingPass::kCellCount) * kHrcMediumStride;
 
         [[nodiscard]] constexpr u32 hrcLevelRecords(const u32 level, const bool intervals) noexcept {

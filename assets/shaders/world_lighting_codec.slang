@@ -346,6 +346,7 @@ TerrainVisual particleTerrainVisual(TerrainVisual visual) {
 struct HrcMediumRecord {
     uint sigma;
     uint source;
+    uint scatter;
     uint flags;
 };
 
