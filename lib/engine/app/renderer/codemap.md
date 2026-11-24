@@ -140,13 +140,11 @@ particle admission.
 
 `engine.app:renderer.world_lighting` is the current record-codec partition, with no
 device/pass ownership (not the removed optical oracle). `App.Renderer.WorldLighting.cppm/.cpp`
-owns checked codecs, cascade geometry and thermal-table shapes; shader mirrors live in
-`world_lighting_codec.slang` and `thermal_emission.slang`. Published strides are 8 bytes
-for `PackedInterval`/`SourceMaterial` and 32 for `PackedCH`. Storage is five 1,048,576-record
-cascades (40 MiB), a 4 MiB RGB9E5 source cache and a 512-square fine-CH field (8 MiB).
-Cascade penumbra widths span 1.024..262.144 cells. The shaders own the four-frame schedule,
-atlas addressing and terminal sky; `lastTraceFrame` supplies retained-direction identity
-to fine reconstruction. See the [shader map](../../../../assets/shaders/codemap.md).
+owns checked codecs and thermal-table shapes; shader mirrors live in
+`world_lighting_codec.slang` and `thermal_emission.slang`. `SourceMaterial` is 8
+bytes and `PackedCH` is 32 bytes. The pass keeps two 512-square fine-CH fields
+(8 MiB each) and a 4 MiB RGB9E5 intrinsic source cache.
+See the [shader map](../../../../assets/shaders/codemap.md).
 
 `engine.app:renderer.world_lighting_pass` is the per-world lighting owner
 (`WorldLightingPass`, `WorldLightingFrame`, `WorldLightingInputs`). One instance
@@ -160,8 +158,8 @@ resolved-cell/winner/fill grids. The four barrier-separated entries of
 `reduceKeys` atomic-mins the class/distance key
 of every enabled moving solid/liquid particle, `reduceRows` atomic-mins the
 metadata-row rank of exact-key candidates, and `resolveCells` overwrites every
-cell with terrain, the selected particle's `packCell` material/temperature word,
-or zero. Gas and terrain-occupied cells never nominate; the class bit places
+cell and its role with terrain, the selected particle's `packCell`
+material/temperature word, or zero. Gas and terrain-occupied cells never nominate; the class bit places
 transport surfaces ahead of receive-only transparency; the shared coordinate/key
 helper gives both reductions bit-identical binary32 squared distances, and the
 strictly increasing metadata order resolves exact ties by stable ID. Native cell
@@ -169,56 +167,23 @@ coordinates come from committed hot64 positions minus the published origin; the
 exact closed maximum endpoint belongs to cell 1023 and nonfinite/outside
 positions are rejected (never clamped).
 
-`App.Renderer.WorldLightingPass.Transport.cpp` rebuilds full-domain visibility and
-the R8Uint jump map from resolved cells and the admitted palette. Per-attempt-slot
-allocations are reused; resolved-write -> visibility-read -> jump-write -> trace-read
-ordering requires no host wait, per-frame allocation or global reduction. Dispatch
-geometry and mask layout live in `world_lighting_visibility.slang`.
-`world_lighting_trace.slang` owns slab-clipped finite-segment traversal, aligned-block
-jumps and cached-source reads. Nonfinite face parameters or non-progress report numeric
-failure, never a clear interval; rebuilding entered cells from the original ray keeps
-the next face ahead at corner/block crossings.
+`App.Renderer.WorldLightingPass.Transport.cpp::encodeScalar_` is the only
+transport path. It first publishes the 16-byte per-cell medium and the
+intrinsic source cache using the projected cells, authored optics, fill, thermal
+table and prior accepted CH for diffuse feedback. The HRC trace integrates
+native-cell chords at levels 0–1. The encoder orders the upsweep to level 9,
+sky closure, downsweep, sector draws, accumulation and scalar filter.
 
-The same transport owner prepares the cached source before tracing and every fine write.
-`world_lighting_source.slang::prepareSource` stores one RGB9E5 word per native cell:
-physical fill scales authored + thermal emission + diffuse * prior angular mean.
-Terrain and legacy unavailable-fill rows retain full strength; particle fill saturates
-at one. Empty/receive-only/gas cells contribute zero; zero diffuse removes feedback,
-not emission. `priorAngularMean` samples prior fine-CH DC at `(cell+0.5)/2-0.5` with
-`Y0` normalization, excluding fully occupied probe blocks and renormalizing surviving
-weights (none means zero). No extra pi, cosine, normal, roughness or Fresnel factor
-applies. Production uses the pass's zero-initialized in-place fine-CH field; diagnostics
-may supply a checked prior field.
-`updateTerminal` fills L5 over the 512-square quarter-probe domain:
-four terminal sub-sectors per stored direction with `D=16,384` trace
-to the actual forward map exit (slab clip; exterior clear), closing every path
-with the analytic fixed-intensity sky and zero transmittance. A miss returns
-the sky-sector mean, a hit the cached source. `updateCascade` fills L4..L1 with
-a near segment from `c + d*a_l` to each of the four bilinearly gathered
-(clamped) parent probes at `p + d*a_(l+1)` and merges the four retained parent
-sectors `4*phi+j` by `L = Lnear + Tnear*Lfar`, `T = Tnear*Tfar`, averaging and
-weighting once. Levels share one persistent structured uint2 store (stride 8,
-five 8 MiB levels, 40 MiB); unselected intervals and never-initialized probes
-retain zero radiance and zero transmittance (never vacuum). Explicit global
-barriers order source -> L5 -> L4 -> ... -> L1 and the final SRV transition;
-nothing is reallocated per frame and there is no CPU wait or readback.
-
-`encodeFine_` owns the in-place fine-CH update; `world_lighting_fine.slang` and
-`world_lighting_ch.slang` own connector geometry, weighted orthonormal circular fitting
-and the once-applied Lanczos window. L1 indices clamp before deriving any probe identity;
-each direction uses its probe's retained trace frame (current only for uninitialized taps).
-Uninitialized far intervals are `(0,0)`, not vacuum. All nine decoded FP32 RGB coefficients
-blend by `1-exp(-2*delta_seconds)` before one encode; the first field bypasses blending.
-Each invocation reads/writes only its own 32-byte record: no neighbouring CH read,
-history copy or ping-pong field. Barriers order source reads -> fine writes -> scene
-readers across submitted frames. Only accepted submissions commit phase and active time.
-`angularMean(float2)` samples the decoded field in world-cell space with the same
-`Y0=1/sqrt(2*pi)` normalization for visible/gas use. See the shader map for the numerical
-algorithm and its qualification probes.
+The cold attempt solves all four quadrants; later accepted attempts advance
+one quadrant. `hrcBridgeCH` reads the unfiltered draw sectors and writes
+the candidate fine field. The prior CH field starts at zero; acceptance swaps
+the candidate into the read slot and commits the phase and active time.
+Resource transitions and barriers order the stages and subsequent scene readers
+on the submitted encoder without a host wait.
 
 Each numeric stage owns one 32-byte `NumericStatusRecord` in the attempt's
-fixed-record status buffer: four projection stages, source preparation,
-terminal L5, lower cascades and fine reconstruction; words 0/1 are atomic
+fixed-record status buffer: four projection stages and the HRC source/medium,
+trace, sky and draw/reduction/filter categories; words 0/1 are atomic
 minima of the invalid-state and range-error index, words 2..7 stay zero.
 `finalize` copies
 all records to a mapped readback buffer in the same submission; the pass polls settlement
@@ -242,8 +207,7 @@ settle that attempt with `notifySubmitted` or `discardUnsubmitted` first.
 `assets/shaders/world_lighting_inspect.slang` after post-presentation and before
 native UI. `ELightingDiagnostic` selects `off`, `probes` (fine-CH angular mean with
 the two-cell probe lattice), `source` (cached outgoing RGB), or `occupancy`
-(empty black / opaque white / receive-only cyan). The read path does not
-require RC's jump or cascade resources.
+(empty black / opaque white / receive-only cyan).
 Radiance views use the fixed inspection curve `max(RGB,0)/(1+max(RGB,0))`; the
 overlay never changes exposure. The draw decodes the
 attempt's published data read-only and creates its surface-targeted pipeline

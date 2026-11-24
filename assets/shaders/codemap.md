@@ -53,28 +53,20 @@ binding and `thermalRGB(float kelvin)` (log-spaced row interpolation, zero below
 `tests/world_lighting_codec_probe.slang` and `tests/thermal_emission_probe.slang`
 are test-only entry-point wrappers for `app/world_lighting_codec/`.
 
-`world_lighting_source.slang` prepares the cached outgoing-radiance source
-(`prepareSource`, 16x16 threads over the 1024-square domain): one RGB9E5 word
-per native cell from the derived eight-byte material palette, the committed
-thermal table and the prior fine-CH DC field, sampled bilinearly at
-`(cell+0.5)/2-0.5` with clamped edges and scaled by `Y0`. `world_lighting_sky.slang`
-is the include-only analytic terminal sky (SkyColor 0.2/0.5/1, SunColor 20/10/2,
-SunA 5, SunS 64, fixed intensity 5, narrow unwrapped sector integration split
-once at the 2*pi seam, negative hour = black boundary sky).
-`world_lighting_cascade.slang` owns the two cascade entries:
-`updateTerminal` (L5, four terminal sub-sectors per stored direction with
-`D=16,384` traced to the actual map exit and closed by the sky with zero
-transmittance) and `updateCascade` (L4..L1 near segment plus four retained
-parent-sector merges with bilinear spatial weights). The fixed four-frame
-quarter-probe schedule, probe geometry, derived trace directions and interval
-atlas addressing are shared with fine reconstruction through
-`world_lighting_schedule.slang` (include-only).
+`world_lighting_hrc.slang` owns medium/source publication, native-cell segment
+integration at the first two levels, the interval pyramid up/down sweeps, sky
+closure, draw-sector integration and reduction, scalar filtering and the
+fine-CH bridge. The medium is a 16-byte record per native cell (RGB9E5 depth,
+intrinsic source and scatter, plus flags); the bridge projects unfiltered draw
+sectors onto the 512-square fine field. `world_lighting_hrc_interval.slang`
+defines the tagged interval math; `world_lighting_sky.slang` integrates the
+analytic sky over direction sectors (negative hour selects a black boundary).
 
 `world_lighting_inspect.slang` is the retained C-stage inspection overlay
 (vertex `vertexInspect`, fragment `fragmentInspect`). It reconstructs the world
 plane from the captured inverse view-projection and decodes only published data:
 fine-CH angular mean with the two-cell probe lattice, cached source RGB, or
-occupancy classification. It does not require a cascade atlas or jump texture.
+occupancy classification.
 Radiance uses the fixed `max(RGB,0)/(1+max(RGB,0))` inspection mapping;
 categorical colors are literal.
 It writes no state and is drawn after post-presentation and before native UI.
@@ -82,57 +74,24 @@ It writes no state and is drawn after post-presentation and before native UI.
 `world_lighting_projection.slang` is the `WorldLightingPass` categorical
 projection: `clearWinners`, `reduceKeys`, `reduceRows` and `resolveCells` share
 one native-cell coordinate/key helper over the 1024-square domain. It reads the
-committed hot64/metadata rows and the 96-byte visible palette, atomic-mins
+committed hot64/metadata rows and the 112-byte visible palette, atomic-mins
 class/distance keys and stable-ID metadata ranks into two uint32 scratch grids,
 and overwrites every resolved cell with terrain, the selected particle's packed
-material/temperature word, or zero. `numeric_status.slang` defines the bounded
+material/temperature word, or zero, and publishes the cell role. `numeric_status.slang` defines the bounded
 32-byte numeric status record (invalid-state/range-error atomic minima, reserved
 zero words) shared by every numeric-producing entry.
 `tests/world_lighting_projection_bind.slang` is the test-only reader for the
 `bind` resolved-cell/status contract.
 
-`world_lighting_visibility.slang` owns the two full-domain acceleration entries.
-`buildVisibility` (16x16 threads, 32x32 groups) tile-reduces one 32x32 native
-tile per group with 160 bytes of shared storage and writes the three levels of a
-single 21,504-record uint2 buffer; `buildJump` (16x16 threads, 64x64 groups)
-selects the largest aligned empty square per native cell and writes one R8_UINT
-texel. `world_lighting_trace.slang` is the shared include-only segment tracer
-with slab clipping, aligned-block jump advance, resolved classification and the
-cached per-cell source; `traceSegment(start, end)` is the common helper and
-`traceSegmentDetailed` carries the owning invocation and status record.
-A nonfinite face parameter is a reported numeric failure rather than a clear
-interval, and `traceAdvanceAxis` derives the entered cell from the original ray
-faces so a corner or aligned-block-boundary crossing always keeps its next face
-strictly ahead.
-`tests/world_lighting_trace_probe.slang` is the test-only batch probe and
-`tests/world_lighting_cascade_probe.slang` exposes the real cascade schedule
-(phase, selected probe, derived age/actual trace frame, phase fraction and
-direction) for the `app/world_lighting_cascade/` group. The
-`world_lighting_codec.slang` mirror also owns the 112-byte `TerrainVisual`
-classification row and `resolvedCellOccupied`, shared by projection,
-acceleration and tracing, plus the explicit binary16/RGB9E5/interval/CH
-encoders (`packHalf`, `packRGB9E5`, `intervalPackCategory`, `packInterval`,
-`chPackCategory`, `packCH`) that mirror the host codecs for the producer
-stages. `TerrainVisual` carries the optional translucent particle form
-(`particleOpacity`/`particleSigma`); `particleTerrainVisual` substitutes it for
-a particle-owned cell, and `resolvedCellOccupied(..., particleOwned)` keeps that
-cell occupied so the tracer integrates extinction instead of terminating.
+`world_lighting_codec.slang` also owns the 112-byte `TerrainVisual` mirror and
+the explicit binary16/RGB9E5/CH encoders. `TerrainVisual` carries the optional
+translucent particle form (`particleOpacity`/`particleSigma`); projection uses
+`particleTerrainVisual` to classify the particle candidate with that form.
 
-`world_lighting_ch.slang` is the include-only orthonormal circular-harmonic
-basis and weighted sample fit: `chAccumulate` takes an angle and remains the
-test reference, `chAccumulateDirection` takes the already-computed unit
-connector basis and reaches orders 2–4 by a complex-angle recurrence, and both
-share `chFinish`, `angularMean(CH)` and the world-cell `angularMean(float2)`
-helper. The including module declares its fine-CH
-binding before the include (a structured read for visible/gas readers, a
-read/write field for the in-place writer). `world_lighting_fine.slang` owns
-`reconstructFine` (8x8 threads, 512-square): four clamped L1 taps, the 64
-nominal connectors, the near/far merge, exact weighted fitting, the in-place
-`1-exp(-2*dt)` EMA and one encode per record. It reads only its own prior
-record and writes all 32 bytes. `tests/world_lighting_fine_probe.slang`
-exposes the real fit/EMA helpers, the paired theta/direction fit comparison on
-one sample list, the retained L1 schedule identity and `angularMean` for the
-`app/world_lighting_fine/` group.
+`world_lighting_ch.slang` provides the include-only circular-harmonic basis and
+world-cell angular mean for visible/gas readers. `grid_tiles.slang` uses the
+full fine-CH coefficients for terrain shading, rejecting taps across
+light-tight cells for non-sink receivers and keeping particle taps unmasked.
 
 
 ## Design
@@ -319,11 +278,8 @@ bloom and metering cohorts are reused only through accepted-submit fences.
   constants and pure functions only, consumed by `grid_tiles.slang`.
 - `world_lighting_material.slang` - include-only visible CH diffuse/specular filters and material response.
 - `material_brdf_lut.slang` - one-time 64x128 RG16F isotropic VNDF/Smith integration entry and sampling helper.
-- `world_lighting_source.slang` - cached-source preparation over the full native-cell domain.
-- `world_lighting_cascade.slang` - scheduled coarse cascade transport (`updateTerminal`, `updateCascade`).
-- `world_lighting_schedule.slang` - include-only four-frame probe schedule, probe geometry, directions and interval atlas.
+- `world_lighting_hrc.slang` - medium/source, scalar transport and the visible CH bridge.
 - `world_lighting_ch.slang` - include-only CH basis/fit and angular-mean helper.
-- `world_lighting_fine.slang` - in-place fine CH reconstruction and EMA (`reconstructFine`).
 - `world_lighting_sky.slang` - analytic terminal sky sector integration (include-only).
 - `post_process.slang` - resolved-size bloom combine and once-only AgX treatment.
 - `present_scene.slang` - fixed-P nearest enlargement/crop, display-referred CAS and single sRGB decision.

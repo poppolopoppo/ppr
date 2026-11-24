@@ -227,9 +227,7 @@ namespace pP {
             m_resources->m_programs[entry] = std::move(programs[entry]);
         }
 
-        // HRC's scalar programs are prepared by ensureScalarResources_. The
-        // removed RC transport no longer loads source, cascade, fine or
-        // visibility modules.
+        // HRC's scalar programs are prepared by ensureScalarResources_.
         shader::SharedModule inspect_module{};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, shaders.loadModuleFromFile(
@@ -463,8 +461,7 @@ namespace pP {
         }
 
         // The resolved cells are now ordered before the scalar readers inside
-        // the same encoder. HRC is the only transport; there is no cascade,
-        // fine or jump acceleration path to encode.
+        // the same encoder.
         if (auto encoding = encodeScalar_(context, frame); encoding) {
             discardUnsubmitted();
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
@@ -585,10 +582,9 @@ namespace pP {
 
         // Retain the overlay inputs of the accepted attempt: collection clears the
         // slot, but a held publication must keep the inspection overlay decodable
-        // from the last accepted attempt. Both are strong references to existing
-        // world resources, never a new buffer.
+        // from the last accepted attempt. The palette is a retained reference,
+        // not a new buffer.
         m_resources->m_held_slot = m_resources->m_attempt_slot;
-        m_resources->m_held_jump = attempt.m_jump;
         m_resources->m_held_visible_materials = attempt.m_inputs.m_visible_materials;
     }
 
@@ -615,7 +611,7 @@ namespace pP {
 
         if (m_resources->m_held) {
             // A rejected prepare can move the attempt index without replacing
-            // the held acceleration allocation that the draw actually reads.
+            // the last accepted publication that the draw actually reads.
             auto &held = m_resources->m_status[m_resources->m_held_slot];
             held.m_read_submission = std::max(held.m_read_submission, value);
             return;
@@ -1086,22 +1082,6 @@ namespace pP {
         return m_resources ? m_resources->m_scratch[2u].get() : nullptr;
     }
 
-    rhi::IBuffer *WorldLightingPass::accelerationVisibilityForTest() const noexcept {
-        if (not m_resources) {
-            return nullptr;
-        }
-
-        return m_resources->m_status[m_resources->m_attempt_slot].m_visibility.get();
-    }
-
-    rhi::ITexture *WorldLightingPass::accelerationJumpForTest() const noexcept {
-        if (not m_resources) {
-            return nullptr;
-        }
-
-        return m_resources->m_status[m_resources->m_attempt_slot].m_jump.get();
-    }
-
     std::span<u32> WorldLightingPass::pendingStatusWordsForTest() noexcept {
         if (not m_resources) {
             return {};
@@ -1121,10 +1101,6 @@ namespace pP {
 
     bool WorldLightingPass::statusSlotSubmittedForTest(const u32 slot) const noexcept {
         return m_resources and slot < kStatusRingSize and m_resources->m_status[slot].m_submission != kFenceValueNone;
-    }
-
-    rhi::IBuffer *WorldLightingPass::cascadeIntervalsForTest() const noexcept {
-        return m_resources ? m_resources->m_cascades.get() : nullptr;
     }
 
     rhi::IBuffer *WorldLightingPass::sourceCellsForTest() const noexcept {

@@ -28,16 +28,6 @@ namespace pP::tests::detail::WorldLightingCascade {
     inline constexpr u32 kDiffuse = 5u;
     inline constexpr u32 kHot = 6u;
 
-    inline constexpr u32 kTerminal = lighting::kCascadeTerminalLevel;
-    inline constexpr u32 kTerminalDirections = lighting::kCascadeTerminalDirections;
-    inline constexpr u32 kDomainEdge = lighting::kCascadeDomainEdge;
-    inline constexpr u32 kThreads = lighting::kCascadeDispatchThreads;
-
-    static_assert(kTerminal == 5u and kTerminalDirections == 16'384u);
-    static_assert(kDomainEdge == 512u and kThreads == 16u);
-    static_assert(kDomainEdge / kThreads == 32u);
-    static_assert(lighting::kCascadeBufferBytes == 41'943'040u);
-
     constexpr u32 cellIndex(const u32 x, const u32 y) noexcept {
         return y * kEdge + x;
     }
@@ -116,39 +106,6 @@ namespace pP::tests::detail::WorldLightingCascade {
         return buffer;
     }
 
-    [[nodiscard]] rhi::ComPtr<rhi::IBuffer> makeStorageBuffer(
-        rhi::IDevice &device, const u64 bytes, const u32 stride, const void *const initial = nullptr) {
-        rhi::BufferDesc description{};
-        description.size = std::max<u64>(bytes, stride);
-        description.elementSize = stride;
-        description.memoryType = rhi::MemoryType::DeviceLocal;
-        description.usage = static_cast<rhi::BufferUsage>(
-            static_cast<u32>(rhi::BufferUsage::ShaderResource) |
-            static_cast<u32>(rhi::BufferUsage::UnorderedAccess) |
-            static_cast<u32>(rhi::BufferUsage::CopySource));
-        description.defaultState = rhi::ResourceState::UnorderedAccess;
-        rhi::ComPtr<rhi::IBuffer> buffer;
-        PPR_TEST_ASSERT(not make_error_code(device.createBuffer(description, initial, buffer.writeRef())));
-        return buffer;
-    }
-
-    [[nodiscard]] rhi::ComPtr<rhi::ITexture> makeJumpTexture(rhi::IDevice &device, const u32 edge) {
-        const std::vector<u8> initial(static_cast<std::size_t>(edge) * edge, 0u);
-        const rhi::SubresourceData data{initial.data(), static_cast<u64>(edge), static_cast<u64>(edge) * edge};
-        rhi::TextureDesc description{};
-        description.type = rhi::TextureType::Texture2D;
-        description.size = {edge, edge, 1u};
-        description.arrayLength = 1u;
-        description.mipCount = 1u;
-        description.format = rhi::Format::R8Uint;
-        description.usage = static_cast<rhi::TextureUsage>(
-            static_cast<u32>(rhi::TextureUsage::ShaderResource) | static_cast<u32>(rhi::TextureUsage::UnorderedAccess));
-        description.defaultState = rhi::ResourceState::ShaderResource;
-        rhi::ComPtr<rhi::ITexture> texture;
-        PPR_TEST_ASSERT(not make_error_code(device.createTexture(description, &data, texture.writeRef())));
-        return texture;
-    }
-
     [[nodiscard]] rhi::ComPtr<rhi::ICommandEncoder> makeEncoder(Fixture &fixture) {
         rhi::ComPtr<rhi::ICommandEncoder> encoder;
         PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
@@ -204,19 +161,6 @@ namespace pP::tests::detail::WorldLightingCascade {
                     occupy(x, y, material, kelvin);
                 }
             }
-        }
-
-        [[nodiscard]] std::vector<u8> occupancy(const std::array<GridTerrainVisual, kMaterialCount> &palette) const {
-            std::vector<u8> result(kCells, 0u);
-            for (u32 cell = 0u; cell < kCells; ++cell) {
-                const u32 material = m_words[cell] & 0xffffu;
-                const bool receive_only = material != 0u and
-                                          lighting::receiveOnlyCell(
-                                              palette[material].m_surface_flags, palette[material].m_emissive_strength);
-                result[cell] = lighting::resolvedCellOccupied(m_words[cell], receive_only) ? 1u : 0u;
-            }
-
-            return result;
         }
     };
 
@@ -750,7 +694,6 @@ namespace pP::tests::detail::WorldLightingCascade {
         const auto bridge_record = readWords(fixture, pass.fineCHForTest(), u64(256u * 512u + 256u) * 32u, 32u);
         PPR_TEST_ASSERT(bridge_record[0] != 0u);
         PPR_TEST_ASSERT(pass.sourceCellsForTest() != nullptr);
-        PPR_TEST_ASSERT(pass.cascadeIntervalsForTest() == nullptr);
 
         const auto sample_a = readScalar(a.m_field, 512u, 512u);
         for (const float channel: sample_a) {

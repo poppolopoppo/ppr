@@ -340,9 +340,8 @@ TerrainVisual particleTerrainVisual(TerrainVisual visual) {
     return visual;
 }
 
-// Per-cell HRC medium published once per accepted attempt. sigma and source
-// are RGB9E5 packets; flags bit 0 is the opaque-wall bit. The future scatter
-// word is reserved as zero until the precomputed bounce lands.
+// Per-cell HRC medium. Sigma, intrinsic source and scatter are RGB9E5
+// packets; flags bit 0 marks the malformed-optics opaque fallback.
 struct HrcMediumRecord {
     uint sigma;
     uint source;
@@ -355,19 +354,5 @@ static const uint kHrcMediumOpaqueFlag = 1u;
 static const uint kCellRoleEmpty = 0u;
 static const uint kCellRoleTerrain = 1u;
 static const uint kCellRoleParticle = 2u;
-// Occupancy is opaque classification, not brightness or a nonzero material ID:
-// material zero is empty, a non-emissive receive-only (optical blend) surface is
-// transparent, and every other resolved material is opaque regardless of its
-// emission. A particle-owned cell is the exception: it is always occupied matter
-// and its translucent form integrates extinction instead of ending the ray, so
-// the tracer must not turn it into an opaque wall.
-bool resolvedCellOccupied(uint resolved, TerrainVisual visual, bool particleOwned) {
-    if ((resolved & 0xffffu) == 0u) return false;
-    if (particleOwned) return true;
-
-    bool receiveOnly =
-        (visual.surfaceFlags & kOpticalBlendSurfaceFlag) != 0u && visual.emissiveStrength == 0.0;
-    return !receiveOnly;
-}
 
 #endif

@@ -1516,7 +1516,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(pass.scalarForTest().m_field == nullptr);
         PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 0u);
         PPR_TEST_ASSERT(pass.sourceCellsForTest() == nullptr);
-        PPR_TEST_ASSERT(pass.accelerationJumpForTest() == nullptr);
         PPR_TEST_ASSERT(pass.fineCHForTest() == nullptr and not pass.currentFineCHAvailable());
         PPR_TEST_ASSERT(not pass.holdAcceptedAttempt() and not pass.inspectionAvailable());
 
@@ -1680,8 +1679,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         constexpr u64 core_limit = 160u * mib;
         constexpr u64 transport_limit = 208u * mib;
         constexpr u64 pilot_total_limit = 256u * mib;
-        constexpr u64 transport_reserve = 2u * mib;
-        constexpr u64 total_reserve = 8u * mib;
         constexpr u64 shared_binding_allowance = WorldLightingPass::kHrcSharedBindingAllowanceBytes;
         // Phase 1 no longer gates on the pilot memory envelope: the reference
         // batching shape holds four rotations and a five-plane accumulator.
@@ -1691,7 +1688,7 @@ namespace pP::tests::detail::WorldLightingCodec {
             static_cast<u32>(rhi::BufferUsage::ShaderResource) |
             static_cast<u32>(rhi::BufferUsage::UnorderedAccess) |
             static_cast<u32>(rhi::BufferUsage::CopySource));
-        constexpr auto initialized_storage = static_cast<rhi::BufferUsage>(
+        constexpr auto projection_storage = static_cast<rhi::BufferUsage>(
             static_cast<u32>(storage) | static_cast<u32>(rhi::BufferUsage::CopyDestination));
         const auto query_buffer = [&](const char *const name, const u64 bytes, const u32 stride, const u32 count,
                                       const rhi::BufferUsage usage = rhi::BufferUsage::None,
@@ -1721,117 +1718,55 @@ namespace pP::tests::detail::WorldLightingCodec {
 
         auto transport = core;
         transport.add(query_buffer("gpu_written_source", WorldLightingPass::kSourceCellBytes, sizeof(u32), 1u));
-        const auto reserved_ch = query_buffer(
-            "charge_only_future_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), 2u,
-            initialized_storage);
+        constexpr u32 medium_stride = 4u * sizeof(u32);
+        transport.add(query_buffer("medium", cells * medium_stride, medium_stride, 1u));
+        transport.add(query_buffer("fine_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), 2u));
         transport.add(query_buffer("native_accumulator", cells * sizeof(HrcRgb), sizeof(HrcRgb), accumulator_planes));
         transport.add(query_buffer("native_candidate_and_accepted", cells * sizeof(HrcRgb), sizeof(HrcRgb), 2u));
+        transport.add(query_buffer("draw_sectors", cells * sizeof(HrcRgb), sizeof(HrcRgb), 8u));
         transport.add(query_buffer(
-            "direct_mapped_cone_widths", (2048u - 2u) * sizeof(float), sizeof(float), 1u,
+            "direct_mapped_cone_widths", ((4u << WorldLightingPass::kHrcTop) - 2u) * sizeof(float), sizeof(float), 1u,
             rhi::BufferUsage::ShaderResource, rhi::MemoryType::Upload));
 
         HrcLedgerBytes shared{};
-        shared.add(query_buffer("projection_words", cells * sizeof(u32), sizeof(u32), 4u));
+        shared.add(query_buffer(
+            "projection_words", cells * sizeof(u32), sizeof(u32), WorldLightingPass::kScratchGridCount + 2u,
+            projection_storage));
         shared.add(query_buffer(
             "empty_metadata", sizeof(GridParticleMetadataRow), sizeof(GridParticleMetadataRow), 1u,
-            initialized_storage));
-        shared.add(query_buffer("visibility", WorldLightingPass::kVisibilityBufferBytes, 8u, slots));
+            projection_storage));
         shared.add(query_buffer(
-            "numeric_status", WorldLightingPass::kStatusAttemptBytes, sizeof(u32), slots, initialized_storage));
+            "numeric_status", WorldLightingPass::kStatusAttemptBytes, sizeof(u32), slots, projection_storage));
         shared.add(query_buffer(
             "status_readback", WorldLightingPass::kStatusAttemptBytes, 0u, slots, rhi::BufferUsage::CopyDestination,
             rhi::MemoryType::ReadBack));
 
-        rhi::TextureDesc jump{};
-        jump.type = rhi::TextureType::Texture2D;
-        jump.size = {edge, edge, 1u};
-        jump.arrayLength = 1u;
-        jump.mipCount = 1u;
-        jump.format = rhi::Format::R8Uint;
-        jump.usage = static_cast<rhi::TextureUsage>(
-            static_cast<u32>(rhi::TextureUsage::ShaderResource) |
-            static_cast<u32>(rhi::TextureUsage::UnorderedAccess) |
-            static_cast<u32>(rhi::TextureUsage::CopySource));
-        ::rhi::ResourceMemoryRequirements jump_requirements{};
-        PPR_TEST_ASSERT(not make_error_code(device.getTextureMemoryRequirements(jump, &jump_requirements)));
-        PPR_TEST_ASSERT(jump_requirements.size >= cells);
-        shared.add({cells * slots, jump_requirements.size * slots});
-        std::println(
-            "HRC_LEDGER jump count={} payload_each={} rounded_each={} align={}", slots, cells, jump_requirements.size,
-            jump_requirements.alignment);
-
         auto total = transport;
         total.add(shared);
-        auto charged_transport = transport;
-        charged_transport.add(reserved_ch);
-        auto charged_total = total;
-        charged_total.add(reserved_ch);
         std::println(
             "HRC_LEDGER_TOTAL core={}/{} transport={}/{} shared={}/{} total={}/{}", core.m_payload, core.m_rounded,
             transport.m_payload, transport.m_rounded, shared.m_payload, shared.m_rounded, total.m_payload,
             total.m_rounded);
-        // The ordinary projection path passes initData for its metadata and
-        // status buffers. Vulkan stages even a tiny nonempty upload in a
-        // device upload page of at least DeviceDesc::stagingHeapPageSize;
-        // Slang-RHI retains one empty standard page after the upload retires.
-        // Query this shared backing once, without creating it or a world.
+        // Report the Vulkan standard upload page size. Descriptor requirements
+        // do not establish live upload page counts or a startup peak.
         if (device.getDeviceType() == rhi::DeviceType::Vulkan) {
             const ::rhi::DeviceDesc defaults{};
             constexpr auto staging_usage = static_cast<rhi::BufferUsage>(
                 static_cast<u32>(rhi::BufferUsage::CopySource) | static_cast<u32>(rhi::BufferUsage::CopyDestination));
-            const auto staging = query_buffer(
+            (void) query_buffer(
                 "shared_retained_upload_page", defaults.stagingHeapPageSize, 0u, 1u, staging_usage,
                 rhi::MemoryType::Upload);
-            const u64 floor = charged_total.m_rounded + staging.m_rounded;
-            constexpr u64 limit_with_reserve = pilot_total_limit - total_reserve;
-            std::println(
-                "HRC_LEDGER_PREFLIGHT descriptors_and_shared_page={} ceiling={} reserve={} allowed={} fits={}", floor,
-                pilot_total_limit, total_reserve, limit_with_reserve, floor <= limit_with_reserve);
-
-            // Reusing the normal source/CH resource initialization uploads
-            // 4 + 8 + 8 MiB. Vulkan retains each staging handle on its init
-            // queue fence; all three requests can arrive before any retires.
-            // The second CH request then needs a transport-only second page.
-            constexpr u64 first_two_uploads = WorldLightingPass::kSourceCellBytes + WorldLightingPass::kFineCHBytes;
-            constexpr u64 three_uploads = first_two_uploads + WorldLightingPass::kFineCHBytes;
-            PPR_TEST_ASSERT(first_two_uploads <= staging.m_payload and three_uploads > staging.m_payload);
-
-            const u64 required_startup_transport = charged_transport.m_rounded + staging.m_rounded;
-            const u64 required_startup_total = floor + staging.m_rounded;
-            std::println(
-                "HRC_LEDGER_EAGER_INIT uploads={}+{}+{} extra_page={} transport={} transport_allowed={} total={} "
-                "total_allowed={} fits={}",
-                WorldLightingPass::kSourceCellBytes, WorldLightingPass::kFineCHBytes, WorldLightingPass::kFineCHBytes,
-                staging.m_rounded, required_startup_transport, transport_limit - transport_reserve,
-                required_startup_total, limit_with_reserve,
-                required_startup_transport <= transport_limit - transport_reserve and
-                    required_startup_total <= limit_with_reserve);
-
-            std::println(
-                "HRC_LEDGER_GPU_INIT_KNOWN core_actual={} core_charged={} transport_actual={} transport_charged={} "
-                "total_actual={} total_charged={} ch_actual=0 ch_charge={} upper_bound=false",
-                core.m_rounded, core.m_rounded, transport.m_rounded, charged_transport.m_rounded,
-                total.m_rounded + staging.m_rounded, floor, reserved_ch.m_rounded);
         }
 
         // Descriptor assertions are not an allocation authorization.
-        // Timing, transient binding and deferred resources are not included.
-        // The retained descriptor/bindless pools are charged once as shared
-        // RHI overhead under the owner-authorized pilot allowance. The RHI
-        // exposes counts, not backing bytes; this is a bounded pilot risk, not
-        // a production accounting result.
-        std::println(
-            "HRC_LEDGER_SHARED_BINDING allowance={} charged_total={} allowed={} fits={}", shared_binding_allowance,
-            charged_total.m_rounded, pilot_total_limit - total_reserve,
-            charged_total.m_rounded + shared_binding_allowance <= pilot_total_limit - total_reserve);
-        // Phase 1 reports the reference-batched footprint. The pilot memory
-        // ceilings are not gates after the owner discarded the budget; keep the
-        // historical limits visible in the log only.
+        // Timing, transient binding, upload and deferred resources are not
+        // included. The allowance is historical, not a measured binding cost.
+        std::println("HRC_LEDGER_SHARED_BINDING historical_allowance={}", shared_binding_allowance);
         std::println(
             "HRC_LEDGER_BATCHED quadrants={} accumulator_planes={} core={} transport={} total={} "
             "historical_limits={}/{}/{}",
-            quadrants, accumulator_planes, core.m_rounded, charged_transport.m_rounded, charged_total.m_rounded,
-            core_limit, transport_limit, pilot_total_limit);
+            quadrants, accumulator_planes, core.m_rounded, transport.m_rounded, total.m_rounded, core_limit,
+            transport_limit, pilot_total_limit);
     };
 
     // ------------------------------------------------------------------

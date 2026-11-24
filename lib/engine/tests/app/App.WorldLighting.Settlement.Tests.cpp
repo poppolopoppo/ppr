@@ -1585,7 +1585,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
             PPR_TEST_ASSERT(not grid.applyGpuParticleView(published));
             WorldLightingPass *const lighting = grid.activeWorldLightingForTest();
             PPR_TEST_ASSERT(lighting != nullptr);
-            PPR_TEST_ASSERT(lighting->cascadeIntervalsForTest() == nullptr);
             const u64 accepted_before = lighting->acceptedFrameForTest();
 
             // The publisher released a newer epoch before this frame: held, not a new

@@ -114,30 +114,18 @@ export namespace pP {
         static constexpr u32 kScratchGridCount{3u};
         static constexpr u32 kScratchGridBytes{kResolvedCellBytes};
 
-        // Full-domain acceleration: three visibility levels in one structured
-        // uint2 buffer (stride 8) and one R8_UINT jump texel per native cell.
-        static constexpr u32 kVisibilityRecordCount{lighting::kVisibilityRecordCount};
-        static constexpr u64 kVisibilityBufferBytes{lighting::kVisibilityBufferBytes};
-        static constexpr u32 kTransportEntryCount{2u};
-
-        // Coarse cascade transport: one persistent 40 MiB interval store, one
-        // 4 MiB RGB9E5 source cache and two 8 MiB fine CH fields.
-        static constexpr u32 kCascadeLevels{lighting::kCascadeLevels};
-        static constexpr u32 kCascadeRecordCount{lighting::kCascadeRecordCount};
-        static constexpr u64 kCascadeBufferBytes{lighting::kCascadeBufferBytes};
+        // One 4 MiB RGB9E5 intrinsic source cache and two 8 MiB CH fields.
         static constexpr u32 kSourceCellBytes{lighting::kSourceCellBytes};
         static constexpr u32 kFineCHEdge{lighting::kFineCHEdge};
         static constexpr u32 kFineCHRecordCount{lighting::kFineCHRecordCount};
+        static constexpr u64 kFineCHBytes{lighting::kFineCHBytes};
 
         // Pilot-only owner-authorized allowance for the RHI's retained
         // descriptor and bindless pools. The backend exposes descriptor counts
         // but not their backing bytes; the observed inventory is two pools.
         // This is a bounded pilot risk, not a production accounting result.
         static constexpr u64 kHrcSharedBindingAllowanceBytes{2u * 1024u * 1024u};
-        static constexpr u64 kFineCHBytes{lighting::kFineCHBytes};
-        static constexpr u32 kCascadeEntryCount{3u};
-        static constexpr u32 kFineEntryCount{1u};
-        static constexpr u32 kFineDispatchThreads{8u};
+
         // One pipeline per scalar-HRC stage. Sharing one entry point forced every
         // dispatch to reserve the tracer's registers.
         static constexpr u32 kHrcEntryCount{8u};
@@ -158,9 +146,6 @@ export namespace pP {
         static constexpr u32 kHrcTimingBridge{kHrcTimingFilter + 1u};
         static constexpr u32 kHrcTimingPairCount{kHrcTimingBridge + 1u};
 
-        // Retained inspection: one fullscreen diagnostic draw in the C stage.
-        // The cascade selection is an atlas level, never an active count.
-
         // Fixed projection dispatch order. The status record index is the
         // numeric stage constant, not this count: the transport and fine stages
         // own the additional records.
@@ -178,16 +163,14 @@ export namespace pP {
         WorldLightingPass &operator=(const WorldLightingPass &) = delete;
         ~WorldLightingPass();
 
-        // Loads the projection, acceleration, source, cascade and fine
-        // reconstruction shader entries and creates their compute pipelines.
-        // Idempotent for one device/shader generation.
+        // Loads the projection entries and creates their compute pipelines.
+        // HRC programs and resources are prepared on first use. Idempotent for
+        // one device/shader generation.
         [[nodiscard]] std::error_code initialize(IShaderService &shaders, const std::filesystem::path &root);
 
         // Retains the exact input owners for this attempt, allocates the
-        // world's resolved cells, and encodes clearWinners, reduceKeys,
-        // reduceRows, resolveCells, the full-domain acceleration rebuild, the
-        // intrinsic source, the scheduled L5-L1 cascade transport and then the
-        // fine CH reconstruction in that order. Ring exhaustion is ordinary
+        // world's resolved cells, and encodes projection, HRC medium/source,
+        // the HRC solve, and the fine-CH bridge in that order. Ring exhaustion is ordinary
         // non-admission: no pending status slot is overwritten. A second prepare
         // before the armed attempt is submitted or discarded is rejected
         // (operation_not_permitted) without touching that attempt.
@@ -248,7 +231,7 @@ export namespace pP {
 
         // Read-only C-stage inspection overlay. Draws the retained view selected
         // by `settings` from this pass's published data with the captured camera;
-        // it writes no world, CH, cascade, source or history state. The caller
+        // it writes no world, CH, source or history state. The caller
         // extends this pass's reader fences with the accepted submission through
         // notifyReadSubmitted. Off is a no-op. Invalid selections, a non-finite
         // or non-positive `cells_per_metre`, or a world with no published data
@@ -281,8 +264,8 @@ export namespace pP {
         [[nodiscard]] bool inspectionAvailable() const noexcept;
 
         // Serves the last accepted attempt's outputs (resolved cells, fill,
-        // best_row/ownership, source, cascades and fine CH) for this submission
-        // without starting a projection/source/cascade attempt. A held particle
+        // best_row/ownership, source, medium and fine CH) for this submission
+        // without starting a projection/transport attempt. A held particle
         // publication uses this so transport stays stable instead of alternating
         // between zero-particle and particle frames. Reads no solver row: every
         // resource is renderer-owned and was accepted earlier. Returns false when
@@ -342,20 +325,13 @@ export namespace pP {
         // word per native cell. The transport source reads it; tests observe it
         // directly instead of inferring the sum from a source magnitude.
         [[nodiscard]] rhi::IBuffer *fillCellsForTest() const noexcept;
-        // Current attempt slot's visibility masks and jump table. They are
-        // allocated per slot, so a snapshot stays readable after a later
-        // attempt selects another slot.
-        [[nodiscard]] rhi::IBuffer *accelerationVisibilityForTest() const noexcept;
-        [[nodiscard]] rhi::ITexture *accelerationJumpForTest() const noexcept;
         // Mapped fixed-record status readback of the last armed attempt, or
         // empty when no attempt was armed. Used to observe minima and inject
         // faults.
         [[nodiscard]] std::span<u32> pendingStatusWordsForTest() noexcept;
         [[nodiscard]] bool statusSlotPendingForTest(u32 slot) const noexcept;
         [[nodiscard]] bool statusSlotSubmittedForTest(u32 slot) const noexcept;
-        // Persistent coarse cascades (5x1,048,576 uint2), the RGB9E5 source
-        // cache and the accepted fine CH field.
-        [[nodiscard]] rhi::IBuffer *cascadeIntervalsForTest() const noexcept;
+        // The published RGB9E5 intrinsic source.
         [[nodiscard]] rhi::IBuffer *sourceCellsForTest() const noexcept;
         // Published per-cell medium (sigma, intrinsic source, scatter, flags) of
         // the last submitted attempt. Tests read the scatter order directly; the
@@ -418,11 +394,6 @@ export namespace pP {
         struct ProjectionStatusSlot {
             rhi::ComPtr<rhi::IBuffer> m_status{};
             rhi::ComPtr<rhi::IBuffer> m_readback{};
-            // Per-slot acceleration storage. A slot is reused only after its
-            // submission (and any read) completed, so the previous trace readers
-            // precede these next writers without a host wait.
-            rhi::ComPtr<rhi::IBuffer> m_visibility{};
-            rhi::ComPtr<rhi::ITexture> m_jump{};
             rhi::ComPtr<rhi::IQueryPool> m_hrc_timing{};
             lighting::WorldLightingInputs m_inputs{};
             void *m_readback_mapped{};
@@ -443,30 +414,19 @@ export namespace pP {
             // One role word per native cell: 0 empty, 1 terrain, 2 particle.
             // ResolveCells overwrites every cell, so no clear is needed.
             rhi::ComPtr<rhi::IBuffer> m_cell_role{};
-            // HRC per-cell medium (sigma/source/flags), 12 bytes per cell.
+            // HRC per-cell medium (sigma/source/scatter/flags), 16 bytes per cell.
             rhi::ComPtr<rhi::IBuffer> m_hrc_medium{};
             // One zero metadata row keeps the constant resolve binding valid for
             // a zero-particle world without inventing a publication.
             rhi::ComPtr<rhi::IBuffer> m_empty_metadata{};
             std::array<ProjectionProgram, kNumericDispatchCount> m_programs{};
             std::array<std::array<rhi::ComPtr<rhi::IShaderObject>, kStatusRingSize>, kNumericDispatchCount> m_roots{};
-            std::array<ProjectionProgram, kTransportEntryCount> m_transport_programs{};
-            std::array<std::array<rhi::ComPtr<rhi::IShaderObject>, kStatusRingSize>, kTransportEntryCount>
-                m_transport_roots{};
-            std::array<ProjectionProgram, kCascadeEntryCount> m_cascade_programs{};
-            std::array<std::array<rhi::ComPtr<rhi::IShaderObject>, kStatusRingSize>, kCascadeEntryCount>
-                m_cascade_roots{};
-            std::array<ProjectionProgram, kFineEntryCount> m_fine_programs{};
-            std::array<std::array<rhi::ComPtr<rhi::IShaderObject>, kStatusRingSize>, kFineEntryCount> m_fine_roots{};
-            // Slang-RHI snapshots these CPU roots into Vulkan/D3D12 command
-            // binding data at draw. The acceleration allocation, not the CPU
-            // root, needs its own GPU reader fence.
+
             InspectionProgram m_inspection{};
             std::array<rhi::ComPtr<rhi::IShaderObject>, kStatusRingSize> m_inspection_roots{};
-            // The persistent interval store and intrinsic source cache update in place.
-            rhi::ComPtr<rhi::IBuffer> m_cascades{};
+
             rhi::ComPtr<rhi::IBuffer> m_source{};
-            // Transport and EMA read the accepted field, while Fine writes the
+            // Transport reads the accepted CH while the bridge writes to the
             // other field. The roles rotate only on accepted submission.
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_fine_ch{};
             // Eight native draw sectors (two per quadrant) that feed the CH4
@@ -479,7 +439,7 @@ export namespace pP {
             // all four planes are seeded before the rotation starts.
             u32 m_hrc_quadrant{};
             u32 m_hrc_quadrant_cold{1u};
-            // Converts the scalar field to the DC-only fine-CH records visible
+            // Converts the draw sectors to the fine-CH records visible
             // materials and backgrounds already consume.
             ProjectionProgram m_hrc_bridge_program{};
             rhi::ComPtr<rhi::IBuffer> m_hrc_intervals{};
@@ -513,10 +473,7 @@ export namespace pP {
             // a new one (a held particle publication). Cleared by the next
             // prepare and by the per-frame reset.
             bool m_held{};
-            // Overlay inputs of the last accepted attempt, retained because
-            // collection clears the attempt slot. Both are references to
-            // already-created world resources; no buffer is added.
-            rhi::ComPtr<rhi::ITexture> m_held_jump{};
+            // The last accepted overlay palette must outlive its cleared slot.
             rhi::ComPtr<rhi::IBuffer> m_held_visible_materials{};
         };
 
@@ -528,7 +485,6 @@ export namespace pP {
         [[nodiscard]] rhi::IBuffer *publishedFineCH_() const noexcept;
 
         [[nodiscard]] std::error_code ensureResources_(rhi::IDevice &device);
-        [[nodiscard]] std::error_code ensureCascadeResources_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureScalarResources_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureInspectionPipeline_(
             const DrawContext &context, const RenderPipelineSignature &signature, bool encode_srgb);
@@ -537,10 +493,7 @@ export namespace pP {
             bool encode_srgb, float cells_per_metre);
         [[nodiscard]] std::error_code selectStatusSlot_(FenceCompletionValue completed) noexcept;
         [[nodiscard]] std::error_code encodeProjection_(const PreRenderContext &context);
-        [[nodiscard]] std::error_code encodeAcceleration_(const PreRenderContext &context);
-        [[nodiscard]] std::error_code encodeCascades_(const PreRenderContext &context, const WorldLightingFrame &frame);
         [[nodiscard]] std::error_code encodeScalar_(const PreRenderContext &context, const WorldLightingFrame &frame);
-        [[nodiscard]] std::error_code encodeFine_(const PreRenderContext &context);
         [[nodiscard]] std::error_code inspectAttempt_(ProjectionStatusSlot &slot);
         void collectHrcTiming_(ProjectionStatusSlot &slot) noexcept;
         void clearAttempt_(ProjectionStatusSlot &slot) noexcept;
