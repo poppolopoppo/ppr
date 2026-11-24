@@ -22,6 +22,6 @@ refraction_depth_m = 0.0
 [appearance.transport]
 contract_version = 1
 model = "absorbing"
-sigma_r_per_m = 1.027469
-sigma_g_per_m = 1.027469
-sigma_b_per_m = 1.027469
+sigma_r_per_m = 1.096730
+sigma_g_per_m = 1.096730
+sigma_b_per_m = 1.096730

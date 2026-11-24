@@ -30,6 +30,6 @@ sigma_b_per_m = 0.0
 
 [appearance.particle_optics]
 opacity = 0.752941
-sigma_r_per_m = 0.647497
-sigma_g_per_m = 0.647497
-sigma_b_per_m = 0.647497
+sigma_r_per_m = 0.665186
+sigma_g_per_m = 0.665186
+sigma_b_per_m = 0.665186

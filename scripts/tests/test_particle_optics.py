@@ -37,12 +37,12 @@ def extinction(path: Path, key: str) -> tuple[float, float, float]:
 
 class ParticleOpticsTests(unittest.TestCase):
     def test_shipped_retune_matches_the_cohort_bands(self) -> None:
-        # Observed extrema rounded outwards at a nominal 1/3 m cell. Both
-        # endpoints are constrained so a flattened cohort cannot pass.
+        # Bands from the fixed opacity multipliers and authored inputs, not
+        # the initial P3 estimates. Pin both ends at the nominal 1/3 m cell.
         expected_bands = {
-            "L": ((0.096, 0.098), (0.260, 0.261)),
-            "M": ((0.199, 0.201), (0.312, 0.313)),
-            "H": ((0.273, 0.274), (0.319, 0.321)),
+            "L": ((0.097, 0.099), (0.268, 0.270)),
+            "M": ((0.206, 0.208), (0.330, 0.332)),
+            "H": ((0.289, 0.291), (0.343, 0.345)),
         }
         groups: dict[str, list[float]] = {tier: [] for tier in expected_bands}
         population = []
@@ -64,7 +64,7 @@ class ParticleOpticsTests(unittest.TestCase):
                 with self.subTest(tier=tier, low=low, high=high):
                     self.assertLessEqual(low, actual)
                     self.assertLessEqual(actual, high)
-        self.assertGreaterEqual(max(population) / min(population), 3.78)
+        self.assertGreaterEqual(max(population) / min(population), 4.0)
 
     def test_retune_writes_only_the_cohort_and_is_idempotent(self) -> None:
         # Keep all real out-of-cohort pack documents and exercise each
@@ -76,6 +76,7 @@ class ParticleOpticsTests(unittest.TestCase):
             if path.relative_to(PACK) not in cohort_paths
         }
         self.assertIn(material_path("lab_glass"), protected)
+        self.assertIn(material_path("glass"), protected)
         self.assertIn(material_path("water"), protected)
         self.assertIn(material_path("ice"), protected)
 
@@ -111,6 +112,18 @@ class ParticleOpticsTests(unittest.TestCase):
                     {path for path in before if before[path] != after[path]},
                     {material_path(key) for key in selected},
                 )
+                for key, multiplier in (("lab_wall", 1.30), ("sand", 1.50)):
+                    appearance = tomllib.loads(before[material_path(key)].decode())["appearance"]
+                    red, green, blue, alpha = bytes.fromhex(appearance["color_rgba"])
+                    linear = MIGRATION["LINEAR"]
+                    luminance = 0.2126 * linear[red] + 0.7152 * linear[green] + 0.0722 * linear[blue]
+                    _, baseline = MIGRATION["particle_optics"](alpha, luminance, 1.0)
+                    sigma, _, _ = extinction(root / material_path(key), key)
+                    self.assertAlmostEqual(
+                        -math.expm1(-sigma * NOMINAL_CELL_METRES),
+                        -multiplier * math.expm1(-baseline * NOMINAL_CELL_METRES),
+                        places=6,
+                    )
                 self.assertEqual(MIGRATION["retune"](root, write=True), 0)
                 self.assertEqual(snapshot(), after)
 

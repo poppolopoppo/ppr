@@ -717,22 +717,20 @@ reversible by reverting the TOMLs.
   `bedrock`/`masonry` are authored `64/m` **sinks** and are excluded from every
   band and from the spread statistic — including them would make the spread
   test trivial. `lab_glass` and the vacuum gases are excluded as zero media.
-* **The uplift is relative, not a floor.** Target `p' = m · p` with
+* **Multiply opacity, not extinction.** Use `p = 1 − exp(−σ/3)` at the nominal
+  1/3 m cell, `p' = m · p`, then derive `σ' = −3 ln(1 − p')`, with
   `m ∈ [1.30, 1.65]` per cohort (L 1.30, M 1.45–1.55, H 1.60–1.65). Low-σ rows
   stay low: before retuning, `lab_wall` had σ = 0.234839 → p ≈ 0.075.
   Absolute bands below are **derived from** the relative uplift and exist only to
   catch authoring mistakes; they are not a universal floor.
-* **Delivered bands (supersede the target estimates).** Compute opacity from
-  each shipped rounded σ with `−expm1(−σ/3)`: L (23 rows) spans
-  0.096757–0.260140, M (28) 0.199917–0.312276, H (9) 0.273277–0.319915.
-  `lab_emitter` (L) is the minimum at 0.305290/m and `azurite` (H) the maximum
-  at 1.156612/m, for a non-sink spread of 3.788568×. The fixed L multiplier
-  cannot raise the lower opacity to 0.098, nor lower the L maximum to 0.16.
-  Raising M from 1.50 to its maximum of 1.55 can only raise its largest σ
-  (`coal`, 1.123102/m) to about 1.16054/m; H is already at its 1.65 maximum.
-  That bounds the spread at about 3.801× under the allowed multipliers, below
-  4×. Keep the shipped content and assert the achieved ranges and population
-  spread rather than modifying the authored inputs.
+* **Measured bands.** Compute opacity from each shipped rounded σ with
+  `−expm1(−σ/3)`: L (23 rows) spans 0.097882–0.268927, M (28) 0.207250–0.331306,
+  H (9) 0.290231–0.343808. `lab_emitter` is the minimum at 0.309031/m and
+  `azurite` the maximum at 1.263904/m (4.089894×). The original L/M upper
+  estimates of 0.16/0.28 cannot hold with immutable inputs and these cohorts:
+  `showcase_violet_sculpture` reaches 0.268927 at the fixed L multiplier,
+  and `coal` reaches 0.320262 even at the minimum M multiplier of 1.45.
+  Do not silently clamp opacity or change the authored inputs to meet estimates.
 * **Statistic and RGB.** `p_cell = 1 − exp(−σ_r/3)`; spread
   `max σ_r / min σ_r` over the non-sink population; every retuned row stays
   achromatic (`σ_r = σ_g = σ_b`, asserted).
@@ -742,22 +740,24 @@ reversible by reverting the TOMLs.
   medium with σ > 0 after retune; vacuum and the `64/m` sinks are excluded
   (deterministic, no per-run state). The hash mean is 0.5, so a jittered row's
   mean σ is within 0.5 % of its unjittered value (test).
-* **Order of operations:** authored alpha/luminance → coverage →
-  `T = 1 − coverage` → `sigma = −ln(T)/(1/3)` → cohort multiplier → clamp
-  `T ∈ [0.02, 0.995]` → write. Jitter is a runtime model term, not written.
+* **Order of operations:** authored alpha/texture statistics → baseline
+  coverage (`p`) → cohort opacity multiplier → invert Beer–Lambert to `σ'` →
+  write. Reject `p'` outside `[0,1)` rather than silently capping it. Jitter
+  is a runtime model term, not written.
 * **Explicit migration cohort and idempotence.** The script writes only rows in
   `RETUNE_COHORT` (the 60 form rows plus `bedrock`/`masonry`) and never touches
   authored liquids, vacuum gases, `glass`, `lab_glass` or `ice`. Branch on
   `representation`/`diggable`, not on the current `transport.model`, and derive
   from immutable authored inputs (`color_rgba` base alpha, texture statistics).
-  The current script skips already-converted absorbing particle rows, so a
-  constants change leaves them stale; the fix is required for both branches, and
-  a **second run must produce no diff**.
+  Recompute already-converted absorbing cohort rows in both branches; a
+  **second run must produce no diff**. Alpha is capped in the baseline
+  formula, so writing the same cap to a base particle form cannot change its
+  future result.
 * `bedrock`/`masonry` are authored `[appearance.transport] model = "absorbing",
   sigma = 64.0` (content). `glass`, `lab_glass`, `ice` keep their authored
   clarity (chosen, not asked).
 * Validation: the script prints per row `p`, `p'`, `m`, cohort, `T_1m`, `T_5m`;
-  a content test asserts the per-cohort extrema, the population ratio ≥ 3.78×,
+  a content test asserts the per-cohort extrema, the population ratio ≥ 4×,
   achromatic σ, and that no document outside `RETUNE_COHORT` changed; the
   `sigma` overlay for the visual.
 

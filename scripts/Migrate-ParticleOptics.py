@@ -264,7 +264,7 @@ def format_sigmas(sigmas: tuple[float, float, float]) -> dict[str, str]:
 
 
 def retune(root: Path, write: bool) -> int:
-    """Apply the P3 relative density uplift to the explicit retune cohort."""
+    """Apply the P3 relative opacity uplift to the explicit retune cohort."""
     changed = 0
     for path in sorted(root.glob("materials/asset-material_*.toml")):
         key = path.stem.removeprefix("asset-material_")
@@ -293,9 +293,10 @@ def retune(root: Path, write: bool) -> int:
         else:
             cohort = COHORT[key]
             multiplier = TIER[cohort]
-            transmission = math.exp(-base_sigma * multiplier / NOMINAL_CELL_M)
-            transmission = min(max(transmission, 0.02), 0.995)
-            new_sigma = -math.log(transmission) * NOMINAL_CELL_M
+            opacity = -multiplier * math.expm1(-base_sigma * NOMINAL_CELL_M)
+            if not 0.0 <= opacity < 1.0:
+                raise ValueError(f"{key}: retuned opacity {opacity} outside [0,1)")
+            new_sigma = -math.log1p(-opacity) / NOMINAL_CELL_M
         sigmas = (new_sigma, new_sigma, new_sigma)
         lines = text.splitlines(keepends=True)
 
@@ -328,11 +329,13 @@ def retune(root: Path, write: bool) -> int:
         else:
             assert new_appearance["particle_optics"]["sigma_r_per_m"] == float(f"{new_sigma:.6f}")
 
-        old_p = 1.0 - math.exp(-old_sigma * NOMINAL_CELL_M)
-        new_p = 1.0 - math.exp(-new_sigma * NOMINAL_CELL_M)
+        base_p = -math.expm1(-base_sigma * NOMINAL_CELL_M)
+        old_p = -math.expm1(-old_sigma * NOMINAL_CELL_M)
+        new_p = -math.expm1(-new_sigma * NOMINAL_CELL_M)
         print(
             f"{key:28s} cohort={cohort:4s} m={multiplier:.2f} "
-            f"p={old_p:.3f}->{new_p:.3f} T1m={math.exp(-new_sigma):.3f} T5m={math.exp(-5.0 * new_sigma):.3f}",
+            f"authored_p={base_p:.6f} p={old_p:.6f}->{new_p:.6f} "
+            f"T1m={math.exp(-new_sigma):.3f} T5m={math.exp(-5.0 * new_sigma):.3f}",
             file=sys.stderr,
         )
 
@@ -449,7 +452,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=PACK_ROOT)
     parser.add_argument("--write", action="store_true", help="apply the migration instead of printing a diff")
-    parser.add_argument("--retune", action="store_true", help="apply the P3 density cohort retune")
+    parser.add_argument("--retune", action="store_true", help="apply the P3 opacity cohort retune")
     arguments = parser.parse_args()
     root = arguments.root.resolve()
     return retune(root, arguments.write) if arguments.retune else migrate(root, arguments.write)
