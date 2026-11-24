@@ -96,15 +96,15 @@ a faint medium (intended delta).
 `kOpaqueEquivalentSigmaPerM = 64.0` (see §0.4 for what "opaque" means and does
 not mean).
 
-### 0.3 Medium record (replaces `g_hrc_source`)
+### 0.3 Medium record and intrinsic source cache
 
 ```cpp
-// 12 bytes, stride 12; C++ twin WorldLightingPass::HrcMediumRecord.
-// All three words are RGB9E5; every word is written for every cell.
+// 16 bytes, stride 16; every word is written for every scene-0 cell.
 struct HrcMediumRecord {
-    u32 m_sigma;     // RGB9E5 extinction per native cell; 0 == vacuum
-    u32 m_emission;  // RGB9E5 fill * (authored emission + thermal)
-    u32 m_scatter;   // RGB9E5 fill * albedo * openFraction * L_prior  (asymptote)
+    u32 m_sigma;     // RGB9E5 extinction per native cell
+    u32 m_source;    // RGB9E5 fill * (authored emission + thermal)
+    u32 m_scatter;   // RGB9E5 fill * albedo * priorDC, transmissive media only
+    u32 m_flags;     // bit 0: opaque fallback (even when stored sigma is zero)
 };
 ```
 
@@ -116,15 +116,15 @@ and could land as 0 (vacuum). It is **not** equivalent to the integrator's
 chord (`T = exp(-1024·0.01) = 3.6e-5`), which is physically right for a sliver
 of matter, whereas the integrator clamp bounds arithmetic at any chord. The two
 caps have different purposes and different constants; neither substitutes for the
-other. `m_emission`/`m_scatter` use `rgb9e5PackCategory`: a non-zero category
+   other. `m_source`/`m_scatter` use `rgb9e5PackCategory`: a non-zero category
 records `numericRecordFailure(kNumericStageSource, category-1, index)` and
-writes 0 (containment), never a silent overflow. A poison→empty overwrite test
-covers all three words.
+   writes 0 (containment), never a silent overflow. `g_hrc_source` separately
+   retains the intrinsic packed source for the inspection/readback path.
 
 The record is declared twice in Slang and backed by **one** allocation:
-`RWStructuredBuffer<HrcMediumRecord> g_hrc_medium_out` in the medium stage and
-`StructuredBuffer<HrcMediumRecord> g_hrc_medium` in trace, draw, inspect and
-`grid_tiles`. A state transition cannot change a declaration's access type, so
+`RWStructuredBuffer<HrcMediumRecord> g_hrc_medium_out` in `hrcSource` and
+`StructuredBuffer<HrcMediumRecord> g_hrc_medium` in trace and draw.
+A state transition cannot change a declaration's access type, so
 the write root must name the RW declaration and the read roots the SR declaration
 (a view pair is created only if a backend requires distinct descriptors). The
 same split applies to role: `g_cell_role_out` (projection) and `g_cell_role`
@@ -409,8 +409,10 @@ prepare stage.
   for the actual shape: drop the per-slot visibility mask (172,032 B) and the
   R8 jump texture; state the CH pair as 2 × 8 MiB (not 32 MB), the 96 MiB
   octant planes, the interval pyramid, the accumulator and the new role
-  (4 MiB) + medium (12 MiB) buffers. The ledger is an accounting test, so its
-  constants move with the allocation, not before it.
+   (4 MiB) + medium (16 MiB) buffers. The ledger multiplies rounded per-plane
+   allocation queries; production allocates a single combined buffer per
+   family. Its total is a rounded accounting figure, not an exact backend
+   footprint.
 * **Preserve the shared tests** that were never RC-specific: source-input
   validation, numeric-status reporting, accepted-field rotation, angular-mean
   and codec round-trips move with the surviving code instead of being deleted
@@ -514,12 +516,18 @@ neither it nor `openFraction` is used.
 **Acceptance:** the fully spanning baffle touches the enclosure at both ends
 and has no indirect path. The old 8.40% occluded/lit reading was leakage from
 the open-neighbour average. The directional gather reduced it to 1.23% after
-eight frames on Linux/Vulkan; probe straddling and cross-material filtering
-account for the residual (gate: ≤2%). The open room isolates the wall return:
+eight frames on Linux/Vulkan; probe straddling is a plausible cause of the
+residual (gate: ≤2%). The open room isolates the wall return:
 with the same emitter and frame count the white/black ratio rose from 1.253×
 to 2.784× (gate: ≥2.0×). The sealed occluded sample is exactly zero at cold
 start and on every black-wall frame. Dense and exterior-wall scatter stay
 zero while the lit transmissive cell publishes nonzero scatter.
+
+**Open P2 defect:** `hrcFilterCells` produces `g_hrc_result`, but `hrcBridgeCH`
+reads the unfiltered draw octants, so the intended smoothing never reaches
+published CH. Routing it is not a buffer substitution: the bridge consumes
+eight sectors and would require a per-sector smoothing design. No change to
+the accepted bounce model is implied.
 
 ### P2.1 Shaders
 
@@ -529,7 +537,10 @@ delete `resolvedCellOccupied`. Add `HrcMediumRecord` and the role constants.
 `world_lighting_projection.slang`: add
 `RWStructuredBuffer<uint> g_cell_role_out;` bound on the resolve entry only;
 `resolveCells` writes the role; no clear; `projectionCandidate` classifies
-`receiveOnly` from the **base** row (no hidden role semantics in the winner key).
+`receiveOnly` from `particleTerrainVisual(baseRow)`. Keep the live substituted
+form decision: two particles compete with the optics they actually present,
+so an authored translucent override is receive-only unless emissive. This
+key does not classify the role; resolve publishes it separately.
 
 `world_lighting_hrc.slang`: keep `HrcOptics`, the six fixture scenes and
 the entry-normal tracking in `hrcSegment`; the medium stage writes
@@ -545,8 +556,11 @@ may additionally low-pass `sin4` (§P2.4).
 the opacity gate are updated with it.
 
 `grid_tiles.slang`: `g_cell_role` replaces `g_best_row` in
-`terrainExcludesDensity` (1888) and base retirement; `g_hrc_medium` is declared
-and read only behind `kGridFrameHasCellMedium` (sink test).
+`terrainExcludesDensity` and base retirement. Grid sink testing uses authored
+extinction × cell size, not the published medium. For example, `24/m` at
+1/3 m has authored depth 8 and is a grid sink; HRC intentionally jitters and
+packs before its classification, so authored-depth agreement is the contract,
+not identical classifications on individual threshold cells.
 
 `grid_background_coverage.slang`: `backgroundCellCovered` reads `g_cell_role`
 under `kGridFrameHasCellRoles`.
@@ -557,11 +571,10 @@ under `kGridFrameHasCellRoles`.
    add `m_cell_role` to the UAV state set (76-80); bind `g_cell_role` on the
    resolve entry (103-110); after the last dispatch set
    `m_cell_role` → `ShaderResource`. No clear.
-2. `encodeScalar_`: first dispatch is `hrcMedium`, with `g_resolved_cells`,
-   `g_cell_role`, `g_cell_fill`, `g_visuals`, `g_source_materials`,
-   `g_thermal_lut`, prior `g_fine_ch` as SRV and `g_hrc_medium_out` as UAV.
-   Immediately after it, transition `m_hrc_medium` → SRV and bind the read
-   declaration `g_hrc_medium` on the entries that declare it.
+2. `encodeScalar_`: first dispatch is `hrcSource`; it writes the 16-byte
+   medium record and the separate RGB9E5 intrinsic source cache. Immediately
+   after it, transition both buffers to SRV. Only trace and draw bind the
+   medium's read declaration.
 3. **Only the trace and draw entries consume `g_hrc_medium`.** Upsweep, sky,
    down, accumulate and the guard-free filter do not declare it, and none of
    them declare resolved/role/palette/source-materials/fill. The bridge binds
@@ -571,26 +584,26 @@ under `kGridFrameHasCellRoles`.
 
    | entry | required bindings |
    |---|---|
-   | 0 `hrcMedium` | resolved, role, fill, visuals, source-materials, thermal, prior CH, `g_hrc_medium_out` (UAV), stage, numeric status |
-   | 1 `hrcTrace` | `g_hrc_medium`, intervals, `g_hrc_r_out`, stage, numeric status |
+   | 0 `hrcSource` | resolved, role, fill, winner, visuals, source materials, thermal, prior CH, `g_hrc_medium_out` and `g_hrc_source` (UAV), stage, numeric status |
+   | 1 `hrcTrace` | `g_hrc_medium`, resolved, fill, winner, source materials, prior CH, intervals, stage |
    | 2 `hrcUpsweep` | intervals, stage |
    | 3 `hrcSky` | intervals, `g_hrc_r_out`, cones, stage, numeric status |
    | 4 `hrcDown` | intervals, `g_hrc_r_in`, `g_hrc_r_out`, cones, stage, numeric status |
-   | 5 `hrcDrawCells` | `g_hrc_medium`, intervals, `g_hrc_r_in`, cones, accumulator (UAV), octants (UAV), stage, numeric status |
+   | 5 `hrcDrawCells` | `g_hrc_medium`, resolved, fill, winner, source materials, prior CH, `g_hrc_r_in`, cones, accumulator (UAV), octants (UAV), stage, numeric status |
    | 6 `hrcAccumulate` | accumulator (UAV), stage, numeric status |
    | 7 `hrcFilterCells` | accumulator, result (UAV), stage, numeric status |
-   | bridge | octants, `g_hrc_ch_out`, stage |
+   | bridge | `g_hrc_bridge_octants`, `g_hrc_ch_out`, stage |
 
    **Numeric status is required wherever the entry can report a failure**
-   (medium, trace, sky, down, draw, accumulate, filter); upsweep uses the
-   trusted encoder and does not report, so it does not declare status. **There
+   (source, sky, down, draw, accumulate, filter); trace and upsweep use
+   clamping/trusted encoders and do not report. **There
    is no timing cursor** — timing is a query pool written by the encoder, not a
-   shader binding. The manifest is checked against each program's Slang
-   reflection at `initialize` (missing or unexpected resource → initialization
-   error), and the bind step then binds every listed name without skipping.
+   shader binding. The bind step requires a cursor and buffer for each listed
+   name; unused module globals can still appear in Slang reflection and are
+   not bound on unrelated roots.
 5. **Access declarations follow the entry.** The module declares the medium
    once as `RWStructuredBuffer` (write root, entry 0) and once as
-   `StructuredBuffer` (entries 1 and 5, inspect, `grid_tiles`), both backed by
+    `StructuredBuffer` (entries 1 and 5), both backed by
    `m_hrc_medium`; role likewise (`g_cell_role_out` in projection,
    `g_cell_role` in every reader). A state transition cannot change a shader
    declaration's access type, so this split is mandatory on both backends; a
@@ -600,11 +613,9 @@ under `kGridFrameHasCellRoles`.
    packing (never overflow-to-vacuum).
 7. **Cell size:** `prepare` validates `std::isfinite(frame.m_cell_size_m) and
    frame.m_cell_size_m > 0` (invalid_argument) before encoding.
-8. **Host surface:** `m_hrc_medium` (12 MiB) and `m_cell_role` (4 MiB) replace
-   `m_source` (kept through P0b, removed here); `bind()` adds `g_hrc_medium`;
-   `inspectionAvailable()`/`renderInspection` require it; `mediumCellsForTest()`
-   replaces `sourceCellsForTest()`; the memory ledger updates its medium/role
-   rows.
+8. **Host surface:** `m_hrc_medium` (16 MiB) and `m_cell_role` (4 MiB)
+   complement the retained `m_source` (4 MiB, used by inspection/readback).
+   The test seams expose the medium and source separately.
 
 ### P2.3 Ownership readers, availability, fallbacks
 

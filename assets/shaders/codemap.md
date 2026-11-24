@@ -67,7 +67,8 @@ analytic sky over direction sectors (negative hour selects a black boundary).
 plane from the captured inverse view-projection and decodes only published data:
 fine-CH angular mean with the two-cell probe lattice, cached source RGB, or
 occupancy classification.
-Radiance uses the fixed `max(RGB,0)/(1+max(RGB,0))` inspection mapping;
+Radiance uses shared peak normalization: clamp RGB to nonnegative, then
+divide every channel by `1 + max(R, G, B)` of the clamped color;
 categorical colors are literal.
 It writes no state and is drawn after post-presentation and before native UI.
 
@@ -348,9 +349,10 @@ retains the CPU offsets and 64-byte vertex / 96-byte instance strides. A float3
 or uint3 in these locations adds alignment padding on Vulkan.
 
 
-The actual grid material palette and grid_particle_prepare MaterialColor carrier
-use 96-byte rows after the version1 optical append. Existing fields retain their
-offsets; model is at 80 and RGB sigma at 84/88/92. Active program reflection and
+The grid material palette and grid_particle_prepare MaterialColor carrier
+use 112-byte rows. The version-1 optical fields retain their offsets: model
+at 80 and RGB sigma at 84/88/92, followed by the particle-form fields.
+Active program reflection and
 upload descriptors check this ABI. An isolated `qualifyMaterialOptics` compute
 entry reads the real TerrainVisual and reports model/sigma/S/j for readback tests;
 production draw entries do not invoke it or bind its unused output resources.
@@ -401,7 +403,7 @@ averaging retains its separate existing behavior.
 `qualifyRasterContourRoundness` and `qualifyTerrainContourRoundness` call the
 actual raster outer/shared functions and terrain curve/shared-source functions.
 They use a 16-byte count/reserved constant, uint2 pair IDs (8-byte stride) and
-uint4 output (16-byte stride). Grid input remains the actual 96-byte palette;
+uint4 output (16-byte stride). Grid input uses the current 112-byte palette;
 terrain input remains 8-byte vertices. These isolated entries do not change
 production draw/trace bindings. The app coefficient leaf initializes only its
 shader/RHI boundary, tests literal independent expected bits on both paths and

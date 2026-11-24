@@ -1274,13 +1274,16 @@ namespace pP::tests::detail::WorldLightingCodec {
     constexpr u32 kHrcTestCells = kHrcTestEdge * kHrcTestEdge;
     using HrcRgb = std::array<float, 3u>;
     using HrcField = std::array<HrcRgb, kHrcTestCells>;
+    using HrcMediumWords = std::array<u32, 4u>;
     static_assert(sizeof(HrcRgb) == 12u and alignof(HrcRgb) == 4u);
+    static_assert(sizeof(HrcMediumWords) == 16u and alignof(HrcMediumWords) == 4u);
 
     struct HrcScalarResult {
         HrcField m_draw{};
         HrcField m_filter{};
         std::array<u32, kHrcTestCells> m_source{};
         std::array<u32, kHrcTestCells> m_empty_source{};
+        std::array<HrcMediumWords, kHrcTestCells> m_empty_medium{};
         std::vector<HrcWords> m_intervals;
         std::array<u32, kHrcTestTop + 1u> m_offsets{};
     };
@@ -1364,6 +1367,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         };
         const auto draw = makeStorageBuffer(device, (batched ? 5u : 1u) * sizeof(HrcField), sizeof(HrcRgb));
         const auto filter = makeStorageBuffer(device, sizeof(HrcField), sizeof(HrcRgb));
+        const auto octants = makeStorageBuffer(device, 8u * sizeof(HrcField), sizeof(HrcRgb));
         std::array<u32, kHrcTestCells> poison;
         poison.fill(0xffff'ffffu);
         const auto source = makeStorageBuffer(device, sizeof(poison), sizeof(u32), poison.data());
@@ -1373,8 +1377,40 @@ namespace pP::tests::detail::WorldLightingCodec {
         constexpr NumericStatusRecord clean_status{};
         const auto status = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), &clean_status);
 
+        // Empty authored publication (scene 0) and a black prior field even
+        // when an opaque synthetic hit enters the shared face gather.
+        constexpr std::array<u32, kHrcTestCells> empty{};
+        constexpr std::array<u32, kHrcTestCells> no_winner = [] {
+            std::array<u32, kHrcTestCells> winners{};
+            winners.fill(0xffff'ffffu);
+            return winners;
+        }();
+        constexpr GridTerrainVisual vacuum_visual{};
+        constexpr lighting::SourceMaterial black_material{};
+        const auto resolved = makeStorageBuffer(device, sizeof(empty), sizeof(u32), empty.data());
+        const auto roles = makeStorageBuffer(device, sizeof(empty), sizeof(u32), empty.data());
+        const auto fill = makeStorageBuffer(device, sizeof(empty), sizeof(u32), empty.data());
+        const auto winner = makeStorageBuffer(device, sizeof(no_winner), sizeof(u32), no_winner.data());
+        const auto visuals = makeStorageBuffer(device, sizeof(vacuum_visual), sizeof(vacuum_visual), &vacuum_visual);
+        const auto materials = makeStorageBuffer(
+            device, sizeof(black_material), sizeof(black_material), &black_material);
+        const std::vector<u8> thermal_data(lighting::kThermalLutBytes);
+        const auto thermal = makeStorageBuffer(
+            device, thermal_data.size(), lighting::kThermalLutStride, thermal_data.data());
+        constexpr std::array<lighting::PackedCH, (kHrcTestEdge / 2u) * (kHrcTestEdge / 2u)> black{};
+        const auto prior = makeStorageBuffer(device, sizeof(black), sizeof(lighting::PackedCH), black.data());
+        std::array<HrcMediumWords, kHrcTestCells> poisoned_medium{};
+        poisoned_medium.fill({0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu});
+        const auto medium = makeStorageBuffer(
+            device, sizeof(poisoned_medium), sizeof(HrcMediumWords), poisoned_medium.data());
+
         auto encoder = makeEncoder(fixture);
-        encoder->setBufferState(cones, rhi::ResourceState::ShaderResource);
+        for (rhi::IBuffer *const buffer:
+            {cones.get(), resolved.get(), roles.get(), fill.get(), winner.get(), visuals.get(), materials.get(),
+                thermal.get(), prior.get()}) {
+            encoder->setBufferState(buffer, rhi::ResourceState::ShaderResource);
+        }
+
         // Keep the roots alive for the whole submission. The reduced harness
         // gives each recorded stage its own constants and buffer roles.
         std::vector<rhi::ComPtr<rhi::IShaderObject>> roots;
@@ -1387,16 +1423,63 @@ namespace pP::tests::detail::WorldLightingCodec {
             PPR_TEST_ASSERT(not make_error_code(rhi::ShaderCursor{root}["g_hrc_stage"].getDereferenced(constants)));
             PPR_TEST_ASSERT(not make_error_code(constants.setData(&stage, sizeof(stage))));
 
-            bindBuffer(*root, "g_hrc_intervals", intervals);
-            bindBuffer(*root, "g_hrc_r_in", radiance[write ^ 1u]);
-            bindBuffer(*root, "g_hrc_r_out", radiance[write]);
-            bindBuffer(*root, "g_hrc_accumulator", draw);
-            bindBuffer(*root, "g_hrc_result", filter);
-            bindBuffer(*root, "g_hrc_source", source);
-            bindBuffer(*root, "g_hrc_cones", cones);
-            bindBuffer(*root, "g_numeric_status", status);
-            encoder->setBufferState(radiance[write ^ 1u], rhi::ResourceState::ShaderResource);
-            encoder->setBufferState(radiance[write], rhi::ResourceState::UnorderedAccess);
+            const auto bind = [&](const char *name, rhi::IBuffer *buffer) {
+                const rhi::ShaderCursor cursor = rhi::ShaderCursor{root}[name];
+                PPR_TEST_ASSERT(cursor.isValid());
+                bindBuffer(*root, name, buffer);
+            };
+
+            if (entry == 0u or entry == 1u or entry == 5u) {
+                bind("g_resolved_cells", resolved);
+                bind("g_cell_fill", fill);
+                bind("g_best_row", winner);
+                bind("g_source_materials", materials);
+                bind("g_fine_ch", prior);
+            }
+
+            if (entry == 0u) {
+                encoder->setBufferState(medium, rhi::ResourceState::UnorderedAccess);
+                bind("g_hrc_medium_out", medium);
+                bind("g_cell_role", roles);
+                bind("g_visuals", visuals);
+                bind("g_thermal_lut", thermal);
+                bind("g_hrc_source", source);
+            } else if (entry == 1u or entry == 5u) {
+                encoder->setBufferState(medium, rhi::ResourceState::ShaderResource);
+                bind("g_hrc_medium", medium);
+            }
+
+            if (entry >= 1u and entry <= 4u) {
+                bind("g_hrc_intervals", intervals);
+            }
+
+            if (entry >= 3u and entry <= 5u) {
+                bind("g_hrc_cones", cones);
+            }
+
+            if (entry == 4u or entry == 5u) {
+                encoder->setBufferState(radiance[write ^ 1u], rhi::ResourceState::ShaderResource);
+                bind("g_hrc_r_in", radiance[write ^ 1u]);
+            }
+
+            if (entry == 3u or entry == 4u) {
+                encoder->setBufferState(radiance[write], rhi::ResourceState::UnorderedAccess);
+                bind("g_hrc_r_out", radiance[write]);
+            }
+
+            if (entry >= 5u) {
+                bind("g_hrc_accumulator", draw);
+            }
+
+            if (entry == 5u) {
+                bind("g_hrc_octants", octants);
+            } else if (entry == 7u) {
+                bind("g_hrc_result", filter);
+            }
+
+            if (entry == 0u or entry >= 3u) {
+                bind("g_numeric_status", status);
+            }
 
             auto *const pass = encoder->beginComputePass();
             PPR_TEST_ASSERT(pass != nullptr);
@@ -1460,7 +1543,9 @@ namespace pP::tests::detail::WorldLightingCodec {
             encoder->setBufferState(previous_source, rhi::ResourceState::CopyDestination);
             encoder->copyBuffer(previous_source, 0u, source, 0u, sizeof(poison));
             encoder->setBufferState(source, rhi::ResourceState::UnorderedAccess);
-            const HrcStageMirror empty_source{.m_edge = kHrcTestEdge, .m_operation = 7u};
+            // The poisoned source was first overwritten by the selected
+            // emitting fixture. Now switch explicitly to the empty publication.
+            const HrcStageMirror empty_source{.m_edge = kHrcTestEdge, .m_operation = 7u, .m_scene = 0u};
             dispatch(empty_source, kHrcTestCells);
         }
         submit(fixture, *encoder);
@@ -1478,6 +1563,8 @@ namespace pP::tests::detail::WorldLightingCodec {
                 not make_error_code(device.readBuffer(previous_source, 0u, sizeof(poison), result.m_source.data())));
             PPR_TEST_ASSERT(
                 not make_error_code(device.readBuffer(source, 0u, sizeof(poison), result.m_empty_source.data())));
+            PPR_TEST_ASSERT(not make_error_code(
+                device.readBuffer(medium, 0u, sizeof(poisoned_medium), result.m_empty_medium.data())));
         }
         return result;
     }
@@ -1491,6 +1578,7 @@ namespace pP::tests::detail::WorldLightingCodec {
             const bool emitter = index % kHrcTestEdge == kHrcTestEdge / 2u + 1u;
             PPR_TEST_ASSERT(fixture.m_source[index] == (emitter ? *bright : 0u));
             PPR_TEST_ASSERT(fixture.m_empty_source[index] == 0u);
+            PPR_TEST_ASSERT(fixture.m_empty_medium[index] == HrcMediumWords{});
         }
     };
 
@@ -1743,6 +1831,8 @@ namespace pP::tests::detail::WorldLightingCodec {
 
         auto total = transport;
         total.add(shared);
+        // Per-plane descriptor rounding is an accounting estimate; production
+        // combines all planes of a family into one buffer.
         std::println(
             "HRC_LEDGER_TOTAL core={}/{} transport={}/{} shared={}/{} total={}/{}", core.m_payload, core.m_rounded,
             transport.m_payload, transport.m_rounded, shared.m_payload, shared.m_rounded, total.m_payload,

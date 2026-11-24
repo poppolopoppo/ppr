@@ -208,8 +208,8 @@ settle that attempt with `notifySubmitted` or `discardUnsubmitted` first.
 native UI. `ELightingDiagnostic` selects `off`, `probes` (fine-CH angular mean with
 the two-cell probe lattice), `source` (cached outgoing RGB), or `occupancy`
 (empty black / opaque white / receive-only cyan).
-Radiance views use the fixed inspection curve `max(RGB,0)/(1+max(RGB,0))`; the
-overlay never changes exposure. The draw decodes the
+Radiance views clamp RGB to nonnegative and divide all channels by `1 + peak`
+of that clamped color. The overlay never changes exposure. The draw decodes the
 attempt's published data read-only and creates its surface-targeted pipeline
 lazily per acquired signature (old pipelines defer until their reader fence
 completes). `notifyReadSubmitted` extends only that attempt's slot through the
@@ -597,7 +597,10 @@ validation requirements; user visual acceptance is separate.
 - `App.Renderer.WorldLightingPass.cppm/.cpp` — per-world categorical projection owner:
   resolved cells, winner/fill scratch, numeric status ring, settlement and diagnostics
 - `App.Renderer.WorldLightingPass.Projection.cpp` — `encodeProjection_` clear/reduce/resolve encoding with the shared coordinate/key contract
-- `App.Renderer.WorldLightingPass.Transport.cpp` — full-domain visibility/R8 jump rebuild, per-attempt-slot acceleration storage, cached-source preparation, continuously scheduled L5-L1 cascade encoding and the persistent cascade/source/fine-CH storage
+- `App.Renderer.WorldLightingPass.Transport.cpp` — HRC medium and intrinsic
+  source publication, tagged interval sweeps with rotating quadrants, native
+  draw octants, scalar reduction/filter, and the fine-CH bridge from unfiltered
+  octants. The accepted and candidate fine fields are distinct buffers.
 
 ## Grid surface ownership and publication
 
@@ -612,7 +615,8 @@ contour style are reviewed manually. Automated gates cover admission, resource
 lifetime, visibility, publication and GPU timestamps.
 
 GridPass world bundles also own the bindless texture cache, source image pins,
-source-to-resident slot mapping and immutable 96-byte terrain visual palette (including per-material roundness).
+source-to-resident slot mapping and immutable 112-byte terrain visual palette
+(including per-material roundness and particle optics).
 One pass sampler/fallback and a seven-level boundary-noise texture are shared. Candidate texture preparation is bounded to
 one admitted 2048-square RGBA image per update; canceled uploads remain retained
 until a subsequent accepted frame fence covers initialization. Coordinator-side
@@ -645,17 +649,18 @@ frames keep their size. Surface data shares candidate publication and retirement
 
 ## Optical material bridge and historical qualification
 
-The authored material optical bridge appends versioned model/sigma to the existing
-`GridTerrainVisual` palette (96 bytes, previous offsets unchanged). Tags 0/0x101/
+The authored material optical bridge appended versioned model/sigma to the
+then-96-byte `GridTerrainVisual` palette (previous offsets unchanged). The
+particle optics append subsequently grew the row to 112 bytes. Tags 0/0x101/
 0x102/0x103 distinguish unavailable/vacuum/opaque/absorbing version1. Extinction is
 per world metre; existing linear emissive RGB*strength is source function S,
 absorbing derives j=sigma*S, opaque emits S once, and vacuum source/sigma are zero.
 Visual-only unavailable rows remain accepted, while strict optical conversion
 rejects missing transport. Capture/stage validation and palette equality include
 optics; shader and particle-carrier reflection plus actual upload stride checks
-cover all same-palette consumers. Dense palette storage is 6 MiB per owner rather
-than 5 MiB, with overlap under existing fence retirement. A qualification-only
-compute probe in grid_tiles reads the real 96-byte layout without entering draws.
+cover all same-palette consumers. Dense palette storage is 7 MiB per owner,
+with overlap under existing fence retirement. A qualification-only compute
+probe in grid_tiles reads the live layout without entering draws.
 Historical qualification: the bridge passed independent source review and focused
 Debug/Release schema, numeric/GPU ABI, terrain/particle raster and shipped-profile gates. Debug's
 opt-in radiance entry confirmed system Khronos Core and GPU Assisted validation;
