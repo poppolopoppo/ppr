@@ -1561,7 +1561,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         constexpr std::array source{1.0, 0.75, 0.5};
         constexpr std::array strong_sigma{0.5, 0.3, 0.18};
         constexpr std::array strong_source{0.25, 0.5, 1.0};
-        constexpr std::array wall{1.0, 0.5, 0.25};
 
         // The two traced levels include both parities, not an interleaved
         // approximation of one. Horizontal rays are analytic native slabs.
@@ -1599,16 +1598,13 @@ namespace pP::tests::detail::WorldLightingCodec {
             for (u32 x = 0u; x < kHrcTestEdge; ++x) {
                 const u32 index = y * kHrcTestEdge + x;
                 const u32 rotated = x * kHrcTestEdge + kHrcTestEdge - 1u - y;
-                const bool is_wall = x == kHrcTestEdge / 2u;
                 for (u32 channel = 0u; channel < sigma.size(); ++channel) {
                     PPR_TEST_ASSERT(
                         std::abs(homogeneous.m_draw[index][channel] - homogeneous.m_draw[rotated][channel]) < 0.01f);
                     float weighted = opaque.m_draw[index][channel];
                     float weights = 1.0f;
                     const auto tap = [&](const u32 tap_x, const u32 tap_y) {
-                        if (tap_x >= kHrcTestEdge or tap_y >= kHrcTestEdge or (tap_x == kHrcTestEdge / 2u) != is_wall) {
-                            return;
-                        }
+                        if (tap_x >= kHrcTestEdge or tap_y >= kHrcTestEdge) return;
                         weighted += 0.25f * opaque.m_draw[tap_y * kHrcTestEdge + tap_x][channel];
                         weights += 0.25f;
                     };
@@ -1619,10 +1615,6 @@ namespace pP::tests::detail::WorldLightingCodec {
                     const float filtered = opaque.m_filter[index][channel];
                     PPR_TEST_ASSERT(std::abs(filtered - weighted / weights) < 1.0e-5f);
                     filtering_changes_neighbours |= std::abs(filtered - opaque.m_draw[index][channel]) > 1.0e-4f;
-                    if (is_wall) {
-                        PPR_TEST_ASSERT(
-                            std::abs(static_cast<double>(filtered) - 2.0 * std::numbers::pi * wall[channel]) < 1.0e-5);
-                    }
                 }
             }
         }

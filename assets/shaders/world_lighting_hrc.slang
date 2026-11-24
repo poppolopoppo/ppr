@@ -583,15 +583,14 @@ HrcScalarRGB hrcFieldValue(float3 l, uint index) {
 
 float3 hrcFilter(int2 cell, uint index) {
     const int edge = int(g_hrc_stage.edge);
-    const HrcOptics center = hrcCellOptics(cell);
     float3 sum = hrcLoadDraw(index);
     float weight = 1.0;
     const int2 cross[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
     for (uint tap = 0u; tap < 4u; ++tap) {
         const int2 p = cell + cross[tap];
         if (any(p < 0) || any(p >= edge)) continue;
-        const HrcOptics neighbour = hrcCellOptics(p);
-        if (center.opaque != neighbour.opaque || (!center.opaque && any(center.sigma != neighbour.sigma))) continue;
+        // All published cells are media now: the scalar field blends across a
+        // material boundary. The kernel and border weights are unchanged.
         sum += 0.25 * hrcLoadDraw(uint(p.x + p.y * edge));
         weight += 0.25;
     }
@@ -670,6 +669,10 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
         field.m_coefficients[2u * m] = kSector * sine_sum;
     }
     field.m_coefficients[7] = float3(0.0);
+    // sin4 alternates across the eight sector centres; it is sampling Nyquist,
+    // not resolvable directional content. Low-pass it with the existing cos4
+    // zeroing; DC is unchanged.
+    field.m_coefficients[8] = float3(0.0);
 
     g_hrc_ch_out[probe.x + probe.y * probe_edge] = packCH(field);
 }
