@@ -231,22 +231,16 @@ export namespace pP::game {
 
     /// Runtime-tunable sky and post settings. The retained sky hour keeps its
     /// -1 black-boundary meaning: -1 selects no sky contribution and 0..23
-    /// rotate the sky. The retained diagnostic view and its cascade atlas
-    /// level inspect the one lighting pipeline; they never select an
-    /// alternative algorithm or change the allocated cascade count. Persisted
+    /// rotate the sky. The retained diagnostic view reads the published HRC
+    /// field without changing the lighting pipeline. Persisted
     /// under `game.world_light.*` and edited in the Display window's
     /// "Lighting & Post" section.
     struct WorldLightDisplaySettings {
-        /// Golden dawn: the sun sits low enough that the cascade sky reads warm
+        /// Golden dawn: the sun sits low enough that the sky reads warm
         /// rather than neutral, while the hour is still morning. `-1` stays the
         /// explicit "no sky contribution" value a user can select.
         i32 m_sky_hour{8};
         ELightingDiagnostic m_diagnostic{ELightingDiagnostic::off};
-        u32 m_cascade{1u};
-        /// Cold-world lighting transport. HRC is the default transport; the
-        /// display panel records the selection, and a new world generation
-        /// applies it. A live world keeps its cold transport.
-        EWorldLightingTransport m_transport{EWorldLightingTransport::scalar_hrc_pilot};
 
         [[nodiscard]] static constexpr auto describe() {
             using namespace config;
@@ -265,30 +259,14 @@ export namespace pP::game {
                         "game.world_light.diagnostic", "Retained lighting inspection view", "World lighting",
                         EMutability::runtime, ESource::all, true},
                     lighting_diagnostic_domain),
-                field(
-                    &WorldLightDisplaySettings::m_cascade,
-                    Metadata{
-                        "game.world_light.cascade",
-                        "Inspection cascade atlas level (1-5); not an active cascade-count setting", "World lighting",
-                        EMutability::runtime, ESource::all, true},
-                    Range<u32>{WorldLightingPass::kInspectionCascadeMin, WorldLightingPass::kInspectionCascadeMax}),
-                field(
-                    &WorldLightDisplaySettings::m_transport,
-                    Metadata{
-                        "game.world_light.transport",
-                        "Cold-world lighting transport (rc or hrc); applies on the next world generation",
-                        "World lighting", EMutability::runtime, ESource::all, true},
-                    world_lighting_transport_domain),
             };
         }
     };
 
-    /// Retained inspection selection carried by the live session value. The
-    /// cascade entry is inspection-only and never changes the allocated or
-    /// updated cascade count.
+    /// Retained inspection selection carried by the live session value.
     [[nodiscard]] constexpr LightingInspectionSettings lightingInspectionFrom(
         const WorldLightDisplaySettings &settings) noexcept {
-        return LightingInspectionSettings{settings.m_diagnostic, settings.m_cascade};
+        return LightingInspectionSettings{settings.m_diagnostic};
     }
 
     /// Retained pixelization control: the resolved-scene resolution factor P.

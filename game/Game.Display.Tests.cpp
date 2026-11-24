@@ -546,7 +546,6 @@ namespace pP::game::tests::detail::display {
         bool palette_removed = true;
         bool sky_hour_replaced = false;
         bool diagnostic_persisted = false;
-        bool cascade_persisted = false;
         bool pixel_persisted = false;
         for (const auto &entry: round->m_entries) {
             if (entry.m_key == "audio.volume" and entry.m_value.m_kind == EFileKind::integer) {
@@ -564,9 +563,7 @@ namespace pP::game::tests::detail::display {
             if (entry.m_key == "game.world_light.diagnostic" and entry.m_value.m_kind == EFileKind::text) {
                 diagnostic_persisted = entry.m_value.m_text == "off";
             }
-            if (entry.m_key == "game.world_light.cascade" and entry.m_value.m_kind == EFileKind::integer) {
-                cascade_persisted = entry.m_value.m_integer == 1;
-            }
+            PPR_TEST_ASSERT(entry.m_key != "game.world_light.cascade" and entry.m_key != "game.world_light.transport");
             if (entry.m_key == "game.pixel.scale" and entry.m_value.m_kind == EFileKind::integer) {
                 pixel_persisted = entry.m_value.m_integer == 3;
             }
@@ -576,7 +573,6 @@ namespace pP::game::tests::detail::display {
         PPR_TEST_ASSERT(palette_removed);
         PPR_TEST_ASSERT(sky_hour_replaced);
         PPR_TEST_ASSERT(diagnostic_persisted);
-        PPR_TEST_ASSERT(cascade_persisted);
         PPR_TEST_ASSERT(pixel_persisted);
 
         // Every game.world_light.* / game.post.* entry is a persistable schema
@@ -607,6 +603,64 @@ namespace pP::game::tests::detail::display {
                 });
                 PPR_TEST_ASSERT(persistable);
             }
+        }
+    };
+
+    PPR_UNIT_TEST (legacy_lighting_overlay_loads_and_saves_without_retired_settings) {
+        const auto path = std::filesystem::temp_directory_path() / "ppr-legacy-lighting-overlay.toml";
+        PPR_DEFER {
+            std::error_code ec{};
+            std::filesystem::remove(path, ec);
+        };
+
+        const auto reload = [&](Diagnostics &diagnostics) {
+            const auto layer = loadOverlayLayer(path, diagnostics);
+            PPR_TEST_ASSERT(layer.has_value() and layer->has_value());
+            return resolveGameCli(CliResult{}, std::span<const Layer>{&**layer, 1u}, diagnostics);
+        };
+
+        for (const std::string_view retired: {"jump", "cascade"}) {
+            const auto old = std::format(
+                "[display]\ncap_hz = 120\n[game.world_light]\nsky_hour = 3\n"
+                "transport = \"rc\"\ncascade = 5\ndiagnostic = \"{}\"\n",
+                retired);
+            PPR_TEST_ASSERT(not writeFileAtomically(path, old));
+            Diagnostics diagnostics{};
+            const auto resolved = reload(diagnostics);
+            PPR_TEST_ASSERT(resolved.has_value() and not diagnostics.hasErrors());
+            PPR_TEST_ASSERT(resolved->m_world_light.m_value.m_sky_hour == 3);
+            PPR_TEST_ASSERT(resolved->m_world_light.m_value.m_diagnostic == ELightingDiagnostic::off);
+            PPR_TEST_ASSERT(resolved->m_display.m_value.m_cap_hz == 120u);
+
+            const auto document = decode(old, "legacy lighting overlay", diagnostics);
+            PPR_TEST_ASSERT(document.has_value());
+            const auto saved = buildLightingPostOverlayDocument(
+                *document, resolved->m_world_light.m_value, resolved->m_pixel.m_value, resolved->m_post.m_value);
+            PPR_TEST_ASSERT(saved.has_value());
+            const auto bytes = encodeDisplayOverlay(*saved);
+            PPR_TEST_ASSERT(bytes.has_value());
+            PPR_TEST_ASSERT(
+                bytes->find("transport") == std::string::npos and bytes->find("cascade") == std::string::npos);
+            PPR_TEST_ASSERT(not writeFileAtomically(path, *bytes));
+
+            Diagnostics after_diagnostics{};
+            const auto after = reload(after_diagnostics);
+            PPR_TEST_ASSERT(after.has_value() and not after_diagnostics.hasErrors());
+            PPR_TEST_ASSERT(after->m_world_light.m_value.m_sky_hour == 3);
+            PPR_TEST_ASSERT(after->m_world_light.m_value.m_diagnostic == ELightingDiagnostic::off);
+            PPR_TEST_ASSERT(after->m_display.m_value.m_cap_hz == 120u);
+            const auto saved_again = buildLightingPostOverlayDocument(
+                *saved, after->m_world_light.m_value, after->m_pixel.m_value, after->m_post.m_value);
+            PPR_TEST_ASSERT(saved_again.has_value());
+            const auto repeated = encodeDisplayOverlay(*saved_again);
+            PPR_TEST_ASSERT(repeated.has_value() and *repeated == *bytes);
+        }
+
+        for (const std::string_view invalid: {"bogus = 2", "diagnostic = \"unknown\""}) {
+            const auto text = std::format("[game.world_light]\ntransport = \"rc\"\n{}\n", invalid);
+            PPR_TEST_ASSERT(not writeFileAtomically(path, text));
+            Diagnostics diagnostics{};
+            PPR_TEST_ASSERT(not reload(diagnostics) and diagnostics.hasErrors());
         }
     };
 
@@ -1197,6 +1251,7 @@ namespace pP::game::tests {
             detail::display::overlay_merge_replaces_display_preserves_unrelated,
             detail::display::overlay_header_documents_override_order,
             detail::display::lighting_post_overlay_round_trip_preserves_unrelated_and_post_default,
+            detail::display::legacy_lighting_overlay_loads_and_saves_without_retired_settings,
             detail::display::missing_overlay_is_absence_not_error,
             detail::display::atomic_write_round_trips_and_clears_temp,
             detail::display::atomic_write_failure_preserves_destination_and_cleans_staging,

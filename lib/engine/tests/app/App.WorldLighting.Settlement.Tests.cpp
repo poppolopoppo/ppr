@@ -582,7 +582,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto resolved_before = readLightingWords(fixture, pass->resolvedCellsForTest());
         const auto fill_before = readLightingWords(fixture, pass->fillCellsForTest());
         const auto source_before = readLightingWords(fixture, pass->sourceCellsForTest());
-        const auto cascades_before = readLightingWords(fixture, pass->cascadeIntervalsForTest());
         const auto fine_ch_before = readLightingWords(fixture, pass->fineCHForTest());
         PPR_TEST_ASSERT(source_before[cellIndex(kParticleCell, kParticleCell)] != 0u);
         PPR_TEST_ASSERT(fill_before[cellIndex(kParticleCell, kParticleCell)] != 0u);
@@ -605,7 +604,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->resolvedCellsForTest()) == resolved_before);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->fillCellsForTest()) == fill_before);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->sourceCellsForTest()) == source_before);
-        PPR_TEST_ASSERT(readLightingWords(fixture, pass->cascadeIntervalsForTest()) == cascades_before);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->fineCHForTest()) == fine_ch_before);
         PPR_TEST_ASSERT(pass->acceptedFrameForTest() == 1u);
 
@@ -1484,7 +1482,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         stageEditorChunk(test_app);
         constexpr auto frame_delta = std::chrono::milliseconds{16};
 
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy, 1u}, 12);
+        test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy}, 12);
         PPR_TEST_ASSERT(not test_app.tick(frame_delta));
         std::size_t captured_camera_revision{};
         {
@@ -1501,7 +1499,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         const LightingInspectionStamp &stamp = *inspected.m_inspection;
         PPR_TEST_ASSERT(stamp.m_settings.m_diagnostic == ELightingDiagnostic::occupancy);
-        PPR_TEST_ASSERT(stamp.m_settings.m_cascade == 1u);
         PPR_TEST_ASSERT(stamp.m_world == inspected.m_presented_grid);
         PPR_TEST_ASSERT(stamp.m_world == test_app.getGridPass().activeWorldIdentity());
         PPR_TEST_ASSERT(stamp.m_camera_revision == captured_camera_revision);
@@ -1550,6 +1547,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
             PPR_TEST_ASSERT(not grid.applyGpuParticleView(published));
             WorldLightingPass *const lighting = grid.activeWorldLightingForTest();
             PPR_TEST_ASSERT(lighting != nullptr);
+            PPR_TEST_ASSERT(lighting->cascadeIntervalsForTest() == nullptr);
             const u64 accepted_before = lighting->acceptedFrameForTest();
 
             // The publisher released a newer epoch before this frame: held, not a new
@@ -1570,7 +1568,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         GridPass::GridStagedFrame retained{};
         retained.m_retain_content = true;
         test_app.submitGridStage(std::move(retained));
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::off, 5u}, 12);
+        test_app.setLightingInspectionSettings({ELightingDiagnostic::off}, 12);
         PPR_TEST_ASSERT(not test_app.tick(frame_delta));
         PPR_TEST_ASSERT(not test_app.draw());
         PPR_TEST_ASSERT(test_app.m_last_result.has_value());
@@ -1604,7 +1602,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         post_edited.m_bloom_enabled = false;
         post_edited.m_bloom_threshold = 4.0f;
         test_app.setPostProcessSettings(post_baseline, 1u);
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::off, 1u}, -1);
+        test_app.setLightingInspectionSettings({ELightingDiagnostic::off}, -1);
 
         constexpr auto frame_delta = std::chrono::milliseconds{16};
         const auto run_frame = [&](const bool retain) {
@@ -1721,7 +1719,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // Diagnostic toggle at the same committed point. The inspection stamp
         // is the production-observable control; camera jitter makes a raw pixel
         // comparison non-discriminating.
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy, 1u}, -1);
+        test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy}, -1);
         const Observation diagnostic_boundary = observe();
         assert_same_committed(baseline, diagnostic_boundary);
 
@@ -1749,7 +1747,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         // Sky edit: the retained selection reaches the lighting pass, changes
         // fine-CH content, and never resets the history/lighting cadence.
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::off, 1u}, 12);
+        test_app.setLightingInspectionSettings({ELightingDiagnostic::off}, 12);
         const Observation sky_boundary = observe();
         assert_same_committed(post, sky_boundary);
 

@@ -1547,22 +1547,12 @@ descriptor = "earlier.toml"
         game::WorldLightDisplaySettings sky_draft{};
         sky_draft.m_sky_hour = 12;
         sky_draft.m_diagnostic = ELightingDiagnostic::probes;
-        sky_draft.m_cascade = 1u;
         config::Diagnostics sky_diagnostics{};
         auto sky = validateWorldLightDraft(committed_world, sky_draft, sky_diagnostics);
         PPR_TEST_ASSERT(sky.has_value());
         PPR_TEST_ASSERT(sky->m_value.m_sky_hour == 12);
         PPR_TEST_ASSERT(sky->m_value.m_diagnostic == ELightingDiagnostic::probes);
         PPR_TEST_ASSERT(not sky_diagnostics.hasErrors());
-
-        // The cascade atlas selection accepts only the retained L1..L5 levels.
-        sky_draft.m_diagnostic = ELightingDiagnostic::cascade;
-        sky_draft.m_cascade = 5u;
-        config::Diagnostics cascade_diagnostics{};
-        auto cascade = validateWorldLightDraft(committed_world, sky_draft, cascade_diagnostics);
-        PPR_TEST_ASSERT(cascade.has_value());
-        PPR_TEST_ASSERT(cascade->m_value.m_cascade == 5u);
-        PPR_TEST_ASSERT(not cascade_diagnostics.hasErrors());
 
         // Pixelization P1..P8 is a retained resolution control; P1 keeps the
         // full-size Hable resolve and P0/P9 are rejected drafts.
@@ -1590,7 +1580,6 @@ descriptor = "earlier.toml"
         const game::WorldLightDisplaySettings world_defaults{};
         PPR_TEST_ASSERT(world_defaults.m_sky_hour == 8);
         PPR_TEST_ASSERT(world_defaults.m_diagnostic == ELightingDiagnostic::off);
-        PPR_TEST_ASSERT(world_defaults.m_cascade == 1u);
         const game::PixelDisplaySettings pixel_defaults{};
         PPR_TEST_ASSERT(pixel_defaults.m_pixel_scale == 3u);
         const game::PostDisplaySettings post_defaults{};
@@ -1612,14 +1601,6 @@ descriptor = "earlier.toml"
         PPR_TEST_ASSERT(
             not validateWorldLightDraft(committed_world, unknown_diagnostic, unknown_diagnostic_diagnostics));
         PPR_TEST_ASSERT(unknown_diagnostic_diagnostics.hasErrors());
-
-        for (const u32 cascade_level: {0u, 6u}) {
-            game::WorldLightDisplaySettings invalid_cascade = sky_draft;
-            invalid_cascade.m_cascade = cascade_level;
-            config::Diagnostics invalid_cascade_diagnostics{};
-            PPR_TEST_ASSERT(not validateWorldLightDraft(committed_world, invalid_cascade, invalid_cascade_diagnostics));
-            PPR_TEST_ASSERT(invalid_cascade_diagnostics.hasErrors());
-        }
 
         for (const u32 scale: {0u, 9u}) {
             config::Diagnostics invalid_pixel_diagnostics{};
@@ -1690,8 +1671,6 @@ descriptor = "earlier.toml"
         bool msaa_upsampling = true;
         i32 sky_hour = 12;
         ELightingDiagnostic diagnostic = ELightingDiagnostic::off;
-        u32 cascade = 1u;
-        EWorldLightingTransport transport = EWorldLightingTransport::radiance_cascades;
         bool auto_exposure = true;
         float exposure_ev = 0.0f;
         float adaptation_tau = 0.7f;
@@ -1710,8 +1689,8 @@ descriptor = "earlier.toml"
                     refresh_hz},
             .m_pixelization = {pixel_scale, msaa_upsampling},
             .m_lighting_post =
-                {sky_hour, diagnostic, cascade, transport, auto_exposure, exposure_ev, adaptation_tau, ev_min, ev_max,
-                    bloom, bloom_intensity, bloom_threshold, sharpen, sharpen_strength},
+                {sky_hour, diagnostic, auto_exposure, exposure_ev, adaptation_tau, ev_min, ev_max, bloom,
+                    bloom_intensity, bloom_threshold, sharpen, sharpen_strength},
             .m_matches = true,
             .m_availability = {true, nullptr}};
         bool open = true;

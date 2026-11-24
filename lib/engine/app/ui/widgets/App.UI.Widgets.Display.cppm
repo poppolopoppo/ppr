@@ -82,8 +82,6 @@ export namespace pP::ui {
     struct LightingPostWidgetDraft {
         i32 &m_sky_hour;
         ELightingDiagnostic &m_diagnostic;
-        u32 &m_cascade;
-        EWorldLightingTransport &m_transport;
         bool &m_auto_exposure;
         float &m_exposure_ev;
         float &m_adaptation_tau;

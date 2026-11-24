@@ -2356,19 +2356,16 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // controlled published records. The assertions decode the same records on
     // the CPU, so a view that silently changes its mapping fails here.
 
-    inline constexpr u32 kInspectTarget = 512u;
-    inline constexpr u32 kInspectSmall = 64u;
-
-    struct InspectionFrame {
+    struct alignas(16) InspectionFrame {
         float4x4 m_inverse_view_projection{identity_v};
-        float4 m_viewport{};
         u32 m_diagnostic{};
-        u32 m_cascade_level{1u};
         u32 m_encode_srgb{};
         float m_cells_per_metre{1.0f};
+        u32 m_reserved{};
     };
-    static_assert(sizeof(InspectionFrame) == 96u);
-    static_assert(PPR_OFFSETOF(InspectionFrame, m_cells_per_metre) == 92u);
+
+    static_assert(sizeof(InspectionFrame) == 80u and alignof(InspectionFrame) == 16u);
+    static_assert(PPR_OFFSETOF(InspectionFrame, m_cells_per_metre) == 72u);
 
     [[nodiscard]] CameraSnapshot inspectionCamera() noexcept {
         CameraSnapshot camera{};
@@ -2467,8 +2464,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         rhi::ComPtr<rhi::IBuffer> m_visuals{};
         rhi::ComPtr<rhi::IBuffer> m_fine_ch{};
         rhi::ComPtr<rhi::IBuffer> m_source{};
-        rhi::ComPtr<rhi::IBuffer> m_cascades{};
-        rhi::ComPtr<rhi::ITexture> m_jump{};
     };
 
     struct InspectionRenderer {
@@ -2517,7 +2512,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
 
         [[nodiscard]] TextureReadback draw(
-            const InspectionResources &resources, const CameraSnapshot &camera, const u32 diagnostic, const u32 cascade,
+            const InspectionResources &resources, const CameraSnapshot &camera, const ELightingDiagnostic diagnostic,
             const int2 extent, const float cells_per_metre) {
             auto &device = m_fixture.device();
             auto target = makeInspectionTarget(device, extent);
@@ -2525,11 +2520,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
             InspectionFrame frame{};
             frame.m_inverse_view_projection = camera.m_invert_view_projection;
-            frame.m_viewport = float4{
-                static_cast<float>(extent.x), static_cast<float>(extent.y), 1.0f / static_cast<float>(extent.x),
-                1.0f / static_cast<float>(extent.y)};
-            frame.m_diagnostic = diagnostic;
-            frame.m_cascade_level = cascade;
+            frame.m_diagnostic = static_cast<u32>(diagnostic);
             // The test target is UNorm: the shader owns the one sRGB encode,
             // exactly like an SDR surface.
             frame.m_encode_srgb = 1u;
@@ -2548,8 +2539,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
             bind("g_visuals", resources.m_visuals);
             bind("g_fine_ch", resources.m_fine_ch);
             bind("g_cell_source", resources.m_source);
-            bind("g_cascades", resources.m_cascades);
-            PPR_TEST_ASSERT(not make_error_code(cursor["g_jump"].setBinding(rhi::Binding(resources.m_jump))));
 
             rhi::ComPtr<rhi::ICommandEncoder> encoder{};
             PPR_TEST_ASSERT(not make_error_code(m_fixture.m_queue->createCommandEncoder(encoder.writeRef())));
@@ -2629,21 +2618,16 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return bytes;
     }
 
-    PPR_UNIT_TEST (inspection_settings_reject_unknown_views_and_levels) {
+    PPR_UNIT_TEST (inspection_settings_reject_unknown_or_retired_views) {
         for (const auto diagnostic:
             {ELightingDiagnostic::off, ELightingDiagnostic::probes, ELightingDiagnostic::source,
-                ELightingDiagnostic::occupancy, ELightingDiagnostic::jump, ELightingDiagnostic::cascade}) {
-            for (const u32 cascade: {1u, 5u}) {
-                PPR_TEST_ASSERT(not validateLightingInspectionSettings({diagnostic, cascade}));
-            }
+                ELightingDiagnostic::occupancy}) {
+            PPR_TEST_ASSERT(not validateLightingInspectionSettings({diagnostic}));
         }
 
-        PPR_TEST_ASSERT(
-            validateLightingInspectionSettings({static_cast<ELightingDiagnostic>(42), 1u}) ==
-            std::errc::invalid_argument);
-        for (const u32 cascade: {0u, 6u}) {
+        for (const u8 invalid: std::array<u8, 3u>{4u, 5u, 42u}) {
             PPR_TEST_ASSERT(
-                validateLightingInspectionSettings({ELightingDiagnostic::cascade, cascade}) ==
+                validateLightingInspectionSettings({static_cast<ELightingDiagnostic>(invalid)}) ==
                 std::errc::invalid_argument);
         }
     };
@@ -2659,13 +2643,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         constexpr u32 edge = WorldLightingPass::kWorldEdge;
         constexpr u32 fine_edge = WorldLightingPass::kFineCHEdge;
-        constexpr u32 cascade_level_records = lighting::kCascadeLevelRecords;
 
         InspectionResources inputs{};
 
         std::vector<u32> resolved(static_cast<std::size_t>(edge) * edge, 0u);
         std::vector<u32> source(static_cast<std::size_t>(edge) * edge, 0u);
-        std::vector<u8> jump(static_cast<std::size_t>(edge) * edge, 0u);
         std::array<GridTerrainVisual, 6u> visuals{};
         for (u32 index = 0u; index < visuals.size(); ++index) {
             visuals[index].m_material_id = index;
@@ -2687,54 +2669,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const u32 source_word = *lighting::packRGB9E5(float3{0.25f, 0.5f, 1.0f});
         source[cell(8u, 8u)] = source_word;
 
-        const std::array<u8, 6u> jump_values{1u, 2u, 4u, 8u, 16u, 32u};
-        const std::array<u32, 6u> jump_cells{8u, 24u, 40u, 56u, 72u, 88u};
-        for (u32 index = 0u; index < jump_cells.size(); ++index) {
-            jump[cell(jump_cells[index], 8u)] = jump_values[index];
-        }
-
         const auto uniform = lighting::packCH(uniformCH(float3{0.25f, 0.5f, 1.0f}));
         PPR_TEST_ASSERT(uniform.has_value());
         std::vector<lighting::PackedCH> fine(static_cast<std::size_t>(fine_edge) * fine_edge, *uniform);
-
-        std::vector<lighting::PackedInterval> cascades(
-            static_cast<std::size_t>(WorldLightingPass::kCascadeLevels) * cascade_level_records);
-        const auto setInterval = [&](const u32 level, const float3 radiance, const float transmittance) {
-            const auto packed = lighting::packInterval(
-                lighting::Interval{.m_radiance = radiance, .m_transmittance = transmittance});
-            PPR_TEST_ASSERT(packed.has_value());
-            // Fill the small atlas neighborhood the sampled panel pixels hit
-            // (fragment centers add half a pixel to the exact coordinate).
-            for (u32 y = 8u; y <= 12u; ++y) {
-                for (u32 x = 136u; x <= 140u; ++x) {
-                    cascades[static_cast<std::size_t>(level - 1u) * cascade_level_records + y * edge + x] = *packed;
-                }
-            }
-        };
-        setInterval(1u, float3{0.25f, 0.5f, 1.0f}, 0.5f);
-        setInterval(5u, float3{1.0f, 0.25f, 0.5f}, 0.25f);
 
         inputs.m_resolved = makeBuffer(device, resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
         inputs.m_visuals = makeBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
         inputs.m_fine_ch = makeBuffer(
             device, fine.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), fine.data());
         inputs.m_source = makeBuffer(device, source.size() * sizeof(u32), sizeof(u32), source.data());
-        inputs.m_cascades = makeBuffer(
-            device, cascades.size() * sizeof(lighting::PackedInterval), sizeof(lighting::PackedInterval),
-            cascades.data());
-
-        rhi::TextureDesc jump_description{};
-        jump_description.type = rhi::TextureType::Texture2D;
-        jump_description.size = {edge, edge, 1u};
-        jump_description.arrayLength = 1u;
-        jump_description.mipCount = 1u;
-        jump_description.format = rhi::Format::R8Uint;
-        jump_description.memoryType = rhi::MemoryType::DeviceLocal;
-        jump_description.usage = rhi::TextureUsage::ShaderResource;
-        jump_description.defaultState = rhi::ResourceState::ShaderResource;
-        const rhi::SubresourceData jump_initial{jump.data(), edge, static_cast<u64>(edge) * edge};
-        PPR_TEST_ASSERT(
-            not make_error_code(device.createTexture(jump_description, &jump_initial, inputs.m_jump.writeRef())));
 
         // Snapshot the inspected records before any overlay draw.
         const auto resolved_before = readBufferBytes(
@@ -2743,28 +2686,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto fine_before = readBufferBytes(
             device, *inputs.m_fine_ch, static_cast<u64>(7u * 64u + 9u) * sizeof(lighting::PackedCH),
             sizeof(lighting::PackedCH));
-        const auto cascade1_before = readBufferBytes(
-            device, *inputs.m_cascades, static_cast<u64>(8u * edge + 136u) * sizeof(lighting::PackedInterval),
-            sizeof(lighting::PackedInterval));
-        const auto cascade5_before = readBufferBytes(
-            device, *inputs.m_cascades,
-            (static_cast<u64>(4u) * cascade_level_records + static_cast<u64>(8u * edge + 136u)) *
-                sizeof(lighting::PackedInterval),
-            sizeof(lighting::PackedInterval));
 
         const CameraSnapshot camera = inspectionCamera();
-        const auto probe_pixels = renderer.draw(
-            inputs, camera, static_cast<u32>(ELightingDiagnostic::probes), 1u, int2{2048, 2048}, 1.0f);
-        const auto source_pixels = renderer.draw(
-            inputs, camera, static_cast<u32>(ELightingDiagnostic::source), 1u, int2{64, 64}, 1.0f);
-        const auto occupancy_pixels = renderer.draw(
-            inputs, camera, static_cast<u32>(ELightingDiagnostic::occupancy), 1u, int2{64, 64}, 1.0f);
-        const auto jump_pixels = renderer.draw(
-            inputs, camera, static_cast<u32>(ELightingDiagnostic::jump), 1u, int2{64, 64}, 1.0f);
-        const auto cascade1_pixels = renderer.draw(
-            inputs, camera, static_cast<u32>(ELightingDiagnostic::cascade), 1u, int2{512, 512}, 1.0f);
-        const auto cascade5_pixels = renderer.draw(
-            inputs, camera, static_cast<u32>(ELightingDiagnostic::cascade), 5u, int2{512, 512}, 1.0f);
+        const auto probe_pixels = renderer.draw(inputs, camera, ELightingDiagnostic::probes, int2{2048, 2048}, 1.0f);
+        const auto source_pixels = renderer.draw(inputs, camera, ELightingDiagnostic::source, int2{64, 64}, 1.0f);
+        const auto occupancy_pixels = renderer.draw(inputs, camera, ELightingDiagnostic::occupancy, int2{64, 64}, 1.0f);
 
         // probes: uniform fine field. A 2048-pixel target keeps the two-cell
         // fine-probe lattice a full pixel-width from the sample at cell centers
@@ -2796,49 +2722,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
             nearByte(occupancy(3u)[1], white) and
             nearByte(occupancy(3u)[2], white));
 
-        // jump: the six empty classes are fills on their literal palette entries
-        // and stored class 0 is the occupancy colour (white), never black. These
-        // sampled cells are surrounded by class 0, so no square bound is drawn
-        // beside them and the fill fills the texel; at this 16-cell-per-pixel
-        // zoom the bound fade is also off.
-        const std::array<float3, 6u> jump_colors{
-            float3{0.80f, 0.08f, 0.08f}, float3{0.95f, 0.45f, 0.05f}, float3{0.92f, 0.92f, 0.08f},
-            float3{0.10f, 0.80f, 0.20f}, float3{0.10f, 0.35f, 0.95f}, float3{0.85f, 0.15f, 0.85f}};
-        for (u32 index = 0u; index < jump_colors.size(); ++index) {
-            InspectionRenderer::assertCategorical(
-                _, InspectionRenderer::texel(jump_pixels, index, 63u), jump_colors[index]);
-        }
-
-        // Pixel 6 reads cell (104,8), stored class 0: occupancy, distinct from
-        // every empty class at this zoom.
-        const auto jump_occupancy = InspectionRenderer::texel(jump_pixels, 6u, 63u);
-        InspectionRenderer::assertCategorical(_, jump_occupancy, float3{1.0f, 1.0f, 1.0f});
-        for (const float3 &color: jump_colors) {
-            const std::array<int, 3u> encoded{
-                static_cast<int>(std::lround(inspectionSrgbEncode(color.x) * 255.0f)),
-                static_cast<int>(std::lround(inspectionSrgbEncode(color.y) * 255.0f)),
-                static_cast<int>(std::lround(inspectionSrgbEncode(color.z) * 255.0f))};
-            const int separation = (std::max) (std::abs(static_cast<int>(jump_occupancy[0]) - encoded[0]),
-                (std::max) (std::abs(static_cast<int>(jump_occupancy[1]) - encoded[1]),
-                    std::abs(static_cast<int>(jump_occupancy[2]) - encoded[2])));
-            PPR_TEST_ASSERT(separation >= 24);
-        }
-
-        // cascade: left panel is radiance through the inspection curve, right
-        // panel is transmittance. Pixel (34,130) maps to atlas (136,8) without
-        // landing on the probe/direction lattice at either level.
-        const auto left = [](const TextureReadback &pixels) { return InspectionRenderer::texel(pixels, 34u, 130u); };
-        const auto right = [](const TextureReadback &pixels) { return InspectionRenderer::texel(pixels, 290u, 130u); };
-        InspectionRenderer::assertDisplayed(_, left(cascade1_pixels), float3{0.25f, 0.5f, 1.0f});
-        InspectionRenderer::assertDisplayed(_, left(cascade5_pixels), float3{1.0f, 0.25f, 0.5f});
-        const auto assertGray = [&](const std::array<u8, 4u> &texel, const float linear) {
-            const u8 expected = static_cast<u8>(std::lround(inspectionSrgbEncode(linear) * 255.0f));
-            PPR_TEST_ASSERT(
-                nearByte(texel[0], expected) and nearByte(texel[1], expected) and nearByte(texel[2], expected));
-        };
-        assertGray(right(cascade1_pixels), 0.5f);
-        assertGray(right(cascade5_pixels), 0.25f);
-
         // Landmark: a translated/zoomed camera at the gameplay 1/3 m cell metric.
         // Native (135,592) is opaque white; its row neighbours outside the map
         // and at the map border row stay distinguishable. A metre-as-cell
@@ -2848,8 +2731,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             metric_cells_per_metre, float2{-16.0f, 80.0f}, float2{1024.0f, 1024.0f});
         const int2 metric_extent{2048, 2048};
         const auto metric_pixels = renderer.draw(
-            inputs, metric_camera, static_cast<u32>(ELightingDiagnostic::occupancy), 1u, metric_extent,
-            metric_cells_per_metre);
+            inputs, metric_camera, ELightingDiagnostic::occupancy, metric_extent, metric_cells_per_metre);
 
         const float2 landmark_native{135.5f, 592.5f};
         const float2 landmark_pixel = inspectionPixelAt(
@@ -2890,24 +2772,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
             fine_before == readBufferBytes(
                                device, *inputs.m_fine_ch, static_cast<u64>(7u * 64u + 9u) * sizeof(lighting::PackedCH),
                                sizeof(lighting::PackedCH)));
-        PPR_TEST_ASSERT(
-            cascade1_before == readBufferBytes(
-                                   device, *inputs.m_cascades,
-                                   static_cast<u64>(8u * edge + 136u) * sizeof(lighting::PackedInterval),
-                                   sizeof(lighting::PackedInterval)));
-        PPR_TEST_ASSERT(
-            cascade5_before == readBufferBytes(
-                                   device, *inputs.m_cascades,
-                                   (static_cast<u64>(4u) * cascade_level_records + static_cast<u64>(8u * edge + 136u)) *
-                                       sizeof(lighting::PackedInterval),
-                                   sizeof(lighting::PackedInterval)));
     };
 
-    // The jump view shows the selected origin-aligned square, not a distance
-    // band. One occupied cell at (31,31) makes row 31 read class 16/8/4/2/1 up
-    // to the solid and class 32 immediately to its right, because every empty
-    // square is aligned to the origin rather than grown from the obstacle.
-    PPR_UNIT_TEST (inspection_jump_view_labels_occupancy_and_selected_square_bounds) {
+    PPR_UNIT_TEST (inspection_occupancy_places_boundaries_on_native_cells) {
         Fixture fixture;
         fixture.initialize();
         PPR_DEFER {
@@ -2921,116 +2788,47 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         InspectionResources inputs{};
         std::vector<u32> resolved(static_cast<std::size_t>(edge) * edge, 0u);
-        std::vector<u8> jump(static_cast<std::size_t>(edge) * edge, 32u);
-        jump[cell(31u, 31u)] = 0u;
         resolved[cell(31u, 31u)] = *lighting::packCell(1u, 300.0);
+        resolved[cell(32u, 31u)] = *lighting::packCell(2u, 300.0);
 
-        std::array<GridTerrainVisual, 2u> visuals{};
+        std::array<GridTerrainVisual, 3u> visuals{};
         visuals[1u].m_material_id = 1u;
         visuals[1u].m_color_rgba = 0xffff'ffffu;
+        visuals[2u].m_material_id = 2u;
+        visuals[2u].m_surface_flags = kGridSurfaceOpticalBlend;
 
-        // The jump view decodes only the published class texture. The remaining
-        // bindings exist because the shared overlay program declares them for
-        // its sibling views.
-        const auto ch = lighting::packCH(uniformCH(float3{0.0f}));
-        PPR_TEST_ASSERT(ch.has_value());
-        const auto interval = lighting::packInterval(lighting::Interval{});
-        PPR_TEST_ASSERT(interval.has_value());
-        std::array<lighting::PackedCH, 64u> fine{};
-        for (auto &record: fine) {
-            record = *ch;
-        }
-
+        // The shared shader declares source and CH for the sibling views.
+        const lighting::PackedCH fine{};
+        const u32 source = 0u;
         inputs.m_resolved = makeBuffer(device, resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
         inputs.m_visuals = makeBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
-        inputs.m_fine_ch = makeBuffer(device, sizeof(fine), sizeof(lighting::PackedCH), fine.data());
-        inputs.m_source = makeBuffer(device, sizeof(u32), sizeof(u32), resolved.data());
-        inputs.m_cascades = makeBuffer(
-            device, sizeof(lighting::PackedInterval), sizeof(lighting::PackedInterval), &*interval);
+        inputs.m_fine_ch = makeBuffer(device, sizeof(fine), sizeof(fine), &fine);
+        inputs.m_source = makeBuffer(device, sizeof(source), sizeof(source), &source);
 
-        rhi::TextureDesc jump_description{};
-        jump_description.type = rhi::TextureType::Texture2D;
-        jump_description.size = {edge, edge, 1u};
-        jump_description.arrayLength = 1u;
-        jump_description.mipCount = 1u;
-        jump_description.format = rhi::Format::R8Uint;
-        jump_description.memoryType = rhi::MemoryType::DeviceLocal;
-        jump_description.usage = rhi::TextureUsage::ShaderResource;
-        jump_description.defaultState = rhi::ResourceState::ShaderResource;
-        const rhi::SubresourceData jump_initial{jump.data(), edge, static_cast<u64>(edge) * edge};
-        PPR_TEST_ASSERT(
-            not make_error_code(device.createTexture(jump_description, &jump_initial, inputs.m_jump.writeRef())));
-
-        // Eight window pixels per native cell: a class fill sits several pixels
-        // from its square bounds and each bound is a one-pixel line. The
-        // translated camera leaves an outside-domain corner on screen.
-        const float cells_per_metre = 1.0f;
+        // Eight window pixels per native cell leave room to sample either side
+        // of each exact cell boundary.
+        constexpr float cells_per_metre = 1.0f;
         const int2 extent{512, 512};
         const CameraSnapshot camera = inspectionMetricCamera(
             cells_per_metre, float2{-8.0f, -8.0f}, float2{64.0f, 64.0f});
-        const auto pixels = renderer.draw(
-            inputs, camera, static_cast<u32>(ELightingDiagnostic::jump), 1u, extent, cells_per_metre);
+        const auto pixels = renderer.draw(inputs, camera, ELightingDiagnostic::occupancy, extent, cells_per_metre);
 
         const auto texelAt = [&](const float2 native) {
             const float2 pixel = inspectionPixelAt(camera, native, cells_per_metre, extent);
             return InspectionRenderer::texel(
                 pixels, static_cast<u32>(std::floor(pixel.x)), static_cast<u32>(std::floor(pixel.y)));
         };
-        const auto channelSum = [](const std::array<u8, 4u> &texel) {
-            return static_cast<int>(texel[0]) + static_cast<int>(texel[1]) + static_cast<int>(texel[2]);
-        };
 
-        // Fill: every empty class keeps its exact palette entry at a cell
-        // centre, so the six classes stay comparable with earlier captures.
-        const std::array<float3, 6u> classes{
-            float3{0.80f, 0.08f, 0.08f}, float3{0.95f, 0.45f, 0.05f}, float3{0.92f, 0.92f, 0.08f},
-            float3{0.10f, 0.80f, 0.20f}, float3{0.10f, 0.35f, 0.95f}, float3{0.85f, 0.15f, 0.85f}};
-        const std::array<u32, 6u> class_cells{30u, 28u, 24u, 16u, 4u, 40u};
-        for (u32 index = 0u; index < classes.size(); ++index) {
-            const float2 centre{static_cast<float>(class_cells[index]) + 0.5f, 31.5f};
-            InspectionRenderer::assertCategorical(_, texelAt(centre), classes[index]);
-        }
-
-        // Occupancy: class 0 is the occupied publication, so the solid reads as
-        // the flat occupancy colour and stays distinct from every empty class.
-        const auto occupied = texelAt(float2{31.5f, 31.5f});
-        InspectionRenderer::assertCategorical(_, occupied, float3{1.0f, 1.0f, 1.0f});
-        for (const float3 &color: classes) {
-            const std::array<int, 3u> encoded{
-                static_cast<int>(std::lround(inspectionSrgbEncode(color.x) * 255.0f)),
-                static_cast<int>(std::lround(inspectionSrgbEncode(color.y) * 255.0f)),
-                static_cast<int>(std::lround(inspectionSrgbEncode(color.z) * 255.0f))};
-            const int separation = (std::max) (std::abs(static_cast<int>(occupied[0]) - encoded[0]),
-                (std::max) (std::abs(static_cast<int>(occupied[1]) - encoded[1]),
-                    std::abs(static_cast<int>(occupied[2]) - encoded[2])));
-            PPR_TEST_ASSERT(separation >= 24);
-        }
-
-        // Outside-domain black remains distinct from occupied white.
-        const auto outside = texelAt(float2{-4.0f, -4.0f});
-        PPR_TEST_ASSERT(outside[0] == 0u and outside[1] == 0u and outside[2] == 0u);
-
-        // Bounds are drawn only where the selected square changes. Cell (15,31)
-        // selects the 16-square [0,16)x[16,32), cell (16,31) the 8-square
-        // [16,24)x[24,32); each sees an empty cell across their shared bound, so
-        // one line pixel there is darker than either fill while both fills keep
-        // their exact class colour, including the one-cell square of cell (30,31)
-        // sampled above.
-        const auto left_fill = texelAt(float2{15.5f, 31.5f});
-        const auto right_fill = texelAt(float2{16.5f, 31.5f});
-        InspectionRenderer::assertCategorical(_, left_fill, classes[4u]);
-        InspectionRenderer::assertCategorical(_, right_fill, classes[3u]);
-        const int softened = (std::min) (channelSum(left_fill), channelSum(right_fill)) - 12;
-        PPR_TEST_ASSERT(channelSum(texelAt(float2{16.0f, 31.5f})) < softened);
-
-        // The bound against the solid at x=32 is not a square change: the cell
-        // across it is occupancy, so that fill reaches the solid undlined.
-        InspectionRenderer::assertCategorical(_, texelAt(float2{32.0f, 31.5f}), classes[5u]);
-
-        // Inside one selected square a cell edge is not a square bound: cells
-        // (40,31) and (41,31) share the 32-square [32,64)x[0,32), so a sample
-        // straddling their edge keeps the exact class fill instead of a grid.
-        InspectionRenderer::assertCategorical(_, texelAt(float2{41.0f, 31.5f}), classes[5u]);
+        const float3 black{0.0f, 0.0f, 0.0f};
+        const float3 white{1.0f, 1.0f, 1.0f};
+        const float3 cyan{0.0f, 1.0f, 1.0f};
+        InspectionRenderer::assertCategorical(_, texelAt(float2{-4.0f, -4.0f}), black);
+        InspectionRenderer::assertCategorical(_, texelAt(float2{30.875f, 31.5f}), black);
+        InspectionRenderer::assertCategorical(_, texelAt(float2{31.125f, 31.5f}), white);
+        InspectionRenderer::assertCategorical(_, texelAt(float2{31.875f, 31.5f}), white);
+        InspectionRenderer::assertCategorical(_, texelAt(float2{32.125f, 31.5f}), cyan);
+        InspectionRenderer::assertCategorical(_, texelAt(float2{32.875f, 31.5f}), cyan);
+        InspectionRenderer::assertCategorical(_, texelAt(float2{33.125f, 31.5f}), black);
     };
 
     // ------------------------------------------------------------------
@@ -11530,8 +11328,9 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::grid_frame_reflection_matches_the_cpu_contract,
                 detail::WorldLightingMaterial::background_layers_receive_light_at_bounded_offsets,
                 detail::WorldLightingMaterial::opaque_thermal_glow_and_receive_only_thermal_exclusion,
-                detail::WorldLightingMaterial::inspection_settings_reject_unknown_views_and_levels,
+                detail::WorldLightingMaterial::inspection_settings_reject_unknown_or_retired_views,
                 detail::WorldLightingMaterial::inspection_views_decode_published_records_without_mutation,
+                detail::WorldLightingMaterial::inspection_occupancy_places_boundaries_on_native_cells,
                 detail::WorldLightingMaterial::presentation_tint_rgb9e5_matches_the_authored_palette_bytes,
                 detail::WorldLightingMaterial::presentation_motion_half_round_trips_and_clamps,
                 detail::WorldLightingMaterial::presentation_material_word_reconstructs_the_canonical_pack_cell_word,

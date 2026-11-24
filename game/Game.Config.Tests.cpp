@@ -763,8 +763,6 @@ namespace pP::game::tests::detail::compat {
         PPR_TEST_ASSERT(normal.has_value());
         PPR_TEST_ASSERT(normal->m_world_light.m_value.m_sky_hour == 8);
         PPR_TEST_ASSERT(normal->m_world_light.m_value.m_diagnostic == ELightingDiagnostic::off);
-        PPR_TEST_ASSERT(normal->m_world_light.m_value.m_cascade == 1u);
-        PPR_TEST_ASSERT(normal->m_world_light.m_value.m_transport == EWorldLightingTransport::scalar_hrc_pilot);
         PPR_TEST_ASSERT(normal->m_pixel.m_value.m_pixel_scale == 3u);
         PPR_TEST_ASSERT(normal->m_post.m_value.m_auto_exposure);
         PPR_TEST_ASSERT(normal->m_post.m_value.m_exposure_ev == 0.0f);
@@ -778,15 +776,12 @@ namespace pP::game::tests::detail::compat {
 
         Diagnostics configured_diagnostics;
         const auto configured = resolveCli(
-            {"--world-light-sky-hour=12", "--world-light-diagnostic=cascade", "--world-light-cascade=5",
-                "--world-light-transport=hrc", "--pixel-scale=2", "--post-auto-exposure", "--post-exposure-ev=2.5",
-                "--post-bloom-intensity=1.25", "--post-sharpen-strength=0.25"},
+            {"--world-light-sky-hour=12", "--world-light-diagnostic=source", "--pixel-scale=2", "--post-auto-exposure",
+                "--post-exposure-ev=2.5", "--post-bloom-intensity=1.25", "--post-sharpen-strength=0.25"},
             configured_diagnostics);
         PPR_TEST_ASSERT(configured.has_value());
         PPR_TEST_ASSERT(configured->m_world_light.m_value.m_sky_hour == 12);
-        PPR_TEST_ASSERT(configured->m_world_light.m_value.m_diagnostic == ELightingDiagnostic::cascade);
-        PPR_TEST_ASSERT(configured->m_world_light.m_value.m_cascade == 5u);
-        PPR_TEST_ASSERT(configured->m_world_light.m_value.m_transport == EWorldLightingTransport::scalar_hrc_pilot);
+        PPR_TEST_ASSERT(configured->m_world_light.m_value.m_diagnostic == ELightingDiagnostic::source);
         PPR_TEST_ASSERT(configured->m_pixel.m_value.m_pixel_scale == 2u);
         PPR_TEST_ASSERT(configured->m_post.m_value.m_auto_exposure);
         PPR_TEST_ASSERT(configured->m_post.m_value.m_exposure_ev == 2.5f);
@@ -800,17 +795,13 @@ namespace pP::game::tests::detail::compat {
                 "--post-bloom-threshold=16.1", "--post-exposure-ev=nan", "--post-adaptation-tau=inf",
                 "--post-bloom-threshold=nan", "--post-sharpen-strength=-0.01", "--post-sharpen-strength=1.01",
                 "--post-sharpen-strength=nan", "--post-sharpen-strength=inf", "--world-light-diagnostic=debug",
-                "--world-light-diagnostic=none", "--world-light-cascade=0", "--world-light-cascade=6",
-                "--world-light-transport=debug", "--pixel-scale=0", "--pixel-scale=9"}) {
+                "--world-light-diagnostic=none", "--game.world_light.diagnostic=jump",
+                "--world-light-diagnostic=cascade", "--world-light-cascade=1", "--world-light-transport=hrc",
+                "--pixel-scale=0", "--pixel-scale=9"}) {
             Diagnostics rejected;
             PPR_TEST_ASSERT(not resolveCli({invalid}, rejected));
             PPR_TEST_ASSERT(rejected.hasErrors());
         }
-
-        // The cascade selection is an inspection atlas level, never an active
-        // cascade-count control: the compiled schedule still owns all five.
-        PPR_TEST_ASSERT(WorldLightingPass::kCascadeLevels == 5u);
-        PPR_TEST_ASSERT(configured->m_world_light.m_value.m_cascade <= WorldLightingPass::kCascadeLevels);
 
         Diagnostics cross_diagnostics;
         PPR_TEST_ASSERT(not resolveCli({"--post-ev-min=2", "--post-ev-max=-2"}, cross_diagnostics));
@@ -820,38 +811,25 @@ namespace pP::game::tests::detail::compat {
         config::Resolved<WorldLightDisplaySettings> committed_world{};
         WorldLightDisplaySettings sky_draft{};
         sky_draft.m_sky_hour = 12;
-        sky_draft.m_transport = EWorldLightingTransport::scalar_hrc_pilot;
         Diagnostics sky_diagnostics;
         const auto sky_round_trip = validateWorldLightDraft(committed_world, sky_draft, sky_diagnostics);
         PPR_TEST_ASSERT(sky_round_trip.has_value());
         PPR_TEST_ASSERT(sky_round_trip->m_value.m_sky_hour == 12);
-        PPR_TEST_ASSERT(sky_round_trip->m_value.m_transport == EWorldLightingTransport::scalar_hrc_pilot);
 
-        // The retained inspection domain round-trips, and unknown diagnostics or
-        // out-of-range cascade levels are configuration errors, never clamped.
+        // The retained inspection domain round-trips; unknown diagnostics fail.
         WorldLightDisplaySettings inspection_draft{};
-        inspection_draft.m_diagnostic = ELightingDiagnostic::cascade;
-        inspection_draft.m_cascade = 5u;
+        inspection_draft.m_diagnostic = ELightingDiagnostic::occupancy;
         Diagnostics inspection_diagnostics;
         const auto inspection_round_trip = validateWorldLightDraft(
             committed_world, inspection_draft, inspection_diagnostics);
         PPR_TEST_ASSERT(inspection_round_trip.has_value());
-        PPR_TEST_ASSERT(inspection_round_trip->m_value.m_diagnostic == ELightingDiagnostic::cascade);
-        PPR_TEST_ASSERT(inspection_round_trip->m_value.m_cascade == 5u);
+        PPR_TEST_ASSERT(inspection_round_trip->m_value.m_diagnostic == ELightingDiagnostic::occupancy);
 
         WorldLightDisplaySettings unknown_diagnostic = inspection_draft;
         unknown_diagnostic.m_diagnostic = static_cast<ELightingDiagnostic>(200);
         Diagnostics unknown_diagnostics;
         PPR_TEST_ASSERT(not validateWorldLightDraft(committed_world, unknown_diagnostic, unknown_diagnostics));
         PPR_TEST_ASSERT(unknown_diagnostics.hasErrors());
-
-        for (const u32 cascade: {0u, 6u}) {
-            WorldLightDisplaySettings invalid_cascade = inspection_draft;
-            invalid_cascade.m_cascade = cascade;
-            Diagnostics cascade_diagnostics;
-            PPR_TEST_ASSERT(not validateWorldLightDraft(committed_world, invalid_cascade, cascade_diagnostics));
-            PPR_TEST_ASSERT(cascade_diagnostics.hasErrors());
-        }
 
         // Pixelization P0/P9 are the same configuration rejection at the draft
         // boundary; P1..P8 resolve and P1 still means full-size Hable resolve.
@@ -875,7 +853,8 @@ namespace pP::game::tests::detail::compat {
         const std::string help = gameHelpText();
         PPR_TEST_ASSERT(help.find("world-light-sky-hour") != std::string::npos);
         PPR_TEST_ASSERT(help.find("world-light-diagnostic") != std::string::npos);
-        PPR_TEST_ASSERT(help.find("world-light-cascade") != std::string::npos);
+        PPR_TEST_ASSERT(help.find("world-light-cascade") == std::string::npos);
+        PPR_TEST_ASSERT(help.find("world-light-transport") == std::string::npos);
         PPR_TEST_ASSERT(help.find("pixel-scale") != std::string::npos);
         PPR_TEST_ASSERT(help.find("post-palette") == std::string::npos);
         PPR_TEST_ASSERT(help.find("world-light-samples-per-frame") == std::string::npos);
@@ -889,8 +868,6 @@ namespace pP::game::tests::detail::compat {
         const WorldLightDisplaySettings defaults{};
         PPR_TEST_ASSERT(defaults.m_sky_hour == 8);
         PPR_TEST_ASSERT(defaults.m_diagnostic == ELightingDiagnostic::off);
-        PPR_TEST_ASSERT(defaults.m_cascade == 1u);
-        PPR_TEST_ASSERT(defaults.m_transport == EWorldLightingTransport::scalar_hrc_pilot);
         const PixelDisplaySettings pixel_defaults{};
         PPR_TEST_ASSERT(pixel_defaults.m_pixel_scale == 3u);
 

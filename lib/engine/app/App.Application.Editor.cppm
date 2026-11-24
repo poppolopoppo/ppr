@@ -104,12 +104,10 @@ export namespace pP {
         void setPostProcessSettings(const PostProcessSettings &settings, u32 pixel_scale) noexcept;
 
         // Retained inspection selection and sky hour. CPU-only policy set like
-        // setPostProcessSettings; invalid diagnostics/cascade levels and sky
+        // setPostProcessSettings; invalid diagnostics and sky
         // hours are rejected by the frame request before backend work.
         void setLightingInspectionSettings(
-            const LightingInspectionSettings &settings, i32 sky_hour,
-            EWorldLightingTransport transport = EWorldLightingTransport::radiance_cascades,
-            float cell_size_m = 1.0f) noexcept;
+            const LightingInspectionSettings &settings, i32 sky_hour, float cell_size_m = 1.0f) noexcept;
 
         // Session diagnostics; changes are snapshotted in the next request.
         void setSceneVisibility(const SceneVisibility &visibility) noexcept;
@@ -325,7 +323,6 @@ export namespace pP {
         u32 m_pixel_scale{3u};
         LightingInspectionSettings m_inspection{};
         i32 m_sky_hour{-1};
-        EWorldLightingTransport m_transport{EWorldLightingTransport::radiance_cascades};
         float m_cell_size_m{1.0f};
         std::array<SceneDepthSlot, kFrameRingSlots> m_scene_depths{};
         rhi::ComPtr<rhi::ITextureView> m_scene_color_view{};

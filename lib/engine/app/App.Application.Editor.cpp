@@ -453,13 +453,11 @@ namespace pP {
     }
 
     void ApplicationEditor::setLightingInspectionSettings(
-        const LightingInspectionSettings &settings, const i32 sky_hour, const EWorldLightingTransport transport,
-        const float cell_size_m) noexcept {
+        const LightingInspectionSettings &settings, const i32 sky_hour, const float cell_size_m) noexcept {
         // CPU-only policy set: no GPU work and no frame drain. The frame
         // request revalidates both values before any backend work.
         m_inspection = settings;
         m_sky_hour = sky_hour;
-        m_transport = transport;
         m_cell_size_m = cell_size_m;
     }
 
@@ -1526,7 +1524,6 @@ namespace pP {
             request.m_pixel_scale = m_pixel_scale;
             request.m_inspection = m_inspection;
             request.m_sky_hour = m_sky_hour;
-            request.m_transport = m_transport;
             request.m_cell_size_m = m_cell_size_m;
             request.m_scene = m_scene_visibility;
             request.m_msaa_upsampling = m_msaa_upsampling;
@@ -1604,7 +1601,6 @@ namespace pP {
         inline_request.m_pixel_scale = m_pixel_scale;
         inline_request.m_inspection = m_inspection;
         inline_request.m_sky_hour = m_sky_hour;
-        inline_request.m_transport = m_transport;
         inline_request.m_cell_size_m = m_cell_size_m;
         inline_request.m_scene = m_scene_visibility;
         inline_request.m_msaa_upsampling = m_msaa_upsampling;
@@ -2088,7 +2084,6 @@ namespace pP {
                                 context, WorldLightingFrame{
                                              .m_active_elapsed = packet.m_active_elapsed,
                                              .m_sky_hour = request.m_sky_hour,
-                                             .m_transport = request.m_transport,
                                              .m_cell_size_m = request.m_cell_size_m,
                                          }));
                 lighting_armed = true;

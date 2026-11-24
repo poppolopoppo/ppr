@@ -732,41 +732,6 @@ namespace pP::ui {
                     "Inspects the published lighting data; it never selects another lighting algorithm.");
             }
 
-            if (lp.m_diagnostic == ELightingDiagnostic::cascade) {
-                beginValueRow("Cascade atlas level");
-                int level = static_cast<int>(std::clamp(
-                    lp.m_cascade, WorldLightingPass::kInspectionCascadeMin, WorldLightingPass::kInspectionCascadeMax));
-                ImGui::SetNextItemWidth(-1.0f);
-                if (ImGui::SliderInt(
-                        "##lighting_cascade", &level, static_cast<int>(WorldLightingPass::kInspectionCascadeMin),
-                        static_cast<int>(WorldLightingPass::kInspectionCascadeMax))) {
-                    lp.m_cascade = static_cast<u32>(level);
-                }
-                ImGui::SetItemTooltip(
-                    "%s\n%s", "game.world_light.cascade",
-                    "Inspection-only L1..L5 atlas selection; the active cascade count is unchanged.");
-            }
-
-            {
-                beginValueRow("Lighting transport");
-                const bool hrc = lp.m_transport == EWorldLightingTransport::scalar_hrc_pilot;
-                const char *const preview = hrc ? "HRC (scalar pilot)" : "RC (radiance cascades)";
-                ImGui::SetNextItemWidth(-1.0f);
-                if (ImGui::BeginCombo("##lighting_transport", preview)) {
-                    const DisplayComboScope combo_scope{};
-                    if (ImGui::Selectable("RC (radiance cascades)", not hrc)) {
-                        lp.m_transport = EWorldLightingTransport::radiance_cascades;
-                    }
-                    if (ImGui::Selectable("HRC (scalar pilot)", hrc)) {
-                        lp.m_transport = EWorldLightingTransport::scalar_hrc_pilot;
-                    }
-                }
-                ImGui::SetItemTooltip(
-                    "%s\n%s", "game.world_light.transport",
-                    "Cold-world selection. A live world keeps its transport; generate a new world to apply. "
-                    "HRC currently publishes scalar lighting only.");
-            }
-
             {
                 beginValueRow("Auto exposure");
                 ImGui::Checkbox("##post_auto_exposure", &lp.m_auto_exposure);
@@ -853,7 +818,7 @@ namespace pP::ui {
                     break;
                 case ELightingDiagnostic::probes:
                     noteText(
-                        "Fine CH angular mean with the two-cell fine-probe lattice. Radiance uses the inspection "
+                        "Published HRC angular mean with the two-cell fine-probe lattice. Radiance uses the inspection "
                         "mapping max(RGB,0)/(1+max(RGB,0)), not scene exposure.");
                     break;
                 case ELightingDiagnostic::source:
@@ -863,18 +828,6 @@ namespace pP::ui {
                     break;
                 case ELightingDiagnostic::occupancy:
                     noteText("Empty cells black; opaque cells white; receive-only cells cyan.");
-                    break;
-                case ELightingDiagnostic::jump:
-                    noteText(
-                        "Jump value is the side in cells (1/2/4/8/16/32) of the largest empty origin-aligned square "
-                        "containing the cell, not a distance to a wall. Class 0 is occupied and drawn white; empty "
-                        "classes are 1 red, 2 orange, 4 yellow, 8 green, 16 blue, 32 magenta. Outlines mark where "
-                        "the selected square changes, so cells of one square read as one block.");
-                    break;
-                case ELightingDiagnostic::cascade:
-                    noteText(
-                        "Cascade atlas (left: radiance through the inspection curve; right: transmittance). "
-                        "Atlas x/y are each probe's per-direction sectors; the selected level is inspection-only.");
                     break;
             }
             if (ImGui::Button("Reset lighting & post")) {

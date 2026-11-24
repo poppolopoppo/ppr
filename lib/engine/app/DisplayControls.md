@@ -134,9 +134,8 @@ panel's switching API.
 ## Retained live picture controls
 
 Pixelization (`game.pixel.scale`, P1..P8, default 3), sky hour
-(`game.world_light.sky_hour`, -1 black boundary), the lighting diagnostic
-(`game.world_light.diagnostic`, off default) and its inspection-only cascade
-atlas level (`game.world_light.cascade`, L1..L5, default 1) are live session
+(`game.world_light.sky_hour`, -1 black boundary), and the lighting diagnostic
+(`game.world_light.diagnostic`, off default) are live session
 values pushed to the render owner every frame. Post settings keep their existing
 `game.post.*` domains/defaults. None of these edits joins the switching draft,
 Apply, Keep or Revert; Save persists the live values and Reset restores the
@@ -146,6 +145,11 @@ reset world lighting or temporal screen history. The diagnostic overlay is drawn
 after post-processing and before native UI; it decodes published data read-only
 with the captured camera and uses the fixed inspection display curve
 `max(RGB,0)/(1+max(RGB,0))`, not scene exposure.
+
+The editor uses HRC. Old settings files may still contain `game.world_light.transport`,
+`game.world_light.cascade`, or `jump`/`cascade` diagnostic values. Loading
+ignores the two keys and maps the retired values to `off`; Save writes only the
+current fields. The retired options are not valid on the command line.
 
 ## Automated display exercise
 
@@ -164,7 +168,7 @@ bounded deadlines. It emits typed panel/window intents one at a time:
   `Application::requestDisplaySettings` and the same `ColonyIntent` dispatch the
   Display panel uses; no renderer setter, GUI click, mocked window or second
   settings policy exists.
-- Live pixelization, sky, diagnostic/cascade and post edits through the same
+- Live pixelization, sky, diagnostic and post edits through the same
   session values the panel writes, followed by a fresh presented frame stamped
   with the post-edit live revision. Diagnostic changes additionally require the
   matching C-stage inspection stamp.
@@ -189,7 +193,7 @@ with an armed confirmation.
 The ordered case groups are baseline load/present, windowed 1280x720 / 1919x1079
 / 1921x1081 / 640x481 plus the platform minimum and three odd/even pairs,
 pixelization P1/2/3/8 (including 1919/1921 at P2), exposure/bloom boundaries,
-sky -1/0/12/23 and every diagnostic/cascade level, pacing/cap/VSync/throttle,
+sky -1/0/12/23 and every retained diagnostic, pacing/cap/VSync/throttle,
 fullscreen at discovered monitor modes plus primary resolution/refresh
 boundaries, disruptive Apply+Keep / Apply+Revert / Apply+timeout / Reset / Save /
 isolated resolver reload / invalid-draft rejection, and two real minimize/restore

@@ -195,17 +195,31 @@ namespace pP::game {
                     "game.world_light.diagnostic", "panel",
                     config::SourceValue::text(std::string{lighting_diagnostic_domain.nameOf(settings.m_diagnostic)}),
                     origin, 1u});
-            layer.m_assignments.push_back(
-                config::Assignment{
-                    "game.world_light.cascade", "panel",
-                    config::SourceValue::integer(static_cast<i64>(settings.m_cascade)), origin, 2u});
-            layer.m_assignments.push_back(
-                config::Assignment{
-                    "game.world_light.transport", "panel",
-                    config::SourceValue::text(
-                        std::string{world_lighting_transport_domain.nameOf(settings.m_transport)}),
-                    origin, 3u});
             return layer;
+        }
+
+        void migratePersistedWorldLightLayers(const std::span<config::Layer> layers) {
+            for (auto &layer: layers) {
+                if (layer.m_source != config::ESource::file) {
+                    continue;
+                }
+
+                auto &assignments = layer.m_assignments;
+                const auto retired = std::ranges::remove_if(assignments, [](const config::Assignment &assignment) {
+                    return assignment.m_name == "game.world_light.transport" or
+                           assignment.m_name == "game.world_light.cascade";
+                });
+                assignments.erase(retired.begin(), retired.end());
+
+                for (auto &assignment: assignments) {
+                    auto &value = assignment.m_value;
+                    if (assignment.m_name == "game.world_light.diagnostic" and
+                        value.m_kind == config::ESourceKind::text and
+                        (value.m_text == "jump" or value.m_text == "cascade")) {
+                        value.m_text = "off";
+                    }
+                }
+            }
         }
     } // namespace
 
@@ -238,16 +252,8 @@ namespace pP::game {
             "game.world_light.sky_hour", "Field sky solar hour (-1 uses the black boundary sky; 12 is noon).",
             "world-light-sky-hour", false);
         append(
-            "game.world_light.diagnostic",
-            "Retained lighting inspection view (off, probes, source, occupancy, jump, cascade).",
+            "game.world_light.diagnostic", "Retained lighting inspection view (off, probes, source, occupancy).",
             "world-light-diagnostic", false);
-        append(
-            "game.world_light.cascade", "Inspection cascade atlas level (1-5); not an active cascade count.",
-            "world-light-cascade", false);
-        append(
-            "game.world_light.transport",
-            "Cold-world lighting transport (rc or hrc); applies on the next world generation.", "world-light-transport",
-            false);
 
         append(
             "game.pixel.scale", "Pixelization factor P (1..8): render the scene at 1/P resolution and enlarge it.",
@@ -762,6 +768,9 @@ namespace pP::game {
         auto startup = config::resolve<StartupSettings>(
             std::span<const config::Layer>{startup_layers.data(), startup_layers.size()}, diagnostics);
 
+        // Legacy disk overlays may be loaded, but CLI/environment values still
+        // go through the current schema without migration.
+        migratePersistedWorldLightLayers({world_light_layers.data(), world_light_layers.size()});
         auto world_light = config::resolve<WorldLightDisplaySettings>(
             std::span<const config::Layer>{world_light_layers.data(), world_light_layers.size()}, diagnostics);
 
