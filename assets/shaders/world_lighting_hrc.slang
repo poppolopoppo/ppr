@@ -115,6 +115,24 @@ HrcOptics hrcFixtureOptics(int2 cell, bool withSource) {
     return value;
 }
 
+// Deterministic per-native-cell extinction jitter. The mean of the hash is
+// 0.5, so the row mean stays within 0.5% of the authored value. Sinks (64/m)
+// and zero media are excluded.
+static const float kHrcSigmaCellJitter = 0.35;
+float hrcCellJitter(uint index) {
+    uint h = index * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return float(h & 0xffffu) / 65535.0;
+}
+
+float3 hrcJitterSigma(uint index, float3 sigma_per_m) {
+    const float3 sigma = sigma_per_m * g_hrc_stage.cellSize;
+    const bool sink = all(sigma_per_m >= float3(kOpaqueEquivalentSigmaPerM));
+    if (sink || !any(sigma > 0.0)) return sigma;
+    return sigma * (1.0 + kHrcSigmaCellJitter * (hrcCellJitter(index) - 0.5));
+}
+
 // The only place the ordered medium policy is implemented. Scene 0 publishes
 // this record once per accepted attempt; no reader recomputes it.
 HrcOptics hrcAuthoredOptics(int2 cell) {
@@ -143,7 +161,7 @@ HrcOptics hrcAuthoredOptics(int2 cell) {
         }
     }
 
-    const float3 sigma = sigma_per_m * g_hrc_stage.cellSize;
+    const float3 sigma = hrcJitterSigma(index, sigma_per_m);
     if (all(isfinite(sigma)) && all(sigma >= 0.0)) {
         value.sigma = sigma;
     } else {
@@ -180,7 +198,7 @@ float3 hrcAuthoredSigmaForIndex(uint index) {
         sigma_per_m = form ? float3(visual.particleSigma[0], visual.particleSigma[1], visual.particleSigma[2])
                            : float3(kOpaqueEquivalentSigmaPerM);
     }
-    return sigma_per_m * g_hrc_stage.cellSize;
+    return hrcJitterSigma(index, sigma_per_m);
 }
 
 float hrcOpenFraction(int2 cell) {
