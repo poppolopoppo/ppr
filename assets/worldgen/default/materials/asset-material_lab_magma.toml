@@ -4,7 +4,7 @@ representation = "particle"
 
 [appearance]
 display_name = "Lighting lab magma"
-color_rgba = "FF6728E8"
+color_rgba = "FF6728C0"
 albedo_texture = "texture_color_textures_magma_png"
 normal_texture = "texture_normal_textures_magma_normal_png"
 texture_period_m = 2.0
@@ -21,7 +21,7 @@ refraction_depth_m = 0.1
 
 [appearance.transport]
 contract_version = 1
-model = "opaque"
-sigma_r_per_m = 0.0
-sigma_g_per_m = 0.0
-sigma_b_per_m = 0.0
+model = "absorbing"
+sigma_r_per_m = 0.664921
+sigma_g_per_m = 0.664921
+sigma_b_per_m = 0.664921

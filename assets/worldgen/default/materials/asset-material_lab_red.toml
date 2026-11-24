@@ -28,3 +28,9 @@ model = "opaque"
 sigma_r_per_m = 0.0
 sigma_g_per_m = 0.0
 sigma_b_per_m = 0.0
+
+[appearance.particle_optics]
+opacity = 0.752941
+sigma_r_per_m = 0.234839
+sigma_g_per_m = 0.234839
+sigma_b_per_m = 0.234839
