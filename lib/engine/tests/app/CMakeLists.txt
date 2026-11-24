@@ -744,6 +744,21 @@ set_tests_properties(engine.tests.app.world_lighting_scalar_gpu_validation PROPE
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
 
+# Phase-end model regressions stay outside the routine matrix. The exact-path
+# list shares a text prefix with the scalar group; skip that sibling explicitly.
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME world_lighting_scalar_model_gpu_validation
+    FILTER "app/world_lighting_scalar_extra/authored_depth_and_packed_sink_classification,app/world_lighting_scalar_extra/transmissive_cavity_feedback_stays_bounded,app/world_lighting_scalar_extra/wall_albedo_returns_light_into_a_sealed_room"
+    EXCLUDE "app/world_lighting_scalar"
+    RESOURCE_LOCK gpu
+    TIMEOUT 120
+    LABELS unit engine app gpu_validation
+)
+
+set_tests_properties(engine.tests.app.world_lighting_scalar_model_gpu_validation PROPERTIES
+    ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
+)
+
 # Visible categorical material response, the immutable BRDF integration table
 # and the CH angular-mean gas path. Leaves execute the real probe/BRDF shader
 # programs and read back device tables, so both entries claim the gpu lock.

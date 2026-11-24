@@ -18,7 +18,7 @@ limitation, no retained RC).
 | review blocker | resolution |
 |---|---|
 | 1 medium policy vs tests | ordered truth table §0.2 used verbatim by P2 and the tests; `lab_glass` σ=0 confirmed |
-| 2 scatter double opacity / neighbour input | asymptote packing + one opacity application §0.5; neighbour sink derived from immutable resolved/role/palette through one shared policy with jitter, cap and pack/unpack; `open` defined as `!all(σ ≥ depth)`; fractional `openFraction` and four-quadrant-cycle convergence tested |
+| 2 scatter double opacity / feedback | §0.5: transmissive media publish the scatter asymptote; dense cells publish zero scatter and gather prior CH at the incident face. Tests cover sink depth, sealed-baffle leakage and bounded growth over four-quadrant cycles |
 | 3 cutoff / error contract | exact-zero termination only, no epsilon; representability cap separated from the `σ·length` clamp; scene-4 survivor plus an above/below-`2^-25` packing pair; opaque-equivalent stated per chord with corrected grazing monotonicity |
 | 4 bindings/status | §P2.2 per-entry required-binding manifest checked against reflection; only trace and draw declare the medium; separate RW/SR Slang names; no timing cursor; status where reporting |
 | 5 ownership / inspection admission | §P2.3 reader inventory, role migration, separate storage/publication predicates, gated fallbacks, five lifecycle tests, and a distinct submitted-attempt inspection predicate with its reader fence |
@@ -81,7 +81,8 @@ non-absorbing row without a form. Fill and presentation are **not** part of σ:
 
 * `fill = role == terrain ? 1 : (fillWord == 0 ? 1 : min(1, fillWord/65536))`
 * `m_emission = fill * (emission + thermal)`
-* `m_scatter  = fill * albedo * openFraction * L_prior` (§0.5)
+* `m_scatter = fill * albedo * priorDC` for transmissive media with nonzero
+  σ; vacuum and dense cells publish zero (§0.5).
 
 Both non-empty roles of a form row therefore get **equal σ** and differ only in
 fill and presentation. The policy test asserts equality, not inequality.
@@ -154,9 +155,9 @@ TaggedRay integrateCell(float3 sigma, float3 source, float length) {
   contribution the caller would otherwise compose
   (`near.l + near.t * far.l`). `hrcSegment` therefore keeps only
   `if (all(result.t == 0.0)) return result;`, which fires when a preceding
-  `integrateCell` produced exact float zero (only possible through the authored
-  `opaque` path, which this plan removes, or FP32 underflow far beyond the
-  clamp). The cost is bounded: the loop already caps at 16 native cells and only
+   `integrateCell` produced exact float zero (the malformed-optics opaque
+   fallback or a hard-opaque fixture hit). The cost is bounded: the loop
+   already caps at 16 native cells and only
   levels 0–1 and the short draw connectors walk native cells.
 * **Error contract.** Traversal introduces **no truncation error**: the interval
   is composed in FP32 and encoded once at the store. The only losses are the
@@ -180,73 +181,32 @@ TaggedRay integrateCell(float3 sigma, float3 source, float length) {
 * `opaque` remains the malformed-optics fallback and preserves the fixture
   semantics. `hrcSegment` keeps the entry normal for the P2 directional gather.
 
-### 0.5 One diffuse bounce: corrected delta-transmission single scatter
+### 0.5 Diffuse feedback: transmissive scatter and dense hit-face gather
 
-This is the historical open-neighbour proposal; the [P2 ruling](#p2--explicit-role-medium-record-stop-policy-precomputed-bounce)
-supersedes it.
+* **Transmissive media** with nonzero σ publish the asymptote
+  `m_scatter = fill × albedo × priorDC`. `albedo` is the linear diffuse
+  material value; `priorDC` is the angular mean of the prior accepted fine CH
+  bilinearly sampled at the cell centre. The integrator applies `(1-T)` once
+  for the traced chord. Vacuum publishes zero scatter.
+* **Dense cells** have all three decoded per-cell σ channels at or above the
+  8.0 sink depth, or carry the malformed-optics opaque flag. The medium writer
+  and tracer classify the same packed depth. Dense cells publish zero scatter:
+  on a hit the production trace gathers the prior CH on the incident side,
+  projects it onto the entry face and adds the fill- and albedo-weighted return
+  to the intrinsic source before integration. A finite sink is not a hard
+  opaque hit (§0.4). The fixture scenes retain their opaque-only gather path.
+* **Iteration and gates:** a black prior yields zero feedback, not necessarily
+  a black scene if intrinsic emission is present. After the cold seed,
+  four accepted updates refresh all four quadrants; one accepted update is
+  not one global scattering order. The phase-end tests compare like phases
+  (frames 8 and 16 after the seed) for finite, bounded transmissive growth, and
+  use the sealed-baffle and open-room controls in §P2 for directional return.
 
-The integrator already multiplies every source word by `(1-T)` exactly once.
-Therefore the scatter word stores the **asymptote**, not the absorbed result:
-
-```
-L_prior(cell) = DC angular mean of the accepted fine CH at the cell
-              = 4-tap bilinear of unpackRGB9E5(record.m_dc) * (1/sqrt(2*pi))
-albedo        = unpackSourceDiffuse(g_source_materials[material])   // linear
-openFraction  = (# of the 8 native neighbours that are not sinks, out-of-domain = open) / 8
-m_scatter     = fill * albedo * openFraction * L_prior
-```
-
-**Neighbour input (no read-while-write).** `hrcMedium` cannot read the eight
-neighbours' new medium records while the same dispatch writes them. Neighbour
-sink status is therefore derived from **immutable** inputs — `g_resolved_cells`,
-`g_cell_role` and the palette — through the *same* single policy function
-`hrcMediumFor(resolved, role, visual)` that produces the cell's own σ:
-
-```
-sigmaCell_n = hrcMediumFor(g_resolved_cells[n], g_cell_role[n], g_visuals[mat_n]).sigma
-sigmaCell_n = sigmaCell_n * (1 + kHrcSigmaCellJitter * (hash(n) - 0.5))   // same jitter
-sigmaCell_n = min(sigmaCell_n, kHrcMaxStoredSigmaPerCell)                 // same cap
-sigma_n     = unpackRGB9E5(packRGB9E5(sigmaCell_n))                       // same quantization
-open(n)     = !all(sigma_n >= kBridgeTapSinkDepth)                        // component-wise
-open(self)  = !all(published_self_sigma >= kBridgeTapSinkDepth)
-```
-
-The pack/unpack round-trip is required: the published predicate must evaluate
-exactly the packed value the neighbour will carry, or two cells can disagree
-about which side of the threshold they are on. Empty cells (`role == 0`) and
-out-of-domain neighbours are open. One shared function prevents the policy from
-drifting between the self path and the neighbour path; the extra cost is eight
-policy evaluations per cell over a 9 KB palette that stays in cache.
-
-Integrated radiance for a full cell = `fill*albedo*openFraction*L*(1-T)`;
-for a partial path the integrator's `(1-exp(-σd))` scales it. Absorbed
-`(1-T)L` splits into `albedo` re-emitted and `1-albedo` lost; no double
-opacity. `m_emission` keeps the same asymptote convention it already has.
-
-* **Iteration semantics, stated honestly:** the prior accepted CH contains the
-  previous published scatter. Because the solve time-slices one quadrant pair
-  per accepted attempt, **one accepted attempt is not one global scattering
-  order**: a complete new order everywhere requires a full four-quadrant cycle
-  after the cold seed. Over N cycles this is a Neumann series that converges at
-  the albedo-series limit. Acceptance tests use a cold black prior (scatter must
-  be zero — a valid cold image is blank) and measure convergence **per complete
-  four-quadrant cycle** (four accepted attempts after the cold seed), not per
-  attempt: monotone approach, bounded growth, and a stable residual between
-  consecutive cycles.
-* **One-sidedness:** a normal-free isotropic re-emission cannot be one-sided;
-  commit `96485ae7` introduced the incident-side gather precisely because a
-  sealed wall lit from one side glowed on the other. `openFraction` is the
-  cheap guard: an interior wall cell (all 8 neighbours sinks) scatters nothing;
-  a wall face scatters only in proportion to its open neighbourhood. These are
-  **gates, not predictions**: a fixed lit-side reference sample and matched
-  sealed-side samples after a specified warm cycle (one full four-quadrant cycle
-  from cold) must satisfy ≤ 25 % of the lit side for a 1-cell albedo-0.5 wall and
-  ≤ 5 % for a 2+-cell wall or albedo ≥ 0.85. If either gate fails, the documented
-  escalation is a face-aware directional scatter (DC + first harmonic pair, two
-  extra RGB9E5 words per cell and one entry-direction modulation in the
-  integrator) — not part of this plan.
-* The per-cell normal for transport remains **the angular mean** (a cell is a
-  volume). Directionality belongs to shading, §P4.
+**Historical, not current policy:** the `openFraction` proposal tried to
+limit isotropic wall glow by weighting scatter by the non-sink neighbours.
+The binary neighbour set injected cell-scale discontinuities and did not
+separate the incident and opposite wall faces. The accepted model removes
+`openFraction` rather than tuning that mask.
 
 ---
 
@@ -509,9 +469,7 @@ The scene-0 trace gathers the prior accepted CH at the incident cell and
 projects onto the hit face; fixture scenes retain their existing opaque-only
 path. An isotropic cell order cannot encode the separate faces of a light-tight
 wall. True transmissive cells keep the single order `fill × albedo × priorDC`
-from the bilinearly sampled cell-local field. This supersedes §0.5's wall
-scatter: a binary open-neighbour set injects cell-scale discontinuities, so
-neither it nor `openFraction` is used.
+from the bilinearly sampled cell-local field, as specified in §0.5.
 
 **Acceptance:** the fully spanning baffle touches the enclosure at both ends
 and has no indirect path. The old 8.40% occluded/lit reading was leakage from
@@ -894,12 +852,11 @@ not mutate published state.
    radiance of that interval is still composed in float and packed, but any
    farther interval is suppressed by the stored zero). The assertion is on both
    the stored T and the published radiance, not on one alone.
-5. Scatter: transmissive `m_scatter` is the asymptote; integrated radiance
-   `fill*albedo*L*(1-T)` for full and fractional lengths; cold black prior →
-   zero; **convergence measured per complete four-quadrant cycle** (monotone,
-   bounded, stable residual between cycles), not per attempt. Dense cells
-   publish zero `m_scatter` and route the return through the incident face.
-   Writer and tracer classify the same decoded depth.
+5. Feedback: transmissive `m_scatter` is the asymptote, so the integrator applies
+   `(1-T)` only once for either a full or fractional chord. A cold black prior
+   produces zero feedback. Dense cells publish zero `m_scatter` and route the
+   return through the incident face. Writer and tracer classify the same
+   decoded depth.
 6. CH sampling: two-material boundary DC equals the local average (fails on
    HEAD); sink renormalisation; containing-probe fallback non-black; genuinely
    black stays black; interiors bit-identical (no-rejection bypass).
@@ -928,8 +885,11 @@ not mutate published state.
     low transmission; coloured sinks; all four CH borders; the preserved
     uncommitted solid support/diagonal-quad and mixed-label thermal-alpha seam
     tests.
-12. **Halo transect** across a wall; **sink** transect through 1- and 2-cell
-    walls (sealed-side bound of §0.5).
+12. **Halo transect** across a wall. The phase-end
+    `world_lighting_scalar_model_gpu_validation` entry gates the authored and
+    packed sink thresholds (including malformed σ), sealed-baffle leakage and
+    open-room return (§P2), and finite transmissive feedback with peak growth
+    ≤ 1.10× between frames 8 and 16 after the cold seed.
 13. **Overlay smoke:** controlled nonzero asymmetric field at two zoom levels,
     unequal/equal/zero channels, world corners, each mode distinct, readback
     proves no mutation; a cold black field legitimately renders blank.
@@ -1001,15 +961,11 @@ not a justification to keep the guard or RC.
 
 ---
 
-## Remaining user decision
+## Open items
 
-One, and it is art direction rather than correctness: the isotropic scatter
-with `openFraction` can only bound, not eliminate, sealed-side glow. The plan's
-bound is ≤ 25 % of the lit side for a 1-cell albedo-0.5 wall and ≤ 5 % for
-thicker or brighter walls. **Recommendation: accept the bound and ship the
-isotropic model; escalate to the face-aware directional scatter only if the
-measured bound is unacceptable in the visual review.** Everything else in this
-plan is decided.
+* The scalar filter writes `g_hrc_result`, but the fine-CH bridge reads the
+  unfiltered octants. Published smoothing would require a per-sector design.
+* P4–P6 are on hold pending the visual baseline.
 
 ## Go/no-go
 
