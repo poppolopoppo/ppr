@@ -476,10 +476,16 @@ namespace pP::tests::detail::WorldLightingMaterial {
         lighting::CH m_ch{};
     };
 
+    struct FineTapProbeInputs {
+        rhi::IBuffer *m_visuals{};
+        rhi::IBuffer *m_resolved{};
+        float m_cell_size_m{};
+    };
+
     [[nodiscard]] std::vector<float4> runProbe(
         Fixture &fixture, const char *const entry, const std::span<const ProbeCase> cases,
         rhi::ITextureView *const brdf_view = nullptr, rhi::IBuffer *const fine_ch_override = nullptr,
-        std::vector<float4> *const detail_out = nullptr) {
+        std::vector<float4> *const detail_out = nullptr, const FineTapProbeInputs *const fine_taps = nullptr) {
         auto &device = fixture.device();
         rhi::ITextureView *table_view = brdf_view;
         Array<float4> fields(cases.size() * 8u);
@@ -566,6 +572,17 @@ namespace pP::tests::detail::WorldLightingMaterial {
         rhi::ComPtr<rhi::ISampler> sampler{};
         PPR_TEST_ASSERT(not make_error_code(device.createSampler(sampling, sampler.writeRef())));
         PPR_TEST_ASSERT(not make_error_code(cursor["g_probe_brdf_sampler"].setBinding(rhi::Binding(sampler))));
+
+        if (fine_taps) {
+            rhi::ShaderCursor grid_frame{};
+            PPR_TEST_ASSERT(not make_error_code(cursor["g_grid_frame"].getDereferenced(grid_frame)));
+            PPR_TEST_ASSERT(not make_error_code(
+                grid_frame["m_cell_size_m"].setData(&fine_taps->m_cell_size_m, sizeof(fine_taps->m_cell_size_m))));
+            PPR_TEST_ASSERT(
+                not make_error_code(cursor["g_terrain_visuals"].setBinding(rhi::Binding(fine_taps->m_visuals))));
+            PPR_TEST_ASSERT(
+                not make_error_code(cursor["g_resolved_cells"].setBinding(rhi::Binding(fine_taps->m_resolved))));
+        }
 
         rhi::ComPtr<rhi::ICommandEncoder> encoder{};
         PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
@@ -2183,6 +2200,95 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     (index == 0u or index == 6u or index == 27u or (scenario == 3u and (index == 5u or index == 20u)));
                 PPR_TEST_ASSERT(observed[index] == static_cast<u32>(expected));
             }
+        }
+    };
+
+    // ------------------------------------------------------------------
+    // categorical CH sampling across material boundaries
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (fine_ch_rejects_sink_blocks_only_for_non_sink_receivers) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        constexpr u32 kBedrock = 1u;
+        constexpr u32 kMasonry = 2u;
+        constexpr u32 kForm = 3u;
+        constexpr u32 kChromatic = 4u;
+        constexpr u32 kSeal = 5u;
+        constexpr u32 kReceiveOnly = 6u;
+        std::array<GridTerrainVisual, 7u> visuals{};
+        for (u32 index = 1u; index < visuals.size(); ++index) {
+            visuals[index].m_material_id = index;
+            visuals[index].m_transport_model = kGridTransportAbsorbingV1;
+            std::ranges::fill(visuals[index].m_sigma_per_m, 64.0f);
+        }
+
+        visuals[kForm].m_transport_model = kGridTransportOpaqueV1;
+        visuals[kForm].m_surface_flags = kGridSurfaceParticleForm;
+        std::ranges::fill(visuals[kForm].m_sigma_per_m, 0.0f);
+        std::ranges::fill(visuals[kForm].m_particle_sigma_per_m, 1.156612f);
+        visuals[kChromatic].m_sigma_per_m[2u] = 0.30529f;
+        visuals[kSeal].m_transport_model = kGridTransportOpaqueV1;
+        std::ranges::fill(visuals[kSeal].m_sigma_per_m, 0.0f);
+        visuals[kReceiveOnly].m_transport_model = kGridTransportVacuumV1;
+        std::ranges::fill(visuals[kReceiveOnly].m_sigma_per_m, 0.0f);
+
+        struct BoundaryCase {
+            u32 m_left;
+            u32 m_receiver;
+            float m_expected_radiance;
+            bool m_receiver_sink;
+            bool m_unmasked{};
+        };
+
+        // Halfway between the left (radiance 1) and right (radiance 3)
+        // probes, the sample falls in the right block's receiver cell.
+        constexpr std::array boundaries{
+            BoundaryCase{kBedrock, kForm, 3.0f, false},
+            BoundaryCase{kMasonry, kForm, 3.0f, false},
+            BoundaryCase{kForm, kBedrock, 2.0f, true},
+            BoundaryCase{kForm, kMasonry, 2.0f, true},
+            BoundaryCase{kForm, kChromatic, 2.0f, false},
+            BoundaryCase{kChromatic, kForm, 2.0f, false},
+            BoundaryCase{kSeal, kReceiveOnly, 3.0f, false},
+            BoundaryCase{kMasonry, kForm, 2.0f, false, true},
+        };
+        constexpr u32 kNativeEdge = WorldLightingPass::kWorldEdge;
+        constexpr u32 kFineEdge = lighting::kFineCHEdge;
+        Array<u32> cells(kNativeEdge * 2u * boundaries.size(), 0u);
+        Array<lighting::PackedCH> probes(kFineEdge * boundaries.size() + 2u);
+        const auto left = lighting::packCH(uniformCH(float3{1.0f, 1.0f, 1.0f}));
+        const auto right = lighting::packCH(uniformCH(float3{3.0f, 3.0f, 3.0f}));
+        PPR_TEST_ASSERT(left.has_value() and right.has_value());
+
+        std::array<ProbeCase, boundaries.size()> cases{};
+        for (u32 row = 0u; row < cases.size(); ++row) {
+            const auto &boundary = boundaries[row];
+            const u32 y = row * 2u + 1u;
+            cells[y * kNativeEdge + 1u] = boundary.m_left;
+            cells[y * kNativeEdge + 2u] = boundary.m_receiver;
+            probes[row * kFineEdge] = *left;
+            probes[row * kFineEdge + 1u] = *right;
+            cases[row].m_lookup = float4{2.0f, static_cast<float>(y), boundary.m_unmasked ? 1.0f : 0.0f, 0.0f};
+        }
+
+        auto &device = fixture.device();
+        auto palette = makeBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
+        auto resolved = makeBuffer(device, cells.size() * sizeof(u32), sizeof(u32), cells.data());
+        auto fine = makeBuffer(
+            device, probes.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), probes.data());
+        const FineTapProbeInputs inputs{palette.get(), resolved.get(), 1.0f / 3.0f};
+        const auto samples = runProbe(fixture, "probeFineTapBoundary", cases, nullptr, fine.get(), nullptr, &inputs);
+
+        for (u32 index = 0u; index < samples.size(); ++index) {
+            const auto &boundary = boundaries[index];
+            const auto &sample = samples[index];
+            PPR_TEST_ASSERT(sample.w == (boundary.m_receiver_sink ? 1.0f : 0.0f));
+            PPR_TEST_ASSERT(std::abs(sample.x - boundary.m_expected_radiance) <= 0.01f);
         }
     };
 
@@ -11284,6 +11390,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::authored_emission_is_added_once_and_thermal_matches_source,
                 detail::WorldLightingMaterial::gas_angular_mean_uses_the_decoded_dc_field,
                 detail::WorldLightingMaterial::gas_uses_nonzero_ch_angular_mean_and_alpha_composition,
+                detail::WorldLightingMaterial::fine_ch_rejects_sink_blocks_only_for_non_sink_receivers,
                 detail::WorldLightingMaterial::grid_tiles_sample_rate_boundary_selects_distinct_cell_materials,
                 detail::WorldLightingMaterial::grid_frame_reflection_matches_the_cpu_contract,
                 detail::WorldLightingMaterial::background_layers_receive_light_at_bounded_offsets,

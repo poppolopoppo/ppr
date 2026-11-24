@@ -270,7 +270,21 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(seal->m_phase == EMaterialPhase::solid and seal->m_diggable == false);
         PPR_TEST_ASSERT(seal->m_alpha_mode == EMaterialAlphaMode::opaque and not seal->m_particle_optics);
         PPR_TEST_ASSERT(seal->m_transport and seal->m_transport->m_model == EMaterialOpticalModel::opaque);
+        // Keep the seal in the authored opaque representation. HRC supplies
+        // its equivalent extinction; only absorbing rows author a sigma.
+        PPR_TEST_ASSERT(seal->m_transport->m_sigma_r_per_m == 0.0);
+        PPR_TEST_ASSERT(seal->m_transport->m_sigma_g_per_m == 0.0);
+        PPR_TEST_ASSERT(seal->m_transport->m_sigma_b_per_m == 0.0);
         PPR_TEST_ASSERT(seal->m_emissive_rgb == std::array{0.0, 0.0, 0.0});
+
+        for (const std::string_view name: {"bedrock", "masonry"}) {
+            const auto *const sink = catalog.findMaterial(name);
+            PPR_TEST_ASSERT(sink and not sink->m_particle_optics and sink->m_transport);
+            PPR_TEST_ASSERT(sink->m_transport->m_model == EMaterialOpticalModel::absorbing);
+            PPR_TEST_ASSERT(sink->m_transport->m_sigma_r_per_m * cell_metres >= 8.0);
+            PPR_TEST_ASSERT(sink->m_transport->m_sigma_g_per_m * cell_metres >= 8.0);
+            PPR_TEST_ASSERT(sink->m_transport->m_sigma_b_per_m * cell_metres >= 8.0);
+        }
 
         expectLinearColor(wall_material->m_color_rgba, 0.6, 0.6, 0.6);
         PPR_TEST_ASSERT(wall_material->m_metallic == 0.0 and wall_material->m_roughness == 0.8);
@@ -282,6 +296,9 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(wall_material->m_particle_optics->m_opacity > 0.0);
         PPR_TEST_ASSERT(wall_material->m_particle_optics->m_opacity < 1.0);
         PPR_TEST_ASSERT(wall_material->m_particle_optics->m_sigma_r_per_m > 0.0);
+        PPR_TEST_ASSERT(wall_material->m_particle_optics->m_sigma_r_per_m * cell_metres < 8.0);
+        PPR_TEST_ASSERT(wall_material->m_particle_optics->m_sigma_g_per_m * cell_metres < 8.0);
+        PPR_TEST_ASSERT(wall_material->m_particle_optics->m_sigma_b_per_m * cell_metres < 8.0);
         PPR_TEST_ASSERT(wall_material->m_albedo_texture and wall_material->m_albedo_texture->ends_with(":lab_white"));
         PPR_TEST_ASSERT(
             wall_material->m_normal_texture and wall_material->m_normal_texture->ends_with(":lab_flat_normal"));

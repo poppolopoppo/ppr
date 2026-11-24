@@ -80,6 +80,18 @@ void probeAngularMean(uint3 thread : SV_DispatchThreadID) {
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
+void probeFineTapBoundary(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count) return;
+
+    const float4 lookup = probeField(thread.x, 7u);
+    const uint index = resolvedCellIndex(lookup.xy);
+    const bool sink = resolvedCellIsSink(g_resolved_cells[index]);
+    const CH field = sampleFineCH(lookup.xy, lookup.z != 0.0 || sink);
+    g_probe_output[thread.x] = float4(field.m_coefficients[0] * kChY0, sink ? 1.0 : 0.0);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
 void probeView(uint3 thread : SV_DispatchThreadID) {
     if (thread.x >= g_material_probe.m_count) return;
 
