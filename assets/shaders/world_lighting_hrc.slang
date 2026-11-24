@@ -201,23 +201,6 @@ float3 hrcAuthoredSigmaForIndex(uint index) {
     return hrcJitterSigma(index, sigma_per_m);
 }
 
-float hrcOpenFraction(int2 cell) {
-    const int edge = int(g_hrc_stage.edge);
-    uint open = 0u;
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            if (dx == 0 && dy == 0) continue;
-            const int2 p = cell + int2(dx, dy);
-            if (any(p < int2(0)) || any(p >= int2(edge))) {
-                ++open;
-                continue;
-            }
-            if (!all(hrcAuthoredSigmaForIndex(hrcNativeIndex(p)) >= kBridgeTapSinkDepth)) ++open;
-        }
-    }
-    return float(open) / 8.0;
-}
-
 float3 hrcPriorDC(int2 cell) {
     const float2 fine = (float2(cell) + 0.5) * 0.5 - 0.5;
     const int2 base = int2(floor(fine));
@@ -240,16 +223,54 @@ float3 hrcPriorDC(int2 cell) {
     return max(float3(0.0), c0 / total * kHrcY0);
 }
 
+// Incident light and open fraction of a cell, measured over the same eight
+// neighbours. A cell's own probe is not its incident field: for a dense wall it
+// is dominated by the cell's own published radiance, so sampling it would let
+// the wall return only the light it had already returned. The open neighbours
+// are the faces the cell can actually see.
+struct HrcIncident {
+    float3 m_radiance;
+    float m_open_fraction;
+};
+
+HrcIncident hrcIncident(int2 cell) {
+    const int edge = int(g_hrc_stage.edge);
+    float3 sum = float3(0.0);
+    uint open = 0u;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            const int2 p = cell + int2(dx, dy);
+            const bool interior = all(p >= int2(0)) && all(p < int2(edge));
+            // A sink neighbour is the far side of a light-tight wall and cannot
+            // be an incident face. Outside the domain is open sky; hrcPriorDC
+            // clamps the probe, so the border field is the best available value.
+            if (interior && all(hrcAuthoredSigmaForIndex(hrcNativeIndex(p)) >= kBridgeTapSinkDepth)) continue;
+            sum += hrcPriorDC(p);
+            ++open;
+        }
+    }
+
+    const float3 mean = open > 0u ? sum / float(open) : hrcPriorDC(cell);
+    HrcIncident value = {mean, float(open) / 8.0};
+    return value;
+}
+
 float3 hrcScatter(int2 cell, uint index, const HrcOptics optics) {
     const uint resolved = g_resolved_cells[index];
     const uint material = resolved & 0xffffu;
     if (material == 0u || g_cell_role[index] == kCellRoleEmpty) return float3(0.0);
     const TerrainVisual visual = g_visuals[material];
     if (visual.transportModel == 0x101u) return float3(0.0);
+    // A zero-extinction cell contributes nothing to the trace: every chord
+    // through it is fully transmissive, so its scatter term can never be
+    // observed. Skip it instead of sampling the field for glass and vacuum.
+    if (all(optics.sigma == float3(0.0))) return float3(0.0);
 
     const float3 albedo = unpackSourceDiffuse(g_source_materials[material]);
     const float fill = sourceFillFactor(g_best_row[index], g_cell_fill[index]);
-    return fill * albedo * hrcOpenFraction(cell) * hrcPriorDC(cell);
+    const HrcIncident incident = hrcIncident(cell);
+    return fill * albedo * incident.m_open_fraction * incident.m_radiance;
 }
 
 // Scene 0 readers use the published record. Fixtures must never dereference the

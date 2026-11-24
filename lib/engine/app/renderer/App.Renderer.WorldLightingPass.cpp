@@ -1131,6 +1131,10 @@ namespace pP {
         return m_resources ? m_resources->m_source.get() : nullptr;
     }
 
+    rhi::IBuffer *WorldLightingPass::mediumForTest() const noexcept {
+        return m_resources ? m_resources->m_hrc_medium.get() : nullptr;
+    }
+
     rhi::IBuffer *WorldLightingPass::fineCHForTest() const noexcept {
         return acceptedFineCH_();
     }

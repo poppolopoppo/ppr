@@ -1014,6 +1014,169 @@ namespace pP::tests::detail::WorldLightingCascade {
     };
 
     // ------------------------------------------------------------------
+    // per-cell diffuse scatter and temporal feedback
+    // ------------------------------------------------------------------
+
+    // The shader's HrcMediumRecord, mirrored for readback. The 16-byte stride is
+    // the only layout contract the host reads.
+    struct MediumRecord {
+        u32 m_sigma{};
+        u32 m_source{};
+        u32 m_scatter{};
+        u32 m_flags{};
+    };
+
+    static_assert(sizeof(MediumRecord) == 16u);
+
+    // Mean radiance of a published fine-CH probe. The bridge stores
+    // C0 = mean / (1 / sqrt(2 pi)), so the DC radiance is the stored coefficient
+    // times 1 / sqrt(2 pi), the same factor hrcPriorDC applies.
+    [[nodiscard]] float3 fineCHDC(Fixture &fixture, WorldLightingPass &pass, const u32 probe_x, const u32 probe_y) {
+        const u64 offset = (static_cast<u64>(probe_y) * lighting::kFineCHEdge + probe_x) * sizeof(lighting::PackedCH);
+        const auto words = readWords(fixture, pass.fineCHForTest(), offset, sizeof(lighting::PackedCH));
+        lighting::PackedCH packed{};
+        std::memcpy(&packed, words.data(), sizeof(packed));
+        return lighting::unpackCH(packed).m_coefficients[0] * 0.39894228f;
+    }
+
+    [[nodiscard]] float3 mediumScatter(Fixture &fixture, WorldLightingPass &pass, const u32 cell_x, const u32 cell_y) {
+        const u64 offset = static_cast<u64>(cellIndex(cell_x, cell_y)) * sizeof(MediumRecord);
+        const auto words = readWords(fixture, pass.mediumForTest(), offset, sizeof(MediumRecord));
+        return lighting::unpackRGB9E5(words[2u]);
+    }
+
+    [[nodiscard]] lighting::SourceMaterial wallSource(const float3 tint) {
+        const auto record = lighting::makeSourceMaterial(rgb(0.0f, 0.0f, 0.0f), 0.0, tint, rgb(1.0f, 1.0f, 1.0f), 0.0f);
+        PPR_TEST_ASSERT(record.has_value());
+        return *record;
+    }
+
+    struct BounceRoom {
+        float3 m_lit_half{};
+        float3 m_dark_half{};
+        float3 m_baffle_scatter{};
+        float3 m_wall_scatter{};
+        std::vector<float3> m_dark_history{};
+    };
+
+    // A sealed room under a black sky whose only emitter sits behind a
+    // light-tight baffle. The far half has no line of sight to the emitter, so
+    // whatever radiance reaches it is light the walls returned. Wall albedo is
+    // the only difference between the two runs.
+    [[nodiscard]] BounceRoom runBounceRoom(
+        Fixture &fixture, UnitTest::IRun &_, const lighting::SourceMaterial wall_material, const bool baffled,
+        const u32 frames) {
+        const auto visuals = makePalette();
+        auto sources = makeSourcePalette();
+        sources[kOpaque] = wall_material;
+        ThermalTable thermal;
+        thermal.load(fixture);
+
+        CategoricalMap map;
+        map.fillRect(496u, 496u, 543u, 543u, kOpaque);
+        map.fillRect(500u, 500u, 539u, 539u, 0u);
+        if (baffled) {
+            map.fillRect(520u, 500u, 520u, 539u, kOpaque);
+        }
+        map.fillRect(501u, 505u, 501u, 534u, kEmissive);
+
+        CascadeInputs inputs{visuals, map, sources, thermal};
+        inputs.upload(fixture);
+
+        WorldLightingPass pass;
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        BounceRoom room;
+        for (u32 frame = 0u; frame < frames; ++frame) {
+            runFrame(fixture, pass, inputs.inputs(), frame, -1, frame + 1u);
+            room.m_dark_history.push_back(fineCHDC(fixture, pass, 530u / 2u, 520u / 2u));
+        }
+
+        room.m_lit_half = fineCHDC(fixture, pass, 510u / 2u, 520u / 2u);
+        room.m_dark_half = room.m_dark_history.back();
+        room.m_baffle_scatter = mediumScatter(fixture, pass, 520u, 520u);
+        room.m_wall_scatter = mediumScatter(fixture, pass, 496u, 520u);
+        PPR_TEST_ASSERT(not pass.shutdown());
+
+        std::string history;
+        for (const float3 &value: room.m_dark_history) {
+            history += std::format("{} ", value.x);
+        }
+        _.log(
+            std::format(
+                "WORLD_LIGHTING_BOUNCE lit={} dark={} baffle_scatter={} outer_wall_scatter={} history=[{}]",
+                room.m_lit_half.x, room.m_dark_half.x, room.m_baffle_scatter.x, room.m_wall_scatter.x, history));
+        return room;
+    }
+
+    PPR_UNIT_TEST (wall_albedo_returns_light_into_a_sealed_room) {
+        BounceRoom white;
+        {
+            Fixture fixture;
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+            fixture.initialize(_);
+            white = runBounceRoom(fixture, _, wallSource(rgb(1.0f, 1.0f, 1.0f)), true, 8u);
+        }
+
+        BounceRoom black;
+        {
+            Fixture fixture;
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+            fixture.initialize(_);
+            black = runBounceRoom(fixture, _, wallSource(rgb(0.0f, 0.0f, 0.0f)), true, 8u);
+        }
+
+        BounceRoom open_white;
+        {
+            Fixture fixture;
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+            fixture.initialize(_);
+            open_white = runBounceRoom(fixture, _, wallSource(rgb(1.0f, 1.0f, 1.0f)), false, 8u);
+        }
+
+        BounceRoom open_black;
+        {
+            Fixture fixture;
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+            fixture.initialize(_);
+            open_black = runBounceRoom(fixture, _, wallSource(rgb(0.0f, 0.0f, 0.0f)), false, 8u);
+        }
+
+        // The first frame has no published field to sample, so the occluded
+        // half is exactly blank. Whatever appears there later was transported by
+        // a previous frame's probes, which is the temporal bounce itself.
+        PPR_TEST_ASSERT(white.m_dark_history.front().x == 0.0f);
+        PPR_TEST_ASSERT(white.m_dark_history.back().x > 0.0f);
+        PPR_TEST_ASSERT(white.m_dark_history.back().x >= white.m_dark_history[3u].x);
+
+        // A black wall returns nothing. Direct light cannot reach the occluded
+        // half either, so any light there would be fabricated.
+        PPR_TEST_ASSERT(black.m_baffle_scatter.x == 0.0f);
+        PPR_TEST_ASSERT(black.m_dark_half.x == 0.0f);
+
+        // A white baffle returns the light arriving on its lit face.
+        PPR_TEST_ASSERT(white.m_baffle_scatter.x > 0.0f);
+        PPR_TEST_ASSERT(white.m_dark_half.x > black.m_dark_half.x);
+        // The occluded half receives a substantial share of the direct field,
+        // not a numerically visible trace of it.
+        PPR_TEST_ASSERT(white.m_dark_half.x > 0.04f * white.m_lit_half.x);
+
+        // The outer wall only faces the black sky and must not invent light.
+        PPR_TEST_ASSERT(white.m_wall_scatter.x == 0.0f);
+
+        // In an open lit room the walls lift the field itself: the same emitter
+        // delivers measurably more light with white walls than with black ones.
+        PPR_TEST_ASSERT(open_white.m_dark_half.x > 1.1f * open_black.m_dark_half.x);
+    };
+
+    // ------------------------------------------------------------------
     // lower-level merge, retention and stage order
     // ------------------------------------------------------------------
 
@@ -1059,6 +1222,7 @@ namespace pP::tests {
                 detail::WorldLightingCascade::source_reports_emission_without_cold_start_feedback,
                 detail::WorldLightingCascade::source_hot_opaque_cell_reports_thermal_emission,
                 detail::WorldLightingCascade::intrinsic_source_is_independent_of_the_accepted_field,
+                detail::WorldLightingCascade::wall_albedo_returns_light_into_a_sealed_room,
             });
         };
         return group;

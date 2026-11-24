@@ -357,6 +357,10 @@ export namespace pP {
         // cache and the accepted fine CH field.
         [[nodiscard]] rhi::IBuffer *cascadeIntervalsForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *sourceCellsForTest() const noexcept;
+        // Published per-cell medium (sigma, intrinsic source, scatter, flags) of
+        // the last submitted attempt. Tests read the scatter order directly; the
+        // buffer is overwritten by every attempt, so read it before the next.
+        [[nodiscard]] rhi::IBuffer *mediumForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *fineCHForTest() const noexcept;
         // Accepted lighting-frame index this world is currently on. The seam
         // exercises schedule identity far beyond 2^32 and counter exhaustion.
