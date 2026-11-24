@@ -141,8 +141,10 @@ export namespace pP {
         };
 
     private:
-        [[nodiscard]] std::expected<Record, errc> producerReserveAssumeNotClosed_(
-            std::size_t size_bytes, EBackPressure policy) noexcept;
+        [[nodiscard]] std::expected<Record, errc> producerReserve_(
+            std::size_t size_bytes, EBackPressure policy, EStatus_ admitted_status) noexcept;
+
+        void producerSubmit_(RecordHeader &written, RecordHeader::EFlags flags) noexcept;
 
     public:
         [[nodiscard]] std::expected<Record, errc> producerReserve(

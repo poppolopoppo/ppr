@@ -116,9 +116,8 @@ namespace pP {
         // reinterpreted storage is the portable spelling (MSVC accepts both).
         // noinspection ClangdErrorsAndWarnings
         *std::launder(static_cast<std::atomic_flag **>(hdr->data())) = &flush_signal;
-        hdr->m_header.get().m_flags |= RecordHeader::flag_flush;
 
-        producerSubmit(*hdr);
+        producerSubmit_(*hdr, RecordHeader::flag_flush);
 
         flush_signal.wait(false, std::memory_order_acquire);
         return {};
@@ -130,7 +129,7 @@ namespace pP {
             return make_error_code(error_closed);
         }
 
-        auto hdr = producerReserveAssumeNotClosed_(0u, wait_if_full);
+        auto hdr = producerReserve_(0u, wait_if_full, status_closing);
         if (not hdr.has_value()) [[unlikely]] {
             m_status.store(status_closed, std::memory_order_release);
 
@@ -140,8 +139,7 @@ namespace pP {
             return make_error_code(hdr.error());
         }
 
-        hdr->m_header.get().m_flags = RecordHeader::flag_close;
-        producerSubmit(*hdr);
+        producerSubmit_(*hdr, RecordHeader::flag_close);
         return {};
     }
 
@@ -150,10 +148,12 @@ namespace pP {
         if (isClosedOrClosing()) [[unlikely]] {
             return std::unexpected(error_closed);
         }
-        return producerReserveAssumeNotClosed_(size_bytes, policy);
+
+        return producerReserve_(size_bytes, policy, status_opened);
     }
 
-    auto RawChannel::producerReserveAssumeNotClosed_(const std::size_t size_bytes, const EBackPressure policy) noexcept
+    auto RawChannel::producerReserve_(
+        const std::size_t size_bytes, const EBackPressure policy, const EStatus_ admitted_status) noexcept
         -> std::expected<Record, errc> {
         const std::size_t record_size = alignSize(size_bytes);
         if (not PPR_ENSURE(record_size <= m_capacity)) [[unlikely]] {
@@ -162,11 +162,23 @@ namespace pP {
 
         std::unique_lock lock(m_producer_mutex);
         while (true) {
+            // Normal writers must stop once close starts; only the closer may
+            // reserve the terminal record while the channel is closing.
+            if (m_status.load(std::memory_order_acquire) != admitted_status) [[unlikely]] {
+                return std::unexpected(error_closed);
+            }
+
             const std::size_t read_pos = m_read.load(std::memory_order_acquire);
             if (const std::size_t used = m_write - read_pos; used + record_size > m_capacity) [[unlikely]] {
                 switch (policy) {
                     case drop_if_full: return std::unexpected(error_full);
-                    case wait_if_full: m_read.wait(read_pos, std::memory_order_acquire); continue;
+                    case wait_if_full:
+                        // A busy head must be submitted before the consumer can
+                        // free space. Let its producer take the mutex.
+                        lock.unlock();
+                        m_read.wait(read_pos, std::memory_order_acquire);
+                        lock.lock();
+                        continue;
                     case yield_if_full:
                         lock.unlock();
                         std::this_thread::yield();
@@ -209,8 +221,13 @@ namespace pP {
     }
 
     void RawChannel::producerSubmit(RecordHeader &written) noexcept {
+        producerSubmit_(written, RecordHeader::none);
+    }
+
+    void RawChannel::producerSubmit_(RecordHeader &written, const RecordHeader::EFlags flags) noexcept {
         const std::lock_guard lock(m_producer_mutex);
-        written.m_flags &= ~RecordHeader::flag_busy;
+        // Publish the marker kind and clear busy together under the commit lock.
+        written.m_flags = (written.m_flags | flags) & ~RecordHeader::flag_busy;
         advanceCommit_();
     }
 

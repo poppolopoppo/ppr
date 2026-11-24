@@ -74,7 +74,7 @@ if (record.has_value()) {
 | Policy | Behavior |
 |---|---|
 | `drop_if_full` | Returns `error_full` immediately if buffer is full |
-| `wait_if_full` | Blocks (via `m_read.wait()`) until consumer frees space |
+| `wait_if_full` | Releases the producer mutex and parks on `m_read` until the consumer advances; then locks and rechecks space and close state |
 | `yield_if_full` | Unlocks the producer mutex, calls `std::this_thread::yield()`, retries |
 
 **Discard** — release a reserved record without committing it:
@@ -153,7 +153,9 @@ ChannelReader<T> reader = chan.reader();  // receive-only view (observes)
 
 **Close is terminal — provision the shutdown order around it.** Once a
 producer observes `error_closed` from `producerReserve`, it must stop
-admitting; once `consumerAcquire` returns `error_closed`, the backlog is
+admitting. A producer waiting for space rechecks closure when the consumer
+advances; the owner must keep the consumer active while the close record is
+queued and drained. Once `consumerAcquire` returns `error_closed`, the backlog is
 empty, so no further *blocking* acquire may follow (it would block
 indefinitely — the close record was already consumed). Either use
 `peek_without_blocking` after close or track closed state explicitly, and run

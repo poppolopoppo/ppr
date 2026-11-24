@@ -8,6 +8,10 @@ import std;
 
 namespace pP::tests::detail {
     namespace Raw_channel {
+        // ------------------------------------------------------------------
+        // raw channel operations and backpressure
+        // ------------------------------------------------------------------
+
         PPR_UNIT_TEST (construction_and_state) {
             const RawChannel chan{static_cast<std::size_t>(hal::page_granularity)};
 
@@ -163,6 +167,81 @@ namespace pP::tests::detail {
             chan.producerSubmit(*hdr);
 
             consumer.join();
+        };
+
+        PPR_UNIT_TEST (full_ring_wait_allows_outstanding_head_to_submit) {
+            RawChannel chan{};
+            auto head = chan.producerReserve(chan.capacity() - RawChannel::alignSize(0u));
+            PPR_TEST_ASSERT(head.has_value());
+            *static_cast<int *>(head->data()) = 11;
+            PPR_TEST_ASSERT(
+                chan.producerReserve(sizeof(int), RawChannel::drop_if_full).error() == RawChannel::error_full);
+            PPR_TEST_ASSERT(chan.consumerAcquire(RawChannel::peek_without_blocking).error() == RawChannel::error_empty);
+
+            std::latch entering_reserve{1};
+            std::error_code reserve_error{};
+            std::jthread waiter([&] {
+                entering_reserve.count_down();
+                auto next = chan.producerReserve(sizeof(int), RawChannel::wait_if_full);
+                if (not next) {
+                    reserve_error = make_error_code(next.error());
+                    return;
+                }
+
+                *static_cast<int *>(next->data()) = 22;
+                chan.producerSubmit(*next);
+            });
+
+            entering_reserve.wait();
+            chan.producerSubmit(*head);
+            const auto first = chan.consumerAcquire();
+            PPR_TEST_ASSERT(first.has_value());
+            PPR_TEST_ASSERT(*static_cast<const int *>(first->data()) == 11);
+            chan.consumerRelease(*first);
+
+            waiter.join();
+            PPR_TEST_ASSERT(not reserve_error);
+            const auto second = chan.consumerAcquire(RawChannel::peek_without_blocking);
+            PPR_TEST_ASSERT(second.has_value());
+            PPR_TEST_ASSERT(*static_cast<const int *>(second->data()) == 22);
+            chan.consumerRelease(*second);
+        };
+
+        PPR_UNIT_TEST (full_ring_wait_rechecks_close_after_space_opens) {
+            RawChannel chan{};
+            auto head = chan.producerReserve(chan.capacity() - RawChannel::alignSize(0u));
+            PPR_TEST_ASSERT(head.has_value());
+
+            std::latch entering_reserve{1};
+            std::error_code reserve_error{};
+            std::jthread waiter([&] {
+                entering_reserve.count_down();
+                auto next = chan.producerReserve(sizeof(int), RawChannel::wait_if_full);
+                if (next) {
+                    chan.producerDiscard(*next);
+                } else {
+                    reserve_error = make_error_code(next.error());
+                }
+            });
+
+            entering_reserve.wait();
+            std::error_code close_error{};
+            std::jthread closer([&] { close_error = chan.close(); });
+            while (chan.isOpened()) {
+                std::this_thread::yield();
+            }
+
+            chan.producerSubmit(*head);
+            const auto first = chan.consumerAcquire();
+            PPR_TEST_ASSERT(first.has_value());
+            chan.consumerRelease(*first);
+
+            waiter.join();
+            closer.join();
+            PPR_TEST_ASSERT(not close_error);
+            PPR_TEST_ASSERT(reserve_error == RawChannel::error_closed);
+            const auto closed = chan.consumerAcquire(RawChannel::peek_without_blocking);
+            PPR_TEST_ASSERT(not closed.has_value() and closed.error() == RawChannel::error_closed);
         };
 
         PPR_UNIT_TEST (discard_record) {
@@ -1291,6 +1370,8 @@ namespace pP::tests {
             detail::Raw_channel::backpressure_drop_if_full,
             detail::Raw_channel::backpressure_yield_if_full,
             detail::Raw_channel::backpressure_wait_if_full,
+            detail::Raw_channel::full_ring_wait_allows_outstanding_head_to_submit,
+            detail::Raw_channel::full_ring_wait_rechecks_close_after_space_opens,
             detail::Raw_channel::discard_record,
             detail::Raw_channel::flush_roundtrip,
             detail::Raw_channel::peek_without_blocking_empty,

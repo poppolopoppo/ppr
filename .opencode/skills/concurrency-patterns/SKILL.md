@@ -175,10 +175,9 @@ lock-free, arenas single-threaded, `ScratchPad` per-thread) is specified in
   `wait()` parks on a counting semaphore. For long-lived loops, build the
   `Signal` once and reuse it; construction subscribes and destruction
   unsubscribes each source.
-- `m_producer_mutex` serializes all producers: batch reserves per lock
-  acquisition, or shard across channels (one consumer each, atomic-counter
-  fan-out) when contended. `wait_if_full` under a slow consumer holds
-  producers — use `drop_if_full` for latency-sensitive paths.
+- `m_producer_mutex` serializes reservation and commit, not the wait for space.
+  `wait_if_full` parks the calling producer; use `drop_if_full` for
+  latency-sensitive paths or shard contended producers across channels.
 - Per-message cost is `sizeof(RecordHeader)` + 8-byte-aligned payload;
   uniform message sizes minimize waste. The ring pre-allocates once — no
   allocation on the send/receive hot path.
