@@ -212,12 +212,149 @@ def append_section(lines: list[str], header: str, values: dict[str, str]) -> Non
         lines.append(f"{key} = {value}\n")
 
 
+# ------------------------------------------------------------------
+# P3 density retune cohorts
+# ------------------------------------------------------------------
+# Explicit membership, not inferred from names at runtime. L is the lab/fixture
+# and light-mineral cohort, M the soils/porous/ordinary rock cohort, H the
+# ore/metal/crystal cohort. The six base particle-form solids are retuned with
+# the same rule so they cannot stay stale. Authored liquids, vacuum gases, glass
+# and ice are not members.
+_L = {key for key in """
+algae aluminum anhydrite autunite azurite basalt breccia calcite chalk clay coal
+conglomerate copper copper_ore dirt dolomite emerald fluorite gneiss granite
+gypsum iron iron_ore lab_emitter lab_green lab_hot_metal lab_pbr_0 lab_pbr_1
+lab_pbr_2 lab_pbr_3 lab_red lab_wall laterite limestone obsidian phosphorite
+pumice ruby rust salt sandstone shale showcase_amber_lamp showcase_cyan_insert
+showcase_housing showcase_pipe_horizontal showcase_pipe_vertical showcase_tread
+showcase_violet_sculpture slime sulfur tuff uranium_ore wolframite
+""".split()}
+COHORT = {key: "L" for key in _L if key.startswith(("lab_", "showcase_"))}
+COHORT.update({key: "L" for key in ("salt", "gypsum", "anhydrite", "aluminum", "sulfur")})
+COHORT.update(
+    {
+        key: "M"
+        for key in (
+            "algae", "basalt", "breccia", "calcite", "chalk", "clay", "coal", "conglomerate", "copper",
+            "dirt", "dolomite", "gneiss", "granite", "iron", "laterite", "limestone", "obsidian", "pumice",
+            "rust", "sandstone", "shale", "slime", "tuff", "wolframite",
+        )
+    }
+)
+COHORT.update(
+    {
+        key: "H"
+        for key in ("autunite", "azurite", "copper_ore", "emerald", "fluorite", "iron_ore", "phosphorite",
+                    "ruby", "uranium_ore")
+    }
+)
+COHORT.update({"ash": "M", "pebbles": "M", "regolith": "M", "sand": "M", "snow": "L", "lab_clay": "L"})
+SINKS = {"bedrock", "masonry"}
+TIER = {"L": 1.30, "M": 1.50, "H": 1.65}
+RETUNE = set(COHORT) | SINKS
+SINK_SIGMA_PER_M = 64.0
+
+
 def format_sigmas(sigmas: tuple[float, float, float]) -> dict[str, str]:
     return {
         "sigma_r_per_m": f"{sigmas[0]:.6f}",
         "sigma_g_per_m": f"{sigmas[1]:.6f}",
         "sigma_b_per_m": f"{sigmas[2]:.6f}",
     }
+
+
+def retune(root: Path, write: bool) -> int:
+    """Apply the P3 relative density uplift to the explicit retune cohort."""
+    changed = 0
+    for path in sorted(root.glob("materials/asset-material_*.toml")):
+        key = path.stem.removeprefix("asset-material_")
+        if key not in RETUNE:
+            continue
+
+        text = path.read_text()
+        document = tomllib.loads(text)
+        appearance = document.get("appearance", {})
+        transport = appearance.get("transport", {})
+        representation = document.get("representation")
+        rgba = appearance["color_rgba"]
+        red, green, blue, alpha = (int(rgba[index : index + 2], 16) for index in range(0, 8, 2))
+        albedo = appearance.get("albedo_texture")
+        if albedo:
+            luminance, mean_alpha = texture_statistics(pack_texture_source(root, albedo))
+        else:
+            luminance = 0.2126 * LINEAR[red] + 0.7152 * LINEAR[green] + 0.0722 * LINEAR[blue]
+            mean_alpha = 1.0
+
+        tint, base_sigma = particle_optics(alpha, luminance, mean_alpha)
+        if key in SINKS:
+            new_sigma = SINK_SIGMA_PER_M
+            cohort = "sink"
+            multiplier = 0.0
+        else:
+            cohort = COHORT[key]
+            multiplier = TIER[cohort]
+            transmission = math.exp(-base_sigma * multiplier / NOMINAL_CELL_M)
+            transmission = min(max(transmission, 0.02), 0.995)
+            new_sigma = -math.log(transmission) * NOMINAL_CELL_M
+        sigmas = (new_sigma, new_sigma, new_sigma)
+        lines = text.splitlines(keepends=True)
+
+        old_sigma = 0.0
+        if "particle_optics" in appearance:
+            old_sigma = appearance["particle_optics"]["sigma_r_per_m"]
+        elif transport:
+            old_sigma = transport.get("sigma_r_per_m", 0.0)
+
+        if key in SINKS or representation == "particle":
+            updates = {"model": '"absorbing"', **format_sigmas(sigmas)}
+            set_section_values(lines, "[appearance.transport]", updates)
+            if representation == "particle":
+                set_section_values(
+                    lines, "[appearance]", {"alpha_mode": '"blend"', "color_rgba": f'"{red:02X}{green:02X}{blue:02X}{min(alpha, CAP_ALPHA_BYTE):02X}"'}
+                )
+        else:
+            values = {"opacity": f"{tint:.6f}", **format_sigmas(sigmas)}
+            if any(line.strip() == "[appearance.particle_optics]" for line in lines):
+                set_section_values(lines, "[appearance.particle_optics]", values)
+            else:
+                append_section(lines, "[appearance.particle_optics]", values)
+
+        updated = "".join(lines)
+        parsed = tomllib.loads(updated)
+        new_appearance = parsed["appearance"]
+        if key in SINKS or representation == "particle":
+            assert new_appearance["transport"]["model"] == "absorbing"
+            assert new_appearance["transport"]["sigma_r_per_m"] == float(f"{new_sigma:.6f}")
+        else:
+            assert new_appearance["particle_optics"]["sigma_r_per_m"] == float(f"{new_sigma:.6f}")
+
+        old_p = 1.0 - math.exp(-old_sigma * NOMINAL_CELL_M)
+        new_p = 1.0 - math.exp(-new_sigma * NOMINAL_CELL_M)
+        print(
+            f"{key:28s} cohort={cohort:4s} m={multiplier:.2f} "
+            f"p={old_p:.3f}->{new_p:.3f} T1m={math.exp(-new_sigma):.3f} T5m={math.exp(-5.0 * new_sigma):.3f}",
+            file=sys.stderr,
+        )
+
+        if updated != text:
+            changed += 1
+            if write:
+                path.write_text(updated)
+            else:
+                print(
+                    "".join(
+                        difflib.unified_diff(
+                            text.splitlines(keepends=True),
+                            updated.splitlines(keepends=True),
+                            fromfile=str(path.relative_to(root)),
+                            tofile=str(path.relative_to(root)),
+                        )
+                    ),
+                    end="",
+                )
+
+    print(f"{'wrote' if write else 'would change'} {changed} retuned file(s)", file=sys.stderr)
+    return 0
 
 
 def migrate(root: Path, write: bool) -> int:
@@ -312,8 +449,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=PACK_ROOT)
     parser.add_argument("--write", action="store_true", help="apply the migration instead of printing a diff")
+    parser.add_argument("--retune", action="store_true", help="apply the P3 density cohort retune")
     arguments = parser.parse_args()
-    return migrate(arguments.root.resolve(), arguments.write)
+    root = arguments.root.resolve()
+    return retune(root, arguments.write) if arguments.retune else migrate(root, arguments.write)
 
 
 if __name__ == "__main__":
