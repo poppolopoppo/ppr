@@ -8,12 +8,15 @@ module game.tests;
 import engine.app;
 import engine.asset;
 import engine.core;
+import engine.math;
+import engine.matter;
 import engine.sim;
 import game.colony.checkpoint;
 import game.colony.content;
 import game.colony.driver;
 import game.colony.matter;
 import game.colony.metric;
+import game.colony.sim_packet;
 import game.colony.worldgen;
 import game.config;
 import std;
@@ -69,6 +72,24 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(cellAt(world, x, y).m_element == 0u);
     }
 
+    void expectRoomSeal(
+        const PreparedWorld &world, const u16 seal, const u32 left, const u32 bottom, const u32 thickness = 2u,
+        const std::optional<u32> roof_aperture = {}) {
+        constexpr u32 width = 144u;
+        constexpr u32 height = 112u;
+        for (u32 y = bottom; y < bottom + height; ++y) {
+            for (u32 x = left; x < left + width; ++x) {
+                const bool roof = y >= bottom + height - thickness;
+                const bool aperture = roof and roof_aperture and x >= *roof_aperture and x < *roof_aperture + 16u;
+                if (aperture) {
+                    expectVacuum(world, x, y);
+                } else if (roof or x < left + thickness or x >= left + width - thickness or y < bottom + thickness) {
+                    expectCell(world, x, y, seal, 300.0f);
+                }
+            }
+        }
+    }
+
     [[nodiscard]] std::vector<sim::MatterParticle> sortedParticles(const sim::MatterParticleSnapshot &snapshot) {
         std::vector<sim::MatterParticle> result;
         for (const auto &batch: snapshot.m_chunks) {
@@ -96,7 +117,7 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(world.descriptor().m_world_edge == kLightingLabEdge);
         PPR_TEST_ASSERT(world.descriptor().m_metric.m_cells_per_metre == kFineCellsPerMetre);
 
-        const u16 wall = materialId(world, "lab_wall");
+        const u16 wall = materialId(world, "lab_seal");
         const u16 red = materialId(world, "lab_red");
         const u16 green = materialId(world, "lab_green");
         const u16 emitter = materialId(world, "lab_emitter");
@@ -108,96 +129,108 @@ namespace pP::game::tests::detail::lighting_lab {
 
         // Sealed dark room: two-cell shell, empty interior.
         expectCell(world, 32u, 768u, wall, 300.0f);
-        expectCell(world, 33u, 943u, wall, 300.0f);
-        expectCell(world, 239u, 768u, wall, 300.0f);
+        expectCell(world, 33u, 879u, wall, 300.0f);
+        expectCell(world, 175u, 768u, wall, 300.0f);
         expectVacuum(world, 34u, 770u);
-        expectVacuum(world, 237u, 941u);
+        expectVacuum(world, 173u, 877u);
+        expectRoomSeal(world, wall, 32u, 768u);
 
         // Matching roof aperture: 16 x 2 cells removed from the roof only.
-        expectVacuum(world, 368u, 942u);
-        expectVacuum(world, 383u, 943u);
-        expectCell(world, 367u, 942u, wall, 300.0f);
-        expectCell(world, 384u, 942u, wall, 300.0f);
-        expectVacuum(world, 368u, 941u);
+        expectVacuum(world, 296u, 878u);
+        expectVacuum(world, 311u, 879u);
+        expectCell(world, 295u, 878u, wall, 300.0f);
+        expectCell(world, 312u, 878u, wall, 300.0f);
+        expectVacuum(world, 296u, 877u);
+        expectRoomSeal(world, wall, 232u, 768u, 2u, 296u);
 
         // Emitter room: one authored 8 x 8 emitter block.
-        expectCell(world, 536u, 844u, emitter, 300.0f);
-        expectCell(world, 543u, 851u, emitter, 300.0f);
-        expectVacuum(world, 544u, 851u);
-        expectVacuum(world, 536u, 852u);
+        expectCell(world, 456u, 816u, emitter, 300.0f);
+        expectCell(world, 463u, 823u, emitter, 300.0f);
+        expectVacuum(world, 464u, 823u);
+        expectVacuum(world, 456u, 824u);
+        expectRoomSeal(world, wall, 432u, 768u);
 
         // Colored L: lower corridor, vertical leg, corner mass and colored walls.
-        expectVacuum(world, 754u, 770u);
-        expectVacuum(world, 957u, 817u);
-        expectVacuum(world, 910u, 941u);
-        expectCell(world, 909u, 941u, wall, 300.0f);
-        expectCell(world, 800u, 900u, wall, 300.0f);
-        expectCell(world, 800u, 818u, red, 300.0f);
-        expectCell(world, 908u, 819u, red, 300.0f);
-        expectCell(world, 908u, 820u, green, 300.0f);
-        expectCell(world, 909u, 919u, green, 300.0f);
-        expectCell(world, 772u, 788u, emitter, 300.0f);
-        expectCell(world, 779u, 795u, emitter, 300.0f);
+        expectVacuum(world, 634u, 770u);
+        expectVacuum(world, 773u, 805u);
+        expectVacuum(world, 738u, 877u);
+        expectCell(world, 737u, 877u, wall, 300.0f);
+        expectCell(world, 680u, 860u, wall, 300.0f);
+        expectCell(world, 680u, 806u, red, 300.0f);
+        expectCell(world, 736u, 807u, red, 300.0f);
+        expectCell(world, 736u, 808u, green, 300.0f);
+        expectCell(world, 737u, 867u, green, 300.0f);
+        expectCell(world, 652u, 788u, emitter, 300.0f);
+        expectCell(world, 659u, 795u, emitter, 300.0f);
+        expectRoomSeal(world, wall, 632u, 768u);
 
         // Matched doors: identical shells/sources, only the doorway differs.
-        for (const auto &origin: {std::pair{32u, 512u}, std::pair{272u, 512u}, std::pair{512u, 512u}}) {
+        for (const auto &origin: {std::pair{32u, 512u}, std::pair{232u, 512u}, std::pair{432u, 512u}}) {
             const u32 x = origin.first;
             const u32 y = origin.second;
-            expectCell(world, x + 103u, y + 2u, wall, 300.0f);
-            expectCell(world, x + 104u, y + 173u, wall, 300.0f);
-            expectCell(world, x + 24u, y + 76u, emitter, 300.0f);
-            expectCell(world, x + 31u, y + 83u, emitter, 300.0f);
-            expectVacuum(world, x + 102u, y + 80u);
-            expectVacuum(world, x + 105u, y + 80u);
+            expectCell(world, x + 71u, y + 2u, wall, 300.0f);
+            expectCell(world, x + 72u, y + 109u, wall, 300.0f);
+            expectCell(world, x + 20u, y + 48u, emitter, 300.0f);
+            expectCell(world, x + 27u, y + 55u, emitter, 300.0f);
+            expectVacuum(world, x + 70u, y + 52u);
+            expectVacuum(world, x + 73u, y + 52u);
+            expectRoomSeal(world, wall, x, y);
         }
-        expectVacuum(world, 135u, 576u);
-        expectVacuum(world, 136u, 607u);
-        expectCell(world, 375u, 576u, wall, 300.0f);
-        expectCell(world, 376u, 607u, wall, 300.0f);
-        expectCell(world, 615u, 576u, glass, 300.0f);
-        expectCell(world, 616u, 607u, glass, 300.0f);
+        expectVacuum(world, 103u, 552u);
+        expectVacuum(world, 104u, 575u);
+        expectCell(world, 303u, 552u, wall, 300.0f);
+        expectCell(world, 304u, 575u, wall, 300.0f);
+        expectCell(world, 503u, 552u, glass, 300.0f);
+        expectCell(world, 504u, 575u, glass, 300.0f);
 
         // Separate one-cell enclosure with an exterior emitter.
-        expectCell(world, 752u, 512u, wall, 300.0f);
-        expectVacuum(world, 753u, 513u);
-        expectCell(world, 752u, 687u, wall, 300.0f);
-        expectCell(world, 959u, 687u, wall, 300.0f);
-        expectCell(world, 740u, 588u, emitter, 300.0f);
-        expectCell(world, 743u, 603u, emitter, 300.0f);
-        expectVacuum(world, 751u, 588u);
+        expectCell(world, 632u, 512u, wall, 300.0f);
+        expectVacuum(world, 633u, 513u);
+        expectCell(world, 632u, 623u, wall, 300.0f);
+        expectCell(world, 775u, 623u, wall, 300.0f);
+        expectCell(world, 620u, 556u, emitter, 300.0f);
+        expectCell(world, 623u, 571u, emitter, 300.0f);
+        expectVacuum(world, 631u, 556u);
+        expectRoomSeal(world, wall, 632u, 512u, 1u);
 
         // Chunk-crossing barrier cells and the local source.
         expectCell(world, 127u, 300u, wall, 300.0f);
-        expectCell(world, 128u, 423u, wall, 300.0f);
+        expectCell(world, 128u, 399u, wall, 300.0f);
         expectCell(world, 224u, 383u, wall, 300.0f);
-        expectCell(world, 415u, 384u, wall, 300.0f);
+        expectCell(world, 335u, 384u, wall, 300.0f);
         expectCell(world, 64u, 328u, emitter, 300.0f);
 
         // Basins: two-cell U shells with no roof.
-        for (const auto &basin: {std::pair{32u, 32u}, std::pair{272u, 32u}, std::pair{512u, 32u}}) {
-            const u32 x = basin.first;
-            const u32 y = basin.second;
-            expectCell(world, x, y, wall, 300.0f);
-            expectVacuum(world, x + 2u, y + 2u);
-            expectCell(world, x, y + 175u, wall, 300.0f);
-            expectVacuum(world, x + 100u, y + 174u);
-            expectVacuum(world, x + 100u, y + 175u);
+        for (const u32 x: {32u, 152u, 272u, 392u, 512u}) {
+            expectCell(world, x, 32u, wall, 300.0f);
+            expectVacuum(world, x + 2u, 34u);
+            expectCell(world, x, 111u, wall, 300.0f);
+            expectVacuum(world, x + 48u, 110u);
+            expectVacuum(world, x + 48u, 111u);
+        }
+
+        for (const u32 x: {752u, 872u}) {
+            expectCell(world, x, 32u, wall, 300.0f);
+            expectVacuum(world, x + 2u, 34u);
+            expectCell(world, x + 95u, 111u, wall, 300.0f);
+            expectCell(world, x + 48u, 110u, wall, 300.0f);
+            expectCell(world, x + 48u, 111u, wall, 300.0f);
         }
 
         // Thermal and PBR swatches, slab and floor.
-        expectCell(world, 512u, 256u, wall, 300.0f);
-        expectCell(world, 959u, 257u, wall, 300.0f);
-        expectVacuum(world, 512u, 258u);
+        expectCell(world, 432u, 256u, wall, 300.0f);
+        expectCell(world, 751u, 257u, wall, 300.0f);
+        expectVacuum(world, 432u, 258u);
         constexpr std::array<float, 5u> hot_temperatures{300.0f, 1500.0f, 3000.0f, 6500.0f, 10000.0f};
         for (u32 index = 0u; index < hot_temperatures.size(); ++index) {
-            expectCell(world, 528u + 80u * index, 288u, hot, hot_temperatures[index]);
-            expectCell(world, 543u + 80u * index, 303u, hot, hot_temperatures[index]);
-            expectVacuum(world, 544u + 80u * index, 303u);
+            expectCell(world, 448u + 56u * index, 276u, hot, hot_temperatures[index]);
+            expectCell(world, 459u + 56u * index, 287u, hot, hot_temperatures[index]);
+            expectVacuum(world, 460u + 56u * index, 287u);
         }
         for (u32 index = 0u; index < 4u; ++index) {
-            expectCell(world, 528u + 104u * index, 368u, pbr[index], 300.0f);
-            expectCell(world, 551u + 104u * index, 391u, pbr[index], 300.0f);
-            expectVacuum(world, 552u + 104u * index, 391u);
+            expectCell(world, 448u + 72u * index, 336u, pbr[index], 300.0f);
+            expectCell(world, 467u + 72u * index, 355u, pbr[index], 300.0f);
+            expectVacuum(world, 468u + 72u * index, 355u);
         }
         expectCell(world, 0u, 0u, wall, 300.0f);
         expectCell(world, 1023u, 1u, wall, 300.0f);
@@ -212,6 +245,7 @@ namespace pP::game::tests::detail::lighting_lab {
 
         // Material authoring values from the design specification.
         const auto &catalog = world.catalog();
+        const auto *const seal = catalog.findMaterial("lab_seal");
         const auto *const wall_material = catalog.findMaterial("lab_wall");
         const auto *const red_material = catalog.findMaterial("lab_red");
         const auto *const green_material = catalog.findMaterial("lab_green");
@@ -221,6 +255,7 @@ namespace pP::game::tests::detail::lighting_lab {
         const auto *const magma_material = catalog.findMaterial("lab_magma");
         const auto *const water_material = catalog.findMaterial("water");
         PPR_TEST_ASSERT(
+            seal and
             wall_material and
             red_material and
             green_material and
@@ -230,9 +265,23 @@ namespace pP::game::tests::detail::lighting_lab {
             magma_material and
             water_material);
 
+        expectLinearColor(seal->m_color_rgba, 0.6, 0.6, 0.6);
+        PPR_TEST_ASSERT(seal->m_numeric_id == wall and seal->m_representation == EMaterialRepresentation::terrain);
+        PPR_TEST_ASSERT(seal->m_phase == EMaterialPhase::solid and seal->m_diggable == false);
+        PPR_TEST_ASSERT(seal->m_alpha_mode == EMaterialAlphaMode::opaque and not seal->m_particle_optics);
+        PPR_TEST_ASSERT(seal->m_transport and seal->m_transport->m_model == EMaterialOpticalModel::opaque);
+        PPR_TEST_ASSERT(seal->m_emissive_rgb == std::array{0.0, 0.0, 0.0});
+
         expectLinearColor(wall_material->m_color_rgba, 0.6, 0.6, 0.6);
         PPR_TEST_ASSERT(wall_material->m_metallic == 0.0 and wall_material->m_roughness == 0.8);
         PPR_TEST_ASSERT(wall_material->m_ior == 1.5 and wall_material->m_alpha_mode == EMaterialAlphaMode::opaque);
+        // The terrain form stays opaque and publishes a translucent dug-particle form.
+        PPR_TEST_ASSERT(wall_material->m_transport.has_value());
+        PPR_TEST_ASSERT(wall_material->m_transport->m_model == EMaterialOpticalModel::opaque);
+        PPR_TEST_ASSERT(wall_material->m_particle_optics.has_value());
+        PPR_TEST_ASSERT(wall_material->m_particle_optics->m_opacity > 0.0);
+        PPR_TEST_ASSERT(wall_material->m_particle_optics->m_opacity < 1.0);
+        PPR_TEST_ASSERT(wall_material->m_particle_optics->m_sigma_r_per_m > 0.0);
         PPR_TEST_ASSERT(wall_material->m_albedo_texture and wall_material->m_albedo_texture->ends_with(":lab_white"));
         PPR_TEST_ASSERT(
             wall_material->m_normal_texture and wall_material->m_normal_texture->ends_with(":lab_flat_normal"));
@@ -247,9 +296,13 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(emitter_material->m_emissive_strength == 8.0);
         PPR_TEST_ASSERT(
             emitter_material->m_numeric_id == emitter and
-            wall_material->m_numeric_id == wall and
+            wall_material->m_numeric_id != wall and
             red_material->m_numeric_id == red and
             green_material->m_numeric_id == green);
+        PPR_TEST_ASSERT(wall_material->m_diggable == true);
+        expectCell(world, 724u, 40u, wall_material->m_numeric_id, 300.0f);
+        expectCell(world, 725u, 55u, wall_material->m_numeric_id, 300.0f);
+        expectVacuum(world, 726u, 55u);
 
         PPR_TEST_ASSERT(glass_material->m_alpha_mode == EMaterialAlphaMode::blend);
         expectLinearColor(glass_material->m_color_rgba, 1.0, 1.0, 1.0);
@@ -269,7 +322,6 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(
             lighting::receiveOnlyCell(
                 kGridSurfaceOpticalBlend, static_cast<float>(glass_material->m_emissive_strength)));
-        PPR_TEST_ASSERT(not lighting::receiveOnlyCell(kGridSurfaceOpticalBlend, 1.0f));
 
         // The basin water stays the ordinary authored material: visible
         // transparency is presentation, its nonzero emission keeps it occupied.
@@ -302,7 +354,10 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(magma_material->m_emissive_rgb == std::array{1.0, 0.25, 0.02});
         PPR_TEST_ASSERT(magma_material->m_emissive_strength == 8.0);
         PPR_TEST_ASSERT(magma_material->m_transport.has_value());
-        PPR_TEST_ASSERT(magma_material->m_transport->m_model == EMaterialOpticalModel::opaque);
+        PPR_TEST_ASSERT(magma_material->m_transport->m_model == EMaterialOpticalModel::absorbing);
+        PPR_TEST_ASSERT(magma_material->m_alpha_mode == EMaterialAlphaMode::blend);
+        PPR_TEST_ASSERT((magma_material->m_color_rgba & 0xffu) == 0xC0u);
+        PPR_TEST_ASSERT(magma_material->m_transport->m_sigma_r_per_m > 0.0);
 
         const auto *const oxygen_material = catalog.findMaterial("oxygen");
         PPR_TEST_ASSERT(oxygen_material != nullptr);
@@ -321,68 +376,333 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(prepared.has_value());
         const auto &world = *prepared;
 
-        const u16 wall = materialId(world, "lab_wall");
+        const u16 wall = materialId(world, "lab_seal");
         const u16 red = materialId(world, "lab_red");
         const u16 green = materialId(world, "lab_green");
         const u16 emitter = materialId(world, "lab_emitter");
 
-        // Outer shell corners and both colored inner walls.
-        expectCell(world, 800u, 20u, wall, 300.0f);
-        expectCell(world, 863u, 20u, wall, 300.0f);
-        expectCell(world, 800u, 83u, wall, 300.0f);
-        expectCell(world, 863u, 83u, wall, 300.0f);
-        expectCell(world, 800u, 22u, red, 300.0f);
-        expectCell(world, 801u, 81u, red, 300.0f);
-        expectCell(world, 862u, 22u, green, 300.0f);
-        expectCell(world, 863u, 81u, green, 300.0f);
+        // Outer shell corners and both colored inner liners.
+        expectCell(world, 800u, 256u, wall, 300.0f);
+        expectCell(world, 847u, 256u, wall, 300.0f);
+        expectCell(world, 800u, 303u, wall, 300.0f);
+        expectCell(world, 847u, 303u, wall, 300.0f);
+        expectCell(world, 802u, 258u, red, 300.0f);
+        expectCell(world, 803u, 301u, red, 300.0f);
+        expectCell(world, 844u, 258u, green, 300.0f);
+        expectCell(world, 845u, 301u, green, 300.0f);
 
-        // White floor and ceiling outside the emitter band.
-        expectCell(world, 802u, 20u, wall, 300.0f);
-        expectCell(world, 861u, 21u, wall, 300.0f);
-        expectCell(world, 802u, 82u, wall, 300.0f);
-        expectCell(world, 861u, 83u, wall, 300.0f);
+        // The neutral floor and ceiling stay continuous behind the liners.
+        expectCell(world, 802u, 256u, wall, 300.0f);
+        expectCell(world, 845u, 257u, wall, 300.0f);
+        expectCell(world, 802u, 302u, wall, 300.0f);
+        expectCell(world, 845u, 303u, wall, 300.0f);
 
-        // The ceiling emitter band covers x 816..847 on both ceiling rows.
-        expectCell(world, 816u, 82u, emitter, 300.0f);
-        expectCell(world, 847u, 82u, emitter, 300.0f);
-        expectCell(world, 816u, 83u, emitter, 300.0f);
-        expectCell(world, 847u, 83u, emitter, 300.0f);
-        expectCell(world, 815u, 82u, wall, 300.0f);
-        expectCell(world, 848u, 83u, wall, 300.0f);
+        // The 24×2 ceiling emitter band is inside the neutral ceiling.
+        expectCell(world, 812u, 300u, emitter, 300.0f);
+        expectCell(world, 835u, 300u, emitter, 300.0f);
+        expectCell(world, 812u, 301u, emitter, 300.0f);
+        expectCell(world, 835u, 301u, emitter, 300.0f);
+        expectVacuum(world, 811u, 300u);
+        expectVacuum(world, 836u, 301u);
 
         // The floor block and the floating cube.
-        expectCell(world, 820u, 22u, wall, 300.0f);
-        expectCell(world, 827u, 29u, wall, 300.0f);
-        expectCell(world, 838u, 48u, wall, 300.0f);
-        expectCell(world, 843u, 53u, wall, 300.0f);
-        expectVacuum(world, 828u, 29u);
-        expectVacuum(world, 844u, 53u);
+        expectCell(world, 815u, 258u, wall, 300.0f);
+        expectCell(world, 820u, 263u, wall, 300.0f);
+        expectCell(world, 830u, 277u, wall, 300.0f);
+        expectCell(world, 834u, 281u, wall, 300.0f);
+        expectVacuum(world, 821u, 263u);
+        expectVacuum(world, 835u, 281u);
 
         // The interior stays vacuum around and between the blocks.
-        expectVacuum(world, 802u, 22u);
-        expectVacuum(world, 861u, 81u);
-        expectVacuum(world, 810u, 70u);
-        expectVacuum(world, 830u, 40u);
+        expectVacuum(world, 804u, 258u);
+        expectVacuum(world, 843u, 301u);
+        expectVacuum(world, 810u, 290u);
+        expectVacuum(world, 828u, 270u);
 
         // The two-cell shell ring is a closed solid set of lab materials: no
         // vacuum and no particle-owned cell can leak the enclosure.
         u32 ring_cells = 0u;
-        for (u32 y = 20u; y < 84u; ++y) {
-            for (u32 x = 800u; x < 864u; ++x) {
-                const bool ring = x < 802u or x >= 862u or y < 22u or y >= 82u;
+        for (u32 y = 256u; y < 304u; ++y) {
+            for (u32 x = 800u; x < 848u; ++x) {
+                const bool ring = x < 802u or x >= 846u or y < 258u or y >= 302u;
                 if (not ring) {
                     continue;
                 }
 
-                const u16 material = cellAt(world, x, y).m_element;
-                PPR_TEST_ASSERT(material == wall or material == red or material == green or material == emitter);
+                expectCell(world, x, y, wall, 300.0f);
                 ++ring_cells;
             }
         }
-        PPR_TEST_ASSERT(ring_cells == 64u * 64u - 60u * 60u);
+        PPR_TEST_ASSERT(ring_cells == 48u * 48u - 44u * 44u);
 
         _.log(
-            std::format("LIGHTING_LAB cornell shell=64x64 interior=60x60 ring_cells={} emitter_band=32x2", ring_cells));
+            std::format("LIGHTING_LAB cornell shell=48x48 interior=44x44 ring_cells={} emitter_band=24x2", ring_cells));
+    };
+
+    // ------------------------------------------------------------------
+    // HRC transmission and shadow stations
+    // ------------------------------------------------------------------
+
+    const MaterialDefinition &expectLabLamp(
+        const ContentCatalog &catalog, const u16 id, const std::array<double, 3u> rgb) {
+        const auto *const lamp = catalog.findMaterial(id);
+        PPR_TEST_ASSERT(lamp != nullptr);
+        PPR_TEST_ASSERT(lamp->m_representation == EMaterialRepresentation::terrain and lamp->m_diggable == false);
+        PPR_TEST_ASSERT(lamp->m_alpha_mode == EMaterialAlphaMode::opaque and not lamp->m_particle_optics);
+        PPR_TEST_ASSERT(lamp->m_emissive_rgb == rgb and lamp->m_emissive_strength == 8.0);
+        PPR_TEST_ASSERT(lamp->m_transport and lamp->m_transport->m_model == EMaterialOpticalModel::opaque);
+        return *lamp;
+    }
+
+    PPR_UNIT_TEST (colored_panes_participate_without_emitting_and_preserve_distinct_channels) {
+        auto prepared = prepareLab();
+        PPR_TEST_ASSERT(prepared.has_value());
+        const auto &world = *prepared;
+        const auto &catalog = world.catalog();
+        const u16 lamp = materialId(world, "lab_transmission_lamp");
+        const u16 seal = materialId(world, "lab_seal");
+        const u16 warm = materialId(world, "lab_pane_warm");
+        const u16 cool = materialId(world, "lab_pane_cool");
+
+        expectCell(world, 832u, 768u, seal, 300.0f);
+        expectCell(world, 975u, 879u, seal, 300.0f);
+        expectRoomSeal(world, seal, 832u, 768u);
+        expectVacuum(world, 902u, 822u);
+        expectVacuum(world, 906u, 826u);
+        expectVacuum(world, 910u, 824u);
+        expectVacuum(world, 944u, 824u);
+        expectVacuum(world, 904u, 854u);
+        expectVacuum(world, 904u, 793u);
+
+        for (u32 row = 0u; row < 6u; ++row) {
+            expectCell(world, 880u, 848u + row, warm, 300.0f);
+            expectCell(world, 927u, 848u + row, warm, 300.0f);
+            expectCell(world, 904u, 848u + row, warm, 300.0f);
+            expectCell(world, 880u, 794u + row, cool, 300.0f);
+            expectCell(world, 927u, 794u + row, cool, 300.0f);
+            expectCell(world, 904u, 794u + row, cool, 300.0f);
+        }
+
+        // The ceiling lines the full interior width without replacing the roof.
+        // Everywhere outside the free-standing panes and liner is open volume.
+        for (u32 y = 770u; y < 878u; ++y) {
+            for (u32 x = 834u; x < 974u; ++x) {
+                const bool pane_span = x >= 880u and x < 928u;
+                if (y >= 876u) {
+                    expectCell(world, x, y, lamp, 300.0f);
+                } else if (pane_span and y >= 848u and y < 854u) {
+                    expectCell(world, x, y, warm, 300.0f);
+                } else if (pane_span and y >= 794u and y < 800u) {
+                    expectCell(world, x, y, cool, 300.0f);
+                } else {
+                    expectVacuum(world, x, y);
+                }
+            }
+        }
+
+        const auto &source = expectLabLamp(catalog, lamp, {0.85, 1.0, 0.90});
+        PPR_TEST_ASSERT(lamp != materialId(world, "lab_spectrum_lamp"));
+        PPR_TEST_ASSERT(lamp != materialId(world, "lab_pile_lamp"));
+
+        const auto *const profile = catalog.findWorld(world.descriptor().m_profile);
+        PPR_TEST_ASSERT(profile != nullptr and profile->m_default_wall_material_id == seal);
+        config::Diagnostics diagnostics;
+        auto request = ContentPresentationRequest::start(
+            world.catalogOwner(), asset::RequestGeneration{1u}, context::background(), diagnostics);
+        PPR_TEST_ASSERT(request.has_value());
+        const auto presentation = request->finish(diagnostics);
+        PPR_TEST_ASSERT(presentation.has_value());
+
+        const auto packet = captureCatalogPresentation(
+            **presentation, world.descriptor().m_profile, profile->m_default_wall_material_id,
+            world.descriptor().m_metric.m_cells_per_metre, world.descriptor().m_metric.m_reference_thickness_m);
+        PPR_TEST_ASSERT(packet.has_value());
+        const auto visual_for = [&](const u16 material) -> const GridTerrainVisual & {
+            const auto it = std::ranges::find(packet->m_terrain_visuals, material, &GridTerrainVisual::m_material_id);
+            PPR_TEST_ASSERT(it != packet->m_terrain_visuals.end());
+            return *it;
+        };
+        const auto &seal_visual = visual_for(seal);
+        PPR_TEST_ASSERT(seal_visual.m_transport_model == kGridTransportOpaqueV1);
+        PPR_TEST_ASSERT((seal_visual.m_surface_flags & (kGridSurfaceParticleForm | kGridSurfaceOpticalBlend)) == 0u);
+
+        const auto transmission = [&](const u16 id, const std::array<double, 3u> sigma) {
+            const auto *const pane = catalog.findMaterial(id);
+            PPR_TEST_ASSERT(pane != nullptr);
+            PPR_TEST_ASSERT(pane->m_representation == EMaterialRepresentation::terrain and pane->m_diggable == false);
+            PPR_TEST_ASSERT(pane->m_alpha_mode == EMaterialAlphaMode::blend and not pane->m_particle_optics);
+            PPR_TEST_ASSERT(pane->m_emissive_rgb == std::array{0.0, 0.0, 0.0});
+            PPR_TEST_ASSERT(pane->m_emissive_strength == 1.0);
+            PPR_TEST_ASSERT(pane->m_transport and pane->m_transport->m_model == EMaterialOpticalModel::absorbing);
+            const auto &transport = *pane->m_transport;
+            PPR_TEST_ASSERT(
+                std::array{transport.m_sigma_r_per_m, transport.m_sigma_g_per_m, transport.m_sigma_b_per_m} == sigma);
+
+            const auto &visual = visual_for(id);
+            PPR_TEST_ASSERT(visual.m_transport_model == kGridTransportAbsorbingV1);
+            PPR_TEST_ASSERT((visual.m_surface_flags & kGridSurfaceOpticalBlend) != 0u);
+            PPR_TEST_ASSERT((visual.m_surface_flags & kGridSurfaceParticleForm) == 0u);
+            PPR_TEST_ASSERT(not lighting::receiveOnlyCell(visual.m_surface_flags, visual.m_emissive_strength));
+            for (u32 channel = 0u; channel < sigma.size(); ++channel) {
+                PPR_TEST_ASSERT(visual.m_sigma_per_m[channel] == static_cast<float>(sigma[channel]));
+            }
+
+            const auto emission = gridSourceMaterial(visual, float3{1.0f, 1.0f, 1.0f});
+            PPR_TEST_ASSERT(emission and emission->m_emission == 0u);
+
+            const double metres = 6.0 * world.generated().m_plan.recipe().m_cell_size_m;
+            return std::array{
+                std::exp(-metres * transport.m_sigma_r_per_m), std::exp(-metres * transport.m_sigma_g_per_m),
+                std::exp(-metres * transport.m_sigma_b_per_m)};
+        };
+        const auto north = transmission(warm, {0.02, 0.32, 0.70});
+        const auto south = transmission(cool, {0.56, 0.12, 0.025});
+        PPR_TEST_ASSERT(north[0u] > north[1u] and north[1u] > north[2u]);
+        PPR_TEST_ASSERT(south[2u] > south[1u] and south[1u] > south[0u]);
+
+        // In isolation the panes shift the same ceiling spectrum in opposite
+        // directions. The open side paths can illuminate the lower pane
+        // without first crossing the upper one.
+        const auto &rgb = source.m_emissive_rgb;
+        PPR_TEST_ASSERT(rgb[0u] * north[0u] > rgb[1u] * north[1u]);
+        PPR_TEST_ASSERT(rgb[0u] * south[0u] < rgb[1u] * south[1u]);
+        PPR_TEST_ASSERT(rgb[2u] * north[2u] < rgb[2u] * south[2u]);
+    };
+
+    PPR_UNIT_TEST (colored_lamps_have_concentric_transparent_and_opaque_pillar_rings) {
+        auto prepared = prepareLab();
+        PPR_TEST_ASSERT(prepared.has_value());
+        const auto &world = *prepared;
+        const auto &catalog = world.catalog();
+        const u16 lamp = materialId(world, "lab_spectrum_lamp");
+        const u16 teal = materialId(world, "lab_pillar_lamp_teal");
+        const u16 violet = materialId(world, "lab_pillar_lamp_violet");
+        const u16 seal = materialId(world, "lab_seal");
+        const u16 glass = materialId(world, "lab_pillar_glass");
+
+        expectLabLamp(catalog, lamp, {1.0, 0.68, 0.35});
+        expectLabLamp(catalog, teal, {0.12, 1.0, 0.70});
+        expectLabLamp(catalog, violet, {0.50, 0.18, 1.0});
+        PPR_TEST_ASSERT(lamp != teal and teal != violet and lamp != violet);
+
+        const auto *const outer = catalog.findMaterial(seal);
+        PPR_TEST_ASSERT(outer != nullptr and not outer->m_particle_optics);
+        PPR_TEST_ASSERT(outer->m_alpha_mode == EMaterialAlphaMode::opaque);
+        PPR_TEST_ASSERT(outer->m_transport and outer->m_transport->m_model == EMaterialOpticalModel::opaque);
+        const auto *const inner = catalog.findMaterial(glass);
+        PPR_TEST_ASSERT(inner != nullptr and not inner->m_particle_optics);
+        PPR_TEST_ASSERT(inner->m_representation == EMaterialRepresentation::terrain and inner->m_diggable == false);
+        PPR_TEST_ASSERT(inner->m_alpha_mode == EMaterialAlphaMode::blend and inner->m_color_rgba == 0x46D8B4A0u);
+        PPR_TEST_ASSERT(inner->m_emissive_rgb == std::array{0.0, 0.0, 0.0} and inner->m_emissive_strength == 1.0);
+        PPR_TEST_ASSERT(not lighting::receiveOnlyCell(kGridSurfaceOpticalBlend, 1.0f));
+        PPR_TEST_ASSERT(inner->m_transport and inner->m_transport->m_model == EMaterialOpticalModel::absorbing);
+        const auto &sigma = *inner->m_transport;
+        PPR_TEST_ASSERT(
+            std::array{sigma.m_sigma_r_per_m, sigma.m_sigma_g_per_m, sigma.m_sigma_b_per_m} ==
+            std::array{0.10, 0.065, 0.04});
+        const double width_m = 5.0 * world.generated().m_plan.recipe().m_cell_size_m;
+        PPR_TEST_ASSERT(std::exp(-width_m * sigma.m_sigma_r_per_m) > 0.8);
+
+        expectCell(world, 832u, 512u, seal, 300.0f);
+        expectCell(world, 975u, 623u, seal, 300.0f);
+        expectRoomSeal(world, seal, 832u, 512u);
+        expectCell(world, 902u, 566u, lamp, 300.0f);
+        expectCell(world, 904u, 568u, lamp, 300.0f);
+        expectCell(world, 906u, 570u, lamp, 300.0f);
+
+        constexpr std::array centres{
+            std::pair{876u, 568u}, std::pair{884u, 548u}, std::pair{904u, 540u}, std::pair{924u, 548u},
+            std::pair{932u, 568u}, std::pair{924u, 588u}, std::pair{904u, 596u}, std::pair{884u, 588u}};
+        for (const auto &[cx, cy]: centres) {
+            for (u32 y = cy - 4u; y <= cy + 4u; ++y) {
+                for (u32 x = cx - 4u; x <= cx + 4u; ++x) {
+                    expectCell(world, x, y, seal, 300.0f);
+                }
+            }
+
+            expectVacuum(world, cx - 5u, cy);
+            expectVacuum(world, cx + 5u, cy);
+            expectVacuum(world, cx, cy - 5u);
+            expectVacuum(world, cx, cy + 5u);
+        }
+
+        constexpr std::array inner_centres{
+            std::pair{889u, 568u}, std::pair{893u, 557u}, std::pair{904u, 553u}, std::pair{915u, 557u},
+            std::pair{919u, 568u}, std::pair{915u, 579u}, std::pair{904u, 583u}, std::pair{893u, 579u}};
+
+        // Check every cell against independently listed centres and half-widths.
+        // This pins both rings' mirror symmetry, the lamp masses and the vacuum gaps.
+        const auto within = [](const u32 x, const u32 y, const u32 cx, const u32 cy, const u32 radius) {
+            return x + radius >= cx and x <= cx + radius and y + radius >= cy and y <= cy + radius;
+        };
+
+        for (u32 y = 514u; y < 622u; ++y) {
+            for (u32 x = 834u; x < 974u; ++x) {
+                const auto in_ring = [&](const auto &ring, const u32 radius) {
+                    return std::ranges::any_of(
+                        ring, [&](const auto &centre) { return within(x, y, centre.first, centre.second, radius); });
+                };
+
+                if (within(x, y, 904u, 568u, 2u)) {
+                    expectCell(world, x, y, lamp, 300.0f);
+                } else if (within(x, y, 897u, 568u, 1u)) {
+                    expectCell(world, x, y, teal, 300.0f);
+                } else if (within(x, y, 911u, 568u, 1u)) {
+                    expectCell(world, x, y, violet, 300.0f);
+                } else if (in_ring(inner_centres, 2u)) {
+                    expectCell(world, x, y, glass, 300.0f);
+                } else if (in_ring(centres, 4u)) {
+                    expectCell(world, x, y, seal, 300.0f);
+                } else {
+                    expectVacuum(world, x, y);
+                }
+            }
+        }
+    };
+
+    PPR_UNIT_TEST (white_lamp_illuminates_a_fixed_pile_of_occupied_translucent_cells) {
+        auto prepared = prepareLab();
+        PPR_TEST_ASSERT(prepared.has_value());
+        const auto &world = *prepared;
+        const auto &catalog = world.catalog();
+        const u16 lamp = materialId(world, "lab_pile_lamp");
+        const u16 seal = materialId(world, "lab_seal");
+        const u16 warm = materialId(world, "lab_pane_warm");
+        const u16 cool = materialId(world, "lab_pane_cool");
+
+        expectLabLamp(catalog, lamp, {1.0, 1.0, 1.0});
+        PPR_TEST_ASSERT(lamp != materialId(world, "lab_spectrum_lamp"));
+        for (const auto &[id, rgba]: {std::pair{warm, 0xF8BE5A70u}, std::pair{cool, 0x62CFEC70u}}) {
+            const auto *const material = catalog.findMaterial(id);
+            PPR_TEST_ASSERT(material != nullptr);
+            PPR_TEST_ASSERT(material->m_color_rgba == rgba and material->m_alpha_mode == EMaterialAlphaMode::blend);
+            PPR_TEST_ASSERT(material->m_emissive_rgb == std::array{0.0, 0.0, 0.0});
+            PPR_TEST_ASSERT(material->m_emissive_strength == 1.0);
+            PPR_TEST_ASSERT(
+                material->m_transport and material->m_transport->m_model == EMaterialOpticalModel::absorbing);
+        }
+
+        constexpr std::array<std::string_view, 3u> layers{"wcwcwcw", "cwcwc", "wcw"};
+        for (u32 y = 256u; y < 312u; ++y) {
+            for (u32 x = 876u; x < 964u; ++x) {
+                if (x < 878u or x >= 962u or y < 258u or y >= 310u) {
+                    expectCell(world, x, y, seal, 300.0f);
+                } else if (x >= 918u and x <= 922u and y >= 296u and y <= 300u) {
+                    expectCell(world, x, y, lamp, 300.0f);
+                } else if (y >= 264u and y < 282u) {
+                    const u32 layer = (y - 264u) / 6u;
+                    const u32 left = 899u + 6u * layer;
+                    if (x < left or x >= left + 6u * layers[layer].size()) {
+                        expectVacuum(world, x, y);
+                    } else {
+                        const auto color = layers[layer][(x - left) / 6u];
+                        expectCell(world, x, y, color == 'w' ? warm : cool, 300.0f);
+                    }
+                } else {
+                    expectVacuum(world, x, y);
+                }
+            }
+        }
     };
 
     // ------------------------------------------------------------------
@@ -398,61 +718,65 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(seeded.has_value());
 
         const auto particles = sortedParticles(*seeded);
-        PPR_TEST_ASSERT(particles.size() == 3u * 3072u + 64u);
+        PPR_TEST_ASSERT(particles.size() == 3u * 3072u + 2u * 1536u + 2u * 64u);
         PPR_TEST_ASSERT(seeded->m_chunks.size() > 0u);
 
         const u16 sand = materialId(world, "sand");
         const u16 water = materialId(world, "water");
         const u16 magma = materialId(world, "lab_magma");
         const u16 oxygen = materialId(world, "oxygen");
+        const u16 steam = materialId(world, "steam");
+        const u16 clay = materialId(world, "lab_clay");
+        const u16 snow = materialId(world, "snow");
         const double cell = recipe.m_cell_size_m;
         const double sub_volume = cell * cell * recipe.m_reference_thickness_m / 4.0;
         constexpr std::array<double, 4u> offsets_x{0.25, 0.75, 0.25, 0.75};
         constexpr std::array<double, 4u> offsets_y{0.25, 0.25, 0.75, 0.75};
 
         std::size_t cursor = 0u;
-        const std::array<u16, 3u> basin_materials{sand, water, magma};
-        const std::array<float, 3u> basin_temperatures{300.0f, 300.0f, 1800.0f};
-        const std::array<std::pair<u32, u32>, 3u> basin_origins{
-            std::pair{32u, 32u}, std::pair{272u, 32u}, std::pair{512u, 32u}};
         u64 expected_id = 1u;
-        for (u32 basin = 0u; basin < basin_origins.size(); ++basin) {
-            const auto [origin_x, origin_y] = basin_origins[basin];
+        const auto expect_basin = [&](const u32 origin_x, const u32 width, const u16 material, const double temperature,
+                                      const sim::EGenerationMatter phase) {
             for (u32 row = 0u; row < 16u; ++row) {
-                for (u32 column = 0u; column < 48u; ++column) {
+                for (u32 column = 0u; column < width; ++column) {
                     for (u32 sub = 0u; sub < 4u; ++sub) {
                         const auto &particle = particles[cursor++];
                         PPR_TEST_ASSERT(particle.m_id == expected_id++);
-                        PPR_TEST_ASSERT(particle.m_material == basin_materials[basin]);
-                        PPR_TEST_ASSERT(
-                            std::abs(particle.m_temperature_k - static_cast<double>(basin_temperatures[basin])) <
-                            1.0e-9);
+                        PPR_TEST_ASSERT(particle.m_material == material);
+                        PPR_TEST_ASSERT(std::abs(particle.m_temperature_k - temperature) < 1.0e-9);
                         PPR_TEST_ASSERT(std::abs(particle.m_volume_m3 - sub_volume) < 1.0e-9);
-                        const double expected_x = (static_cast<double>(origin_x + 8u + column) + offsets_x[sub]) * cell;
-                        const double expected_y = (static_cast<double>(origin_y + 80u + row) + offsets_y[sub]) * cell;
+                        const double expected_x = (static_cast<double>(origin_x + column) + offsets_x[sub]) * cell;
+                        const double expected_y = (static_cast<double>(34u + row) + offsets_y[sub]) * cell;
                         PPR_TEST_ASSERT(std::abs(particle.m_x_m - expected_x) < 1.0e-12);
                         PPR_TEST_ASSERT(std::abs(particle.m_y_m - expected_y) < 1.0e-12);
-                        PPR_TEST_ASSERT(
-                            particle.m_phase == sim::EGenerationMatter::solid or
-                            particle.m_phase == sim::EGenerationMatter::liquid);
+                        PPR_TEST_ASSERT(particle.m_phase == phase);
                     }
                 }
             }
-        }
+        };
+        expect_basin(40u, 48u, sand, 300.0, sim::EGenerationMatter::solid);
+        expect_basin(160u, 48u, water, 300.0, sim::EGenerationMatter::liquid);
+        expect_basin(280u, 48u, magma, 1800.0, sim::EGenerationMatter::liquid);
 
         const double gas_volume = cell * cell * recipe.m_reference_thickness_m;
-        for (u32 row = 0u; row < 8u; ++row) {
-            for (u32 column = 0u; column < 8u; ++column) {
-                const auto &particle = particles[cursor++];
-                PPR_TEST_ASSERT(particle.m_id == expected_id++);
-                PPR_TEST_ASSERT(particle.m_material == oxygen);
-                PPR_TEST_ASSERT(particle.m_phase == sim::EGenerationMatter::gas);
-                PPR_TEST_ASSERT(std::abs(particle.m_temperature_k - 300.0) < 1.0e-9);
-                PPR_TEST_ASSERT(std::abs(particle.m_volume_m3 - gas_volume) < 1.0e-12);
-                PPR_TEST_ASSERT(std::abs(particle.m_x_m - (776.0 + 2.0 * column + 0.5) * cell) < 1.0e-12);
-                PPR_TEST_ASSERT(std::abs(particle.m_y_m - (80.0 + 2.0 * row + 0.5) * cell) < 1.0e-12);
+        const auto expect_gas = [&](const double origin_x, const u16 material, const double temperature) {
+            for (u32 row = 0u; row < 8u; ++row) {
+                for (u32 column = 0u; column < 8u; ++column) {
+                    const auto &particle = particles[cursor++];
+                    PPR_TEST_ASSERT(particle.m_id == expected_id++);
+                    PPR_TEST_ASSERT(particle.m_material == material);
+                    PPR_TEST_ASSERT(particle.m_phase == sim::EGenerationMatter::gas);
+                    PPR_TEST_ASSERT(std::abs(particle.m_temperature_k - temperature) < 1.0e-9);
+                    PPR_TEST_ASSERT(std::abs(particle.m_volume_m3 - gas_volume) < 1.0e-12);
+                    PPR_TEST_ASSERT(std::abs(particle.m_x_m - (origin_x + 2.0 * column + 0.5) * cell) < 1.0e-12);
+                    PPR_TEST_ASSERT(std::abs(particle.m_y_m - (80.0 + 2.0 * row + 0.5) * cell) < 1.0e-12);
+                }
             }
-        }
+        };
+        expect_gas(776.0, oxygen, 300.0);
+        expect_basin(400u, 24u, clay, 300.0, sim::EGenerationMatter::solid);
+        expect_basin(520u, 24u, snow, 260.0, sim::EGenerationMatter::solid);
+        expect_gas(896.0, steam, 450.0);
         PPR_TEST_ASSERT(cursor == particles.size());
 
         // The recorded solver rejection (flag 256 / field 6) names row 4455. In
@@ -460,7 +784,7 @@ namespace pP::game::tests::detail::lighting_lab {
         // so the recoverable verdict is a transport-position condition and not a
         // magma or temperature one.
         constexpr std::size_t kRecordedRejectionRow = 4455u;
-        const double water_temperature = static_cast<double>(basin_temperatures[1u]);
+        constexpr double water_temperature = 300.0;
         PPR_TEST_ASSERT(kRecordedRejectionRow < particles.size());
         PPR_TEST_ASSERT(particles[kRecordedRejectionRow].m_material == water);
         PPR_TEST_ASSERT(std::abs(particles[kRecordedRejectionRow].m_temperature_k - water_temperature) < 1.0e-9);
@@ -484,8 +808,23 @@ namespace pP::game::tests::detail::lighting_lab {
                 recipe.m_world_edge) != std::error_code{});
 
         auto state = makeMatterState(
-            *seeded, recipe.m_cell_size_m, recipe.m_reference_thickness_m, kMatterGravityY, 1u, recipe.m_world_edge);
+            *seeded, recipe.m_cell_size_m, recipe.m_reference_thickness_m, kMatterGravityY, 1u, recipe.m_world_edge,
+            &world.catalog());
         PPR_TEST_ASSERT(state.has_value());
+        using Family = matter::ESourceMaterial;
+        for (const auto &[material, family]:
+            {std::pair{sand, Family::sand}, std::pair{water, Family::liquid}, std::pair{magma, Family::liquid},
+                std::pair{clay, Family::cohesive}, std::pair{snow, Family::compacting}}) {
+            const auto row = std::ranges::find(
+                state->m_properties, material, &matter::GpuMaterialProperties::m_substance_id);
+            PPR_TEST_ASSERT(row != state->m_properties.end());
+            PPR_TEST_ASSERT(row->m_family == family);
+            if (material == clay) {
+                PPR_TEST_ASSERT(row->m_cohesion == 0.12f and row->m_cap == 0.5f and row->m_cohesion_hardening == 0.4f);
+            }
+        }
+
+        PPR_TEST_ASSERT(state->m_gas.size() == 128u);
         for (const auto &particle: state->m_particles) {
             // The initial solver state carries zero displacement, which is the
             // zero-velocity starting condition; no velocity sidecar is seeded.
@@ -560,13 +899,14 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_DEFER {
             PPR_TEST_ASSERT(not driver->shutdown());
         };
-        PPR_TEST_ASSERT(driver->particleCount() == 3u * 3072u + 64u);
+        PPR_TEST_ASSERT(driver->particleCount() == 3u * 3072u + 2u * 1536u + 2u * 64u);
         PPR_TEST_ASSERT(driver->initialMatterBaselineValid());
 
-        // Ordinary dig of one half of the closed doorway, then settle.
+        // The dig coupon exercises the ordinary edit without breaching a permanent room seal.
         driver->requireEditPublication();
-        constexpr sim::GlobalCellPos doorway_min{375u, 576u};
-        PPR_TEST_ASSERT(not driver->requestDig(doorway_min, 2u, 16u));
+        constexpr sim::GlobalCellPos coupon_min{724u, 40u};
+        PPR_TEST_ASSERT(driver->grid().getCell(coupon_min)->m_element == wall);
+        PPR_TEST_ASSERT(not driver->requestDig(coupon_min, 2u, 16u));
         const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
         PPR_TEST_ASSERT(not driver->update(period * 3u));
         for (u32 batch = 0u; batch < 256u and not driver->editReadyForPresentation(); ++batch) {
@@ -579,8 +919,8 @@ namespace pP::game::tests::detail::lighting_lab {
             PPR_TEST_ASSERT(not driver->update(period));
         }
         PPR_TEST_ASSERT(driver->captureReady());
-        PPR_TEST_ASSERT(driver->grid().getCell(doorway_min)->m_element == 0u);
-        PPR_TEST_ASSERT(driver->grid().getCell({376u, 591u})->m_element == 0u);
+        PPR_TEST_ASSERT(driver->grid().getCell(coupon_min)->m_element == 0u);
+        PPR_TEST_ASSERT(driver->grid().getCell({725u, 55u})->m_element == 0u);
 
         auto checkpoint = captureWorldCheckpoint(*driver, driver->preparedWorld()->generated());
         PPR_TEST_ASSERT(checkpoint.has_value());
@@ -603,8 +943,8 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_DEFER {
             PPR_TEST_ASSERT(not dug.shutdown());
         };
-        PPR_TEST_ASSERT(dug.grid().getCell(doorway_min)->m_element == 0u);
-        PPR_TEST_ASSERT(dug.grid().getCell({376u, 591u})->m_element == 0u);
+        PPR_TEST_ASSERT(dug.grid().getCell(coupon_min)->m_element == 0u);
+        PPR_TEST_ASSERT(dug.grid().getCell({725u, 55u})->m_element == 0u);
         const auto restored_particles = sortedParticles(*dug.captureParticles());
         PPR_TEST_ASSERT(restored_particles.size() == initial_particles.size());
         for (std::size_t index = 0u; index < restored_particles.size(); ++index) {
@@ -615,13 +955,13 @@ namespace pP::game::tests::detail::lighting_lab {
                 restored_particles[index].m_temperature_k == initial_particles[index].m_temperature_k);
         }
 
-        // Rebuild the same doorway through the ordinary grid edit primitive.
-        for (u32 y = doorway_min.m_y; y < doorway_min.m_y + 16u; ++y) {
-            for (u32 x = doorway_min.m_x; x < doorway_min.m_x + 2u; ++x) {
+        // Rebuild the coupon through the ordinary grid edit primitive.
+        for (u32 y = coupon_min.m_y; y < coupon_min.m_y + 16u; ++y) {
+            for (u32 x = coupon_min.m_x; x < coupon_min.m_x + 2u; ++x) {
                 PPR_TEST_ASSERT(not dug.grid().setCell({x, y}, {wall, 300.0f}));
             }
         }
-        PPR_TEST_ASSERT(dug.grid().getCell(doorway_min)->m_element == wall);
+        PPR_TEST_ASSERT(dug.grid().getCell(coupon_min)->m_element == wall);
 
         auto rebuilt = captureWorldCheckpoint(dug, dug.preparedWorld()->generated());
         PPR_TEST_ASSERT(rebuilt.has_value());
@@ -644,7 +984,7 @@ namespace pP::game::tests::detail::lighting_lab {
                 {batch.m_position, std::make_shared<const Array<sim::MatterParticle>>(std::move(records))});
         }
         auto evolved_matter = makeMatterState(
-            evolved, kFineCellMetres, kReferenceThicknessMetres, kMatterGravityY, 2u, kLightingLabEdge);
+            evolved, kFineCellMetres, kReferenceThicknessMetres, kMatterGravityY, 2u, kLightingLabEdge, catalog.get());
         PPR_TEST_ASSERT(evolved_matter.has_value());
         evolved_matter->m_identity.m_terrain_revision = 1u;
         auto expected = sortedParticles(evolved);
@@ -661,8 +1001,8 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_DEFER {
             PPR_TEST_ASSERT(not evolved_driver.shutdown());
         };
-        PPR_TEST_ASSERT(evolved_driver.grid().getCell(doorway_min)->m_element == wall);
-        PPR_TEST_ASSERT(evolved_driver.grid().getCell({376u, 591u})->m_element == wall);
+        PPR_TEST_ASSERT(evolved_driver.grid().getCell(coupon_min)->m_element == wall);
+        PPR_TEST_ASSERT(evolved_driver.grid().getCell({725u, 55u})->m_element == wall);
 
         auto current = evolved_driver.captureParticles();
         PPR_TEST_ASSERT(current.has_value());
@@ -713,6 +1053,9 @@ namespace pP::game::tests {
         _.recurse(
             {detail::lighting_lab::recipe_rooms_apertures_swatches_and_material_values_are_exact,
                 detail::lighting_lab::cornell_proof_room_is_a_closed_shell_with_a_vacuum_interior,
+                detail::lighting_lab::colored_panes_participate_without_emitting_and_preserve_distinct_channels,
+                detail::lighting_lab::colored_lamps_have_concentric_transparent_and_opaque_pillar_rings,
+                detail::lighting_lab::white_lamp_illuminates_a_fixed_pile_of_occupied_translucent_cells,
                 detail::lighting_lab::basins_and_gas_seed_exact_particle_columns,
                 detail::lighting_lab::grid_matter_and_start_are_deterministic_across_seeds,
                 detail::lighting_lab::checkpoint_roundtrip_preserves_dug_rebuilt_and_evolved_state,

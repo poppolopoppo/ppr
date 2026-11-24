@@ -1,0 +1,32 @@
+schema_version = 1
+element = "element_glass"
+representation = "terrain"
+diggable = false
+
+[appearance]
+display_name = "Lighting lab amber filter"
+color_rgba = "F8BE5A70"
+albedo_texture = "lab_white"
+normal_texture = "lab_flat_normal"
+texture_period_m = 2.0
+roundness = 0.0
+metallic = 0.0
+roughness = 0.1
+# While zero strength identifies receive-only terrain, one keeps HRC
+# extinction active. Zero RGB keeps the actual emitted radiance at zero.
+emissive_r = 0.0
+emissive_g = 0.0
+emissive_b = 0.0
+emissive_strength = 1.0
+alpha_mode = "blend"
+ior = 1.5
+normal_scale = 0.0
+refraction_depth_m = 0.0
+texture_sampling = "repeat"
+
+[appearance.transport]
+contract_version = 1
+model = "absorbing"
+sigma_r_per_m = 0.02
+sigma_g_per_m = 0.32
+sigma_b_per_m = 0.70

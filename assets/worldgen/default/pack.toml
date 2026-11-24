@@ -2143,6 +2143,50 @@ descriptor = "textures/asset-texture_normal_textures_showcase_pipe_vertical_norm
 kind = "sim.material"
 descriptor = "materials/asset-material_lab_wall.toml"
 
+[assets.element_lab_seal]
+kind = "sim.element"
+descriptor = "elements/asset-element_lab_seal.toml"
+
+[assets.lab_seal]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_seal.toml"
+
+[assets.lab_spectrum_lamp]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_spectrum_lamp.toml"
+
+[assets.lab_transmission_lamp]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_transmission_lamp.toml"
+
+[assets.lab_pile_lamp]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_pile_lamp.toml"
+
+[assets.lab_pillar_lamp_teal]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_pillar_lamp_teal.toml"
+
+[assets.lab_pillar_lamp_violet]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_pillar_lamp_violet.toml"
+
+[assets.lab_pillar_glass]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_pillar_glass.toml"
+
+[assets.lab_pane_warm]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_pane_warm.toml"
+
+[assets.lab_pane_cool]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_pane_cool.toml"
+
+[assets.lab_clay]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_clay.toml"
+
 [assets.lab_red]
 kind = "sim.material"
 descriptor = "materials/asset-material_lab_red.toml"

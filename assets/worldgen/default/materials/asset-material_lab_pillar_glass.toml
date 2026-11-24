@@ -1,0 +1,31 @@
+schema_version = 1
+element = "element_glass"
+representation = "terrain"
+diggable = false
+
+[appearance]
+display_name = "Lighting lab pillar glass"
+color_rgba = "46D8B4A0"
+albedo_texture = "lab_white"
+normal_texture = "lab_flat_normal"
+texture_period_m = 2.0
+roundness = 0.0
+metallic = 0.0
+roughness = 0.1
+# Zero RGB with strength one keeps HRC extinction active without emitting.
+emissive_r = 0.0
+emissive_g = 0.0
+emissive_b = 0.0
+emissive_strength = 1.0
+alpha_mode = "blend"
+ior = 1.5
+normal_scale = 0.0
+refraction_depth_m = 0.0
+texture_sampling = "repeat"
+
+[appearance.transport]
+contract_version = 1
+model = "absorbing"
+sigma_r_per_m = 0.10
+sigma_g_per_m = 0.065
+sigma_b_per_m = 0.04
