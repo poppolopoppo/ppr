@@ -379,6 +379,69 @@ namespace pP::tests::detail::WorldLightingProjection {
     }
 
     // ------------------------------------------------------------------
+    // prepare admission and setup retry
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (prepare_retries_after_partial_projection_setup) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        Scene scene;
+        const u32 cell = cellIndex(10u, 10u);
+        const u32 terrain = packMaterialTemperature(kOpaque, 300.0);
+        scene.m_terrain_words[cell] = terrain;
+        scene.publish(fixture, {});
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        pass.failProjectionSetupOnceForTest();
+
+        PPR_TEST_ASSERT(encodeAttempt(fixture, pass, scene.m_inputs).m_prepare == std::errc::io_error);
+        PPR_TEST_ASSERT(not pass.ownershipAvailable() and pass.acceptedFrameForTest() == 0u);
+
+        const auto retry = encodeAttempt(fixture, pass, scene.m_inputs);
+        PPR_TEST_ASSERT(not retry.m_prepare and not retry.m_finalize);
+        PPR_TEST_ASSERT(pass.currentFineCHAvailable());
+        pass.notifySubmitted(1u);
+        PPR_TEST_ASSERT(not pass.collectCompleted(1u));
+        PPR_TEST_ASSERT(readCell(fixture, pass, cell) == terrain);
+        PPR_TEST_ASSERT(pass.hasPublishedCells());
+    };
+
+    PPR_UNIT_TEST (prepare_rejects_nonpositive_and_nonfinite_cell_size) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        Scene scene;
+        scene.publish(fixture, {});
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        const auto encoder = makeEncoder(fixture);
+        const PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+
+        for (const float size:
+            {0.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+            PPR_TEST_ASSERT(
+                pass.prepare(context, scene.m_inputs, WorldLightingFrame{.m_cell_size_m = size}) ==
+                std::errc::invalid_argument);
+            PPR_TEST_ASSERT(pass.resolvedCellsForTest() == nullptr and pass.acceptedFrameForTest() == 0u);
+        }
+    };
+
+    // ------------------------------------------------------------------
     // terrain precedence and empty cells
     // ------------------------------------------------------------------
 
@@ -2310,6 +2373,8 @@ namespace pP::tests {
     const UnitTest &world_lighting_projectionTests() noexcept {
         static const UnitTest group = UnitTest::Named("world_lighting_projection") / [](UnitTest::IRun &run) {
             run.recurse({
+                detail::WorldLightingProjection::prepare_retries_after_partial_projection_setup,
+                detail::WorldLightingProjection::prepare_rejects_nonpositive_and_nonfinite_cell_size,
                 detail::WorldLightingProjection::terrain_precedence_wins_over_a_particle_candidate,
                 detail::WorldLightingProjection::opaque_precedes_receive_only_transparent_and_nearest_center_wins,
                 detail::WorldLightingProjection::exact_distance_tie_uses_stable_id_rank_not_numerical_source_order,

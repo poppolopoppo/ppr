@@ -33,6 +33,10 @@ namespace pP {
         std::error_code projectionStorageBuffer(
             rhi::IDevice &device, const u64 bytes, const u32 stride, const void *const initial,
             rhi::ComPtr<rhi::IBuffer> &result, const char *const label) {
+            if (result) {
+                return {};
+            }
+
             rhi::BufferDesc desc{};
             desc.size = bytes;
             desc.elementSize = stride;
@@ -50,6 +54,10 @@ namespace pP {
 
         std::error_code projectionReadbackBuffer(
             rhi::IDevice &device, const u64 bytes, rhi::ComPtr<rhi::IBuffer> &result, const char *const label) {
+            if (result) {
+                return {};
+            }
+
             rhi::BufferDesc desc{};
             desc.size = bytes;
             desc.elementSize = 0u;
@@ -290,10 +298,6 @@ namespace pP {
 
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, projectionStorageBuffer(
-                               device, kResolvedCellBytes, sizeof(u32), nullptr, resources.m_resolved,
-                               "world-lighting resolved cells"));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, projectionStorageBuffer(
                                device, kResolvedCellBytes, sizeof(u32), nullptr, resources.m_cell_role,
                                "world-lighting cell roles"));
 
@@ -313,22 +317,43 @@ namespace pP {
                 WorldLighting,
                 projectionReadbackBuffer(
                     device, kStatusAttemptBytes, attempt.m_readback, "world-lighting numeric status readback"));
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting,
-                device.mapBuffer(attempt.m_readback, rhi::CpuAccessMode::Read, &attempt.m_readback_mapped));
-
-            for (u32 entry = 0u; entry < kNumericDispatchCount; ++entry) {
+            if (attempt.m_readback_mapped == nullptr) {
+                void *mapped = nullptr;
                 PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting,
-                    device.createRootShaderObject(
-                        resources.m_programs[entry].m_program, resources.m_roots[entry][slot].writeRef()));
+                    WorldLighting, device.mapBuffer(attempt.m_readback, rhi::CpuAccessMode::Read, &mapped));
+                attempt.m_readback_mapped = mapped;
             }
 
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, device.createRootShaderObject(
-                                   resources.m_inspection.m_program, resources.m_inspection_roots[slot].writeRef()));
+                WorldLighting, std::exchange(resources.m_fail_projection_setup_for_test, false)
+                                   ? std::make_error_code(std::errc::io_error)
+                                   : std::error_code{});
+
+            for (u32 entry = 0u; entry < kNumericDispatchCount; ++entry) {
+                auto &root = resources.m_roots[entry][slot];
+                if (root) {
+                    continue;
+                }
+
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldLighting,
+                    device.createRootShaderObject(resources.m_programs[entry].m_program, root.writeRef()));
+            }
+
+            auto &inspection_root = resources.m_inspection_roots[slot];
+            if (not inspection_root) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldLighting,
+                    device.createRootShaderObject(resources.m_inspection.m_program, inspection_root.writeRef()));
+            }
         }
 
+        // The resolved buffer marks completed projection setup. On failure
+        // before this point a retry resumes existing allocations and mappings.
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, projectionStorageBuffer(
+                               device, kResolvedCellBytes, sizeof(u32), nullptr, resources.m_resolved,
+                               "world-lighting resolved cells"));
         return ensureScalarResources_(device);
     }
 
@@ -414,6 +439,10 @@ namespace pP {
 
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, validateProjectionInputs(inputs));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, validateSourceInputs(inputs));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, std::isfinite(frame.m_cell_size_m) and frame.m_cell_size_m > 0.0f
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::invalid_argument));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, frame.m_sky_hour >= -1 and frame.m_sky_hour <= 23
                                ? std::error_code{}
@@ -1101,6 +1130,12 @@ namespace pP {
 
     bool WorldLightingPass::statusSlotSubmittedForTest(const u32 slot) const noexcept {
         return m_resources and slot < kStatusRingSize and m_resources->m_status[slot].m_submission != kFenceValueNone;
+    }
+
+    void WorldLightingPass::failProjectionSetupOnceForTest() noexcept {
+        if (m_resources) {
+            m_resources->m_fail_projection_setup_for_test = true;
+        }
     }
 
     rhi::IBuffer *WorldLightingPass::sourceCellsForTest() const noexcept {

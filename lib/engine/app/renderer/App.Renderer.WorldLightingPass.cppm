@@ -331,6 +331,8 @@ export namespace pP {
         [[nodiscard]] std::span<u32> pendingStatusWordsForTest() noexcept;
         [[nodiscard]] bool statusSlotPendingForTest(u32 slot) const noexcept;
         [[nodiscard]] bool statusSlotSubmittedForTest(u32 slot) const noexcept;
+        // Fail once after the first status mapping, before creating its roots.
+        void failProjectionSetupOnceForTest() noexcept;
         // The published RGB9E5 intrinsic source.
         [[nodiscard]] rhi::IBuffer *sourceCellsForTest() const noexcept;
         // Published per-cell medium (sigma, intrinsic source, scatter, flags) of
@@ -468,6 +470,7 @@ export namespace pP {
             u32 m_fine_read{};
             u32 m_held_slot{kStatusRingSize};
             u32 m_hrc_read{};
+            bool m_fail_projection_setup_for_test{};
             bool m_armed{};
             // This submission serves the last accepted attempt instead of running
             // a new one (a held particle publication). Cleared by the next
