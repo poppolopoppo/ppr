@@ -552,11 +552,8 @@ ppr_add_test_entry(TARGET engine.tests.app
 
 # window_input 4.2s + imgui_routing 3.1s + player_service 1.3s live loop-1;
 # these touch native window and device state, so they claim both locks.
-# Window services create a native window and an ImGui context. Under a parallel
-# suite run the third-party GLFW/dbus teardown can still hold allocations when
-# LSan samples at exit, which reports a flake that never reproduces serially
-# (3/3 clean) and is not an engine allocation. Window entries are already the
-# documented exception to parallel scheduling, so this one runs alone.
+# Window services create native windows and ImGui contexts. Window entries
+# are the documented exception to parallel scheduling, so this one runs alone.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME services_window
     FILTER "app/window_input,app/imgui_routing,app/player_service"
@@ -566,6 +563,18 @@ ppr_add_test_entry(TARGET engine.tests.app
     TIMEOUT 300
     LABELS unit engine app gpu_device
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PPR_ENABLE_SANITIZER_ADDRESS)
+    find_library(ppr_window_nvidia_glx NAMES libGLX_nvidia.so.0 NO_CACHE)
+    if(ppr_window_nvidia_glx)
+        # The window entry also loads GLX, outside the Vulkan loader's
+        # unloading setting. Keep the NVIDIA GLX dependencies mapped so LSan
+        # can name their glcore/glsi frames and use the existing suppressions.
+        set_property(TEST engine.tests.app.services_window APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "LD_PRELOAD=string_prepend:${ppr_window_nvidia_glx} "
+        )
+    endif()
+endif()
 
 # render_lane 0.4s + the 11 flat app/* leaves ~5.9s live loop-1; CPU-only, so
 # no lock.
