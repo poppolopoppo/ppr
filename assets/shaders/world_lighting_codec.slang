@@ -340,6 +340,20 @@ TerrainVisual particleTerrainVisual(TerrainVisual visual) {
     return visual;
 }
 
+// Per-cell HRC medium published once per accepted attempt. sigma and source
+// are RGB9E5 packets; flags bit 0 is the opaque-wall bit. The future scatter
+// word is reserved as zero until the precomputed bounce lands.
+struct HrcMediumRecord {
+    uint sigma;
+    uint source;
+    uint flags;
+};
+
+static const uint kHrcMediumOpaqueFlag = 1u;
+
+static const uint kCellRoleEmpty = 0u;
+static const uint kCellRoleTerrain = 1u;
+static const uint kCellRoleParticle = 2u;
 // Occupancy is opaque classification, not brightness or a nonzero material ID:
 // material zero is empty, a non-emissive receive-only (optical blend) surface is
 // transparent, and every other resolved material is opaque regardless of its

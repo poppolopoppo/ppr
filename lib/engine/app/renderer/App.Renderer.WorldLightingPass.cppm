@@ -439,6 +439,8 @@ export namespace pP {
             // One role word per native cell: 0 empty, 1 terrain, 2 particle.
             // ResolveCells overwrites every cell, so no clear is needed.
             rhi::ComPtr<rhi::IBuffer> m_cell_role{};
+            // HRC per-cell medium (sigma/source/flags), 12 bytes per cell.
+            rhi::ComPtr<rhi::IBuffer> m_hrc_medium{};
             // One zero metadata row keeps the constant resolve binding valid for
             // a zero-particle world without inventing a publication.
             rhi::ComPtr<rhi::IBuffer> m_empty_metadata{};

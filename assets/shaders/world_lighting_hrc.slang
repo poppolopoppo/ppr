@@ -55,6 +55,9 @@ RWStructuredBuffer<HrcScalarRGB> g_hrc_octants;
 StructuredBuffer<HrcScalarRGB> g_hrc_bridge_octants;
 RWStructuredBuffer<PackedCH> g_hrc_ch_out;
 RWStructuredBuffer<uint> g_hrc_source;
+StructuredBuffer<uint> g_cell_role;
+RWStructuredBuffer<HrcMediumRecord> g_hrc_medium_out;
+StructuredBuffer<HrcMediumRecord> g_hrc_medium;
 // Cone widths for 2, 4, ... directions, concatenated in that order.
 StructuredBuffer<float> g_hrc_cones;
 // Real per-cell optics. Scene 0 reads these; scenes 1..6 are reduced test
@@ -71,76 +74,98 @@ struct HrcOptics {
     bool opaque;
 };
 
+// Authored medium policy constants. The stored sigma is per native cell and is
+// clamped before RGB9E5 packing so an overflow can never become vacuum.
+static const float kOpaqueEquivalentSigmaPerM = 64.0;
+static const float kHrcMaxStoredSigmaPerCell = 1024.0;
+
 // Phase 1 fixtures are native-cell media, not visibility masks. The supplied
 // sigma is extinction per cell; source is already the asymptotic radiance.
-HrcOptics hrcOptics(int2 cell, bool withSource) {
+HrcOptics hrcFixtureOptics(int2 cell, bool withSource) {
     const uint edge = g_hrc_stage.edge;
     const uint scene = g_hrc_stage.scene;
     HrcOptics value = {float3(0.0), float3(0.0), false};
-    if (scene != 0u) {
-        if (scene == 1u || (scene == 2u && cell.x < int(edge / 2u))) {
-            value.sigma = float3(0.05, 0.1, 0.2);
-            if (withSource) value.source = float3(1.0, 0.75, 0.5);
-        } else if (scene == 2u) {
-            value.sigma = float3(0.5, 0.3, 0.18);
-            if (withSource) value.source = float3(0.25, 0.5, 1.0);
-        } else if (scene == 3u && cell.x == int(edge / 2u)) {
-            value.opaque = true;
-            if (withSource) value.source = float3(1.0, 0.5, 0.25);
-        } else if (scene == 4u && cell.x == int(edge / 2u)) {
-            value.sigma = float3(9.010913, 8.605448, 8.317766);
-        } else if (scene == 4u && cell.x == int(edge / 2u + 1u)) {
-            value.opaque = true;
-            if (withSource) value.source = float3(256.0, 128.0, 64.0);
-        } else if (scene == 5u) {
-            value.sigma = float3(0.00005, 0.00010, 0.00020);
-            if (withSource) value.source = float3(1.0, 0.75, 0.5);
-        } else if (scene == 6u && cell.x == 0 && cell.y < int(edge / 2u)) {
-            value.sigma = float3(0.27, 0.08, 0.56);
-            if (withSource) value.source = float3(0.25, 1.0, 0.5);
-        } else if (scene == 6u && cell.y == int(edge) - 1 && cell.x > int(edge / 2u)) {
-            value.opaque = true;
-            if (withSource) value.source = float3(1.0, 0.125, 0.3);
-        }
-        return value;
+    if (scene == 1u || (scene == 2u && cell.x < int(edge / 2u))) {
+        value.sigma = float3(0.05, 0.1, 0.2);
+        if (withSource) value.source = float3(1.0, 0.75, 0.5);
+    } else if (scene == 2u) {
+        value.sigma = float3(0.5, 0.3, 0.18);
+        if (withSource) value.source = float3(0.25, 0.5, 1.0);
+    } else if (scene == 3u && cell.x == int(edge / 2u)) {
+        value.opaque = true;
+        if (withSource) value.source = float3(1.0, 0.5, 0.25);
+    } else if (scene == 4u && cell.x == int(edge / 2u)) {
+        value.sigma = float3(9.010913, 8.605448, 8.317766);
+    } else if (scene == 4u && cell.x == int(edge / 2u + 1u)) {
+        value.opaque = true;
+        if (withSource) value.source = float3(256.0, 128.0, 64.0);
+    } else if (scene == 5u) {
+        value.sigma = float3(0.00005, 0.00010, 0.00020);
+        if (withSource) value.source = float3(1.0, 0.75, 0.5);
+    } else if (scene == 6u && cell.x == 0 && cell.y < int(edge / 2u)) {
+        value.sigma = float3(0.27, 0.08, 0.56);
+        if (withSource) value.source = float3(0.25, 1.0, 0.5);
+    } else if (scene == 6u && cell.y == int(edge) - 1 && cell.x > int(edge / 2u)) {
+        value.opaque = true;
+        if (withSource) value.source = float3(1.0, 0.125, 0.3);
     }
+    return value;
+}
 
+// The only place the ordered medium policy is implemented. Scene 0 publishes
+// this record once per accepted attempt; no reader recomputes it.
+HrcOptics hrcAuthoredOptics(int2 cell) {
+    HrcOptics value = {float3(0.0), float3(0.0), false};
     const uint index = hrcNativeIndex(cell);
     const uint resolved = g_resolved_cells[index];
     const uint material = resolved & 0xffffu;
-    // The committed winner grid of this same resolved snapshot: a particle-owned
-    // cell substitutes that material's particle form, so a dug solid attenuates
-    // light instead of becoming an opaque wall. Terrain-owned cells are unchanged.
-    const bool particle_owned = g_best_row[index] != 0xffffffffu;
-    TerrainVisual visual = particleTerrainVisual(g_visuals[material]);
-    if (!resolvedCellOccupied(resolved, visual, particle_owned)) {
-        return value;
+    const uint role = g_cell_role[index];
+    if (material == 0u || role == kCellRoleEmpty) return value;
+
+    const TerrainVisual visual = g_visuals[material];
+    const bool form = (visual.surfaceFlags & kParticleFormSurfaceFlag) != 0u;
+    const uint model = visual.transportModel;
+    float3 sigma_per_m = float3(0.0);
+    if (model == 0x103u) {
+        sigma_per_m = form ? float3(visual.particleSigma[0], visual.particleSigma[1], visual.particleSigma[2])
+                           : float3(visual.sigma[0], visual.sigma[1], visual.sigma[2]);
+    } else if (model != 0x101u) {
+        if (form) {
+            sigma_per_m =
+                float3(visual.particleSigma[0], visual.particleSigma[1], visual.particleSigma[2]);
+        } else {
+            sigma_per_m = float3(kOpaqueEquivalentSigmaPerM);
+            value.opaque = true;
+        }
     }
 
-    if (withSource) {
+    const float3 sigma = sigma_per_m * g_hrc_stage.cellSize;
+    if (all(isfinite(sigma)) && all(sigma >= 0.0)) {
+        value.sigma = sigma;
+    } else {
+        value.opaque = true;
+    }
+
+    if (model != 0x101u) {
         const SourceMaterial material_source = g_source_materials[material];
         const float3 emission = unpackSourceEmission(material_source);
         const float3 thermal = thermalRGB(unpackCellTemperature(resolved));
         const float fill = sourceFillFactor(g_best_row[index], g_cell_fill[index]);
-        // Intrinsic only. Reflected prior light is gathered at traced hit faces
-        // in hrcIntegrate, where an entry normal exists.
         value.source = fill * (emission + thermal);
     }
+    return value;
+}
 
-    if (visual.transportModel == 0x103u) {
-        const float3 sigma =
-            float3(visual.sigma[0], visual.sigma[1], visual.sigma[2]) * g_hrc_stage.cellSize;
-        if (all(isfinite(sigma)) && all(sigma >= 0.0)) {
-            value.sigma = sigma;
-        } else {
-            // Authored optics must be finite and nonnegative. A malformed
-            // palette row cannot become a transmissive interval; fail closed as
-            // an opaque surface rather than emitting NaN/negative transmittance.
-            value.opaque = true;
-        }
-    } else {
-        value.opaque = true;
-    }
+// Scene 0 readers use the published record. Fixtures must never dereference the
+// unbound medium/role descriptors.
+HrcOptics hrcCellOptics(int2 cell) {
+    HrcOptics value = {float3(0.0), float3(0.0), false};
+    if (g_hrc_stage.scene != 0u) return hrcFixtureOptics(cell, true);
+
+    const HrcMediumRecord record = g_hrc_medium[hrcNativeIndex(cell)];
+    value.sigma = unpackRGB9E5(record.sigma);
+    value.source = unpackRGB9E5(record.source);
+    value.opaque = (record.flags & kHrcMediumOpaqueFlag) != 0u;
     return value;
 }
 
@@ -240,9 +265,9 @@ float3 priorFaceIrradiance(int2 cell, float2 normal) {
 }
 
 TaggedRay hrcIntegrate(int2 cell, float distance, float2 entry_normal) {
-    const HrcOptics optics = hrcOptics(cell, false);
+    const HrcOptics optics = hrcCellOptics(cell);
     const uint index = hrcNativeIndex(cell);
-    float3 source = unpackRGB9E5(g_hrc_source[index]);
+    float3 source = optics.source;
     if (optics.opaque && all(isfinite(entry_normal))) {
         const int2 incident = cell + int2(int(entry_normal.x), int(entry_normal.y));
         if (all(incident >= 0) && all(incident < int(g_hrc_stage.edge))) {
@@ -255,14 +280,30 @@ TaggedRay hrcIntegrate(int2 cell, float distance, float2 entry_normal) {
     return integrateCell(optics.sigma, source, distance, optics.opaque);
 }
 
-void hrcWriteSource(int2 cell, uint index) {
-    const float3 source = hrcOptics(cell, true).source;
-    const uint category = rgb9e5PackCategory(source);
-    if (category != 0u) {
-        numericRecordFailure(g_hrc_stage.statusRecord, category - 1u, index);
-        g_hrc_source[index] = 0u;
+void hrcWriteMedium(int2 cell, uint index) {
+    const HrcOptics optics =
+        (g_hrc_stage.scene != 0u) ? hrcFixtureOptics(cell, true) : hrcAuthoredOptics(cell);
+    uint source_word = 0u;
+    const uint source_category = rgb9e5PackCategory(optics.source);
+    if (source_category != 0u) {
+        numericRecordFailure(g_hrc_stage.statusRecord, source_category - 1u, index);
     } else {
-        g_hrc_source[index] = packRGB9E5(source);
+        source_word = packRGB9E5(optics.source);
+    }
+    g_hrc_source[index] = source_word;
+
+    if (g_hrc_stage.scene == 0u) {
+        const float3 stored_sigma = clamp(optics.sigma, float3(0.0), float3(kHrcMaxStoredSigmaPerCell));
+        const uint sigma_category = rgb9e5PackCategory(stored_sigma);
+        HrcMediumRecord record = {};
+        if (sigma_category != 0u) {
+            numericRecordFailure(g_hrc_stage.statusRecord, sigma_category - 1u, index);
+        } else {
+            record.sigma = packRGB9E5(stored_sigma);
+        }
+        record.source = source_word;
+        record.flags = optics.opaque ? kHrcMediumOpaqueFlag : 0u;
+        g_hrc_medium_out[index] = record;
     }
 }
 
@@ -457,14 +498,14 @@ HrcScalarRGB hrcFieldValue(float3 l, uint index) {
 
 float3 hrcFilter(int2 cell, uint index) {
     const int edge = int(g_hrc_stage.edge);
-    const HrcOptics center = hrcOptics(cell, false);
+    const HrcOptics center = hrcCellOptics(cell);
     float3 sum = hrcLoadDraw(index);
     float weight = 1.0;
     const int2 cross[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
     for (uint tap = 0u; tap < 4u; ++tap) {
         const int2 p = cell + cross[tap];
         if (any(p < 0) || any(p >= edge)) continue;
-        const HrcOptics neighbour = hrcOptics(p, false);
+        const HrcOptics neighbour = hrcCellOptics(p);
         if (center.opaque != neighbour.opaque || (!center.opaque && any(center.sigma != neighbour.sigma))) continue;
         sum += 0.25 * hrcLoadDraw(uint(p.x + p.y * edge));
         weight += 0.25;
@@ -586,7 +627,7 @@ bool hrcIntervalThread(uint3 tid, uint count, out HrcIntervalThread thread) {
 void hrcSource(uint3 tid : SV_DispatchThreadID) {
     const uint edge = g_hrc_stage.edge;
     if (tid.x >= edge * edge) return;
-    hrcWriteSource(int2(tid.x % edge, tid.x / edge), tid.x);
+    hrcWriteMedium(int2(tid.x % edge, tid.x / edge), tid.x);
 }
 
 [shader("compute")]

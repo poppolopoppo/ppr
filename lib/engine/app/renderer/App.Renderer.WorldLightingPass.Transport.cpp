@@ -130,6 +130,8 @@ namespace pP {
         constexpr u32 kHrcIntervalStride = 12u;
         constexpr u32 kHrcRadianceStride = 8u;
         constexpr u32 kHrcScalarStride = 12u;
+        constexpr u32 kHrcMediumStride = 12u;
+        constexpr u64 kHrcMediumBytes = static_cast<u64>(WorldLightingPass::kCellCount) * kHrcMediumStride;
 
         [[nodiscard]] constexpr u32 hrcLevelRecords(const u32 level, const bool intervals) noexcept {
             return ((WorldLightingPass::kWorldEdge / 2u) >> level) *
@@ -433,6 +435,8 @@ namespace pP {
         };
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, storage(resources.m_source, kSourceCellBytes, sizeof(u32), "HRC GPU-written source"));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, storage(resources.m_hrc_medium, kHrcMediumBytes, kHrcMediumStride, "HRC per-cell medium"));
         // The reference batches all four rotations (and both parities) in one
         // grid. The production shape therefore holds four interval pyramids,
         // four radiance planes per ping-pong buffer, and one four-quadrant draw
@@ -537,6 +541,7 @@ namespace pP {
         auto *const candidate = resources.m_hrc_outputs[resources.m_hrc_read ^ 1u].get();
         encoder.setBufferState(candidate, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(resources.m_source, rhi::ResourceState::UnorderedAccess);
+        encoder.setBufferState(resources.m_hrc_medium, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(attempt.m_status, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(resources.m_resolved, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_scratch[1u], rhi::ResourceState::ShaderResource);
@@ -553,6 +558,9 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_accumulator", resources.m_hrc_draw));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_result", candidate));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_source", resources.m_source));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_medium_out", resources.m_hrc_medium));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_medium", resources.m_hrc_medium));
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_cell_role", resources.m_cell_role.get()));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_hrc_cones", resources.m_hrc_cones));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_numeric_status", attempt.m_status));
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind(object, "g_resolved_cells", resources.m_resolved));
@@ -642,6 +650,7 @@ namespace pP {
         // The source stage only hands its writes to later readers through the
         // transition below, which already orders them.
         encoder.setBufferState(resources.m_source, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(resources.m_hrc_medium, rhi::ResourceState::ShaderResource);
 
         // Reference dispatch strategy: one dispatch covers all four rotations
         // (both parities are rows of the same grid) for a level. The source,
