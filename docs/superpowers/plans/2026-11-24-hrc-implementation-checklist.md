@@ -84,9 +84,9 @@ Status at 2026-11-24. Source: `docs/superpowers/plans/2026-11-24-explicit-terrai
 
 ## P3 — density retune
 
-- [ ] Define cohorts, relative uplift and jointly attainable bands
-- [ ] Extend the migration script with tiers/jitter policy/idempotence
-- [ ] Retune all eligible materials; exclude sinks/liquids/gases/glass
+- [x] Define cohorts, relative uplift and jointly attainable bands
+- [x] Extend the migration script with tiers and idempotent retune mode
+- [x] Retune all eligible materials; exclude sinks/liquids/gases/glass
 - [ ] Add the per-row opacity/spread assertions and content tests
 
 ## P4 — CH anisotropy
