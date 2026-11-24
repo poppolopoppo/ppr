@@ -695,7 +695,6 @@ set_tests_properties(engine.tests.app.world_lighting_projection_gpu_validation P
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
 
-# Full-domain visibility, R8 jump construction and the common segment tracer.
 # HRC scalar transport: full-size publication, bridge and timing probe. The
 # leaves drive the real scalar dispatches and read back the published field, so
 # both entries claim the gpu lock. The validation twin re-runs under the debug
@@ -726,7 +725,7 @@ ppr_add_test_entry(TARGET engine.tests.app
 # outside the repeated-use gate.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_scalar_extra
-    FILTER "app/world_lighting_scalar_extra/source_buffer_contracts_are_validated_before_encoding,app/world_lighting_scalar_extra/source_and_transport_numeric_status_are_reported_and_settled,app/world_lighting_scalar_extra/source_reports_emission_without_cold_start_feedback,app/world_lighting_scalar_extra/source_hot_opaque_cell_reports_thermal_emission,app/world_lighting_scalar_extra/intrinsic_source_is_independent_of_the_accepted_field,app/world_lighting_scalar_extra/wall_albedo_returns_light_into_a_sealed_room"
+    FILTER "app/world_lighting_scalar_extra/source_buffer_contracts_are_validated_before_encoding,app/world_lighting_scalar_extra/source_and_transport_numeric_status_are_reported_and_settled,app/world_lighting_scalar_extra/source_reports_emission_without_cold_start_feedback,app/world_lighting_scalar_extra/source_hot_opaque_cell_reports_thermal_emission,app/world_lighting_scalar_extra/intrinsic_source_is_independent_of_the_accepted_field,app/world_lighting_scalar_extra/wall_albedo_returns_light_into_a_sealed_room,app/world_lighting_scalar_extra/authored_depth_and_packed_sink_classification,app/world_lighting_scalar_extra/transmissive_cavity_feedback_stays_bounded"
     RESOURCE_LOCK gpu
     TIMEOUT 300
     LABELS unit engine app gpu_device diagnostic

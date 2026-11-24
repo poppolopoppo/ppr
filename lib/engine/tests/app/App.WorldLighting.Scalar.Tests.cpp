@@ -332,11 +332,13 @@ namespace pP::tests::detail::WorldLightingCascade {
     // The seam advances exactly like a real accepted submission.
     void runFrame(
         Fixture &fixture, WorldLightingPass &pass, const lighting::WorldLightingInputs &inputs, const u64 accepted,
-        const i32 hour, const FenceCompletionValue fence) {
+        const i32 hour, const FenceCompletionValue fence,
+        const float cell_size_m = WorldLightingFrame{}.m_cell_size_m) {
         pass.setAcceptedFrameForTest(accepted);
 
         WorldLightingFrame frame{};
         frame.m_sky_hour = hour;
+        frame.m_cell_size_m = cell_size_m;
 
         auto encoder = makeEncoder(fixture);
         PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
@@ -994,6 +996,82 @@ namespace pP::tests::detail::WorldLightingCascade {
         return *record;
     }
 
+    PPR_UNIT_TEST (authored_depth_and_packed_sink_classification) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        auto visuals = makePalette();
+        auto sources = makeSourcePalette();
+        constexpr u32 kTwelve = kDiffuse;
+        constexpr u32 kTwentyFour = kMetal;
+        constexpr u32 kMalformed = kHot;
+        const std::array rows{
+            std::pair{kTwelve, 12.0f}, std::pair{kTwentyFour, 24.0f},
+            std::pair{kMalformed, std::numeric_limits<float>::quiet_NaN()}};
+        for (const auto &[material, sigma]: rows) {
+            visuals[material].m_transport_model = kGridTransportAbsorbingV1;
+            std::ranges::fill(visuals[material].m_sigma_per_m, sigma);
+            sources[material] = wallSource(rgb(1.0f, 1.0f, 1.0f));
+        }
+
+        CategoricalMap map;
+        map.fillRect(506u, 507u, 506u, 520u, kEmissive);
+        map.occupy(507u, 510u, kTwelve);
+        map.fillRect(507u, 512u, 507u, 519u, kTwentyFour);
+        map.occupy(507u, 520u, kMalformed);
+
+        ThermalTable thermal;
+        thermal.load(fixture);
+        CascadeInputs inputs{visuals, map, sources, thermal};
+        inputs.upload(fixture);
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        const auto read_medium = [&](const u32 y) {
+            const u64 offset = static_cast<u64>(cellIndex(507u, y)) * sizeof(MediumRecord);
+            const auto words = readWords(fixture, pass.mediumForTest(), offset, sizeof(MediumRecord));
+            return MediumRecord{words[0u], words[1u], words[2u], words[3u]};
+        };
+
+        constexpr float kThirdMetre = 1.0f / 3.0f;
+        constexpr float kSinkDepth = 8.0f;
+        runFrame(fixture, pass, inputs.inputs(), 0u, -1, 1u, kThirdMetre);
+        runFrame(fixture, pass, inputs.inputs(), 1u, -1, 2u, kThirdMetre);
+        const auto shallow = read_medium(510u);
+        PPR_TEST_ASSERT(lighting::unpackRGB9E5(shallow.m_sigma).x < kSinkDepth and shallow.m_scatter != 0u);
+
+        // Grid and HRC agree on the authored depth of 24/m * 1/3 m = 8.
+        // Grid classifies that depth as a sink. HRC classifies after spatial
+        // jitter and RGB9E5 packing, so the authored agreement is not bit equality.
+        u32 dense = 0u;
+        for (u32 y = 512u; y <= 519u; ++y) {
+            const auto medium = read_medium(y);
+            const float depth = lighting::unpackRGB9E5(medium.m_sigma).x;
+            const bool sink = depth >= kSinkDepth;
+            PPR_TEST_ASSERT(depth >= 6.5f and depth <= 9.5f and medium.m_flags == 0u);
+            PPR_TEST_ASSERT((medium.m_scatter == 0u) == sink);
+            dense += static_cast<u32>(sink);
+        }
+
+        PPR_TEST_ASSERT(dense != 0u and dense != 8u);
+        const auto malformed = read_medium(520u);
+        PPR_TEST_ASSERT(malformed.m_flags == 1u and malformed.m_sigma == 0u and malformed.m_scatter == 0u);
+
+        runFrame(fixture, pass, inputs.inputs(), 2u, -1, 3u, 1.0f);
+        const auto deep = read_medium(510u);
+        PPR_TEST_ASSERT(lighting::unpackRGB9E5(deep.m_sigma).x >= kSinkDepth and deep.m_scatter == 0u);
+        std::println(
+            "HRC sink depth: 12/m at 1/3 m={} at 1 m={}; 24/m dense={}/8; malformed flags={}",
+            lighting::unpackRGB9E5(shallow.m_sigma).x, lighting::unpackRGB9E5(deep.m_sigma).x, dense,
+            malformed.m_flags);
+    };
+
     struct BounceRoom {
         float m_lit_half{};
         float3 m_exterior{0.0f, 0.0f, 0.0f};
@@ -1107,8 +1185,8 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(black.m_baffle_scatter == 0u);
 
         // The open cavity measures wall bounce. The fully spanning baffle
-        // has no indirect path; any residual is probe straddling and the
-        // cross-material filter blend, not light bouncing through the wall.
+        // has no indirect path. Probe straddling is a plausible cause of the
+        // residual; the scalar filter never feeds the published CH.
         PPR_TEST_ASSERT(open_ratio >= 2.0f);
         PPR_TEST_ASSERT(sealed_ratio <= 0.02f);
 
@@ -1119,6 +1197,80 @@ namespace pP::tests::detail::WorldLightingCascade {
         // The exterior face sees only black sky.
         PPR_TEST_ASSERT(white.m_outer_wall_scatter == 0u);
         PPR_TEST_ASSERT(exterior == 0.0f);
+    };
+
+    PPR_UNIT_TEST (transmissive_cavity_feedback_stays_bounded) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        auto visuals = makePalette();
+        visuals[kDiffuse].m_transport_model = kGridTransportAbsorbingV1;
+        std::ranges::fill(visuals[kDiffuse].m_sigma_per_m, 0.75f);
+        auto sources = makeSourcePalette();
+        sources[kOpaque] = wallSource(rgb(1.0f, 1.0f, 1.0f));
+        PPR_TEST_ASSERT(lighting::unpackRGB9E5(sources[kDiffuse].m_diffuse).x >= 0.99f);
+
+        CategoricalMap map;
+        map.fillRect(496u, 496u, 543u, 543u, kOpaque);
+        map.fillRect(500u, 500u, 539u, 539u, kDiffuse);
+        map.fillRect(501u, 505u, 501u, 534u, kEmissive);
+
+        ThermalTable thermal;
+        thermal.load(fixture);
+        CascadeInputs inputs{visuals, map, sources, thermal};
+        inputs.upload(fixture);
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+
+        constexpr u32 kFirstProbe = 250u;
+        constexpr u32 kProbeCount = 20u;
+        constexpr u32 kFineEdge = lighting::kFineCHEdge;
+        const auto cavity_peak = [&] {
+            const auto words = readWords(
+                fixture, pass.fineCHForTest(), static_cast<u64>(kFirstProbe) * kFineEdge * sizeof(lighting::PackedCH),
+                kProbeCount * kFineEdge * sizeof(lighting::PackedCH));
+            float peak = 0.0f;
+            for (u32 y = 0u; y < kProbeCount; ++y) {
+                for (u32 x = kFirstProbe; x < kFirstProbe + kProbeCount; ++x) {
+                    const u32 word = (y * kFineEdge + x) * (sizeof(lighting::PackedCH) / sizeof(u32));
+                    lighting::PackedCH packed{};
+                    std::memcpy(&packed, words.data() + word, sizeof(packed));
+                    const auto field = lighting::unpackCH(packed);
+                    for (const auto &coefficient: field.m_coefficients) {
+                        PPR_TEST_ASSERT(
+                            std::isfinite(coefficient.x) and
+                            std::isfinite(coefficient.y) and
+                            std::isfinite(coefficient.z));
+                    }
+
+                    const auto dc = field.m_coefficients[0] * 0.39894228f;
+                    peak = std::max({peak, dc.x, dc.y, dc.z});
+                }
+            }
+            return peak;
+        };
+
+        // Cold start seeds all quadrants once. Then 16 accepted frames cover
+        // four complete rotations; samples 8 and 16 have the same phase.
+        runFrame(fixture, pass, inputs.inputs(), 0u, -1, 1u);
+        std::array<float, 16u> peaks{};
+        for (u32 index = 0u; index < peaks.size(); ++index) {
+            runFrame(fixture, pass, inputs.inputs(), index + 1u, -1, index + 2u);
+            peaks[index] = cavity_peak();
+        }
+
+        PPR_TEST_ASSERT(peaks[7u] > 0.0f);
+        const float growth = peaks[15u] / peaks[7u];
+        std::println("WORLD_LIGHTING_MEDIA_STABILITY peak8={} peak16={} growth={}", peaks[7u], peaks[15u], growth);
+        constexpr float kMaxGrowth = 1.10f;
+        PPR_TEST_ASSERT(growth <= kMaxGrowth);
     };
 
     // ------------------------------------------------------------------
@@ -1167,6 +1319,8 @@ namespace pP::tests {
                 detail::WorldLightingCascade::source_reports_emission_without_cold_start_feedback,
                 detail::WorldLightingCascade::source_hot_opaque_cell_reports_thermal_emission,
                 detail::WorldLightingCascade::intrinsic_source_is_independent_of_the_accepted_field,
+                detail::WorldLightingCascade::authored_depth_and_packed_sink_classification,
+                detail::WorldLightingCascade::transmissive_cavity_feedback_stays_bounded,
                 detail::WorldLightingCascade::wall_albedo_returns_light_into_a_sealed_room,
             });
         };

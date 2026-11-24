@@ -2220,7 +2220,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         constexpr u32 kChromatic = 4u;
         constexpr u32 kSeal = 5u;
         constexpr u32 kReceiveOnly = 6u;
-        std::array<GridTerrainVisual, 7u> visuals{};
+        constexpr u32 kMetric = 7u;
+        constexpr u32 kExactlySink = 8u;
+        std::array<GridTerrainVisual, 9u> visuals{};
         for (u32 index = 1u; index < visuals.size(); ++index) {
             visuals[index].m_material_id = index;
             visuals[index].m_transport_model = kGridTransportAbsorbingV1;
@@ -2236,6 +2238,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         std::ranges::fill(visuals[kSeal].m_sigma_per_m, 0.0f);
         visuals[kReceiveOnly].m_transport_model = kGridTransportVacuumV1;
         std::ranges::fill(visuals[kReceiveOnly].m_sigma_per_m, 0.0f);
+        std::ranges::fill(visuals[kMetric].m_sigma_per_m, 12.0f);
+        std::ranges::fill(visuals[kExactlySink].m_sigma_per_m, 24.0f);
 
         struct BoundaryCase {
             u32 m_left;
@@ -2256,6 +2260,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             BoundaryCase{kChromatic, kForm, 2.0f, false},
             BoundaryCase{kSeal, kReceiveOnly, 3.0f, false},
             BoundaryCase{kMasonry, kForm, 2.0f, false, true},
+            BoundaryCase{kForm, kExactlySink, 2.0f, true},
+            BoundaryCase{kSeal, kMetric, 3.0f, false},
         };
         constexpr u32 kNativeEdge = WorldLightingPass::kWorldEdge;
         constexpr u32 kFineEdge = lighting::kFineCHEdge;
@@ -2290,6 +2296,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(sample.w == (boundary.m_receiver_sink ? 1.0f : 0.0f));
             PPR_TEST_ASSERT(std::abs(sample.x - boundary.m_expected_radiance) <= 0.01f);
         }
+
+        // The same 12/m receiver has depth 4 at 1/3 m above and depth 12
+        // at 1 m below. Ignoring cell size would classify both as sinks.
+        const FineTapProbeInputs metre_inputs{palette.get(), resolved.get(), 1.0f};
+        const auto metre = runProbe(
+            fixture, "probeFineTapBoundary", std::span{cases}.last<1u>(), nullptr, fine.get(), nullptr, &metre_inputs);
+        PPR_TEST_ASSERT(metre[0u].w == 1.0f);
+        PPR_TEST_ASSERT(std::abs(metre[0u].x - 2.0f) <= 0.01f);
     };
 
     PPR_UNIT_TEST (grid_tiles_sample_rate_boundary_selects_distinct_cell_materials) {
