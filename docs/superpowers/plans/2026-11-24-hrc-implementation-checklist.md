@@ -77,7 +77,10 @@ Status at 2026-11-24. Source: `docs/superpowers/plans/2026-11-24-explicit-terrai
 - [x] Add the per-cell `HrcMediumRecord` (sigma/source/scatter/flags)
 - [x] Implement the medium publication from immutable inputs
 - [x] Add exact-zero termination and the optical-depth clamp
-- [x] Implement `openFraction` delta-transmission single scatter
+- [x] Restore per-hit gather for opaque-equivalent cells and keep the precomputed
+  order only for transmissive media. Drop `hrcOpenFraction` and the binary
+  open-neighbour set that caused the blocky artifact. The open-room strength
+  gate is ≥2.0×; the sealed baffle measures leakage instead (≤2%).
 - [ ] Add per-entry binding manifests and RW/SRV split
 - [ ] Migrate all ownership readers and availability gates
 - [ ] Add the medium/scatter/stop/lifecycle probes and frozen A/B

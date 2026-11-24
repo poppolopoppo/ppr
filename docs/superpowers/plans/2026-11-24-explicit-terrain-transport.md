@@ -177,10 +177,13 @@ TaggedRay integrateCell(float3 sigma, float3 source, float length) {
   `kHrcMaxCellOpticalDepth = 32.0` (arithmetic) are separate constants.
 * `kBridgeTapSinkDepth = 8.0` per native cell is the CH/publication sink
   threshold (see §0.5 and §P1); it is orthogonal to both caps above.
-* The `opaque` boolean leaves `HrcOptics`, `integrateCell` and
-  `resolvedCellOccupied`; `hrcSegment` stops tracking the entry normal.
+* `opaque` remains the malformed-optics fallback and preserves the fixture
+  semantics. `hrcSegment` keeps the entry normal for the P2 directional gather.
 
 ### 0.5 One diffuse bounce: corrected delta-transmission single scatter
+
+This is the historical open-neighbour proposal; the [P2 ruling](#p2--explicit-role-medium-record-stop-policy-precomputed-bounce)
+supersedes it.
 
 The integrator already multiplies every source word by `(1-T)` exactly once.
 Therefore the scatter word stores the **asymptote**, not the absorbed result:
@@ -498,24 +501,43 @@ luminance minimum; a 1-cell strip is non-black; edge ≤ 2 cells.
 
 ## P2 — Explicit role, medium record, stop policy, precomputed bounce
 
+**Superseding bounce ruling:** dense cells (all three per-cell σ channels
+reach the 8.0 sink depth, or malformed optics are opaque) publish zero scatter.
+The scene-0 trace gathers the prior accepted CH at the incident cell and
+projects onto the hit face; fixture scenes retain their existing opaque-only
+path. An isotropic cell order cannot encode the separate faces of a light-tight
+wall. True transmissive cells keep the single order `fill × albedo × priorDC`
+from the bilinearly sampled cell-local field. This supersedes §0.5's wall
+scatter: a binary open-neighbour set injects cell-scale discontinuities, so
+neither it nor `openFraction` is used.
+
+**Acceptance:** the fully spanning baffle touches the enclosure at both ends
+and has no indirect path. The old 8.40% occluded/lit reading was leakage from
+the open-neighbour average. The directional gather reduced it to 1.23% after
+eight frames on Linux/Vulkan; probe straddling and cross-material filtering
+account for the residual (gate: ≤2%). The open room isolates the wall return:
+with the same emitter and frame count the white/black ratio rose from 1.253×
+to 2.784× (gate: ≥2.0×). The sealed occluded sample is exactly zero at cold
+start and on every black-wall frame. Dense and exterior-wall scatter stay
+zero while the lit transmissive cell publishes nonzero scatter.
+
 ### P2.1 Shaders
 
-`world_lighting_codec.slang`: delete `particleTerrainVisual`,
-`resolvedCellOccupied`; add `HrcMediumRecord` and the role constants.
+`world_lighting_codec.slang`: keep `particleTerrainVisual` for projection;
+delete `resolvedCellOccupied`. Add `HrcMediumRecord` and the role constants.
 
 `world_lighting_projection.slang`: add
 `RWStructuredBuffer<uint> g_cell_role_out;` bound on the resolve entry only;
 `resolveCells` writes the role; no clear; `projectionCandidate` classifies
 `receiveOnly` from the **base** row (no hidden role semantics in the winner key).
 
-`world_lighting_hrc.slang`: delete `HrcOptics`, `hrcOptics`, the six fixture
-scenes, `m_scene`, `hrcWriteSource`; add `hrcMedium` (entry 0, replacing
-`hrcSource`) implementing §0.2–§0.5 and writing
+`world_lighting_hrc.slang`: keep `HrcOptics`, the six fixture scenes and
+the entry-normal tracking in `hrcSegment`; the medium stage writes
 `RWStructuredBuffer<HrcMediumRecord> g_hrc_medium_out`; declare
 `StructuredBuffer<HrcMediumRecord> g_hrc_medium` for the trace and draw entries;
-`hrcIntegrate(cell, distance)` decodes the medium and calls `integrateCell`;
-delete the entry-normal tracking in `hrcSegment`; delete `hrcOptics` from
-`hrcFilter`; add nothing that reads the medium on entries 2–4, 6–7; the bridge
+`hrcIntegrate` decodes the medium and carries the entry normal for directional
+feedback before calling `integrateCell`. The filter remains medium-free;
+add nothing that reads the medium on entries 2–4, 6–7. The bridge
 may additionally low-pass `sin4` (§P2.4).
 
 `world_lighting_hrc_interval.slang`: `integrateCell(sigma, source, length)` per
@@ -661,9 +683,9 @@ can index a fallback.
 3. `integrateCell` caps: the traversal result is unchanged (termination stays
    exact zero); the only delta is the representability cap on out-of-range
    authored σ, which no shipped row reaches.
-4. Scatter asymptote + `openFraction`: cavities and open faces gain one
-   scattering order per **four-quadrant cycle**; sealed interiors stay dark; a
-   cold black prior publishes zero. This is the intended visual delta.
+4. Scatter feedback follows the superseding P2 ruling above: dense cells
+   gather per hit face, and only transmissive media publish scatter. Feedback
+   develops over **four-quadrant cycles** from a cold black prior.
 5. Filter guard removal + `sin4` low-pass: the scalar field now blends across
    material boundaries (scalar delta only), and the published CH loses its
    spurious 4th-order term, which is **visible in AC shading** even though the
@@ -861,13 +883,12 @@ not mutate published state.
    radiance of that interval is still composed in float and packed, but any
    farther interval is suppressed by the stored zero). The assertion is on both
    the stored T and the published radiance, not on one alone.
-5. Scatter: `m_scatter` is the asymptote; integrated radiance
+5. Scatter: transmissive `m_scatter` is the asymptote; integrated radiance
    `fill*albedo*L*(1-T)` for full and fractional lengths; cold black prior →
    zero; **convergence measured per complete four-quadrant cycle** (monotone,
-   bounded, stable residual between cycles), not per attempt; `openFraction`
-   tested at 0, 3/8, 5/8 and 1 on a mixed-neighbour fixture; the neighbour sink
-   derivation equals the published predicate bit-for-bit through the
-   pack/unpack round-trip.
+   bounded, stable residual between cycles), not per attempt. Dense cells
+   publish zero `m_scatter` and route the return through the incident face.
+   Writer and tracer classify the same decoded depth.
 6. CH sampling: two-material boundary DC equals the local average (fails on
    HEAD); sink renormalisation; containing-probe fallback non-black; genuinely
    black stays black; interiors bit-identical (no-rejection bypass).
@@ -876,9 +897,8 @@ not mutate published state.
 8. Config: old overlay with `transport` + `cascade` + `diagnostic=jump|cascade`
    loads, normalises, saves, reloads with no diff; an unrelated unknown key
    still fails; a CLI `diagnostic=jump` still fails.
-9. HRC gate tests: host-built medium fixtures replace `m_scene`; scene 3/4/6
-   cells become `64/m` fixtures — **full-cell termination only**; partial
-   chords must transmit (no old hard-wall expectation).
+9. HRC gate tests retain the existing scene 1–6 fixtures; the production
+   dense-cell gather must not change the fixture optics or the scene-4 survivor.
 
 **GPU / behavioural**
 

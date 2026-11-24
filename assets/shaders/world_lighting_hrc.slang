@@ -82,6 +82,10 @@ static const float kHrcMaxStoredSigmaPerCell = 1024.0;
 static const float kBridgeTapSinkDepth = 8.0;
 static const float kHrcY0 = 0.39894228040143267794;
 
+bool hrcIsDense(const HrcOptics optics) {
+    return optics.opaque || all(optics.sigma >= kBridgeTapSinkDepth);
+}
+
 // Phase 1 fixtures are native-cell media, not visibility masks. The supplied
 // sigma is extinction per cell; source is already the asymptotic radiance.
 HrcOptics hrcFixtureOptics(int2 cell, bool withSource) {
@@ -178,29 +182,6 @@ HrcOptics hrcAuthoredOptics(int2 cell) {
     return value;
 }
 
-// The same truth table as hrcAuthoredOptics, returning only the per-cell
-// extinction used by the neighbour/open test. It reads immutable publication
-// inputs, never the medium record the source dispatch is writing.
-float3 hrcAuthoredSigmaForIndex(uint index) {
-    const uint resolved = g_resolved_cells[index];
-    const uint material = resolved & 0xffffu;
-    const uint role = g_cell_role[index];
-    if (material == 0u || role == kCellRoleEmpty) return float3(0.0);
-
-    const TerrainVisual visual = g_visuals[material];
-    if (visual.transportModel == 0x101u) return float3(0.0);
-    const bool form = (visual.surfaceFlags & kParticleFormSurfaceFlag) != 0u;
-    float3 sigma_per_m = float3(0.0);
-    if (visual.transportModel == 0x103u) {
-        sigma_per_m = form ? float3(visual.particleSigma[0], visual.particleSigma[1], visual.particleSigma[2])
-                           : float3(visual.sigma[0], visual.sigma[1], visual.sigma[2]);
-    } else {
-        sigma_per_m = form ? float3(visual.particleSigma[0], visual.particleSigma[1], visual.particleSigma[2])
-                           : float3(kOpaqueEquivalentSigmaPerM);
-    }
-    return hrcJitterSigma(index, sigma_per_m);
-}
-
 float3 hrcPriorDC(int2 cell) {
     const float2 fine = (float2(cell) + 0.5) * 0.5 - 0.5;
     const int2 base = int2(floor(fine));
@@ -223,54 +204,18 @@ float3 hrcPriorDC(int2 cell) {
     return max(float3(0.0), c0 / total * kHrcY0);
 }
 
-// Incident light and open fraction of a cell, measured over the same eight
-// neighbours. A cell's own probe is not its incident field: for a dense wall it
-// is dominated by the cell's own published radiance, so sampling it would let
-// the wall return only the light it had already returned. The open neighbours
-// are the faces the cell can actually see.
-struct HrcIncident {
-    float3 m_radiance;
-    float m_open_fraction;
-};
-
-HrcIncident hrcIncident(int2 cell) {
-    const int edge = int(g_hrc_stage.edge);
-    float3 sum = float3(0.0);
-    uint open = 0u;
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            if (dx == 0 && dy == 0) continue;
-            const int2 p = cell + int2(dx, dy);
-            const bool interior = all(p >= int2(0)) && all(p < int2(edge));
-            // A sink neighbour is the far side of a light-tight wall and cannot
-            // be an incident face. Outside the domain is open sky; hrcPriorDC
-            // clamps the probe, so the border field is the best available value.
-            if (interior && all(hrcAuthoredSigmaForIndex(hrcNativeIndex(p)) >= kBridgeTapSinkDepth)) continue;
-            sum += hrcPriorDC(p);
-            ++open;
-        }
-    }
-
-    const float3 mean = open > 0u ? sum / float(open) : hrcPriorDC(cell);
-    HrcIncident value = {mean, float(open) / 8.0};
-    return value;
-}
-
 float3 hrcScatter(int2 cell, uint index, const HrcOptics optics) {
-    const uint resolved = g_resolved_cells[index];
-    const uint material = resolved & 0xffffu;
-    if (material == 0u || g_cell_role[index] == kCellRoleEmpty) return float3(0.0);
-    const TerrainVisual visual = g_visuals[material];
-    if (visual.transportModel == 0x101u) return float3(0.0);
-    // A zero-extinction cell contributes nothing to the trace: every chord
-    // through it is fully transmissive, so its scatter term can never be
-    // observed. Skip it instead of sampling the field for glass and vacuum.
-    if (all(optics.sigma == float3(0.0))) return float3(0.0);
+    // A cell-quantized isotropic order cannot represent the incident light on
+    // a light-tight cell's individual faces. The hit-face gather owns those.
+    // Vacuum and receive-only cells also have no observable scatter.
+    if (hrcIsDense(optics) || all(optics.sigma == float3(0.0))) return float3(0.0);
 
+    const uint material = g_resolved_cells[index] & 0xffffu;
     const float3 albedo = unpackSourceDiffuse(g_source_materials[material]);
     const float fill = sourceFillFactor(g_best_row[index], g_cell_fill[index]);
-    const HrcIncident incident = hrcIncident(cell);
-    return fill * albedo * incident.m_open_fraction * incident.m_radiance;
+    // A binary open-neighbour mask would introduce cell-scale discontinuities
+    // into the otherwise bilinearly smooth incident field in transmissive media.
+    return fill * albedo * hrcPriorDC(cell);
 }
 
 // Scene 0 readers use the published record. Fixtures must never dereference the
@@ -344,8 +289,8 @@ uint hrcNativeIndex(int2 cell) {
 }
 
 // Sample the prior accepted bridge at a cell centre and project its first
-// directional harmonic onto the incident face. This mirrors the RC hit-face
-// gather and keeps prior light out of the isotropic source cache.
+// directional harmonic onto the incident face. This keeps the wall return
+// on the side hit by the ray instead of storing it in the isotropic source cache.
 float3 priorFaceIrradiance(int2 cell, float2 normal) {
     const int edge = int(g_hrc_stage.edge);
     if (any(cell < 0) || any(cell >= edge) || all(normal == float2(0.0))) return float3(0.0);
@@ -385,7 +330,7 @@ TaggedRay hrcIntegrate(int2 cell, float distance, float2 entry_normal) {
     const HrcOptics optics = hrcCellOptics(cell);
     const uint index = hrcNativeIndex(cell);
     float3 source = optics.source;
-    if (g_hrc_stage.scene != 0u && optics.opaque && all(isfinite(entry_normal))) {
+    if ((optics.opaque || (g_hrc_stage.scene == 0u && hrcIsDense(optics))) && all(isfinite(entry_normal))) {
         const int2 incident = cell + int2(int(entry_normal.x), int(entry_normal.y));
         if (all(incident >= 0) && all(incident < int(g_hrc_stage.edge))) {
             const uint material = g_resolved_cells[index] & 0xffffu;
@@ -398,7 +343,7 @@ TaggedRay hrcIntegrate(int2 cell, float distance, float2 entry_normal) {
 }
 
 void hrcWriteMedium(int2 cell, uint index) {
-    const HrcOptics optics =
+    HrcOptics optics =
         (g_hrc_stage.scene != 0u) ? hrcFixtureOptics(cell, true) : hrcAuthoredOptics(cell);
     uint source_word = 0u;
     const uint source_category = rgb9e5PackCategory(optics.source);
@@ -419,6 +364,10 @@ void hrcWriteMedium(int2 cell, uint index) {
             record.sigma = packRGB9E5(stored_sigma);
         }
         record.source = source_word;
+
+        // Classify the same depth the trace decodes, so packing near the
+        // threshold cannot give a cell both kinds of feedback.
+        optics.sigma = unpackRGB9E5(record.sigma);
         const float3 scatter = hrcScatter(cell, index, optics);
         const uint scatter_category = rgb9e5PackCategory(scatter);
         if (scatter_category != 0u) {
