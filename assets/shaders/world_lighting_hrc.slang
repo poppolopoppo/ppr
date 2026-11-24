@@ -135,7 +135,8 @@ HrcOptics hrcAuthoredOptics(int2 cell) {
                 float3(visual.particleSigma[0], visual.particleSigma[1], visual.particleSigma[2]);
         } else {
             sigma_per_m = float3(kOpaqueEquivalentSigmaPerM);
-            value.opaque = true;
+            // Finite very-high extinction replaces the hard wall. A full-cell
+            // chord still encodes to zero transmittance; partial chords transmit.
         }
     }
 

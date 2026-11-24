@@ -177,13 +177,18 @@ TaggedRay blendTaggedHalf(TaggedRay a, TaggedRay b) {
 
 // Source is asymptotic radiance, not an emission density. A zero-sigma
 // channel therefore contributes no radiance; no fill factor is applied here.
+// The traversal never stops on a transmittance threshold; this only bounds the
+// arithmetic. A stored 1024/cell clamped to 32 still encodes to zero T for a
+// full cell while a short grazing chord remains representable.
+static const float kHrcMaxCellOpticalDepth = 32.0;
+
 TaggedRay integrateCell(float3 sigma, float3 source, float length, bool opaque) {
     if (length == 0.0) return referenceT(float3(0.0), float3(1.0));
     if (opaque) return referenceT(source, float3(0.0));
 
     // -expm1(-x) through x^5; alternating-series error below 2e-14
     // at the 1/64 cutoff. The weak cells must not subtract T from 1.
-    const float3 x = sigma * length;
+    const float3 x = min(sigma * length, float3(kHrcMaxCellOpticalDepth));
     const float3 t = exp(-x);
     const float3 series = x * (1.0 + x * (-0.5 + x * (1.0 / 6.0 + x * (-1.0 / 24.0 + x / 120.0))));
     const float3 o = select(x <= 0.015625, series, 1.0 - t);
