@@ -1,0 +1,125 @@
+# HRC implementation checklist
+
+Status at 2026-11-24. Source: `docs/superpowers/plans/2026-11-24-explicit-terrain-transport.md`.
+
+## Baseline and merge gates
+
+- [x] Archive the dirty tree and untracked files before P0a
+- [x] Commit assets and textures (`cdbef570`, `81a4d7f6`)
+- [ ] Independent code review of the particle/lab changes
+- [ ] Interactive visual acceptance of the redesigned Lighting Lab
+- [ ] Windows/D3D12 early smoke after the guard removal
+- [ ] Full Windows/D3D12 merge gate (routine + GPU + app launch + timestamps)
+- [ ] Commit the validated code/lab changes (currently uncommitted)
+
+## Particle migration and unification (pre-plan work)
+
+- [x] Copy stylized textures into the default pack
+- [x] Migrate particle optics and diggable-terrain particle forms
+- [x] Palette particle form and HRC particle-owned occupancy
+- [x] Unified solid/liquid surface field (no direct solid path)
+- [x] Particle-hole fix (total density seam fill; reproduction zero)
+- [x] Solid-size calibration to the shared surface radius
+- [x] Focused particle/hole/GPU gates and the frozen capture
+
+## HRC Lighting Lab preamble
+
+- [x] Dedicated opaque `lab_seal`; dig coupon keeps `lab_wall`
+- [x] Compacted rooms and preserved spawn/floor/camera/seed
+- [x] Full-width ceiling lamp over free-standing colored panes
+- [x] Three colored lamps and two concentric pillar rings
+- [x] Transparent inner pillar ring is colored
+- [x] White-lamp pile room with open space beneath the tiers
+- [x] Cohesive-clay/compacting-snow basins and gas chambers
+- [x] Nine focused Lighting Lab tests
+
+## P0a — settings and inspection migration
+
+- [x] Remove `m_cascade`/`m_transport` from display settings and all aggregates
+- [x] Persisted overlay normalization and old-overlay load/save/reload test
+- [x] De-cascade inspection; remove `jump`/`cascade` modes
+- [x] Move material-inspection and settlement fixtures into P0a
+- [x] Update config/UI/display-exercise/ColonyPanel call sites and tests
+- [x] Focused config/display/UI/inspection/settlement/lab gates
+
+## P0b — remove RC transport
+
+- [x] Delete the Vulkan-only `preflightScalarPilot_` guard
+- [x] Make HRC the only runtime transport; remove the transport enum/fields
+- [x] Stop creating/encoding RC visibility, jump, cascade and fine resources
+- [x] Delete RC shader modules and test probes
+- [x] Delete RC trace/fine test files and entries; replace cascade with scalar
+- [x] Extend codec entry with the tagged production gate
+- [x] Add `WILL_FAIL` negative-control entry for rejected codec gates
+- [ ] Delete dead RC host/codec declarations and resource fields
+- [x] Adapt the settlement held-publication assertion to HRC (source/CH, no cascade store)
+- [ ] Delete unregistered RC test definitions/helpers from the scalar test file
+- [ ] Migrate the `receiveOnlyCell` Lighting Lab consumer
+- [ ] Update the memory-ledger accounting test
+- [ ] Update shader/app/renderer/root codemaps and profiling markers
+- [ ] Run the complete P0b leaf manifest and no-reference audit
+
+## P1 — CH sampling and halo regression
+
+- [x] Restore `weight_sum` normalization with the no-rejection bypass
+- [x] Use the containing probe for all-rejected taps
+- [x] Component-wise sink rule; reject only across opaque cells
+- [x] Keep the particle composite unmasked and explicit
+- [ ] Fix filter kernel/border semantics and validate unfiltered octants
+- [ ] Add dedicated CH-boundary/halo probes (normalization, 1-cell strip, sink wall vs particle)
+- [ ] Test the alternating-sector `sin4` low-pass and DC conservation
+
+## P2 — explicit medium, stop and scatter
+
+- [x] Add the per-cell role publication (role buffer + resolve write)
+- [ ] Add the ordered medium truth table
+- [x] Migrate presentation readers to the role grid (terrain exclusion, base retirement, background coverage)
+- [ ] Add the per-cell `HrcMediumRecord` (sigma/emission/scatter)
+- [ ] Implement `hrcMedium` from immutable inputs
+- [ ] Add exact-zero termination and the optical-depth clamp
+- [ ] Implement `openFraction` delta-transmission single scatter
+- [ ] Add per-entry binding manifests and RW/SRV split
+- [ ] Migrate all ownership readers and availability gates
+- [ ] Add the medium/scatter/stop/lifecycle probes and frozen A/B
+
+## P3 — density retune
+
+- [ ] Define cohorts, relative uplift and jointly attainable bands
+- [ ] Extend the migration script with tiers/jitter policy/idempotence
+- [ ] Retune all eligible materials; exclude sinks/liquids/gases/glass
+- [ ] Add the per-row opacity/spread assertions and content tests
+
+## P4 — CH anisotropy
+
+- [ ] Scope the diffuse-only normal/AC gain and mean-preserving bound
+- [ ] Assert exact DC for +Z and uniform fields
+- [ ] Measure angular/region mean drift and specular/NoV bit identity
+
+## P5 — full HRC overlays
+
+- [ ] Add transport, sigma, ownership, occupancy, source, scatter and CH AC modes
+- [ ] De-cascade the inspection path for RC-free HRC
+- [ ] Bind the enum values together with the shader/UI branches
+- [ ] Smoke every mode for non-blank, mode-distinct output
+
+## P6 — per-probe RGB radiance circles
+
+- [ ] Implement the CH DC source and `x/(1+x)` tonemap
+- [ ] Draw three circles per probe with radius/zero-channel/tie rules
+- [ ] Add the 2x2 probe mapping, 3x3 neighborhood, sink muting, bounds and fades
+- [ ] Validate unequal/equal/zero channels and two zoom levels
+
+## Test infrastructure
+
+- [x] Fix the RawChannel full-ring producer/consumer deadlock (Sol, GDB-verified; 5,000 MPSC iterations)
+- [ ] Apply the oracle test-cost cleanup plan and split `gpu_device` from `gpu_validation`
+- [ ] Make the long-test watchdog fail fast on repeated stalls without completion
+- [ ] Re-run the full regular/GPU matrices after the test scheduling changes
+
+## Verification and handoff
+
+- [ ] Full routine matrix on the final tree
+- [ ] Full GPU-validation matrix on the final tree
+- [ ] Format/check/semantic-style and Slang/SPIR-V batch
+- [ ] Post-P2 frozen capture and particle-field timing comparison
+- [ ] Windows/D3D12 validation recorded as passed or explicitly unrun
