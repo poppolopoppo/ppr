@@ -296,3 +296,19 @@ app-target asset synchronization belong to the validation owner after other
 tests finish. No regeneration, build/staging or native run is performed by the
 source-promotion author. Later deployment/host/zoom/mip behavior and complete
 scene aesthetics/performance retain their own validation scope.
+
+## Stylized texture replacement
+
+The terrain albedo and normal PNGs in this pack were replaced by the output of
+the diffusion tileset pipeline described in the temporary `worldgen/stylized`
+PROVENANCE (SDXL-Turbo anchors, seam blending, de-lighting, per-material
+variation and a naturalizing augmentation pass), together with that pack's PBR
+sidecar maps (`_ao`, `_cavity`, `_fog`, `_height`, `_roughness`,
+`_transmittance`, `_wetness`, `_material_id`, `_emissive`, `_opacity`). The
+albedo and normal descriptors keep this pack's existing names and settings, so
+the registered runtime assets are unchanged in identity.
+
+The sidecar descriptor TOMLs are copied but not yet registered in `pack.toml`;
+the manifest remains under its size cap until a renderer change consumes them.
+`worldgen/stylized` is a temporary staging tree and is removed once this copy is
+committed.
