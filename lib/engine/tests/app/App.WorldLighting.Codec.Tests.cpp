@@ -1708,7 +1708,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
         const auto encoder = makeEncoder(fixture);
         const PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
-        const WorldLightingFrame pilot{.m_transport = EWorldLightingTransport::scalar_hrc_pilot};
+        const WorldLightingFrame pilot{};
 
         // The owner-authorized shared RHI binding allowance admits the pilot;
         // missing projection inputs are rejected before any publication.

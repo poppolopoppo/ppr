@@ -63,9 +63,7 @@ target_sources(engine.tests.app
         App.WorldLighting.Backend.Tests.cpp
         App.WorldLighting.Codec.Tests.cpp
         App.WorldLighting.Projection.Tests.cpp
-        App.WorldLighting.Trace.Tests.cpp
-        App.WorldLighting.Cascade.Tests.cpp
-        App.WorldLighting.Fine.Tests.cpp
+        App.WorldLighting.Scalar.Tests.cpp
         App.WorldLighting.Material.Tests.cpp
         App.WorldLighting.Settlement.Tests.cpp
 
@@ -682,40 +680,13 @@ set_tests_properties(engine.tests.app.world_lighting_projection_gpu_validation P
 )
 
 # Full-domain visibility, R8 jump construction and the common segment tracer.
-# Every leaf drives the real pass (projection + two construction dispatches) and
-# the real trace helper through device readbacks, so both entries claim the gpu
-# lock. The validation twin re-runs the identical group under the RHI debug
+# HRC scalar transport: full-size publication, bridge and timing probe. The
+# leaves drive the real scalar dispatches and read back the published field, so
+# both entries claim the gpu lock. The validation twin re-runs under the debug
 # layers.
 ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_trace
-    FILTER "app/world_lighting_trace/"
-    LOOPS
-    RESOURCE_LOCK gpu
-    TIMEOUT 300
-    LABELS unit engine app
-)
-
-ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_trace_gpu_validation
-    FILTER "app/world_lighting_trace/"
-    LOOPS
-    RESOURCE_LOCK gpu
-    TIMEOUT 480
-    LABELS unit engine app gpu_validation
-)
-
-set_tests_properties(engine.tests.app.world_lighting_trace_gpu_validation PROPERTIES
-    ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
-)
-
-# Cached-source preparation and the continuously scheduled L5-L1 transport. The
-# leaves drive the real source/terminal/cascade dispatches and read back the
-# persistent 40 MiB interval store and the 4 MiB source cache, so both entries
-# claim the gpu lock. The validation twin re-runs the identical group under the
-# RHI debug layers.
-ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_cascade
-    FILTER "app/world_lighting_cascade/"
+    NAME world_lighting_scalar
+    FILTER "app/world_lighting_scalar/"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 420
@@ -723,40 +694,15 @@ ppr_add_test_entry(TARGET engine.tests.app
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_cascade_gpu_validation
-    FILTER "app/world_lighting_cascade/"
+    NAME world_lighting_scalar_gpu_validation
+    FILTER "app/world_lighting_scalar/"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600
     LABELS unit engine app gpu_validation
 )
 
-set_tests_properties(engine.tests.app.world_lighting_cascade_gpu_validation PROPERTIES
-    ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
-)
-
-# Fine CH reconstruction, in-place EMA and injected active-time behavior. The
-# leaves drive the real fine dispatch and test-only probes over the actual CH
-# fit/schedule helpers, so both entries claim the gpu lock.
-ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_fine
-    FILTER "app/world_lighting_fine/"
-    LOOPS
-    RESOURCE_LOCK gpu
-    TIMEOUT 420
-    LABELS unit engine app
-)
-
-ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_fine_gpu_validation
-    FILTER "app/world_lighting_fine/"
-    LOOPS
-    RESOURCE_LOCK gpu
-    TIMEOUT 600
-    LABELS unit engine app gpu_validation
-)
-
-set_tests_properties(engine.tests.app.world_lighting_fine_gpu_validation PROPERTIES
+set_tests_properties(engine.tests.app.world_lighting_scalar_gpu_validation PROPERTIES
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
 
@@ -833,9 +779,37 @@ endif()
 # real GPU shader/device execution, so it claims the gpu lock.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_codec
-    FILTER "app/world_lighting_codec/"
+    FILTER "app/world_lighting_codec/,app/world_lighting_hrc_tagged_gate/"
+    LOOPS
+    RESOURCE_LOCK gpu
+    TIMEOUT 420
+    LABELS unit engine app
+)
+
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME world_lighting_codec_gpu_validation
+    FILTER "app/world_lighting_codec/,app/world_lighting_hrc_tagged_gate/"
+    LOOPS
+    RESOURCE_LOCK gpu
+    TIMEOUT 600
+    LABELS unit engine app gpu_validation
+)
+
+set_tests_properties(engine.tests.app.world_lighting_codec_gpu_validation PROPERTIES
+    ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
+)
+
+# The raw-half-T weak slab and direct-opacity paths are rejected codecs: their
+# rounding cannot meet the production tolerance. Keep them as expected-failure
+# controls, not as the acceptance gate. The production tagged codec above is
+# the must-pass signal-preservation gate.
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME world_lighting_hrc_negative_gates
+    FILTER "app/world_lighting_hrc_gate/,app/world_lighting_hrc_opacity_gate/"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
     LABELS unit engine app
 )
+
+set_tests_properties(engine.tests.app.world_lighting_hrc_negative_gates PROPERTIES WILL_FAIL TRUE)

@@ -173,79 +173,6 @@ namespace pP {
             return {};
         }
 
-        std::error_code transportJumpTexture(
-            rhi::IDevice &device, rhi::ComPtr<rhi::ITexture> &result, const char *const label) {
-            const u32 edge = WorldLightingPass::kWorldEdge;
-            std::vector<u8> poison(static_cast<std::size_t>(edge) * edge, 0xffu);
-            const rhi::SubresourceData initial{poison.data(), static_cast<u64>(edge), static_cast<u64>(edge) * edge};
-
-            rhi::TextureDesc desc{};
-            desc.type = rhi::TextureType::Texture2D;
-            desc.size = {edge, edge, 1u};
-            desc.arrayLength = 1u;
-            desc.mipCount = 1u;
-            desc.format = rhi::Format::R8Uint;
-            desc.usage = static_cast<rhi::TextureUsage>(
-                static_cast<u32>(rhi::TextureUsage::ShaderResource) |
-                static_cast<u32>(rhi::TextureUsage::UnorderedAccess) |
-                static_cast<u32>(rhi::TextureUsage::CopySource));
-            desc.defaultState = rhi::ResourceState::UnorderedAccess;
-            desc.label = label;
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, device.createTexture(desc, &initial, result.writeRef()));
-            return {};
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // acceleration resource ownership
-    // ------------------------------------------------------------------
-
-    std::error_code WorldLightingPass::ensureTransportResources_(rhi::IDevice &device) {
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, m_resources ? std::error_code{} : std::make_error_code(std::errc::not_connected));
-
-        auto &resources = *m_resources;
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, resources.m_transport_programs[0u].m_program
-                               ? std::error_code{}
-                               : std::make_error_code(std::errc::not_connected));
-
-        // Initial contents are deliberately invalid: every record is rewritten
-        // each frame, so a missed write can never masquerade as a valid empty
-        // domain. Creation happens once per world, not per frame.
-        for (u32 slot = 0u; slot < kStatusRingSize; ++slot) {
-            auto &attempt = resources.m_status[slot];
-            if (not attempt.m_visibility) {
-                const std::vector<u8> mask_poison(kVisibilityBufferBytes, 0xffu);
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting,
-                    transportStorageBuffer(
-                        device, kVisibilityBufferBytes, static_cast<u32>(sizeof(lighting::VisibilityRecord)),
-                        mask_poison.data(), attempt.m_visibility, "world-lighting visibility masks"));
-            }
-
-            if (not attempt.m_jump) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, transportJumpTexture(device, attempt.m_jump, "world-lighting jump table"));
-            }
-
-            for (u32 entry = 0u; entry < kTransportEntryCount; ++entry) {
-                if (resources.m_transport_roots[entry][slot]) {
-                    continue;
-                }
-
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, device.createRootShaderObject(
-                                       resources.m_transport_programs[entry].m_program,
-                                       resources.m_transport_roots[entry][slot].writeRef()));
-            }
-        }
-
-        if (resources.m_transport == EWorldLightingTransport::scalar_hrc_pilot) {
-            return ensureScalarResources_(device);
-        }
-
-        return ensureCascadeResources_(device);
     }
 
     // ------------------------------------------------------------------
@@ -406,23 +333,6 @@ namespace pP {
     // ------------------------------------------------------------------
     // scalar pilot resources and sweep
     // ------------------------------------------------------------------
-
-    std::error_code WorldLightingPass::preflightScalarPilot_(rhi::IDevice &device) const {
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, device.getDeviceType() == rhi::DeviceType::Vulkan
-                               ? std::error_code{}
-                               : std::make_error_code(std::errc::operation_not_supported));
-
-        // The RHI exposes descriptor counts but not the backing bytes of its
-        // retained descriptor and bindless pools. The owner explicitly
-        // authorized a bounded pilot allowance for that shared RHI overhead;
-        // it is charged to the total-pass ledger and is not a production
-        // accounting result. The ledger test asserts the resulting bound.
-        PPR_LOG(
-            WorldLighting, info, "scalar HRC pilot admitted under the owner-authorized shared RHI binding allowance",
-            {{"allowance_bytes", WorldLightingPass::kHrcSharedBindingAllowanceBytes}});
-        return {};
-    }
 
     std::error_code WorldLightingPass::ensureScalarResources_(rhi::IDevice &device) {
         auto &resources = *m_resources;

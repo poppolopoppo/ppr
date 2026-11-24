@@ -112,11 +112,7 @@ namespace pP::tests {
 
     const UnitTest &world_lighting_projectionTests() noexcept;
 
-    const UnitTest &world_lighting_traceTests() noexcept;
-
-    const UnitTest &world_lighting_cascadeTests() noexcept;
-
-    const UnitTest &world_lighting_fineTests() noexcept;
+    const UnitTest &world_lighting_scalarTests() noexcept;
 
     const UnitTest &world_lighting_materialTests() noexcept;
 
@@ -184,9 +180,7 @@ namespace pP::tests {
             world_lighting_hrc_opacity_gateTests(),
             world_lighting_hrc_tagged_gateTests(),
             world_lighting_projectionTests(),
-            world_lighting_traceTests(),
-            world_lighting_cascadeTests(),
-            world_lighting_fineTests(),
+            world_lighting_scalarTests(),
             world_lighting_materialTests(),
             world_lighting_settlementTests(),
         });

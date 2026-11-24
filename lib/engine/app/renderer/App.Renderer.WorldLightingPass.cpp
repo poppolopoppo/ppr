@@ -64,41 +64,27 @@ namespace pP {
         constexpr std::array<const char *, WorldLightingPass::kNumericDispatchCount> kProjectionEntries{
             "clearWinners", "reduceKeys", "reduceRows", "resolveCells"};
 
-        constexpr std::array<const char *, kNumericStatusRecords> kNumericStageNames{
-            "clear_winners", "reduce_keys", "reduce_rows", "resolve_cells", "prepare_source", "update_terminal",
-            "update_cascade", "reconstruct_fine"};
-
         constexpr std::array<const char *, kNumericStatusRecords> kScalarNumericStageNames{
             "clear_winners", "reduce_keys", "reduce_rows", "resolve_cells", "hrc_source", "hrc_trace_up",
             "hrc_sky_down", "hrc_draw_filter"};
-
-        constexpr std::array<const char *, WorldLightingPass::kTransportEntryCount> kTransportEntries{
-            "buildVisibility", "buildJump"};
-
-        // Entry slots are fixed: the source module owns record 0, the cascade
-        // module owns records 1 and 2, and the fine module owns record 7.
-        constexpr std::array<const char *, 1u> kSourceEntries{"prepareSource"};
-        constexpr std::array<const char *, 2u> kCascadeEntries{"updateTerminal", "updateCascade"};
-        constexpr std::array<const char *, 1u> kFineEntries{"reconstructFine"};
 
         constexpr std::array<const char *, 2u> kInspectionEntries{"vertexInspect", "fragmentInspect"};
 
         // Mirrored field-for-field by assets/shaders/world_lighting_inspect.slang.
         struct alignas(16) InspectionStageFrame {
             float4x4 m_inverse_view_projection{identity_v};
-            float4 m_viewport{};
             u32 m_diagnostic{};
-            u32 m_cascade_level{1u};
             u32 m_encode_srgb{};
             float m_cells_per_metre{1.0f};
+            u32 m_reserved{};
         };
 
-        static_assert(sizeof(InspectionStageFrame) == 96u);
+        static_assert(sizeof(InspectionStageFrame) == 80u);
         static_assert(alignof(InspectionStageFrame) == 16u);
-        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_cells_per_metre) == 92u);
+        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_cells_per_metre) == 72u);
         static_assert(PPR_OFFSETOF(InspectionStageFrame, m_inverse_view_projection) == 0u);
-        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_viewport) == 64u);
-        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_diagnostic) == 80u);
+        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_diagnostic) == 64u);
+        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_encode_srgb) == 68u);
 
         std::error_code validateProjectionInputs(const lighting::WorldLightingInputs &inputs) {
             // Only the resources these dispatches bind are required. The source
@@ -180,15 +166,10 @@ namespace pP {
     // ------------------------------------------------------------------
 
     std::error_code validateLightingInspectionSettings(const LightingInspectionSettings &settings) noexcept {
-        if (lighting_diagnostic_domain.nameOf(settings.m_diagnostic).empty()) {
-            return std::make_error_code(std::errc::invalid_argument);
-        }
-
-        if (settings.m_cascade < WorldLightingPass::kInspectionCascadeMin or
-            settings.m_cascade > WorldLightingPass::kInspectionCascadeMax) {
-            return std::make_error_code(std::errc::invalid_argument);
-        }
-
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, lighting_diagnostic_domain.nameOf(settings.m_diagnostic).empty()
+                               ? std::make_error_code(std::errc::invalid_argument)
+                               : std::error_code{});
         return {};
     }
 
@@ -246,92 +227,9 @@ namespace pP {
             m_resources->m_programs[entry] = std::move(programs[entry]);
         }
 
-        // Full-domain acceleration entries build both visibility levels and the
-        // per-cell jump table from the resolved cells and authored palette.
-        shader::SharedModule transport_module{};
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, shaders.loadModuleFromFile(
-                               root / "shaders" / "world_lighting_visibility.slang", "world_lighting_visibility",
-                               transport_module.writeRef()));
-
-        std::array<ProjectionProgram, kTransportEntryCount> transport_programs{};
-        for (u32 entry = 0u; entry < kTransportEntryCount; ++entry) {
-            shader::ComPtr<slang::IEntryPoint> point{};
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, transport_module->findEntryPointByName(kTransportEntries[entry], point.writeRef()));
-
-            slang::IComponentType *entry_points[]{point.get()};
-            rhi::ShaderProgramDesc description{};
-            description.linkingStyle = rhi::LinkingStyle::SingleProgram;
-            description.slangGlobalScope = transport_module.get();
-            description.slangEntryPoints = entry_points;
-            description.slangEntryPointCount = 1u;
-            shader::Diagnose diagnostics;
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting,
-                device.createShaderProgram(
-                    description, transport_programs[entry].m_program.writeRef(), diagnostics.writeRef()));
-
-            rhi::ComputePipelineDesc pipeline{};
-            pipeline.program = transport_programs[entry].m_program;
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, device.createComputePipeline(pipeline, transport_programs[entry].m_pipeline.writeRef()));
-        }
-
-        for (u32 entry = 0u; entry < kTransportEntryCount; ++entry) {
-            m_resources->m_transport_programs[entry] = std::move(transport_programs[entry]);
-        }
-
-        // Cached-source, cascade and fine-reconstruction entries. One 40 MiB
-        // interval store carries L1..L5; the sky, schedule, CH basis and codecs
-        // are include-only fragments.
-        const auto load_world_lighting_programs = [&](const std::filesystem::path &file, const char *const label,
-                                                      const u32 first_entry, const std::span<const char *const> entries,
-                                                      ProjectionProgram *const programs) {
-            shader::SharedModule module{};
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, shaders.loadModuleFromFile(file, label, module.writeRef()));
-
-            for (u32 offset = 0u; offset < entries.size(); ++offset) {
-                const u32 entry = first_entry + offset;
-                shader::ComPtr<slang::IEntryPoint> point{};
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, module->findEntryPointByName(entries[offset], point.writeRef()));
-
-                slang::IComponentType *entry_points[]{point.get()};
-                rhi::ShaderProgramDesc description{};
-                description.linkingStyle = rhi::LinkingStyle::SingleProgram;
-                description.slangGlobalScope = module.get();
-                description.slangEntryPoints = entry_points;
-                description.slangEntryPointCount = 1u;
-                shader::Diagnose diagnostics;
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, device.createShaderProgram(
-                                       description, programs[entry].m_program.writeRef(), diagnostics.writeRef()));
-
-                rhi::ComputePipelineDesc pipeline{};
-                pipeline.program = programs[entry].m_program;
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, device.createComputePipeline(pipeline, programs[entry].m_pipeline.writeRef()));
-            }
-
-            return std::error_code{};
-        };
-
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, load_world_lighting_programs(
-                               root / "shaders" / "world_lighting_source.slang", "world_lighting_source", 0u,
-                               kSourceEntries, m_resources->m_cascade_programs.data()));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, load_world_lighting_programs(
-                               root / "shaders" / "world_lighting_cascade.slang", "world_lighting_cascade", 1u,
-                               kCascadeEntries, m_resources->m_cascade_programs.data()));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, load_world_lighting_programs(
-                               root / "shaders" / "world_lighting_fine.slang", "world_lighting_fine", 0u, kFineEntries,
-                               m_resources->m_fine_programs.data()));
-
-        // Retained inspection: one fullscreen render program. Its pipeline is
-        // created per acquired-surface signature on first C-stage use.
+        // HRC's scalar programs are prepared by ensureScalarResources_. The
+        // removed RC transport no longer loads source, cascade, fine or
+        // visibility modules.
         shader::SharedModule inspect_module{};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, shaders.loadModuleFromFile(
@@ -376,7 +274,7 @@ namespace pP {
         m_device = &device;
         auto &resources = *m_resources;
         if (resources.m_resolved) {
-            return ensureTransportResources_(device);
+            return ensureScalarResources_(device);
         }
 
         const std::array<NumericStatusRecord, kNumericStatusRecords> initial_status{};
@@ -396,6 +294,10 @@ namespace pP {
             WorldLighting, projectionStorageBuffer(
                                device, kResolvedCellBytes, sizeof(u32), nullptr, resources.m_resolved,
                                "world-lighting resolved cells"));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, projectionStorageBuffer(
+                               device, kResolvedCellBytes, sizeof(u32), nullptr, resources.m_cell_role,
+                               "world-lighting cell roles"));
 
         const GridParticleMetadataRow empty_metadata{};
         PPR_RETURN_ERROR_ON_FAIL(
@@ -429,7 +331,7 @@ namespace pP {
                                    resources.m_inspection.m_program, resources.m_inspection_roots[slot].writeRef()));
         }
 
-        return ensureTransportResources_(device);
+        return ensureScalarResources_(device);
     }
 
     void WorldLightingPass::releaseResources_() noexcept {
@@ -512,27 +414,12 @@ namespace pP {
                                ? std::make_error_code(std::errc::operation_not_permitted)
                                : std::error_code{});
 
-        auto &transport = m_resources->m_transport;
-        const bool scalar = frame.m_transport == EWorldLightingTransport::scalar_hrc_pilot;
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, scalar or frame.m_transport == EWorldLightingTransport::radiance_cascades
-                               ? std::error_code{}
-                               : std::make_error_code(std::errc::invalid_argument));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, not transport or *transport == frame.m_transport
-                               ? std::error_code{}
-                               : std::make_error_code(std::errc::operation_not_permitted));
-        if (scalar and not transport) {
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, preflightScalarPilot_(context.m_device));
-        }
-
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, validateProjectionInputs(inputs));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, validateSourceInputs(inputs));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, frame.m_sky_hour >= -1 and frame.m_sky_hour <= 23
                                ? std::error_code{}
                                : std::make_error_code(std::errc::invalid_argument));
-        transport = frame.m_transport;
 
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, ensureResources_(context.m_device));
 
@@ -575,34 +462,10 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
         }
 
-        // The resolved cells are now ordered before the visibility read, and the
-        // visibility write is ordered before the jump read and the later trace
-        // readers inside the same encoder.
-        if (auto encoding = encodeAcceleration_(context); encoding) {
-            discardUnsubmitted();
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
-        }
-
-        if (scalar) {
-            if (auto encoding = encodeScalar_(context, frame); encoding) {
-                discardUnsubmitted();
-                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
-            }
-
-            return {};
-        }
-
-        // Source preparation, then L5 through L1 with explicit dependencies
-        // between the stages and before any tracing reader. The source cache and
-        // intervals are shared in place, never reallocated per frame.
-        if (auto encoding = encodeCascades_(context, frame); encoding) {
-            discardUnsubmitted();
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
-        }
-
-        // Fine reads the same accepted prior as the cascades and writes a
-        // separate candidate before this submission's scene readers.
-        if (auto encoding = encodeFine_(context); encoding) {
+        // The resolved cells are now ordered before the scalar readers inside
+        // the same encoder. HRC is the only transport; there is no cascade,
+        // fine or jump acceleration path to encode.
+        if (auto encoding = encodeScalar_(context, frame); encoding) {
             discardUnsubmitted();
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
         }
@@ -703,23 +566,21 @@ namespace pP {
         m_resources->m_accepted_active_elapsed = attempt.m_active_elapsed;
         m_resources->m_armed = false;
         m_resources->m_held = false;
-        if (m_resources->m_transport == EWorldLightingTransport::scalar_hrc_pilot) {
-            // A new world has no valid opposite pair yet, so seed all four
-            // planes before alternating. Otherwise advance the schedule only on
-            // an accepted attempt; rejected attempts leave it untouched.
-            if (attempt.m_world_generation != m_resources->m_hrc_accepted_world) {
-                m_resources->m_hrc_quadrant = 0u;
-                m_resources->m_hrc_quadrant_cold = 1u;
-            }
-            if (m_resources->m_hrc_quadrant_cold > 0u) {
-                --m_resources->m_hrc_quadrant_cold;
-            } else {
-                m_resources->m_hrc_quadrant = (m_resources->m_hrc_quadrant + 1u) & 3u;
-            }
-
-            m_resources->m_hrc_read ^= 1u;
-            m_resources->m_hrc_accepted_world = attempt.m_world_generation;
+        // A new world has no valid opposite pair yet, so seed all four planes
+        // before alternating. Otherwise advance the schedule only on an accepted
+        // attempt; rejected attempts leave it untouched.
+        if (attempt.m_world_generation != m_resources->m_hrc_accepted_world) {
+            m_resources->m_hrc_quadrant = 0u;
+            m_resources->m_hrc_quadrant_cold = 1u;
         }
+        if (m_resources->m_hrc_quadrant_cold > 0u) {
+            --m_resources->m_hrc_quadrant_cold;
+        } else {
+            m_resources->m_hrc_quadrant = (m_resources->m_hrc_quadrant + 1u) & 3u;
+        }
+
+        m_resources->m_hrc_read ^= 1u;
+        m_resources->m_hrc_accepted_world = attempt.m_world_generation;
         m_resources->m_fine_read ^= 1u;
 
         // Retain the overlay inputs of the accepted attempt: collection clears the
@@ -735,7 +596,6 @@ namespace pP {
         if (not m_resources or
             m_resources->m_accepted_attempts == 0u or
             m_resources->m_armed or
-            not m_resources->m_held_jump or
             not m_resources->m_held_visible_materials) {
             // Nothing accepted to serve, or an attempt is mid-flight: the caller
             // must run the normal prepare instead of fabricating a publication.
@@ -864,9 +724,7 @@ namespace pP {
             const u32 index = invalid ? status.m_invalid_index : status.m_range_index;
             const std::error_code reported = invalid ? make_error_code(std::errc::state_not_recoverable)
                                                      : make_error_code(std::errc::result_out_of_range);
-            const auto &stage_names = m_resources->m_transport == EWorldLightingTransport::scalar_hrc_pilot
-                                          ? kScalarNumericStageNames
-                                          : kNumericStageNames;
+            const auto &stage_names = kScalarNumericStageNames;
             PPR_LOG(
                 WorldLighting, error, "world-lighting numeric status failure",
                 {{"category", invalid ? "invalid_state" : "range_error"}, {"stage", stage_names[record]},
@@ -1029,6 +887,27 @@ namespace pP {
         return {};
     }
 
+    std::error_code WorldLightingPass::bindCellRoles(rhi::ShaderCursor &cursor, bool &roles_bound) const {
+        roles_bound = false;
+        const rhi::ShaderCursor roles = cursor["g_cell_role"];
+        if (not roles.isValid()) {
+            return {};
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, m_resources and m_resources->m_cell_role
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::not_connected));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting,
+            ownershipAvailable() ? std::error_code{} : std::make_error_code(std::errc::resource_unavailable_try_again));
+        rhi::IBuffer *const cell_role = m_resources->m_cell_role.get();
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, roles.setBinding(rhi::Binding(cell_role, projectionRange(cell_role))));
+        roles_bound = true;
+        return {};
+    }
+
     // ------------------------------------------------------------------
     // retained inspection overlay
     // ------------------------------------------------------------------
@@ -1038,7 +917,6 @@ namespace pP {
             not m_resources->m_resolved or
             acceptedFineCH_() == nullptr or
             not m_resources->m_source or
-            not m_resources->m_cascades or
             not m_resources->m_inspection.m_program) {
             return false;
         }
@@ -1046,14 +924,11 @@ namespace pP {
         // A held publication decodes the last accepted attempt's retained overlay
         // inputs; its status slot was already collected.
         if (m_resources->m_held) {
-            return m_resources->m_held_jump and m_resources->m_held_visible_materials;
+            return m_resources->m_held_visible_materials != nullptr;
         }
 
         const auto &attempt = m_resources->m_status[m_resources->m_attempt_slot];
-        return attempt.m_pending and
-               attempt.m_submission != kFenceValueNone and
-               attempt.m_jump and
-               attempt.m_inputs.m_visible_materials;
+        return attempt.m_pending and attempt.m_submission != kFenceValueNone and attempt.m_inputs.m_visible_materials;
     }
 
     std::error_code WorldLightingPass::ensureInspectionPipeline_(
@@ -1102,11 +977,7 @@ namespace pP {
 
         InspectionStageFrame values{};
         values.m_inverse_view_projection = camera.m_invert_view_projection;
-        const float width = static_cast<float>(context.m_target_extent.x);
-        const float height = static_cast<float>(context.m_target_extent.y);
-        values.m_viewport = float4{width, height, 1.0f / width, 1.0f / height};
         values.m_diagnostic = static_cast<u32>(settings.m_diagnostic);
-        values.m_cascade_level = settings.m_cascade;
         values.m_encode_srgb = encode_srgb ? 1u : 0u;
         values.m_cells_per_metre = cells_per_metre;
 
@@ -1125,13 +996,10 @@ namespace pP {
         // A held publication draws from the retained accepted attempt.
         rhi::IBuffer *const visuals = resources.m_held ? resources.m_held_visible_materials.get()
                                                        : attempt.m_inputs.m_visible_materials.get();
-        rhi::ITexture *const jump = resources.m_held ? resources.m_held_jump.get() : attempt.m_jump.get();
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_resolved_cells", resources.m_resolved));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_visuals", visuals));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_fine_ch", acceptedFineCH_()));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_source", resources.m_source));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cascades", resources.m_cascades));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, cursor["g_jump"].setBinding(rhi::Binding(jump)));
 
         context.m_pass.pushDebugGroup("WorldLighting.Inspect", {});
         PPR_DEFER {
@@ -1174,29 +1042,12 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, initialize(*m_shaders, m_root));
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, m_resources and
-                                   m_resources->m_resolved and
-                                   acceptedFineCH_() != nullptr and
-                                   m_resources->m_source and
-                                   m_resources->m_cascades and
-                                   m_resources->m_inspection.m_program
-                               ? std::error_code{}
-                               : std::make_error_code(std::errc::not_connected));
-
         // The overlay decodes the attempt this frame actually submitted, or the
         // last accepted attempt retained for a held publication. A
         // never-submitted or already-collected attempt has no matching world
         // state to stamp, so the caller's view is not fabricated.
-        const auto &attempt = m_resources->m_status[m_resources->m_attempt_slot];
-        const bool available = m_resources->m_held
-                                   ? (m_resources->m_held_jump and m_resources->m_held_visible_materials)
-                                   : (attempt.m_pending and
-                                         attempt.m_submission != kFenceValueNone and
-                                         attempt.m_jump and
-                                         attempt.m_inputs.m_visible_materials);
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, available ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+            WorldLighting, inspectionAvailable() ? std::error_code{} : std::make_error_code(std::errc::not_connected));
 
         const RenderPipelineSignature &signature = context.m_render_pipeline_key;
         PPR_RETURN_ERROR_ON_FAIL(
@@ -1277,11 +1128,7 @@ namespace pP {
     }
 
     rhi::IBuffer *WorldLightingPass::sourceCellsForTest() const noexcept {
-        // The scalar source is single-buffered working data, not part of the
-        // accepted scalar publication. Never offer it through the RC seam.
-        return m_resources and m_resources->m_transport != EWorldLightingTransport::scalar_hrc_pilot
-                   ? m_resources->m_source.get()
-                   : nullptr;
+        return m_resources ? m_resources->m_source.get() : nullptr;
     }
 
     rhi::IBuffer *WorldLightingPass::fineCHForTest() const noexcept {
@@ -1301,12 +1148,8 @@ namespace pP {
     }
 
 
-
-
     WorldLightingPass::ScalarSample WorldLightingPass::scalarForTest() const noexcept {
-        if (not m_resources or
-            m_resources->m_transport != EWorldLightingTransport::scalar_hrc_pilot or
-            m_resources->m_accepted_attempts == 0u) {
+        if (not m_resources or m_resources->m_accepted_attempts == 0u) {
             return {};
         }
 

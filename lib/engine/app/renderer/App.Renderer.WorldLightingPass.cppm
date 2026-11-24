@@ -20,17 +20,6 @@ export namespace pP {
     // owned world-lighting owner values
     // ------------------------------------------------------------------
 
-    // Select once per cold world; a live mode change is not admitted.
-    enum class EWorldLightingTransport : u8 {
-        radiance_cascades,
-        scalar_hrc_pilot
-    };
-
-    inline constexpr config::EnumDomain<EWorldLightingTransport, 2u> world_lighting_transport_domain{{
-        config::EnumEntry<EWorldLightingTransport>{EWorldLightingTransport::radiance_cascades, "rc"},
-        config::EnumEntry<EWorldLightingTransport>{EWorldLightingTransport::scalar_hrc_pilot, "hrc"},
-    }};
-
     // One accepted lighting attempt's input values. The projection is
     // camera-free and time-independent; the transport stage consumes the
     // selected sky hour. m_active_elapsed is the application's cumulative
@@ -43,7 +32,6 @@ export namespace pP {
     struct WorldLightingFrame {
         TimeSpan m_active_elapsed{};
         i32 m_sky_hour{-1};
-        EWorldLightingTransport m_transport{EWorldLightingTransport::radiance_cascades};
         // Native-cell physical size in metres. HRC media use it to convert
         // authored sigma-per-metre into inverse native-cell extinction.
         float m_cell_size_m{1.0f};
@@ -62,24 +50,18 @@ export namespace pP {
         probes,
         source,
         occupancy,
-        jump,
-        cascade,
     };
 
-    inline constexpr config::EnumDomain<ELightingDiagnostic, 6u> lighting_diagnostic_domain{{
+    inline constexpr config::EnumDomain<ELightingDiagnostic, 4u> lighting_diagnostic_domain{{
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::off, "off"},
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::probes, "probes"},
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::source, "source"},
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::occupancy, "occupancy"},
-        config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::jump, "jump"},
-        config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::cascade, "cascade"},
     }};
 
-    // One inspection selection. m_cascade is an inspection-only atlas level in
-    // L1..L5; it never changes the allocated/updated cascade count.
+    // One read-only inspection selection.
     struct LightingInspectionSettings {
         ELightingDiagnostic m_diagnostic{ELightingDiagnostic::off};
-        u32 m_cascade{1u};
     };
 
     [[nodiscard]] std::error_code validateLightingInspectionSettings(
@@ -178,9 +160,6 @@ export namespace pP {
 
         // Retained inspection: one fullscreen diagnostic draw in the C stage.
         // The cascade selection is an atlas level, never an active count.
-        static constexpr u32 kInspectionCascadeLevels{lighting::kCascadeLevels};
-        static constexpr u32 kInspectionCascadeMin{1u};
-        static constexpr u32 kInspectionCascadeMax{kInspectionCascadeLevels};
 
         // Fixed projection dispatch order. The status record index is the
         // numeric stage constant, not this count: the transport and fine stages
@@ -251,6 +230,9 @@ export namespace pP {
         // availability bit from the real binding outcome and can never authorize
         // a read of a fallback grid.
         [[nodiscard]] std::error_code bindTerrainOwnership(rhi::ShaderCursor &cursor, bool &ownership_bound) const;
+        // Bind the per-cell role publication where the root declares it. The
+        // caller sets its frame availability bit only on success.
+        [[nodiscard]] std::error_code bindCellRoles(rhi::ShaderCursor &cursor, bool &roles_bound) const;
 
         // True when this submission's armed projection attempt owns the scratch
         // winner grid, so terrain may retire particle-owned cells from it. A held
@@ -454,6 +436,9 @@ export namespace pP {
             // are cleared by clearWinners and reused in place per world.
             std::array<rhi::ComPtr<rhi::IBuffer>, kScratchGridCount> m_scratch{};
             rhi::ComPtr<rhi::IBuffer> m_resolved{};
+            // One role word per native cell: 0 empty, 1 terrain, 2 particle.
+            // ResolveCells overwrites every cell, so no clear is needed.
+            rhi::ComPtr<rhi::IBuffer> m_cell_role{};
             // One zero metadata row keeps the constant resolve binding valid for
             // a zero-particle world without inventing a publication.
             rhi::ComPtr<rhi::IBuffer> m_empty_metadata{};
@@ -517,7 +502,6 @@ export namespace pP {
             u32 m_fine_read{};
             u32 m_held_slot{kStatusRingSize};
             u32 m_hrc_read{};
-            std::optional<EWorldLightingTransport> m_transport{};
             bool m_armed{};
             // This submission serves the last accepted attempt instead of running
             // a new one (a held particle publication). Cleared by the next
@@ -538,9 +522,7 @@ export namespace pP {
         [[nodiscard]] rhi::IBuffer *publishedFineCH_() const noexcept;
 
         [[nodiscard]] std::error_code ensureResources_(rhi::IDevice &device);
-        [[nodiscard]] std::error_code ensureTransportResources_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureCascadeResources_(rhi::IDevice &device);
-        [[nodiscard]] std::error_code preflightScalarPilot_(rhi::IDevice &device) const;
         [[nodiscard]] std::error_code ensureScalarResources_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureInspectionPipeline_(
             const DrawContext &context, const RenderPipelineSignature &signature, bool encode_srgb);

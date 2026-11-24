@@ -73,14 +73,8 @@ atlas addressing are shared with fine reconstruction through
 `world_lighting_inspect.slang` is the retained C-stage inspection overlay
 (vertex `vertexInspect`, fragment `fragmentInspect`). It reconstructs the world
 plane from the captured inverse view-projection and decodes only published data:
-fine-CH angular mean with the two-cell probe lattice, cached source RGB,
-occupancy classification, the stored jump classes with their selected
-origin-aligned square bounds, or the selected L1..L5 interval atlas (radiance
-left, transmittance right). The jump view draws class 0 as one flat occupancy
-colour, keeps the six empty classes on their literal palette entries, and
-outlines only the bounds where the selected square changes (the cell across the
-bound is empty), so a square reads as one block while a one-cell square stays a
-fill; the outline fades where a square side covers only a few pixels.
+fine-CH angular mean with the two-cell probe lattice, cached source RGB, or
+occupancy classification. It does not require a cascade atlas or jump texture.
 Radiance uses the fixed `max(RGB,0)/(1+max(RGB,0))` inspection mapping;
 categorical colors are literal.
 It writes no state and is drawn after post-presentation and before native UI.

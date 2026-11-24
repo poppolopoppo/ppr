@@ -1775,7 +1775,6 @@ namespace pP::tests::detail::WorldLightingCascade {
         const auto submitScalar = [&](const u64 accepted, const i32 hour, const FenceCompletionValue fence) {
             pass.setAcceptedFrameForTest(accepted);
             WorldLightingFrame frame{};
-            frame.m_transport = EWorldLightingTransport::scalar_hrc_pilot;
             frame.m_sky_hour = hour;
 
             auto encoder = makeEncoder(fixture);
@@ -1795,7 +1794,7 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(pass.fineCHForTest() != nullptr);
         const auto bridge_record = readWords(fixture, pass.fineCHForTest(), u64(256u * 512u + 256u) * 32u, 32u);
         PPR_TEST_ASSERT(bridge_record[0] != 0u);
-        PPR_TEST_ASSERT(pass.sourceCellsForTest() == nullptr);
+        PPR_TEST_ASSERT(pass.sourceCellsForTest() != nullptr);
         PPR_TEST_ASSERT(pass.cascadeIntervalsForTest() == nullptr);
 
         const auto sample_a = readScalar(a.m_field, 512u, 512u);
@@ -1825,7 +1824,6 @@ namespace pP::tests::detail::WorldLightingCascade {
         // A prepared but unsubmitted B must not advance the accepted result.
         pass.setAcceptedFrameForTest(1u);
         WorldLightingFrame discarded{};
-        discarded.m_transport = EWorldLightingTransport::scalar_hrc_pilot;
         discarded.m_sky_hour = 0;
         auto discard_encoder = makeEncoder(fixture);
         PreRenderContext discard_context{fixture.device(), *discard_encoder, kFenceValueNone, {}};
@@ -1902,7 +1900,6 @@ namespace pP::tests::detail::WorldLightingCascade {
         for (u32 frame = 0u; frame < kWarmup + kSamples; ++frame) {
             pass.setAcceptedFrameForTest(frame);
             WorldLightingFrame lighting{};
-            lighting.m_transport = EWorldLightingTransport::scalar_hrc_pilot;
             lighting.m_sky_hour = -1;
 
             auto encoder = makeEncoder(fixture);
@@ -2307,25 +2304,11 @@ namespace pP::tests {
     // cached source and coarse cascade transport suite
     // ------------------------------------------------------------------
 
-    const UnitTest &world_lighting_cascadeTests() noexcept {
-        static const UnitTest group = UnitTest::Named("world_lighting_cascade") / [](UnitTest::IRun &run) {
+    const UnitTest &world_lighting_scalarTests() noexcept {
+        static const UnitTest group = UnitTest::Named("world_lighting_scalar") / [](UnitTest::IRun &run) {
             run.recurse({
-                detail::WorldLightingCascade::schedule_visits_each_probe_once_per_four_frame_block,
-                detail::WorldLightingCascade::counter_exhaustion_rejects_admission_before_encoding,
-                detail::WorldLightingCascade::source_buffer_contracts_are_validated_before_encoding,
-                detail::WorldLightingCascade::source_and_transport_numeric_status_are_reported_and_settled,
-                detail::WorldLightingCascade::cascade_storage_matches_the_approved_layout,
-                detail::WorldLightingCascade::terminal_sky_closes_every_path_with_zero_transmittance,
-                detail::WorldLightingCascade::terminal_traces_the_actual_map_exit_beyond_the_finite_end,
-                detail::WorldLightingCascade::source_reports_emission_without_cold_start_feedback,
-                detail::WorldLightingCascade::source_metal_emits_and_receive_only_stays_empty,
-                detail::WorldLightingCascade::source_hot_opaque_cell_reports_thermal_emission,
                 detail::WorldLightingCascade::scalar_pilot_full_size_accepts_and_publishes,
                 detail::WorldLightingCascade::scalar_pilot_full_size_timing_probe,
-                detail::WorldLightingCascade::intrinsic_source_is_independent_of_the_accepted_field,
-                detail::WorldLightingCascade::cascade_lower_levels_merge_four_parent_sectors_with_spatial_weights,
-                detail::WorldLightingCascade::cascade_retains_unselected_intervals_and_orders_source_before_tracing,
-                detail::WorldLightingCascade::reflected_cascade_bindings_match_the_cpu_shapes,
             });
         };
         return group;

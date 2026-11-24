@@ -241,14 +241,11 @@ settle that attempt with `notifySubmitted` or `discardUnsubmitted` first.
 `renderInspection` is the retained C-stage overlay: one fullscreen draw of
 `assets/shaders/world_lighting_inspect.slang` after post-presentation and before
 native UI. `ELightingDiagnostic` selects `off`, `probes` (fine-CH angular mean with
-the two-cell probe lattice), `source` (cached outgoing RGB), `occupancy` (empty
-black / opaque white / receive-only cyan), `jump` (class 0 occupancy in white and
-the 1/2/4/8/16/32 empty-square classes on their palette entries, outlined only
-where the selected origin-aligned square changes) or `cascade` (selected L1..L5
-atlas; left radiance, right transmittance).
+the two-cell probe lattice), `source` (cached outgoing RGB), or `occupancy`
+(empty black / opaque white / receive-only cyan). The read path does not
+require RC's jump or cascade resources.
 Radiance views use the fixed inspection curve `max(RGB,0)/(1+max(RGB,0))`; the
-overlay never changes exposure. `LightingInspectionSettings::m_cascade` is an
-inspection atlas level only, never the active cascade count. The draw decodes the
+overlay never changes exposure. The draw decodes the
 attempt's published data read-only and creates its surface-targeted pipeline
 lazily per acquired signature (old pipelines defer until their reader fence
 completes). `notifyReadSubmitted` extends only that attempt's slot through the

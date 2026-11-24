@@ -107,7 +107,6 @@ export namespace pP {
         // lighting algorithm or alter the allocated cascade count.
         LightingInspectionSettings m_inspection{};
         i32 m_sky_hour{-1};
-        EWorldLightingTransport m_transport{EWorldLightingTransport::radiance_cascades};
         float m_cell_size_m{1.0f};
         SceneVisibility m_scene{};
         bool m_msaa_upsampling{true};
@@ -250,7 +249,7 @@ export namespace pP {
         // Same actual-present proof for the selected jointly committed resident
         // state. CPU preparation frames and every non-present fate leave it empty.
         std::optional<GridParticlePresentationIdentity> m_presented_particles{};
-        // C-stage inspection proof: the diagnostic/cascade actually drawn, the
+        // C-stage inspection proof: the diagnostic actually drawn, the
         // matching submitted world identity, the captured camera revision and
         // the accepted C submission. Absent when no overlay was drawn.
         std::optional<LightingInspectionStamp> m_inspection{};
