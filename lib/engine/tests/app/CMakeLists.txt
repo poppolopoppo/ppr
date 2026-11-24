@@ -741,7 +741,7 @@ set_tests_properties(engine.tests.app.world_lighting_scalar_gpu_validation PROPE
 # programs and read back device tables, so both entries claim the gpu lock.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_material
-    FILTER "app/world_lighting_material/"
+    FILTER "app/world_lighting_material/,app/world_lighting_material_cohort/"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 420
@@ -750,7 +750,7 @@ ppr_add_test_entry(TARGET engine.tests.app
 
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_material_gpu_validation
-    FILTER "app/world_lighting_material/"
+    FILTER "app/world_lighting_material/,app/world_lighting_material_cohort_full/"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600

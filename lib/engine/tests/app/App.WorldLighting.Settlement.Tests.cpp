@@ -409,12 +409,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         return words;
     }
 
-    PPR_UNIT_TEST (accepted_scene_commits_lighting_once_and_discard_commits_nothing) {
-        Fixture fixture;
-        PPR_DEFER {
-            fixture.shutdown();
-        };
-        fixture.initialize(_);
+    void run_accepted_scene(UnitTest::IRun &_, Fixture &fixture) {
 
         GridPass grid{};
         PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
@@ -456,18 +451,22 @@ namespace pP::tests::detail::WorldLightingSettlement {
         grid.notifyWorldLightingSubmitted(2u);
         PPR_TEST_ASSERT(not grid.collectWorldLightingCompleted(2u));
         PPR_TEST_ASSERT(lighting->acceptedFrameForTest() == 2u);
+    }
+
+    PPR_UNIT_TEST (accepted_scene_commits_lighting_once_and_discard_commits_nothing) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        run_accepted_scene(_, fixture);
     };
 
     // A held particle publication must hold the lighting publication too: no new
     // projection/source/fill/ownership attempt is started, the last accepted
     // outputs stay bound for the scene and the inspection overlay, and the next
     // current publication runs normally.
-    PPR_UNIT_TEST (held_publication_keeps_the_last_accepted_lighting_attempt) {
-        Fixture fixture;
-        PPR_DEFER {
-            fixture.shutdown();
-        };
-        fixture.initialize(_);
+    void run_held_publication(UnitTest::IRun &_, Fixture &fixture) {
 
         GridPass grid{};
         PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
@@ -627,14 +626,18 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(source_after != source_before);
         PPR_TEST_ASSERT(source_after[cellIndex(kParticleCell, kParticleCell)] == 0u);
         PPR_TEST_ASSERT(source_after[cellIndex(kOtherParticleCell, kOtherParticleCell)] != 0u);
-    };
+    }
 
-    PPR_UNIT_TEST (stale_publication_epoch_is_rejected_before_encode) {
+    PPR_UNIT_TEST (held_publication_keeps_the_last_accepted_lighting_attempt) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
         };
         fixture.initialize(_);
+        run_held_publication(_, fixture);
+    };
+
+    void run_stale_epoch(UnitTest::IRun &_, Fixture &fixture) {
 
         GridPass grid{};
         PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
@@ -750,6 +753,15 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not grid.applyGpuParticleView(view));
         PPR_TEST_ASSERT(grid.particlePresentationForTest() == EParticlePresentation::current);
         PPR_TEST_ASSERT(grid.activeParticlePresentation().has_value());
+    }
+
+    PPR_UNIT_TEST (stale_publication_epoch_is_rejected_before_encode) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        run_stale_epoch(_, fixture);
     };
 
     // ------------------------------------------------------------------
@@ -997,12 +1009,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
     // forced lighting-status inspection at pass shutdown
     // ------------------------------------------------------------------
 
-    PPR_UNIT_TEST (lighting_status_failure_is_observed_at_pass_shutdown) {
-        Fixture fixture;
-        PPR_DEFER {
-            fixture.shutdown();
-        };
-        fixture.initialize(_);
+    void run_lighting_status_failure(UnitTest::IRun &_, Fixture &fixture) {
 
         GridPass grid{};
         PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
@@ -1038,6 +1045,37 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         grid_live = false;
         PPR_TEST_ASSERT(grid.shutdown() == std::errc::result_out_of_range);
+    }
+
+    PPR_UNIT_TEST (lighting_status_failure_is_observed_at_pass_shutdown) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        run_lighting_status_failure(_, fixture);
+    };
+
+    // ------------------------------------------------------------------
+    // routine world-staging group
+    // ------------------------------------------------------------------
+
+    // One device and one shader session serve four independent world-staging
+    // contracts. Each sub-case still creates and tears down its own GridPass, so
+    // its staged world, presentation state and shutdown verdict are unchanged;
+    // only the repeated device/session initialization is shared. The first pass
+    // pays the program compile, and later passes reuse the cached module.
+    PPR_UNIT_TEST (world_staging_publish_hold_and_reject_contracts) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        run_accepted_scene(_, fixture);
+        run_held_publication(_, fixture);
+        run_stale_epoch(_, fixture);
+        run_lighting_status_failure(_, fixture);
     };
 
     // ------------------------------------------------------------------
@@ -2292,11 +2330,8 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::three_ordered_submissions_settle_one_value_each,
                 detail::WorldLightingSettlement::capacity_busy_later_stage_keeps_the_earlier_accepted_value,
                 detail::WorldLightingSettlement::ambiguous_submit_quarantines_and_stops_admission,
-                detail::WorldLightingSettlement::accepted_scene_commits_lighting_once_and_discard_commits_nothing,
-                detail::WorldLightingSettlement::held_publication_keeps_the_last_accepted_lighting_attempt,
-                detail::WorldLightingSettlement::stale_publication_epoch_is_rejected_before_encode,
+                detail::WorldLightingSettlement::world_staging_publish_hold_and_reject_contracts,
                 detail::WorldLightingSettlement::rejected_resolve_preserves_exposure_and_retained_picture,
-                detail::WorldLightingSettlement::lighting_status_failure_is_observed_at_pass_shutdown,
                 detail::WorldLightingSettlement::accepted_resolve_commits_history_and_exposure_exactly_once,
                 detail::WorldLightingSettlement::editor_ambiguous_resolve_quarantines_and_teardown_recovers,
             });

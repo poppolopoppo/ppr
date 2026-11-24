@@ -118,6 +118,10 @@ namespace pP::tests {
 
     const UnitTest &world_lighting_materialTests() noexcept;
 
+    const UnitTest &world_lighting_material_cohortTests() noexcept;
+
+    const UnitTest &world_lighting_material_cohort_fullTests() noexcept;
+
     const UnitTest &world_lighting_settlementTests() noexcept;
     const UnitTest &world_lighting_settlement_coreTests() noexcept;
 
@@ -185,6 +189,8 @@ namespace pP::tests {
             world_lighting_scalar_diagnosticTests(),
             world_lighting_scalar_extraTests(),
             world_lighting_materialTests(),
+            world_lighting_material_cohortTests(),
+            world_lighting_material_cohort_fullTests(),
             world_lighting_settlementTests(),
             world_lighting_settlement_coreTests(),
         });

@@ -7833,11 +7833,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // accepted frame so the next preparation takes the retained-row hold path.
     // Timing runs skip intermediate readbacks and report warm samples only.
     [[nodiscard]] std::vector<DensityFrameResult> runDensityCohort(
-        const DensityCohortSpec &spec, const u32 frames, const bool hold_after_first = false,
+        Fixture &fixture, const DensityCohortSpec &spec, const u32 frames, const bool hold_after_first = false,
         std::vector<DensityFrameTiming> *const timings = nullptr) {
         std::vector<DensityFrameResult> results;
-        Fixture fixture{};
-        fixture.initialize();
         Renderer renderer{};
         PPR_TEST_ASSERT(not renderer.initialize(*fixture.m_rhi));
         GridPass grid{};
@@ -7846,7 +7844,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(not renderer.waitOnHost());
             PPR_TEST_ASSERT(not grid.shutdown());
             PPR_TEST_ASSERT(not renderer.shutdown());
-            fixture.shutdown();
         };
 
         auto &device = fixture.device();
@@ -8610,14 +8607,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // screen-space particle density GPU probes
     // ------------------------------------------------------------------
 
-    PPR_UNIT_TEST (particle_density_empty_lane_clears_and_one_splat_integrates_to_its_area) {
+    void run_particle_density_empty_lane_clears_and_one_splat_integrates_to_its_area(
+        UnitTest::IRun &_, Fixture &fixture) {
         // Empty admitted lane: the publication still carries the liquid material,
         // so the lane is admitted, but its only row is disabled and the cull count
         // is zero. The accumulation must clear to exact zero and the composite must
         // contribute nothing, never last frame's density.
         DensityCohortSpec empty{};
         empty.m_particles.push_back(DensityParticleSpec{.m_enabled = false});
-        const auto empty_frames = runDensityCohort(empty, 1u);
+        const auto empty_frames = runDensityCohort(fixture, empty, 1u);
         PPR_TEST_ASSERT(empty_frames.size() == 1u);
         PPR_TEST_ASSERT(empty_frames[0].m_class_mask == (1u << static_cast<u32>(EGridParticleDrawClass::opaque)));
         for (const float density: empty_frames[0].m_density)
@@ -8634,7 +8632,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         constexpr double reference_area = kPi * radius_m * radius_m;
         DensityCohortSpec single{};
         single.m_particles.push_back(DensityParticleSpec{.m_x_m = 4.0, .m_y_m = 4.0, .m_radius_m = radius_m});
-        const auto single_frames = runDensityCohort(single, 1u);
+        const auto single_frames = runDensityCohort(fixture, single, 1u);
         PPR_TEST_ASSERT(single_frames.size() == 1u);
         const auto &frame = single_frames[0];
         const double pixel_world = 8.0 / 256.0;
@@ -8662,9 +8660,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "WORLD_LIGHTING_MATERIAL particle_density_gpu field integral={:.9f} predicted={:.9f} "
                 "reference={:.9f} pixel_world={:.6f}",
                 integral, predicted, reference_area, pixel_world));
+    }
+
+    PPR_UNIT_TEST (particle_density_empty_lane_clears_and_one_splat_integrates_to_its_area) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_density_empty_lane_clears_and_one_splat_integrates_to_its_area(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_density_lattice_saturates_and_holds_area_under_subpixel_translation) {
+    void run_particle_density_lattice_saturates_and_holds_area_under_subpixel_translation(
+        UnitTest::IRun &_, Fixture &fixture) {
         // 4x4 rest lattice: V = 0.25 m^2, spacing sqrt(V) = 0.5 m, neutral cues.
         // Linear accumulation makes the field integral n * V regardless of overlap,
         // and the four-particle junction plus every centre lies above the contour.
@@ -8681,7 +8689,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
         }
 
-        const auto base = runDensityCohort(lattice, 1u);
+        const auto base = runDensityCohort(fixture, lattice, 1u);
         PPR_TEST_ASSERT(base.size() == 1u);
         const auto &frame = base[0];
         const double pixel_world = 8.0 / 256.0;
@@ -8712,7 +8720,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // the translated distance rather than snapping to the pixel grid.
         DensityCohortSpec shifted = lattice;
         shifted.m_camera_offset_px = 0.25;
-        const auto subpixel = runDensityCohort(shifted, 1u);
+        const auto subpixel = runDensityCohort(fixture, shifted, 1u);
         PPR_TEST_ASSERT(subpixel.size() == 1u);
         double shifted_integral = 0.0;
         for (const float density: subpixel[0].m_density)
@@ -8739,9 +8747,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "WORLD_LIGHTING_MATERIAL particle_density_lattice integral={:.9f} expected={:.9f} "
                 "shifted_integral={:.9f} centroid_move_px={:.6f}",
                 integral, expected, shifted_integral, moved));
+    }
+
+    PPR_UNIT_TEST (particle_density_lattice_saturates_and_holds_area_under_subpixel_translation) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_density_lattice_saturates_and_holds_area_under_subpixel_translation(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_density_span_and_droplet_cohorts_keep_the_reference_area) {
+    void run_particle_density_span_and_droplet_cohorts_keep_the_reference_area(UnitTest::IRun &_, Fixture &fixture) {
         // Span 64 (64 native cells across 720 px, reproduced at a 256-px raster):
         // one isolated droplet, one sparse pair whose supports do not meet, and a
         // two-cluster neck joined by one bridging particle.
@@ -8765,7 +8782,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
         span64.m_particles.push_back(DensityParticleSpec{.m_x_m = 18.0, .m_y_m = 4.0, .m_radius_m = radius_m});
 
-        const auto sparse_frames = runDensityCohort(span64, 1u);
+        const auto sparse_frames = runDensityCohort(fixture, span64, 1u);
         PPR_TEST_ASSERT(sparse_frames.size() == 1u);
         const auto &frame = sparse_frames[0];
         const auto density_at = [&](const double world_x, const double world_y) {
@@ -8811,7 +8828,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         isolated_droplet.m_world_extent_m = span64.m_world_extent_m;
         isolated_droplet.m_particles.push_back(
             DensityParticleSpec{.m_x_m = droplet_x, .m_y_m = droplet_y, .m_radius_m = radius_m});
-        const auto isolated_frames = runDensityCohort(isolated_droplet, 1u);
+        const auto isolated_frames = runDensityCohort(fixture, isolated_droplet, 1u);
         PPR_TEST_ASSERT(isolated_frames.size() == 1u);
         std::vector<SurfaceTexelMismatch> droplet_offenders;
         // The droplet's raster position is (56, 45); image y runs down, so its raster y
@@ -8857,7 +8874,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         span220.m_world_extent_m = static_cast<float>(span220_pixel * 256.0);
         const double coarse_x = span220_pixel * 128.0;
         span220.m_particles.push_back(DensityParticleSpec{.m_x_m = coarse_x, .m_y_m = coarse_x, .m_radius_m = 0.6});
-        const auto coarse_frames = runDensityCohort(span220, 1u);
+        const auto coarse_frames = runDensityCohort(fixture, span220, 1u);
         PPR_TEST_ASSERT(coarse_frames.size() == 1u);
         const auto &coarse = coarse_frames[0];
         float peak = 0.0f;
@@ -8912,9 +8929,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // measured operator is below V, so the read-back must be too.
         PPR_TEST_ASSERT(coarse_ideal < coarse_volume);
         PPR_TEST_ASSERT(coarse_integral <= coarse_volume);
+    }
+
+    PPR_UNIT_TEST (particle_density_span_and_droplet_cohorts_keep_the_reference_area) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_density_span_and_droplet_cohorts_keep_the_reference_area(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_material_border_matches_the_quadrature_oracle) {
+    void run_particle_surface_material_border_matches_the_quadrature_oracle(UnitTest::IRun &_, Fixture &fixture) {
         // Two same-class liquids touching at a categorical material border, each with
         // a NON-CONSTANT seeded albedo (rgb and alpha vary per texel). Foreign-label
         // rejection diverges per texel at that border, which is exactly where ddx/ddy
@@ -8959,7 +8985,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 DensityParticleSpec{.m_x_m = 4.0, .m_y_m = 4.5, .m_radius_m = radius_m, .m_material = material_b},
             };
             cohort.m_camera_offset_px = offset_px;
-            const auto frames = runDensityCohort(cohort, 1u);
+            const auto frames = runDensityCohort(fixture, cohort, 1u);
             PPR_TEST_ASSERT(frames.size() == 1u);
             const auto &frame = frames[0];
             const double pixel = 8.0 / 256.0;
@@ -9091,9 +9117,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
             std::format(
                 "WORLD_LIGHTING_MATERIAL particle_surface_border texels={} weighted={} offsets=3 offenders={}",
                 checked_texels, border_texels, describeAttributeOffenders(attribute_offenders)));
+    }
+
+    PPR_UNIT_TEST (particle_surface_material_border_matches_the_quadrature_oracle) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_material_border_matches_the_quadrature_oracle(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_equal_distance_competition_keeps_the_first_row) {
+    void run_particle_surface_equal_distance_competition_keeps_the_first_row(UnitTest::IRun &_, Fixture &fixture) {
         // Two DIFFERENT materials at the same position with identical radius and cue:
         // every selection distance is exactly equal, so strict Less must keep the first
         // row in stable compacted order for every texel, and the foreign label must
@@ -9107,7 +9142,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 DensityParticleSpec{.m_x_m = 4.0, .m_y_m = 4.0, .m_radius_m = radius_m, .m_material = material});
         }
 
-        const auto frames = runDensityCohort(cohort, 1u);
+        const auto frames = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(frames.size() == 1u);
         const auto &frame = frames[0];
         const DensityKernel neutral = densityKernel({1.0, 0.0}, 0.0, 0.0);
@@ -9149,17 +9184,26 @@ namespace pP::tests::detail::WorldLightingMaterial {
         cohort.m_particles[1u].m_material = material_a;
         cohort.m_materials.push_back({.m_material = material_a, .m_solid = true});
         cohort.m_materials.push_back({.m_material = material_b, .m_solid = true});
-        const auto tied_solid = runDensityCohort(cohort, 1u);
+        const auto tied_solid = runDensityCohort(fixture, cohort, 1u);
 
         cohort.m_particles.pop_back();
-        const auto sole_solid = runDensityCohort(cohort, 1u);
+        const auto sole_solid = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(tied_solid.size() == 1u and sole_solid.size() == 1u);
         PPR_TEST_ASSERT(tied_solid.front().m_label == sole_solid.front().m_label);
         PPR_TEST_ASSERT(tied_solid.front().m_density == sole_solid.front().m_density);
         PPR_TEST_ASSERT(std::ranges::contains(tied_solid.front().m_label, material_b));
+    }
+
+    PPR_UNIT_TEST (particle_surface_equal_distance_competition_keeps_the_first_row) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_equal_distance_competition_keeps_the_first_row(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_authored_emission_is_added_once) {
+    void run_particle_surface_authored_emission_is_added_once(UnitTest::IRun &_, Fixture &fixture) {
         // Two otherwise identical opaque-liquid cohorts differ only in the palette's
         // authored emission. The liquid response adds `1 - exp(-emissive*min(strength,80))`
         // ONCE per surviving sample and never multiplies it by D, so the resolved green
@@ -9177,7 +9221,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 .m_color_rgba = 0x0000'0000u,
             }};
             cohort.m_particles.push_back(DensityParticleSpec{.m_x_m = 4.0, .m_y_m = 4.0, .m_radius_m = radius_m});
-            return runDensityCohort(cohort, 1u);
+            return runDensityCohort(fixture, cohort, 1u);
         };
 
         const auto dark = run(float3{0.0f, 0.0f, 0.0f}, 0.0f);
@@ -9195,9 +9239,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
             std::format(
                 "WORLD_LIGHTING_MATERIAL particle_surface_emission delta={:.6f} expected={:.6f} D={:.6f}", measured,
                 expected, 0.613510744960683));
+    }
+
+    PPR_UNIT_TEST (particle_surface_authored_emission_is_added_once) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_authored_emission_is_added_once(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_composite_uses_four_distinct_scene_samples) {
+    void run_particle_surface_composite_uses_four_distinct_scene_samples(UnitTest::IRun &_, Fixture &fixture) {
         // The composite is sample-rate: at each of the four standard 4x sample positions
         // it reconstructs the field at THAT position and decides binary occupancy there.
         // Production has no hardware resolve at all: the scene attachment is a 4x
@@ -9220,7 +9273,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
         }
 
-        const auto frames = runDensityCohort(cohort, 1u);
+        const auto frames = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(frames.size() == 1u);
         const auto &frame = frames[0];
         // The composite reconstructs the SMOOTHED field, so the model below must
@@ -9316,9 +9369,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "WORLD_LIGHTING_MATERIAL particle_surface_sample_rate resolved={:.6f} mean4={:.6f} "
                 "centre={:.6f} gap={:.6f} covered_samples={:.0f}",
                 best_resolved, best_mean, best_centre, best_gap, covered_samples));
+    }
+
+    PPR_UNIT_TEST (particle_surface_composite_uses_four_distinct_scene_samples) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_composite_uses_four_distinct_scene_samples(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_two_materials_of_one_class_hold_one_label_per_texel) {
+    void run_particle_surface_two_materials_of_one_class_hold_one_label_per_texel(UnitTest::IRun &_, Fixture &fixture) {
         // Two OPAQUE liquids of one publication touching: material 11 at y = 4.0 and
         // material 12 at y = 4.5. The selection stores exactly one material per
         // texel and the accumulation only sums the winning label's own rows, so no
@@ -9329,7 +9391,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             DensityParticleSpec{.m_x_m = 4.0, .m_y_m = 4.0, .m_radius_m = radius_m, .m_material = 11u});
         cohort.m_particles.push_back(
             DensityParticleSpec{.m_x_m = 4.0, .m_y_m = 4.5, .m_radius_m = radius_m, .m_material = 12u});
-        const auto frames = runDensityCohort(cohort, 1u);
+        const auto frames = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(frames.size() == 1u);
         const auto &frame = frames[0];
         constexpr u32 raster = 256u;
@@ -9382,7 +9444,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         cohort.m_materials.push_back({.m_material = 11u, .m_color_rgba = 0xff0000ffu, .m_solid = true});
         cohort.m_materials.push_back({.m_material = 12u, .m_color_rgba = 0x00ff00ffu, .m_solid = true});
         cohort.m_radiance = std::array{0.7f, 0.7f, 0.7f};
-        const auto solids = runDensityCohort(cohort, 1u);
+        const auto solids = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(solids.size() == 1u);
 
         const auto &solid = solids.front();
@@ -9393,9 +9455,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(solid.m_composite[composite_a] > solid.m_composite[composite_a + 1u]);
         PPR_TEST_ASSERT(solid.m_composite[composite_b] < solid.m_composite[composite_b + 1u]);
         PPR_TEST_ASSERT(solid.m_composite[band * 4u + 3u] == 1.0f);
+    }
+
+    PPR_UNIT_TEST (particle_surface_two_materials_of_one_class_hold_one_label_per_texel) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_two_materials_of_one_class_hold_one_label_per_texel(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_two_classes_touch_at_one_owner_per_sample) {
+    void run_particle_surface_two_classes_touch_at_one_owner_per_sample(UnitTest::IRun &_, Fixture &fixture) {
         // One opaque (material 11) and one optical (material 13, authored alpha
         // 0x80/0xff = 0.501961) liquid touching. Both composites read the same
         // label, so exactly one class writes each sample: the opaque sample is fully
@@ -9408,7 +9479,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             DensityParticleSpec{.m_x_m = 4.0, .m_y_m = 4.0, .m_radius_m = radius_m, .m_material = 11u});
         cohort.m_particles.push_back(
             DensityParticleSpec{.m_x_m = 4.0, .m_y_m = 4.5, .m_radius_m = radius_m, .m_material = 13u});
-        const auto frames = runDensityCohort(cohort, 1u);
+        const auto frames = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(frames.size() == 1u);
         const auto &frame = frames[0];
         constexpr u32 raster = 256u;
@@ -9447,9 +9518,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "alpha_x={:.6f} stored_x={:.6f} D_x={:.6f}",
                 frame.m_label[opaque_centre], frame.m_label[optical_centre], frame.m_composite[opaque_centre * 4u + 3u],
                 frame.m_composite[optical_centre * 4u + 3u], stored_alpha, density));
+    }
+
+    PPR_UNIT_TEST (particle_surface_two_classes_touch_at_one_owner_per_sample) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_two_classes_touch_at_one_owner_per_sample(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_density_held_frame_repeats_the_field) {
+    void run_particle_density_held_frame_repeats_the_field(UnitTest::IRun &_, Fixture &fixture) {
         // A held publication keeps its own packed rows and stable IDs; the density
         // field is a view-dependent render product, so the same rows and camera must
         // reproduce the same field exactly (no cue advance, no accumulation history).
@@ -9463,7 +9543,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     .m_radius_m = radius_m});
         }
 
-        const auto held = runDensityCohort(cohort, 2u, true);
+        const auto held = runDensityCohort(fixture, cohort, 2u, true);
         PPR_TEST_ASSERT(held.size() == 2u);
         PPR_TEST_ASSERT(held[0].m_density.size() == held[1].m_density.size());
         for (std::size_t index = 0u; index < held[0].m_density.size(); ++index) {
@@ -9482,23 +9562,41 @@ namespace pP::tests::detail::WorldLightingMaterial {
         _.log(
             std::format(
                 "WORLD_LIGHTING_MATERIAL particle_density_hold rows=5 density_pixels={}", held[0].m_density.size()));
+    }
+
+    PPR_UNIT_TEST (particle_density_held_frame_repeats_the_field) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_density_held_frame_repeats_the_field(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_requires_the_prepared_field) {
+    void run_particle_surface_requires_the_prepared_field(UnitTest::IRun &_, Fixture &fixture) {
         DensityCohortSpec cohort{};
         cohort.m_check_missing_surface = true;
         cohort.m_particles.push_back({.m_x_m = 4.0, .m_y_m = 4.0});
 
-        const auto frames = runDensityCohort(cohort, 1u);
+        const auto frames = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(frames.size() == 1u);
 
         const auto &frame = frames.front();
         const std::size_t centre = std::size_t{frame.m_raster / 2u} * (frame.m_raster + 1u);
         PPR_TEST_ASSERT(frame.m_label[centre] == 1u);
         PPR_TEST_ASSERT(frame.m_composite[centre * 4u + 3u] == 1.0f);
+    }
+
+    PPR_UNIT_TEST (particle_surface_requires_the_prepared_field) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_requires_the_prepared_field(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_solid_contour_matches_the_sdf) {
+    void run_particle_surface_solid_contour_matches_the_sdf(UnitTest::IRun &_, Fixture &fixture) {
         // Span 64 at 720 content pixels; the field raster is half that size.
         constexpr double pitch = 64.0 / 360.0;
         constexpr u32 raster = 96u;
@@ -9511,7 +9609,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         cohort.m_materials.push_back({.m_solid = true});
         cohort.m_particles.push_back({.m_x_m = (origin + 0.5) * pitch, .m_y_m = (origin - 0.5) * pitch});
 
-        const auto frames = runDensityCohort(cohort, 1u);
+        const auto frames = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(frames.size() == 1u);
         const auto &frame = frames.front();
 
@@ -9538,22 +9636,31 @@ namespace pP::tests::detail::WorldLightingMaterial {
         float previous = 1.0f;
         for (const double offset: {-0.25, -0.125, 0.0, 0.125, 0.25}) {
             cohort.m_camera_offset_px = offset;
-            const auto shifted = runDensityCohort(cohort, 1u);
+            const auto shifted = runDensityCohort(fixture, cohort, 1u);
             PPR_TEST_ASSERT(shifted.size() == 1u);
             const float coverage = shifted.front().m_composite[texel(origin + 2u, origin) * 4u + 3u];
             PPR_TEST_ASSERT(coverage <= previous);
             previous = coverage;
         }
+    }
+
+    PPR_UNIT_TEST (particle_surface_solid_contour_matches_the_sdf) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_solid_contour_matches_the_sdf(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_solid_thermal_is_added_once) {
+    void run_particle_surface_solid_thermal_is_added_once(UnitTest::IRun &_, Fixture &fixture) {
         DensityCohortSpec cohort{};
         cohort.m_materials.push_back({.m_solid = true});
         cohort.m_particles.push_back({.m_x_m = 4.0, .m_y_m = 4.0, .m_temperature_k = 0.0});
-        const auto cold = runDensityCohort(cohort, 1u);
+        const auto cold = runDensityCohort(fixture, cohort, 1u);
 
         cohort.m_particles.front().m_temperature_k = 4096.0;
-        const auto hot = runDensityCohort(cohort, 1u);
+        const auto hot = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(cold.size() == 1u and hot.size() == 1u);
 
         const u32 raster = cold.front().m_raster;
@@ -9566,9 +9673,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
         constexpr float reference_green = 0.088840824f;
         const float delta = hot.front().m_composite[centre + 1u] - cold.front().m_composite[centre + 1u];
         PPR_TEST_ASSERT(std::abs(delta - reference_green) < 0.001f);
+    }
+
+    PPR_UNIT_TEST (particle_surface_solid_thermal_is_added_once) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_solid_thermal_is_added_once(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_solid_and_liquid_share_the_field_but_not_the_response) {
+    void run_particle_surface_solid_and_liquid_share_the_field_but_not_the_response(
+        UnitTest::IRun &_, Fixture &fixture) {
         DensityCohortSpec cohort{};
         cohort.m_materials.push_back({.m_color_rgba = 0xffffff'ffu, .m_solid = true});
         cohort.m_materials.push_back({.m_material = 2u, .m_color_rgba = 0xff0000'ffu});
@@ -9579,9 +9696,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         cohort.m_particles.push_back({.m_x_m = 6.0, .m_y_m = 4.0, .m_material = 3u});
 
         cohort.m_radiance = std::array{0.0f, 0.0f, 0.0f};
-        const auto dark = runDensityCohort(cohort, 1u);
+        const auto dark = runDensityCohort(fixture, cohort, 1u);
         cohort.m_radiance = std::array{0.7f, 0.6f, 0.5f};
-        const auto lit = runDensityCohort(cohort, 1u);
+        const auto lit = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(dark.size() == 1u and lit.size() == 1u);
 
         const auto &d = dark.front();
@@ -9608,7 +9725,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         dug.m_raster = 128u;
         dug.m_materials.push_back({.m_form_opacity = 0.35f, .m_solid = true});
         dug.m_particles.push_back({.m_x_m = 4.0, .m_y_m = 4.0});
-        const auto particle_form = runDensityCohort(dug, 1u);
+        const auto particle_form = runDensityCohort(fixture, dug, 1u);
         PPR_TEST_ASSERT(particle_form.size() == 1u);
 
         const auto &form = particle_form.front();
@@ -9616,9 +9733,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(form.m_class_mask == (1u << static_cast<u32>(EGridParticleDrawClass::optical)));
         PPR_TEST_ASSERT(form.m_label[centre] == 1u);
         PPR_TEST_ASSERT(std::abs(form.m_composite[centre * 4u + 3u] - 89.0f / 255.0f) < 0.003f);
+    }
+
+    PPR_UNIT_TEST (particle_surface_solid_and_liquid_share_the_field_but_not_the_response) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_solid_and_liquid_share_the_field_but_not_the_response(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_packed_boundary_coverage) {
+    void run_particle_surface_packed_boundary_coverage(UnitTest::IRun &_, Fixture &fixture) {
         constexpr double spacing = 0.70;
         const bool timing = std::getenv("PPR_TEST_PARTICLE_HOLE_TIMING") != nullptr;
         const u32 side = timing ? 40u : 16u;
@@ -9673,7 +9799,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 }
 
                 std::vector<DensityFrameTiming> timings;
-                const auto frames = runDensityCohort(cohort, timing ? 15u : 2u, true, timing ? &timings : nullptr);
+                const auto frames = runDensityCohort(
+                    fixture, cohort, timing ? 15u : 2u, true, timing ? &timings : nullptr);
                 PPR_TEST_ASSERT(frames.size() == (timing ? 1u : 2u));
                 const auto &frame = frames.back();
                 if (not timing) {
@@ -9722,6 +9849,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         PPR_TEST_ASSERT(missed_samples == 0u);
         PPR_TEST_ASSERT(excess_opacity == 0u);
+    }
+
+    PPR_UNIT_TEST (particle_surface_packed_boundary_coverage) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_packed_boundary_coverage(_, fixture);
     };
 
     // ------------------------------------------------------------------
@@ -9747,7 +9883,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
     inline constexpr double kSpan2048SamplesPerCell = 540.0 / 2048.0;
     inline constexpr u32 kSpan64Halo = 4u;
 
-    PPR_UNIT_TEST (particle_surface_filter_matches_the_documented_operator) {
+    void run_particle_surface_filter_matches_the_documented_operator(UnitTest::IRun &_, Fixture &fixture) {
         // The two smoothing entries must implement the documented operator, not an
         // approximation of it: sigma = .15 world cell, halo = ceil(3 sigma * samples
         // per cell), a tap only at the mask label, air keeping its weight and a
@@ -9775,7 +9911,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             DensityParticleSpec{.m_x_m = 22.0, .m_y_m = 15.0, .m_radius_m = radius_m, .m_material = material_a},
         };
 
-        const auto frames = runDensityCohort(cohort, 1u);
+        const auto frames = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(frames.size() == 1u);
         const auto &frame = frames[0];
         // The frame used the design's own kernel parameters for this zoom.
@@ -9857,9 +9993,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "samples_per_cell={:.5f} offenders={}",
                 labelled, extended, frame.m_halo, double(frame.m_samples_per_cell),
                 describeAttributeOffenders(offenders)));
+    }
+
+    PPR_UNIT_TEST (particle_surface_filter_matches_the_documented_operator) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_filter_matches_the_documented_operator(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair) {
+    void run_particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair(
+        UnitTest::IRun &_, Fixture &fixture) {
         // The revision's headline requirement. Two neutral same-label particles at
         // s = .90 cell have an initial contour gap of .141467 cell and must become one
         // contour after the .15-cell filter; the s = 1.00 reference pair (gap
@@ -9891,7 +10037,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 DensityParticleSpec{.m_x_m = midpoint_x - 0.5 * spacing, .m_y_m = 15.0, .m_radius_m = radius_m},
                 DensityParticleSpec{.m_x_m = midpoint_x + 0.5 * spacing, .m_y_m = 15.0, .m_radius_m = radius_m},
             };
-            const auto frames = runDensityCohort(cohort, 1u);
+            const auto frames = runDensityCohort(fixture, cohort, 1u);
             PPR_TEST_ASSERT(frames.size() == 1u);
             const auto &frame = frames[0];
             const u32 x = 128u;
@@ -9960,9 +10106,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // Both saddles carry the pair's own label, so the coverage above is the pair's
         // and not another material's.
         PPR_TEST_ASSERT(joined.m_label != 0u and detached.m_label == joined.m_label);
+    }
+
+    PPR_UNIT_TEST (particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_filter_keeps_the_isolated_droplet_growth_bounded) {
+    void run_particle_surface_filter_keeps_the_isolated_droplet_growth_bounded(UnitTest::IRun &_, Fixture &fixture) {
         // Design 7-E: the specified discrete stencil grows the neutral isolated
         // contour radius by at most 9.12 % at 1080/span64, so the accepted bound is
         // 9.5 % there. The same table already refutes a strict bound at span220 (the
@@ -10006,7 +10161,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             const double centre_y = 127.5 / samples_per_cell;
             cohort.m_particles.push_back(
                 DensityParticleSpec{.m_x_m = centre_x, .m_y_m = centre_y, .m_radius_m = radius_m});
-            const auto frames = runDensityCohort(cohort, 1u);
+            const auto frames = runDensityCohort(fixture, cohort, 1u);
             PPR_TEST_ASSERT(frames.size() == 1u);
             const auto &frame = frames[0];
             double before = 0.0;
@@ -10035,9 +10190,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "WORLD_LIGHTING_MATERIAL particle_surface_filter_droplet span64=({:.4f}->{:.4f},{:+.2f}%) "
                 "span220=({:.4f}->{:.4f},{:+.2f}%)",
                 span64[0u], span64[1u], 100.0 * span64[2u], span220[0u], span220[1u], 100.0 * span220[2u]));
+    }
+
+    PPR_UNIT_TEST (particle_surface_filter_keeps_the_isolated_droplet_growth_bounded) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_filter_keeps_the_isolated_droplet_growth_bounded(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_filter_keeps_a_sheet_and_meets_the_reference_scallop) {
+    void run_particle_surface_filter_keeps_a_sheet_and_meets_the_reference_scallop(
+        UnitTest::IRun &_, Fixture &fixture) {
         // (a) A one-particle-thick sheet - the thinnest body this field can express -
         // must not erase under +/-3 sigma. Four same-label particles in a row at the
         // rest spacing keep one continuous contour along the spine, including the
@@ -10055,7 +10220,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     .m_x_m = sheet_start + sheet_spacing * double(index), .m_y_m = 15.0, .m_radius_m = radius_m});
         }
 
-        const auto sheet_frames = runDensityCohort(sheet, 1u);
+        const auto sheet_frames = runDensityCohort(fixture, sheet, 1u);
         PPR_TEST_ASSERT(sheet_frames.size() == 1u);
         const auto &sheet_frame = sheet_frames[0];
         const auto sheet_y = static_cast<u32>(
@@ -10104,9 +10269,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "WORLD_LIGHTING_MATERIAL particle_surface_filter_scallop sheet_min={:.6f} sheet_max={:.6f} "
                 "rest={:.6f}->{:.6f} dilated={:.6f}->{:.6f}",
                 spine_minimum, spine_maximum, rest_before, rest_after, dilated_before, dilated_after));
+    }
+
+    PPR_UNIT_TEST (particle_surface_filter_keeps_a_sheet_and_meets_the_reference_scallop) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_filter_keeps_a_sheet_and_meets_the_reference_scallop(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_filter_refilters_on_a_camera_change_and_holds_bit_identical) {
+    void run_particle_surface_filter_refilters_on_a_camera_change_and_holds_bit_identical(
+        UnitTest::IRun &_, Fixture &fixture) {
         // The smoothed field is a view-dependent render product with no retained
         // history: a held publication at an unchanged camera must reproduce it bit for
         // bit, and a camera change must produce a genuinely re-filtered field.
@@ -10122,7 +10297,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     .m_radius_m = radius_m});
         }
 
-        const auto held = runDensityCohort(cohort, 2u, true);
+        const auto held = runDensityCohort(fixture, cohort, 2u, true);
         PPR_TEST_ASSERT(held.size() == 2u);
         PPR_TEST_ASSERT(held[0].m_filtered_density.size() == held[1].m_filtered_density.size());
         for (std::size_t texel = 0u; texel < held[0].m_filtered_density.size(); ++texel) {
@@ -10138,7 +10313,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // leave the second identical.
         DensityCohortSpec shifted = cohort;
         shifted.m_camera_offset_px = 0.25;
-        const auto moved = runDensityCohort(shifted, 1u);
+        const auto moved = runDensityCohort(fixture, shifted, 1u);
         PPR_TEST_ASSERT(moved.size() == 1u);
         u32 accumulation_changed = 0u;
         u32 filtered_changed = 0u;
@@ -10156,6 +10331,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "WORLD_LIGHTING_MATERIAL particle_surface_filter_hold held_identical=1 accumulation_changed={} "
                 "filtered_changed={}",
                 accumulation_changed, filtered_changed));
+    }
+
+    PPR_UNIT_TEST (particle_surface_filter_refilters_on_a_camera_change_and_holds_bit_identical) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_filter_refilters_on_a_camera_change_and_holds_bit_identical(_, fixture);
     };
 
     // ------------------------------------------------------------------
@@ -10261,7 +10445,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return std::format("labelled_texels={} listed={}{}", total, listed, record);
     }
 
-    PPR_UNIT_TEST (particle_surface_marker_keeps_an_isolated_particle_at_every_span) {
+    void run_particle_surface_marker_keeps_an_isolated_particle_at_every_span(UnitTest::IRun &_, Fixture &fixture) {
         // Revision 8-B: an unoccluded particle in the viewport interior keeps a
         // content-pixel dot - a 2-content-pixel opaque core, a 3-content-pixel
         // half-coverage diameter and a 4-content-pixel outer diameter - at every zoom,
@@ -10316,7 +10500,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     .m_x_m = 128.5 / samples_per_cell,
                     .m_y_m = (double(raster) - 127.5) / samples_per_cell,
                     .m_radius_m = radius_m});
-            return runDensityCohort(cohort, 1u);
+            return runDensityCohort(fixture, cohort, 1u);
         };
 
         // The particle's own raster pixel, in image coordinates.
@@ -10586,9 +10770,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // 1.9-sample body cannot cover, it does not replace the field.
         PPR_TEST_ASSERT(span220[5u] > 0.0);
         PPR_TEST_ASSERT(span64[5u] > 0.0);
+    }
+
+    PPR_UNIT_TEST (particle_surface_marker_keeps_an_isolated_particle_at_every_span) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_marker_keeps_an_isolated_particle_at_every_span(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_marker_energy_fades_only_a_subpixel_particle) {
+    void run_particle_surface_marker_energy_fades_only_a_subpixel_particle(UnitTest::IRun &_, Fixture &fixture) {
         // Presence is not radiance. The marker guarantees a MARK, not a full-radiance
         // pixel: the winner record's fourth channel carries
         // E = saturate(pi r^2 in content pixels / kMarkerEnergyAreaContentPx2) and the
@@ -10645,7 +10838,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     .m_x_m = 128.5 / samples_per_cell,
                     .m_y_m = (double(raster) - 127.5) / samples_per_cell,
                     .m_radius_m = radius_m});
-            return runDensityCohort(cohort, 1u);
+            return runDensityCohort(fixture, cohort, 1u);
         };
 
         // --- far: the marker is the sole source, so the dot fades -----------
@@ -10721,9 +10914,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
             // The near dot is still the full-coverage pixel it was.
             PPR_TEST_ASSERT(double(frame.m_composite[centre * 4u + 3u]) >= 1.0 - 1.0e-3);
         }
+    }
+
+    PPR_UNIT_TEST (particle_surface_marker_energy_fades_only_a_subpixel_particle) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_marker_energy_fades_only_a_subpixel_particle(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_marker_is_a_union_and_never_a_second_draw) {
+    void run_particle_surface_marker_is_a_union_and_never_a_second_draw(UnitTest::IRun &_, Fixture &fixture) {
         // "No double draw" in the union's own terms: two coincident liquid particles
         // must produce ONE winner record and ONE coverage, because the marker is a
         // winner selection and a max, never an additive layer.
@@ -10750,7 +10952,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                         .m_radius_m = radius_m});
             }
 
-            return runDensityCohort(cohort, 1u);
+            return runDensityCohort(fixture, cohort, 1u);
         };
 
         const auto single = run(1u);
@@ -10781,9 +10983,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "different={}",
                 double(single[0].m_composite[centre * 4u + 3u]), double(doubled[0].m_composite[centre * 4u + 3u]),
                 different));
+    }
+
+    PPR_UNIT_TEST (particle_surface_marker_is_a_union_and_never_a_second_draw) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_marker_is_a_union_and_never_a_second_draw(_, fixture);
     };
 
-    PPR_UNIT_TEST (particle_surface_marker_is_stable_under_subpixel_translation) {
+    void run_particle_surface_marker_is_stable_under_subpixel_translation(UnitTest::IRun &_, Fixture &fixture) {
         // A subpixel camera move must translate the dot, not make it appear and
         // disappear: the resolved coverage is the four-sample AA of the same
         // 1-raster-sample (2-content-pixel) disc, so its integrated area is stable
@@ -10808,7 +11019,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     .m_x_m = 128.5 / kSpan2048SamplesPerCell,
                     .m_y_m = (double(raster) - 127.5) / kSpan2048SamplesPerCell,
                     .m_radius_m = radius_m});
-            return runDensityCohort(cohort, frames, frames > 1u);
+            return runDensityCohort(fixture, cohort, frames, frames > 1u);
         };
 
         // The dot's own measurements: integrated alpha, peak alpha, the count of
@@ -10952,6 +11163,56 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 "WORLD_LIGHTING_MATERIAL particle_surface_marker_subpixel areas=({:.4f},{:.4f},{:.4f}) "
                 "peak={:.4f} half_covered={} centroid_x={:.4f} moved_texels={}",
                 areas[0u], areas[1u], areas[2u], base_measure[1u], base_measure[2u], base_measure[3u], moved_texels));
+    }
+
+    PPR_UNIT_TEST (particle_surface_marker_is_stable_under_subpixel_translation) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+        run_particle_surface_marker_is_stable_under_subpixel_translation(_, fixture);
+    };
+    // ------------------------------------------------------------------
+    // routine particle-cohort family
+    // ------------------------------------------------------------------
+
+    // One device and one shader session serve every cohort probe. Each cohort
+    // still constructs and tears down its own Renderer and GridPass, so its
+    // staged world, retained rows and hold state are unchanged; only the
+    // repeated device/session initialization is shared. The first pass pays the
+    // program compile, and later passes reuse the cached module.
+    PPR_UNIT_TEST (particle_cohort_family) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+
+        run_particle_density_span_and_droplet_cohorts_keep_the_reference_area(_, fixture);
+        run_particle_surface_equal_distance_competition_keeps_the_first_row(_, fixture);
+        run_particle_surface_solid_and_liquid_share_the_field_but_not_the_response(_, fixture);
+        run_particle_density_empty_lane_clears_and_one_splat_integrates_to_its_area(_, fixture);
+        run_particle_density_lattice_saturates_and_holds_area_under_subpixel_translation(_, fixture);
+        run_particle_surface_two_materials_of_one_class_hold_one_label_per_texel(_, fixture);
+        run_particle_surface_solid_contour_matches_the_sdf(_, fixture);
+        run_particle_surface_solid_thermal_is_added_once(_, fixture);
+        run_particle_surface_filter_refilters_on_a_camera_change_and_holds_bit_identical(_, fixture);
+        run_particle_surface_material_border_matches_the_quadrature_oracle(_, fixture);
+        run_particle_surface_authored_emission_is_added_once(_, fixture);
+        run_particle_surface_composite_uses_four_distinct_scene_samples(_, fixture);
+        run_particle_surface_two_classes_touch_at_one_owner_per_sample(_, fixture);
+        run_particle_density_held_frame_repeats_the_field(_, fixture);
+        run_particle_surface_requires_the_prepared_field(_, fixture);
+        run_particle_surface_packed_boundary_coverage(_, fixture);
+        run_particle_surface_filter_matches_the_documented_operator(_, fixture);
+        run_particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair(_, fixture);
+        run_particle_surface_filter_keeps_the_isolated_droplet_growth_bounded(_, fixture);
+        run_particle_surface_filter_keeps_a_sheet_and_meets_the_reference_scallop(_, fixture);
+        run_particle_surface_marker_keeps_an_isolated_particle_at_every_span(_, fixture);
+        run_particle_surface_marker_energy_fades_only_a_subpixel_particle(_, fixture);
+        run_particle_surface_marker_is_a_union_and_never_a_second_draw(_, fixture);
+        run_particle_surface_marker_is_stable_under_subpixel_translation(_, fixture);
     };
 }
 
@@ -10959,6 +11220,52 @@ namespace pP::tests {
     // ------------------------------------------------------------------
     // sample-rate categorical material, shared BRDF table and gas suite
     // ------------------------------------------------------------------
+
+    // Routine: the merged cohort family. Validation keeps the individual
+    // leaves so a failure still names the original probe.
+    const UnitTest &world_lighting_material_cohortTests() noexcept {
+        static const UnitTest group = UnitTest::Named("world_lighting_material_cohort") / [](UnitTest::IRun &run) {
+            run.recurse({
+                detail::WorldLightingMaterial::particle_cohort_family,
+            });
+        };
+        return group;
+    }
+
+    const UnitTest &world_lighting_material_cohort_fullTests() noexcept {
+        static const UnitTest group = UnitTest::Named("world_lighting_material_cohort_full") / [](UnitTest::IRun &run) {
+            run.recurse({
+                detail::WorldLightingMaterial::particle_density_span_and_droplet_cohorts_keep_the_reference_area,
+                detail::WorldLightingMaterial::particle_surface_equal_distance_competition_keeps_the_first_row,
+                detail::WorldLightingMaterial::particle_surface_solid_and_liquid_share_the_field_but_not_the_response,
+                detail::WorldLightingMaterial::particle_density_empty_lane_clears_and_one_splat_integrates_to_its_area,
+                detail::WorldLightingMaterial::
+                    particle_density_lattice_saturates_and_holds_area_under_subpixel_translation,
+                detail::WorldLightingMaterial::particle_surface_two_materials_of_one_class_hold_one_label_per_texel,
+                detail::WorldLightingMaterial::particle_surface_solid_contour_matches_the_sdf,
+                detail::WorldLightingMaterial::particle_surface_solid_thermal_is_added_once,
+                detail::WorldLightingMaterial::
+                    particle_surface_filter_refilters_on_a_camera_change_and_holds_bit_identical,
+                detail::WorldLightingMaterial::particle_surface_material_border_matches_the_quadrature_oracle,
+                detail::WorldLightingMaterial::particle_surface_authored_emission_is_added_once,
+                detail::WorldLightingMaterial::particle_surface_composite_uses_four_distinct_scene_samples,
+                detail::WorldLightingMaterial::particle_surface_two_classes_touch_at_one_owner_per_sample,
+                detail::WorldLightingMaterial::particle_density_held_frame_repeats_the_field,
+                detail::WorldLightingMaterial::particle_surface_requires_the_prepared_field,
+                detail::WorldLightingMaterial::particle_surface_packed_boundary_coverage,
+                detail::WorldLightingMaterial::particle_surface_filter_matches_the_documented_operator,
+                detail::WorldLightingMaterial::
+                    particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair,
+                detail::WorldLightingMaterial::particle_surface_filter_keeps_the_isolated_droplet_growth_bounded,
+                detail::WorldLightingMaterial::particle_surface_filter_keeps_a_sheet_and_meets_the_reference_scallop,
+                detail::WorldLightingMaterial::particle_surface_marker_keeps_an_isolated_particle_at_every_span,
+                detail::WorldLightingMaterial::particle_surface_marker_energy_fades_only_a_subpixel_particle,
+                detail::WorldLightingMaterial::particle_surface_marker_is_a_union_and_never_a_second_draw,
+                detail::WorldLightingMaterial::particle_surface_marker_is_stable_under_subpixel_translation,
+            });
+        };
+        return group;
+    }
 
     const UnitTest &world_lighting_materialTests() noexcept {
         static const UnitTest group = UnitTest::Named("world_lighting_material") / [](UnitTest::IRun &run) {
@@ -11019,38 +11326,11 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::particle_surface_terrain_exclusion_masks_each_quadrature_point,
                 // The one-texel contour threshold moved into the deferred-composite
                 // probe when the density field was replaced by L/Z/Q/G.
-                detail::WorldLightingMaterial::particle_density_empty_lane_clears_and_one_splat_integrates_to_its_area,
-                detail::WorldLightingMaterial::
-                    particle_density_lattice_saturates_and_holds_area_under_subpixel_translation,
-                detail::WorldLightingMaterial::particle_density_span_and_droplet_cohorts_keep_the_reference_area,
-                detail::WorldLightingMaterial::particle_surface_material_border_matches_the_quadrature_oracle,
-                detail::WorldLightingMaterial::particle_surface_equal_distance_competition_keeps_the_first_row,
-                detail::WorldLightingMaterial::particle_surface_authored_emission_is_added_once,
-                detail::WorldLightingMaterial::particle_surface_composite_uses_four_distinct_scene_samples,
-                detail::WorldLightingMaterial::particle_surface_two_materials_of_one_class_hold_one_label_per_texel,
-                detail::WorldLightingMaterial::particle_surface_two_classes_touch_at_one_owner_per_sample,
-                detail::WorldLightingMaterial::particle_density_held_frame_repeats_the_field,
-                detail::WorldLightingMaterial::particle_surface_requires_the_prepared_field,
-                detail::WorldLightingMaterial::particle_surface_solid_contour_matches_the_sdf,
-                detail::WorldLightingMaterial::particle_surface_solid_thermal_is_added_once,
-                detail::WorldLightingMaterial::particle_surface_solid_and_liquid_share_the_field_but_not_the_response,
-                detail::WorldLightingMaterial::particle_surface_packed_boundary_coverage,
                 // Revision 7 world-space smoothing: the operator, the reference gap
                 // bridge, the droplet bound, sheet survival with the amplitude
                 // targets, and the held/re-filtered lifetime.
-                detail::WorldLightingMaterial::particle_surface_filter_matches_the_documented_operator,
-                detail::WorldLightingMaterial::
-                    particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair,
-                detail::WorldLightingMaterial::particle_surface_filter_keeps_the_isolated_droplet_growth_bounded,
-                detail::WorldLightingMaterial::particle_surface_filter_keeps_a_sheet_and_meets_the_reference_scallop,
-                detail::WorldLightingMaterial::
-                    particle_surface_filter_refilters_on_a_camera_change_and_holds_bit_identical,
                 // Revision 8 minimum-presence marker: the survival guarantee at every
                 // span, the union that never double-draws, and its subpixel stability.
-                detail::WorldLightingMaterial::particle_surface_marker_keeps_an_isolated_particle_at_every_span,
-                detail::WorldLightingMaterial::particle_surface_marker_energy_fades_only_a_subpixel_particle,
-                detail::WorldLightingMaterial::particle_surface_marker_is_a_union_and_never_a_second_draw,
-                detail::WorldLightingMaterial::particle_surface_marker_is_stable_under_subpixel_translation,
                 detail::WorldLightingMaterial::particle_classes_declare_their_state_and_draw_once_per_class,
                 detail::WorldLightingMaterial::held_publication_reculls_retained_rows_against_the_current_camera,
                 detail::WorldLightingMaterial::held_recull_keeps_global_ascending_ids_across_blocks,
