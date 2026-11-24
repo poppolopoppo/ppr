@@ -119,6 +119,7 @@ namespace pP::tests {
     const UnitTest &world_lighting_materialTests() noexcept;
 
     const UnitTest &world_lighting_settlementTests() noexcept;
+    const UnitTest &world_lighting_settlement_coreTests() noexcept;
 
     // ------------------------------------------------------------------
     // application suite
@@ -185,6 +186,7 @@ namespace pP::tests {
             world_lighting_scalar_extraTests(),
             world_lighting_materialTests(),
             world_lighting_settlementTests(),
+            world_lighting_settlement_coreTests(),
         });
     };
 } // namespace pP::tests

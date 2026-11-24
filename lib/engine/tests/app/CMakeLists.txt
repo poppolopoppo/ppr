@@ -771,9 +771,13 @@ set_tests_properties(engine.tests.app.world_lighting_material_gpu_validation PRO
 # real-window leaves are allocation-heavy and the entries carry the same
 # `fast_unwind_on_malloc=0` ASan property the asset editor entries use, so a
 # 900 s ceiling keeps an honest margin over the 600 s default.
+# Routine keeps the non-editor settlement leaves and one editor smoke in the
+# core subgroup. The other ten editor leaves each boot a fresh ApplicationEditor
+# (window, device, Slang session and program set), so they run only in the
+# validation lane, which still executes the full 22-leaf group.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_settlement
-    FILTER "app/world_lighting_settlement/"
+    FILTER "app/world_lighting_settlement_core/"
     LOOPS
     RESOURCE_LOCK gpu window
     TIMEOUT 900

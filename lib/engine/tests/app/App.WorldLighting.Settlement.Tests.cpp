@@ -2283,4 +2283,24 @@ namespace pP::tests {
         };
         return group;
     }
+
+    const UnitTest &world_lighting_settlement_coreTests() noexcept {
+        static const UnitTest group = UnitTest::Named("world_lighting_settlement_core") / [](UnitTest::IRun &run) {
+            run.recurse({
+                detail::WorldLightingSettlement::render_stage_result_is_value_only_ordered_and_aggregated,
+                detail::WorldLightingSettlement::credit_bound_covers_two_logical_frames_of_three_stages,
+                detail::WorldLightingSettlement::three_ordered_submissions_settle_one_value_each,
+                detail::WorldLightingSettlement::capacity_busy_later_stage_keeps_the_earlier_accepted_value,
+                detail::WorldLightingSettlement::ambiguous_submit_quarantines_and_stops_admission,
+                detail::WorldLightingSettlement::accepted_scene_commits_lighting_once_and_discard_commits_nothing,
+                detail::WorldLightingSettlement::held_publication_keeps_the_last_accepted_lighting_attempt,
+                detail::WorldLightingSettlement::stale_publication_epoch_is_rejected_before_encode,
+                detail::WorldLightingSettlement::rejected_resolve_preserves_exposure_and_retained_picture,
+                detail::WorldLightingSettlement::lighting_status_failure_is_observed_at_pass_shutdown,
+                detail::WorldLightingSettlement::accepted_resolve_commits_history_and_exposure_exactly_once,
+                detail::WorldLightingSettlement::editor_ambiguous_resolve_quarantines_and_teardown_recovers,
+            });
+        };
+        return group;
+    }
 } // namespace pP::tests
