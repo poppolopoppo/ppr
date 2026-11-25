@@ -105,7 +105,8 @@ Measured and open gates are listed in the [Vulkan qualification record](2026-11-
 - [x] Run Linux/Vulkan phase-end gates: routine 58/58 (core passed on the matrix run), GPU validation 15/15 including codec and scalar model
 - [x] Measure Frontier steady and replacement cache/descriptor counts; physical GPU bytes remain unmeasured
 - [ ] Qualify frozen Frontier linear visuals, pan/stop and normal/height isolation
-- [ ] Meet GPU timing gates: extended Frontier terrain +11.54% (over +10%), frame inconclusive at +2%; Lab control not established
+- [x] Meet the front-on terrain GPU gate: single unshifted ARH fetch improved +11.54% to +8.72% against pre-P4
+- [ ] Resolve the +2% frame GPU gate and establish the Lab timing control
 - [ ] Run the Windows DXIL/D3D12 gates
 
 ## P5 — full HRC overlays

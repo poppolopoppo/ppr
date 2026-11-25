@@ -2006,6 +2006,129 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // terrain surface response
     // ------------------------------------------------------------------
 
+    PPR_UNIT_TEST (terrain_relief_does_not_move_the_ao_or_roughness_sample) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        Renderer renderer{};
+        GridPass grid{};
+        PPR_TEST_ASSERT(not renderer.initialize(*fixture.m_rhi));
+        PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not renderer.waitOnHost());
+            PPR_TEST_ASSERT(not grid.shutdown());
+            PPR_TEST_ASSERT(not renderer.shutdown());
+        };
+
+        // Opposite AO and roughness texels at u=.25 and .75. Both encode
+        // maximum height so an off-axis relief shift moves into the ramp.
+        constexpr std::array<u8, 8u> channels{64u, 32u, 255u, 255u, 192u, 223u, 255u, 255u};
+        image::ImageAsset surface{};
+        surface.m_width = 2u;
+        surface.m_height = 1u;
+        surface.m_mip_count = 1u;
+        surface.m_storage = mem::SharedBuffer::clone(
+            mem::SharedBufferView{reinterpret_cast<const std::byte *>(channels.data()), channels.size()});
+        surface.m_subresources.push_back(
+            image::ImageSubresource{.m_view = surface.m_storage, .m_row_pitch = 8u, .m_slice_pitch = 8u});
+
+        GridStagedFrame stage{};
+        stage.m_cell_size_m = 1.0f;
+        stage.m_world_edge = WorldLightingPass::kWorldEdge;
+        stage.m_terrain_images = {surface};
+        stage.m_has_background = true;
+        for (u32 layer = 0u; layer < stage.m_background_layers.size(); ++layer) {
+            stage.m_background_layers[layer] = GridBackgroundLayer{
+                .m_texture_index = 0u, .m_order = layer, .m_repeat_period_m = 1.0f};
+        }
+
+        for (u32 band = 0u; band < 4u; ++band) {
+            stage.m_terrain_visuals.push_back(
+                GridTerrainVisual{
+                    .m_material_id = band + 1u,
+                    .m_color_rgba = 0x808080ffu,
+                    .m_metallic = band < 2u ? 0.0f : 1.0f,
+                    .m_roughness = 0.5f,
+                    .m_surface_flags = kGridSurfaceTextureRepeat,
+                    .m_surface_texture_index = 0u,
+                    .m_height_scale_m = band % 2u == 0u ? 0.0f : 0.05f});
+        }
+
+        stage.m_tiles.push_back(
+            GridTileSubmission{.m_dirty_mask = 1u, .m_tile_range = {0, 0, 128, 128}, .m_chunk_id = 0u});
+        PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
+
+        Array<u32> resolved(static_cast<std::size_t>(WorldLightingPass::kCellCount), 1u);
+        for (u32 y = 16u; y < 24u; ++y) {
+            for (u32 x = 16u; x < 24u; ++x) {
+                resolved[y * WorldLightingPass::kWorldEdge + x] = 1u + (y - 16u) / 2u;
+            }
+        }
+
+        auto &device = fixture.device();
+        auto resolved_buffer = makeBuffer(device, resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
+        const auto packed = lighting::packCH(directionalCH(float3{1.0f, 1.0f, 1.0f}, float3{0.0f, 0.0f, 0.0f}));
+        PPR_TEST_ASSERT(packed.has_value());
+        Array<lighting::PackedCH> records(lighting::kFineCHRecordCount, *packed);
+        auto fine_ch = makeBuffer(
+            device, records.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), records.data());
+        PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(std::move(resolved_buffer), std::move(fine_ch)));
+
+        constexpr u32 edge = 16u;
+        CameraModel model{};
+        model.m_camera_mode = ECameraProjection::orthographic;
+        model.m_origin = float3{16.0f, 16.0f, -0.5f};
+        model.m_ortho_scale = 0.5f;
+        Camera camera{ECameraProjection::orthographic};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, edge, edge}});
+        const auto &snapshot = camera.getSnapshot();
+        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
+
+        rhi::TextureDesc description{};
+        description.size = {.width = edge, .height = edge, .depth = 1u};
+        description.arrayLength = 1u;
+        description.mipCount = 1u;
+        description.format = rhi::Format::RGBA16Float;
+        description.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::CopySource));
+        description.defaultState = rhi::ResourceState::RenderTarget;
+        rhi::ComPtr<rhi::ITexture> target{};
+        PPR_TEST_ASSERT(not make_error_code(device.createTexture(description, nullptr, target.writeRef())));
+
+        const auto draw = [&](const DrawContext &context) { return grid.render(context); };
+        const auto viewport = rhi::Viewport::fromSize(float(edge), float(edge));
+        const auto scissor = rhi::ScissorRect::fromSize(edge, edge);
+        DrawSubmission submission{"unshifted terrain AO and roughness", DrawCallback{draw}};
+        submission.m_viewport = viewport;
+        submission.m_scissor = scissor;
+        const auto prepare = [&](const PreRenderContext &context) {
+            return grid.prepareBackgroundInputs(context, snapshot, viewport, scissor);
+        };
+        PPR_TEST_ASSERT(not renderer.renderToTexture(*target, {submission}, {}, PreRenderCallback{prepare}));
+        grid.notifyFrameSubmitted(renderer.lastSubmittedFenceValue());
+        PPR_TEST_ASSERT(not renderer.waitOnHost());
+
+        const auto result = readTexture(device, *target);
+        const auto red = [&](const u32 x, const u32 y) {
+            u16 bits{};
+            std::memcpy(&bits, result.m_bytes.data() + y * result.m_row_pitch + x * 8u, sizeof(bits));
+            return halfToFloat(bits);
+        };
+
+        // With no albedo or normal map, changing height can only affect
+        // the output if it incorrectly moves AO or roughness. The neutral
+        // dielectric responds to AO; the metallic pair has no diffuse AO.
+        PPR_TEST_ASSERT(std::abs(red(0u, 14u) - red(1u, 14u)) > 0.05f);
+        PPR_TEST_ASSERT(std::abs(red(0u, 6u) - red(1u, 6u)) > 0.005f);
+        for (u32 x = 0u; x < edge; ++x) {
+            PPR_TEST_ASSERT(red(x, 14u) == red(x, 10u));
+            PPR_TEST_ASSERT(red(x, 6u) == red(x, 2u));
+        }
+    };
+
     [[nodiscard]] ProbeCase terrainProbeCase() {
         return {
             .m_base = float4{0.25f, 0.5f, 0.75f, 1.0f},
@@ -11859,6 +11982,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::grid_tiles_sample_rate_boundary_selects_distinct_cell_materials,
                 detail::WorldLightingMaterial::grid_frame_reflection_matches_the_cpu_contract,
                 detail::WorldLightingMaterial::terrain_texture_footprint_selects_one_finer_mip_in_a_fragment_draw,
+                detail::WorldLightingMaterial::terrain_relief_does_not_move_the_ao_or_roughness_sample,
                 detail::WorldLightingMaterial::terrain_relief_uses_signed_projected_slopes_and_radial_limits,
                 detail::WorldLightingMaterial::terrain_ao_modulates_only_diffuse,
                 detail::WorldLightingMaterial::terrain_anisotropy_preserves_dc_bounds_and_specular_bits,

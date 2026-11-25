@@ -5,10 +5,15 @@ against the P4 build at `374975b6`. This is not a full qualification sign-off.
 No shading formula, palette ABI, transport, or bounce setting was changed
 for these measurements.
 
-**Disposition: not qualified.** Frontier terrain exceeded the +10% GPU
+**Two-fetch P4 disposition: not qualified.** Frontier terrain exceeded the +10% GPU
 budget in both the short and extended series. Frontier frame time is
 inconclusive at +2%, and the Lighting Lab timing control is not
 established. The linear visual and Windows gates are still open.
+
+**Single-fetch follow-up:** the front-on terrain gate passes at **+8.72%**.
+Frame time is still inconclusive and full P4 qualification remains open.
+These measurements retain the centred virtual eye and do not cover a
+fixed-tilt redesign.
 
 ## Builds and matrix
 
@@ -173,3 +178,118 @@ alongside the per-run `window-metrics.json`.
 `timing/paired-annotated-12s/summary.json` has the same fields for the
 extended Frontier series.
 The oblique stress runs and their per-run metrics are in `timing/oblique20/`.
+
+## Single-fetch follow-up
+
+After the extended terrain result, the coordinator authorized one change:
+AO, roughness and height share the single unshifted ARH sample. Relief still
+shifts albedo and normal exactly as before. Relative lookup misregistration
+is bounded by `min(0.05 × cell size, 0.02 × texture period)` metres; this is
+not a bound on color error. The absent-map branch still skips ARH;
+particles, liquids, gradient/LOD logic, ABI, transport and bounce are
+unchanged. The follow-up timing bundle preserves the original P4 executable
+and Frontier input bundle; only `shaders/grid_tiles.slang` differs.
+
+### Follow-up Vulkan validation
+
+- New production draw test: height on/off must yield identical off-axis
+  samples on dielectric and metallic terrain with spatially varying R/G and
+  no albedo/normal maps. Failed on the old shader at the expected
+  dielectric equality; passed with the single fetch. The pure-metal
+  set is sensitive to roughness, with no diffuse AO.
+- **7/7 focused** (material/PBR and footprint, reconstruction, grid surface
+  and particles, Lighting Lab, Frontier and Hollows content). AO red at
+  0/0.5/1 remained `0.312559 / 0.437618 / 0.562677`, metal red `0.461067`;
+  roughness probes still returned 0.2/0.6. Native/half footprint remained
+  mip 3/mip 2 and native unity/default was bit-identical.
+- Relief: 24 cases, max observed error `1.8626451e−9`, head-on X
+  `−0.0025000 … +0.0025000` UV. The frozen old and new relief probe
+  entry points compiled to byte-identical SPIR-V with Slang 2026.17.1.
+- Full post-change matrix: **58/58 routine** (1225.93 s) and
+  **15/15 GPU validation** (883.35 s), including material GPU validation;
+  core passed on the routine run. C++ format fix/check and semantic gate
+  passed. Direct SPIR-V compilation: 21 grid and 12 material probe entries.
+- Follow-up evidence is under `out/diagnostics/p4-shading-rewrite/single-arh/`
+  (`red-observed.log`, `focused.log`, `routine.log`, `gpu-validation.log`,
+  `style.log`, `spirv/`, `relief-{candidate,bundle}.spv`).
+
+### Lit Frontier relief isolation
+
+The seed-42 material map identified opaque, ARH-mapped dirt at the lit
+surface. All four variants used a matched head-on pose (centre
+`(201.75, 278.50) m`, 0.003 m/pixel, 1280×720, Hable/`P=1`, fixed EV=0,
+tick 0). Only dirt's normal and height scales vary across the four copies;
+ARH R/G are held at bytes 255/128, with authored B, albedo and normal
+preserved. No black pixels were present in either predeclared ROI.
+
+| Comparison | Off-axis RMS / max RGB codes | Centre RMS / max RGB codes |
+|---|---:|---:|
+| Flat/zero → normal only | 9.523 / 52 | 7.970 / 52 |
+| Flat/zero → height only | 0.407 / 6 | 0.215 / 1 |
+| Flat/zero → both | 9.447 / 52 | 7.958 / 52 |
+| Normal only → both | 0.974 / 16 | 0.325 / 6 |
+
+The off-axis ROI was `[858,1140) × [224,454)` and the centre control
+`[538,743) × [260,461)`. Median display luma was 101.35 and 96.94 codes
+respectively. Height-only changed 35.0% of pixels off-axis and 13.2% at
+the centre. Normal-only increased ridge contrast; the combined crop
+showed no obvious doubled rim. The height-only signal is visible in the
+residuals but the exploratory local display-luma translation fit did
+not resolve a displacement. This is a successful framed SDR capture,
+not a measured landmark-displacement or complete linear visual pass.
+
+Capture paths: `single-arh/visual/surface-isolation/{flat-zero,normal-only,
+height-only,combined}/surface-isolation.png`, with `off-axis-contact.png`,
+`residuals.json` and `display-translation-fit.json` in the same capture
+root. The pre-capture declaration is `single-arh/isolation-declaration.md`;
+it retains the `1/255` near-black absolute and 2% lit-region relative
+linear tolerances and `1e−6` UV tolerance for matched stage-A positions.
+The rig saves only the final display on stop and does not retain linear
+stage-A positions, matched native-R history, or accepted phase tags.
+Pan/stop texture swim, exact landmark displacement and the four-phase
+static peak-to-peak are therefore unverified.
+
+### Follow-up GPU timing
+
+Same pre-P4 bundle, device and camera as the prior measurements. Frontier
+repeated six 12-second front-on pairs and three interleaved A/A pairs.
+One A/A and one A/B baseline trace were rejected for invalid string
+encoding during report analysis; both were recaptured, with failed
+artifacts retained. To avoid exporting the console text into the report,
+remaining runs wrote it to a separate file. App settings, GPU collection
+and query were unchanged.
+
+| Workload / GPU metric | Pre-P4 → single fetch (ms) | Two-fetch median delta | Single-fetch median delta | A/B spread | Max absolute A/A |
+|---|---:|---:|---:|---:|---:|
+| Front-on terrain | 0.3658 → 0.3975 | +11.54% | **+8.72%** | +8.14% to +9.33% | 0.98% |
+| Front-on frame | 8.0397 → 7.8760 | +0.05% | +0.22% | −4.79% to +2.58% | 8.98% |
+| 20° terrain | 0.2556 → 0.3034 | +22.78% | +18.70% | +17.58% to +19.83% | Unrun |
+| 20° frame | 7.2823 → 7.5276 | +3.47% | +3.37% | +0.22% to +6.51% | Unrun |
+
+The absolute arm times are medians of per-run medians; the percentages
+are medians of paired changes. Front-on captures had 26–55 complete
+terrain draw-label pairs and 858–1056 complete scene frames each. The
+oblique series had 2–7 complete terrain draw-label pairs per run; it is
+a stress observation, not a substitute for front-on timing.
+
+| Front-on pair order | Terrain | Frame |
+|---|---:|---:|
+| AB | +8.14% | −4.06% |
+| BA | +9.29% | +2.58% |
+| AB | +8.64% | −4.79% |
+| BA | +9.33% | +0.58% |
+| AB | +8.80% | +0.41% |
+| BA | +8.59% | +0.03% |
+| A/A controls (chronological) | +0.98%, −0.08%, −0.32% | −4.81%, +8.98%, −2.20% |
+
+The front-on terrain gate passes: all six pairs are below +10%. Relative
+to pre-P4 the improvement is 2.82 percentage points, or 2.53% less
+terrain GPU time after normalizing each series to its own pre-P4 arm.
+The front-on **frame gate is inconclusive** at +2%. Lighting Lab's
+correctness entries were rerun; its timing was not repeated in this
+Frontier-only follow-up. No further optimization was attempted.
+
+Timing artifacts: `single-arh/timing/before-after.json`;
+`single-arh/timing/paired-annotated-12s/{summary.json,frontier/}`;
+`single-arh/timing/oblique20/frontier/`. Physical VRAM and DXIL/D3D12
+remain unmeasured/unrun.

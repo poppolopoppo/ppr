@@ -1295,15 +1295,16 @@ float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolve
     float roughness = visual.m_roughness;
     if (visual.m_surface_texture_index != 0xffffffffu) {
         uint index = visual.m_surface_texture_index;
-        float3 arh = sampleTerrainArh(index, patches, repeat_texture, context, textures, sampler);
+        const float3 arh = sampleTerrainArh(index, patches, repeat_texture, context, textures, sampler);
         float2 eye = float2(g_grid_frame.m_relief_eye_world_x, g_grid_frame.m_relief_eye_world_y);
         float2 offset = terrainReliefOffsetUV(
             visual, arh.b, world, cell_size_m, view, eye, g_grid_frame.m_relief_inv_distance_m);
+        // Only albedo and normal follow relief. AO and roughness reuse the
+        // unshifted height sample rather than paying for a second ARH lookup.
         if (any(offset != 0.0)) {
             patches.uv0 += offset;
             patches.uv1 += offset;
             patches.uv2 += offset;
-            arh = sampleTerrainArh(index, patches, repeat_texture, context, textures, sampler);
         }
 
         occlusion = arh.r;
