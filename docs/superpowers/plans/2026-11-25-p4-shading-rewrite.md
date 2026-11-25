@@ -117,6 +117,14 @@ Use existing owners: material probe including production helpers (`assets/shader
 
 Six same-device, order-balanced frozen A/B pairs with A/A noise and identical settings as in parent:899-912; measure GPU `Grid.Terrain.Opaque` + translucent draws (`App.Renderer.GridPass.cpp:3955-3959,3978-3984`) under `Scene.Materials` (`lib/engine/app/App.Application.Editor.cpp:2031-2038,2049-2056`), frame GPU time, and separately warm vs initial inventory work. Do **not** use a CPU scope or the zero-scissor timestamp draw (`App.Renderer.GridPass.cpp:4044-4054`) as the shading cost. Keep the **≤10% summed terrain GPU median and ≤2% frame GPU median** targets on the default front-on workload, now **with virtual-eye relief enabled**; do not qualify it using a zero-scale control. Report mapped repeat/stochastic coverage, oblique/worst-case and per-backend spread. If A/A noise cannot resolve those deltas, report inconclusive and extend the capture, not the budget. Report peak texture/descriptor and replacement residency, shader read counts and the pack closure checks from §2. These are unmeasured gates.
 
+**Frozen workloads.** The relief budget and relief-specific visual comparisons
+use shipped Frontier (default pack, seed 42, 1024, ordinary front-on camera,
+no overlay, fixed exposure/post), with matched settings between each pair.
+Keep the maintained frozen Lighting Lab command unchanged as the mostly unmapped
+lighting and timing control; its timing must stay within A/A noise and cannot
+qualify the relief budget. The pre-P4 executable and asset archive covers both
+workloads.
+
 **Decisions — closed for P4.**
 
 1. **Keep block pixels for `P>1`.** Target reconstructed content lattice R in Hable and pixel-debug; no window-rate override, extra `1/P` multiplier, user switch or hidden lens dependence on P. The final integer replication remains intentional (§5).
