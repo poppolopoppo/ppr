@@ -648,3 +648,72 @@ For the last row evaluate `max(0, μ_s + 2^(−r_s/2)·(F_s−μ_s))` before the
 **One risk that could change the choice:** a camera-facing front surface may see a coherent incident field that **none of the nearest-side data observe**. Capture the prior accepted DC and both signed first-harmonic triplets on **all four open sides**, plus a separately lit, flat camera-facing reference at the same location in a controlled fixture. Compare its continuous front irradiance to the observed contrast *before* changing representation. That missing observation could rescue a front-face model; it cannot erase the measured same-side failure of the tested rim-only blend.
 
 Reproduce from the checkout with `OPENBLAS_NUM_THREADS=1 python3 -B docs/superpowers/evidence/2026-11-26-ch-temporal-model/buried.py`. The script accepts `--diag` for a copy of `out/diagnostics/`; it reads the original NW dumps and the `after-{near,far}/frozen.png` pairs in `hrc-sector-filter` and `hrc-native-fill`, without modifying them.
+
+### Jittering the probe publication on the opaque pillars (`ac96c207`)
+
+**Verdict: the shifted footprint gives a real spatial improvement, but accumulating it over time buys nothing for the static face.** At history weight `.75`, the predicted P1 probe-line knee falls 19%, `.006319 → .005133 Y`, and all eight faces retain contrast. Applying the same mean footprint **once per attempt** gives `.005134 Y`, no sparkle and no history lag. Changing only the four weights *inside* the original block has essentially no mean benefit. None repairs the native seed switch.
+
+[Four-phase visual comparison](../evidence/2026-11-26-ch-temporal-model/probe-jitter.png) (lossless animated PNG, 200 ms/phase for inspection; only the registered core is replaced) · [scores by phase and face](../evidence/2026-11-26-ch-temporal-model/probe-jitter.txt) · [replay script](../evidence/2026-11-26-ch-temporal-model/probe_jitter.py). This experiment varies **bridge sampling of native incident**, not screen positions, transport directions or native fill. The earlier periodic open-patch experiment is not evidence about these eight opaque faces.
+
+#### What converges
+
+Use the four offsets `(−¼,−¼),(+¼,−¼),(−¼,+¼),(+¼,+¼)` **in native cells**, in that order per accepted publication. This is the suggested half-cell sequence recentered to avoid a systematic quarter-cell displacement. Let `P_k` be the instantaneous sample at a fixed probe, `a` the **old** history weight. Before packing, `D_k=(1−a)P_k+aD_(k−1)`. A static scene converges to a **four-frame orbit**, not one field:
+
+`D_k = Σ[j=0..3] (1−a)a^j/(1−a⁴) · P_((k−j) mod 4)`.
+
+At `.75` the newest-to-oldest phase weights are `.36571,.27429,.20571,.15429`; averaging the four output phases gives exactly `ΣP_k/4`, **independent of a**. For each fixed phase its 2D spatial response is the same weighted sum of four **products** `Hx(o_x,ω_x) Hy(o_y,ω_y)`; only the equal cycle mean necessarily factors into two mean 1D responses. Requantizing display DC each attempt and nonlinear presentation slightly break the exact mean identity; the simulation includes both.
+
+Two meanings of publication jitter give different predictions. Write `ω=2πf`, `f` in cycles/native cell, with sample locations relative to the probe centre:
+
+- **Reweight within the 2×2 block**: use linear weights `½−o, ½+o` on the two centres on each axis. `H(o,ω) = cos(ω/2) + 2i·o·sin(ω/2)` (positive-exponent sampling convention). The four-phase mean is exactly the **original box**: `[½,½] ⊗ [½,½]`. A phase can sample native alternation, but its contribution cancels in the mean; residual imbalance appears as modulation, not as resolved detail.
+- **Displace the entire box**: shift *both* native tap positions on each axis by `o`, linearly interpolate native irradiance, then average. `H(o,ω)=cos(ω/2)·[(1−|o|)+|o|exp(i sign(o)ω)]`. The cycle-mean 1D response is `h(f)=cos(πf)·[¾+¼cos(2πf)]`, the centred **`[1,7,7,1]/16`** kernel; in 2D it is the outer product, `h(fx)h(fy)`. This filter includes native samples **outside** the original block. The replay clamps at this square's same-material rim; mixed/open probes remain instantaneous. The Fourier expression applies away from boundaries.
+
+| `f`, cycles/native cell | Original box gain, axis | Shifted mean, axis | Shifted mean, diagonal `(f,f)` | Shifted axis, including linear reader at original frequency |
+|---:|---:|---:|---:|---:|
+| 0 | 1 | 1 | 1 | 1 |
+| .125 (8-cell period) | .92388 | .85623 | .73313 | .69403 |
+| .25 (probe Nyquist) | .70711 | .53033 | .28125 | .21493 |
+| .375 (aliases on probe grid) | .38268 | .21936 | .04812 | .01976 |
+| .5 (alternating native cells) | 0 | 0 | 0 | 0 |
+
+Decimation by two still folds frequencies separated by `.5` cycles/cell onto one probe frequency per axis. Bilinear reconstruction multiplies each spectral image by `sinc²(2fx) sinc²(2fy)` (normalized sinc), not an inverse of that folding. The table's last column is the component at the **original** frequency, not total aliased amplitude. A literal period of one native cell is already indistinguishable from DC on native centres. The visible two-cell *knee* is a change of bilinear slope at fixed knots, not a scene sinusoid at `.5`: the box already nulls that sinusoid. Jitter can reduce differences among neighbouring knot slopes, not move those knots or retain four independent sub-probe values in one stored DC. The fully dense AC is identically zero.
+
+#### P1 static comparison, including the price in motion
+
+Native inputs: 81 actual NW cell values; the unmodified projection exactly reproduces the 16 dense readback DC texels. For the other seven, **no native dump is present**. Use the preceding section's paired P1 inverse (actual before/12-sweep images) to estimate their native fields. Predict deltas relative to the observed baseline, same registration, `1..7` core and AgX. Every history update blends in linear coefficient space and repacks RGB9E5 before the next read. A fixed four-phase orbit is checked by exact packed repeat. Sparkle is RMS deviation from each pixel's own four-phase mean in displayed **linear Y**, before final sRGB quantization, pooled over eight cores. Static alternatives have zero *model-induced* sparkle on this frozen input.
+
+| Model | Mean probe / all-interior / native-line p95 Y | Worst phase probe p95 | Contrast range, mean image | Sparkle RMS | Native median same / switch Y |
+|---|---:|---:|---:|---:|---:|
+| Observed baseline, linear terrain | .006319 / .003150 / .001115 | .006319 | 100% | 0 | .001379 / .258849 |
+| Within-block weights, `.75` | .006309 / .003146 / .001115 | .006322 | 99.65–100.11% | .001105 | unchanged |
+| Shifted box, `.25` | .005098 / .002673 / .001079 | .005338 | 95.57–98.75% | .003425 | unchanged |
+| **Shifted box, `.75`** | **.005133 / .002685 / .001078** | **.005160** | **95.69–98.77%** | **.000886** | unchanged |
+| Shifted box, `.9375` | .005232 / .002694 / .001078 | .005236 | 96.02–99.20% | .000203 | unchanged |
+| Shifted box, `.98` | .005237 / .002674 / .001076 | .005237 | 96.31–103.26% | .000056 | unchanged |
+| **Mean footprint evaluated once**, linear terrain | .005134 / .002679 / .001078 | .005134 | 95.63–98.72% | 0 | unchanged |
+| Bounded terrain cubic on original publication | .003727 / .003209 / .003199 | .003727 | 96.74–104.07% | 0 | unchanged |
+| One-sided medial 1–2 on native field, linear terrain | .003352 / .001813 / .001056 | .003352 | 84.57–101.37% | 0 | .007744 / .008929 |
+
+Shifted `.75` mean contrast in W/SW/S/SE/E/NE/N/NW order: **96.89 / 98.09 / 96.70 / 96.79 / 97.93 / 96.19 / 95.69 / 98.77%**. Even the individual-phase extremes (93.94–99.69%) pass 82–108%. The pooled knee passes `.0084` and is below the historical `.0068` reference, **as is the current P1 baseline**; it misses the stricter matched-P1 `.0036` target from the failed-fill evaluation.
+
+The NW native same-side median passes `.0014` because no native word changes. The switch median fails `.005` by **52×**; its named `.392107 → .056959` step remains `.335149 Y`. This is upstream of both jitter and EMA. At the corresponding displayed cell centres the predicted difference is **.0386 → .0346 Y** (different space and metric); there is modest softening, not evidence that viewers see a raw `.335` pixel edge. In contrast, the sparkle miss at `.75` **survives output quantization**: across pillars 85–98% of core pixels change at least one 8-bit sRGB channel code over a cycle, with per-face p95 range 2–4 codes. The slowed animation shows the affected pixels; it is not a perceptual threshold or an engine movie.
+
+#### Acceptance time, storage and choice
+
+The `.75` pole has mean age 3 accepted attempts, effective length 7 for independent noise, fresh-step residual `.75⁴=.316` after four. Deterministic phases are not seven independent transport solves. To isolate publication lag, scale the real NW native field from off to on and back, across all four starting phases. Compare the packed result to the final goal **at the matching phase**. The worst sustained t90 below is for fresh input / four equal quadrant contributions / light entirely in the last quadrant. These are controlled toggle simulations, not live lamp timings.
+
+| History weight | t90 in accepted attempts (fresh / ramp / last) | Worst residual after four, ramp / last |
+|---:|---:|---:|
+| 0 | 1 / **4** / **4** | 0 / 0 |
+| .25 | 2 / 4 / 5 | .088 / .268 |
+| .75 | 9 / **10** / **12** | .517 / .763 |
+| .9375 | 37 / 38 / 40 | .855 / .941 |
+| .98 | 117 / **119** / 120 | .951 / .981 |
+
+The previous packed angular lamp fixture gave **4 without EMA, 11 at `.75`**; these spatial-input controls bracket 11 for warm transport. `.98` clears the `.0001 Y` pooled sparkle gate, but takes about two seconds for the ramp at 60 accepted attempts/s. Packing can stall small changes at a large pole. An edit that opens/closes a wall can retain wrong-side lighting until history is invalidated; reset affected topology/support on the first usable new field. A moving light or occluder leaves a world-space trail (mean lag ~3 cells at 1 cell/accept and `.75`); a passive particle moving through a static field does not leave its silhouette in lighting history. No dig or particle capture was available. To preserve determinism, index the fixed sequence by **accepted** publication, with cold/rebase initialized from current valid input. Reject/hold must not swap history or consume a phase. Resetting on every change gives up accumulation and cannot make a stale transport quadrant current.
+
+The integration point would be **`hrcBridgeCH`**, after writing `g_hrc_feedback_ch_out` from the existing instantaneous projection, before writing the display DC/AC. Read prior *display* coefficients, not packed words as numbers; repack the output. Guard phase sampling by dense, compatible support. In the core only DC history is needed; do not let old mixed-probe AC leak into a new sink. A full Format C history is `512² × (8+20) B = 7 MiB` per side, **14 MiB/pair**. A standalone pair costs **+14 MiB**. The accepted/candidate display slots already exist (`candidateFineCH_`, `acceptedFineCH_`, `m_fine_read`); a fused bridge that can use them directly needs **0 additional field MiB**, but adds an accepted-history read (up to **7 MiB/attempt** for full CH, **2 MiB** for a whole DC plane). The existing candidate write remains. A shifted per-phase box touches up to **9** distinct native incident words vs 4 for in-block weights; the deterministic mean uses up to 16. Material checks, packing and bandwidth still cost work. No GPU ms result is claimed.
+
+**Choice for the look:** the medial blend scores best on static grid-line and all-interior knees but fails both native medians. Terrain cubic keeps contrast close and cuts probe-line knees more than jitter, but nearly triples native-line p95; inspect the displaced curvature before choosing it. For a modest static improvement with the original native source, the **single-pass mean footprint** gives the shifted-box appearance without flicker and preserves contrast. **For temporal response keep instantaneous publication**: the folded footprint and the cubic have no added history lag. Do not promote a jitter/EMA lane. If continuity of the seed switch is an acceptance requirement, fix or redefine the buried front-face source independently; a smoother screenshot alone cannot pass it.
+
+Replay from the checkout: `OPENBLAS_NUM_THREADS=1 python3 -B docs/superpowers/evidence/2026-11-26-ch-temporal-model/probe_jitter.py`. `--diag` selects the input diagnostics root; `--output` selects an existing directory for the animation. The tables are stdout.
