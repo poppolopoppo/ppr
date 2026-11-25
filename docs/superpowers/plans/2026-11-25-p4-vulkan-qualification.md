@@ -67,10 +67,19 @@ end-of-probe engine observation showed:
 | Decoded texture storage bytes | 49,632,424 | 66,060,052 | 16,427,628 |
 
 The 47 extra images match the Frontier material closure; decoded storage
-includes their complete mip chains. These are engine observations, not
-physical VRAM, driver alignment/rounding, or replacement overlap. The
-offscreen probe has no resolved cells and its GPU times do not qualify
-terrain shading.
+includes their complete mip chains. The offscreen probe has no resolved
+cells and its GPU times do not qualify terrain shading.
+
+The separate interactive `--worldgen-acceptance` sequence passed on both
+executables (`frontier`, 1024, seeds 42 → 1 → 42). The render-result peak
+was **260 → 354 texture-cache entries**. The highest reported descriptor
+slot count was also **260 → 354**, observed at both replacement phase
+checkpoints. At those checkpoints the live entry count was 254 → 348:
+retirement removes an entry before freeing its cache's allocated slots.
+Both arms settled back to their starting entry/slot count (130/177,
+respectively) and one atlas; peak retained atlases were two in both arms.
+These are engine observations. Physical GPU bytes, driver allocation
+rounding, and the replacement byte peak are unmeasured.
 
 ## GPU timing method
 
@@ -124,7 +133,8 @@ Local evidence is under `out/diagnostics/p4-shading-rewrite/`:
 `final-routine.log`, `final-gpu-validation.log`,
 `frontier-capture-inputs/numeric-equivalence.json`,
 `visual-rois.md`, `visual/head-on/`, `visual/frontier/`, and
-`frontier-inventory/{pre-p4,candidate}/captures/gpu-cameras.txt`.
+`frontier-inventory/{pre-p4,candidate}/captures/gpu-cameras.txt` and
+`frontier-inventory/{pre-p4,candidate}/replacement.log`.
 `timing/paired-annotated/summary.json` contains each pair's sample counts,
 medians, and interquartile ranges. Native Systems reports are retained
 alongside the per-run `window-metrics.json`.
