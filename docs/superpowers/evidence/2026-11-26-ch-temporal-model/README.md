@@ -59,3 +59,49 @@ pose, sky hour 8, P1, bloom off and manual EV0. Use
 `stage2/visual-comparison.log` for paired original-site knee scores and
 lit/shaded strip controls, and `stage2/timing-summary.jsonl` for the native
 report-query results. The shader probe and toolchain logs are under `stage2/`.
+
+## Per-sector display filter
+
+The active path uses a separate 96 MiB sector buffer (8 × 1024² × 12 B).
+Each plane applies `(centre + .25 × sum(in-bounds axial neighbours)) /
+(1 + .25 × neighbour count)`, without media or history reads. The draw
+finishes before the filter reads its assembled raw sectors; only the display
+fit consumes the filtered output. Feedback still projects raw sectors.
+The dense-cell exposed-face fill, display ABI and background cubic are
+unchanged. `g_hrc_result` now holds the unfiltered scalar sum, only for test
+readback; the former scalar smoothing is gone.
+
+The existing capture path recorded frozen tick zero, seed 42, Lighting Lab,
+P1, sky hour 8, bloom off, manual EV0, and Performance closed. The original
+user poses were `(40.288, 31.260)` m / `5.838` m half-height and
+`(283.363, 178.386)` m / `11.756` m half-height. The before/after PNGs,
+same-stem sidecars, and capture witnesses are in
+`out/diagnostics/hrc-sector-filter/{before,after}-{near,far}/`.
+In the central scene crop, 9.14% (near) and 11.73% (far) of pixels changed by
+more than one SDR channel code. Both image pairs show an effect; this does
+not attribute the reported quad artifact.
+
+Matched Release Vulkan annotation medians on RTX 2080, in milliseconds:
+
+| Stage | Near before → after (delta) | Far before → after (delta) |
+|---|---:|---:|
+| Draw | 1.59546 → 1.58452 (−.01094) | 1.57127 → 1.16247 (−.40880) |
+| Accumulate | .16783 → .16842 (+.00059) | .16762 → .16851 (+.00090) |
+| Filter | .07194 → .52579 (+.45386) | .07222 → .52723 (+.45501) |
+| Bridge | .36067 → .67346 (+.31278) | .36131 → .67812 (+.31680) |
+
+Draw IQRs were .967–1.441 ms, so those draw deltas are inconclusive.
+The filter and separate display fit both add material GPU cost. The
+individual medians are not a whole-frame delta. Per-stage sample counts
+and quartiles are in each capture's `stage-timings.json`.
+
+The focused bridge test checks each filtered sector at the border and
+interior, unchanged raw octants, identical feedback words, and a changed
+published display probe. The transport model and P4 anisotropy-bit checks
+passed. In Cornell, the original near-wall numerical bound still holds on
+the unfiltered field (red 2.143406); the visible red value 2.013412 matches
+the independent cross-kernel prediction 2.015388 within RGB9E5 rounding.
+The sealed/open bounce ratios remain .012320 and 2.783674, respectively,
+with zero cold-start and black-wall leaks. The transport shader audit
+compares the source, trace, sweeps, draw and exposure entries against the
+baseline SPIR-V, excluding only debug data and reflected binding numbers.

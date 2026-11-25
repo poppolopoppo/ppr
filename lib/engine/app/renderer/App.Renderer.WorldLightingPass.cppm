@@ -381,6 +381,7 @@ export namespace pP {
             std::array<float, kHrcTimingPairCount> m_pairs{};
         };
 
+        // Unfiltered native quadrant sum for test readback, not a display input.
         [[nodiscard]] ScalarSample scalarForTest() const noexcept;
         [[nodiscard]] std::optional<HrcGpuTiming> lastHrcGpuTiming() const noexcept;
 
@@ -457,8 +458,9 @@ export namespace pP {
             rhi::ComPtr<rhi::IBuffer> m_hrc_display_incident{};
 
             // Eight native draw sectors (two per quadrant) that feed the CH4
-            // bridge. Written by the draw, read by the bridge.
+            // feedback projection. The display filter reads them out of place.
             rhi::ComPtr<rhi::IBuffer> m_hrc_octants{};
+            rhi::ComPtr<rhi::IBuffer> m_hrc_filtered_octants{};
             // The scalar candidate never aliases the last accepted output.
             std::array<ProjectionProgram, kHrcEntryCount> m_hrc_programs{};
             // Time slicing: an accepted attempt solves one quadrant, rotating

@@ -56,12 +56,13 @@ are test-only entry-point wrappers for `app/world_lighting_codec/`.
 
 `world_lighting_hrc.slang` owns medium/source publication, native-cell segment
 integration at the first two levels, the interval pyramid up/down sweeps, sky
-closure, draw-sector integration and reduction, scalar filtering and the
+closure, draw-sector integration and reduction, per-sector display filtering and the
 fine-CH bridge. The medium is a 16-byte record per native cell (RGB9E5 depth,
-intrinsic source and scatter, plus flags); the bridge projects unfiltered draw
-sectors onto the 512-square feedback field. The separate RGBA16F DC and
-signed AC display outputs replace dense cells' sectors with incident light
-from their exposed face, then publish together. A GPU jump
+intrinsic source and scatter, plus flags). The bridge projects unfiltered draw
+sectors onto the 512-square feedback field. The display projection reads
+separate sectors filtered by a normalized centre-plus-axial cross, with no
+medium test. Dense cells still contribute only exposed-face incident light.
+The RGBA16F DC and signed AC display outputs publish together. A GPU jump
 flood caches nearest open offsets only when the resolved sink mask changes.
 `world_lighting_hrc_interval.slang`
 defines the tagged interval math; `world_lighting_sky.slang` integrates the

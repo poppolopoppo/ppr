@@ -99,6 +99,8 @@ ConstantBuffer<HrcExposureFrame> g_hrc_exposure;
 StructuredBuffer<uint> g_hrc_jump_in;
 RWStructuredBuffer<uint> g_hrc_jump_out;
 RWStructuredBuffer<uint> g_hrc_jump_args;
+RWStructuredBuffer<HrcScalarRGB> g_hrc_filtered_octants_out;
+StructuredBuffer<HrcScalarRGB> g_hrc_filtered_octants;
 
 // Cached words hold signed 11-bit X/Y offsets, four axial exposure bits and
 // a sink bit. A sink with no seed in the world retains a zero offset.
@@ -727,17 +729,23 @@ HrcScalarRGB hrcFieldValue(float3 l, uint index) {
     return value;
 }
 
-float3 hrcFilter(int2 cell, uint index) {
+float3 hrcLoadOctant(StructuredBuffer<HrcScalarRGB> octants, uint index) {
+    const HrcScalarRGB rgb = octants[index];
+    return float3(rgb.r, rgb.g, rgb.b);
+}
+
+float3 hrcFilter(int2 cell, uint index, uint sector) {
     const int edge = int(g_hrc_stage.edge);
-    float3 sum = hrcLoadDraw(index);
+    const uint plane = sector * uint(edge * edge);
+    float3 sum = hrcLoadOctant(g_hrc_bridge_octants, plane + index);
     float weight = 1.0;
     const int2 cross[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
     for (uint tap = 0u; tap < 4u; ++tap) {
         const int2 p = cell + cross[tap];
         if (any(p < 0) || any(p >= edge)) continue;
-        // All published cells are media now: the scalar field blends across a
-        // material boundary. The kernel and border weights are unchanged.
-        sum += 0.25 * hrcLoadDraw(uint(p.x + p.y * edge));
+
+        // Read the same raw sector at every tap; there is no medium test.
+        sum += 0.25 * hrcLoadOctant(g_hrc_bridge_octants, plane + uint(p.x + p.y * edge));
         weight += 0.25;
     }
     return sum / weight;
@@ -751,7 +759,7 @@ float3 hrcFilter(int2 cell, uint index) {
 // a fixed matrix: sector centres are -22.5 + 45*s, the width is pi/4, and the
 // fourth-order cosine is identically zero for this alignment. The DC sum
 // matches the four-quadrant total for the unchanged feedback projection.
-CH hrcProjectCH(uint2 base, uint open_mask, float3 display_incident) {
+CH hrcProjectCH(StructuredBuffer<HrcScalarRGB> octants, uint2 base, uint open_mask, float3 display_incident) {
     const uint edge = g_hrc_stage.edge;
     float3 octant_mean[8];
     for (uint sector = 0u; sector < 8u; ++sector) {
@@ -764,7 +772,7 @@ CH hrcProjectCH(uint2 base, uint open_mask, float3 display_incident) {
             const uint2 cell = min(base + uint2(dx, dy), uint2(edge - 1u, edge - 1u));
             const uint cell_index = cell.x + cell.y * edge;
             for (uint sector = 0u; sector < 8u; ++sector) {
-                const HrcScalarRGB value = g_hrc_bridge_octants[sector * edge * edge + cell_index];
+                const HrcScalarRGB value = octants[sector * edge * edge + cell_index];
                 octant_mean[sector] += float3(value.r, value.g, value.b);
             }
         }
@@ -828,7 +836,7 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
 
     const uint index = probe.x + probe.y * probe_edge;
     const uint2 base = probe * 2u;
-    const CH projected = hrcProjectCH(base, 0xfu, float3(0.0));
+    const CH projected = hrcProjectCH(g_hrc_bridge_octants, base, 0xfu, float3(0.0));
     const PackedCH feedback = packCH(projected);
     g_hrc_feedback_ch_out[index] = feedback;
     if (g_hrc_stage.scene != 0u) return;
@@ -845,18 +853,15 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
         }
     }
 
-    // Reuse the all-open projection and its packed DC. For each sink use only its local
-    // incident value (isotropic), with zero contribution from transported sectors.
+    // For each sink use only its local incident value (isotropic), with zero
+    // contribution from transported sectors. Only open taps read filtered CH inputs.
     uint dc;
     PackedDisplayCHAC ac;
-    if (open_mask == 0xfu) {
-        dc = feedback.m_dc;
-        ac = packDisplayCHAC(projected);
-    } else if (open_mask == 0u) {
+    if (open_mask == 0u) {
         dc = packRGB9E5(display_incident * (0.25 / kHrcY0));
         ac = {};
     } else {
-        const CH display = hrcProjectCH(base, open_mask, display_incident * 0.25);
+        const CH display = hrcProjectCH(g_hrc_filtered_octants, base, open_mask, display_incident * 0.25);
         dc = packRGB9E5(display.m_coefficients[0]);
         ac = packDisplayCHAC(display);
     }
@@ -996,7 +1001,9 @@ void hrcAccumulate(uint3 tid : SV_DispatchThreadID) {
     for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
         sum += hrcLoadDraw((quadrant + 1u) * edge * edge + index);
     }
-    g_hrc_accumulator[index] = hrcFieldValue(sum, index);
+    // The native scalar test seam reads the unfiltered quadrant sum. No
+    // display or feedback stage consumes this result.
+    g_hrc_result[index] = hrcFieldValue(sum, index);
 }
 
 [shader("compute")]
@@ -1004,7 +1011,9 @@ void hrcAccumulate(uint3 tid : SV_DispatchThreadID) {
 void hrcFilterCells(uint3 tid : SV_DispatchThreadID) {
     const uint index = tid.x;
     const uint edge = g_hrc_stage.edge;
-    if (index >= edge * edge) return;
+    const uint cells = edge * edge;
+    if (index >= cells || tid.z >= 8u) return;
 
-    g_hrc_result[index] = hrcFieldValue(hrcFilter(int2(index % edge, index / edge), index), index);
+    const uint output = tid.z * cells + index;
+    g_hrc_filtered_octants_out[output] = hrcFieldValue(hrcFilter(int2(index % edge, index / edge), index, tid.z), index);
 }

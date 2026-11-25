@@ -481,11 +481,16 @@ to 2.784× (gate: ≥2.0×). The sealed occluded sample is exactly zero at cold
 start and on every black-wall frame. Dense and exterior-wall scatter stay
 zero while the lit transmissive cell publishes nonzero scatter.
 
-**Open P2 defect:** `hrcFilterCells` produces `g_hrc_result`, but `hrcBridgeCH`
+**Original P2 defect:** `hrcFilterCells` produced `g_hrc_result`, but `hrcBridgeCH`
 reads the unfiltered draw octants, so the intended smoothing never reaches
 published CH. Routing it is not a buffer substitution: the bridge consumes
 eight sectors and would require a per-sector smoothing design. No change to
 the accepted bounce model is implied.
+
+The active display follow-up applies the cross to each raw octant plane and
+projects the separate filtered sectors only into display CH. Feedback still
+projects the original raw octants; dense exposed-face incident fill is unchanged.
+See the [frozen-pose comparison](../evidence/2026-11-26-ch-temporal-model/README.md#per-sector-display-filter).
 
 ### P2.1 Shaders
 
@@ -1020,8 +1025,6 @@ projection.
 
 ## Open items
 
-* The scalar filter writes `g_hrc_result`, but the fine-CH bridge reads the
-  unfiltered octants. Published smoothing would require a per-sector design.
 * P4–P6 are on hold pending the visual baseline.
 
 ## Go/no-go

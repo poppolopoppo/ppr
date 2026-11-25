@@ -268,7 +268,7 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldLighting, storage(
                                    resources.m_hrc_outputs[field], u64(kCellCount) * kHrcScalarStride, kHrcScalarStride,
-                                   "HRC scalar publication"));
+                                   "HRC native scalar test readback"));
         }
 
         if (not resources.m_fine_ch[1u].m_ac or not resources.m_hrc_feedback_ch[1u]) {
@@ -321,6 +321,11 @@ namespace pP {
                                    device, octant_bytes, kHrcScalarStride, zero_octants.data(), resources.m_hrc_octants,
                                    "HRC draw sectors"));
         }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, storage(
+                               resources.m_hrc_filtered_octants, 8u * u64(kCellCount) * kHrcScalarStride,
+                               kHrcScalarStride, "HRC filtered display sectors"));
 
         if (not resources.m_hrc_cones) {
             std::array<float, (4u << kHrcTop) - 2u> widths{};
@@ -511,8 +516,10 @@ namespace pP {
         const std::array bindings{
             StageBinding{"g_fine_ch", prior_ch, optics},
             StageBinding{"g_hrc_intervals", resources.m_hrc_intervals, trace_stage | up | sky | down},
-            StageBinding{"g_hrc_accumulator", resources.m_hrc_draw, draw | accumulate | filter},
-            StageBinding{"g_hrc_result", candidate, filter},
+            StageBinding{"g_hrc_accumulator", resources.m_hrc_draw, draw | accumulate},
+            StageBinding{"g_hrc_result", candidate, accumulate},
+            StageBinding{"g_hrc_bridge_octants", resources.m_hrc_octants, filter},
+            StageBinding{"g_hrc_filtered_octants_out", resources.m_hrc_filtered_octants, filter},
             StageBinding{"g_hrc_source", resources.m_source, source},
             StageBinding{"g_hrc_medium_out", resources.m_hrc_medium, source},
             StageBinding{"g_hrc_medium", resources.m_hrc_medium, gather},
@@ -624,8 +631,8 @@ namespace pP {
         encoder.setBufferState(resources.m_hrc_medium, rhi::ResourceState::ShaderResource);
 
         // Reference dispatch strategy: one dispatch covers all four rotations
-        // (both parities are rows of the same grid) for a level. The source,
-        // final quadrant accumulation and native filter are single-plane.
+        // (both parities are rows of the same grid) for a level. The source and
+        // scalar diagnostic accumulation are single-plane.
         stage.m_batch_interval_stride = kHrcOffsets.back();
         stage.m_status = kNumericStageTerminal;
         for (u32 level = 0u; level <= kHrcTop; ++level) {
@@ -670,8 +677,12 @@ namespace pP {
             WorldLighting, dispatch(kHrcEntryAccumulate, stage, kCellCount, 1u, true, kHrcTimingAccumulate));
 
         stage.m_stage = EHrcStage::filter;
+        // The raw accumulator of octants remains the feedback source. Every
+        // display sector reads its raw neighbours and writes a separate plane.
+        encoder.setBufferState(resources.m_hrc_octants, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(resources.m_hrc_filtered_octants, rhi::ResourceState::UnorderedAccess);
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, dispatch(kHrcEntryFilter, stage, kCellCount, 1u, false, kHrcTimingFilter));
+            WorldLighting, dispatch(kHrcEntryFilter, stage, kCellCount, 8u, false, kHrcTimingFilter));
 
         // Preserve the unfiltered transport projection for feedback, alongside
         // the display projection whose dense cells publish local incident light.
@@ -683,13 +694,15 @@ namespace pP {
         auto *const feedback_field = resources.m_hrc_feedback_ch[resources.m_fine_read ^ 1u].get();
         encoder.setBufferState(candidate, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_draw, rhi::ResourceState::ShaderResource);
-        encoder.setBufferState(resources.m_hrc_octants, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(resources.m_hrc_filtered_octants, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_display_incident, rhi::ResourceState::ShaderResource);
         encoder.setTextureState(bridge_field->m_dc, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(bridge_field->m_ac, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(feedback_field, rhi::ResourceState::UnorderedAccess);
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, bindHrcBuffer(bridge_root, "g_hrc_bridge_octants", resources.m_hrc_octants));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, bindHrcBuffer(bridge_root, "g_hrc_filtered_octants", resources.m_hrc_filtered_octants));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting,
             rhi::ShaderCursor{bridge_root}["g_hrc_display_dc_out"].setBinding(rhi::Binding(bridge_field->m_dc)));

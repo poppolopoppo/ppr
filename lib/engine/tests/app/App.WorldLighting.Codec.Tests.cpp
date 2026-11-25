@@ -1397,6 +1397,8 @@ namespace pP::tests::detail::WorldLightingCodec {
             not make_error_code(rhi::ShaderCursor{pipeline.m_root}["g_hrc_stage"].getDereferenced(constants)));
         PPR_TEST_ASSERT(not make_error_code(constants.setData(&stage, sizeof(stage))));
         bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
+        PPR_TEST_ASSERT(rhi::ShaderCursor{pipeline.m_root}["g_hrc_filtered_octants"].isValid());
+        bindBuffer(*pipeline.m_root, "g_hrc_filtered_octants", octants);
         bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposed);
         bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
         PPR_TEST_ASSERT(not make_error_code(
@@ -1492,11 +1494,90 @@ namespace pP::tests::detail::WorldLightingCodec {
                 }
             }
         }
+
+        // Run the real display filter on the same fixture, then publish a
+        // second time. The first dispatch's raw feedback is the byte oracle:
+        // changing only the display input must not change any feedback word.
+        constexpr const char *filter_entries[]{"hrcFilterCells"};
+        const auto filter_program = makeProgram(device, module, filter_entries);
+        const auto filter = makeComputePipeline(device, filter_program);
+        const auto filtered = makeStorageBuffer(device, sizeof(sectors), sizeof(HrcRgb));
+        constexpr NumericStatusRecord clean_status{};
+        const auto numeric = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), &clean_status);
+
+        rhi::ShaderCursor filter_constants{};
+        PPR_TEST_ASSERT(
+            not make_error_code(rhi::ShaderCursor{filter.m_root}["g_hrc_stage"].getDereferenced(filter_constants)));
+        PPR_TEST_ASSERT(not make_error_code(filter_constants.setData(&stage, sizeof(stage))));
+        bindBuffer(*filter.m_root, "g_hrc_bridge_octants", octants);
+        PPR_TEST_ASSERT(rhi::ShaderCursor{filter.m_root}["g_hrc_filtered_octants_out"].isValid());
+        bindBuffer(*filter.m_root, "g_hrc_filtered_octants_out", filtered);
+        bindBuffer(*filter.m_root, "g_numeric_status", numeric);
+        bindBuffer(*pipeline.m_root, "g_hrc_filtered_octants", filtered);
+
+        auto filtered_encoder = makeEncoder(fixture);
+        filtered_encoder->setBufferState(octants, rhi::ResourceState::ShaderResource);
+        filtered_encoder->setBufferState(filtered, rhi::ResourceState::UnorderedAccess);
+        filtered_encoder->setBufferState(numeric, rhi::ResourceState::UnorderedAccess);
+        auto *const filter_pass = filtered_encoder->beginComputePass();
+        PPR_TEST_ASSERT(filter_pass != nullptr);
+        filter_pass->bindPipeline(filter.m_pipeline, filter.m_root);
+        filter_pass->dispatchCompute(1u, 1u, 8u);
+        filter_pass->end();
+
+        filtered_encoder->setBufferState(filtered, rhi::ResourceState::ShaderResource);
+        filtered_encoder->setTextureState(display_dc, rhi::ResourceState::UnorderedAccess);
+        auto *const bridge_pass = filtered_encoder->beginComputePass();
+        PPR_TEST_ASSERT(bridge_pass != nullptr);
+        bridge_pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
+        bridge_pass->dispatchCompute(1u, 1u, 1u);
+        bridge_pass->end();
+        submit(fixture, *filtered_encoder);
+
+        std::array<PackedCH, probes> feedback_after{};
+        PPR_TEST_ASSERT(
+            not make_error_code(device.readBuffer(feedback_buffer, 0u, sizeof(feedback_after), feedback_after.data())));
+        for (u32 probe = 0u; probe < probes; ++probe) {
+            PPR_TEST_ASSERT(feedback_after[probe].m_words == feedback[probe].m_words);
+        }
+
+        decltype(sectors) raw_after{};
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(octants, 0u, sizeof(raw_after), raw_after.data())));
+        PPR_TEST_ASSERT(raw_after == sectors);
+
+        decltype(sectors) filtered_sectors{};
+        PPR_TEST_ASSERT(
+            not make_error_code(device.readBuffer(filtered, 0u, sizeof(filtered_sectors), filtered_sectors.data())));
+        for (u32 sector = 0u; sector < 8u; ++sector) {
+            for (u32 y = 0u; y < edge; ++y) {
+                for (u32 x = 0u; x < edge; ++x) {
+                    const u32 i = sector * cells + y * edge + x;
+                    for (u32 channel = 0u; channel < 3u; ++channel) {
+                        const float sum = (x != 0u ? sectors[i - 1u][channel] : 0.0f) +
+                                          (x + 1u != edge ? sectors[i + 1u][channel] : 0.0f) +
+                                          (y != 0u ? sectors[i - edge][channel] : 0.0f) +
+                                          (y + 1u != edge ? sectors[i + edge][channel] : 0.0f);
+                        const u32 taps = u32(x != 0u) + u32(x + 1u != edge) + u32(y != 0u) + u32(y + 1u != edge);
+                        const float expected = (sectors[i][channel] + 0.25f * sum) / (1.0f + 0.25f * float(taps));
+                        PPR_TEST_ASSERT(std::abs(filtered_sectors[i][channel] - expected) < 2e-6f);
+                    }
+                }
+            }
+        }
+
+        // Black probe 3 borders the lit probes. Its publication gains DC
+        // from their filtered sectors, while the raw feedback stays black.
+        rhi::ComPtr<slang::IBlob> final_pixels{};
+        PPR_TEST_ASSERT(not make_error_code(device.readTexture(display_dc, 0u, 0u, final_pixels.writeRef(), &layout)));
+        const auto *const bytes = static_cast<const std::byte *>(final_pixels->getBufferPointer());
+        lighting::DisplayCHTexel final_texel{};
+        std::memcpy(&final_texel, bytes + layout.rowPitch + sizeof(final_texel), sizeof(final_texel));
+        PPR_TEST_ASSERT(final_texel.m_channels[0] != 0u);
+        PPR_TEST_ASSERT(feedback_after[3u].m_words[0] == 0u);
     };
 
     struct HrcScalarResult {
         HrcField m_draw{};
-        HrcField m_filter{};
         std::array<u32, kHrcTestCells> m_source{};
         std::array<u32, kHrcTestCells> m_empty_source{};
         std::array<HrcMediumWords, kHrcTestCells> m_empty_medium{};
@@ -1529,10 +1610,9 @@ namespace pP::tests::detail::WorldLightingCodec {
             module.writeRef()));
         // The production shader exposes one entry point per stage. The reduced
         // harness mirrors that mapping instead of the retired single entry.
-        constexpr std::array<const char *, 8u> entry_names{
-            "hrcSource", "hrcTrace", "hrcUpsweep", "hrcSky", "hrcDown", "hrcDrawCells", "hrcAccumulate",
-            "hrcFilterCells"};
-        const auto entry_for = [](const u32 operation) -> u32 {
+        constexpr std::array<const char *, 7u> entry_names{
+            "hrcSource", "hrcTrace", "hrcUpsweep", "hrcSky", "hrcDown", "hrcDrawCells", "hrcAccumulate"};
+        const auto entry_for = [&](const u32 operation) -> u32 {
             switch (operation) {
                 case 0u: return 1u; // kHrcTrace
                 case 1u: return 2u; // kHrcUp
@@ -1541,7 +1621,7 @@ namespace pP::tests::detail::WorldLightingCodec {
                 case 4u: return 5u; // kHrcDraw
                 case 6u: return 6u; // kHrcAccumulateBatch
                 case 7u: return 0u; // kHrcWriteSource
-                default: return 7u; // kHrcFilter
+                default: return static_cast<u32>(entry_names.size());
             }
         };
         std::array<rhi::ComPtr<rhi::IShaderProgram>, entry_names.size()> programs{};
@@ -1582,7 +1662,8 @@ namespace pP::tests::detail::WorldLightingCodec {
                 device, sets * kHrcTestCells * radiance_stride * bindings.m_range_multiplier, radiance_stride),
         };
         const auto draw = makeStorageBuffer(device, (batched ? 5u : 1u) * sizeof(HrcField), sizeof(HrcRgb));
-        const auto filter = makeStorageBuffer(device, sizeof(HrcField), sizeof(HrcRgb));
+        const auto accumulated = batched ? makeStorageBuffer(device, sizeof(HrcField), sizeof(HrcRgb))
+                                         : rhi::ComPtr<rhi::IBuffer>{};
         const auto octants = makeStorageBuffer(device, 8u * sizeof(HrcField), sizeof(HrcRgb));
         std::array<u32, kHrcTestCells> poison;
         poison.fill(0xffff'ffffu);
@@ -1694,8 +1775,8 @@ namespace pP::tests::detail::WorldLightingCodec {
                 // word is zero, just like its resolved cells.
                 bind("g_hrc_exposed", resolved);
                 bind("g_hrc_display_incident_out", display_incident);
-            } else if (entry == 7u) {
-                bind("g_hrc_result", filter);
+            } else if (entry == 6u) {
+                bind("g_hrc_result", accumulated);
             }
 
             if (entry == 0u or entry >= 3u) {
@@ -1757,8 +1838,6 @@ namespace pP::tests::detail::WorldLightingCodec {
             dispatch(reduce, kHrcTestCells);
         }
 
-        const HrcStageMirror final_stage{.m_edge = kHrcTestEdge, .m_operation = 5u, .m_scene = scene};
-        dispatch(final_stage, kHrcTestCells);
         if (check_source_transition) {
             encoder->setBufferState(source, rhi::ResourceState::CopySource);
             encoder->setBufferState(previous_source, rhi::ResourceState::CopyDestination);
@@ -1775,8 +1854,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(not make_error_code(device.readBuffer(status, 0u, sizeof(reported), &reported)));
         run.log(std::format("HRC_SCALAR_STATUS invalid={} range={}", reported.m_invalid_index, reported.m_range_index));
         PPR_TEST_ASSERT(reported.m_invalid_index == kNoNumericIndex and reported.m_range_index == kNoNumericIndex);
-        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(draw, 0u, sizeof(HrcField), result.m_draw.data())));
-        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(filter, 0u, sizeof(HrcField), result.m_filter.data())));
+        PPR_TEST_ASSERT(not make_error_code(
+            device.readBuffer(batched ? accumulated : draw, 0u, sizeof(HrcField), result.m_draw.data())));
         PPR_TEST_ASSERT(not make_error_code(
             device.readBuffer(intervals, 0u, stored_records * sizeof(HrcWords), result.m_intervals.data())));
         if (check_source_transition) {
@@ -1850,11 +1929,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         for (u32 index = 0u; index < kHrcTestCells; ++index) {
             for (u32 channel = 0u; channel < colors.size(); ++channel) {
                 PPR_TEST_ASSERT(black.m_draw[index][channel] == 0.0f);
-                PPR_TEST_ASSERT(black.m_filter[index][channel] == 0.0f);
                 PPR_TEST_ASSERT(
                     std::abs(static_cast<double>(sky.m_draw[index][channel]) - turn * colors[channel]) < 0.01);
-                PPR_TEST_ASSERT(
-                    std::abs(static_cast<double>(sky.m_filter[index][channel]) - turn * colors[channel]) < 0.01);
                 PPR_TEST_ASSERT(
                     std::abs(static_cast<double>(quadrant.m_draw[index][channel]) - 0.25 * turn * colors[channel]) <
                     0.01);
@@ -1864,10 +1940,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         }
     };
 
-    PPR_UNIT_TEST (gpu_reduced_scalar_optics_rotation_and_native_filter) {
+    PPR_UNIT_TEST (gpu_reduced_scalar_optics_and_rotation) {
         const auto homogeneous = hrcRunScalar(_, 1u, false);
         const auto layered = hrcRunScalar(_, 2u, false, 1u);
-        const auto opaque = hrcRunScalar(_, 3u, false);
         constexpr std::array sigma{0.05, 0.1, 0.2};
         constexpr std::array source{1.0, 0.75, 0.5};
         constexpr std::array strong_sigma{0.5, 0.3, 0.18};
@@ -1904,7 +1979,6 @@ namespace pP::tests::detail::WorldLightingCodec {
                 std::abs(static_cast<double>(halfValue(hrcComponent(top, channel))) - expected.m_l) <= 0.01);
         }
 
-        bool filtering_changes_neighbours = false;
         for (u32 y = 0u; y < kHrcTestEdge; ++y) {
             for (u32 x = 0u; x < kHrcTestEdge; ++x) {
                 const u32 index = y * kHrcTestEdge + x;
@@ -1912,24 +1986,9 @@ namespace pP::tests::detail::WorldLightingCodec {
                 for (u32 channel = 0u; channel < sigma.size(); ++channel) {
                     PPR_TEST_ASSERT(
                         std::abs(homogeneous.m_draw[index][channel] - homogeneous.m_draw[rotated][channel]) < 0.01f);
-                    float weighted = opaque.m_draw[index][channel];
-                    float weights = 1.0f;
-                    const auto tap = [&](const u32 tap_x, const u32 tap_y) {
-                        if (tap_x >= kHrcTestEdge or tap_y >= kHrcTestEdge) return;
-                        weighted += 0.25f * opaque.m_draw[tap_y * kHrcTestEdge + tap_x][channel];
-                        weights += 0.25f;
-                    };
-                    tap(x - 1u, y);
-                    tap(x + 1u, y);
-                    tap(x, y - 1u);
-                    tap(x, y + 1u);
-                    const float filtered = opaque.m_filter[index][channel];
-                    PPR_TEST_ASSERT(std::abs(filtered - weighted / weights) < 1.0e-5f);
-                    filtering_changes_neighbours |= std::abs(filtered - opaque.m_draw[index][channel]) > 1.0e-4f;
                 }
             }
         }
-        PPR_TEST_ASSERT(filtering_changes_neighbours);
     };
 
     PPR_UNIT_TEST (gpu_reduced_serialized_matches_batched_at_asymmetric_boundaries) {
@@ -1942,7 +2001,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(
             std::ranges::equal(serialized.m_intervals, std::span{batched.m_intervals}.subspan(3u * records)));
         PPR_TEST_ASSERT(serialized.m_draw == batched.m_draw);
-        PPR_TEST_ASSERT(serialized.m_filter == batched.m_filter);
 
         // Non-degenerate colored fixture: the opposing corners must not
         // collapse to the same value or a scalar monochrome field.
@@ -1959,7 +2017,6 @@ namespace pP::tests::detail::WorldLightingCodec {
 
         PPR_TEST_ASSERT(regular.m_intervals == padded.m_intervals and regular.m_intervals == pressure.m_intervals);
         PPR_TEST_ASSERT(regular.m_draw == padded.m_draw and regular.m_draw == pressure.m_draw);
-        PPR_TEST_ASSERT(regular.m_filter == padded.m_filter and regular.m_filter == pressure.m_filter);
     };
 
     // ------------------------------------------------------------------
@@ -2050,8 +2107,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         transport.add(query_buffer("exposed_offsets", cells * sizeof(u32), sizeof(u32), 1u));
         transport.add(query_buffer("exposure_dispatch", 3u * sizeof(u32), sizeof(u32), 1u, indirect_storage));
         transport.add(query_buffer("native_accumulator", cells * sizeof(HrcRgb), sizeof(HrcRgb), accumulator_planes));
-        transport.add(query_buffer("native_candidate_and_accepted", cells * sizeof(HrcRgb), sizeof(HrcRgb), 2u));
-        transport.add(query_buffer("draw_sectors", cells * sizeof(HrcRgb), sizeof(HrcRgb), 8u));
+        transport.add(query_buffer("native_scalar_test_readback", cells * sizeof(HrcRgb), sizeof(HrcRgb), 2u));
+        transport.add(query_buffer("raw_draw_sectors", 8u * cells * sizeof(HrcRgb), sizeof(HrcRgb), 1u));
+        transport.add(query_buffer("filtered_display_sectors", 8u * cells * sizeof(HrcRgb), sizeof(HrcRgb), 1u));
         transport.add(query_buffer(
             "direct_mapped_cone_widths", ((4u << WorldLightingPass::kHrcTop) - 2u) * sizeof(float), sizeof(float), 1u,
             rhi::BufferUsage::ShaderResource, rhi::MemoryType::Upload));
@@ -2466,7 +2524,7 @@ namespace pP::tests {
                 detail::WorldLightingCodec::gpu_reduced_scalar_vacuum_sky_corners_and_quadrants,
                 detail::WorldLightingCodec::gpu_reduced_source_overwrites_poison_and_emitting_to_empty,
                 detail::WorldLightingCodec::scalar_pilot_admits_then_rejects_missing_inputs_before_publication,
-                detail::WorldLightingCodec::gpu_reduced_scalar_optics_rotation_and_native_filter,
+                detail::WorldLightingCodec::gpu_reduced_scalar_optics_and_rotation,
                 detail::WorldLightingCodec::gpu_reduced_serialized_matches_batched_at_asymmetric_boundaries,
                 detail::WorldLightingCodec::gpu_reduced_hrc_binding_range_and_pool_pressure_probe,
                 detail::WorldLightingCodec::gpu_hrc_full_descriptor_requirements_without_world_allocation,

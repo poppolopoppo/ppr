@@ -174,12 +174,18 @@ transport path. It first publishes the 16-byte per-cell medium and the
 intrinsic source cache using the projected cells, authored optics, fill, thermal
 table and prior accepted CH for diffuse feedback. The HRC trace integrates
 native-cell chords at levels 0–1. The encoder orders the upsweep to level 9,
-sky closure, downsweep, sector draws, accumulation and scalar filter.
+sky closure, downsweep, sector draws, scalar diagnostic accumulation and
+per-sector display filtering.
 
 The cold attempt solves all four quadrants; later accepted attempts advance
-one quadrant. `hrcBridgeCH` projects unfiltered draw sectors for the feedback
-field and replaces dense-cell terms with exposed-face incident radiance for
-the display field. One acceptance index swaps the feedback record, display
+one quadrant. The out-of-place display filter reads all eight assembled raw
+sectors and writes a single 96 MiB sector scratch buffer (eight 1024-square
+planes, 12 B/record). It uses centre weight 1 and weight .25 per in-bounds
+axial neighbour, renormalizes at borders, and does not read media.
+`hrcBridgeCH` projects unfiltered draw sectors for feedback and filtered
+sectors for open display taps. Dense taps still contribute only their own
+exposed-face incident radiance. The scalar accumulation output is only
+read by tests and is no longer filtered. One acceptance index swaps the feedback record, display
 DC texture and display AC buffer together into the read slot and
 commits the phase and active time. The native exposure offsets and display
 incident scratch cost 4 MiB each; the flood reuses the dead winner-key scratch

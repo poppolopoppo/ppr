@@ -1203,7 +1203,7 @@ namespace pP::tests::detail::WorldLightingCascade {
 
         // The open cavity measures wall bounce. The fully spanning baffle
         // has no indirect path. Probe straddling is a plausible cause of the
-        // residual; the scalar filter never feeds the published CH.
+        // residual; display filtering does not feed back into that transport.
         PPR_TEST_ASSERT(open_ratio >= 2.0f);
         PPR_TEST_ASSERT(sealed_ratio <= 0.02f);
 
@@ -1268,7 +1268,9 @@ namespace pP::tests::detail::WorldLightingCascade {
         const auto incident_at = [&](const u32 x, const u32 y) { return fineCHDC(fixture, pass, x / 2u, y / 2u); };
 
         const float3 centre = incident_at(824u, 280u);
-        const float3 near_wall = incident_at(805u, 280u);
+        constexpr u32 kNearBaseX = 804u;
+        constexpr u32 kNearBaseY = 280u;
+        const float3 near_wall = incident_at(kNearBaseX + 1u, kNearBaseY);
         const float3 red_wall = incident_at(803u, 280u);
         const float3 ceiling = incident_at(820u, 300u);
         const float3 block_core = incident_at(818u, 260u);
@@ -1278,19 +1280,55 @@ namespace pP::tests::detail::WorldLightingCascade {
         const float3 lamp_source = source_of(820u, 300u);
         const float3 air_source = source_of(824u, 290u);
 
+        // This all-open probe's DC is four native angular integrals divided
+        // by 8*pi. Summing sectors commutes with the cross, so the unfiltered
+        // scalar test readback gives an independent display prediction. The
+        // 4x4 patch includes every axial tap, all in bounds.
+        std::array<std::vector<u32>, 4u> rows{};
+        for (u32 y = 0u; y < rows.size(); ++y) {
+            constexpr u64 stride = 3u * sizeof(u32);
+            const u64 offset = cellIndex(kNearBaseX - 1u, kNearBaseY - 1u + y) * stride;
+            rows[y] = readWords(fixture, pass.scalarForTest().m_field, offset, 4u * stride);
+        }
+
+        const auto native = [&](const u32 x, const u32 y) {
+            const auto &row = rows[y];
+            return rgb(
+                std::bit_cast<float>(row[3u * x]), std::bit_cast<float>(row[3u * x + 1u]),
+                std::bit_cast<float>(row[3u * x + 2u]));
+        };
+
+        float3 raw_sum{zero_v};
+        float3 filtered_sum{zero_v};
+        for (u32 y = 1u; y <= 2u; ++y) {
+            for (u32 x = 1u; x <= 2u; ++x) {
+                const auto center = native(x, y);
+                const auto neighbours = native(x - 1u, y) + native(x + 1u, y) + native(x, y - 1u) + native(x, y + 1u);
+                raw_sum += center;
+                filtered_sum += 0.5f * (center + 0.25f * neighbours);
+            }
+        }
+
+        constexpr float native_to_probe = 1.0f / (8.0f * std::numbers::pi_v<float>);
+        const float3 raw_near_wall = raw_sum * native_to_probe;
+        const float3 filtered_near_wall = filtered_sum * native_to_probe;
+
         const auto triple = [](const float3 rgb) { return std::format("({:.6f},{:.6f},{:.6f})", rgb.x, rgb.y, rgb.z); };
         std::println(
-            "LAB_CORNELL centre={} near_wall={} red_wall={} ceiling={} lamp_source={} air_source={} "
-            "block_core={} block_air={} outer_wall={} exterior={}",
-            triple(centre), triple(near_wall), triple(red_wall), triple(ceiling), triple(lamp_source),
-            triple(air_source), triple(block_core), triple(block_air), triple(outer_wall), triple(exterior));
+            "LAB_CORNELL centre={} near_wall={} raw_near_wall={} filtered_near_wall={} red_wall={} ceiling={} "
+            "lamp_source={} air_source={} block_core={} block_air={} outer_wall={} exterior={}",
+            triple(centre), triple(near_wall), triple(raw_near_wall), triple(filtered_near_wall), triple(red_wall),
+            triple(ceiling), triple(lamp_source), triple(air_source), triple(block_core), triple(block_air),
+            triple(outer_wall), triple(exterior));
 
         const auto peak = [](const float3 value) { return std::max({value.x, value.y, value.z}); };
         const auto difference = [&](const float3 lhs, const float3 rhs) { return peak(abs(lhs - rhs)); };
         PPR_TEST_ASSERT(difference(lamp_source, rgb(8.0f, 5.6f, 2.8f)) < 0.02f);
         PPR_TEST_ASSERT(peak(air_source) == 0.0f);
         PPR_TEST_ASSERT(difference(centre, rgb(2.668f, 1.864f, 0.935f)) < 0.03f);
-        PPR_TEST_ASSERT(difference(near_wall, rgb(2.144f, 1.496f, 0.754f)) < 0.03f);
+        PPR_TEST_ASSERT(difference(raw_near_wall, rgb(2.144f, 1.496f, 0.754f)) < 0.03f);
+        // The display codec rounds the predicted C0 to RGB9E5.
+        PPR_TEST_ASSERT(difference(near_wall, filtered_near_wall) < 0.004f);
 
         PPR_TEST_ASSERT(peak(near_wall / 4.0f - red_wall) < 0.0f);
         PPR_TEST_ASSERT(peak(red_wall - near_wall * 4.0f) <= 0.0f);
