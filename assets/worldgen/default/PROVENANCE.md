@@ -300,7 +300,7 @@ scene aesthetics/performance retain their own validation scope.
 ## Stylized texture replacement
 
 The terrain albedo and normal PNGs in this pack were replaced by the output of
-the diffusion tileset pipeline described in the temporary `worldgen/stylized`
+the diffusion tileset pipeline described in the `worldgen/stylized`
 PROVENANCE (SDXL-Turbo anchors, seam blending, de-lighting, per-material
 variation and a naturalizing augmentation pass), together with that pack's PBR
 sidecar maps (`_ao`, `_cavity`, `_fog`, `_height`, `_roughness`,
@@ -308,7 +308,13 @@ sidecar maps (`_ao`, `_cavity`, `_fog`, `_height`, `_roughness`,
 albedo and normal descriptors keep this pack's existing names and settings, so
 the registered runtime assets are unchanged in identity.
 
-The sidecar descriptor TOMLs are copied but not yet registered in `pack.toml`;
-the manifest remains under its size cap until a renderer change consumes them.
-`worldgen/stylized` is a temporary staging tree and is removed once this copy is
-committed.
+The individual sidecar PNGs and descriptor TOMLs remain offline sources, not
+registered assets. P4 registers 48 derived `arh_<stem>` assets referenced by
+50 terrain material rows. Their linear RGBA8 bytes are AO, roughness, height
+and 255 respectively, without transfer or resampling. Each descriptor uses
+full-chain Mitchell mips without alpha-coverage preservation. Opaque rows use
+a 0.01 m authored height scale, blend rows zero. Both packs remain shipped.
+
+Reproduce with `python scripts/pack_terrain_surface_maps.py assets/worldgen/default`.
+The packed PNGs total 4,828,479 bytes; `pack.toml` is 72,180 bytes of the 72 KiB
+manifest budget.

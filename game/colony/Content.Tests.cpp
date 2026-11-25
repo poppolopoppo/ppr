@@ -392,6 +392,7 @@ weight = 1.0
         PPR_TEST_ASSERT(optical->m_color_rgba == 0xB59C72FFu and optical->m_texture_period_m == 2.0);
         PPR_TEST_ASSERT(optical->m_diggable == true and optical->m_roundness == 1.0);
         PPR_TEST_ASSERT(optical->m_texture_sampling == EMaterialTextureSampling::stochastic);
+        PPR_TEST_ASSERT(not optical->m_surface_texture and optical->m_height_scale_m == 0.0);
         PPR_TEST_ASSERT(catalog->findMaterial("snow")->m_albedo_texture == "snow_texture");
         PPR_TEST_ASSERT(catalog->findMaterial("snow")->m_representation == EMaterialRepresentation::particle);
         const auto compiled = sim::definition::compileDefinition(catalog->definition(), 1.0 / 3.0, diagnostics);
@@ -586,7 +587,9 @@ weight = 1.0
                 "texture_period_m = 1e-300", "texture_period_m = 1e-38", "roundness = -0.01", "roundness = 1.01",
                 "roundness = nan", "metallic = -0.1", "roughness = 1.1", "emissive_r = nan",
                 "emissive_strength = 1.0e100", "alpha_mode = 'mask'", "ior = 0.99", "ior = 3.01", "normal_scale = 4.01",
-                "refraction_depth_m = 1.01", "texture_sampling = 'unknown'"}) {
+                "refraction_depth_m = 1.01", "texture_sampling = 'unknown'", "height_scale_m = -0.01",
+                "height_scale_m = nan", "height_scale_m = 0.051", "height_scale_m = 0.01",
+                "surface_texture = '../arh.png'"}) {
             auto source = fixtureSource();
             source.m_documents[6u].m_bytes = replace(
                 source.m_documents[6u].m_bytes, "texture_period_m = 2.0",

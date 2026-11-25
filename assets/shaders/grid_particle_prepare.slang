@@ -27,9 +27,9 @@ static const uint kParticleMaterialLimit = 4096u;
 // Presentation clamp for the motion proxy. Not a solver limit.
 static const float kParticleMotionLimit = 64.0;
 
-// Same 112-byte GridTerrainVisual palette; circle packing consumes only ID/tint.
-// Retained carrier words preserve the full authored transport append stride.
-struct MaterialColor { uint material, rgba; uint carried[26]; };
+// Same 128-byte GridTerrainVisual palette; circle packing consumes ID/tint and
+// the retained flags at carrier word 17. The remaining words preserve stride.
+struct MaterialColor { uint material, rgba; uint carried[30]; };
 struct PrepareFrame {
     float4 planes[6];
     float cellMetres, origin;
@@ -62,6 +62,19 @@ RWStructuredBuffer<uint> g_block_counts;
 RWStructuredBuffer<uint> g_block_prefix;
 RWStructuredBuffer<uint> g_particle_ids;
 RWStructuredBuffer<uint> g_particle_args;
+
+// Test-only reader; the particle entries still only consume the legacy words.
+RWStructuredBuffer<uint4> g_palette_probe_out;
+
+[shader("compute")]
+[numthreads(2,1,1)]
+void probeTerrainPaletteABI(uint3 thread : SV_DispatchThreadID) {
+    MaterialColor visual = g_particle_palette[thread.x];
+    g_palette_probe_out[2u * thread.x] = uint4(
+        visual.material, visual.rgba, visual.carried[17], visual.carried[18]);
+    g_palette_probe_out[2u * thread.x + 1u] = uint4(
+        visual.carried[26], visual.carried[27], visual.carried[28], visual.carried[29]);
+}
 // Six-byte conic records, pair-packed into three uints per two packed rows. This
 // is a derived draw cache (grid_particle_native.slang), written by the rank
 // invocation that also advances the canonical history, and it lives in the same

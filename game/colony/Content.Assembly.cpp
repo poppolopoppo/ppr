@@ -129,6 +129,49 @@ namespace pP::colony {
         return {};
     }
 
+    std::error_code validateMaterialSurface(
+        const MaterialAppearance &appearance, const bool terrain, const std::string_view source,
+        const std::string_view appearance_path, config::Diagnostics &diagnostics) {
+        const auto property = [&](const std::string_view name) {
+            return std::string{appearance_path} + "." + std::string{name};
+        };
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            ContentAssembly, not MaterialAppearance::height_scale_domain.validate(appearance.m_height_scale_m)
+                                 ? std::error_code{}
+                                 : asset::reject(
+                                       diagnostics, source, property("height_scale_m"),
+                                       "Height scale must be finite and between 0 and 0.05 metres"));
+
+        if (appearance.m_height_scale_m > 0.0) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                ContentAssembly,
+                terrain and appearance.m_alpha_mode == EMaterialAlphaMode::opaque and appearance.m_surface_texture
+                    ? std::error_code{}
+                    : asset::reject(
+                          diagnostics, source, property("height_scale_m"),
+                          "Height requires a mapped opaque terrain material"));
+        }
+
+        if (appearance.m_surface_texture) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                ContentAssembly, terrain ? std::error_code{}
+                                         : asset::reject(
+                                               diagnostics, source, property("surface_texture"),
+                                               "Only terrain materials may reference surface textures"));
+            PPR_RETURN_ERROR_ON_FAIL(
+                ContentAssembly,
+                appearance.m_texture_period_m and
+                        not MaterialAppearance::texture_period_domain.validate(*appearance.m_texture_period_m)
+                    ? std::error_code{}
+                    : asset::reject(
+                          diagnostics, source, property("texture_period_m"),
+                          "Surface textures require a valid world-space period"));
+        }
+
+        return {};
+    }
+
     std::error_code validateMaterialParticleOptics(
         const MaterialParticleOptics &optics, const bool terrain, const bool diggable, const std::string_view source,
         const std::string_view appearance_path, config::Diagnostics &diagnostics) {
@@ -367,6 +410,11 @@ namespace pP::colony {
             if (appearance.m_normal_texture) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
                     ContentAssembly, capture_texture(*appearance.m_normal_texture, (*identity)->m_name.m_pack));
+            }
+
+            if (appearance.m_surface_texture) {
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
+                    ContentAssembly, capture_texture(*appearance.m_surface_texture, (*identity)->m_name.m_pack));
             }
 
             result.m_definition.m_materials.m_entries.push_back({binding.m_key, std::move(*physical)});

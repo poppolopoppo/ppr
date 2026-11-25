@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_autunite"
+height_scale_m = 0.01
 display_name = "Autunite"
 color_rgba = "A7B153FF"
 albedo_texture = "texture_color_textures_autunite_png"

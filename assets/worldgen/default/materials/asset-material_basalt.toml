@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_basalt"
+height_scale_m = 0.01
 display_name = "Basalt"
 color_rgba = "58636FFF"
 albedo_texture = "texture_color_textures_basalt_png"

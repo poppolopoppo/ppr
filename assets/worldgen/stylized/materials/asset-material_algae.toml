@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_algae"
+height_scale_m = 0.01
 display_name = "Algae"
 color_rgba = "6F9740FF"
 albedo_texture = "texture_color_textures_algae_png"

@@ -78,7 +78,7 @@ It writes no state and is drawn after post-presentation and before native UI.
 `world_lighting_projection.slang` is the `WorldLightingPass` categorical
 projection: `clearWinners`, `reduceKeys`, `reduceRows` and `resolveCells` share
 one native-cell coordinate/key helper over the 1024-square domain. It reads the
-committed hot64/metadata rows and the 112-byte visible palette, atomic-mins
+committed hot64/metadata rows and the 128-byte visible palette, atomic-mins
 class/distance keys and stable-ID metadata ranks into two uint32 scratch grids,
 and overwrites every resolved cell with terrain, the selected particle's packed
 material/temperature word, or zero, and publishes the cell role. `numeric_status.slang` defines the bounded
@@ -87,7 +87,7 @@ zero words) shared by every numeric-producing entry.
 `tests/world_lighting_projection_bind.slang` is the test-only reader for the
 `bind` resolved-cell/status contract.
 
-`world_lighting_codec.slang` also owns the 112-byte `TerrainVisual` mirror and
+`world_lighting_codec.slang` also owns the 128-byte `TerrainVisual` mirror and
 the explicit binary16/RGB9E5/CH encoders. `TerrainVisual` carries the optional
 translucent particle form (`particleOpacity`/`particleSigma`); projection uses
 `particleTerrainVisual` to classify the particle candidate with that form.
@@ -353,8 +353,10 @@ or uint3 in these locations adds alignment padding on Vulkan.
 
 
 The grid material palette and grid_particle_prepare MaterialColor carrier
-use 112-byte rows. The version-1 optical fields retain their offsets: model
+use 128-byte rows. The version-1 optical fields retain their offsets: model
 at 80 and RGB sigma at 84/88/92, followed by the particle-form fields.
+Surface index, height scale, roughness reference and a reserved word are at
+112/116/120/124. The particle carrier retains the existing flags at word 17.
 Active program reflection and
 upload descriptors check this ABI. An isolated `qualifyMaterialOptics` compute
 entry reads the real TerrainVisual and reports model/sigma/S/j for readback tests;
@@ -406,7 +408,7 @@ averaging retains its separate existing behavior.
 `qualifyRasterContourRoundness` and `qualifyTerrainContourRoundness` call the
 actual raster outer/shared functions and terrain curve/shared-source functions.
 They use a 16-byte count/reserved constant, uint2 pair IDs (8-byte stride) and
-uint4 output (16-byte stride). Grid input uses the current 112-byte palette;
+uint4 output (16-byte stride). Grid input uses the current 128-byte palette;
 terrain input remains 8-byte vertices. These isolated entries do not change
 production draw/trace bindings. The app coefficient leaf initializes only its
 shader/RHI boundary, tests literal independent expected bits on both paths and

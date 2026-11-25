@@ -2238,3 +2238,195 @@ descriptor = "textures/asset-texture_color_textures_lab_white_png.toml"
 [assets.lab_flat_normal]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_lab_flat_normal_png.toml"
+
+[assets.arh_algae]
+kind = "image.texture"
+descriptor = "textures/arh_algae.toml"
+
+[assets.arh_aluminum]
+kind = "image.texture"
+descriptor = "textures/arh_aluminum.toml"
+
+[assets.arh_anhydrite]
+kind = "image.texture"
+descriptor = "textures/arh_anhydrite.toml"
+
+[assets.arh_autunite]
+kind = "image.texture"
+descriptor = "textures/arh_autunite.toml"
+
+[assets.arh_azurite]
+kind = "image.texture"
+descriptor = "textures/arh_azurite.toml"
+
+[assets.arh_basalt]
+kind = "image.texture"
+descriptor = "textures/arh_basalt.toml"
+
+[assets.arh_bedrock]
+kind = "image.texture"
+descriptor = "textures/arh_bedrock.toml"
+
+[assets.arh_breccia]
+kind = "image.texture"
+descriptor = "textures/arh_breccia.toml"
+
+[assets.arh_calcite]
+kind = "image.texture"
+descriptor = "textures/arh_calcite.toml"
+
+[assets.arh_chalk]
+kind = "image.texture"
+descriptor = "textures/arh_chalk.toml"
+
+[assets.arh_clay]
+kind = "image.texture"
+descriptor = "textures/arh_clay.toml"
+
+[assets.arh_clear_quartz]
+kind = "image.texture"
+descriptor = "textures/arh_clear_quartz.toml"
+
+[assets.arh_coal]
+kind = "image.texture"
+descriptor = "textures/arh_coal.toml"
+
+[assets.arh_conglomerate]
+kind = "image.texture"
+descriptor = "textures/arh_conglomerate.toml"
+
+[assets.arh_copper]
+kind = "image.texture"
+descriptor = "textures/arh_copper.toml"
+
+[assets.arh_copper_ore]
+kind = "image.texture"
+descriptor = "textures/arh_copper_ore.toml"
+
+[assets.arh_crystal]
+kind = "image.texture"
+descriptor = "textures/arh_crystal.toml"
+
+[assets.arh_diamond]
+kind = "image.texture"
+descriptor = "textures/arh_diamond.toml"
+
+[assets.arh_dirt]
+kind = "image.texture"
+descriptor = "textures/arh_dirt.toml"
+
+[assets.arh_dolomite]
+kind = "image.texture"
+descriptor = "textures/arh_dolomite.toml"
+
+[assets.arh_emerald]
+kind = "image.texture"
+descriptor = "textures/arh_emerald.toml"
+
+[assets.arh_fluorite]
+kind = "image.texture"
+descriptor = "textures/arh_fluorite.toml"
+
+[assets.arh_glass]
+kind = "image.texture"
+descriptor = "textures/arh_glass.toml"
+
+[assets.arh_gneiss]
+kind = "image.texture"
+descriptor = "textures/arh_gneiss.toml"
+
+[assets.arh_granite]
+kind = "image.texture"
+descriptor = "textures/arh_granite.toml"
+
+[assets.arh_gypsum]
+kind = "image.texture"
+descriptor = "textures/arh_gypsum.toml"
+
+[assets.arh_ice]
+kind = "image.texture"
+descriptor = "textures/arh_ice.toml"
+
+[assets.arh_iron]
+kind = "image.texture"
+descriptor = "textures/arh_iron.toml"
+
+[assets.arh_iron_ore]
+kind = "image.texture"
+descriptor = "textures/arh_iron_ore.toml"
+
+[assets.arh_laterite]
+kind = "image.texture"
+descriptor = "textures/arh_laterite.toml"
+
+[assets.arh_limestone]
+kind = "image.texture"
+descriptor = "textures/arh_limestone.toml"
+
+[assets.arh_magma]
+kind = "image.texture"
+descriptor = "textures/arh_magma.toml"
+
+[assets.arh_masonry]
+kind = "image.texture"
+descriptor = "textures/arh_masonry.toml"
+
+[assets.arh_obsidian]
+kind = "image.texture"
+descriptor = "textures/arh_obsidian.toml"
+
+[assets.arh_phosphorite]
+kind = "image.texture"
+descriptor = "textures/arh_phosphorite.toml"
+
+[assets.arh_polluted_ice]
+kind = "image.texture"
+descriptor = "textures/arh_polluted_ice.toml"
+
+[assets.arh_pumice]
+kind = "image.texture"
+descriptor = "textures/arh_pumice.toml"
+
+[assets.arh_ruby]
+kind = "image.texture"
+descriptor = "textures/arh_ruby.toml"
+
+[assets.arh_rust]
+kind = "image.texture"
+descriptor = "textures/arh_rust.toml"
+
+[assets.arh_salt]
+kind = "image.texture"
+descriptor = "textures/arh_salt.toml"
+
+[assets.arh_sandstone]
+kind = "image.texture"
+descriptor = "textures/arh_sandstone.toml"
+
+[assets.arh_shale]
+kind = "image.texture"
+descriptor = "textures/arh_shale.toml"
+
+[assets.arh_slime]
+kind = "image.texture"
+descriptor = "textures/arh_slime.toml"
+
+[assets.arh_sulfur]
+kind = "image.texture"
+descriptor = "textures/arh_sulfur.toml"
+
+[assets.arh_tuff]
+kind = "image.texture"
+descriptor = "textures/arh_tuff.toml"
+
+[assets.arh_uranium_ore]
+kind = "image.texture"
+descriptor = "textures/arh_uranium_ore.toml"
+
+[assets.arh_water]
+kind = "image.texture"
+descriptor = "textures/arh_water.toml"
+
+[assets.arh_wolframite]
+kind = "image.texture"
+descriptor = "textures/arh_wolframite.toml"

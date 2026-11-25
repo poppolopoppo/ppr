@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_rust"
+height_scale_m = 0.01
 display_name = "Rust"
 color_rgba = "925B41FF"
 albedo_texture = "texture_color_textures_rust_png"

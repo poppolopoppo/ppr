@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = false
 
 [appearance]
+surface_texture = "arh_masonry"
+height_scale_m = 0.01
 display_name = "Masonry"
 color_rgba = "AAA294FF"
 albedo_texture = "texture_color_textures_masonry_png"

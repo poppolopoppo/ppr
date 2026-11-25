@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_tuff"
+height_scale_m = 0.01
 display_name = "Tuff"
 color_rgba = "ADA58DFF"
 albedo_texture = "texture_color_textures_tuff_png"

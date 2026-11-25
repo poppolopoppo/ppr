@@ -305,6 +305,11 @@ namespace pP::colony {
             const std::string root = "appearance.materials." + binding.m_key;
             auto tint = color(visual.m_color_rgba, root + ".color_rgba", document, diagnostics);
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyContent, tint);
+
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                ColonyContent,
+                validateMaterialSurface(visual, numeric.m_terrain, location(document, root), root, diagnostics));
+
             if (numeric.m_terrain and (not visual.m_albedo_texture or not visual.m_texture_period_m)) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
                     ColonyContent,
@@ -324,10 +329,11 @@ namespace pP::colony {
                                        diagnostics, location(document, root), root + ".texture_period_m",
                                        "Textured materials require a world-space period"));
             }
-            for (const auto &name: {"albedo_texture", "normal_texture"}) {
-                const auto &path = std::string_view{name} == "albedo_texture" ? visual.m_albedo_texture
-                                                                              : visual.m_normal_texture;
-                if (path and not asset::qualifyName(*path, "programmatic")) {
+            const std::pair<const char *, const std::optional<std::string> *> textures[]{
+                {"albedo_texture", &visual.m_albedo_texture}, {"normal_texture", &visual.m_normal_texture},
+                {"surface_texture", &visual.m_surface_texture}};
+            for (const auto &[name, path]: textures) {
+                if (*path and not asset::qualifyName(**path, "programmatic")) {
                     PPR_RETURN_UNEXPECTED_ON_FAIL(
                         ColonyContent, reject(
                                            diagnostics, location(document, root + "." + name), root + "." + name,
@@ -353,7 +359,8 @@ namespace pP::colony {
                     {visual.m_emissive_r, visual.m_emissive_g, visual.m_emissive_b}, visual.m_emissive_strength,
                     visual.m_alpha_mode, visual.m_ior, visual.m_normal_texture, visual.m_normal_scale,
                     visual.m_refraction_depth_m, std::string{location(document, root + ".normal_texture")},
-                    visual.m_transport, visual.m_particle_optics, visual.m_texture_sampling});
+                    visual.m_transport, visual.m_particle_optics, visual.m_surface_texture, visual.m_height_scale_m,
+                    visual.m_texture_sampling});
         }
         for (const auto &binding: bindings.m_fields) {
             catalog.m_fields.push_back({binding.m_key, fields[binding.m_index].m_noise});

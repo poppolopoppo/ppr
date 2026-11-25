@@ -245,6 +245,36 @@ namespace pP {
         }
     }
 
+    std::error_code validateGridMaterialSurface(
+        const GridTerrainVisual &visual, const std::span<const image::ImageAsset> images) {
+        const bool mapped = visual.m_surface_texture_index != 0xffffffffu;
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, std::isfinite(visual.m_height_scale_m) and
+                              visual.m_height_scale_m >= 0.0f and
+                              visual.m_height_scale_m <= 0.05f and
+                              (visual.m_height_scale_m == 0.0f or
+                                  (mapped and (visual.m_surface_flags & kGridSurfaceOpticalBlend) == 0u)) and
+                              visual.m_roughness_reference == 1.0f and
+                              visual.m_reserved_surface == 0u
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::invalid_argument));
+
+        if (mapped) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, visual.m_surface_texture_index < images.size()
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::invalid_argument));
+
+            const auto &surface = images[visual.m_surface_texture_index];
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, surface.m_format == image::ENativeImageFormat::rgba8_linear and not surface.m_is_srgb
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::invalid_argument));
+        }
+
+        return {};
+    }
+
     Expected<std::array<float, 3u>> gridFilteredAlbedoMean(const image::ImageAsset &source) {
         // Full prepared chains reach1x1; mipCountFor is the truncated-to4px
         // generation policy, not the image subsystem's maximum legal count.
@@ -595,6 +625,7 @@ namespace pP {
         std::bitset<65536u> material_ids;
         for (const GridTerrainVisual &visual: stage.m_terrain_visuals) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, validateGridMaterialOptics(visual));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, validateGridMaterialSurface(visual, stage.m_terrain_images));
 
             const auto in_range = [](const float value, const float lo, const float hi) {
                 return std::isfinite(value) and value >= lo and value <= hi;
@@ -681,7 +712,9 @@ namespace pP {
                                              a.m_transport_model == b.m_transport_model and
                                              std::ranges::equal(a.m_sigma_per_m, b.m_sigma_per_m) and
                                              a.m_particle_opacity == b.m_particle_opacity and
-                                             std::ranges::equal(a.m_particle_sigma_per_m, b.m_particle_sigma_per_m);
+                                             std::ranges::equal(a.m_particle_sigma_per_m, b.m_particle_sigma_per_m) and
+                                             a.m_surface_texture_index == b.m_surface_texture_index and
+                                             a.m_height_scale_m == b.m_height_scale_m;
                                   });
             // Catalog changes require an independently prepared world bundle.
             PPR_RETURN_ERROR_ON_FAIL(
@@ -2995,13 +3028,15 @@ namespace pP {
         }
 
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            visual != nullptr and visual->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridTerrainVisual)
-                ? std::error_code{}
-                : std::make_error_code(std::errc::invalid_argument));
-        for (const auto &[name, offset]: std::array<std::pair<const char *, u32>, 4>{
+            GridPass, visual != nullptr and
+                              visual->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridTerrainVisual) and
+                              visual->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridTerrainVisual)
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::invalid_argument));
+        for (const auto &[name, offset]: std::array<std::pair<const char *, u32>, 8>{
                  std::pair{"m_transport_model", 80u}, {"m_sigma_r_per_m", 84u}, {"m_sigma_g_per_m", 88u},
-                 {"m_sigma_b_per_m", 92u}}) {
+                 {"m_sigma_b_per_m", 92u}, {"m_surface_texture_index", 112u}, {"m_height_scale_m", 116u},
+                 {"m_roughness_reference", 120u}, {"m_reserved_surface", 124u}}) {
             bool matched = false;
             for (unsigned index = 0u; index < visual->getFieldCount(); ++index) {
                 auto *const field = visual->getFieldByIndex(index);
@@ -3344,6 +3379,15 @@ namespace pP {
                 visual.m_normal_texture_index = m_world.m_texture_inventory->m_slots[visual.m_normal_texture_index];
             }
 
+            if (visual.m_surface_texture_index != 0xffffffffu) {
+                const u32 index = visual.m_surface_texture_index;
+                const auto surface_mean = gridFilteredAlbedoMean(m_world.m_texture_inventory->m_images[index]);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, surface_mean);
+
+                visual.m_roughness_reference = (*surface_mean)[1u];
+                visual.m_surface_texture_index = m_world.m_texture_inventory->m_slots[index];
+            }
+
             palette[visual.m_material_id] = visual;
         }
 
@@ -3358,8 +3402,9 @@ namespace pP {
             GridPass, source_desc.size <= device.getInfo().limits.maxBufferSize
                           ? std::error_code{}
                           : std::make_error_code(std::errc::no_buffer_space));
+        rhi::ComPtr<rhi::IBuffer> source_buffer;
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GridPass, device.createBuffer(source_desc, source_materials.data(), m_world.m_source_materials.writeRef()));
+            GridPass, device.createBuffer(source_desc, source_materials.data(), source_buffer.writeRef()));
 
         rhi::BufferDesc desc{};
         desc.size = palette.size() * sizeof(GridTerrainVisual);
@@ -3373,13 +3418,16 @@ namespace pP {
         desc.usage = rhi::BufferUsage::ShaderResource;
         desc.defaultState = rhi::ResourceState::ShaderResource;
         desc.label = "terrain material palette";
+        rhi::ComPtr<rhi::IBuffer> visual_buffer;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, device.createBuffer(desc, palette.data(), visual_buffer.writeRef()));
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GridPass, device.createBuffer(desc, palette.data(), m_world.m_terrain_palette.writeRef()));
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GridPass, m_world.m_terrain_palette->getDesc().size == desc.size and
-                              m_world.m_terrain_palette->getDesc().elementSize == sizeof(GridTerrainVisual)
+            GridPass, visual_buffer->getDesc().size == desc.size and
+                              visual_buffer->getDesc().elementSize == sizeof(GridTerrainVisual)
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
+
+        m_world.m_source_materials = std::move(source_buffer);
+        m_world.m_terrain_palette = std::move(visual_buffer);
         return true;
     }
 

@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_ruby"
+height_scale_m = 0.0
 display_name = "Ruby"
 color_rgba = "E33B62E0"
 albedo_texture = "texture_color_textures_ruby_png"

@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_ice"
+height_scale_m = 0.0
 display_name = "Ice"
 color_rgba = "A4D9EFA0"
 albedo_texture = "texture_color_textures_ice_png"

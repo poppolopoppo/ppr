@@ -1553,6 +1553,66 @@ namespace pP::tests::detail::WorldLightingProjection {
     // reflected shader ABI
     // ------------------------------------------------------------------
 
+    void checkTerrainPaletteReadback(
+        Fixture &fixture, const std::string_view path, const char *const module_name, const char *const binding) {
+        shader::SharedModule module;
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / path, module_name, module.writeRef()));
+        shader::ComPtr<slang::IEntryPoint> entry;
+        PPR_TEST_ASSERT(not make_error_code(module->findEntryPointByName("probeTerrainPaletteABI", entry.writeRef())));
+
+        slang::IComponentType *entries[]{entry.get()};
+        rhi::ShaderProgramDesc description{};
+        description.linkingStyle = rhi::LinkingStyle::SingleProgram;
+        description.slangGlobalScope = module.get();
+        description.slangEntryPoints = entries;
+        description.slangEntryPointCount = 1u;
+        rhi::ComPtr<rhi::IShaderProgram> program;
+        shader::Diagnose diagnostics;
+        PPR_TEST_ASSERT(not make_error_code(
+            fixture.device().createShaderProgram(description, program.writeRef(), diagnostics.writeRef())));
+
+        rhi::ComputePipelineDesc pipeline_description{};
+        pipeline_description.program = program;
+        rhi::ComPtr<rhi::IComputePipeline> pipeline;
+        PPR_TEST_ASSERT(
+            not make_error_code(fixture.device().createComputePipeline(pipeline_description, pipeline.writeRef())));
+        rhi::ComPtr<rhi::IShaderObject> root;
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().createRootShaderObject(program, root.writeRef())));
+
+        std::array<GridTerrainVisual, 2u> palette{};
+        palette[1].m_material_id = 301u;
+        palette[1].m_color_rgba = 0x82f473b3u;
+        palette[1].m_surface_flags = 17u;
+        palette[1].m_transport_model = kGridTransportAbsorbingV1;
+        palette[1].m_surface_texture_index = 41u;
+        palette[1].m_height_scale_m = 0.03125f;
+        palette[1].m_roughness_reference = 0.75f;
+        palette[1].m_reserved_surface = 0x6ba91e5du;
+        const auto input = makeShaderBuffer(
+            fixture.device(), sizeof(palette), sizeof(GridTerrainVisual), palette.data());
+        std::array<u32, 16u> actual{};
+        const auto output = makeStorageBuffer(fixture.device(), sizeof(actual), 4u * sizeof(u32));
+        const rhi::ShaderCursor cursor{root};
+        PPR_TEST_ASSERT(not make_error_code(cursor[binding].setBinding(rhi::Binding(input))));
+        PPR_TEST_ASSERT(not make_error_code(cursor["g_palette_probe_out"].setBinding(rhi::Binding(output))));
+
+        auto encoder = makeEncoder(fixture);
+        auto *const compute = encoder->beginComputePass();
+        PPR_TEST_ASSERT(compute != nullptr);
+        compute->bindPipeline(pipeline, root);
+        compute->dispatchCompute(1u, 1u, 1u);
+        compute->end();
+
+        submit(fixture, *encoder);
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(output, 0u, sizeof(actual), actual.data())));
+
+        constexpr std::array<u32, 16u> expected{
+            0u, 0u, 0u, 0u, 0xffffffffu, 0u, 0x3f800000u, 0u, 301u, 0x82f473b3u, 17u, 0x103u, 41u, 0x3d000000u,
+            0x3f400000u, 0x6ba91e5du};
+        PPR_TEST_ASSERT(actual == expected);
+    }
+
     PPR_UNIT_TEST (reflected_projection_records_match_the_cpu_shapes) {
         Fixture fixture;
         PPR_DEFER {
@@ -1589,8 +1649,9 @@ namespace pP::tests::detail::WorldLightingProjection {
                  {"g_metadata", 32u},
                  // TerrainVisual / GridTerrainVisual: material, rgba, texture index/period, roundness,
                  // filteredMean[3], normal index, metallic/roughness/opacity, emissive[3]/strength,
-                 // ior, normal scale, refraction depth, surface flags, transport model, sigma[3]: 24 * 4.
-                 {"g_visuals", 112u},
+                 // ior, normal scale, refraction depth, surface flags, transport model, sigma[3], particle
+                 // opacity/sigma[3], surface texture index, height scale, roughness reference, reserved: 32 * 4.
+                 {"g_visuals", 128u},
                  {"g_terrain", 4u},
                  {"g_best_key", 4u},
                  {"g_best_row", 4u},
@@ -1604,6 +1665,12 @@ namespace pP::tests::detail::WorldLightingProjection {
                     "WORLD_LIGHTING_PROJECTION reflected name={} stride={} expected={}", name, measured, expected));
             PPR_TEST_ASSERT(measured == expected);
         }
+
+        checkTerrainPaletteReadback(fixture, "grid_tiles.slang", "grid_tiles", "g_terrain_visuals");
+        checkTerrainPaletteReadback(
+            fixture, "tests/terrain_palette_codec_probe.slang", "terrain_palette_codec_probe", "g_probe_palette");
+        checkTerrainPaletteReadback(
+            fixture, "grid_particle_prepare.slang", "grid_particle_prepare", "g_particle_palette");
 
         auto *const constants = [&]() -> slang::TypeLayoutReflection * {
             for (unsigned index = 0u; index < layout->getParameterCount(); ++index) {

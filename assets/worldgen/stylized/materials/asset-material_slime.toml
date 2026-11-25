@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_slime"
+height_scale_m = 0.0
 display_name = "Slime"
 color_rgba = "658744FF"
 albedo_texture = "texture_color_textures_slime_png"

@@ -90,8 +90,14 @@ export namespace pP {
         // tint-alpha substitution and per-metre absorbing extinction.
         float m_particle_opacity{1.0f};
         float m_particle_sigma_per_m[3]{};
+
+        u32 m_surface_texture_index{0xffffffffu};
+        float m_height_scale_m{};
+        // Derived from the filtered linear G channel when sealing the palette.
+        float m_roughness_reference{1.0f};
+        u32 m_reserved_surface{};
     };
-    static_assert(sizeof(GridTerrainVisual) == 112u);
+    static_assert(sizeof(GridTerrainVisual) == 128u);
     static_assert(std::is_standard_layout_v<GridTerrainVisual> and std::is_trivially_copyable_v<GridTerrainVisual>);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_transport_model) == 80u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_sigma_per_m) == 84u);
@@ -109,10 +115,16 @@ export namespace pP {
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_particle_sigma_per_m) == 100u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_roundness) == 16u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_filtered_mean_rgb) == 20u);
+    static_assert(PPR_OFFSETOF(GridTerrainVisual, m_surface_texture_index) == 112u);
+    static_assert(PPR_OFFSETOF(GridTerrainVisual, m_height_scale_m) == 116u);
+    static_assert(PPR_OFFSETOF(GridTerrainVisual, m_roughness_reference) == 120u);
+    static_assert(PPR_OFFSETOF(GridTerrainVisual, m_reserved_surface) == 124u);
     static_assert(alignof(GridTerrainVisual) == 16u);
 
     // Visual-only unavailable rows remain admissible with zero sigma.
     [[nodiscard]] std::error_code validateGridMaterialOptics(const GridTerrainVisual &visual);
+    [[nodiscard]] std::error_code validateGridMaterialSurface(
+        const GridTerrainVisual &visual, std::span<const image::ImageAsset> images);
 
     // ------------------------------------------------------------------
     // packed particle presentation row

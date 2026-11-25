@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_coal"
+height_scale_m = 0.01
 display_name = "Coal"
 color_rgba = "34333DFF"
 albedo_texture = "texture_color_textures_coal_png"

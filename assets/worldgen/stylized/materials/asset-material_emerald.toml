@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_emerald"
+height_scale_m = 0.0
 display_name = "Emerald"
 color_rgba = "3AA87BFF"
 albedo_texture = "texture_color_textures_emerald_png"

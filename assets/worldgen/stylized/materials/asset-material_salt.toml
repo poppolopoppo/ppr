@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_salt"
+height_scale_m = 0.0
 display_name = "Rock salt"
 color_rgba = "F6ECCEFF"
 albedo_texture = "texture_color_textures_salt_png"

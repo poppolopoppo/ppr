@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_clay"
+height_scale_m = 0.01
 display_name = "Clay"
 color_rgba = "A86D4AFF"
 albedo_texture = "texture_color_textures_clay_png"

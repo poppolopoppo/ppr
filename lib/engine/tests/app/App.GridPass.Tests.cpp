@@ -60,7 +60,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_ortho) == 328u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_has_resolved_cells) == 332u);
             PPR_TEST_ASSERT(sizeof(GridBackgroundLayer) == 32u);
-            PPR_TEST_ASSERT(sizeof(GridTerrainVisual) == 112u);
+            PPR_TEST_ASSERT(sizeof(GridTerrainVisual) == 128u);
+            PPR_TEST_ASSERT(alignof(GridTerrainVisual) == 16u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_filtered_mean_rgb) == 20u);
             PPR_TEST_ASSERT(sizeof(GridTerrainVisual::m_filtered_mean_rgb) == 12u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_normal_texture_index) == 32u);
@@ -71,6 +72,15 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_sigma_per_m) == 84u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_particle_opacity) == 96u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_particle_sigma_per_m) == 100u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_surface_texture_index) == 112u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_height_scale_m) == 116u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_roughness_reference) == 120u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_reserved_surface) == 124u);
+            constexpr GridTerrainVisual absent_surface{};
+            PPR_TEST_ASSERT(absent_surface.m_surface_texture_index == 0xffffffffu);
+            PPR_TEST_ASSERT(absent_surface.m_height_scale_m == 0.0f and absent_surface.m_roughness_reference == 1.0f);
+            PPR_TEST_ASSERT(absent_surface.m_reserved_surface == 0u);
+
             PPR_TEST_ASSERT(sizeof(math::ContourPoint) == 8u);
             PPR_TEST_ASSERT(sizeof(math::ContourTriangle) == 16u);
             PPR_TEST_ASSERT(sizeof(math::ContourCase) == 72u);

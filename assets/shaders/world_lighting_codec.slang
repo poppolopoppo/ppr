@@ -296,7 +296,7 @@ PackedInterval packInterval(Interval value) {
 // ------------------------------------------------------------------
 // visible palette classification
 // ------------------------------------------------------------------
-// 112-byte GridTerrainVisual mirror. Acceleration and source preparation read
+// 128-byte GridTerrainVisual mirror. Acceleration and source preparation read
 // the same authored classification; the projection consumes it through this
 // definition too.
 struct TerrainVisual {
@@ -320,6 +320,10 @@ struct TerrainVisual {
     float sigma[3];
     float particleOpacity;
     float particleSigma[3];
+    uint surfaceTextureIndex;
+    float heightScaleM;
+    float roughnessReference;
+    uint reservedSurface;
 };
 
 static const uint kOpticalBlendSurfaceFlag = 1u;

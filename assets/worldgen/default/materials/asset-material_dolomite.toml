@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_dolomite"
+height_scale_m = 0.01
 display_name = "Dolomite"
 color_rgba = "CDBA9FFF"
 albedo_texture = "texture_color_textures_dolomite_png"

@@ -719,6 +719,84 @@ namespace pP::game::tests::detail::pack {
     // same-ID optics projection without numeric world identity changes
     // ------------------------------------------------------------------
 
+    PPR_UNIT_TEST (surface_maps_extend_only_presentation_and_share_prepared_rows) {
+        Fixture fixture;
+        useSmallIdentityImages(fixture);
+        config::Diagnostics diagnostics;
+        const auto original = fixture.load(diagnostics);
+        PPR_TEST_ASSERT(original.has_value());
+        PPR_TEST_ASSERT(original->textureDefinitions().size() == 2u);
+
+        image::TextureDescriptor data;
+        data.m_schema_version = 1u;
+        data.m_source = "images/color.png";
+        data.m_interpretation = image::ETextureInterpretation::data;
+        fixture.add("arh", image::kTextureAssetKind, data);
+        fixture.write("pack.toml", fixture.m_manifest);
+
+        const auto basalt = fixture.read("basalt.toml");
+        const auto sandstone = fixture.read("sandstone.toml");
+        const auto basalt_map = [&](const std::string_view reference, const std::string_view height) {
+            auto mapped = basalt;
+            const auto start = mapped.find("height_scale_m = ");
+            PPR_TEST_ASSERT(start != std::string::npos);
+            const auto end = mapped.find('\n', start);
+            PPR_TEST_ASSERT(end != std::string::npos);
+
+            mapped.replace(start, end - start, "height_scale_m = " + std::string{height});
+            return mapped + "\nsurface_texture = '" + std::string{reference} + "'\n";
+        };
+
+        fixture.write("basalt.toml", basalt_map("ppr.test:arh", "0.01"));
+        fixture.write("sandstone.toml", sandstone + "\nsurface_texture = 'arh'\n");
+
+        auto selected = fixture.load(diagnostics);
+        PPR_TEST_ASSERT(selected.has_value());
+        PPR_TEST_ASSERT(selected->contentFingerprint() == original->contentFingerprint());
+        PPR_TEST_ASSERT(selected->presentationDescriptorFingerprint() != original->presentationDescriptorFingerprint());
+        PPR_TEST_ASSERT(selected->textureDefinitions().size() == 3u);
+        PPR_TEST_ASSERT(selected->findMaterial("basalt")->m_surface_texture == "ppr.test:arh");
+        PPR_TEST_ASSERT(selected->findMaterial("sandstone")->m_surface_texture == "ppr.test:arh");
+
+        auto owner = std::make_shared<const ContentCatalog>(std::move(*selected));
+        const auto prepared = present(owner, diagnostics);
+        const auto basalt_id = owner->findMaterial("basalt")->m_numeric_id;
+        const auto packet = captureCatalogPresentation(*prepared, kWorld, basalt_id, 3u, 1.0);
+        PPR_TEST_ASSERT(packet.has_value());
+
+        const auto visual = [&](const std::string_view key) -> const GridTerrainVisual & {
+            const auto id = owner->findMaterial(key)->m_numeric_id;
+            const auto found = std::ranges::find(packet->m_terrain_visuals, id, &GridTerrainVisual::m_material_id);
+            PPR_TEST_ASSERT(found != packet->m_terrain_visuals.end());
+            return *found;
+        };
+
+        const auto index = visual("basalt").m_surface_texture_index;
+        PPR_TEST_ASSERT(index < prepared->textures().size());
+        PPR_TEST_ASSERT(visual("sandstone").m_surface_texture_index == index);
+        PPR_TEST_ASSERT(visual("masonry").m_surface_texture_index == 0xffffffffu);
+        PPR_TEST_ASSERT(visual("water").m_surface_texture_index == 0xffffffffu);
+        PPR_TEST_ASSERT(visual("basalt").m_height_scale_m == 0.01f and visual("sandstone").m_height_scale_m == 0.0f);
+        PPR_TEST_ASSERT(visual("basalt").m_roughness_reference == 1.0f);
+
+        const auto &texture = prepared->textures()[index];
+        PPR_TEST_ASSERT(texture.m_interpretation == image::ETextureInterpretation::data);
+        PPR_TEST_ASSERT(texture.m_image.m_format == image::ENativeImageFormat::rgba8_linear);
+        PPR_TEST_ASSERT(texture.m_image.m_mip_count == 3u);
+
+        fixture.write("basalt.toml", basalt_map("arh", "0.02"));
+        const auto raised = fixture.load(diagnostics);
+        PPR_TEST_ASSERT(raised.has_value() and raised->contentFingerprint() == owner->contentFingerprint());
+        PPR_TEST_ASSERT(raised->presentationDescriptorFingerprint() != owner->presentationDescriptorFingerprint());
+
+        for (const std::string_view reference: {"albedo", "normal", "hearth", "missing"}) {
+            fixture.write("basalt.toml", basalt_map(reference, "0.0"));
+            config::Diagnostics errors;
+            PPR_TEST_ASSERT(not fixture.load(errors));
+            PPR_TEST_ASSERT(errors.hasErrors() and errors.entries().front().m_property == "appearance.surface_texture");
+        }
+    };
+
     PPR_UNIT_TEST (material_transport_changes_only_presentation_and_captures_selected_ids) {
         Fixture fixture;
         useSmallIdentityImages(fixture);
@@ -819,7 +897,8 @@ namespace pP::game::tests::detail::pack {
             for (const auto &texture: retained->textures()) {
                 PPR_TEST_ASSERT(texture.m_image.m_width == 4u and texture.m_image.m_height == 4u);
                 PPR_TEST_ASSERT(texture.m_image.m_mip_count == 3u and texture.m_image.m_storage.isOwned());
-                PPR_TEST_ASSERT(texture.m_image.m_is_srgb == not texture.m_normal_map);
+                PPR_TEST_ASSERT(
+                    texture.m_image.m_is_srgb == (texture.m_interpretation == image::ETextureInterpretation::color));
             }
 
             const auto before = retained->textures().front().m_image.m_storage.getBufferData().front();
@@ -2019,6 +2098,7 @@ namespace pP::game::tests {
             detail::pack::numeric_streams_ignore_manifest_order_comments_and_unused_assets,
             detail::pack::identity_separates_numeric_appearance_descriptor_and_binary_changes,
             detail::pack::material_transport_changes_only_presentation_and_captures_selected_ids,
+            detail::pack::surface_maps_extend_only_presentation_and_share_prepared_rows,
             detail::pack::explicit_presentation_owns_distinct_usages_and_survives_source_removal,
             detail::pack::definition_edits_recompose_current_presentation_with_unchanged_owned_images,
             detail::pack::texture_setting_edit_prepares_one_image_while_null_epoch_disables_reuse,

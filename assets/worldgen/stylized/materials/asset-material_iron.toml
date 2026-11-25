@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_iron"
+height_scale_m = 0.01
 display_name = "Native iron"
 color_rgba = "8D716FFF"
 albedo_texture = "texture_color_textures_iron_png"

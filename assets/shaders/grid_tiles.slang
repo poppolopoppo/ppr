@@ -86,7 +86,7 @@ StructuredBuffer<uint> g_cell_materials;
 // Uploaded verbatim from engine.math; no separate shader case table.
 #include "grid_contour_math.slang"
 StructuredBuffer<uint> g_chunk_slots;
-// CPU GridTerrainVisual: 96 bytes. Scalar mean components occupy offsets 20/24/28.
+// CPU GridTerrainVisual: 128 bytes. Scalar mean components occupy offsets 20/24/28.
 // Texture index here is
 // the resident descriptor slot, resolved from the catalog's source index.
 struct GridVisual {
@@ -113,6 +113,10 @@ struct GridVisual {
     float m_sigma_r_per_m, m_sigma_g_per_m, m_sigma_b_per_m;
     float m_particle_opacity;
     float m_particle_sigma_r_per_m, m_particle_sigma_g_per_m, m_particle_sigma_b_per_m;
+    uint m_surface_texture_index;
+    float m_height_scale_m;
+    float m_roughness_reference;
+    uint m_reserved_surface;
 };
 static const uint kSurfaceOpticalBlend = 1u;
 static const uint kSurfaceTextureRepeat = 2u;
@@ -2862,6 +2866,20 @@ void qualifyMaterialOptics(uint3 thread : SV_DispatchThreadID)
     g_material_optics_probe[thread.x] = result;
 }
 
+// Test-only reader of the actual structured palette layout.
+RWStructuredBuffer<uint4> g_palette_probe_out;
+
+[shader("compute")]
+[numthreads(2,1,1)]
+void probeTerrainPaletteABI(uint3 thread : SV_DispatchThreadID) {
+    GridVisual visual = g_terrain_visuals[thread.x];
+    g_palette_probe_out[2u * thread.x] = uint4(
+        visual.m_material_id, visual.m_color_rgba, visual.m_surface_flags, visual.m_transport_model);
+    g_palette_probe_out[2u * thread.x + 1u] = uint4(
+        visual.m_surface_texture_index, asuint(visual.m_height_scale_m),
+        asuint(visual.m_roughness_reference), visual.m_reserved_surface);
+}
+
 // ------------------------------------------------------------------
 // isolated bit contract for the actual raster roundness call paths
 // ------------------------------------------------------------------
@@ -2874,7 +2892,7 @@ StructuredBuffer<uint2> g_contour_roundness_pairs;
 RWStructuredBuffer<uint4> g_contour_roundness_probe;
 
 // Bind the ordinary 304-byte GridFrame with surface_mode mask2 (numeric value2)
-// set, the real 112-byte terrain palette, and the shared points/cases. Distinct
+// set, the real 128-byte terrain palette, and the shared points/cases. Distinct
 // nonzero pair IDs may carry equal roundness values. No production draw binds
 // these probe resources or invokes this entry.
 [shader("compute")]

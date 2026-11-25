@@ -619,7 +619,7 @@ contour style are reviewed manually. Automated gates cover admission, resource
 lifetime, visibility, publication and GPU timestamps.
 
 GridPass world bundles also own the bindless texture cache, source image pins,
-source-to-resident slot mapping and immutable 112-byte terrain visual palette
+source-to-resident slot mapping and immutable 128-byte terrain visual palette
 (including per-material roundness and particle optics).
 One pass sampler/fallback and a seven-level boundary-noise texture are shared. Candidate texture preparation is bounded to
 one admitted 2048-square RGBA image per update; canceled uploads remain retained

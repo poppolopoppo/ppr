@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_water"
+height_scale_m = 0.01
 display_name = "Opaque cyan emissive insert"
 color_rgba = "40D9E9FF"
 albedo_texture = "texture_color_textures_water_png"

@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_fluorite"
+height_scale_m = 0.0
 display_name = "Fluorite"
 color_rgba = "9285B7FF"
 albedo_texture = "texture_color_textures_fluorite_png"

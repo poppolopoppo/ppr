@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_iron_ore"
+height_scale_m = 0.01
 display_name = "Iron ore"
 color_rgba = "6E7179FF"
 albedo_texture = "texture_color_textures_iron_ore_png"

@@ -381,6 +381,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, palette != nullptr and
                               palette->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridTerrainVisual) and
+                              palette->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridTerrainVisual) and
                               palette->getFieldCount() == 3u
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
