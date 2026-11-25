@@ -3999,8 +3999,10 @@ namespace demo {
                 }
             }
 
+            const CameraSnapshot &camera = getMainCamera()->getSnapshot();
+            const u32 cells_per_metre = m_driver->cellsPerMetre();
             Expected<GridTilePlan> plan = GridPass::planTiles(
-                getMainCamera()->getSnapshot(), submissions, 1.0f / static_cast<float>(m_driver->cellsPerMetre()));
+                camera, submissions, 1.0f / static_cast<float>(cells_per_metre));
             if (not plan) [[unlikely]] {
                 return plan.error();
             }
@@ -4182,6 +4184,12 @@ namespace demo {
                 .m_capabilities = m_display_has_capabilities ? &m_display_capabilities : nullptr,
                 .m_capabilities_error = m_display_capabilities_error,
                 .m_geometry = m_display_has_geometry ? &m_display_geometry : nullptr,
+                .m_reproduction =
+                    {.m_world = m_ui_presentation.m_world.m_profile,
+                        .m_seed = m_ui_presentation.m_seed,
+                        .m_camera = &camera,
+                        .m_edge_cells = grid.edge(),
+                        .m_cells_per_metre = cells_per_metre},
             };
 
             const colony::ColonyUiFrame frame = colony::drawColonyUi(

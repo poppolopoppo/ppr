@@ -1638,6 +1638,81 @@ descriptor = "earlier.toml"
         }
     };
 
+    // ------------------------------------------------------------------
+    // Display widget
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (display_panel_reports_reproduction_values) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        ImGui::SetCurrentContext(context);
+        ImGuiIO &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DeltaTime = 1.0f / 60.0f;
+        io.DisplaySize = ImVec2{1280.0f, 1800.0f};
+        io.Fonts->AddFontDefault();
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        const colony::ColonyPresentation presentation{.m_speed = 1u};
+        const colony::ColonyUiView view{.m_colony = &presentation};
+        colony::ColonyUiState state{};
+        state.m_display_open = true;
+        const auto draw = [&](const colony::ColonyDisplaySnapshot &snapshot) {
+            ImGui::NewFrame();
+            ImGui::LogToBuffer();
+            const auto frame = colony::drawColonyUi(view, snapshot, {}, state);
+            const std::string text{context->LogBuffer.c_str()};
+            ImGui::LogFinish();
+            ImGui::Render();
+
+            PPR_TEST_ASSERT(not frame.m_intent);
+            return text;
+        };
+
+        std::ignore = draw({});
+        ImGui::SetWindowSize("Display", ImVec2{900.0f, 1600.0f});
+        const std::string missing = draw({});
+        const auto diagnostic = missing.find("Diagnostic view");
+        const auto reproduction = missing.find("Reproduction");
+        PPR_TEST_ASSERT(diagnostic != std::string::npos);
+        PPR_TEST_ASSERT(reproduction != std::string::npos and reproduction > diagnostic);
+        PPR_TEST_ASSERT(missing.contains("world   = unavailable"));
+        PPR_TEST_ASSERT(missing.contains("seed    = unavailable"));
+        PPR_TEST_ASSERT(missing.contains("edge    = unavailable"));
+        PPR_TEST_ASSERT(missing.contains("camera  = unavailable"));
+        PPR_TEST_ASSERT(missing.contains("zoom    = unavailable"));
+
+        CameraSnapshot camera{};
+        camera.m_origin = float3{199.83f, -277.42f, -8.0f};
+        camera.m_camera_mode = ECameraProjection::orthographic;
+        camera.m_ortho_scale = 0.03125f;
+        camera.m_viewport_size = float2{1280.0f, 800.0f};
+        colony::ColonyDisplaySnapshot active{
+            .m_reproduction = {
+                .m_world = "default/frontier",
+                .m_seed = 42u,
+                .m_camera = &camera,
+                .m_edge_cells = 1024u,
+                .m_cells_per_metre = 3u}};
+        const std::string populated = draw(active);
+        PPR_TEST_ASSERT(populated.contains("world   = default/frontier"));
+        PPR_TEST_ASSERT(populated.contains("seed    = 42 (0x000000000000002a)"));
+        PPR_TEST_ASSERT(populated.contains("edge    = 1024 cells @ 0.333333 m"));
+        PPR_TEST_ASSERT(populated.contains("camera  = (199.830, -277.420) m"));
+        PPR_TEST_ASSERT(populated.contains("zoom    = 12.500 m half-height"));
+
+        active.m_reproduction.m_seed = 0u;
+        camera.m_camera_mode = ECameraProjection::perspective;
+        const std::string perspective = draw(active);
+        PPR_TEST_ASSERT(perspective.contains("seed    = 0 (0x0000000000000000)"));
+        PPR_TEST_ASSERT(perspective.contains("camera  = (199.830, -277.420) m"));
+        PPR_TEST_ASSERT(perspective.contains("zoom    = unavailable"));
+    };
+
     PPR_UNIT_TEST (display_panel_sharpen_control_writes_the_live_post_draft) {
         ImGuiContext *const context = ImGui::CreateContext();
         PPR_DEFER {
@@ -1877,6 +1952,7 @@ namespace pP::game::tests {
             detail::presentation::world_actions_close_during_activation_publication_and_shutdown,
             detail::presentation::unsaved_edits_allow_cancel_while_a_save_settles,
             detail::presentation::lighting_post_draft_validates_and_resets,
+            detail::presentation::display_panel_reports_reproduction_values,
             detail::presentation::display_panel_sharpen_control_writes_the_live_post_draft,
             detail::presentation::live_ev_limit_edits_remain_ordered_and_valid,
         });
