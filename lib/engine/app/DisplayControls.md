@@ -153,19 +153,27 @@ current fields. The retired options are not valid on the command line.
 
 ### Visual issue screenshots
 
-In **Display → Lighting & Post**, the row below **Diagnostic view** contains
-copyable reproduction text: qualified world profile, decimal and hexadecimal
+The **Performance** panel ends with a **Visual reproduction** section: a
+copyable record with the qualified world profile, decimal and hexadecimal
 seed, native map edge and metres per cell, camera origin X/Y in metres, and
-orthographic half-height in metres. **Save screenshot (PNG)** captures the
-presented frame with its overlay and UI; the button is disabled until that
-one-shot request settles. A failure leaves a short notice in the panel.
+orthographic half-height in metres, followed by **Save screenshot (PNG)**. The
+button captures the presented frame with its overlay and UI and is disabled
+until that one-shot request settles; a ready capture shows the selectable
+**Saved PNG** path, and a failure leaves a short notice. The **Debug** menu
+carries the same one-click **Save screenshot (PNG)** shortcut. The block is
+assembled by the caller from the active colony, grid and camera; the widget
+never invents a value and prints `unavailable` where one is missing.
 
 The game creates `captures/` beside the executable on demand. Names use UTC,
 a filesystem-safe profile token and the decimal seed:
-`ppr-2026-11-25-012345-default-frontier-s42.png`. On a collision a numeric suffix
-is appended; existing files are never replaced. The `screenshot saved` info
-record contains the absolute `path` and the same `reproduction` text as the
-captured frame's panel. This is independent of the display settings draft.
+`ppr-2026-11-25-012345-default-frontier-s42.png`. On a PNG name collision a numeric suffix
+is appended; existing files are never replaced. The same-stem `.txt` sidecar is
+UTF-8, with `path    = <absolute PNG path>` followed by the five reproduction
+lines (`world`, `seed`, `edge`, `camera`, `zoom`) and a final newline. If the
+sidecar fails, the game reports the PNG path and error, and removes the newly
+written PNG; any rollback failure is also logged. The `screenshot saved` info
+record remains available in builds that include info logging, but is not
+required to find the capture. This is independent of the display settings draft.
 Runs with a CLI `--capture-frame` destination or the automated display exercise
 reserve the shared capture slot and disable the button.
 

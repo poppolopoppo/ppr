@@ -35,12 +35,12 @@ namespace pP::game::tests::detail::display {
             PPR_TEST_ASSERT(not cleanup);
         };
         const auto utc = std::chrono::sys_days{std::chrono::year{2026} / 11 / 25} + std::chrono::seconds{5025};
-        const ::pP::ui::DisplayWidgetReproduction reproduction{.m_world = "default/frontier", .m_seed = 42u};
+        const ::pP::ui::ReproductionInfo reproduction{.m_world = "default/frontier", .m_seed = 42u};
         const auto destination = makeScreenshotPath(directory, utc, reproduction);
         PPR_TEST_ASSERT(destination == directory / "ppr-2026-11-25-012345-default-frontier-s42.png");
         const auto unsafe = makeScreenshotPath(directory, utc, {.m_world = "../a\\b:c", .m_seed = 0u});
         PPR_TEST_ASSERT(unsafe == directory / "ppr-2026-11-25-012345----a-b-c-s0.png");
-        const std::string metadata = ::pP::ui::formatDisplayReproduction(reproduction);
+        const std::string metadata = ::pP::ui::formatReproduction(reproduction);
         const auto next = directory / "ppr-2026-11-25-012345-default-frontier-s42-1.png";
 
         auto pixels = std::make_shared<SurfaceFramePixels>();
@@ -55,8 +55,11 @@ namespace pP::game::tests::detail::display {
 
         std::atomic<bool> logged{false};
         std::atomic<bool> logged_failure{false};
+        std::atomic<i32> logged_sidecar_code{0};
         using PathChar = std::filesystem::path::value_type;
         const std::basic_string_view<PathChar> expected_path{next.native()};
+        const auto blocked = directory / "blocked.png";
+        const auto blocked_sidecar = directory / "blocked.txt";
         const auto writer = [&](const Log::Entry &entry) noexcept {
             if (entry.m_params.empty()) {
                 return;
@@ -73,12 +76,23 @@ namespace pP::game::tests::detail::display {
                     value != nullptr and std::string_view{value->data(), value->size()} == metadata,
                     std::memory_order_relaxed);
             }
-            if (entry.m_message == "screenshot save failed") {
+            if (entry.m_message == "screenshot save failed" and entry.m_site.m_verbosity == Log::ELevel::error) {
                 const auto *const code = entry.m_params->tryGet("code");
                 const auto *const value = code != nullptr ? code->as<i32>() : nullptr;
-                logged_failure.store(
-                    text != nullptr and value != nullptr and *value == static_cast<int>(std::errc::io_error),
-                    std::memory_order_relaxed);
+                if (text == nullptr or value == nullptr) {
+                    return;
+                }
+
+                const std::basic_string_view<PathChar> logged_path{text->data(), text->size()};
+                if (logged_path == destination.native()) {
+                    logged_failure.store(*value == static_cast<int>(std::errc::io_error), std::memory_order_relaxed);
+                } else if (logged_path == blocked.native()) {
+                    const auto *const category = entry.m_params->tryGet("category");
+                    const auto *const message = entry.m_params->tryGet("error");
+                    if (category != nullptr and message != nullptr) {
+                        logged_sidecar_code.store(*value, std::memory_order_relaxed);
+                    }
+                }
             }
         };
         PPR_TEST_ASSERT(not Log::flush(true));
@@ -96,11 +110,32 @@ namespace pP::game::tests::detail::display {
         PPR_TEST_ASSERT(writeScreenshotResult(result, destination, metadata) == next);
 
         for (const auto &path: {destination, next}) {
+            const auto utf8 = path.u8string();
+            const std::string expected_text{utf8.begin(), utf8.end()};
+            PPR_TEST_ASSERT(game::screenshotPathText(path) == expected_text);
+
             std::ifstream file{path, std::ios::binary};
             std::array<char, 8u> signature{};
             file.read(signature.data(), static_cast<std::streamsize>(signature.size()));
             PPR_TEST_ASSERT((std::string_view{signature.data(), signature.size()} == "\x89PNG\r\n\x1a\n"));
+
+            auto sidecar = path;
+            sidecar.replace_extension(".txt");
+            std::ifstream text{sidecar, std::ios::binary};
+            PPR_TEST_ASSERT(text.is_open());
+            const std::string bytes{std::istreambuf_iterator<char>{text}, std::istreambuf_iterator<char>{}};
+            PPR_TEST_ASSERT(
+                bytes == std::format(
+                             "path    = {}\nworld   = default/frontier\nseed    = 42 (0x000000000000002a)\n"
+                             "edge    = unavailable\ncamera  = unavailable\nzoom    = unavailable\n",
+                             expected_text));
         }
+
+        PPR_TEST_ASSERT(std::filesystem::create_directory(blocked_sidecar));
+        const auto sidecar_failure = writeScreenshotResult(result, blocked, metadata);
+        PPR_TEST_ASSERT(not sidecar_failure);
+        PPR_TEST_ASSERT(not std::filesystem::exists(blocked));
+        PPR_TEST_ASSERT(std::filesystem::is_directory(blocked_sidecar));
 
         result.m_surface_capture_error = std::make_error_code(std::errc::io_error);
         const auto failed = writeScreenshotResult(result, destination, metadata);
@@ -108,9 +143,12 @@ namespace pP::game::tests::detail::display {
         PPR_TEST_ASSERT(not Log::flush(true));
 #if PPR_LOG_LEVEL_THRESHOLD <= PPR_LOG_LEVEL_INFO
         PPR_TEST_ASSERT(logged.load(std::memory_order_relaxed));
+#else
+        PPR_TEST_ASSERT(not logged.load(std::memory_order_relaxed));
 #endif
 #if PPR_LOG_LEVEL_THRESHOLD <= PPR_LOG_LEVEL_ERROR
         PPR_TEST_ASSERT(logged_failure.load(std::memory_order_relaxed));
+        PPR_TEST_ASSERT(logged_sidecar_code.load(std::memory_order_relaxed) == sidecar_failure.error().value());
 #endif
     };
 

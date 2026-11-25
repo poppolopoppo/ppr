@@ -2,10 +2,34 @@ module;
 
 export module engine.app:ui.widgets.performance;
 
+import :scene.camera;
 import engine.core;
 import std;
 
 export namespace pP::ui {
+    // ------------------------------------------------------------------
+    // visual reproduction metadata
+    // ------------------------------------------------------------------
+
+    /// The profile and camera borrow the caller's active frame data for the
+    /// synchronous draw. Zero edge or cells-per-metre means unavailable.
+    struct ReproductionInfo final {
+        std::string_view m_world{};
+        std::optional<u64> m_seed{};
+        const CameraSnapshot *m_camera{};
+        u32 m_edge_cells{};
+        u32 m_cells_per_metre{};
+    };
+
+    [[nodiscard]] std::string formatReproduction(const ReproductionInfo &reproduction);
+
+    enum class EScreenshotState : u8 {
+        unavailable,
+        ready,
+        pending,
+        failed
+    };
+
     // ------------------------------------------------------------------
     // timing statistics
     // ------------------------------------------------------------------

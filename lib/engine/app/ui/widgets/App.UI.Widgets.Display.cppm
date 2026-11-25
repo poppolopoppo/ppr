@@ -5,7 +5,6 @@ export module engine.app:ui.widgets.display;
 import :display;
 import :display.settings;
 import :renderer.world_lighting_pass;
-import :scene.camera;
 import :service.window;
 import engine.core;
 import std;
@@ -25,25 +24,6 @@ export namespace pP::ui {
         int m_refresh_hz{};
         bool m_primary{false};
         std::string m_identity{};
-    };
-
-    /// The profile and camera borrow the caller's active frame data for the
-    /// synchronous draw. Zero edge or cells-per-metre means unavailable.
-    struct DisplayWidgetReproduction final {
-        std::string_view m_world{};
-        std::optional<u64> m_seed{};
-        const CameraSnapshot *m_camera{};
-        u32 m_edge_cells{};
-        u32 m_cells_per_metre{};
-    };
-
-    [[nodiscard]] std::string formatDisplayReproduction(const DisplayWidgetReproduction &reproduction);
-
-    enum class EDisplayScreenshot : u8 {
-        unavailable,
-        ready,
-        pending,
-        failed
     };
 
     /// Everything the Display window renders: the copied controller
@@ -72,12 +52,10 @@ export namespace pP::ui {
         bool m_has_runtime_overrides{false};
         std::span<const DisplayWidgetMonitor> m_monitors{};
         bool m_fullscreen{false};
-        EDisplayScreenshot m_screenshot{};
         std::string_view m_fullscreen_monitor{};
         const DisplayCapabilities *m_capabilities{nullptr};
         std::error_code m_capabilities_error{};
         const WindowDisplayGeometry *m_geometry{nullptr};
-        DisplayWidgetReproduction m_reproduction{};
     };
 
     // ------------------------------------------------------------------
@@ -163,8 +141,7 @@ export namespace pP::ui {
         keep,
         revert,
         use_monitor_cap,
-        reset_lighting_post,
-        save_screenshot
+        reset_lighting_post
     };
     [[nodiscard]] std::optional<EDisplayWidgetAction> drawDisplayWidget(
         const DisplayWidgetSnapshot &snapshot, DisplayWidgetState state, bool &open);

@@ -21,9 +21,53 @@ namespace pP::game {
     // on-demand screenshot output
     // ------------------------------------------------------------------
 
+    namespace {
+        void removeIncompleteScreenshotFile(const std::filesystem::path &path) {
+            std::error_code error{};
+            std::filesystem::remove(path, error);
+            if (error) {
+                PPR_LOG(
+                    GameDisplay, error, "screenshot rollback failed",
+                    {{"path", std::basic_string_view<std::filesystem::path::value_type>{path.native()}},
+                        {"category", error.category().name()}, {"code", error.value()}, {"error", error.message()}});
+            }
+        }
+
+        [[nodiscard]] std::error_code writeScreenshotSidecar(
+            const std::filesystem::path &sidecar, const std::string_view text) {
+            const auto stream_error = [] {
+                return errno != 0 ? std::error_code{errno, std::generic_category()}
+                                  : std::make_error_code(std::errc::io_error);
+            };
+
+            errno = 0;
+            std::ofstream file{sidecar, std::ios::binary | std::ios::noreplace};
+            PPR_RETURN_ERROR_ON_FAIL(GameDisplay, file ? std::error_code{} : stream_error());
+
+            errno = 0;
+            file.write(text.data(), static_cast<std::streamsize>(text.size()));
+            const auto write_error = file ? std::error_code{} : stream_error();
+
+            errno = 0;
+            file.close();
+            const auto error = write_error ? write_error : (file ? std::error_code{} : stream_error());
+            if (error) {
+                removeIncompleteScreenshotFile(sidecar);
+                PPR_RETURN_ERROR_ON_FAIL(GameDisplay, error);
+            }
+
+            return {};
+        }
+    }
+
+    std::string screenshotPathText(const std::filesystem::path &path) {
+        const auto utf8 = path.u8string();
+        return std::string{utf8.begin(), utf8.end()};
+    }
+
     std::filesystem::path makeScreenshotPath(
         const std::filesystem::path &directory, const std::chrono::sys_seconds utc,
-        const ui::DisplayWidgetReproduction &reproduction) {
+        const ui::ReproductionInfo &reproduction) {
         std::string world;
         for (const char c: reproduction.m_world.substr(0u, 64u)) {
             const bool letter = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z');
@@ -77,7 +121,17 @@ namespace pP::game {
                     continue;
                 }
                 if (not error) {
+                    auto sidecar = path;
+                    sidecar.replace_extension(".txt");
+                    const auto text = std::format("path    = {}\n{}\n", screenshotPathText(path), reproduction);
                     error = writeSurfacePng(*result.m_surface_pixels, path, ESurfacePngWriteMode::exclusive);
+                    if (not error) {
+                        error = writeScreenshotSidecar(sidecar, text);
+                        if (error) {
+                            removeIncompleteScreenshotFile(path);
+                        }
+                        break;
+                    }
                 }
                 if (error != std::errc::file_exists) {
                     break;
