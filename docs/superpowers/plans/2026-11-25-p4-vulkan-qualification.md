@@ -1,0 +1,105 @@
+# P4 Vulkan qualification evidence
+
+Scope: [P4 §§6–7](2026-11-25-p4-shading-rewrite.md), pre-P4 `b9af79da`
+against the P4 build at `374975b6`. This is not a full qualification sign-off.
+No shading formula, palette ABI, transport, or bounce setting was changed
+for these measurements.
+
+## Builds and matrix
+
+- Linux `clang-dev`, Vulkan, GeForce RTX 2080, driver `620.70.06`.
+  Routine CTest: **58/58** (1147.98 s), excluding `gpu_validation`,
+  `matter_long`, and `diagnostic`. Core passed in the matrix; no standalone
+  rerun. GPU-validation label: **15/15** (906.86 s), including the scalar
+  model and codec.
+- The pre-P4 and P4 executable SHA-256s were
+  `8dbf43efe117fa7f02cae146588f780ae61e7227e30edfbad3008c807f957471`
+  and `13c498410fdb081f0589798a4ce8739bc66267327df825834a83223fbc785709`,
+  respectively. Private capture copies retain these hashes. The only
+  change for the shipped Frontier A/B was exchanging the two world
+  descriptor links in the copied default pack manifest, so the controller's
+  fixed `lighting_lab` key selects Frontier. Stock Frontier and the
+  redirected key both produced `88ec895b8759bc5a` on both executables.
+  The original Lighting Lab command and pack were not redirected.
+- **DXIL/D3D12: unrun.** Vulkan test and capture results do not qualify it.
+
+## Warm display comparisons
+
+1280×720, fixed EV=0 and post, sky hour 12, Hable/`P=1`, paused at tick 0;
+all arms reached 120 accepted scene frames before the stop request. The
+capture is the final display image, not a phase-tagged or linear readback.
+Residuals are candidate minus pre-P4, in 8-bit RGB codes.
+
+| Workload / pose | Predeclared ROI | RMS | Max absolute |
+|---|---|---:|---:|
+| Lighting Lab, head-on | mapped zero-height glass | 0.6104 | 1 |
+| Lighting Lab, head-on | neutral PBR interior | 0.1614 | 1 |
+| Lighting Lab, head-on | empty sky | 0 | 0 |
+| Frontier, head-on | off-axis ground | 0 | 0 |
+| Frontier, head-on | axis neighborhood | 0.2061 | 11 |
+| Frontier, head-on | near top | 0.1132 | 1 |
+| Frontier, 20° oblique | all three overview ROIs | 0 | 0 |
+
+The oblique pair verified its actual camera pose, but the tilted overview
+clipped most of the visible surface; identical dark ROIs are not a relief
+result. The matched four-way masonry close-up also produced black in
+both declared ROIs and identical display images. It does not establish
+landmark motion or shading registration. The declarations retain the
+linear `1/255` near-black and 2% lit-region color tolerances, exact
+ID/coverage/CH controls, and the separate pan/stop limits in §6; the display
+residuals do not qualify those gates.
+
+**Open:** cold/phase-matched linear and control readback, a well-exposed
+off-axis normal/height isolation, and the 32-frame pan/64-frame hold
+against native R. Texture swim and one-code four-phase static-control
+peak-to-peak have not been measured.
+
+## Frontier texture residency
+
+Shipped default, seed 42, edge 1024, using `--worldgen-preview
+--worldgen-gpu-output` with the ordinary `frontier` selector. The
+end-of-probe engine observation showed:
+
+| Observation | Pre-P4 | P4 | Increase |
+|---|---:|---:|---:|
+| Occupied texture-cache entries | 130 | 177 | 47 |
+| Occupied texture descriptor slots | 130 | 177 | 47 |
+| Decoded texture storage bytes | 49,632,424 | 66,060,052 | 16,427,628 |
+
+The 47 extra images match the Frontier material closure; decoded storage
+includes their complete mip chains. These are engine observations, not
+physical VRAM, driver alignment/rounding, or replacement overlap. The
+offscreen probe has no resolved cells and its GPU times do not qualify
+terrain shading.
+
+## GPU timing method
+
+The original Nsight Systems pilot recorded queue-workload windows but did
+not identify terrain draws. The paired-series collector adds
+`vulkan-annotations` to the profiler trace; it does not change the app's
+frozen command or settings. The annotated pilot identified both
+`Grid.Terrain.Opaque` and `Grid.Terrain.Translucent` GPU ranges. The terrain
+metric sums the nonoverlapping draw ranges only when both were observed in
+the same scene submission. The frame metric sums GPU durations of all
+three complete, ordered queue submissions for a presented scene frame.
+CPU submit and present calls identify grouping, not elapsed GPU time;
+UI-only frames and zero-scissor timestamps are not assigned terrain cost.
+
+The default Frontier palette has 34 mapped, positive-height rows: 33
+stochastic and one repeat (masonry). Another 13 mapped rows have zero
+height. This is asset coverage, not a per-pixel/sample counter. Dynamic
+branch, fetch counts and actual visible coverage are not inferred.
+
+Frontier uses six A/B pairs (three AB, three BA) and three interleaved
+A/A pairs. Compare per-pair medians, their spread and the absolute A/A
+envelope against the unchanged +10% terrain / +2% frame gates. Lighting
+Lab is the unchanged workload control; the same tracer is used for its
+A/A and A/B captures, and it cannot qualify the relief budget.
+
+## Artifact index
+
+Local evidence is under `out/diagnostics/p4-shading-rewrite/`:
+`final-routine.log`, `final-gpu-validation.log`,
+`frontier-capture-inputs/numeric-equivalence.json`,
+`visual-rois.md`, `visual/head-on/`, `visual/frontier/`, and
+`frontier-inventory/{pre-p4,candidate}/captures/gpu-cameras.txt`.

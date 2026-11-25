@@ -95,6 +95,7 @@ Status at 2026-11-24. Source: `docs/superpowers/plans/2026-11-24-explicit-terrai
 ## P4 — terrain shading rewrite
 
 See the [accepted P4 replacement plan](2026-11-25-p4-shading-rewrite.md).
+Measured and open gates are listed in the [Vulkan qualification record](2026-11-25-p4-vulkan-qualification.md).
 
 - [x] Bake and register ARH maps: 48 per pack, 50/49 material references, 4,828,479 packed PNG bytes per pack
 - [x] Admit and publish the terrain data map with one 128-byte palette ABI; Vulkan round-tripped the second row in all three mirrors
