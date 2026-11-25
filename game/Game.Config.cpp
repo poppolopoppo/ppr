@@ -252,7 +252,8 @@ namespace pP::game {
             "game.world_light.sky_hour", "Field sky solar hour (-1 uses the black boundary sky; 12 is noon).",
             "world-light-sky-hour", false);
         append(
-            "game.world_light.diagnostic", "Retained lighting inspection view (off, probes, source, occupancy).",
+            "game.world_light.diagnostic",
+            "Lighting inspection (off, probes, source, scatter, transport, sigma, ownership, occupancy, ch_ac).",
             "world-light-diagnostic", false);
 
         append(

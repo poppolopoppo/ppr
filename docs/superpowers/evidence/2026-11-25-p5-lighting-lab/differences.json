@@ -1,0 +1,263 @@
+{
+  "modes": {
+    "off": {
+      "file": "off.png",
+      "sha256": "6a69fbe8696ae95117bb72a1fe39e8e1b20361c4accfa54f371df3e8d7cc8063",
+      "size": [
+        1280,
+        720
+      ],
+      "lit_pixels": 518004,
+      "populated_lit_rgb_bins": 3087
+    },
+    "probes": {
+      "file": "probes.png",
+      "sha256": "c95f60fd82d9886d33a5c13fcd52e08ecca8d96b3693d4613cb19f277a9f93d8",
+      "size": [
+        1280,
+        720
+      ],
+      "lit_pixels": 445793,
+      "populated_lit_rgb_bins": 2337
+    },
+    "source": {
+      "file": "source.png",
+      "sha256": "41a90da5ce7002c87fb48769cbef1f16d16d79d68fa2f0e9fe06e27adb3bfecb",
+      "size": [
+        1280,
+        720
+      ],
+      "lit_pixels": 1458,
+      "populated_lit_rgb_bins": 12
+    },
+    "scatter": {
+      "file": "scatter.png",
+      "sha256": "ccd1919bc9ead257dd6574013eb0c2f7245a1cea6dd2f4122aa5d8cf4b1d5178",
+      "size": [
+        1280,
+        720
+      ],
+      "lit_pixels": 2719,
+      "populated_lit_rgb_bins": 29
+    },
+    "transport": {
+      "file": "transport.png",
+      "sha256": "228a4427afca08babb6586144b3e1f1ecbae93732c0b5c12a323112f27ec16cd",
+      "size": [
+        1280,
+        720
+      ],
+      "lit_pixels": 15841,
+      "populated_lit_rgb_bins": 2,
+      "palette_rgb": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          255,
+          179,
+          0
+        ],
+        [
+          203,
+          89,
+          255
+        ]
+      ],
+      "palette_pixels": [
+        789215,
+        3358,
+        12430
+      ]
+    },
+    "sigma": {
+      "file": "sigma.png",
+      "sha256": "ec50362bb2698cec1ed34619447e21d74fccc7871806b17c748a0ed4b34423cd",
+      "size": [
+        1280,
+        720
+      ],
+      "lit_pixels": 15841,
+      "populated_lit_rgb_bins": 39
+    },
+    "ownership": {
+      "file": "ownership.png",
+      "sha256": "dac703c1ab96da1b1b447b7e281f2e1be4b5a92e7619c0661adda71f592f9624",
+      "size": [
+        1280,
+        720
+      ],
+      "lit_pixels": 15860,
+      "populated_lit_rgb_bins": 2,
+      "palette_rgb": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          0,
+          255,
+          255
+        ]
+      ],
+      "palette_pixels": [
+        789196,
+        14588,
+        1219
+      ]
+    },
+    "occupancy": {
+      "file": "occupancy.png",
+      "sha256": "857a7061f71d23f11e1d0aa51e3deff500e4ae9de3d0c7ce4b842aff2d6dd31c",
+      "size": [
+        1280,
+        720
+      ],
+      "lit_pixels": 15858,
+      "populated_lit_rgb_bins": 2,
+      "palette_rgb": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          0,
+          255,
+          255
+        ]
+      ],
+      "palette_pixels": [
+        789198,
+        15788,
+        17
+      ]
+    },
+    "ch_ac": {
+      "file": "ch_ac.png",
+      "sha256": "b1996d3eaea7071df90852f0744f4b11fb3d172c44a23e525c4f030838547edc",
+      "size": [
+        1280,
+        720
+      ],
+      "lit_pixels": 434914,
+      "populated_lit_rgb_bins": 145,
+      "heat_pixels": 430843
+    }
+  },
+  "changed_pixels": {
+    "off": {
+      "off": 0,
+      "probes": 512707,
+      "source": 517989,
+      "scatter": 517989,
+      "transport": 518048,
+      "sigma": 517769,
+      "ownership": 518024,
+      "occupancy": 518024,
+      "ch_ac": 519667
+    },
+    "probes": {
+      "probes": 0,
+      "off": 512707,
+      "source": 445670,
+      "scatter": 445771,
+      "transport": 445771,
+      "sigma": 445771,
+      "ownership": 445771,
+      "occupancy": 445771,
+      "ch_ac": 447479
+    },
+    "source": {
+      "source": 0,
+      "off": 517989,
+      "probes": 445670,
+      "scatter": 3080,
+      "transport": 15798,
+      "sigma": 15798,
+      "ownership": 15820,
+      "occupancy": 15809,
+      "ch_ac": 435101
+    },
+    "scatter": {
+      "scatter": 0,
+      "off": 517989,
+      "probes": 445771,
+      "source": 3080,
+      "transport": 15799,
+      "sigma": 15799,
+      "ownership": 15821,
+      "occupancy": 15807,
+      "ch_ac": 434890
+    },
+    "transport": {
+      "transport": 0,
+      "off": 518048,
+      "probes": 445771,
+      "source": 15798,
+      "scatter": 15799,
+      "sigma": 15790,
+      "ownership": 15812,
+      "occupancy": 15816,
+      "ch_ac": 446742
+    },
+    "sigma": {
+      "sigma": 0,
+      "off": 517769,
+      "probes": 445771,
+      "source": 15798,
+      "scatter": 15799,
+      "transport": 15790,
+      "ownership": 15812,
+      "occupancy": 15816,
+      "ch_ac": 446742
+    },
+    "ownership": {
+      "ownership": 0,
+      "off": 518024,
+      "probes": 445771,
+      "source": 15820,
+      "scatter": 15821,
+      "transport": 15812,
+      "sigma": 15812,
+      "occupancy": 1248,
+      "ch_ac": 446742
+    },
+    "occupancy": {
+      "occupancy": 0,
+      "off": 518024,
+      "probes": 445771,
+      "source": 15809,
+      "scatter": 15807,
+      "transport": 15816,
+      "sigma": 15816,
+      "ownership": 1248,
+      "ch_ac": 446742
+    },
+    "ch_ac": {
+      "ch_ac": 0,
+      "off": 519667,
+      "probes": 447479,
+      "source": 435101,
+      "scatter": 434890,
+      "transport": 446742,
+      "sigma": 446742,
+      "ownership": 446742,
+      "occupancy": 446742
+    }
+  },
+  "failures": []
+}

@@ -3303,11 +3303,22 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return target;
     }
 
+    // Word layout of the published HrcMediumRecord.
+    struct InspectionMedium {
+        u32 m_sigma{};
+        u32 m_emission{};
+        u32 m_scatter{};
+        u32 m_flags{};
+    };
+
+    static_assert(sizeof(InspectionMedium) == 16u and PPR_OFFSETOF(InspectionMedium, m_scatter) == 8u);
+
     struct InspectionResources {
         rhi::ComPtr<rhi::IBuffer> m_resolved{};
         rhi::ComPtr<rhi::IBuffer> m_visuals{};
         rhi::ComPtr<rhi::IBuffer> m_fine_ch{};
-        rhi::ComPtr<rhi::IBuffer> m_source{};
+        rhi::ComPtr<rhi::IBuffer> m_medium{};
+        rhi::ComPtr<rhi::IBuffer> m_role{};
     };
 
     struct InspectionRenderer {
@@ -3382,7 +3393,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             bind("g_resolved_cells", resources.m_resolved);
             bind("g_visuals", resources.m_visuals);
             bind("g_fine_ch", resources.m_fine_ch);
-            bind("g_cell_source", resources.m_source);
+            bind("g_hrc_medium", resources.m_medium);
+            bind("g_cell_role", resources.m_role);
 
             rhi::ComPtr<rhi::ICommandEncoder> encoder{};
             PPR_TEST_ASSERT(not make_error_code(m_fixture.m_queue->createCommandEncoder(encoder.writeRef())));
@@ -3463,13 +3475,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
     }
 
     PPR_UNIT_TEST (inspection_settings_reject_unknown_or_retired_views) {
-        for (const auto diagnostic:
-            {ELightingDiagnostic::off, ELightingDiagnostic::probes, ELightingDiagnostic::source,
-                ELightingDiagnostic::occupancy}) {
+        constexpr std::array<std::string_view, 9u> names{
+            "off", "probes", "source", "scatter", "transport", "sigma", "ownership", "occupancy", "ch_ac"};
+        for (u8 value = 0u; value < names.size(); ++value) {
+            const auto diagnostic = static_cast<ELightingDiagnostic>(value);
+            PPR_TEST_ASSERT(lighting_diagnostic_domain.nameOf(diagnostic) == names[value]);
             PPR_TEST_ASSERT(not validateLightingInspectionSettings({diagnostic}));
         }
 
-        for (const u8 invalid: std::array<u8, 3u>{4u, 5u, 42u}) {
+        for (const u8 invalid: std::array<u8, 2u>{9u, 42u}) {
             PPR_TEST_ASSERT(
                 validateLightingInspectionSettings({static_cast<ELightingDiagnostic>(invalid)}) ==
                 std::errc::invalid_argument);
@@ -3491,7 +3505,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         InspectionResources inputs{};
 
         std::vector<u32> resolved(static_cast<std::size_t>(edge) * edge, 0u);
-        std::vector<u32> source(static_cast<std::size_t>(edge) * edge, 0u);
+        std::vector<InspectionMedium> medium(static_cast<std::size_t>(edge) * edge);
+        std::vector<u32> role(static_cast<std::size_t>(edge) * edge, 0u);
         std::array<GridTerrainVisual, 6u> visuals{};
         for (u32 index = 0u; index < visuals.size(); ++index) {
             visuals[index].m_material_id = index;
@@ -3510,31 +3525,44 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // at cell (135,592), and its same-row map border cell (0,592).
         resolved[cell(135u, 592u)] = *lighting::packCell(1u, 300.0);
         resolved[cell(0u, 592u)] = *lighting::packCell(1u, 300.0);
-        const u32 source_word = *lighting::packRGB9E5(float3{0.25f, 0.5f, 1.0f});
-        source[cell(8u, 8u)] = source_word;
+        const float3 emission{0.25f, 0.5f, 1.0f};
+        const float3 scatter{0.5f, 0.125f, 0.25f};
+        const float3 shallow{8.0f, 4.0f, 0.5f};
+        const float3 sink{8.0f, 8.0f, 8.0f};
+        medium[cell(8u, 8u)] = {
+            *lighting::packRGB9E5(shallow), *lighting::packRGB9E5(emission), *lighting::packRGB9E5(scatter), 0u};
+        medium[cell(24u, 8u)].m_sigma = *lighting::packRGB9E5(sink);
+        medium[cell(56u, 8u)].m_flags = 1u;
+
+        // Deliberately disagree with the occupancy palette so neither mode can
+        // pass by reusing the other's input.
+        role[cell(8u, 8u)] = 2u;
+        role[cell(24u, 8u)] = 1u;
 
         const auto uniform = lighting::packCH(uniformCH(float3{0.25f, 0.5f, 1.0f}));
         PPR_TEST_ASSERT(uniform.has_value());
         std::vector<lighting::PackedCH> fine(static_cast<std::size_t>(fine_edge) * fine_edge, *uniform);
 
+        auto ac = uniformCH(float3{0.25f, 0.5f, 1.0f});
+        ac.m_coefficients[8u] = float3{1.0f, 0.0f, 0.0f};
+        fine[4u * fine_edge + 4u] = *lighting::packCH(ac);
+        ac.m_coefficients[8u] = float3{0.0f, 0.0f, 0.0f};
+        ac.m_coefficients[1u] = float3{1.0f, 0.0f, 0.0f};
+        fine[4u * fine_edge + 5u] = *lighting::packCH(ac);
+
         inputs.m_resolved = makeBuffer(device, resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
         inputs.m_visuals = makeBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
         inputs.m_fine_ch = makeBuffer(
             device, fine.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), fine.data());
-        inputs.m_source = makeBuffer(device, source.size() * sizeof(u32), sizeof(u32), source.data());
-
-        // Snapshot the inspected records before any overlay draw.
-        const auto resolved_before = readBufferBytes(
-            device, *inputs.m_resolved, cell(8u, 8u) * sizeof(u32), sizeof(u32));
-        const auto source_before = readBufferBytes(device, *inputs.m_source, cell(8u, 8u) * sizeof(u32), sizeof(u32));
-        const auto fine_before = readBufferBytes(
-            device, *inputs.m_fine_ch, static_cast<u64>(7u * 64u + 9u) * sizeof(lighting::PackedCH),
-            sizeof(lighting::PackedCH));
+        inputs.m_medium = makeBuffer(
+            device, medium.size() * sizeof(InspectionMedium), sizeof(InspectionMedium), medium.data());
+        inputs.m_role = makeBuffer(device, role.size() * sizeof(u32), sizeof(u32), role.data());
 
         const CameraSnapshot camera = inspectionCamera();
         const auto probe_pixels = renderer.draw(inputs, camera, ELightingDiagnostic::probes, int2{2048, 2048}, 1.0f);
-        const auto source_pixels = renderer.draw(inputs, camera, ELightingDiagnostic::source, int2{64, 64}, 1.0f);
-        const auto occupancy_pixels = renderer.draw(inputs, camera, ELightingDiagnostic::occupancy, int2{64, 64}, 1.0f);
+        const auto draw_cells = [&](const ELightingDiagnostic diagnostic) {
+            return renderer.draw(inputs, camera, diagnostic, int2{64, 64}, 1.0f);
+        };
 
         // probes: uniform fine field. A 2048-pixel target keeps the two-cell
         // fine-probe lattice a full pixel-width from the sample at cell centers
@@ -3542,11 +3570,46 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const float3 mean = lighting::unpackRGB9E5(uniform->m_words[0]) * static_cast<float>(kInvSqrtTwoPi);
         InspectionRenderer::assertDisplayed(_, InspectionRenderer::texel(probe_pixels, 8u, 2040u), mean);
 
-        // source: decoded cached outgoing RGB at native cell (8,8).
-        InspectionRenderer::assertDisplayed(
-            _, InspectionRenderer::texel(source_pixels, 0u, 63u), lighting::unpackRGB9E5(source_word));
+        const auto source_pixels = draw_cells(ELightingDiagnostic::source);
+        const auto scatter_pixels = draw_cells(ELightingDiagnostic::scatter);
+        const auto sigma_pixels = draw_cells(ELightingDiagnostic::sigma);
+        InspectionRenderer::assertDisplayed(_, InspectionRenderer::texel(source_pixels, 0u, 63u), emission);
+        InspectionRenderer::assertDisplayed(_, InspectionRenderer::texel(scatter_pixels, 0u, 63u), scatter);
+        InspectionRenderer::assertDisplayed(_, InspectionRenderer::texel(sigma_pixels, 0u, 63u), shallow);
+        InspectionRenderer::assertDisplayed(_, InspectionRenderer::texel(sigma_pixels, 1u, 63u), sink);
+
+        const float3 black{0.0f, 0.0f, 0.0f};
+        const auto transport = draw_cells(ELightingDiagnostic::transport);
+        const float3 amber{1.0f, 0.45f, 0.0f};
+        const float3 violet{0.6f, 0.1f, 1.0f};
+        InspectionRenderer::assertCategorical(_, InspectionRenderer::texel(transport, 0u, 63u), amber);
+        InspectionRenderer::assertCategorical(_, InspectionRenderer::texel(transport, 1u, 63u), violet);
+        InspectionRenderer::assertCategorical(_, InspectionRenderer::texel(transport, 2u, 63u), black);
+        InspectionRenderer::assertCategorical(_, InspectionRenderer::texel(transport, 3u, 63u), violet);
+
+        const auto ownership = draw_cells(ELightingDiagnostic::ownership);
+        InspectionRenderer::assertCategorical(_, InspectionRenderer::texel(ownership, 0u, 63u), float3{0, 1, 1});
+        InspectionRenderer::assertCategorical(_, InspectionRenderer::texel(ownership, 1u, 63u), float3{1, 1, 1});
+        InspectionRenderer::assertCategorical(_, InspectionRenderer::texel(ownership, 3u, 63u), black);
+
+        // More than six pixels per probe: a first-order tick must be visible.
+        // The fourth-order-only probe has the same heat but no tick anywhere.
+        const auto ac_camera = inspectionMetricCamera(1.0f, float2{8.0f, 8.0f}, float2{6.0f, 2.0f});
+        const auto ac_pixels = renderer.draw(inputs, ac_camera, ELightingDiagnostic::ch_ac, int2{96, 32}, 1.0f);
+        const auto heat = InspectionRenderer::texel(ac_pixels, 10u, 15u);
+        PPR_TEST_ASSERT(heat[2u] > heat[0u] and heat[0u] > 0u);
+        for (u32 y = 0u; y < 32u; ++y) {
+            for (u32 x = 0u; x < 32u; ++x) {
+                PPR_TEST_ASSERT(InspectionRenderer::texel(ac_pixels, x, y) == heat);
+            }
+        }
+
+        PPR_TEST_ASSERT(InspectionRenderer::texel(ac_pixels, 42u, 15u) == heat);
+        InspectionRenderer::assertCategorical(_, InspectionRenderer::texel(ac_pixels, 52u, 15u), float3{1, 1, 1});
+        InspectionRenderer::assertCategorical(_, InspectionRenderer::texel(ac_pixels, 80u, 15u), black);
 
         // occupancy: opaque white, receive-only cyan, empty black, emissive opaque white.
+        const auto occupancy_pixels = draw_cells(ELightingDiagnostic::occupancy);
         const auto occupancy = [&](const u32 x) { return InspectionRenderer::texel(occupancy_pixels, x, 63u); };
         const auto nearByte = [](const u8 actual, const u8 expected, const int tolerance = 1) {
             return std::abs(static_cast<int>(actual) - static_cast<int>(expected)) <= tolerance;
@@ -3607,15 +3670,16 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(
             nearByte(border_texel[0], white) and nearByte(border_texel[1], white) and nearByte(border_texel[2], white));
 
-        // Read-only decode: no inspected record changed across any view.
-        PPR_TEST_ASSERT(
-            resolved_before == readBufferBytes(device, *inputs.m_resolved, cell(8u, 8u) * sizeof(u32), sizeof(u32)));
-        PPR_TEST_ASSERT(
-            source_before == readBufferBytes(device, *inputs.m_source, cell(8u, 8u) * sizeof(u32), sizeof(u32)));
-        PPR_TEST_ASSERT(
-            fine_before == readBufferBytes(
-                               device, *inputs.m_fine_ch, static_cast<u64>(7u * 64u + 9u) * sizeof(lighting::PackedCH),
-                               sizeof(lighting::PackedCH)));
+        // Read back the records used by these pixels; the settlement test also
+        // compares the full production publications across real C-stage draws.
+        const auto assert_record = [&](rhi::IBuffer &buffer, const u64 index, const auto &expected) {
+            const auto bytes = readBufferBytes(device, buffer, index * sizeof(expected), sizeof(expected));
+            PPR_TEST_ASSERT(std::memcmp(bytes.data(), &expected, sizeof(expected)) == 0);
+        };
+        assert_record(*inputs.m_resolved, cell(8u, 8u), resolved[cell(8u, 8u)]);
+        assert_record(*inputs.m_medium, cell(8u, 8u), medium[cell(8u, 8u)]);
+        assert_record(*inputs.m_role, cell(8u, 8u), role[cell(8u, 8u)]);
+        assert_record(*inputs.m_fine_ch, 4u * fine_edge + 4u, fine[4u * fine_edge + 4u]);
     };
 
     PPR_UNIT_TEST (inspection_occupancy_places_boundaries_on_native_cells) {
@@ -3641,13 +3705,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
         visuals[2u].m_material_id = 2u;
         visuals[2u].m_surface_flags = kGridSurfaceOpticalBlend;
 
-        // The shared shader declares source and CH for the sibling views.
+        // The shared shader declares these inputs for the sibling views.
         const lighting::PackedCH fine{};
-        const u32 source = 0u;
+        const InspectionMedium medium{};
+        const u32 role = 0u;
         inputs.m_resolved = makeBuffer(device, resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
         inputs.m_visuals = makeBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
         inputs.m_fine_ch = makeBuffer(device, sizeof(fine), sizeof(fine), &fine);
-        inputs.m_source = makeBuffer(device, sizeof(source), sizeof(source), &source);
+        inputs.m_medium = makeBuffer(device, sizeof(medium), sizeof(medium), &medium);
+        inputs.m_role = makeBuffer(device, sizeof(role), sizeof(role), &role);
 
         // Eight window pixels per native cell leave room to sample either side
         // of each exact cell boundary.

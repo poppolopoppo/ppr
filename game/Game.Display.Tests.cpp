@@ -656,6 +656,24 @@ namespace pP::game::tests::detail::display {
             PPR_TEST_ASSERT(repeated.has_value() and *repeated == *bytes);
         }
 
+        for (const auto &entry: lighting_diagnostic_domain.m_entries) {
+            Diagnostics diagnostics{};
+            const auto document = decode("[display]\ncap_hz = 120\n", "inspection mode round trip", diagnostics);
+            PPR_TEST_ASSERT(document.has_value());
+
+            const WorldLightDisplaySettings settings{.m_diagnostic = entry.m_value};
+            const auto overlay = buildLightingPostOverlayDocument(*document, settings, {}, {});
+            PPR_TEST_ASSERT(overlay.has_value());
+            const auto bytes = encodeDisplayOverlay(*overlay);
+            PPR_TEST_ASSERT(bytes.has_value());
+            PPR_TEST_ASSERT(not writeFileAtomically(path, *bytes));
+
+            const auto after = reload(diagnostics);
+            PPR_TEST_ASSERT(after.has_value() and not diagnostics.hasErrors());
+            PPR_TEST_ASSERT(after->m_world_light.m_value.m_diagnostic == entry.m_value);
+            PPR_TEST_ASSERT(after->m_display.m_value.m_cap_hz == 120u);
+        }
+
         for (const std::string_view invalid: {"bogus = 2", "diagnostic = \"unknown\""}) {
             const auto text = std::format("[game.world_light]\ntransport = \"rc\"\n{}\n", invalid);
             PPR_TEST_ASSERT(not writeFileAtomically(path, text));

@@ -421,16 +421,10 @@ namespace pP::game {
             addCase_(id, "5-inspection", std::format("Sky hour {}", hour));
             addLive_(id, false, lightDraft(hour), true, {}, true, {});
         }
-        constexpr std::array diagnostics{
-            ELightingDiagnostic::off,
-            ELightingDiagnostic::probes,
-            ELightingDiagnostic::source,
-            ELightingDiagnostic::occupancy,
-        };
-        for (const ELightingDiagnostic diagnostic: diagnostics) {
-            const std::string id = std::format("diagnostic_{}", static_cast<u32>(diagnostic));
-            addCase_(id, "5-inspection", std::format("Diagnostic view {}", static_cast<u32>(diagnostic)));
-            addLive_(id, false, lightDraft(12, diagnostic), true, {}, true, {}, true);
+        for (const auto &entry: lighting_diagnostic_domain.m_entries) {
+            const std::string id = std::format("diagnostic_{}", static_cast<u32>(entry.m_value));
+            addCase_(id, "5-inspection", std::format("Diagnostic view {}", entry.m_name));
+            addLive_(id, false, lightDraft(12, entry.m_value), true, {}, true, {}, true);
         }
 
         addCase_("inspection_capture", "5-inspection", "Inspection group capture");

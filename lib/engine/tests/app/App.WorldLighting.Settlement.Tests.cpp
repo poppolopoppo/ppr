@@ -399,14 +399,17 @@ namespace pP::tests::detail::WorldLightingSettlement {
         return buffer;
     }
 
-    [[nodiscard]] std::vector<u32> readLightingWords(Fixture &fixture, rhi::IBuffer *const buffer) {
+    [[nodiscard]] std::vector<u32> readLightingWords(rhi::IDevice &device, rhi::IBuffer *const buffer) {
         PPR_TEST_ASSERT(buffer != nullptr);
         PPR_TEST_ASSERT(buffer->getDesc().size % sizeof(u32) == 0u);
 
         std::vector<u32> words(static_cast<std::size_t>(buffer->getDesc().size / sizeof(u32)));
-        PPR_TEST_ASSERT(
-            not make_error_code(fixture.device().readBuffer(buffer, 0u, buffer->getDesc().size, words.data())));
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(buffer, 0u, buffer->getDesc().size, words.data())));
         return words;
+    }
+
+    [[nodiscard]] std::vector<u32> readLightingWords(Fixture &fixture, rhi::IBuffer *const buffer) {
+        return readLightingWords(fixture.device(), buffer);
     }
 
     void run_accepted_scene(UnitTest::IRun &_, Fixture &fixture) {
@@ -520,6 +523,16 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(prepared_cells.has_value() and *prepared_cells);
         PPR_TEST_ASSERT(grid.lightingInputsAvailable());
 
+        // The cell cohort populates the draw atlas, not the full-world
+        // categorical input. The visibility stage flushes that input before
+        // projection, as in the production A stage.
+        CameraModel model{};
+        model.m_camera_mode = ECameraProjection::orthographic;
+        model.m_ortho_scale = 4.0f;
+        Camera camera{ECameraProjection::orthographic};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, 256, 256}});
+        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera.getSnapshot()));
+
         const auto cellIndex = [](const u32 x, const u32 y) {
             return static_cast<std::size_t>(y) * WorldLightingPass::kWorldEdge + x;
         };
@@ -563,10 +576,13 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         const auto encodeAttempt = [&](const FenceCompletionValue fence) -> std::error_code {
             auto encoder = makeEncoder(fixture);
-            PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+            PreRenderContext context{fixture.device(), *encoder, fence - 1u, {}};
+            PPR_RETURN_ERROR_ON_FAIL(Settlement, grid.prepareGpuVisibility(context));
             PPR_RETURN_ERROR_ON_FAIL(Settlement, grid.prepareWorldLighting(context, WorldLightingFrame{}));
             PPR_RETURN_ERROR_ON_FAIL(Settlement, grid.finalizeWorldLighting(context));
             submit(fixture, *encoder);
+
+            grid.notifyFrameSubmitted(fence);
             grid.notifyWorldLightingSubmitted(fence);
             return grid.collectWorldLightingCompleted(fence);
         };
@@ -582,8 +598,18 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto fill_before = readLightingWords(fixture, pass->fillCellsForTest());
         const auto source_before = readLightingWords(fixture, pass->sourceCellsForTest());
         const auto fine_ch_before = readLightingWords(fixture, pass->fineCHForTest());
-        PPR_TEST_ASSERT(source_before[cellIndex(kParticleCell, kParticleCell)] != 0u);
-        PPR_TEST_ASSERT(fill_before[cellIndex(kParticleCell, kParticleCell)] != 0u);
+        const auto particle = cellIndex(kParticleCell, kParticleCell);
+        PPR_TEST_ASSERT(source_before[particle] != 0u);
+        PPR_TEST_ASSERT(fill_before[particle] != 0u);
+
+        const auto medium = readLightingWords(fixture, pass->mediumForTest());
+        const auto roles = readLightingWords(fixture, pass->cellRolesForTest());
+        PPR_TEST_ASSERT(resolved_before[cellIndex(1u, 1u)] == terrain_word);
+        PPR_TEST_ASSERT(medium[4u * particle + 1u] == source_before[particle]);
+        PPR_TEST_ASSERT(medium[4u * cellIndex(128u, 128u)] == 0u);
+        PPR_TEST_ASSERT(roles[particle] == 2u);
+        PPR_TEST_ASSERT(roles[cellIndex(1u, 1u)] == 1u);
+        PPR_TEST_ASSERT(roles[cellIndex(128u, 128u)] == 0u);
 
         // The publisher released a newer epoch: this frame is held, so it must not
         // start an attempt. The last accepted outputs stay bound and stable.
@@ -1590,14 +1616,37 @@ namespace pP::tests::detail::WorldLightingSettlement {
             // The publisher released a newer epoch before this frame: held, not a new
             // lighting attempt.
             live->store(2u, std::memory_order_release);
-            retainEditorTerrain(test_app);
-            PPR_TEST_ASSERT(not test_app.tick(frame_delta));
-            PPR_TEST_ASSERT(not test_app.draw());
-            PPR_TEST_ASSERT(test_app.m_last_result.has_value());
-            PPR_TEST_ASSERT(not test_app.m_last_result->m_error and test_app.m_last_result->m_presented);
-            PPR_TEST_ASSERT(test_app.m_last_result->m_inspection.has_value());
-            PPR_TEST_ASSERT(lighting->heldAttempt());
-            PPR_TEST_ASSERT(lighting->acceptedFrameForTest() == accepted_before);
+            PPR_TEST_ASSERT(not test_app.getRenderer().waitOnHost());
+            const auto snapshot = [&] {
+                return std::array{
+                    readLightingWords(device, lighting->resolvedCellsForTest()),
+                    readLightingWords(device, lighting->fillCellsForTest()),
+                    readLightingWords(device, lighting->sourceCellsForTest()),
+                    readLightingWords(device, lighting->mediumForTest()),
+                    readLightingWords(device, lighting->cellRolesForTest()),
+                    readLightingWords(device, lighting->fineCHForTest())};
+            };
+
+            const auto before = snapshot();
+            for (const auto &entry: lighting_diagnostic_domain.m_entries) {
+                if (entry.m_value == ELightingDiagnostic::off) {
+                    continue;
+                }
+
+                test_app.setLightingInspectionSettings({entry.m_value}, 12);
+                retainEditorTerrain(test_app);
+                PPR_TEST_ASSERT(not test_app.tick(frame_delta));
+                PPR_TEST_ASSERT(not test_app.draw());
+                PPR_TEST_ASSERT(test_app.m_last_result.has_value());
+                PPR_TEST_ASSERT(not test_app.m_last_result->m_error and test_app.m_last_result->m_presented);
+                PPR_TEST_ASSERT(test_app.m_last_result->m_inspection.has_value());
+                PPR_TEST_ASSERT(test_app.m_last_result->m_inspection->m_settings.m_diagnostic == entry.m_value);
+                PPR_TEST_ASSERT(lighting->heldAttempt());
+                PPR_TEST_ASSERT(lighting->acceptedFrameForTest() == accepted_before);
+            }
+
+            PPR_TEST_ASSERT(not test_app.getRenderer().waitOnHost());
+            PPR_TEST_ASSERT(snapshot() == before);
         }
 
         // Off still presents the ordinary picture and posts no inspection

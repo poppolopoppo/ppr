@@ -151,11 +151,11 @@ namespace pP::game::tests::detail::display_exercise {
                 exercise.cases(), [&](const DisplayExerciseCase &entry) { return entry.m_id == id; });
         };
 
-        for (const std::string_view current: {"diagnostic_0", "diagnostic_1", "diagnostic_2", "diagnostic_3"}) {
-            PPR_TEST_ASSERT(has_case(current));
+        for (u32 id = 0u; id <= 8u; ++id) {
+            PPR_TEST_ASSERT(has_case(std::format("diagnostic_{}", id)));
         }
 
-        for (const std::string_view retired: {"diagnostic_4", "diagnostic_5", "cascade_1", "cascade_5"}) {
+        for (const std::string_view retired: {"diagnostic_9", "cascade_1", "cascade_5"}) {
             PPR_TEST_ASSERT(not has_case(retired));
         }
 

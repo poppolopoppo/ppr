@@ -795,6 +795,9 @@ Evidence dependency: P2 validates through buffer readbacks and the test probe,
 not through `ownership`; P4 validates through its shading probe, not through
 `ch_ac`. The overlay increment therefore never gates an earlier one.
 
+Production CLI captures and per-mode pixel thresholds are recorded in the
+[Vulkan qualification record](2026-11-25-p5-vulkan-qualification.md).
+
 ---
 
 ## P6 — Radiance circles (`radiance`)

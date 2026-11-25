@@ -112,10 +112,10 @@ Measured and open gates are listed in the [Vulkan qualification record](2026-11-
 
 ## P5 — full HRC overlays
 
-- [ ] Add transport, sigma, ownership, occupancy, source, scatter and CH AC modes
-- [ ] De-cascade the inspection path for RC-free HRC
-- [ ] Bind the enum values together with the shader/UI branches
-- [ ] Smoke every mode for non-blank, mode-distinct output
+- [x] Add transport, sigma, ownership, occupancy, source, scatter and CH AC modes
+- [x] Read the published HRC medium, cell role and CH; no alternate transport path
+- [x] Bind the enum values together with the shader/UI branches
+- [x] Smoke every mode for non-blank, mode-distinct output; see the [CLI captures and difference matrix](2026-11-25-p5-vulkan-qualification.md)
 
 ## P6 — per-probe RGB radiance circles
 

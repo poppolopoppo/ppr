@@ -209,10 +209,10 @@ settle that attempt with `notifySubmitted` or `discardUnsubmitted` first.
 
 `renderInspection` is the retained C-stage overlay: one fullscreen draw of
 `assets/shaders/world_lighting_inspect.slang` after post-presentation and before
-native UI. `ELightingDiagnostic` selects `off`, `probes` (fine-CH angular mean with
-the two-cell probe lattice), `source` (cached outgoing RGB), or `occupancy`
-(empty black / opaque white / receive-only cyan).
-Radiance views clamp RGB to nonnegative and divide all channels by `1 + peak`
+native UI. The diagnostic views read published fine CH (`probes`, `ch_ac`),
+medium (`source`, `scatter`, `transport`, `sigma`), cell role (`ownership`), or
+the resolved cells and base visuals (`occupancy`). `off` submits no overlay.
+RGB inspection views clamp RGB to nonnegative and divide all channels by `1 + peak`
 of that clamped color. The overlay never changes exposure. The draw decodes the
 attempt's published data read-only and creates its surface-targeted pipeline
 lazily per acquired signature (old pipelines defer until their reader fence

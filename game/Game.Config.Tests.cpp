@@ -817,15 +817,18 @@ namespace pP::game::tests::detail::compat {
         PPR_TEST_ASSERT(sky_round_trip->m_value.m_sky_hour == 12);
 
         // The retained inspection domain round-trips; unknown diagnostics fail.
-        WorldLightDisplaySettings inspection_draft{};
-        inspection_draft.m_diagnostic = ELightingDiagnostic::occupancy;
-        Diagnostics inspection_diagnostics;
-        const auto inspection_round_trip = validateWorldLightDraft(
-            committed_world, inspection_draft, inspection_diagnostics);
-        PPR_TEST_ASSERT(inspection_round_trip.has_value());
-        PPR_TEST_ASSERT(inspection_round_trip->m_value.m_diagnostic == ELightingDiagnostic::occupancy);
+        for (const auto &entry: lighting_diagnostic_domain.m_entries) {
+            WorldLightDisplaySettings inspection_draft{};
+            inspection_draft.m_diagnostic = entry.m_value;
 
-        WorldLightDisplaySettings unknown_diagnostic = inspection_draft;
+            Diagnostics inspection_diagnostics;
+            const auto inspection_round_trip = validateWorldLightDraft(
+                committed_world, inspection_draft, inspection_diagnostics);
+            PPR_TEST_ASSERT(inspection_round_trip.has_value());
+            PPR_TEST_ASSERT(inspection_round_trip->m_value.m_diagnostic == entry.m_value);
+        }
+
+        WorldLightDisplaySettings unknown_diagnostic{};
         unknown_diagnostic.m_diagnostic = static_cast<ELightingDiagnostic>(200);
         Diagnostics unknown_diagnostics;
         PPR_TEST_ASSERT(not validateWorldLightDraft(committed_world, unknown_diagnostic, unknown_diagnostics));

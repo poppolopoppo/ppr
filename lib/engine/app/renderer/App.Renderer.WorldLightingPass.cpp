@@ -942,7 +942,8 @@ namespace pP {
         if (not m_resources or
             not m_resources->m_resolved or
             acceptedFineCH_() == nullptr or
-            not m_resources->m_source or
+            not m_resources->m_hrc_medium or
+            not m_resources->m_cell_role or
             not m_resources->m_inspection.m_program) {
             return false;
         }
@@ -1025,7 +1026,8 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_resolved_cells", resources.m_resolved));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_visuals", visuals));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_fine_ch", acceptedFineCH_()));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_source", resources.m_source));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_medium", resources.m_hrc_medium));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_role", resources.m_cell_role));
 
         context.m_pass.pushDebugGroup("WorldLighting.Inspect", {});
         PPR_DEFER {
@@ -1145,6 +1147,10 @@ namespace pP {
 
     rhi::IBuffer *WorldLightingPass::mediumForTest() const noexcept {
         return m_resources ? m_resources->m_hrc_medium.get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::cellRolesForTest() const noexcept {
+        return m_resources ? m_resources->m_cell_role.get() : nullptr;
     }
 
     rhi::IBuffer *WorldLightingPass::fineCHForTest() const noexcept {

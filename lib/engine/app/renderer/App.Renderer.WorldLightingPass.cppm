@@ -46,17 +46,27 @@ export namespace pP {
     // lighting algorithm. Values are the retained configuration domain, and
     // unknown values are configuration errors.
     enum class ELightingDiagnostic : u8 {
-        off,
-        probes,
-        source,
-        occupancy,
+        off = 0u,
+        probes = 1u,
+        source = 2u,
+        scatter = 3u,
+        transport = 4u,
+        sigma = 5u,
+        ownership = 6u,
+        occupancy = 7u,
+        ch_ac = 8u,
     };
 
-    inline constexpr config::EnumDomain<ELightingDiagnostic, 4u> lighting_diagnostic_domain{{
+    inline constexpr config::EnumDomain<ELightingDiagnostic, 9u> lighting_diagnostic_domain{{
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::off, "off"},
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::probes, "probes"},
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::source, "source"},
+        config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::scatter, "scatter"},
+        config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::transport, "transport"},
+        config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::sigma, "sigma"},
+        config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::ownership, "ownership"},
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::occupancy, "occupancy"},
+        config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::ch_ac, "ch_ac"},
     }};
 
     // One read-only inspection selection.
@@ -339,6 +349,7 @@ export namespace pP {
         // the last submitted attempt. Tests read the scatter order directly; the
         // buffer is overwritten by every attempt, so read it before the next.
         [[nodiscard]] rhi::IBuffer *mediumForTest() const noexcept;
+        [[nodiscard]] rhi::IBuffer *cellRolesForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *fineCHForTest() const noexcept;
         // Accepted lighting-frame index this world is currently on. The seam
         // exercises schedule identity far beyond 2^32 and counter exhaustion.

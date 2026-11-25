@@ -822,12 +822,28 @@ namespace pP::ui {
                         "mapping max(RGB,0)/(1+max(RGB,0)), not scene exposure.");
                     break;
                 case ELightingDiagnostic::source:
-                    noteText(
-                        "Cached outgoing RGB per native cell. Radiance uses the inspection mapping "
-                        "max(RGB,0)/(1+max(RGB,0)), not scene exposure.");
+                    noteText("Published intrinsic emission per native cell, using the inspection curve.");
+                    break;
+                case ELightingDiagnostic::scatter:
+                    noteText("Published scattered light per native cell, using the inspection curve.");
+                    break;
+                case ELightingDiagnostic::transport:
+                    noteText("Transport class from the published optical depth of each cell.");
+                    ImGui::TextUnformatted("Black: vacuum");
+                    ImGui::TextColored(ImVec4{1.0f, 0.45f, 0.0f, 1.0f}, "Amber: below sink depth");
+                    ImGui::TextColored(ImVec4{0.6f, 0.1f, 1.0f, 1.0f}, "Violet: sink depth or opaque fallback");
+                    break;
+                case ELightingDiagnostic::sigma:
+                    noteText("Published RGB optical depth per native cell, using the inspection curve.");
+                    break;
+                case ELightingDiagnostic::ownership:
+                    noteText("Published ownership: empty black, terrain white, particle cyan.");
                     break;
                 case ELightingDiagnostic::occupancy:
                     noteText("Empty cells black; opaque cells white; receive-only cells cyan.");
+                    break;
+                case ELightingDiagnostic::ch_ac:
+                    noteText("Four-order CH AC magnitude (cool to hot); a white tick points along the first harmonic.");
                     break;
             }
             if (ImGui::Button("Reset lighting & post")) {
