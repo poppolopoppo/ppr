@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_copper_ore"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Copper ore"
 color_rgba = "8B8981FF"
 albedo_texture = "texture_color_textures_copper_ore_png"

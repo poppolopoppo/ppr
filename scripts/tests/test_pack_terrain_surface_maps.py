@@ -63,9 +63,9 @@ class PackTerrainSurfaceMapsTests(unittest.TestCase):
             image.putdata([(*([value] * 3), 3) for value in values])
             image.save(self.textures / f"stone_{channel}.png")
 
-    def run_packer(self) -> subprocess.CompletedProcess[str]:
+    def run_packer(self, *options: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(SCRIPT), str(self.root)], capture_output=True, text=True, check=False
+            [sys.executable, str(SCRIPT), *options, str(self.root)], capture_output=True, text=True, check=False
         )
 
     def snapshot(self) -> dict[Path, bytes]:
@@ -89,7 +89,7 @@ class PackTerrainSurfaceMapsTests(unittest.TestCase):
         assets = tomllib.loads((self.root / "pack.toml").read_text(encoding="utf-8"))["assets"]
         self.assertEqual(assets["arh_stone"], dict(kind="image.texture", descriptor="textures/arh_stone.toml"))
         self.assertEqual(len(assets), 5)
-        for key, scale in (("solid", 0.01), ("glass", 0.0)):
+        for key, scale in (("solid", 0.05), ("glass", 0.0)):
             updated = tomllib.loads((self.root / f"materials/{key}.toml").read_text(encoding="utf-8"))
             self.assertEqual(updated["appearance"].pop("surface_texture"), "arh_stone")
             self.assertEqual(updated["appearance"].pop("height_scale_m"), scale)
@@ -103,6 +103,32 @@ class PackTerrainSurfaceMapsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(hashlib.sha256(packed.read_bytes()).digest(), digest)
         self.assertEqual(self.snapshot(), before)
+
+    def test_upgrades_only_the_legacy_migration_without_rebaking(self) -> None:
+        result = self.run_packer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        solid = self.root / "materials/solid.toml"
+        original = solid.read_bytes()
+        old = original.replace(b"height_scale_m = 0.05", b"height_scale_m = 0.01")
+        self.assertNotEqual(original, old)
+        solid.write_bytes(old)
+        packed = self.textures / "arh_stone.png"
+        mtime = packed.stat().st_mtime_ns
+        # Existing encoded bytes are outside a TOML-only migration.
+        source = self.textures / "stone_height.png"
+        source.write_bytes(b"not a PNG")
+
+        result = self.run_packer("--height-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(solid.read_bytes(), original)
+        self.assertEqual(packed.stat().st_mtime_ns, mtime)
+
+        solid.write_bytes(original.replace(b"height_scale_m = 0.05", b"height_scale_m = 0.03"))
+        snapshot = self.snapshot()
+        result = self.run_packer("--height-only")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("conflicting", result.stderr)
+        self.assertEqual(self.snapshot(), snapshot)
 
     def test_invalid_source_fails_before_writing_a_palette_family(self) -> None:
         path = self.textures / "stone_height.png"

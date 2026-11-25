@@ -1833,11 +1833,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
             PPR_TEST_ASSERT(frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridPass::GridFrame));
             for (const auto &[name, offset]: std::array<std::pair<const char *, u32>, 13u>{
-                     std::pair{"m_relief_inv_distance_m", 172u}, {"m_camera_world_x", 304u}, {"m_camera_world_y", 308u},
+                     std::pair{"m_reserved_sampling0", 172u}, {"m_camera_world_x", 304u}, {"m_camera_world_y", 308u},
                      {"m_camera_world_z", 312u}, {"m_camera_forward_x", 316u}, {"m_camera_forward_y", 320u},
                      {"m_camera_forward_z", 324u}, {"m_camera_ortho", 328u}, {"m_has_resolved_cells", 332u},
                      {"m_material_gradient_scale_x", 336u}, {"m_material_gradient_scale_y", 340u},
-                     {"m_relief_eye_world_x", 344u}, {"m_relief_eye_world_y", 348u}}) {
+                     {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u}}) {
                 bool matched = false;
                 for (unsigned index = 0u; index < frame->getFieldCount(); ++index) {
                     auto *const field = frame->getFieldByIndex(index);
@@ -2142,7 +2142,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             .m_ch = uniformCH(float3{1.0f, 1.0f, 1.0f})};
     }
 
-    PPR_UNIT_TEST (terrain_relief_uses_signed_projected_slopes_and_radial_limits) {
+    PPR_UNIT_TEST (terrain_relief_uses_fixed_ortho_tilt_and_bounded_perspective) {
         Fixture fixture{};
         fixture.initialize();
         PPR_DEFER {
@@ -2151,10 +2151,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const auto reference = [] {
             auto item = terrainProbeCase();
-            item.m_parameters = float4{0.01f, 0.5f, 1.0f, 0.0f};
+            item.m_parameters = float4{0.05f, 1.0f / 3.0f, 2.0f, 0.0f};
             item.m_direction = float4{1.0f, 0.5f, 0.5f, 1.0f};
-            item.m_environment = float4{0.25f, 0.4f, 0.0f, 0.0f};
-            item.m_lookup = float4{8.0f, 8.0f, 10.0f, 8.0f};
+            item.m_environment = float4{1.0f, 0.4f, 0.0f, 0.0f};
             return item;
         }();
 
@@ -2166,25 +2165,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
         };
 
         constexpr std::array<float, 5u> heights{0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
-        constexpr std::array<float, 5u> offsets{-0.0025f, -0.00125f, 0.0f, 0.00125f, 0.0025f};
-        for (std::size_t i = 0u; i < heights.size(); ++i) {
+        for (const float height: heights) {
             auto item = reference;
-            item.m_direction.x = heights[i];
-            add(item, offsets[i], 0.0f);
+            item.m_direction.x = height;
+            add(item, (height - 0.5f) * 0.015f, (height - 0.5f) * 0.02f);
         }
 
+        // Ortho relief takes no fragment position or logical-camera position.
+        // Changing its real light-view ray must not change the lookup either.
         auto item = reference;
-        item.m_lookup.z = 6.0f;
-        add(item, -0.0025f, 0.0f);
-
-        item.m_lookup = float4{8.0f, 8.0f, 8.0f, 10.0f};
-        add(item, 0.0f, 0.0025f);
-        item.m_view.z = -1.0f;
-        add(item, 0.0f, 0.0025f);
-
-        item = reference;
-        item.m_lookup.z = 8.0f;
-        add(item, 0.0f, 0.0f);
+        item.m_view = float4{-0.6f, 0.0f, 0.8f, 0.0f};
+        add(item, 0.0075f, 0.0100f);
+        item.m_view = float4{0.0f, 0.8f, -0.6f, 0.0f};
+        add(item, 0.0075f, 0.0100f);
 
         item = reference;
         item.m_direction.w = 0.0f;
@@ -2202,42 +2195,40 @@ namespace pP::tests::detail::WorldLightingMaterial {
         add(item, 0.0f, 0.0f, 0.6f);
 
         item = reference;
+        item.m_parameters.w = static_cast<float>(kGridSurfaceParticleLiquid);
+        add(item, 0.0f, 0.0f);
+
+        item = reference;
         item.m_direction.y = 0.0f;
         item.m_direction.z = 0.0f;
-        add(item, 0.0025f, 0.0f);
+        add(item, 0.0075f, 0.0100f);
 
+        // The period and the cell each independently reduce the amplitude.
         item = reference;
-        item.m_lookup.z = 11.0f;
-        add(item, 0.00375f, 0.0f);
-        item.m_environment.x = 0.0f;
-        item.m_view = float4{0.6f, 0.0f, 0.8f, 0.0f};
-        add(item, 0.00375f, 0.0f);
-        item.m_view = float4{1.0f, 0.0f, 0.0f, 0.0f};
-        add(item, 0.02f, 0.0f);
-
-        item = reference;
-        item.m_lookup = float4{0.0f, 0.0f, 12.0f, 16.0f};
-        add(item, 0.012f, 0.016f);
-        item.m_lookup = float4{0.0f, 0.0f, 24.0f, 32.0f};
-        add(item, 0.012f, 0.016f);
-
-        item.m_lookup = float4{0.0f, 0.0f, 0.0f, 15.99f};
-        add(item, 0.0f, 0.0199875f);
-        item.m_lookup.w = 16.0f;
-        add(item, 0.0f, 0.02f);
-        item.m_lookup.w = 16.01f;
-        add(item, 0.0f, 0.02f);
-
+        item.m_parameters.z = 1.0f;
+        add(item, 0.009375f, 0.0125f);
         item.m_parameters.z = 2.0f;
-        item.m_lookup.w = 40.0f;
-        add(item, 0.0f, 0.0125f);
+        item.m_parameters.y = 0.12f;
+        add(item, 0.003f, 0.004f);
 
         item = reference;
-        item.m_parameters.x = 0.05f;
-        item.m_lookup.z = 9.0f;
-        add(item, 0.005f, 0.0f);
-        item.m_parameters.y = 0.1f;
-        add(item, 0.00125f, 0.0f);
+        item.m_environment.x = 0.0f;
+        add(item, 0.0f, 0.0f);
+
+        const auto perspective = [&](const float slope, const float expected_length) {
+            const float z = 1.0f / std::sqrt(1.0f + slope * slope);
+            item.m_view = float4{0.6f * slope * z, 0.8f * slope * z, z, 0.0f};
+            add(item, 0.6f * expected_length, 0.8f * expected_length);
+        };
+        perspective(1.0f, 0.0125f);
+        perspective(1.10f, 0.01375f);
+        perspective(10.0f / 9.0f, 1.0f / 72.0f);
+        perspective(1.12f, 1.0f / 72.0f);
+
+        item.m_view = float4{0.6f, 0.8f, 0.0f, 0.0f};
+        add(item, 0.6f / 72.0f, 0.8f / 72.0f);
+        item.m_view = float4{std::numeric_limits<float>::infinity(), 0.0f, 0.0f, 0.0f};
+        add(item, 0.0f, 0.0f);
 
         const auto actual = runProbe(fixture, "probeTerrainRelief", cases);
         float maximum_error = 0.0f;
@@ -2256,9 +2247,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
         }
 
+        PPR_TEST_ASSERT(actual[4u].x == actual[5u].x and actual[4u].y == actual[5u].y);
+        PPR_TEST_ASSERT(actual[4u].x == actual[6u].x and actual[4u].y == actual[6u].y);
         std::println(
-            std::cerr, "TERRAIN_RELIEF cases={} max UV/roughness error={:.8g}, head-on X={:+.7f}..{:+.7f}",
-            cases.size(), maximum_error, float(actual[0u].x), float(actual[4u].x));
+            std::cerr, "TERRAIN_RELIEF cases={} max UV/roughness error={:.8g}, ortho white=({:+.7f},{:+.7f})",
+            cases.size(), maximum_error, float(actual[4u].x), float(actual[4u].y));
     };
 
     PPR_UNIT_TEST (terrain_ao_modulates_only_diffuse) {
@@ -11983,7 +11976,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::grid_frame_reflection_matches_the_cpu_contract,
                 detail::WorldLightingMaterial::terrain_texture_footprint_selects_one_finer_mip_in_a_fragment_draw,
                 detail::WorldLightingMaterial::terrain_relief_does_not_move_the_ao_or_roughness_sample,
-                detail::WorldLightingMaterial::terrain_relief_uses_signed_projected_slopes_and_radial_limits,
+                detail::WorldLightingMaterial::terrain_relief_uses_fixed_ortho_tilt_and_bounded_perspective,
                 detail::WorldLightingMaterial::terrain_ao_modulates_only_diffuse,
                 detail::WorldLightingMaterial::terrain_anisotropy_preserves_dc_bounds_and_specular_bits,
                 detail::WorldLightingMaterial::background_layers_receive_light_at_bounded_offsets,

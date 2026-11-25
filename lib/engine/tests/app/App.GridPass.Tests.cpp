@@ -54,7 +54,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_viewport) == 144u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_origin) == 160u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_has_background) == 168u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_relief_inv_distance_m) == 172u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling0) == 172u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_layers) == 176u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_world_x) == 304u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_forward_x) == 316u);
@@ -62,8 +62,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_has_resolved_cells) == 332u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_material_gradient_scale_x) == 336u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_material_gradient_scale_y) == 340u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_relief_eye_world_x) == 344u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_relief_eye_world_y) == 348u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling1) == 344u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling2) == 348u);
             PPR_TEST_ASSERT(sizeof(GridBackgroundLayer) == 32u);
             PPR_TEST_ASSERT(sizeof(GridTerrainVisual) == 128u);
             PPR_TEST_ASSERT(alignof(GridTerrainVisual) == 16u);
@@ -106,38 +106,10 @@ namespace pP::tests::detail {
         // terrain sampling frame
         // ------------------------------------------------------------------
 
-        PPR_UNIT_TEST (grid_virtual_eye_uses_the_logical_plane_centre) {
+        PPR_UNIT_TEST (grid_material_footprint_requires_positive_gradient_scales) {
             CameraSnapshot camera{};
-            camera.m_camera_mode = ECameraProjection::orthographic;
-            camera.m_viewport_size = float2{11.0f, 9.0f};
-            camera.m_origin = float3{5.0f, 7.0f, 2.0f};
-            camera.m_forward = float3{0.0f, 0.0f, -1.0f};
-            camera.m_invert_view_projection[2] = float4{0.0f, 0.0f, -8.0f, 0.0f};
-            camera.m_invert_view_projection[3] = float4{30.0f, 12.0f, 2.0f, 1.0f};
-
-            const auto head_on = makeGridReliefEye(camera, 0.5f);
-            PPR_TEST_ASSERT(head_on.m_inv_distance_m == 1.0f / 4.5f);
-            PPR_TEST_ASSERT(head_on.m_projected_eye_m.x == 30.0f and head_on.m_projected_eye_m.y == 12.0f);
-
-            camera.m_ortho_scale = 0.1f;
-            PPR_TEST_ASSERT(makeGridReliefEye(camera, 0.5f).m_inv_distance_m == 0.5f);
-
-            camera.m_ortho_scale = 1.0f;
-            camera.m_forward = float3{0.6f, 0.0f, -0.8f};
-            camera.m_invert_view_projection[2] = float4{6.0f, 0.0f, -8.0f, 0.0f};
-            const auto tilted = makeGridReliefEye(camera, 0.5f);
-            PPR_TEST_ASSERT(tilted.m_inv_distance_m == head_on.m_inv_distance_m);
-            PPR_TEST_ASSERT(tilted.m_projected_eye_m.x == 28.125f and tilted.m_projected_eye_m.y == 12.0f);
-
-            camera.m_invert_view_projection[2] = float4{6.0f, 0.0f, 0.0f, 0.0f};
-            const auto parallel = makeGridReliefEye(camera, 0.5f);
-            PPR_TEST_ASSERT(parallel.m_inv_distance_m == 0.0f);
-            PPR_TEST_ASSERT(parallel.m_projected_eye_m.x == 0.0f and parallel.m_projected_eye_m.y == 0.0f);
-
-            camera.m_camera_mode = ECameraProjection::perspective;
-            PPR_TEST_ASSERT(makeGridReliefEye(camera, 0.5f).m_inv_distance_m == 0.0f);
-
             GridPass grid{};
+
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera));
             PPR_TEST_ASSERT(grid.update(TimeSpan{}, camera, false, float2{1.0f, 0.0f}) == std::errc::invalid_argument);
         };
@@ -1110,7 +1082,7 @@ namespace pP::tests {
     const UnitTest grid_pass = UnitTest::Named("grid_pass") / [](UnitTest::IRun &_) -> void {
         _.recurse({
             detail::GridTiles::grid_tile_payload_layout_matches_the_shader,
-            detail::GridTiles::grid_virtual_eye_uses_the_logical_plane_centre,
+            detail::GridTiles::grid_material_footprint_requires_positive_gradient_scales,
             detail::GridTiles::grid_material_validation_rejects_invalid_values,
             detail::GridTiles::grid_filtered_albedo_mean_accepts_full_and_truncated_chains,
             detail::GridTiles::grid_plan_converts_fine_bounds_to_metres,

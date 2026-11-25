@@ -127,19 +127,6 @@ export namespace pP {
         const GridTerrainVisual &visual, std::span<const image::ImageAsset> images);
 
     // ------------------------------------------------------------------
-    // terrain sampling frame
-    // ------------------------------------------------------------------
-
-    struct GridReliefEye {
-        float2 m_projected_eye_m{zero_v};
-        float m_inv_distance_m{};
-    };
-
-    // Uses the unjittered logical camera. Zero inverse distance selects the
-    // real ray for perspective and for orthographic views with no finite eye.
-    [[nodiscard]] GridReliefEye makeGridReliefEye(const CameraSnapshot &camera, float cell_size_m) noexcept;
-
-    // ------------------------------------------------------------------
     // packed particle presentation row
     // ------------------------------------------------------------------
 
@@ -642,7 +629,7 @@ export namespace pP {
             float m_viewport[4]{};
             float m_camera_origin[2]{};
             u32 m_has_background{};
-            float m_relief_inv_distance_m{};
+            u32 m_reserved_sampling0{};
             std::array<GridBackgroundLayer, 4u> m_layers{};
             float m_camera_world_x{};
             float m_camera_world_y{};
@@ -664,8 +651,8 @@ export namespace pP {
             u32 m_has_resolved_cells{};
             float m_material_gradient_scale_x{1.0f};
             float m_material_gradient_scale_y{1.0f};
-            float m_relief_eye_world_x{};
-            float m_relief_eye_world_y{};
+            u32 m_reserved_sampling1{};
+            u32 m_reserved_sampling2{};
         };
 
         // Shared two-bit availability word, mirrored by the shader's
@@ -682,7 +669,7 @@ export namespace pP {
         // row-major wire representation is pinned by these size/offset checks.
         static_assert(PPR_OFFSETOF(GridFrame, m_inverse_view_projection) == 80u);
         static_assert(PPR_OFFSETOF(GridFrame, m_viewport) == 144u);
-        static_assert(PPR_OFFSETOF(GridFrame, m_relief_inv_distance_m) == 172u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_reserved_sampling0) == 172u);
         static_assert(PPR_OFFSETOF(GridFrame, m_layers) == 176u);
         static_assert(PPR_OFFSETOF(GridFrame, m_camera_world_x) == 304u);
         static_assert(PPR_OFFSETOF(GridFrame, m_camera_forward_x) == 316u);
@@ -690,8 +677,8 @@ export namespace pP {
         static_assert(PPR_OFFSETOF(GridFrame, m_has_resolved_cells) == 332u);
         static_assert(PPR_OFFSETOF(GridFrame, m_material_gradient_scale_x) == 336u);
         static_assert(PPR_OFFSETOF(GridFrame, m_material_gradient_scale_y) == 340u);
-        static_assert(PPR_OFFSETOF(GridFrame, m_relief_eye_world_x) == 344u);
-        static_assert(PPR_OFFSETOF(GridFrame, m_relief_eye_world_y) == 348u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_reserved_sampling1) == 344u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_reserved_sampling2) == 348u);
 
         // Background prerequisites (seeds, visuals/palette, camera/viewport,
         // ring slot) separate from the cached-backdrop encoding. The Editor
@@ -875,7 +862,7 @@ export namespace pP {
         // Explicit owned-frame sampling policy.
         [[nodiscard]] std::error_code update(
             TimeSpan dt, const CameraSnapshot &camera_view, bool spatial_msaa = false,
-            float2 material_gradient_scale = float2{1.0f, 1.0f}, const CameraSnapshot *logical_camera = nullptr);
+            float2 material_gradient_scale = float2{1.0f, 1.0f});
         [[nodiscard]] std::error_code validateSpatialContent() const noexcept;
 
         // CPU reference draw path: plan (cull) -> resolve payloads (cache hit, or
@@ -2073,7 +2060,6 @@ export namespace pP {
         std::unique_ptr<WorldResources> m_retiring_world{};
 
         CameraSnapshot m_camera_view;
-        GridReliefEye m_relief_eye{};
         float2 m_material_gradient_scale{1.0f, 1.0f};
         std::array<BackgroundSlot, kTileRingSize> m_background_slots{};
         u32 m_background_cursor{};

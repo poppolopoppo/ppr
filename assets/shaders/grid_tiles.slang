@@ -37,7 +37,7 @@ struct GridFrame {
     float4 m_viewport;
     float2 m_camera_origin;
     uint m_has_background;
-    float m_relief_inv_distance_m;
+    uint m_reserved_sampling0;
     BackgroundLayer m_layers[4];
     float m_camera_world_x;
     float m_camera_world_y;
@@ -55,8 +55,8 @@ struct GridFrame {
     uint m_has_resolved_cells;
     float m_material_gradient_scale_x;
     float m_material_gradient_scale_y;
-    float m_relief_eye_world_x;
-    float m_relief_eye_world_y;
+    uint m_reserved_sampling1;
+    uint m_reserved_sampling2;
 };
 static const uint kGridFrameHasResolvedCells = 1u;
 static const uint kGridFrameHasParticleOwnership = 2u;
@@ -1253,28 +1253,28 @@ float terrainMaterialRoughness(GridVisual visual, float green) {
     return saturate(visual.m_roughness * (green / visual.m_roughness_reference));
 }
 
-float2 terrainReliefOffsetUV(GridVisual visual, float height, float2 world, float cell_size_m,
-    float3 view, float2 projected_eye, float inv_distance_m) {
-    if (visual.m_surface_texture_index == 0xffffffffu || (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u)
+float2 terrainReliefOffsetUV(GridVisual visual, float height, float cell_size_m, float3 view, bool orthographic) {
+    if (visual.m_surface_texture_index == 0xffffffffu ||
+        (visual.m_surface_flags & (kSurfaceOpticalBlend | kSurfaceParticleLiquid)) != 0u)
         return float2(0.0);
 
     float period = visual.m_texture_period_m;
-    float amplitude = min(visual.m_height_scale_m, min(0.10 * cell_size_m, 0.04 * period));
+    float cap = min(cell_size_m / 12.0, period / 64.0);
+    float amplitude = min(visual.m_height_scale_m, 2.0 * cap);
     float depth = (height - 0.5) * amplitude;
     if (depth == 0.0)
         return float2(0.0);
 
     float2 slope;
-    if (inv_distance_m > 0.0) {
-        slope = (projected_eye - world) * inv_distance_m;
+    if (orthographic) {
+        // Fixed in world UV axes, including the view centre and tilted ortho views.
+        slope = float2(0.6, 0.8);
     } else {
-        // Perspective and failed ortho unprojection use the original eye ray.
         if (!all(isfinite(view))) return float2(0.0);
         slope = view.xy / max(abs(view.z), 0.25);
     }
 
     float2 offset_m = depth * slope;
-    float cap = min(0.05 * cell_size_m, 0.02 * period);
     float squared = dot(offset_m, offset_m);
     if (squared > cap * cap) offset_m *= cap * rsqrt(squared);
     return offset_m / period;
@@ -1286,7 +1286,6 @@ float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolve
     bool premultiplied) {
     float3 view = surfaceToCamera(fine_position);
     float cell_size_m = g_grid_frame.m_cell_size_m;
-    float2 world = fine_position * cell_size_m;
     VisibleUvContext context = worldUvContext(fine_position, gradient_x, gradient_y, visual.m_texture_period_m);
     bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
     TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
@@ -1296,9 +1295,8 @@ float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolve
     if (visual.m_surface_texture_index != 0xffffffffu) {
         uint index = visual.m_surface_texture_index;
         const float3 arh = sampleTerrainArh(index, patches, repeat_texture, context, textures, sampler);
-        float2 eye = float2(g_grid_frame.m_relief_eye_world_x, g_grid_frame.m_relief_eye_world_y);
         float2 offset = terrainReliefOffsetUV(
-            visual, arh.b, world, cell_size_m, view, eye, g_grid_frame.m_relief_inv_distance_m);
+            visual, arh.b, cell_size_m, view, g_grid_frame.m_camera_ortho != 0u);
         // Only albedo and normal follow relief. AO and roughness reuse the
         // unshifted height sample rather than paying for a second ARH lookup.
         if (any(offset != 0.0)) {

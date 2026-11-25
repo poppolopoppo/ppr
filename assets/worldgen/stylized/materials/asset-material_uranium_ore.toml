@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_uranium_ore"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Uranium ore"
 color_rgba = "A0A592FF"
 albedo_texture = "texture_color_textures_uranium_ore_png"

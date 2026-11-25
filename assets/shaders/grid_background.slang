@@ -31,7 +31,7 @@ struct GridFrame {
     float4 m_viewport;
     float2 m_camera_origin;
     uint m_has_background;
-    float m_relief_inv_distance_m;
+    uint m_reserved_sampling0;
     BackgroundLayer m_layers[4];
     float m_camera_world_x;
     float m_camera_world_y;
@@ -43,8 +43,8 @@ struct GridFrame {
     uint m_has_resolved_cells;
     float m_material_gradient_scale_x;
     float m_material_gradient_scale_y;
-    float m_relief_eye_world_x;
-    float m_relief_eye_world_y;
+    uint m_reserved_sampling1;
+    uint m_reserved_sampling2;
 };
 ConstantBuffer<GridFrame> g_grid_frame;
 Texture2D<float4> g_backdrop;

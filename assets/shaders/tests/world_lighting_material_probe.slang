@@ -49,18 +49,17 @@ void probeTerrainRelief(uint3 thread : SV_DispatchThreadID) {
 
     float4 parameters = probeField(thread.x, 1u);
     float4 surface = probeField(thread.x, 2u);
-    float4 lens = probeField(thread.x, 4u);
-    float4 points = probeField(thread.x, 7u);
+    float4 controls = probeField(thread.x, 4u);
     GridVisual visual = {};
     visual.m_height_scale_m = parameters.x;
     visual.m_texture_period_m = parameters.z;
     visual.m_surface_flags = uint(parameters.w);
     visual.m_surface_texture_index = surface.w != 0.0 ? 0u : 0xffffffffu;
-    visual.m_roughness = lens.y;
+    visual.m_roughness = controls.y;
     visual.m_roughness_reference = surface.z;
 
     float2 offset = terrainReliefOffsetUV(
-        visual, surface.x, points.xy, parameters.y, probeField(thread.x, 3u).xyz, points.zw, lens.x);
+        visual, surface.x, parameters.y, probeField(thread.x, 3u).xyz, controls.x != 0.0);
     g_probe_output[thread.x] = float4(offset, terrainMaterialRoughness(visual, surface.y), 0.0);
 }
 

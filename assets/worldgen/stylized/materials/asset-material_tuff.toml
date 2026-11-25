@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_tuff"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Tuff"
 color_rgba = "ABA085FF"
 albedo_texture = "texture_color_textures_tuff_png"

@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_wolframite"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Wolframite"
 color_rgba = "5C657FFF"
 albedo_texture = "texture_color_textures_wolframite_png"

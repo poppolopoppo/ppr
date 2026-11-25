@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_laterite"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Laterite"
 color_rgba = "B2613BFF"
 albedo_texture = "texture_color_textures_laterite_png"

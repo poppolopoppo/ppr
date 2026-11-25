@@ -293,3 +293,126 @@ Timing artifacts: `single-arh/timing/before-after.json`;
 `single-arh/timing/paired-annotated-12s/{summary.json,frontier/}`;
 `single-arh/timing/oblique20/frontier/`. Physical VRAM and DXIL/D3D12
 remain unmeasured/unrun.
+
+## Fixed 45° world tilt
+
+This follow-up replaces only the centred virtual-eye relief. In
+`assets/shaders/grid_tiles.slang`, orthographic terrain uses the fixed
+world-XY slope `(0.6,0.8)`, including at view centre, and perspective
+uses the finite real ray. Set `M=min(cell_size_m/12, period_m/64)` and
+`a=min(height_scale_m, 2M)`; the UV shift is
+`limitLength((B−0.5) a q,M)/period_m`. At the same world point and
+filtered B, neither camera motion nor zoom changes that UV shift.
+Zoom can change filtered B through the unchanged texture footprint.
+Only albedo and normal move. AO, roughness and B still use one unshifted
+ARH evaluation (one repeat tap or three stochastic taps); absent maps
+still cause zero ARH reads, and particles and liquids keep their own
+unshifted paths. The optical-blend, zero-scale and reference-height
+cases do not shift. The 352-byte grid frame keeps its offsets; former
+lens words at 172/344/348 are zero-reserved. Palette, transport, bounce,
+ownership, camera projection and reconstruction are unchanged.
+
+`python scripts/pack_terrain_surface_maps.py --height-only
+assets/worldgen/default assets/worldgen/stylized` changes 36 opaque rows
+per pack from 0.01 m to 0.05 m. It retains all 50/49 mapped rows, including
+blend rows at zero, and 48 ARH textures per pack. Only the 72 material
+TOMLs changed; no bake or manifest change. Repeating the migration
+changes zero rows.
+
+The Vulkan relief probe passed 21 cases (max error `1.8626451e−9`).
+For dirt and B of `0, 0.25, 0.5, 0.75, 1` the expected UV pairs are
+`(−.0075,−.0100)`, `(−.00375,−.0050)`, `(0,0)`, `(.00375,.0050)`,
+`(.0075,.0100)`. The white sample is bit-identical across the tested
+ortho view directions; the shader takes no camera or fragment position
+for this offset. The probe separately exercises absent/blend/liquid
+and zero scale, both amplitude caps, perspective head-on, matching
+unit slope, radial knee, grazing and nonfinite input. The unchanged AO
+response is `0.312559 / 0.437618 / 0.562677`, with metal `0.461067`;
+roughness remains 0.2/0.6 and native unity/default stays bit-identical
+(native mip 3, half footprint mip 2).
+
+For the matched P=1 close-up, keep the previously declared pose,
+exposure, dirt material and ROIs. The authored filtered-B prediction
+and landmarks were frozen from the previous flat/zero image before
+looking at any revised captures, with `scripts/p4_relief_landmarks.py`.
+The declaration is `fixed-tilt/landmarks.json` in the evidence directory.
+The centre target `(659,297)` predicts `(-0.88,+1.17) px`; the off-axis
+target `(976,369)` predicts `(-2.20,+2.93) px` in screen X/Y. Height-only
+must move each by at least 1 reconstructed pixel with vector error at
+most 0.5 pixel from its prediction. The prior linear tolerances remain
+in force, separate from the final display measurement.
+
+### Fixed-tilt validation and timing
+
+- **4/4** migration tests; default and stylized migration repeated with
+  no edits. All **7** deployed world catalogs admitted. The shipped and
+  redirected Frontier selectors both reported `88ec895b8759bc5a`.
+- **7/7** focused CTest entries (288.56 s), **58/58** routine (1031.44 s),
+  and **15/15** GPU validation (866.04 s). Core passed in the matrix; no
+  standalone rerun. **38/38** SPIR-V entries: 21 grid, five background,
+  and 12 material probes. Format fix/check and touched-file semantic
+  gate passed.
+
+Front-on timing spot-check, not a fresh six-pair qualification: two
+order-balanced 12-second A/B pairs against the same archived pre-P4
+bundle and one A/A pair, RTX 2080/Vulkan, shipped Frontier seed 42 at
+1024 and the unchanged frozen overview. It uses the same GPU scene
+submission and terrain-label query as the earlier series.
+
+| Pair | Terrain GPU | Frame GPU |
+|---|---:|---:|
+| A/A | +1.20% | +1.10% |
+| A/B | +8.30% | +3.69% |
+| B/A (B vs A) | +7.80% | +5.60% |
+| Paired A/B median | **+8.05%** | **+4.65%** |
+
+The terrain arm medians were 0.3655 → 0.3949 ms, with 30–50 complete
+draw-label pairs per capture. The terrain delta is 0.67 percentage
+points below the centred single-fetch result (+8.72%), inside the
+measured terrain A/A spread; the spot-check shows no resolved terrain
+cost change. The frame arm medians were 7.6626 → 8.0201 ms with 852–1053
+scene frames per capture. Both observed frame pairs exceed +2%, but
+the change remains within the previous full-series 8.98% frame A/A
+envelope. Do not call the frame gate passed or infer a reproducible
+regression from the two-pair spot-check. No new oblique or Lab timing
+was collected in this follow-up.
+
+Evidence: `fixed-tilt/{focused.log,routine.log,gpu-validation.log,
+style.log,packer-tests.log,migration.log,migration-repeat.log,spirv/}`;
+`fixed-tilt/timing/paired-summary.json`.
+
+### Fixed-tilt P=1 isolation verdict
+
+**Relief gate not met.** Both declared landmarks moved by at least one
+reconstructed pixel in the height-only display fit. Neither signed
+displacement agreed with its filtered-height prediction to within
+0.5 pixel. No landmark, model, or tolerance was changed after viewing
+the captures.
+
+| Lit dirt crop | Predicted screen X/Y (px) | Fitted screen X/Y (px) | Fitted length (px) | Vector error (px) |
+|---|---:|---:|---:|---:|
+| Centre `[538,743) × [260,461)` | −0.88, +1.17 | −1.60, +1.80 | **2.41** | **0.96** |
+| Off-axis `[858,1140) × [224,454)` | −2.20, +2.93 | −4.30, −0.50 | **4.33** | **4.02** |
+
+| Comparison | Centre RMS / max RGB code | Off-axis RMS / max RGB code |
+|---|---:|---:|
+| Flat/zero → normal only | 7.970 / 52 | 9.523 / 52 |
+| Flat/zero → height only | 1.391 / 17 | 1.780 / 26 |
+| Flat/zero → combined | 7.610 / 48 | 9.289 / 63 |
+| Normal only → height only | 8.443 / 52 | 9.943 / 58 |
+| Normal only → combined | 3.829 / 40 | 4.904 / 62 |
+| Height only → combined | 7.899 / 49 | 9.424 / 51 |
+
+In the SDR crops, normal-only changes shading contrast; the combined
+shading appears attached, with no obvious doubled rim. Visual inspection
+does not override the missed signed-motion tolerance. The fit measures a
+local display feature, not Stage-A UV, and does not establish why the
+off-axis signed direction differs. The capture rig retains final display
+images only, so phase-matched linear controls, native-R pan/stop texture
+swim and four-phase static peak-to-peak remain unverified. P=3, P=8 and
+play/overview landmark runs were not attempted after the P=1 miss.
+Physical VRAM and Windows DXIL/D3D12 remain unmeasured/unrun.
+
+All four PNGs, both contact sheets and `landmark-results.json` are in
+`fixed-tilt/visual/surface-isolation/`; `fixed-tilt/landmarks.json`
+contains the predeclared points and signed predictions.

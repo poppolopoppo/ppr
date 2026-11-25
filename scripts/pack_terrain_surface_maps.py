@@ -21,6 +21,8 @@ CHANNELS = ("ao", "roughness", "height")
 ALBEDO_PATH = re.compile(r"textures/([a-z0-9_]+)\.png")
 MAX_MANIFEST_BYTES = 72 * 1024
 MAX_ASSETS = 4096
+OPAQUE_HEIGHT_SCALE = "0.05"
+LEGACY_HEIGHT = re.compile(rb"(?m)^([ \t]*height_scale_m[ \t]*=[ \t]*)0\.01(?=[ \t]*(?:#|\r?$))")
 
 
 def read_plane(path: Path, size: tuple[int, int]) -> Image.Image:
@@ -51,7 +53,7 @@ def bake_image(albedo: Path, sides: list[Path]) -> bytes:
     return output.getvalue()
 
 
-def pack_outputs(root: Path) -> tuple[dict[Path, bytes], int, int]:
+def pack_outputs(root: Path, *, height_only: bool) -> tuple[dict[Path, bytes], int, int]:
     manifest_path = root / "pack.toml"
     manifest = manifest_path.read_bytes()
     pack = tomllib.loads(manifest.decode("utf-8"))
@@ -97,11 +99,21 @@ def pack_outputs(root: Path) -> tuple[dict[Path, bytes], int, int]:
         alpha_mode = appearance.get("alpha_mode", "opaque")
         if alpha_mode not in ("opaque", "blend"):
             raise ValueError(f"{material}: unknown alpha mode {alpha_mode}")
-        scale = "0.0" if alpha_mode == "blend" else "0.01"
+        scale = "0.0" if alpha_mode == "blend" else OPAQUE_HEIGHT_SCALE
         present_fields = ("surface_texture" in appearance, "height_scale_m" in appearance)
         if any(present_fields):
-            if appearance.get("surface_texture") != ident or appearance.get("height_scale_m") != float(scale):
+            current_scale = appearance.get("height_scale_m")
+            if appearance.get("surface_texture") != ident:
                 raise ValueError(f"{material}: conflicting authored surface texture or height")
+            if alpha_mode == "opaque" and current_scale == 0.01 and ident in assets:
+                updated, count = LEGACY_HEIGHT.subn(rb"\g<1>" + OPAQUE_HEIGHT_SCALE.encode(), text)
+                if count != 1:
+                    raise ValueError(f"{material}: expected a single canonical legacy height assignment")
+                outputs[material] = updated
+            elif current_scale != float(scale):
+                raise ValueError(f"{material}: conflicting authored surface texture or height")
+        elif height_only:
+            raise ValueError(f"{material}: height-only migration requires an existing ARH mapping")
         else:
             newline = b"\r\n" if b"\r\n" in text else b"\n"
             anchor = b"[appearance]" + newline
@@ -116,6 +128,11 @@ def pack_outputs(root: Path) -> tuple[dict[Path, bytes], int, int]:
         stems.add(stem)
         asset = f"textures/{ident}.toml"
         registration = {"kind": "image.texture", "descriptor": asset}
+        packed = root / "textures" / f"{ident}.png"
+        if height_only:
+            if assets.get(ident) != registration or not (root / asset).is_file() or not packed.is_file():
+                raise ValueError(f"{manifest_path}: missing or conflicting existing ARH registration for {ident}")
+            continue
         if ident not in assets:
             registrations.append(f'[assets.{ident}]\nkind = "image.texture"\ndescriptor = "{asset}"\n')
         elif assets[ident] != registration:
@@ -125,7 +142,7 @@ def pack_outputs(root: Path) -> tuple[dict[Path, bytes], int, int]:
             'mip_policy = "mitchell"\nfull_chain = true\nhigh_quality = false\npreserve_coverage = false\n'
             "alpha_cutoff = 0.5\n"
         ).encode()
-        outputs[root / "textures" / f"{ident}.png"] = bake_image(root / source[0], sides)
+        outputs[packed] = bake_image(root / source[0], sides)
 
     if registrations:
         manifest = manifest.rstrip(b"\r\n") + b"\n\n" + "\n".join(sorted(registrations)).encode()
@@ -137,18 +154,21 @@ def pack_outputs(root: Path) -> tuple[dict[Path, bytes], int, int]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--height-only", action="store_true", help="update existing material scales without baking PNGs")
     parser.add_argument("packs", nargs="+", type=Path, help="worldgen pack directories containing pack.toml")
     args = parser.parse_args()
 
     try:
         # Finish all validation and encoding before modifying any of the packs.
-        plans = [(root, *pack_outputs(root)) for root in args.packs]
+        plans = [(root, *pack_outputs(root, height_only=args.height_only)) for root in args.packs]
         for root, outputs, rows, stems in plans:
             for path, content in outputs.items():
                 if not path.is_file() or path.read_bytes() != content:
                     path.write_bytes(content)
             encoded = sum(len(content) for path, content in outputs.items() if path.suffix == ".png")
-            print(f"{root}: {rows} material rows, {stems} ARH textures, {encoded} PNG bytes, "
+            images = "PNG bake skipped" if args.height_only else f"{encoded} PNG bytes"
+            changed = sum(path.parent == root / "materials" for path in outputs)
+            print(f"{root}: {rows} material rows ({changed} updated), {stems} ARH textures, {images}, "
                   f"{len(outputs[root / 'pack.toml'])} manifest bytes")
     except (OSError, KeyError, ValueError) as error:
         print(error, file=sys.stderr)

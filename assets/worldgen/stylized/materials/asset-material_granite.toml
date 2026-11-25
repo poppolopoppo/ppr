@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_granite"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Granite"
 color_rgba = "8C8387FF"
 albedo_texture = "texture_color_textures_granite_png"

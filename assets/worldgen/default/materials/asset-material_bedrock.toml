@@ -5,7 +5,7 @@ diggable = false
 
 [appearance]
 surface_texture = "arh_bedrock"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Bedrock"
 color_rgba = "41434FFF"
 albedo_texture = "texture_color_textures_bedrock_png"

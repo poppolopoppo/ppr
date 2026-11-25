@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_phosphorite"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Phosphorite"
 color_rgba = "B4B669FF"
 albedo_texture = "texture_color_textures_phosphorite_png"

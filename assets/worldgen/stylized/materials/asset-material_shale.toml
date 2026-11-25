@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_shale"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Shale"
 color_rgba = "626D70FF"
 albedo_texture = "texture_color_textures_shale_png"

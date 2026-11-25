@@ -456,67 +456,14 @@ namespace pP {
     // terrain sampling frame
     // ------------------------------------------------------------------
 
-    GridReliefEye makeGridReliefEye(const CameraSnapshot &camera, const float cell_size_m) noexcept {
-        const float2 extent = camera.m_viewport_size;
-        const float scale = camera.m_ortho_scale;
-        if (camera.m_camera_mode != ECameraProjection::orthographic or
-            not std::isfinite(extent.x) or
-            not std::isfinite(extent.y) or
-            extent.x <= 0.0f or
-            extent.y <= 0.0f or
-            not std::isfinite(scale) or
-            scale <= 0.0f or
-            not std::isfinite(cell_size_m) or
-            cell_size_m <= 0.0f) {
-            return {};
-        }
-
-        // The logical camera's origin need not be at the viewport centre.
-        constexpr float plane_epsilon = 1.0e-12f;
-        const float4 near_h = float4{0.0f, 0.0f, 0.0f, 1.0f} * camera.m_invert_view_projection;
-        const float4 far_h = float4{0.0f, 0.0f, 1.0f, 1.0f} * camera.m_invert_view_projection;
-        if (not std::isfinite(near_h.w) or
-            not std::isfinite(far_h.w) or
-            std::abs(near_h.w) <= plane_epsilon or
-            std::abs(far_h.w) <= plane_epsilon) {
-            return {};
-        }
-
-        const float3 near_world = near_h.xyz / near_h.w;
-        const float3 direction = far_h.xyz / far_h.w - near_world;
-        if (not std::isfinite(direction.z) or std::abs(direction.z) <= plane_epsilon) {
-            return {};
-        }
-
-        const float3 centre = near_world + (-near_world.z / direction.z) * direction;
-        const float distance = std::max(4.0f * cell_size_m, 0.5f * (std::min<float>(extent.x, extent.y) * scale));
-        const float inv_distance = 1.0f / distance;
-        const float3 to_eye = -camera.m_forward;
-        const float2 slope = to_eye.xy / std::max(std::abs(to_eye.z), 0.25f);
-        const float2 eye = float2{centre.x, centre.y} + distance * slope;
-        if (not std::isfinite(eye.x) or
-            not std::isfinite(eye.y) or
-            not std::isfinite(inv_distance) or
-            inv_distance <= 0.0f or
-            not std::isfinite(to_eye.z) or
-            dot(to_eye, to_eye) == 0.0f) {
-            return {};
-        }
-
-        return {.m_projected_eye_m = eye, .m_inv_distance_m = inv_distance};
-    }
-
     void GridPass::fillTerrainSamplingFrame_(GridFrame &frame) const noexcept {
         frame.m_material_gradient_scale_x = m_material_gradient_scale.x;
         frame.m_material_gradient_scale_y = m_material_gradient_scale.y;
-        frame.m_relief_inv_distance_m = m_relief_eye.m_inv_distance_m;
-        frame.m_relief_eye_world_x = m_relief_eye.m_projected_eye_m.x;
-        frame.m_relief_eye_world_y = m_relief_eye.m_projected_eye_m.y;
     }
 
     std::error_code GridPass::update(
         [[maybe_unused]] TimeSpan dt, const CameraSnapshot &camera_view, const bool spatial_msaa,
-        const float2 material_gradient_scale, const CameraSnapshot *const logical_camera) {
+        const float2 material_gradient_scale) {
         const bool valid_material_scale = std::isfinite(material_gradient_scale.x) and
                                           std::isfinite(material_gradient_scale.y) and
                                           material_gradient_scale.x > 0.0f and
@@ -558,8 +505,6 @@ namespace pP {
 
         m_camera_view = camera_view;
         m_material_gradient_scale = material_gradient_scale;
-        const auto &lens_camera = logical_camera != nullptr ? *logical_camera : camera_view;
-        m_relief_eye = makeGridReliefEye(lens_camera, m_world.m_cell_size_m);
 
         return default_value_v;
     }

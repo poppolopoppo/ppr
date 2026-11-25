@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_sandstone"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Sandstone"
 color_rgba = "CBAA6FFF"
 albedo_texture = "texture_color_textures_sandstone_png"

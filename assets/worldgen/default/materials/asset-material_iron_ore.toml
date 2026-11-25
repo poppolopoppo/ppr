@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_iron_ore"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Iron ore"
 color_rgba = "727F8CFF"
 albedo_texture = "texture_color_textures_iron_ore_png"

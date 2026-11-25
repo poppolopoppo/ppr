@@ -5,7 +5,7 @@ diggable = false
 
 [appearance]
 surface_texture = "arh_masonry"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Masonry"
 color_rgba = "AEA697FF"
 albedo_texture = "texture_color_textures_masonry_png"

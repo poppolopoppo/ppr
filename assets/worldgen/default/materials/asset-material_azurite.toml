@@ -5,7 +5,7 @@ diggable = true
 
 [appearance]
 surface_texture = "arh_azurite"
-height_scale_m = 0.01
+height_scale_m = 0.05
 display_name = "Azurite"
 color_rgba = "3676D5FF"
 albedo_texture = "texture_color_textures_azurite_png"
