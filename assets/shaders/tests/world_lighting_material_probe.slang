@@ -81,6 +81,87 @@ void probeTerrainPbr(uint3 thread : SV_DispatchThreadID) {
     g_probe_output[thread.x] = float4(hdr, 0.0);
 }
 
+// Frozen pre-P4 angular specular filter. Keep its operations independent of
+// the terrain diffuse filter so this compares bits on the executing backend.
+float3 preP4Specular(CH coefficients, float3 reflection, float roughness) {
+    float3 mean = coefficients.m_coefficients[0] * 0.39894228040143267794;
+    float length_xy = length(reflection.xy);
+    if (length_xy == 0.0) return mean;
+
+    float theta = atan2(reflection.y, reflection.x);
+    float squared_roughness = roughness * roughness;
+    float3 sum = float3(0.0);
+    for (uint order = 1u; order <= 4u; ++order) {
+        float weight = pow(length_xy, float(order)) *
+                       exp(-5.0 * float(order * order) * squared_roughness);
+        float cosine = cos(float(order) * theta);
+        float sine = sin(float(order) * theta);
+        float3 term = (coefficients.m_coefficients[2u * order - 1u] * cosine +
+                       coefficients.m_coefficients[2u * order] * sine) * 0.56418958354775628694;
+        sum += weight * term;
+    }
+
+    return max(float3(0.0), mean + sum);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void probeTerrainAnisotropy(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count) return;
+
+    float3 base = saturate(probeField(thread.x, 0u).rgb);
+    float3 parameters = probeField(thread.x, 1u).xyz;
+    float3 normal = normalize(probeField(thread.x, 2u).xyz);
+    float3 view = normalize(probeField(thread.x, 3u).xyz);
+    CH coefficients = unpackCH(g_probe_ch[thread.x]);
+    float3 dc = 3.14159265358979323846 * (coefficients.m_coefficients[0] * 0.39894228040143267794);
+    float3 irradiance = terrainDiffuseIrradiance(coefficients, normal);
+    float3 previous_diffuse = diffuseIrradiance(coefficients, normal);
+
+    float n_dot_v = visibleNoV(normal, view);
+    float2 lut = brdfLutPair(g_probe_brdf, g_probe_brdf_sampler, n_dot_v, parameters.y);
+    float3 reflection = reflect(-view, normal);
+    float3 spec = specularRadiance(coefficients, reflection, parameters.y);
+    float3 weighted = visibleMaterialResponseWithDiffuse(
+        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, lut,
+        float3(0.0), float3(0.0), irradiance, 0.0);
+
+    float previous_no_v = max(dot(normal, view), 1.0e-5);
+    float2 previous_lut = g_probe_brdf.SampleLevel(
+        g_probe_brdf_sampler, float2(saturate(previous_no_v), saturate(parameters.y)), 0.0);
+    float3 previous_reflection = reflect(-view, normal);
+    float3 previous_spec = preP4Specular(coefficients, previous_reflection, parameters.y);
+    float dielectric = (parameters.z - 1.0) / (parameters.z + 1.0);
+    float3 f0 = lerp(float3(dielectric * dielectric), base, parameters.x);
+    float schlick_base = max(1.0 - saturate(previous_no_v), 0.0);
+    float squared = schlick_base * schlick_base;
+    float3 previous_fresnel = f0 + (max(float3(1.0 - parameters.y), f0) - f0) * (squared * squared * schlick_base);
+    float3 fresnel = visibleFresnel(f0, parameters.y, n_dot_v);
+    float3 energy_compensation = 1.0 + f0 * (1.0 / max(previous_lut.y, 1.0e-5) - 1.0);
+    float3 previous_weight = max(
+        float3(0.0), lerp(float3(previous_lut.x), float3(previous_lut.y), f0) * energy_compensation);
+    float3 previous_weighted = previous_weight * previous_spec;
+    bool equivalent = asuint(n_dot_v) == asuint(previous_no_v) &&
+        all(asuint(lut) == asuint(previous_lut)) &&
+        all(asuint(fresnel) == asuint(previous_fresnel)) &&
+        all(asuint(reflection) == asuint(previous_reflection)) &&
+        all(asuint(spec) == asuint(previous_spec)) &&
+        all(asuint(weighted) == asuint(previous_weighted));
+
+    float3 lit = visibleMaterialResponseWithDiffuse(
+        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, lut,
+        float3(0.0), float3(0.0), irradiance, 1.0);
+    float3 previous_lit = visibleMaterialResponse(
+        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, previous_lut,
+        float3(0.0), float3(0.0));
+    g_probe_output[thread.x] = float4(irradiance, equivalent ? 1.0 : 0.0);
+    uint detail = thread.x * 8u;
+    g_probe_detail[detail] = float4(dc, 0.0);
+    g_probe_detail[detail + 1u] = float4(previous_diffuse, 0.0);
+    g_probe_detail[detail + 2u] = float4(previous_lit, 0.0);
+    g_probe_detail[detail + 3u] = float4(lit, 0.0);
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void probeDiffuse(uint3 thread : SV_DispatchThreadID) {

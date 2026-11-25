@@ -1032,7 +1032,7 @@ struct VisibleSurfaceBackdrop {
 // The caller owns the sampling policy; particles retain neutral occlusion and
 // use their authored scalar roughness.
 float4 categoricalSurfaceResponse(GridVisual visual,uint material,uint resolved,float3 view,
-    CH coefficients,VisibleSurfaceSample sample,bool premultiplied,float roughness,float occlusion) {
+    CH coefficients,VisibleSurfaceSample sample,bool premultiplied,float roughness,float occlusion,float3 irradiance) {
     float metallic = visual.m_metallic;
     float eta = visual.m_ior;
 
@@ -1048,7 +1048,7 @@ float4 categoricalSurfaceResponse(GridVisual visual,uint material,uint resolved,
     float3 authored = occupied ? unpackSourceEmission(g_source_materials[material]) : float3(0.0);
     float3 hdr = visibleMaterialResponseWithDiffuse(
         sample.m_base.rgb, metallic, roughness, eta, sample.m_normal, view, coefficients, environment, authored,
-        sample.m_thermal, diffuseIrradiance(coefficients, sample.m_normal), occlusion);
+        sample.m_thermal, irradiance, occlusion);
 
     bool optical_blend = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
     float opacity = sample.m_alpha_reconstructed
@@ -1124,7 +1124,7 @@ float4 visibleSurfaceResponse(bool liquid,bool premultiplied,GridVisual visual,u
     if (liquid) return liquidSurfaceResponse(visual,fine_position,sample,backdrop,sampler,premultiplied);
     return categoricalSurfaceResponse(
         visual,material,resolved,surfaceToCamera(fine_position),coefficients,sample,premultiplied,
-        visual.m_roughness,1.0);
+        visual.m_roughness,1.0,diffuseIrradiance(coefficients,sample.m_normal));
 }
 
 // The texture-coordinate context of one particle sample, split from the physical
@@ -1313,7 +1313,8 @@ float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolve
     VisibleSurfaceSample sample = sampleCategoricalSurface(
         visual, resolved, context, patches, repeat_texture, textures, sampler);
     return categoricalSurfaceResponse(
-        visual, material, resolved, view, coefficients, sample, premultiplied, roughness, occlusion);
+        visual, material, resolved, view, coefficients, sample, premultiplied, roughness, occlusion,
+        terrainDiffuseIrradiance(coefficients, sample.m_normal));
 }
 
 // Optical opacity and geometric coverage are separate. Native zero-offset RGB

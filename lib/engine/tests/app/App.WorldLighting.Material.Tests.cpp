@@ -2168,6 +2168,143 @@ namespace pP::tests::detail::WorldLightingMaterial {
             float(actual[0u].x), float(actual[1u].x), float(actual[2u].x), float(actual[3u].x));
     };
 
+    // ------------------------------------------------------------------
+    // terrain-only diffuse anisotropy
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (terrain_anisotropy_preserves_dc_bounds_and_specular_bits) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        GridPass grid{};
+        PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not grid.shutdown());
+        };
+
+        rhi::ComPtr<rhi::ITextureView> table;
+        PPR_TEST_ASSERT(not make_error_code(grid.brdfLutForTest()->getDefaultView(table.writeRef())));
+
+        const std::array normals{
+            float4{0.0f, 0.0f, 1.0f, 0.0f}, float4{1.0f, 0.0f, 0.0f, 0.0f}, float4{-1.0f, 0.0f, 0.0f, 0.0f},
+            float4{0.0f, 1.0f, 0.0f, 0.0f}, float4{0.0f, -1.0f, 0.0f, 0.0f}, float4{0.55f, -0.25f, 0.8f, 0.0f}};
+        constexpr u32 channels = 3u;
+        std::vector<ProbeCase> cases;
+        for (const bool strong_ac: {false, true}) {
+            for (const float4 &normal: normals) {
+                auto item = terrainProbeCase();
+                item.m_direction = normal;
+                item.m_view = float4{0.22f, -0.37f, 0.91f, 0.0f};
+                item.m_parameters = float4{0.37f, 0.28f, 1.52f, 0.0f};
+                item.m_ch = strong_ac ? directionalCH(float3{0.25f, 0.8f, 0.0f}, float3{4.0f, -3.0f, 1.0f})
+                                      : uniformCH(float3{0.25f, 0.8f, 0.0f});
+                cases.push_back(item);
+            }
+        }
+
+        // Isolate anisotropy with fixed materials, AO=1 and uniform
+        // directional CH. Compare the four cardinal orientations, then a
+        // four-sample region with equal authored tilt and opposed azimuths.
+        for (const float tilt: {0.0f, 2.0f}) {
+            for (std::size_t i = 1u; i < 5u; ++i) {
+                auto item = terrainProbeCase();
+                item.m_direction = normals[i];
+                item.m_direction.z = tilt;
+                item.m_parameters = float4{0.2f, 0.4f, 1.5f, 0.0f};
+                item.m_ch = directionalCH(float3{0.5f, 0.55f, 0.6f}, float3{0.2f, 0.05f, -0.1f});
+                cases.push_back(item);
+            }
+        }
+
+        std::vector<float4> detail;
+        const auto output = runProbe(fixture, "probeTerrainAnisotropy", cases, table.get(), nullptr, &detail);
+        u32 dc_bits = 0u;
+        u32 max_reference_ulps = 0u;
+        float peak_dc_multiple = 0.0f;
+        for (std::size_t i = 0u; i < cases.size(); ++i) {
+            const auto &dc = detail[8u * i];
+            const auto &actual = output[i];
+            PPR_TEST_ASSERT(actual.w == 1.0f);
+
+            for (u32 channel = 0u; channel < channels; ++channel) {
+                PPR_TEST_ASSERT(std::isfinite(actual[channel]) and actual[channel] >= 0.0f);
+                const float bound = std::nextafter(3.0f * dc[channel], std::numeric_limits<float>::infinity());
+                PPR_TEST_ASSERT(actual[channel] <= bound);
+                if (dc[channel] > 0.0f) {
+                    peak_dc_multiple = std::max(peak_dc_multiple, actual[channel] / dc[channel]);
+                }
+
+                if (i <= normals.size()) {
+                    const u32 actual_bits = std::bit_cast<u32>(actual[channel]);
+                    const u32 legacy_bits = std::bit_cast<u32>(detail[8u * i + 1u][channel]);
+                    const u32 dc_reference_bits = std::bit_cast<u32>(dc[channel]);
+                    const u32 reference_ulps = std::max(actual_bits, dc_reference_bits) -
+                                               std::min(actual_bits, dc_reference_bits);
+                    if (actual_bits != legacy_bits or reference_ulps > 1u) {
+                        std::println(
+                            std::cerr,
+                            "TERRAIN_CH DC mismatch case={} channel={} terrain={:08x} reference={:08x} legacy={:08x}",
+                            i, channel, actual_bits, dc_reference_bits, legacy_bits);
+                    }
+
+                    PPR_TEST_ASSERT(actual_bits == legacy_bits);
+                    // Only the independent reference can differ by one ULP due
+                    // to its evaluation order; the model has no bit tolerance.
+                    PPR_TEST_ASSERT(reference_ulps <= 1u);
+                    max_reference_ulps = std::max(max_reference_ulps, reference_ulps);
+                    ++dc_bits;
+                }
+            }
+        }
+
+        const auto luma = [](const float4 &rgb) {
+            return 0.2126 * static_cast<double>(rgb.x) +
+                   0.7152 * static_cast<double>(rgb.y) +
+                   0.0722 * static_cast<double>(rgb.z);
+        };
+        const auto stats = [&](const std::array<double, 4u> &values) {
+            const double mean = std::accumulate(values.begin(), values.end(), 0.0) / values.size();
+            double variance{};
+            for (const double value: values) {
+                variance += (value - mean) * (value - mean);
+            }
+
+            return std::pair{mean, std::sqrt(variance / values.size())};
+        };
+
+        std::array<double, 4u> before{};
+        std::array<double, 4u> after{};
+        std::array<double, 4u> region_before{};
+        std::array<double, 4u> region_after{};
+        for (std::size_t i = 0u; i < 4u; ++i) {
+            const auto angular = normals.size() * 2u + i;
+            const auto region = angular + 4u;
+            before[i] = luma(detail[8u * angular + 1u]);
+            after[i] = luma(output[angular]);
+            region_before[i] = luma(detail[8u * region + 2u]);
+            region_after[i] = luma(detail[8u * region + 3u]);
+        }
+
+        const auto [angular_old, angular_old_stddev] = stats(before);
+        const auto [angular_new, angular_new_stddev] = stats(after);
+        const auto [region_old, region_old_stddev] = stats(region_before);
+        const auto [region_new, region_new_stddev] = stats(region_after);
+        const double angular_drift = (angular_new - angular_old) / angular_old;
+        const double region_drift = (region_new - region_old) / region_old;
+        PPR_TEST_ASSERT(std::abs(angular_drift) <= 0.05);
+        PPR_TEST_ASSERT(std::abs(region_drift) <= 0.02);
+        std::println(
+            std::cerr,
+            "TERRAIN_CH DC bits: {} channels; independent reference max {} ULP; peak/DC {:.7f}; "
+            "spec/NoV/Fresnel/LUT/reflection bits: {} cases; angular drift {:+.6f}% stddev {:.6f}->{:.6f}; "
+            "uniform-CH region drift {:+.6f}% stddev {:.6f}->{:.6f}",
+            dc_bits, max_reference_ulps, peak_dc_multiple, cases.size(), angular_drift * 100.0, angular_old_stddev,
+            angular_new_stddev, region_drift * 100.0, region_old_stddev, region_new_stddev);
+    };
+
     PPR_UNIT_TEST (background_layers_receive_light_at_bounded_offsets) {
         Fixture fixture{};
         fixture.initialize();
@@ -11724,6 +11861,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::terrain_texture_footprint_selects_one_finer_mip_in_a_fragment_draw,
                 detail::WorldLightingMaterial::terrain_relief_uses_signed_projected_slopes_and_radial_limits,
                 detail::WorldLightingMaterial::terrain_ao_modulates_only_diffuse,
+                detail::WorldLightingMaterial::terrain_anisotropy_preserves_dc_bounds_and_specular_bits,
                 detail::WorldLightingMaterial::background_layers_receive_light_at_bounded_offsets,
                 detail::WorldLightingMaterial::opaque_thermal_glow_and_receive_only_thermal_exclusion,
                 detail::WorldLightingMaterial::inspection_settings_reject_unknown_or_retired_views,

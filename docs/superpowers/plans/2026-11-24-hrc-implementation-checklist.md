@@ -100,7 +100,7 @@ See the [accepted P4 replacement plan](2026-11-25-p4-shading-rewrite.md).
 - [x] Admit and publish the terrain data map with one 128-byte palette ABI; Vulkan round-tripped the second row in all three mirrors
 - [x] Correct terrain texture gradients to the reconstructed content lattice (native/1× unity; Hable 0.5 per axis). Vulkan fragment probe: native mip 3, Hable footprint mip 2, native/default unity readback identical
 - [x] Apply diffuse-only AO, normalized roughness and bounded, virtual-eye height lookup to resolved terrain. FP32 oracle: 24 relief/roughness cases, max error `1.87e-9`; head-on shifts `±0.0025` UV
-- [ ] Bound terrain-only diffuse CH anisotropy; verify exact DC and unchanged specular inputs/outputs
+- [x] Bound terrain-only diffuse CH anisotropy. Vulkan: 21 DC channel comparisons matched the same-backend legacy bits exactly; the separate `π × mean` reference differed by at most one ULP due to evaluation order. Specular and its inputs matched in all 20 cases; peak `E / DC` was `3.0`.
 - [ ] Run the CPU, SPIR-V/DXIL and GPU gates; retain frozen visual, pan/stop and timing evidence
 
 ## P5 — full HRC overlays

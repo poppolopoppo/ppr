@@ -32,6 +32,16 @@ float3 circularHarmonicTerm(CH coefficients, uint order, float theta) {
            kMaterialInvSqrtPi;
 }
 
+float3 diffuseCircularSum(CH coefficients, float theta) {
+    float3 sum = float3(0.0);
+    for (uint order = 1u; order <= 4u; ++order) {
+        sum += circularHarmonicTerm(coefficients, order, theta) /
+               (1.0 + float(order * order));
+    }
+
+    return sum;
+}
+
 // pi * max(0, mean + length(N.xy) * sum(Hm(atan2(N.y, N.x)) / (1 + m*m))).
 // Exactly zero XY returns pi*mean without evaluating atan2(0, 0).
 float3 diffuseIrradiance(CH coefficients, float3 normal) {
@@ -39,14 +49,21 @@ float3 diffuseIrradiance(CH coefficients, float3 normal) {
     float length_xy = length(normal.xy);
     if (length_xy == 0.0) return kMaterialPi * mean;
 
-    float theta = atan2(normal.y, normal.x);
-    float3 sum = float3(0.0);
-    for (uint order = 1u; order <= 4u; ++order) {
-        sum += circularHarmonicTerm(coefficients, order, theta) /
-               (1.0 + float(order * order));
-    }
-
+    float3 sum = diffuseCircularSum(coefficients, atan2(normal.y, normal.x));
     return kMaterialPi * max(float3(0.0), mean + length_xy * sum);
+}
+
+// Terrain-only directional contrast. The asymmetric clamp bounds energy per
+// channel to [0,3*pi*mean], but does not conserve the angular mean.
+float3 terrainDiffuseIrradiance(CH coefficients, float3 normal) {
+    float3 diffuse_normal = normalize(float3(1.6 * normal.xy, normal.z));
+    float3 mean = coefficients.m_coefficients[0] * kMaterialInvSqrtTwoPi;
+    float length_xy = length(diffuse_normal.xy);
+    if (length_xy == 0.0) return kMaterialPi * mean;
+
+    float3 sum = diffuseCircularSum(coefficients, atan2(diffuse_normal.y, diffuse_normal.x));
+    float3 ac = clamp(2.0 * length_xy * sum, -mean, 2.0 * mean);
+    return kMaterialPi * max(float3(0.0), mean + ac);
 }
 
 // max(0, mean + sum(length(R.xy)^m * exp(-5*m*m*roughness*roughness)

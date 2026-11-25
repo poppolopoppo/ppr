@@ -63,6 +63,12 @@ The following is the **terrain** contract. `r` is dimensionless perceptual rough
 
 ## 4. Bounded CH anisotropy
 
+**Exact DC regression reference.** For `+Z` and for every AC-free field,
+compare raw bits to the same-backend pre-P4 diffuse helper with identical
+inputs. Also check the independently evaluated `π × mean` within one ULP.
+That allowance covers evaluation order in the independent reference only;
+it does not relax legacy-helper identity or any other §4 gate.
+
 - [ ] Supply a **terrain-only diffuse irradiance** to the composition above. After material normal mapping, form `Ns = normalize((1.6 × N.xy, N.z))` **for diffuse only**. `mean=C0/√(2π)` using the existing multiplication by `kMaterialInvSqrtTwoPi`. Keep the current orders 1–4 and weights `1/(1+m²)` at azimuth `atan2(Ns.y,Ns.x)`, calling their RGB sum `S`. For `|Ns.xy|=0`, immediately return the existing `π × mean`; otherwise `E_terrain=π × max(0, mean + clamp(2 × |Ns.xy| × S, −mean, 2 × mean))` componentwise (`world_lighting_material.slang:15-17,26-50`; parent:737-760). Uniform AC-free fields also give exactly `π × mean`. For admitted nonnegative DC this bounds each channel to `[0,3π × mean]`, **even with painted normals**. It does not conserve the angular mean. AO and BRDF weighting happen **after** this bound.
 - [ ] Keep the existing diffuse filter on every non-terrain caller. Neither `Ns` nor its gain may reach NoV, F0, Fresnel, LUT, reflection, specular CH or liquid response. **Bit identity is conditional on identical inputs**: isolate the CH change against pre-P4 with the same `N,r,V,CH,base,η,m`. An enabled roughness map or a finer normal mip is *expected* to change specular in the combined image. The inspection shader reads published data, not shaded material outputs (`world_lighting_inspect.slang:3-10,22-33`); use the actual material probe, not the existing or planned field overlays.
 
