@@ -802,8 +802,17 @@ Production CLI captures and per-mode pixel thresholds are recorded in the
 
 ## P6 — Radiance circles (`radiance`)
 
-* **Source:** `L(p) = C0(p) * (1/sqrt(2*pi))`, the accepted DC angular mean.
-* **Tonemap:** per channel `r = clamp(x,0,65504)/(1+clamp(x,0,65504))`.
+* **Source:** evaluate the displayed probe's accepted fine CH directly, without
+  interpolation or a material filter. For each pixel and candidate probe use
+  `dir = normalize(native - centre)`, `theta = atan2(dir.y, dir.x)` in native
+  +Y-up coordinates, and `L(p,theta) = C0(p)/sqrt(2*pi) +
+  sum_m (Cc_m(p)*cos(m*theta) + Cs_m(p)*sin(m*theta))/sqrt(pi)` for orders
+  1–4. At the exact centre, use DC only (no in-plane direction). Like
+  `debugIndirectCascade` and `debugIndirectSuperSampling` in `docs/oni_v22.slang`,
+  each ring is an angular slice, not an angular mean.
+* **Tonemap:** retain per channel `r = clamp(x,0,65504)/(1+clamp(x,0,65504))`
+  rather than AGX. The independent monotonic mapping keeps the existing radius
+  calibration and channel/tie semantics; AGX is not needed to recover direction.
 * **Radius and stroke:** `R_c = kCircleMin + (kCircleMax - kCircleMin) * r_c`,
   `kCircleMin = 0.05`, `kCircleMax = 0.80` native cells. The stroke is specified
   **in pixels first**: half-width `kCircleHalfWidthPixels = 0.75` (a 1.5 px
@@ -830,11 +839,22 @@ Production CLI captures and per-mode pixel thresholds are recorded in the
 * **sRGB:** keep the existing single target conversion (`m_encode_srgb`); no
   per-ring encoding.
 
-Acceptance: known DC ⇒ ring at the computed radius, neighbour radius dark;
-`L_r > L_g > L_b` ⇒ ordered radii; equal channels ⇒ one white ring; a two-channel
-tie ⇒ its pair colour (e.g. R=G ⇒ yellow); a 2×2 block maps to exactly one
-probe; world corners and two zoom levels render; readback proves inspection does
-not mutate published state.
+Acceptance: a synthetic directional CH field must draw different radii on
+opposite sides of the *same* probe, matching the analytic radii within one
+diagonal pixel at 128 px/native cell. The fixture has directional intensities
+`2` and `0.5`, giving radii `0.55` and `0.30` (ratio must exceed `1.70`);
+the uniform control draws equal radii. Separately, GPU readback from
+`hrcBridgeCH` must match the analytic C0 and orders 1–3 of a one-sided 45°
+sector within shared-packing tolerances; both order-4 coefficients remain zero
+under the existing Nyquist policy. Uniform and alternating-sector inputs have
+no resolvable AC above FP32 cancellation noise.
+
+Keep the existing checks: known DC ⇒ ring at the computed radius, neighbour
+radius dark; `L_r > L_g > L_b` ⇒ ordered radii; equal channels ⇒ one white ring;
+a two-channel tie ⇒ its pair colour (e.g. R=G ⇒ yellow); zero channels draw
+nothing; a 2×2 block maps to exactly one probe; three sinks do not mute and four
+sinks mute to 50%; world corners and two zoom levels render; rings and lattice
+fade; readback proves inspection does not mutate published state.
 
 ---
 
@@ -901,8 +921,9 @@ not mutate published state.
     open-room return (§P2), and finite transmissive feedback with peak growth
     ≤ 1.10× between frames 8 and 16 after the cold seed.
 13. **Overlay smoke:** controlled nonzero asymmetric field at two zoom levels,
-    unequal/equal/zero channels, world corners, each mode distinct, readback
-    proves no mutation; a cold black field legitimately renders blank.
+    opposite-direction radii and a uniform control (§P6), unequal/equal/zero
+    channels, world corners, each mode distinct, readback proves no mutation;
+    a cold black field legitimately renders blank.
 14. **Lifecycle:** fresh / held / discarded / fixture-only / replaced world
     (§P2.3).
 

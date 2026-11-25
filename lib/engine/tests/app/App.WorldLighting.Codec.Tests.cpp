@@ -1278,6 +1278,133 @@ namespace pP::tests::detail::WorldLightingCodec {
     static_assert(sizeof(HrcRgb) == 12u and alignof(HrcRgb) == 4u);
     static_assert(sizeof(HrcMediumWords) == 16u and alignof(HrcMediumWords) == 4u);
 
+    PPR_UNIT_TEST (gpu_hrc_bridge_projects_a_one_sided_sector_at_the_correct_azimuth) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        auto &device = fixture.device();
+
+        shader::SharedModule module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "world_lighting_hrc.slang", "world_lighting_hrc",
+            module.writeRef()));
+        constexpr const char *entries[]{"hrcBridgeCH"};
+        const auto program = makeProgram(device, module, entries);
+        const auto pipeline = makeComputePipeline(device, program);
+
+        constexpr u32 edge = 4u;
+        constexpr u32 cells = edge * edge;
+        constexpr u32 probes = cells / 4u;
+        const float pi = std::numbers::pi_v<float>;
+        const float sector_width = pi / 4.0f;
+        constexpr HrcRgb peak{4.0f, 2.0f, 1.0f};
+        constexpr std::array cell_scales{1.0f, 0.75f, 1.5f, 0.75f};
+        std::array<HrcRgb, 8u * cells> sectors{};
+        for (u32 s = 0u; s < 8u; ++s) {
+            for (u32 y = 0u; y < edge; ++y) {
+                for (u32 x = 0u; x < edge; ++x) {
+                    const u32 probe = x / 2u + 2u * (y / 2u);
+                    const u32 tap = x % 2u + 2u * (y % 2u);
+                    // Probe 0 adds a one-sided lobe on [-pi/4,0] atop a
+                    // uniform floor; unequal cell amplitudes average to peak.
+                    // The others are uniform, alternating Nyquist, and black.
+                    const float gain = probe == 0u ? 0.125f + (s == 0u ? cell_scales[tap] : 0.0f)
+                                                   : float(probe == 1u or (probe == 2u and s % 2u == 0u));
+                    auto &integral = sectors[s * cells + x + y * edge];
+                    for (u32 channel = 0u; channel < peak.size(); ++channel) {
+                        integral[channel] = peak[channel] * gain * sector_width;
+                    }
+                }
+            }
+        }
+
+        const auto octants = makeStorageBuffer(device, sizeof(sectors), sizeof(HrcRgb), sectors.data());
+        constexpr std::array<u32, cells> open{};
+        const auto exposed = makeStorageBuffer(device, sizeof(open), sizeof(u32), open.data());
+        const auto incident = makeStorageBuffer(device, sizeof(open), sizeof(u32), open.data());
+        std::array<PackedCH, probes> display{};
+        std::array<PackedCH, probes> feedback{};
+        const auto display_buffer = makeStorageBuffer(device, sizeof(display), sizeof(PackedCH));
+        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(PackedCH));
+
+        const HrcStageMirror stage{.m_edge = edge};
+        rhi::ShaderCursor constants{};
+        PPR_TEST_ASSERT(
+            not make_error_code(rhi::ShaderCursor{pipeline.m_root}["g_hrc_stage"].getDereferenced(constants)));
+        PPR_TEST_ASSERT(not make_error_code(constants.setData(&stage, sizeof(stage))));
+        bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
+        bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposed);
+        bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
+        bindBuffer(*pipeline.m_root, "g_hrc_ch_out", display_buffer);
+        bindBuffer(*pipeline.m_root, "g_hrc_feedback_ch_out", feedback_buffer);
+
+        auto encoder = makeEncoder(fixture);
+        encoder->setBufferState(octants, rhi::ResourceState::ShaderResource);
+        encoder->setBufferState(exposed, rhi::ResourceState::ShaderResource);
+        encoder->setBufferState(incident, rhi::ResourceState::ShaderResource);
+        auto *const pass = encoder->beginComputePass();
+        PPR_TEST_ASSERT(pass != nullptr);
+        pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
+        pass->dispatchCompute(1u, 1u, 1u);
+        pass->end();
+        submit(fixture, *encoder);
+
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(display_buffer, 0u, sizeof(display), display.data())));
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(feedback_buffer, 0u, sizeof(feedback), feedback.data())));
+        for (u32 probe = 0u; probe < probes; ++probe) {
+            PPR_TEST_ASSERT(display[probe].m_words == feedback[probe].m_words);
+        }
+
+        constexpr std::array dc_factors{0.25f, 1.0f, 0.5f, 0.0f};
+        constexpr std::array dc_tolerance{0.004f, 0.016f, 0.008f, 0.0f};
+        const float dc_norm = std::sqrt(2.0f * pi);
+        for (u32 probe = 0u; probe < probes; ++probe) {
+            const auto decoded = unpackCH(display[probe]);
+            const auto dc = decoded.m_coefficients[0u];
+            const HrcRgb dc_read{dc.x, dc.y, dc.z};
+            std::println("P6_BRIDGE_DC probe={} rgb=({:.6f},{:.6f},{:.6f})", probe, dc_read[0], dc_read[1], dc_read[2]);
+            for (u32 channel = 0u; channel < peak.size(); ++channel) {
+                const float expected = peak[channel] * dc_norm * dc_factors[probe];
+                PPR_TEST_ASSERT(std::abs(dc_read[channel] - expected) <= dc_tolerance[probe]);
+            }
+
+            for (u32 order = 1u; order <= 4u; ++order) {
+                const bool directional = probe == 0u and order < 4u;
+                const float m = static_cast<float>(order);
+                const float norm = 1.0f / (m * std::sqrt(pi));
+                // Exact integrals of cos(m theta) and sin(m theta) over
+                // [-pi/4,0], independent of the shader's centre-angle matrix.
+                const float cosine = std::sin(m * sector_width) * norm;
+                const float sine = (std::cos(m * sector_width) - 1.0f) * norm;
+                const auto c = decoded.m_coefficients[2u * order - 1u];
+                const auto s = decoded.m_coefficients[2u * order];
+                const HrcRgb c_read{c.x, c.y, c.z};
+                const HrcRgb s_read{s.x, s.y, s.z};
+                if (probe == 0u) {
+                    std::println(
+                        "P6_BRIDGE_AC m={} c=({:.6f},{:.6f},{:.6f}) s=({:.6f},{:.6f},{:.6f})", order, c_read[0],
+                        c_read[1], c_read[2], s_read[0], s_read[1], s_read[2]);
+                }
+
+                for (u32 channel = 0u; channel < peak.size(); ++channel) {
+                    if (directional) {
+                        // Half the shared int8 quantization step, rounded up.
+                        PPR_TEST_ASSERT(std::abs(c_read[channel] - peak[channel] * cosine) <= 0.007f);
+                        PPR_TEST_ASSERT(std::abs(s_read[channel] - peak[channel] * sine) <= 0.007f);
+                    } else if (order == 4u or probe == 3u) {
+                        PPR_TEST_ASSERT(c_read[channel] == 0.0f and s_read[channel] == 0.0f);
+                    } else {
+                        // The sector matrix is orthogonal here; its FP32
+                        // summation can still leave cancellation noise.
+                        PPR_TEST_ASSERT(std::abs(c_read[channel]) <= 2.0e-6f and std::abs(s_read[channel]) <= 2.0e-6f);
+                    }
+                }
+            }
+        }
+    };
+
     struct HrcScalarResult {
         HrcField m_draw{};
         HrcField m_filter{};
@@ -2111,6 +2238,7 @@ namespace pP::tests {
                 detail::WorldLightingCodec::gpu_reflection_matches_record_strides_and_word_offsets,
                 detail::WorldLightingCodec::gpu_decodes_every_record_identically_to_the_cpu_codec,
                 detail::WorldLightingCodec::gpu_interval_category_accepts_fp16_maximum_and_rejects_above,
+                detail::WorldLightingCodec::gpu_hrc_bridge_projects_a_one_sided_sector_at_the_correct_azimuth,
                 detail::WorldLightingCodec::binary64_reference_calibration_and_committed_table,
                 detail::WorldLightingCodec::gpu_thermal_sampling_matches_binary64_for_every_half_kelvin,
             });

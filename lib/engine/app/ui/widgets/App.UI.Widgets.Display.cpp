@@ -845,6 +845,11 @@ namespace pP::ui {
                 case ELightingDiagnostic::ch_ac:
                     noteText("Four-order CH AC magnitude (cool to hot); a white tick points along the first harmonic.");
                     break;
+                case ELightingDiagnostic::radiance:
+                    noteText(
+                        "One RGB ring set per fine probe. Larger rings mean more light in that channel; "
+                        "overlapping channels mix. Half brightness marks probes whose four cells are sinks.");
+                    break;
             }
             if (ImGui::Button("Reset lighting & post")) {
                 intent = EDisplayWidgetAction::reset_lighting_post;

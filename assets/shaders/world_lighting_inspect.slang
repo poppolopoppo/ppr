@@ -5,8 +5,8 @@
 // before native UI. Every view decodes already-published data with the captured
 // camera; nothing here writes world, CH, source or history state.
 //
-// RGB inspection views divide nonnegative RGB by one plus its peak channel.
-// It is an inspection display curve, never a scene exposure decision.
+// Continuous RGB inspection views divide nonnegative RGB by one plus its
+// peak channel. Radiance rings use independent per-channel curves.
 #include "world_lighting_codec.slang"
 
 // Mirrored by WorldLightingPass's InspectionStageFrame.
@@ -38,6 +38,7 @@ static const uint kDiagnosticSigma = 5u;
 static const uint kDiagnosticOwnership = 6u;
 static const uint kDiagnosticOccupancy = 7u;
 static const uint kDiagnosticChAc = 8u;
+static const uint kDiagnosticRadiance = 9u;
 
 struct InspectVertexOutput {
     float4 position : SV_Position;
@@ -140,6 +141,85 @@ float3 inspectionChAc(float2 native, float footprint) {
 }
 
 // ------------------------------------------------------------------
+// per-probe radiance circles
+// ------------------------------------------------------------------
+
+static const float kCircleMin = 0.05;
+static const float kCircleMax = 0.80;
+static const float kCircleHalfWidthPixels = 0.75;
+static const float kCircleMaxHalfWidthCells = 0.10;
+
+bool inspectionCellSink(int2 cell) {
+    HrcMediumRecord medium = g_hrc_medium[cellIndex(cell)];
+    return inspectionSink(medium, unpackRGB9E5(medium.sigma));
+}
+
+float3 inspectionDirectionalRadiance(PackedCH record, float2 relative, float radial) {
+    // The centre has no in-plane azimuth. A zero scale also means DC only.
+    if (radial == 0.0 || record.m_scale == 0.0) {
+        return unpackRGB9E5(record.m_dc) * kChY0;
+    }
+
+    const CH field = unpackCH(record);
+    const float2 dir = relative / radial;
+    // (x,y) = (cos(theta),sin(theta)), with theta = atan2(dir.y, dir.x)
+    // in native +Y-up coordinates. Successive complex products give m*theta.
+    float2 basis = dir;
+    float3 ac = float3(0.0);
+    for (uint order = 1u; order <= 4u; ++order) {
+        ac += field.m_coefficients[2u * order - 1u] * basis.x + field.m_coefficients[2u * order] * basis.y;
+        basis = float2(basis.x * dir.x - basis.y * dir.y, basis.y * dir.x + basis.x * dir.y);
+    }
+
+    return field.m_coefficients[0] * kChY0 + ac * kChInvSqrtPi;
+}
+
+float3 inspectionRadiance(float2 native, float footprint) {
+    float fade = smoothstep(3.0, 6.0, 2.0 / footprint);
+    if (fade <= 0.0) return float3(0.0);
+
+    float half_width = min(kCircleHalfWidthPixels * footprint, kCircleMaxHalfWidthCells);
+    int2 base = int2(floor(native * 0.5 - 0.5));
+    float closest = 2.0;
+    int2 winner = int2(0);
+    float3 channels = float3(0.0);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            int2 probe = base + int2(x, y);
+            if (any(probe < 0) || any(probe >= int(kFineCHEdge))) continue;
+
+            float2 relative = native - (float2(probe) * 2.0 + 1.0);
+            float radial = length(relative);
+            if (radial > kCircleMax + half_width) continue;
+
+            PackedCH record = g_fine_ch[probe.y * int(kFineCHEdge) + probe.x];
+            float3 radiance = clamp(inspectionDirectionalRadiance(record, relative, radial), float3(0.0), float3(65504.0));
+            float3 radius = kCircleMin + (kCircleMax - kCircleMin) * (radiance / (1.0 + radiance));
+            float3 distance = select(radiance > 0.0, abs(radial - radius), float3(2.0));
+            float nearest = min(distance.x, min(distance.y, distance.z));
+            if (nearest <= half_width && nearest < closest) {
+                closest = nearest;
+                winner = probe;
+                // The nearest stroke selects the probe; coincident channel
+                // masks of that probe mix by channel set, not brightness.
+                channels = select(distance <= half_width, float3(1.0), float3(0.0));
+            }
+        }
+    }
+
+    if (closest <= half_width) {
+        int2 block = winner * 2;
+        bool muted = inspectionCellSink(block) && inspectionCellSink(block + int2(1, 0)) &&
+            inspectionCellSink(block + int2(0, 1)) && inspectionCellSink(block + int2(1, 1));
+        return channels * (muted ? 0.5 : 1.0) * fade;
+    }
+
+    float2 lattice_distance = abs(frac(native * 0.5) - 0.5) * 2.0;
+    float line = saturate(1.0 - 2.0 * min(lattice_distance.x, lattice_distance.y) / footprint);
+    return float3(0.03 * 0.55 * line * fade);
+}
+
+// ------------------------------------------------------------------
 // diagnostic fragment
 // ------------------------------------------------------------------
 
@@ -196,6 +276,8 @@ float4 fragmentInspect(InspectVertexOutput input) : SV_Target {
             }
         } else if (g_inspect.m_diagnostic == kDiagnosticChAc) {
             color = inspectionChAc(native, footprint);
+        } else if (g_inspect.m_diagnostic == kDiagnosticRadiance) {
+            color = inspectionRadiance(native, footprint);
         }
     }
 

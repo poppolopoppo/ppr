@@ -69,11 +69,12 @@ analytic sky over direction sectors (negative hour selects a black boundary).
 (vertex `vertexInspect`, fragment `fragmentInspect`). It reconstructs the world
 plane from the captured inverse view-projection and decodes only published data:
 fine-CH angular mean with the two-cell probe lattice, four-order CH AC,
-intrinsic emission, scatter, optical depth, transport class, ownership, or
-occupancy. The continuous RGB views use shared peak normalization:
+intrinsic emission, scatter, optical depth, transport class, ownership,
+occupancy, or per-probe directional radiance rings. The continuous RGB views use shared peak normalization:
 clamp RGB to nonnegative, then
 divide every channel by `1 + max(R, G, B)` of the clamped color;
-categorical colors are literal.
+categorical colors are literal. Each radiance ring evaluates its own probe's
+CH in the native probe-to-pixel direction and uses independent channel tonemaps.
 It writes no state and is drawn after post-presentation and before native UI.
 
 `world_lighting_projection.slang` is the `WorldLightingPass` categorical

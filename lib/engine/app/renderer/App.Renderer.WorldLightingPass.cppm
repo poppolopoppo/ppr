@@ -55,9 +55,10 @@ export namespace pP {
         ownership = 6u,
         occupancy = 7u,
         ch_ac = 8u,
+        radiance = 9u,
     };
 
-    inline constexpr config::EnumDomain<ELightingDiagnostic, 9u> lighting_diagnostic_domain{{
+    inline constexpr config::EnumDomain<ELightingDiagnostic, 10u> lighting_diagnostic_domain{{
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::off, "off"},
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::probes, "probes"},
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::source, "source"},
@@ -67,6 +68,7 @@ export namespace pP {
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::ownership, "ownership"},
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::occupancy, "occupancy"},
         config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::ch_ac, "ch_ac"},
+        config::EnumEntry<ELightingDiagnostic>{ELightingDiagnostic::radiance, "radiance"},
     }};
 
     // One read-only inspection selection.

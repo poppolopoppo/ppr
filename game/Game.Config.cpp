@@ -253,7 +253,8 @@ namespace pP::game {
             "world-light-sky-hour", false);
         append(
             "game.world_light.diagnostic",
-            "Lighting inspection (off, probes, source, scatter, transport, sigma, ownership, occupancy, ch_ac).",
+            "Lighting inspection (off, probes, source, scatter, transport, sigma, ownership, occupancy, ch_ac, "
+            "radiance).",
             "world-light-diagnostic", false);
 
         append(

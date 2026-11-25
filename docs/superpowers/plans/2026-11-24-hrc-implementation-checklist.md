@@ -119,10 +119,12 @@ Measured and open gates are listed in the [Vulkan qualification record](2026-11-
 
 ## P6 — per-probe RGB radiance circles
 
-- [ ] Implement the CH DC source and `x/(1+x)` tonemap
-- [ ] Draw three circles per probe with radius/zero-channel/tie rules
-- [ ] Add the 2x2 probe mapping, 3x3 neighborhood, sink muting, bounds and fades
-- [ ] Validate unequal/equal/zero channels and two zoom levels
+- [x] Evaluate accepted CH along the probe-to-pixel direction; retain `x/(1+x)`
+- [x] Draw three directional rings per probe with radius/zero-channel/tie rules
+- [x] Add the 2x2 probe mapping, 3x3 neighborhood, sink muting, bounds and fades
+- [x] Validate opposite-direction and uniform radii, the analytic bridge AC
+  fit, unequal/equal/zero channels and two zoom levels; see
+  [P6 Vulkan qualification](2026-11-25-p6-vulkan-qualification.md)
 
 ## Test infrastructure
 

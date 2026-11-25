@@ -3475,15 +3475,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
     }
 
     PPR_UNIT_TEST (inspection_settings_reject_unknown_or_retired_views) {
-        constexpr std::array<std::string_view, 9u> names{
-            "off", "probes", "source", "scatter", "transport", "sigma", "ownership", "occupancy", "ch_ac"};
+        constexpr std::array<std::string_view, 10u> names{
+            "off", "probes", "source", "scatter", "transport", "sigma", "ownership", "occupancy", "ch_ac", "radiance"};
         for (u8 value = 0u; value < names.size(); ++value) {
             const auto diagnostic = static_cast<ELightingDiagnostic>(value);
             PPR_TEST_ASSERT(lighting_diagnostic_domain.nameOf(diagnostic) == names[value]);
             PPR_TEST_ASSERT(not validateLightingInspectionSettings({diagnostic}));
         }
 
-        for (const u8 invalid: std::array<u8, 2u>{9u, 42u}) {
+        for (const u8 invalid: std::array<u8, 2u>{10u, 42u}) {
             PPR_TEST_ASSERT(
                 validateLightingInspectionSettings({static_cast<ELightingDiagnostic>(invalid)}) ==
                 std::errc::invalid_argument);
@@ -3739,6 +3739,254 @@ namespace pP::tests::detail::WorldLightingMaterial {
         InspectionRenderer::assertCategorical(_, texelAt(float2{32.125f, 31.5f}), cyan);
         InspectionRenderer::assertCategorical(_, texelAt(float2{32.875f, 31.5f}), cyan);
         InspectionRenderer::assertCategorical(_, texelAt(float2{33.125f, 31.5f}), black);
+    };
+
+    // ------------------------------------------------------------------
+    // per-probe radiance circles
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] InspectionResources makeRadianceInspectionInputs(
+        rhi::IDevice &device, const std::span<const lighting::PackedCH> fine,
+        const std::span<const InspectionMedium> medium) {
+        const u32 empty = 0u;
+        const GridTerrainVisual visual{};
+        InspectionResources inputs{};
+        inputs.m_resolved = makeBuffer(device, sizeof(empty), sizeof(empty), &empty);
+        inputs.m_visuals = makeBuffer(device, sizeof(visual), sizeof(visual), &visual);
+        inputs.m_fine_ch = makeBuffer(device, fine.size_bytes(), sizeof(lighting::PackedCH), fine.data());
+        inputs.m_medium = makeBuffer(device, medium.size_bytes(), sizeof(InspectionMedium), medium.data());
+        inputs.m_role = makeBuffer(device, sizeof(empty), sizeof(empty), &empty);
+        return inputs;
+    }
+
+    [[nodiscard]] std::array<float, 3u> expectedRadianceRadii(const lighting::PackedCH &record) {
+        const float3 radiance = lighting::unpackRGB9E5(record.m_words[0u]) * static_cast<float>(kInvSqrtTwoPi);
+        const auto radius = [](const float channel) {
+            const float x = std::clamp(channel, 0.0f, 65504.0f);
+            return 0.05f + 0.75f * (x / (1.0f + x));
+        };
+
+        return {radius(radiance.x), radius(radiance.y), radius(radiance.z)};
+    }
+
+    [[nodiscard]] std::array<u8, 4u> inspectionTexelAt(
+        const TextureReadback &pixels, const CameraSnapshot &camera, const int2 extent, const float2 native) {
+        const float2 pixel = inspectionPixelAt(camera, native, 1.0f, extent);
+        return InspectionRenderer::texel(
+            pixels, static_cast<u32>(std::floor(pixel.x)), static_cast<u32>(std::floor(pixel.y)));
+    }
+
+    PPR_UNIT_TEST (inspection_radiance_uses_uniform_radii_and_exact_two_cell_blocks) {
+        Fixture fixture;
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        auto &device = fixture.device();
+        InspectionRenderer renderer{fixture};
+
+        constexpr u32 edge = WorldLightingPass::kWorldEdge;
+        constexpr u32 fine_edge = WorldLightingPass::kFineCHEdge;
+        constexpr auto radiance_view = ELightingDiagnostic::radiance;
+        const auto separate = *lighting::packCH(uniformCH(float3{4.0f, 1.0f, 0.25f}));
+        const auto equal = *lighting::packCH(uniformCH(float3{1.0f, 1.0f, 1.0f}));
+        const auto tie = *lighting::packCH(uniformCH(float3{1.0f, 1.0f, 0.0f}));
+
+        std::vector<lighting::PackedCH> fine(static_cast<std::size_t>(fine_edge) * fine_edge);
+        fine[0u] = separate;
+        fine[1u] = equal;
+        fine[2u] = tie;
+        fine[fine_edge] = equal;
+        fine[fine_edge + 1u] = equal;
+        fine[fine_edge - 1u] = equal;
+        fine[fine.size() - fine_edge] = equal;
+        fine.back() = equal;
+
+        std::vector<InspectionMedium> medium(static_cast<std::size_t>(edge) * edge);
+        const u32 sink = *lighting::packRGB9E5(float3{8.0f, 8.0f, 8.0f});
+        for (u32 y = 2u; y < 4u; ++y) {
+            for (u32 x = 0u; x < 4u; ++x) {
+                medium[y * edge + x].m_sigma = sink;
+            }
+        }
+
+        // The neighbouring block has three sinks: one shallow channel is
+        // enough to keep the entire probe at full intensity.
+        medium[3u * edge + 3u].m_sigma = *lighting::packRGB9E5(float3{8.0f, 8.0f, 7.0f});
+        const auto inputs = makeRadianceInspectionInputs(device, fine, medium);
+
+        constexpr float diagonal = std::numbers::sqrt2_v<float> * 0.5f;
+        const float3 black{0.0f, 0.0f, 0.0f};
+        const float3 white{1.0f, 1.0f, 1.0f};
+        const float3 red{1.0f, 0.0f, 0.0f};
+        const auto rings = expectedRadianceRadii(separate);
+        const float tied_radius = expectedRadianceRadii(equal)[0u];
+        PPR_TEST_ASSERT(rings[0u] > rings[1u] and rings[1u] > rings[2u]);
+
+        const auto diagonal_offset = [&](const float radius) { return float2{radius * diagonal, radius * diagonal}; };
+        for (const i32 pixels_per_cell: {32, 64}) {
+            const int2 extent{8 * pixels_per_cell, 4 * pixels_per_cell};
+            const auto camera = inspectionMetricCamera(1.0f, float2{0.0f, 0.0f}, float2{8.0f, 4.0f});
+            const auto pixels = renderer.draw(inputs, camera, radiance_view, extent, 1.0f);
+            const auto check = [&](const float2 native, const float3 color) {
+                InspectionRenderer::assertCategorical(_, inspectionTexelAt(pixels, camera, extent, native), color);
+            };
+
+            // The same first probe covers both axes on either side of (1,1).
+            // Check its outer red ring in each of the four owned native cells.
+            for (const float sy: {-1.0f, 1.0f}) {
+                for (const float sx: {-1.0f, 1.0f}) {
+                    check(float2{1.0f + sx * rings[0u] * diagonal, 1.0f + sy * rings[0u] * diagonal}, red);
+                }
+            }
+
+            check(float2{1.0f, 1.0f} + diagonal_offset(rings[1u]), float3{0.0f, 1.0f, 0.0f});
+            check(float2{1.0f, 1.0f} + diagonal_offset(rings[2u]), float3{0.0f, 0.0f, 1.0f});
+            check(float2{1.0f, 1.0f} + diagonal_offset(0.5f * (rings[0u] + rings[1u])), black);
+            check(float2{3.0f, 1.0f} + diagonal_offset(tied_radius), white);
+            check(float2{5.0f, 1.0f} + diagonal_offset(expectedRadianceRadii(tie)[0u]), float3{1.0f, 1.0f, 0.0f});
+            check(float2{5.0f, 1.0f} + diagonal_offset(0.05f), black);
+            check(float2{7.0f, 1.0f} + diagonal_offset(tied_radius), black);
+            check(float2{1.0f, 3.0f} + diagonal_offset(tied_radius), white * 0.5f);
+            check(float2{3.0f, 3.0f} + diagonal_offset(tied_radius), white);
+        }
+
+        // The other three corner probes and the exterior beside each. The
+        // lower-left probe was already exercised from all four cells above.
+        for (const auto &corner: std::array{float2{1023.0f, 1.0f}, float2{1.0f, 1023.0f}, float2{1023.0f, 1023.0f}}) {
+            const int2 extent{128, 128};
+            const auto camera = inspectionMetricCamera(1.0f, corner - float2{2.0f, 2.0f}, float2{4.0f, 4.0f});
+            const auto pixels = renderer.draw(inputs, camera, radiance_view, extent, 1.0f);
+
+            const float2 on_ring = corner + diagonal_offset(tied_radius);
+            InspectionRenderer::assertCategorical(_, inspectionTexelAt(pixels, camera, extent, on_ring), white);
+
+            const float exterior_x = corner.x < 2.0f ? -1.25f : 1.25f;
+            const float2 exterior = corner + float2{exterior_x, 0.25f};
+            InspectionRenderer::assertCategorical(_, inspectionTexelAt(pixels, camera, extent, exterior), black);
+        }
+    };
+
+    PPR_UNIT_TEST (inspection_radiance_resolves_opposite_directions_of_the_same_probe) {
+        Fixture fixture;
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        auto &device = fixture.device();
+        InspectionRenderer renderer{fixture};
+
+        constexpr u32 edge = WorldLightingPass::kWorldEdge;
+        constexpr u32 fine_edge = WorldLightingPass::kFineCHEdge;
+        constexpr u32 probe = 16u;
+        constexpr float centre = 33.0f;
+        constexpr u32 pixels_per_cell = 128u;
+        const int2 extent{2 * pixels_per_cell, 2 * pixels_per_cell};
+        const auto camera = inspectionMetricCamera(1.0f, float2{centre - 1.0f, centre - 1.0f}, float2{2.0f, 2.0f});
+
+        // L_red(theta) = 1.25 + 0.75*cos(theta + pi/4); green and blue are zero.
+        // The diagonal pixel trace follows (1,-1) in native +Y-up coordinates.
+        const auto uniform = uniformCH(float3{1.25f, 0.0f, 0.0f});
+        auto directional = uniform;
+        const float amplitude = 0.75f * std::sqrt(std::numbers::pi_v<float> / 2.0f);
+        directional.m_coefficients[1u] = float3{amplitude, 0.0f, 0.0f};
+        directional.m_coefficients[2u] = float3{-amplitude, 0.0f, 0.0f};
+
+        const std::vector<InspectionMedium> medium(static_cast<std::size_t>(edge) * edge);
+        std::vector<lighting::PackedCH> fine(static_cast<std::size_t>(fine_edge) * fine_edge);
+        const auto measure = [&](const lighting::CH &field) {
+            const auto packed = lighting::packCH(field);
+            PPR_TEST_ASSERT(packed.has_value());
+            fine[probe * fine_edge + probe] = *packed;
+            const auto inputs = makeRadianceInspectionInputs(device, fine, medium);
+            const auto pixels = renderer.draw(inputs, camera, ELightingDiagnostic::radiance, extent, 1.0f);
+
+            std::array<float, 2u> result{};
+            constexpr float step = std::numbers::sqrt2_v<float> / static_cast<float>(pixels_per_cell);
+            for (u32 side = 0u; side < result.size(); ++side) {
+                u32 hits = 0u;
+                for (u32 i = 0u; i < pixels_per_cell; ++i) {
+                    const u32 p = side == 0u ? pixels_per_cell + i : pixels_per_cell - 1u - i;
+                    const auto texel = InspectionRenderer::texel(pixels, p, p);
+                    if (texel[0u] < 250u or texel[1u] != 0u or texel[2u] != 0u)
+                        continue;
+
+                    result[side] += (static_cast<float>(i) + 0.5f) * step;
+                    ++hits;
+                }
+
+                PPR_TEST_ASSERT(hits > 0u);
+                result[side] /= static_cast<float>(hits);
+            }
+
+            return result;
+        };
+
+        const auto measured_directional = measure(directional);
+        const auto measured_uniform = measure(uniform);
+        const float ratio = measured_directional[0u] / measured_directional[1u];
+        std::println(
+            "P6_RING_RADII directional=({:.6f},{:.6f}) ratio={:.6f} uniform=({:.6f},{:.6f})", measured_directional[0u],
+            measured_directional[1u], ratio, measured_uniform[0u], measured_uniform[1u]);
+
+        // Analytic radii for L=(2,0.5) and for L=(1.25,1.25). Allow one
+        // diagonal pixel of error for rasterization and CH packing.
+        constexpr float tolerance = std::numbers::sqrt2_v<float> / static_cast<float>(pixels_per_cell);
+        PPR_TEST_ASSERT(std::abs(measured_directional[0u] - 0.550000f) <= tolerance);
+        PPR_TEST_ASSERT(std::abs(measured_directional[1u] - 0.300000f) <= tolerance);
+        PPR_TEST_ASSERT(ratio > 1.70f);
+        PPR_TEST_ASSERT(measured_uniform[0u] == measured_uniform[1u]);
+        PPR_TEST_ASSERT(std::abs(measured_uniform[0u] - 0.466667f) <= tolerance);
+    };
+
+    PPR_UNIT_TEST (inspection_radiance_stroke_is_capped_and_fades_with_lattice) {
+        Fixture fixture;
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        auto &device = fixture.device();
+        InspectionRenderer renderer{fixture};
+
+        constexpr u32 fine_edge = WorldLightingPass::kFineCHEdge;
+        constexpr auto radiance_view = ELightingDiagnostic::radiance;
+        std::vector<lighting::PackedCH> fine(static_cast<std::size_t>(fine_edge) * fine_edge);
+        const auto equal = *lighting::packCH(uniformCH(float3{1.0f, 1.0f, 1.0f}));
+        fine[16u * fine_edge + 16u] = equal;
+        constexpr u32 edge = WorldLightingPass::kWorldEdge;
+        const std::vector<InspectionMedium> medium(static_cast<std::size_t>(edge) * edge);
+        const auto inputs = makeRadianceInspectionInputs(device, fine, medium);
+
+        const float radius = expectedRadianceRadii(equal)[0u];
+        const auto along_diagonal = [](const float radius_cells) {
+            const float axis = radius_cells / std::numbers::sqrt2_v<float>;
+            return float2{33.0f + axis, 33.0f + axis};
+        };
+
+        // Align the requested native point to a pixel centre without delegating
+        // the expected radial distance to the shader's rasterization.
+        const auto sample = [&](const float spacing_px, const float2 native) {
+            const float footprint = 2.0f / spacing_px;
+            const int2 extent{64, 64};
+            const float2 span{64.0f * footprint, 64.0f * footprint};
+            const float2 origin = native - float2{32.5f * footprint, 32.5f * footprint};
+            const auto camera = inspectionMetricCamera(1.0f, origin, span);
+            const auto pixels = renderer.draw(inputs, camera, radiance_view, extent, 1.0f);
+            return InspectionRenderer::texel(pixels, 32u, 31u);
+        };
+
+        const float2 lattice_only{35.0f, 33.0f};
+        for (const auto &[spacing, fade]:
+            std::array{std::pair{3.0f, 0.0f}, std::pair{4.5f, 0.5f}, std::pair{6.0f, 1.0f}}) {
+            InspectionRenderer::assertCategorical(_, sample(spacing, along_diagonal(radius)), float3{fade, fade, fade});
+            const float lattice = 0.55f * 0.03f * fade;
+            InspectionRenderer::assertCategorical(_, sample(spacing, lattice_only), float3{lattice, lattice, lattice});
+        }
+
+        // At 4.5 px the unclamped 0.75-pixel half-width would include this
+        // point. The 0.10-cell cap must leave it black.
+        InspectionRenderer::assertCategorical(
+            _, sample(4.5f, along_diagonal(radius + 0.15f)), float3{0.0f, 0.0f, 0.0f});
     };
 
     // ------------------------------------------------------------------
@@ -12208,6 +12456,9 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::inspection_settings_reject_unknown_or_retired_views,
                 detail::WorldLightingMaterial::inspection_views_decode_published_records_without_mutation,
                 detail::WorldLightingMaterial::inspection_occupancy_places_boundaries_on_native_cells,
+                detail::WorldLightingMaterial::inspection_radiance_uses_uniform_radii_and_exact_two_cell_blocks,
+                detail::WorldLightingMaterial::inspection_radiance_resolves_opposite_directions_of_the_same_probe,
+                detail::WorldLightingMaterial::inspection_radiance_stroke_is_capped_and_fades_with_lattice,
                 detail::WorldLightingMaterial::presentation_tint_rgb9e5_matches_the_authored_palette_bytes,
                 detail::WorldLightingMaterial::presentation_motion_half_round_trips_and_clamps,
                 detail::WorldLightingMaterial::presentation_material_word_reconstructs_the_canonical_pack_cell_word,
