@@ -446,3 +446,205 @@ CTest entries (3/3), and the explicit cold-start leaf passed. The full routine
 not repeated for Stage 2.
 
 [Stage 2 captures, sidecars and raw summaries](../evidence/2026-11-26-ch-temporal-model/README.md#stage-2-background-reader-trial).
+
+## Opaque-pillar quads
+
+**The opaque faces need a different fix from the background.** The eight seals show a two-cell lattice *inside solid terrain*: the brightness changes within each quad, but its slope changes sharply at the probe centres. Those pixels interpolate four fully dense display probes. Each probe contains the average of four native face-incident values in DC and zero AC. Neither a mixed-probe branch nor the current draw octants are needed to produce the interior pattern. The strongest upstream candidate is the switch between *which open side lights a buried cell*, followed by 2×2 averaging and bilinear terrain reconstruction. The PNGs identify the display path and its lattice much more securely than they identify the individual native fill values.
+
+**Disposition after native readback:** correct the existing native display
+incident fill and keep the 2×2 publication into Format C. The NW seal’s native
+luminance dropped **.392107 → .056959** when its seed switched from south to
+west. The median adjacent step was **.258849** across seed-side switches vs
+**.001379** on the same side. All 16 wholly dense probes had zero AC; each DC
+matched the native 2×2 average within **.000526 per RGB channel**. The bridge
+faithfully publishes a discontinuity already present in its input. No second
+display field or native-resolution terrain reconstruction is planned.
+
+### Registration and measurements
+
+Code references in this section are to **`24b90132`**, before the parallel octant-filter change. Two input corrections matter for reproduction:
+
+- Both PNGs are 1280×720. The Debug widgets show pixel scale **2**, 4× MSAA upsampling checked, sky hour **8**, and **Bloom checked**. The sidecars do not record these switches. The scene confirms P2: zero RGB mismatches within horizontal or vertical 2-pixel pairs in the NW face and inter-basin crops. We measure one observation per 2×2 display block and exclude UI, including the tooltip. Treat these as the supplied stills, **not** as verified P1/bloom-off results.
+- `WorldGen.LightingLab.cpp:111–124,474–490` fills **eight solid 9×9 `lab_seal` squares** on the outer ring; the **eight separate 5×5 glass squares** have different inner-ring centres. There is no glass core to mask out of an outer face. `lab_seal` is opaque, flat-normal, white-textured and non-emissive (`assets/worldgen/default/materials/asset-material_lab_seal.toml`). This is a useful controlled receiver.
+
+World coordinates follow the lower-left viewport origin. For half-height `h`, one native cell spans `S=720/(2h)/3` display pixels. For the room, `S=10.208`, so a face spans **91.87 px** and a probe **20.42 px**. Since all eight lower-left cell coordinates are even, the four fully dense probe centres are **1, 3, 5, 7 cells from the west/south face edges**, not 0, 2, 4, 6. In `[1,7]²` all four bilinear taps are dense. The north/east partial row/column of containing blocks is outside this test. A 9×9 face covers 16 fully dense and 9 partial 2×2 blocks. A rim *interpolation stencil* may also reach entirely open blocks.
+
+[Annotated faces: original and intervention](../evidence/2026-11-26-ch-temporal-model/opaque-faces.png) · [lossless source tiles](../evidence/2026-11-26-ch-temporal-model/opaque-rois.png) · [raw measurements](../evidence/2026-11-26-ch-temporal-model/opaque_quads.txt). Yellow ticks mark predicted centres; rows alternate original and substitution. The substitution changes luminance at fixed chromaticity, not the silhouette.
+
+| Seal (world centre) | Fitted pitch x/y, display px | Fitted first-centre offset x/y from predicted, px¹ | Within-quad Y span² | Interior knee before → simulated | Whole-face knee before → simulated³ |
+|---|---:|---:|---:|---:|---:|
+| W (876,568) | 20.67 / 19.90 | −2.04 / +2.04 | .0906 | .01263 → .00560 | .01694 → .00927 |
+| SW (884,548) | 20.16 / 20.16 | −1.02 / +1.02 | .1591 | .01599 → .00576 | .01512 → .00875 |
+| S (904,540) | 19.14 / 20.16 | +1.53 / +1.02 | .1106 | .01505 → .00576 | .01711 → .00698 |
+| SE (924,548) | 20.42 / 20.67 | 0 / −.51 | .1398 | .01447 → .00758 | .01654 → .01648 |
+| E (932,568) | 20.42 / 20.16 | −.51 / +1.53 | .0672 | .00659 → .00301 | .02713 → .01988 |
+| NE (924,588) | 20.42 / 20.67 | 0 / +1.53 | .1312 | .01296 → .00837 | .02165 → .01402 |
+| N (904,596) | 19.90 / 20.42 | 0 / +1.53 | .0625 | .01111 → .00641 | .03883 → .00699 |
+| NW (884,588) | 20.42 / 20.67 | −2.04 / +1.53 | .1696 | .01558 → .00887 | .01938 → .00897 |
+
+¹ Separate one-dimensional fits along each axis, with independent slopes for each transverse profile, free pitch 1.55–2.50 cells, free phase ±½ cell and withheld P2 rows/columns. Signs refer to increasing **world** coordinates. Observed pitch **1.88–2.03 cells**; phase is within about one P2 sample. For example, the NW square projects to x=305.3–397.2, y=129.6–221.4. Predicted interior x knots are 315.5, 335.9, 356.4, 376.8. This registers to world probes, not just to identical square sprites.
+
+² Inverse-sRGB Rec.709 Y, median of the nine inner tiles’ `p95−p05` ranges. A constant-quad model with the actual containing-address phase has withheld-pixel RMSE **.0179–.0421 Y** across seals; continuous bilinear fit at the *fixed* odd centres has **.00174–.00626**. The within-quad gradient is real, not merely antialiasing at tile edges.
+
+³ Knee = p95 of `|Y(p−4)−2Y(p)+Y(p+4)|/2` along x and y, within 1.1 display px of registered probe lines. Four px samples **either side** of a line detect a local change of slope rather than the intentional broad brightness difference across an entire probe. Core requires both ends to have wholly dense support; whole-face excludes the silhouette and includes the rim. For all cores pooled, the same chord **halfway between** probe lines is only **.00258 Y**, vs **.01428** on the lines. The rim is not universally fixed by changing buried fill.
+
+**`200908`, basin shadow.** At `h=5.838`, the scale here is **20.555 px/cell, 41.110 px/probe**, not the earlier `175919` scale. Projected walls are x=105.6–146.7 and 640.0–681.1, with tops at y=345.5; both silhouettes agree with the image. We tested [between the walls](../evidence/2026-11-26-ch-temporal-model/opaque-shadow.png) **and** [east of the second wall](../evidence/2026-11-26-ch-temporal-model/opaque-east-shadow.png). Cyan marks the strongest local knee in each *predicted* per-layer centre window, not a free detection.
+
+| Open ROI, original display coordinates | Guided spacing min/median/max | Within-interval Y span⁴ | Raw 8-px chord p95 | High-pass knee at centres / off / all rows |
+|---|---:|---:|---:|---:|
+| Between: 10 strips, x=172…604 | 32 / 40 / 48 px | .02324 | .00200 | .001148 / .000473 / .000708 |
+| East: 5 strips, x=700…892 | 34 / 40 / 48 px | .01817 | .00290 | .001121 / .000560 / .000760 |
+
+⁴ Median range over 38 px starting from a registered knee. Each strip averages 20 px horizontally; centres scored y=305–530. High-pass = `|(D²₈Y−D²₂₄Y/9)/2|`, cancelling constant curvature. The p95 slope changes are .0156 and .0220 Y/native cell. At x=268:288, unshifted odd centres are y=324.9,366.0,407.2,448.3,489.4; using the actual layer shifts predicts windows 329.1–337.7, 370.0–378.1, 410.8–418.3, 451.6–458.4, 492.3–498.3. Measured y=333,377,409,451,493 (±2 px registration allowance). The first is **12.5 px above the wall top**, not at a containing-block boundary. Independent held-out cubic strip fits, with no layer-phase constraint, prefer 31–42 px in the gap and 37–40 px to the east; constant blocks fit far worse (gap RMSE .00512–.00931 vs cubic .000226–.000332). **This is a weaker, continuously varying shadow; the guided 40-px spacing alone cannot prove a repeat or identify the native source.** The landed reader here is `backgroundProbeMean` (`grid_background.slang:120–135`, `grid_background_probe_dc.slang`).
+
+### Which stage produces the face pattern?
+
+| Hypothesis | Test and verdict |
+|---|---|
+| **H1: one value per 2×2, then interpolation** | **Yes at publication, no at native generation and no at the pixel.** `hrcDrawSides` writes RGB9E5 incident **per sink cell**. The dense bridge publishes `DC = sum(incident)/(4·Y0)`, AC zero. `sampleFineCH` receives continuous position; `fineTapWeight` returns 1 immediately for a sink, so all four taps survive. The fitted pitch/phase, within-tile ranges and held-out errors support slopes between stored values, not a flat nearest-probe raster. |
+| **H2: mixed vs fully dense** | **Can contribute at the rim; cannot explain the interior result.** All taps in the scored core have `open_mask==0`, still giving .01428 Y. Rim-only p95 ranges .01296–.04050 Y before intervention. It includes silhouette/bloom and real lighting curvature too; it is not a numerical estimate of the branch effect alone. |
+| **H3: this attempt’s transported octants** | **Not a direct contributor to fully dense display probes.** `base + local.t * transport` goes into the two draw sides. The bridge excludes sink sectors from display; on a wholly dense block no octant is read for the display DC. Filtering those octants with prior feedback held fixed predicts **exactly zero direct change** to these core samples. It can affect open background, mixed probes, or a *later* accepted feedback field, depending on the other lane’s wiring. Do not treat an identity control as a measured A/B of that lane. |
+| **H4: buried nearest-side assignment + missing direction** | **Supported upstream mechanism; DC-only storage is established, not in itself enough to cause quads.** Exposed cells take the componentwise maximum over exposed axial faces. A buried cell chooses one nearest open seed (ties by lower linear seed ID), normalizes its offset and evaluates the previous accepted CH’s DC + projected first harmonic. Moving one cell across a side-selection boundary can switch both the incident location and normal. The subsequent box average and bilinear reader turn this into square facets under differently coloured lights. Uniform DC would produce no such pattern. A nearest-side model with just two levels per side, tested by leaving out each recovered dense node, has RMSE .0268–.0866 vs .0640–.1379 spatial SD for constant fill; better on **each** pillar but not a recovery of the true face field. |
+
+Trace: `assets/shaders/world_lighting_hrc.slang:145–208,422–459,660–715,754–816,824–866`; terrain `grid_tiles.slang:819–883,1419–1455`. Prior-face evaluation already **bilinearly** samples the accepted field at the chosen native cell centre; merely adding interpolation to that lookup misses the discrete change of seed/normal. `world_lighting_material.slang` further suppresses AC for a flat head-on normal/view. Do not transfer that observation to normal-mapped P4 receivers.
+
+**Decisive measurement:** freeze one accepted field, read back the registered **9×9 native `display_incident` plus exposure seed/face bits and the corresponding 5×5 `open_mask`/display DC+AC**, and replay the four terrain taps pre-post. Substitute constant incident only on the dense cells while retaining the same octants and previous feedback. A disappearing core pattern with a discontinuity at native seed changes confirms the fill explanation; smooth native values with a remaining large pre-post knee point to publication/reader or an incorrect receiver model. The still alone cannot make this last distinction.
+
+### Counterfactuals on the captured pixels, and what they cost
+
+All rows use the same observed pixels and registered sites. Fit a 6×6 grid including nuisance edge nodes from a subset of pixels. For a substitution, add `new field − modeled old field` to **the original Y**, retaining texture, post effects and unexplained error. No frame is re-lit. Two independent proxies for native inputs: (i) eight fitted side parameters and a nearest-side native assignment, averaged into 16 fully dense nodes; (ii) sample the actual perimeter at native centres as a proxy for exposed open-side lighting, initialize buried cells from the nearest perimeter, **pin the perimeter**, and perform simultaneous four-neighbour averages of buried cells only. For the native override fade from old response at ½ cell from the silhouette to full override at 1¼ cells. The normalized positive cubic B-spline uses native samples on the same seal. This is an absolute DC replacement, not a blur of the displayed screen. The perimeter proxy **does include some mixed lighting and bloom**; the alternate side fit tests sensitivity to that uncertainty.
+
+| Intervention | Address pitch (room) | Dense-core knee p95 | Native-centre chord p95 | All-location chord p95 |
+|---|---:|---:|---:|---:|
+| Current / filter only current octants, dense-path control | 20.42 px | .01428 | .00369 | .00839 |
+| Smooth native incident, re-box to same C: 1 / 4 / 8 pinned sweeps | 20.42 | .00973 / **.00717** / .00753 | .00369 | .00616 / .00485 / .00475 |
+| Change only terrain interpolation to bounded Catmull–Rom | 20.42 | .00756 | .00879 | .00873 |
+| Publish nearest-side incident at native pitch, bilinear | **10.21** | .00744 | **.03571** | **.02428** |
+| Native overlay, 12 sweeps, bilinear | 10.21 | .00700 | .00788 | .00633 |
+| **Native overlay, 12 sweeps, positive cubic** | **10.21** | **.00684** | **.00473** | **.00458** |
+| Same continuous native reconstruction, independent side-fit proxy | 10.21 | .00716 | .00404 | .00472 |
+
+The recommended row preserves **82–108%** of each core’s original p95−p05 contrast; it does not win by painting each pillar flat. The 4-sweep native cubic boosted SW contrast to **123%**; 24 sweeps barely improved the pooled score. The cheap four-sweep/re-box row halves the core metric, but leaves the north whole-face metric at **.03805** (baseline .03883) and slightly worsens SE. Full-resolution raw nearest-face display moves the artifact rather than removing it. The reader-only cubic improves the nominated lines but slightly **worsens the all-location metric**.
+
+- **Display incident filtering:** incident is already integrated RGB, not eight independently stored display sectors. Smooth it *after* side evaluation, inside the same opaque region, pin exposed cells and material interfaces; do not change `hrcPriorFace` used by transport. A simple four-sweep proof uses four 4-neighbour passes, up to 16 neighbour reads/buried cell, a 4 MiB native RGB9E5 scratch if ping-ponging with the existing display buffer (extra rounding), no added raster taps. Or fuse a halo tile in one dispatch. Re-boxed C is still 7 MiB/field; on shared DC this option can also alter a nearby background sample, which must be checked.
+- **Raise all display probes to 1024²:** 28 MiB/Format C field instead of 7; **+42 MiB** for the pair, **+21 MiB** per complete display write and four times as many output probes. Four full terrain taps remain 112 logical bytes, with different cache behaviour; bridge/coordinate/background contracts all change. On wholly dense cells this buys the raw native row above unless the source/reconstruction also changes. The extra AC payload buys nothing on a DC-only seal. Do not raise feedback resolution.
+
+**Shadow is a separate gate.** The terrain-only override has zero direct effect on either open ROI. A strip model with the current axial bounded cubic and a native 5-point cross applied before the 2×2 reduction gives **.001148 → .001117** between walls, **.001121 → .001131** to the east. This is a 1D reduction (locally constant in x), not an engine result for the octant-filter lane. There is no basis for promising that lane removes the shadow either. As an appearance target only, a vertical Gaussian of σ=¼ native cell on the linear observed profile gives **.000415 / .000586**, moving 10–90% penumbra widths by at most **1.76 px**. That includes removal of presentation variation; it is **not** a reason to post-blur the room. Measure the incoming open octants before deciding whether an open-side display filter is also needed.
+
+### Acceptance on these two views
+
+1. **Native continuity and pillars:** target **≤.005 Y** median across the
+   former seed-switch pairs without changing the same-side order. At both
+   matched frozen poses, target pooled dense knee **≤.0084 Y**, all-interior
+   chord near **.0046 Y**, no increase at native centres, and **82–108%** of
+   the original face contrast. Preserve exposed-side light and dark-side
+   isolation. Report the P1/bloom-off baseline alongside the candidate:
+   the P2 counterfactual above is not an engine result.
+2. **Shadow:** at the supplied settings require *no increase* relative to **.001148 / .001121 Y** at the same preselected sites for the terrain-only change. For a claim that the **shadow itself** is fixed, require ≥40% reduction in both (**≤.000689 / .000673**), no increase off-grid, ≤2 px change in 10–90% width, no shifted silhouette. Record linear pre-post samples and a second paired **actual P1, bloom-off** capture; do not transfer the P2 thresholds to a different rendering configuration without its baseline.
+3. **Engine invariants:** preserve the independent octant filter, feedback
+   CH, Format C, background cubic, and P4 anisotropy. Run the transport
+   controls, routine 58 and GPU validation 15, and report the native fill
+   cost and memory delta separately from whole-frame qualification.
+
+### Native-only relaxation trial
+
+Twelve axial sweeps extended only the pinned faces through same-material dense
+cells. Buried values started at zero, not from the old nearest seed. The pass
+reused the projection winner-key grid; there was no new lighting allocation or
+change to terrain's taps. At accepted attempt 24 all 32 exposed NW seal incident
+words and all 100 sampled exposure words matched the baseline. The former
+seam step fell from **.335149 to .039658 Y**, and the median at old seed switches
+from **.258849 to .026012 Y**. The same-side median increased from **.001379 to
+.016127 Y**.
+
+On the matched P1/bloom-off captures, the pooled pillar knee fell from
+**.006319 to .003576 Y**, all-interior from **.003150 to .001734 Y**, and the
+native-line metric from **.001115 to .000766 Y**. The original P2 still is
+not the baseline for these values. Face contrast retention was
+**55.83–94.76%**, with seven of eight faces below the target. The candidate
+is **not qualified**: the lower slope-break score came with too much
+flattening and it missed the native continuity target.
+
+Vulkan Fill medians were **.2453/.2467 ms** (near/far), with IQRs
+**.0009/.0012 ms**. The opaque terrain medians were **.0460 → .0453 ms**
+and **.0734 → .0714 ms**, with no new tap work. The overall frame cost was
+not qualified. Frozen captures, raw native words, score scripts and timing
+quartiles are in `out/diagnostics/hrc-native-fill/`.
+
+Replay from the evidence directory with `OPENBLAS_NUM_THREADS=1 python3 -B opaque_quads.py`. Supply `--source <capture-directory>` to regenerate the lossless inputs; both original SHA-256 digests are checked. [Script](../evidence/2026-11-26-ch-temporal-model/opaque_quads.py) and [per-face, per-strip and sensitivity output](../evidence/2026-11-26-ch-temporal-model/opaque_quads.txt).
+
+### Buried fill after the failed contrast gate (`638b691a`, frozen P1)
+
+**Decision: do not promote the 12-sweep fill or substitute a shorter diffusion. No tested extension meets all four gates.** The best non-iterative comparison to carry forward is one-sided continuation with a narrow medial blend: it preserves predicted face contrast and roughly halves the visible probe-line knee, but **fails on the actual NW native inputs**. A different terrain reader cannot correct that failure. This decision supersedes the earlier screenshot-based recommendation to extend a pinned boundary by diffusion.
+
+#### What the failed experiment identifies
+
+The 12 sweeps are Jacobi updates from **zero** on buried cells, not from the old nearest-face light. Pinned nonuniform boundaries converge to a *spatially varying harmonic field*, not one constant rim mean. At 12 sweeps both effects matter: light has not equilibrated from a cold interior, and light from opposite sides is already mixed. The old switch median falls `.258849 → .026012 Y`, but variation appears along the formerly quiet sides (`.001379 → .016127`). The named NW pair falls `.335149 → .039658`. The measured P1 probe/all-interior/native-line p95s improve from `.006319/.003150/.001115` to `.003576/.001734/.000766`; **seven faces lose too much contrast**. Fill alone costs `.245344/.246657 ms` near/far, not a whole-frame delta. These are engine measurements, not estimates from the old P2 photograph.
+
+There is a spatial constraint no sweep count removes. In the readback, the pinned ends of NW column `x=883` are **.392107 and .053957 Y**. At least one of its eight native edges must carry **≥.04227 Y** of change. If the large change is removed from the South–West switch, it must be spread, moved elsewhere, or the definition of the displayed front face must change. This is **not** an impossibility proof for two *median* gates. Rather, a successful model must show *where the change went*. For example, a smooth three-cell-width chord between opposite-side means can score **zero on both native medians**, yet still has **.121094 Y** at the named seam and preserves only **57–100%** contrast. Reporting only the two medians would misleadingly accept its native field.
+
+#### Native replay and frozen-image comparison
+
+[Script](../evidence/2026-11-26-ch-temporal-model/buried.py) · [all parameter rows and per-face scores](../evidence/2026-11-26-ch-temporal-model/buried.txt) · [eight registered faces: before, actual 12 sweeps, medial-blend prediction](../evidence/2026-11-26-ch-temporal-model/buried-comparison.png).
+
+- **Native tests:** use the two attempt-24 dumps `out/diagnostics/hrc-opaque-native/nw-seal-native-and-ch.txt` and `out/diagnostics/hrc-native-fill/nw-seal-native.txt`. Project onto the same axial side using the original seed tie order; round native RGB9E5 after each sweep. Both the old continuation and zero-initialized 12 sweeps replay **81/81 RGB triplets exactly**, including all 32 pinned perimeter samples. Re-boxing/repacking the baseline reproduces **16/16 fully dense DC texels exactly**. Use the same 23 former switch and 61 same-side buried pairs, regardless of the proposed model. All native units below are *incident* linear Rec.709 Y, not displayed Y.
+- **Image predictions:** only NW has a native dump. For the other seven seals, estimate the 32 rim values from before/after P1 images. Invert the unclipped part of AgX, fit the registered bilinear lattice, and fit two forward maps (nearest-face and zero/12) to their 16 dense values, with a tangential second-difference penalty. Calibrate the flat seal's linear RGB response on the measured NW probes. Change only the boxed/repacked dense DC; retain the unexplained image residual and original mixed/edge terms. An independent *baseline-only* inverse predicts the SW candidate contrast at **57.0% vs 55.8% measured**; worst error across the eight is about **4 points**. The two-image inverse is a calibration, not an independent validation. Even with true NW native inputs the baseline-anchored model gives `.00434` rather than `.00368` for the candidate's NW knee. Differences near thresholds need an engine A/B.
+- **Near is a control, not eight more pillars.** At fixed sites selected in the baseline P1 basin strips, actual h=8 gap/east knees are `.001734/.001636` before and `.001735/.001584` after 12 sweeps. There is no corresponding material shadow improvement to credit to buried fill.
+
+| Extension | NW switch / same-side median | Named seam | P1 pooled probe knee | Contrast retained across 8 |
+|---|---:|---:|---:|---:|
+| Original, measured | .258849 / .001379 | .335149 | .006319 | 100% |
+| Zero start, 12, measured | .026012 / .016127 | .039658 | .003576 | 55.8–94.8% |
+| Zero start, 1 | 0 / .000552 | 0 | .003512 | **10.9–66.7%** |
+| Zero start, 4 / 8 | .014250 / .016512 ; .028704 / .011310 | .014250 / .033780 | .005317 / .004660 | 31.6–89.5% / 45.2–97.2% |
+| Zero start, 12 at half weight | .022164 / .014862 | .025201 | .005144 | 38.1–93.6% |
+| Nearest start, 3 | **.003178** / **.035508** | .003178 | .002871 | **84.4–93.2%** |
+| Nearest start, 4 / 5 | .095358 / .015681 ; .006277 / .036485 | .124544 / .004050 | .002669 / .002573 | **82.2–91.2%** / **79.3–89.4%** |
+| Nearest start, 4 at half weight | .076805 / .033063 | .093019 | .003470 | 89.3–95.3% |
+| Two-side distance weighting, gap 0–2 | .056700 / .010720 | .087060 | .003641 | 86.5–104.8% |
+| **One-sided continuation, medial gap 1–2** | **.008929 / .007744** | **.059298** | **.003352** | **84.6–101.4%** |
+| Broader medial gap 2–3 | .002958 / .011737 | .000635 | .002976 | 76.7–89.9% |
+| Only relax old high-contrast switch edges | .004811 / .003573 | .004121 | .003914 | 88.1–98.3% |
+| Rescale 12-sweep columns to *pinned ends* | .017830 / .014730 | .084409 | .004283 | 56.4–98.4% |
+| Rescale to *old buried-column* statistics instead | .050361 / .023374 | .083118 | .004258 | 91.2–106.5% |
+
+Apart from the two measured rows, the native numbers evaluate the specified computation on decoded NW inputs; the **image** columns are counterfactual. Fewer sweeps **from zero** do not recover contrast: a black centre can win the switch test before the light arrives. Even at 96 sweeps the forecast is only 72–82% (rounded). **From the old seed**, contrast crosses its floor between four and five full sweeps in this forecast; four is marginal given the calibration error. Three sweeps are a stronger image candidate but raise the same-side median **26×**. The alternating three-/four-/five-sweep switch score reflects axial Jacobi parity, not convergence to a faithful continuous face.
+
+For the column controls the gain is `min(4, target_SD / relaxed_SD)` about the target mean; clamp the corrected luminance to the target extrema, preserve RGB chromaticity and re-pin the rim. The first target uses the two exposed ends; the more favourable second uses the old column's seven buried samples. That more expensive oracle repairs *contrast*, not local continuity. Similarly, equalizing only switched neighbours can pass `.005` while leaving a **.167357 Y** maximum at an old switch; the adjacent-pair p95 over the entire seal is **.171158 Y**. Neither is a solution hidden by an overly strict image metric.
+
+#### Selected reference model: continue the exposed side, mix only at the medial axis
+
+For the test square, at buried cell `p` let `r_s` be axial distance in native cells to the exposed rim on side `s`, `F_s` the **pinned RGB at the same tangential coordinate** on that side, and `g_s = r_s − min(r)`. Do **zero iterations**. Set `t_s = clamp(2 − g_s, 0, 1)`, `w_s = t_s²(3−2t_s)`, and publish `RGB9E5(sum(w_s F_s)/sum(w_s))`. Preserve each exposed word exactly. Thus only the nearest side contributes away from ties; sides within one cell of equal distance have equal weight, and competitors have zero weight at distance gap ≥2. **Gap width is a difference of axial distances**, not a two-cell blur radius. At integer native centres the 1–2 transition samples the endpoints; the continuous formula alone does not imply small differences between sampled neighbours. Keep the ordinary 2×2 reduction, Format C and the four terrain taps.
+
+This model predicts **all four gate values**, including the failures:
+
+1. Two-cell slope break: `.006319 → .003352 Y` (47% lower). All-interior/native-line: `.001813/.001056`; anchoring the substitution to the actual candidate instead gives `.003381/.001728/.000768` for probe/all/native. The address pitch remains **20.42 px**; the model reduces its amplitude.
+2. Face contrast: W/SW/S/SE/E/NE/N/NW **89.2/96.9/84.6/93.8/92.5/91.6/101.4/95.5%**. Candidate-anchored range **83.4–100.7%**.
+3. Same-side median: **.007744 Y**, versus the **.0014** ceiling. Fail.
+4. Former-switch median: **.008929 Y**, versus **.005**; named pair **.059298**, worst **.106890**. Fail.
+
+A grid over equal-weight gap 0–3 and fade span ¼–4 cells (¼-cell increments), with falloff 0, .005 or .02 per cell capped at 20% attenuation, tested **624** native variants. **37** passed the switch median; **none** passed the same-side median. The best same-side median among switch passers was **.011737**. This rejects that tested family, not every conceivable front-surface model.
+
+**Cost:** no native overlay, history, raster taps or extra permanent bytes. One display-only pass could read the pinned incident buffer and write buried cells (or use the already loaned scratch). The existing exposure record contains **one** nearest seed, not the competing faces. For this 9×9 fixture, four connected axial scans stopping at the first open cell or the support limit need at most 7 steps/direction, then up to four pinned RGB reads and one packed write per buried cell. A general irregular solid needs an explicit connected-support rule; this square is not evidence that four axes suffice there. Alternatively evaluate the previous accepted CH at each participating open face in the draw: up to 4 CH records/face, 16 total, with no second buffer. The scans/loads are real work. **Neither one-pass variant has a measured ms cost**; dividing `.2453/.2467 ms` by 12 prices one old Jacobi dispatch (~.0205 ms), not a medial gather. With no qualified change, no additional shipping cost is justified.
+
+#### Could a front-face or directional light field avoid the tradeoff?
+
+We can recover part of the *room* field, not just the seal's rim. Each east/north partial block has two sink and two open samples: `(4·Y0·display_C0 − sum(two measured incident RGBs))/2` yields the pair's filtered **open angular mean**. E in order along the edge: **.8553, .8157, .7753, .7355 Y**. N: **.1149, .1139, .1147, .1208**. These are not the prior accepted `C0,m1` values at an individual open cell. There are no W/S open probes in the 5×5 dump. For a sensitivity test only, fill the missing sides from adjacent open-room pixels after inverse AgX, with RGB gains calibrated on E/N. Relative luminance RMSE on those controls is **1.2% E but 68% N**. Parallax, background albedo and mixing matter. Do not treat the missing priors as measured.
+
+| Front/directional trial | Native switch / same median | Named seam | P1 knee | Eight-face contrast |
+|---|---:|---:|---:|---:|
+| Camera-facing (zero lateral normal), nearest open DC proxy | .507432 / .000367 | .553451 | .010280 | 117–246% |
+| Same room DC, blended over gap 0–2 | .104857 / .060540 | .122690 | .006997 | 108–245% |
+| Single plane fitted to room DC (no seed switch) | .062227 / .054144 | .052402 | .003677 | 76–198% |
+| Exposed CH face return × `max(.8,1−.005r)`, gap 0–2 | .055374 / .010720 | .085838 | .003602 | 86–105% |
+| Preserve room DC; decay only directional excess, half-distance 2 cells, gap 0–2 | .082667 / .050686 | .101648 | .006475 | 95–168% |
+
+For the last row evaluate `max(0, μ_s + 2^(−r_s/2)·(F_s−μ_s))` before the blend. `μ_s` is the open DC mean; `F_s` is its oriented face return. This would reuse the same four prior-CH taps for DC and first harmonic, with no second field. Only the full-face-return falloff row is directly testable from the native exposed samples without an estimated `μ_s`. Bounded skin depth also failed: keeping full light for one cell then fading to a common low ambient by depth three gives switch **.004194**, same **.009789**, contrast **68–109%**. The data support neither a free contrast gain from distance falloff nor a unique viewing-direction irradiance from a 2D room field.
+
+**Publication versus reader:** on unchanged medial-blend publication, substituting bounded terrain cubic lowers the estimated probe-line score `.003352 → .002718`, but *raises* the all-interior/native-line scores to `.002149/.002150`. It changes neither native median. Solve the native observable in **display publication** before spending on a reader. Preserve the accepted background cubic, octant filtering, P4 anisotropy and feedback ABI.
+
+**Acceptance and next decision.** Keep the native ceilings **switch median ≤.005 Y; same-side median ≤.0014 Y**, on the same labelled pairs; include the named pair, full distribution, exposed-to-buried edges and maximum so that moving a cliff cannot count as continuity. Preserve all exposed words. Require **82–108% on each individual face**. For matched P1/sky8/bloom-off, use the measured 12-sweep image quality as the proposed target: pooled probe **≤.0036**, all-interior **≤.00175**, native-line **≤.0008 Y**, with no new off-grid or rim seam. The old P2 absolute probe threshold already passes the uncorrected P1 baseline. Confirm thresholds with repeated A/Bs, and preserve near-shadow, cold/warm/reject, feedback identity and zero net frame growth. No new engine build or candidate timing is asserted here.
+
+**One risk that could change the choice:** a camera-facing front surface may see a coherent incident field that **none of the nearest-side data observe**. Capture the prior accepted DC and both signed first-harmonic triplets on **all four open sides**, plus a separately lit, flat camera-facing reference at the same location in a controlled fixture. Compare its continuous front irradiance to the observed contrast *before* changing representation. That missing observation could rescue a front-face model; it cannot erase the measured same-side failure of the tested rim-only blend.
+
+Reproduce from the checkout with `OPENBLAS_NUM_THREADS=1 python3 -B docs/superpowers/evidence/2026-11-26-ch-temporal-model/buried.py`. The script accepts `--diag` for a copy of `out/diagnostics/`; it reads the original NW dumps and the `after-{near,far}/frozen.png` pairs in `hrc-sector-filter` and `hrc-native-fill`, without modifying them.
