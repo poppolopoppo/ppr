@@ -4,8 +4,7 @@
 #include "world_lighting_sky.slang"
 #include "thermal_emission.slang"
 
-// Prior accepted fine field for one diffuse feedback iteration. The includer
-// must declare the resource before world_lighting_ch.slang.
+// Prior accepted fine field for one diffuse feedback iteration.
 StructuredBuffer<PackedCH> g_fine_ch;
 #include "world_lighting_ch.slang"
 
@@ -53,7 +52,9 @@ RWStructuredBuffer<HrcScalarRGB> g_hrc_result;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_octants;
 // Read-side view of the eight draw sectors for the arm-1 bridge.
 StructuredBuffer<HrcScalarRGB> g_hrc_bridge_octants;
-RWStructuredBuffer<PackedCH> g_hrc_ch_out;
+[[vk::image_format("rgba16f")]]
+RWTexture2D<float4> g_hrc_display_dc_out;
+RWStructuredBuffer<PackedDisplayCHAC> g_hrc_display_ac_out;
 RWStructuredBuffer<PackedCH> g_hrc_feedback_ch_out;
 StructuredBuffer<uint> g_hrc_exposed;
 RWStructuredBuffer<uint> g_hrc_display_incident_out;
@@ -827,12 +828,10 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
 
     const uint index = probe.x + probe.y * probe_edge;
     const uint2 base = probe * 2u;
-    const PackedCH feedback = packCH(hrcProjectCH(base, 0xfu, float3(0.0)));
-    if (g_hrc_stage.scene != 0u) {
-        g_hrc_ch_out[index] = feedback;
-        return;
-    }
+    const CH projected = hrcProjectCH(base, 0xfu, float3(0.0));
+    const PackedCH feedback = packCH(projected);
     g_hrc_feedback_ch_out[index] = feedback;
+    if (g_hrc_stage.scene != 0u) return;
 
     uint open_mask = 0u;
     float3 display_incident = float3(0.0);
@@ -846,17 +845,24 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
         }
     }
 
-    // Keep all-open probes bit-identical. For each sink use only its local
+    // Reuse the all-open projection and its packed DC. For each sink use only its local
     // incident value (isotropic), with zero contribution from transported sectors.
+    uint dc;
+    PackedDisplayCHAC ac;
     if (open_mask == 0xfu) {
-        g_hrc_ch_out[index] = feedback;
+        dc = feedback.m_dc;
+        ac = packDisplayCHAC(projected);
     } else if (open_mask == 0u) {
-        PackedCH display = {};
-        display.m_dc = packRGB9E5(display_incident * (0.25 / kHrcY0));
-        g_hrc_ch_out[index] = display;
+        dc = packRGB9E5(display_incident * (0.25 / kHrcY0));
+        ac = {};
     } else {
-        g_hrc_ch_out[index] = packCH(hrcProjectCH(base, open_mask, display_incident * 0.25));
+        const CH display = hrcProjectCH(base, open_mask, display_incident * 0.25);
+        dc = packRGB9E5(display.m_coefficients[0]);
+        ac = packDisplayCHAC(display);
     }
+
+    g_hrc_display_dc_out[probe] = displayCHTexel(dc);
+    g_hrc_display_ac_out[index] = ac;
 }
 
 // ------------------------------------------------------------------

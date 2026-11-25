@@ -225,6 +225,109 @@ namespace pP::lighting {
     }
 
     // ------------------------------------------------------------------
+    // display circular harmonics
+    // ------------------------------------------------------------------
+
+    rhi::TextureDesc displayCHTextureDesc(const u32 edge) noexcept {
+        rhi::TextureDesc desc{};
+        desc.size = {.width = edge, .height = edge, .depth = 1u};
+        desc.format = rhi::Format::RGBA16Float;
+        desc.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::ShaderResource) |
+            static_cast<u32>(rhi::TextureUsage::UnorderedAccess) |
+            static_cast<u32>(rhi::TextureUsage::CopySource));
+        desc.defaultState = rhi::ResourceState::ShaderResource;
+        desc.label = "HRC display CH DC bridge";
+        return desc;
+    }
+
+    std::error_code bindDisplayCH(rhi::ShaderCursor &cursor, rhi::ITexture *const dc, rhi::IBuffer *const ac) {
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, cursor["g_fine_ch_dc"].setBinding(rhi::Binding(dc)));
+
+        // The angular-mean-only entry points do not need an AC descriptor.
+        const rhi::ShaderCursor ac_cursor = cursor["g_fine_ch_ac"];
+        if (ac_cursor.isValid()) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, ac != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, ac_cursor.setBinding(rhi::Binding(ac, {.offset = 0u, .size = ac->getDesc().size})));
+        }
+        return {};
+    }
+
+    Expected<DisplayCH> packDisplayCH(const CH &value) {
+        const Expected<u32> dc = packRGB9E5(value.m_coefficients[0]);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldLighting, dc ? std::error_code{} : dc.error());
+
+        const RgbComponents rgb = componentsOf(unpackRGB9E5(*dc));
+        const float luminance = rgb.m_r * 0.2126f + rgb.m_g * 0.7152f + rgb.m_b * 0.0722f;
+        DisplayCH packed{};
+        packed.m_dc.m_channels = {
+            encodeHalf(static_cast<double>(rgb.m_r)), encodeHalf(static_cast<double>(rgb.m_g)),
+            encodeHalf(static_cast<double>(rgb.m_b)), encodeHalf(static_cast<double>(luminance))};
+
+        float maximum = 0.0f;
+        for (u32 coefficient = 1u; coefficient <= 6u; ++coefficient) {
+            const RgbComponents ac = componentsOf(value.m_coefficients[coefficient]);
+            for (const float component: std::array{ac.m_r, ac.m_g, ac.m_b}) {
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
+                    WorldLighting, std::isfinite(component) ? std::error_code{} : invalidArgument());
+                maximum = (std::max) (maximum, std::abs(component));
+            }
+        }
+
+        const u32 scale_bits = std::bit_cast<u32>(maximum / 127.0f);
+        const u32 step = (scale_bits + 0x7fffu + ((scale_bits >> 16u) & 1u)) >> 16u;
+        if (step == 0u) {
+            return packed;
+        }
+
+        packed.m_ac.m_words[4] = step << 16u;
+        const float scale = std::bit_cast<float>(step << 16u);
+        for (u32 coefficient = 1u; coefficient <= 6u; ++coefficient) {
+            const RgbComponents ac = componentsOf(value.m_coefficients[coefficient]);
+            const std::array<float, 3u> components{ac.m_r, ac.m_g, ac.m_b};
+            for (u32 channel = 0u; channel < components.size(); ++channel) {
+                const float scaled = components[channel] / scale;
+                const float base = std::floor(scaled);
+                const float fraction = scaled - base;
+                i32 quantized = static_cast<i32>(base);
+                if (fraction > 0.5f or (fraction == 0.5f and (quantized & 1) != 0)) {
+                    ++quantized;
+                }
+                quantized = (std::clamp) (quantized, -127, 127);
+
+                const u32 component = (coefficient - 1u) * 3u + channel;
+                packed.m_ac.m_words[component / 4u] |= static_cast<u32>(static_cast<u8>(quantized))
+                                                       << ((component % 4u) * 8u);
+            }
+        }
+
+        return packed;
+    }
+
+    CH unpackDisplayCH(const DisplayCHTexel dc, const PackedDisplayCHAC &ac) noexcept {
+        CH decoded{};
+        decoded.m_coefficients[0] = float3{
+            decodeHalf(dc.m_channels[0]), decodeHalf(dc.m_channels[1]), decodeHalf(dc.m_channels[2])};
+
+        const float step = std::bit_cast<float>(ac.m_words[4] & 0xffff0000u);
+        for (u32 coefficient = 0u; coefficient < 6u; ++coefficient) {
+            std::array<float, 3u> components{};
+            for (u32 channel = 0u; channel < components.size(); ++channel) {
+                const u32 component = coefficient * 3u + channel;
+                const u32 word = ac.m_words[component / 4u];
+                const u8 encoded = static_cast<u8>((word >> ((component % 4u) * 8u)) & 0xffu);
+                const i32 signed_value = encoded < 0x80u ? static_cast<i32>(encoded) : static_cast<i32>(encoded) - 256;
+                components[channel] = static_cast<float>(signed_value) * step;
+            }
+            decoded.m_coefficients[coefficient + 1u] = float3{components[0], components[1], components[2]};
+        }
+
+        return decoded;
+    }
+
+    // ------------------------------------------------------------------
     // eight-byte source-material palette record
     // ------------------------------------------------------------------
 

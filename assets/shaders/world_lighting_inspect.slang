@@ -19,8 +19,8 @@ struct InspectFrame {
 };
 ConstantBuffer<InspectFrame> g_inspect;
 
-// The CH helper expects the fine-field binding to exist before it is included.
-StructuredBuffer<PackedCH> g_fine_ch;
+Texture2D<float4> g_fine_ch_dc;
+StructuredBuffer<PackedDisplayCHAC> g_fine_ch_ac;
 #include "world_lighting_ch.slang"
 
 StructuredBuffer<uint> g_resolved_cells;
@@ -114,9 +114,9 @@ float3 inspectionTransport(HrcMediumRecord medium) {
 
 float3 inspectionChAc(float2 native, float footprint) {
     int2 probe = int2(floor(native * 0.5));
-    CH field = unpackCH(g_fine_ch[probe.y * int(kFineCHEdge) + probe.x]);
+    CH field = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, probe);
     float square = 0.0;
-    for (uint order = 1u; order <= 8u; ++order) {
+    for (uint order = 1u; order <= 6u; ++order) {
         float3 coefficient = field.m_coefficients[order];
         square += dot(coefficient, coefficient);
     }
@@ -154,19 +154,24 @@ bool inspectionCellSink(int2 cell) {
     return inspectionSink(medium, unpackRGB9E5(medium.sigma));
 }
 
-float3 inspectionDirectionalRadiance(PackedCH record, float2 relative, float radial) {
+float3 inspectionDirectionalRadiance(int2 probe, float2 relative, float radial) {
     // The centre has no in-plane azimuth. A zero scale also means DC only.
-    if (radial == 0.0 || record.m_scale == 0.0) {
-        return unpackRGB9E5(record.m_dc) * kChY0;
+    const float3 c0 = g_fine_ch_dc.Load(int3(probe, 0)).rgb;
+    if (radial == 0.0) {
+        return c0 * kChY0;
+    }
+    const PackedDisplayCHAC record = g_fine_ch_ac[probe.y * int(kFineCHEdge) + probe.x];
+    if ((record.m_words[4] >> 16u) == 0u) {
+        return c0 * kChY0;
     }
 
-    const CH field = unpackCH(record);
+    const CH field = unpackDisplayCH(c0, record);
     const float2 dir = relative / radial;
     // (x,y) = (cos(theta),sin(theta)), with theta = atan2(dir.y, dir.x)
     // in native +Y-up coordinates. Successive complex products give m*theta.
     float2 basis = dir;
     float3 ac = float3(0.0);
-    for (uint order = 1u; order <= 4u; ++order) {
+    for (uint order = 1u; order <= 3u; ++order) {
         ac += field.m_coefficients[2u * order - 1u] * basis.x + field.m_coefficients[2u * order] * basis.y;
         basis = float2(basis.x * dir.x - basis.y * dir.y, basis.y * dir.x + basis.x * dir.y);
     }
@@ -192,8 +197,7 @@ float3 inspectionRadiance(float2 native, float footprint) {
             float radial = length(relative);
             if (radial > kCircleMax + half_width) continue;
 
-            PackedCH record = g_fine_ch[probe.y * int(kFineCHEdge) + probe.x];
-            float3 radiance = clamp(inspectionDirectionalRadiance(record, relative, radial), float3(0.0), float3(65504.0));
+            float3 radiance = clamp(inspectionDirectionalRadiance(probe, relative, radial), float3(0.0), float3(65504.0));
             float3 radius = kCircleMin + (kCircleMax - kCircleMin) * (radiance / (1.0 + radiance));
             float3 distance = select(radiance > 0.0, abs(radial - radius), float3(2.0));
             float nearest = min(distance.x, min(distance.y, distance.z));
@@ -236,7 +240,7 @@ float4 fragmentInspect(InspectVertexOutput input) : SV_Target {
     if (cellInside(cell)) {
         uint index = cellIndex(cell);
         if (g_inspect.m_diagnostic == kDiagnosticProbes) {
-            color = inspectionCurve(angularMean(native));
+            color = inspectionCurve(angularMean(g_fine_ch_dc, native));
 
             // Fine probes sit every two native cells at native coordinate 2p+1.
             // With fine = native*0.5, frac(fine) - 0.5 is zero at those probe

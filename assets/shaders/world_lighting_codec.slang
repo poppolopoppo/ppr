@@ -20,6 +20,12 @@ struct PackedCH {
     uint m_ac[6];    // words 2-7: eight signed int8 RGB triplets, four bytes per word
 };
 
+struct PackedDisplayCHAC {
+    uint m_words[5]; // eighteen signed AC bytes, then BF16 step (high half of word 4)
+};
+
+static const float3 kDisplayCHLuminance = float3(0.2126, 0.7152, 0.0722);
+
 struct SourceMaterial {
     uint m_emission; // RGB9E5 authored emission with strength already multiplied
     uint m_diffuse;  // RGB9E5 diffuse reflectance
@@ -221,6 +227,71 @@ PackedCH packCH(CH value) {
     }
 
     return packed;
+}
+
+// ------------------------------------------------------------------
+// display CH (RGBA16F texture plus explicit AC words)
+// ------------------------------------------------------------------
+
+float4 displayCHTexel(uint packed_dc) {
+    const float3 c0 = unpackRGB9E5(packed_dc);
+    // RGB9E5 RGB is exactly representable in half. Round only the luminance
+    // explicitly: the image store can otherwise truncate on Vulkan.
+    const float y = unpackHalf(packHalf(dot(c0, kDisplayCHLuminance)));
+    return float4(c0, y);
+}
+
+PackedDisplayCHAC packDisplayCHAC(CH value) {
+    PackedDisplayCHAC packed = {};
+    float maximum = 0.0;
+    for (uint coefficient = 1u; coefficient <= 6u; ++coefficient) {
+        const float3 ac = abs(value.m_coefficients[coefficient]);
+        maximum = max(maximum, max(ac.x, max(ac.y, ac.z)));
+    }
+
+    const uint bits = asuint(maximum / 127.0);
+    const uint step = (bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u;
+    if (step == 0u) return packed;
+
+    packed.m_words[4] = step << 16u;
+    const float scale = asfloat(step << 16u);
+    for (uint coefficient = 0u; coefficient < 6u; ++coefficient) {
+        const float3 scaled = value.m_coefficients[coefficient + 1u] / scale;
+        const float3 base = floor(scaled);
+        const float3 fraction = scaled - base;
+        for (uint channel = 0u; channel < 3u; ++channel) {
+            int code = int(base[channel]);
+            if (fraction[channel] > 0.5 || (fraction[channel] == 0.5 && (code & 1) != 0)) ++code;
+
+            const uint component = coefficient * 3u + channel;
+            packed.m_words[component >> 2u] |=
+                (uint(clamp(code, -127, 127)) & 0xffu) << ((component & 3u) * 8u);
+        }
+    }
+    return packed;
+}
+
+float decodeDisplayCHAC(PackedDisplayCHAC packed, uint component, float step) {
+    const uint word = packed.m_words[component >> 2u];
+    const uint byte = (word >> ((component & 3u) * 8u)) & 0xffu;
+    return float(int(byte << 24u) >> 24) * step;
+}
+
+CH unpackDisplayCH(float3 c0, PackedDisplayCHAC packed) {
+    CH result;
+    result.m_coefficients[0] = c0;
+
+    const float step = asfloat(packed.m_words[4] & 0xffff0000u);
+    for (uint coefficient = 0u; coefficient < 6u; ++coefficient) {
+        const uint base = coefficient * 3u;
+        result.m_coefficients[coefficient + 1u] = float3(
+            decodeDisplayCHAC(packed, base, step),
+            decodeDisplayCHAC(packed, base + 1u, step),
+            decodeDisplayCHAC(packed, base + 2u, step));
+    }
+    result.m_coefficients[7] = float3(0.0);
+    result.m_coefficients[8] = float3(0.0);
+    return result;
 }
 
 float3 unpackSourceEmission(SourceMaterial material) {

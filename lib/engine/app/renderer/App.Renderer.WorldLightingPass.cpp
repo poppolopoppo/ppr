@@ -812,8 +812,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, cursor["g_resolved_cells"].setBinding(
                                rhi::Binding(resources.m_resolved, projectionRange(resources.m_resolved))));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, lighting::bindDisplayCH(cursor, field->m_dc, field->m_ac));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting,
             cursor["g_source_materials"].setBinding(
@@ -842,8 +841,7 @@ namespace pP {
             currentFineCHAvailable() ? std::error_code{} : std::make_error_code(std::errc::not_connected));
 
         auto *const field = publishedFineCH_();
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, lighting::bindDisplayCH(cursor, field->m_dc, field->m_ac));
         return {};
     }
 
@@ -1025,7 +1023,8 @@ namespace pP {
                                                        : attempt.m_inputs.m_visible_materials.get();
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_resolved_cells", resources.m_resolved));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_visuals", visuals));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_fine_ch", acceptedFineCH_()));
+        const auto *const field = acceptedFineCH_();
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, lighting::bindDisplayCH(cursor, field->m_dc, field->m_ac));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_medium", resources.m_hrc_medium));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_role", resources.m_cell_role));
 
@@ -1153,16 +1152,24 @@ namespace pP {
         return m_resources ? m_resources->m_cell_role.get() : nullptr;
     }
 
-    rhi::IBuffer *WorldLightingPass::fineCHForTest() const noexcept {
-        return acceptedFineCH_();
+    rhi::ITexture *WorldLightingPass::fineCHDcForTest() const noexcept {
+        const auto *const field = acceptedFineCH_();
+        return field ? field->m_dc.get() : nullptr;
     }
 
-    rhi::IBuffer *WorldLightingPass::acceptedFineCH_() const noexcept {
-        return m_resources ? m_resources->m_fine_ch[m_resources->m_fine_read].get() : nullptr;
+    rhi::IBuffer *WorldLightingPass::fineCHAcForTest() const noexcept {
+        const auto *const field = acceptedFineCH_();
+        return field ? field->m_ac.get() : nullptr;
     }
 
-    rhi::IBuffer *WorldLightingPass::candidateFineCH_() const noexcept {
-        return m_resources ? m_resources->m_fine_ch[m_resources->m_fine_read ^ 1u].get() : nullptr;
+    const WorldLightingPass::DisplayField *WorldLightingPass::acceptedFineCH_() const noexcept {
+        const auto *const field = m_resources ? &m_resources->m_fine_ch[m_resources->m_fine_read] : nullptr;
+        return field and field->m_dc and field->m_ac ? field : nullptr;
+    }
+
+    const WorldLightingPass::DisplayField *WorldLightingPass::candidateFineCH_() const noexcept {
+        const auto *const field = m_resources ? &m_resources->m_fine_ch[m_resources->m_fine_read ^ 1u] : nullptr;
+        return field and field->m_dc and field->m_ac ? field : nullptr;
     }
 
     std::optional<WorldLightingPass::HrcGpuTiming> WorldLightingPass::lastHrcGpuTiming() const noexcept {
@@ -1181,7 +1188,7 @@ namespace pP {
             resources.m_accepted_attempts};
     }
 
-    rhi::IBuffer *WorldLightingPass::publishedFineCH_() const noexcept {
+    const WorldLightingPass::DisplayField *WorldLightingPass::publishedFineCH_() const noexcept {
         return m_resources and m_resources->m_armed ? candidateFineCH_() : acceptedFineCH_();
     }
 

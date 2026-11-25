@@ -271,8 +271,25 @@ namespace pP {
                                    "HRC scalar publication"));
         }
 
-        if (not resources.m_fine_ch[1u] or not resources.m_hrc_feedback_ch[1u]) {
+        if (not resources.m_fine_ch[1u].m_ac or not resources.m_hrc_feedback_ch[1u]) {
+            rhi::FormatSupport support{};
+            constexpr u32 required = static_cast<u32>(rhi::FormatSupport::Texture) |
+                                     static_cast<u32>(rhi::FormatSupport::CopySource) |
+                                     static_cast<u32>(rhi::FormatSupport::ShaderLoad) |
+                                     static_cast<u32>(rhi::FormatSupport::ShaderSample) |
+                                     static_cast<u32>(rhi::FormatSupport::ShaderUavStore);
+            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, device.getFormatSupport(rhi::Format::RGBA16Float, &support));
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, (static_cast<u32>(support) & required) == required
+                                   ? std::error_code{}
+                                   : std::make_error_code(std::errc::function_not_supported));
+
             const std::vector<u8> zero_ch(kFineCHBytes, 0u);
+            const rhi::TextureDesc dc_desc = lighting::displayCHTextureDesc();
+            const rhi::SubresourceData dc_data{
+                .data = zero_ch.data(),
+                .rowPitch = kFineCHEdge * sizeof(lighting::DisplayCHTexel),
+                .slicePitch = lighting::kDisplayCHDcBytes};
             for (u32 field = 0u; field < 2u; ++field) {
                 if (not resources.m_hrc_feedback_ch[field]) {
                     PPR_RETURN_ERROR_ON_FAIL(
@@ -281,11 +298,17 @@ namespace pP {
                                            resources.m_hrc_feedback_ch[field], "HRC feedback CH bridge"));
                 }
 
-                if (not resources.m_fine_ch[field]) {
+                auto &display = resources.m_fine_ch[field];
+                if (not display.m_dc) {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        WorldLighting, device.createTexture(dc_desc, &dc_data, display.m_dc.writeRef()));
+                }
+
+                if (not display.m_ac) {
                     PPR_RETURN_ERROR_ON_FAIL(
                         WorldLighting, transportStorageBuffer(
-                                           device, kFineCHBytes, sizeof(lighting::PackedCH), zero_ch.data(),
-                                           resources.m_fine_ch[field], "HRC display CH bridge"));
+                                           device, lighting::kDisplayCHAcBytes, sizeof(lighting::PackedDisplayCHAC),
+                                           zero_ch.data(), display.m_ac, "HRC display CH AC bridge"));
                 }
             }
         }
@@ -662,11 +685,15 @@ namespace pP {
         encoder.setBufferState(resources.m_hrc_draw, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_octants, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_display_incident, rhi::ResourceState::ShaderResource);
-        encoder.setBufferState(bridge_field, rhi::ResourceState::UnorderedAccess);
+        encoder.setTextureState(bridge_field->m_dc, rhi::ResourceState::UnorderedAccess);
+        encoder.setBufferState(bridge_field->m_ac, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(feedback_field, rhi::ResourceState::UnorderedAccess);
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, bindHrcBuffer(bridge_root, "g_hrc_bridge_octants", resources.m_hrc_octants));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bindHrcBuffer(bridge_root, "g_hrc_ch_out", bridge_field));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting,
+            rhi::ShaderCursor{bridge_root}["g_hrc_display_dc_out"].setBinding(rhi::Binding(bridge_field->m_dc)));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bindHrcBuffer(bridge_root, "g_hrc_display_ac_out", bridge_field->m_ac));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bindHrcBuffer(bridge_root, "g_hrc_feedback_ch_out", feedback_field));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bindHrcBuffer(bridge_root, "g_hrc_exposed", resources.m_hrc_exposed));
         PPR_RETURN_ERROR_ON_FAIL(
@@ -697,7 +724,8 @@ namespace pP {
         // The transition below orders the bridge writes against the readers that
         // consume the published CH field; a separate global barrier would repeat
         // the same dependency at a wider scope.
-        encoder.setBufferState(bridge_field, rhi::ResourceState::ShaderResource);
+        encoder.setTextureState(bridge_field->m_dc, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(bridge_field->m_ac, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(feedback_field, rhi::ResourceState::ShaderResource);
         if (attempt.m_hrc_timing) {
             encoder.writeTimestamp(attempt.m_hrc_timing, 2u * kHrcTimingBridge + 1u);

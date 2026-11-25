@@ -295,7 +295,8 @@ StructuredBuffer<uint> g_best_row;
 // Per-cell role publication: 0 empty, 1 terrain, 2 particle. Read only when
 // kGridFrameHasCellRoles is set; otherwise the legacy winner grid is used.
 StructuredBuffer<uint> g_cell_role;
-StructuredBuffer<PackedCH> g_fine_ch;
+Texture2D<float4> g_fine_ch_dc;
+StructuredBuffer<PackedDisplayCHAC> g_fine_ch_ac;
 #include "world_lighting_ch.slang"
 #include "thermal_emission.slang"
 #include "world_lighting_material.slang"
@@ -835,7 +836,7 @@ float fineTapWeight(int2 probe, bool receiver_is_sink) {
     return 1.0;
 }
 
-// Decode all nine coefficients at each bilinear tap, then interpolate them at
+// Decode the seven stored coefficients at each bilinear tap, then interpolate at
 // the continuous shading location before any directional evaluation. If no tap
 // is rejected the accumulation is returned bit-identically; rejected taps are
 // renormalized by the surviving weight. If every tap is rejected, the
@@ -865,8 +866,8 @@ CH sampleFineCH(float2 world_cell_position, bool receiver_is_sink) {
             continue;
         }
         weight_sum += weight;
-        CH decoded = unpackCH(g_fine_ch[index.y * int(kFineCHEdge) + index.x]);
-        for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
+        CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
+        for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
             result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
         }
     }
@@ -874,10 +875,10 @@ CH sampleFineCH(float2 world_cell_position, bool receiver_is_sink) {
     if (!rejected) return result;
     if (weight_sum <= 0.0) {
         const int2 containing = clamp(int2(floor(world_cell_position * 0.5)), int2(0), last);
-        return unpackCH(g_fine_ch[containing.y * int(kFineCHEdge) + containing.x]);
+        return loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, containing);
     }
 
-    for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
+    for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
         result.m_coefficients[coefficient] /= weight_sum;
     }
     return result;
@@ -1867,7 +1868,7 @@ float4 shadeParticleReactive(ParticleDirectVertexOutput input,
     // to index, so the contribution is explicitly zero.
     float3 lighting = float3(0.0);
     if (g_grid_frame.m_has_resolved_cells != 0u) {
-        lighting = angularMean(input.fine_position);
+        lighting = angularMean(g_fine_ch_dc, input.fine_position);
     }
 
     // The element's own albedo and alpha, sampled in the particle-attached seeded

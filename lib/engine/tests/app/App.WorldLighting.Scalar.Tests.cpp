@@ -130,6 +130,28 @@ namespace pP::tests::detail::WorldLightingCascade {
         return words;
     }
 
+    struct DisplayDcReadback {
+        rhi::ComPtr<slang::IBlob> m_pixels{};
+        rhi::SubresourceLayout m_layout{};
+
+        [[nodiscard]] lighting::DisplayCHTexel texel(const u32 x, const u32 y) const {
+            const auto *const bytes = static_cast<const std::byte *>(m_pixels->getBufferPointer());
+            lighting::DisplayCHTexel dc{};
+            std::memcpy(&dc, bytes + y * m_layout.rowPitch + x * sizeof(dc), sizeof(dc));
+            return dc;
+        }
+    };
+
+    [[nodiscard]] DisplayDcReadback readDisplayDc(Fixture &fixture, const WorldLightingPass &pass) {
+        rhi::ITexture *const texture = pass.fineCHDcForTest();
+        PPR_TEST_ASSERT(texture != nullptr);
+
+        DisplayDcReadback result{};
+        PPR_TEST_ASSERT(not make_error_code(
+            fixture.device().readTexture(texture, 0u, 0u, result.m_pixels.writeRef(), &result.m_layout)));
+        return result;
+    }
+
     // ------------------------------------------------------------------
     // categorical map and palette fixtures
     // ------------------------------------------------------------------
@@ -692,9 +714,8 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(a.m_field != nullptr);
         PPR_TEST_ASSERT(a.m_accepted_attempt == 1u);
         PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
-        PPR_TEST_ASSERT(pass.fineCHForTest() != nullptr);
-        const auto bridge_record = readWords(fixture, pass.fineCHForTest(), u64(256u * 512u + 256u) * 32u, 32u);
-        PPR_TEST_ASSERT(bridge_record[0] != 0u);
+        const auto bridge_record = readDisplayDc(fixture, pass).texel(256u, 256u);
+        PPR_TEST_ASSERT(bridge_record.m_channels[3] != 0u);
         PPR_TEST_ASSERT(pass.sourceCellsForTest() != nullptr);
 
         const auto sample_a = readScalar(a.m_field, 512u, 512u);
@@ -945,9 +966,8 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
         runFrame(fixture, pass, inputs.inputs(), 0u, 0, 1u);
 
-        const u64 fine_offset = (256u * lighting::kFineCHEdge + 257u) * sizeof(lighting::PackedCH);
-        const auto prior = readWords(fixture, pass.fineCHForTest(), fine_offset, sizeof(lighting::PackedCH));
-        PPR_TEST_ASSERT(prior[0u] != 0u);
+        const auto prior = readDisplayDc(fixture, pass).texel(257u, 256u);
+        PPR_TEST_ASSERT(prior.m_channels[3] != 0u);
 
         const u64 source_offset = cellIndex(516u, 513u) * sizeof(u32);
         const auto cold = readWords(fixture, pass.sourceCellsForTest(), source_offset, sizeof(u32));
@@ -977,11 +997,8 @@ namespace pP::tests::detail::WorldLightingCascade {
     // C0 = mean / (1 / sqrt(2 pi)), so the DC radiance is the stored coefficient
     // times 1 / sqrt(2 pi), the same factor hrcPriorDC applies.
     [[nodiscard]] float3 fineCHDC(Fixture &fixture, WorldLightingPass &pass, const u32 probe_x, const u32 probe_y) {
-        const u64 offset = (static_cast<u64>(probe_y) * lighting::kFineCHEdge + probe_x) * sizeof(lighting::PackedCH);
-        const auto words = readWords(fixture, pass.fineCHForTest(), offset, sizeof(lighting::PackedCH));
-        lighting::PackedCH packed{};
-        std::memcpy(&packed, words.data(), sizeof(packed));
-        return lighting::unpackCH(packed).m_coefficients[0] * 0.39894228f;
+        const auto dc = readDisplayDc(fixture, pass).texel(probe_x, probe_y);
+        return lighting::unpackDisplayCH(dc, {}).m_coefficients[0] * 0.39894228f;
     }
 
     [[nodiscard]] u32 mediumScatter(Fixture &fixture, WorldLightingPass &pass, const u32 cell_x, const u32 cell_y) {
@@ -1321,16 +1338,19 @@ namespace pP::tests::detail::WorldLightingCascade {
         constexpr u32 kProbeCount = 20u;
         constexpr u32 kFineEdge = lighting::kFineCHEdge;
         const auto cavity_peak = [&] {
+            const auto dc_readback = readDisplayDc(fixture, pass);
+            constexpr u64 stride = sizeof(lighting::PackedDisplayCHAC);
             const auto words = readWords(
-                fixture, pass.fineCHForTest(), static_cast<u64>(kFirstProbe) * kFineEdge * sizeof(lighting::PackedCH),
-                kProbeCount * kFineEdge * sizeof(lighting::PackedCH));
+                fixture, pass.fineCHAcForTest(), static_cast<u64>(kFirstProbe) * kFineEdge * stride,
+                kProbeCount * kFineEdge * stride);
+
             float peak = 0.0f;
             for (u32 y = 0u; y < kProbeCount; ++y) {
                 for (u32 x = kFirstProbe; x < kFirstProbe + kProbeCount; ++x) {
-                    const u32 word = (y * kFineEdge + x) * (sizeof(lighting::PackedCH) / sizeof(u32));
-                    lighting::PackedCH packed{};
+                    const u32 word = (y * kFineEdge + x) * (stride / sizeof(u32));
+                    lighting::PackedDisplayCHAC packed{};
                     std::memcpy(&packed, words.data() + word, sizeof(packed));
-                    const auto field = lighting::unpackCH(packed);
+                    const auto field = lighting::unpackDisplayCH(dc_readback.texel(x, kFirstProbe + y), packed);
                     for (const auto &coefficient: field.m_coefficients) {
                         PPR_TEST_ASSERT(
                             std::isfinite(coefficient.x) and

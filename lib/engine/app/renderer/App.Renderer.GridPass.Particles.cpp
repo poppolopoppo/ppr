@@ -1748,7 +1748,7 @@ namespace pP {
         rhi::ShaderCursor cursor{root};
         // The full surface set the descriptions need: g_terrain_visuals,
         // g_source_materials, g_textures/g_sampler, g_brdf_lut/g_brdf_sampler,
-        // g_resolved_cells/g_fine_ch and g_backdrop. A missing binding fails
+        // g_resolved_cells, the display CH and g_backdrop. A missing binding fails
         // here rather than shading from a default. Binding first also derives
         // the frame availability word from the actual terrain-ownership binding
         // outcome for this submission.

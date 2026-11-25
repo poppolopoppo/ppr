@@ -44,9 +44,10 @@ the 4/8/32-byte structured records, the four-sample target dump entries and the
 history/status probes. No runtime pass loads it.
 
 `world_lighting_codec.slang` is the shared explicit-word mirror of the C++
-world-lighting records (`PackedInterval`, `PackedCH`, `SourceMaterial`, resolved
-cell). It decodes FP16, RGB9E5 and signed int8 AC bytes with integer word
-extraction only; no native half3/int8 struct layout is part of the ABI.
+world-lighting records (`PackedInterval`, `PackedCH`, `PackedDisplayCHAC`,
+`SourceMaterial`, resolved cell). It decodes FP16, RGB9E5, BF16 and signed
+int8 AC bytes with explicit word extraction; no native half3/int8 struct
+layout is part of the ABI.
 `thermal_emission.slang` owns the one `StructuredBuffer<float4>` thermal table
 binding and `thermalRGB(float kelvin)` (log-spaced row interpolation, zero below
 256 K, no per-temperature normalization). Both are include-only fragments.
@@ -58,8 +59,9 @@ integration at the first two levels, the interval pyramid up/down sweeps, sky
 closure, draw-sector integration and reduction, scalar filtering and the
 fine-CH bridge. The medium is a 16-byte record per native cell (RGB9E5 depth,
 intrinsic source and scatter, plus flags); the bridge projects unfiltered draw
-sectors onto the 512-square feedback field. A separate display field replaces
-dense cells' sectors with incident light from their exposed face. A GPU jump
+sectors onto the 512-square feedback field. The separate RGBA16F DC and
+signed AC display outputs replace dense cells' sectors with incident light
+from their exposed face, then publish together. A GPU jump
 flood caches nearest open offsets only when the resolved sink mask changes.
 `world_lighting_hrc_interval.slang`
 defines the tagged interval math; `world_lighting_sky.slang` integrates the

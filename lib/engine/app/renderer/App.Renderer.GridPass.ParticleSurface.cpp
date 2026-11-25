@@ -1300,7 +1300,7 @@ namespace pP {
         // The categorical response uses the committed CH when available, just
         // like terrain. Entries without a CH input need no descriptor.
         bool fine_ch_bound = false;
-        if (cursor["g_fine_ch"].isValid()) {
+        if (cursor["g_fine_ch_dc"].isValid()) {
             if (m_world.m_lighting and
                 m_world.m_lighting->hasPublishedCells() and
                 m_world.m_world_edge == WorldLightingPass::kWorldEdge and
@@ -1309,8 +1309,9 @@ namespace pP {
                 fine_ch_bound = true;
             } else {
                 PPR_RETURN_ERROR_ON_FAIL(
-                    GridPass,
-                    bind_buffer("g_fine_ch", m_test_fine_ch ? m_test_fine_ch.get() : m_lighting_fallback.get()));
+                    GridPass, lighting::bindDisplayCH(
+                                  cursor, m_test_fine_ch ? m_test_fine_ch_dc.get() : m_lighting_fallback_dc.get(),
+                                  m_test_fine_ch ? m_test_fine_ch.get() : m_lighting_fallback_ac.get()));
                 fine_ch_bound = m_test_fine_ch != nullptr;
             }
         }

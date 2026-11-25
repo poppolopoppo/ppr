@@ -16,6 +16,8 @@ import engine.math;
 import engine.rhi;
 import engine.shader;
 
+#include "../DisplayCH.TestSupport.h"
+
 namespace pP::tests::detail::WorldLightingMaterial {
     // ------------------------------------------------------------------
     // fixture values
@@ -484,7 +486,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
     [[nodiscard]] std::vector<float4> runProbe(
         Fixture &fixture, const char *const entry, const std::span<const ProbeCase> cases,
-        rhi::ITextureView *const brdf_view = nullptr, rhi::IBuffer *const fine_ch_override = nullptr,
+        rhi::ITextureView *const brdf_view = nullptr, const DisplayCHTest::Field *const fine_ch_override = nullptr,
         std::vector<float4> *const detail_out = nullptr, const FineTapProbeInputs *const fine_taps = nullptr) {
         auto &device = fixture.device();
         rhi::ITextureView *table_view = brdf_view;
@@ -513,8 +515,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         // The module declares the fine-CH buffer and BRDF table for every entry.
         // Bind zero-value defaults when the caller does not supply a real table.
-        const std::array<u32, 8u> zero_words{};
-        auto fine_default = makeBuffer(device, sizeof(zero_words), sizeof(u32), zero_words.data());
         rhi::ComPtr<rhi::ITexture> default_texture{};
         rhi::ComPtr<rhi::ITextureView> default_view{};
         if (brdf_view == nullptr) {
@@ -558,9 +558,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(not make_error_code(cursor["g_probe_ch"].setBinding(rhi::Binding(ch_buffer))));
         PPR_TEST_ASSERT(not make_error_code(cursor["g_probe_output"].setBinding(rhi::Binding(output))));
         PPR_TEST_ASSERT(not make_error_code(cursor["g_probe_detail"].setBinding(rhi::Binding(detail))));
-        PPR_TEST_ASSERT(not make_error_code(
-            cursor["g_fine_ch"].setBinding(
-                rhi::Binding(fine_ch_override != nullptr ? fine_ch_override : fine_default.get()))));
+        if (cursor["g_fine_ch_dc"].isValid()) {
+            const std::array<lighting::PackedCH, 1u> dark{};
+            const auto fine_default = fine_ch_override ? DisplayCHTest::Field{}
+                                                       : DisplayCHTest::upload(device, dark, 1u);
+            const auto &fine = fine_ch_override ? *fine_ch_override : fine_default;
+            PPR_TEST_ASSERT(not lighting::bindDisplayCH(cursor, fine.m_dc, fine.m_ac));
+        }
         PPR_TEST_ASSERT(not make_error_code(cursor["g_probe_brdf"].setBinding(rhi::Binding(table_view))));
         rhi::SamplerDesc sampling{};
         sampling.minFilter = rhi::TextureFilteringMode::Linear;
@@ -660,9 +664,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         for (auto &record: zero_ch) {
             record = *uniform;
         }
-        auto fine_buffer = makeBuffer(
-            device, zero_ch.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), zero_ch.data());
-        PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(std::move(resolved_buffer), std::move(fine_buffer)));
+        PPR_TEST_ASSERT(not DisplayCHTest::set(grid, device, std::move(resolved_buffer), zero_ch));
 
         CameraModel model{};
         model.m_camera_mode = ECameraProjection::orthographic;
@@ -1533,9 +1535,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(packed.has_value());
             for (auto &record: records)
                 record = *packed;
-            return makeBuffer(
-                fixture.device(), records.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH),
-                records.data());
+            return DisplayCHTest::upload(fixture.device(), records);
         };
 
         CameraModel model{};
@@ -1562,8 +1562,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto viewport = rhi::Viewport::fromSize(4.0f, 4.0f);
         const auto scissor = rhi::ScissorRect::fromSize(4u, 4u);
 
-        const auto capture = [&](rhi::ComPtr<rhi::IBuffer> fine_ch) {
-            PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(resolved_buffer, std::move(fine_ch)));
+        const auto capture = [&](DisplayCHTest::Field fine_ch) {
+            PPR_TEST_ASSERT(
+                not grid.setLightingBuffersForTest(resolved_buffer, std::move(fine_ch.m_dc), std::move(fine_ch.m_ac)));
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, false));
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
@@ -1652,9 +1653,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(packed.has_value());
             for (auto &record: records)
                 record = *packed;
-            return makeBuffer(
-                fixture.device(), records.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH),
-                records.data());
+            return DisplayCHTest::upload(fixture.device(), records);
         };
 
         rhi::TextureDesc target_description{};
@@ -1674,7 +1673,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto scissor = rhi::ScissorRect::fromSize(1u, 1u);
 
         const auto render_pixel = [&](const CameraSnapshot &snapshot, const lighting::CH &ch) {
-            PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(resolved_buffer, make_ch(ch)));
+            auto field = make_ch(ch);
+            PPR_TEST_ASSERT(
+                not grid.setLightingBuffersForTest(resolved_buffer, std::move(field.m_dc), std::move(field.m_ac)));
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, false));
             const auto draw = [&](const DrawContext &context) -> std::error_code { return grid.render(context); };
             DrawSubmission submission{"categorical view", DrawCallback{draw}};
@@ -1937,9 +1938,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto packed = lighting::packCH(directionalCH(float3{1.0f, 1.0f, 1.0f}, float3{0.0f, 0.0f, 0.0f}));
         PPR_TEST_ASSERT(packed.has_value());
         Array<lighting::PackedCH> records(lighting::kFineCHRecordCount, *packed);
-        auto fine_ch = makeBuffer(
-            fixture.device(), records.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), records.data());
-        PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(std::move(resolved_buffer), std::move(fine_ch)));
+        PPR_TEST_ASSERT(not DisplayCHTest::set(grid, fixture.device(), std::move(resolved_buffer), records));
 
         constexpr u32 edge = 16u;
         CameraModel model{};
@@ -2085,10 +2084,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto packed = lighting::packCH(uniformCH(float3{1.0f, 1.0f, 1.0f}));
         PPR_TEST_ASSERT(packed.has_value());
         Array<lighting::PackedCH> records(lighting::kFineCHRecordCount, *packed);
-        PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(
-            makeBuffer(device, resolved.size() * sizeof(u32), sizeof(u32), resolved.data()),
-            makeBuffer(
-                device, records.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), records.data())));
+        PPR_TEST_ASSERT(not DisplayCHTest::set(
+            grid, device, makeBuffer(device, resolved.size() * sizeof(u32), sizeof(u32), resolved.data()), records));
 
         constexpr u32 pixels = 128u;
         constexpr u32 width = 3u * pixels;
@@ -2230,9 +2227,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto packed = lighting::packCH(directionalCH(float3{1.0f, 1.0f, 1.0f}, float3{0.0f, 0.0f, 0.0f}));
         PPR_TEST_ASSERT(packed.has_value());
         Array<lighting::PackedCH> records(lighting::kFineCHRecordCount, *packed);
-        auto fine_ch = makeBuffer(
-            device, records.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), records.data());
-        PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(std::move(resolved_buffer), std::move(fine_ch)));
+        PPR_TEST_ASSERT(not DisplayCHTest::set(grid, device, std::move(resolved_buffer), records));
 
         constexpr u32 edge = 16u;
         CameraModel model{};
@@ -2631,9 +2626,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 record = *packed;
             }
 
-            return makeBuffer(
-                fixture.device(), records.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH),
-                records.data());
+            return DisplayCHTest::upload(fixture.device(), records);
         };
 
         // Eight metres across at 64 pixels. The orthographic origin is the
@@ -2676,7 +2669,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const auto capture = [&](const CameraSnapshot &camera_snapshot, const lighting::CH &ch,
                                  rhi::ITexture *const native_target = nullptr, const bool terrain_draw_enabled = true) {
-            PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(resolved_buffer, make_ch(ch)));
+            auto field = make_ch(ch);
+            PPR_TEST_ASSERT(
+                not grid.setLightingBuffersForTest(resolved_buffer, std::move(field.m_dc), std::move(field.m_ac)));
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera_snapshot, native_target != nullptr));
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
                 PPR_RETURN_ERROR_ON_FAIL(
@@ -3009,10 +3004,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         auto &device = fixture.device();
         auto palette = makeBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
         auto resolved = makeBuffer(device, cells.size() * sizeof(u32), sizeof(u32), cells.data());
-        auto fine = makeBuffer(
-            device, probes.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), probes.data());
+        const auto fine = DisplayCHTest::upload(device, probes);
         const FineTapProbeInputs inputs{palette.get(), resolved.get(), 1.0f / 3.0f};
-        const auto samples = runProbe(fixture, "probeFineTapBoundary", cases, nullptr, fine.get(), nullptr, &inputs);
+        const auto samples = runProbe(fixture, "probeFineTapBoundary", cases, nullptr, &fine, nullptr, &inputs);
 
         for (u32 index = 0u; index < samples.size(); ++index) {
             const auto &boundary = boundaries[index];
@@ -3025,7 +3019,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // at 1 m below. Ignoring cell size would classify both as sinks.
         const FineTapProbeInputs metre_inputs{palette.get(), resolved.get(), 1.0f};
         const auto metre = runProbe(
-            fixture, "probeFineTapBoundary", std::span{cases}.last<1u>(), nullptr, fine.get(), nullptr, &metre_inputs);
+            fixture, "probeFineTapBoundary", std::span{cases}.last<1u>(), nullptr, &fine, nullptr, &metre_inputs);
         PPR_TEST_ASSERT(metre[0u].w == 1.0f);
         PPR_TEST_ASSERT(std::abs(metre[0u].x - 2.0f) <= 0.01f);
     };
@@ -3179,12 +3173,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
 
         auto &device = fixture.device();
-        auto fine = makeBuffer(
-            device, records.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), records.data());
+        const auto fine = DisplayCHTest::upload(device, records);
         std::array<ProbeCase, 2u> cases{};
         cases[0].m_lookup = float4{1.0f, 1.0f, 0.0f, 0.0f};
         cases[1].m_lookup = float4{100.5f, 200.5f, 0.0f, 0.0f};
-        const auto result = runProbe(fixture, "probeAngularMean", cases, nullptr, fine.get());
+        const auto result = runProbe(fixture, "probeAngularMean", cases, nullptr, &fine);
         _.log(
             std::format(
                 "WORLD_LIGHTING_MATERIAL gas_mean actual=({:.6f},{:.6f},{:.6f})", float(result[0].x),
@@ -3316,7 +3309,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
     struct InspectionResources {
         rhi::ComPtr<rhi::IBuffer> m_resolved{};
         rhi::ComPtr<rhi::IBuffer> m_visuals{};
-        rhi::ComPtr<rhi::IBuffer> m_fine_ch{};
+        DisplayCHTest::Field m_fine_ch{};
         rhi::ComPtr<rhi::IBuffer> m_medium{};
         rhi::ComPtr<rhi::IBuffer> m_role{};
     };
@@ -3392,7 +3385,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             };
             bind("g_resolved_cells", resources.m_resolved);
             bind("g_visuals", resources.m_visuals);
-            bind("g_fine_ch", resources.m_fine_ch);
+            PPR_TEST_ASSERT(not lighting::bindDisplayCH(cursor, resources.m_fine_ch.m_dc, resources.m_fine_ch.m_ac));
             bind("g_hrc_medium", resources.m_medium);
             bind("g_cell_role", resources.m_role);
 
@@ -3544,16 +3537,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
         std::vector<lighting::PackedCH> fine(static_cast<std::size_t>(fine_edge) * fine_edge, *uniform);
 
         auto ac = uniformCH(float3{0.25f, 0.5f, 1.0f});
-        ac.m_coefficients[8u] = float3{1.0f, 0.0f, 0.0f};
+        ac.m_coefficients[6u] = float3{1.0f, 0.0f, 0.0f};
         fine[4u * fine_edge + 4u] = *lighting::packCH(ac);
-        ac.m_coefficients[8u] = float3{0.0f, 0.0f, 0.0f};
+        ac.m_coefficients[6u] = float3{0.0f, 0.0f, 0.0f};
         ac.m_coefficients[1u] = float3{1.0f, 0.0f, 0.0f};
         fine[4u * fine_edge + 5u] = *lighting::packCH(ac);
 
         inputs.m_resolved = makeBuffer(device, resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
         inputs.m_visuals = makeBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
-        inputs.m_fine_ch = makeBuffer(
-            device, fine.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), fine.data());
+        inputs.m_fine_ch = DisplayCHTest::upload(device, fine);
         inputs.m_medium = makeBuffer(
             device, medium.size() * sizeof(InspectionMedium), sizeof(InspectionMedium), medium.data());
         inputs.m_role = makeBuffer(device, role.size() * sizeof(u32), sizeof(u32), role.data());
@@ -3593,7 +3585,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         InspectionRenderer::assertCategorical(_, InspectionRenderer::texel(ownership, 3u, 63u), black);
 
         // More than six pixels per probe: a first-order tick must be visible.
-        // The fourth-order-only probe has the same heat but no tick anywhere.
+        // The third-order-only probe has the same heat but no tick anywhere.
         const auto ac_camera = inspectionMetricCamera(1.0f, float2{8.0f, 8.0f}, float2{6.0f, 2.0f});
         const auto ac_pixels = renderer.draw(inputs, ac_camera, ELightingDiagnostic::ch_ac, int2{96, 32}, 1.0f);
         const auto heat = InspectionRenderer::texel(ac_pixels, 10u, 15u);
@@ -3679,7 +3671,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         assert_record(*inputs.m_resolved, cell(8u, 8u), resolved[cell(8u, 8u)]);
         assert_record(*inputs.m_medium, cell(8u, 8u), medium[cell(8u, 8u)]);
         assert_record(*inputs.m_role, cell(8u, 8u), role[cell(8u, 8u)]);
-        assert_record(*inputs.m_fine_ch, 4u * fine_edge + 4u, fine[4u * fine_edge + 4u]);
+        const auto expected = lighting::packDisplayCH(lighting::unpackCH(fine[4u * fine_edge + 4u]));
+        PPR_TEST_ASSERT(expected.has_value());
+        assert_record(*inputs.m_fine_ch.m_ac, 4u * fine_edge + 4u, expected->m_ac);
     };
 
     PPR_UNIT_TEST (inspection_occupancy_places_boundaries_on_native_cells) {
@@ -3706,12 +3700,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
         visuals[2u].m_surface_flags = kGridSurfaceOpticalBlend;
 
         // The shared shader declares these inputs for the sibling views.
-        const lighting::PackedCH fine{};
+        const std::array<lighting::PackedCH, 1u> fine{};
         const InspectionMedium medium{};
         const u32 role = 0u;
         inputs.m_resolved = makeBuffer(device, resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
         inputs.m_visuals = makeBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
-        inputs.m_fine_ch = makeBuffer(device, sizeof(fine), sizeof(fine), &fine);
+        inputs.m_fine_ch = DisplayCHTest::upload(device, fine, 1u);
         inputs.m_medium = makeBuffer(device, sizeof(medium), sizeof(medium), &medium);
         inputs.m_role = makeBuffer(device, sizeof(role), sizeof(role), &role);
 
@@ -3753,7 +3747,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         InspectionResources inputs{};
         inputs.m_resolved = makeBuffer(device, sizeof(empty), sizeof(empty), &empty);
         inputs.m_visuals = makeBuffer(device, sizeof(visual), sizeof(visual), &visual);
-        inputs.m_fine_ch = makeBuffer(device, fine.size_bytes(), sizeof(lighting::PackedCH), fine.data());
+        inputs.m_fine_ch = DisplayCHTest::upload(device, fine);
         inputs.m_medium = makeBuffer(device, medium.size_bytes(), sizeof(InspectionMedium), medium.data());
         inputs.m_role = makeBuffer(device, sizeof(empty), sizeof(empty), &empty);
         return inputs;
@@ -5978,9 +5972,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         auto resolved_buffer = makeBuffer(
             fixture.device(), resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
         Array<lighting::PackedCH> fine_ch(lighting::kFineCHRecordCount, lighting::PackedCH{});
-        auto fine_ch_buffer = makeBuffer(
-            fixture.device(), fine_ch.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), fine_ch.data());
-        PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(std::move(resolved_buffer), std::move(fine_ch_buffer)));
+        PPR_TEST_ASSERT(not DisplayCHTest::set(grid, fixture.device(), std::move(resolved_buffer), fine_ch));
         const Array<u32> winners(resolved.size(), 0xffffffffu);
         auto owners = makeBuffer(fixture.device(), winners.size() * sizeof(u32), sizeof(u32), winners.data());
         PPR_TEST_ASSERT(not grid.setParticleOwnershipForTest(std::move(owners)));
@@ -9236,9 +9228,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             const Array<u32> empty_cells(static_cast<std::size_t>(WorldLightingPass::kCellCount), 0u);
             const Array<lighting::PackedCH> fine_ch(lighting::kFineCHRecordCount, *ch);
             auto resolved = makeBuffer(device, empty_cells.size() * sizeof(u32), sizeof(u32), empty_cells.data());
-            auto coefficients = makeBuffer(
-                device, fine_ch.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), fine_ch.data());
-            PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(std::move(resolved), std::move(coefficients)));
+            PPR_TEST_ASSERT(not DisplayCHTest::set(grid, device, std::move(resolved), fine_ch));
         }
 
         CameraModel model{};

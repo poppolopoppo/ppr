@@ -194,7 +194,7 @@ void probeBrdf(uint3 thread : SV_DispatchThreadID) {
 void probeAngularMean(uint3 thread : SV_DispatchThreadID) {
     if (thread.x >= g_material_probe.m_count) return;
     float4 position = probeField(thread.x, 7u);
-    g_probe_output[thread.x] = float4(angularMean(position.xy), 0.0);
+    g_probe_output[thread.x] = float4(angularMean(g_fine_ch_dc, position.xy), 0.0);
 }
 
 [shader("compute")]

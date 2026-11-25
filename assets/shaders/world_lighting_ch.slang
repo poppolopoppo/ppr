@@ -13,11 +13,8 @@
 // applies the Lanczos window sinc(m*pi/5) exactly once. Loading, interpolating
 // and blending decoded coefficients never re-apply the window.
 //
-// This include declares no resource of its own. The including module must
-// declare its fine-CH binding named `g_fine_ch` before including this file:
-// `StructuredBuffer<PackedCH>` for a scene/visible reader or
-// `RWStructuredBuffer<PackedCH>` for the in-place writer. Only the field
-// sampling helper below reads it.
+// This include declares no resource of its own. Readers pass their display
+// publication explicitly; fitting and feedback do not depend on its layout.
 #ifndef PPR_WORLD_LIGHTING_CH_SLANG
 #define PPR_WORLD_LIGHTING_CH_SLANG
 
@@ -164,7 +161,7 @@ bool chFinish(CHAccumulator accumulator, out CH result) {
 // position/2-0.5. Decoded DC is interpolated in FP32 with ordinary bilinear
 // weights and clamped edge indices (the weights still sum to one), then scaled
 // by Y0. No additional pi, cosine, normal, roughness or Fresnel factor applies.
-float3 angularMean(float2 world_cell_position) {
+float3 angularMean(Texture2D<float4> dc, float2 world_cell_position) {
     float2 fine = world_cell_position * 0.5 - 0.5;
     int2 base = int2(floor(fine));
     float2 fraction = fine - float2(base);
@@ -178,11 +175,14 @@ float3 angularMean(float2 world_cell_position) {
         if (weight <= 0.0) continue;
 
         int2 index = clamp(base + offset, int2(0), last);
-        PackedCH record = g_fine_ch[index.y * int(kFineCHEdge) + index.x];
-        result += unpackRGB9E5(record.m_dc) * weight;
+        result += dc.Load(int3(index, 0)).rgb * weight;
     }
 
     return result * kChY0;
+}
+
+CH loadDisplayCH(Texture2D<float4> dc, StructuredBuffer<PackedDisplayCHAC> ac, int2 index) {
+    return unpackDisplayCH(dc.Load(int3(index, 0)).rgb, ac[index.y * int(kFineCHEdge) + index.x]);
 }
 
 #endif

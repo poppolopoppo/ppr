@@ -6,7 +6,7 @@
 // background frame and lighting bindings
 // ------------------------------------------------------------------
 // The CH helper expects the fine-field binding to exist before it is included.
-StructuredBuffer<PackedCH> g_fine_ch;
+Texture2D<float4> g_fine_ch_dc;
 #include "world_lighting_ch.slang"
 
 // Same 352-byte per-slot frame mirror as GridPass::GridFrame. Row vectors,
@@ -131,7 +131,7 @@ float3 backgroundLayerRadiance(float3 linear_rgb, float2 world, float2 camera, f
     // returning black: above the world that edge is open sky, so the background
     // layer standing in for the sky is lit by the sky integral the cascades
     // already solved rather than by nothing.
-    return linear_rgb * angularMean(clamp(shifted_cells, float2(0.0), float2(1023.0)));
+    return linear_rgb * angularMean(g_fine_ch_dc, clamp(shifted_cells, float2(0.0), float2(1023.0)));
 }
 
 float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample,

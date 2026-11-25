@@ -33,6 +33,23 @@ export namespace pP::lighting {
 
     static_assert(sizeof(PackedCH) == 32u and alignof(PackedCH) == 4u);
 
+    // Display only. The texel is RGBA16F; the independent storage-buffer
+    // record ends with a BF16 step in the high half of word 4.
+    struct DisplayCHTexel {
+        std::array<u16, 4u> m_channels{};
+    };
+
+    struct PackedDisplayCHAC {
+        std::array<u32, 5u> m_words{};
+    };
+
+    static_assert(std::endian::native == std::endian::little);
+    static_assert(sizeof(DisplayCHTexel) == 8u and PPR_OFFSETOF(DisplayCHTexel, m_channels) == 0u);
+    static_assert(sizeof(PackedDisplayCHAC) == 20u and alignof(PackedDisplayCHAC) == 4u);
+    static_assert(PPR_OFFSETOF(PackedDisplayCHAC, m_words) == 0u);
+    static_assert(std::is_standard_layout_v<DisplayCHTexel> and std::is_trivially_copyable_v<DisplayCHTexel>);
+    static_assert(std::is_standard_layout_v<PackedDisplayCHAC> and std::is_trivially_copyable_v<PackedDisplayCHAC>);
+
     struct SourceMaterial {
         u32 m_emission{};
         u32 m_diffuse{};
@@ -56,12 +73,19 @@ export namespace pP::lighting {
     inline constexpr u32 kLightingEdge{1024u};
     inline constexpr u32 kSourceCellBytes{kLightingEdge * kLightingEdge * sizeof(u32)};
 
-    // Each fine-CH field is 512 square with 32-byte records.
+    // Feedback keeps the 32-byte record. Display stores its DC texture and
+    // AC buffer independently at the same probe resolution.
     inline constexpr u32 kFineCHEdge{512u};
     inline constexpr u32 kFineCHRecordCount{kFineCHEdge * kFineCHEdge};
     inline constexpr u64 kFineCHBytes{static_cast<u64>(kFineCHRecordCount) * sizeof(PackedCH)};
+    inline constexpr u64 kDisplayCHDcBytes{static_cast<u64>(kFineCHRecordCount) * sizeof(DisplayCHTexel)};
+    inline constexpr u64 kDisplayCHAcBytes{static_cast<u64>(kFineCHRecordCount) * sizeof(PackedDisplayCHAC)};
 
     static_assert(kSourceCellBytes == 4'194'304u and kFineCHBytes == 8'388'608u);
+    static_assert(kDisplayCHDcBytes == 2'097'152u and kDisplayCHAcBytes == 5'242'880u);
+
+    [[nodiscard]] rhi::TextureDesc displayCHTextureDesc(u32 edge = kFineCHEdge) noexcept;
+    [[nodiscard]] std::error_code bindDisplayCH(rhi::ShaderCursor &cursor, rhi::ITexture *dc, rhi::IBuffer *ac);
 
     // ------------------------------------------------------------------
     // optical-blend classification
@@ -113,9 +137,18 @@ export namespace pP::lighting {
     [[nodiscard]] Expected<PackedInterval> packInterval(const Interval &value);
     [[nodiscard]] Interval unpackInterval(PackedInterval value) noexcept;
 
-    // Fine CH: RGB9E5 C0, FP32 shared AC scale, six words of signed int8 AC.
+    // Feedback CH: RGB9E5 C0, FP32 shared AC scale, six words of signed int8 AC.
     [[nodiscard]] Expected<PackedCH> packCH(const CH &value);
     [[nodiscard]] CH unpackCH(const PackedCH &value) noexcept;
+
+    // Host codec result, not an interleaved GPU record. Order four is omitted.
+    struct DisplayCH {
+        PackedDisplayCHAC m_ac{};
+        DisplayCHTexel m_dc{};
+    };
+
+    [[nodiscard]] Expected<DisplayCH> packDisplayCH(const CH &value);
+    [[nodiscard]] CH unpackDisplayCH(DisplayCHTexel dc, const PackedDisplayCHAC &ac) noexcept;
 
     // Eight-byte source palette record. Emission is multiplied in binary64 and
     // range-checked before RGB9E5 encoding; pure metals have zero diffuse.

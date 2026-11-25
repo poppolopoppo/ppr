@@ -133,6 +133,15 @@ Measured and open gates are listed in the [Vulkan qualification record](2026-11-
 - [ ] Make the long-test watchdog fail fast on repeated stalls without completion
 - [ ] Re-run the full regular/GPU matrices after the test scheduling changes
 
+## CH display ABI and background reader trial
+
+See [Format C implementation trial](2026-11-26-ch-temporal-model-evaluation.md#format-c-implementation-trial-bilinear-retained).
+
+- [x] Implement the RGBA16F DC / 20-byte AC display pair and independent device-allocation ledger; keep the 32-byte feedback ABI and the four masked terrain taps.
+- [x] Accept Stage 1 on the matched SDR noise controls and paired GPU evidence. Linear RGB9E5-step equality and whole-frame no-growth remain unverified.
+- [ ] Qualify a background-only cubic against registered native incident light, the reference-subtracted knee, smooth-fixture and cadence gates.
+- [ ] Consider a terrain reader only if the Stage 2 comparison specifically attributes residual knees to terrain.
+
 ## Verification and handoff
 
 - [ ] Full routine matrix on the final tree

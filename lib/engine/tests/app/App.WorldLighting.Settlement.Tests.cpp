@@ -412,6 +412,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         return readLightingWords(fixture.device(), buffer);
     }
 
+    [[nodiscard]] std::vector<std::byte> readEditorTexture(rhi::IDevice &device, rhi::ITexture &texture);
+
     void run_accepted_scene(UnitTest::IRun &_, Fixture &fixture) {
 
         GridPass grid{};
@@ -597,7 +599,9 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto resolved_before = readLightingWords(fixture, pass->resolvedCellsForTest());
         const auto fill_before = readLightingWords(fixture, pass->fillCellsForTest());
         const auto source_before = readLightingWords(fixture, pass->sourceCellsForTest());
-        const auto fine_ch_before = readLightingWords(fixture, pass->fineCHForTest());
+        const auto fine_ac_before = readLightingWords(fixture, pass->fineCHAcForTest());
+        PPR_TEST_ASSERT(pass->fineCHDcForTest() != nullptr);
+        const auto fine_dc_before = readEditorTexture(fixture.device(), *pass->fineCHDcForTest());
         const auto particle = cellIndex(kParticleCell, kParticleCell);
         PPR_TEST_ASSERT(source_before[particle] != 0u);
         PPR_TEST_ASSERT(fill_before[particle] != 0u);
@@ -629,7 +633,9 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->resolvedCellsForTest()) == resolved_before);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->fillCellsForTest()) == fill_before);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->sourceCellsForTest()) == source_before);
-        PPR_TEST_ASSERT(readLightingWords(fixture, pass->fineCHForTest()) == fine_ch_before);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass->fineCHAcForTest()) == fine_ac_before);
+        PPR_TEST_ASSERT(pass->fineCHDcForTest() != nullptr);
+        PPR_TEST_ASSERT(readEditorTexture(fixture.device(), *pass->fineCHDcForTest()) == fine_dc_before);
         PPR_TEST_ASSERT(pass->acceptedFrameForTest() == 1u);
 
         // The next current publication runs the lighting again and updates the
@@ -1618,13 +1624,15 @@ namespace pP::tests::detail::WorldLightingSettlement {
             live->store(2u, std::memory_order_release);
             PPR_TEST_ASSERT(not test_app.getRenderer().waitOnHost());
             const auto snapshot = [&] {
-                return std::array{
+                PPR_TEST_ASSERT(lighting->fineCHDcForTest() != nullptr);
+                auto buffers = std::array{
                     readLightingWords(device, lighting->resolvedCellsForTest()),
                     readLightingWords(device, lighting->fillCellsForTest()),
                     readLightingWords(device, lighting->sourceCellsForTest()),
                     readLightingWords(device, lighting->mediumForTest()),
                     readLightingWords(device, lighting->cellRolesForTest()),
-                    readLightingWords(device, lighting->fineCHForTest())};
+                    readLightingWords(device, lighting->fineCHAcForTest())};
+                return std::pair{std::move(buffers), readEditorTexture(device, *lighting->fineCHDcForTest())};
             };
 
             const auto before = snapshot();
@@ -1710,7 +1718,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         struct Observation {
             std::vector<std::byte> m_history{};
             std::vector<std::byte> m_exposure{};
-            std::vector<std::byte> m_fine_ch{};
+            std::vector<std::byte> m_fine_dc{};
+            std::vector<std::byte> m_fine_ac{};
             PostProcessSettings m_post_settings{};
             PostProcessPass::ExposureRoleForTest m_role{};
             u64 m_accepted_frames{};
@@ -1731,8 +1740,9 @@ namespace pP::tests::detail::WorldLightingSettlement {
             PPR_TEST_ASSERT(scene != nullptr and history != nullptr and exposure != nullptr);
             const WorldLightingPass *const lighting = test_app.getGridPass().activeWorldLightingForTest();
             PPR_TEST_ASSERT(lighting != nullptr);
-            rhi::IBuffer *const fine_ch = lighting->fineCHForTest();
-            PPR_TEST_ASSERT(fine_ch != nullptr);
+            rhi::ITexture *const fine_dc = lighting->fineCHDcForTest();
+            rhi::IBuffer *const fine_ac = lighting->fineCHAcForTest();
+            PPR_TEST_ASSERT(fine_dc != nullptr and fine_ac != nullptr);
 
             Observation observation{};
             // The stage-A scene colour target is RGBA16F 4x MSAA, so it has no
@@ -1749,10 +1759,11 @@ namespace pP::tests::detail::WorldLightingSettlement {
             observation.m_phase = reconstruction.acceptedPhaseForTest();
             observation.m_history_established = reconstruction.historyEstablishedForTest();
             observation.m_history_world = reconstruction.historyWorldForTest();
-            observation.m_fine_ch.resize(64u * sizeof(lighting::PackedCH));
-            const u64 fine_offset = (30u * 512u + 30u) * sizeof(lighting::PackedCH);
+            observation.m_fine_dc = readEditorTexture(device, *fine_dc);
+            observation.m_fine_ac.resize(64u * sizeof(lighting::PackedDisplayCHAC));
+            const u64 fine_offset = (30u * 512u + 30u) * sizeof(lighting::PackedDisplayCHAC);
             PPR_TEST_ASSERT(not make_error_code(
-                device.readBuffer(fine_ch, fine_offset, observation.m_fine_ch.size(), observation.m_fine_ch.data())));
+                device.readBuffer(fine_ac, fine_offset, observation.m_fine_ac.size(), observation.m_fine_ac.data())));
             return observation;
         };
 
@@ -1770,7 +1781,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto assert_same_committed = [&](const Observation &before, const Observation &after) {
             PPR_TEST_ASSERT(before.m_history == after.m_history);
             PPR_TEST_ASSERT(before.m_exposure == after.m_exposure);
-            PPR_TEST_ASSERT(before.m_fine_ch == after.m_fine_ch);
+            PPR_TEST_ASSERT(before.m_fine_dc == after.m_fine_dc);
+            PPR_TEST_ASSERT(before.m_fine_ac == after.m_fine_ac);
             PPR_TEST_ASSERT(same_post_settings(before.m_post_settings, after.m_post_settings));
             PPR_TEST_ASSERT(before.m_role.m_slot == after.m_role.m_slot);
             PPR_TEST_ASSERT(before.m_role.m_world == after.m_role.m_world);
@@ -1841,7 +1853,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const Observation sky = observe();
         assert_continuity(sky_boundary, sky);
         PPR_TEST_ASSERT(sky.m_sky_hour == 12);
-        PPR_TEST_ASSERT(sky.m_fine_ch != post.m_fine_ch);
+        PPR_TEST_ASSERT(sky.m_fine_dc != post.m_fine_dc);
         PPR_TEST_ASSERT(not sky_result.m_inspection.has_value());
 
         rhi.reset();

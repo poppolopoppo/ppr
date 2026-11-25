@@ -314,6 +314,65 @@ namespace pP::tests::detail::WorldLightingCodec {
     // signed AC endpoints, zero scale and DC range
     // ------------------------------------------------------------------
 
+    PPR_UNIT_TEST (display_ch_encodes_half_dc_and_little_endian_bf16_ac) {
+        CH source{};
+        source.m_coefficients[0] = float3{1.0f, 0.5f, 0.25f};
+        source.m_coefficients[1] = float3{-127.0f, 0.5f, -1.5f};
+        source.m_coefficients[2] = float3{2.5f, 0.0f, 0.0f};
+        source.m_coefficients[6] = float3{10.0f, -10.0f, 3.0f};
+        source.m_coefficients[8] = float3{254.0f, 0.0f, 0.0f};
+
+        const auto display = lighting::packDisplayCH(source);
+        PPR_TEST_ASSERT(display.has_value());
+        PPR_TEST_ASSERT(display->m_dc.m_channels == (std::array<u16, 4u>{0x3c00u, 0x3800u, 0x3400u, 0x38b5u}));
+        PPR_TEST_ASSERT(display->m_ac.m_words == (std::array<u32, 5u>{0x02fe0081u, 0u, 0u, 0x0a000000u, 0x3f8003f6u}));
+
+        const CH decoded = lighting::unpackDisplayCH(display->m_dc, display->m_ac);
+        PPR_TEST_ASSERT(decoded.m_coefficients[0].x == 1.0f);
+        PPR_TEST_ASSERT(decoded.m_coefficients[0].y == 0.5f);
+        PPR_TEST_ASSERT(decoded.m_coefficients[0].z == 0.25f);
+        PPR_TEST_ASSERT(decoded.m_coefficients[1].x == -127.0f);
+        PPR_TEST_ASSERT(decoded.m_coefficients[6].y == -10.0f);
+        PPR_TEST_ASSERT(decoded.m_coefficients[8].x == 0.0f);
+    };
+
+    PPR_UNIT_TEST (display_ch_quantizes_ac_with_its_stored_step) {
+        CH source{};
+        source.m_coefficients[1] = float3{1.0f, 0.5f, -0.5f};
+
+        // The BF16 step rounds down from 1/127. This puts both half-amplitude
+        // values above the halfway magnitude used by the signed quantizer.
+        const auto display = lighting::packDisplayCH(source);
+        PPR_TEST_ASSERT(display.has_value());
+        PPR_TEST_ASSERT(display->m_ac.m_words[0] == 0x00c0407fu);
+        PPR_TEST_ASSERT(display->m_ac.m_words[4] == 0x3c010000u);
+
+        source.m_coefficients[1] = float3{std::numeric_limits<float>::denorm_min(), 0.0f, 0.0f};
+        const auto tiny = lighting::packDisplayCH(source);
+        PPR_TEST_ASSERT(tiny.has_value());
+        PPR_TEST_ASSERT(tiny->m_ac.m_words == (std::array<u32, 5u>{}));
+    };
+
+    PPR_UNIT_TEST (display_ch_preserves_rgb9e5_extrema_and_admission) {
+        CH source{};
+        source.m_coefficients[0] = float3{0x1p-24f, 0.0f, 0.0f};
+        const auto tiny = lighting::packDisplayCH(source);
+        PPR_TEST_ASSERT(tiny.has_value() and tiny->m_dc.m_channels[0] == 0x0001u);
+
+        source.m_coefficients[0] = float3{65408.0f, 65408.0f, 65408.0f};
+        const auto bright = lighting::packDisplayCH(source);
+        PPR_TEST_ASSERT(bright.has_value());
+        PPR_TEST_ASSERT(bright->m_dc.m_channels == (std::array<u16, 4u>{0x7bfcu, 0x7bfcu, 0x7bfcu, 0x7bfcu}));
+
+        source.m_coefficients[0].x = 65409.0f;
+        const auto over = lighting::packDisplayCH(source);
+        PPR_TEST_ASSERT(not over.has_value() and over.error() == std::errc::result_out_of_range);
+
+        source.m_coefficients[0].x = std::numeric_limits<float>::quiet_NaN();
+        const auto invalid = lighting::packDisplayCH(source);
+        PPR_TEST_ASSERT(not invalid.has_value() and invalid.error() == std::errc::invalid_argument);
+    };
+
     PPR_UNIT_TEST (ch_signed_ac_endpoints_scale_zero_and_dc_range) {
         CH positive = zeroCH();
         positive.m_coefficients[0] = float3{1.0f, 1.0f, 1.0f};
@@ -1324,10 +1383,13 @@ namespace pP::tests::detail::WorldLightingCodec {
         constexpr std::array<u32, cells> open{};
         const auto exposed = makeStorageBuffer(device, sizeof(open), sizeof(u32), open.data());
         const auto incident = makeStorageBuffer(device, sizeof(open), sizeof(u32), open.data());
-        std::array<PackedCH, probes> display{};
+        std::array<lighting::PackedDisplayCHAC, probes> display{};
         std::array<PackedCH, probes> feedback{};
-        const auto display_buffer = makeStorageBuffer(device, sizeof(display), sizeof(PackedCH));
+        const auto display_buffer = makeStorageBuffer(device, sizeof(display), sizeof(display.front()));
         const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(PackedCH));
+        rhi::ComPtr<rhi::ITexture> display_dc{};
+        const rhi::TextureDesc dc_desc = lighting::displayCHTextureDesc(edge / 2u);
+        PPR_TEST_ASSERT(not make_error_code(device.createTexture(dc_desc, nullptr, display_dc.writeRef())));
 
         const HrcStageMirror stage{.m_edge = edge};
         rhi::ShaderCursor constants{};
@@ -1337,13 +1399,16 @@ namespace pP::tests::detail::WorldLightingCodec {
         bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
         bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposed);
         bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
-        bindBuffer(*pipeline.m_root, "g_hrc_ch_out", display_buffer);
+        PPR_TEST_ASSERT(not make_error_code(
+            rhi::ShaderCursor{pipeline.m_root}["g_hrc_display_dc_out"].setBinding(rhi::Binding(display_dc))));
+        bindBuffer(*pipeline.m_root, "g_hrc_display_ac_out", display_buffer);
         bindBuffer(*pipeline.m_root, "g_hrc_feedback_ch_out", feedback_buffer);
 
         auto encoder = makeEncoder(fixture);
         encoder->setBufferState(octants, rhi::ResourceState::ShaderResource);
         encoder->setBufferState(exposed, rhi::ResourceState::ShaderResource);
         encoder->setBufferState(incident, rhi::ResourceState::ShaderResource);
+        encoder->setTextureState(display_dc, rhi::ResourceState::UnorderedAccess);
         auto *const pass = encoder->beginComputePass();
         PPR_TEST_ASSERT(pass != nullptr);
         pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
@@ -1353,15 +1418,39 @@ namespace pP::tests::detail::WorldLightingCodec {
 
         PPR_TEST_ASSERT(not make_error_code(device.readBuffer(display_buffer, 0u, sizeof(display), display.data())));
         PPR_TEST_ASSERT(not make_error_code(device.readBuffer(feedback_buffer, 0u, sizeof(feedback), feedback.data())));
+        rhi::ComPtr<slang::IBlob> pixels{};
+        rhi::SubresourceLayout layout{};
+        PPR_TEST_ASSERT(not make_error_code(device.readTexture(display_dc, 0u, 0u, pixels.writeRef(), &layout)));
+        std::array<CH, probes> decoded_display{};
         for (u32 probe = 0u; probe < probes; ++probe) {
-            PPR_TEST_ASSERT(display[probe].m_words == feedback[probe].m_words);
+            constexpr u32 probe_edge = edge / 2u;
+            const auto *const bytes = static_cast<const std::byte *>(pixels->getBufferPointer());
+            const u64 offset = (probe / probe_edge) * layout.rowPitch +
+                               (probe % probe_edge) * sizeof(lighting::DisplayCHTexel);
+            lighting::DisplayCHTexel texel{};
+            std::memcpy(&texel, bytes + offset, sizeof(texel));
+
+            const CH old = unpackCH(feedback[probe]);
+            const auto expected_dc = lighting::packDisplayCH(old);
+            PPR_TEST_ASSERT(expected_dc.has_value());
+            if (texel.m_channels != expected_dc->m_dc.m_channels) {
+                const auto &actual = texel.m_channels;
+                const auto &expected = expected_dc->m_dc.m_channels;
+                _.log(
+                    std::format(
+                        "Display DC probe {}: actual {:04x}/{:04x}/{:04x}/{:04x}; expected {:04x}/{:04x}/{:04x}/{:04x}",
+                        probe, actual[0], actual[1], actual[2], actual[3], expected[0], expected[1], expected[2],
+                        expected[3]));
+            }
+            PPR_TEST_ASSERT(texel.m_channels == expected_dc->m_dc.m_channels);
+            decoded_display[probe] = lighting::unpackDisplayCH(texel, display[probe]);
         }
 
         constexpr std::array dc_factors{0.25f, 1.0f, 0.5f, 0.0f};
         constexpr std::array dc_tolerance{0.004f, 0.016f, 0.008f, 0.0f};
         const float dc_norm = std::sqrt(2.0f * pi);
         for (u32 probe = 0u; probe < probes; ++probe) {
-            const auto decoded = unpackCH(display[probe]);
+            const auto &decoded = decoded_display[probe];
             const auto dc = decoded.m_coefficients[0u];
             const HrcRgb dc_read{dc.x, dc.y, dc.z};
             std::println("P6_BRIDGE_DC probe={} rgb=({:.6f},{:.6f},{:.6f})", probe, dc_read[0], dc_read[1], dc_read[2]);
@@ -1736,7 +1825,10 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(pass.scalarForTest().m_field == nullptr);
         PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 0u);
         PPR_TEST_ASSERT(pass.sourceCellsForTest() == nullptr);
-        PPR_TEST_ASSERT(pass.fineCHForTest() == nullptr and not pass.currentFineCHAvailable());
+        PPR_TEST_ASSERT(
+            pass.fineCHDcForTest() == nullptr and
+            pass.fineCHAcForTest() == nullptr and
+            not pass.currentFineCHAvailable());
         PPR_TEST_ASSERT(not pass.holdAcceptedAttempt() and not pass.inspectionAvailable());
 
         rhi::ShaderCursor absent{};
@@ -1943,7 +2035,15 @@ namespace pP::tests::detail::WorldLightingCodec {
         constexpr u32 medium_stride = 4u * sizeof(u32);
         transport.add(query_buffer("medium", cells * medium_stride, medium_stride, 1u));
         transport.add(query_buffer("feedback_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), 2u));
-        transport.add(query_buffer("display_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), 2u));
+        transport.add(query_buffer("display_ac", lighting::kDisplayCHAcBytes, sizeof(lighting::PackedDisplayCHAC), 2u));
+        ::rhi::ResourceMemoryRequirements dc{};
+        PPR_TEST_ASSERT(
+            not make_error_code(device.getTextureMemoryRequirements(lighting::displayCHTextureDesc(), &dc)));
+        PPR_TEST_ASSERT(dc.size >= lighting::kDisplayCHDcBytes and dc.alignment != 0u);
+        std::println(
+            "HRC_LEDGER display_dc count=2 stride={} payload_each={} rounded_each={} align={}",
+            sizeof(lighting::DisplayCHTexel), lighting::kDisplayCHDcBytes, dc.size, dc.alignment);
+        transport.add({2u * lighting::kDisplayCHDcBytes, 2u * dc.size});
         transport.add(query_buffer("display_incident", cells * sizeof(u32), sizeof(u32), 1u));
         // Jump flood alternates the persistent offsets with the projection
         // winner-key scratch already accounted for below.
@@ -2231,6 +2331,9 @@ namespace pP::tests {
                 detail::WorldLightingCodec::record_sizes_and_exact_zero_encoding,
                 detail::WorldLightingCodec::interval_half_rounding_ties_subnormals_and_maximum,
                 detail::WorldLightingCodec::rgb9e5_exponent_boundaries_ties_and_range,
+                detail::WorldLightingCodec::display_ch_encodes_half_dc_and_little_endian_bf16_ac,
+                detail::WorldLightingCodec::display_ch_quantizes_ac_with_its_stored_step,
+                detail::WorldLightingCodec::display_ch_preserves_rgb9e5_extrema_and_admission,
                 detail::WorldLightingCodec::ch_signed_ac_endpoints_scale_zero_and_dc_range,
                 detail::WorldLightingCodec::cell_rounds_to_binary16_and_rejects_invalid_kelvin,
                 detail::WorldLightingCodec::source_material_multiplies_emission_in_binary64_and_zeroes_metals,

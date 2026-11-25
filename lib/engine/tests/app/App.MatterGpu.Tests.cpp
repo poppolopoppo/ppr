@@ -16,6 +16,8 @@ import engine.math;
 import engine.app;
 import engine.image;
 
+#include "../DisplayCH.TestSupport.h"
+
 namespace pP::tests::detail::MatterGpu {
     using namespace pP::matter;
     PPR_DEFINE_LOG_CATEGORY(MatterPoolRender, info, none)
@@ -4264,10 +4266,9 @@ namespace pP::tests::detail::MatterGpu {
                     const auto packed_unit = lighting::packCH(unit);
                     PPR_TEST_ASSERT(packed_unit.has_value());
                     std::fill(fine_ch.begin(), fine_ch.end(), *packed_unit);
-                    PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(
-                        shader_buffer(resolved.size() * sizeof(u32), sizeof(u32), resolved.data()),
-                        shader_buffer(
-                            fine_ch.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), fine_ch.data())));
+                    PPR_TEST_ASSERT(not DisplayCHTest::set(
+                        grid, device, shader_buffer(resolved.size() * sizeof(u32), sizeof(u32), resolved.data()),
+                        fine_ch));
                     PPR_TEST_ASSERT(not grid.setParticleOwnershipForTest(
                         shader_buffer(ownership.size() * sizeof(u32), sizeof(u32), ownership.data())));
                     PPR_DEFER {

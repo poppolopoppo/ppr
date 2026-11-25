@@ -33,3 +33,18 @@ python3 scripts/profile_lighting.py capture --tool systems --workload frozen \
 ```
 
 `p1_pose.gdb` sets three fixture inputs before readiness (profile startup bloom flag, publication-overview pitch and XY); it changes only process memory and its temporary breakpoints are gone during measurement. Verify `ready.json` reports `(35.087,26.986)` and `post.bloom=false`, and the launcher log reports `.021888889 m/px`. The ordinary frozen profile otherwise **overwrites** startup pose/bloom; its timings are not substitutes. Run the two read-only SQL queries against the native report via the Nsight report-query interface (DuckDB, not SQLite `median`).
+
+## Format C trial
+
+The matched Stage 1 run artifacts are in `out/diagnostics/ch-reader-format/`.
+`baseline/` and `stage1/` each have `timing-{05,06,07}/frozen.png` and a
+same-stem reproduction sidecar for the final candidate. `ready.json`,
+`final-state.json` and `launcher.stdout.log` witness the pose and frozen
+settings. `timing-summary-rne.jsonl` contains the bounded report-query rows,
+including the per-run percentiles, and `visual-comparison-rne.log` contains
+the registered original-site comparison and within-variant controls.
+`timing-{02,03,04}/` and the unsuffixed summaries are the earlier cohort
+before explicit alpha rounding. `timing-01/` used the profiling defaults
+and is excluded. The historical `175919` capture and its app-written
+sidecar are kept separately under `baseline/`. The matched sidecars are
+generated from the capture witness because `--capture-frame` writes only PNG.

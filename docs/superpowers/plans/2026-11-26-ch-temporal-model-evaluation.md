@@ -299,3 +299,84 @@ OPENBLAS_NUM_THREADS=1 python3 -B p1_readers.py   # optional argument: original 
 OPENBLAS_NUM_THREADS=1 python3 -B p1_formats.py
 python3 -B p1_gpu.py
 ```
+
+### Format C implementation trial (bilinear retained)
+
+The Stage 1 candidate separates the display DC texture (RGBA16F) from the
+20-byte AC buffer and publishes both with the existing feedback acceptance
+index. Feedback still writes `PackedCH` (32 B). The eight-sector fit,
+dense-cell gather, transmissive scatter and transport are unchanged. Terrain
+and particles retain the four masked taps; background keeps manual bilinear
+weights over four decoded DC texels. The inspection views use the same
+published pair.
+
+Using the configured Slang compiler, all 11 non-bridge HRC entry points
+matched the baseline SPIR-V after stripping debug information, compacting IDs
+and normalizing reflection-assigned binding numbers. This verifies transport
+shader code, not a byte comparison of captured feedback over a live toggle.
+
+| Resource / operation | Previous logical payload | Format C logical payload |
+|---|---:|---:|
+| Feedback ping-pong | 16 MiB | 16 MiB |
+| Display ping-pong | 16 MiB | 4 MiB DC + 10 MiB AC |
+| Bridge stores per attempt, display + feedback | 16 MiB | 15 MiB |
+| Four full CH taps | 128 B | 112 B |
+| Four DC-only taps | 16 useful B (DC words) | 32 B (RGBA16F texels) |
+
+These are payloads, not measured memory traffic. On this Vulkan device the
+descriptor ledger reported 8,388,608 B per feedback buffer, 5,242,880 B per
+display AC buffer and 2,097,152 B per DC image, all at 1,024 B alignment.
+Device-required bytes matched the logical sizes for these six descriptors.
+
+Three interleaved Release Vulkan pairs on RTX 2080 / 620.73.04 used the fixed
+sidecar pose, frozen tick 0, P1, bloom off, sky hour 8, EV0 manual and
+Performance closed. The old sky-hour-12 Vulkan timing and isolated GL reader
+timing above remain reference context, not samples in this A/B. A focused
+bridge test found the Vulkan image store could truncate the luminance
+channel by one half-float code. The candidate now applies the existing
+nearest-even half codec explicitly to alpha; RGB read back exactly without
+that conversion. The bridge test passed after this correction. The table
+below uses only the fresh pairs collected with the corrected candidate
+(`05`–`07`); the first cohort (`02`–`04`) is retained separately.
+
+| GPU interval | Baseline median of run medians (ms) | Format C median of run medians (ms) | Paired deltas (ms) |
+|---|---:|---:|---:|
+| Terrain (same-frame opaque + translucent) | .065859 | .063315 | −.001841, −.002928, −.002320 |
+| Background | .202612 | .166819 | −.032962, −.035793, −.035361 |
+| Background bake | .063362 | .054082 | −.008800, −.009280, −.009344 |
+| HRC bridge | .355191 | .358311 | +.003744, +.002336, +.003743 |
+| Particles: solid/liquid | .035138 | .027665 | −.007041, −.007472, −.007329 |
+| Particles: gas | .016993 | .016930 | +.000160, −.000063, +.000033 |
+| Particles: surface composite | .035057 | .027649 | −.007104, −.007408, −.007280 |
+| Submitted frame | 7.247550 | 6.772609 | −.529531, −.551443, +.051195 |
+| Submitted frame p95 (per run) | 7.643097 | 7.508341 | −.510223, −.134756, −.066070 |
+
+Frame IQR widths were .655–.785 ms across the six runs. The median comparison
+is **inconclusive** for the no-growth requirement despite lower p95 in all
+three of these pairs. The bridge was slightly slower in all three.
+
+At the original 34 sites, subtracting the same fitted smooth reference from all
+six sRGB-decoded crops gives a median run h=6 knee p95 of **.002638 →
+.002639 Y**. The h=3 result is `.00114395 → .00115063 Y`; Stage 1 is not a
+knee treatment. The gap crops were not bit-identical: in the paired A/B
+captures, 2.10–9.20% of pixels changed by at most one 8-bit code per channel.
+Between baseline repeats, 2.80–10.22% of pixels also changed by at most one
+code. That is not a linear/pre-post RGB9E5-step bound. The full shaded-image
+gate has not been established.
+
+Captures, reproduction sidecars and raw measurement paths are indexed in the
+[evidence record](../evidence/2026-11-26-ch-temporal-model/README.md#format-c-trial).
+`clang-dev` and `clang-rel` both built; Dev routine passed 58/58, including
+the reader, codec, projection, settlement and scalar entries. Format fix,
+format check and semantic style passed; the changed Vulkan entry points
+passed `spirv-val`.
+
+Stage 1 accepted by coordinator: the unchanged knee is expected with the
+bilinear reader. Differences of at most one SDR RGB code in the scored gap,
+also present between baseline repeats, are within capture/quantization noise.
+The linear RGB9E5-step bound remains unverified. The paired data show no
+evidence of growth overall, but do not resolve a whole-frame no-growth claim.
+Native incident-light attribution, the live cubic and its calibrated
+smooth/static gates, and DXIL/D3D12 remain unverified. The offline fitted p95
+prediction (.001993 Y) is above the requested .0015 Y live-fixture ceiling;
+it is not a pass for that gate.

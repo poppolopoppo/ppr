@@ -352,7 +352,8 @@ export namespace pP {
         // buffer is overwritten by every attempt, so read it before the next.
         [[nodiscard]] rhi::IBuffer *mediumForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *cellRolesForTest() const noexcept;
-        [[nodiscard]] rhi::IBuffer *fineCHForTest() const noexcept;
+        [[nodiscard]] rhi::ITexture *fineCHDcForTest() const noexcept;
+        [[nodiscard]] rhi::IBuffer *fineCHAcForTest() const noexcept;
         // Accepted lighting-frame index this world is currently on. The seam
         // exercises schedule identity far beyond 2^32 and counter exhaustion.
         [[nodiscard]] u64 acceptedFrameForTest() const noexcept;
@@ -421,6 +422,11 @@ export namespace pP {
             bool m_copy_encoded{};
         };
 
+        struct DisplayField {
+            rhi::ComPtr<rhi::ITexture> m_dc{};
+            rhi::ComPtr<rhi::IBuffer> m_ac{};
+        };
+
         struct ProjectionResources {
             // best_key, best_row and the Q16 cell-fill accumulation. All three
             // are cleared by clearWinners and reused in place per world.
@@ -443,7 +449,7 @@ export namespace pP {
             rhi::ComPtr<rhi::IBuffer> m_source{};
             // Feedback and display use separate CH pairs. They rotate together
             // on acceptance; the feedback pair never contains display fill.
-            std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_fine_ch{};
+            std::array<DisplayField, 2u> m_fine_ch{};
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_hrc_feedback_ch{};
 
             rhi::ComPtr<rhi::IBuffer> m_hrc_exposed{};
@@ -497,12 +503,12 @@ export namespace pP {
             rhi::ComPtr<rhi::IBuffer> m_held_visible_materials{};
         };
 
-        [[nodiscard]] rhi::IBuffer *acceptedFineCH_() const noexcept;
-        [[nodiscard]] rhi::IBuffer *candidateFineCH_() const noexcept;
+        [[nodiscard]] const DisplayField *acceptedFineCH_() const noexcept;
+        [[nodiscard]] const DisplayField *candidateFineCH_() const noexcept;
         [[nodiscard]] rhi::IBuffer *acceptedHrcBins_() const noexcept;
         [[nodiscard]] rhi::IBuffer *candidateHrcBins_() const noexcept;
         [[nodiscard]] rhi::IBuffer *publishedHrcBins_() const noexcept;
-        [[nodiscard]] rhi::IBuffer *publishedFineCH_() const noexcept;
+        [[nodiscard]] const DisplayField *publishedFineCH_() const noexcept;
 
         [[nodiscard]] std::error_code ensureResources_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureScalarResources_(rhi::IDevice &device);

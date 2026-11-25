@@ -18,6 +18,8 @@ import engine.mesh;
 import imgui_internal;
 import std;
 
+#include "../DisplayCH.TestSupport.h"
+
 namespace m3d = mango::import3d;
 
 namespace pP::tests::detail::SharedGpu {
@@ -3923,9 +3925,9 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 PPR_TEST_ASSERT(not make_error_code(rhi->getDevice().createBuffer(desc, data, result.writeRef())));
                 return result;
             };
-            PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(
-                make_buffer(sizeof(u32), safe_narrowing(resolved.size()), resolved.data()),
-                make_buffer(sizeof(lighting::PackedCH), safe_narrowing(fine.size()), fine.data())));
+            PPR_TEST_ASSERT(not DisplayCHTest::set(
+                grid, rhi->getDevice(), make_buffer(sizeof(u32), safe_narrowing(resolved.size()), resolved.data()),
+                fine));
 
             const auto pixels = drawOpticalGrid_(grid, 56.0f, 56.0f, 16.0f, 128u);
             const auto clear = gateTexel_(pixels, 0u, 0u);
@@ -4368,9 +4370,9 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
             const Array<lighting::PackedCH> fine_ch(lighting::kFineCHRecordCount, lighting::PackedCH{});
             const Array<u32> winners(resolved.size(), 0xffffffffu);
-            PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(
-                buffer(sizeof(u32), safe_narrowing(resolved.size()), resolved.data()),
-                buffer(sizeof(lighting::PackedCH), safe_narrowing(fine_ch.size()), fine_ch.data())));
+            PPR_TEST_ASSERT(not DisplayCHTest::set(
+                grid, rhi->getDevice(), buffer(sizeof(u32), safe_narrowing(resolved.size()), resolved.data()),
+                fine_ch));
             PPR_TEST_ASSERT(not grid.setParticleOwnershipForTest(
                 buffer(sizeof(u32), safe_narrowing(winners.size()), winners.data())));
 

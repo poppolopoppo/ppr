@@ -142,9 +142,10 @@ particle admission.
 device/pass ownership (not the removed optical oracle). `App.Renderer.WorldLighting.cppm/.cpp`
 owns checked codecs and thermal-table shapes; shader mirrors live in
 `world_lighting_codec.slang` and `thermal_emission.slang`. `SourceMaterial` is 8
-bytes and `PackedCH` is 32 bytes. The pass keeps separate 512-square fine-CH
-pairs for transport feedback and display (8 MiB per field), and a 4 MiB
-RGB9E5 intrinsic source cache.
+bytes and the feedback-only `PackedCH` is 32 bytes. The 512-square feedback
+pair is 16 MiB. Each display slot instead owns a 2 MiB RGBA16F C0/luminance
+texture and a 5 MiB buffer of 20-byte signed AC/BF16 records (14 MiB for both
+slots). The intrinsic RGB9E5 source cache is still 4 MiB.
 See the [shader map](../../../../assets/shaders/codemap.md).
 
 `engine.app:renderer.world_lighting_pass` is the per-world lighting owner
@@ -178,7 +179,8 @@ sky closure, downsweep, sector draws, accumulation and scalar filter.
 The cold attempt solves all four quadrants; later accepted attempts advance
 one quadrant. `hrcBridgeCH` projects unfiltered draw sectors for the feedback
 field and replaces dense-cell terms with exposed-face incident radiance for
-the display field. Acceptance swaps both candidates into the read slot and
+the display field. One acceptance index swaps the feedback record, display
+DC texture and display AC buffer together into the read slot and
 commits the phase and active time. The native exposure offsets and display
 incident scratch cost 4 MiB each; the flood reuses the dead winner-key scratch
 and its indirect arguments add 12 payload bytes.
@@ -198,7 +200,7 @@ accepted-frame/world diagnostics. A status slot is reused only after its
 submission completed and collection consumed it; `discardUnsubmitted` releases
 definitely-unsubmitted attempts and leaves ambiguous submissions quarantined;
 `shutdown` drains and inspects outstanding tickets before reporting success.
-`bind` supplies `g_resolved_cells`, `g_fine_ch`, the source-material palette, the
+`bind` supplies `g_resolved_cells`, `g_fine_ch_dc`/`g_fine_ch_ac`, the source-material palette, the
 thermal table and `g_numeric_status` to material and inspection shaders. A second
 `prepare` while an attempt is armed and not yet
 submitted or discarded is rejected with `operation_not_permitted` before it

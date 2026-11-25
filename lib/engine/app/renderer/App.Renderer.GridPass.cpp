@@ -3158,26 +3158,43 @@ namespace pP {
     }
 
     std::error_code GridPass::ensureLightingFallback_(rhi::IDevice &device) {
-        if (m_lighting_fallback) {
+        if (m_lighting_fallback_ac) {
             return {};
         }
 
-        // Zero-valued resolved-cell/CH and committed-grid fallback. The shader
+        // Zero-valued resolved-cell, display and committed-grid fallback. The shader
         // never reads it while m_has_resolved_cells is clear; it keeps every
         // static binding valid for worlds whose lighting owner has not published
-        // an attempt yet. One u32-element buffer serves the resolved cells, the
-        // fine CH, the winner grid and the Q16 fill: the fill's element stride is
-        // the same u32, and nothing indexes any of them while the gate is clear.
-        rhi::BufferDesc fallback{};
-        fallback.size = sizeof(u32) * 16u;
-        fallback.elementSize = sizeof(u32);
-        fallback.memoryType = rhi::MemoryType::Upload;
-        fallback.usage = rhi::BufferUsage::ShaderResource;
-        fallback.defaultState = rhi::ResourceState::ShaderResource;
-        fallback.label = "grid lighting binding fallback";
+        // an attempt yet. The resolved cells, winner grid and Q16 fill share
+        // the u32 buffer; the display descriptors retain their own formats.
+        rhi::BufferDesc buffer{};
+        buffer.size = sizeof(u32) * 16u;
+        buffer.elementSize = sizeof(u32);
+        buffer.memoryType = rhi::MemoryType::Upload;
+        buffer.usage = rhi::BufferUsage::ShaderResource;
+        buffer.defaultState = rhi::ResourceState::ShaderResource;
+        buffer.label = "grid lighting binding fallback";
         const std::array<u32, 16u> zeros{};
+        if (not m_lighting_fallback) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, device.createBuffer(buffer, zeros.data(), m_lighting_fallback.writeRef()));
+        }
+
+        if (not m_lighting_fallback_dc) {
+            rhi::TextureDesc dc = lighting::displayCHTextureDesc(1u);
+            dc.usage = rhi::TextureUsage::ShaderResource;
+            dc.label = "grid display DC binding fallback";
+            constexpr lighting::DisplayCHTexel zero_dc{};
+            const rhi::SubresourceData data{
+                .data = &zero_dc, .rowPitch = sizeof(zero_dc), .slicePitch = sizeof(zero_dc)};
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createTexture(dc, &data, m_lighting_fallback_dc.writeRef()));
+        }
+
+        buffer.size = sizeof(lighting::PackedDisplayCHAC);
+        buffer.elementSize = sizeof(lighting::PackedDisplayCHAC);
+        buffer.label = "grid display AC binding fallback";
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, make_error_code(device.createBuffer(fallback, zeros.data(), m_lighting_fallback.writeRef())));
+            GridPass, device.createBuffer(buffer, zeros.data(), m_lighting_fallback_ac.writeRef()));
         return {};
     }
 
@@ -3543,16 +3560,19 @@ namespace pP {
     }
 
     std::error_code GridPass::setLightingBuffersForTest(
-        rhi::ComPtr<rhi::IBuffer> resolved, rhi::ComPtr<rhi::IBuffer> fine_ch) {
+        rhi::ComPtr<rhi::IBuffer> resolved, rhi::ComPtr<rhi::ITexture> dc, rhi::ComPtr<rhi::IBuffer> ac) {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, resolved and
-                              fine_ch and
+                              dc and
+                              ac and
                               resolved->getDesc().elementSize == sizeof(u32) and
-                              fine_ch->getDesc().elementSize == sizeof(lighting::PackedCH)
+                              dc->getDesc().format == rhi::Format::RGBA16Float and
+                              ac->getDesc().elementSize == sizeof(lighting::PackedDisplayCHAC)
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
         m_test_resolved = std::move(resolved);
-        m_test_fine_ch = std::move(fine_ch);
+        m_test_fine_ch_dc = std::move(dc);
+        m_test_fine_ch = std::move(ac);
         return {};
     }
 
@@ -3634,18 +3654,16 @@ namespace pP {
         } else {
             if (m_test_resolved and m_test_fine_ch) {
                 auto *const resolved = m_test_resolved.get();
-                auto *const fine_ch = m_test_fine_ch.get();
                 PPR_RETURN_ERROR_ON_FAIL(
                     GridPass, cursor["g_resolved_cells"].setBinding(rhi::Binding(resolved, makeFullRange(resolved))));
-                PPR_RETURN_ERROR_ON_FAIL(
-                    GridPass, cursor["g_fine_ch"].setBinding(rhi::Binding(fine_ch, makeFullRange(fine_ch))));
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, lighting::bindDisplayCH(cursor, m_test_fine_ch_dc, m_test_fine_ch));
             } else {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureLightingFallback_(device));
                 auto *const fallback = m_lighting_fallback.get();
                 PPR_RETURN_ERROR_ON_FAIL(
                     GridPass, cursor["g_resolved_cells"].setBinding(rhi::Binding(fallback, makeFullRange(fallback))));
                 PPR_RETURN_ERROR_ON_FAIL(
-                    GridPass, cursor["g_fine_ch"].setBinding(rhi::Binding(fallback, makeFullRange(fallback))));
+                    GridPass, lighting::bindDisplayCH(cursor, m_lighting_fallback_dc, m_lighting_fallback_ac));
             }
 
             // GridPass's admitted world owns the fallback source/thermal pair.
@@ -4328,20 +4346,17 @@ namespace pP {
 
         if (m_test_resolved and m_test_fine_ch) {
             // Tests-only external field follows the same gate and binding.
-            auto *const fine_ch = m_test_fine_ch.get();
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, cursor["g_fine_ch"].setBinding(rhi::Binding(fine_ch, makeFullRange(fine_ch))));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, lighting::bindDisplayCH(cursor, m_test_fine_ch_dc, m_test_fine_ch));
             has_resolved_cells = 1u;
             return {};
         }
 
         // No current field: keep the authored unlit fallback. The ensure owns
         // creation so this path is valid even when only a background frame was
-        // prepared; the clear gate means the shader never indexes the buffer.
+        // prepared; the clear gate means the shader never reads the texture.
         PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureLightingFallback_(device));
-        auto *const fallback = m_lighting_fallback.get();
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, cursor["g_fine_ch"].setBinding(rhi::Binding(fallback, makeFullRange(fallback))));
+            GridPass, lighting::bindDisplayCH(cursor, m_lighting_fallback_dc, m_lighting_fallback_ac));
         has_resolved_cells = 0u;
         return {};
     }
@@ -4942,8 +4957,11 @@ namespace pP {
         m_brdf_lut.setNull();
         m_brdf_sampler.setNull();
         m_lighting_fallback.setNull();
+        m_lighting_fallback_dc.setNull();
+        m_lighting_fallback_ac.setNull();
         m_test_resolved.setNull();
         m_test_fine_ch.setNull();
+        m_test_fine_ch_dc.setNull();
         m_test_best_row.setNull();
         m_world.m_source_materials.setNull();
         m_world.m_terrain_cells.setNull();

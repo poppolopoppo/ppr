@@ -924,11 +924,11 @@ export namespace pP {
         }
 
         // Tests-only: binds externally prepared categorical state (resolved
-        // cells + decoded fine CH) to the real material/gas program without
+        // cells + display fine CH) to the real material/gas program without
         // driving the full cascade transport. The pass retains strong owners
         // until shutdown/device loss. Production never calls these.
         [[nodiscard]] std::error_code setLightingBuffersForTest(
-            rhi::ComPtr<rhi::IBuffer> resolved, rhi::ComPtr<rhi::IBuffer> fine_ch);
+            rhi::ComPtr<rhi::IBuffer> resolved, rhi::ComPtr<rhi::ITexture> dc, rhi::ComPtr<rhi::IBuffer> ac);
         // Tests-only: publishes the committed per-native-cell winner grid that
         // carries particle ownership, the second half of the resolved-cell
         // publication. Resolved cells and the winner grid are one publication
@@ -1585,10 +1585,13 @@ export namespace pP {
         // Zero-valued fallback for worlds whose lighting owner has not published
         // resolved cells/CH yet, so binding stays valid while the scene is black.
         rhi::ComPtr<rhi::IBuffer> m_lighting_fallback{};
+        rhi::ComPtr<rhi::ITexture> m_lighting_fallback_dc{};
+        rhi::ComPtr<rhi::IBuffer> m_lighting_fallback_ac{};
         // Tests-only external categorical state; empty in production. Resolved
         // cells and the winner grid travel together as one publication, so the
         // ownership bit requires both.
         rhi::ComPtr<rhi::IBuffer> m_test_resolved{};
+        rhi::ComPtr<rhi::ITexture> m_test_fine_ch_dc{};
         rhi::ComPtr<rhi::IBuffer> m_test_fine_ch{};
         rhi::ComPtr<rhi::IBuffer> m_test_best_row{};
         struct VisibilityProgram {
