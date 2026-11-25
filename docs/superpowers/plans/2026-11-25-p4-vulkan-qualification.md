@@ -125,7 +125,19 @@ terrain regression is not a pass, and the frame noise exceeds its whole
 budget. Lab's median deltas are inside its measured noise but individual
 pairs are not; the stable-control gate is not established. A longer
 Frontier series uses the same frozen settings and thresholds, extending
-only the measurement window. Report oblique stress timing separately.
+only the measurement window.
+
+### Oblique stress pose
+
+Two order-balanced Frontier pairs used a separate closer 20° pose (ready
+origin `(173.333328, 261, −0.5)`, forward `(−0.34202, 0, 0.939693)`).
+Terrain medians were **0.2555 → 0.3137 ms**, up **22.78%** (pair spread
+**+22.73% to +22.82%**, 3–9 complete draw-label pairs per run). Frame
+medians were **7.2725 → 7.5250 ms**, up **3.47%** (pair spread
+**+0.85% to +6.10%**, 146–180 scene frames per run). This was the largest
+observed relative terrain increase, not an exhaustive worst-case search.
+There is no dedicated oblique A/A series; the stress pose neither
+replaces the default front-on runs nor determines the frame verdict.
 
 ## Artifact index
 
@@ -138,3 +150,4 @@ Local evidence is under `out/diagnostics/p4-shading-rewrite/`:
 `timing/paired-annotated/summary.json` contains each pair's sample counts,
 medians, and interquartile ranges. Native Systems reports are retained
 alongside the per-run `window-metrics.json`.
+The oblique stress runs and their per-run metrics are in `timing/oblique20/`.
