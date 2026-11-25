@@ -135,6 +135,10 @@ export namespace pP {
         // Explicit diagnostic sequence extension. Only a clean, completed owned
         // pixel result can rearm; ordinary requestFrameCapture remains one-shot.
         [[nodiscard]] std::error_code rearmFrameCapture();
+
+        // Reset admission after a matching terminal attempt, even if its
+        // readback failed. The ordinary one-shot API does not rearm itself.
+        [[nodiscard]] std::error_code rearmSettledFrameCapture(u64 sequence);
         [[nodiscard]] u64 currentFrameCaptureSequence() const noexcept {
             return m_frame_capture_sequence;
         }

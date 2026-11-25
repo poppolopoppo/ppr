@@ -19,7 +19,8 @@ alive for the draw call. Separate borrowed live fields own pixelization, sky,
 `ELightingDiagnostic`/cascade inspection and the post tuple; those never join the
 display draft or its transaction, and their notes state the inspection mapping.
 Lighting & Post also shows a copyable read-only reproduction block supplied by
-the caller's active world and camera snapshot; it has no draft or save action.
+the caller's active world and camera snapshot. Its screenshot button emits an
+intent (not a display-draft edit) and shows the host's pending or failed state.
 
 Both partitions are exported from `../../App.cppm` and registered in
 `../../CMakeLists.txt`. The colony panel adapts game display policy to the neutral

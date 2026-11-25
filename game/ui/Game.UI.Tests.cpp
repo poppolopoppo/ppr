@@ -1661,6 +1661,7 @@ descriptor = "earlier.toml"
         const colony::ColonyUiView view{.m_colony = &presentation};
         colony::ColonyUiState state{};
         state.m_display_open = true;
+        std::optional<colony::ColonyIntent> intent;
         const auto draw = [&](const colony::ColonyDisplaySnapshot &snapshot) {
             ImGui::NewFrame();
             ImGui::LogToBuffer();
@@ -1669,7 +1670,7 @@ descriptor = "earlier.toml"
             ImGui::LogFinish();
             ImGui::Render();
 
-            PPR_TEST_ASSERT(not frame.m_intent);
+            intent = frame.m_intent;
             return text;
         };
 
@@ -1685,6 +1686,7 @@ descriptor = "earlier.toml"
         PPR_TEST_ASSERT(missing.contains("edge    = unavailable"));
         PPR_TEST_ASSERT(missing.contains("camera  = unavailable"));
         PPR_TEST_ASSERT(missing.contains("zoom    = unavailable"));
+        PPR_TEST_ASSERT(missing.contains("Save screenshot (PNG)"));
 
         CameraSnapshot camera{};
         camera.m_origin = float3{199.83f, -277.42f, -8.0f};
@@ -1711,6 +1713,50 @@ descriptor = "earlier.toml"
         PPR_TEST_ASSERT(perspective.contains("seed    = 0 (0x0000000000000000)"));
         PPR_TEST_ASSERT(perspective.contains("camera  = (199.830, -277.420) m"));
         PPR_TEST_ASSERT(perspective.contains("zoom    = unavailable"));
+        PPR_TEST_ASSERT(not intent);
+
+        active.m_screenshot = ::pP::ui::EDisplayScreenshot::ready;
+        ImGuiWindow *const display = ImGui::FindWindowByName("Display");
+        PPR_TEST_ASSERT(display != nullptr);
+        ImGuiWindow *body = nullptr;
+        for (ImGuiWindow *const window: context->Windows) {
+            if (window->ParentWindow == display and std::string_view{window->Name}.contains("##body")) {
+                body = window;
+                break;
+            }
+        }
+        PPR_TEST_ASSERT(body != nullptr);
+
+        const ImGuiID table = body->GetID(::pP::ui::kLightingPostTableId);
+        const ImGuiID button = ImHashStr("Save screenshot (PNG)", 0u, table);
+        ImGui::FocusWindow(body);
+        ImGui::SetNavID(button, ImGuiNavLayer_Main, 0u, ImRect{});
+        std::ignore = draw(active);
+        const ImRect bounds = ImGui::WindowRectRelToAbs(body, body->NavRectRel[ImGuiNavLayer_Main]);
+        PPR_TEST_ASSERT(bounds.GetWidth() > 0.0f and bounds.GetHeight() > 0.0f);
+        const ImVec2 centre = bounds.GetCenter();
+        PPR_TEST_ASSERT(body->InnerRect.Contains(centre));
+
+        const auto click = [&] {
+            io.AddMousePosEvent(centre.x, centre.y);
+            std::ignore = draw(active);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            std::ignore = draw(active);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            return draw(active);
+        };
+        std::ignore = click();
+        PPR_TEST_ASSERT(intent.has_value());
+        PPR_TEST_ASSERT(intent->m_kind == colony::EColonyIntent::save_screenshot);
+
+        active.m_screenshot = ::pP::ui::EDisplayScreenshot::pending;
+        const auto pending = click();
+        PPR_TEST_ASSERT(not intent);
+        PPR_TEST_ASSERT(pending.contains("Saving screenshot"));
+
+        active.m_screenshot = ::pP::ui::EDisplayScreenshot::failed;
+        const auto failed = draw(active);
+        PPR_TEST_ASSERT(failed.contains("Screenshot failed; see the log."));
     };
 
     PPR_UNIT_TEST (display_panel_sharpen_control_writes_the_live_post_draft) {

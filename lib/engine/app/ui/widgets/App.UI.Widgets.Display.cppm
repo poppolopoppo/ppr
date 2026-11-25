@@ -37,6 +37,15 @@ export namespace pP::ui {
         u32 m_cells_per_metre{};
     };
 
+    [[nodiscard]] std::string formatDisplayReproduction(const DisplayWidgetReproduction &reproduction);
+
+    enum class EDisplayScreenshot : u8 {
+        unavailable,
+        ready,
+        pending,
+        failed
+    };
+
     /// Everything the Display window renders: the copied controller
     /// view (requested policy, computed targets, throttle reason), the
     /// acknowledged device report, the pending transaction plus the last
@@ -63,6 +72,7 @@ export namespace pP::ui {
         bool m_has_runtime_overrides{false};
         std::span<const DisplayWidgetMonitor> m_monitors{};
         bool m_fullscreen{false};
+        EDisplayScreenshot m_screenshot{};
         std::string_view m_fullscreen_monitor{};
         const DisplayCapabilities *m_capabilities{nullptr};
         std::error_code m_capabilities_error{};
@@ -153,7 +163,8 @@ export namespace pP::ui {
         keep,
         revert,
         use_monitor_cap,
-        reset_lighting_post
+        reset_lighting_post,
+        save_screenshot
     };
     [[nodiscard]] std::optional<EDisplayWidgetAction> drawDisplayWidget(
         const DisplayWidgetSnapshot &snapshot, DisplayWidgetState state, bool &open);

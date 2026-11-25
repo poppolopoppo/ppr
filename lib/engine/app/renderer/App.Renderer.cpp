@@ -1222,14 +1222,15 @@ namespace pP {
     std::error_code Renderer::renderAndPresent(
         const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
         const SurfaceIdentity identity, bool *const presented,
-        std::shared_ptr<const SurfaceFramePixels> *const readback, bool *const image_acquired) {
-        return renderAndPresentImpl_(window, passes, identity, presented, readback, image_acquired);
+        std::shared_ptr<const SurfaceFramePixels> *const readback, bool *const image_acquired,
+        std::error_code *const readback_error) {
+        return renderAndPresentImpl_(window, passes, identity, presented, readback, image_acquired, readback_error);
     }
 
     std::error_code Renderer::renderAndPresentImpl_(
         const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
-        const SurfaceIdentity identity, bool *const presented,
-        std::shared_ptr<const SurfaceFramePixels> *const readback, bool *const image_acquired) {
+        const SurfaceIdentity identity, bool *const presented, std::shared_ptr<const SurfaceFramePixels> *readback,
+        bool *const image_acquired, std::error_code *const readback_error) {
         if (presented != nullptr) {
             *presented = false;
         }
@@ -1238,6 +1239,9 @@ namespace pP {
         }
         if (image_acquired != nullptr) {
             *image_acquired = false;
+        }
+        if (readback_error != nullptr) {
+            *readback_error = {};
         }
 
         const hal::ProfileScope scope{"App.Renderer.Present"};
@@ -1572,8 +1576,13 @@ namespace pP {
                 }
 
                 if (not first_err and readback != nullptr) {
-                    first_err = prepareSurfaceReadback_(*image);
-                    if (not first_err) {
+                    const auto error = prepareSurfaceReadback_(*image);
+                    if (error and readback_error != nullptr) {
+                        *readback_error = error;
+                        readback = nullptr;
+                    } else if (error) {
+                        first_err = error;
+                    } else {
                         const auto &stage = m_surface_readback;
                         encoder->copyTextureToBuffer(
                             stage.m_buffer, 0u, stage.m_layout.sizeInBytes, stage.m_layout.rowPitch, image, 0u, 0u,
@@ -1661,9 +1670,12 @@ namespace pP {
         // no CPU success image; the fixed slot still owns accepted GPU data.
         if (readback != nullptr and not first_err and settlement == FrameSettlement::kSubmitted) {
             const auto pixels = completeSurfaceReadback_();
-            PPR_RETURN_ERROR_ON_FAIL(Renderer, pixels);
-
-            *readback = *pixels;
+            if (not pixels and readback_error != nullptr) {
+                *readback_error = pixels.error();
+            } else {
+                PPR_RETURN_ERROR_ON_FAIL(Renderer, pixels);
+                *readback = *pixels;
+            }
         }
         return first_err;
     }

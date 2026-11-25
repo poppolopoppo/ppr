@@ -162,10 +162,12 @@ export namespace pP {
         // fence completion and CPU copy. Every failure leaves the output empty.
         // image_acquired is a separate fact, including failures: false proves
         // no acquired-image obligation or copy began during this invocation.
+        // Supplying readback_error separates capture-only errors from frame
+        // failure. Submission and presentation errors are never downgraded.
         [[nodiscard]] std::error_code renderAndPresent(
             const SurfaceWindowSnapshot &window, std::span<const SurfaceRenderPass> passes, SurfaceIdentity identity,
             bool *presented = nullptr, std::shared_ptr<const SurfaceFramePixels> *readback = nullptr,
-            bool *image_acquired = nullptr);
+            bool *image_acquired = nullptr, std::error_code *readback_error = nullptr);
 
         [[nodiscard]] std::error_code waitOnHost();
 
@@ -418,7 +420,7 @@ export namespace pP {
         [[nodiscard]] std::error_code renderAndPresentImpl_(
             const SurfaceWindowSnapshot &window, std::span<const SurfaceRenderPass> passes, SurfaceIdentity identity,
             bool *presented = nullptr, std::shared_ptr<const SurfaceFramePixels> *readback = nullptr,
-            bool *image_acquired = nullptr);
+            bool *image_acquired = nullptr, std::error_code *readback_error = nullptr);
 
         [[nodiscard]] std::error_code prepareSurfaceReadback_(rhi::ITexture &image);
         [[nodiscard]] Expected<std::shared_ptr<const SurfaceFramePixels>> completeSurfaceReadback_();

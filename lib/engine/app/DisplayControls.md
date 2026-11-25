@@ -151,6 +151,24 @@ The editor uses HRC. Old settings files may still contain `game.world_light.tran
 ignores the two keys and maps the retired values to `off`; Save writes only the
 current fields. The retired options are not valid on the command line.
 
+### Visual issue screenshots
+
+In **Display → Lighting & Post**, the row below **Diagnostic view** contains
+copyable reproduction text: qualified world profile, decimal and hexadecimal
+seed, native map edge and metres per cell, camera origin X/Y in metres, and
+orthographic half-height in metres. **Save screenshot (PNG)** captures the
+presented frame with its overlay and UI; the button is disabled until that
+one-shot request settles. A failure leaves a short notice in the panel.
+
+The game creates `captures/` beside the executable on demand. Names use UTC,
+a filesystem-safe profile token and the decimal seed:
+`ppr-2026-11-25-012345-default-frontier-s42.png`. On a collision a numeric suffix
+is appended; existing files are never replaced. The `screenshot saved` info
+record contains the absolute `path` and the same `reproduction` text as the
+captured frame's panel. This is independent of the display settings draft.
+Runs with a CLI `--capture-frame` destination or the automated display exercise
+reserve the shared capture slot and disable the button.
+
 ## Automated display exercise
 
 `app.game --exercise-display --exercise-output=DIR` is the permanent real-window

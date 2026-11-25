@@ -476,6 +476,17 @@ namespace demo {
         bool m_capture_exit_pending{};
         std::atomic<bool> m_capture_frame_complete{};
         mutable std::atomic<bool> m_capture_deferred{};
+
+        struct PendingScreenshot {
+            std::filesystem::path m_destination{};
+            std::string m_reproduction{};
+            std::optional<u64> m_frame{};
+            std::chrono::sys_seconds m_utc{};
+            u64 m_sequence{};
+        };
+
+        std::optional<PendingScreenshot> m_screenshot{};
+        bool m_screenshot_failed{};
         // Borrowed from the editor; released before editor shutdown.
         safe_ptr<PanCameraController> m_pan_controller{};
         // Tool gesture ownership (interaction contract items 2+5). Press
@@ -4180,6 +4191,7 @@ namespace demo {
                 .m_monitors =
                     std::span<const colony::ColonyMonitorView>{m_display_monitors.data(), m_display_monitors.size()},
                 .m_fullscreen = m_display_fullscreen,
+                .m_screenshot = screenshotStatus_(),
                 .m_fullscreen_monitor = m_display_fullscreen_monitor,
                 .m_capabilities = m_display_has_capabilities ? &m_display_capabilities : nullptr,
                 .m_capabilities_error = m_display_capabilities_error,
@@ -4200,7 +4212,13 @@ namespace demo {
                 .m_right = frame.m_chrome_right,
                 .m_left = frame.m_chrome_left};
 
-            if (frame.m_intent.has_value()) {
+            const bool screenshot = frame.m_intent and frame.m_intent->m_kind == colony::EColonyIntent::save_screenshot;
+            if (screenshot) {
+                requestScreenshot_(display_snapshot.m_reproduction);
+            }
+            bindScreenshotFrame_(display_snapshot.m_reproduction);
+
+            if (frame.m_intent and not screenshot) {
                 dispatchIntent_(*frame.m_intent);
             }
             if (m_input_error) {
@@ -5986,6 +6004,7 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code initialize() override {
+            PPR_RETURN_ERROR_ON_FAIL(Demo, enableSurfaceReadbackAtStartup());
             PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::initialize());
             m_owned_device_settled = false;
             auto rhi_service = getServices().get<IRhiService>();
@@ -6670,6 +6689,89 @@ namespace demo {
         // actual frame settlement
         // ------------------------------------------------------------------
 
+        [[nodiscard]] ui::EDisplayScreenshot screenshotStatus_() const noexcept {
+            if (m_screenshot or m_capture_exit_pending) {
+                return ui::EDisplayScreenshot::pending;
+            }
+            // Automated capture modes reserve the same one-shot admission.
+            if (m_display_exercise or m_capture_frame_path or not surfaceReadbackEnabled()) {
+                return ui::EDisplayScreenshot::unavailable;
+            }
+            return m_screenshot_failed ? ui::EDisplayScreenshot::failed : ui::EDisplayScreenshot::ready;
+        }
+
+        void requestScreenshot_(const ui::DisplayWidgetReproduction &reproduction) {
+            const auto status = screenshotStatus_();
+            if (status != ui::EDisplayScreenshot::ready and status != ui::EDisplayScreenshot::failed) {
+                return;
+            }
+
+            const auto utc = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+            const auto executable = hal::process::currentExecutablePath();
+            auto path = game::makeScreenshotPath(executable.parent_path() / "captures", utc, reproduction);
+            std::error_code error{};
+            if (executable.empty()) {
+                error = std::make_error_code(std::errc::not_connected);
+            } else {
+                auto absolute = std::filesystem::absolute(path, error);
+                if (not error) {
+                    path = std::move(absolute);
+                }
+            }
+            if (not error) {
+                error = requestFrameCapture();
+            }
+
+            m_screenshot_failed = static_cast<bool>(error);
+            if (error) {
+                game::logScreenshotFailure(path, error);
+                return;
+            }
+
+            m_screenshot.emplace(
+                PendingScreenshot{
+                    .m_destination = std::move(path), .m_utc = utc, .m_sequence = currentFrameCaptureSequence()});
+        }
+
+        void bindScreenshotFrame_(const ui::DisplayWidgetReproduction &reproduction) {
+            if (not m_screenshot or m_screenshot->m_frame) {
+                return;
+            }
+
+            // Exactly one frame may carry this request at a time. A
+            // never-attempted frame can be retried with its replacement's
+            // metadata; later frames cannot overwrite the in-flight stamp.
+            auto &capture = *m_screenshot;
+            capture.m_destination = game::makeScreenshotPath(
+                capture.m_destination.parent_path(), capture.m_utc, reproduction);
+            capture.m_reproduction = ui::formatDisplayReproduction(reproduction);
+            capture.m_frame = getFrameIndex();
+            setFrameCaptureEligible(true);
+        }
+
+        void settleScreenshot_(const RenderFrameResult &result) {
+            if (not m_screenshot or m_screenshot->m_frame != result.m_frame_id) {
+                return;
+            }
+
+            auto &capture = *m_screenshot;
+            if (not result.m_surface_capture_attempted) {
+                capture.m_frame.reset();
+                return;
+            }
+            if (result.m_surface_capture_sequence != capture.m_sequence) {
+                return;
+            }
+
+            m_screenshot_failed = not game::writeScreenshotResult(
+                result, capture.m_destination, capture.m_reproduction);
+            if (const auto error = rearmSettledFrameCapture(capture.m_sequence)) {
+                game::logScreenshotFailure(capture.m_destination, error);
+                m_screenshot_failed = true;
+            }
+            m_screenshot.reset();
+        }
+
         /// Arms the one-shot capture request exactly once. The base request
         /// owns the pending bit and the sequence; this side only remembers the
         /// sequence it must settle.
@@ -6798,6 +6900,7 @@ namespace demo {
                     }
                 }
             }
+            settleScreenshot_(result);
             settleCaptureFrame_(result);
             {
                 std::array<ui::GpuPassSample, 16u> passes{};
@@ -7104,6 +7207,7 @@ namespace demo {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, armCaptureFrame_());
                 m_capture_exit_pending = true;
             }
+            setFrameCaptureEligible(not m_screenshot);
 
             if (m_display_exercise) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceDisplayExercise_(ITimerClock::steady().now()));

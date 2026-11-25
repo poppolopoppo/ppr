@@ -1734,6 +1734,9 @@ namespace pP::colony {
                 case ui::EDisplayWidgetAction::reset_lighting_post:
                     intent = ColonyIntent{.m_kind = EColonyIntent::reset_lighting_post};
                     break;
+                case ui::EDisplayWidgetAction::save_screenshot:
+                    intent = ColonyIntent{.m_kind = EColonyIntent::save_screenshot};
+                    break;
             }
         }
     } // namespace

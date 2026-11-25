@@ -8,6 +8,7 @@ module game.tests;
 import engine.app;
 import engine.core;
 import engine.math;
+import engine.rhi;
 import game.config;
 import game.display;
 
@@ -19,6 +20,103 @@ namespace pP::game::tests::detail::display {
     // ------------------------------------------------------------------
 
     using namespace pP::config;
+
+    // ------------------------------------------------------------------
+    // screenshot settlement
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (screenshot_settlement_saves_unique_png_and_logs_reproduction) {
+        const auto root = std::filesystem::temp_directory_path() /
+                          std::format("ppr-screenshot-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+        const auto directory = root / "captures";
+        PPR_DEFER {
+            std::error_code cleanup;
+            std::filesystem::remove_all(root, cleanup);
+            PPR_TEST_ASSERT(not cleanup);
+        };
+        const auto utc = std::chrono::sys_days{std::chrono::year{2026} / 11 / 25} + std::chrono::seconds{5025};
+        const ::pP::ui::DisplayWidgetReproduction reproduction{.m_world = "default/frontier", .m_seed = 42u};
+        const auto destination = makeScreenshotPath(directory, utc, reproduction);
+        PPR_TEST_ASSERT(destination == directory / "ppr-2026-11-25-012345-default-frontier-s42.png");
+        const auto unsafe = makeScreenshotPath(directory, utc, {.m_world = "../a\\b:c", .m_seed = 0u});
+        PPR_TEST_ASSERT(unsafe == directory / "ppr-2026-11-25-012345----a-b-c-s0.png");
+        const std::string metadata = ::pP::ui::formatDisplayReproduction(reproduction);
+        const auto next = directory / "ppr-2026-11-25-012345-default-frontier-s42-1.png";
+
+        auto pixels = std::make_shared<SurfaceFramePixels>();
+        pixels->m_extent = int2{1, 1};
+        pixels->m_format = rhi::Format::RGBA8Unorm;
+        pixels->m_row_pitch = 4u;
+        pixels->m_bytes.assign(4u, std::byte{255u});
+        RenderFrameResult result{};
+        result.m_surface_pixels = pixels;
+        result.m_presented = true;
+        result.m_surface_capture_attempted = true;
+
+        std::atomic<bool> logged{false};
+        std::atomic<bool> logged_failure{false};
+        using PathChar = std::filesystem::path::value_type;
+        const std::basic_string_view<PathChar> expected_path{next.native()};
+        const auto writer = [&](const Log::Entry &entry) noexcept {
+            if (entry.m_params.empty()) {
+                return;
+            }
+
+            const auto *const path = entry.m_params->tryGet("path");
+            const auto *const text = path != nullptr ? path->as<RelativeView<PathChar>>() : nullptr;
+            if (entry.m_message == "screenshot saved" and
+                text != nullptr and
+                std::basic_string_view<PathChar>{text->data(), text->size()} == expected_path) {
+                const auto *const values = entry.m_params->tryGet("reproduction");
+                const auto *const value = values != nullptr ? values->as<opaque::Block::String>() : nullptr;
+                logged.store(
+                    value != nullptr and std::string_view{value->data(), value->size()} == metadata,
+                    std::memory_order_relaxed);
+            }
+            if (entry.m_message == "screenshot save failed") {
+                const auto *const code = entry.m_params->tryGet("code");
+                const auto *const value = code != nullptr ? code->as<i32>() : nullptr;
+                logged_failure.store(
+                    text != nullptr and value != nullptr and *value == static_cast<int>(std::errc::io_error),
+                    std::memory_order_relaxed);
+            }
+        };
+        PPR_TEST_ASSERT(not Log::flush(true));
+        const auto previous_level = Log::setMinimumVerboseLevel(Log::ELevel::info);
+        const auto previous_policy = Log::setWriterPolicy(writer);
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not Log::flush(true));
+            Log::setWriterPolicy(previous_policy);
+            Log::setMinimumVerboseLevel(previous_level);
+        };
+
+        PPR_TEST_ASSERT(writeScreenshotResult(result, destination, metadata) == destination);
+        PPR_TEST_ASSERT(
+            writeSurfacePng(*pixels, destination, ESurfacePngWriteMode::exclusive) == std::errc::file_exists);
+        PPR_TEST_ASSERT(writeScreenshotResult(result, destination, metadata) == next);
+
+        for (const auto &path: {destination, next}) {
+            std::ifstream file{path, std::ios::binary};
+            std::array<char, 8u> signature{};
+            file.read(signature.data(), static_cast<std::streamsize>(signature.size()));
+            PPR_TEST_ASSERT((std::string_view{signature.data(), signature.size()} == "\x89PNG\r\n\x1a\n"));
+        }
+
+        result.m_surface_capture_error = std::make_error_code(std::errc::io_error);
+        const auto failed = writeScreenshotResult(result, destination, metadata);
+        PPR_TEST_ASSERT(not failed and failed.error() == std::errc::io_error);
+        PPR_TEST_ASSERT(not Log::flush(true));
+#if PPR_LOG_LEVEL_THRESHOLD <= PPR_LOG_LEVEL_INFO
+        PPR_TEST_ASSERT(logged.load(std::memory_order_relaxed));
+#endif
+#if PPR_LOG_LEVEL_THRESHOLD <= PPR_LOG_LEVEL_ERROR
+        PPR_TEST_ASSERT(logged_failure.load(std::memory_order_relaxed));
+#endif
+    };
+
+    // ------------------------------------------------------------------
+    // picture settings
+    // ------------------------------------------------------------------
 
     [[nodiscard]] Resolved<DisplaySettings> committedDisplay() {
         Resolved<DisplaySettings> resolved{};
@@ -1242,6 +1340,7 @@ namespace pP::game::tests::detail::display {
 namespace pP::game::tests {
     const UnitTest game_display = UnitTest::Named("display") / [](UnitTest::IRun &_) -> void {
         _.recurse({
+            detail::display::screenshot_settlement_saves_unique_png_and_logs_reproduction,
             detail::display::draft_round_trip_matches_committed,
             detail::display::monitor_copy_failure_never_substitutes_defaults,
             detail::display::confirm_preparation_failure_preserves_complete_snapshot,

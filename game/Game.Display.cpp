@@ -16,6 +16,91 @@ namespace pP::game {
     // ------------------------------------------------------------------
 
     PPR_DEFINE_LOG_CATEGORY(GameDisplay, info, none)
+
+    // ------------------------------------------------------------------
+    // on-demand screenshot output
+    // ------------------------------------------------------------------
+
+    std::filesystem::path makeScreenshotPath(
+        const std::filesystem::path &directory, const std::chrono::sys_seconds utc,
+        const ui::DisplayWidgetReproduction &reproduction) {
+        std::string world;
+        for (const char c: reproduction.m_world.substr(0u, 64u)) {
+            const bool letter = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z');
+            const bool digit = c >= '0' and c <= '9';
+            world += letter or digit or c == '_' ? c : '-';
+        }
+        if (world.empty()) {
+            world = "unavailable";
+        }
+
+        const auto seed = reproduction.m_seed ? std::to_string(*reproduction.m_seed) : std::string{"unavailable"};
+        return directory / std::format("ppr-{:%Y-%m-%d-%H%M%S}-{}-s{}.png", utc, world, seed);
+    }
+
+    void logScreenshotFailure(const std::filesystem::path &path, const std::error_code error) {
+        PPR_LOG(
+            GameDisplay, error, "screenshot save failed",
+            {{"path", std::basic_string_view<std::filesystem::path::value_type>{path.native()}},
+                {"category", error.category().name()}, {"code", error.value()}, {"error", error.message()}});
+    }
+
+    Expected<std::filesystem::path> writeScreenshotResult(
+        const RenderFrameResult &result, const std::filesystem::path &destination,
+        const std::string_view reproduction) {
+        auto path = destination;
+        std::error_code error = result.m_surface_capture_error;
+        if (not error and (not result.m_surface_capture_attempted or
+                              not result.m_presented or
+                              result.m_dropped or
+                              result.m_error or
+                              not result.m_surface_pixels or
+                              not destination.is_absolute())) {
+            error = result.m_error ? result.m_error : std::make_error_code(std::errc::state_not_recoverable);
+        }
+        if (not error) {
+            std::filesystem::create_directories(destination.parent_path(), error);
+        }
+
+        if (not error) {
+            constexpr u32 max_names = 1000u;
+            for (u32 suffix = 0u; suffix < max_names; ++suffix) {
+                if (suffix != 0u) {
+                    path = destination.parent_path() / destination.stem();
+                    path += std::format("-{}.png", suffix);
+                }
+
+                // Skip ordinary collisions before encoding the PNG. The
+                // exclusive writer also covers concurrent creators.
+                if (std::filesystem::exists(path, error)) {
+                    error = std::make_error_code(std::errc::file_exists);
+                    continue;
+                }
+                if (not error) {
+                    error = writeSurfacePng(*result.m_surface_pixels, path, ESurfacePngWriteMode::exclusive);
+                }
+                if (error != std::errc::file_exists) {
+                    break;
+                }
+            }
+        }
+
+        if (error) {
+            logScreenshotFailure(path, error);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GameDisplay, error);
+        }
+
+        PPR_LOG(
+            GameDisplay, info, "screenshot saved",
+            {{"path", std::basic_string_view<std::filesystem::path::value_type>{path.native()}},
+                {"reproduction", reproduction}});
+        return path;
+    }
+
+    // ------------------------------------------------------------------
+    // picture settings and confirmation
+    // ------------------------------------------------------------------
+
     namespace {
         [[nodiscard]] std::error_code displayException() noexcept {
             try {

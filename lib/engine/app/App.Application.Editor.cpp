@@ -1277,10 +1277,19 @@ namespace pP {
 
     std::error_code ApplicationEditor::rearmFrameCapture() {
         PPR_RETURN_ERROR_ON_FAIL(
+            Editor, m_frame_capture_success_sequence == m_frame_capture_sequence
+                        ? std::error_code{}
+                        : std::make_error_code(std::errc::operation_not_permitted));
+
+        return rearmSettledFrameCapture(m_frame_capture_sequence);
+    }
+
+    std::error_code ApplicationEditor::rearmSettledFrameCapture(const u64 sequence) {
+        PPR_RETURN_ERROR_ON_FAIL(
             Editor, m_frame_capture_armed and
                             not m_frame_capture_requested and
-                            m_frame_capture_sequence != 0u and
-                            m_frame_capture_success_sequence == m_frame_capture_sequence
+                            sequence != 0u and
+                            sequence == m_frame_capture_sequence
                         ? std::error_code{}
                         : std::make_error_code(std::errc::operation_not_permitted));
 
@@ -2296,7 +2305,8 @@ namespace pP {
                 try {
                     frame_error = renderer.renderAndPresent(
                         window_snapshot, {surface_passes.data(), pass_count}, packet_surface, &out_result.m_presented,
-                        capture ? &out_result.m_surface_pixels : nullptr, capture ? &capture_image_acquired : nullptr);
+                        capture ? &out_result.m_surface_pixels : nullptr, capture ? &capture_image_acquired : nullptr,
+                        capture ? &out_result.m_surface_capture_error : nullptr);
                 } catch (const std::bad_alloc &) {
                     throw; // The run boundary drains accepted work before fatal propagation.
                 } catch (...) {
@@ -2343,8 +2353,10 @@ namespace pP {
                     out_result.m_surface_capture_attempted = false;
                     out_result.m_surface_capture_sequence = 0u;
                 } else {
-                    out_result.m_surface_capture_error = frame_error;
-                    if (not frame_error and (not out_result.m_presented or not out_result.m_surface_pixels)) {
+                    if (frame_error) {
+                        out_result.m_surface_capture_error = frame_error;
+                    } else if (not out_result.m_surface_capture_error and
+                               (not out_result.m_presented or not out_result.m_surface_pixels)) {
                         out_result.m_surface_capture_error = std::make_error_code(std::errc::io_error);
                     }
                 }

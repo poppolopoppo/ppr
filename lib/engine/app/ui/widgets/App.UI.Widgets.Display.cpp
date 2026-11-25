@@ -10,6 +10,54 @@ import imgui;
 import std;
 
 namespace pP::ui {
+    // ------------------------------------------------------------------
+    // reproduction text shared by the panel and capture log
+    // ------------------------------------------------------------------
+
+    std::string formatDisplayReproduction(const DisplayWidgetReproduction &reproduction) {
+        constexpr std::string_view unavailable{"unavailable"};
+        std::string text;
+        text.reserve(192u + reproduction.m_world.size());
+        const auto out = std::back_inserter(text);
+        std::format_to(out, "world   = {}", reproduction.m_world.empty() ? unavailable : reproduction.m_world);
+
+        if (reproduction.m_seed) {
+            std::format_to(out, "\nseed    = {} (0x{:016x})", *reproduction.m_seed, *reproduction.m_seed);
+        } else {
+            std::format_to(out, "\nseed    = {}", unavailable);
+        }
+
+        text += "\nedge    = ";
+        if (reproduction.m_edge_cells != 0u) {
+            std::format_to(out, "{} cells", reproduction.m_edge_cells);
+        } else {
+            text += unavailable;
+        }
+        if (reproduction.m_cells_per_metre != 0u) {
+            std::format_to(out, " @ {:.6f} m", 1.0 / static_cast<double>(reproduction.m_cells_per_metre));
+        } else if (reproduction.m_edge_cells != 0u) {
+            std::format_to(out, " @ {}", unavailable);
+        }
+
+        const CameraSnapshot *const camera = reproduction.m_camera;
+        if (camera != nullptr and std::isfinite(camera->m_origin.x) and std::isfinite(camera->m_origin.y)) {
+            std::format_to(out, "\ncamera  = ({:.3f}, {:.3f}) m", float(camera->m_origin.x), float(camera->m_origin.y));
+        } else {
+            std::format_to(out, "\ncamera  = {}", unavailable);
+        }
+
+        const float half_height = camera != nullptr and camera->m_camera_mode == ECameraProjection::orthographic
+                                      ? 0.5f * camera->m_viewport_size.y * camera->m_ortho_scale
+                                      : 0.0f;
+        if (std::isfinite(half_height) and half_height > 0.0f) {
+            std::format_to(out, "\nzoom    = {:.3f} m half-height", half_height);
+        } else {
+            std::format_to(out, "\nzoom    = {}", unavailable);
+        }
+
+        return text;
+    }
+
     namespace {
         // ------------------------------------------------------------------
         // widget helpers
@@ -128,47 +176,7 @@ namespace pP::ui {
         }
 
         void drawReproductionRow(const DisplayWidgetReproduction &reproduction) {
-            constexpr std::string_view unavailable{"unavailable"};
-            std::string text;
-            text.reserve(192u + reproduction.m_world.size());
-            const auto out = std::back_inserter(text);
-            std::format_to(out, "world   = {}", reproduction.m_world.empty() ? unavailable : reproduction.m_world);
-
-            if (reproduction.m_seed) {
-                std::format_to(out, "\nseed    = {} (0x{:016x})", *reproduction.m_seed, *reproduction.m_seed);
-            } else {
-                std::format_to(out, "\nseed    = {}", unavailable);
-            }
-
-            text += "\nedge    = ";
-            if (reproduction.m_edge_cells != 0u) {
-                std::format_to(out, "{} cells", reproduction.m_edge_cells);
-            } else {
-                text += unavailable;
-            }
-            if (reproduction.m_cells_per_metre != 0u) {
-                std::format_to(out, " @ {:.6f} m", 1.0 / static_cast<double>(reproduction.m_cells_per_metre));
-            } else if (reproduction.m_edge_cells != 0u) {
-                std::format_to(out, " @ {}", unavailable);
-            }
-
-            const CameraSnapshot *const camera = reproduction.m_camera;
-            if (camera != nullptr and std::isfinite(camera->m_origin.x) and std::isfinite(camera->m_origin.y)) {
-                std::format_to(
-                    out, "\ncamera  = ({:.3f}, {:.3f}) m", float(camera->m_origin.x), float(camera->m_origin.y));
-            } else {
-                std::format_to(out, "\ncamera  = {}", unavailable);
-            }
-
-            const float half_height = camera != nullptr and camera->m_camera_mode == ECameraProjection::orthographic
-                                          ? 0.5f * camera->m_viewport_size.y * camera->m_ortho_scale
-                                          : 0.0f;
-            if (std::isfinite(half_height) and half_height > 0.0f) {
-                std::format_to(out, "\nzoom    = {:.3f} m half-height", half_height);
-            } else {
-                std::format_to(out, "\nzoom    = {}", unavailable);
-            }
-
+            std::string text = formatDisplayReproduction(reproduction);
             beginValueRow("Reproduction");
             const float height = 5.0f * ImGui::GetTextLineHeight() + 2.0f * ImGui::GetStyle().FramePadding.y;
             ImGui::InputTextMultiline(
@@ -784,6 +792,23 @@ namespace pP::ui {
             }
 
             drawReproductionRow(snap.m_reproduction);
+            {
+                beginValueRow("");
+                const DisplayDisabledScope disabled{
+                    snap.m_screenshot == EDisplayScreenshot::pending or
+                    snap.m_screenshot == EDisplayScreenshot::unavailable};
+                if (ImGui::Button("Save screenshot (PNG)")) {
+                    intent = EDisplayWidgetAction::save_screenshot;
+                }
+                if (snap.m_screenshot == EDisplayScreenshot::unavailable) {
+                    ImGui::SetItemTooltip("Screenshot capture is unavailable in this session.");
+                }
+            }
+            if (snap.m_screenshot == EDisplayScreenshot::pending) {
+                noteText("Saving screenshot…");
+            } else if (snap.m_screenshot == EDisplayScreenshot::failed) {
+                noteText("Screenshot failed; see the log.");
+            }
 
             {
                 beginValueRow("Auto exposure");
