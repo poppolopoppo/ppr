@@ -1,0 +1,216 @@
+{
+  "source_commit": "bdd9159e51c048ab899a284909c85ece64ad5573",
+  "exe_sha256": "56f187651e3fe3b56f97de32f9f7de0bf79c3a5c280aa84b830ace32da0491ff",
+  "report_sha256": "3257c57d964dc431a2359e7799b7b7a069f84d913f15dd3f389dcee7fb6fa1bb",
+  "environment": {
+    "os": "Linux-7.3.6-1-cachyos-x86_64-with-glibc2.44",
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 2080",
+      "driver_version": "620.73.04",
+      "compute_capability": "7.5",
+      "architecture": "Turing",
+      "backend": "vulkan"
+    }
+  },
+  "pose_witness": [
+    "P1 pitch: 0.021888889",
+    "P1 origin: 35.0870 26.9860"
+  ],
+  "ready": {
+    "schema_version": 1,
+    "pid": 120607,
+    "tool": "systems",
+    "workload": "frozen",
+    "session_token": "ppr-profile-120607",
+    "world_id": 1,
+    "publication_id": 1,
+    "tick": 0,
+    "accepted_scene_frames": 224,
+    "active_presentation_seconds": 2.005895,
+    "lighting_frame_index": 3553,
+    "screen_frame_index": 3553,
+    "camera": {
+      "origin": [
+        35.087002,
+        26.986,
+        -0.5
+      ],
+      "forward": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "extents": {
+      "logical": [
+        1280,
+        720
+      ],
+      "framebuffer": [
+        1280,
+        720
+      ]
+    },
+    "settings": [
+      {
+        "name": "tool",
+        "value": "systems"
+      },
+      {
+        "name": "workload",
+        "value": "frozen"
+      },
+      {
+        "name": "worldgen_profile",
+        "value": "lighting_lab"
+      },
+      {
+        "name": "map_size",
+        "value": "1024"
+      },
+      {
+        "name": "worldgen_seed",
+        "value": "42"
+      },
+      {
+        "name": "world_lighting",
+        "value": "field"
+      },
+      {
+        "name": "pixel.scale",
+        "value": "1"
+      },
+      {
+        "name": "msaa.upsampling",
+        "value": "on"
+      },
+      {
+        "name": "world_light.sky_hour",
+        "value": "12"
+      },
+      {
+        "name": "world_light.diagnostic",
+        "value": "off"
+      },
+      {
+        "name": "world_light.transport",
+        "value": "hrc"
+      },
+      {
+        "name": "post.auto_exposure",
+        "value": "false"
+      },
+      {
+        "name": "post.exposure_ev",
+        "value": "0.000000"
+      },
+      {
+        "name": "post.adaptation_tau",
+        "value": "0.700000"
+      },
+      {
+        "name": "post.bloom",
+        "value": "false"
+      },
+      {
+        "name": "post.bloom_intensity",
+        "value": "0.125000"
+      },
+      {
+        "name": "post.bloom_threshold",
+        "value": "1.000000"
+      },
+      {
+        "name": "display.pacing",
+        "value": "uncapped"
+      },
+      {
+        "name": "display.paced_vsync",
+        "value": "false"
+      },
+      {
+        "name": "display.throttle_unfocused",
+        "value": "false"
+      },
+      {
+        "name": "display.logical_extent",
+        "value": "1280x720"
+      }
+    ]
+  },
+  "final_state": {
+    "schema_version": 1,
+    "pid": 120607,
+    "tool": "systems",
+    "workload": "frozen",
+    "backend": "vulkan",
+    "session_token": "ppr-profile-120607",
+    "status": "complete",
+    "reason": "matching session stop request",
+    "ready": true,
+    "accepted_scene_frames": 7085,
+    "ui_only_frames": 1011,
+    "rejected_frames": 1,
+    "active_presentation_seconds": 49.942801,
+    "ready_tick": 0,
+    "stop_tick": 0,
+    "lighting_frame_start": 3553,
+    "lighting_frame_end": 35404,
+    "screen_frame_start": 3553,
+    "screen_frame_end": 35404,
+    "frozen_pause_satisfied": true,
+    "pause_tick": 0,
+    "tick_preceded_pause": false,
+    "simulation_advanced_while_frozen": false,
+    "sdk_available": true,
+    "sdk_operations": 0,
+    "sdk_status": 0,
+    "sdk_error": "",
+    "trace_finalized": false,
+    "trace_files": 0,
+    "trace_path": "",
+    "cleanup_error": "",
+    "elapsed_seconds": 51.901394
+  },
+  "rows_ns": {
+    "window": [
+      {
+        "frame_count": 292,
+        "frame_max_ns": 7590975,
+        "frame_median_ns": 6825151.0,
+        "frame_min_ns": 6527487,
+        "frame_q1_ns": 6734519.0,
+        "frame_q3_ns": 7352335.0,
+        "gpu": 0,
+        "terrain_count": 11,
+        "terrain_max_ns": 66658,
+        "terrain_median_ns": 65666.0,
+        "terrain_min_ns": 64641,
+        "terrain_q1_ns": 65010.0,
+        "terrain_q3_ns": 66258.0
+      }
+    ],
+    "labels": [
+      {
+        "label": "Grid.Background",
+        "median_ns": 201505.0,
+        "n": 53
+      },
+      {
+        "label": "Grid.Background.Bake",
+        "median_ns": 63073.0,
+        "n": 292
+      },
+      {
+        "label": "Grid.Terrain.Opaque",
+        "median_ns": 48561.0,
+        "n": 64
+      },
+      {
+        "label": "Grid.Terrain.Translucent",
+        "median_ns": 16865.0,
+        "n": 55
+      }
+    ]
+  }
+}

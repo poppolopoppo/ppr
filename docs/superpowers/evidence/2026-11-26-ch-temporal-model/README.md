@@ -17,3 +17,19 @@ The `.txt` files are the complete stdout tables. No input assets, GPU, engine bi
 - `cost.py:1–19`: analytic loop trips and logical bytes; no assumed cache hit rate, GPU throughput or measurements in milliseconds.
 
 See the [evaluation](../../plans/2026-11-26-ch-temporal-model-evaluation.md) for source correspondence, variant definitions, limitations and proposed acceptance gates.
+
+## P1 bloom off
+
+`p1_readers.py` and `p1_formats.py` replay from `p1-gap.png` with NumPy and Pillow. `p1_readers.py` can also take the hash-checked original `175919` PNG; it regenerates the lossless crop and the side-by-side reader substitution. The raw stdout is in the matching `.txt` files. `p1_gpu.py` measures the isolated readers in a hidden OpenGL context with PyOpenGL, GLFW and a real GPU; `p1_gpu_repeat.txt` is an independent repeat.
+
+The Vulkan engine run is a baseline, not a candidate trace. `p1_pose_results.json` contains the timing rows (nanoseconds), report hash, executable identity, readiness and final-state evidence. `p1_pose_window.sql` selects complete frames and same-frame ordered terrain labels; `p1_pose_labels.sql` counts nondegenerate background/terrain label intervals separately. Local native report: `out/diagnostics/ch-p1-reader-pose/systems.nsys-rep`. To recollect on Linux x86-64 with this exact game binary, from the checkout root:
+
+```sh
+export P1_NSYS="$(command -v nsys)"   # absolute path to real Nsight Systems CLI
+E="$PWD/docs/superpowers/evidence/2026-11-26-ch-temporal-model"
+python3 scripts/profile_lighting.py capture --tool systems --workload frozen \
+  --exe "$PWD/out/build/clang-rel/game/app.game" --nsys "$E/p1_pose_nsys.py" \
+  --backtrace fp --output "$PWD/out/diagnostics/ch-p1-reader-replay"
+```
+
+`p1_pose.gdb` sets three fixture inputs before readiness (profile startup bloom flag, publication-overview pitch and XY); it changes only process memory and its temporary breakpoints are gone during measurement. Verify `ready.json` reports `(35.087,26.986)` and `post.bloom=false`, and the launcher log reports `.021888889 m/px`. The ordinary frozen profile otherwise **overwrites** startup pose/bloom; its timings are not substitutes. Run the two read-only SQL queries against the native report via the Nsight report-query interface (DuckDB, not SQLite `median`).
