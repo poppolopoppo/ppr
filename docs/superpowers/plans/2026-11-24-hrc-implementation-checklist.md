@@ -106,6 +106,10 @@ Measured and open gates are listed in the [Vulkan qualification record](2026-11-
 - [x] Measure Frontier steady and replacement cache/descriptor counts; physical GPU bytes remain unmeasured
 - [x] Qualify fixed-tilt P=1 relief visibility and analytic lookup: centre 2.41 px, off-axis 4.33 px; analytic signed lookup max error 0.06063 px
 - [ ] Verify frozen linear controls, native-R pan/stop and four-phase static stability
+
+## Deferred decisions
+
+- [ ] **Opaque-pillar quads — deferred by the user after the 2026-11-26 trial.** The per-sector draw filter (`638b691a`) and the background cubic (`24b90132`) are retained. The 12-sweep native fill was rejected (7/8 pillars below the 82% contrast floor); 624 one-sided continuation variants passed at most the former-switch median, never the same-side ceiling. A display-only front-face light model (room light on the camera-facing side) is the remaining option and needs the four-sided directional measurement; not started.
 - [x] Meet the front-on terrain GPU gate: single unshifted ARH fetch improved +11.54% to +8.72% against pre-P4
 - [ ] Resolve the +2% frame GPU gate and establish the Lab timing control
 - [ ] Run the Windows DXIL/D3D12 gates
