@@ -1783,6 +1783,8 @@ namespace pP::tests::detail::WorldLightingCodec {
             static_cast<u32>(rhi::BufferUsage::CopySource));
         constexpr auto projection_storage = static_cast<rhi::BufferUsage>(
             static_cast<u32>(storage) | static_cast<u32>(rhi::BufferUsage::CopyDestination));
+        constexpr auto indirect_storage = static_cast<rhi::BufferUsage>(
+            static_cast<u32>(rhi::BufferUsage::UnorderedAccess) | static_cast<u32>(rhi::BufferUsage::IndirectArgument));
         const auto query_buffer = [&](const char *const name, const u64 bytes, const u32 stride, const u32 count,
                                       const rhi::BufferUsage usage = rhi::BufferUsage::None,
                                       const rhi::MemoryType memory = rhi::MemoryType::DeviceLocal) {
@@ -1813,7 +1815,13 @@ namespace pP::tests::detail::WorldLightingCodec {
         transport.add(query_buffer("gpu_written_source", WorldLightingPass::kSourceCellBytes, sizeof(u32), 1u));
         constexpr u32 medium_stride = 4u * sizeof(u32);
         transport.add(query_buffer("medium", cells * medium_stride, medium_stride, 1u));
-        transport.add(query_buffer("fine_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), 2u));
+        transport.add(query_buffer("feedback_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), 2u));
+        transport.add(query_buffer("display_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), 2u));
+        transport.add(query_buffer("display_incident", cells * sizeof(u32), sizeof(u32), 1u));
+        // Jump flood alternates the persistent offsets with the projection
+        // winner-key scratch already accounted for below.
+        transport.add(query_buffer("exposed_offsets", cells * sizeof(u32), sizeof(u32), 1u));
+        transport.add(query_buffer("exposure_dispatch", 3u * sizeof(u32), sizeof(u32), 1u, indirect_storage));
         transport.add(query_buffer("native_accumulator", cells * sizeof(HrcRgb), sizeof(HrcRgb), accumulator_planes));
         transport.add(query_buffer("native_candidate_and_accepted", cells * sizeof(HrcRgb), sizeof(HrcRgb), 2u));
         transport.add(query_buffer("draw_sectors", cells * sizeof(HrcRgb), sizeof(HrcRgb), 8u));

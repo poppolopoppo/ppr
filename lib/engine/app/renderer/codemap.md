@@ -142,8 +142,9 @@ particle admission.
 device/pass ownership (not the removed optical oracle). `App.Renderer.WorldLighting.cppm/.cpp`
 owns checked codecs and thermal-table shapes; shader mirrors live in
 `world_lighting_codec.slang` and `thermal_emission.slang`. `SourceMaterial` is 8
-bytes and `PackedCH` is 32 bytes. The pass keeps two 512-square fine-CH fields
-(8 MiB each) and a 4 MiB RGB9E5 intrinsic source cache.
+bytes and `PackedCH` is 32 bytes. The pass keeps separate 512-square fine-CH
+pairs for transport feedback and display (8 MiB per field), and a 4 MiB
+RGB9E5 intrinsic source cache.
 See the [shader map](../../../../assets/shaders/codemap.md).
 
 `engine.app:renderer.world_lighting_pass` is the per-world lighting owner
@@ -175,9 +176,12 @@ native-cell chords at levels 0–1. The encoder orders the upsweep to level 9,
 sky closure, downsweep, sector draws, accumulation and scalar filter.
 
 The cold attempt solves all four quadrants; later accepted attempts advance
-one quadrant. `hrcBridgeCH` reads the unfiltered draw sectors and writes
-the candidate fine field. The prior CH field starts at zero; acceptance swaps
-the candidate into the read slot and commits the phase and active time.
+one quadrant. `hrcBridgeCH` projects unfiltered draw sectors for the feedback
+field and replaces dense-cell terms with exposed-face incident radiance for
+the display field. Acceptance swaps both candidates into the read slot and
+commits the phase and active time. The native exposure offsets and display
+incident scratch cost 4 MiB each; the flood reuses the dead winner-key scratch
+and its indirect arguments add 12 payload bytes.
 Resource transitions and barriers order the stages and subsequent scene readers
 on the submitted encoder without a host wait.
 

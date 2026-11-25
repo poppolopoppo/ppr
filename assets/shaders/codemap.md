@@ -58,7 +58,10 @@ integration at the first two levels, the interval pyramid up/down sweeps, sky
 closure, draw-sector integration and reduction, scalar filtering and the
 fine-CH bridge. The medium is a 16-byte record per native cell (RGB9E5 depth,
 intrinsic source and scatter, plus flags); the bridge projects unfiltered draw
-sectors onto the 512-square fine field. `world_lighting_hrc_interval.slang`
+sectors onto the 512-square feedback field. A separate display field replaces
+dense cells' sectors with incident light from their exposed face. A GPU jump
+flood caches nearest open offsets only when the resolved sink mask changes.
+`world_lighting_hrc_interval.slang`
 defines the tagged interval math; `world_lighting_sky.slang` integrates the
 analytic sky over direction sectors (negative hour selects a black boundary).
 
