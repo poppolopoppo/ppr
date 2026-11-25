@@ -961,6 +961,32 @@ not a justification to keep the guard or RC.
 
 ---
 
+## P2 display follow-up: solid surfaces publish incident radiance
+
+The visible fine CH is **incident radiance**. The material shader applies its
+surface response and adds its own emission. Sampling the transport field at
+a light-tight cell's centre therefore shaded non-emitting walls black: the
+cell's interior has no light, even when rays illuminate its face. In this
+2D view every occupied cell is a visible surface, including the cells several
+steps into a solid block.
+
+Using the same unjittered per-cell depth ≥ 8 rule as the raster receiver,
+cache the offset to the nearest non-sink cell on the native grid. Seed and
+compare against the last resolved sink mask; only a change runs the
+jump-flood passes. An exposed dense cell takes the componentwise maximum of
+the incident field at its open axial faces; a buried cell uses the nearest
+exposed offset. The display bridge replaces each sink's transported sectors
+with that incident value and zero transmission. Open cells retain their
+transported sectors; the bridge still averages the four native cells of a
+fine probe.
+
+Transport still gathers at hit faces and scatters smoothly in transmissive
+media. Its prior CH remains the unmodified sector projection: a bilinear
+lookup centred in an open cell can still span dense cells, so feeding the
+display values back would alter transport. Both CH outputs advance on the
+same accepted submission. Reduced fixture scenes retain their original
+projection.
+
 ## Open items
 
 * The scalar filter writes `g_hrc_result`, but the fine-CH bridge reads the

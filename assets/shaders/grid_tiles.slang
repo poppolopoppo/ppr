@@ -806,18 +806,13 @@ bool resolvedCellIsSink(uint resolved) {
     const uint material = resolved & 0xffffu;
     if (material == 0u) return false;
     const GridVisual visual = g_terrain_visuals[min(material, 65535u)];
-    if (visual.m_material_id != material || visual.m_transport_model == 0x101u) return false;
+    if (visual.m_material_id != material) return false;
 
-    static const float kOpaqueEquivalentSigmaPerM = 64.0;
-    static const float kBridgeTapSinkDepth = 8.0; // per native cell, as in world_lighting_hrc
-    float3 sigma_per_m = float3(kOpaqueEquivalentSigmaPerM);
-    if ((visual.m_surface_flags & kSurfaceParticleForm) != 0u) {
-        sigma_per_m = float3(
-            visual.m_particle_sigma_r_per_m, visual.m_particle_sigma_g_per_m, visual.m_particle_sigma_b_per_m);
-    } else if (visual.m_transport_model == 0x103u) {
-        sigma_per_m = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
-    }
-    return all(sigma_per_m * g_grid_frame.m_cell_size_m >= kBridgeTapSinkDepth);
+    return authoredCellIsSink(
+        visual.m_transport_model, visual.m_surface_flags,
+        float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m),
+        float3(visual.m_particle_sigma_r_per_m, visual.m_particle_sigma_g_per_m, visual.m_particle_sigma_b_per_m),
+        g_grid_frame.m_cell_size_m);
 }
 
 // A probe block that contains a sink cell is on the far side of a light-tight

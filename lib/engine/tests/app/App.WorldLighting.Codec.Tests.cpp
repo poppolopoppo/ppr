@@ -1389,6 +1389,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         constexpr lighting::SourceMaterial black_material{};
         const auto resolved = makeStorageBuffer(device, sizeof(empty), sizeof(u32), empty.data());
         const auto roles = makeStorageBuffer(device, sizeof(empty), sizeof(u32), empty.data());
+        const auto display_incident = makeStorageBuffer(device, sizeof(empty), sizeof(u32));
         const auto fill = makeStorageBuffer(device, sizeof(empty), sizeof(u32), empty.data());
         const auto winner = makeStorageBuffer(device, sizeof(no_winner), sizeof(u32), no_winner.data());
         const auto visuals = makeStorageBuffer(device, sizeof(vacuum_visual), sizeof(vacuum_visual), &vacuum_visual);
@@ -1473,6 +1474,10 @@ namespace pP::tests::detail::WorldLightingCodec {
 
             if (entry == 5u) {
                 bind("g_hrc_octants", octants);
+                // The reduced scene 0 is all vacuum, so every cached exposure
+                // word is zero, just like its resolved cells.
+                bind("g_hrc_exposed", resolved);
+                bind("g_hrc_display_incident_out", display_incident);
             } else if (entry == 7u) {
                 bind("g_hrc_result", filter);
             }

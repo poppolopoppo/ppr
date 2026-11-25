@@ -54,6 +54,10 @@ RWStructuredBuffer<HrcScalarRGB> g_hrc_octants;
 // Read-side view of the eight draw sectors for the arm-1 bridge.
 StructuredBuffer<HrcScalarRGB> g_hrc_bridge_octants;
 RWStructuredBuffer<PackedCH> g_hrc_ch_out;
+RWStructuredBuffer<PackedCH> g_hrc_feedback_ch_out;
+StructuredBuffer<uint> g_hrc_exposed;
+RWStructuredBuffer<uint> g_hrc_display_incident_out;
+StructuredBuffer<uint> g_hrc_display_incident;
 RWStructuredBuffer<uint> g_hrc_source;
 StructuredBuffer<uint> g_cell_role;
 RWStructuredBuffer<HrcMediumRecord> g_hrc_medium_out;
@@ -76,11 +80,134 @@ struct HrcOptics {
 
 // Authored medium policy constants. The stored sigma is per native cell and is
 // clamped before RGB9E5 packing so an overflow can never become vacuum.
-static const float kOpaqueEquivalentSigmaPerM = 64.0;
 static const float kHrcMaxStoredSigmaPerCell = 1024.0;
-// A cell is a CH sink only when every channel reaches this per-cell depth.
-static const float kBridgeTapSinkDepth = 8.0;
 static const float kHrcY0 = 0.39894228040143267794;
+
+// ------------------------------------------------------------------
+// cached exposed-face geometry
+// ------------------------------------------------------------------
+
+struct HrcExposureFrame {
+    uint edge;
+    uint jump;
+    uint mode;
+    float cellSize;
+};
+
+ConstantBuffer<HrcExposureFrame> g_hrc_exposure;
+StructuredBuffer<uint> g_hrc_jump_in;
+RWStructuredBuffer<uint> g_hrc_jump_out;
+RWStructuredBuffer<uint> g_hrc_jump_args;
+
+// Cached words hold signed 11-bit X/Y offsets, four axial exposure bits and
+// a sink bit. A sink with no seed in the world retains a zero offset.
+// During flooding, the low 21 bits instead hold a one-based seed index.
+static const uint kHrcExposedAxisShift = 22u;
+static const uint kHrcExposedSink = 1u << 26u;
+static const uint kHrcSeedMask = (1u << 21u) - 1u;
+static const int2 kHrcExposureAxes[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
+
+bool hrcExposedSink(uint record) { return (record & kHrcExposedSink) != 0u; }
+
+int2 hrcExposedOffset(uint record) {
+    return int2(int(record << 21u) >> 21, int(record << 10u) >> 21);
+}
+
+bool resolvedCellIsSink(uint resolved) {
+    const uint material = unpackCellMaterial(resolved);
+    if (material == 0u) return false;
+
+    const TerrainVisual visual = g_visuals[material];
+    if (visual.material != material) return false;
+
+    return authoredCellIsSink(
+        visual.transportModel, visual.surfaceFlags, float3(visual.sigma[0], visual.sigma[1], visual.sigma[2]),
+        float3(visual.particleSigma[0], visual.particleSigma[1], visual.particleSigma[2]), g_hrc_exposure.cellSize);
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void hrcResetExposure() {
+    g_hrc_jump_args[0] = 0u;
+    g_hrc_jump_args[1] = g_hrc_exposure.edge / 16u;
+    g_hrc_jump_args[2] = 1u;
+}
+
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void hrcSeedExposure(uint2 cell : SV_DispatchThreadID) {
+    const uint edge = g_hrc_exposure.edge;
+    const uint index = cell.x + cell.y * edge;
+    const bool sink = resolvedCellIsSink(g_resolved_cells[index]);
+    g_hrc_jump_out[index] = sink ? kHrcExposedSink : index + 1u;
+
+    const bool changed = g_hrc_exposure.mode == 0u ? index == 0u : sink != hrcExposedSink(g_hrc_exposed[index]);
+    if (changed) InterlockedOr(g_hrc_jump_args[0], edge / 16u);
+}
+
+int2 hrcSeedOffset(uint seed, int2 cell, uint edge) {
+    const uint index = seed - 1u;
+    return int2(index % edge, index / edge) - cell;
+}
+
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void hrcFloodExposure(uint2 cell : SV_DispatchThreadID) {
+    const uint edge = g_hrc_exposure.edge;
+    const uint index = cell.x + cell.y * edge;
+    const uint local = g_hrc_jump_in[index];
+    const bool final = g_hrc_exposure.mode != 0u;
+    if (!hrcExposedSink(local)) {
+        g_hrc_jump_out[index] = final ? 0u : local;
+        return;
+    }
+
+    const int step = int(g_hrc_exposure.jump);
+    uint seed = local & kHrcSeedMask;
+    int distance = 0x7fffffff;
+    if (seed != 0u) {
+        const int2 offset = hrcSeedOffset(seed, int2(cell), edge);
+        distance = dot(offset, offset);
+    }
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+
+            const int2 neighbour = int2(cell) + int2(dx, dy) * step;
+            if (any(neighbour < 0) || any(neighbour >= int(edge))) continue;
+
+            const uint candidate = g_hrc_jump_in[neighbour.x + neighbour.y * int(edge)] & kHrcSeedMask;
+            if (candidate == 0u) continue;
+
+            const int2 offset = hrcSeedOffset(candidate, int2(cell), edge);
+            const int candidate_distance = dot(offset, offset);
+            if (candidate_distance < distance || (candidate_distance == distance && candidate < seed)) {
+                seed = candidate;
+                distance = candidate_distance;
+            }
+        }
+    }
+
+    if (!final) {
+        g_hrc_jump_out[index] = kHrcExposedSink | seed;
+        return;
+    }
+
+    uint exposed = kHrcExposedSink;
+    for (uint face = 0u; face < 4u; ++face) {
+        const int2 neighbour = int2(cell) + kHrcExposureAxes[face];
+        if (any(neighbour < 0) || any(neighbour >= int(edge))) continue;
+        if (!hrcExposedSink(g_hrc_jump_in[neighbour.x + neighbour.y * int(edge)])) {
+            exposed |= 1u << (kHrcExposedAxisShift + face);
+        }
+    }
+    if (seed != 0u) {
+        const int2 offset = hrcSeedOffset(seed, int2(cell), edge);
+        exposed |= (uint(offset.x) & 0x7ffu) | ((uint(offset.y) & 0x7ffu) << 11u);
+    }
+    g_hrc_jump_out[index] = exposed;
+}
 
 bool hrcIsDense(const HrcOptics optics) {
     return optics.opaque || all(optics.sigma >= kBridgeTapSinkDepth);
@@ -291,7 +418,7 @@ uint hrcNativeIndex(int2 cell) {
 // Sample the prior accepted bridge at a cell centre and project its first
 // directional harmonic onto the incident face. This keeps the wall return
 // on the side hit by the ray instead of storing it in the isotropic source cache.
-float3 priorFaceIrradiance(int2 cell, float2 normal) {
+float3 hrcPriorFace(int2 cell, float2 normal, bool diagonal) {
     const int edge = int(g_hrc_stage.edge);
     if (any(cell < 0) || any(cell >= edge) || all(normal == float2(0.0))) return float3(0.0);
 
@@ -322,8 +449,13 @@ float3 priorFaceIrradiance(int2 cell, float2 normal) {
     c1 /= total;
     c2 /= total;
     const float3 mean = c0 * 0.39894228040143267794;
-    const float3 first = normal.x != 0.0 ? c1 * normal.x : c2 * normal.y;
+    const float3 first = diagonal ? c1 * normal.x + c2 * normal.y
+                                  : normal.x != 0.0 ? c1 * normal.x : c2 * normal.y;
     return max(float3(0.0), mean + first * (0.78539816339744830962 * 0.56418958354775628694));
+}
+
+float3 priorFaceIrradiance(int2 cell, float2 normal) {
+    return hrcPriorFace(cell, normal, false);
 }
 
 TaggedRay hrcIntegrate(int2 cell, float distance, float2 entry_normal) {
@@ -525,9 +657,39 @@ struct HrcDrawSides {
     float3 m_side[2];
 };
 
+// Presentation uses the brightest exposed axial face. Buried cells use the
+// nearest open cell instead; normalize long offsets before projecting the lobe.
+float3 hrcDisplayFaceIrradiance(int2 cell, uint exposed) {
+    const uint axes = (exposed >> kHrcExposedAxisShift) & 0xfu;
+    if (axes != 0u) {
+        float3 incident = float3(0.0);
+        for (uint face = 0u; face < 4u; ++face) {
+            if ((axes & (1u << face)) == 0u) continue;
+
+            const int2 offset = kHrcExposureAxes[face];
+            incident = max(incident, priorFaceIrradiance(cell + offset, -float2(offset)));
+        }
+        return incident;
+    }
+
+    const int2 offset = hrcExposedOffset(exposed);
+    if (all(offset == 0)) return float3(0.0);
+
+    return hrcPriorFace(cell + offset, normalize(-float2(offset)), true);
+}
+
 // The two draw cones kept separate. Summing them reproduces the previous
-// quadrant value; the local base term is split evenly so each sector owns half.
-HrcDrawSides hrcDrawSides(int2 cell, uint index, uint quadrant) {
+// quadrant value. Scene 0 also publishes a separate local display term for
+// sinks: exposed-face incident light and no transmitted sector.
+HrcDrawSides hrcDrawSides(int2 cell, uint index, uint quadrant, bool write_display) {
+    const int2 world = hrcWorld(cell, quadrant);
+    if (g_hrc_stage.scene == 0u && write_display) {
+        const uint exposed = g_hrc_exposed[index];
+        if (hrcExposedSink(exposed)) {
+            g_hrc_display_incident_out[index] = packRGB9E5(hrcDisplayFaceIrradiance(world, exposed));
+        }
+    }
+
     const int x = cell.x + 1;
     const bool even = (x & 1) == 0;
     const uint parity = uint((x ^ cell.y) & 1);
@@ -535,7 +697,7 @@ HrcDrawSides hrcDrawSides(int2 cell, uint index, uint quadrant) {
     // row in the previous parity's allocation.
     const int2 parent = int2(x / 2, (cell.y - int(parity) - (x & 1)) / 2);
     const float2 start = hrcPoint(0u, parent, parity) + (even ? float2(-0.98, 0.0) : float2(0.02, 1.0));
-    const TaggedRay local = hrcIntegrate(hrcWorld(cell, quadrant), 0.5, float2(0.0));
+    const TaggedRay local = hrcIntegrate(world, 0.5, float2(0.0));
     const float3 base = local.l * (kSkyTwoPi * 0.125);
     HrcDrawSides sides;
     sides.m_side[0] = float3(0.0);
@@ -548,11 +710,6 @@ HrcDrawSides hrcDrawSides(int2 cell, uint index, uint quadrant) {
         sides.m_side[side] = base + local.t * transport;
     }
     return sides;
-}
-
-float3 hrcDraw(int2 cell, uint index, uint quadrant) {
-    const HrcDrawSides sides = hrcDrawSides(cell, index, quadrant);
-    return sides.m_side[0] + sides.m_side[1];
 }
 
 float3 hrcLoadDraw(uint index) {
@@ -592,21 +749,17 @@ float3 hrcFilter(int2 cell, uint index) {
 // sectors. This projects them into the packed 512-square order-4 CH field with
 // a fixed matrix: sector centres are -22.5 + 45*s, the width is pi/4, and the
 // fourth-order cosine is identically zero for this alignment. The DC sum
-// matches the four-quadrant total.
-[shader("compute")]
-[numthreads(16, 16, 1)]
-void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
+// matches the four-quadrant total for the unchanged feedback projection.
+CH hrcProjectCH(uint2 base, uint open_mask, float3 display_incident) {
     const uint edge = g_hrc_stage.edge;
-    const uint probe_edge = edge / 2u;
-    if (probe.x >= probe_edge || probe.y >= probe_edge) return;
-
-    const uint2 base = probe * 2u;
     float3 octant_mean[8];
     for (uint sector = 0u; sector < 8u; ++sector) {
         octant_mean[sector] = float3(0.0);
     }
     for (uint dy = 0u; dy < 2u; ++dy) {
         for (uint dx = 0u; dx < 2u; ++dx) {
+            if ((open_mask & (1u << (dy * 2u + dx))) == 0u) continue;
+
             const uint2 cell = min(base + uint2(dx, dy), uint2(edge - 1u, edge - 1u));
             const uint cell_index = cell.x + cell.y * edge;
             for (uint sector = 0u; sector < 8u; ++sector) {
@@ -635,7 +788,7 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
         field.m_coefficients[coefficient] = float3(0.0);
     }
-    field.m_coefficients[0] = mean * kInvY0;
+    field.m_coefficients[0] = (mean + display_incident) * kInvY0;
     for (uint m = 1u; m <= 4u; ++m) {
         float3 cosine_sum = float3(0.0);
         float3 sine_sum = float3(0.0);
@@ -662,7 +815,48 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     // zeroing; DC is unchanged.
     field.m_coefficients[8] = float3(0.0);
 
-    g_hrc_ch_out[probe.x + probe.y * probe_edge] = packCH(field);
+    return field;
+}
+
+[shader("compute")]
+[numthreads(16, 16, 1)]
+void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
+    const uint edge = g_hrc_stage.edge;
+    const uint probe_edge = edge / 2u;
+    if (probe.x >= probe_edge || probe.y >= probe_edge) return;
+
+    const uint index = probe.x + probe.y * probe_edge;
+    const uint2 base = probe * 2u;
+    const PackedCH feedback = packCH(hrcProjectCH(base, 0xfu, float3(0.0)));
+    if (g_hrc_stage.scene != 0u) {
+        g_hrc_ch_out[index] = feedback;
+        return;
+    }
+    g_hrc_feedback_ch_out[index] = feedback;
+
+    uint open_mask = 0u;
+    float3 display_incident = float3(0.0);
+    for (uint tap = 0u; tap < 4u; ++tap) {
+        const uint2 cell = base + uint2(tap % 2u, tap / 2u);
+        const uint cell_index = cell.x + cell.y * edge;
+        if (hrcExposedSink(g_hrc_exposed[cell_index])) {
+            display_incident += unpackRGB9E5(g_hrc_display_incident[cell_index]);
+        } else {
+            open_mask |= 1u << tap;
+        }
+    }
+
+    // Keep all-open probes bit-identical. For each sink use only its local
+    // incident value (isotropic), with zero contribution from transported sectors.
+    if (open_mask == 0xfu) {
+        g_hrc_ch_out[index] = feedback;
+    } else if (open_mask == 0u) {
+        PackedCH display = {};
+        display.m_dc = packRGB9E5(display_incident * (0.25 / kHrcY0));
+        g_hrc_ch_out[index] = display;
+    } else {
+        g_hrc_ch_out[index] = packCH(hrcProjectCH(base, open_mask, display_incident * 0.25));
+    }
 }
 
 // ------------------------------------------------------------------
@@ -772,7 +966,7 @@ void hrcDrawCells(uint3 tid : SV_DispatchThreadID) {
     const int2 cell = int2(tid.x % edge, tid.x / edge);
     const int2 p = hrcWorld(cell, quadrant);
     const uint output = uint(p.x) + uint(p.y) * edge;
-    const HrcDrawSides sides = hrcDrawSides(cell, output, quadrant);
+    const HrcDrawSides sides = hrcDrawSides(cell, output, quadrant, tid.z == 0u);
     const float3 contribution = sides.m_side[0] + sides.m_side[1];
     if (g_hrc_stage.batchIntervalStride != 0u) {
         g_hrc_accumulator[(quadrant + 1u) * edge * edge + output] = hrcFieldValue(contribution, output);

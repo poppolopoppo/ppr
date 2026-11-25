@@ -324,6 +324,19 @@ struct TerrainVisual {
 
 static const uint kOpticalBlendSurfaceFlag = 1u;
 static const uint kParticleFormSurfaceFlag = 16u;
+static const float kOpaqueEquivalentSigmaPerM = 64.0;
+static const float kBridgeTapSinkDepth = 8.0;
+
+// Geometry classification for display readers and the exposed-face cache.
+// The transport record intentionally still uses jittered, packed depth.
+bool authoredCellIsSink(uint model, uint flags, float3 sigma, float3 particleSigma, float cellSize) {
+    if (model == 0x101u) return false;
+
+    const float3 sigma_per_m = (flags & kParticleFormSurfaceFlag) != 0u ? particleSigma
+                             : model == 0x103u ? sigma
+                                              : float3(kOpaqueEquivalentSigmaPerM);
+    return all(sigma_per_m * cellSize >= kBridgeTapSinkDepth);
+}
 
 // The particle form of one material row. Presence of the authored form turns a
 // dug terrain material into the same translucent medium a liquid particle

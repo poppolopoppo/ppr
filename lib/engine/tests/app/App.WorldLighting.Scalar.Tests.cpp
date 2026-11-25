@@ -1199,6 +1199,94 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(exterior == 0.0f);
     };
 
+    // Shipped Lighting Lab Cornell layout, with black sky to distinguish the
+    // lit inside faces from the outside faces of the same solid shell.
+    PPR_UNIT_TEST (solid_surfaces_publish_their_incident_field) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        const auto visuals = makePalette();
+        auto sources = makeSourcePalette();
+        sources[kOpaque] = wallSource(rgb(0.57f, 0.57f, 0.57f));
+        sources[kDiffuse] = wallSource(rgb(0.57f, 0.57f, 0.57f));
+        const auto emitter = lighting::makeSourceMaterial(
+            rgb(1.0f, 0.7f, 0.35f), 8.0, rgb(1.0f, 1.0f, 1.0f), rgb(1.0f, 1.0f, 1.0f), 0.0f);
+        PPR_TEST_ASSERT(emitter.has_value());
+        sources[kEmissive] = *emitter;
+
+        ThermalTable thermal;
+        thermal.load(fixture);
+
+        CategoricalMap map;
+        map.fillRect(800u, 256u, 847u, 303u, kOpaque); // 48x48 seal shell
+        map.fillRect(802u, 258u, 845u, 301u, 0u); // 44x44 vacuum interior
+        map.fillRect(802u, 258u, 803u, 301u, kDiffuse);
+        map.fillRect(844u, 258u, 845u, 301u, kDiffuse);
+        map.fillRect(812u, 300u, 835u, 301u, kEmissive); // 24x2 ceiling emitter
+        map.fillRect(815u, 258u, 820u, 263u, kOpaque);
+        map.fillRect(830u, 277u, 834u, 281u, kOpaque);
+
+        CascadeInputs inputs{visuals, map, sources, thermal};
+        inputs.upload(fixture);
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+
+        for (u32 frame = 0u; frame < 8u; ++frame) {
+            runFrame(fixture, pass, inputs.inputs(), frame, -1, frame + 1u);
+        }
+
+        const auto source_of = [&](const u32 x, const u32 y) {
+            const u64 offset = static_cast<u64>(cellIndex(x, y)) * sizeof(MediumRecord);
+            const auto words = readWords(fixture, pass.mediumForTest(), offset, sizeof(MediumRecord));
+            return lighting::unpackRGB9E5(words[1u]);
+        };
+
+        const auto incident_at = [&](const u32 x, const u32 y) { return fineCHDC(fixture, pass, x / 2u, y / 2u); };
+
+        const float3 centre = incident_at(824u, 280u);
+        const float3 near_wall = incident_at(805u, 280u);
+        const float3 red_wall = incident_at(803u, 280u);
+        const float3 ceiling = incident_at(820u, 300u);
+        const float3 block_core = incident_at(818u, 260u);
+        const float3 outer_wall = incident_at(800u, 280u);
+        const float3 exterior = incident_at(798u, 280u);
+        const float3 block_air = max(incident_at(818u, 264u), max(incident_at(812u, 260u), incident_at(822u, 260u)));
+        const float3 lamp_source = source_of(820u, 300u);
+        const float3 air_source = source_of(824u, 290u);
+
+        const auto triple = [](const float3 rgb) { return std::format("({:.6f},{:.6f},{:.6f})", rgb.x, rgb.y, rgb.z); };
+        std::println(
+            "LAB_CORNELL centre={} near_wall={} red_wall={} ceiling={} lamp_source={} air_source={} "
+            "block_core={} block_air={} outer_wall={} exterior={}",
+            triple(centre), triple(near_wall), triple(red_wall), triple(ceiling), triple(lamp_source),
+            triple(air_source), triple(block_core), triple(block_air), triple(outer_wall), triple(exterior));
+
+        const auto peak = [](const float3 value) { return std::max({value.x, value.y, value.z}); };
+        const auto difference = [&](const float3 lhs, const float3 rhs) { return peak(abs(lhs - rhs)); };
+        PPR_TEST_ASSERT(difference(lamp_source, rgb(8.0f, 5.6f, 2.8f)) < 0.02f);
+        PPR_TEST_ASSERT(peak(air_source) == 0.0f);
+        PPR_TEST_ASSERT(difference(centre, rgb(2.668f, 1.864f, 0.935f)) < 0.03f);
+        PPR_TEST_ASSERT(difference(near_wall, rgb(2.144f, 1.496f, 0.754f)) < 0.03f);
+
+        PPR_TEST_ASSERT(peak(near_wall / 4.0f - red_wall) < 0.0f);
+        PPR_TEST_ASSERT(peak(red_wall - near_wall * 4.0f) <= 0.0f);
+
+        // This complete 2x2 probe is dense; none of its cells has an open
+        // axial neighbour, so a boundary-only fix leaves it black.
+        PPR_TEST_ASSERT(block_core.x > 0.0f);
+        PPR_TEST_ASSERT(peak(block_core - block_air) <= 0.0f);
+
+        PPR_TEST_ASSERT(peak(exterior) <= 0.001f);
+        PPR_TEST_ASSERT(difference(outer_wall, exterior) <= 0.001f);
+    };
+
     PPR_UNIT_TEST (transmissive_cavity_feedback_stays_bounded) {
         Fixture fixture;
         PPR_DEFER {
@@ -1322,6 +1410,7 @@ namespace pP::tests {
                 detail::WorldLightingCascade::authored_depth_and_packed_sink_classification,
                 detail::WorldLightingCascade::transmissive_cavity_feedback_stays_bounded,
                 detail::WorldLightingCascade::wall_albedo_returns_light_into_a_sealed_room,
+                detail::WorldLightingCascade::solid_surfaces_publish_their_incident_field,
             });
         };
         return group;

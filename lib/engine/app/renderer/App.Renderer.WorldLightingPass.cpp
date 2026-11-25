@@ -608,6 +608,7 @@ namespace pP {
         m_resources->m_hrc_read ^= 1u;
         m_resources->m_hrc_accepted_world = attempt.m_world_generation;
         m_resources->m_fine_read ^= 1u;
+        m_resources->m_hrc_exposure_valid = true;
 
         // Retain the overlay inputs of the accepted attempt: collection clears the
         // slot, but a held publication must keep the inspection overlay decodable

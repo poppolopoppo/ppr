@@ -128,7 +128,7 @@ export namespace pP {
 
         // One pipeline per scalar-HRC stage. Sharing one entry point forced every
         // dispatch to reserve the tracer's registers.
-        static constexpr u32 kHrcEntryCount{8u};
+        static constexpr u32 kHrcEntryCount{12u};
         // Scalar-HRC pyramid top level. Levels 0..kHrcTop exist; the trace runs
         // on 0-1, the upsweep on 2..kHrcTop and the down-sweep on kHrcTop-1..0.
         static constexpr u32 kHrcTop{9u};
@@ -428,9 +428,15 @@ export namespace pP {
             std::array<rhi::ComPtr<rhi::IShaderObject>, kStatusRingSize> m_inspection_roots{};
 
             rhi::ComPtr<rhi::IBuffer> m_source{};
-            // Transport reads the accepted CH while the bridge writes to the
-            // other field. The roles rotate only on accepted submission.
+            // Feedback and display use separate CH pairs. They rotate together
+            // on acceptance; the feedback pair never contains display fill.
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_fine_ch{};
+            std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_hrc_feedback_ch{};
+
+            rhi::ComPtr<rhi::IBuffer> m_hrc_exposed{};
+            rhi::ComPtr<rhi::IBuffer> m_hrc_exposure_args{};
+            rhi::ComPtr<rhi::IBuffer> m_hrc_display_incident{};
+
             // Eight native draw sectors (two per quadrant) that feed the CH4
             // bridge. Written by the draw, read by the bridge.
             rhi::ComPtr<rhi::IBuffer> m_hrc_octants{};
@@ -441,9 +447,6 @@ export namespace pP {
             // all four planes are seeded before the rotation starts.
             u32 m_hrc_quadrant{};
             u32 m_hrc_quadrant_cold{1u};
-            // Converts the draw sectors to the fine-CH records visible
-            // materials and backgrounds already consume.
-            ProjectionProgram m_hrc_bridge_program{};
             rhi::ComPtr<rhi::IBuffer> m_hrc_intervals{};
             rhi::ComPtr<rhi::IBuffer> m_hrc_cones{};
             rhi::ComPtr<rhi::IBuffer> m_hrc_draw{};
@@ -472,6 +475,7 @@ export namespace pP {
             u32 m_hrc_read{};
             bool m_fail_projection_setup_for_test{};
             bool m_armed{};
+            bool m_hrc_exposure_valid{};
             // This submission serves the last accepted attempt instead of running
             // a new one (a held particle publication). Cleared by the next
             // prepare and by the per-frame reset.
@@ -496,6 +500,7 @@ export namespace pP {
             bool encode_srgb, float cells_per_metre);
         [[nodiscard]] std::error_code selectStatusSlot_(FenceCompletionValue completed) noexcept;
         [[nodiscard]] std::error_code encodeProjection_(const PreRenderContext &context);
+        [[nodiscard]] std::error_code encodeExposure_(const PreRenderContext &context, float cell_size);
         [[nodiscard]] std::error_code encodeScalar_(const PreRenderContext &context, const WorldLightingFrame &frame);
         [[nodiscard]] std::error_code inspectAttempt_(ProjectionStatusSlot &slot);
         void collectHrcTiming_(ProjectionStatusSlot &slot) noexcept;
