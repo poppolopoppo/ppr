@@ -107,13 +107,13 @@ float2 textureUvGradient(float2 world_gradient, float period) {
     return world_gradient / period;
 }
 
-// Full visible response. base_color is linear texture RGB times linear tint,
-// saturated to [0,1]; authored and thermal emission are added once and are not
-// modulated by reflectance. environment is the sampled (b, e) BRDF pair.
-float3 visibleMaterialResponse(
+// Base is linear texture RGB times linear tint, saturated to [0,1].
+// Occlusion is local to diffuse irradiance. The BRDF pair, reflection and
+// specular weight still use the original normal and same roughness.
+float3 visibleMaterialResponseWithDiffuse(
     float3 base_color, float metallic, float roughness, float eta,
     float3 normal, float3 view, CH coefficients, float2 environment,
-    float3 authored_emission, float3 thermal_emission) {
+    float3 authored_emission, float3 thermal_emission, float3 irradiance, float occlusion) {
     float3 reflectance = saturate(base_color);
     float m = metallic;
     float r = roughness;
@@ -129,9 +129,19 @@ float3 visibleMaterialResponse(
     float3 specular_weight =
         max(float3(0.0), lerp(float3(environment.x), float3(environment.y), f0) * energy_compensation);
 
-    return diffuse_weight * diffuseIrradiance(coefficients, normal) +
+    return (occlusion * diffuse_weight) * irradiance +
            specular_weight * specularRadiance(coefficients, reflection, r) +
            authored_emission + thermal_emission;
+}
+
+// Non-terrain uses the existing diffuse filter without surface occlusion.
+float3 visibleMaterialResponse(
+    float3 base_color, float metallic, float roughness, float eta,
+    float3 normal, float3 view, CH coefficients, float2 environment,
+    float3 authored_emission, float3 thermal_emission) {
+    return visibleMaterialResponseWithDiffuse(
+        base_color, metallic, roughness, eta, normal, view, coefficients, environment,
+        authored_emission, thermal_emission, diffuseIrradiance(coefficients, normal), 1.0);
 }
 
 #endif

@@ -1998,7 +1998,174 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(std::ranges::equal(unmodified.m_bytes, unity.m_bytes));
         PPR_TEST_ASSERT(std::abs(id(unmodified) - 88.0f) <= 1.0f);
         PPR_TEST_ASSERT(std::abs(id(corrected) - 64.0f) <= 1.0f);
-        _.log(std::format("TERRAIN_MIP_ID native {:.4f} (mip 3), half {:.4f} (mip 2)", id(unmodified), id(corrected)));
+        std::println(
+            std::cerr, "TERRAIN_MIP_ID native {:.4f} (mip 3), half {:.4f} (mip 2)", id(unmodified), id(corrected));
+    };
+
+    // ------------------------------------------------------------------
+    // terrain surface response
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] ProbeCase terrainProbeCase() {
+        return {
+            .m_base = float4{0.25f, 0.5f, 0.75f, 1.0f},
+            .m_parameters = float4{0.0f, 1.0f, 1.0f, 0.0f},
+            .m_direction = float4{0.0f, 0.0f, 1.0f, 0.0f},
+            .m_view = float4{0.0f, 0.0f, 1.0f, 0.0f},
+            .m_environment = float4{0.125f, 0.5f, 1.0f, 0.0f},
+            .m_authored = float4{0.125f, 0.25f, 0.375f, 0.0f},
+            .m_thermal = float4{0.0625f, 0.125f, 0.25f, 0.0f},
+            .m_lookup = float4{0.0f, 0.0f, 0.0f, 0.0f},
+            .m_ch = uniformCH(float3{1.0f, 1.0f, 1.0f})};
+    }
+
+    PPR_UNIT_TEST (terrain_relief_uses_signed_projected_slopes_and_radial_limits) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        const auto reference = [] {
+            auto item = terrainProbeCase();
+            item.m_parameters = float4{0.01f, 0.5f, 1.0f, 0.0f};
+            item.m_direction = float4{1.0f, 0.5f, 0.5f, 1.0f};
+            item.m_environment = float4{0.25f, 0.4f, 0.0f, 0.0f};
+            item.m_lookup = float4{8.0f, 8.0f, 10.0f, 8.0f};
+            return item;
+        }();
+
+        std::vector<ProbeCase> cases;
+        std::vector<std::array<float, 3u>> expected;
+        const auto add = [&](const ProbeCase &item, const float x, const float y, const float roughness = 0.4f) {
+            cases.push_back(item);
+            expected.push_back({x, y, roughness});
+        };
+
+        constexpr std::array<float, 5u> heights{0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
+        constexpr std::array<float, 5u> offsets{-0.0025f, -0.00125f, 0.0f, 0.00125f, 0.0025f};
+        for (std::size_t i = 0u; i < heights.size(); ++i) {
+            auto item = reference;
+            item.m_direction.x = heights[i];
+            add(item, offsets[i], 0.0f);
+        }
+
+        auto item = reference;
+        item.m_lookup.z = 6.0f;
+        add(item, -0.0025f, 0.0f);
+
+        item.m_lookup = float4{8.0f, 8.0f, 8.0f, 10.0f};
+        add(item, 0.0f, 0.0025f);
+        item.m_view.z = -1.0f;
+        add(item, 0.0f, 0.0025f);
+
+        item = reference;
+        item.m_lookup.z = 8.0f;
+        add(item, 0.0f, 0.0f);
+
+        item = reference;
+        item.m_direction.w = 0.0f;
+        item.m_direction.y = 0.25f;
+        add(item, 0.0f, 0.0f);
+
+        item = reference;
+        item.m_parameters.x = 0.0f;
+        item.m_direction.y = 0.25f;
+        add(item, 0.0f, 0.0f, 0.2f);
+
+        item = reference;
+        item.m_parameters.w = static_cast<float>(kGridSurfaceOpticalBlend);
+        item.m_direction.y = 0.75f;
+        add(item, 0.0f, 0.0f, 0.6f);
+
+        item = reference;
+        item.m_direction.y = 0.0f;
+        item.m_direction.z = 0.0f;
+        add(item, 0.0025f, 0.0f);
+
+        item = reference;
+        item.m_lookup.z = 11.0f;
+        add(item, 0.00375f, 0.0f);
+        item.m_environment.x = 0.0f;
+        item.m_view = float4{0.6f, 0.0f, 0.8f, 0.0f};
+        add(item, 0.00375f, 0.0f);
+        item.m_view = float4{1.0f, 0.0f, 0.0f, 0.0f};
+        add(item, 0.02f, 0.0f);
+
+        item = reference;
+        item.m_lookup = float4{0.0f, 0.0f, 12.0f, 16.0f};
+        add(item, 0.012f, 0.016f);
+        item.m_lookup = float4{0.0f, 0.0f, 24.0f, 32.0f};
+        add(item, 0.012f, 0.016f);
+
+        item.m_lookup = float4{0.0f, 0.0f, 0.0f, 15.99f};
+        add(item, 0.0f, 0.0199875f);
+        item.m_lookup.w = 16.0f;
+        add(item, 0.0f, 0.02f);
+        item.m_lookup.w = 16.01f;
+        add(item, 0.0f, 0.02f);
+
+        item.m_parameters.z = 2.0f;
+        item.m_lookup.w = 40.0f;
+        add(item, 0.0f, 0.0125f);
+
+        item = reference;
+        item.m_parameters.x = 0.05f;
+        item.m_lookup.z = 9.0f;
+        add(item, 0.005f, 0.0f);
+        item.m_parameters.y = 0.1f;
+        add(item, 0.00125f, 0.0f);
+
+        const auto actual = runProbe(fixture, "probeTerrainRelief", cases);
+        float maximum_error = 0.0f;
+        for (std::size_t i = 0u; i < cases.size(); ++i) {
+            for (u32 c = 0u; c < 3u; ++c) {
+                const float error = std::abs(actual[i][c] - expected[i][c]);
+                PPR_TEST_ASSERT(error <= 1.0e-6f);
+                maximum_error = std::max(maximum_error, error);
+            }
+
+            if (expected[i][0u] == 0.0f) {
+                PPR_TEST_ASSERT(actual[i].x == 0.0f);
+            }
+            if (expected[i][1u] == 0.0f) {
+                PPR_TEST_ASSERT(actual[i].y == 0.0f);
+            }
+        }
+
+        std::println(
+            std::cerr, "TERRAIN_RELIEF cases={} max UV/roughness error={:.8g}, head-on X={:+.7f}..{:+.7f}",
+            cases.size(), maximum_error, float(actual[0u].x), float(actual[4u].x));
+    };
+
+    PPR_UNIT_TEST (terrain_ao_modulates_only_diffuse) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        std::array<ProbeCase, 6u> cases{};
+        for (std::size_t i = 0u; i < cases.size(); ++i) {
+            cases[i] = terrainProbeCase();
+            cases[i].m_environment.z = 0.5f * static_cast<float>(i % 3u);
+            cases[i].m_parameters.x = i >= 3u ? 1.0f : 0.0f;
+        }
+
+        const auto actual = runProbe(fixture, "probeTerrainPbr", cases);
+        for (u32 channel = 0u; channel < 3u; ++channel) {
+            const float non_diffuse = cases[0u].m_authored[channel] + cases[0u].m_thermal[channel] + 0.125f;
+            const float diffuse = cases[0u].m_base[channel];
+            for (u32 i = 0u; i < 3u; ++i) {
+                PPR_TEST_ASSERT(std::abs(actual[i][channel] - (non_diffuse + (0.5f * float(i)) * diffuse)) < 0.001f);
+            }
+
+            PPR_TEST_ASSERT(actual[3u][channel] == actual[4u][channel] and actual[4u][channel] == actual[5u][channel]);
+        }
+
+        std::println(
+            std::cerr, "TERRAIN_AO red at 0/0.5/1={:.6f}/{:.6f}/{:.6f}; metallic red constant {:.6f}",
+            float(actual[0u].x), float(actual[1u].x), float(actual[2u].x), float(actual[3u].x));
     };
 
     PPR_UNIT_TEST (background_layers_receive_light_at_bounded_offsets) {
@@ -11555,6 +11722,8 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::grid_tiles_sample_rate_boundary_selects_distinct_cell_materials,
                 detail::WorldLightingMaterial::grid_frame_reflection_matches_the_cpu_contract,
                 detail::WorldLightingMaterial::terrain_texture_footprint_selects_one_finer_mip_in_a_fragment_draw,
+                detail::WorldLightingMaterial::terrain_relief_uses_signed_projected_slopes_and_radial_limits,
+                detail::WorldLightingMaterial::terrain_ao_modulates_only_diffuse,
                 detail::WorldLightingMaterial::background_layers_receive_light_at_bounded_offsets,
                 detail::WorldLightingMaterial::opaque_thermal_glow_and_receive_only_thermal_exclusion,
                 detail::WorldLightingMaterial::inspection_settings_reject_unknown_or_retired_views,

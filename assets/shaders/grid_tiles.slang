@@ -1028,16 +1028,14 @@ struct VisibleSurfaceBackdrop {
     float3 m_unshifted_background;
 };
 
-// Current categorical/solid response: the CH diffuse/specular evaluation, the
-// BRDF pair, eligible authored emission and the (already converted) thermal
-// term. Material parameters stay per-label palette constants.
-float4 categoricalSurfaceResponse(GridVisual visual,uint material,uint resolved,float2 fine_position,
-    CH coefficients,VisibleSurfaceSample sample,bool premultiplied) {
+// CH diffuse/specular, the BRDF pair, eligible authored emission and thermal.
+// The caller owns the sampling policy; particles retain neutral occlusion and
+// use their authored scalar roughness.
+float4 categoricalSurfaceResponse(GridVisual visual,uint material,uint resolved,float3 view,
+    CH coefficients,VisibleSurfaceSample sample,bool premultiplied,float roughness,float occlusion) {
     float metallic = visual.m_metallic;
-    float roughness = visual.m_roughness;
     float eta = visual.m_ior;
 
-    float3 view = surfaceToCamera(fine_position);
     float n_dot_v = visibleNoV(sample.m_normal, view);
     float2 environment = brdfLutPair(g_brdf_lut, g_brdf_sampler, n_dot_v, roughness);
     // `resolved` is the canonical material|temperature word the caller resolved
@@ -1048,9 +1046,9 @@ float4 categoricalSurfaceResponse(GridVisual visual,uint material,uint resolved,
     // glow, while opaque surfaces and the approved emissive-liquid class do.
     bool occupied = categoricalCellOccupied(resolved, visual);
     float3 authored = occupied ? unpackSourceEmission(g_source_materials[material]) : float3(0.0);
-    float3 hdr = visibleMaterialResponse(
+    float3 hdr = visibleMaterialResponseWithDiffuse(
         sample.m_base.rgb, metallic, roughness, eta, sample.m_normal, view, coefficients, environment, authored,
-        sample.m_thermal);
+        sample.m_thermal, diffuseIrradiance(coefficients, sample.m_normal), occlusion);
 
     bool optical_blend = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
     float opacity = sample.m_alpha_reconstructed
@@ -1124,7 +1122,9 @@ float4 visibleSurfaceResponse(bool liquid,bool premultiplied,GridVisual visual,u
     float2 fine_position,VisibleSurfaceSample sample,CH coefficients,VisibleSurfaceBackdrop backdrop,
     SamplerState.Handle sampler) {
     if (liquid) return liquidSurfaceResponse(visual,fine_position,sample,backdrop,sampler,premultiplied);
-    return categoricalSurfaceResponse(visual,material,resolved,fine_position,coefficients,sample,premultiplied);
+    return categoricalSurfaceResponse(
+        visual,material,resolved,surfaceToCamera(fine_position),coefficients,sample,premultiplied,
+        visual.m_roughness,1.0);
 }
 
 // The texture-coordinate context of one particle sample, split from the physical
@@ -1188,17 +1188,13 @@ VisibleUvContext particleUvContext(uint seed, float2 local_metres, float2 local_
     return context;
 }
 
-// The categorical/solid sampling stage in a supplied texture context: the
-// element's own tinted albedo, decoded normal and canonical-temperature thermal.
-// The context carries the particle-attached seeded frame for a splat and the
-// world-space frame for terrain, so both use the same texture helpers.
-VisibleSurfaceSample categoricalSurfaceSampleAt(GridVisual visual, uint resolved, VisibleUvContext context,
+// The element's own tinted albedo, decoded normal and canonical-temperature
+// thermal. A terrain caller can translate the original patches; the gradients
+// still belong to the continuous, unshifted plane.
+VisibleSurfaceSample sampleCategoricalSurface(GridVisual visual, uint resolved, VisibleUvContext context,
+    TexturePatches patches, bool repeat_texture,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     float4 tint = diagnosticTint(visual.m_color_rgba, 1.0);
-    bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
-    TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
-
-    // Visible base color is sampled before metallic reduction selects kD.
     VisibleSurfaceSample sample;
     sample.m_base = visibleBaseColor(
         visual, patches, repeat_texture, context.m_gradient_x, context.m_gradient_y, textures, sampler);
@@ -1210,6 +1206,13 @@ VisibleSurfaceSample categoricalSurfaceSampleAt(GridVisual visual, uint resolved
     sample.m_alpha = 1.0;
     sample.m_alpha_reconstructed = false;
     return sample;
+}
+
+VisibleSurfaceSample categoricalSurfaceSampleAt(GridVisual visual, uint resolved, VisibleUvContext context,
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+    bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
+    TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
+    return sampleCategoricalSurface(visual, resolved, context, patches, repeat_texture, textures, sampler);
 }
 
 // The element's own albedo (variance-normalized) and sampled alpha in a supplied
@@ -1224,27 +1227,93 @@ float4 visibleElementAlbedo(GridVisual visual, VisibleUvContext context,
     return albedoVarianceNormalized(visual, albedo, patches.weights, repeat_texture);
 }
 
-// World-space context of a native-cell sample: the terrain paths keep their
-// original coordinates.
-VisibleSurfaceSample categoricalSurfaceSample(uint material, uint resolved, float2 fine_position,
-    float2 gradient_x, float2 gradient_y,
+// ------------------------------------------------------------------
+// resolved terrain ARH and one-step relief
+// ------------------------------------------------------------------
+
+float3 sampleTerrainArh(uint index, TexturePatches patches, bool repeat_texture, VisibleUvContext context,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
-    GridVisual visual = g_terrain_visuals[min(material, 65535u)];
-    return categoricalSurfaceSampleAt(
-        visual, resolved,
-        worldUvContext(fine_position, gradient_x, gradient_y, visual.m_texture_period_m), textures, sampler);
+    float3 a0 = nonuniform(textures[index]).SampleGrad(
+        sampler, patches.uv0, context.m_gradient_x, context.m_gradient_y).rgb;
+    if (repeat_texture) return a0;
+
+    float3 a1 = nonuniform(textures[index]).SampleGrad(
+        sampler, patches.uv1, context.m_gradient_x, context.m_gradient_y).rgb;
+    float3 a2 = nonuniform(textures[index]).SampleGrad(
+        sampler, patches.uv2, context.m_gradient_x, context.m_gradient_y).rgb;
+    // Affine barycentric weighting with w0 = 1 - w1 - w2 retains a constant
+    // coarsest mip and the exact reference plane without a roundoff seam.
+    return saturate(a0 + patches.weights.y * (a1 - a0) + patches.weights.z * (a2 - a0));
 }
 
-float4 categoricalMaterialSurface(uint material, uint resolved, float2 fine_position,
+float terrainMaterialRoughness(GridVisual visual, float green) {
+    if (visual.m_surface_texture_index == 0xffffffffu || visual.m_roughness_reference <= 0.0)
+        return visual.m_roughness;
+
+    return saturate(visual.m_roughness * (green / visual.m_roughness_reference));
+}
+
+float2 terrainReliefOffsetUV(GridVisual visual, float height, float2 world, float cell_size_m,
+    float3 view, float2 projected_eye, float inv_distance_m) {
+    if (visual.m_surface_texture_index == 0xffffffffu || (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u)
+        return float2(0.0);
+
+    float period = visual.m_texture_period_m;
+    float amplitude = min(visual.m_height_scale_m, min(0.10 * cell_size_m, 0.04 * period));
+    float depth = (height - 0.5) * amplitude;
+    if (depth == 0.0)
+        return float2(0.0);
+
+    float2 slope;
+    if (inv_distance_m > 0.0) {
+        slope = (projected_eye - world) * inv_distance_m;
+    } else {
+        // Perspective and failed ortho unprojection use the original eye ray.
+        if (!all(isfinite(view))) return float2(0.0);
+        slope = view.xy / max(abs(view.z), 0.25);
+    }
+
+    float2 offset_m = depth * slope;
+    float cap = min(0.05 * cell_size_m, 0.02 * period);
+    float squared = dot(offset_m, offset_m);
+    if (squared > cap * cap) offset_m *= cap * rsqrt(squared);
+    return offset_m / period;
+}
+
+float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolved, float2 fine_position,
     float2 gradient_x, float2 gradient_y, CH coefficients,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler,
     bool premultiplied) {
-    VisibleSurfaceSample sample = categoricalSurfaceSample(
-        material, resolved, fine_position, gradient_x, gradient_y, textures, sampler);
-    VisibleSurfaceBackdrop backdrop = {float2(0.0), float2(0.0), false, float3(0.0)};
-    GridVisual visual = g_terrain_visuals[min(material, 65535u)];
-    return visibleSurfaceResponse(
-        false, premultiplied, visual, material, resolved, fine_position, sample, coefficients, backdrop, sampler);
+    float3 view = surfaceToCamera(fine_position);
+    float cell_size_m = g_grid_frame.m_cell_size_m;
+    float2 world = fine_position * cell_size_m;
+    VisibleUvContext context = worldUvContext(fine_position, gradient_x, gradient_y, visual.m_texture_period_m);
+    bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
+    TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
+
+    float occlusion = 1.0;
+    float roughness = visual.m_roughness;
+    if (visual.m_surface_texture_index != 0xffffffffu) {
+        uint index = visual.m_surface_texture_index;
+        float3 arh = sampleTerrainArh(index, patches, repeat_texture, context, textures, sampler);
+        float2 eye = float2(g_grid_frame.m_relief_eye_world_x, g_grid_frame.m_relief_eye_world_y);
+        float2 offset = terrainReliefOffsetUV(
+            visual, arh.b, world, cell_size_m, view, eye, g_grid_frame.m_relief_inv_distance_m);
+        if (any(offset != 0.0)) {
+            patches.uv0 += offset;
+            patches.uv1 += offset;
+            patches.uv2 += offset;
+            arh = sampleTerrainArh(index, patches, repeat_texture, context, textures, sampler);
+        }
+
+        occlusion = arh.r;
+        roughness = terrainMaterialRoughness(visual, arh.g);
+    }
+
+    VisibleSurfaceSample sample = sampleCategoricalSurface(
+        visual, resolved, context, patches, repeat_texture, textures, sampler);
+    return categoricalSurfaceResponse(
+        visual, material, resolved, view, coefficients, sample, premultiplied, roughness, occlusion);
 }
 
 // Optical opacity and geometric coverage are separate. Native zero-offset RGB
@@ -1380,7 +1449,7 @@ float4 shadeGridReactive(
         float2 terrain_y = terrainWorldGradient(
             world_pixel_y, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_y);
         return categoricalMaterialSurface(
-            resolved_material, resolved, input.fine_position, terrain_x, terrain_y,
+            active, resolved_material, resolved, input.fine_position, terrain_x, terrain_y,
             sampleFineCH(input.fine_position, resolvedCellIsSink(resolved)), g_textures, g_sampler, point_sample);
     }
 

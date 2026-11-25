@@ -44,6 +44,45 @@ void probeResponse(uint3 thread : SV_DispatchThreadID) {
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
+void probeTerrainRelief(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count) return;
+
+    float4 parameters = probeField(thread.x, 1u);
+    float4 surface = probeField(thread.x, 2u);
+    float4 lens = probeField(thread.x, 4u);
+    float4 points = probeField(thread.x, 7u);
+    GridVisual visual = {};
+    visual.m_height_scale_m = parameters.x;
+    visual.m_texture_period_m = parameters.z;
+    visual.m_surface_flags = uint(parameters.w);
+    visual.m_surface_texture_index = surface.w != 0.0 ? 0u : 0xffffffffu;
+    visual.m_roughness = lens.y;
+    visual.m_roughness_reference = surface.z;
+
+    float2 offset = terrainReliefOffsetUV(
+        visual, surface.x, points.xy, parameters.y, probeField(thread.x, 3u).xyz, points.zw, lens.x);
+    g_probe_output[thread.x] = float4(offset, terrainMaterialRoughness(visual, surface.y), 0.0);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void probeTerrainPbr(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count) return;
+
+    float4 parameters = probeField(thread.x, 1u);
+    float3 normal = normalize(probeField(thread.x, 2u).xyz);
+    float3 view = normalize(probeField(thread.x, 3u).xyz);
+    float4 environment = probeField(thread.x, 4u);
+    CH coefficients = unpackCH(g_probe_ch[thread.x]);
+    float3 hdr = visibleMaterialResponseWithDiffuse(
+        probeField(thread.x, 0u).rgb, parameters.x, parameters.y, parameters.z, normal, view,
+        coefficients, environment.xy, probeField(thread.x, 5u).rgb, probeField(thread.x, 6u).rgb,
+        diffuseIrradiance(coefficients, normal), environment.z);
+    g_probe_output[thread.x] = float4(hdr, 0.0);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
 void probeDiffuse(uint3 thread : SV_DispatchThreadID) {
     if (thread.x >= g_material_probe.m_count) return;
     CH coefficients = unpackCH(g_probe_ch[thread.x]);
