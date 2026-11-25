@@ -734,6 +734,13 @@ reversible by reverting the TOMLs.
 
 ## P4 — CH anisotropy (bounded)
 
+> **Superseded.** The accepted shading rewrite in
+> [`2026-11-25-p4-shading-rewrite.md`](2026-11-25-p4-shading-rewrite.md) replaces
+> this section: it keeps the bounded CH anisotropy below and adds the PBR
+> terrain inputs (AO, mean-normalized roughness, fake-perspective height), the
+> reconstructed-rate texture footprint, the palette/pack wiring and the
+> acceptance gates. Implement the rewrite, not this section.
+
 1. **Scope the normal gain to diffuse terrain evaluation only.** A local
    `float3 shadow_normal = normalize(float3(normal.xy * kShadingNormalXYGain,
    normal.z))` is passed to `diffuseIrradiance`; `NoV`, Fresnel, the specular
