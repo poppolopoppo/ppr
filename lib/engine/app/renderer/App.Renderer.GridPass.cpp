@@ -4333,6 +4333,13 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_background_coverage"].getDereferenced(coverage_cursor));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, coverage_cursor.setData(&coverage, sizeof(coverage)));
 
+        // The BRDF table and DC reader both require linear clamp-to-edge.
+        // The authored background textures still use the separate wrap sampler.
+        const rhi::ShaderCursor dc_sampler = cursor["g_background_dc_sampler"];
+        if (dc_sampler.isValid()) {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, dc_sampler.setBinding(rhi::Binding(m_brdf_sampler)));
+        }
+
         // The narrow binder reads only this attempt's fine CH; the full
         // world-lighting bind would require material/source/thermal resources
         // the background root does not carry.

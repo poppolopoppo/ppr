@@ -3187,6 +3187,159 @@ namespace pP::tests::detail::WorldLightingMaterial {
     };
 
     // ------------------------------------------------------------------
+    // background probe reconstruction
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (background_dc_cubic_limits_luminance_and_clamps_edges) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        constexpr u32 edge = lighting::kFineCHEdge;
+        const auto dcRecord = [](const float3 c0) {
+            lighting::CH probe{};
+            probe.m_coefficients[0] = c0;
+            const auto packed = lighting::packCH(probe);
+            PPR_TEST_ASSERT(packed.has_value());
+            return *packed;
+        };
+        const auto half = dcRecord(float3{0.5f, 0.5f, 0.5f});
+        const auto one = dcRecord(float3{1.0f, 1.0f, 1.0f});
+        const auto color = dcRecord(float3{1.0f, 0.5f, 0.25f});
+        const auto dim = dcRecord(float3{0.125f, 0.125f, 0.125f});
+        const auto bright = dcRecord(float3{8.0f, 8.0f, 8.0f});
+
+        // Axial [0, .5, 1, .5] has an exact Catmull-Rom midpoint of .8125.
+        // The separate color plateau overshoots, then hits the padded Y bound.
+        Array<lighting::PackedCH> records(static_cast<std::size_t>(edge) * edge);
+        for (u32 y = 0u; y < edge; ++y) {
+            records[y * edge + 1u] = half;
+            records[y * edge + 2u] = one;
+            records[y * edge + 3u] = half;
+            records[y * edge + 9u] = color;
+            records[y * edge + 10u] = color;
+            records[y * edge + 14u] = bright;
+            records[y * edge + 15u] = dim;
+            records[y * edge + 16u] = dim;
+            records[y * edge + 17u] = bright;
+            records[y * edge + edge - 1u] = one;
+        }
+        const auto field = DisplayCHTest::upload(fixture.device(), records);
+
+        std::array<ProbeCase, 5u> cases{};
+        cases[0].m_lookup = float4{4.0f, 3.0f, 0.0f, 0.0f};
+        cases[1].m_lookup = float4{20.0f, 3.0f, 0.0f, 0.0f};
+        cases[2].m_lookup = float4{0.0f, 3.0f, 0.0f, 0.0f};
+        cases[3].m_lookup = float4{1023.0f, 3.0f, 0.0f, 0.0f};
+        cases[4].m_lookup = float4{32.0f, 3.0f, 0.0f, 0.0f};
+        const auto result = runProbe(fixture, "probeBackgroundMean", cases, nullptr, &field);
+
+        constexpr float y0 = static_cast<float>(kInvSqrtTwoPi);
+        PPR_TEST_ASSERT(std::abs(result[0].x - 0.8125f * y0) < 2e-6f);
+
+        const float3 bounded{result[1].x, result[1].y, result[1].z};
+        constexpr float padded_y = (0.58837890625f * 1.0005f + 3e-8f) * y0;
+        const float actual_y = bounded.x * 0.2126f + bounded.y * 0.7152f + bounded.z * 0.0722f;
+        PPR_TEST_ASSERT(std::abs(actual_y - padded_y) < 2e-6f);
+        PPR_TEST_ASSERT(std::abs(bounded.x - 2.0f * bounded.y) < 2e-6f);
+        PPR_TEST_ASSERT(std::abs(bounded.x - 4.0f * bounded.z) < 2e-6f);
+
+        PPR_TEST_ASSERT(result[2].x < 2e-6f);
+        PPR_TEST_ASSERT(std::abs(result[3].x - y0) < 2e-6f);
+
+        constexpr float padded_floor = (0.125f * 0.9995f - 3e-8f) * y0;
+        PPR_TEST_ASSERT(close3(
+            float3{result[4].x, result[4].y, result[4].z}, float3{padded_floor, padded_floor, padded_floor}, 2e-6f));
+    };
+
+    PPR_UNIT_TEST (background_dc_cubic_reduces_smooth_fixture_error) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        // Fixed calibration and lattice phase from p1_readers.txt; the oracle
+        // is the continuous shadow, not another implementation of the reader.
+        const auto incident = [](const double x, const double y) {
+            return 0.019478148417044136 +
+                   0.19670215942175717 / (1.0 + std::exp((y - 76.0 - 0.294 * x) / (13.3 + 0.084 * x)));
+        };
+        constexpr double pitch = (720.0 / (2.0 * 7.880)) * 0.333333;
+        constexpr double phase_x = 0.08;
+        constexpr double phase_y = 0.2;
+        constexpr u32 edge = lighting::kFineCHEdge;
+        constexpr u32 calibrated_extent = 16u;
+        Array<lighting::PackedCH> records(static_cast<std::size_t>(edge) * edge);
+        for (u32 y = 0u; y < calibrated_extent; ++y) {
+            for (u32 x = 0u; x < calibrated_extent; ++x) {
+                const double centre_x = (static_cast<double>(x) - phase_x) * 2.0 * pitch;
+                const double centre_y = (static_cast<double>(y) - phase_y) * 2.0 * pitch;
+                double mean = 0.0;
+                for (const double dy: {-0.5 * pitch, 0.5 * pitch}) {
+                    for (const double dx: {-0.5 * pitch, 0.5 * pitch}) {
+                        mean += 0.25 * incident(centre_x + dx, centre_y + dy);
+                    }
+                }
+
+                const float radiance = static_cast<float>(mean);
+                const auto packed = lighting::packCH(uniformCH(float3{radiance, radiance, radiance}));
+                PPR_TEST_ASSERT(packed.has_value());
+                records[y * edge + x] = *packed;
+            }
+        }
+        const auto field = DisplayCHTest::upload(fixture.device(), records);
+
+        std::vector<ProbeCase> cases;
+        std::vector<double> expected;
+        for (int y = 48; y <= 220; ++y) {
+            for (int x = 64; x <= 260; ++x) {
+                const double px = static_cast<double>(x);
+                const double py = static_cast<double>(y);
+                const float fx = static_cast<float>(px / (2.0 * pitch) + phase_x);
+                const float fy = static_cast<float>(py / (2.0 * pitch) + phase_y);
+
+                ProbeCase query{};
+                query.m_lookup = float4{fx * 2.0f + 1.0f, fy * 2.0f + 1.0f, 0.0f, 0.0f};
+                cases.push_back(query);
+                expected.push_back(incident(px, py));
+            }
+        }
+
+        const auto linear = runProbe(fixture, "probeAngularMean", cases, nullptr, &field);
+        const auto cubic = runProbe(fixture, "probeBackgroundMean", cases, nullptr, &field);
+        const auto repeat = runProbe(fixture, "probeBackgroundMean", cases, nullptr, &field);
+        const auto p95 = [&](const std::span<const float4> samples) {
+            std::vector<double> errors;
+            errors.reserve(samples.size());
+            for (std::size_t i = 0u; i < samples.size(); ++i) {
+                errors.push_back(std::abs(static_cast<double>(samples[i].x) - expected[i]));
+            }
+
+            const std::size_t index = (95u * errors.size() + 99u) / 100u - 1u;
+            std::ranges::nth_element(errors, errors.begin() + static_cast<std::ptrdiff_t>(index));
+            return errors[index];
+        };
+
+        double squared = 0.0;
+        for (std::size_t i = 0u; i < repeat.size(); ++i) {
+            const double delta = static_cast<double>(repeat[i].x) - static_cast<double>(cubic[i].x);
+            squared += delta * delta;
+        }
+
+        const double linear_p95 = p95(linear);
+        const double cubic_p95 = p95(cubic);
+        const double sparkle = std::sqrt(squared / static_cast<double>(repeat.size()));
+        std::println(
+            "BACKGROUND_DC_CALIBRATED samples={} bilinear_p95={:.8f} cubic_p95={:.8f} static_repeat_rms={:.8f}",
+            expected.size(), linear_p95, cubic_p95, sparkle);
+        PPR_TEST_ASSERT(cubic_p95 < linear_p95);
+        PPR_TEST_ASSERT(sparkle <= 0.0001);
+    };
+
+    // ------------------------------------------------------------------
     // retained inspection overlay
     // ------------------------------------------------------------------
     // The real world_lighting_inspect.slang is rendered standalone against
@@ -12431,6 +12584,8 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::zero_xy_normal_and_reflection_are_continuous,
                 detail::WorldLightingMaterial::authored_emission_is_added_once_and_thermal_matches_source,
                 detail::WorldLightingMaterial::gas_angular_mean_uses_the_decoded_dc_field,
+                detail::WorldLightingMaterial::background_dc_cubic_limits_luminance_and_clamps_edges,
+                detail::WorldLightingMaterial::background_dc_cubic_reduces_smooth_fixture_error,
                 detail::WorldLightingMaterial::gas_uses_nonzero_ch_angular_mean_and_alpha_composition,
                 detail::WorldLightingMaterial::fine_ch_rejects_sink_blocks_only_for_non_sink_receivers,
                 detail::WorldLightingMaterial::grid_tiles_sample_rate_boundary_selects_distinct_cell_materials,

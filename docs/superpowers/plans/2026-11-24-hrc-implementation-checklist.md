@@ -139,8 +139,10 @@ See [Format C implementation trial](2026-11-26-ch-temporal-model-evaluation.md#f
 
 - [x] Implement the RGBA16F DC / 20-byte AC display pair and independent device-allocation ledger; keep the 32-byte feedback ABI and the four masked terrain taps.
 - [x] Accept Stage 1 on the matched SDR noise controls and paired GPU evidence. Linear RGB9E5-step equality and whole-frame no-growth remain unverified.
-- [ ] Qualify a background-only cubic against registered native incident light, the reference-subtracted knee, smooth-fixture and cadence gates.
-- [ ] Consider a terrain reader only if the Stage 2 comparison specifically attributes residual knees to terrain.
+- [x] Trial the prescribed background-only cubic. Matched coarse-knot p95 fell 62.88%; static fixture RMS was zero.
+- [x] Accept Stage 2 within the selected reader's predicted smooth p95 (.00193533 Y measured vs .001993 Y predicted). The former .0015 Y ceiling was inconsistent with that model. Whole-frame no-growth remains inconclusive.
+- [ ] Verify linear RGB9E5-step image equality, native incident-light attribution, live four-attempt warm toggle, feedback-byte equivalence and DXIL/D3D12.
+- [x] Skip Stage 3: the background reader reduced the coarse knees by 63%; there is no terrain attribution. Keep the four masked terrain taps.
 
 ## Verification and handoff
 

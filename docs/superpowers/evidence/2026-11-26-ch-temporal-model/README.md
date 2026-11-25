@@ -48,3 +48,14 @@ before explicit alpha rounding. `timing-01/` used the profiling defaults
 and is excluded. The historical `175919` capture and its app-written
 sidecar are kept separately under `baseline/`. The matched sidecars are
 generated from the capture witness because `--capture-frame` writes only PNG.
+
+## Stage 2 background reader trial
+
+In `out/diagnostics/ch-reader-format/`, the `stage1/timing-{08,09,10}/` and
+`stage2/timing-{08,09,10}/` directories hold the frozen before/after PNGs and
+same-stem sidecars. The matched engine-only captures keep Performance closed;
+the adjacent ready/final-state records verify frozen tick zero, the requested
+pose, sky hour 8, P1, bloom off and manual EV0. Use
+`stage2/visual-comparison.log` for paired original-site knee scores and
+lit/shaded strip controls, and `stage2/timing-summary.jsonl` for the native
+report-query results. The shader probe and toolchain logs are under `stage2/`.

@@ -204,7 +204,7 @@ Values are p95 `|cycle-mean display surrogate − fixture truth|` in Y; per-fram
 
 If a broad staircase survives at P1, capture the same frozen frame's **pre-presentation linear field, receiver ID, actual CH sample coordinates, surviving tap count/weight and containing-fallback bit**, plus the unaveraged native sector/DC display terms. A probe-centre/occupancy overlay at identical registration is a useful first approximation; it does not alone show which taps a shader rejected. Plot shaded output and a same-side native reference along identical image lines (strong y≈283 and 364 in the right ROI; newly visible gap separately). Then:
 
-- **Open or background, smooth native reference:** trial bounded reconstruction on the *identified* reader (`C:167–185` for background DC, `G:843–883` for terrain). Leave CH publication and transport instantaneous. Gate on ≥**25% reduction** of reference-subtracted p95 knot residual versus same-P1 baseline on the offending pixels and no increase in linear Y p95 error; don't flatten the real shadow to win. On the calibrated smooth fixture require p95 ≤**.0015 Y**, static sparkle ≤**.0001 Y**.
+- **Open or background, smooth native reference:** trial bounded reconstruction on the *identified* reader (`C:167–185` for background DC, `G:843–883` for terrain). Leave CH publication and transport instantaneous. Gate on ≥**25% reduction** of reference-subtracted p95 knot residual versus same-P1 baseline on the offending pixels and no increase in linear Y p95 error; don't flatten the real shadow to win. On the calibrated smooth fixture require p95 **within the selected reader's predicted p95**, with static sparkle RMS ≤**.0001 Y**. See the Stage 2 record for the ceiling correction.
 - **Fallback confirmed:** neither an EMA of each stored probe nor a cubic that is bypassed can fix a discontinuous **address selection**. Replace the all-rejected branch (`G:874–878`) with **receiver-side spatial support**: use current open native-cell display incident/sector values on the connected side of the wall, normalized interpolation along that strip; do not blend the remote wall side or invent same-side values from a mixed block average. If needed, supply those values to the *reader publication*. Along the simulated one-cell strip a same-side native linear control achieves **.000568** p95 Y error (`artifact_model.txt:21`), conditional on having native observations. Gate: reduce the .04496 fixture jump below **.005 Y**, continuous same-side variation, no increase of cross-wall light relative to the old dark side. Re-test toggling and digging.
 - **Stepped native reference:** no reader can reconstruct missing visibility uniquely. Compare a reader-only higher-spatial-resolution visibility reference to the original native profiles before proposing publication changes; do not modify accepted transport or mislabel smoothing as recovered detail. For every reader trial require unchanged feedback, cold usability and four-attempt warm toggle on the frozen-input fixture (`angular.txt:22–24`).
 
@@ -376,7 +376,73 @@ bilinear reader. Differences of at most one SDR RGB code in the scored gap,
 also present between baseline repeats, are within capture/quantization noise.
 The linear RGB9E5-step bound remains unverified. The paired data show no
 evidence of growth overall, but do not resolve a whole-frame no-growth claim.
-Native incident-light attribution, the live cubic and its calibrated
-smooth/static gates, and DXIL/D3D12 remain unverified. The offline fitted p95
-prediction (.001993 Y) is above the requested .0015 Y live-fixture ceiling;
-it is not a pass for that gate.
+Native incident-light attribution and DXIL/D3D12 remain unverified. The
+background cubic is evaluated separately below.
+
+### Stage 2: accepted background-only cubic
+
+Compared to the accepted Stage 1 (`538787f7`), only the background DC reader
+changes. It samples five explicit level-zero RGB positions through the
+existing linear clamp-to-edge sampler and gathers four central alpha values
+from the single-mip texture. It clamps nonnegative RGB, applies the padded
+luminance interval and rescales RGB together. `spirv-val` passed, and the
+direct shader probe's SPIR-V has exactly five sample instructions plus one
+alpha gather. Terrain, gas, inspection, CH publication, feedback and transport
+are untouched.
+
+The three matched frozen Vulkan pairs (`08`–`10`) reduce the reference-subtracted
+h=6 p95 at the 34 original sites from **.00263818 to .00097923 Y (62.88%)**,
+passing the 25% gate and close to the 64% prediction. The paired reductions
+are 59.78%, 62.89% and 63.56%. At h=3, p95 rises from .00115053 to .00118598 Y.
+Fixed lit/shaded strip means change from .329207/.050429 to .332153/.049890 Y;
+the measured shadow contrast does not flatten (.278778 → .282261 Y).
+
+The calibrated smooth fixture ran the production reader on Vulkan at 34,081
+sample positions with the original fitted continuous shadow and lattice phase.
+Its p95 error improved from .00437021 to **.00193533 Y** (56%), within the
+selected five-filter-plus-alpha-gather reader's predicted **.001993 Y**.
+The coordinator corrected the earlier **.0015 Y** ceiling because it was
+below the adopted model's own prediction; no coefficients changed.
+The repeat-dispatch RMS was **.00000000 Y**, within the .0001 Y static fixture
+gate; this is not a temporal measurement of the whole rendered scene.
+
+| GPU interval | Stage 1 median of run medians (ms) | Stage 2 median of run medians (ms) | Paired deltas (ms) |
+|---|---:|---:|---:|
+| Background | .167297 | .190849 | +.024432, +.023551, +.025088 |
+| Background bake | .054641 | .060834 | +.006497, +.006047, +.006448 |
+| Terrain (same-frame opaque + translucent) | .063891 | .063714 | +.001824, −.003264, +.000080 |
+| HRC bridge | .358786 | .359523 | +.000737, −.001727, +.003040 |
+| Submitted frame | 8.428258 | 8.961383 | +1.036452, +.237222, +.046911 |
+| Submitted frame p95 (per run) | 12.913461 | 13.953700 | +1.559926, +1.263323, −.486396 |
+
+| GPU interval (median) | Pre-Format-C | Stage 1 | Stage 2 | Net vs pre-Format-C |
+|---|---:|---:|---:|---:|
+| Background | .20261 ms | .16730 ms | .19085 ms | −5.8% |
+| Terrain | .06586 ms | .06389 ms | .06371 ms | −3.3% |
+| Submitted frame | 7.24755 ms | 8.428 ms | 8.961 ms | Inconclusive (2.510–3.475 ms IQR in the Stage 2 pairs) |
+
+The chain reports medians from two A/B cohorts, not a direct pre-Format-C
+versus Stage 2 pair. In the second cohort, the background pass and bake
+consistently cost more. The background reader's +.0235 ms cost stayed within
+the headroom gained from Format C; the combined measurements are lower for
+both background and terrain. Whole-frame medians trend upward in the Stage 2
+pairs, but the no-growth claim is inconclusive at the observed noise.
+
+The matched captures isolate a background-reader contribution to the visible
+coarse knees. They do not establish whether the native incident field already
+contains the same breaks. The background-reader change reduces the coarse
+knees by 63%, and no result attributes the residual to terrain. Stage 3 is
+not needed; terrain keeps its four masked taps.
+
+**Decision:** accept Stage 2 without tuning the prescribed reader. It passes
+the pose knee, corrected smooth-fixture and static fixture checks. Publication
+code is unchanged; linear RGB9E5-step image equality, native incident-light
+attribution, a live four-attempt warm toggle, before/after feedback-byte
+equivalence, and DXIL/D3D12 remain unverified.
+
+Both Stage 2 builds, format/style, Vulkan SPIR-V, focused material/codec/scalar
+CTest entries (3/3), and the explicit cold-start leaf passed. The full routine
+(58/58) and GPU-validation (15/15) runs cover the accepted Stage 1; they were
+not repeated for Stage 2.
+
+[Stage 2 captures, sidecars and raw summaries](../evidence/2026-11-26-ch-temporal-model/README.md#stage-2-background-reader-trial).

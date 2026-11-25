@@ -3,6 +3,7 @@
 // helpers. It includes the real grid_tiles program so the production helpers
 // are exercised verbatim; no runtime entry point consumes this file.
 #include "../grid_tiles.slang"
+#include "../grid_background_probe_dc.slang"
 
 struct MaterialProbeFrame {
     uint m_count;
@@ -195,6 +196,14 @@ void probeAngularMean(uint3 thread : SV_DispatchThreadID) {
     if (thread.x >= g_material_probe.m_count) return;
     float4 position = probeField(thread.x, 7u);
     g_probe_output[thread.x] = float4(angularMean(g_fine_ch_dc, position.xy), 0.0);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void probeBackgroundMean(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count) return;
+    const float2 position = probeField(thread.x, 7u).xy;
+    g_probe_output[thread.x] = float4(backgroundProbeMean(g_fine_ch_dc, g_probe_brdf_sampler, position), 0.0);
 }
 
 [shader("compute")]
