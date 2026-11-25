@@ -383,11 +383,15 @@ style.log,packer-tests.log,migration.log,migration-repeat.log,spirv/}`;
 
 ### Fixed-tilt P=1 isolation verdict
 
-**Relief gate not met.** Both declared landmarks moved by at least one
-reconstructed pixel in the height-only display fit. Neither signed
-displacement agreed with its filtered-height prediction to within
-0.5 pixel. No landmark, model, or tolerance was changed after viewing
-the captures.
+**Visual gate passed (coordinator ruling).** Both declared landmarks
+moved by at least one reconstructed pixel in the height-only crop.
+Combined shading appears attached, with no obvious doubled rim. Neither
+tracked signed displacement agreed with the filtered-height lookup
+prediction to within 0.5 pixel, as originally reported below. The
+coordinator withdrew that acceptance criterion for natural textures:
+the reported 1.2–1.65× motion and off-axis sign flip are consistent with
+the ridge stretch/fold risk in §7. A tracked ridge is not the shader's
+lookup vector. The original landmarks, thresholds, and crops are retained.
 
 | Lit dirt crop | Predicted screen X/Y (px) | Fitted screen X/Y (px) | Fitted length (px) | Vector error (px) |
 |---|---:|---:|---:|---:|
@@ -403,10 +407,8 @@ the captures.
 | Normal only → combined | 3.829 / 40 | 4.904 / 62 |
 | Height only → combined | 7.899 / 49 | 9.424 / 51 |
 
-In the SDR crops, normal-only changes shading contrast; the combined
-shading appears attached, with no obvious doubled rim. Visual inspection
-does not override the missed signed-motion tolerance. The fit measures a
-local display feature, not Stage-A UV, and does not establish why the
+In the SDR crops, normal-only changes shading contrast. The fit measures
+a local display feature, not Stage-A UV; it does not establish why the
 off-axis signed direction differs. The capture rig retains final display
 images only, so phase-matched linear controls, native-R pan/stop texture
 swim and four-phase static peak-to-peak remain unverified. P=3, P=8 and
@@ -416,3 +418,43 @@ Physical VRAM and Windows DXIL/D3D12 remain unmeasured/unrun.
 All four PNGs, both contact sheets and `landmark-results.json` are in
 `fixed-tilt/visual/surface-isolation/`; `fixed-tilt/landmarks.json`
 contains the predeclared points and signed predictions.
+
+### P4 closure: stepped-height analytic oracle
+
+The production single-sample terrain draw renders one native P=1
+crop at a fixed orthographic pose, with a one-metre repeat, 128
+pixels per repeat and independent linear red/U and blue/V ramps.
+Four known B plateaux are separated by hard texel steps; measurements
+are taken in their interiors, away from the ramp wrap and the height
+transitions. The no-height region measures the same ramps at matching
+world-UV positions. Subtract green to remove achromatic specular and
+use the known slope of 1.5 color codes per pixel to infer the UV
+lookup in two reconstructed pixel axes (world +X/+Y, not screen Y).
+The 0.05 m row is capped by the texture period: its amplitude is
+`2 × 1/64 m` and the endpoint displacement reaches the `1/64 m`
+cap. The existing FP32 probe independently covers the perspective
+radial clamp and exact reference height.
+
+| B byte | Scale (m) | Expected lookup (px) | Measured lookup (px) |
+|---:|---:|---:|---:|
+| 0 | 0.01 | −0.38400, −0.51200 | −0.33203, −0.49805 |
+| 0 | 0.05 | −1.20000, −1.60000 | −1.16211, −1.61865 |
+| 64 | 0.01 | −0.19125, −0.25500 | −0.16602, −0.24902 |
+| 64 | 0.05 | −0.59765, −0.79686 | −0.58105, −0.78857 |
+| 192 | 0.01 | +0.19426, +0.25901 | +0.24902, +0.24902 |
+| 192 | 0.05 | +0.60706, +0.80941 | +0.66406, +0.83008 |
+| 255 | 0.01 | +0.38400, +0.51200 | +0.41504, +0.49805 |
+| 255 | 0.05 | +1.20000, +1.60000 | +1.24512, +1.57715 |
+
+All eight signed comparisons passed the fixture's 0.14-pixel vector
+tolerance (includes half-float readback); maximum error **0.06063 px**.
+Together with the validated natural-texture visual gate, this closes
+the relief visibility/lookup check without touching the P4 shader,
+materials or cost. It does not qualify the separate pan/stop or
+four-phase static-control checks, frame timing, physical VRAM, or
+DXIL/D3D12.
+
+P4-closure validation: `engine.tests.app` and `app.game` built; material
+entry **1/1** (83.66 s), routine **58/58** (925.89 s), GPU validation
+**15/15** (836.31 s), format fix/check and semantic style passed.
+See `closure/{build,focused,routine,gpu-validation,style}.log`.

@@ -104,7 +104,8 @@ Measured and open gates are listed in the [Vulkan qualification record](2026-11-
 - [x] Bound terrain-only diffuse CH anisotropy. Vulkan: 21 DC channel comparisons matched the same-backend legacy bits exactly; the separate `π × mean` reference differed by at most one ULP due to evaluation order. Specular and its inputs matched in all 20 cases; peak `E / DC` was `3.0`.
 - [x] Run Linux/Vulkan phase-end gates: routine 58/58 (core passed on the matrix run), GPU validation 15/15 including codec and scalar model
 - [x] Measure Frontier steady and replacement cache/descriptor counts; physical GPU bytes remain unmeasured
-- [ ] Qualify frozen Frontier linear visuals, pan/stop and normal/height isolation. Fixed-tilt P=1 cleared the one-pixel magnitude floor in both crops but missed the signed prediction tolerance.
+- [x] Qualify fixed-tilt P=1 relief visibility and analytic lookup: centre 2.41 px, off-axis 4.33 px; analytic signed lookup max error 0.06063 px
+- [ ] Verify frozen linear controls, native-R pan/stop and four-phase static stability
 - [x] Meet the front-on terrain GPU gate: single unshifted ARH fetch improved +11.54% to +8.72% against pre-P4
 - [ ] Resolve the +2% frame GPU gate and establish the Lab timing control
 - [ ] Run the Windows DXIL/D3D12 gates
