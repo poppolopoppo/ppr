@@ -96,6 +96,28 @@ envelope against the unchanged +10% terrain / +2% frame gates. Lighting
 Lab is the unchanged workload control; the same tracer is used for its
 A/A and A/B captures, and it cannot qualify the relief budget.
 
+### Two-second paired series
+
+All six Frontier A/B pairs, all four order-balanced Lab A/B pairs, and
+three A/A pairs per workload completed. Times are medians of the per-run
+medians for each arm; the delta column is the median of paired percentage
+changes, not the percentage change between the two aggregate times.
+
+| Workload / GPU metric | Pre-P4 → P4 (ms) | Median paired delta | A/B range | Max absolute A/A delta | Result |
+|---|---:|---:|---:|---:|---|
+| Frontier terrain | 0.3651 → 0.4077 | +11.66% | +10.93% to +12.83% | 0.41% | Over +10% in all six pairs |
+| Frontier frame | 7.7632 → 7.8252 | +1.20% | −7.61% to +6.24% | 5.28% | Inconclusive at +2% |
+| Lighting Lab terrain | 0.0726 → 0.0744 | +2.66% | −11.06% to +15.70% | 9.38% | Individual pairs outside A/A |
+| Lighting Lab frame | 7.1452 → 7.4135 | +1.97% | +0.03% to +7.65% | 3.60% | Individual pairs outside A/A |
+
+Frontier terrain had only 2–13 complete pairs of draw labels per
+capture; frame counts per capture were 144–180. The consistent short
+terrain regression is not a pass, and the frame noise exceeds its whole
+budget. Lab's median deltas are inside its measured noise but individual
+pairs are not; the stable-control gate is not established. A longer
+Frontier series uses the same frozen settings and thresholds, extending
+only the measurement window. Report oblique stress timing separately.
+
 ## Artifact index
 
 Local evidence is under `out/diagnostics/p4-shading-rewrite/`:
@@ -103,3 +125,6 @@ Local evidence is under `out/diagnostics/p4-shading-rewrite/`:
 `frontier-capture-inputs/numeric-equivalence.json`,
 `visual-rois.md`, `visual/head-on/`, `visual/frontier/`, and
 `frontier-inventory/{pre-p4,candidate}/captures/gpu-cameras.txt`.
+`timing/paired-annotated/summary.json` contains each pair's sample counts,
+medians, and interquartile ranges. Native Systems reports are retained
+alongside the per-run `window-metrics.json`.
