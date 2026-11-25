@@ -1,0 +1,19 @@
+# Fine CH publication: reproduction
+
+From the checkout root, with Python and NumPy (recorded: CPython 3.14.10, NumPy 2.5.5):
+
+```sh
+cd docs/superpowers/evidence/2026-11-26-ch-temporal-model
+export OPENBLAS_NUM_THREADS=1
+python3 -B angular.py > angular.txt
+python3 -B spatial.py > spatial.txt
+python3 -B cost.py > cost.txt
+```
+
+The `.txt` files are the complete stdout tables. No input assets, GPU, engine binary, or network needed. The only random series uses seed `20261126` (`spatial.py:141–149`). For a non-overwriting check, pipe each script's stdout to `diff - angular.txt` (or the corresponding output).
+
+- `angular.py:25–80,99–144`: continuous RGB lobe, numerical sector integrals, projection, decoded-value codecs, four-parent parallax gather; `angular.py:145–186,190–212`: steady temporal comparison and accepted-quadrant lamp step. `model*` = uncompressed CH reconstruction error including sampling and filtering; `pack*` = packed-history output minus the same float-history output. `bias` and `flicker` are for float history; `packedSD` is for the published history. All norms are RMS over angles, RGB, orientations and measured frames unless noted. `irrRMSE` uses the in-plane diffuse transfer including π. `*-f32` means **unpacked reference**, calculated in double; not a shader instruction/roundoff emulator. The parent radiance is rounded to FP16.
+- `spatial.py:15–49,50–80`: scalar irradiance with controlled spatial frequencies, 2×2 native-cell average, fixed two-cell publication centres, displaced gathers, cyclic EMA, subcell reconstruction, and independent temporal/spatial errors. A common spatial envelope multiplying every angular sector factors through a linear CH fit, so spatial blur is measurable even with DC only. `gain` here multiplies the jitter displacement; it is not the EMA pole. Frequency, forced fallback, step and independent-noise controls: `spatial.py:81–151`.
+- `cost.py:1–19`: analytic loop trips and logical bytes; no assumed cache hit rate, GPU throughput or measurements in milliseconds.
+
+See the [evaluation](../../plans/2026-11-26-ch-temporal-model-evaluation.md) for source correspondence, variant definitions, limitations and proposed acceptance gates.
