@@ -5,6 +5,11 @@ against the P4 build at `374975b6`. This is not a full qualification sign-off.
 No shading formula, palette ABI, transport, or bounce setting was changed
 for these measurements.
 
+**Disposition: not qualified.** Frontier terrain exceeded the +10% GPU
+budget in both the short and extended series. Frontier frame time is
+inconclusive at +2%, and the Lighting Lab timing control is not
+established. The linear visual and Windows gates are still open.
+
 ## Builds and matrix
 
 - Linux `clang-dev`, Vulkan, GeForce RTX 2080, driver `620.70.06`.
@@ -124,8 +129,23 @@ capture; frame counts per capture were 144–180. The consistent short
 terrain regression is not a pass, and the frame noise exceeds its whole
 budget. Lab's median deltas are inside its measured noise but individual
 pairs are not; the stable-control gate is not established. A longer
-Frontier series uses the same frozen settings and thresholds, extending
+Frontier series used the same frozen settings and thresholds, extending
 only the measurement window.
+
+### Twelve-second Frontier confirmation
+
+All six order-balanced A/B pairs and all three interleaved A/A pairs
+completed. Per capture, the longer window captured 24–49 frames with
+both terrain draw labels and 856–1056 complete GPU scene frames.
+
+| GPU metric | Pre-P4 → P4 (ms) | Median paired delta | A/B range | Max absolute A/A delta | Result |
+|---|---:|---:|---:|---:|---|
+| Terrain | 0.3663 → 0.4083 | +11.54% | +10.63% to +11.62% | 0.46% | Over +10% in all six pairs |
+| Frame | 7.8137 → 7.8190 | +0.05% | −4.67% to +5.78% | 9.94% | Inconclusive at +2% |
+
+The extended measurements confirm the terrain regression and do not
+resolve the frame gate. Do not use the near-zero paired frame median as
+evidence of a pass.
 
 ### Oblique stress pose
 
@@ -150,4 +170,6 @@ Local evidence is under `out/diagnostics/p4-shading-rewrite/`:
 `timing/paired-annotated/summary.json` contains each pair's sample counts,
 medians, and interquartile ranges. Native Systems reports are retained
 alongside the per-run `window-metrics.json`.
+`timing/paired-annotated-12s/summary.json` has the same fields for the
+extended Frontier series.
 The oblique stress runs and their per-run metrics are in `timing/oblique20/`.

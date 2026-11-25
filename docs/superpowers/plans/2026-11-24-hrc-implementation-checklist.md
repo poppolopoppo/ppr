@@ -103,7 +103,9 @@ Measured and open gates are listed in the [Vulkan qualification record](2026-11-
 - [x] Apply diffuse-only AO, normalized roughness and bounded, virtual-eye height lookup to resolved terrain. FP32 oracle: 24 relief/roughness cases, max error `1.87e-9`; head-on shifts `±0.0025` UV
 - [x] Bound terrain-only diffuse CH anisotropy. Vulkan: 21 DC channel comparisons matched the same-backend legacy bits exactly; the separate `π × mean` reference differed by at most one ULP due to evaluation order. Specular and its inputs matched in all 20 cases; peak `E / DC` was `3.0`.
 - [x] Run Linux/Vulkan phase-end gates: routine 58/58 (core passed on the matrix run), GPU validation 15/15 including codec and scalar model
-- [ ] Qualify the frozen Frontier visuals, pan/stop, normal/height isolation, device residency and timing; check the unchanged Lighting Lab timing control
+- [x] Measure Frontier steady and replacement cache/descriptor counts; physical GPU bytes remain unmeasured
+- [ ] Qualify frozen Frontier linear visuals, pan/stop and normal/height isolation
+- [ ] Meet GPU timing gates: extended Frontier terrain +11.54% (over +10%), frame inconclusive at +2%; Lab control not established
 - [ ] Run the Windows DXIL/D3D12 gates
 
 ## P5 — full HRC overlays
