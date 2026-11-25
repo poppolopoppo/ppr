@@ -9,7 +9,7 @@
 StructuredBuffer<PackedCH> g_fine_ch;
 #include "world_lighting_ch.slang"
 
-// Same 336-byte per-slot frame mirror as GridPass::GridFrame. Row vectors,
+// Same 352-byte per-slot frame mirror as GridPass::GridFrame. Row vectors,
 // +Y-up world coordinates and [0,1] depth; no backend-specific transform.
 struct BackgroundLayer {
     uint m_texture_index;
@@ -31,8 +31,7 @@ struct GridFrame {
     float4 m_viewport;
     float2 m_camera_origin;
     uint m_has_background;
-    // The four bytes after m_has_background are padding: the layer array is
-    // 16-byte aligned on both sides of the mirror.
+    float m_relief_inv_distance_m;
     BackgroundLayer m_layers[4];
     float m_camera_world_x;
     float m_camera_world_y;
@@ -42,6 +41,10 @@ struct GridFrame {
     float m_camera_forward_z;
     uint m_camera_ortho;
     uint m_has_resolved_cells;
+    float m_material_gradient_scale_x;
+    float m_material_gradient_scale_y;
+    float m_relief_eye_world_x;
+    float m_relief_eye_world_y;
 };
 ConstantBuffer<GridFrame> g_grid_frame;
 Texture2D<float4> g_backdrop;

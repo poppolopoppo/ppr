@@ -37,8 +37,7 @@ struct GridFrame {
     float4 m_viewport;
     float2 m_camera_origin;
     uint m_has_background;
-    // The four bytes after m_has_background are padding: the layer array is
-    // 16-byte aligned on both sides of the mirror.
+    float m_relief_inv_distance_m;
     BackgroundLayer m_layers[4];
     float m_camera_world_x;
     float m_camera_world_y;
@@ -54,6 +53,10 @@ struct GridFrame {
     // is bound, so it alone authorizes reading the 1-Mi-cell grid. Consumers
     // that only need the categorical publication test the word as nonzero.
     uint m_has_resolved_cells;
+    float m_material_gradient_scale_x;
+    float m_material_gradient_scale_y;
+    float m_relief_eye_world_x;
+    float m_relief_eye_world_y;
 };
 static const uint kGridFrameHasResolvedCells = 1u;
 static const uint kGridFrameHasParticleOwnership = 2u;
@@ -1164,6 +1167,14 @@ VisibleUvContext worldUvContext(float2 fine_position, float2 gradient_x, float2 
     return context;
 }
 
+// Convert the continuous plane derivative to the target lattice before the
+// existing finite-world clamp. Unity retains the original operation order.
+float2 terrainWorldGradient(float2 fine_gradient, float cell_size_m, float material_scale) {
+    float2 metres = fine_gradient * cell_size_m;
+    if (material_scale != 1.0) metres *= material_scale;
+    return clamp(metres, -2048.0, 2048.0);
+}
+
 // Particle-centred seeded context of one surface splat: the stable-identity
 // offset plus the interpolated world-plane offset, and the unwrapped world
 // gradients of that same offset over the texture period. The seed translates the
@@ -1327,11 +1338,6 @@ float4 shadeGridReactive(
     reactive_coverage = 0;
     float2 world_pixel_x = ddx(input.fine_position);
     float2 world_pixel_y = ddy(input.fine_position);
-    // Beyond a world-sized footprint all admitted textures already select
-    // their coarsest LOD. Bound gradients before period division to keep the
-    // smallest supported positive period finite under extreme minification.
-    float2 gradient_x = clamp(world_pixel_x * g_grid_frame.m_cell_size_m, -2048.0, 2048.0);
-    float2 gradient_y = clamp(world_pixel_y * g_grid_frame.m_cell_size_m, -2048.0, 2048.0);
     uint diagnostic_mode = g_grid_frame.m_surface_mode >> 2u;
     if (diagnostic_mode != 0u) reactive_coverage = 1;
 
@@ -1369,8 +1375,12 @@ float4 shadeGridReactive(
         }
 
         if (active_optical) reactive_coverage = 1;
+        float2 terrain_x = terrainWorldGradient(
+            world_pixel_x, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_x);
+        float2 terrain_y = terrainWorldGradient(
+            world_pixel_y, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_y);
         return categoricalMaterialSurface(
-            resolved_material, resolved, input.fine_position, gradient_x, gradient_y,
+            resolved_material, resolved, input.fine_position, terrain_x, terrain_y,
             sampleFineCH(input.fine_position, resolvedCellIsSink(resolved)), g_textures, g_sampler, point_sample);
     }
 
@@ -1387,6 +1397,8 @@ float4 shadeGridReactive(
     // substitute for a supported rendered world. Task 19 owns the final
     // acceptance decision on whether this fallback can be removed; retained
     // lighting inspection no longer uses it.
+    float2 gradient_x = clamp(world_pixel_x * g_grid_frame.m_cell_size_m, -2048.0, 2048.0);
+    float2 gradient_y = clamp(world_pixel_y * g_grid_frame.m_cell_size_m, -2048.0, 2048.0);
     float2 contour_position = input.fine_position;
     if ((g_grid_frame.m_surface_mode & 3u) == 3u) {
         contour_position += boundaryDisplacement(input.fine_position, world_pixel_x, world_pixel_y, g_sampler);

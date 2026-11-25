@@ -127,6 +127,19 @@ export namespace pP {
         const GridTerrainVisual &visual, std::span<const image::ImageAsset> images);
 
     // ------------------------------------------------------------------
+    // terrain sampling frame
+    // ------------------------------------------------------------------
+
+    struct GridReliefEye {
+        float2 m_projected_eye_m{zero_v};
+        float m_inv_distance_m{};
+    };
+
+    // Uses the unjittered logical camera. Zero inverse distance selects the
+    // real ray for perspective and for orthographic views with no finite eye.
+    [[nodiscard]] GridReliefEye makeGridReliefEye(const CameraSnapshot &camera, float cell_size_m) noexcept;
+
+    // ------------------------------------------------------------------
     // packed particle presentation row
     // ------------------------------------------------------------------
 
@@ -629,8 +642,7 @@ export namespace pP {
             float m_viewport[4]{};
             float m_camera_origin[2]{};
             u32 m_has_background{};
-            // The four bytes at offset 172 are padding: the layer array is
-            // 16-byte aligned on both sides of the shader mirror.
+            float m_relief_inv_distance_m{};
             std::array<GridBackgroundLayer, 4u> m_layers{};
             float m_camera_world_x{};
             float m_camera_world_y{};
@@ -650,6 +662,10 @@ export namespace pP {
             // prepare constants. Bit 1 is never set without bit 0 and never while
             // the zero fallback is bound.
             u32 m_has_resolved_cells{};
+            float m_material_gradient_scale_x{1.0f};
+            float m_material_gradient_scale_y{1.0f};
+            float m_relief_eye_world_x{};
+            float m_relief_eye_world_y{};
         };
 
         // Shared two-bit availability word, mirrored by the shader's
@@ -660,17 +676,22 @@ export namespace pP {
         // The per-cell role publication (empty/terrain/particle) is available.
         static constexpr u32 kFrameHasCellRoles{8u};
 
-        static_assert(sizeof(GridFrame) == 336u);
+        static_assert(sizeof(GridFrame) == 352u);
         static_assert(alignof(GridFrame) == 16u);
         // Mango matrices have non-trivial copy/destruction; their established
         // row-major wire representation is pinned by these size/offset checks.
         static_assert(PPR_OFFSETOF(GridFrame, m_inverse_view_projection) == 80u);
         static_assert(PPR_OFFSETOF(GridFrame, m_viewport) == 144u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_relief_inv_distance_m) == 172u);
         static_assert(PPR_OFFSETOF(GridFrame, m_layers) == 176u);
         static_assert(PPR_OFFSETOF(GridFrame, m_camera_world_x) == 304u);
         static_assert(PPR_OFFSETOF(GridFrame, m_camera_forward_x) == 316u);
         static_assert(PPR_OFFSETOF(GridFrame, m_camera_ortho) == 328u);
         static_assert(PPR_OFFSETOF(GridFrame, m_has_resolved_cells) == 332u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_material_gradient_scale_x) == 336u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_material_gradient_scale_y) == 340u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_relief_eye_world_x) == 344u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_relief_eye_world_y) == 348u);
 
         // Background prerequisites (seeds, visuals/palette, camera/viewport,
         // ring slot) separate from the cached-backdrop encoding. The Editor
@@ -852,7 +873,9 @@ export namespace pP {
             IRhiService &rhi_service, IShaderService &shader_service, const std::filesystem::path &content_dir);
 
         // Explicit owned-frame sampling policy.
-        [[nodiscard]] std::error_code update(TimeSpan dt, const CameraSnapshot &camera_view, bool spatial_msaa = false);
+        [[nodiscard]] std::error_code update(
+            TimeSpan dt, const CameraSnapshot &camera_view, bool spatial_msaa = false,
+            float2 material_gradient_scale = float2{1.0f, 1.0f}, const CameraSnapshot *logical_camera = nullptr);
         [[nodiscard]] std::error_code validateSpatialContent() const noexcept;
 
         // CPU reference draw path: plan (cull) -> resolve payloads (cache hit, or
@@ -1452,6 +1475,7 @@ export namespace pP {
         [[nodiscard]] Expected<GridCachedPipeline *> particlePipeline_(
             rhi::IDevice &device, const RenderPipelineSignature &signature);
         void fillOpticalFrame_(GridFrame &frame) const noexcept;
+        void fillTerrainSamplingFrame_(GridFrame &frame) const noexcept;
         // Ensures the zero resolved-cell/CH fallback the background and
         // material roots always declare. Idempotent; owns the creation so a
         // background-only path cannot reach a null buffer.
@@ -2049,6 +2073,8 @@ export namespace pP {
         std::unique_ptr<WorldResources> m_retiring_world{};
 
         CameraSnapshot m_camera_view;
+        GridReliefEye m_relief_eye{};
+        float2 m_material_gradient_scale{1.0f, 1.0f};
         std::array<BackgroundSlot, kTileRingSize> m_background_slots{};
         u32 m_background_cursor{};
         bool m_background_ready{};

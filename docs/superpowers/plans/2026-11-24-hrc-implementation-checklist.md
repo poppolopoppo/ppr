@@ -98,7 +98,7 @@ See the [accepted P4 replacement plan](2026-11-25-p4-shading-rewrite.md).
 
 - [x] Bake and register ARH maps: 48 per pack, 50/49 material references, 4,828,479 packed PNG bytes per pack
 - [x] Admit and publish the terrain data map with one 128-byte palette ABI; Vulkan round-tripped the second row in all three mirrors
-- [ ] Correct terrain texture gradients to the reconstructed content lattice; prove native unity and the Hable mip shift
+- [x] Correct terrain texture gradients to the reconstructed content lattice (native/1× unity; Hable 0.5 per axis). Vulkan fragment probe: native mip 3, Hable footprint mip 2, native/default unity readback identical
 - [ ] Apply diffuse-only AO, normalized roughness and bounded, virtual-eye height lookup to resolved terrain
 - [ ] Bound terrain-only diffuse CH anisotropy; verify exact DC and unchanged specular inputs/outputs
 - [ ] Run the CPU, SPIR-V/DXIL and GPU gates; retain frozen visual, pan/stop and timing evidence

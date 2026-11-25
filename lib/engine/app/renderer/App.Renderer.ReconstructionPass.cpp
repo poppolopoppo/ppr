@@ -531,6 +531,19 @@ namespace pP {
         return m_pending.m_scene_camera;
     }
 
+    float2 ReconstructionPass::materialGradientScale() const noexcept {
+        PPR_ASSERT(m_pending.m_active);
+        const auto &resources = pendingResources_();
+        const auto &logical = m_pending.m_grid;
+        if (resources.m_pixel_debug) {
+            return materialGradientScaleForSpans(resources.m_scene_extent, logical.m_resolved);
+        }
+
+        // S and B describe the same padded projected span. The guard only
+        // translates and extends the backing; it does not change its pitch.
+        return materialGradientScaleForSpans(logical.m_raster, logical.m_backing);
+    }
+
     PresentationGrid ReconstructionPass::effectiveGrid() const noexcept {
         PPR_ASSERT(m_pending.m_active);
         const FrameResources &resources = pendingResources_();

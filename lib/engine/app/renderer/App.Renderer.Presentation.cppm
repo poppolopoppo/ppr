@@ -37,6 +37,9 @@ export namespace pP {
     /// extent. A zero window extent or a pixel scale outside 1..8 is rejected.
     [[nodiscard]] Expected<PresentationGrid> makePresentationGrid(int2 framebuffer, u32 pixel_scale);
 
+    /// Source-raster texels per target texel along the same projected span.
+    [[nodiscard]] float2 materialGradientScaleForSpans(int2 raster_span, int2 target_span) noexcept;
+
     // ------------------------------------------------------------------
     // resolved scene binding and post settings
     // ------------------------------------------------------------------

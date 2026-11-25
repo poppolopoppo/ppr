@@ -1968,7 +1968,9 @@ namespace pP {
 
             const bool spatial_msaa = m_reconstruction->sceneTexture().getDesc().sampleCount ==
                                       ReconstructionPass::kSampleCount;
-            const std::error_code grid_update = m_grid_pass->update(packet.m_delta_time, scene_camera, spatial_msaa);
+            const std::error_code grid_update = m_grid_pass->update(
+                packet.m_delta_time, scene_camera, spatial_msaa, m_reconstruction->materialGradientScale(),
+                &packet.m_camera);
             if (grid_update) {
                 discardUnsubmittedStages_();
                 return grid_update;

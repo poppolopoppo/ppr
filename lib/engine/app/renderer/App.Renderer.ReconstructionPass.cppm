@@ -73,6 +73,7 @@ export namespace pP {
         // window/resolved/backing stay logical. At 1x only the resolved raster
         // is rendered, with original framing. Valid after beginFrame.
         [[nodiscard]] const CameraSnapshot &sceneCamera() const noexcept;
+        [[nodiscard]] float2 materialGradientScale() const noexcept;
         [[nodiscard]] PresentationGrid effectiveGrid() const noexcept;
         [[nodiscard]] rhi::ITexture &sceneTexture() const noexcept;
 

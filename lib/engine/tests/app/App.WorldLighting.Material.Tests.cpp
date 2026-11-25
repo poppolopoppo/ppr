@@ -1802,7 +1802,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             fixture.shutdown();
         };
 
-        PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 336u);
+        PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 352u);
         const auto verify_frame = [&](const char *const file, const char *const module_name) {
             shader::SharedModule module{};
             PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
@@ -1832,10 +1832,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
 
             PPR_TEST_ASSERT(frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridPass::GridFrame));
-            for (const auto &[name, offset]: std::array<std::pair<const char *, u32>, 8u>{
-                     std::pair{"m_camera_world_x", 304u}, {"m_camera_world_y", 308u}, {"m_camera_world_z", 312u},
-                     {"m_camera_forward_x", 316u}, {"m_camera_forward_y", 320u}, {"m_camera_forward_z", 324u},
-                     {"m_camera_ortho", 328u}, {"m_has_resolved_cells", 332u}}) {
+            for (const auto &[name, offset]: std::array<std::pair<const char *, u32>, 13u>{
+                     std::pair{"m_relief_inv_distance_m", 172u}, {"m_camera_world_x", 304u}, {"m_camera_world_y", 308u},
+                     {"m_camera_world_z", 312u}, {"m_camera_forward_x", 316u}, {"m_camera_forward_y", 320u},
+                     {"m_camera_forward_z", 324u}, {"m_camera_ortho", 328u}, {"m_has_resolved_cells", 332u},
+                     {"m_material_gradient_scale_x", 336u}, {"m_material_gradient_scale_y", 340u},
+                     {"m_relief_eye_world_x", 344u}, {"m_relief_eye_world_y", 348u}}) {
                 bool matched = false;
                 for (unsigned index = 0u; index < frame->getFieldCount(); ++index) {
                     auto *const field = frame->getFieldByIndex(index);
@@ -1852,6 +1854,151 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         verify_frame("grid_tiles.slang", "grid_tiles");
         verify_frame("grid_background.slang", "grid_background");
+    };
+
+    // ------------------------------------------------------------------
+    // terrain material footprint
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] image::ImageAsset makeTerrainMipIds() {
+        constexpr u32 edge = 64u;
+        constexpr u32 levels = 7u;
+        Array<std::byte> bytes;
+        for (u32 level = 0u; level < levels; ++level) {
+            const u32 extent = edge >> level;
+            const u32 start = static_cast<u32>(bytes.size());
+            bytes.resize(start + extent * extent * 4u);
+            for (u32 offset = start; offset < bytes.size(); offset += 4u) {
+                bytes[offset] = std::byte{static_cast<u8>(16u + 24u * level)};
+                bytes[offset + 3u] = std::byte{255u};
+            }
+        }
+
+        image::ImageAsset image{};
+        image.m_width = edge;
+        image.m_height = edge;
+        image.m_mip_count = levels;
+        image.m_storage = mem::SharedBuffer::clone(mem::SharedBufferView{bytes.data(), bytes.size()});
+
+        u32 offset = 0u;
+        for (u32 level = 0u; level < levels; ++level) {
+            const u32 extent = edge >> level;
+            const u32 pitch = extent * 4u;
+            const u32 size = pitch * extent;
+            image.m_subresources.push_back(
+                image::ImageSubresource{
+                    .m_view = image.m_storage.subspan(offset, size), .m_row_pitch = pitch, .m_slice_pitch = size});
+            offset += size;
+        }
+
+        return image;
+    }
+
+    PPR_UNIT_TEST (terrain_texture_footprint_selects_one_finer_mip_in_a_fragment_draw) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        Renderer renderer{};
+        GridPass grid{};
+        PPR_TEST_ASSERT(not renderer.initialize(*fixture.m_rhi));
+        PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not renderer.waitOnHost());
+            PPR_TEST_ASSERT(not grid.shutdown());
+            PPR_TEST_ASSERT(not renderer.shutdown());
+        };
+
+        GridStagedFrame stage{};
+        stage.m_world_edge = WorldLightingPass::kWorldEdge;
+        stage.m_terrain_visuals = {GridTerrainVisual{
+            .m_material_id = 1u,
+            .m_color_rgba = 0xffffffffu,
+            .m_texture_index = 0u,
+            .m_texture_period_m = 8.0f,
+            .m_surface_flags = kGridSurfaceTextureRepeat}};
+        stage.m_terrain_images = {makeTerrainMipIds()};
+        // Background preparation owns initial texture inventory admission.
+        stage.m_has_background = true;
+        for (u32 layer = 0u; layer < stage.m_background_layers.size(); ++layer) {
+            stage.m_background_layers[layer] = GridBackgroundLayer{
+                .m_texture_index = 0u, .m_order = layer, .m_repeat_period_m = 8.0f};
+        }
+
+        stage.m_tiles.push_back(
+            GridTileSubmission{.m_dirty_mask = 1u, .m_tile_range = {0, 0, 128, 128}, .m_chunk_id = 0u});
+        PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
+
+        Array<u32> resolved(static_cast<std::size_t>(WorldLightingPass::kCellCount), 1u);
+        auto resolved_buffer = makeBuffer(
+            fixture.device(), resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
+        const auto packed = lighting::packCH(directionalCH(float3{1.0f, 1.0f, 1.0f}, float3{0.0f, 0.0f, 0.0f}));
+        PPR_TEST_ASSERT(packed.has_value());
+        Array<lighting::PackedCH> records(lighting::kFineCHRecordCount, *packed);
+        auto fine_ch = makeBuffer(
+            fixture.device(), records.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), records.data());
+        PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(std::move(resolved_buffer), std::move(fine_ch)));
+
+        constexpr u32 edge = 16u;
+        CameraModel model{};
+        model.m_camera_mode = ECameraProjection::orthographic;
+        model.m_origin = float3{16.0f, 16.0f, -0.5f};
+        model.m_ortho_scale = 1.0f;
+        Camera camera{ECameraProjection::orthographic};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, edge, edge}});
+        const auto &snapshot = camera.getSnapshot();
+
+        rhi::TextureDesc description{};
+        description.type = rhi::TextureType::Texture2D;
+        description.size = {.width = edge, .height = edge, .depth = 1u};
+        description.arrayLength = 1u;
+        description.mipCount = 1u;
+        description.format = rhi::Format::RGBA16Float;
+        description.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::CopySource));
+        description.defaultState = rhi::ResourceState::RenderTarget;
+        rhi::ComPtr<rhi::ITexture> target;
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().createTexture(description, nullptr, target.writeRef())));
+
+        const auto draw = [&](const DrawContext &context) { return grid.render(context); };
+        const auto viewport = rhi::Viewport::fromSize(float(edge), float(edge));
+        const auto scissor = rhi::ScissorRect::fromSize(edge, edge);
+        DrawSubmission submission{"terrain mip ID", DrawCallback{draw}};
+        submission.m_viewport = viewport;
+        submission.m_scissor = scissor;
+        const auto capture = [&](const std::optional<float2> scale) {
+            if (scale) {
+                PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, false, *scale));
+            } else {
+                PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
+            }
+
+            const auto prepare = [&](const PreRenderContext &context) {
+                return grid.prepareBackgroundInputs(context, snapshot, viewport, scissor);
+            };
+            PPR_TEST_ASSERT(not renderer.renderToTexture(*target, {submission}, {}, PreRenderCallback{prepare}));
+            grid.notifyFrameSubmitted(renderer.lastSubmittedFenceValue());
+            PPR_TEST_ASSERT(not renderer.waitOnHost());
+            return readTexture(fixture.device(), *target);
+        };
+
+        const auto unmodified = capture(std::nullopt);
+        const auto unity = capture(float2{1.0f, 1.0f});
+        const auto corrected = capture(float2{0.5f, 0.5f});
+        const auto id = [](const TextureReadback &image) {
+            const auto *const pixel = reinterpret_cast<const u16 *>(
+                image.m_bytes.data() + 8u * image.m_row_pitch + 8u * 8u);
+            // With eta=1, roughness=1 and uniform RGB illumination, R-G
+            // isolates the red diffuse sample from the achromatic specular.
+            return (halfToFloat(pixel[0u]) - halfToFloat(pixel[1u])) * 255.0f;
+        };
+
+        PPR_TEST_ASSERT(std::ranges::equal(unmodified.m_bytes, unity.m_bytes));
+        PPR_TEST_ASSERT(std::abs(id(unmodified) - 88.0f) <= 1.0f);
+        PPR_TEST_ASSERT(std::abs(id(corrected) - 64.0f) <= 1.0f);
+        _.log(std::format("TERRAIN_MIP_ID native {:.4f} (mip 3), half {:.4f} (mip 2)", id(unmodified), id(corrected)));
     };
 
     PPR_UNIT_TEST (background_layers_receive_light_at_bounded_offsets) {
@@ -11407,6 +11554,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::fine_ch_rejects_sink_blocks_only_for_non_sink_receivers,
                 detail::WorldLightingMaterial::grid_tiles_sample_rate_boundary_selects_distinct_cell_materials,
                 detail::WorldLightingMaterial::grid_frame_reflection_matches_the_cpu_contract,
+                detail::WorldLightingMaterial::terrain_texture_footprint_selects_one_finer_mip_in_a_fragment_draw,
                 detail::WorldLightingMaterial::background_layers_receive_light_at_bounded_offsets,
                 detail::WorldLightingMaterial::opaque_thermal_glow_and_receive_only_thermal_exclusion,
                 detail::WorldLightingMaterial::inspection_settings_reject_unknown_or_retired_views,

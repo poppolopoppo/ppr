@@ -151,8 +151,10 @@ resulting immutable texture.
   looks it up by string.
 - `grid_tiles.slang` shares the row-major, row-vector convention (`mul(world, m_view_projection)`,
   `view * projection`, `[0,1]` depth, no transpose/Y flip) on the z = 0 plane. Its
-  `ConstantBuffer<GridFrame> g_grid_frame` carries the raster matrix (optionally jittered), visibility
-  lookup flag, cell metric, surface/diagnostic mode and boundary material ID.
+  352-byte `ConstantBuffer<GridFrame> g_grid_frame` carries the raster matrix, visibility lookup
+  flag, cell metric, surface/diagnostic mode and boundary material ID. Terrain sampling uses
+  the per-axis source-to-target lattice pitch (Hable `S/B`, otherwise native unity).
+  The projected relief eye in metres and inverse eye distance come from the unjittered logical camera.
 - `grid_tiles.slang` draws six non-indexed verts (two triangles) per tile rect from
   `StructuredBuffer<GridTilePayload> g_tiles` (CPU-mirrored 32 B: rect + material + cell-word base +
   flags + pad); rasterizer culling is off. Payload tables begin at zero; the
