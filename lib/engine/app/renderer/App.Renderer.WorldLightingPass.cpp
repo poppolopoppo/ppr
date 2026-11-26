@@ -750,25 +750,36 @@ namespace pP {
         std::error_code first_err{};
         for (u32 record = 0u; record < records.size(); ++record) {
             const NumericStatusRecord &status = records[record];
-            const bool invalid = status.m_invalid_index != kNoNumericIndex;
-            const bool range = status.m_range_index != kNoNumericIndex;
-            if (not invalid and not range) {
-                continue;
-            }
+            // Both words may carry distinct witnesses in one record. Each is
+            // logged so a range failure cannot disappear behind a lower invalid
+            // index, while the first populated word still decides the error.
+            for (const auto &[invalid, index]:
+                std::array<std::pair<bool, u32>, 2u>{{{true, status.m_invalid_index}, {false, status.m_range_index}}}) {
+                if (index == kNoNumericIndex) {
+                    continue;
+                }
 
-            const u32 index = invalid ? status.m_invalid_index : status.m_range_index;
-            const bool bridge_probe = numericIndexIsBridgeProbe(index);
-            const std::error_code reported = invalid ? make_error_code(std::errc::state_not_recoverable)
-                                                     : make_error_code(std::errc::result_out_of_range);
-            const auto &stage_names = kScalarNumericStageNames;
-            PPR_LOG(
-                WorldLighting, error, "world-lighting numeric status failure",
-                {{"category", invalid ? "invalid_state" : "range_error"}, {"stage", stage_names[record]},
-                    {"index_domain", bridge_probe ? "fine_bridge_probe" : "native"},
-                    {"index", numericIndexValue(index)}, {"accepted_frame", slot.m_accepted_frame},
-                    {"model_attempt", m_resources->m_attempt_sequence}, {"world_generation", slot.m_world_generation}});
-            if (not first_err) {
-                first_err = reported;
+                // A reduce-keys invalid witness is its metadata row; every other
+                // untagged witness is a native index, and the fine bridge tags
+                // its probe indices.
+                const char *domain = "native";
+                if (numericIndexIsBridgeProbe(index)) {
+                    domain = "fine_bridge_probe";
+                } else if (invalid and record == kNumericStageReduceKeys) {
+                    domain = "metadata_row";
+                }
+
+                const auto &stage_names = kScalarNumericStageNames;
+                PPR_LOG(
+                    WorldLighting, error, "world-lighting numeric status failure",
+                    {{"category", invalid ? "invalid_state" : "range_error"}, {"stage", stage_names[record]},
+                        {"index_domain", domain}, {"index", numericIndexValue(index)},
+                        {"accepted_frame", slot.m_accepted_frame}, {"model_attempt", m_resources->m_attempt_sequence},
+                        {"world_generation", slot.m_world_generation}});
+                if (not first_err) {
+                    first_err = invalid ? make_error_code(std::errc::state_not_recoverable)
+                                        : make_error_code(std::errc::result_out_of_range);
+                }
             }
         }
 
