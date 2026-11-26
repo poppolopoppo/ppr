@@ -808,40 +808,13 @@ bool cellIsParticleOwned(uint index) {
     return false;
 }
 
-// Match the HRC authored sigma truth table, but use unjittered depth: whether
-// a probe block crosses a light-tight wall must not depend on a cell hash.
-bool resolvedCellIsSink(uint resolved) {
-    const uint material = resolved & 0xffffu;
-    if (material == 0u) return false;
-    const GridVisual visual = g_terrain_visuals[min(material, 65535u)];
-    if (visual.m_material_id != material) return false;
-
-    return authoredCellIsSink(
-        visual.m_transport_model, visual.m_surface_flags,
-        float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m),
-        float3(visual.m_particle_sigma_r_per_m, visual.m_particle_sigma_g_per_m, visual.m_particle_sigma_b_per_m),
-        g_grid_frame.m_cell_size_m);
-}
-
-// A probe block that contains a sink cell is on the far side of a light-tight
-// wall for a non-sink receiver. A sink receiver keeps its own taps.
-float fineTapWeight(int2 probe, bool receiver_is_sink) {
-    if (receiver_is_sink) return 1.0;
-    for (uint dy = 0u; dy < 2u; ++dy) {
-        for (uint dx = 0u; dx < 2u; ++dx) {
-            const int2 cell = clamp(probe * 2 + int2(int(dx), int(dy)), int2(0), int2(int(kResolvedEdge) - 1));
-            if (resolvedCellIsSink(g_resolved_cells[cell.y * int(kResolvedEdge) + cell.x])) return 0.0;
-        }
-    }
-    return 1.0;
-}
-
 // Decode the seven stored coefficients at each bilinear tap, then interpolate at
-// the continuous shading location before any directional evaluation. If no tap
-// is rejected the accumulation is returned bit-identically; rejected taps are
-// renormalized by the surviving weight. If every tap is rejected, the
-// containing probe is returned, so a one-cell strip can never go black.
-CH sampleFineCH(float2 world_cell_position, bool receiver_is_sink) {
+// the continuous shading location before any directional evaluation. Every
+// nonzero weight of the clamped 2x2 footprint applies to the DC and signed AC
+// decoded from that tap. A probe block that contains a sink cell is still a
+// published field sample here: terrain does not reject a neighbouring tap, so
+// the ramp stays continuous across a light-tight block.
+CH sampleFineCH(float2 world_cell_position) {
     float2 fine = world_cell_position * 0.5 - 0.5;
     int2 base = int2(floor(fine));
     float2 fraction = fine - float2(base);
@@ -851,8 +824,6 @@ CH sampleFineCH(float2 world_cell_position, bool receiver_is_sink) {
         result.m_coefficients[coefficient] = float3(0.0);
     }
 
-    float weight_sum = 0.0;
-    bool rejected = false;
     for (uint tap = 0u; tap < 4u; ++tap) {
         int2 offset = int2(int(tap % 2u), int(tap / 2u));
         float weight =
@@ -861,26 +832,12 @@ CH sampleFineCH(float2 world_cell_position, bool receiver_is_sink) {
         if (weight <= 0.0) continue;
 
         int2 index = clamp(base + offset, int2(0), last);
-        if (fineTapWeight(index, receiver_is_sink) <= 0.0) {
-            rejected = true;
-            continue;
-        }
-        weight_sum += weight;
         CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
         for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
             result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
         }
     }
 
-    if (!rejected) return result;
-    if (weight_sum <= 0.0) {
-        const int2 containing = clamp(int2(floor(world_cell_position * 0.5)), int2(0), last);
-        return loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, containing);
-    }
-
-    for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
-        result.m_coefficients[coefficient] /= weight_sum;
-    }
     return result;
 }
 
@@ -1451,7 +1408,7 @@ float4 shadeGridReactive(
             world_pixel_y, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_y);
         return categoricalMaterialSurface(
             active, resolved_material, resolved, input.fine_position, terrain_x, terrain_y,
-            sampleFineCH(input.fine_position, resolvedCellIsSink(resolved)), g_textures, g_sampler, point_sample);
+            sampleFineCH(input.fine_position), g_textures, g_sampler, point_sample);
     }
 
     // ------------------------------------------------------------------
@@ -2633,9 +2590,9 @@ float4 particleSurfaceComposite(float2 uv,float2 fine,SamplerState.Handle g_samp
     bool liquid=particleMaterialLiquid(visual);
     CH coefficients={};
     if (!liquid&&(g_grid_frame.m_has_resolved_cells&kGridFrameHasParticleSurfaceFineCH)!=0u) {
-        // A particle reconstructs its own field; it is not a terrain receiver,
-        // so the sink-wall rejection does not apply to this unmasked sample.
-        coefficients=sampleFineCH(fine, true);
+        // A particle reconstructs its own field from the same published probes;
+        // the composite shares the one terrain reader.
+        coefficients=sampleFineCH(fine);
     }
 
     VisibleSurfaceBackdrop backdrop={raster,float2(0.0),false,float3(0.0)};

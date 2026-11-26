@@ -206,16 +206,31 @@ void probeBackgroundMean(uint3 thread : SV_DispatchThreadID) {
     g_probe_output[thread.x] = float4(backgroundProbeMean(g_fine_ch_dc, g_probe_brdf_sampler, position), 0.0);
 }
 
+// ------------------------------------------------------------------
+// terrain probe interpolation
+// ------------------------------------------------------------------
+// Reports the decoded angular mean and signed first cosine at a continuous
+// world-cell position. Two resolved-cell readouts let a fixture state its own
+// publication: the block's first native cell distinguishes a sink-containing
+// probe block from an all-open control, and the sampled cell confirms the
+// sampled row stays transmissive. The reader itself no longer consults either.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void probeFineTapBoundary(uint3 thread : SV_DispatchThreadID) {
     if (thread.x >= g_material_probe.m_count) return;
 
     const float4 lookup = probeField(thread.x, 7u);
-    const uint index = resolvedCellIndex(lookup.xy);
-    const bool sink = resolvedCellIsSink(g_resolved_cells[index]);
-    const CH field = sampleFineCH(lookup.xy, lookup.z != 0.0 || sink);
-    g_probe_output[thread.x] = float4(field.m_coefficients[0] * kChY0, sink ? 1.0 : 0.0);
+    const CH field = sampleFineCH(lookup.xy);
+
+    const int2 block = clamp(int2(floor(lookup.xy * 0.5 - 0.5)), int2(0), int2(int(kFineCHEdge) - 1));
+    const uint block_index = resolvedCellIndex(float2(block) * 2.0);
+    const uint sample_index = resolvedCellIndex(lookup.xy);
+    const float block_material = float(unpackCellMaterial(g_resolved_cells[block_index]));
+    const float sample_material =
+        sample_index == 0xffffffffu ? 0.0 : float(unpackCellMaterial(g_resolved_cells[sample_index]));
+
+    g_probe_output[thread.x] = float4(
+        field.m_coefficients[0].x * kChY0, field.m_coefficients[1].x * kChInvSqrtPi, block_material, sample_material);
 }
 
 [shader("compute")]
