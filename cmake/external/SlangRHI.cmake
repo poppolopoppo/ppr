@@ -38,6 +38,7 @@ CPMAddPackage(
 
 include("${CMAKE_CURRENT_LIST_DIR}/PatchSlangRhiSurface.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/PatchSlangRhiMsaa.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/PatchSlangRhiTextureOom.cmake")
 
 set_target_properties(slang-rhi PROPERTIES UNITY_BUILD ON)
 set_target_properties(slang-rhi PROPERTIES CXX_MODULE_STD OFF)

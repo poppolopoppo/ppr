@@ -89,6 +89,14 @@ module bindings for third-party libraries consumed by the engine.
   its timestamp, and the recipe's global include guard prevents duplicate apply
   within one configure. Native configure/Core/resolve execution is still required.
   See `third_party/SlangRHI/README.md` for exact scope and pending integration.
+- `PatchSlangRhiTextureOom.cmake` — hash-checked Vulkan
+  `src/vulkan/vk-texture.cpp` and D3D12 `src/d3d12/d3d12-resource.cpp` copies that
+  preserve `VK_ERROR_OUT_OF_DEVICE_MEMORY`/`VK_ERROR_OUT_OF_HOST_MEMORY` and
+  `E_OUTOFMEMORY` as `SLANG_E_OUT_OF_MEMORY` at image, memory, allocator-resource
+  and committed-resource creation. Other failures and diagnostics are unchanged.
+  Exactly one registered replacement per enabled backend composes after the MSAA
+  Vulkan device/command overlays; CPM sources remain untouched. Vulkan configure is
+  verified; D3D12 anchor/runtime qualification awaits a Windows host.
 - `GLFW.cmake` / `Mango.cmake` / `rapidhash.cmake` / `STB.cmake` — per-dependency fetch/link settings.
 - `vcpkg.json` — manifest (fmt, zlib, libdeflate, zstd, lcms, glfw, …).
 `FastNoiseLite.cmake` pins Auburn/FastNoiseLite v1.1.1 at immutable commit `7ccfbc16eb1c932568f177d63a9ba51d89bbe516` via CPM. Its SYSTEM interface include target `ppr.fast_noise_lite` is a PRIVATE dependency of `engine.sim`. The upstream header is included only by `Sim.WorldGen.Noise.cpp`. License notices and provenance are retained in `third_party/FastNoiseLite/`.

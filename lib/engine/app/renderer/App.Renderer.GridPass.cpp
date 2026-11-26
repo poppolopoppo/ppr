@@ -483,7 +483,7 @@ namespace pP {
         m_background_inputs_prepared = false;
         // A density lane is admitted by that frame's preparation only: an
         // unaccumulated target is never composited.
-        m_particle_surface_ready = false;
+        m_particle_surface_preparation = EParticleSurfacePreparation::unprepared;
         m_particle_surface_encoded = false;
         // A frame's particle draws are admitted by that frame's preparation. The
         // reset lives here so the opaque, optical and gas class draws can all
@@ -4960,7 +4960,7 @@ namespace pP {
         m_particle_surface_filter_samples_per_cell = 0.0f;
         m_particle_surface_filter_halo = 0u;
         m_particle_surface_encoded = false;
-        m_particle_surface_ready = false;
+        m_particle_surface_preparation = EParticleSurfacePreparation::unprepared;
         m_world.m_particle_surface = {};
         m_background_pipeline.reset();
         m_background_copy_pipeline.reset();

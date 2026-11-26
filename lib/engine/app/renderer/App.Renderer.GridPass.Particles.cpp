@@ -1157,7 +1157,7 @@ namespace pP {
         // composite must not read it; the flag lives outside the particle storage
         // so it clears even before the first publication.
         m_particle_surface_encoded = false;
-        m_particle_surface_ready = false;
+        m_particle_surface_preparation = EParticleSurfacePreparation::unprepared;
         if (not m_world.m_gpu_particles) {
             return;
         }
@@ -1838,9 +1838,16 @@ namespace pP {
             return {};
         }
 
+        // A skipped lane is an intentional absence: the frame succeeds with no
+        // solid/liquid composite, so no retained slot is sampled or fenced.
+        if (m_particle_surface_preparation == EParticleSurfacePreparation::skipped) {
+            return {};
+        }
+
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            m_particle_surface_ready ? std::error_code{} : std::make_error_code(std::errc::operation_not_permitted));
+            GridPass, m_particle_surface_preparation == EParticleSurfacePreparation::ready
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::operation_not_permitted));
         // Reactive targets are not part of the deferred particle lane.
         const auto &signature = static_cast<const RenderPipelineSignature &>(context.m_render_pipeline_key);
         if (signature.colorFormats().size() != 1u) {

@@ -343,6 +343,16 @@ export namespace pP {
         held
     };
 
+    // Why this frame's screen-space particle surface is or is not readable.
+    // Admission is per frame: a definitely-unprepared lane is a caller error, a
+    // skip is the optional lane's intentional absence (target budget/backoff),
+    // and only `ready` authorizes a composite.
+    enum class EParticleSurfacePreparation : u8 {
+        unprepared,
+        skipped,
+        ready
+    };
+
     // ------------------------------------------------------------------
     // per-instance particle descriptions
     // ------------------------------------------------------------------
@@ -742,7 +752,8 @@ export namespace pP {
         // drawn. A mixed-class publication draws both, each rejecting the other
         // class's label.
         [[nodiscard]] bool particleSurfaceClassAdmitted(const EGridParticleDrawClass draw_class) const noexcept {
-            return m_particle_surface_ready and m_world.m_particle_surface.admits(draw_class);
+            return m_particle_surface_preparation == EParticleSurfacePreparation::ready and
+                   m_world.m_particle_surface.admits(draw_class);
         }
         // The class mask of the admitted liquid materials (bit 1 opaque, bit 2
         // optical), for routing tests.
@@ -780,6 +791,47 @@ export namespace pP {
                 m_particle_surface_pixel_world, m_particle_surface_filter_samples_per_cell,
                 m_particle_surface_filter_halo};
         }
+
+        // Test-only readiness, backoff and slot-fence observation. Proves that a
+        // skipped prepare did not encode, stamp or replace a retained bundle.
+        struct ParticleSurfacePreparationForTest {
+            EParticleSurfacePreparation m_preparation{EParticleSurfacePreparation::unprepared};
+            bool m_encoded{};
+            u32 m_slot{};
+            u32 m_retry_countdown{};
+            u32 m_failed_width{};
+            u32 m_failed_height{};
+            bool m_failed_spatial_msaa{};
+        };
+        [[nodiscard]] ParticleSurfacePreparationForTest particleSurfacePreparationForTest() const noexcept {
+            return {
+                m_particle_surface_preparation, m_particle_surface_encoded, m_particle_surface_slot,
+                m_particle_surface_retry_countdown, m_particle_surface_failed_width, m_particle_surface_failed_height,
+                m_particle_surface_failed_spatial_msaa};
+        }
+
+        // Test-only extent and reader fence of one surface ring slot, independent
+        // of which slot the next prepare selects.
+        struct ParticleSurfaceSlotForTest {
+            rhi::ITexture *m_label{};
+            u32 m_width{};
+            u32 m_height{};
+            FenceCompletionValue m_last_use{kFenceValueNone};
+        };
+        [[nodiscard]] ParticleSurfaceSlotForTest particleSurfaceSlotForTest(const u32 slot) const noexcept {
+            if (slot >= kTileRingSize) {
+                return {};
+            }
+
+            const ParticleSurfaceSlot &target = m_particle_surface_slots[slot];
+            return {target.m_label.get(), target.m_width, target.m_height, target.m_last_use};
+        }
+
+        // One-shot target-texture allocation failure seam. Only the particle
+        // surface bundle's target creation consumes it; pipeline, view, sampler
+        // and unrelated texture creation are unaffected.
+        void setParticleTargetAllocationFailureForTest(
+            u32 successful_creates_before_failure, std::error_code error) noexcept;
 
         // Convenience for single-pass callers (capture and fixtures): all three
         // classes in the same order, gas last.
@@ -1821,7 +1873,7 @@ export namespace pP {
         float m_particle_surface_filter_samples_per_cell{};
         u32 m_particle_surface_filter_halo{};
         bool m_particle_surface_encoded{};
-        bool m_particle_surface_ready{};
+        EParticleSurfacePreparation m_particle_surface_preparation{EParticleSurfacePreparation::unprepared};
         // A failed optional target allocation must not fail the frame. Retry
         // after a short backoff, or immediately when the extent or MSAA mode
         // changes, so a transient budget shortfall can recover.
@@ -1829,6 +1881,9 @@ export namespace pP {
         u32 m_particle_surface_failed_width{};
         u32 m_particle_surface_failed_height{};
         bool m_particle_surface_failed_spatial_msaa{};
+        // One-shot tests-only fault consumed only by target texture creation.
+        std::optional<u32> m_particle_target_failure_remaining{};
+        std::error_code m_particle_target_failure_error{};
 
         rhi::ComPtr<rhi::IQueryPool> m_particle_timing_queries{};
         bool m_visibility_prepared{false};
