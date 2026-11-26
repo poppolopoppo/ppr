@@ -1984,6 +1984,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         for (u32 tap = 0u; tap < 4u; ++tap) {
             if (tap % 2u != 0u)
                 continue;
+
             mixed_exposed[mixed_base_x + tap % 2u + (mixed_base_y + tap / 2u) * edge] = sink;
         }
         std::array<u32, cells> dense_exposed{};
