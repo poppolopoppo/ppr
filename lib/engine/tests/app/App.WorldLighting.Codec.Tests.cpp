@@ -2086,10 +2086,16 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(shared_words[kStatusRecord * 8u] == kInvalidIndex);
         PPR_TEST_ASSERT(shared_words[kStatusRecord * 8u + 1u] == kRangeIndex);
 
+        // The diagnostic decodes the domain from the same word the ticket holds.
+        PPR_TEST_ASSERT(not numericIndexIsBridgeProbe(shared_words[kStatusRecord * 8u]));
+        PPR_TEST_ASSERT(numericIndexValue(shared_words[kStatusRecord * 8u]) == kInvalidIndex);
+
         bridge_run(octants_open.get(), empty_exposure.get(), empty_incident.get(), bridge_status_1.get());
         const auto open_words = read_bridge(bridge_status_1.get());
         PPR_TEST_ASSERT(open_words[kStatusRecord * 8u] == (kBridgeTag | 0u));
         PPR_TEST_ASSERT(open_words[kStatusRecord * 8u + 1u] == (kBridgeTag | 0u));
+        PPR_TEST_ASSERT(numericIndexIsBridgeProbe(open_words[kStatusRecord * 8u]));
+        PPR_TEST_ASSERT(numericIndexValue(open_words[kStatusRecord * 8u + 1u]) == 0u);
         for (u32 word = 2u; word < 8u; ++word) {
             PPR_TEST_ASSERT(open_words[kStatusRecord * 8u + word] == kNoFailure);
         }
@@ -2108,6 +2114,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         const auto mixed_words = read_bridge(bridge_status_2.get());
         PPR_TEST_ASSERT(mixed_words[kStatusRecord * 8u] == kNoFailure);
         PPR_TEST_ASSERT(mixed_words[kStatusRecord * 8u + 1u] == (kBridgeTag | 2u));
+        PPR_TEST_ASSERT(numericIndexIsBridgeProbe(mixed_words[kStatusRecord * 8u + 1u]));
+        PPR_TEST_ASSERT(numericIndexValue(mixed_words[kStatusRecord * 8u + 1u]) == 2u);
         PPR_TEST_ASSERT(feedback[2u].m_words == (std::array<u32, 8u>{}));
 
         const lighting::DisplayCHTexel mixed_texel = read_texel(2u);

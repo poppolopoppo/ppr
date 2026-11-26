@@ -91,6 +91,18 @@ export namespace pP {
     // (source preparation, terminal L9, lower cascades) and fine reconstruction.
     inline constexpr u32 kNumericStatusRecords = 8u;
     inline constexpr u32 kNoNumericIndex = 0xffff'ffffu;
+    // Bit 31 tags a fine-bridge probe failure; the low bits are the flattened
+    // probe index. Native draw/face failures stay untagged, so the shared atomic
+    // minimum keeps a native failure over a tagged one in the same record.
+    inline constexpr u32 kNumericBridgeProbeIndexTag = 0x8000'0000u;
+
+    [[nodiscard]] constexpr bool numericIndexIsBridgeProbe(const u32 index) noexcept {
+        return (index & kNumericBridgeProbeIndexTag) != 0u;
+    }
+
+    [[nodiscard]] constexpr u32 numericIndexValue(const u32 index) noexcept {
+        return index & ~kNumericBridgeProbeIndexTag;
+    }
 
     // Fixed numeric-stage order shared by the GPU records and the CPU ticket.
     inline constexpr u32 kNumericStageClearWinners = 0u;

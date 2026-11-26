@@ -757,13 +757,15 @@ namespace pP {
             }
 
             const u32 index = invalid ? status.m_invalid_index : status.m_range_index;
+            const bool bridge_probe = numericIndexIsBridgeProbe(index);
             const std::error_code reported = invalid ? make_error_code(std::errc::state_not_recoverable)
                                                      : make_error_code(std::errc::result_out_of_range);
             const auto &stage_names = kScalarNumericStageNames;
             PPR_LOG(
                 WorldLighting, error, "world-lighting numeric status failure",
                 {{"category", invalid ? "invalid_state" : "range_error"}, {"stage", stage_names[record]},
-                    {"index", index}, {"accepted_frame", slot.m_accepted_frame},
+                    {"index_domain", bridge_probe ? "fine_bridge_probe" : "native"},
+                    {"index", numericIndexValue(index)}, {"accepted_frame", slot.m_accepted_frame},
                     {"model_attempt", m_resources->m_attempt_sequence}, {"world_generation", slot.m_world_generation}});
             if (not first_err) {
                 first_err = reported;
