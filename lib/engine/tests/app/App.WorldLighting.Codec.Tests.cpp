@@ -1332,11 +1332,9 @@ namespace pP::tests::detail::WorldLightingCodec {
     constexpr u32 kHrcTestTop = 3u;
     constexpr u32 kHrcTestCells = kHrcTestEdge * kHrcTestEdge;
     using HrcRgb = std::array<float, 3u>;
-    using HrcProbeSector = std::array<HrcRgb, 2u>;
     using HrcField = std::array<HrcRgb, kHrcTestCells>;
     using HrcMediumWords = std::array<u32, 4u>;
     static_assert(sizeof(HrcRgb) == 12u and alignof(HrcRgb) == 4u);
-    static_assert(sizeof(HrcProbeSector) == 24u and alignof(HrcProbeSector) == 4u);
     static_assert(sizeof(HrcMediumWords) == 16u and alignof(HrcMediumWords) == 4u);
 
     PPR_UNIT_TEST (gpu_hrc_bridge_projects_a_one_sided_sector_at_the_correct_azimuth) {
@@ -1382,21 +1380,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         }
 
         const auto octants = makeStorageBuffer(device, sizeof(sectors), sizeof(HrcRgb), sectors.data());
-        std::array<HrcProbeSector, 8u * probes> unfiltered{};
-        for (u32 sector = 0u; sector < 8u; ++sector) {
-            for (u32 y = 0u; y < edge; ++y) {
-                for (u32 x = 0u; x < edge; ++x) {
-                    auto &sum = unfiltered[sector * probes + x / 2u + (y / 2u) * (edge / 2u)];
-                    for (u32 ch = 0u; ch < 3u; ++ch) {
-                        sum[0][ch] += sectors[sector * cells + x + y * edge][ch];
-                    }
-
-                    sum[1] = sum[0];
-                }
-            }
-        }
-
-        const auto pairs = makeStorageBuffer(device, sizeof(unfiltered), sizeof(HrcProbeSector), unfiltered.data());
         constexpr std::array<u32, cells> open{};
         const auto exposed = makeStorageBuffer(device, sizeof(open), sizeof(u32), open.data());
         const auto incident = makeStorageBuffer(device, sizeof(open), sizeof(u32), open.data());
@@ -1413,7 +1396,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(
             not make_error_code(rhi::ShaderCursor{pipeline.m_root}["g_hrc_stage"].getDereferenced(constants)));
         PPR_TEST_ASSERT(not make_error_code(constants.setData(&stage, sizeof(stage))));
-        bindBuffer(*pipeline.m_root, "g_hrc_probe_sectors", pairs);
+        bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
         bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposed);
         bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
         PPR_TEST_ASSERT(not make_error_code(
@@ -1422,7 +1405,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         bindBuffer(*pipeline.m_root, "g_hrc_feedback_ch_out", feedback_buffer);
 
         auto encoder = makeEncoder(fixture);
-        encoder->setBufferState(pairs, rhi::ResourceState::ShaderResource);
+        encoder->setBufferState(octants, rhi::ResourceState::ShaderResource);
         encoder->setBufferState(exposed, rhi::ResourceState::ShaderResource);
         encoder->setBufferState(incident, rhi::ResourceState::ShaderResource);
         encoder->setTextureState(display_dc, rhi::ResourceState::UnorderedAccess);
@@ -1509,108 +1492,6 @@ namespace pP::tests::detail::WorldLightingCodec {
                 }
             }
         }
-
-        // Run the real display filter on the same fixture, then publish a
-        // second time. The first dispatch's raw feedback is the byte oracle:
-        // changing only the display input must not change any feedback word.
-        constexpr const char *filter_entries[]{"hrcFilterCells"};
-        const auto filter_program = makeProgram(device, module, filter_entries);
-        const auto filter = makeComputePipeline(device, filter_program);
-        const auto filtered = makeStorageBuffer(device, sizeof(unfiltered), sizeof(HrcProbeSector));
-        constexpr NumericStatusRecord clean_status{};
-        const auto numeric = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), &clean_status);
-        constexpr std::array<u32, cells> mixed{1u << 26u};
-        const auto mixed_exposure = makeStorageBuffer(device, sizeof(mixed), sizeof(u32), mixed.data());
-
-        rhi::ShaderCursor filter_constants{};
-        PPR_TEST_ASSERT(
-            not make_error_code(rhi::ShaderCursor{filter.m_root}["g_hrc_stage"].getDereferenced(filter_constants)));
-        PPR_TEST_ASSERT(not make_error_code(filter_constants.setData(&stage, sizeof(stage))));
-        bindBuffer(*filter.m_root, "g_hrc_bridge_octants", octants);
-        bindBuffer(*filter.m_root, "g_hrc_probe_sectors_out", filtered);
-        bindBuffer(*filter.m_root, "g_hrc_exposed", mixed_exposure);
-        bindBuffer(*filter.m_root, "g_numeric_status", numeric);
-        bindBuffer(*pipeline.m_root, "g_hrc_probe_sectors", filtered);
-        bindBuffer(*pipeline.m_root, "g_hrc_exposed", mixed_exposure);
-
-        auto filtered_encoder = makeEncoder(fixture);
-        filtered_encoder->setBufferState(octants, rhi::ResourceState::ShaderResource);
-        filtered_encoder->setBufferState(mixed_exposure, rhi::ResourceState::ShaderResource);
-        filtered_encoder->setBufferState(filtered, rhi::ResourceState::UnorderedAccess);
-        filtered_encoder->setBufferState(numeric, rhi::ResourceState::UnorderedAccess);
-        auto *const filter_pass = filtered_encoder->beginComputePass();
-        PPR_TEST_ASSERT(filter_pass != nullptr);
-        filter_pass->bindPipeline(filter.m_pipeline, filter.m_root);
-        filter_pass->dispatchCompute(1u, 1u, 8u);
-        filter_pass->end();
-
-        filtered_encoder->setBufferState(filtered, rhi::ResourceState::ShaderResource);
-        filtered_encoder->setTextureState(display_dc, rhi::ResourceState::UnorderedAccess);
-        auto *const bridge_pass = filtered_encoder->beginComputePass();
-        PPR_TEST_ASSERT(bridge_pass != nullptr);
-        bridge_pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
-        bridge_pass->dispatchCompute(1u, 1u, 1u);
-        bridge_pass->end();
-        submit(fixture, *filtered_encoder);
-
-        std::array<PackedCH, probes> feedback_after{};
-        PPR_TEST_ASSERT(
-            not make_error_code(device.readBuffer(feedback_buffer, 0u, sizeof(feedback_after), feedback_after.data())));
-        for (u32 probe = 0u; probe < probes; ++probe) {
-            PPR_TEST_ASSERT(feedback_after[probe].m_words == feedback[probe].m_words);
-        }
-
-        decltype(sectors) raw_after{};
-        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(octants, 0u, sizeof(raw_after), raw_after.data())));
-        PPR_TEST_ASSERT(raw_after == sectors);
-
-        decltype(unfiltered) filtered_sectors{};
-        PPR_TEST_ASSERT(
-            not make_error_code(device.readBuffer(filtered, 0u, sizeof(filtered_sectors), filtered_sectors.data())));
-        decltype(unfiltered) expected{};
-        for (u32 sector = 0u; sector < 8u; ++sector) {
-            for (u32 y = 0u; y < edge; ++y) {
-                for (u32 x = 0u; x < edge; ++x) {
-                    if (mixed[x + y * edge] != 0u) {
-                        continue;
-                    }
-
-                    const u32 i = sector * cells + y * edge + x;
-                    auto &sum = expected[sector * probes + x / 2u + (y / 2u) * (edge / 2u)][1];
-                    for (u32 channel = 0u; channel < 3u; ++channel) {
-                        float cross = sectors[i][channel];
-                        if (x != 0u)
-                            cross += 0.25f * sectors[i - 1u][channel];
-                        if (x + 1u != edge)
-                            cross += 0.25f * sectors[i + 1u][channel];
-                        if (y != 0u)
-                            cross += 0.25f * sectors[i - edge][channel];
-                        if (y + 1u != edge)
-                            cross += 0.25f * sectors[i + edge][channel];
-
-                        const u32 taps = u32(x != 0u) + u32(x + 1u != edge) + u32(y != 0u) + u32(y + 1u != edge);
-                        sum[channel] += cross / (1.0f + 0.25f * float(taps));
-                    }
-                }
-            }
-        }
-
-        for (u32 i = 0u; i < expected.size(); ++i) {
-            PPR_TEST_ASSERT(filtered_sectors[i][0] == unfiltered[i][0]);
-            for (u32 ch = 0u; ch < 3u; ++ch) {
-                PPR_TEST_ASSERT(std::abs(filtered_sectors[i][1][ch] - expected[i][1][ch]) < 2e-6f);
-            }
-        }
-
-        // Black probe 3 borders the lit probes. Its publication gains DC
-        // from their filtered sectors, while the raw feedback stays black.
-        rhi::ComPtr<slang::IBlob> final_pixels{};
-        PPR_TEST_ASSERT(not make_error_code(device.readTexture(display_dc, 0u, 0u, final_pixels.writeRef(), &layout)));
-        const auto *const bytes = static_cast<const std::byte *>(final_pixels->getBufferPointer());
-        lighting::DisplayCHTexel final_texel{};
-        std::memcpy(&final_texel, bytes + layout.rowPitch + sizeof(final_texel), sizeof(final_texel));
-        PPR_TEST_ASSERT(final_texel.m_channels[0] != 0u);
-        PPR_TEST_ASSERT(feedback_after[3u].m_words[0] == 0u);
     };
 
     struct HrcScalarResult {
@@ -2142,9 +2023,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         // winner-key scratch already accounted for below.
         transport.add(query_buffer("exposed_offsets", cells * sizeof(u32), sizeof(u32), 1u));
         transport.add(query_buffer("exposure_dispatch", 3u * sizeof(u32), sizeof(u32), 1u, indirect_storage));
-        transport.add(query_buffer("raw_draw_sectors", 8u * cells * sizeof(HrcRgb), sizeof(HrcRgb), 1u));
-        transport.add(query_buffer(
-            "paired_probe_sectors", 8u * (cells / 4u) * sizeof(HrcProbeSector), sizeof(HrcProbeSector), 1u));
+        transport.add(query_buffer("draw_sectors", cells * sizeof(HrcRgb), sizeof(HrcRgb), 8u));
         transport.add(query_buffer(
             "direct_mapped_cone_widths", ((4u << WorldLightingPass::kHrcTop) - 2u) * sizeof(float), sizeof(float), 1u,
             rhi::BufferUsage::ShaderResource, rhi::MemoryType::Upload));

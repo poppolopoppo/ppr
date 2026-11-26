@@ -140,21 +140,19 @@ export namespace pP {
 
         // One pipeline per scalar-HRC stage. Sharing one entry point forced every
         // dispatch to reserve the tracer's registers.
-        static constexpr u32 kHrcEntryCount{11u};
+        static constexpr u32 kHrcEntryCount{10u};
         // Scalar-HRC pyramid top level. Levels 0..kHrcTop exist; the trace runs
         // on 0-1, the upsweep on 2..kHrcTop and the down-sweep on kHrcTop-1..0.
         static constexpr u32 kHrcTop{9u};
         // Timestamp pair order inside one accepted attempt: source, trace L0,
-        // trace L1, upsweep L2..kHrcTop, sky, down kHrcTop-1..L0, draw, filter,
-        // bridge.
+        // trace L1, upsweep L2..kHrcTop, sky, down kHrcTop-1..L0, draw, bridge.
         static constexpr u32 kHrcTimingSource{0u};
         static constexpr u32 kHrcTimingTraceFirst{1u};
         static constexpr u32 kHrcTimingUpsweepFirst{3u};
         static constexpr u32 kHrcTimingSky{kHrcTimingUpsweepFirst + kHrcTop - 1u};
         static constexpr u32 kHrcTimingDownFirst{kHrcTimingSky + 1u};
         static constexpr u32 kHrcTimingDraw{kHrcTimingDownFirst + kHrcTop};
-        static constexpr u32 kHrcTimingFilter{kHrcTimingDraw + 1u};
-        static constexpr u32 kHrcTimingBridge{kHrcTimingFilter + 1u};
+        static constexpr u32 kHrcTimingBridge{kHrcTimingDraw + 1u};
         static constexpr u32 kHrcTimingPairCount{kHrcTimingBridge + 1u};
 
         // Fixed projection dispatch order. The status record index is the
@@ -361,16 +359,15 @@ export namespace pP {
         [[nodiscard]] i32 lastPreparedSkyHourForTest() const noexcept;
 
         // One timestamp pair per scalar stage/level, grouped for display.
-        static constexpr u32 kHrcStageGroupCount{8u};
+        static constexpr u32 kHrcStageGroupCount{7u};
 
         struct HrcGpuTiming {
             u64 m_submission{};
             float m_milliseconds{};
-            // Source, trace L0-L1, upsweep L2-L9, sky, down L8-L0, draw,
-            // filter, bridge.
+            // Source, trace L0-L1, upsweep L2-L9, sky, down L8-L0, draw, bridge.
             std::array<float, kHrcStageGroupCount> m_stages{};
             // Per-pair values in submission order: source, trace L0/L1,
-            // upsweep L2..L9, sky, down L8..L0, draw, filter, bridge.
+            // upsweep L2..L9, sky, down L8..L0, draw, bridge.
             std::array<float, kHrcTimingPairCount> m_pairs{};
         };
 
@@ -448,10 +445,9 @@ export namespace pP {
             rhi::ComPtr<rhi::IBuffer> m_hrc_exposure_args{};
             rhi::ComPtr<rhi::IBuffer> m_hrc_display_incident{};
 
-            // Warm attempts retain untouched native sectors. The out-of-place
-            // filter reduces them to probe-local raw and display sums.
+            // Eight native draw sectors (two per quadrant) that feed the CH4
+            // bridge. Written by the draw, read by the bridge.
             rhi::ComPtr<rhi::IBuffer> m_hrc_octants{};
-            rhi::ComPtr<rhi::IBuffer> m_hrc_probe_sectors{};
             std::array<ProjectionProgram, kHrcEntryCount> m_hrc_programs{};
             // Time slicing: an accepted attempt solves one quadrant, rotating
             // 0-3. m_hrc_quadrant_cold keeps the first accepted solve full so

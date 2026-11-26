@@ -718,10 +718,7 @@ namespace pP {
         timing.m_stages[3] = timing.m_pairs[kHrcTimingSky];
         timing.m_stages[4] = sum_pairs(kHrcTimingDownFirst, kHrcTop);
         timing.m_stages[5] = timing.m_pairs[kHrcTimingDraw];
-        timing.m_stages[6] = timing.m_pairs[kHrcTimingFilter];
-        // The diagnostic octant publication is charged to the bridge group so
-        // the grouped sum still equals the pass total.
-        timing.m_stages[7] = timing.m_pairs[kHrcTimingBridge];
+        timing.m_stages[6] = timing.m_pairs[kHrcTimingBridge];
         m_last_hrc_timing = timing;
     }
 
