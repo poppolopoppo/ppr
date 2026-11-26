@@ -699,11 +699,20 @@ HrcDrawSides hrcDrawSides(int2 cell, uint index, uint quadrant, bool write_displ
     return sides;
 }
 
+// Native incident radiance is stored as FP32, so this boundary contains
+// invalid components only: a nonfinite or negative channel becomes zero and its
+// finite siblings reach the projection intact. The H1 65,408 clamp belongs to
+// the packed publication, not to native storage.
 HrcScalarRGB hrcFieldValue(float3 l, uint index) {
-    if (!all(isfinite(l)) || any(l < 0.0)) {
-        numericRecordFailure(g_hrc_stage.statusRecord, kNumericInvalidState, index);
-        l = float3(0.0);
+    bool invalid = false;
+    for (uint channel = 0u; channel < 3u; ++channel) {
+        if (!isfinite(l[channel]) || l[channel] < 0.0) {
+            l[channel] = 0.0;
+            invalid = true;
+        }
     }
+
+    if (invalid) numericRecordFailure(g_hrc_stage.statusRecord, kNumericInvalidState, index);
     HrcScalarRGB value = {l.r, l.g, l.b};
     return value;
 }
