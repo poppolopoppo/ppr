@@ -643,8 +643,9 @@ struct HrcDrawSides {
     float3 m_side[2];
 };
 
-// Presentation uses the brightest exposed axial face. Buried cells use the
-// nearest open cell instead; normalize long offsets before projecting the lobe.
+// Presentation takes the componentwise maximum across exposed axial faces.
+// Buried cells use the nearest open cell instead; normalize long offsets before
+// projecting the lobe.
 float3 hrcDisplayFaceIrradiance(int2 cell, uint exposed) {
     const uint axes = (exposed >> kHrcExposedAxisShift) & 0xfu;
     if (axes != 0u) {
@@ -707,15 +708,47 @@ HrcScalarRGB hrcFieldValue(float3 l, uint index) {
     return value;
 }
 
-// A finite representational overflow keeps its hue at the codec maximum and is
-// reported; nonfinite or negative input stays a contained zero. Callers pack
-// the returned value, so a valid finite sector can never silently become black.
+// Published unsigned radiance is classified component by component from the
+// original value. An invalid component (nonfinite or negative) contributes zero
+// without discarding its valid siblings, and only a finite component above the
+// accepted H1 limit clamps to 65,408. Both categories keep their own status
+// word; a contained value never makes the numeric ticket clean.
 float3 hrcContainPacked(float3 rgb, uint index) {
-    const uint category = rgb9e5PackCategory(rgb);
-    if (category == 0u) return rgb;
+    bool invalid = false;
+    bool range = false;
+    float3 contained = rgb;
+    for (uint channel = 0u; channel < 3u; ++channel) {
+        const float value = rgb[channel];
+        if (!isfinite(value) || value < 0.0) {
+            contained[channel] = 0.0;
+            invalid = true;
+        } else if (value > 65408.0) {
+            contained[channel] = 65408.0;
+            range = true;
+        }
+    }
 
-    numericRecordFailure(g_hrc_stage.statusRecord, category - 1u, index);
-    return category == 2u ? min(rgb, float3(65408.0)) : float3(0.0);
+    if (invalid) numericRecordFailure(g_hrc_stage.statusRecord, kNumericInvalidState, index);
+    if (range) numericRecordFailure(g_hrc_stage.statusRecord, kNumericRangeError, index);
+    return contained;
+}
+
+// Signed AC coefficients 1..8 are zeroed only where they are nonfinite; a
+// legitimate finite negative lobe is never clamped or dropped. C0 belongs to
+// hrcContainPacked and is not rewritten here.
+CH hrcContainAC(CH field, uint index) {
+    bool invalid = false;
+    for (uint coefficient = 1u; coefficient < 9u; ++coefficient) {
+        for (uint channel = 0u; channel < 3u; ++channel) {
+            if (!isfinite(field.m_coefficients[coefficient][channel])) {
+                field.m_coefficients[coefficient][channel] = 0.0;
+                invalid = true;
+            }
+        }
+    }
+
+    if (invalid) numericRecordFailure(g_hrc_stage.statusRecord, kNumericInvalidState, index);
+    return field;
 }
 
 // ------------------------------------------------------------------
@@ -803,9 +836,13 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
 
     const uint index = probe.x + probe.y * probe_edge;
     const uint2 base = probe * 2u;
+    // Bit 31 marks a bridge-probe failure so it is unambiguous from the
+    // untagged native draw index; a native failure wins the atomic minimum of
+    // the shared record.
     const uint report_index = 0x80000000u | index;
     CH feedback_field = hrcProjectCH(base, 0xfu, float3(0.0));
     feedback_field.m_coefficients[0] = hrcContainPacked(feedback_field.m_coefficients[0], report_index);
+    feedback_field = hrcContainAC(feedback_field, report_index);
     const PackedCH feedback = packCH(feedback_field);
     g_hrc_feedback_ch_out[index] = feedback;
     if (g_hrc_stage.scene != 0u) return;
@@ -833,8 +870,10 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
         dc = packRGB9E5(hrcContainPacked(display_incident * (0.25 / kHrcY0), report_index));
         ac = {};
     } else {
-        const CH display = hrcProjectCH(base, open_mask, display_incident * 0.25);
-        dc = packRGB9E5(hrcContainPacked(display.m_coefficients[0], report_index));
+        CH display = hrcProjectCH(base, open_mask, display_incident * 0.25);
+        display.m_coefficients[0] = hrcContainPacked(display.m_coefficients[0], report_index);
+        display = hrcContainAC(display, report_index);
+        dc = packRGB9E5(display.m_coefficients[0]);
         ac = packDisplayCHAC(display);
     }
 

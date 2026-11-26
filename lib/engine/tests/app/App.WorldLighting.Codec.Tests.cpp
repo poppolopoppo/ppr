@@ -1619,6 +1619,16 @@ namespace pP::tests::detail::WorldLightingCodec {
         run(mixed_exposed_buffer, mixed_incident_buffer, mixed_feedback);
         PPR_TEST_ASSERT(std::memcmp(mixed_feedback.data(), baseline_feedback.data(), sizeof(baseline_feedback)) == 0);
 
+        // Finite contained channels keep their unequal values; neither run may
+        // report invalid or range for them.
+        std::array<u32, 8u * 8u> clean_words{};
+        PPR_TEST_ASSERT(
+            not make_error_code(device.readBuffer(status_buffer, 0u, sizeof(clean_words), clean_words.data())));
+        PPR_TEST_ASSERT(clean_words[7u * 8u] == 0xffff'ffffu and clean_words[7u * 8u + 1u] == 0xffff'ffffu);
+        const float3 open_c0 = unpackCH(baseline_feedback[1u]).m_coefficients[0];
+        PPR_TEST_ASSERT(std::isfinite(open_c0.x) and std::isfinite(open_c0.y) and std::isfinite(open_c0.z));
+        PPR_TEST_ASSERT(open_c0.x > open_c0.y and open_c0.y > open_c0.z);
+
         const auto project = [&](const u32 open_mask, const float3 incident) {
             const u32 open_count = static_cast<u32>(std::popcount(open_mask));
             std::array<float3, 8u> octant;
@@ -1717,6 +1727,336 @@ namespace pP::tests::detail::WorldLightingCodec {
         std::memcpy(&huge_texel, huge_bytes + (0u / (edge / 2u)) * layout.rowPitch, sizeof(huge_texel));
         const CH huge_decoded = lighting::unpackDisplayCH(huge_texel, display[0]);
         PPR_TEST_ASSERT(huge_decoded.m_coefficients[0].x > 0.0f);
+    };
+
+    // ------------------------------------------------------------------
+    // H1 componentwise publication containment
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (gpu_hrc_containment_reports_each_category_and_preserves_good_channels) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        auto &device = fixture.device();
+
+        constexpr u32 kNoFailure = 0xffff'ffffu;
+        constexpr u32 kBridgeTag = 0x8000'0000u;
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        constexpr u32 kStatusRecord = 7u;
+
+        // ------------------------------------------------------------------
+        // production helper boundary
+        // ------------------------------------------------------------------
+        // The real bridge cannot receive arbitrary nonfinite C0: its octants are
+        // validated draw output and its sink incident words are packed RGB9E5.
+        // The production helpers are therefore exercised at their exact input
+        // values with the same bindings the bridge uses.
+        shader::SharedModule probe_module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "tests" / "world_lighting_hrc_containment_probe.slang",
+            "world_lighting_hrc_containment_probe", probe_module.writeRef()));
+        constexpr const char *probe_entries[]{"containmentBoundary"};
+        const auto probe_program = makeProgram(device, probe_module, probe_entries);
+        const auto probe_pipeline = makeComputePipeline(device, probe_program);
+
+        // Invalid and range minima come from different invocations, so the two
+        // status words are checked independently. Untagged indices model the
+        // native draw/face boundary; the bridge uses bit 31 instead.
+        constexpr u32 kInvalidIndex = 9u;
+        constexpr u32 kRangeIndex = 6u;
+        constexpr u32 kBothIndex = 12u;
+        constexpr u32 kCleanIndex = 7u;
+
+        const std::array<float4, 4u> c0_inputs{{
+            float4{nan, 20.0f, 2.0f, 0.0f},
+            float4{1.0f, 70000.0f, 2.0f, 0.0f},
+            float4{nan, 70000.0f, 32.0f, 0.0f},
+            float4{65408.0f, 32704.0f, 128.0f, 0.0f},
+        }};
+        const std::array<float4, 4u> ac_inputs{{
+            float4{-1.0f, nan, 2.0f, 0.0f},
+            float4{0.0f, 0.0f, 0.0f, 0.0f},
+            float4{12.0f, nan, -7.0f, 0.0f},
+            float4{0.0f, 0.0f, 0.0f, 0.0f},
+        }};
+        constexpr std::array<u32, 4u> input_indices{{kInvalidIndex, kRangeIndex, kBothIndex, kCleanIndex}};
+
+        const auto c0_buffer = makeStorageBuffer(device, sizeof(c0_inputs), sizeof(float4), c0_inputs.data());
+        const auto ac_buffer = makeStorageBuffer(device, sizeof(ac_inputs), sizeof(float4), ac_inputs.data());
+        const auto index_buffer = makeStorageBuffer(device, sizeof(input_indices), sizeof(u32), input_indices.data());
+        const auto c0_out_buffer = makeStorageBuffer(device, sizeof(c0_inputs), sizeof(float4));
+        const auto ac_out_buffer = makeStorageBuffer(device, sizeof(ac_inputs), sizeof(float4));
+        const auto dc_out_buffer = makeStorageBuffer(device, sizeof(input_indices), sizeof(u32));
+        std::array<u32, 8u * 8u> clean_status{};
+        clean_status.fill(kNoFailure);
+        const auto helper_status = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), clean_status.data());
+
+        const HrcStageMirror helper_stage{.m_edge = 4u, .m_status_record = kStatusRecord};
+        rhi::ShaderCursor helper_constants{};
+        PPR_TEST_ASSERT(not make_error_code(
+            rhi::ShaderCursor{probe_pipeline.m_root}["g_hrc_stage"].getDereferenced(helper_constants)));
+        PPR_TEST_ASSERT(not make_error_code(helper_constants.setData(&helper_stage, sizeof(helper_stage))));
+
+        const CodecProbeParameters probe_parameters{.m_count = static_cast<u32>(c0_inputs.size())};
+        rhi::ShaderCursor probe_constants{};
+        PPR_TEST_ASSERT(not make_error_code(
+            rhi::ShaderCursor{probe_pipeline.m_root}["g_containment_probe"].getDereferenced(probe_constants)));
+        PPR_TEST_ASSERT(not make_error_code(probe_constants.setData(&probe_parameters, sizeof(probe_parameters))));
+
+        bindBuffer(*probe_pipeline.m_root, "g_containment_c0_in", c0_buffer);
+        bindBuffer(*probe_pipeline.m_root, "g_containment_ac_in", ac_buffer);
+        bindBuffer(*probe_pipeline.m_root, "g_containment_index_in", index_buffer);
+        bindBuffer(*probe_pipeline.m_root, "g_containment_c0_out", c0_out_buffer);
+        bindBuffer(*probe_pipeline.m_root, "g_containment_ac_out", ac_out_buffer);
+        bindBuffer(*probe_pipeline.m_root, "g_containment_dc_out", dc_out_buffer);
+
+        const auto dispatch_helper = [&](rhi::IBuffer *const status) {
+            bindBuffer(*probe_pipeline.m_root, "g_numeric_status", status);
+            auto encoder = makeEncoder(fixture);
+            auto *const pass = encoder->beginComputePass();
+            PPR_TEST_ASSERT(pass != nullptr);
+            pass->bindPipeline(probe_pipeline.m_pipeline, probe_pipeline.m_root);
+            pass->dispatchCompute(1u, 1u, 1u);
+            pass->end();
+            submit(fixture, *encoder);
+        };
+
+        const auto read_status = [&](rhi::IBuffer *const status) {
+            std::array<u32, 8u * 8u> words{};
+            PPR_TEST_ASSERT(not make_error_code(device.readBuffer(status, 0u, sizeof(words), words.data())));
+            return words;
+        };
+
+        dispatch_helper(helper_status);
+
+        std::vector<float4> c0_outputs(c0_inputs.size(), float4{zero_v});
+        std::vector<float4> ac_outputs(ac_inputs.size(), float4{zero_v});
+        std::array<u32, 4u> dc_outputs{};
+        PPR_TEST_ASSERT(not make_error_code(
+            device.readBuffer(c0_out_buffer, 0u, c0_outputs.size() * sizeof(float4), c0_outputs.data())));
+        PPR_TEST_ASSERT(not make_error_code(
+            device.readBuffer(ac_out_buffer, 0u, ac_outputs.size() * sizeof(float4), ac_outputs.data())));
+        PPR_TEST_ASSERT(
+            not make_error_code(device.readBuffer(dc_out_buffer, 0u, sizeof(dc_outputs), dc_outputs.data())));
+
+        // Invalid, unencodable and valid components are classified from the
+        // original value: the good channels survive and the overflow clamps.
+        PPR_TEST_ASSERT(c0_outputs[0u].x == 0.0f and c0_outputs[0u].y == 20.0f and c0_outputs[0u].z == 2.0f);
+        PPR_TEST_ASSERT(c0_outputs[1u].x == 1.0f and c0_outputs[1u].y == 65408.0f and c0_outputs[1u].z == 2.0f);
+        PPR_TEST_ASSERT(c0_outputs[2u].x == 0.0f and c0_outputs[2u].y == 65408.0f and c0_outputs[2u].z == 32.0f);
+        PPR_TEST_ASSERT(c0_outputs[3u].x == 65408.0f and c0_outputs[3u].y == 32704.0f and c0_outputs[3u].z == 128.0f);
+        PPR_TEST_ASSERT(dc_outputs[2u] == *packRGB9E5(float3{0.0f, 65408.0f, 32.0f}));
+        PPR_TEST_ASSERT(dc_outputs[3u] == *packRGB9E5(float3{65408.0f, 32704.0f, 128.0f}));
+
+        // Signed AC keeps its finite negative lobe; only the nonfinite
+        // component is zeroed and reported.
+        PPR_TEST_ASSERT(ac_outputs[0u].x == -1.0f and ac_outputs[0u].y == 0.0f and ac_outputs[0u].z == 2.0f);
+        PPR_TEST_ASSERT(ac_outputs[2u].x == 12.0f and ac_outputs[2u].y == 0.0f and ac_outputs[2u].z == -7.0f);
+
+        const auto helper_words = read_status(helper_status.get());
+        PPR_TEST_ASSERT(helper_words[kStatusRecord * 8u] == kInvalidIndex);
+        PPR_TEST_ASSERT(helper_words[kStatusRecord * 8u + 1u] == kRangeIndex);
+        for (u32 word = 2u; word < 8u; ++word) {
+            PPR_TEST_ASSERT(helper_words[kStatusRecord * 8u + word] == kNoFailure);
+        }
+
+        // ------------------------------------------------------------------
+        // real bridge: all-open, mixed and dense paths
+        // ------------------------------------------------------------------
+        shader::SharedModule hrc_module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "world_lighting_hrc.slang", "world_lighting_hrc",
+            hrc_module.writeRef()));
+        constexpr const char *hrc_entries[]{"hrcBridgeCH"};
+        const auto hrc_program = makeProgram(device, hrc_module, hrc_entries);
+        const auto pipeline = makeComputePipeline(device, hrc_program);
+
+        constexpr u32 edge = 4u;
+        constexpr u32 cells = edge * edge;
+        constexpr u32 probes = cells / 4u;
+        constexpr u32 sink = 1u << 26u;
+        const float pi = std::numbers::pi_v<float>;
+        // A uniform sector integral projects to C0 = integral * 4 / (pi * Y0).
+        const float c0_per_integral = 4.0f * 2.50662827463100050242f / pi;
+
+        const auto fill_probe = [&](std::array<HrcRgb, 8u * cells> &target, const u32 probe, const float3 c0) {
+            const HrcRgb integral{c0.x / c0_per_integral, c0.y / c0_per_integral, c0.z / c0_per_integral};
+            const u32 base_x = 2u * (probe % 2u);
+            const u32 base_y = 2u * (probe / 2u);
+            for (u32 sector = 0u; sector < 8u; ++sector) {
+                for (u32 dy = 0u; dy < 2u; ++dy) {
+                    for (u32 dx = 0u; dx < 2u; ++dx) {
+                        target[sector * cells + base_x + dx + (base_y + dy) * edge] = integral;
+                    }
+                }
+            }
+        };
+
+        // All-open probe 0: NaN red and an above-cap mean green are contained,
+        // one lower sector keeps a finite signed green lobe, blue stays valid.
+        std::array<HrcRgb, 8u * cells> open_sectors{};
+        fill_probe(open_sectors, 0u, float3{nan, 70000.0f, 2.0f});
+        for (u32 dy = 0u; dy < 2u; ++dy) {
+            for (u32 dx = 0u; dx < 2u; ++dx) {
+                open_sectors[0u * cells + dx + dy * edge][1u] = 40000.0f / c0_per_integral;
+            }
+        }
+
+        // Mixed probe 2 and dense probe 3 keep clean zero feedback; only their
+        // sink incident box overflows the display coefficient.
+        const std::array<HrcRgb, 8u * cells> clean_sectors{};
+        constexpr u32 mixed_base_x = 2u * (2u % 2u);
+        constexpr u32 mixed_base_y = 2u * (2u / 2u);
+        std::array<u32, cells> mixed_exposed{};
+        std::array<u32, cells> mixed_incident{};
+        for (u32 tap = 0u; tap < 4u; ++tap) {
+            if (tap % 2u != 0u)
+                continue;
+            mixed_exposed[mixed_base_x + tap % 2u + (mixed_base_y + tap / 2u) * edge] = sink;
+        }
+        std::array<u32, cells> dense_exposed{};
+        std::array<u32, cells> dense_incident{};
+        for (u32 tap = 0u; tap < 4u; ++tap) {
+            const u32 cell = 2u + tap % 2u + (2u + tap / 2u) * edge;
+            dense_exposed[cell] = sink;
+        }
+        const auto huge_word = packRGB9E5(float3{65408.0f, 65408.0f, 65408.0f});
+        PPR_TEST_ASSERT(huge_word.has_value());
+        // Probe 2 taps 0 and 2 are the sink cells.
+        mixed_incident[mixed_base_x + mixed_base_y * edge] = *huge_word;
+        mixed_incident[mixed_base_x + (mixed_base_y + 1u) * edge] = *huge_word;
+        for (u32 tap = 0u; tap < 4u; ++tap) {
+            dense_incident[2u + tap % 2u + (2u + tap / 2u) * edge] = *huge_word;
+        }
+
+        const auto octants_open = makeStorageBuffer(device, sizeof(open_sectors), sizeof(HrcRgb), open_sectors.data());
+        const auto octants_clean = makeStorageBuffer(
+            device, sizeof(clean_sectors), sizeof(HrcRgb), clean_sectors.data());
+        const std::array<u32, cells> empty_cells{};
+        const auto empty_exposure = makeStorageBuffer(device, sizeof(empty_cells), sizeof(u32), empty_cells.data());
+        const auto empty_incident = makeStorageBuffer(device, sizeof(empty_cells), sizeof(u32), empty_cells.data());
+        const auto mixed_exposed_buffer = makeStorageBuffer(
+            device, sizeof(mixed_exposed), sizeof(u32), mixed_exposed.data());
+        const auto mixed_incident_buffer = makeStorageBuffer(
+            device, sizeof(mixed_incident), sizeof(u32), mixed_incident.data());
+        const auto dense_exposed_buffer = makeStorageBuffer(
+            device, sizeof(dense_exposed), sizeof(u32), dense_exposed.data());
+        const auto dense_incident_buffer = makeStorageBuffer(
+            device, sizeof(dense_incident), sizeof(u32), dense_incident.data());
+
+        const auto bridge_status_1 = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), clean_status.data());
+        const auto bridge_status_2 = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), clean_status.data());
+        const auto bridge_status_3 = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), clean_status.data());
+
+        const HrcStageMirror bridge_stage{.m_edge = edge, .m_status_record = kStatusRecord};
+        rhi::ShaderCursor constants{};
+        PPR_TEST_ASSERT(
+            not make_error_code(rhi::ShaderCursor{pipeline.m_root}["g_hrc_stage"].getDereferenced(constants)));
+        PPR_TEST_ASSERT(not make_error_code(constants.setData(&bridge_stage, sizeof(bridge_stage))));
+
+        std::array<lighting::PackedDisplayCHAC, probes> display{};
+        std::array<PackedCH, probes> feedback{};
+        const auto display_buffer = makeStorageBuffer(device, sizeof(display), sizeof(display.front()));
+        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(PackedCH));
+        rhi::ComPtr<rhi::ITexture> display_dc{};
+        const rhi::TextureDesc dc_desc = lighting::displayCHTextureDesc(edge / 2u);
+        PPR_TEST_ASSERT(not make_error_code(device.createTexture(dc_desc, nullptr, display_dc.writeRef())));
+
+        const auto bridge_run = [&](rhi::IBuffer *const octants, rhi::IBuffer *const exposure,
+                                    rhi::IBuffer *const incident, rhi::IBuffer *const status) {
+            bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
+            bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposure);
+            bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
+            bindBuffer(*pipeline.m_root, "g_numeric_status", status);
+            PPR_TEST_ASSERT(not make_error_code(
+                rhi::ShaderCursor{pipeline.m_root}["g_hrc_display_dc_out"].setBinding(rhi::Binding(display_dc))));
+            bindBuffer(*pipeline.m_root, "g_hrc_display_ac_out", display_buffer);
+            bindBuffer(*pipeline.m_root, "g_hrc_feedback_ch_out", feedback_buffer);
+
+            auto encoder = makeEncoder(fixture);
+            encoder->setBufferState(octants, rhi::ResourceState::ShaderResource);
+            encoder->setBufferState(exposure, rhi::ResourceState::ShaderResource);
+            encoder->setBufferState(incident, rhi::ResourceState::ShaderResource);
+            encoder->setBufferState(status, rhi::ResourceState::UnorderedAccess);
+            encoder->setTextureState(display_dc, rhi::ResourceState::UnorderedAccess);
+            auto *const pass = encoder->beginComputePass();
+            PPR_TEST_ASSERT(pass != nullptr);
+            pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
+            pass->dispatchCompute(1u, 1u, 1u);
+            pass->end();
+            submit(fixture, *encoder);
+        };
+
+        const auto read_bridge = [&](rhi::IBuffer *const status) {
+            PPR_TEST_ASSERT(
+                not make_error_code(device.readBuffer(feedback_buffer, 0u, sizeof(feedback), feedback.data())));
+            PPR_TEST_ASSERT(
+                not make_error_code(device.readBuffer(display_buffer, 0u, sizeof(display), display.data())));
+            return read_status(status);
+        };
+
+        const auto read_texel = [&](const u32 probe) {
+            rhi::ComPtr<slang::IBlob> pixels{};
+            rhi::SubresourceLayout layout{};
+            PPR_TEST_ASSERT(not make_error_code(device.readTexture(display_dc, 0u, 0u, pixels.writeRef(), &layout)));
+            const auto *const bytes = static_cast<const std::byte *>(pixels->getBufferPointer());
+            const u64 offset = (probe / (edge / 2u)) * layout.rowPitch +
+                               (probe % (edge / 2u)) * sizeof(lighting::DisplayCHTexel);
+            lighting::DisplayCHTexel texel{};
+            std::memcpy(&texel, bytes + offset, sizeof(texel));
+            return texel;
+        };
+
+        // A native (untagged) failure wins the minimum over a tagged probe
+        // failure of the same category in one bounded witness.
+        bridge_run(octants_open.get(), empty_exposure.get(), empty_incident.get(), helper_status.get());
+        const auto shared_words = read_status(helper_status.get());
+        PPR_TEST_ASSERT(shared_words[kStatusRecord * 8u] == kInvalidIndex);
+        PPR_TEST_ASSERT(shared_words[kStatusRecord * 8u + 1u] == kRangeIndex);
+
+        bridge_run(octants_open.get(), empty_exposure.get(), empty_incident.get(), bridge_status_1.get());
+        const auto open_words = read_bridge(bridge_status_1.get());
+        PPR_TEST_ASSERT(open_words[kStatusRecord * 8u] == (kBridgeTag | 0u));
+        PPR_TEST_ASSERT(open_words[kStatusRecord * 8u + 1u] == (kBridgeTag | 0u));
+        for (u32 word = 2u; word < 8u; ++word) {
+            PPR_TEST_ASSERT(open_words[kStatusRecord * 8u + word] == kNoFailure);
+        }
+
+        const CH open_feedback = unpackCH(feedback[0u]);
+        PPR_TEST_ASSERT(open_feedback.m_coefficients[0].x == 0.0f);
+        PPR_TEST_ASSERT(open_feedback.m_coefficients[0].y == 65408.0f);
+        PPR_TEST_ASSERT((feedback[0u].m_words[2u] & 0xffu) == 0u);
+        PPR_TEST_ASSERT((display[0u].m_words[0u] & 0xffu) == 0u);
+
+        const lighting::DisplayCHTexel open_texel = read_texel(0u);
+        PPR_TEST_ASSERT(open_texel.m_channels[0u] == 0u);
+        PPR_TEST_ASSERT(open_texel.m_channels[1u] == 0x7bfcu);
+
+        bridge_run(octants_clean.get(), mixed_exposed_buffer.get(), mixed_incident_buffer.get(), bridge_status_2.get());
+        const auto mixed_words = read_bridge(bridge_status_2.get());
+        PPR_TEST_ASSERT(mixed_words[kStatusRecord * 8u] == kNoFailure);
+        PPR_TEST_ASSERT(mixed_words[kStatusRecord * 8u + 1u] == (kBridgeTag | 2u));
+        PPR_TEST_ASSERT(feedback[2u].m_words == (std::array<u32, 8u>{}));
+
+        const lighting::DisplayCHTexel mixed_texel = read_texel(2u);
+        PPR_TEST_ASSERT(
+            mixed_texel.m_channels[0u] == 0x7bfcu and
+            mixed_texel.m_channels[1u] == 0x7bfcu and
+            mixed_texel.m_channels[2u] == 0x7bfcu);
+
+        bridge_run(octants_clean.get(), dense_exposed_buffer.get(), dense_incident_buffer.get(), bridge_status_3.get());
+        const auto dense_words = read_bridge(bridge_status_3.get());
+        PPR_TEST_ASSERT(dense_words[kStatusRecord * 8u] == kNoFailure);
+        PPR_TEST_ASSERT(dense_words[kStatusRecord * 8u + 1u] == (kBridgeTag | 3u));
+        PPR_TEST_ASSERT(feedback[3u].m_words == (std::array<u32, 8u>{}));
+
+        const lighting::DisplayCHTexel dense_texel = read_texel(3u);
+        PPR_TEST_ASSERT(
+            dense_texel.m_channels[0u] == 0x7bfcu and
+            dense_texel.m_channels[1u] == 0x7bfcu and
+            dense_texel.m_channels[2u] == 0x7bfcu);
     };
 
     struct HrcScalarResult {
@@ -2530,6 +2870,7 @@ namespace pP::tests {
                 detail::WorldLightingCodec::gpu_interval_category_accepts_fp16_maximum_and_rejects_above,
                 detail::WorldLightingCodec::gpu_hrc_bridge_projects_a_one_sided_sector_at_the_correct_azimuth,
                 detail::WorldLightingCodec::gpu_hrc_bridge_keeps_feedback_and_masks_dense_and_mixed_probes,
+                detail::WorldLightingCodec::gpu_hrc_containment_reports_each_category_and_preserves_good_channels,
                 detail::WorldLightingCodec::binary64_reference_calibration_and_committed_table,
                 detail::WorldLightingCodec::gpu_thermal_sampling_matches_binary64_for_every_half_kelvin,
             });
