@@ -902,6 +902,29 @@ export namespace pP {
             return m_world.m_lighting.get();
         }
 
+        // Tests-only observation of the retiring world bundle. The lighting
+        // owner is borrowed and valid only while m_present is true.
+        struct RetiringWorldForTest {
+            bool m_present{};
+            u64 m_job_id{};
+            u64 m_world_generation{};
+            FenceCompletionValue m_last_reader{kFenceValueNone};
+            WorldLightingPass *m_lighting{};
+        };
+
+        [[nodiscard]] RetiringWorldForTest retiringWorldForTest() const noexcept {
+            RetiringWorldForTest value{};
+            if (m_retiring_world) {
+                value.m_present = true;
+                value.m_job_id = m_retiring_world->m_job_id;
+                value.m_world_generation = m_retiring_world->m_world_generation;
+                value.m_last_reader = m_retiring_world->m_last_reader;
+                value.m_lighting = m_retiring_world->m_lighting.get();
+            }
+
+            return value;
+        }
+
         // Pure CPU planner: keeps the submissions whose tile boxes (expanded
         // by kGridCullEpsilon) intersect the snapshot frustum. Renders
         // nothing, so it is unit-testable without a device.

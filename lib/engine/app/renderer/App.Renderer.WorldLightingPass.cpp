@@ -1155,6 +1155,30 @@ namespace pP {
         return m_resources and slot < kStatusRingSize and m_resources->m_status[slot].m_submission != kFenceValueNone;
     }
 
+    rhi::IBuffer *WorldLightingPass::acceptedSourceMaterialsForTest() const noexcept {
+        return m_resources ? m_resources->m_accepted_source_materials.get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::acceptedThermalLutForTest() const noexcept {
+        return m_resources ? m_resources->m_accepted_thermal_lut.get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::heldVisibleMaterialsForTest() const noexcept {
+        return m_resources ? m_resources->m_held_visible_materials.get() : nullptr;
+    }
+
+    u32 WorldLightingPass::heldSlotForTest() const noexcept {
+        return m_resources ? m_resources->m_held_slot : kStatusRingSize;
+    }
+
+    FenceCompletionValue WorldLightingPass::heldReadSubmissionForTest() const noexcept {
+        if (not m_resources or m_resources->m_held_slot >= kStatusRingSize) {
+            return kFenceValueNone;
+        }
+
+        return m_resources->m_status[m_resources->m_held_slot].m_read_submission;
+    }
+
     void WorldLightingPass::failProjectionSetupOnceForTest() noexcept {
         if (m_resources) {
             m_resources->m_fail_projection_setup_for_test = true;

@@ -8,9 +8,10 @@
 // winner, and no winning payload races with the index reduction.
 //
 // A third row-major uint32 grid accumulates the cell's Q16 physical fill with a
-// 32-bit integer atomic add. Because the accumulator is an integer, the sum is
-// order-independent under the same contract as the key minima; it never feeds
-// the winner selection.
+// 32-bit saturating compare/exchange loop. The accumulator holds the exact
+// capacity instead of wrapping to empty when a cell over-fills; it is still an
+// integer, so the final sum is order-independent under the same contract as the
+// key minima and it never feeds the winner selection.
 #include "grid_particle_native.slang"
 #include "numeric_status.slang"
 #include "world_lighting_codec.slang"
@@ -39,40 +40,49 @@ RWStructuredBuffer<uint> g_resolved;
 // overwrites every cell, so this grid never needs a clear.
 RWStructuredBuffer<uint> g_cell_role_out;
 
-// Q16 fixed-point quantum of one cell's physical fill. The accumulator
-// saturates at UINT32_MAX quanta and reports a range error at the native cell
-// index instead of wrapping, so an over-full cell cannot masquerade as empty.
+// Q16 fixed-point quantum of one cell's physical fill. The accumulator's exact
+// capacity is UINT32_MAX quanta = 65535 + 65535/65536 cell volumes.
 static const float kFillQuantum = 65536.0;
+// The smallest positive normal binary32 value. A finite fill below it is not a
+// representable physical volume and is reported as malformed input.
+static const float kMinNormalFill = 1.17549435e-38;
 
 static const uint kProjectionStatusClear = 0u;
 static const uint kProjectionStatusKeys = 1u;
 static const uint kProjectionStatusRows = 2u;
 static const uint kProjectionStatusCells = 3u;
 
-// Saturating Q16 fill accumulation. A nonfinite or nonpositive fill contributes
-// nothing; a representable overflow of either the conversion or the sum keeps
-// the maximum and reports range word 1 of the keys record at the cell index.
-void addCellFill(uint cell, float fill) {
-    if (!isfinite(fill) || fill <= 0.0) return;
+// Saturating Q16 fill accumulation. Zero bits keep the legacy "unavailable"
+// meaning. A nonfinite, negative (including negative zero) or positive
+// subnormal fill is malformed: it reports invalid state at its metadata row and
+// contributes nothing, without discarding the row's otherwise-valid categorical
+// nomination. A positive normal fill at or above one whole cell volume reports
+// range and contributes the exact capacity; the test happens before scaling
+// because float(UINT_MAX) rounds to 2^32. Overflow of the sum publishes the
+// capacity and reports the native cell index, while a result that lands exactly
+// on the capacity is not an error.
+void addCellFill(uint cell, uint row, float fill) {
+    if (asuint(fill) == 0u) return;
+    if (!isfinite(fill) || fill < 0.0 || fill < kMinNormalFill) {
+        numericRecordFailure(kProjectionStatusKeys, kNumericInvalidState, row);
+        return;
+    }
 
-    const float scaled = fill * kFillQuantum;
     uint quanta = 0xffffffffu;
-    if (scaled < 4294967295.0) {
-        quanta = uint(round(scaled));
-    } else {
+    if (fill >= kFillQuantum) {
         numericRecordFailure(kProjectionStatusKeys, kNumericRangeError, cell);
+    } else {
+        quanta = uint(round(fill * kFillQuantum));
     }
 
     uint original = g_cell_fill[cell];
     for (;;) {
-        uint sum = original + quanta;
-        if (sum < original) {
-            sum = 0xffffffffu;
-            numericRecordFailure(kProjectionStatusKeys, kNumericRangeError, cell);
-        }
+        const bool overflow = quanta > (0xffffffffu - original);
+        if (overflow) numericRecordFailure(kProjectionStatusKeys, kNumericRangeError, cell);
 
+        const uint next = overflow ? 0xffffffffu : original + quanta;
         uint observed;
-        InterlockedCompareExchange(g_cell_fill[cell], original, sum, observed);
+        InterlockedCompareExchange(g_cell_fill[cell], original, next, observed);
         if (observed == original) return;
         original = observed;
     }
@@ -209,9 +219,11 @@ void reduceKeys(uint3 id: SV_DispatchThreadID) {
     // fill exactly once, so the source stage can scale the cell's emitted
     // radiance by the fill of the whole cell rather than by one winner. A row
     // with unavailable fill contributes zero; the source stage then keeps the
-    // legacy full value. Gas returned above and terrain-owned cells returned
-    // just before, so neither contributes fill or nominates the cell.
-    addCellFill(candidate.cell, asfloat(metadata.physicalFillBits));
+    // legacy full value. Malformed fill reports invalid state at this metadata
+    // row and contributes nothing, but the row still nominates. Gas returned
+    // above and terrain-owned cells returned just before, so neither
+    // contributes fill or nominates the cell.
+    addCellFill(candidate.cell, id.x, asfloat(metadata.physicalFillBits));
 
     InterlockedMin(g_best_key[candidate.cell], candidate.key);
 }

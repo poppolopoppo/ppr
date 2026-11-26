@@ -195,6 +195,10 @@ namespace pP::tests::detail::WorldLightingProjection {
         // A hole keeps its addressable row but carries material id zero, the
         // same sparse state the projection must reject at admission.
         std::array<bool, kMaterialCount> m_palette_holes{};
+        // Tests-only: publish the authored fill bits without the host admission
+        // check, so the shader's own malformed-fill guard is exercised with a
+        // row the production boundary would reject.
+        bool m_raw_fill_admission{};
         u64 m_publication{};
 
         Scene() {
@@ -247,9 +251,23 @@ namespace pP::tests::detail::WorldLightingProjection {
                 cold[spec.m_source_row].m_fields[1] = std::numbers::pi_v<float>;
             }
 
-            const auto metadata = prepareGridParticleMetadata(
-                device, m_rows, moving_count, cell_metres, ++m_publication);
-            PPR_TEST_ASSERT(metadata.has_value());
+            std::shared_ptr<const GridParticleMetadataResource> metadata{};
+            if (m_raw_fill_admission) {
+                auto raw = std::make_shared<GridParticleMetadataResource>();
+                raw->m_rows = makeShaderBuffer(
+                    device, m_rows.size() * sizeof(GridParticleMetadataRow), sizeof(GridParticleMetadataRow),
+                    m_rows.data());
+                raw->m_count = static_cast<u32>(m_rows.size());
+                raw->m_moving_count = moving_count;
+                raw->m_cell_metres = cell_metres;
+                raw->m_version = ++m_publication;
+                metadata = std::move(raw);
+            } else {
+                const auto prepared = prepareGridParticleMetadata(
+                    device, m_rows, moving_count, cell_metres, ++m_publication);
+                PPR_TEST_ASSERT(prepared.has_value());
+                metadata = *prepared;
+            }
 
             m_numerical = makeShaderBuffer(device, hot.size() * sizeof(HotRow), sizeof(HotRow), hot.data());
             m_readonly = makeShaderBuffer(device, cold.size() * sizeof(ColdRow), sizeof(ColdRow), cold.data());
@@ -260,7 +278,7 @@ namespace pP::tests::detail::WorldLightingProjection {
             GridParticleGpuView view{};
             view.m_numerical = m_numerical;
             view.m_readonly = m_readonly;
-            view.m_metadata = *metadata;
+            view.m_metadata = metadata;
             view.m_live_epoch = m_live_epoch;
             view.m_world = GridWorldIdentity{1u, 1u, 1u};
             view.m_device_epoch = m_publication;
@@ -1375,6 +1393,251 @@ namespace pP::tests::detail::WorldLightingProjection {
                 "WORLD_LIGHTING_PROJECTION fill_reduction quarter={:x} half={:x} full={:x}", kFillQuarter, kFillHalf,
                 kFillFull));
         PPR_TEST_ASSERT(not pass.shutdown());
+    };
+
+    // Quarter-volume rows for one native cell. The first row sits at the cell
+    // centre so it owns the ordered key; every following row is still inside
+    // the cell and contributes the same quarter volume.
+    [[nodiscard]] std::vector<ParticleSpec> quarterFillSpecs(const u32 count) {
+        std::vector<ParticleSpec> specs(count);
+        for (u32 index = 0u; index < count; ++index) {
+            const bool nearest = index == 0u;
+            specs[index] = ParticleSpec{
+                .m_id = index + 1u,
+                .m_source_row = index,
+                .m_material = nearest ? kOpaque : kEmissiveOpaque,
+                .m_x = worldPosition(nearest ? 70.5f : 70.75f),
+                .m_y = worldPosition(70.5f),
+                .m_physical_fill = 0.25f};
+        }
+
+        return specs;
+    }
+
+    void appendQuarterNeighbour(std::vector<ParticleSpec> &specs, const u32 x, const u32 y) {
+        const u32 row = static_cast<u32>(specs.size());
+        specs.push_back(
+            ParticleSpec{
+                .m_id = static_cast<u64>(row) + 1u,
+                .m_source_row = row,
+                .m_material = kOpaque,
+                .m_x = worldPosition(static_cast<float>(x) + 0.5f),
+                .m_y = worldPosition(static_cast<float>(y) + 0.5f),
+                .m_physical_fill = 0.25f});
+    }
+
+    // Every fill row is one quantum unless stated; the cell word is saturated
+    // and reported, the ordered winner is untouched, and a neighbouring cell
+    // and its four-row winner stay unaffected.
+    PPR_UNIT_TEST (fill_saturation_reports_without_wrapping_or_changing_the_winner) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        Scene scene;
+        WorldLightingPass pass;
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+
+        constexpr u32 kCellQuanta{0x4000u};
+        constexpr u32 kCapacity{0xffff'ffffu};
+        const u32 cell = cellIndex(70u, 70u);
+        const u32 neighbour = cellIndex(71u, 70u);
+
+        const auto run = [&](const std::span<const ParticleSpec> specs, const u32 fence, const u32 completed) {
+            scene.publish(fixture, specs);
+            const auto attempt = encodeAttempt(fixture, pass, scene.m_inputs, completed);
+            PPR_TEST_ASSERT(not attempt.m_prepare and not attempt.m_finalize);
+            pass.notifySubmitted(fence);
+        };
+
+        // 262,143 quarter rows fill exactly 0xffffc000 quanta: below capacity,
+        // clean, and the nearest centre still owns the resolved cell.
+        {
+            auto specs = quarterFillSpecs(262143u);
+            appendQuarterNeighbour(specs, 71u, 70u);
+            run(specs, 1u, kFenceValueNone);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(not pass.collectCompleted(1u));
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == 0xffff'c000u);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, neighbour) == kCellQuanta);
+            PPR_TEST_ASSERT(readCell(fixture, pass, cell) == packMaterialTemperature(kOpaque, 300.0));
+            PPR_TEST_ASSERT(readRoleWord(fixture, pass, cell) == 2u);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cellIndex(72u, 70u)) == 0u);
+        }
+
+        // 262,144 rows cross the exact capacity. The row order and stable-ID
+        // rank are permuted; the saturated word and range index name the same
+        // native cell and the winner does not move.
+        {
+            auto specs = quarterFillSpecs(262144u);
+            std::ranges::reverse(specs);
+            for (u32 index = 0u; index < specs.size(); ++index) {
+                specs[index].m_id = index + 1u;
+                specs[index].m_source_row = index;
+            }
+
+            appendQuarterNeighbour(specs, 71u, 70u);
+            run(specs, 2u, 1u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == cell);
+            PPR_TEST_ASSERT(pass.collectCompleted(2u) == std::errc::result_out_of_range);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == kCapacity);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, neighbour) == kCellQuanta);
+            PPR_TEST_ASSERT(readCell(fixture, pass, cell) == packMaterialTemperature(kOpaque, 300.0));
+            PPR_TEST_ASSERT(readRoleWord(fixture, pass, cell) == 2u);
+        }
+
+        // One more quarter row adds 0x4000 to an already saturated cell: still
+        // the capacity and range at the native cell, still no wrap to zero.
+        {
+            auto specs = quarterFillSpecs(262145u);
+            appendQuarterNeighbour(specs, 71u, 70u);
+            run(specs, 3u, 2u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == cell);
+            PPR_TEST_ASSERT(pass.collectCompleted(3u) == std::errc::result_out_of_range);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == kCapacity);
+            PPR_TEST_ASSERT(readCell(fixture, pass, cell) == packMaterialTemperature(kOpaque, 300.0));
+        }
+
+        // Exact capacity: the greatest binary32 below one cell volume is
+        // 65535.99609375, whose Q16 is 0xffffff00; 255 one-quantum rows land
+        // exactly on UINT32_MAX. That is clean.
+        std::vector<ParticleSpec> exact;
+        exact.push_back(
+            ParticleSpec{
+                .m_id = 1u,
+                .m_source_row = 0u,
+                .m_material = kOpaque,
+                .m_x = worldPosition(70.5f),
+                .m_y = worldPosition(70.5f),
+                .m_physical_fill = 65535.99609375f});
+        for (u32 index = 0u; index < 255u; ++index) {
+            exact.push_back(
+                ParticleSpec{
+                    .m_id = index + 2u,
+                    .m_source_row = index + 1u,
+                    .m_material = kEmissiveOpaque,
+                    .m_x = worldPosition(70.75f),
+                    .m_y = worldPosition(70.5f),
+                    .m_physical_fill = 1.0f / 65536.0f});
+        }
+
+        appendQuarterNeighbour(exact, 71u, 70u);
+        {
+            run(exact, 4u, 3u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(not pass.collectCompleted(4u));
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == kCapacity);
+            PPR_TEST_ASSERT(readCell(fixture, pass, cell) == packMaterialTemperature(kOpaque, 300.0));
+        }
+
+        // One further quantum is the smallest overflow and is reported.
+        {
+            auto over = exact;
+            const u32 row = static_cast<u32>(over.size());
+            over.push_back(
+                ParticleSpec{
+                    .m_id = static_cast<u64>(row) + 1u,
+                    .m_source_row = row,
+                    .m_material = kEmissiveOpaque,
+                    .m_x = worldPosition(70.75f),
+                    .m_y = worldPosition(70.5f),
+                    .m_physical_fill = 1.0f / 65536.0f});
+            run(over, 5u, 4u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == cell);
+            PPR_TEST_ASSERT(pass.collectCompleted(5u) == std::errc::result_out_of_range);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == kCapacity);
+            PPR_TEST_ASSERT(readCell(fixture, pass, cell) == packMaterialTemperature(kOpaque, 300.0));
+        }
+
+        // A single one-volume fill is checked before scaling or conversion:
+        // it cannot pass through the unsafe float(UINT_MAX) limit, contributes
+        // the capacity and reports the native cell.
+        {
+            const u32 single = cellIndex(72u, 70u);
+            const u32 single_neighbour = cellIndex(73u, 70u);
+            std::vector<ParticleSpec> specs;
+            specs.push_back(
+                ParticleSpec{
+                    .m_id = 1u,
+                    .m_source_row = 0u,
+                    .m_material = kOpaque,
+                    .m_x = worldPosition(72.5f),
+                    .m_y = worldPosition(70.5f),
+                    .m_physical_fill = 65536.0f});
+            appendQuarterNeighbour(specs, 73u, 70u);
+            run(specs, 6u, 5u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == single);
+            PPR_TEST_ASSERT(pass.collectCompleted(6u) == std::errc::result_out_of_range);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, single) == kCapacity);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, single_neighbour) == kCellQuanta);
+            PPR_TEST_ASSERT(readCell(fixture, pass, single) == packMaterialTemperature(kOpaque, 300.0));
+        }
+
+        // Malformed fill bits report invalid state at the metadata row index,
+        // contribute zero and still nominate their cells. Zero remains the
+        // unavailable word and reports nothing. The host boundary normally
+        // rejects these rows, so publish the authored bits directly.
+        {
+            std::array<u32, 7u> malformed_cells{
+                cellIndex(80u, 70u), cellIndex(81u, 70u), cellIndex(82u, 70u), cellIndex(83u, 70u), cellIndex(84u, 70u),
+                cellIndex(85u, 70u), cellIndex(86u, 70u)};
+            std::array<float, 7u> malformed_fill{
+                std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -1.0f,
+                std::numeric_limits<float>::denorm_min(), -0.0f, 0.0f, 0.25f};
+            std::vector<ParticleSpec> specs;
+            for (u32 index = 0u; index < malformed_cells.size(); ++index) {
+                const u32 x = 80u + index;
+                specs.push_back(
+                    ParticleSpec{
+                        .m_id = index + 1u,
+                        .m_source_row = index,
+                        .m_material = kOpaque,
+                        .m_x = worldPosition(static_cast<float>(x) + 0.5f),
+                        .m_y = worldPosition(70.5f),
+                        .m_physical_fill = malformed_fill[index]});
+            }
+
+            scene.m_raw_fill_admission = true;
+            scene.publish(fixture, specs);
+            scene.m_raw_fill_admission = false;
+            const auto attempt = encodeAttempt(fixture, pass, scene.m_inputs, 6u);
+            PPR_TEST_ASSERT(not attempt.m_prepare and not attempt.m_finalize);
+            pass.notifySubmitted(7u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == 0u);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(pass.collectCompleted(7u) == std::errc::state_not_recoverable);
+            for (u32 index = 0u; index < 6u; ++index) {
+                PPR_TEST_ASSERT(readFillWord(fixture, pass, malformed_cells[index]) == 0u);
+                PPR_TEST_ASSERT(
+                    readCell(fixture, pass, malformed_cells[index]) == packMaterialTemperature(kOpaque, 300.0));
+                PPR_TEST_ASSERT(readRoleWord(fixture, pass, malformed_cells[index]) == 2u);
+            }
+
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, malformed_cells[6]) == kCellQuanta);
+        }
+
+        _.log(
+            std::format(
+                "WORLD_LIGHTING_PROJECTION fill_saturation clean={:x} capacity={:x} quarter={:x}", 0xffff'c000u,
+                kCapacity, kCellQuanta));
     };
 
     // ------------------------------------------------------------------
@@ -2596,6 +2859,7 @@ namespace pP::tests {
                     second_prepare_before_submission_is_rejected_without_disturbing_the_attempt,
                 detail::WorldLightingProjection::shutdown_reports_an_uninspected_pending_error,
                 detail::WorldLightingProjection::fill_reduction_sums_each_candidate_once_and_keeps_the_winner,
+                detail::WorldLightingProjection::fill_saturation_reports_without_wrapping_or_changing_the_winner,
                 detail::WorldLightingProjection::source_scales_with_cell_fill_and_is_bit_identical_at_full_fill,
                 detail::WorldLightingProjection::cell_source_never_accumulates_per_particle,
                 detail::WorldLightingProjection::two_quarter_filled_cells_add_up_to_one_half_filled_cell,

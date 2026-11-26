@@ -359,6 +359,16 @@ export namespace pP {
         [[nodiscard]] std::span<u32> pendingStatusWordsForTest() noexcept;
         [[nodiscard]] bool statusSlotPendingForTest(u32 slot) const noexcept;
         [[nodiscard]] bool statusSlotSubmittedForTest(u32 slot) const noexcept;
+        // Accepted publication owners retained for a held frame. They are the
+        // last accepted attempt's source palette, thermal table and visible
+        // palette; tests compare them with the attempt that produced them.
+        [[nodiscard]] rhi::IBuffer *acceptedSourceMaterialsForTest() const noexcept;
+        [[nodiscard]] rhi::IBuffer *acceptedThermalLutForTest() const noexcept;
+        [[nodiscard]] rhi::IBuffer *heldVisibleMaterialsForTest() const noexcept;
+        // Held status slot and the reader fence its actual inspection submission
+        // recorded. kStatusRingSize/kFenceValueNone mean no held publication.
+        [[nodiscard]] u32 heldSlotForTest() const noexcept;
+        [[nodiscard]] FenceCompletionValue heldReadSubmissionForTest() const noexcept;
         // Fail once after the first status mapping, before creating its roots.
         void failProjectionSetupOnceForTest() noexcept;
         // Published per-cell medium (sigma, intrinsic source, scatter, flags) of

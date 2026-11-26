@@ -2244,10 +2244,19 @@ namespace pP::tests::detail::WorldLightingCodec {
 
     struct HrcScalarResult {
         HrcField m_draw{};
+        std::array<u32, kHrcTestCells> m_display_incident{};
         std::array<HrcMediumWords, kHrcTestCells> m_medium{};
         std::array<HrcMediumWords, kHrcTestCells> m_empty_medium{};
         std::vector<HrcWords> m_intervals;
         std::array<u32, kHrcTestTop + 1u> m_offsets{};
+    };
+
+    // Seeded draw inputs for the reduced signed-face check. The prior field is
+    // written to every fine probe, and the exposed words select the sink faces
+    // the production draw reads.
+    struct HrcDrawSeed {
+        CH m_prior{};
+        std::array<u32, kHrcTestCells> m_exposed{};
     };
 
     [[nodiscard]] u32 hrcTestCount(const u32 level, const bool intervals) {
@@ -2261,7 +2270,8 @@ namespace pP::tests::detail::WorldLightingCodec {
 
     [[nodiscard]] HrcScalarResult hrcRunScalar(
         UnitTest::IRun &run, const u32 scene, const bool uniform_sky, const u32 quadrants = 4u, const i32 sky_hour = -1,
-        const bool batched = false, const bool check_source_transition = false, const HrcBindingProbe bindings = {}) {
+        const bool batched = false, const bool check_source_transition = false, const HrcBindingProbe bindings = {},
+        const HrcDrawSeed *const draw_seed = nullptr) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
@@ -2355,8 +2365,21 @@ namespace pP::tests::detail::WorldLightingCodec {
         const std::vector<u8> thermal_data(lighting::kThermalLutBytes);
         const auto thermal = makeStorageBuffer(
             device, thermal_data.size(), lighting::kThermalLutStride, thermal_data.data());
-        constexpr std::array<lighting::PackedCH, (kHrcTestEdge / 2u) * (kHrcTestEdge / 2u)> black{};
-        const auto prior = makeStorageBuffer(device, sizeof(black), sizeof(lighting::PackedCH), black.data());
+        std::array<lighting::PackedCH, (kHrcTestEdge / 2u) * (kHrcTestEdge / 2u)> prior_words{};
+        if (draw_seed != nullptr) {
+            const auto packed_prior = packCH(draw_seed->m_prior);
+            PPR_TEST_ASSERT(packed_prior.has_value());
+            std::ranges::fill(prior_words, *packed_prior);
+        }
+
+        std::array<u32, kHrcTestCells> exposed_words{};
+        if (draw_seed != nullptr) {
+            exposed_words = draw_seed->m_exposed;
+        }
+
+        const auto prior = makeStorageBuffer(
+            device, sizeof(prior_words), sizeof(lighting::PackedCH), prior_words.data());
+        const auto exposed = makeStorageBuffer(device, sizeof(exposed_words), sizeof(u32), exposed_words.data());
         std::array<HrcMediumWords, kHrcTestCells> poisoned_medium{};
         poisoned_medium.fill({0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu});
         const auto medium = makeStorageBuffer(
@@ -2365,7 +2388,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         auto encoder = makeEncoder(fixture);
         for (rhi::IBuffer *const buffer:
             {cones.get(), resolved.get(), roles.get(), fill.get(), winner.get(), visuals.get(), materials.get(),
-                thermal.get(), prior.get()}) {
+                thermal.get(), prior.get(), exposed.get()}) {
             encoder->setBufferState(buffer, rhi::ResourceState::ShaderResource);
         }
 
@@ -2426,9 +2449,9 @@ namespace pP::tests::detail::WorldLightingCodec {
 
             if (entry == 5u) {
                 bind("g_hrc_octants", octants);
-                // The reduced scene 0 is all vacuum, so every cached exposure
-                // word is zero, just like its resolved cells.
-                bind("g_hrc_exposed", resolved);
+                // The reduced scene's exposed words are seeded by the signed
+                // face test; an unseeded run keeps today's all-zero field.
+                bind("g_hrc_exposed", exposed);
                 bind("g_hrc_display_incident_out", display_incident);
             }
 
@@ -2519,6 +2542,9 @@ namespace pP::tests::detail::WorldLightingCodec {
                 result.m_draw[index][channel] = sum;
             }
         }
+
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(
+            display_incident, 0u, sizeof(result.m_display_incident), result.m_display_incident.data())));
 
         PPR_TEST_ASSERT(not make_error_code(
             device.readBuffer(intervals, 0u, stored_records * sizeof(HrcWords), result.m_intervals.data())));
@@ -2648,6 +2674,111 @@ namespace pP::tests::detail::WorldLightingCodec {
                 }
             }
         }
+    };
+
+    PPR_UNIT_TEST (gpu_solid_faces_publish_the_signed_first_order_lobe) {
+        // Production draw geometry: one sink cell with the requested axial
+        // exposure bits. Every fine probe carries the same decoded prior, so the
+        // bilinear sample is exactly that coefficient set.
+        constexpr float kChY0{0.39894228040143267794f};
+        constexpr float kFirstOrder{0.78539816339744830962f * 0.56418958354775628694f};
+        constexpr u32 kExposedSink{1u << 26u};
+        constexpr u32 kAxisShift{22u};
+        constexpr std::array<u32, 4u> kAxes{1u << 0u, 1u << 1u, 1u << 2u, 1u << 3u};
+        constexpr u32 kWest{0u};
+        constexpr u32 kEast{1u};
+        constexpr u32 kNorth{3u};
+        constexpr u32 kCell{8u * kHrcTestEdge + 8u};
+
+        const auto makePrior = [](const float cosine, const float sine) {
+            CH prior = zeroCH();
+            prior.m_coefficients[0] = float3{10000.0f, 10000.0f, 10000.0f};
+            prior.m_coefficients[1] = float3{cosine, cosine, cosine};
+            prior.m_coefficients[2] = float3{sine, sine, sine};
+            return prior;
+        };
+
+        const auto runFace = [&](const CH &prior, const u32 first_axis, const u32 second_axis) {
+            HrcDrawSeed seed{};
+            seed.m_prior = prior;
+            seed.m_exposed[kCell] = kExposedSink | (kAxes[first_axis] << kAxisShift);
+            if (second_axis != first_axis) {
+                seed.m_exposed[kCell] |= kAxes[second_axis] << kAxisShift;
+            }
+
+            return hrcRunScalar(_, 0u, false, 1u, -1, false, false, {}, &seed);
+        };
+
+        // A buried cell has no axial exposure bit; its low-offset word points at
+        // the nearest open cell and the projection normalizes that offset before
+        // applying both first-order coefficients.
+        const auto runDiagonal = [&](const CH &prior) {
+            HrcDrawSeed seed{};
+            seed.m_prior = prior;
+            seed.m_exposed[kCell] = kExposedSink | 3u | (4u << 11u);
+            return hrcRunScalar(_, 0u, false, 1u, -1, false, false, {}, &seed);
+        };
+
+        const auto expectedFace = [&](const CH &prior, const float signed_term) {
+            const auto packed = packCH(prior);
+            PPR_TEST_ASSERT(packed.has_value());
+            const CH decoded = unpackCH(*packed);
+            return std::max(0.0f, decoded.m_coefficients[0].x * kChY0 + signed_term);
+        };
+
+        const auto expectedDiagonal = [&](const CH &prior) {
+            const auto packed = packCH(prior);
+            PPR_TEST_ASSERT(packed.has_value());
+            const CH decoded = unpackCH(*packed);
+            const float first = decoded.m_coefficients[1].x * (3.0f / 5.0f) +
+                                decoded.m_coefficients[2].x * (4.0f / 5.0f);
+            return std::max(0.0f, decoded.m_coefficients[0].x * kChY0 + first * kFirstOrder);
+        };
+
+        const auto assertFace = [&](const HrcScalarResult &result, const float expected) {
+            const float3 actual = unpackRGB9E5(result.m_display_incident[kCell]);
+            for (const float channel: {actual.x, actual.y, actual.z}) {
+                PPR_TEST_ASSERT(std::abs(channel - expected) <= 9.0f);
+            }
+        };
+
+        constexpr float kVisible{1000.0f};
+        const auto packed_a = packCH(makePrior(kVisible, 0.0f));
+        PPR_TEST_ASSERT(packed_a.has_value());
+        const float decoded_a = unpackCH(*packed_a).m_coefficients[1].x;
+        const auto positive = makePrior(kVisible, 0.0f);
+        const auto negative = makePrior(-kVisible, 0.0f);
+
+        // East samples the receiver-to-open-neighbour direction with a plus
+        // first-order term for positive Cc1 and a minus term for negative Cc1.
+        assertFace(runFace(positive, kEast, kEast), expectedFace(positive, decoded_a * kFirstOrder));
+        assertFace(runFace(negative, kEast, kEast), expectedFace(negative, -decoded_a * kFirstOrder));
+
+        // West flips the sign for the same positive coefficient.
+        assertFace(runFace(positive, kWest, kWest), expectedFace(positive, -decoded_a * kFirstOrder));
+
+        // North uses Cs1 on the other axis.
+        const auto sine_prior = makePrior(0.0f, kVisible);
+        const auto packed_sine = packCH(sine_prior);
+        PPR_TEST_ASSERT(packed_sine.has_value());
+        const float decoded_sine = unpackCH(*packed_sine).m_coefficients[2].x;
+        assertFace(runFace(sine_prior, kNorth, kNorth), expectedFace(sine_prior, decoded_sine * kFirstOrder));
+
+        // Two exposed faces keep the componentwise maximum: with positive Cc1
+        // the east face is the brighter of east and west.
+        assertFace(runFace(positive, kEast, kWest), expectedFace(positive, decoded_a * kFirstOrder));
+
+        // A buried diagonal normalizes the open offset before combining both
+        // first-order coefficients; it is not an axial sign or the raw length.
+        const auto diagonal = makePrior(600.0f, 800.0f);
+        assertFace(runDiagonal(diagonal), expectedDiagonal(diagonal));
+
+        _.log(
+            std::format(
+                "WORLD_LIGHTING_CODEC signed_face dc={} east={} west={} north={} diagonal={}",
+                expectedFace(positive, 0.0f), expectedFace(positive, decoded_a * kFirstOrder),
+                expectedFace(positive, -decoded_a * kFirstOrder), expectedFace(sine_prior, decoded_sine * kFirstOrder),
+                expectedDiagonal(diagonal)));
     };
 
     PPR_UNIT_TEST (gpu_reduced_serialized_matches_batched_at_asymmetric_boundaries) {
@@ -3055,6 +3186,7 @@ namespace pP::tests {
                 detail::WorldLightingCodec::gpu_hrc_bridge_keeps_feedback_and_masks_dense_and_mixed_probes,
                 detail::WorldLightingCodec::gpu_hrc_containment_reports_each_category_and_preserves_good_channels,
                 detail::WorldLightingCodec::gpu_hrc_bridge_writes_independent_half_display_dc,
+                detail::WorldLightingCodec::gpu_solid_faces_publish_the_signed_first_order_lobe,
                 detail::WorldLightingCodec::binary64_reference_calibration_and_committed_table,
                 detail::WorldLightingCodec::gpu_thermal_sampling_matches_binary64_for_every_half_kelvin,
             });
