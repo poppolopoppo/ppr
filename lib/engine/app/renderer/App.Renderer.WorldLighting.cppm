@@ -33,8 +33,10 @@ export namespace pP::lighting {
 
     static_assert(sizeof(PackedCH) == 32u and alignof(PackedCH) == 4u);
 
-    // Display only. The texel is RGBA16F; the independent storage-buffer
-    // record ends with a BF16 step in the high half of word 4.
+    // Display only. The texel is RGBA16F holding direct per-channel binary16
+    // C0 with alpha positive zero; the independent storage-buffer record ends
+    // with a BF16 step in the high half of word 4. Raw feedback keeps its own
+    // RGB9E5 DC word.
     struct DisplayCHTexel {
         std::array<u16, 4u> m_channels{};
     };

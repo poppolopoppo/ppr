@@ -2,6 +2,7 @@ module;
 
 #include "pP/Macros.h"
 #include "pP/UnitTest.h"
+#include "../../app/renderer/App.Renderer.Binary16.h"
 #include <slang.h>
 #include <slang-rhi.h>
 
@@ -324,7 +325,7 @@ namespace pP::tests::detail::WorldLightingCodec {
 
         const auto display = lighting::packDisplayCH(source);
         PPR_TEST_ASSERT(display.has_value());
-        PPR_TEST_ASSERT(display->m_dc.m_channels == (std::array<u16, 4u>{0x3c00u, 0x3800u, 0x3400u, 0x38b5u}));
+        PPR_TEST_ASSERT(display->m_dc.m_channels == (std::array<u16, 4u>{0x3c00u, 0x3800u, 0x3400u, 0u}));
         PPR_TEST_ASSERT(display->m_ac.m_words == (std::array<u32, 5u>{0x02fe0081u, 0u, 0u, 0x0a000000u, 0x3f8003f6u}));
 
         const CH decoded = lighting::unpackDisplayCH(display->m_dc, display->m_ac);
@@ -353,20 +354,38 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(tiny->m_ac.m_words == (std::array<u32, 5u>{}));
     };
 
-    PPR_UNIT_TEST (display_ch_preserves_rgb9e5_extrema_and_admission) {
+    PPR_UNIT_TEST (display_ch_preserves_direct_half_extrema_and_admission) {
+        // Each visible channel keeps its own binary16 exponent, so weak green
+        // and blue survive a bright red. Alpha is positive zero: no channel
+        // reads luminance any more.
         CH source{};
+        source.m_coefficients[0] = float3{32.0f, 0.025f, 0.004f};
+        const auto weak = lighting::packDisplayCH(source);
+        PPR_TEST_ASSERT(weak.has_value());
+        PPR_TEST_ASSERT(weak->m_dc.m_channels == (std::array<u16, 4u>{0x5000u, 0x2666u, 0x1c19u, 0u}));
+
         source.m_coefficients[0] = float3{0x1p-24f, 0.0f, 0.0f};
         const auto tiny = lighting::packDisplayCH(source);
         PPR_TEST_ASSERT(tiny.has_value() and tiny->m_dc.m_channels[0] == 0x0001u);
 
+        // Binary16 nearest/ties-to-even at a binade boundary.
+        source.m_coefficients[0] = float3{1.0f + 0x1p-11f, 1.0f + 3.0f * 0x1p-11f, 0.0f};
+        const auto ties = lighting::packDisplayCH(source);
+        PPR_TEST_ASSERT(ties.has_value());
+        PPR_TEST_ASSERT(ties->m_dc.m_channels == (std::array<u16, 4u>{0x3c00u, 0x3c02u, 0u, 0u}));
+
         source.m_coefficients[0] = float3{65408.0f, 65408.0f, 65408.0f};
         const auto bright = lighting::packDisplayCH(source);
         PPR_TEST_ASSERT(bright.has_value());
-        PPR_TEST_ASSERT(bright->m_dc.m_channels == (std::array<u16, 4u>{0x7bfcu, 0x7bfcu, 0x7bfcu, 0x7bfcu}));
+        PPR_TEST_ASSERT(bright->m_dc.m_channels == (std::array<u16, 4u>{0x7bfcu, 0x7bfcu, 0x7bfcu, 0u}));
 
         source.m_coefficients[0].x = 65409.0f;
         const auto over = lighting::packDisplayCH(source);
         PPR_TEST_ASSERT(not over.has_value() and over.error() == std::errc::result_out_of_range);
+
+        source.m_coefficients[0].x = -1.0f;
+        const auto negative = lighting::packDisplayCH(source);
+        PPR_TEST_ASSERT(not negative.has_value() and negative.error() == std::errc::invalid_argument);
 
         source.m_coefficients[0].x = std::numeric_limits<float>::quiet_NaN();
         const auto invalid = lighting::packDisplayCH(source);
@@ -1417,10 +1436,37 @@ namespace pP::tests::detail::WorldLightingCodec {
         submit(fixture, *encoder);
 
         PPR_TEST_ASSERT(not make_error_code(device.readBuffer(display_buffer, 0u, sizeof(display), display.data())));
-        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(feedback_buffer, 0u, sizeof(feedback), feedback.data())));
         rhi::ComPtr<slang::IBlob> pixels{};
         rhi::SubresourceLayout layout{};
         PPR_TEST_ASSERT(not make_error_code(device.readTexture(display_dc, 0u, 0u, pixels.writeRef(), &layout)));
+
+        // Display C0 is the direct binary16 rounding of the bridge's checked
+        // FP32 coefficient, not of the decoded RGB9E5 feedback. Reconstruct the
+        // same open-tap projection the shader uses.
+        const float display_inv_y0 = 2.50662827463100050242f;
+        const auto projected_display_c0 = [&](const u32 probe) {
+            const u32 base_x = 2u * (probe % 2u);
+            const u32 base_y = 2u * (probe / 2u);
+            std::vector<float3> octant_mean(8u, float3{zero_v});
+            for (u32 dy = 0u; dy < 2u; ++dy) {
+                for (u32 dx = 0u; dx < 2u; ++dx) {
+                    const u32 cell = base_x + dx + (base_y + dy) * edge;
+                    for (u32 sector = 0u; sector < 8u; ++sector) {
+                        const HrcRgb &integral = sectors[sector * cells + cell];
+                        octant_mean[sector] += float3{integral[0], integral[1], integral[2]};
+                    }
+                }
+            }
+
+            float3 mean{zero_v};
+            for (float3 &value: octant_mean) {
+                value *= 1.0f / pi;
+                mean += value;
+            }
+            mean *= 0.125f;
+            return mean * display_inv_y0;
+        };
+
         std::array<CH, probes> decoded_display{};
         for (u32 probe = 0u; probe < probes; ++probe) {
             constexpr u32 probe_edge = edge / 2u;
@@ -1430,19 +1476,12 @@ namespace pP::tests::detail::WorldLightingCodec {
             lighting::DisplayCHTexel texel{};
             std::memcpy(&texel, bytes + offset, sizeof(texel));
 
-            const CH old = unpackCH(feedback[probe]);
-            const auto expected_dc = lighting::packDisplayCH(old);
-            PPR_TEST_ASSERT(expected_dc.has_value());
-            if (texel.m_channels != expected_dc->m_dc.m_channels) {
-                const auto &actual = texel.m_channels;
-                const auto &expected = expected_dc->m_dc.m_channels;
-                _.log(
-                    std::format(
-                        "Display DC probe {}: actual {:04x}/{:04x}/{:04x}/{:04x}; expected {:04x}/{:04x}/{:04x}/{:04x}",
-                        probe, actual[0], actual[1], actual[2], actual[3], expected[0], expected[1], expected[2],
-                        expected[3]));
-            }
-            PPR_TEST_ASSERT(texel.m_channels == expected_dc->m_dc.m_channels);
+            const float3 expected_c0 = projected_display_c0(probe);
+            const std::array<u16, 4u> expected_channels{
+                ::pP::details::encodeHalf(static_cast<double>(expected_c0.x)),
+                ::pP::details::encodeHalf(static_cast<double>(expected_c0.y)),
+                ::pP::details::encodeHalf(static_cast<double>(expected_c0.z)), 0u};
+            PPR_TEST_ASSERT(texel.m_channels == expected_channels);
             decoded_display[probe] = lighting::unpackDisplayCH(texel, display[probe]);
         }
 
@@ -1679,6 +1718,24 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(not make_error_code(device.readTexture(display_dc, 0u, 0u, pixels.writeRef(), &layout)));
         PPR_TEST_ASSERT(not make_error_code(device.readBuffer(display_buffer, 0u, sizeof(display), display.data())));
 
+        // The display texel is the direct binary16 rounding of the contained
+        // FP32 C0 the bridge publishes, not the decoded RGB9E5 feedback.
+        const auto contain_c0 = [](const float3 &value) {
+            const std::array<float, 3u> original{value.x, value.y, value.z};
+            std::array<float, 3u> contained{};
+            for (u32 channel = 0u; channel < 3u; ++channel) {
+                const float component = original[channel];
+                contained[channel] = not std::isfinite(component) or component < 0.0f
+                                         ? 0.0f
+                                         : (std::min) (component, 65408.0f);
+            }
+            return contained;
+        };
+        const auto half_ulp = [](const u16 bits) {
+            const int exponent = static_cast<int>((bits >> 10u) & 0x1fu);
+            return std::ldexp(1.0f, exponent - 25);
+        };
+
         for (u32 probe = 0u; probe < probes; ++probe) {
             const u32 open_mask = probe == 0u or probe == 3u ? 0u : (probe == 1u ? 0xau : 0xfu);
             const u32 sink_count = 4u - static_cast<u32>(std::popcount(open_mask));
@@ -1696,6 +1753,15 @@ namespace pP::tests::detail::WorldLightingCodec {
                 for (u32 channel = 0u; channel < 3u; ++channel) {
                     PPR_TEST_ASSERT(std::abs(actual[channel] - want[channel]) <= 0.02f);
                 }
+            }
+
+            const std::array<float, 3u> modeled_c0 = contain_c0(expected.m_coefficients[0]);
+            PPR_TEST_ASSERT(texel.m_channels[3u] == 0u);
+            for (u32 channel = 0u; channel < 3u; ++channel) {
+                const float stored = ::pP::details::decodeHalf(texel.m_channels[channel]);
+                const float half_step = texel.m_channels[channel] == 0u ? 0x1p-25f
+                                                                        : 0.5f * half_ulp(texel.m_channels[channel]);
+                PPR_TEST_ASSERT(std::abs(stored - modeled_c0[channel]) <= half_step);
             }
         }
 
@@ -1727,6 +1793,10 @@ namespace pP::tests::detail::WorldLightingCodec {
         std::memcpy(&huge_texel, huge_bytes + (0u / (edge / 2u)) * layout.rowPitch, sizeof(huge_texel));
         const CH huge_decoded = lighting::unpackDisplayCH(huge_texel, display[0]);
         PPR_TEST_ASSERT(huge_decoded.m_coefficients[0].x > 0.0f);
+        // The checked dense coefficient clamps to 65,408 before the direct
+        // half store, so every visible channel is the exact half maximum and
+        // alpha stays positive zero.
+        PPR_TEST_ASSERT(huge_texel.m_channels == (std::array<u16, 4u>{0x7bfcu, 0x7bfcu, 0x7bfcu, 0u}));
     };
 
     // ------------------------------------------------------------------
@@ -2057,6 +2127,111 @@ namespace pP::tests::detail::WorldLightingCodec {
             dense_texel.m_channels[0u] == 0x7bfcu and
             dense_texel.m_channels[1u] == 0x7bfcu and
             dense_texel.m_channels[2u] == 0x7bfcu);
+    };
+
+    // ------------------------------------------------------------------
+    // Format C direct binary16 display C0
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (gpu_hrc_bridge_writes_independent_half_display_dc) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        auto &device = fixture.device();
+
+        shader::SharedModule module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "world_lighting_hrc.slang", "world_lighting_hrc",
+            module.writeRef()));
+        constexpr const char *entries[]{"hrcBridgeCH"};
+        const auto program = makeProgram(device, module, entries);
+        const auto pipeline = makeComputePipeline(device, program);
+
+        constexpr u32 edge = 4u;
+        constexpr u32 cells = edge * edge;
+        constexpr u32 probes = cells / 4u;
+        const float pi = std::numbers::pi_v<float>;
+        // A uniform sector integral projects to C0 = integral * 4 / (pi * Y0).
+        const float c0_per_integral = 4.0f * 2.50662827463100050242f / pi;
+        const float3 target{32.0f, 0.025f, 0.004f};
+        const HrcRgb integral{target.x / c0_per_integral, target.y / c0_per_integral, target.z / c0_per_integral};
+        std::array<HrcRgb, 8u * cells> sectors{};
+        sectors.fill(integral);
+        const auto octants = makeStorageBuffer(device, sizeof(sectors), sizeof(HrcRgb), sectors.data());
+
+        const std::array<u32, cells> empty_cells{};
+        const auto exposed = makeStorageBuffer(device, sizeof(empty_cells), sizeof(u32), empty_cells.data());
+        const auto incident = makeStorageBuffer(device, sizeof(empty_cells), sizeof(u32), empty_cells.data());
+
+        const HrcStageMirror stage{.m_edge = edge, .m_status_record = 7u};
+        rhi::ShaderCursor constants{};
+        PPR_TEST_ASSERT(
+            not make_error_code(rhi::ShaderCursor{pipeline.m_root}["g_hrc_stage"].getDereferenced(constants)));
+        PPR_TEST_ASSERT(not make_error_code(constants.setData(&stage, sizeof(stage))));
+        bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
+        bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposed);
+        bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
+
+        std::array<u32, 8u * 8u> status_words{};
+        status_words.fill(0xffff'ffffu);
+        const auto status_buffer = makeStorageBuffer(device, sizeof(status_words), sizeof(u32), status_words.data());
+        bindBuffer(*pipeline.m_root, "g_numeric_status", status_buffer);
+
+        std::array<lighting::PackedDisplayCHAC, probes> display{};
+        std::array<PackedCH, probes> feedback{};
+        const auto display_buffer = makeStorageBuffer(device, sizeof(display), sizeof(display.front()));
+        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(PackedCH));
+        rhi::ComPtr<rhi::ITexture> display_dc{};
+        const rhi::TextureDesc dc_desc = lighting::displayCHTextureDesc(edge / 2u);
+        PPR_TEST_ASSERT(not make_error_code(device.createTexture(dc_desc, nullptr, display_dc.writeRef())));
+
+        PPR_TEST_ASSERT(not make_error_code(
+            rhi::ShaderCursor{pipeline.m_root}["g_hrc_display_dc_out"].setBinding(rhi::Binding(display_dc))));
+        bindBuffer(*pipeline.m_root, "g_hrc_display_ac_out", display_buffer);
+        bindBuffer(*pipeline.m_root, "g_hrc_feedback_ch_out", feedback_buffer);
+
+        auto encoder = makeEncoder(fixture);
+        encoder->setBufferState(octants, rhi::ResourceState::ShaderResource);
+        encoder->setBufferState(exposed, rhi::ResourceState::ShaderResource);
+        encoder->setBufferState(incident, rhi::ResourceState::ShaderResource);
+        encoder->setTextureState(display_dc, rhi::ResourceState::UnorderedAccess);
+        auto *const pass = encoder->beginComputePass();
+        PPR_TEST_ASSERT(pass != nullptr);
+        pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
+        pass->dispatchCompute(1u, 1u, 1u);
+        pass->end();
+        submit(fixture, *encoder);
+
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(feedback_buffer, 0u, sizeof(feedback), feedback.data())));
+        rhi::ComPtr<slang::IBlob> pixels{};
+        rhi::SubresourceLayout layout{};
+        PPR_TEST_ASSERT(not make_error_code(device.readTexture(display_dc, 0u, 0u, pixels.writeRef(), &layout)));
+
+        for (u32 probe = 0u; probe < probes; ++probe) {
+            const auto *const bytes = static_cast<const std::byte *>(pixels->getBufferPointer());
+            const u64 offset = (probe / (edge / 2u)) * layout.rowPitch +
+                               (probe % (edge / 2u)) * sizeof(lighting::DisplayCHTexel);
+            lighting::DisplayCHTexel texel{};
+            std::memcpy(&texel, bytes + offset, sizeof(texel));
+
+            // Independent binary16 exponents: the weak channels survive the
+            // bright red exactly as the direct-half conversion rounds them.
+            PPR_TEST_ASSERT(texel.m_channels == (std::array<u16, 4u>{0x5000u, 0x2666u, 0x1c19u, 0u}));
+
+            // Raw RGB9E5 feedback keeps its existing shared exponent and
+            // therefore cannot represent the weak channels.
+            const float3 feedback_c0 = unpackCH(feedback[probe]).m_coefficients[0];
+            PPR_TEST_ASSERT(feedback_c0.x == 32.0f and feedback_c0.y == 0.0f and feedback_c0.z == 0.0f);
+        }
+
+        const auto reported = [&] {
+            std::array<u32, 8u * 8u> words{};
+            PPR_TEST_ASSERT(not make_error_code(device.readBuffer(status_buffer, 0u, sizeof(words), words.data())));
+            return words;
+        }();
+        PPR_TEST_ASSERT(reported[7u * 8u] == 0xffff'ffffu and reported[7u * 8u + 1u] == 0xffff'ffffu);
     };
 
     struct HrcScalarResult {
@@ -2860,7 +3035,7 @@ namespace pP::tests {
                 detail::WorldLightingCodec::rgb9e5_exponent_boundaries_ties_and_range,
                 detail::WorldLightingCodec::display_ch_encodes_half_dc_and_little_endian_bf16_ac,
                 detail::WorldLightingCodec::display_ch_quantizes_ac_with_its_stored_step,
-                detail::WorldLightingCodec::display_ch_preserves_rgb9e5_extrema_and_admission,
+                detail::WorldLightingCodec::display_ch_preserves_direct_half_extrema_and_admission,
                 detail::WorldLightingCodec::ch_signed_ac_endpoints_scale_zero_and_dc_range,
                 detail::WorldLightingCodec::cell_rounds_to_binary16_and_rejects_invalid_kelvin,
                 detail::WorldLightingCodec::source_material_multiplies_emission_in_binary64_and_zeroes_metals,
@@ -2871,6 +3046,7 @@ namespace pP::tests {
                 detail::WorldLightingCodec::gpu_hrc_bridge_projects_a_one_sided_sector_at_the_correct_azimuth,
                 detail::WorldLightingCodec::gpu_hrc_bridge_keeps_feedback_and_masks_dense_and_mixed_probes,
                 detail::WorldLightingCodec::gpu_hrc_containment_reports_each_category_and_preserves_good_channels,
+                detail::WorldLightingCodec::gpu_hrc_bridge_writes_independent_half_display_dc,
                 detail::WorldLightingCodec::binary64_reference_calibration_and_committed_table,
                 detail::WorldLightingCodec::gpu_thermal_sampling_matches_binary64_for_every_half_kelvin,
             });

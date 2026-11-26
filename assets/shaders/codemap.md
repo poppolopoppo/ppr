@@ -66,7 +66,10 @@ only the subsequent display sum masks sinks. The bridge reads both sums
 together and preserves the independent projection reductions. Dense cells
 contribute exposed-face incident light; wholly dense neighbourhoods use the separable
 `[1,7,7,1]/16` display-DC footprint.
-The RGBA16F DC and signed AC display outputs publish together. A GPU jump
+The RGBA16F DC and signed AC display outputs publish together. DC stores the
+checked FP32 C0 as direct per-channel binary16 (alpha positive zero), so weak
+channels survive a bright one; raw feedback keeps its own shared-exponent
+RGB9E5 word. A GPU jump
 flood caches nearest open offsets only when the resolved sink mask changes.
 `world_lighting_hrc_interval.slang`
 defines the tagged interval math; `world_lighting_sky.slang` integrates the

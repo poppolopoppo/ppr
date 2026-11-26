@@ -24,8 +24,6 @@ struct PackedDisplayCHAC {
     uint m_words[5]; // eighteen signed AC bytes, then BF16 step (high half of word 4)
 };
 
-static const float3 kDisplayCHLuminance = float3(0.2126, 0.7152, 0.0722);
-
 struct SourceMaterial {
     uint m_emission; // RGB9E5 authored emission with strength already multiplied
     uint m_diffuse;  // RGB9E5 diffuse reflectance
@@ -233,12 +231,17 @@ PackedCH packCH(CH value) {
 // display CH (RGBA16F texture plus explicit AC words)
 // ------------------------------------------------------------------
 
-float4 displayCHTexel(uint packed_dc) {
-    const float3 c0 = unpackRGB9E5(packed_dc);
-    // RGB9E5 RGB is exactly representable in half. Round only the luminance
-    // explicitly: the image store can otherwise truncate on Vulkan.
-    const float y = unpackHalf(packHalf(dot(c0, kDisplayCHLuminance)));
-    return float4(c0, y);
+// The display bridge publishes Format C's C0 directly in binary16. Each
+// component keeps its own exponent, so a bright channel cannot quantize a weak
+// sibling away the way the raw feedback's shared RGB9E5 exponent does. The RGB
+// store receives an explicitly rounded representable value, and alpha is
+// positive zero because no reader consumes a luminance channel.
+float4 displayCHTexel(float3 contained_c0) {
+    return float4(
+        unpackHalf(packHalf(contained_c0.r)),
+        unpackHalf(packHalf(contained_c0.g)),
+        unpackHalf(packHalf(contained_c0.b)),
+        0.0);
 }
 
 PackedDisplayCHAC packDisplayCHAC(CH value) {

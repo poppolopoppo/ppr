@@ -859,25 +859,27 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
         }
     }
 
-    // Reuse the all-open projection and its packed DC. For each sink use only its local
-    // incident value (isotropic), with zero contribution from transported sectors.
-    uint dc;
+    // Reuse the all-open projection and its checked DC. For each sink use only
+    // its local incident value (isotropic), with zero contribution from
+    // transported sectors. Format C's C0 is the checked FP32 coefficient before
+    // any RGB9E5 packing; raw feedback keeps its own packed path.
+    float3 display_c0;
     PackedDisplayCHAC ac;
     if (open_mask == 0xfu) {
-        dc = feedback.m_dc;
+        display_c0 = feedback_field.m_coefficients[0];
         ac = packDisplayCHAC(feedback_field);
     } else if (open_mask == 0u) {
-        dc = packRGB9E5(hrcContainPacked(display_incident * (0.25 / kHrcY0), report_index));
+        display_c0 = hrcContainPacked(display_incident * (0.25 / kHrcY0), report_index);
         ac = {};
     } else {
         CH display = hrcProjectCH(base, open_mask, display_incident * 0.25);
         display.m_coefficients[0] = hrcContainPacked(display.m_coefficients[0], report_index);
         display = hrcContainAC(display, report_index);
-        dc = packRGB9E5(display.m_coefficients[0]);
+        display_c0 = display.m_coefficients[0];
         ac = packDisplayCHAC(display);
     }
 
-    g_hrc_display_dc_out[probe] = displayCHTexel(dc);
+    g_hrc_display_dc_out[probe] = displayCHTexel(display_c0);
     g_hrc_display_ac_out[index] = ac;
 }
 

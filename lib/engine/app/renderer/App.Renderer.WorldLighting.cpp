@@ -256,15 +256,19 @@ namespace pP::lighting {
     }
 
     Expected<DisplayCH> packDisplayCH(const CH &value) {
-        const Expected<u32> dc = packRGB9E5(value.m_coefficients[0]);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldLighting, dc ? std::error_code{} : dc.error());
+        const RgbComponents c0 = componentsOf(value.m_coefficients[0]);
+        for (const float component: std::array{c0.m_r, c0.m_g, c0.m_b}) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                WorldLighting, std::isfinite(component) and component >= 0.0f ? std::error_code{} : invalidArgument());
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldLighting, component <= 65'408.0f ? std::error_code{} : outOfRange());
+        }
 
-        const RgbComponents rgb = componentsOf(unpackRGB9E5(*dc));
-        const float luminance = rgb.m_r * 0.2126f + rgb.m_g * 0.7152f + rgb.m_b * 0.0722f;
+        // Direct binary16 C0: each channel round-trips through its own exponent.
+        // Alpha is positive zero because no reader consumes a luminance channel.
         DisplayCH packed{};
         packed.m_dc.m_channels = {
-            encodeHalf(static_cast<double>(rgb.m_r)), encodeHalf(static_cast<double>(rgb.m_g)),
-            encodeHalf(static_cast<double>(rgb.m_b)), encodeHalf(static_cast<double>(luminance))};
+            encodeHalf(static_cast<double>(c0.m_r)), encodeHalf(static_cast<double>(c0.m_g)),
+            encodeHalf(static_cast<double>(c0.m_b)), 0u};
 
         float maximum = 0.0f;
         for (u32 coefficient = 1u; coefficient <= 6u; ++coefficient) {

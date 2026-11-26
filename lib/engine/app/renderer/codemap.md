@@ -143,9 +143,11 @@ device/pass ownership (not the removed optical oracle). `App.Renderer.WorldLight
 owns checked codecs and thermal-table shapes; shader mirrors live in
 `world_lighting_codec.slang` and `thermal_emission.slang`. `SourceMaterial` is 8
 bytes and the feedback-only `PackedCH` is 32 bytes. The 512-square feedback
-pair is 16 MiB. Each display slot instead owns a 2 MiB RGBA16F C0/luminance
-texture and a 5 MiB buffer of 20-byte signed AC/BF16 records (14 MiB for both
-slots). The intrinsic RGB9E5 source cache is still 4 MiB.
+pair is 16 MiB. Each display slot instead owns a 2 MiB RGBA16F direct binary16
+C0 texture and a 5 MiB buffer of 20-byte signed AC/BF16 records (14 MiB for both
+slots). Display C0 encodes each checked channel with its own binary16 exponent
+and writes alpha positive zero; raw feedback keeps its RGB9E5 word and 32-byte
+record. The intrinsic RGB9E5 source cache is still 4 MiB.
 See the [shader map](../../../../assets/shaders/codemap.md).
 
 `engine.app:renderer.world_lighting_pass` is the per-world lighting owner
@@ -181,8 +183,10 @@ one quadrant. The draw writes eight raw 45-degree sectors (two per quadrant)
 into 96 MiB of sector scratch. `hrcBridgeCH` gathers the four native sectors
 around each 512-square probe and projects them into the order-4 CH field for
 feedback; dense probes publish the local incident box with zero AC, mixed
-probes reproject only their open taps, and all-open probes reuse the raw
-projection. One acceptance index swaps the feedback record, display DC texture
+probes reproject only their open taps, and all-open probes reuse the checked
+FP32 projection C0 before RGB9E5 packing. The display DC texture stores that C0
+as direct per-channel binary16 with alpha zero. One acceptance index swaps the
+feedback record, display DC texture
 and display AC buffer together into the read slot and commits the phase and
 active time. The native exposure offsets and display incident scratch cost
 4 MiB each; the flood reuses the dead winner-key scratch and its indirect

@@ -748,7 +748,10 @@ namespace pP::tests::detail::WorldLightingCascade {
         runFrame(fixture, pass, inputs.inputs(), 0u, 0, 1u);
 
         const auto prior = readDisplayDc(fixture, pass).texel(257u, 256u);
-        PPR_TEST_ASSERT(prior.m_channels[3] != 0u);
+        // Display C0 keeps its direct channels; alpha is positive zero now that
+        // no reader consumes a luminance channel.
+        PPR_TEST_ASSERT(prior.m_channels[3] == 0u);
+        PPR_TEST_ASSERT(prior.m_channels[0] != 0u or prior.m_channels[1] != 0u or prior.m_channels[2] != 0u);
 
         const u32 cold = readSourceWord(fixture, pass, 516u, 513u);
         PPR_TEST_ASSERT(cold == sources[kDiffuse].m_emission);
