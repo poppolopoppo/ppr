@@ -75,7 +75,10 @@ void addCellFill(uint cell, uint row, float fill) {
         quanta = uint(round(fill * kFillQuantum));
     }
 
-    uint original = g_cell_fill[cell];
+    // The fill grid is cleared before the key reduction, and every retry starts
+    // from the value a previous compare/exchange reported: a plain load here
+    // would read a word other invocations are atomically updating.
+    uint original = 0u;
     for (;;) {
         const bool overflow = quanta > (0xffffffffu - original);
         if (overflow) numericRecordFailure(kProjectionStatusKeys, kNumericRangeError, cell);
