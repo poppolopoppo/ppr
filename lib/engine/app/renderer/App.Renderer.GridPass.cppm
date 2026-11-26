@@ -803,6 +803,7 @@ export namespace pP {
             u32 m_failed_height{};
             bool m_failed_spatial_msaa{};
         };
+
         [[nodiscard]] ParticleSurfacePreparationForTest particleSurfacePreparationForTest() const noexcept {
             return {
                 m_particle_surface_preparation, m_particle_surface_encoded, m_particle_surface_slot,

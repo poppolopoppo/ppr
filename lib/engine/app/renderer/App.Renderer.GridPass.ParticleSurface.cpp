@@ -188,6 +188,14 @@ namespace pP {
 
     void GridPass::setParticleTargetAllocationFailureForTest(
         const u32 successful_creates_before_failure, const std::error_code error) noexcept {
+        // A clear code disarms: the seam must never report success in place of a
+        // texture creation it declined to attempt.
+        if (not error) {
+            m_particle_target_failure_remaining.reset();
+            m_particle_target_failure_error = {};
+            return;
+        }
+
         m_particle_target_failure_remaining = successful_creates_before_failure;
         m_particle_target_failure_error = error;
     }
