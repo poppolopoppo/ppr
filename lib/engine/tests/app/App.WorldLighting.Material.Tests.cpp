@@ -3190,7 +3190,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // background probe reconstruction
     // ------------------------------------------------------------------
 
-    PPR_UNIT_TEST (background_dc_cubic_limits_luminance_and_clamps_edges) {
+    PPR_UNIT_TEST (background_dc_bilinear_preserves_chromatic_edges_and_clamps) {
         Fixture fixture{};
         fixture.initialize();
         PPR_DEFER {
@@ -3205,56 +3205,79 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(packed.has_value());
             return *packed;
         };
-        const auto half = dcRecord(float3{0.5f, 0.5f, 0.5f});
-        const auto one = dcRecord(float3{1.0f, 1.0f, 1.0f});
-        const auto color = dcRecord(float3{1.0f, 0.5f, 0.25f});
-        const auto dim = dcRecord(float3{0.125f, 0.125f, 0.125f});
+        const auto red = dcRecord(float3{16.0f, 0.0f, 0.0f});
+        const auto white = dcRecord(float3{1.0f, 1.0f, 1.0f});
+        const auto dim = dcRecord(float3{4.0f, 4.0f, 4.0f});
         const auto bright = dcRecord(float3{8.0f, 8.0f, 8.0f});
+        const auto ramp_low = dcRecord(float3{0.5f, 0.5f, 0.5f});
+        const auto teal = dcRecord(float3{0.25f, 0.5f, 0.75f});
 
-        // Axial [0, .5, 1, .5] has an exact Catmull-Rom midpoint of .8125.
-        // The separate color plateau overshoots, then hits the padded Y bound.
+        // World X for a texel centre i is 2*i + 1 and a texel boundary is 2*i + 2.
+        constexpr u32 chromatic_row = 3u;
+        constexpr u32 ramp_row = 5u;
+        constexpr u32 constant_row = 7u;
         Array<lighting::PackedCH> records(static_cast<std::size_t>(edge) * edge);
-        for (u32 y = 0u; y < edge; ++y) {
-            records[y * edge + 1u] = half;
-            records[y * edge + 2u] = one;
-            records[y * edge + 3u] = half;
-            records[y * edge + 9u] = color;
-            records[y * edge + 10u] = color;
-            records[y * edge + 14u] = bright;
-            records[y * edge + 15u] = dim;
-            records[y * edge + 16u] = dim;
-            records[y * edge + 17u] = bright;
-            records[y * edge + edge - 1u] = one;
+        for (u32 x = 0u; x < edge; ++x) {
+            records[chromatic_row * edge + x] = teal;
+            records[ramp_row * edge + x] = teal;
+            records[constant_row * edge + x] = teal;
         }
+
+        records[chromatic_row * edge + 0u] = dim;
+        records[chromatic_row * edge + 1u] = red;
+        records[chromatic_row * edge + 2u] = white;
+        records[chromatic_row * edge + 3u] = white;
+        records[chromatic_row * edge + 4u] = red;
+        records[chromatic_row * edge + edge - 1u] = bright;
+        records[ramp_row * edge + 1u] = ramp_low;
+        records[ramp_row * edge + 2u] = white;
+
         const auto field = DisplayCHTest::upload(fixture.device(), records);
 
-        std::array<ProbeCase, 5u> cases{};
-        cases[0].m_lookup = float4{4.0f, 3.0f, 0.0f, 0.0f};
-        cases[1].m_lookup = float4{20.0f, 3.0f, 0.0f, 0.0f};
-        cases[2].m_lookup = float4{0.0f, 3.0f, 0.0f, 0.0f};
-        cases[3].m_lookup = float4{1023.0f, 3.0f, 0.0f, 0.0f};
-        cases[4].m_lookup = float4{32.0f, 3.0f, 0.0f, 0.0f};
+        const float chromatic_y = 2.0f * static_cast<float>(chromatic_row) + 1.0f;
+        const float ramp_y = 2.0f * static_cast<float>(ramp_row) + 1.0f;
+        const float constant_y = 2.0f * static_cast<float>(constant_row) + 1.0f;
+        std::array<ProbeCase, 8u> cases{};
+        cases[0].m_lookup = float4{6.0f, chromatic_y, 0.0f, 0.0f};
+        cases[1].m_lookup = float4{5.0f, chromatic_y, 0.0f, 0.0f};
+        cases[2].m_lookup = float4{3.0f, chromatic_y, 0.0f, 0.0f};
+        cases[3].m_lookup = float4{9.0f, chromatic_y, 0.0f, 0.0f};
+        cases[4].m_lookup = float4{4.0f, ramp_y, 0.0f, 0.0f};
+        cases[5].m_lookup = float4{7.0f, constant_y, 0.0f, 0.0f};
+        cases[6].m_lookup = float4{-5.0f, chromatic_y, 0.0f, 0.0f};
+        cases[7].m_lookup = float4{2.0f * static_cast<float>(edge) + 5.0f, chromatic_y, 0.0f, 0.0f};
         const auto result = runProbe(fixture, "probeBackgroundMean", cases, nullptr, &field);
 
         constexpr float y0 = static_cast<float>(kInvSqrtTwoPi);
-        PPR_TEST_ASSERT(std::abs(result[0].x - 0.8125f * y0) < 2e-6f);
+        const auto expect = [&](const u32 index, const float3 c0) {
+            const float3 actual{result[index].x, result[index].y, result[index].z};
+            _.log(
+                std::format(
+                    "WORLD_LIGHTING_MATERIAL background_dc case={} actual=({:.9f},{:.9f},{:.9f}) "
+                    "expected=({:.9f},{:.9f},{:.9f})",
+                    index, float(actual.x), float(actual.y), float(actual.z), float(c0.x * y0), float(c0.y * y0),
+                    float(c0.z * y0)));
+            PPR_TEST_ASSERT(close3(actual, c0 * y0, 2e-6f));
+        };
 
-        const float3 bounded{result[1].x, result[1].y, result[1].z};
-        constexpr float padded_y = (0.58837890625f * 1.0005f + 3e-8f) * y0;
-        const float actual_y = bounded.x * 0.2126f + bounded.y * 0.7152f + bounded.z * 0.0722f;
-        PPR_TEST_ASSERT(std::abs(actual_y - padded_y) < 2e-6f);
-        PPR_TEST_ASSERT(std::abs(bounded.x - 2.0f * bounded.y) < 2e-6f);
-        PPR_TEST_ASSERT(std::abs(bounded.x - 4.0f * bounded.z) < 2e-6f);
-
-        PPR_TEST_ASSERT(result[2].x < 2e-6f);
-        PPR_TEST_ASSERT(std::abs(result[3].x - y0) < 2e-6f);
-
-        constexpr float padded_floor = (0.125f * 0.9995f - 3e-8f) * y0;
-        PPR_TEST_ASSERT(close3(
-            float3{result[4].x, result[4].y, result[4].z}, float3{padded_floor, padded_floor, padded_floor}, 2e-6f));
+        // The two white texels must interpolate without the cubic's negative
+        // outer weights, which produced a cyan midpoint from saturated red
+        // neighbours.
+        expect(0u, float3{1.0f, 1.0f, 1.0f});
+        expect(1u, float3{1.0f, 1.0f, 1.0f});
+        expect(2u, float3{16.0f, 0.0f, 0.0f});
+        expect(3u, float3{16.0f, 0.0f, 0.0f});
+        expect(4u, float3{0.75f, 0.75f, 0.75f});
+        expect(5u, float3{0.25f, 0.5f, 0.75f});
+        expect(6u, float3{4.0f, 4.0f, 4.0f});
+        expect(7u, float3{8.0f, 8.0f, 8.0f});
     };
 
-    PPR_UNIT_TEST (background_dc_cubic_reduces_smooth_fixture_error) {
+    // Historical smooth-fixture p95 error for the same calibrated field was
+    // .00437021 for bilinear and .00193533 for the removed cubic reader. The
+    // calibration still pins the world-to-lattice mapping; only the
+    // hardware-filtered value is contracted now.
+    PPR_UNIT_TEST (background_dc_bilinear_smooth_fixture_p95) {
         Fixture fixture{};
         fixture.initialize();
         PPR_DEFER {
@@ -3308,8 +3331,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
         }
 
-        const auto linear = runProbe(fixture, "probeAngularMean", cases, nullptr, &field);
-        const auto cubic = runProbe(fixture, "probeBackgroundMean", cases, nullptr, &field);
+        const auto bilinear = runProbe(fixture, "probeBackgroundMean", cases, nullptr, &field);
         const auto repeat = runProbe(fixture, "probeBackgroundMean", cases, nullptr, &field);
         const auto p95 = [&](const std::span<const float4> samples) {
             std::vector<double> errors;
@@ -3325,17 +3347,16 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         double squared = 0.0;
         for (std::size_t i = 0u; i < repeat.size(); ++i) {
-            const double delta = static_cast<double>(repeat[i].x) - static_cast<double>(cubic[i].x);
+            const double delta = static_cast<double>(repeat[i].x) - static_cast<double>(bilinear[i].x);
             squared += delta * delta;
         }
 
-        const double linear_p95 = p95(linear);
-        const double cubic_p95 = p95(cubic);
+        const double bilinear_p95 = p95(bilinear);
         const double sparkle = std::sqrt(squared / static_cast<double>(repeat.size()));
         std::println(
-            "BACKGROUND_DC_CALIBRATED samples={} bilinear_p95={:.8f} cubic_p95={:.8f} static_repeat_rms={:.8f}",
-            expected.size(), linear_p95, cubic_p95, sparkle);
-        PPR_TEST_ASSERT(cubic_p95 < linear_p95);
+            "BACKGROUND_DC_CALIBRATED samples={} bilinear_p95={:.8f} static_repeat_rms={:.8f}", expected.size(),
+            bilinear_p95, sparkle);
+        PPR_TEST_ASSERT(bilinear_p95 < 0.006);
         PPR_TEST_ASSERT(sparkle <= 0.0001);
     };
 
@@ -12591,8 +12612,8 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::zero_xy_normal_and_reflection_are_continuous,
                 detail::WorldLightingMaterial::authored_emission_is_added_once_and_thermal_matches_source,
                 detail::WorldLightingMaterial::gas_angular_mean_uses_the_decoded_dc_field,
-                detail::WorldLightingMaterial::background_dc_cubic_limits_luminance_and_clamps_edges,
-                detail::WorldLightingMaterial::background_dc_cubic_reduces_smooth_fixture_error,
+                detail::WorldLightingMaterial::background_dc_bilinear_preserves_chromatic_edges_and_clamps,
+                detail::WorldLightingMaterial::background_dc_bilinear_smooth_fixture_p95,
                 detail::WorldLightingMaterial::gas_uses_nonzero_ch_angular_mean_and_alpha_composition,
                 detail::WorldLightingMaterial::fine_ch_rejects_sink_blocks_only_for_non_sink_receivers,
                 detail::WorldLightingMaterial::grid_tiles_sample_rate_boundary_selects_distinct_cell_materials,
