@@ -105,9 +105,10 @@ translucent particle form (`particleOpacity`/`particleSigma`); projection uses
 `particleTerrainVisual` to classify the particle candidate with that form.
 
 `world_lighting_ch.slang` provides the include-only circular-harmonic basis and
-world-cell angular mean for visible/gas readers. `grid_tiles.slang` uses the
-full fine-CH coefficients for terrain shading, rejecting taps across
-light-tight cells for non-sink receivers and keeping particle taps unmasked.
+world-cell angular mean for visible/gas readers. `grid_tiles.slang` samples the
+full fine-CH coefficients through one unmasked 2x2 bilinear reader for terrain
+and for the non-liquid particle composite: every nonzero weight contributes its
+decoded DC and signed AC, and no reader consults resolved-cell sink identity.
 
 
 ## Design
