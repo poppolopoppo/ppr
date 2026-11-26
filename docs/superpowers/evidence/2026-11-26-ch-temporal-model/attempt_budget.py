@@ -3,8 +3,9 @@ from fractions import Fraction
 from math import floor, ceil, sqrt, pi
 
 
-def work(edge, planes):
-    top = edge.bit_length() - 2
+def work(edge, planes, top=None):
+    if top is None:
+        top = edge.bit_length() - 2
     sites = [((edge // 2) >> level) * edge for level in range(top + 1)]
     intervals = [n * ((2 << level) + 1) * planes for level, n in enumerate(sites)]
     radiances = [n * (2 << level) * planes for level, n in enumerate(sites)]
