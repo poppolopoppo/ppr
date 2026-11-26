@@ -46,6 +46,23 @@ if(SLANG_RHI_ENABLE_VULKAN)
     }]=])
     _ppr_texture_oom_replace_once(_oom_texture "${_oom_vk_image_old}" "${_oom_vk_image_new}")
 
+    set(_oom_vk_bind_old [=[        SLANG_VK_RETURN_ON_FAIL_REPORT(
+            m_api.vkBindImageMemory(m_device, texture->m_image, texture->m_imageMemory, 0),
+            this
+        );]=])
+    set(_oom_vk_bind_new [=[        {
+            const VkResult pprResult =
+                m_api.vkBindImageMemory(m_device, texture->m_image, texture->m_imageMemory, 0);
+            if (pprResult != VK_SUCCESS)
+            {
+                ::rhi::vk::reportVulkanError(pprResult, "vkBindImageMemory", SLANG_RHI_SOURCE_LOCATION(), this);
+                return pprResult == VK_ERROR_OUT_OF_DEVICE_MEMORY || pprResult == VK_ERROR_OUT_OF_HOST_MEMORY
+                           ? SLANG_E_OUT_OF_MEMORY
+                           : SLANG_FAIL;
+            }
+        }]=])
+    _ppr_texture_oom_replace_once(_oom_texture "${_oom_vk_bind_old}" "${_oom_vk_bind_new}")
+
     set(_oom_vk_memory_old [=[        SLANG_VK_RETURN_ON_FAIL_REPORT(
             m_api.vkAllocateMemory(m_device, &allocInfo, nullptr, &texture->m_imageMemory),
             this
