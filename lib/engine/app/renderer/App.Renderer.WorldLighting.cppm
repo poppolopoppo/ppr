@@ -71,7 +71,6 @@ export namespace pP::lighting {
     // ------------------------------------------------------------------
 
     inline constexpr u32 kLightingEdge{1024u};
-    inline constexpr u32 kSourceCellBytes{kLightingEdge * kLightingEdge * sizeof(u32)};
 
     // Feedback keeps the 32-byte record. Display stores its DC texture and
     // AC buffer independently at the same probe resolution.
@@ -81,7 +80,7 @@ export namespace pP::lighting {
     inline constexpr u64 kDisplayCHDcBytes{static_cast<u64>(kFineCHRecordCount) * sizeof(DisplayCHTexel)};
     inline constexpr u64 kDisplayCHAcBytes{static_cast<u64>(kFineCHRecordCount) * sizeof(PackedDisplayCHAC)};
 
-    static_assert(kSourceCellBytes == 4'194'304u and kFineCHBytes == 8'388'608u);
+    static_assert(kFineCHBytes == 8'388'608u);
     static_assert(kDisplayCHDcBytes == 2'097'152u and kDisplayCHAcBytes == 5'242'880u);
 
     [[nodiscard]] rhi::TextureDesc displayCHTextureDesc(u32 edge = kFineCHEdge) noexcept;

@@ -120,8 +120,9 @@ float4 sampleBackground(DescriptorHandle<Texture2D<float4>> texture, SamplerStat
 // Each layer samples its own CH position: the receiving-plane point shifted
 // by at most one native cell along the camera displacement, softened by a
 // sixteen-cell length. The shifted position is a CH sample location only; the
-// authored texture UV stays unshifted. A shifted receiver outside the fine
-// field's [0, 1024*h)^2 domain has zero reflected radiance for that layer.
+// authored texture UV stays unshifted. An unshifted receiver outside the fine
+// field's [0, 1024*h)^2 domain returns black; a shifted sample is clamped to
+// the field edge, where an open-sky edge carries the solved sky integral.
 float3 backgroundLayerRadiance(float3 linear_rgb, float2 world, float2 camera, float cell, float parallax) {
     float2 displacement = (world - camera) / cell;
     float depth_weight = 1.0 - clamp(parallax, 0.0, 1.0);
@@ -130,7 +131,8 @@ float3 backgroundLayerRadiance(float3 linear_rgb, float2 world, float2 camera, f
     // A receiver outside the fine field clamps to the field's own edge instead of
     // returning black: above the world that edge is open sky, so the background
     // layer standing in for the sky is lit by the sky integral the cascades
-    // already solved rather than by nothing.
+    // already solved rather than by nothing. Only the unshifted path above
+    // returns black for an outside receiver.
     return linear_rgb * backgroundProbeMean(
         g_fine_ch_dc, g_background_dc_sampler, clamp(shifted_cells, float2(0.0), float2(1023.0)));
 }

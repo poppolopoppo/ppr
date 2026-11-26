@@ -364,7 +364,7 @@ namespace pP::tests::detail::WorldLightingProjection {
     [[nodiscard]] u32 readSourceWord(Fixture &fixture, WorldLightingPass &pass, const u32 cell) {
         u32 word{};
         PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
-            pass.sourceCellsForTest(), static_cast<u64>(cell) * sizeof(u32), sizeof(word), &word)));
+            pass.mediumForTest(), static_cast<u64>(cell) * 4u * sizeof(u32) + sizeof(u32), sizeof(word), &word)));
         return word;
     }
 

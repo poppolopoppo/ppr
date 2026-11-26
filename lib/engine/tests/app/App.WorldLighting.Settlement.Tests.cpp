@@ -412,6 +412,21 @@ namespace pP::tests::detail::WorldLightingSettlement {
         return readLightingWords(fixture.device(), buffer);
     }
 
+    // The published medium record carries the intrinsic source in word 1; the
+    // duplicate source plane is gone.
+    [[nodiscard]] std::vector<u32> readSourceWords(rhi::IDevice &device, rhi::IBuffer *const medium) {
+        const auto words = readLightingWords(device, medium);
+        std::vector<u32> sources(words.size() / 4u);
+        for (std::size_t cell = 0u; cell < sources.size(); ++cell) {
+            sources[cell] = words[4u * cell + 1u];
+        }
+        return sources;
+    }
+
+    [[nodiscard]] std::vector<u32> readSourceWords(Fixture &fixture, WorldLightingPass &pass) {
+        return readSourceWords(fixture.device(), pass.mediumForTest());
+    }
+
     [[nodiscard]] std::vector<std::byte> readEditorTexture(rhi::IDevice &device, rhi::ITexture &texture);
 
     void run_accepted_scene(UnitTest::IRun &_, Fixture &fixture) {
@@ -598,7 +613,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         const auto resolved_before = readLightingWords(fixture, pass->resolvedCellsForTest());
         const auto fill_before = readLightingWords(fixture, pass->fillCellsForTest());
-        const auto source_before = readLightingWords(fixture, pass->sourceCellsForTest());
+        const auto source_before = readSourceWords(fixture, *pass);
         const auto fine_ac_before = readLightingWords(fixture, pass->fineCHAcForTest());
         PPR_TEST_ASSERT(pass->fineCHDcForTest() != nullptr);
         const auto fine_dc_before = readEditorTexture(fixture.device(), *pass->fineCHDcForTest());
@@ -632,7 +647,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // Identical to the last accepted attempt: no zeroed source, no stale CH.
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->resolvedCellsForTest()) == resolved_before);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->fillCellsForTest()) == fill_before);
-        PPR_TEST_ASSERT(readLightingWords(fixture, pass->sourceCellsForTest()) == source_before);
+        PPR_TEST_ASSERT(readSourceWords(fixture, *pass) == source_before);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->fineCHAcForTest()) == fine_ac_before);
         PPR_TEST_ASSERT(pass->fineCHDcForTest() != nullptr);
         PPR_TEST_ASSERT(readEditorTexture(fixture.device(), *pass->fineCHDcForTest()) == fine_dc_before);
@@ -654,7 +669,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not pass->heldAttempt());
         PPR_TEST_ASSERT(pass->acceptedFrameForTest() == 2u);
 
-        const auto source_after = readLightingWords(fixture, pass->sourceCellsForTest());
+        const auto source_after = readSourceWords(fixture, *pass);
         PPR_TEST_ASSERT(source_after != source_before);
         PPR_TEST_ASSERT(source_after[cellIndex(kParticleCell, kParticleCell)] == 0u);
         PPR_TEST_ASSERT(source_after[cellIndex(kOtherParticleCell, kOtherParticleCell)] != 0u);
@@ -1628,7 +1643,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
                 auto buffers = std::array{
                     readLightingWords(device, lighting->resolvedCellsForTest()),
                     readLightingWords(device, lighting->fillCellsForTest()),
-                    readLightingWords(device, lighting->sourceCellsForTest()),
+                    readSourceWords(device, lighting->mediumForTest()),
                     readLightingWords(device, lighting->mediumForTest()),
                     readLightingWords(device, lighting->cellRolesForTest()),
                     readLightingWords(device, lighting->fineCHAcForTest())};

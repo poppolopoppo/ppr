@@ -191,6 +191,9 @@ namespace pP {
         }
 
         for (auto &attempt: resources.m_status) {
+            if (resources.m_hrc_timing_disabled) {
+                break;
+            }
             if (attempt.m_hrc_timing) {
                 continue;
             }
@@ -203,7 +206,9 @@ namespace pP {
                 device.createQueryPool(queries, attempt.m_hrc_timing.writeRef()));
             if (error) {
                 // Timing is optional: an unsupported timestamp pool must not
-                // disable the lighting transport.
+                // disable the lighting transport, and one failure is enough to
+                // stop retrying this resource generation.
+                resources.m_hrc_timing_disabled = true;
                 attempt.m_hrc_timing.setNull();
                 PPR_LOG_WARNING_ON_FAIL(WorldLighting, error);
             }
@@ -217,8 +222,6 @@ namespace pP {
 
             return transportStorageBuffer(device, bytes, stride, nullptr, target, label);
         };
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, storage(resources.m_source, kSourceCellBytes, sizeof(u32), "HRC GPU-written source"));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, storage(resources.m_hrc_medium, kHrcMediumBytes, kHrcMediumStride, "HRC per-cell medium"));
         PPR_RETURN_ERROR_ON_FAIL(
@@ -300,12 +303,13 @@ namespace pP {
         }
 
         if (not resources.m_hrc_octants) {
+            // The cold solve writes all eight planes at every world cell before
+            // the bridge reads them, so the initial payload is not needed.
             const u64 octant_bytes = 8u * u64(WorldLightingPass::kCellCount) * kHrcScalarStride;
-            const std::vector<u8> zero_octants(static_cast<std::size_t>(octant_bytes), 0u);
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, transportStorageBuffer(
-                                   device, octant_bytes, kHrcScalarStride, zero_octants.data(), resources.m_hrc_octants,
-                                   "HRC draw sectors"));
+                WorldLighting,
+                transportStorageBuffer(
+                    device, octant_bytes, kHrcScalarStride, nullptr, resources.m_hrc_octants, "HRC draw sectors"));
         }
 
         if (not resources.m_hrc_cones) {
@@ -456,13 +460,14 @@ namespace pP {
                 attempt.m_hrc_timing->reset(0u, 2u * WorldLightingPass::kHrcTimingPairCount));
             if (error) {
                 // Timing is optional; a pool that cannot be reset is disabled
-                // instead of failing the lighting submission.
+                // instead of failing the lighting submission, and a repeat
+                // failure must not warn on every solve.
+                resources.m_hrc_timing_disabled = true;
                 attempt.m_hrc_timing.setNull();
                 PPR_LOG_WARNING_ON_FAIL(WorldLighting, error);
             }
         }
 
-        encoder.setBufferState(resources.m_source, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(resources.m_hrc_medium, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(attempt.m_status, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(resources.m_resolved, rhi::ResourceState::ShaderResource);
@@ -493,7 +498,6 @@ namespace pP {
         const std::array bindings{
             StageBinding{"g_fine_ch", prior_ch, optics},
             StageBinding{"g_hrc_intervals", resources.m_hrc_intervals, trace_stage | up | sky | down},
-            StageBinding{"g_hrc_source", resources.m_source, source},
             StageBinding{"g_hrc_medium_out", resources.m_hrc_medium, source},
             StageBinding{"g_hrc_medium", resources.m_hrc_medium, gather},
             StageBinding{"g_cell_role", resources.m_cell_role, source},
@@ -598,7 +602,6 @@ namespace pP {
             WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false, kHrcTimingSource));
         // The source stage only hands its writes to later readers through the
         // transition below, which already orders them.
-        encoder.setBufferState(resources.m_source, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_medium, rhi::ResourceState::ShaderResource);
 
         // Reference dispatch strategy: one dispatch covers all four rotations

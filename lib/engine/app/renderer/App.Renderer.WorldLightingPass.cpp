@@ -74,7 +74,7 @@ namespace pP {
 
         constexpr std::array<const char *, kNumericStatusRecords> kScalarNumericStageNames{
             "clear_winners", "reduce_keys", "reduce_rows", "resolve_cells", "hrc_source", "hrc_trace_up",
-            "hrc_sky_down", "hrc_draw_filter"};
+            "hrc_sky_down", "hrc_draw"};
 
         constexpr std::array<const char *, 2u> kInspectionEntries{"vertexInspect", "fragmentInspect"};
 
@@ -719,7 +719,11 @@ namespace pP {
         timing.m_stages[4] = sum_pairs(kHrcTimingDownFirst, kHrcTop);
         timing.m_stages[5] = timing.m_pairs[kHrcTimingDraw];
         timing.m_stages[6] = timing.m_pairs[kHrcTimingBridge];
-        m_last_hrc_timing = timing;
+        // Completed attempts can arrive out of ring order. Keep the newest
+        // fence so the editor never pairs an older solve with this frame.
+        if (not m_last_hrc_timing or m_last_hrc_timing->m_submission <= timing.m_submission) {
+            m_last_hrc_timing = timing;
+        }
     }
 
     std::error_code WorldLightingPass::inspectAttempt_(ProjectionStatusSlot &slot) {
@@ -993,7 +997,11 @@ namespace pP {
         const DrawContext &context, const CameraSnapshot &camera, const LightingInspectionSettings &settings,
         const bool encode_srgb, const float cells_per_metre) {
         auto &resources = *m_resources;
-        auto &attempt = resources.m_status[resources.m_attempt_slot];
+        // Held inspection must encode and fence the same publication slot: a
+        // rejected prepare can move m_attempt_slot away from the accepted
+        // attempt the draw actually reads.
+        const u32 publication_slot = resources.m_held ? resources.m_held_slot : resources.m_attempt_slot;
+        auto &attempt = resources.m_status[publication_slot];
 
         InspectionStageFrame values{};
         values.m_inverse_view_projection = camera.m_invert_view_projection;
@@ -1001,7 +1009,7 @@ namespace pP {
         values.m_encode_srgb = encode_srgb ? 1u : 0u;
         values.m_cells_per_metre = cells_per_metre;
 
-        auto &root = *resources.m_inspection_roots[resources.m_attempt_slot];
+        auto &root = *resources.m_inspection_roots[publication_slot];
         rhi::ShaderCursor cursor{&root};
 
         const auto bind = [&](const char *const name, rhi::IBuffer *const buffer) -> std::error_code {
@@ -1133,10 +1141,6 @@ namespace pP {
         if (m_resources) {
             m_resources->m_fail_projection_setup_for_test = true;
         }
-    }
-
-    rhi::IBuffer *WorldLightingPass::sourceCellsForTest() const noexcept {
-        return m_resources ? m_resources->m_source.get() : nullptr;
     }
 
     rhi::IBuffer *WorldLightingPass::mediumForTest() const noexcept {

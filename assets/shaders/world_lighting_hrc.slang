@@ -55,7 +55,6 @@ RWStructuredBuffer<PackedCH> g_hrc_feedback_ch_out;
 StructuredBuffer<uint> g_hrc_exposed;
 RWStructuredBuffer<uint> g_hrc_display_incident_out;
 StructuredBuffer<uint> g_hrc_display_incident;
-RWStructuredBuffer<uint> g_hrc_source;
 StructuredBuffer<uint> g_cell_role;
 RWStructuredBuffer<HrcMediumRecord> g_hrc_medium_out;
 StructuredBuffer<HrcMediumRecord> g_hrc_medium;
@@ -481,32 +480,29 @@ void hrcWriteMedium(int2 cell, uint index) {
     } else {
         source_word = packRGB9E5(optics.source);
     }
-    g_hrc_source[index] = source_word;
 
-    if (g_hrc_stage.scene == 0u) {
-        const float3 stored_sigma = clamp(optics.sigma, float3(0.0), float3(kHrcMaxStoredSigmaPerCell));
-        const uint sigma_category = rgb9e5PackCategory(stored_sigma);
-        HrcMediumRecord record = {};
-        if (sigma_category != 0u) {
-            numericRecordFailure(g_hrc_stage.statusRecord, sigma_category - 1u, index);
-        } else {
-            record.sigma = packRGB9E5(stored_sigma);
-        }
-        record.source = source_word;
-
-        // Classify the same depth the trace decodes, so packing near the
-        // threshold cannot give a cell both kinds of feedback.
-        optics.sigma = unpackRGB9E5(record.sigma);
-        const float3 scatter = hrcScatter(cell, index, optics);
-        const uint scatter_category = rgb9e5PackCategory(scatter);
-        if (scatter_category != 0u) {
-            numericRecordFailure(g_hrc_stage.statusRecord, scatter_category - 1u, index);
-        } else {
-            record.scatter = packRGB9E5(scatter);
-        }
-        record.flags = optics.opaque ? kHrcMediumOpaqueFlag : 0u;
-        g_hrc_medium_out[index] = record;
+    const float3 stored_sigma = clamp(optics.sigma, float3(0.0), float3(kHrcMaxStoredSigmaPerCell));
+    const uint sigma_category = rgb9e5PackCategory(stored_sigma);
+    HrcMediumRecord record = {};
+    if (sigma_category != 0u) {
+        numericRecordFailure(g_hrc_stage.statusRecord, sigma_category - 1u, index);
+    } else {
+        record.sigma = packRGB9E5(stored_sigma);
     }
+    record.source = source_word;
+
+    // Classify the same depth the trace decodes, so packing near the
+    // threshold cannot give a cell both kinds of feedback.
+    optics.sigma = unpackRGB9E5(record.sigma);
+    const float3 scatter = hrcScatter(cell, index, optics);
+    const uint scatter_category = rgb9e5PackCategory(scatter);
+    if (scatter_category != 0u) {
+        numericRecordFailure(g_hrc_stage.statusRecord, scatter_category - 1u, index);
+    } else {
+        record.scatter = packRGB9E5(scatter);
+    }
+    record.flags = optics.opaque ? kHrcMediumOpaqueFlag : 0u;
+    g_hrc_medium_out[index] = record;
 }
 
 // Trace in quadrant coordinates so cell-face crossing and rotation use the

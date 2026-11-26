@@ -130,6 +130,12 @@ namespace pP::tests::detail::WorldLightingCascade {
         return words;
     }
 
+    [[nodiscard]] u32 readSourceWord(Fixture &fixture, const WorldLightingPass &pass, const u32 x, const u32 y) {
+        const auto words = readWords(
+            fixture, pass.mediumForTest(), static_cast<u64>(cellIndex(x, y)) * 4u * sizeof(u32), 4u * sizeof(u32));
+        return words[1u];
+    }
+
     struct DisplayDcReadback {
         rhi::ComPtr<slang::IBlob> m_pixels{};
         rhi::SubresourceLayout m_layout{};
@@ -535,7 +541,8 @@ namespace pP::tests::detail::WorldLightingCascade {
 
         PPR_TEST_ASSERT(pass.collectCompleted(1u) == std::errc::result_out_of_range);
         const auto contained = readWords(
-            fixture, pass.sourceCellsForTest(), static_cast<u64>(failing_cell) * sizeof(u32), sizeof(u32));
+            fixture, pass.mediumForTest(), static_cast<u64>(failing_cell) * 4u * sizeof(u32) + sizeof(u32),
+            sizeof(u32));
         PPR_TEST_ASSERT(contained[0u] == 0u);
 
         // Real GPU invalid-state failure: a NaN thermal LUT row feeding a hot
@@ -618,15 +625,13 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
         runFrame(fixture, pass, inputs.inputs(), 0u, 0, 1u);
 
-        const auto words = readWords(fixture, pass.sourceCellsForTest(), 0u, lighting::kSourceCellBytes);
-
         // Cold start: the prior CH field is zero, so the diffuse term is exactly
         // zero and the source is the authored emission. The diffuse-only cell at
         // 300 K is exactly zero because its thermal emission lies below the
         // RGB9E5 minimum positive value, not because 300 K is out of range.
-        PPR_TEST_ASSERT(words[cellIndex(100u, 100u)] == sources[kEmissive].m_emission);
-        PPR_TEST_ASSERT(words[cellIndex(200u, 100u)] == 0u);
-        PPR_TEST_ASSERT(words[cellIndex(0u, 0u)] == 0u);
+        PPR_TEST_ASSERT(readSourceWord(fixture, pass, 100u, 100u) == sources[kEmissive].m_emission);
+        PPR_TEST_ASSERT(readSourceWord(fixture, pass, 200u, 100u) == 0u);
+        PPR_TEST_ASSERT(readSourceWord(fixture, pass, 0u, 0u) == 0u);
 
         _.log(std::format("WORLD_LIGHTING_CASCADE source_cold_start emission_only=true feedback_zero=true"));
         PPR_TEST_ASSERT(not pass.shutdown());
@@ -653,9 +658,8 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
         runFrame(fixture, pass, inputs.inputs(), 0u, 0, 1u);
 
-        const auto words = readWords(fixture, pass.sourceCellsForTest(), 0u, lighting::kSourceCellBytes);
         const float3 expected = thermal.sample(4'000.0);
-        const float3 actual = lighting::unpackRGB9E5(words[cellIndex(512u, 512u)]);
+        const float3 actual = lighting::unpackRGB9E5(readSourceWord(fixture, pass, 512u, 512u));
         PPR_TEST_ASSERT(closeRGB9E5(actual, expected));
         PPR_TEST_ASSERT(expected.y > 0.0f);
 
@@ -746,12 +750,11 @@ namespace pP::tests::detail::WorldLightingCascade {
         const auto prior = readDisplayDc(fixture, pass).texel(257u, 256u);
         PPR_TEST_ASSERT(prior.m_channels[3] != 0u);
 
-        const u64 source_offset = cellIndex(516u, 513u) * sizeof(u32);
-        const auto cold = readWords(fixture, pass.sourceCellsForTest(), source_offset, sizeof(u32));
-        PPR_TEST_ASSERT(cold[0u] == sources[kDiffuse].m_emission);
+        const u32 cold = readSourceWord(fixture, pass, 516u, 513u);
+        PPR_TEST_ASSERT(cold == sources[kDiffuse].m_emission);
 
         runFrame(fixture, pass, inputs.inputs(), 1u, 0, 2u);
-        PPR_TEST_ASSERT(readWords(fixture, pass.sourceCellsForTest(), source_offset, sizeof(u32)) == cold);
+        PPR_TEST_ASSERT(readSourceWord(fixture, pass, 516u, 513u) == cold);
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 

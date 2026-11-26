@@ -170,35 +170,30 @@ exact closed maximum endpoint belongs to cell 1023 and nonfinite/outside
 positions are rejected (never clamped).
 
 `App.Renderer.WorldLightingPass.Transport.cpp::encodeScalar_` is the only
-transport path. It first publishes the 16-byte per-cell medium and the
-intrinsic source cache using the projected cells, authored optics, fill, thermal
-table and prior accepted CH for diffuse feedback. The HRC trace integrates
-native-cell chords at levels 0–1. The encoder orders the upsweep to level 9,
-sky closure, downsweep, sector draws, scalar diagnostic accumulation and
-per-sector display filtering.
+transport path. It first publishes the 16-byte per-cell medium (sigma,
+intrinsic source, scatter, flags) using the projected cells, authored optics,
+fill, thermal table and prior accepted CH for diffuse feedback. The HRC trace
+integrates native-cell chords at levels 0–1. The encoder orders the upsweep to
+level 9, sky closure, downsweep, sector draws and the CH bridge.
 
 The cold attempt solves all four quadrants; later accepted attempts advance
-one quadrant. The out-of-place filter reads all eight assembled raw sectors.
-It uses centre weight 1 and weight .25 per in-bounds axial neighbour,
-renormalizes at borders, and does not read media. One thread shares the
-native centres and axial halo for a 2×2 probe in one sector, then stores both
-the raw sum and the masked filtered sum in 48 MiB of probe-sector scratch
-(eight 512-square planes, 24 B/record). `hrcBridgeCH` loads these pairs once
-but fits each field in its original arithmetic order; only the raw sums
-feed feedback. Dense taps contribute exposed-face incident radiance, with
-a `[1,7,7,1]/16` separable footprint for wholly dense neighbourhoods. The scalar accumulation output is only
-read by tests and is no longer filtered. One acceptance index swaps the feedback record, display
-DC texture and display AC buffer together into the read slot and
-commits the phase and active time. The native exposure offsets and display
-incident scratch cost 4 MiB each; the flood reuses the dead winner-key scratch
-and its indirect arguments add 12 payload bytes.
+one quadrant. The draw writes eight raw 45-degree sectors (two per quadrant)
+into 96 MiB of sector scratch. `hrcBridgeCH` gathers the four native sectors
+around each 512-square probe and projects them into the order-4 CH field for
+feedback; dense probes publish the local incident box with zero AC, mixed
+probes reproject only their open taps, and all-open probes reuse the raw
+projection. One acceptance index swaps the feedback record, display DC texture
+and display AC buffer together into the read slot and commits the phase and
+active time. The native exposure offsets and display incident scratch cost
+4 MiB each; the flood reuses the dead winner-key scratch and its indirect
+arguments add 12 payload bytes.
 Resource transitions and barriers order the stages and subsequent scene readers
 on the submitted encoder without a host wait.
 
 Each numeric stage owns one 32-byte `NumericStatusRecord` in the attempt's
 fixed-record status buffer: four projection stages and the HRC source/medium,
-trace, sky and draw/reduction/filter categories; words 0/1 are atomic
-minima of the invalid-state and range-error index, words 2..7 stay zero.
+trace, sky and draw/bridge categories; words 0/1 are atomic minima of the
+invalid-state and range-error index, words 2..7 stay zero.
 `finalize` copies
 all records to a mapped readback buffer in the same submission; the pass polls settlement
 through `collectCompleted(FenceCompletionValue)` with no host wait, and a

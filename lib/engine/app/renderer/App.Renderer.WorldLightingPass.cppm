@@ -88,7 +88,7 @@ export namespace pP {
     // a compound payload or a nondeterministic first-error-thread choice.
     inline constexpr u32 kNumericStatusWords = 8u;
     // Four projection records (clear/keys/rows/cells), three transport records
-    // (source preparation, terminal L5, lower cascades) and fine reconstruction.
+    // (source preparation, terminal L9, lower cascades) and fine reconstruction.
     inline constexpr u32 kNumericStatusRecords = 8u;
     inline constexpr u32 kNoNumericIndex = 0xffff'ffffu;
 
@@ -126,8 +126,7 @@ export namespace pP {
         static constexpr u32 kScratchGridCount{3u};
         static constexpr u32 kScratchGridBytes{kResolvedCellBytes};
 
-        // One 4 MiB RGB9E5 intrinsic source cache and two 8 MiB CH fields.
-        static constexpr u32 kSourceCellBytes{lighting::kSourceCellBytes};
+        // Two 8 MiB CH fields.
         static constexpr u32 kFineCHEdge{lighting::kFineCHEdge};
         static constexpr u32 kFineCHRecordCount{lighting::kFineCHRecordCount};
         static constexpr u64 kFineCHBytes{lighting::kFineCHBytes};
@@ -342,8 +341,6 @@ export namespace pP {
         [[nodiscard]] bool statusSlotSubmittedForTest(u32 slot) const noexcept;
         // Fail once after the first status mapping, before creating its roots.
         void failProjectionSetupOnceForTest() noexcept;
-        // The published RGB9E5 intrinsic source.
-        [[nodiscard]] rhi::IBuffer *sourceCellsForTest() const noexcept;
         // Published per-cell medium (sigma, intrinsic source, scatter, flags) of
         // the last submitted attempt. Tests read the scatter order directly; the
         // buffer is overwritten by every attempt, so read it before the next.
@@ -435,7 +432,6 @@ export namespace pP {
             InspectionProgram m_inspection{};
             std::array<rhi::ComPtr<rhi::IShaderObject>, kStatusRingSize> m_inspection_roots{};
 
-            rhi::ComPtr<rhi::IBuffer> m_source{};
             // Feedback and display use separate CH pairs. They rotate together
             // on acceptance; the feedback pair never contains display fill.
             std::array<DisplayField, 2u> m_fine_ch{};
@@ -480,6 +476,10 @@ export namespace pP {
             bool m_fail_projection_setup_for_test{};
             bool m_armed{};
             bool m_hrc_exposure_valid{};
+            // A device that rejected the optional timestamp pool, or a pool that
+            // failed to reset, disables HRC timing for this resource generation
+            // rather than retrying and warning on every accepted attempt.
+            bool m_hrc_timing_disabled{};
             // This submission serves the last accepted attempt instead of running
             // a new one (a held particle publication). Cleared by the next
             // prepare and by the per-frame reset.

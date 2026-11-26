@@ -6925,9 +6925,14 @@ namespace demo {
 
                 // The HRC pass encodes into the scene submission, so its ranges are
                 // a breakdown of the scene entry rather than additional frame work.
-                // They are listed without contributing to the frame total.
+                // They are listed without contributing to the frame total, and only
+                // when they belong to this scene submission (a held frame reuses the
+                // previous solve and must not relabel it as current).
+                const bool hrc_matches_scene = result.m_hrc_gpu_timing.has_value() and
+                                               result.m_hrc_gpu_timing->m_submission ==
+                                                   result.m_stages[kRenderStageScene].m_submission;
                 u32 listed = pass_count;
-                if (result.m_hrc_gpu_timing) {
+                if (hrc_matches_scene) {
                     static constexpr std::array<const char *, WorldLightingPass::kHrcStageGroupCount> kStageLabels{
                         "HRC.Source", "HRC.Trace", "HRC.Upsweep", "HRC.Sky", "HRC.Down", "HRC.Draw", "HRC.Bridge"};
                     for (u32 stage = 0u; stage < result.m_hrc_gpu_timing->m_stages.size() and listed < passes.size();
@@ -6945,9 +6950,10 @@ namespace demo {
                         m_performance_widget.observeGpuPasses(
                             result.m_gpu_timing->m_submission, std::span{passes}.first(listed));
                     }
-                } else if (result.m_hrc_gpu_timing) {
-                    m_performance_widget.observeGpu(
-                        result.m_hrc_gpu_timing->m_submission, result.m_hrc_gpu_timing->m_milliseconds);
+                } else if (hrc_matches_scene) {
+                    // No whole-frame timing: show the HRC breakdown under its own
+                    // fence, never as the frame observation (it excludes projection
+                    // and exposure flood).
                     m_performance_widget.observeGpuPasses(
                         result.m_hrc_gpu_timing->m_submission, std::span{passes}.first(listed));
                 }

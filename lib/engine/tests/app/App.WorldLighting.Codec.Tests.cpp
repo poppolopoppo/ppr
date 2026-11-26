@@ -1496,8 +1496,7 @@ namespace pP::tests::detail::WorldLightingCodec {
 
     struct HrcScalarResult {
         HrcField m_draw{};
-        std::array<u32, kHrcTestCells> m_source{};
-        std::array<u32, kHrcTestCells> m_empty_source{};
+        std::array<HrcMediumWords, kHrcTestCells> m_medium{};
         std::array<HrcMediumWords, kHrcTestCells> m_empty_medium{};
         std::vector<HrcWords> m_intervals;
         std::array<u32, kHrcTestTop + 1u> m_offsets{};
@@ -1579,11 +1578,10 @@ namespace pP::tests::detail::WorldLightingCodec {
                 device, sets * kHrcTestCells * radiance_stride * bindings.m_range_multiplier, radiance_stride),
         };
         const auto octants = makeStorageBuffer(device, 8u * sizeof(HrcField), sizeof(HrcRgb));
-        std::array<u32, kHrcTestCells> poison;
-        poison.fill(0xffff'ffffu);
-        const auto source = makeStorageBuffer(device, sizeof(poison), sizeof(u32), poison.data());
-        const auto previous_source = check_source_transition ? makeStorageBuffer(device, sizeof(poison), sizeof(u32))
-                                                             : rhi::ComPtr<rhi::IBuffer>{};
+        const auto previous_medium = check_source_transition
+                                         ? makeStorageBuffer(
+                                               device, kHrcTestCells * sizeof(HrcMediumWords), sizeof(HrcMediumWords))
+                                         : rhi::ComPtr<rhi::IBuffer>{};
         const auto cones = makeStorageBuffer(device, sizeof(widths), sizeof(float), widths.data());
         constexpr NumericStatusRecord clean_status{};
         const auto status = makeStorageBuffer(device, sizeof(clean_status), sizeof(u32), &clean_status);
@@ -1655,7 +1653,6 @@ namespace pP::tests::detail::WorldLightingCodec {
                 bind("g_cell_role", roles);
                 bind("g_visuals", visuals);
                 bind("g_thermal_lut", thermal);
-                bind("g_hrc_source", source);
             } else if (entry == 1u or entry == 5u) {
                 encoder->setBufferState(medium, rhi::ResourceState::ShaderResource);
                 bind("g_hrc_medium", medium);
@@ -1742,11 +1739,11 @@ namespace pP::tests::detail::WorldLightingCodec {
         }
 
         if (check_source_transition) {
-            encoder->setBufferState(source, rhi::ResourceState::CopySource);
-            encoder->setBufferState(previous_source, rhi::ResourceState::CopyDestination);
-            encoder->copyBuffer(previous_source, 0u, source, 0u, sizeof(poison));
-            encoder->setBufferState(source, rhi::ResourceState::UnorderedAccess);
-            // The poisoned source was first overwritten by the selected
+            encoder->setBufferState(medium, rhi::ResourceState::CopySource);
+            encoder->setBufferState(previous_medium, rhi::ResourceState::CopyDestination);
+            encoder->copyBuffer(previous_medium, 0u, medium, 0u, kHrcTestCells * sizeof(HrcMediumWords));
+            encoder->setBufferState(medium, rhi::ResourceState::UnorderedAccess);
+            // The poisoned medium was first overwritten by the selected
             // emitting fixture. Now switch explicitly to the empty publication.
             const HrcStageMirror empty_source{.m_edge = kHrcTestEdge, .m_operation = 7u, .m_scene = 0u};
             dispatch(empty_source, kHrcTestCells);
@@ -1778,10 +1775,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(not make_error_code(
             device.readBuffer(intervals, 0u, stored_records * sizeof(HrcWords), result.m_intervals.data())));
         if (check_source_transition) {
-            PPR_TEST_ASSERT(
-                not make_error_code(device.readBuffer(previous_source, 0u, sizeof(poison), result.m_source.data())));
-            PPR_TEST_ASSERT(
-                not make_error_code(device.readBuffer(source, 0u, sizeof(poison), result.m_empty_source.data())));
+            PPR_TEST_ASSERT(not make_error_code(
+                device.readBuffer(previous_medium, 0u, sizeof(poisoned_medium), result.m_medium.data())));
             PPR_TEST_ASSERT(not make_error_code(
                 device.readBuffer(medium, 0u, sizeof(poisoned_medium), result.m_empty_medium.data())));
         }
@@ -1795,8 +1790,7 @@ namespace pP::tests::detail::WorldLightingCodec {
 
         for (u32 index = 0u; index < kHrcTestCells; ++index) {
             const bool emitter = index % kHrcTestEdge == kHrcTestEdge / 2u + 1u;
-            PPR_TEST_ASSERT(fixture.m_source[index] == (emitter ? *bright : 0u));
-            PPR_TEST_ASSERT(fixture.m_empty_source[index] == 0u);
+            PPR_TEST_ASSERT(fixture.m_medium[index][1] == (emitter ? *bright : 0u));
             PPR_TEST_ASSERT(fixture.m_empty_medium[index] == HrcMediumWords{});
         }
     };
@@ -1821,7 +1815,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         // missing projection inputs are rejected before any publication.
         PPR_TEST_ASSERT(pass.prepare(context, lighting::WorldLightingInputs{}, pilot) == std::errc::not_connected);
         PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 0u);
-        PPR_TEST_ASSERT(pass.sourceCellsForTest() == nullptr);
         PPR_TEST_ASSERT(
             pass.fineCHDcForTest() == nullptr and
             pass.fineCHAcForTest() == nullptr and
@@ -2005,7 +1998,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         core.add(query_buffer("ping_pong_radiance", cells * 8u, 8u, 2u * quadrants));
 
         auto transport = core;
-        transport.add(query_buffer("gpu_written_source", WorldLightingPass::kSourceCellBytes, sizeof(u32), 1u));
         constexpr u32 medium_stride = 4u * sizeof(u32);
         transport.add(query_buffer("medium", cells * medium_stride, medium_stride, 1u));
         transport.add(query_buffer("feedback_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), 2u));
