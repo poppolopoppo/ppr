@@ -1822,6 +1822,13 @@ export namespace pP {
         u32 m_particle_surface_filter_halo{};
         bool m_particle_surface_encoded{};
         bool m_particle_surface_ready{};
+        // A failed optional target allocation must not fail the frame. Retry
+        // after a short backoff, or immediately when the extent or MSAA mode
+        // changes, so a transient budget shortfall can recover.
+        u32 m_particle_surface_retry_countdown{};
+        u32 m_particle_surface_failed_width{};
+        u32 m_particle_surface_failed_height{};
+        bool m_particle_surface_failed_spatial_msaa{};
 
         rhi::ComPtr<rhi::IQueryPool> m_particle_timing_queries{};
         bool m_visibility_prepared{false};

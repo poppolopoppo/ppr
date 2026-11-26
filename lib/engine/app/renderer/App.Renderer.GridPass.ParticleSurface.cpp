@@ -1078,7 +1078,36 @@ namespace pP {
 
         m_particle_surface_slot = selected;
         auto &slot = m_particle_surface_slots[selected];
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureParticleSurfaceTarget_(context.m_device, slot, width, height));
+        const bool failed_shape = m_particle_surface_failed_width == width and
+                                  m_particle_surface_failed_height == height and
+                                  m_particle_surface_failed_spatial_msaa == m_spatial_msaa;
+        if (failed_shape and m_particle_surface_retry_countdown > 0u) {
+            --m_particle_surface_retry_countdown;
+            return {};
+        }
+
+        if (const std::error_code target_error = ensureParticleSurfaceTarget_(context.m_device, slot, width, height);
+            target_error) {
+            // The screen-space particle surface is an optional lane. A device or
+            // budget failure must not fail the frame: skip it and retry later.
+            const bool first_failure = not failed_shape;
+            m_particle_surface_failed_width = width;
+            m_particle_surface_failed_height = height;
+            m_particle_surface_failed_spatial_msaa = m_spatial_msaa;
+            m_particle_surface_retry_countdown = 60u;
+            if (first_failure) {
+                PPR_LOG(
+                    GridPass, warning, "particle surface targets unavailable",
+                    {{"width", width}, {"height", height}, {"spatial_msaa", static_cast<u32>(m_spatial_msaa)}});
+                PPR_LOG_WARNING_ON_FAIL(GridPass, target_error);
+            }
+            return {};
+        }
+
+        m_particle_surface_failed_width = 0u;
+        m_particle_surface_failed_height = 0u;
+        m_particle_surface_failed_spatial_msaa = false;
+        m_particle_surface_retry_countdown = 0u;
 
         m_particle_surface_pixel_world = particleSurfacePixelWorld_(camera);
 
