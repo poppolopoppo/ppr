@@ -3572,8 +3572,12 @@ namespace pP {
                               dc and
                               ac and
                               resolved->getDesc().elementSize == sizeof(u32) and
+                              resolved->getDesc().size >= WorldLightingPass::kResolvedCellBytes and
                               dc->getDesc().format == rhi::Format::RGBA16Float and
-                              ac->getDesc().elementSize == sizeof(lighting::PackedDisplayCHAC)
+                              dc->getDesc().size.width >= WorldLightingPass::kFineCHEdge and
+                              dc->getDesc().size.height >= WorldLightingPass::kFineCHEdge and
+                              ac->getDesc().elementSize == sizeof(lighting::PackedDisplayCHAC) and
+                              ac->getDesc().size >= lighting::kDisplayCHAcBytes
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
         m_test_resolved = std::move(resolved);
@@ -3584,7 +3588,9 @@ namespace pP {
 
     std::error_code GridPass::setParticleOwnershipForTest(rhi::ComPtr<rhi::IBuffer> best_row) {
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, best_row and best_row->getDesc().elementSize == sizeof(u32)
+            GridPass, best_row and
+                              best_row->getDesc().elementSize == sizeof(u32) and
+                              best_row->getDesc().size >= WorldLightingPass::kResolvedCellBytes
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
         m_test_best_row = std::move(best_row);
