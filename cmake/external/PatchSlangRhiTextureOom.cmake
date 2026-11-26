@@ -85,9 +85,10 @@ if(SLANG_RHI_ENABLE_D3D12)
             const HRESULT pprResult =
                 allocator
                     ->CreateResource(&allocDesc, &desc, initState, clearValue, m_allocation.writeRef(), IID_NULL, nullptr);
+            // Preserve the upstream failure path: SLANG_D3D_RETURN_ON_FAIL reports
+            // nothing and its callers only have an ID3D12Device, not a Device*.
             if (FAILED(pprResult))
             {
-                ::rhi::reportD3DError(pprResult, "allocator->CreateResource", SLANG_RHI_SOURCE_LOCATION(), device);
                 return pprResult == E_OUTOFMEMORY ? SLANG_E_OUT_OF_MEMORY : SLANG_FAIL;
             }
         }]=])
@@ -112,7 +113,6 @@ if(SLANG_RHI_ENABLE_D3D12)
         );
         if (FAILED(pprResult))
         {
-            ::rhi::reportD3DError(pprResult, "CreateCommittedResource", SLANG_RHI_SOURCE_LOCATION(), device);
             return pprResult == E_OUTOFMEMORY ? SLANG_E_OUT_OF_MEMORY : SLANG_FAIL;
         }
     }]=])
