@@ -4088,7 +4088,7 @@ namespace pP {
         rhi::IShaderObject *const root = pipeline.m_slot_roots[m_tile_ring_cursor].get();
         rhi::ShaderCursor cursor{root};
         GridFrame frame{};
-        frame.m_view_projection = m_camera_view.m_view_projection;
+        frame.m_view_projection = m_camera_view.m_jittered_view_projection;
         frame.m_use_visible_ids = 1u;
         frame.m_surface_mode = m_world.m_resident_contours_enabled ? 1u : 0u;
         frame.m_surface_mode |= m_world.m_terrain_visuals.empty() ? 0u : 2u;
@@ -4156,7 +4156,7 @@ namespace pP {
 
     std::error_code GridPass::uploadFrameConstants_(rhi::ShaderCursor &frame_cursor, const u32 availability) {
         GridFrame frame{};
-        frame.m_view_projection = m_camera_view.m_view_projection;
+        frame.m_view_projection = m_camera_view.m_jittered_view_projection;
         frame.m_cell_size_m = m_world.m_cell_size_m;
         frame.m_surface_mode = m_world.m_contours_enabled ? 1u : 0u;
         frame.m_surface_mode |= m_world.m_terrain_visuals.empty() ? 0u : 2u;
@@ -4274,7 +4274,7 @@ namespace pP {
 
     void GridPass::fillOpticalFrame_(GridFrame &frame) const noexcept {
         frame.m_has_background = m_background_ready ? 1u : 0u;
-        frame.m_inverse_view_projection = m_background_camera.m_invert_view_projection;
+        frame.m_inverse_view_projection = m_background_camera.m_invert_jittered_view_projection;
         frame.m_viewport[0] = m_background_viewport.originX;
         frame.m_viewport[1] = m_background_viewport.originY;
         frame.m_viewport[2] = m_background_viewport.extentX;
@@ -4291,7 +4291,7 @@ namespace pP {
     }
 
     void GridPass::fillBackgroundFrame_(GridFrame &frame) const noexcept {
-        frame.m_view_projection = m_background_camera.m_view_projection;
+        frame.m_view_projection = m_background_camera.m_jittered_view_projection;
         frame.m_cell_size_m = m_world.m_cell_size_m;
         frame.m_camera_world_x = m_background_camera.m_origin.x;
         frame.m_camera_world_y = m_background_camera.m_origin.y;

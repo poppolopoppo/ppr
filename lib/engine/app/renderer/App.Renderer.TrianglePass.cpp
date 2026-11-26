@@ -1546,9 +1546,9 @@ namespace pP {
     std::error_code TrianglePass::uploadFrameConstants_(rhi::ShaderCursor &frame_cursor) {
         FrameConstants frame{};
         frame.m_view = m_camera_view.m_view;
-        frame.m_projection = m_camera_view.m_projection;
-        frame.m_view_projection = m_camera_view.m_view_projection;
-        frame.m_inverse_view_projection = m_camera_view.m_invert_view_projection;
+        frame.m_projection = m_camera_view.m_jittered_projection;
+        frame.m_view_projection = m_camera_view.m_jittered_view_projection;
+        frame.m_inverse_view_projection = m_camera_view.m_invert_jittered_view_projection;
         frame.m_camera_position = float4{m_camera_view.m_origin, 1.0f}; // point promotion (w == 1).
         frame.m_viewport_size = float4{m_camera_view.m_viewport_size, 0.0f, 0.0f};
 

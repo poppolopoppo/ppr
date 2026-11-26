@@ -207,9 +207,10 @@ namespace pP {
         scene.m_invert_jittered_view_projection = inverse(scene.m_jittered_view_projection);
         scene.m_jitter = ndc_jitter;
 
-        // Grid geometry and the backdrop consume the unjittered scene
-        // projection. Cull in that same physical frustum, not the logical crop.
-        scene.m_frustum = makeZeroToOneFrustum(scene.m_view_projection);
+        // Grid geometry, the backdrop and the triangle scene consume the same
+        // jittered raster, so culling uses that frustum; logical history keeps
+        // the unjittered camera.
+        scene.m_frustum = makeZeroToOneFrustum(scene.m_jittered_view_projection);
         const float4x4 zero_to_one_vp = scene.m_view_projection * float4x4{
                                                                       float4{1.0f, 0.0f, 0.0f, 0.0f},
                                                                       float4{0.0f, 1.0f, 0.0f, 0.0f},
