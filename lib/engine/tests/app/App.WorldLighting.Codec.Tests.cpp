@@ -1568,12 +1568,18 @@ namespace pP::tests::detail::WorldLightingCodec {
         const auto mixed_incident_buffer = makeStorageBuffer(
             device, sizeof(mixed_incident), sizeof(u32), mixed_incident.data());
 
-        const HrcStageMirror stage{.m_edge = edge};
+        HrcStageMirror stage{.m_edge = edge};
+        stage.m_status_record = 7u;
         rhi::ShaderCursor constants{};
         PPR_TEST_ASSERT(
             not make_error_code(rhi::ShaderCursor{pipeline.m_root}["g_hrc_stage"].getDereferenced(constants)));
         PPR_TEST_ASSERT(not make_error_code(constants.setData(&stage, sizeof(stage))));
         bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
+
+        std::array<u32, 8u * 8u> status_words{};
+        status_words.fill(0xffffffffu);
+        const auto status_buffer = makeStorageBuffer(device, sizeof(status_words), sizeof(u32), status_words.data());
+        bindBuffer(*pipeline.m_root, "g_numeric_status", status_buffer);
 
         const rhi::TextureDesc dc_desc = lighting::displayCHTextureDesc(edge / 2u);
         std::array<lighting::PackedDisplayCHAC, probes> display{};
@@ -1682,6 +1688,35 @@ namespace pP::tests::detail::WorldLightingCodec {
                 }
             }
         }
+
+        // A finite but unencodable DC coefficient is clamped and reported, not
+        // published as black. Four max-range incident taps scale to 65408 after
+        // the dense 0.25 factor, then to a coefficient above the codec limit.
+        const auto huge_word = packRGB9E5(float3{65408.0f, 65408.0f, 65408.0f});
+        PPR_TEST_ASSERT(huge_word.has_value());
+        std::array<u32, cells> huge_exposed{};
+        std::array<u32, cells> huge_incident{};
+        for (u32 tap = 0u; tap < 4u; ++tap) {
+            const u32 cell = tap % 2u + (tap / 2u) * edge;
+            huge_exposed[cell] = sink;
+            huge_incident[cell] = *huge_word;
+        }
+        const auto huge_exposed_buffer = makeStorageBuffer(
+            device, sizeof(huge_exposed), sizeof(u32), huge_exposed.data());
+        const auto huge_incident_buffer = makeStorageBuffer(
+            device, sizeof(huge_incident), sizeof(u32), huge_incident.data());
+        std::array<PackedCH, probes> huge_feedback{};
+        run(huge_exposed_buffer, huge_incident_buffer, huge_feedback);
+
+        std::array<u32, 8u * 8u> reported{};
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(status_buffer, 0u, sizeof(reported), reported.data())));
+        PPR_TEST_ASSERT(reported[7u * 8u + 1u] == 0x8000'0000u);
+        PPR_TEST_ASSERT(not make_error_code(device.readTexture(display_dc, 0u, 0u, pixels.writeRef(), &layout)));
+        const auto *const huge_bytes = static_cast<const std::byte *>(pixels->getBufferPointer());
+        lighting::DisplayCHTexel huge_texel{};
+        std::memcpy(&huge_texel, huge_bytes + (0u / (edge / 2u)) * layout.rowPitch, sizeof(huge_texel));
+        const CH huge_decoded = lighting::unpackDisplayCH(huge_texel, display[0]);
+        PPR_TEST_ASSERT(huge_decoded.m_coefficients[0].x > 0.0f);
     };
 
     struct HrcScalarResult {
