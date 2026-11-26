@@ -2076,6 +2076,11 @@ namespace pP {
         bool lighting_armed{};
         const auto scene_prepare = [&](const PreRenderContext &context) -> std::error_code {
             const CpuObservationScope cpu_prepare{clock, cpu.m_grid_prepare};
+            const hal::ProfileScope scope_prepare{"Scene.Prepare"};
+            context.m_encoder.pushDebugGroup("Scene.Prepare", {});
+            PPR_DEFER {
+                context.m_encoder.popDebugGroup();
+            };
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_grid_pass->prepareBackgroundInputs(context, scene_camera, scene_viewport, scene_scissor));
 
@@ -2117,6 +2122,11 @@ namespace pP {
         // Submission-local numeric status copies observe this attempt's draws;
         // the tail runs after the render pass ends and before submit.
         const auto scene_finalize = [&](const PreRenderContext &context) -> std::error_code {
+            const hal::ProfileScope scope_finalize{"Scene.Finalize"};
+            context.m_encoder.pushDebugGroup("Scene.Finalize", {});
+            PPR_DEFER {
+                context.m_encoder.popDebugGroup();
+            };
             return lighting_armed ? m_grid_pass->finalizeWorldLighting(context) : std::error_code{};
         };
 
@@ -2155,6 +2165,11 @@ namespace pP {
         // ------------------------------------------------------------------
         if (out_result.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted) {
             const auto resolve_prepare = [&](const PreRenderContext &context) -> std::error_code {
+                const hal::ProfileScope scope_prepare{"Post.Prepare"};
+                context.m_encoder.pushDebugGroup("Post.Prepare", {});
+                PPR_DEFER {
+                    context.m_encoder.popDebugGroup();
+                };
                 // Prepare the history or direct 1x scene view before post
                 // samples it in the same submission.
                 PPR_RETURN_ERROR_ON_FAIL(Editor, m_reconstruction->prepare(context));
@@ -2162,6 +2177,11 @@ namespace pP {
                     context, m_reconstruction->resolved(), request.m_post, packet.m_active_elapsed);
             };
             const auto resolve_finalize = [&](const PreRenderContext &context) -> std::error_code {
+                const hal::ProfileScope scope_finalize{"Post.Finalize"};
+                context.m_encoder.pushDebugGroup("Post.Finalize", {});
+                PPR_DEFER {
+                    context.m_encoder.popDebugGroup();
+                };
                 std::error_code first{};
                 PPR_RETAIN_ERROR_ON_FAIL(Editor, first, m_reconstruction->finalize(context));
                 PPR_RETAIN_ERROR_ON_FAIL(Editor, first, m_post_process->finalize(context));

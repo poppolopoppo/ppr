@@ -428,3 +428,22 @@ cannot appear there; the analysis reports it under `missing_optional_markers`.
 A live workload must emit it. On a backend or tool that cannot observe GPU pass
 ranges (Systems), the marker check is not applicable and the capture is judged
 by its own evidence.
+
+### HRC pass decomposition captures
+
+A systems capture only records the engine's Vulkan debug groups when Nsight's
+`vulkan-annotations` domain is enabled, and the device only emits them with GPU
+assisted validation on:
+
+```
+nsys profile --trace=vulkan,vulkan-annotations,osrt --sample=none \
+    --cpuctxsw=none --delay=<load> --duration=<window> \
+    -o <dir> ./app.game --gpu-validation=true --auto-exit <seconds>
+```
+
+Do not add `--core-validation=true` for timing captures: validation makes CPU
+encoding slower than the GPU, the queue starves, and the submission window fills
+with idle that reads as unlabelled GPU work (measured 8.3 ms in one such run and
+gone without it). Frame-level attribution sums only leaf label spans inside the
+frame windows; `Scene.Prepare/Finalize` and `Post.Prepare/Finalize` cover the
+work encoded outside the render passes.
