@@ -660,7 +660,7 @@ float3 hrcDisplayFaceIrradiance(int2 cell, uint exposed) {
             if ((axes & (1u << face)) == 0u) continue;
 
             const int2 offset = kHrcExposureAxes[face];
-            incident = max(incident, priorFaceIrradiance(cell + offset, -float2(offset)));
+            incident = max(incident, priorFaceIrradiance(cell + offset, float2(offset)));
         }
         return incident;
     }
@@ -668,7 +668,7 @@ float3 hrcDisplayFaceIrradiance(int2 cell, uint exposed) {
     const int2 offset = hrcExposedOffset(exposed);
     if (all(offset == 0)) return float3(0.0);
 
-    return hrcPriorFace(cell + offset, normalize(-float2(offset)), true);
+    return hrcPriorFace(cell + offset, normalize(float2(offset)), true);
 }
 
 // The two draw cones kept separate. Summing them reproduces the previous
@@ -679,7 +679,7 @@ HrcDrawSides hrcDrawSides(int2 cell, uint index, uint quadrant, bool write_displ
     if (g_hrc_stage.scene == 0u && write_display) {
         const uint exposed = g_hrc_exposed[index];
         if (hrcExposedSink(exposed)) {
-            g_hrc_display_incident_out[index] = packRGB9E5(hrcDisplayFaceIrradiance(world, exposed));
+            g_hrc_display_incident_out[index] = packRGB9E5(hrcContainPacked(hrcDisplayFaceIrradiance(world, exposed), index));
         }
     }
 
@@ -712,6 +712,17 @@ HrcScalarRGB hrcFieldValue(float3 l, uint index) {
     }
     HrcScalarRGB value = {l.r, l.g, l.b};
     return value;
+}
+
+// A finite representational overflow keeps its hue at the codec maximum and is
+// reported; nonfinite or negative input stays a contained zero. Callers pack
+// the returned value, so a valid finite sector can never silently become black.
+float3 hrcContainPacked(float3 rgb, uint index) {
+    const uint category = rgb9e5PackCategory(rgb);
+    if (category == 0u) return rgb;
+
+    numericRecordFailure(g_hrc_stage.statusRecord, category - 1u, index);
+    return category == 2u ? min(rgb, float3(65408.0)) : float3(0.0);
 }
 
 // ------------------------------------------------------------------
@@ -799,8 +810,10 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
 
     const uint index = probe.x + probe.y * probe_edge;
     const uint2 base = probe * 2u;
-    const CH projected = hrcProjectCH(base, 0xfu, float3(0.0));
-    const PackedCH feedback = packCH(projected);
+    const uint report_index = 0x80000000u | index;
+    CH feedback_field = hrcProjectCH(base, 0xfu, float3(0.0));
+    feedback_field.m_coefficients[0] = hrcContainPacked(feedback_field.m_coefficients[0], report_index);
+    const PackedCH feedback = packCH(feedback_field);
     g_hrc_feedback_ch_out[index] = feedback;
     if (g_hrc_stage.scene != 0u) return;
 
@@ -822,13 +835,13 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     PackedDisplayCHAC ac;
     if (open_mask == 0xfu) {
         dc = feedback.m_dc;
-        ac = packDisplayCHAC(projected);
+        ac = packDisplayCHAC(feedback_field);
     } else if (open_mask == 0u) {
-        dc = packRGB9E5(display_incident * (0.25 / kHrcY0));
+        dc = packRGB9E5(hrcContainPacked(display_incident * (0.25 / kHrcY0), report_index));
         ac = {};
     } else {
         const CH display = hrcProjectCH(base, open_mask, display_incident * 0.25);
-        dc = packRGB9E5(display.m_coefficients[0]);
+        dc = packRGB9E5(hrcContainPacked(display.m_coefficients[0], report_index));
         ac = packDisplayCHAC(display);
     }
 

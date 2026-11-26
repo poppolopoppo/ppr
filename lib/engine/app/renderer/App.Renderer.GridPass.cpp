@@ -2833,6 +2833,12 @@ namespace pP {
         PPR_RETAIN_ERROR_ON_FAIL(
             GridPass, first_err, m_world.m_lighting ? m_world.m_lighting->shutdown() : std::error_code{});
         m_world.m_lighting.reset();
+        if (m_retiring_world and m_retiring_world->m_lighting) {
+            // The retiring owner may still hold inspection resources; drain it
+            // here as well instead of releasing its tickets implicitly.
+            PPR_RETAIN_ERROR_ON_FAIL(GridPass, first_err, m_retiring_world->m_lighting->shutdown());
+            m_retiring_world->m_lighting.reset();
+        }
         clearOpticalResources_();
         m_world.m_particles = {};
         m_world.m_has_background = false;
@@ -3602,6 +3608,12 @@ namespace pP {
     void GridPass::notifyWorldLightingReadSubmitted(const FenceCompletionValue value) noexcept {
         if (m_world.m_lighting) {
             m_world.m_lighting->notifyReadSubmitted(value);
+            // A confirmed inspection draw reads the world's lighting storage, so
+            // retirement must wait for that C submission too, not only the slot
+            // reader fence.
+            if (value != kFenceValueNone) {
+                m_world.m_last_reader = std::max(m_world.m_last_reader, value);
+            }
         }
     }
 

@@ -661,6 +661,7 @@ namespace pP {
         encoder.setBufferState(feedback_field, rhi::ResourceState::UnorderedAccess);
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, bindHrcBuffer(bridge_root, "g_hrc_bridge_octants", resources.m_hrc_octants));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bindHrcBuffer(bridge_root, "g_numeric_status", attempt.m_status));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting,
             rhi::ShaderCursor{bridge_root}["g_hrc_display_dc_out"].setBinding(rhi::Binding(bridge_field->m_dc)));

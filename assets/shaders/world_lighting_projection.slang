@@ -39,16 +39,44 @@ RWStructuredBuffer<uint> g_resolved;
 // overwrites every cell, so this grid never needs a clear.
 RWStructuredBuffer<uint> g_cell_role_out;
 
-// Q16 fixed-point quantum of one cell's physical fill. A uint32 accumulator
-// wraps only after 2^32 quantum units, i.e. 65536 cell-volumes of fill in one
-// cell (262144 quarter-volume particles). That cannot occur in a committed
-// world, so the bound is recorded here instead of being guarded at runtime.
+// Q16 fixed-point quantum of one cell's physical fill. The accumulator
+// saturates at UINT32_MAX quanta and reports a range error at the native cell
+// index instead of wrapping, so an over-full cell cannot masquerade as empty.
 static const float kFillQuantum = 65536.0;
 
 static const uint kProjectionStatusClear = 0u;
 static const uint kProjectionStatusKeys = 1u;
 static const uint kProjectionStatusRows = 2u;
 static const uint kProjectionStatusCells = 3u;
+
+// Saturating Q16 fill accumulation. A nonfinite or nonpositive fill contributes
+// nothing; a representable overflow of either the conversion or the sum keeps
+// the maximum and reports range word 1 of the keys record at the cell index.
+void addCellFill(uint cell, float fill) {
+    if (!isfinite(fill) || fill <= 0.0) return;
+
+    const float scaled = fill * kFillQuantum;
+    uint quanta = 0xffffffffu;
+    if (scaled < 4294967295.0) {
+        quanta = uint(round(scaled));
+    } else {
+        numericRecordFailure(kProjectionStatusKeys, kNumericRangeError, cell);
+    }
+
+    uint original = g_cell_fill[cell];
+    for (;;) {
+        uint sum = original + quanta;
+        if (sum < original) {
+            sum = 0xffffffffu;
+            numericRecordFailure(kProjectionStatusKeys, kNumericRangeError, cell);
+        }
+
+        uint observed;
+        InterlockedCompareExchange(g_cell_fill[cell], original, sum, observed);
+        if (observed == original) return;
+        original = observed;
+    }
+}
 
 // Candidate state: 0 accepted, 1 rejected (nonfinite, out-of-domain or
 // otherwise invalid), 4 inactive (an ordinary skip, not a failure). The
@@ -174,7 +202,7 @@ void reduceKeys(uint3 id: SV_DispatchThreadID) {
     // with unavailable fill contributes zero; the source stage then keeps the
     // legacy full value. Gas returned above and terrain-owned cells returned
     // just before, so neither contributes fill or nominates the cell.
-    InterlockedAdd(g_cell_fill[candidate.cell], uint(round(asfloat(metadata.physicalFillBits) * kFillQuantum)));
+    addCellFill(candidate.cell, asfloat(metadata.physicalFillBits));
 
     InterlockedMin(g_best_key[candidate.cell], candidate.key);
 }
@@ -221,7 +249,15 @@ void resolveCells(uint3 id: SV_DispatchThreadID) {
     uint resolved = g_terrain[id.x];
     uint role = 0u;
     if (resolved != 0u) {
-        role = 1u;
+        const uint material = unpackCellMaterial(resolved);
+        if (material == 0u || material >= g_projection.materialCount) {
+            // A malformed terrain word is contained as empty before any reader
+            // can index the visual palette with it.
+            numericRecordFailure(g_projection.statusRecord, kNumericInvalidState, id.x);
+            resolved = 0u;
+        } else {
+            role = 1u;
+        }
     } else {
         uint row = g_best_row[id.x];
         if (row != 0xffffffffu) {

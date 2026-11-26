@@ -130,14 +130,26 @@ namespace pP {
             // A stale committed view is not an empty world: never fabricate a
             // zero-candidate publication from a revoked epoch.
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, particles.current() and
-                                       particles.m_metadata->m_rows and
-                                       particles.m_metadata->m_count <= kGridParticleCapacity and
-                                       particles.m_metadata->m_moving_count <= particles.m_metadata->m_count and
-                                       std::isfinite(particles.m_origin) and
-                                       particles.m_origin >= 0.0
-                                   ? std::error_code{}
-                                   : std::make_error_code(std::errc::resource_unavailable_try_again));
+                WorldLighting, particles.current() ? std::error_code{}
+                                                   : std::make_error_code(std::errc::resource_unavailable_try_again));
+
+            // A current view without usable metadata is malformed, not empty.
+            // The projection binds and indexes every row, so prove the row
+            // stride and both indexed ranges before encoding.
+            const bool metadata_valid =
+                particles.m_metadata and
+                particles.m_metadata->m_rows and
+                particles.m_metadata->m_count <= kGridParticleCapacity and
+                particles.m_metadata->m_moving_count <= particles.m_metadata->m_count and
+                particles.m_metadata->m_rows->getDesc().elementSize == sizeof(GridParticleMetadataRow) and
+                particles.m_metadata->m_rows->getDesc().size >=
+                    static_cast<u64>(particles.m_metadata->m_count) * sizeof(GridParticleMetadataRow) and
+                particles.m_numerical->getDesc().size >=
+                    static_cast<u64>(particles.m_metadata->m_moving_count) * kGridParticleNumericalStride and
+                std::isfinite(particles.m_origin) and
+                particles.m_origin >= 0.0;
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, metadata_valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
             return {};
         }
 
@@ -592,29 +604,25 @@ namespace pP {
         m_resources->m_accepted_active_elapsed = attempt.m_active_elapsed;
         m_resources->m_armed = false;
         m_resources->m_held = false;
-        // A new world has no valid opposite pair yet, so seed all four planes
-        // before alternating. Otherwise advance the schedule only on an accepted
-        // attempt; rejected attempts leave it untouched.
-        if (attempt.m_world_generation != m_resources->m_hrc_accepted_world) {
-            m_resources->m_hrc_quadrant = 0u;
-            m_resources->m_hrc_quadrant_cold = 1u;
-        }
+        // Cold retries stay four-plane until one is accepted; afterwards the
+        // schedule advances 0,1,2,3. The pass owns one world, so a particle
+        // publication appearing late is a warm update, not a new world.
         if (m_resources->m_hrc_quadrant_cold > 0u) {
             --m_resources->m_hrc_quadrant_cold;
         } else {
             m_resources->m_hrc_quadrant = (m_resources->m_hrc_quadrant + 1u) & 3u;
         }
 
-        m_resources->m_hrc_accepted_world = attempt.m_world_generation;
         m_resources->m_fine_read ^= 1u;
         m_resources->m_hrc_exposure_valid = true;
 
-        // Retain the overlay inputs of the accepted attempt: collection clears the
-        // slot, but a held publication must keep the inspection overlay decodable
-        // from the last accepted attempt. The palette is a retained reference,
-        // not a new buffer.
+        // Retain the accepted publication's owners and overlay inputs: collection
+        // clears the slot, but a held publication must keep its cells, CH, palette
+        // and thermal table decodable from the last accepted attempt.
         m_resources->m_held_slot = m_resources->m_attempt_slot;
         m_resources->m_held_visible_materials = attempt.m_inputs.m_visible_materials;
+        m_resources->m_accepted_source_materials = attempt.m_inputs.m_source_materials;
+        m_resources->m_accepted_thermal_lut = attempt.m_inputs.m_thermal_lut;
     }
 
     bool WorldLightingPass::holdAcceptedAttempt() noexcept {
@@ -661,6 +669,8 @@ namespace pP {
         }
 
         m_resources->m_armed = false;
+        m_resources->m_bound_source_materials = {};
+        m_resources->m_bound_thermal_lut = {};
         for (auto &attempt: m_resources->m_status) {
             // Only definitely-unsubmitted attempts are released; an ambiguous
             // submission stays quarantined with its slot and resources.
@@ -803,23 +813,25 @@ namespace pP {
                                : std::make_error_code(std::errc::not_connected));
 
         const auto &resources = *m_resources;
-        const auto &attempt = resources.m_status[resources.m_attempt_slot];
+        // Held publication binds the accepted attempt's tables and status slot;
+        // an armed attempt binds its own.
+        const u32 publication_slot = resources.m_held ? resources.m_held_slot : resources.m_attempt_slot;
+        const auto &attempt = resources.m_status[publication_slot];
+        const auto &source_materials = resources.m_held ? resources.m_accepted_source_materials
+                                                        : resources.m_bound_source_materials;
+        const auto &thermal_lut = resources.m_held ? resources.m_accepted_thermal_lut : resources.m_bound_thermal_lut;
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, resources.m_bound_source_materials and resources.m_bound_thermal_lut
-                               ? std::error_code{}
-                               : std::make_error_code(std::errc::not_connected));
+            WorldLighting,
+            source_materials and thermal_lut ? std::error_code{} : std::make_error_code(std::errc::not_connected));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, cursor["g_resolved_cells"].setBinding(
                                rhi::Binding(resources.m_resolved, projectionRange(resources.m_resolved))));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, lighting::bindDisplayCH(cursor, field->m_dc, field->m_ac));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting,
-            cursor["g_source_materials"].setBinding(
-                rhi::Binding(resources.m_bound_source_materials, projectionRange(resources.m_bound_source_materials))));
+            cursor["g_source_materials"].setBinding(rhi::Binding(source_materials, projectionRange(source_materials))));
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting,
-            cursor["g_thermal_lut"].setBinding(
-                rhi::Binding(resources.m_bound_thermal_lut, projectionRange(resources.m_bound_thermal_lut))));
+            WorldLighting, cursor["g_thermal_lut"].setBinding(rhi::Binding(thermal_lut, projectionRange(thermal_lut))));
 
         // The numeric-status buffer is a writer-side resource: only the
         // projection/dispatch entry points declare it. Material and inspection

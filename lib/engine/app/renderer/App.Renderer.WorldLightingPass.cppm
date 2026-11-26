@@ -248,10 +248,14 @@ export namespace pP {
             const DrawContext &context, const CameraSnapshot &camera, const LightingInspectionSettings &settings,
             float cells_per_metre);
 
-        // Normal availability query for production branching. True once the
-        // world's resolved-cell/CH storage exists.
+        // Normal availability query for production branching. True only after at
+        // least one confirmed acceptance for this world: allocation alone does
+        // not publish cells, and a discarded first prepare must stay unavailable.
         [[nodiscard]] bool hasPublishedCells() const noexcept {
-            return m_resources and m_resources->m_resolved and acceptedFineCH_() != nullptr;
+            return m_resources and
+                   m_resources->m_accepted_attempts > 0u and
+                   m_resources->m_resolved and
+                   acceptedFineCH_() != nullptr;
         }
 
         // True when this attempt's fine CH reconstruction is armed for readers
@@ -454,9 +458,12 @@ export namespace pP {
             rhi::ComPtr<rhi::IBuffer> m_hrc_cones{};
             std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_hrc_radiance{};
             // Immutable binding owners that must outlive a consumed attempt
-            // ticket: the derived source palette and the device thermal table.
+            // ticket: the armed attempt's derived source palette and thermal
+            // table, plus the accepted publication's pair for held frames.
             rhi::ComPtr<rhi::IBuffer> m_bound_source_materials{};
             rhi::ComPtr<rhi::IBuffer> m_bound_thermal_lut{};
+            rhi::ComPtr<rhi::IBuffer> m_accepted_source_materials{};
+            rhi::ComPtr<rhi::IBuffer> m_accepted_thermal_lut{};
             std::array<ProjectionStatusSlot, kStatusRingSize> m_status{};
             GridWorldIdentity m_world{};
             u64 m_accepted_attempts{};
@@ -465,7 +472,6 @@ export namespace pP {
             // baseline nor m_accepted_attempts.
             TimeSpan m_accepted_active_elapsed{};
             u64 m_attempt_sequence{};
-            u64 m_hrc_accepted_world{};
             // Last successfully validated prepare input; tests-only positive
             // control that the retained sky selection reached this pass.
             i32 m_last_sky_hour{-1};
