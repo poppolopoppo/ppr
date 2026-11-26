@@ -2903,51 +2903,6 @@ void smoothParticleSurfaceVertical(uint3 thread:SV_GroupThreadID,uint3 group:SV_
     particleSurfaceFilterTile(thread,group,false);
 }
 
-// ------------------------------------------------------------------
-// isolated qualification probe for the actual material palette ABI
-// ------------------------------------------------------------------
-
-struct MaterialOpticsProbeParameters {
-    uint count, reserved0, reserved1, reserved2;
-};
-struct MaterialOpticsProbe {
-    uint model;
-    float sigmaR, sigmaG, sigmaB;
-    float sourceR, sourceG, sourceB;
-    uint status;
-    float volumeR, volumeG, volumeB;
-    uint reserved;
-};
-ConstantBuffer<MaterialOpticsProbeParameters> g_material_optics_probe_params;
-RWStructuredBuffer<MaterialOpticsProbe> g_material_optics_probe;
-
-[shader("compute")]
-[numthreads(64,1,1)]
-void qualifyMaterialOptics(uint3 thread : SV_DispatchThreadID)
-{
-    if (thread.x >= g_material_optics_probe_params.count)
-        return;
-
-    GridVisual visual = g_terrain_visuals[thread.x];
-    float3 sigma = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
-    float3 source = visual.m_emissive_rgb * visual.m_emissive_strength;
-    float3 volume = sigma * source;
-    uint model = visual.m_transport_model;
-    uint status = (model == 0x101u || model == 0x102u || model == 0x103u) ? 0 : 1;
-    if (!all(isfinite(visual.m_emissive_rgb)) || any(visual.m_emissive_rgb < 0.0) || any(visual.m_emissive_rgb > 1.0) ||
-        !isfinite(visual.m_emissive_strength) || visual.m_emissive_strength < 0.0 ||
-        !all(isfinite(sigma)) || any(sigma < 0.0) || !all(isfinite(source)) || any(source < 0.0) ||
-        !all(isfinite(volume)) || any(volume < 0.0) ||
-        any((visual.m_emissive_rgb > 0.0) && (visual.m_emissive_strength > 0.0) && (source == 0.0)) ||
-        any((sigma > 0.0) && (source > 0.0) && (volume == 0.0)) ||
-        (model != 0x103u && any(sigma != 0.0)) || (model == 0x101u && any(source != 0.0)))
-        status |= 2;
-
-    MaterialOpticsProbe result = {model, sigma.x, sigma.y, sigma.z, source.x, source.y, source.z,
-        status, volume.x, volume.y, volume.z, 0};
-    g_material_optics_probe[thread.x] = result;
-}
-
 // Test-only reader of the actual structured palette layout.
 RWStructuredBuffer<uint4> g_palette_probe_out;
 
@@ -2960,34 +2915,4 @@ void probeTerrainPaletteABI(uint3 thread : SV_DispatchThreadID) {
     g_palette_probe_out[2u * thread.x + 1u] = uint4(
         visual.m_surface_texture_index, asuint(visual.m_height_scale_m),
         asuint(visual.m_roughness_reference), visual.m_reserved_surface);
-}
-
-// ------------------------------------------------------------------
-// isolated bit contract for the actual raster roundness call paths
-// ------------------------------------------------------------------
-
-struct ContourRoundnessProbeParameters {
-    uint count, reserved0, reserved1, reserved2;
-};
-ConstantBuffer<ContourRoundnessProbeParameters> g_contour_roundness_probe_params;
-StructuredBuffer<uint2> g_contour_roundness_pairs;
-RWStructuredBuffer<uint4> g_contour_roundness_probe;
-
-// Bind the ordinary 304-byte GridFrame with surface_mode mask2 (numeric value2)
-// set, the real 128-byte terrain palette, and the shared points/cases. Distinct
-// nonzero pair IDs may carry equal roundness values. No production draw binds
-// these probe resources or invokes this entry.
-[shader("compute")]
-[numthreads(64,1,1)]
-void qualifyRasterContourRoundness(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_contour_roundness_probe_params.count) { return; }
-
-    uint2 pair = g_contour_roundness_pairs[thread.x];
-    uint shared_materials[4] = {pair.x, pair.y, pair.x, pair.y};
-    float shared;
-    bool has_shared = sharedSolidRoundness(shared_materials, shared);
-
-    uint outer_materials[4] = {pair.x, pair.y, pair.y, 0u};
-    float outer = outerSegmentRoundness(outer_materials, g_contour_cases[7u].m_segments[0]);
-    g_contour_roundness_probe[thread.x] = uint4(asuint(outer), asuint(shared), has_shared ? 1u : 0u, 0u);
 }
