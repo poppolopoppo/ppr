@@ -496,8 +496,6 @@ export namespace pP {
 
         [[nodiscard]] const DisplayField *acceptedFineCH_() const noexcept;
         [[nodiscard]] const DisplayField *candidateFineCH_() const noexcept;
-        [[nodiscard]] rhi::IBuffer *acceptedHrcBins_() const noexcept;
-        [[nodiscard]] rhi::IBuffer *candidateHrcBins_() const noexcept;
         [[nodiscard]] rhi::IBuffer *publishedHrcBins_() const noexcept;
         [[nodiscard]] const DisplayField *publishedFineCH_() const noexcept;
 

@@ -8,13 +8,6 @@
 StructuredBuffer<PackedCH> g_fine_ch;
 #include "world_lighting_ch.slang"
 
-static const uint kHrcTrace = 0u;
-static const uint kHrcUp = 1u;
-static const uint kHrcTerminal = 2u;
-static const uint kHrcDown = 3u;
-static const uint kHrcDraw = 4u;
-static const uint kHrcWriteSource = 7u;
-
 struct HrcStage {
     uint edge;
     uint level;
