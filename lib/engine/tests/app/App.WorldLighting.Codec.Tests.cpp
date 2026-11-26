@@ -1494,6 +1494,196 @@ namespace pP::tests::detail::WorldLightingCodec {
         }
     };
 
+    PPR_UNIT_TEST (gpu_hrc_bridge_keeps_feedback_and_masks_dense_and_mixed_probes) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        auto &device = fixture.device();
+
+        shader::SharedModule module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "world_lighting_hrc.slang", "world_lighting_hrc",
+            module.writeRef()));
+        constexpr const char *entries[]{"hrcBridgeCH"};
+        const auto program = makeProgram(device, module, entries);
+        const auto pipeline = makeComputePipeline(device, program);
+
+        constexpr u32 edge = 4u;
+        constexpr u32 cells = edge * edge;
+        constexpr u32 probes = cells / 4u;
+        constexpr u32 sink = 1u << 26u;
+        const float pi = std::numbers::pi_v<float>;
+        const float sector_width = pi / 4.0f;
+        const float inv_y0 = 2.50662827463100050242f;
+        constexpr std::array<float, 8u> sector_cos{
+            0.9238795f, 0.9238795f, 0.3826834f, -0.3826834f, -0.9238795f, -0.9238795f, -0.3826834f, 0.3826834f};
+        constexpr std::array<float, 8u> sector_sin{
+            -0.3826834f, 0.3826834f, 0.9238795f, 0.9238795f, 0.3826834f, -0.3826834f, -0.9238795f, -0.9238795f};
+
+        const auto sector_value = [](const u32 sector) {
+            return HrcRgb{1.0f + 0.1f * float(sector), 0.5f + 0.05f * float(sector), 0.25f};
+        };
+
+        std::array<HrcRgb, 8u * cells> sectors{};
+        for (u32 s = 0u; s < 8u; ++s) {
+            for (u32 cell = 0u; cell < cells; ++cell) {
+                const HrcRgb value = sector_value(s);
+                for (u32 channel = 0u; channel < 3u; ++channel) {
+                    sectors[s * cells + cell][channel] = value[channel] * sector_width;
+                }
+            }
+        }
+        const auto octants = makeStorageBuffer(device, sizeof(sectors), sizeof(HrcRgb), sectors.data());
+
+        const float3 incident_rgb{0.75f, 0.5f, 0.25f};
+        const auto incident_word = packRGB9E5(incident_rgb);
+        PPR_TEST_ASSERT(incident_word.has_value());
+
+        std::array<u32, cells> baseline_exposed{};
+        std::array<u32, cells> baseline_incident{};
+        std::array<u32, cells> mixed_exposed{};
+        std::array<u32, cells> mixed_incident{};
+        for (u32 probe = 0u; probe < probes; ++probe) {
+            const u32 base_x = 2u * (probe % 2u);
+            const u32 base_y = 2u * (probe / 2u);
+            for (u32 tap = 0u; tap < 4u; ++tap) {
+                const u32 cell = base_x + tap % 2u + (base_y + tap / 2u) * edge;
+                const bool dense = probe == 0u or probe == 3u;
+                const bool closed = dense or (probe == 1u and (tap == 0u or tap == 2u));
+                if (closed) {
+                    mixed_exposed[cell] = sink;
+                    mixed_incident[cell] = *incident_word;
+                }
+            }
+        }
+
+        const auto baseline_exposed_buffer = makeStorageBuffer(
+            device, sizeof(baseline_exposed), sizeof(u32), baseline_exposed.data());
+        const auto baseline_incident_buffer = makeStorageBuffer(
+            device, sizeof(baseline_incident), sizeof(u32), baseline_incident.data());
+        const auto mixed_exposed_buffer = makeStorageBuffer(
+            device, sizeof(mixed_exposed), sizeof(u32), mixed_exposed.data());
+        const auto mixed_incident_buffer = makeStorageBuffer(
+            device, sizeof(mixed_incident), sizeof(u32), mixed_incident.data());
+
+        const HrcStageMirror stage{.m_edge = edge};
+        rhi::ShaderCursor constants{};
+        PPR_TEST_ASSERT(
+            not make_error_code(rhi::ShaderCursor{pipeline.m_root}["g_hrc_stage"].getDereferenced(constants)));
+        PPR_TEST_ASSERT(not make_error_code(constants.setData(&stage, sizeof(stage))));
+        bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
+
+        const rhi::TextureDesc dc_desc = lighting::displayCHTextureDesc(edge / 2u);
+        std::array<lighting::PackedDisplayCHAC, probes> display{};
+        std::array<PackedCH, probes> feedback{};
+        const auto display_buffer = makeStorageBuffer(device, sizeof(display), sizeof(display.front()));
+        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(PackedCH));
+        rhi::ComPtr<rhi::ITexture> display_dc{};
+        PPR_TEST_ASSERT(not make_error_code(device.createTexture(dc_desc, nullptr, display_dc.writeRef())));
+
+        const auto run = [&](rhi::IBuffer *const exposure, rhi::IBuffer *const incident,
+                             std::array<PackedCH, probes> &feedback_out) {
+            bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposure);
+            bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
+            PPR_TEST_ASSERT(not make_error_code(
+                rhi::ShaderCursor{pipeline.m_root}["g_hrc_display_dc_out"].setBinding(rhi::Binding(display_dc))));
+            bindBuffer(*pipeline.m_root, "g_hrc_display_ac_out", display_buffer);
+            bindBuffer(*pipeline.m_root, "g_hrc_feedback_ch_out", feedback_buffer);
+
+            auto encoder = makeEncoder(fixture);
+            encoder->setBufferState(octants, rhi::ResourceState::ShaderResource);
+            encoder->setBufferState(exposure, rhi::ResourceState::ShaderResource);
+            encoder->setBufferState(incident, rhi::ResourceState::ShaderResource);
+            encoder->setTextureState(display_dc, rhi::ResourceState::UnorderedAccess);
+            auto *const pass = encoder->beginComputePass();
+            PPR_TEST_ASSERT(pass != nullptr);
+            pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
+            pass->dispatchCompute(1u, 1u, 1u);
+            pass->end();
+            submit(fixture, *encoder);
+            PPR_TEST_ASSERT(
+                not make_error_code(device.readBuffer(feedback_buffer, 0u, sizeof(feedback), feedback_out.data())));
+        };
+
+        std::array<PackedCH, probes> baseline_feedback{};
+        run(baseline_exposed_buffer, baseline_incident_buffer, baseline_feedback);
+        std::array<PackedCH, probes> mixed_feedback{};
+        run(mixed_exposed_buffer, mixed_incident_buffer, mixed_feedback);
+        PPR_TEST_ASSERT(std::memcmp(mixed_feedback.data(), baseline_feedback.data(), sizeof(baseline_feedback)) == 0);
+
+        const auto project = [&](const u32 open_mask, const float3 incident) {
+            const u32 open_count = static_cast<u32>(std::popcount(open_mask));
+            std::array<float3, 8u> octant;
+            const float score = static_cast<float>(open_count) * sector_width / pi;
+            for (u32 s = 0u; s < 8u; ++s) {
+                const HrcRgb value = sector_value(s);
+                octant[s] = float3{value[0], value[1], value[2]} * score;
+            }
+
+            float3 mean{0.0f, 0.0f, 0.0f};
+            for (const float3 &value: octant)
+                mean += value;
+            mean *= 0.125f;
+
+            CH field{};
+            for (u32 coefficient = 0u; coefficient < 9u; ++coefficient) {
+                field.m_coefficients[coefficient] = float3{0.0f, 0.0f, 0.0f};
+            }
+            field.m_coefficients[0] = (mean + incident) * inv_y0;
+            for (u32 m = 1u; m <= 4u; ++m) {
+                float3 cosine{0.0f, 0.0f, 0.0f};
+                float3 sine{0.0f, 0.0f, 0.0f};
+                for (u32 s = 0u; s < 8u; ++s) {
+                    float c = 1.0f;
+                    float sn = 0.0f;
+                    for (u32 step = 0u; step < m; ++step) {
+                        const float next_c = c * sector_cos[s] - sn * sector_sin[s];
+                        sn = sn * sector_cos[s] + c * sector_sin[s];
+                        c = next_c;
+                    }
+                    cosine += octant[s] * c;
+                    sine += octant[s] * sn;
+                }
+
+                const float sector_scale = 2.0f *
+                                           std::sin(static_cast<float>(m) * pi / 8.0f) /
+                                           (static_cast<float>(m) * std::sqrt(pi));
+                field.m_coefficients[2u * m - 1u] = cosine * sector_scale;
+                field.m_coefficients[2u * m] = sine * sector_scale;
+            }
+            field.m_coefficients[7] = float3{0.0f, 0.0f, 0.0f};
+            field.m_coefficients[8] = float3{0.0f, 0.0f, 0.0f};
+            return field;
+        };
+
+        rhi::ComPtr<slang::IBlob> pixels{};
+        rhi::SubresourceLayout layout{};
+        PPR_TEST_ASSERT(not make_error_code(device.readTexture(display_dc, 0u, 0u, pixels.writeRef(), &layout)));
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(display_buffer, 0u, sizeof(display), display.data())));
+
+        for (u32 probe = 0u; probe < probes; ++probe) {
+            const u32 open_mask = probe == 0u or probe == 3u ? 0u : (probe == 1u ? 0xau : 0xfu);
+            const u32 sink_count = 4u - static_cast<u32>(std::popcount(open_mask));
+            const float3 incident = incident_rgb * (0.25f * static_cast<float>(sink_count));
+            const CH expected = project(open_mask, incident);
+            const auto *const bytes = static_cast<const std::byte *>(pixels->getBufferPointer());
+            const u64 offset = (probe / (edge / 2u)) * layout.rowPitch +
+                               (probe % (edge / 2u)) * sizeof(lighting::DisplayCHTexel);
+            lighting::DisplayCHTexel texel{};
+            std::memcpy(&texel, bytes + offset, sizeof(texel));
+            const CH decoded = lighting::unpackDisplayCH(texel, display[probe]);
+            for (u32 coefficient = 0u; coefficient < 9u; ++coefficient) {
+                const float3 actual = decoded.m_coefficients[coefficient];
+                const float3 want = expected.m_coefficients[coefficient];
+                for (u32 channel = 0u; channel < 3u; ++channel) {
+                    PPR_TEST_ASSERT(std::abs(actual[channel] - want[channel]) <= 0.02f);
+                }
+            }
+        }
+    };
+
     struct HrcScalarResult {
         HrcField m_draw{};
         std::array<HrcMediumWords, kHrcTestCells> m_medium{};
@@ -2304,6 +2494,7 @@ namespace pP::tests {
                 detail::WorldLightingCodec::gpu_decodes_every_record_identically_to_the_cpu_codec,
                 detail::WorldLightingCodec::gpu_interval_category_accepts_fp16_maximum_and_rejects_above,
                 detail::WorldLightingCodec::gpu_hrc_bridge_projects_a_one_sided_sector_at_the_correct_azimuth,
+                detail::WorldLightingCodec::gpu_hrc_bridge_keeps_feedback_and_masks_dense_and_mixed_probes,
                 detail::WorldLightingCodec::binary64_reference_calibration_and_committed_table,
                 detail::WorldLightingCodec::gpu_thermal_sampling_matches_binary64_for_every_half_kelvin,
             });
