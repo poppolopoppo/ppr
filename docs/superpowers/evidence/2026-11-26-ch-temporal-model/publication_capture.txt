@@ -1,0 +1,16 @@
+
+ ppr-2026-11-26-020831-ppr_frontier-lighting_lab-s42.png 34a15361888eb699419ef72b23d644d9a0a60f77baab33dea01d6363a0b9fc17
+world pitch px; h=4 px |D2|/2 Y, probe/mid, n 12.23303940058107 0.05192941993830084 0.013732575935362895 694
+r=38, n=720; A8, P95-P05; CV RMS smooth/+8/+geometry/+both: 0.134160 0.288393 0.098399 0.027107 0.029258 0.025334
+r=42, n=720; A8, P95-P05; CV RMS smooth/+8/+geometry/+both: 0.116956 0.261692 0.085304 0.021834 0.024646 0.020423
+RGB9E5 SDR re-encoding p95 |error|, perturbation harmonic amplitude 0.0003396 0.0000076
+FP16 SDR re-encoding p95 |error|, perturbation harmonic amplitude 0.0000815 0.0000064
+r=46, n=720; A8, P95-P05; CV RMS smooth/+8/+geometry/+both: 0.105667 0.245146 0.076929 0.019224 0.023768 0.018240
+
+ ppr-2026-11-25-200942-ppr_frontier-lighting_lab-s42.png 69a09c4233582f3adcd40460f918f6b47146bcb3063e7572377bd4c50955f3f3
+world pitch px; h=4 px |D2|/2 Y, probe/mid, n 20.41510717931269 0.014282068584311093 0.0025766149523626172 1137
+r=38, n=399; A8, P95-P05; CV RMS smooth/+8/+geometry/+both: 0.053575 0.111057 0.037709 0.013715 0.012970 0.012401
+r=42, n=314; A8, P95-P05; CV RMS smooth/+8/+geometry/+both: 0.046886 0.098118 0.033577 0.011886 0.012215 0.011822
+RGB9E5 SDR re-encoding p95 |error|, perturbation harmonic amplitude 0.0001236 0.0000058
+FP16 SDR re-encoding p95 |error|, perturbation harmonic amplitude 0.0000248 0.0000020
+r=46, n=263; A8, P95-P05; CV RMS smooth/+8/+geometry/+both: 0.046226 0.089003 0.030336 0.010189 0.012391 0.010812
