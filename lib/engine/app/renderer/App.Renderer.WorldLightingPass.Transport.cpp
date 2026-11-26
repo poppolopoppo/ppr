@@ -30,17 +30,16 @@ namespace pP {
             kHrcEntrySky = 3u,
             kHrcEntryDown = 4u,
             kHrcEntryDraw = 5u,
-            kHrcEntryAccumulate = 6u,
-            kHrcEntryFilter = 7u,
-            kHrcEntryBridge = 8u,
-            kHrcEntryExposureReset = 9u,
-            kHrcEntryExposureSeed = 10u,
-            kHrcEntryExposureFlood = 11u,
+            kHrcEntryFilter = 6u,
+            kHrcEntryBridge = 7u,
+            kHrcEntryExposureReset = 8u,
+            kHrcEntryExposureSeed = 9u,
+            kHrcEntryExposureFlood = 10u,
         };
 
         inline constexpr std::array<const char *, WorldLightingPass::kHrcEntryCount> kHrcEntryNames{
-            "hrcSource", "hrcTrace", "hrcUpsweep", "hrcSky", "hrcDown", "hrcDrawCells", "hrcAccumulate",
-            "hrcFilterCells", "hrcBridgeCH", "hrcResetExposure", "hrcSeedExposure", "hrcFloodExposure"};
+            "hrcSource", "hrcTrace", "hrcUpsweep", "hrcSky", "hrcDown", "hrcDrawCells", "hrcFilterCells", "hrcBridgeCH",
+            "hrcResetExposure", "hrcSeedExposure", "hrcFloodExposure"};
 
         enum class EHrcStage : u32 {
             trace,
@@ -49,7 +48,6 @@ namespace pP {
             down,
             draw,
             filter,
-            batch_reduce,
             source
         };
 
@@ -246,29 +244,19 @@ namespace pP {
         }
 
         // The reference batches all four rotations (and both parities) in one
-        // grid. The production shape therefore holds four interval pyramids,
-        // four radiance planes per ping-pong buffer, and one four-quadrant draw
-        // accumulator plus its resolved copy.
+        // grid. The production shape therefore holds four interval pyramids and
+        // four radiance planes per ping-pong buffer.
         constexpr u64 kHrcQuadrants = 4u;
-        constexpr u64 kHrcAccumulatorPlanes = kHrcQuadrants + 1u;
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, storage(
                                resources.m_hrc_intervals, kHrcQuadrants * u64(kHrcOffsets.back()) * kHrcIntervalStride,
                                kHrcIntervalStride, "HRC interval pyramid"));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, storage(
-                               resources.m_hrc_draw, kHrcAccumulatorPlanes * u64(kCellCount) * kHrcScalarStride,
-                               kHrcScalarStride, "HRC native accumulator"));
         for (u32 field = 0u; field < 2u; ++field) {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldLighting,
                 storage(
                     resources.m_hrc_radiance[field], kHrcQuadrants * u64(kCellCount) * kHrcRadianceStride,
                     kHrcRadianceStride, "HRC down-sweep radiance"));
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, storage(
-                                   resources.m_hrc_outputs[field], u64(kCellCount) * kHrcScalarStride, kHrcScalarStride,
-                                   "HRC native scalar test readback"));
         }
 
         if (not resources.m_fine_ch[1u].m_ac or not resources.m_hrc_feedback_ch[1u]) {
@@ -482,8 +470,6 @@ namespace pP {
             }
         }
 
-        auto *const candidate = resources.m_hrc_outputs[resources.m_hrc_read ^ 1u].get();
-        encoder.setBufferState(candidate, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(resources.m_source, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(resources.m_hrc_medium, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(attempt.m_status, rhi::ResourceState::UnorderedAccess);
@@ -504,7 +490,6 @@ namespace pP {
         constexpr u32 sky = stage_bit(kHrcEntrySky);
         constexpr u32 down = stage_bit(kHrcEntryDown);
         constexpr u32 draw = stage_bit(kHrcEntryDraw);
-        constexpr u32 accumulate = stage_bit(kHrcEntryAccumulate);
         constexpr u32 filter = stage_bit(kHrcEntryFilter);
         constexpr u32 gather = trace_stage | draw;
         constexpr u32 optics = source | gather;
@@ -517,8 +502,6 @@ namespace pP {
         const std::array bindings{
             StageBinding{"g_fine_ch", prior_ch, optics},
             StageBinding{"g_hrc_intervals", resources.m_hrc_intervals, trace_stage | up | sky | down},
-            StageBinding{"g_hrc_accumulator", resources.m_hrc_draw, draw | accumulate},
-            StageBinding{"g_hrc_result", candidate, accumulate},
             StageBinding{"g_hrc_bridge_octants", resources.m_hrc_octants, filter},
             StageBinding{"g_hrc_probe_sectors_out", resources.m_hrc_probe_sectors, filter},
             StageBinding{"g_hrc_source", resources.m_source, source},
@@ -526,7 +509,7 @@ namespace pP {
             StageBinding{"g_hrc_medium", resources.m_hrc_medium, gather},
             StageBinding{"g_cell_role", resources.m_cell_role, source},
             StageBinding{"g_hrc_cones", resources.m_hrc_cones, sky | down | draw},
-            StageBinding{"g_numeric_status", attempt.m_status, source | sky | down | draw | accumulate | filter},
+            StageBinding{"g_numeric_status", attempt.m_status, source | sky | down | draw | filter},
             StageBinding{"g_resolved_cells", resources.m_resolved, optics},
             StageBinding{"g_visuals", attempt.m_inputs.m_visible_materials, source},
             StageBinding{"g_source_materials", attempt.m_inputs.m_source_materials, optics},
@@ -557,7 +540,6 @@ namespace pP {
                 case EHrcStage::sky: label = "WorldLighting.Hrc.Sky"; break;
                 case EHrcStage::down: label = "WorldLighting.Hrc.Down"; break;
                 case EHrcStage::draw: label = "WorldLighting.Hrc.Draw"; break;
-                case EHrcStage::batch_reduce: label = "WorldLighting.Hrc.Accumulate"; break;
                 case EHrcStage::filter: label = "WorldLighting.Hrc.Filter"; break;
             }
             encoder.pushDebugGroup(label, {});
@@ -597,7 +579,7 @@ namespace pP {
             if (order_all_writes) {
                 // Required only where the next dispatch reads a location this one
                 // wrote through a buffer that keeps one state across the step
-                // (the interval pyramid and the native accumulator). The
+                // (the interval pyramid and the raw draw sectors). The
                 // down-sweep only hands radiance to the next level through the
                 // ping-pong transition, which already orders it.
                 encoder.globalBarrier();
@@ -632,8 +614,8 @@ namespace pP {
         encoder.setBufferState(resources.m_hrc_medium, rhi::ResourceState::ShaderResource);
 
         // Reference dispatch strategy: one dispatch covers all four rotations
-        // (both parities are rows of the same grid) for a level. The source and
-        // scalar diagnostic accumulation are single-plane.
+        // (both parities are rows of the same grid) for a level. The source
+        // stage is single-plane.
         stage.m_batch_interval_stride = kHrcOffsets.back();
         stage.m_status = kNumericStageTerminal;
         for (u32 level = 0u; level <= kHrcTop; ++level) {
@@ -673,10 +655,6 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, dispatch(kHrcEntryDraw, stage, kCellCount, directional_planes, true, kHrcTimingDraw));
 
-        stage.m_stage = EHrcStage::batch_reduce;
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, dispatch(kHrcEntryAccumulate, stage, kCellCount, 1u, true, kHrcTimingAccumulate));
-
         stage.m_stage = EHrcStage::filter;
         // Reduce raw and filtered native taps together. Only the display sum
         // masks sinks; feedback never consumes the filtered values.
@@ -693,8 +671,6 @@ namespace pP {
             WorldLighting, context.m_device.createRootShaderObject(bridge.m_program, bridge_root.writeRef()));
         auto *const bridge_field = candidateFineCH_();
         auto *const feedback_field = resources.m_hrc_feedback_ch[resources.m_fine_read ^ 1u].get();
-        encoder.setBufferState(candidate, rhi::ResourceState::ShaderResource);
-        encoder.setBufferState(resources.m_hrc_draw, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_probe_sectors, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_display_incident, rhi::ResourceState::ShaderResource);
         encoder.setTextureState(bridge_field->m_dc, rhi::ResourceState::UnorderedAccess);

@@ -112,8 +112,6 @@ namespace pP::tests {
 
     const UnitTest &world_lighting_scalarTests() noexcept;
 
-    const UnitTest &world_lighting_scalar_diagnosticTests() noexcept;
-
     const UnitTest &world_lighting_scalar_extraTests() noexcept;
 
     const UnitTest &world_lighting_materialTests() noexcept;
@@ -186,7 +184,6 @@ namespace pP::tests {
             world_lighting_hrc_tagged_gateTests(),
             world_lighting_projectionTests(),
             world_lighting_scalarTests(),
-            world_lighting_scalar_diagnosticTests(),
             world_lighting_scalar_extraTests(),
             world_lighting_materialTests(),
             world_lighting_material_cohortTests(),

@@ -605,7 +605,6 @@ namespace pP {
             m_resources->m_hrc_quadrant = (m_resources->m_hrc_quadrant + 1u) & 3u;
         }
 
-        m_resources->m_hrc_read ^= 1u;
         m_resources->m_hrc_accepted_world = attempt.m_world_generation;
         m_resources->m_fine_read ^= 1u;
         m_resources->m_hrc_exposure_valid = true;
@@ -719,11 +718,10 @@ namespace pP {
         timing.m_stages[3] = timing.m_pairs[kHrcTimingSky];
         timing.m_stages[4] = sum_pairs(kHrcTimingDownFirst, kHrcTop);
         timing.m_stages[5] = timing.m_pairs[kHrcTimingDraw];
-        timing.m_stages[6] = timing.m_pairs[kHrcTimingAccumulate];
-        timing.m_stages[7] = timing.m_pairs[kHrcTimingFilter];
+        timing.m_stages[6] = timing.m_pairs[kHrcTimingFilter];
         // The diagnostic octant publication is charged to the bridge group so
         // the grouped sum still equals the pass total.
-        timing.m_stages[8] = timing.m_pairs[kHrcTimingBridge];
+        timing.m_stages[7] = timing.m_pairs[kHrcTimingBridge];
         m_last_hrc_timing = timing;
     }
 
@@ -1174,18 +1172,6 @@ namespace pP {
 
     std::optional<WorldLightingPass::HrcGpuTiming> WorldLightingPass::lastHrcGpuTiming() const noexcept {
         return m_last_hrc_timing;
-    }
-
-
-    WorldLightingPass::ScalarSample WorldLightingPass::scalarForTest() const noexcept {
-        if (not m_resources or m_resources->m_accepted_attempts == 0u) {
-            return {};
-        }
-
-        const auto &resources = *m_resources;
-        return {
-            resources.m_hrc_outputs[resources.m_hrc_read].get(), resources.m_hrc_accepted_world,
-            resources.m_accepted_attempts};
     }
 
     const WorldLightingPass::DisplayField *WorldLightingPass::publishedFineCH_() const noexcept {

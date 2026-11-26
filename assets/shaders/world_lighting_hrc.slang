@@ -40,8 +40,8 @@ ConstantBuffer<HrcStage> g_hrc_stage;
 RWStructuredBuffer<TaggedWords> g_hrc_intervals;
 StructuredBuffer<uint2> g_hrc_r_in;
 RWStructuredBuffer<uint2> g_hrc_r_out;
-// Three scalar members give the accumulator and published RGB field a
-// 12-byte stride without relying on float3 alignment rules across backends.
+// Three scalar members give the published RGB field a 12-byte stride without
+// relying on float3 alignment rules across backends.
 struct HrcScalarRGB {
     float r;
     float g;
@@ -51,8 +51,6 @@ struct HrcProbeSector {
     HrcScalarRGB raw;
     HrcScalarRGB display;
 };
-RWStructuredBuffer<HrcScalarRGB> g_hrc_accumulator;
-RWStructuredBuffer<HrcScalarRGB> g_hrc_result;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_octants;
 // Read-side view of the eight native sectors for the filter/reduction pass.
 StructuredBuffer<HrcScalarRGB> g_hrc_bridge_octants;
@@ -724,11 +722,6 @@ HrcDrawSides hrcDrawSides(int2 cell, uint index, uint quadrant, bool write_displ
     return sides;
 }
 
-float3 hrcLoadDraw(uint index) {
-    const HrcScalarRGB rgb = g_hrc_accumulator[index];
-    return float3(rgb.r, rgb.g, rgb.b);
-}
-
 HrcScalarRGB hrcFieldValue(float3 l, uint index) {
     if (!all(isfinite(l)) || any(l < 0.0)) {
         numericRecordFailure(g_hrc_stage.statusRecord, kNumericInvalidState, index);
@@ -992,32 +985,9 @@ void hrcDrawCells(uint3 tid : SV_DispatchThreadID) {
     const int2 p = hrcWorld(cell, quadrant);
     const uint output = uint(p.x) + uint(p.y) * edge;
     const HrcDrawSides sides = hrcDrawSides(cell, output, quadrant, tid.z == 0u);
-    const float3 contribution = sides.m_side[0] + sides.m_side[1];
-    if (g_hrc_stage.batchIntervalStride != 0u) {
-        g_hrc_accumulator[(quadrant + 1u) * edge * edge + output] = hrcFieldValue(contribution, output);
-        const uint octant = (quadrant * 2u) * edge * edge + output;
-        g_hrc_octants[octant] = hrcFieldValue(sides.m_side[0], output);
-        g_hrc_octants[octant + edge * edge] = hrcFieldValue(sides.m_side[1], output);
-    } else {
-        const float3 prior = quadrant == 0u ? float3(0.0) : hrcLoadDraw(output);
-        g_hrc_accumulator[output] = hrcFieldValue(prior + contribution, output);
-    }
-}
-
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void hrcAccumulate(uint3 tid : SV_DispatchThreadID) {
-    const uint index = tid.x;
-    const uint edge = g_hrc_stage.edge;
-    if (index >= edge * edge) return;
-
-    float3 sum = float3(0.0);
-    for (uint quadrant = 0u; quadrant < 4u; ++quadrant) {
-        sum += hrcLoadDraw((quadrant + 1u) * edge * edge + index);
-    }
-    // The native scalar test seam reads the unfiltered quadrant sum. No
-    // display or feedback stage consumes this result.
-    g_hrc_result[index] = hrcFieldValue(sum, index);
+    const uint octant = (quadrant * 2u) * edge * edge + output;
+    g_hrc_octants[octant] = hrcFieldValue(sides.m_side[0], output);
+    g_hrc_octants[octant + edge * edge] = hrcFieldValue(sides.m_side[1], output);
 }
 
 [shader("compute")]

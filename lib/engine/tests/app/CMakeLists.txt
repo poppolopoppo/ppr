@@ -697,8 +697,9 @@ set_tests_properties(engine.tests.app.world_lighting_projection_gpu_validation P
 
 # HRC scalar transport: full-size publication, bridge and timing probe. The
 # leaves drive the real scalar dispatches and read back the published field, so
-# both entries claim the gpu lock. The validation twin re-runs under the debug
-# layers.
+# HRC scalar transport: timestamp consistency over the real scalar dispatches.
+# The leaves drive the device, so both entries claim the gpu lock. The validation
+# twin re-runs under the debug layers.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_scalar
     FILTER "app/world_lighting_scalar/"
@@ -706,18 +707,6 @@ ppr_add_test_entry(TARGET engine.tests.app
     RESOURCE_LOCK gpu
     TIMEOUT 420
     LABELS unit engine app gpu_device
-)
-
-# The 250-frame warmup+sample histogram is measurement evidence, not a gate:
-# it asserts only elapsed > 0 and grouped-vs-total consistency. The consistency
-# check keeps a cheap routine leaf (scalar_pilot_timing_consistency); the
-# histogram stays available on demand here.
-ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_scalar_diagnostic
-    FILTER "app/world_lighting_scalar_diagnostic/scalar_pilot_full_size_timing_probe"
-    RESOURCE_LOCK gpu
-    TIMEOUT 300
-    LABELS unit engine app gpu_device diagnostic
 )
 
 # Formerly unregistered scalar leaves: current-path source, terminal and

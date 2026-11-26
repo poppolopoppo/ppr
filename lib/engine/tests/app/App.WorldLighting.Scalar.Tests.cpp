@@ -666,235 +666,13 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
-    PPR_UNIT_TEST (scalar_pilot_full_size_accepts_and_publishes) {
-        Fixture fixture;
-        PPR_DEFER {
-            fixture.shutdown();
-        };
-        fixture.initialize(_);
-
-        const auto visuals = makePalette();
-        const auto sources = makeSourcePalette();
-        ThermalTable thermal;
-        thermal.load(fixture);
-
-        CategoricalMap map;
-        map.occupy(512u, 512u, kEmissive);
-        map.occupy(256u, 512u, kDiffuse);
-        CascadeInputs inputs{visuals, map, sources, thermal};
-        inputs.upload(fixture);
-
-        WorldLightingPass pass;
-        PPR_DEFER {
-            PPR_TEST_ASSERT(not pass.shutdown());
-        };
-        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
-
-        const auto readScalar = [&](rhi::IBuffer *const field, const u32 x, const u32 y) {
-            const auto words = readWords(fixture, field, static_cast<u64>(cellIndex(x, y)) * 12u, 12u);
-            return std::array{
-                std::bit_cast<float>(words[0]), std::bit_cast<float>(words[1]), std::bit_cast<float>(words[2])};
-        };
-        const auto submitScalar = [&](const u64 accepted, const i32 hour, const FenceCompletionValue fence) {
-            pass.setAcceptedFrameForTest(accepted);
-            WorldLightingFrame frame{};
-            frame.m_sky_hour = hour;
-
-            auto encoder = makeEncoder(fixture);
-            PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
-            PPR_TEST_ASSERT(not pass.prepare(context, inputs.inputs(), frame));
-            PPR_TEST_ASSERT(not pass.finalize(context));
-            submit(fixture, *encoder);
-            pass.notifySubmitted(fence);
-            PPR_TEST_ASSERT(not pass.collectCompleted(fence));
-            return pass.scalarForTest();
-        };
-
-        const auto a = submitScalar(0u, -1, 1u);
-        PPR_TEST_ASSERT(a.m_field != nullptr);
-        PPR_TEST_ASSERT(a.m_accepted_attempt == 1u);
-        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
-        const auto bridge_record = readDisplayDc(fixture, pass).texel(256u, 256u);
-        PPR_TEST_ASSERT(bridge_record.m_channels[3] != 0u);
-        PPR_TEST_ASSERT(pass.sourceCellsForTest() != nullptr);
-
-        const auto sample_a = readScalar(a.m_field, 512u, 512u);
-        for (const float channel: sample_a) {
-            PPR_TEST_ASSERT(std::isfinite(channel) and channel >= 0.0f);
-        }
-        PPR_TEST_ASSERT(sample_a[0] + sample_a[1] + sample_a[2] > 0.0f);
-        const auto field_a = readWords(fixture, a.m_field, 0u, WorldLightingPass::kCellCount * 12u);
-        float minimum_luminance = std::numeric_limits<float>::max();
-        float maximum_luminance = 0.0f;
-        for (u32 y = 0u; y < WorldLightingPass::kWorldEdge; y += 64u) {
-            for (u32 x = 0u; x < WorldLightingPass::kWorldEdge; x += 64u) {
-                const u64 word = (u64(y) * WorldLightingPass::kWorldEdge + x) * 3u;
-                const float luminance = std::bit_cast<float>(field_a[word]) +
-                                        std::bit_cast<float>(field_a[word + 1u]) +
-                                        std::bit_cast<float>(field_a[word + 2u]);
-                minimum_luminance = (std::min) (minimum_luminance, luminance);
-                maximum_luminance = (std::max) (maximum_luminance, luminance);
-            }
-        }
-        std::println("HRC_SCALAR_REAL_FIELD min_luminance={} max_luminance={}", minimum_luminance, maximum_luminance);
-        PPR_TEST_ASSERT(maximum_luminance > minimum_luminance + 1.0e-4f);
-        // A corner exits the media field immediately, so the sky-hour change is
-        // visible there even though the media-heavy centre is source-dominated.
-        const auto corner_a = readScalar(a.m_field, 0u, 0u);
-
-        // A prepared but unsubmitted B must not advance the accepted result.
-        pass.setAcceptedFrameForTest(1u);
-        WorldLightingFrame discarded{};
-        discarded.m_sky_hour = 0;
-        auto discard_encoder = makeEncoder(fixture);
-        PreRenderContext discard_context{fixture.device(), *discard_encoder, kFenceValueNone, {}};
-        PPR_TEST_ASSERT(not pass.prepare(discard_context, inputs.inputs(), discarded));
-        pass.discardUnsubmitted();
-        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
-        const auto held_a = pass.scalarForTest();
-        PPR_TEST_ASSERT(held_a.m_field == a.m_field and held_a.m_accepted_attempt == 1u);
-
-        // A distinguishable B is published once as a coherent result.
-        const auto b = submitScalar(1u, 0, 2u);
-        PPR_TEST_ASSERT(b.m_field != nullptr and b.m_field != a.m_field);
-        PPR_TEST_ASSERT(b.m_accepted_attempt == 2u);
-        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 2u);
-        const auto sample_b = readScalar(b.m_field, 512u, 512u);
-        for (const float channel: sample_b) {
-            PPR_TEST_ASSERT(std::isfinite(channel) and channel >= 0.0f);
-        }
-        const auto corner_b = readScalar(b.m_field, 0u, 0u);
-        PPR_TEST_ASSERT(
-            std::abs((corner_a[0] + corner_a[1] + corner_a[2]) - (corner_b[0] + corner_b[1] + corner_b[2])) > 1.0e-4f);
-
-        // A hold serves the last accepted result and runs no new solve.
-        PPR_TEST_ASSERT(pass.holdAcceptedAttempt());
-        const auto held_b = pass.scalarForTest();
-        PPR_TEST_ASSERT(held_b.m_field == b.m_field and held_b.m_accepted_attempt == 2u);
-        pass.clearHeldAttempt();
-
-        _.log(
-            std::format(
-                "HRC_SCALAR_FULL_SIZE accepted=2 field_published=true ch_absent=true sample_a=({},{},{}) "
-                "sample_b=({},{},{}) corner_a=({},{},{}) corner_b=({},{},{})",
-                sample_a[0], sample_a[1], sample_a[2], sample_b[0], sample_b[1], sample_b[2], corner_a[0], corner_a[1],
-                corner_a[2], corner_b[0], corner_b[1], corner_b[2]));
-    };
-
-    // Captures the published representation at one probe so the offline
-    // representation experiment runs on engine data rather than synthetic
-    // fields: four RGB9E5 sector bins and the CH record for the same probe.
-    PPR_UNIT_TEST (scalar_pilot_full_size_timing_probe) {
-        Fixture fixture;
-        PPR_DEFER {
-            fixture.shutdown();
-        };
-        fixture.initialize(_);
-
-        const auto visuals = makePalette();
-        const auto sources = makeSourcePalette();
-        ThermalTable thermal;
-        thermal.load(fixture);
-
-        CategoricalMap map;
-        map.occupy(512u, 512u, kEmissive);
-        map.occupy(256u, 512u, kDiffuse);
-        CascadeInputs inputs{visuals, map, sources, thermal};
-        inputs.upload(fixture);
-
-        WorldLightingPass pass;
-        PPR_DEFER {
-            PPR_TEST_ASSERT(not pass.shutdown());
-        };
-        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
-
-        constexpr u32 kWarmup = 10u;
-        constexpr u32 kSamples = 240u;
-        std::vector<double> total_samples;
-        std::vector<double> prepare_samples;
-        std::vector<double> submit_samples;
-        std::vector<double> collect_samples;
-        total_samples.reserve(kSamples);
-        prepare_samples.reserve(kSamples);
-        submit_samples.reserve(kSamples);
-        collect_samples.reserve(kSamples);
-        for (u32 frame = 0u; frame < kWarmup + kSamples; ++frame) {
-            pass.setAcceptedFrameForTest(frame);
-            WorldLightingFrame lighting{};
-            lighting.m_sky_hour = -1;
-
-            auto encoder = makeEncoder(fixture);
-            PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
-            const auto start = std::chrono::steady_clock::now();
-            PPR_TEST_ASSERT(not pass.prepare(context, inputs.inputs(), lighting));
-            const auto prepared = std::chrono::steady_clock::now();
-            PPR_TEST_ASSERT(not pass.finalize(context));
-            const auto finalized = std::chrono::steady_clock::now();
-            submit(fixture, *encoder);
-            const auto submitted = std::chrono::steady_clock::now();
-            pass.notifySubmitted(frame + 1u);
-            PPR_TEST_ASSERT(not pass.collectCompleted(frame + 1u));
-            const auto collected = std::chrono::steady_clock::now();
-            if (frame >= kWarmup) {
-                total_samples.push_back(std::chrono::duration<double, std::milli>(collected - start).count());
-                prepare_samples.push_back(std::chrono::duration<double, std::milli>(prepared - start).count());
-                submit_samples.push_back(std::chrono::duration<double, std::milli>(submitted - finalized).count());
-                collect_samples.push_back(std::chrono::duration<double, std::milli>(collected - submitted).count());
-            }
-        }
-
-        const auto summary = [](std::vector<double> &samples) {
-            std::ranges::sort(samples);
-            const auto percentile = [&](const double fraction) {
-                const auto index = (std::min) (static_cast<std::size_t>(
-                                                   std::ceil(fraction * static_cast<double>(samples.size()))) -
-                                                   1u,
-                    samples.size() - 1u);
-                return samples[index];
-            };
-            const double mean = std::ranges::fold_left(samples, 0.0, std::plus{}) / static_cast<double>(samples.size());
-            return std::array{mean, percentile(0.5), percentile(0.95), samples.front(), samples.back()};
-        };
-        const auto total = summary(total_samples);
-        const auto prepare = summary(prepare_samples);
-        const auto submitted = summary(submit_samples);
-        const auto collected = summary(collect_samples);
-        const auto sample = pass.scalarForTest();
-        PPR_TEST_ASSERT(sample.m_field != nullptr and sample.m_accepted_attempt == kWarmup + kSamples);
-        std::println(
-            "HRC_SCALAR_TIMING samples={} warmup={} accepted={} total_mean={:.3f} total_median={:.3f} "
-            "total_p95={:.3f} prepare_median={:.3f} prepare_p95={:.3f} submit_median={:.3f} "
-            "submit_p95={:.3f} collect_median={:.3f} collect_p95={:.3f}",
-            kSamples, kWarmup, sample.m_accepted_attempt, total[0], total[1], total[2], prepare[1], prepare[2],
-            submitted[1], submitted[2], collected[1], collected[2]);
-
-        const auto timing = pass.lastHrcGpuTiming();
-        if (timing) {
-            const auto &stage = timing->m_stages;
-            std::println(
-                "HRC_SCALAR_STAGES total={:.3f} source={:.3f} trace={:.3f} upsweep={:.3f} sky={:.3f} "
-                "down={:.3f} draw={:.3f} accumulate={:.3f} filter={:.3f} bridge={:.3f}",
-                timing->m_milliseconds, stage[0], stage[1], stage[2], stage[3], stage[4], stage[5], stage[6], stage[7],
-                stage[8]);
-            PPR_TEST_ASSERT(timing->m_milliseconds > 0.0f);
-            const float grouped = std::ranges::fold_left(stage, 0.0f, std::plus{});
-            PPR_TEST_ASSERT(std::abs(grouped - timing->m_milliseconds) <= 1.0e-3f * timing->m_milliseconds + 1.0e-3f);
-
-            std::string pairs{"HRC_SCALAR_PAIRS"};
-            for (const float value: timing->m_pairs) {
-                pairs += std::format(" {:.3f}", value);
-            }
-            std::println("{}", pairs);
-        }
-    };
-
     // ------------------------------------------------------------------
     // HRC timestamp instrumentation gate
     // ------------------------------------------------------------------
 
     // One accepted attempt must publish a positive pass total whose stage
-    // groups sum to it. The 250-frame histogram is measurement evidence and
-    // lives in `scalar_pilot_full_size_timing_probe` (opt-in diagnostic entry).
+    // groups sum to it. The 250-frame histogram was measurement evidence and
+    // has been retired with the scalar accumulator.
     PPR_UNIT_TEST (scalar_pilot_timing_consistency) {
         Fixture fixture;
         PPR_DEFER {
@@ -931,8 +709,7 @@ namespace pP::tests::detail::WorldLightingCascade {
         pass.notifySubmitted(1u);
         PPR_TEST_ASSERT(not pass.collectCompleted(1u));
 
-        const auto sample = pass.scalarForTest();
-        PPR_TEST_ASSERT(sample.m_field != nullptr and sample.m_accepted_attempt == 1u);
+        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
 
         const auto timing = pass.lastHrcGpuTiming();
         PPR_TEST_ASSERT(timing.has_value() and "HRC timestamp queries must resolve for the scalar timing gate");
@@ -1280,55 +1057,18 @@ namespace pP::tests::detail::WorldLightingCascade {
         const float3 lamp_source = source_of(820u, 300u);
         const float3 air_source = source_of(824u, 290u);
 
-        // This all-open probe's DC is four native angular integrals divided
-        // by 8*pi. Summing sectors commutes with the cross, so the unfiltered
-        // scalar test readback gives an independent display prediction. The
-        // 4x4 patch includes every axial tap, all in bounds.
-        std::array<std::vector<u32>, 4u> rows{};
-        for (u32 y = 0u; y < rows.size(); ++y) {
-            constexpr u64 stride = 3u * sizeof(u32);
-            const u64 offset = cellIndex(kNearBaseX - 1u, kNearBaseY - 1u + y) * stride;
-            rows[y] = readWords(fixture, pass.scalarForTest().m_field, offset, 4u * stride);
-        }
-
-        const auto native = [&](const u32 x, const u32 y) {
-            const auto &row = rows[y];
-            return rgb(
-                std::bit_cast<float>(row[3u * x]), std::bit_cast<float>(row[3u * x + 1u]),
-                std::bit_cast<float>(row[3u * x + 2u]));
-        };
-
-        float3 raw_sum{zero_v};
-        float3 filtered_sum{zero_v};
-        for (u32 y = 1u; y <= 2u; ++y) {
-            for (u32 x = 1u; x <= 2u; ++x) {
-                const auto center = native(x, y);
-                const auto neighbours = native(x - 1u, y) + native(x + 1u, y) + native(x, y - 1u) + native(x, y + 1u);
-                raw_sum += center;
-                filtered_sum += 0.5f * (center + 0.25f * neighbours);
-            }
-        }
-
-        constexpr float native_to_probe = 1.0f / (8.0f * std::numbers::pi_v<float>);
-        const float3 raw_near_wall = raw_sum * native_to_probe;
-        const float3 filtered_near_wall = filtered_sum * native_to_probe;
-
         const auto triple = [](const float3 rgb) { return std::format("({:.6f},{:.6f},{:.6f})", rgb.x, rgb.y, rgb.z); };
         std::println(
-            "LAB_CORNELL centre={} near_wall={} raw_near_wall={} filtered_near_wall={} red_wall={} ceiling={} "
-            "lamp_source={} air_source={} block_core={} block_air={} outer_wall={} exterior={}",
-            triple(centre), triple(near_wall), triple(raw_near_wall), triple(filtered_near_wall), triple(red_wall),
-            triple(ceiling), triple(lamp_source), triple(air_source), triple(block_core), triple(block_air),
-            triple(outer_wall), triple(exterior));
+            "LAB_CORNELL centre={} near_wall={} red_wall={} ceiling={} lamp_source={} air_source={} block_core={} "
+            "block_air={} outer_wall={} exterior={}",
+            triple(centre), triple(near_wall), triple(red_wall), triple(ceiling), triple(lamp_source),
+            triple(air_source), triple(block_core), triple(block_air), triple(outer_wall), triple(exterior));
 
         const auto peak = [](const float3 value) { return std::max({value.x, value.y, value.z}); };
         const auto difference = [&](const float3 lhs, const float3 rhs) { return peak(abs(lhs - rhs)); };
         PPR_TEST_ASSERT(difference(lamp_source, rgb(8.0f, 5.6f, 2.8f)) < 0.02f);
         PPR_TEST_ASSERT(peak(air_source) == 0.0f);
         PPR_TEST_ASSERT(difference(centre, rgb(2.668f, 1.864f, 0.935f)) < 0.03f);
-        PPR_TEST_ASSERT(difference(raw_near_wall, rgb(2.144f, 1.496f, 0.754f)) < 0.03f);
-        // The display codec rounds the predicted C0 to RGB9E5.
-        PPR_TEST_ASSERT(difference(near_wall, filtered_near_wall) < 0.004f);
 
         PPR_TEST_ASSERT(peak(near_wall / 4.0f - red_wall) < 0.0f);
         PPR_TEST_ASSERT(peak(red_wall - near_wall * 4.0f) <= 0.0f);
@@ -1436,19 +1176,7 @@ namespace pP::tests {
     const UnitTest &world_lighting_scalarTests() noexcept {
         static const UnitTest group = UnitTest::Named("world_lighting_scalar") / [](UnitTest::IRun &run) {
             run.recurse({
-                detail::WorldLightingCascade::scalar_pilot_full_size_accepts_and_publishes,
                 detail::WorldLightingCascade::scalar_pilot_timing_consistency,
-            });
-        };
-        return group;
-    }
-
-    // The 250-frame histogram is measurement evidence, not a gate. It owns a
-    // dedicated group so the routine scalar entry cannot select it by prefix.
-    const UnitTest &world_lighting_scalar_diagnosticTests() noexcept {
-        static const UnitTest group = UnitTest::Named("world_lighting_scalar_diagnostic") / [](UnitTest::IRun &run) {
-            run.recurse({
-                detail::WorldLightingCascade::scalar_pilot_full_size_timing_probe,
             });
         };
         return group;

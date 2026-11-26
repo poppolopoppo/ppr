@@ -6929,8 +6929,8 @@ namespace demo {
                 u32 listed = pass_count;
                 if (result.m_hrc_gpu_timing) {
                     static constexpr std::array<const char *, WorldLightingPass::kHrcStageGroupCount> kStageLabels{
-                        "HRC.Source", "HRC.Trace", "HRC.Upsweep", "HRC.Sky", "HRC.Down", "HRC.Draw", "HRC.Accumulate",
-                        "HRC.Filter", "HRC.Bridge"};
+                        "HRC.Source", "HRC.Trace", "HRC.Upsweep", "HRC.Sky", "HRC.Down", "HRC.Draw", "HRC.Filter",
+                        "HRC.Bridge"};
                     for (u32 stage = 0u; stage < result.m_hrc_gpu_timing->m_stages.size() and listed < passes.size();
                         ++stage) {
                         passes[listed].m_label = kStageLabels[stage];

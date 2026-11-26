@@ -1647,8 +1647,8 @@ namespace pP::tests::detail::WorldLightingCodec {
             module.writeRef()));
         // The production shader exposes one entry point per stage. The reduced
         // harness mirrors that mapping instead of the retired single entry.
-        constexpr std::array<const char *, 7u> entry_names{
-            "hrcSource", "hrcTrace", "hrcUpsweep", "hrcSky", "hrcDown", "hrcDrawCells", "hrcAccumulate"};
+        constexpr std::array<const char *, 6u> entry_names{
+            "hrcSource", "hrcTrace", "hrcUpsweep", "hrcSky", "hrcDown", "hrcDrawCells"};
         const auto entry_for = [&](const u32 operation) -> u32 {
             switch (operation) {
                 case 0u: return 1u; // kHrcTrace
@@ -1656,7 +1656,6 @@ namespace pP::tests::detail::WorldLightingCodec {
                 case 2u: return 3u; // kHrcTerminal
                 case 3u: return 4u; // kHrcDown
                 case 4u: return 5u; // kHrcDraw
-                case 6u: return 6u; // kHrcAccumulateBatch
                 case 7u: return 0u; // kHrcWriteSource
                 default: return static_cast<u32>(entry_names.size());
             }
@@ -1698,9 +1697,6 @@ namespace pP::tests::detail::WorldLightingCodec {
             makeStorageBuffer(
                 device, sets * kHrcTestCells * radiance_stride * bindings.m_range_multiplier, radiance_stride),
         };
-        const auto draw = makeStorageBuffer(device, (batched ? 5u : 1u) * sizeof(HrcField), sizeof(HrcRgb));
-        const auto accumulated = batched ? makeStorageBuffer(device, sizeof(HrcField), sizeof(HrcRgb))
-                                         : rhi::ComPtr<rhi::IBuffer>{};
         const auto octants = makeStorageBuffer(device, 8u * sizeof(HrcField), sizeof(HrcRgb));
         std::array<u32, kHrcTestCells> poison;
         poison.fill(0xffff'ffffu);
@@ -1802,18 +1798,12 @@ namespace pP::tests::detail::WorldLightingCodec {
                 bind("g_hrc_r_out", radiance[write]);
             }
 
-            if (entry >= 5u) {
-                bind("g_hrc_accumulator", draw);
-            }
-
             if (entry == 5u) {
                 bind("g_hrc_octants", octants);
                 // The reduced scene 0 is all vacuum, so every cached exposure
                 // word is zero, just like its resolved cells.
                 bind("g_hrc_exposed", resolved);
                 bind("g_hrc_display_incident_out", display_incident);
-            } else if (entry == 6u) {
-                bind("g_hrc_result", accumulated);
             }
 
             if (entry == 0u or entry >= 3u) {
@@ -1870,11 +1860,6 @@ namespace pP::tests::detail::WorldLightingCodec {
             dispatch(stage, kHrcTestCells, sets);
         }
 
-        if (batched) {
-            const HrcStageMirror reduce{.m_edge = kHrcTestEdge, .m_operation = 6u};
-            dispatch(reduce, kHrcTestCells);
-        }
-
         if (check_source_transition) {
             encoder->setBufferState(source, rhi::ResourceState::CopySource);
             encoder->setBufferState(previous_source, rhi::ResourceState::CopyDestination);
@@ -1891,8 +1876,24 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(not make_error_code(device.readBuffer(status, 0u, sizeof(reported), &reported)));
         run.log(std::format("HRC_SCALAR_STATUS invalid={} range={}", reported.m_invalid_index, reported.m_range_index));
         PPR_TEST_ASSERT(reported.m_invalid_index == kNoNumericIndex and reported.m_range_index == kNoNumericIndex);
-        PPR_TEST_ASSERT(not make_error_code(
-            device.readBuffer(batched ? accumulated : draw, 0u, sizeof(HrcField), result.m_draw.data())));
+
+        // Reconstruct the summed field from the eight production draw sectors:
+        // every dispatched quadrant contributes its two side values at the
+        // rotated world position.
+        std::array<HrcField, 8u> sectors{};
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(octants, 0u, sizeof(sectors), sectors.data())));
+        const u32 quadrant_sectors = 2u * (batched ? 4u : quadrants);
+        for (u32 index = 0u; index < kHrcTestCells; ++index) {
+            for (u32 channel = 0u; channel < 3u; ++channel) {
+                float sum = 0.0f;
+                for (u32 sector = 0u; sector < quadrant_sectors; ++sector) {
+                    sum += sectors[sector][index][channel];
+                }
+
+                result.m_draw[index][channel] = sum;
+            }
+        }
+
         PPR_TEST_ASSERT(not make_error_code(
             device.readBuffer(intervals, 0u, stored_records * sizeof(HrcWords), result.m_intervals.data())));
         if (check_source_transition) {
@@ -1938,7 +1939,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         // The owner-authorized shared RHI binding allowance admits the pilot;
         // missing projection inputs are rejected before any publication.
         PPR_TEST_ASSERT(pass.prepare(context, lighting::WorldLightingInputs{}, pilot) == std::errc::not_connected);
-        PPR_TEST_ASSERT(pass.scalarForTest().m_field == nullptr);
         PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 0u);
         PPR_TEST_ASSERT(pass.sourceCellsForTest() == nullptr);
         PPR_TEST_ASSERT(
@@ -2087,9 +2087,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         constexpr u64 pilot_total_limit = 256u * mib;
         constexpr u64 shared_binding_allowance = WorldLightingPass::kHrcSharedBindingAllowanceBytes;
         // Phase 1 no longer gates on the pilot memory envelope: the reference
-        // batching shape holds four rotations and a five-plane accumulator.
+        // batching shape holds four rotations.
         constexpr u64 quadrants = 4u;
-        constexpr u64 accumulator_planes = quadrants + 1u;
         constexpr auto storage = static_cast<rhi::BufferUsage>(
             static_cast<u32>(rhi::BufferUsage::ShaderResource) |
             static_cast<u32>(rhi::BufferUsage::UnorderedAccess) |
@@ -2143,8 +2142,6 @@ namespace pP::tests::detail::WorldLightingCodec {
         // winner-key scratch already accounted for below.
         transport.add(query_buffer("exposed_offsets", cells * sizeof(u32), sizeof(u32), 1u));
         transport.add(query_buffer("exposure_dispatch", 3u * sizeof(u32), sizeof(u32), 1u, indirect_storage));
-        transport.add(query_buffer("native_accumulator", cells * sizeof(HrcRgb), sizeof(HrcRgb), accumulator_planes));
-        transport.add(query_buffer("native_scalar_test_readback", cells * sizeof(HrcRgb), sizeof(HrcRgb), 2u));
         transport.add(query_buffer("raw_draw_sectors", 8u * cells * sizeof(HrcRgb), sizeof(HrcRgb), 1u));
         transport.add(query_buffer(
             "paired_probe_sectors", 8u * (cells / 4u) * sizeof(HrcProbeSector), sizeof(HrcProbeSector), 1u));
@@ -2189,10 +2186,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         // included. The allowance is historical, not a measured binding cost.
         std::println("HRC_LEDGER_SHARED_BINDING historical_allowance={}", shared_binding_allowance);
         std::println(
-            "HRC_LEDGER_BATCHED quadrants={} accumulator_planes={} core={} transport={} total={} "
-            "historical_limits={}/{}/{}",
-            quadrants, accumulator_planes, core.m_rounded, transport.m_rounded, total.m_rounded, core_limit,
-            transport_limit, pilot_total_limit);
+            "HRC_LEDGER_BATCHED quadrants={} core={} transport={} total={} historical_limits={}/{}/{}", quadrants,
+            core.m_rounded, transport.m_rounded, total.m_rounded, core_limit, transport_limit, pilot_total_limit);
     };
 
     // ------------------------------------------------------------------
