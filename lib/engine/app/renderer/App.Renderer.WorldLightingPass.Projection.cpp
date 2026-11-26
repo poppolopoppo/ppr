@@ -102,6 +102,7 @@ namespace pP {
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_numeric_status", attempt.m_status));
             } else if (entry == 3u) {
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_terrain", inputs.m_terrain));
+                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_visuals", inputs.m_visible_materials));
                 PPR_RETURN_ERROR_ON_FAIL(
                     WorldLighting, bind(
                                        "g_metadata", published ? particles.m_metadata->m_rows.get()
@@ -109,6 +110,9 @@ namespace pP {
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_best_row", resources.m_scratch[1u]));
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_resolved", resources.m_resolved));
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_role_out", resources.m_cell_role));
+                // The terrain arm reports its contained malformed/hole words
+                // through the same fenced numeric-status record.
+                PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_numeric_status", attempt.m_status));
             } else {
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_metadata", particles.m_metadata->m_rows));
                 PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_numerical", particles.m_numerical));

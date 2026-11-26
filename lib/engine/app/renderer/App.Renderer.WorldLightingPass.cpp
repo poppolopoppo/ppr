@@ -1130,6 +1130,10 @@ namespace pP {
         return m_resources ? m_resources->m_scratch[2u].get() : nullptr;
     }
 
+    rhi::IBuffer *WorldLightingPass::bestRowsForTest() const noexcept {
+        return m_resources ? m_resources->m_scratch[1u].get() : nullptr;
+    }
+
     std::span<u32> WorldLightingPass::pendingStatusWordsForTest() noexcept {
         if (not m_resources) {
             return {};

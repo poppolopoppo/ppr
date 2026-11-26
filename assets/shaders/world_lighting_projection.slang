@@ -128,6 +128,15 @@ ProjectionCandidate projectionCandidate(
         return result;
     }
 
+    // An in-range palette slot may be a sparse hole: its row is addressable but
+    // its authored identity is zero (or another material). Reject it before
+    // classification, fill or nomination instead of admitting an occluder the
+    // terrain readers would discard.
+    if (g_visuals[material].material != material) {
+        result.status = 1u;
+        return result;
+    }
+
     if (any(native < 0.0) || any(native > frame.edge)) {
         result.status = 1u;
         return result;
@@ -250,9 +259,12 @@ void resolveCells(uint3 id: SV_DispatchThreadID) {
     uint role = 0u;
     if (resolved != 0u) {
         const uint material = unpackCellMaterial(resolved);
-        if (material == 0u || material >= g_projection.materialCount) {
-            // A malformed terrain word is contained as empty before any reader
-            // can index the visual palette with it.
+        if (material == 0u || material >= g_projection.materialCount ||
+            g_visuals[material].material != material) {
+            // A malformed or sparse-hole terrain word is contained as empty
+            // before any reader can index the visual palette with it. The word
+            // stays nonzero, so the particle candidate cannot take over this
+            // cell through the precedence rule.
             numericRecordFailure(g_projection.statusRecord, kNumericInvalidState, id.x);
             resolved = 0u;
         } else {

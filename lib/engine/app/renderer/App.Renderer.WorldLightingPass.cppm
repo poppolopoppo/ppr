@@ -349,6 +349,10 @@ export namespace pP {
         // word per native cell. The transport source reads it; tests observe it
         // directly instead of inferring the sum from a source magnitude.
         [[nodiscard]] rhi::IBuffer *fillCellsForTest() const noexcept;
+        // Ordered winner row rank of the last submitted projection, one word per
+        // native cell. Tests distinguish terrain precedence from a particle
+        // nomination that the identity guard rejected.
+        [[nodiscard]] rhi::IBuffer *bestRowsForTest() const noexcept;
         // Mapped fixed-record status readback of the last armed attempt, or
         // empty when no attempt was armed. Used to observe minima and inject
         // faults.

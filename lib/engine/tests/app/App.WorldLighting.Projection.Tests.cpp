@@ -191,6 +191,10 @@ namespace pP::tests::detail::WorldLightingProjection {
         // Source palette uploaded by the next publish. Zero (the default) keeps
         // the cached source black; a magnitude assertion sets its own entries.
         std::array<lighting::SourceMaterial, kMaterialCount> m_source_palette{};
+        // In-range palette slots whose authored identity is left unassigned.
+        // A hole keeps its addressable row but carries material id zero, the
+        // same sparse state the projection must reject at admission.
+        std::array<bool, kMaterialCount> m_palette_holes{};
         u64 m_publication{};
 
         Scene() {
@@ -287,7 +291,7 @@ namespace pP::tests::detail::WorldLightingProjection {
         void buildMaterials(rhi::IDevice &device) {
             std::array<GridTerrainVisual, kMaterialCount> visuals{};
             for (u32 index = 0u; index < visuals.size(); ++index) {
-                visuals[index].m_material_id = index;
+                visuals[index].m_material_id = m_palette_holes[index] ? 0u : index;
                 visuals[index].m_color_rgba = 0xffff'ffffu;
             }
 
@@ -365,6 +369,29 @@ namespace pP::tests::detail::WorldLightingProjection {
         u32 word{};
         PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
             pass.mediumForTest(), static_cast<u64>(cell) * 4u * sizeof(u32) + sizeof(u32), sizeof(word), &word)));
+        return word;
+    }
+
+    // The four-word medium record the transport source stage publishes for one
+    // native cell: sigma, intrinsic source, scatter and flags.
+    [[nodiscard]] std::array<u32, 4u> readMediumRecord(Fixture &fixture, WorldLightingPass &pass, const u32 cell) {
+        std::array<u32, 4u> words{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
+            pass.mediumForTest(), static_cast<u64>(cell) * 4u * sizeof(u32), sizeof(words), words.data())));
+        return words;
+    }
+
+    [[nodiscard]] u32 readRoleWord(Fixture &fixture, WorldLightingPass &pass, const u32 cell) {
+        u32 word{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
+            pass.cellRolesForTest(), static_cast<u64>(cell) * sizeof(u32), sizeof(word), &word)));
+        return word;
+    }
+
+    [[nodiscard]] u32 readBestRow(Fixture &fixture, WorldLightingPass &pass, const u32 cell) {
+        u32 word{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
+            pass.bestRowsForTest(), static_cast<u64>(cell) * sizeof(u32), sizeof(word), &word)));
         return word;
     }
 
@@ -484,6 +511,112 @@ namespace pP::tests::detail::WorldLightingProjection {
         PPR_TEST_ASSERT(readCell(fixture, pass, cellIndex(10u, 10u)) == packMaterialTemperature(7u, 900.0));
         // A cell with neither terrain nor a candidate stays empty.
         PPR_TEST_ASSERT(readCell(fixture, pass, cellIndex(12u, 12u)) == 0u);
+        PPR_TEST_ASSERT(not pass.shutdown());
+    };
+
+    // A sparse in-range palette slot addresses a row whose authored identity is
+    // zero. Terrain keeps precedence in its cell, so the same-cell particle is
+    // never admitted either; the cell resolves empty and the fenced cell-status
+    // record names the native cell.
+    PPR_UNIT_TEST (resolve_reports_in_range_terrain_palette_hole_without_admitting_same_cell_particle) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        constexpr u32 hole_material = 5u;
+        const u32 hole_cell = cellIndex(20u, 20u);
+        const u32 out_of_range_cell = cellIndex(30u, 30u);
+
+        Scene scene;
+        scene.m_palette_holes[hole_material] = true;
+        scene.m_terrain_words[hole_cell] = packMaterialTemperature(hole_material, 300.0);
+        // An out-of-range terrain material remains a contained malformed word.
+        scene.m_terrain_words[out_of_range_cell] = packMaterialTemperature(kMaterialCount, 300.0);
+
+        const std::array specs{
+            ParticleSpec{
+                .m_id = 1u,
+                .m_source_row = 0u,
+                .m_material = hole_material,
+                .m_x = worldPosition(20.5f),
+                .m_y = worldPosition(20.5f),
+                .m_physical_fill = 0.5f},
+        };
+        scene.publish(fixture, specs);
+
+        WorldLightingPass pass;
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        const auto attempt = encodeAttempt(fixture, pass, scene.m_inputs);
+        PPR_TEST_ASSERT(not attempt.m_prepare);
+        PPR_TEST_ASSERT(not attempt.m_finalize);
+        pass.notifySubmitted(1u);
+
+        // Nonzero terrain precedence reaches the empty resolve first: the
+        // particle is never nominated, filled or given optical participation.
+        PPR_TEST_ASSERT(readCell(fixture, pass, hole_cell) == 0u);
+        PPR_TEST_ASSERT(readRoleWord(fixture, pass, hole_cell) == 0u);
+        PPR_TEST_ASSERT(readBestRow(fixture, pass, hole_cell) == 0xffff'ffffu);
+        PPR_TEST_ASSERT(readFillWord(fixture, pass, hole_cell) == 0u);
+        PPR_TEST_ASSERT(
+            std::ranges::all_of(readMediumRecord(fixture, pass, hole_cell), [](const u32 word) { return word == 0u; }));
+
+        PPR_TEST_ASSERT(readCell(fixture, pass, out_of_range_cell) == 0u);
+        PPR_TEST_ASSERT(readRoleWord(fixture, pass, out_of_range_cell) == 0u);
+
+        // The hole cell owns the lower native index, so the invalid-state
+        // minimum names it in the fenced cell-status record.
+        PPR_TEST_ASSERT(statusWord(pass, kStatusStageCells, 0u) == hole_cell);
+        PPR_TEST_ASSERT(statusWord(pass, kStatusStageCells, 1u) == kNoNumericIndex);
+        PPR_TEST_ASSERT(pass.collectCompleted(1u) == std::errc::state_not_recoverable);
+        PPR_TEST_ASSERT(not pass.shutdown());
+    };
+
+    // A palette hole read through a particle metadata row must not nominate a
+    // cell, accumulate fill or publish an optical source. The key stage names
+    // the metadata row in its fenced invalid-state record.
+    PPR_UNIT_TEST (particle_palette_hole_never_adds_fill_or_wins) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        constexpr u32 hole_material = 6u;
+        const u32 cell = cellIndex(40u, 40u);
+
+        Scene scene;
+        scene.m_palette_holes[hole_material] = true;
+        const std::array specs{
+            ParticleSpec{
+                .m_id = 1u,
+                .m_source_row = 0u,
+                .m_material = hole_material,
+                .m_x = worldPosition(40.5f),
+                .m_y = worldPosition(40.5f),
+                .m_physical_fill = 0.5f},
+        };
+        scene.publish(fixture, specs);
+
+        WorldLightingPass pass;
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        const auto attempt = encodeAttempt(fixture, pass, scene.m_inputs);
+        PPR_TEST_ASSERT(not attempt.m_prepare);
+        PPR_TEST_ASSERT(not attempt.m_finalize);
+        pass.notifySubmitted(1u);
+
+        PPR_TEST_ASSERT(readCell(fixture, pass, cell) == 0u);
+        PPR_TEST_ASSERT(readRoleWord(fixture, pass, cell) == 0u);
+        PPR_TEST_ASSERT(readBestRow(fixture, pass, cell) == 0xffff'ffffu);
+        PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == 0u);
+        PPR_TEST_ASSERT(
+            std::ranges::all_of(readMediumRecord(fixture, pass, cell), [](const u32 word) { return word == 0u; }));
+
+        // The metadata row, not the native cell, identifies this rejection.
+        PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == 0u);
+        PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == kNoNumericIndex);
+        PPR_TEST_ASSERT(pass.collectCompleted(1u) == std::errc::state_not_recoverable);
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
@@ -1755,11 +1888,17 @@ namespace pP::tests::detail::WorldLightingProjection {
         GridTerrainVisual visual{};
         visual.m_material_id = 1u;
         visual.m_color_rgba = 0xffff'ffffu;
+        // Material 7 is authored too: an in-range slot with no identity is a
+        // sparse palette hole and is no longer admissible terrain.
+        GridTerrainVisual terrain_visual{};
+        terrain_visual.m_material_id = 7u;
+        terrain_visual.m_color_rgba = 0xffff'ffffu;
 
         GridPass::GridStagedFrame stage{};
         stage.m_world_edge = kEdge;
         stage.m_cell_size_m = 1.0f;
         stage.m_terrain_visuals.push_back(visual);
+        stage.m_terrain_visuals.push_back(terrain_visual);
         stage.m_tiles.push_back(
             GridTileSubmission{
                 .m_dirty_mask = 1u,
@@ -2443,6 +2582,9 @@ namespace pP::tests {
                 detail::WorldLightingProjection::prepare_retries_after_partial_projection_setup,
                 detail::WorldLightingProjection::prepare_rejects_nonpositive_and_nonfinite_cell_size,
                 detail::WorldLightingProjection::terrain_precedence_wins_over_a_particle_candidate,
+                detail::WorldLightingProjection::
+                    resolve_reports_in_range_terrain_palette_hole_without_admitting_same_cell_particle,
+                detail::WorldLightingProjection::particle_palette_hole_never_adds_fill_or_wins,
                 detail::WorldLightingProjection::opaque_precedes_receive_only_transparent_and_nearest_center_wins,
                 detail::WorldLightingProjection::exact_distance_tie_uses_stable_id_rank_not_numerical_source_order,
                 detail::WorldLightingProjection::gas_inactive_and_removed_candidates_never_leave_a_stale_cell,
