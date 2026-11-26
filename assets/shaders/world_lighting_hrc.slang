@@ -47,10 +47,14 @@ struct HrcScalarRGB {
     float g;
     float b;
 };
+struct HrcProbeSector {
+    HrcScalarRGB raw;
+    HrcScalarRGB display;
+};
 RWStructuredBuffer<HrcScalarRGB> g_hrc_accumulator;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_result;
 RWStructuredBuffer<HrcScalarRGB> g_hrc_octants;
-// Read-side view of the eight draw sectors for the arm-1 bridge.
+// Read-side view of the eight native sectors for the filter/reduction pass.
 StructuredBuffer<HrcScalarRGB> g_hrc_bridge_octants;
 [[vk::image_format("rgba16f")]]
 RWTexture2D<float4> g_hrc_display_dc_out;
@@ -83,6 +87,11 @@ struct HrcOptics {
 // clamped before RGB9E5 packing so an overflow can never become vacuum.
 static const float kHrcMaxStoredSigmaPerCell = 1024.0;
 static const float kHrcY0 = 0.39894228040143267794;
+// Separable instantaneous equivalent of the four-phase shifted footprint:
+// averaging a 2x2 box at the four quarter-cell offsets collapses to this
+// 4-tap kernel per axis, so the probe knots soften without a history, lag
+// or cycle sparkle.
+static const float kHrcShiftedFootprint[4] = {0.0625, 0.4375, 0.4375, 0.0625};
 
 // ------------------------------------------------------------------
 // cached exposed-face geometry
@@ -99,8 +108,8 @@ ConstantBuffer<HrcExposureFrame> g_hrc_exposure;
 StructuredBuffer<uint> g_hrc_jump_in;
 RWStructuredBuffer<uint> g_hrc_jump_out;
 RWStructuredBuffer<uint> g_hrc_jump_args;
-RWStructuredBuffer<HrcScalarRGB> g_hrc_filtered_octants_out;
-StructuredBuffer<HrcScalarRGB> g_hrc_filtered_octants;
+RWStructuredBuffer<HrcProbeSector> g_hrc_probe_sectors_out;
+StructuredBuffer<HrcProbeSector> g_hrc_probe_sectors;
 
 // Cached words hold signed 11-bit X/Y offsets, four axial exposure bits and
 // a sink bit. A sink with no seed in the world retains a zero offset.
@@ -729,26 +738,15 @@ HrcScalarRGB hrcFieldValue(float3 l, uint index) {
     return value;
 }
 
-float3 hrcLoadOctant(StructuredBuffer<HrcScalarRGB> octants, uint index) {
-    const HrcScalarRGB rgb = octants[index];
+float3 hrcRgb(HrcScalarRGB rgb) {
     return float3(rgb.r, rgb.g, rgb.b);
 }
 
-float3 hrcFilter(int2 cell, uint index, uint sector) {
-    const int edge = int(g_hrc_stage.edge);
-    const uint plane = sector * uint(edge * edge);
-    float3 sum = hrcLoadOctant(g_hrc_bridge_octants, plane + index);
-    float weight = 1.0;
-    const int2 cross[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
-    for (uint tap = 0u; tap < 4u; ++tap) {
-        const int2 p = cell + cross[tap];
-        if (any(p < 0) || any(p >= edge)) continue;
-
-        // Read the same raw sector at every tap; there is no medium test.
-        sum += 0.25 * hrcLoadOctant(g_hrc_bridge_octants, plane + uint(p.x + p.y * edge));
-        weight += 0.25;
-    }
-    return sum / weight;
+float3 hrcFilterTap(float3 center, float3 left, float3 right, float3 below, float3 above, uint neighbours, uint index) {
+    // Preserve the native cross's addition order before reducing across taps.
+    const float3 filtered = (center + 0.25 * left + 0.25 * right + 0.25 * below + 0.25 * above) /
+                            (1.0 + 0.25 * float(neighbours));
+    return hrcRgb(hrcFieldValue(filtered, index));
 }
 
 // ------------------------------------------------------------------
@@ -759,25 +757,7 @@ float3 hrcFilter(int2 cell, uint index, uint sector) {
 // a fixed matrix: sector centres are -22.5 + 45*s, the width is pi/4, and the
 // fourth-order cosine is identically zero for this alignment. The DC sum
 // matches the four-quadrant total for the unchanged feedback projection.
-CH hrcProjectCH(StructuredBuffer<HrcScalarRGB> octants, uint2 base, uint open_mask, float3 display_incident) {
-    const uint edge = g_hrc_stage.edge;
-    float3 octant_mean[8];
-    for (uint sector = 0u; sector < 8u; ++sector) {
-        octant_mean[sector] = float3(0.0);
-    }
-    for (uint dy = 0u; dy < 2u; ++dy) {
-        for (uint dx = 0u; dx < 2u; ++dx) {
-            if ((open_mask & (1u << (dy * 2u + dx))) == 0u) continue;
-
-            const uint2 cell = min(base + uint2(dx, dy), uint2(edge - 1u, edge - 1u));
-            const uint cell_index = cell.x + cell.y * edge;
-            for (uint sector = 0u; sector < 8u; ++sector) {
-                const HrcScalarRGB value = octants[sector * edge * edge + cell_index];
-                octant_mean[sector] += float3(value.r, value.g, value.b);
-            }
-        }
-    }
-
+CH hrcProjectCH(float3 octant_mean[8], float3 display_incident) {
     float3 mean = float3(0.0);
     for (uint sector = 0u; sector < 8u; ++sector) {
         // The 2x2 average is a spatially averaged sector integral, not a sector
@@ -820,8 +800,7 @@ CH hrcProjectCH(StructuredBuffer<HrcScalarRGB> octants, uint2 base, uint open_ma
     }
     field.m_coefficients[7] = float3(0.0);
     // sin4 alternates across the eight sector centres; it is sampling Nyquist,
-    // not resolvable directional content. Low-pass it with the existing cos4
-    // zeroing; DC is unchanged.
+    // not resolvable directional content. Keep the existing order-4 zeroing.
     field.m_coefficients[8] = float3(0.0);
 
     return field;
@@ -836,32 +815,67 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
 
     const uint index = probe.x + probe.y * probe_edge;
     const uint2 base = probe * 2u;
-    const CH projected = hrcProjectCH(g_hrc_bridge_octants, base, 0xfu, float3(0.0));
-    const PackedCH feedback = packCH(projected);
-    g_hrc_feedback_ch_out[index] = feedback;
-    if (g_hrc_stage.scene != 0u) return;
-
     uint open_mask = 0u;
     float3 display_incident = float3(0.0);
-    for (uint tap = 0u; tap < 4u; ++tap) {
-        const uint2 cell = base + uint2(tap % 2u, tap / 2u);
-        const uint cell_index = cell.x + cell.y * edge;
-        if (hrcExposedSink(g_hrc_exposed[cell_index])) {
-            display_incident += unpackRGB9E5(g_hrc_display_incident[cell_index]);
-        } else {
-            open_mask |= 1u << tap;
+    if (g_hrc_stage.scene == 0u) {
+        for (uint tap = 0u; tap < 4u; ++tap) {
+            const uint2 cell = base + uint2(tap % 2u, tap / 2u);
+            const uint cell_index = cell.x + cell.y * edge;
+            if (hrcExposedSink(g_hrc_exposed[cell_index])) {
+                display_incident += unpackRGB9E5(g_hrc_display_incident[cell_index]);
+            } else {
+                open_mask |= 1u << tap;
+            }
         }
     }
+
+    float3 raw_octants[8];
+    float3 display_octants[8];
+    for (uint sector = 0u; sector < 8u; ++sector) {
+        const HrcProbeSector pair = g_hrc_probe_sectors[sector * probe_edge * probe_edge + index];
+        raw_octants[sector] = hrcRgb(pair.raw);
+        display_octants[sector] = hrcRgb(pair.display);
+    }
+
+    // Share the sector fetch, not the two harmonic reductions. Fusing their
+    // arithmetic can change how the driver contracts near-cancelling sums,
+    // including the packed AC scale.
+    const CH projected = hrcProjectCH(raw_octants, float3(0.0));
+    g_hrc_feedback_ch_out[index] = packCH(projected);
+    if (g_hrc_stage.scene != 0u) return;
 
     // For each sink use only its local incident value (isotropic), with zero
     // contribution from transported sectors. Only open taps read filtered CH inputs.
     uint dc;
     PackedDisplayCHAC ac;
     if (open_mask == 0u) {
-        dc = packRGB9E5(display_incident * (0.25 / kHrcY0));
+        // A fully dense probe inside thick opaque terrain is the artifact the
+        // shifted footprint targets: its four native display values are a hard
+        // 2-cell box. Average the 4x4 native neighbourhood with the separable
+        // kernel when all sixteen cells are dense, and keep the plain box at
+        // rims or thin features where the neighbourhood is mixed.
+        const int2 first = int2(base) - int2(1);
+        const int last = int(edge) - 1;
+        float3 smoothed = float3(0.0);
+        bool fully_dense = true;
+        for (int dy = 0; dy < 4 && fully_dense; ++dy) {
+            for (int dx = 0; dx < 4; ++dx) {
+                const int2 cell = clamp(first + int2(dx, dy), int2(0), int2(last));
+                const uint cell_index = uint(cell.x) + uint(cell.y) * edge;
+                if (!hrcExposedSink(g_hrc_exposed[cell_index])) {
+                    fully_dense = false;
+                    break;
+                }
+                smoothed += kHrcShiftedFootprint[dx] * kHrcShiftedFootprint[dy] *
+                            unpackRGB9E5(g_hrc_display_incident[cell_index]);
+            }
+        }
+
+        const float3 buried = fully_dense ? smoothed : display_incident * 0.25;
+        dc = packRGB9E5(buried / kHrcY0);
         ac = {};
     } else {
-        const CH display = hrcProjectCH(g_hrc_filtered_octants, base, open_mask, display_incident * 0.25);
+        const CH display = hrcProjectCH(display_octants, display_incident * 0.25);
         dc = packRGB9E5(display.m_coefficients[0]);
         ac = packDisplayCHAC(display);
     }
@@ -1009,11 +1023,45 @@ void hrcAccumulate(uint3 tid : SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void hrcFilterCells(uint3 tid : SV_DispatchThreadID) {
-    const uint index = tid.x;
     const uint edge = g_hrc_stage.edge;
-    const uint cells = edge * edge;
-    if (index >= cells || tid.z >= 8u) return;
+    const uint probe_edge = edge / 2u;
+    if (tid.x >= probe_edge * probe_edge || tid.z >= 8u) return;
 
-    const uint output = tid.z * cells + index;
-    g_hrc_filtered_octants_out[output] = hrcFieldValue(hrcFilter(int2(index % edge, index / edge), index, tid.z), index);
+    const uint x = 2u * (tid.x % probe_edge);
+    const uint y = 2u * (tid.x / probe_edge);
+    const uint index = x + y * edge;
+    const uint address = tid.z * edge * edge + index;
+    const float3 c00 = hrcRgb(g_hrc_bridge_octants[address]);
+    const float3 c10 = hrcRgb(g_hrc_bridge_octants[address + 1u]);
+    const float3 c01 = hrcRgb(g_hrc_bridge_octants[address + edge]);
+    const float3 c11 = hrcRgb(g_hrc_bridge_octants[address + edge + 1u]);
+    const float3 raw_sum = ((c00 + c10) + c01) + c11;
+
+    // Each thread owns four native centres of one sector. Their cross taps
+    // reuse those four values and need only eight unique axial halo values.
+    const bool left = x > 0u;
+    const bool right = x + 2u < edge;
+    const bool below = y > 0u;
+    const bool above = y + 2u < edge;
+    const float3 l0 = left ? hrcRgb(g_hrc_bridge_octants[address - 1u]) : float3(0.0);
+    const float3 l1 = left ? hrcRgb(g_hrc_bridge_octants[address + edge - 1u]) : float3(0.0);
+    const float3 r0 = right ? hrcRgb(g_hrc_bridge_octants[address + 2u]) : float3(0.0);
+    const float3 r1 = right ? hrcRgb(g_hrc_bridge_octants[address + edge + 2u]) : float3(0.0);
+    const float3 b0 = below ? hrcRgb(g_hrc_bridge_octants[address - edge]) : float3(0.0);
+    const float3 b1 = below ? hrcRgb(g_hrc_bridge_octants[address - edge + 1u]) : float3(0.0);
+    const float3 a0 = above ? hrcRgb(g_hrc_bridge_octants[address + 2u * edge]) : float3(0.0);
+    const float3 a1 = above ? hrcRgb(g_hrc_bridge_octants[address + 2u * edge + 1u]) : float3(0.0);
+
+    const float3 f00 = hrcFilterTap(c00, l0, c10, b0, c01, 2u + uint(left) + uint(below), index);
+    const float3 f10 = hrcFilterTap(c10, c00, r0, b1, c11, 2u + uint(right) + uint(below), index + 1u);
+    const float3 f01 = hrcFilterTap(c01, l1, c11, c00, a0, 2u + uint(left) + uint(above), index + edge);
+    const float3 f11 = hrcFilterTap(c11, c01, r1, c10, a1, 2u + uint(right) + uint(above), index + edge + 1u);
+    const float3 filtered_sum =
+        ((hrcExposedSink(g_hrc_exposed[index]) ? float3(0.0) : f00) +
+         (hrcExposedSink(g_hrc_exposed[index + 1u]) ? float3(0.0) : f10)) +
+         (hrcExposedSink(g_hrc_exposed[index + edge]) ? float3(0.0) : f01) +
+         (hrcExposedSink(g_hrc_exposed[index + edge + 1u]) ? float3(0.0) : f11);
+
+    const HrcProbeSector pair = {{raw_sum.x, raw_sum.y, raw_sum.z}, {filtered_sum.x, filtered_sum.y, filtered_sum.z}};
+    g_hrc_probe_sectors_out[tid.z * probe_edge * probe_edge + tid.x] = pair;
 }

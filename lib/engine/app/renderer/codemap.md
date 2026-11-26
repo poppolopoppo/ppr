@@ -178,13 +178,15 @@ sky closure, downsweep, sector draws, scalar diagnostic accumulation and
 per-sector display filtering.
 
 The cold attempt solves all four quadrants; later accepted attempts advance
-one quadrant. The out-of-place display filter reads all eight assembled raw
-sectors and writes a single 96 MiB sector scratch buffer (eight 1024-square
-planes, 12 B/record). It uses centre weight 1 and weight .25 per in-bounds
-axial neighbour, renormalizes at borders, and does not read media.
-`hrcBridgeCH` projects unfiltered draw sectors for feedback and filtered
-sectors for open display taps. Dense taps still contribute only their own
-exposed-face incident radiance. The scalar accumulation output is only
+one quadrant. The out-of-place filter reads all eight assembled raw sectors.
+It uses centre weight 1 and weight .25 per in-bounds axial neighbour,
+renormalizes at borders, and does not read media. One thread shares the
+native centres and axial halo for a 2×2 probe in one sector, then stores both
+the raw sum and the masked filtered sum in 48 MiB of probe-sector scratch
+(eight 512-square planes, 24 B/record). `hrcBridgeCH` loads these pairs once
+but fits each field in its original arithmetic order; only the raw sums
+feed feedback. Dense taps contribute exposed-face incident radiance, with
+a `[1,7,7,1]/16` separable footprint for wholly dense neighbourhoods. The scalar accumulation output is only
 read by tests and is no longer filtered. One acceptance index swaps the feedback record, display
 DC texture and display AC buffer together into the read slot and
 commits the phase and active time. The native exposure offsets and display

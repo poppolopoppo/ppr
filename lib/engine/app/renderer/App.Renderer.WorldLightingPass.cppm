@@ -457,10 +457,10 @@ export namespace pP {
             rhi::ComPtr<rhi::IBuffer> m_hrc_exposure_args{};
             rhi::ComPtr<rhi::IBuffer> m_hrc_display_incident{};
 
-            // Eight native draw sectors (two per quadrant) that feed the CH4
-            // feedback projection. The display filter reads them out of place.
+            // Warm attempts retain untouched native sectors. The out-of-place
+            // filter reduces them to probe-local raw and display sums.
             rhi::ComPtr<rhi::IBuffer> m_hrc_octants{};
-            rhi::ComPtr<rhi::IBuffer> m_hrc_filtered_octants{};
+            rhi::ComPtr<rhi::IBuffer> m_hrc_probe_sectors{};
             // The scalar candidate never aliases the last accepted output.
             std::array<ProjectionProgram, kHrcEntryCount> m_hrc_programs{};
             // Time slicing: an accepted attempt solves one quadrant, rotating

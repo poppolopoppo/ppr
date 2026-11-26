@@ -59,9 +59,13 @@ integration at the first two levels, the interval pyramid up/down sweeps, sky
 closure, draw-sector integration and reduction, per-sector display filtering and the
 fine-CH bridge. The medium is a 16-byte record per native cell (RGB9E5 depth,
 intrinsic source and scatter, plus flags). The bridge projects unfiltered draw
-sectors onto the 512-square feedback field. The display projection reads
-separate sectors filtered by a normalized centre-plus-axial cross, with no
-medium test. Dense cells still contribute only exposed-face incident light.
+sectors onto the 512-square feedback field. Filter and reduction share native
+loads for the raw and display sums of each 2×2 probe. The normalized
+centre-plus-axial cross stays at native resolution and does not test media;
+only the subsequent display sum masks sinks. The bridge reads both sums
+together and preserves the independent projection reductions. Dense cells
+contribute exposed-face incident light; wholly dense neighbourhoods use the separable
+`[1,7,7,1]/16` display-DC footprint.
 The RGBA16F DC and signed AC display outputs publish together. A GPU jump
 flood caches nearest open offsets only when the resolved sink mask changes.
 `world_lighting_hrc_interval.slang`

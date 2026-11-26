@@ -62,7 +62,8 @@ report-query results. The shader probe and toolchain logs are under `stage2/`.
 
 ## Per-sector display filter
 
-The active path uses a separate 96 MiB sector buffer (8 × 1024² × 12 B).
+The initial sector-filter path used a separate 96 MiB sector buffer
+(8 × 1024² × 12 B).
 Each plane applies `(centre + .25 × sum(in-bounds axial neighbours)) /
 (1 + .25 × neighbour count)`, without media or history reads. The draw
 finishes before the filter reads its assembled raw sectors; only the display
@@ -105,3 +106,8 @@ The sealed/open bounce ratios remain .012320 and 2.783674, respectively,
 with zero cold-start and black-wall leaks. The transport shader audit
 compares the source, trace, sweeps, draw and exposure entries against the
 baseline SPIR-V, excluding only debug data and reflected binding numbers.
+
+The subsequent [budget recovery evaluation](../../plans/2026-11-26-ch-temporal-model-evaluation.md#native-cross-and-bridge-budget)
+records the same-machine balanced pairs and the 48 MiB paired probe-sector
+ledger. Local inputs, captures and query output are under
+`out/diagnostics/hrc-budget/`.

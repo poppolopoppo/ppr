@@ -717,3 +717,141 @@ The integration point would be **`hrcBridgeCH`**, after writing `g_hrc_feedback_
 **Choice for the look:** the medial blend scores best on static grid-line and all-interior knees but fails both native medians. Terrain cubic keeps contrast close and cuts probe-line knees more than jitter, but nearly triples native-line p95; inspect the displaced curvature before choosing it. For a modest static improvement with the original native source, the **single-pass mean footprint** gives the shifted-box appearance without flicker and preserves contrast. **For temporal response keep instantaneous publication**: the folded footprint and the cubic have no added history lag. Do not promote a jitter/EMA lane. If continuity of the seed switch is an acceptance requirement, fix or redefine the buried front-face source independently; a smoother screenshot alone cannot pass it.
 
 Replay from the checkout: `OPENBLAS_NUM_THREADS=1 python3 -B docs/superpowers/evidence/2026-11-26-ch-temporal-model/probe_jitter.py`. `--diag` selects the input diagnostics root; `--output` selects an existing directory for the animation. The tables are stdout.
+
+### Native cross and bridge budget
+
+The optimization retains the approved instantaneous `[1,7,7,1]/16`
+display-DC footprint and the independent native cross. The filter works one
+probe and sector at a time: reuse the four native centre values and eight
+axial halo values, apply the original border normalization to each tap, then
+reduce the four taps in their original order. Store one raw and one
+sink-masked filtered sum per sector and probe. The bridge reads the pair once;
+feedback uses only the raw sum. The display and feedback layouts, background
+cubic and terrain taps do not change.
+
+The old filtered scratch was `8 × 1024² × 12 B = 96 MiB`. The paired scratch
+is `8 × 512² × 24 B = 48 MiB`, confirmed at 1 KiB device alignment. This
+does not change the separate retained 96 MiB of raw draw sectors or any
+accepted/candidate field.
+
+Performance capture inputs are pinned in `out/diagnostics/hrc-budget/`:
+**A** is the archived Stage 1 control executable before Format C (runtime
+shaders match `bdd9159e`), **B** is `1cc66e0a` plus the approved footprint,
+**C** is the initial fused-fit trial, and **D** keeps the paired reduction and
+shared fetch but retains the original fits. The primary pose is the
+original background evaluation `(35.087, 26.986)` m / `7.880` m. All runs use
+frozen tick zero, Lighting Lab, seed 42, P1, sky hour 8, manual EV0 and bloom
+off. A same-build A/A pair and order-balanced A/B, B/C and A/C pairs check
+drift. Per-dispatch markers (not standalone diagnostic-fixture totals) and
+the established complete-submission query supply timings. The far
+`(283.363, 178.386)` / `11.756` pose supplies the registered pillar scores.
+
+The following numbers describe the **rejected C trial**, not D. An
+old/new Vulkan byte comparison found changes in the packed AC scales at
+cancellation cases even though the image scores passed. Restoring the old
+harmonic loop order made all fixture feedback words match, but one display
+AC record still differed even though all its input sector sums matched
+bit-for-bit. Keeping separate reductions after the shared fetch made all
+feedback, display DC and display AC words match the old shader for all four
+fixture probes. See `out/diagnostics/hrc-budget/byte-oracle-*.log`.
+
+| Vulkan GPU interval (ms) | A | B | C (trial) | B−A pairs | C−B pairs |
+|---|---:|---:|---:|---|---|
+| Source | .0979 | .0973 | .0990 | +.0001, −.0010 | +.0006, +.0026 |
+| Trace (per dispatch) | .4292 | .4281 | .4538 | −.0007, −.0037 | +.0232, +.0247 |
+| Upsweep (per dispatch) | .2644 | .2657 | .2653 | +.0020, −.0011 | +.0003, −.0002 |
+| Sky | .0761 | .0764 | .0766 | +.0001, −.0002 | +.0000, +.0005 |
+| Downsweep (per dispatch) | .1640 | .1640 | .1645 | +.0003, −.0011 | +.0004, +.0001 |
+| Draw | 1.5908 | 1.6099 | 1.1792 | +.1989, −.1385 | −.4680, −.0042 |
+| Accumulate | .1675 | .1684 | .1684 | +.0017, −.0007 | −.0000, +.0002 |
+| Filter | .0720 | .5286 | .4723 | +.4574, +.4557 | −.0546, −.0574 |
+| Bridge | .3574 | .6776 | .2035 | +.3224, +.3405 | −.4709, −.4716 |
+| Background | .2018 | .1911 | .1916 | −.0105, −.0129 | +.0001, +.0001 |
+| Opaque terrain | .0489 | .0469 | .0469 | −.0017, −.0017 | +.0004, +.0004 |
+| Complete submitted frame | 8.5750 | 10.3578 | 8.6485 | +3.4534, +1.9411 | −.7747, −.6705 |
+
+Columns A/B/C are medians of paired-cohort run medians, not pooled
+dispatches. Full run values and quartiles are in
+`out/diagnostics/hrc-budget/summary.txt` and `*/{frames,stages}.json`.
+C's filter/bridge IQRs were .012–.033/.004–.007 ms; A/A changes in those
+medians were −.00021/+.00016 ms. The combined paired saving was .525–.529 ms.
+The filter still costs more than the old scalar pass; keeping the native
+cross trades that cost for the unchanged smoothing, not a new low-resolution
+kernel. The bridge is faster than the old single projection because both
+fits now read already reduced sectors.
+
+The exact A/C frame deltas were **−.0064 and +.2260 ms**, against C IQRs
+of **2.013–2.178 ms**. A/A differed by **+.2219 ms** and the two original A
+brackets drifted **1.628 ms**. The budget returned to the same order on this
+machine, not demonstrable equal time or a return to the historical 7.24755
+ms point. Upsweep and downsweep show no code-correlated slowdown in either
+balanced comparison. Trace and draw move despite identical B/C transport
+SPIR-V (ignoring debug data and binding IDs). The older fixture's absolute
+totals cannot isolate a driver effect from workload or run conditions.
+
+The two real far captures measure pooled pillar slope-break p95
+**.005123 → .005106 Y**, all-interior **.002669 → .002669**, native-line
+**.001027 → .001031**, and contrast retention **100.00–100.36%**. No far
+central-crop pixel changed by more than one RGB code. Across the four B and
+four C background captures, the fixed-site h=6 knees were
+**.000857–.000937 → .000894–.000937 Y** (medians .000865 → .000899); all
+stay below .000979. In the two paired near comparisons, .003% and .548% of
+central pixels changed by more than one code (maximum 4), so whole-scene
+pixel identity is not claimed. Captures are `far-{b,c}/frozen.png` and
+`{09-b,10-c,11-c,12-b}/frozen.png` under the same evidence directory.
+
+#### Byte-compatible shared fetch (D)
+
+| Vulkan GPU interval (ms) | A | B | D | B−A pairs | D−B pairs |
+|---|---:|---:|---:|---|---|
+| Source | .09750 | .09734 | .09723 | +.00006, −.00104 | +.00102, −.00102 |
+| Trace (per dispatch) | .42743 | .43056 | .42768 | −.00069, −.00374 | −.03555, +.02269 |
+| Upsweep (per dispatch) | .26455 | .26499 | .26454 | +.00197, −.00114 | +.00010, +.00014 |
+| Sky | .07616 | .07638 | .07642 | +.00013, −.00018 | +.00003, −.00035 |
+| Downsweep (per dispatch) | .16416 | .16379 | .16411 | +.00032, −.00112 | +.00104, −.00072 |
+| Draw | 1.59564 | 1.60497 | 1.41326 | +.19893, −.13845 | −.65072, +.13939 |
+| Accumulate | .16725 | .16820 | .16875 | +.00168, −.00069 | +.00094, −.00051 |
+| Filter | .07209 | .52721 | .47183 | +.45738, +.45567 | −.05469, −.05450 |
+| Bridge | .35751 | .67812 | .33641 | +.32243, +.34050 | −.34067, −.34082 |
+| Background | .20205 | .19087 | .19083 | −.01046, −.01285 | +.00016, −.00035 |
+| Opaque terrain | .04879 | .04686 | .04655 | −.00166, −.00174 | +.00054, −.00032 |
+| Complete submitted frame | 8.36991 | 10.56294 | 9.03921 | +3.45343, +1.94114 | −.50703, −.33717 |
+
+These aggregates include the original A/B runs and the D cohort, with
+pair-level effects kept separate. D's Filter IQRs were .011–.043 ms and
+Bridge IQRs .006–.013 ms. Both orderings recover .395 ms of Filter+Bridge
+marker time, mostly from sharing the reduced sector fetch; the harmonic
+reductions remain independent. D−A complete frame deltas are **+.217 and
++1.309 ms**, below D's **2.021–2.543 ms** IQR spread. Exact whole-frame
+recovery is inconclusive. The trace and draw do not show a consistent
+directional change; neither sweep reproduces the historical fixture's
+reported 1.7× slowdown in the same-machine comparisons.
+
+At the fixed background sites D yields **.000825–.000937 Y** for h=6,
+below .000979, with contrast .28161–.28166. The initial far B/D pair
+gives pooled pillar slope-break **.005106 → .005150 Y** (target .005133),
+all-interior **.002675 → .002676**, and native-line **.001036 → .001036**.
+Only .024% of central pixels differ by more than one code, versus .554%
+between the two available B captures. A repeat is needed for the tight
+pillar threshold; this first D result is not a numerical pass.
+
+Two more order-balanced B/D pairs and a B/B control were captured with
+identical binary and shader hashes. The three-pair median is
+**.005106437 → .005137497 Y**, missing the .005133 ceiling by **.000004497 Y**.
+Paired changes are +.000043794, +.000042956 and 0 Y; the same-build B/B
+control changes by +.000057066 Y. This does not resolve a visual regression
+above repeat variation, but it does not clear the numerical gate. No
+commit was made on this evidence. See
+`out/diagnostics/hrc-budget/pillar-repeat.txt` and its `q01-b`–`q06-b`
+frozen captures.
+
+The D timing/quality witnesses are `out/diagnostics/hrc-budget/d*` and
+`summary-final.txt`. The four-probe byte comparison is
+`byte-oracle-separated-fits.log`; this is not full-world bit verification
+or a DXIL/D3D12 result.
+
+The final source passed format fix/check and semantic style, Vulkan SPIR-V
+validation (24 B stride), Dev routine **58/58** and GPU validation **15/15**.
+The GPU run included the P4 anisotropy-bit and both background cubic fixtures.
+The tested Filter and Bridge SPIR-V matched the profiled SPIR-V after debug
+data was removed.
