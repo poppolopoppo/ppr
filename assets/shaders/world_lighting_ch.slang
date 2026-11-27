@@ -24,11 +24,51 @@ static const uint kFineCHEdge = 512u;
 static const float kChY0 = 0.39894228040143267794;      // 1/sqrt(2*pi)
 static const float kChInvSqrtPi = 0.56418958354775628694; // 1/sqrt(pi)
 
+// ------------------------------------------------------------------
+// display-field reconstruction
+// ------------------------------------------------------------------
+// Deterministic cubic B-spline reconstruction of the published Format C display
+// field. For each axis the probe coordinate p = world/2-0.5 selects the integer
+// base i = floor(p) and the fraction t = p-i; the four weights below apply to the
+// addresses i-1, i, i+1, i+2 and always sum to one. The weights are formed BEFORE
+// the addresses clamp, so a footprint that leaves the field collapses onto
+// duplicated edge addresses that keep their full probability mass and a constant
+// field stays constant. There is no spline prefilter: the published values are
+// the samples, so this reconstructs that field and never reweights its meaning.
+float4 chSplineWeights(float t) {
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    return float4(
+        (1.0 - t) * (1.0 - t) * (1.0 - t) / 6.0,
+        (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0,
+        (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0,
+        t3 / 6.0);
+}
+
+// Per-axis footprint of that kernel: the integer base i and the four weights for
+// i-1..i+2 in x/y/z/w order.
+struct ChSplineAxis {
+    int m_base;
+    float4 m_weights;
+};
+
+ChSplineAxis chSplineAxis(float world_cell_position) {
+    const float probe = world_cell_position * 0.5 - 0.5;
+    const int base = int(floor(probe));
+
+    ChSplineAxis axis;
+    axis.m_base = base;
+    axis.m_weights = chSplineWeights(probe - float(base));
+    return axis;
+}
+
 // Fine-probe field sample at a continuous world-cell position. Fine probe
 // centres sit at (probe+0.5)*2 native cells, so the probe coordinate is
 // position/2-0.5. Decoded DC is interpolated in FP32 with ordinary bilinear
 // weights and clamped edge indices (the weights still sum to one), then scaled
 // by Y0. No additional pi, cosine, normal, roughness or Fresnel factor applies.
+// This is a view of the published field, not a pixel-exact preview of the
+// display reconstruction: between knots the cubic reader and this one differ.
 float3 angularMean(Texture2D<float4> dc, float2 world_cell_position) {
     float2 fine = world_cell_position * 0.5 - 0.5;
     int2 base = int2(floor(fine));

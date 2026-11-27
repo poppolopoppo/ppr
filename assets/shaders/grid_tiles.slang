@@ -808,33 +808,35 @@ bool cellIsParticleOwned(uint index) {
     return false;
 }
 
-// Decode the seven stored coefficients at each bilinear tap, then interpolate at
-// the continuous shading location before any directional evaluation. Every
-// nonzero weight of the clamped 2x2 footprint applies to the DC and signed AC
-// decoded from that tap. A probe block that contains a sink cell is still a
-// published field sample here: terrain does not reject a neighbouring tap, so
-// the ramp stays continuous across a light-tight block.
+// Decode the seven stored coefficients at each tap of the 4x4 cubic B-spline
+// footprint, then interpolate at the continuous shading location before any
+// directional evaluation. Every nonzero 2D weight applies to the DC and signed
+// AC decoded from the same address, so both are reconstructed at one effective
+// position. The weights are formed before the addresses clamp, so a footprint
+// that leaves the field duplicates its edge address and keeps its mass. A probe
+// block that contains a sink cell is still a published field sample here:
+// terrain does not reject a neighbouring tap, so the ramp stays continuous
+// across a light-tight block.
 CH sampleFineCH(float2 world_cell_position) {
-    float2 fine = world_cell_position * 0.5 - 0.5;
-    int2 base = int2(floor(fine));
-    float2 fraction = fine - float2(base);
-    int2 last = int2(int(kFineCHEdge) - 1);
+    const ChSplineAxis axis_x = chSplineAxis(world_cell_position.x);
+    const ChSplineAxis axis_y = chSplineAxis(world_cell_position.y);
+    const int2 last = int2(int(kFineCHEdge) - 1);
     CH result;
     for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
         result.m_coefficients[coefficient] = float3(0.0);
     }
 
-    for (uint tap = 0u; tap < 4u; ++tap) {
-        int2 offset = int2(int(tap % 2u), int(tap / 2u));
-        float weight =
-            (offset.x == 0 ? 1.0 - fraction.x : fraction.x) *
-            (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
-        if (weight <= 0.0) continue;
+    for (uint tap_y = 0u; tap_y < 4u; ++tap_y) {
+        for (uint tap_x = 0u; tap_x < 4u; ++tap_x) {
+            const float weight = axis_x.m_weights[tap_x] * axis_y.m_weights[tap_y];
+            if (weight <= 0.0) continue;
 
-        int2 index = clamp(base + offset, int2(0), last);
-        CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
-        for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
-            result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+            const int2 index = clamp(
+                int2(axis_x.m_base - 1 + int(tap_x), axis_y.m_base - 1 + int(tap_y)), int2(0), last);
+            const CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
+            for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
+                result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+            }
         }
     }
 

@@ -105,10 +105,16 @@ translucent particle form (`particleOpacity`/`particleSigma`); projection uses
 `particleTerrainVisual` to classify the particle candidate with that form.
 
 `world_lighting_ch.slang` provides the include-only circular-harmonic basis and
-world-cell angular mean for visible/gas readers. `grid_tiles.slang` samples the
-full fine-CH coefficients through one unmasked 2x2 bilinear reader for terrain
-and for the non-liquid particle composite: every nonzero weight contributes its
-decoded DC and signed AC, and no reader consults resolved-cell sink identity.
+world-cell angular mean for visible/gas readers, plus the shared deterministic
+cubic B-spline reconstruction of the published Format C display field
+(`chSplineWeights`/`chSplineAxis`, 4 addresses per axis, weights formed before the
+addresses clamp, no spline prefilter). `grid_tiles.slang` samples the full
+fine-CH coefficients through one unmasked 4x4 spline reader for terrain and for
+the non-liquid particle composite: every nonzero 2D weight contributes its
+decoded DC and signed AC from the same address, and no reader consults
+resolved-cell sink identity. `backgroundProbeMean` evaluates the same kernel as
+four grouped hardware bilinear fetches. `angularMean` stays plain bilinear and is
+a view of the published field, not a pixel-exact preview of that reconstruction.
 
 
 ## Design

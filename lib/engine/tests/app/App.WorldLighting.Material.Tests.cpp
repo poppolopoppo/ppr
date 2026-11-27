@@ -628,6 +628,139 @@ namespace pP::tests::detail::WorldLightingMaterial {
     }
 
     // ------------------------------------------------------------------
+    // published display-field reconstruction reference
+    // ------------------------------------------------------------------
+    // Independent binary64 cubic B-spline reference over the uploaded probe
+    // records. The four weights are recomputed here from the polynomial form and
+    // only the published decode comes from the production host mirror, so a
+    // reader that changes its footprint, clamps before weighting or reorders the
+    // taps disagrees with this oracle.
+    [[nodiscard]] std::array<double, 4u> splineWeights(const double t) noexcept {
+        const double t2 = t * t;
+        const double t3 = t2 * t;
+        return {
+            (1.0 - t) * (1.0 - t) * (1.0 - t) / 6.0, (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0,
+            (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0, t3 / 6.0};
+    }
+
+    // The reference is exact in binary64. A reader that accumulates the decoded
+    // taps in FP32 lands within a few ulp of it, so this is a kernel check and not
+    // a tolerance search.
+    inline constexpr float kReconstructionTolerance = 1e-4f;
+    // The grouped background reader evaluates each spline pair through the hardware
+    // bilinear sampler. That sampler's sub-texel fraction is quantized (1/256 is the
+    // common device precision), and one such step displaces the pair by at most
+    // 1/512 of its span, so this bound scales the footprint span rather than
+    // inventing an epsilon.
+    inline constexpr float kHardwareFractionStep = 1.0f / 256.0f;
+    // Filtering the binary16 display texture also carries about binary16 precision
+    // in the filter output itself, which is a device property of the RGBA16F fetch
+    // and not a kernel term.
+    inline constexpr float kHardwareValuePrecision = 1e-3f;
+
+    // Bound for a reconstruction that goes through the hardware bilinear sampler on
+    // the binary16 display texture. `raw_span` is the footprint span of the raw C0
+    // texels and `value` the expected result in display units.
+    [[nodiscard]] float hardwareBound(const float raw_span, const float value) noexcept {
+        return raw_span * static_cast<float>(kInvSqrtTwoPi) * kHardwareFractionStep +
+               std::abs(value) * kHardwareValuePrecision +
+               kReconstructionTolerance;
+    }
+
+    // Published AC shares one BF16 step per record, so an authored affine ramp is
+    // only reproduced to that packed precision (about 0.4% of the record's
+    // largest coefficient). A reconstruction that banded between knots would miss
+    // this by orders of magnitude.
+    inline constexpr float kPackedPrecision = 5e-3f;
+
+    // Per-axis footprint of the reference kernel, mirroring the shader contract:
+    // the base address is floor(p), the weights belong to base-1..base+2, and the
+    // weights are formed before any address clamps.
+    struct ReferenceFootprint {
+        int m_base{};
+        std::array<double, 4u> m_weights{};
+    };
+
+    [[nodiscard]] ReferenceFootprint referenceFootprint(const float axis_position) noexcept {
+        const double probe = static_cast<double>(axis_position) * 0.5 - 0.5;
+        const double base = std::floor(probe);
+        return {static_cast<int>(base), splineWeights(probe - base)};
+    }
+
+    struct DisplayProbeGrid {
+        u32 m_width{};
+        u32 m_height{};
+        std::vector<lighting::CH> m_probes{};
+    };
+
+    [[nodiscard]] DisplayProbeGrid decodeDisplayProbes(
+        const std::span<const lighting::PackedCH> records, const u32 width = lighting::kFineCHEdge) {
+        PPR_TEST_ASSERT(not records.empty() and width != 0u);
+
+        DisplayProbeGrid grid{};
+        grid.m_width = width;
+        grid.m_height = static_cast<u32>((records.size() + width - 1u) / width);
+        grid.m_probes.resize(records.size());
+        for (std::size_t index = 0u; index < records.size(); ++index) {
+            const auto packed = lighting::packDisplayCH(lighting::unpackCH(records[index]));
+            PPR_TEST_ASSERT(packed.has_value());
+            grid.m_probes[index] = lighting::unpackDisplayCH(packed->m_dc, packed->m_ac);
+        }
+
+        return grid;
+    }
+
+    // Reconstructed coefficient plus the per-channel range of the taps it used.
+    // Duplicated edge addresses occur as separate taps, so their masses add up
+    // instead of being renormalized.
+    struct ReferenceProbeSample {
+        Double3 m_value{};
+        Double3 m_minimum{};
+        Double3 m_maximum{};
+    };
+
+    [[nodiscard]] ReferenceProbeSample referenceProbeSample(
+        const DisplayProbeGrid &grid, const u32 coefficient, const float2 world_cell_position) noexcept {
+        const ReferenceFootprint x = referenceFootprint(world_cell_position.x);
+        const ReferenceFootprint y = referenceFootprint(world_cell_position.y);
+
+        ReferenceProbeSample sample{};
+        sample.m_minimum = {
+            std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(),
+            std::numeric_limits<double>::infinity()};
+        sample.m_maximum = {
+            -std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+            -std::numeric_limits<double>::infinity()};
+        for (u32 tap_y = 0u; tap_y < 4u; ++tap_y) {
+            for (u32 tap_x = 0u; tap_x < 4u; ++tap_x) {
+                const int address_x = std::clamp(
+                    x.m_base - 1 + static_cast<int>(tap_x), 0, static_cast<int>(grid.m_width) - 1);
+                const int address_y = std::clamp(
+                    y.m_base - 1 + static_cast<int>(tap_y), 0, static_cast<int>(grid.m_height) - 1);
+                const float3 tap =
+                    grid.m_probes
+                        [static_cast<std::size_t>(address_y) * grid.m_width + static_cast<std::size_t>(address_x)]
+                            .m_coefficients[coefficient];
+                const double weight = x.m_weights[tap_x] * y.m_weights[tap_y];
+
+                sample.m_value.x += static_cast<double>(tap.x) * weight;
+                sample.m_value.y += static_cast<double>(tap.y) * weight;
+                sample.m_value.z += static_cast<double>(tap.z) * weight;
+                sample.m_minimum = {
+                    std::min(sample.m_minimum.x, static_cast<double>(tap.x)),
+                    std::min(sample.m_minimum.y, static_cast<double>(tap.y)),
+                    std::min(sample.m_minimum.z, static_cast<double>(tap.z))};
+                sample.m_maximum = {
+                    std::max(sample.m_maximum.x, static_cast<double>(tap.x)),
+                    std::max(sample.m_maximum.y, static_cast<double>(tap.y)),
+                    std::max(sample.m_maximum.z, static_cast<double>(tap.z))};
+            }
+        }
+
+        return sample;
+    }
+
+    // ------------------------------------------------------------------
     // real grid_tiles sample-rate boundary capture
     // ------------------------------------------------------------------
 
@@ -2930,21 +3063,44 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         // Probe centres sit at native-cell (2*probe+1, 1): a grayscale ramp
         // with a signed first cosine. The last probe is distinguishable so the
-        // upper edge clamp cannot read the ramp by accident.
+        // upper edge clamp cannot read the ramp by accident. Probes 8..15 add an
+        // interior affine signed-AC ramp whose value a cubic B-spline reproduces
+        // unchanged, because its weights are non-negative and sum to one with the
+        // first moment equal to the sample position.
         constexpr std::array<float, 3u> kMeans{1.0f, 3.0f, 5.0f};
         constexpr std::array<float, 3u> kCosines{-1.0f, 1.0f, 1.0f};
-        Array<lighting::PackedCH> probes(lighting::kFineCHEdge);
+        constexpr u32 kAffineFirst = 8u;
+        constexpr u32 kAffineCount = 8u;
+        Array<lighting::PackedCH> row(lighting::kFineCHEdge);
         for (u32 probe = 0u; probe < kMeans.size(); ++probe) {
             const auto encoded = lighting::packCH(directionalCH(
                 float3{kMeans[probe], kMeans[probe], kMeans[probe]},
                 float3{kCosines[probe], kCosines[probe], kCosines[probe]}));
             PPR_TEST_ASSERT(encoded.has_value());
-            probes[probe] = *encoded;
+            row[probe] = *encoded;
+        }
+
+        for (u32 probe = 0u; probe < kAffineCount; ++probe) {
+            const float cosine = 0.25f * static_cast<float>(probe);
+            const auto encoded = lighting::packCH(
+                directionalCH(float3{3.0f, 3.0f, 3.0f}, float3{cosine, cosine, cosine}));
+            PPR_TEST_ASSERT(encoded.has_value());
+            row[kAffineFirst + probe] = *encoded;
         }
 
         const auto edge = lighting::packCH(directionalCH(float3{7.0f, 7.0f, 7.0f}, float3{-3.0f, -3.0f, -3.0f}));
         PPR_TEST_ASSERT(edge.has_value());
-        probes.back() = *edge;
+        row.back() = *edge;
+
+        // Format C is published as a square field. Replicating the ramp in Y keeps
+        // the reconstruction one-dimensional while the vertical neighbours carry a
+        // published value instead of the unpublished row a 512x1 upload would leave.
+        Array<lighting::PackedCH> probes(static_cast<std::size_t>(lighting::kFineCHEdge) * lighting::kFineCHEdge);
+        for (u32 y = 0u; y < lighting::kFineCHEdge; ++y) {
+            for (u32 x = 0u; x < lighting::kFineCHEdge; ++x) {
+                probes[y * lighting::kFineCHEdge + x] = row[x];
+            }
+        }
 
         // The mixed publication puts one authored sink in the middle probe
         // block (native cell 2,0) and one in the right block (4,0). Both rows
@@ -2960,19 +3116,36 @@ namespace pP::tests::detail::WorldLightingMaterial {
         mixed_cells[2u] = kSink;
         mixed_cells[4u] = kSink;
 
-        constexpr std::array<float, 6u> kPositions{2.0f, 2.99f, 3.0f, 3.01f, -4.0f, 2048.0f};
-        constexpr std::array<float, 6u> kExpectedMeans{2.0f, 2.99f, 3.0f, 3.01f, 1.0f, 7.0f};
-        constexpr std::array<float, 6u> kExpectedCosines{0.0f, 0.99f, 1.0f, 1.0f, -1.0f, -3.0f};
+        // x = 22.25 is probe coordinate 10.625, inside the affine AC ramp.
+        constexpr std::array<float, 7u> kPositions{2.0f, 2.99f, 3.0f, 3.01f, -4.0f, 2048.0f, 22.25f};
+        constexpr u32 kAffineWitness = 6u;
+        constexpr float kAffineMean = 3.0f;
+        constexpr float kAffineCosine = 0.65625f;
         // Block corner and sampled cell materials. The mixed publication marks
         // the middle and right blocks with the sink; every sampled cell is the
         // transmissive receiver (or out of the published domain at the clamps).
-        constexpr std::array<float, 6u> kMixedBlocks{0.0f, 0.0f, kSink, kSink, 0.0f, 0.0f};
-        constexpr std::array<float, 6u> kOpenBlocks{};
-        constexpr std::array<float, 6u> kSampledMaterials{kReceiver, kReceiver, kReceiver, kReceiver, 0.0f, 0.0f};
+        constexpr std::array<float, 7u> kMixedBlocks{0.0f, 0.0f, kSink, kSink, 0.0f, 0.0f, 0.0f};
+        constexpr std::array<float, 7u> kOpenBlocks{};
+        constexpr std::array<float, 7u> kSampledMaterials{kReceiver, kReceiver, kReceiver, kReceiver, 0.0f, 0.0f, 0.0f};
 
         std::array<ProbeCase, kPositions.size()> cases{};
         for (u32 index = 0u; index < cases.size(); ++index) {
             cases[index].m_lookup = float4{kPositions[index], 1.0f, 0.0f, 0.0f};
+        }
+
+        // The published values the reader must reconstruct, decoded from the same
+        // uploaded records. The historical bilinear reader returned means
+        // {2.0, 2.99, 3.0, 3.01, 1.0, 7.0} and cosines {0.0, 0.99, 1.0, 1.0, -1.0,
+        // -3.0} here; the cubic footprint also sees the probes beyond the ramp, so
+        // every expectation is the reference reconstruction instead.
+        const auto grid = decodeDisplayProbes(probes);
+        std::array<float, kPositions.size()> expected_means{};
+        std::array<float, kPositions.size()> expected_cosines{};
+        for (u32 index = 0u; index < kPositions.size(); ++index) {
+            const ReferenceProbeSample dc = referenceProbeSample(grid, 0u, float2{kPositions[index], 1.0f});
+            const ReferenceProbeSample ac = referenceProbeSample(grid, 1u, float2{kPositions[index], 1.0f});
+            expected_means[index] = static_cast<float>(dc.m_value.x * kInvSqrtTwoPi);
+            expected_cosines[index] = static_cast<float>(ac.m_value.x * kInvSqrtPi);
         }
 
         auto &device = fixture.device();
@@ -2980,6 +3153,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         auto open = makeBuffer(device, open_cells.size() * sizeof(u32), sizeof(u32), open_cells.data());
         const auto fine = DisplayCHTest::upload(device, probes);
 
+        // Every expectation below is material-agnostic, so a reader that rejected
+        // a tap on the sink-containing blocks would notch away from it here.
         const auto check = [&](rhi::IBuffer &resolved, const std::span<const float> expected_blocks,
                                const char *const label) {
             const ResolvedProbeInput inputs{&resolved};
@@ -2987,18 +3162,25 @@ namespace pP::tests::detail::WorldLightingMaterial {
             for (u32 index = 0u; index < samples.size(); ++index) {
                 _.log(
                     std::format(
-                        "WORLD_LIGHTING_MATERIAL fine_ch {} x={:.2f} mean={:.4f} cosine={:.4f} block={:.0f} sampled={:.0f}",
+                        "WORLD_LIGHTING_MATERIAL fine_ch {} x={:.2f} mean={:.4f} cosine={:.4f} block={:.0f} "
+                        "sampled={:.0f} expected=({:.4f},{:.4f})",
                         label, kPositions[index], static_cast<float>(samples[index].x),
                         static_cast<float>(samples[index].y), static_cast<float>(samples[index].z),
-                        static_cast<float>(samples[index].w)));
+                        static_cast<float>(samples[index].w), expected_means[index], expected_cosines[index]));
             }
 
             for (u32 index = 0u; index < samples.size(); ++index) {
-                PPR_TEST_ASSERT(std::abs(samples[index].x - kExpectedMeans[index]) <= 0.01f);
-                PPR_TEST_ASSERT(std::abs(samples[index].y - kExpectedCosines[index]) <= 0.01f);
+                PPR_TEST_ASSERT(std::abs(samples[index].x - expected_means[index]) <= kReconstructionTolerance);
+                PPR_TEST_ASSERT(std::abs(samples[index].y - expected_cosines[index]) <= kReconstructionTolerance);
                 PPR_TEST_ASSERT(samples[index].z == expected_blocks[index]);
                 PPR_TEST_ASSERT(samples[index].w == kSampledMaterials[index]);
             }
+
+            // The affine ramp is the unchanged-value witness: plain bilinear gave
+            // this same value, and only the packed AC step separates it from the
+            // authored ramp.
+            PPR_TEST_ASSERT(std::abs(samples[kAffineWitness].x - kAffineMean) <= kPackedPrecision);
+            PPR_TEST_ASSERT(std::abs(samples[kAffineWitness].y - kAffineCosine) <= kPackedPrecision);
         };
 
         check(*mixed, kMixedBlocks, "mixed");
@@ -3197,6 +3379,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
         constexpr u32 chromatic_row = 3u;
         constexpr u32 ramp_row = 5u;
         constexpr u32 constant_row = 7u;
+        // Four identical rows hold the same chromatic pattern, so the Y weights
+        // sum to one at any phase inside the strip and these cases isolate the X
+        // kernel exactly. Four more identical rows hold a constant field.
+        constexpr u32 strip_first = 40u;
+        constexpr u32 strip_middle = strip_first + 1u;
+        constexpr u32 block_first = 44u;
+        constexpr u32 block_middle = block_first + 1u;
+        constexpr u32 strip_rows = 4u;
         Array<lighting::PackedCH> records(static_cast<std::size_t>(edge) * edge);
         for (u32 x = 0u; x < edge; ++x) {
             records[chromatic_row * edge + x] = teal;
@@ -3204,12 +3394,27 @@ namespace pP::tests::detail::WorldLightingMaterial {
             records[constant_row * edge + x] = teal;
         }
 
-        records[chromatic_row * edge + 0u] = dim;
-        records[chromatic_row * edge + 1u] = red;
-        records[chromatic_row * edge + 2u] = white;
-        records[chromatic_row * edge + 3u] = white;
-        records[chromatic_row * edge + 4u] = red;
-        records[chromatic_row * edge + edge - 1u] = bright;
+        for (u32 row = strip_first; row < strip_first + strip_rows; ++row) {
+            for (u32 x = 0u; x < edge; ++x) {
+                records[row * edge + x] = teal;
+            }
+        }
+
+        for (u32 row = block_first; row < block_first + strip_rows; ++row) {
+            for (u32 x = 0u; x < edge; ++x) {
+                records[row * edge + x] = teal;
+            }
+        }
+
+        for (const u32 row: {chromatic_row, strip_first, strip_first + 1u, strip_first + 2u, strip_first + 3u}) {
+            records[row * edge + 0u] = dim;
+            records[row * edge + 1u] = red;
+            records[row * edge + 2u] = white;
+            records[row * edge + 3u] = white;
+            records[row * edge + 4u] = red;
+            records[row * edge + edge - 1u] = bright;
+        }
+
         records[ramp_row * edge + 1u] = ramp_low;
         records[ramp_row * edge + 2u] = white;
 
@@ -3218,7 +3423,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const float chromatic_y = 2.0f * static_cast<float>(chromatic_row) + 1.0f;
         const float ramp_y = 2.0f * static_cast<float>(ramp_row) + 1.0f;
         const float constant_y = 2.0f * static_cast<float>(constant_row) + 1.0f;
-        std::array<ProbeCase, 8u> cases{};
+        const float strip_y = 2.0f * static_cast<float>(strip_middle) + 1.0f;
+        const float block_y = 2.0f * static_cast<float>(block_middle) + 1.0f;
+        std::array<ProbeCase, 12u> cases{};
+        // The first eight are the original Task 1 fixture. Their rows are not
+        // Y-constant, so the cubic footprint also reads the neighbouring published
+        // rows and the reference below has to include them.
         cases[0].m_lookup = float4{6.0f, chromatic_y, 0.0f, 0.0f};
         cases[1].m_lookup = float4{5.0f, chromatic_y, 0.0f, 0.0f};
         cases[2].m_lookup = float4{3.0f, chromatic_y, 0.0f, 0.0f};
@@ -3227,37 +3437,112 @@ namespace pP::tests::detail::WorldLightingMaterial {
         cases[5].m_lookup = float4{7.0f, constant_y, 0.0f, 0.0f};
         cases[6].m_lookup = float4{-5.0f, chromatic_y, 0.0f, 0.0f};
         cases[7].m_lookup = float4{2.0f * static_cast<float>(edge) + 5.0f, chromatic_y, 0.0f, 0.0f};
+        // The last four sit inside the Y-constant regions: the strip midpoint, both
+        // replicated borders of that strip, and the constant block.
+        cases[8].m_lookup = float4{6.0f, strip_y, 0.0f, 0.0f};
+        cases[9].m_lookup = float4{-5.0f, strip_y, 0.0f, 0.0f};
+        cases[10].m_lookup = float4{2.0f * static_cast<float>(edge) + 5.0f, strip_y, 0.0f, 0.0f};
+        cases[11].m_lookup = float4{2.0f * 100.0f + 1.0f, block_y, 0.0f, 0.0f};
         const auto result = runProbe(fixture, "probeBackgroundMean", cases, nullptr, &field);
 
+        // Historical Task 1 evidence: plain bilinear weights returned (1,1,1),
+        // (1,1,1), red, red, 0.75 grey, teal, dim and bright for the first eight
+        // positions, because only the one row the sample sits on contributed. The
+        // cubic footprint also reads the published neighbours, so the oracle is now
+        // the reconstruction of the uploaded rows rather than a 2x2 blend.
+        const auto grid = decodeDisplayProbes(records);
         constexpr float y0 = static_cast<float>(kInvSqrtTwoPi);
-        const auto expect = [&](const u32 index, const float3 c0) {
+        for (u32 index = 0u; index < cases.size(); ++index) {
+            const float4 lookup = cases[index].m_lookup;
+            const ReferenceProbeSample reference = referenceProbeSample(grid, 0u, float2{lookup.x, lookup.y});
             const float3 actual{result[index].x, result[index].y, result[index].z};
+            const float3 expected{
+                static_cast<float>(reference.m_value.x) * y0, static_cast<float>(reference.m_value.y) * y0,
+                static_cast<float>(reference.m_value.z) * y0};
+            const float3 minimum{
+                static_cast<float>(reference.m_minimum.x) * y0, static_cast<float>(reference.m_minimum.y) * y0,
+                static_cast<float>(reference.m_minimum.z) * y0};
+            const float3 maximum{
+                static_cast<float>(reference.m_maximum.x) * y0, static_cast<float>(reference.m_maximum.y) * y0,
+                static_cast<float>(reference.m_maximum.z) * y0};
             _.log(
                 std::format(
                     "WORLD_LIGHTING_MATERIAL background_dc case={} actual=({:.9f},{:.9f},{:.9f}) "
                     "expected=({:.9f},{:.9f},{:.9f})",
-                    index, float(actual.x), float(actual.y), float(actual.z), float(c0.x * y0), float(c0.y * y0),
-                    float(c0.z * y0)));
-            PPR_TEST_ASSERT(close3(actual, c0 * y0, 2e-6f));
+                    index, float(actual.x), float(actual.y), float(actual.z), float(expected.x), float(expected.y),
+                    float(expected.z)));
+
+            // The grouped form lerps through the hardware sampler, whose sub-texel
+            // fraction is quantized and whose binary16 filter output carries finite
+            // precision, so the bound follows the footprint span and value instead of
+            // a tuned epsilon. The exact kernel value is pinned below through the
+            // terrain reader, which weights decoded taps in FP32.
+            const float span = std::max({maximum.x - minimum.x, maximum.y - minimum.y, maximum.z - minimum.z});
+            const float tolerance = hardwareBound(span, std::max({expected.x, expected.y, expected.z}));
+            PPR_TEST_ASSERT(close3(actual, expected, tolerance));
+
+            // Non-negative unit-sum weights keep the output inside the footprint's
+            // own per-channel range. This alone would accept a wrong kernel, so it
+            // accompanies the reference comparison rather than replacing it.
+            PPR_TEST_ASSERT(actual.x >= minimum.x - tolerance);
+            PPR_TEST_ASSERT(actual.x <= maximum.x + tolerance);
+            PPR_TEST_ASSERT(actual.y >= minimum.y - tolerance);
+            PPR_TEST_ASSERT(actual.y <= maximum.y + tolerance);
+            PPR_TEST_ASSERT(actual.z >= minimum.z - tolerance);
+            PPR_TEST_ASSERT(actual.z <= maximum.z + tolerance);
+        }
+
+        // Y-constant chromatic strip: [red 16, white 1, white 1, red 16] at the
+        // halfway seam carries the warm [1,23,23,1]/48 weights, so the published C0
+        // is 78/48 = 1.625 in red and 46/48 = 23/24 in green and blue. That blur is
+        // the accepted contribution of this kernel.
+        const auto expect_exact = [&](const u32 index, const float3 c0, const float span, const char *const label) {
+            const float3 actual{result[index].x, result[index].y, result[index].z};
+            const float3 expected = c0 * y0;
+            _.log(
+                std::format(
+                    "WORLD_LIGHTING_MATERIAL background_dc_strip {} actual=({:.9f},{:.9f},{:.9f}) "
+                    "expected=({:.9f},{:.9f},{:.9f})",
+                    label, float(actual.x), float(actual.y), float(actual.z), float(expected.x), float(expected.y),
+                    float(expected.z)));
+            PPR_TEST_ASSERT(
+                close3(actual, expected, hardwareBound(span, std::max({expected.x, expected.y, expected.z}))));
         };
 
-        // The two white texels must interpolate without the cubic's negative
-        // outer weights, which produced a cyan midpoint from saturated red
-        // neighbours.
-        expect(0u, float3{1.0f, 1.0f, 1.0f});
-        expect(1u, float3{1.0f, 1.0f, 1.0f});
-        expect(2u, float3{16.0f, 0.0f, 0.0f});
-        expect(3u, float3{16.0f, 0.0f, 0.0f});
-        expect(4u, float3{0.75f, 0.75f, 0.75f});
-        expect(5u, float3{0.25f, 0.5f, 0.75f});
-        expect(6u, float3{4.0f, 4.0f, 4.0f});
-        expect(7u, float3{8.0f, 8.0f, 8.0f});
+        expect_exact(8u, float3{1.625f, 23.0f / 24.0f, 23.0f / 24.0f}, 16.0f, "midpoint");
+        // Duplicated edge addresses keep their probability mass, so a phase outside
+        // the field reproduces the border texel of the strip exactly.
+        expect_exact(9u, float3{4.0f, 4.0f, 4.0f}, 0.0f, "left_border");
+        expect_exact(10u, float3{8.0f, 8.0f, 8.0f}, 0.0f, "right_border");
+        // Constant field preservation, including the Y direction.
+        expect_exact(11u, float3{0.25f, 0.5f, 0.75f}, 0.5f, "constant_block");
+
+        // The grouped hardware path can only reach the kernel value within that
+        // sub-texel fraction, so the exact strip value is pinned through the terrain
+        // reader, which weights the decoded taps in FP32 and shares this fixture.
+        std::array<ProbeCase, 1u> exact_case{};
+        exact_case[0].m_lookup = cases[8].m_lookup;
+        Array<u32> resolved(static_cast<std::size_t>(WorldLightingPass::kCellCount), 1u);
+        auto resolved_buffer = makeBuffer(
+            fixture.device(), resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
+        const ResolvedProbeInput inputs{resolved_buffer.get()};
+        const auto exact = runProbe(fixture, "probeFineTapBoundary", exact_case, nullptr, &field, nullptr, &inputs);
+        _.log(
+            std::format(
+                "WORLD_LIGHTING_MATERIAL background_dc_strip terrain_mean={:.9f} terrain_cosine={:.9f}",
+                static_cast<float>(exact[0].x), static_cast<float>(exact[0].y)));
+        PPR_TEST_ASSERT(std::abs(exact[0].x - 1.625f * y0) <= kReconstructionTolerance);
+        PPR_TEST_ASSERT(std::abs(exact[0].y) <= kReconstructionTolerance);
     };
 
-    // Historical smooth-fixture p95 error for the same calibrated field was
-    // .00437021 for bilinear and .00193533 for the removed cubic reader. The
-    // calibration still pins the world-to-lattice mapping; only the
-    // hardware-filtered value is contracted now.
+    // Provenance of the p95 budget for this calibrated field: .00437021 recorded
+    // for the historical bilinear reader (.00438077 re-measured in this tree),
+    // .00193533 for the removed prefiltered cubic reader, and .00657570 for the
+    // accepted deterministic cubic B-spline. That kernel reads four addresses per
+    // axis without a prefilter, so it is a smoothing approximant of the published
+    // samples and its floor is higher than bilinear's. The calibration still pins
+    // the world-to-lattice mapping; the gate below contracts that kernel, and the
+    // reader is asserted against the kernel's own 16-tap reference separately.
     PPR_UNIT_TEST (background_dc_bilinear_smooth_fixture_p95) {
         Fixture fixture{};
         fixture.initialize();
@@ -3334,11 +3619,160 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const double bilinear_p95 = p95(bilinear);
         const double sparkle = std::sqrt(squared / static_cast<double>(repeat.size()));
+
+        // The same 16-tap reference over the same uploaded rows separates the
+        // kernel's own error from any reader error. The p95 below is measured
+        // against the continuous shadow, so it contracts the accepted kernel; this
+        // comparison contracts the reader against that kernel, so a changed
+        // footprint, clamping order or weight still fails here. The bound follows
+        // the data rather than a tuned epsilon: the grouped hardware sampler
+        // reconstructs an RGBA16F field, so it carries the device's sub-texel
+        // fraction step over each footprint span plus the filter's binary16 output
+        // precision.
+        const auto grid = decodeDisplayProbes(records);
+        std::vector<float4> reference;
+        reference.reserve(cases.size());
+        double reference_delta = 0.0;
+        double reference_bound = 0.0;
+        for (std::size_t i = 0u; i < cases.size(); ++i) {
+            const ProbeCase &query = cases[i];
+            const ReferenceProbeSample sample = referenceProbeSample(
+                grid, 0u, float2{query.m_lookup.x, query.m_lookup.y});
+            const double value = sample.m_value.x * kInvSqrtTwoPi;
+            const float span = static_cast<float>(std::max(
+                {sample.m_maximum.x - sample.m_minimum.x, sample.m_maximum.y - sample.m_minimum.y,
+                    sample.m_maximum.z - sample.m_minimum.z}));
+
+            reference.push_back(float4{static_cast<float>(value), 0.0f, 0.0f, 0.0f});
+            reference_delta = (std::max) (reference_delta, std::abs(static_cast<double>(bilinear[i].x) - value));
+            reference_bound = (std::max) (reference_bound,
+                static_cast<double>(hardwareBound(span, static_cast<float>(value))));
+        }
+
+        const double reference_p95 = p95(reference);
         std::println(
-            "BACKGROUND_DC_CALIBRATED samples={} bilinear_p95={:.8f} static_repeat_rms={:.8f}", expected.size(),
-            bilinear_p95, sparkle);
-        PPR_TEST_ASSERT(bilinear_p95 < 0.006);
+            "BACKGROUND_DC_CALIBRATED samples={} bilinear_p95={:.8f} reference_p95={:.8f} "
+            "reference_delta={:.9f} reference_bound={:.9f} static_repeat_rms={:.8f}",
+            expected.size(), bilinear_p95, reference_p95, reference_delta, reference_bound, sparkle);
+
+        // Provenance of both numbers. Plain bilinear measured .00438077 on this
+        // fixture. The accepted cubic B-spline reads four addresses per axis with no
+        // prefilter, so its smoothing bias against the continuous shadow floors at
+        // .00657570 for the same uploaded rows; that floor is the reference above,
+        // and the reader is asserted against it separately. Only the kernel is
+        // re-baselined here; the reader-vs-reference contract is unchanged in
+        // strength.
+        PPR_TEST_ASSERT(bilinear_p95 < 0.0075);
+        PPR_TEST_ASSERT(reference_delta <= reference_bound);
+        PPR_TEST_ASSERT(std::abs(bilinear_p95 - reference_p95) <= 2e-6);
         PPR_TEST_ASSERT(sparkle <= 0.0001);
+    };
+
+    // The cubic B-spline weights are non-negative, sum to one and have their first
+    // moment at the sample position, so the deterministic reconstruction reproduces
+    // an affine probe ramp exactly. A per-pair nonlinearity bands the interior of
+    // the response while keeping its knots and midpoints, which this gate catches
+    // and the knot-only leaves cannot.
+    PPR_UNIT_TEST (display_field_b_spline_reproduces_a_smooth_affine_ramp) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        constexpr u32 edge = lighting::kFineCHEdge;
+        // One authored ramp replicated over the square published field, so the Y
+        // weights sum to one and the reconstruction is one-dimensional. The ramp's
+        // DC mean and first cosine are affine in the probe index, and it is smooth
+        // enough that the packed AC step stays small.
+        constexpr float kMeanOrigin = 0.25f;
+        constexpr float kMeanSlope = 0.002f;
+        constexpr float kCosineOrigin = -0.5f;
+        constexpr float kCosineSlope = 0.001f;
+        Array<lighting::PackedCH> row(edge);
+        for (u32 probe = 0u; probe < edge; ++probe) {
+            const float mean = kMeanOrigin + kMeanSlope * static_cast<float>(probe);
+            const float cosine = kCosineOrigin + kCosineSlope * static_cast<float>(probe);
+            const auto encoded = lighting::packCH(
+                directionalCH(float3{mean, mean, mean}, float3{cosine, cosine, cosine}));
+            PPR_TEST_ASSERT(encoded.has_value());
+            row[probe] = *encoded;
+        }
+
+        Array<lighting::PackedCH> records(static_cast<std::size_t>(edge) * edge);
+        for (u32 y = 0u; y < edge; ++y) {
+            for (u32 x = 0u; x < edge; ++x) {
+                records[y * edge + x] = row[x];
+            }
+        }
+
+        const auto field = DisplayCHTest::upload(fixture.device(), records);
+        const auto grid = decodeDisplayProbes(records);
+
+        // Interior probe phases across a pair boundary, so the gate covers the
+        // banding a per-pair nonlinearity would introduce.
+        constexpr u32 kProbeBase = 200u;
+        constexpr std::array<float, 6u> kOffsets{0.0f, 0.13f, 0.37f, 0.5f, 0.61f, 0.89f};
+        std::array<ProbeCase, kOffsets.size()> cases{};
+        for (u32 index = 0u; index < cases.size(); ++index) {
+            const float position = 2.0f * (static_cast<float>(kProbeBase) + kOffsets[index]) + 1.0f;
+            cases[index].m_lookup = float4{position, 1.0f, 0.0f, 0.0f};
+        }
+
+        const auto background = runProbe(fixture, "probeBackgroundMean", cases, nullptr, &field);
+
+        // The terrain reader reports the sampled cell identity beside the
+        // coefficients, so it needs the published rows it samples.
+        Array<u32> resolved(static_cast<std::size_t>(WorldLightingPass::kWorldEdge) * 2u, 1u);
+        auto resolved_buffer = makeBuffer(
+            fixture.device(), resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
+        const ResolvedProbeInput inputs{resolved_buffer.get()};
+        const auto terrain = runProbe(fixture, "probeFineTapBoundary", cases, nullptr, &field, nullptr, &inputs);
+
+        for (u32 index = 0u; index < cases.size(); ++index) {
+            const float probe = static_cast<float>(kProbeBase) + kOffsets[index];
+            const float expected_mean = kMeanOrigin + kMeanSlope * probe;
+            const float expected_cosine = kCosineOrigin + kCosineSlope * probe;
+            const float2 position{cases[index].m_lookup.x, cases[index].m_lookup.y};
+            const ReferenceProbeSample reference_dc = referenceProbeSample(grid, 0u, position);
+            const ReferenceProbeSample reference_ac = referenceProbeSample(grid, 1u, position);
+            const float reference_mean = static_cast<float>(reference_dc.m_value.x * kInvSqrtTwoPi);
+            const float reference_cosine = static_cast<float>(reference_ac.m_value.x * kInvSqrtPi);
+            _.log(
+                std::format(
+                    "WORLD_LIGHTING_MATERIAL affine_ramp probe={:.2f} background={:.6f} terrain_dc={:.6f} "
+                    "terrain_ac={:.6f} affine=({:.6f},{:.6f}) reference=({:.6f},{:.6f})",
+                    probe, static_cast<float>(background[index].x), static_cast<float>(terrain[index].x),
+                    static_cast<float>(terrain[index].y), expected_mean, expected_cosine, reference_mean,
+                    reference_cosine));
+        }
+
+        for (u32 index = 0u; index < cases.size(); ++index) {
+            const float probe = static_cast<float>(kProbeBase) + kOffsets[index];
+            const float expected_mean = kMeanOrigin + kMeanSlope * probe;
+            const float expected_cosine = kCosineOrigin + kCosineSlope * probe;
+            const float2 position{cases[index].m_lookup.x, cases[index].m_lookup.y};
+            const ReferenceProbeSample reference_dc = referenceProbeSample(grid, 0u, position);
+            const ReferenceProbeSample reference_ac = referenceProbeSample(grid, 1u, position);
+            const float reference_mean = static_cast<float>(reference_dc.m_value.x * kInvSqrtTwoPi);
+            const float reference_cosine = static_cast<float>(reference_ac.m_value.x * kInvSqrtPi);
+            const float span = static_cast<float>(std::max(
+                {reference_dc.m_maximum.x - reference_dc.m_minimum.x,
+                    reference_dc.m_maximum.y - reference_dc.m_minimum.y,
+                    reference_dc.m_maximum.z - reference_dc.m_minimum.z}));
+
+            // Kernel agreement with the independent reference over the same
+            // published samples, then reproduction of the authored affine ramp to
+            // the precision the published DC and AC can carry. Only the grouped
+            // background path takes the hardware-filtering bound; the terrain reader
+            // weights decoded taps itself.
+            PPR_TEST_ASSERT(std::abs(background[index].x - reference_mean) <= hardwareBound(span, reference_mean));
+            PPR_TEST_ASSERT(std::abs(terrain[index].x - reference_mean) <= kReconstructionTolerance);
+            PPR_TEST_ASSERT(std::abs(terrain[index].y - reference_cosine) <= kReconstructionTolerance);
+            PPR_TEST_ASSERT(std::abs(background[index].x - expected_mean) <= kPackedPrecision);
+            PPR_TEST_ASSERT(std::abs(terrain[index].x - expected_mean) <= kPackedPrecision);
+            PPR_TEST_ASSERT(std::abs(terrain[index].y - expected_cosine) <= kPackedPrecision);
+        }
     };
 
     // ------------------------------------------------------------------
@@ -12595,6 +13029,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::gas_angular_mean_uses_the_decoded_dc_field,
                 detail::WorldLightingMaterial::background_dc_bilinear_preserves_chromatic_edges_and_clamps,
                 detail::WorldLightingMaterial::background_dc_bilinear_smooth_fixture_p95,
+                detail::WorldLightingMaterial::display_field_b_spline_reproduces_a_smooth_affine_ramp,
                 detail::WorldLightingMaterial::gas_uses_nonzero_ch_angular_mean_and_alpha_composition,
                 detail::WorldLightingMaterial::fine_ch_bilinear_preserves_transmissive_ramp_and_signed_ac,
                 detail::WorldLightingMaterial::grid_tiles_sample_rate_boundary_selects_distinct_cell_materials,
