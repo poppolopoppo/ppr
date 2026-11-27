@@ -811,13 +811,18 @@ bool cellIsParticleOwned(uint index) {
 // Decode the seven stored coefficients at each bilinear tap, then interpolate at
 // the continuous shading location before any directional evaluation. Every
 // nonzero weight of the clamped 2x2 footprint applies to the DC and signed AC
-// decoded from that tap. A probe block that contains a sink cell is still a
-// published field sample here: terrain does not reject a neighbouring tap, so
+// decoded from that tap: display DC uses the partial-warp fraction while signed
+// AC keeps the plain bilinear fraction, so no extra fetch is introduced and the
+// two kernels stay separable. A probe block that contains a sink cell is still
+// a published field sample here: terrain does not reject a neighbouring tap, so
 // the ramp stays continuous across a light-tight block.
 CH sampleFineCH(float2 world_cell_position) {
     float2 fine = world_cell_position * 0.5 - 0.5;
     int2 base = int2(floor(fine));
     float2 fraction = fine - float2(base);
+    // The shared helper owns the DC warp; subtracting the unwarped pair base
+    // recovers the warped weight fraction without moving the footprint.
+    float2 dc_fraction = chWarpProbePosition(world_cell_position) - (float2(base) + 0.5);
     int2 last = int2(int(kFineCHEdge) - 1);
     CH result;
     for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
@@ -826,15 +831,19 @@ CH sampleFineCH(float2 world_cell_position) {
 
     for (uint tap = 0u; tap < 4u; ++tap) {
         int2 offset = int2(int(tap % 2u), int(tap / 2u));
-        float weight =
+        float dc_weight =
+            (offset.x == 0 ? 1.0 - dc_fraction.x : dc_fraction.x) *
+            (offset.y == 0 ? 1.0 - dc_fraction.y : dc_fraction.y);
+        float ac_weight =
             (offset.x == 0 ? 1.0 - fraction.x : fraction.x) *
             (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
-        if (weight <= 0.0) continue;
+        if (dc_weight <= 0.0 && ac_weight <= 0.0) continue;
 
         int2 index = clamp(base + offset, int2(0), last);
         CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
-        for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
-            result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+        result.m_coefficients[0] += decoded.m_coefficients[0] * dc_weight;
+        for (uint coefficient = 1u; coefficient < 7u; ++coefficient) {
+            result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * ac_weight;
         }
     }
 
