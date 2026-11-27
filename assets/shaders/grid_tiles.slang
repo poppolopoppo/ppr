@@ -810,19 +810,22 @@ bool cellIsParticleOwned(uint index) {
 
 // Decode the seven stored coefficients at each tap of the 4x4 cubic B-spline
 // footprint, then interpolate at the continuous shading location before any
-// directional evaluation, or decode one stratified joint probe draw when the frame
-// word carries usable history. Every nonzero 2D weight applies to the DC and signed
-// AC decoded from the same address, so both are reconstructed at one effective
-// position; the stochastic draw decodes one address and returns it unweighted
-// because the draw already selected it with probability equal to its spline weight.
-// The weights are formed before the addresses clamp, so a footprint that leaves the
-// field duplicates its edge address and keeps its mass. A probe block that contains
-// a sink cell is still a published field sample here: terrain does not reject a
-// neighbouring tap, so the ramp stays continuous across a light-tight block.
+// directional evaluation, or decode one stratified joint probe draw when the
+// archived pilot is enabled and the frame word carries usable history. Every
+// nonzero 2D weight applies to the DC and signed AC decoded from the same address,
+// so both are reconstructed at one effective position; the stochastic draw decodes
+// one address and returns it unweighted because the draw already selected it with
+// probability equal to its spline weight. The weights are formed before the
+// addresses clamp, so a footprint that leaves the field duplicates its edge
+// address and keeps its mass. A probe block that contains a sink cell is still a
+// published field sample here: terrain does not reject a neighbouring tap, so the
+// ramp stays continuous across a light-tight block.
 CH sampleFineCH(float2 world_cell_position, uint sampling, int2 raster_pixel, uint raster_sample) {
-    int2 stochastic;
-    if (chStochasticProbeAddress(world_cell_position, sampling, raster_pixel, raster_sample, stochastic)) {
-        return loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, stochastic);
+    if (kChStochasticProbeDrawEnabled != 0u) {
+        int2 stochastic;
+        if (chStochasticProbeAddress(world_cell_position, sampling, raster_pixel, raster_sample, stochastic)) {
+            return loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, stochastic);
+        }
     }
 
     const ChSplineAxis axis_x = chSplineAxis(world_cell_position.x);

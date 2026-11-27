@@ -3775,12 +3775,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
     };
 
-    // The 4x pilot replaces the deterministic footprint of both readers with one
-    // joint draw. The published field tags every footprint tap with a unique
-    // (DC, AC) pair, so the returned values identify the selected address: DC
-    // encodes the X residue and AC the Y residue. That makes the test check the
-    // address itself, that DC and AC come from it together, that the value is
-    // unweighted, and that both readers share one draw.
+    // The archived 4x pilot replaces the deterministic footprint of both readers
+    // with one joint draw. The production readers now stay deterministic, so the
+    // probe resolves that draw explicitly against the same key. The published
+    // field tags every footprint tap with a unique (DC, AC) pair, so the returned
+    // values identify the selected address: DC encodes the X residue and AC the Y
+    // residue. That makes the test check the address itself, that DC and AC come
+    // from it together, that the value is unweighted, and that both readers share
+    // one draw.
     PPR_UNIT_TEST (fine_ch_stochastic_draw_selects_one_joint_tap_for_a_fixed_key) {
         Fixture fixture{};
         fixture.initialize();

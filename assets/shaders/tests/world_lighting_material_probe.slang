@@ -242,9 +242,12 @@ void probeFineTapBoundary(uint3 thread : SV_DispatchThreadID) {
 // stochastic pilot selection
 // ------------------------------------------------------------------
 // One joint draw for an explicit key: field 1 carries the packed sampling word and
-// the raster pixel, field 7 the world-cell position. Both readers get the same
-// pixel/sample/phase, so they must select the same probe address; the result is
-// unweighted, so a fixture can compare it with the decoded tap values directly.
+// the raster pixel, field 7 the world-cell position. The material readers keep the
+// deterministic footprint while the archived pilot is disabled, so this probe still
+// resolves the draw explicitly and decodes its address with the same reader helpers.
+// A key without usable history takes the deterministic path, exactly like the
+// production readers. The result is unweighted, so a fixture can compare it with the
+// decoded tap values directly.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void probeStochasticDraw(uint3 thread : SV_DispatchThreadID) {
@@ -256,9 +259,18 @@ void probeStochasticDraw(uint3 thread : SV_DispatchThreadID) {
     const int2 raster_pixel = int2(int(key.y), int(key.z));
     const uint raster_sample = uint(key.w);
 
-    const float3 background =
-        backgroundProbeMean(g_fine_ch_dc, g_probe_brdf_sampler, position, sampling, raster_pixel, raster_sample);
-    const CH field = sampleFineCH(position, sampling, raster_pixel, raster_sample);
+    int2 stochastic;
+    if (!chStochasticProbeAddress(position, sampling, raster_pixel, raster_sample, stochastic)) {
+        const float3 background =
+            backgroundProbeMean(g_fine_ch_dc, g_probe_brdf_sampler, position, sampling, raster_pixel, raster_sample);
+        const CH field = sampleFineCH(position, sampling, raster_pixel, raster_sample);
+        g_probe_output[thread.x] =
+            float4(background.x, field.m_coefficients[0].x * kChY0, field.m_coefficients[1].x * kChInvSqrtPi, 0.0);
+        return;
+    }
+
+    const float3 background = g_fine_ch_dc.Load(int3(stochastic, 0)).rgb * kChY0;
+    const CH field = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, stochastic);
     g_probe_output[thread.x] =
         float4(background.x, field.m_coefficients[0].x * kChY0, field.m_coefficients[1].x * kChInvSqrtPi, 0.0);
 }

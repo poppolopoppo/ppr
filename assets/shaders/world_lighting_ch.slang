@@ -63,8 +63,16 @@ ChSplineAxis chSplineAxis(float world_cell_position) {
 }
 
 // ------------------------------------------------------------------
-// stochastic probe pilot (4x with usable history only)
+// stochastic probe pilot (archived 4x experiment)
 // ------------------------------------------------------------------
+// The 4x stochastic draw was inspected and rejected as too noisy to ship. This
+// compile-time switch keeps the deterministic cubic B-spline footprint as the
+// only material-reader behaviour while it is zero; the draw, the frame key and
+// the probe tests remain available for the archived experiment. Set it to one
+// only in a staged copy that reproduces that experiment. It is never a runtime
+// toggle.
+static const uint kChStochasticProbeDrawEnabled = 0u;
+
 // The frame word mirrors GridFrame::m_reserved_sampling0: bits 0-1 are the
 // committed reconstruction phase, bit 2 says that frame reconstructed from usable
 // temporal history, and bits 8-15 are the accepted-cycle counter. A word without
