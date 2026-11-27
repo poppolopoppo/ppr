@@ -1250,6 +1250,9 @@ float2 terrainReliefOffsetUV(GridVisual visual, float height, float cell_size_m,
     return offset_m / period;
 }
 
+// ------------------------------------------------------------------
+// terrain shading response
+// ------------------------------------------------------------------
 float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolved, float2 fine_position,
     float2 gradient_x, float2 gradient_y, CH coefficients,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler,
@@ -1285,6 +1288,82 @@ float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolve
         visual, material, resolved, view, coefficients, sample, premultiplied, roughness, occlusion,
         terrainDiffuseIrradiance(coefficients, sample.m_normal));
 }
+
+// ------------------------------------------------------------------
+// probe-order bias and variance diagnostic (experiment scaffolding)
+// ------------------------------------------------------------------
+// The design-review experiment compares the two filtering orders on one frozen
+// frame for the terrain reader, where shading is nonlinear:
+//
+//   D       = Sx( sum_j Wj * Cj )          current deterministic B-spline result
+//   L       = sum_j Wj * Sx( Cj )          paper-style expectation
+//   sigma^2 = sum_j Wj * ( Sx(Cj) - L )^2  per-pixel tap variance
+//
+// D is the production result, computed with the same sampleFineCH coefficients
+// the production return uses, and every tap uses that same production entry
+// point, so the diagnostic cannot compare two shading paths. The background
+// reader needs no duplicate branch: its angular mean is affine in the CH DC, so
+// Sx(sum_j Wj * Cj) equals sum_j Wj * Sx(Cj) by construction.
+//
+// PPR_PROBE_ORDER_DIAGNOSTIC_MODE selects the output: 0 keeps production unchanged,
+// 1 writes the raw L, 2 writes |L - D| * gain, 3 writes sigma * gain and 4 writes
+// the D control (the exact production value, mode 4 == mode 0). Modes 2 and 3 are
+// small scene-linear quantities, so kProbeOrderDiagnosticGain = 20 is applied for
+// capture only. All modes are scene-linear: the gain happens before AgX/sRGB, so
+// mode 2 equals gain * |mode 1 - mode 4| only in that same scene-linear domain,
+// never after the display transform. This scaffolding must stay 0 in production.
+// The preprocessor guard keeps a disabled diagnostic out of the translation unit
+// entirely, so the off build is byte-identical to the production module.
+#ifndef PPR_PROBE_ORDER_DIAGNOSTIC_MODE
+#define PPR_PROBE_ORDER_DIAGNOSTIC_MODE 0
+#endif
+
+#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE != 0
+static const float kProbeOrderDiagnosticGain = 20.0;
+
+float4 probeOrderDiagnostic(GridVisual visual, uint material, uint resolved, float2 fine_position,
+    float2 gradient_x, float2 gradient_y, StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures,
+    SamplerState.Handle sampler, bool premultiplied, uint sampling, int2 raster_pixel, uint raster_sample) {
+    // D is the production result: the same categoricalMaterialSurface call the
+    // production return makes. Every tap uses that same entry point, so the
+    // diagnostic cannot compare two shading paths; mode 4 exposes this D as the
+    // control.
+    const float4 production = categoricalMaterialSurface(
+        visual, material, resolved, fine_position, gradient_x, gradient_y,
+        sampleFineCH(fine_position, sampling, raster_pixel, raster_sample), textures, sampler, premultiplied);
+
+    const ChSplineAxis axis_x = chSplineAxis(fine_position.x);
+    const ChSplineAxis axis_y = chSplineAxis(fine_position.y);
+    const int2 last = int2(int(kFineCHEdge) - 1);
+    float3 expectation = float3(0.0);
+    float3 square = float3(0.0);
+    for (uint tap_y = 0u; tap_y < 4u; ++tap_y) {
+        for (uint tap_x = 0u; tap_x < 4u; ++tap_x) {
+            const float weight = axis_x.m_weights[tap_x] * axis_y.m_weights[tap_y];
+            if (weight <= 0.0) continue;
+
+            const int2 index = clamp(
+                int2(axis_x.m_base - 1 + int(tap_x), axis_y.m_base - 1 + int(tap_y)), int2(0), last);
+            const float3 tap = categoricalMaterialSurface(
+                visual, material, resolved, fine_position, gradient_x, gradient_y,
+                loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index), textures, sampler, premultiplied).rgb;
+            expectation += tap * weight;
+            square += tap * tap * weight;
+        }
+    }
+
+    if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 1) return float4(expectation, 1.0);
+    if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 2) {
+        return float4(abs(expectation - production.rgb) * kProbeOrderDiagnosticGain, 1.0);
+    }
+    if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 4) return production;
+
+    // sum_j Wj * (Sx(Cj) - L)^2 reduces to sum_j Wj * Sx(Cj)^2 - L^2 because the
+    // spline weights sum to one before the addresses clamp.
+    const float3 variance = max(square - expectation * expectation, float3(0.0));
+    return float4(sqrt(variance) * kProbeOrderDiagnosticGain, 1.0);
+}
+#endif
 
 // Optical opacity and geometric coverage are separate. Native zero-offset RGB
 // stays premultiplied so actual destination samples supply transmission.
@@ -1423,10 +1502,16 @@ float4 shadeGridReactive(
             world_pixel_x, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_x);
         float2 terrain_y = terrainWorldGradient(
             world_pixel_y, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_y);
+#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE != 0
+        return probeOrderDiagnostic(
+            active, resolved_material, resolved, input.fine_position, terrain_x, terrain_y,
+            g_textures, g_sampler, point_sample, sampling, raster_pixel, raster_sample);
+#else
         return categoricalMaterialSurface(
             active, resolved_material, resolved, input.fine_position, terrain_x, terrain_y,
             sampleFineCH(input.fine_position, sampling, raster_pixel, raster_sample), g_textures, g_sampler,
             point_sample);
+#endif
     }
 
     // ------------------------------------------------------------------

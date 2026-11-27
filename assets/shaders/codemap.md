@@ -126,6 +126,18 @@ fixture paths are unchanged; the probe tests resolve the draw explicitly so the 
 and the selection stay covered. `angularMean` stays plain bilinear and is a view of the published
 field, not a pixel-exact preview of that reconstruction.
 
+`grid_tiles.slang` also carries the archived probe-order diagnostic
+(`PPR_PROBE_ORDER_DIAGNOSTIC_MODE`, default 0, experiment scaffolding only):
+mode 1 emits `L = sum_j Wj * Sx(Cj)`, mode 2 `|L - D|`, mode 3 `sigma` and mode 4
+the production `D` control, with a documented 20x capture gain on modes 2 and 3.
+It evaluates the one production `categoricalMaterialSurface` entry for `D` and
+for every footprint tap with the deterministic sample's material, geometry,
+normal, view and receiver. All four modes are scene-linear, so `mode 2 == gain *
+|mode 1 - mode 4|` holds only before the AgX/sRGB display transform. With the
+mode at 0 the preprocessor removes the diagnostic and the compiled module is
+byte-identical to the production reader. The background reader does not
+duplicate it: its angular mean is affine in the CH DC, so the two filtering
+orders are equal there by construction.
 
 ## Design
 
