@@ -113,8 +113,15 @@ fine-CH coefficients through one unmasked 4x4 spline reader for terrain and for
 the non-liquid particle composite: every nonzero 2D weight contributes its
 decoded DC and signed AC from the same address, and no reader consults
 resolved-cell sink identity. `backgroundProbeMean` evaluates the same kernel as
-four grouped hardware bilinear fetches. `angularMean` stays plain bilinear and is
-a view of the published field, not a pixel-exact preview of that reconstruction.
+four grouped hardware bilinear fetches. The bounded 4x stochastic pilot adds one
+conditional path to both readers: when the grid frame's sampling word carries the
+committed phase, the accepted cycle and a usable-history bit, one joint probe draw
+(`chStochasticDraw`/`chSplineSelect`) selects one address of the deterministic
+footprint and returns it unweighted. The draw is two interleaved-gradient taps
+translated by a golden-ratio temporal stride, an analytic approximation of a
+spatiotemporal blue-noise mask rather than the Wolfe mask; a zero word keeps the
+deterministic kernel, so the 1x and fixture paths are unchanged. `angularMean` stays plain bilinear and is a view of the published
+field, not a pixel-exact preview of that reconstruction.
 
 
 ## Design

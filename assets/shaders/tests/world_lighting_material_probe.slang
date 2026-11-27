@@ -203,7 +203,10 @@ void probeAngularMean(uint3 thread : SV_DispatchThreadID) {
 void probeBackgroundMean(uint3 thread : SV_DispatchThreadID) {
     if (thread.x >= g_material_probe.m_count) return;
     const float2 position = probeField(thread.x, 7u).xy;
-    g_probe_output[thread.x] = float4(backgroundProbeMean(g_fine_ch_dc, g_probe_brdf_sampler, position), 0.0);
+    // Deterministic path: the sampling key is zero, so the reader keeps its cubic
+    // B-spline footprint.
+    g_probe_output[thread.x] = float4(
+        backgroundProbeMean(g_fine_ch_dc, g_probe_brdf_sampler, position, 0u, int2(0), 0u), 0.0);
 }
 
 // ------------------------------------------------------------------
@@ -220,7 +223,9 @@ void probeFineTapBoundary(uint3 thread : SV_DispatchThreadID) {
     if (thread.x >= g_material_probe.m_count) return;
 
     const float4 lookup = probeField(thread.x, 7u);
-    const CH field = sampleFineCH(lookup.xy);
+    // Deterministic path: the sampling key is zero, so the reader keeps its cubic
+    // B-spline footprint.
+    const CH field = sampleFineCH(lookup.xy, 0u, int2(0), 0u);
 
     const int2 block = clamp(int2(floor(lookup.xy * 0.5 - 0.5)), int2(0), int2(int(kFineCHEdge) - 1));
     const uint block_index = resolvedCellIndex(float2(block) * 2.0);
@@ -231,6 +236,46 @@ void probeFineTapBoundary(uint3 thread : SV_DispatchThreadID) {
 
     g_probe_output[thread.x] = float4(
         field.m_coefficients[0].x * kChY0, field.m_coefficients[1].x * kChInvSqrtPi, block_material, sample_material);
+}
+
+// ------------------------------------------------------------------
+// stochastic pilot selection
+// ------------------------------------------------------------------
+// One joint draw for an explicit key: field 1 carries the packed sampling word and
+// the raster pixel, field 7 the world-cell position. Both readers get the same
+// pixel/sample/phase, so they must select the same probe address; the result is
+// unweighted, so a fixture can compare it with the decoded tap values directly.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void probeStochasticDraw(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count) return;
+
+    const float4 key = probeField(thread.x, 1u);
+    const float2 position = probeField(thread.x, 7u).xy;
+    const uint sampling = uint(key.x);
+    const int2 raster_pixel = int2(int(key.y), int(key.z));
+    const uint raster_sample = uint(key.w);
+
+    const float3 background =
+        backgroundProbeMean(g_fine_ch_dc, g_probe_brdf_sampler, position, sampling, raster_pixel, raster_sample);
+    const CH field = sampleFineCH(position, sampling, raster_pixel, raster_sample);
+    g_probe_output[thread.x] =
+        float4(background.x, field.m_coefficients[0].x * kChY0, field.m_coefficients[1].x * kChInvSqrtPi, 0.0);
+}
+
+// Reports the pilot's raw (u, v) draw for an explicit key, so a fixture can test the
+// sequence itself rather than one selected probe address.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void probeStochasticSequence(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count) return;
+
+    const float4 key = probeField(thread.x, 1u);
+    const uint sampling = uint(key.x);
+    const float2 draw = chStochasticDraw(
+        int2(int(key.y), int(key.z)), uint(key.w), sampling & kChSamplingPhaseMask,
+        (sampling >> kChSamplingCycleShift) & kChSamplingCycleMask);
+    g_probe_output[thread.x] = float4(draw, 0.0, 0.0);
 }
 
 [shader("compute")]

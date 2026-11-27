@@ -1512,6 +1512,17 @@ namespace pP::tests::detail::WorldLightingSettlement {
         reconstruction.notifySubmitted(10u);
         post.notifySubmitted(10u);
         PPR_TEST_ASSERT(reconstruction.historyEstablishedForTest());
+        const u32 cycle_one = reconstruction.committedSamplingState().m_cycle;
+        PPR_TEST_ASSERT(cycle_one == 1u);
+        // The probe pilot's key follows the committed state. The first accepted
+        // frame only established history, so it did not reconstruct from one and the
+        // display readers must stay deterministic.
+        PPR_TEST_ASSERT(not reconstruction.committedSamplingState().m_history_usable);
+        PPR_TEST_ASSERT(
+            GridPass::packSamplingKey(
+                reconstruction.committedSamplingState().m_phase,
+                reconstruction.committedSamplingState().m_history_usable,
+                reconstruction.committedSamplingState().m_cycle) == 0u);
         const u32 phase_one = reconstruction.acceptedPhaseForTest();
         const u32 index_one = reconstruction.historyIndexForTest();
         PPR_TEST_ASSERT(reconstruction.historyWorldForTest() == attempt.m_world);
@@ -1534,6 +1545,16 @@ namespace pP::tests::detail::WorldLightingSettlement {
         reconstruction.discardUnsubmitted();
         post.discardUnsubmitted();
         PPR_TEST_ASSERT(reconstruction.acceptedPhaseForTest() == phase_one);
+        // A rejected attempt commits neither the phase nor the history flag, so the
+        // key a discard leaves behind is the same deterministic word.
+        PPR_TEST_ASSERT(
+            GridPass::packSamplingKey(
+                reconstruction.committedSamplingState().m_phase,
+                reconstruction.committedSamplingState().m_history_usable,
+                reconstruction.committedSamplingState().m_cycle) == 0u);
+        // A rejected attempt does not advance the accepted-cycle counter either, so
+        // the temporal sequence cannot drift on discarded work.
+        PPR_TEST_ASSERT(reconstruction.committedSamplingState().m_cycle == cycle_one);
         PPR_TEST_ASSERT(reconstruction.historyIndexForTest() == index_one);
         PPR_TEST_ASSERT(reconstruction.historyUseForTest() == 10u);
         const auto exposure_rejected = post.exposureRoleForTest();
@@ -1550,6 +1571,15 @@ namespace pP::tests::detail::WorldLightingSettlement {
         reconstruction.notifySubmitted(11u);
         post.notifySubmitted(11u);
         PPR_TEST_ASSERT(reconstruction.acceptedPhaseForTest() == (phase_one + 1u) % ReconstructionPass::kPhaseCount);
+        // The second accepted frame really used history, so its key carries the
+        // committed phase and the history bit: the 4x path the readers stratify on.
+        const auto sampling_two = reconstruction.committedSamplingState();
+        PPR_TEST_ASSERT(sampling_two.m_history_usable);
+        PPR_TEST_ASSERT(sampling_two.m_phase == 1u);
+        PPR_TEST_ASSERT(sampling_two.m_cycle == 2u);
+        PPR_TEST_ASSERT(
+            GridPass::packSamplingKey(sampling_two.m_phase, sampling_two.m_history_usable, sampling_two.m_cycle) ==
+            ((2u << 8u) | 5u));
         PPR_TEST_ASSERT(reconstruction.historyIndexForTest() != index_one);
         PPR_TEST_ASSERT(reconstruction.historyUseForTest() == 11u);
         const auto exposure_two = post.exposureRoleForTest();
@@ -1594,6 +1624,14 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(single.m_accepted_upsampling == false);
         PPR_TEST_ASSERT(not test_app.msaaUpsamplingEffective());
         assert_sample_count(1u);
+        // The 1x debug path has no reconstruction phase and no usable history, so the
+        // grid key is zero and no display reader takes the stochastic draw.
+        PPR_TEST_ASSERT(not test_app.getReconstructionPassForTest().committedSamplingState().m_history_usable);
+        PPR_TEST_ASSERT(
+            GridPass::packSamplingKey(
+                test_app.getReconstructionPassForTest().committedSamplingState().m_phase,
+                test_app.getReconstructionPassForTest().committedSamplingState().m_history_usable,
+                test_app.getReconstructionPassForTest().committedSamplingState().m_cycle) == 0u);
         PPR_TEST_ASSERT(single.m_reconstruction.has_value());
         const auto &stamp = *single.m_reconstruction;
         PPR_TEST_ASSERT(not stamp.m_established);
@@ -1638,6 +1676,30 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(restored.m_reconstruction->m_established);
         PPR_TEST_ASSERT(restored.m_reconstruction->m_reset);
         PPR_TEST_ASSERT(restored.m_reconstruction->m_phase == 0u);
+        // A return from the 1x bypass resets history, so this first 4x frame again
+        // packs zero and the readers stay deterministic until the next one.
+        PPR_TEST_ASSERT(not reconstruction.committedSamplingState().m_history_usable);
+
+        // Two more accepted 4x frames prove the editor boundary itself. The first
+        // still draws with the reset word and only then commits usable history; the
+        // second draws with that committed phase, so the grid pass carries a nonzero
+        // key and the display readers take the stochastic draw.
+        retainEditorTerrain(test_app);
+        const RenderFrameResult armed = draw_frame();
+        PPR_TEST_ASSERT(armed.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(armed.m_accepted_upsampling == true);
+        PPR_TEST_ASSERT(armed.m_reconstruction.has_value() and armed.m_reconstruction->m_established);
+        PPR_TEST_ASSERT(test_app.getGridPass().samplingKeyForTest() == 0u);
+        PPR_TEST_ASSERT(reconstruction.committedSamplingState().m_history_usable);
+        PPR_TEST_ASSERT(reconstruction.committedSamplingState().m_phase == 1u);
+
+        retainEditorTerrain(test_app);
+        const RenderFrameResult stratified = draw_frame();
+        PPR_TEST_ASSERT(stratified.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(
+            test_app.getGridPass().samplingKeyForTest() ==
+            GridPass::packSamplingKey(1u, true, reconstruction.committedSamplingState().m_cycle - 1u));
+        PPR_TEST_ASSERT(test_app.getGridPass().samplingKeyForTest() != 0u);
 
         rhi.reset();
         PPR_TEST_ASSERT(not test_app.teardown());

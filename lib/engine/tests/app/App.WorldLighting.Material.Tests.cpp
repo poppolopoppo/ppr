@@ -3775,6 +3775,304 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
     };
 
+    // The 4x pilot replaces the deterministic footprint of both readers with one
+    // joint draw. The published field tags every footprint tap with a unique
+    // (DC, AC) pair, so the returned values identify the selected address: DC
+    // encodes the X residue and AC the Y residue. That makes the test check the
+    // address itself, that DC and AC come from it together, that the value is
+    // unweighted, and that both readers share one draw.
+    PPR_UNIT_TEST (fine_ch_stochastic_draw_selects_one_joint_tap_for_a_fixed_key) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        constexpr u32 edge = lighting::kFineCHEdge;
+        Array<lighting::PackedCH> records(static_cast<std::size_t>(edge) * edge);
+        for (u32 y = 0u; y < edge; ++y) {
+            for (u32 x = 0u; x < edge; ++x) {
+                const float mean = 1.0f + static_cast<float>(x & 3u);
+                const float cosine = 0.25f + 0.25f * static_cast<float>(y & 3u);
+                const auto encoded = lighting::packCH(
+                    directionalCH(float3{mean, mean, mean}, float3{cosine, cosine, cosine}));
+                PPR_TEST_ASSERT(encoded.has_value());
+                records[y * edge + x] = *encoded;
+            }
+        }
+
+        const auto field = DisplayCHTest::upload(fixture.device(), records);
+        const auto grid = decodeDisplayProbes(records);
+
+        // Probe coordinate (10.5, 9.5): the footprint covers probes 9..12 by 8..11,
+        // whose residues are distinct in both axes.
+        const float2 kPosition{22.0f, 20.0f};
+        const int2 kRasterPixel{128, 96};
+        const int2 kBase{10, 9};
+
+        // The sixteen decoded taps of that footprint, unweighted. Duplicated edge
+        // addresses cannot occur this far from the borders.
+        std::array<std::array<float, 2u>, 16u> taps{};
+        for (u32 tap_y = 0u; tap_y < 4u; ++tap_y) {
+            for (u32 tap_x = 0u; tap_x < 4u; ++tap_x) {
+                const int x = std::clamp(kBase.x - 1 + static_cast<int>(tap_x), 0, static_cast<int>(edge) - 1);
+                const int y = std::clamp(kBase.y - 1 + static_cast<int>(tap_y), 0, static_cast<int>(edge) - 1);
+                const auto &probe = grid.m_probes[static_cast<std::size_t>(y) * edge + static_cast<std::size_t>(x)];
+                taps[tap_y * 4u + tap_x] = {
+                    static_cast<float>(static_cast<double>(probe.m_coefficients[0].x) * kInvSqrtTwoPi),
+                    static_cast<float>(static_cast<double>(probe.m_coefficients[1].x) * kInvSqrtPi)};
+            }
+        }
+
+        // Case 0 is the deterministic gate; the others are the four phases of the
+        // four raster samples over four accepted cycles, so the phase, the sample and
+        // the temporal sequence each have to move the draw.
+        constexpr u32 kCycles = 4u;
+        constexpr u32 kCaseCount = 1u + 4u * 4u * kCycles;
+        std::array<ProbeCase, kCaseCount> cases{};
+        for (u32 index = 0u; index < cases.size(); ++index) {
+            const u32 step = index == 0u ? 0u : index - 1u;
+            const u32 cycle = index == 0u ? 0u : step / 16u;
+            const u32 phase = index == 0u ? 0u : (step % 16u) / 4u;
+            const u32 raster_sample = index == 0u ? 0u : step % 4u;
+            const u32 sampling = index == 0u ? 0u : GridPass::packSamplingKey(phase, true, cycle);
+            cases[index].m_lookup = float4{kPosition.x, kPosition.y, 0.0f, 0.0f};
+            cases[index].m_parameters = float4{
+                static_cast<float>(sampling), static_cast<float>(kRasterPixel.x), static_cast<float>(kRasterPixel.y),
+                static_cast<float>(raster_sample)};
+        }
+
+        const auto first = runProbe(fixture, "probeStochasticDraw", cases, nullptr, &field);
+        const auto repeat = runProbe(fixture, "probeStochasticDraw", cases, nullptr, &field);
+
+        // The deterministic gate still reconstructs the weighted footprint, and both
+        // readers agree on it because they share the kernel.
+        const float deterministic_dc = static_cast<float>(
+            referenceProbeSample(grid, 0u, kPosition).m_value.x * kInvSqrtTwoPi);
+        const float deterministic_ac = static_cast<float>(
+            referenceProbeSample(grid, 1u, kPosition).m_value.x * kInvSqrtPi);
+        PPR_TEST_ASSERT(std::abs(first[0].x - deterministic_dc) <= hardwareBound(3.0f, deterministic_dc));
+        PPR_TEST_ASSERT(std::abs(first[0].y - deterministic_dc) <= kReconstructionTolerance);
+        PPR_TEST_ASSERT(std::abs(first[0].z - deterministic_ac) <= kReconstructionTolerance);
+
+        std::array<bool, 16u> hit{};
+        for (u32 index = 1u; index < cases.size(); ++index) {
+            // Unweighted: the value is one footprint tap, never the blended sum.
+            u32 matched = 16u;
+            for (u32 tap = 0u; tap < taps.size(); ++tap) {
+                if (std::abs(first[index].y - taps[tap][0]) <= kReconstructionTolerance and
+                    std::abs(first[index].z - taps[tap][1]) <= kReconstructionTolerance) {
+                    matched = tap;
+                    break;
+                }
+            }
+
+            _.log(
+                std::format(
+                    "WORLD_LIGHTING_MATERIAL stochastic_draw case={} tap={} background={:.6f} dc={:.6f} ac={:.6f}",
+                    index, matched, static_cast<float>(first[index].x), static_cast<float>(first[index].y),
+                    static_cast<float>(first[index].z)));
+
+            // DC and AC from the same address: the pair is one of the sixteen taps.
+            PPR_TEST_ASSERT(matched < taps.size());
+            hit[matched] = true;
+
+            // Both readers share the draw, so the background DC is that same address.
+            PPR_TEST_ASSERT(std::abs(first[index].x - first[index].y) <= kReconstructionTolerance);
+
+            // A fixed key is reproducible.
+            PPR_TEST_ASSERT(
+                first[index].x == repeat[index].x and
+                first[index].y == repeat[index].y and
+                first[index].z == repeat[index].z);
+        }
+
+        // The phase, sample and cycle must move the draw: one address for every key
+        // would mean the key is ignored.
+        PPR_TEST_ASSERT(std::count(hit.begin(), hit.end(), true) >= 4);
+    };
+
+    // The pilot's draw has to be a shaped sequence, not per-pixel white noise. A
+    // per-pixel hash gives four nearly identical draws inside one pixel and
+    // uncorrelated neighbours, which reads as speckle; the interleaved-gradient
+    // construction instead spreads neighbours, separates the four raster samples and
+    // keeps moving across accepted cycles. This pins those three properties.
+    PPR_UNIT_TEST (stochastic_draw_sequence_is_spread_in_space_and_time) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        constexpr u32 kRowPixels = 64u;
+        constexpr u32 kRowFirst = 100u;
+        constexpr u32 kRowY = 100u;
+        constexpr u32 kTemporalCycles = 8u;
+        constexpr u32 kSamplePixels = 8u;
+
+        const auto make_case = [](const u32 pixel_x, const u32 pixel_y, const u32 raster_sample, const u32 phase,
+                                   const u32 cycle) {
+            ProbeCase query{};
+            query.m_lookup = float4{0.0f, 0.0f, 0.0f, 0.0f};
+            query.m_parameters = float4{
+                static_cast<float>(GridPass::packSamplingKey(phase, true, cycle)), static_cast<float>(pixel_x),
+                static_cast<float>(pixel_y), static_cast<float>(raster_sample)};
+            return query;
+        };
+
+        // Maximum gap of the sorted values plus the lag-one correlation of the
+        // sequence in its original order: a shuffled/clumped sequence has a large gap
+        // and a non-negative neighbour correlation.
+        const auto spread = [](const std::vector<float> &values) {
+            double mean = 0.0;
+            for (const float value: values) {
+                mean += static_cast<double>(value);
+            }
+            mean /= static_cast<double>(values.size());
+
+            double variance = 0.0;
+            double covariance = 0.0;
+            for (std::size_t index = 0u; index < values.size(); ++index) {
+                const double delta = static_cast<double>(values[index]) - mean;
+                variance += delta * delta;
+                if (index + 1u < values.size()) {
+                    covariance += delta * (static_cast<double>(values[index + 1u]) - mean);
+                }
+            }
+
+            std::vector<float> sorted = values;
+            std::ranges::sort(sorted);
+            double gap = 0.0;
+            for (std::size_t index = 1u; index < sorted.size(); ++index) {
+                gap = (std::max) (gap, static_cast<double>(sorted[index] - sorted[index - 1u]));
+            }
+
+            PPR_TEST_ASSERT(variance > 0.0);
+            return std::pair{gap, covariance / variance};
+        };
+
+        const auto distinct = [](const std::vector<float> &values) {
+            std::vector<float> sorted = values;
+            std::ranges::sort(sorted);
+            for (std::size_t index = 1u; index < sorted.size(); ++index) {
+                if (std::abs(sorted[index] - sorted[index - 1u]) <= 1e-6f)
+                    return false;
+            }
+            return true;
+        };
+
+        // Neighbouring pixels at one sample, phase and cycle: distinct values, even
+        // coverage of [0,1) and strongly anti-correlated neighbours.
+        std::vector<ProbeCase> row;
+        row.reserve(kRowPixels);
+        for (u32 index = 0u; index < kRowPixels; ++index) {
+            row.push_back(make_case(kRowFirst + index, kRowY, 0u, 0u, 0u));
+        }
+
+        const auto row_draws = runProbe(fixture, "probeStochasticSequence", row);
+        std::vector<float> row_u;
+        std::vector<float> row_v;
+        row_u.reserve(row_draws.size());
+        row_v.reserve(row_draws.size());
+        for (const float4 &draw: row_draws) {
+            row_u.push_back(draw.x);
+            row_v.push_back(draw.y);
+        }
+
+        const auto [row_u_gap, row_u_lag] = spread(row_u);
+        const auto [row_v_gap, row_v_lag] = spread(row_v);
+        _.log(
+            std::format(
+                "WORLD_LIGHTING_MATERIAL stochastic_sequence row gap=({:.4f},{:.4f}) lag=({:+.3f},{:+.3f})", row_u_gap,
+                row_v_gap, row_u_lag, row_v_lag));
+        PPR_TEST_ASSERT(distinct(row_u) and distinct(row_v));
+        PPR_TEST_ASSERT(row_u_gap <= 0.1 and row_v_gap <= 0.1);
+        PPR_TEST_ASSERT(row_u_lag <= -0.2 and row_v_lag <= -0.1);
+
+        // Four raster samples of one pixel must separate; the per-pixel hash kept them
+        // one stratum apart.
+        std::vector<ProbeCase> samples;
+        for (u32 pixel = 0u; pixel < kSamplePixels; ++pixel) {
+            for (u32 raster_sample = 0u; raster_sample < 4u; ++raster_sample) {
+                samples.push_back(make_case(kRowFirst + pixel, kRowY, raster_sample, 0u, 0u));
+            }
+        }
+
+        const auto sample_draws = runProbe(fixture, "probeStochasticSequence", samples);
+        double sample_gap = 1.0;
+        for (u32 pixel = 0u; pixel < kSamplePixels; ++pixel) {
+            std::vector<float> values;
+            for (u32 raster_sample = 0u; raster_sample < 4u; ++raster_sample) {
+                values.push_back(sample_draws[pixel * 4u + raster_sample].x);
+            }
+
+            std::ranges::sort(values);
+            for (std::size_t index = 1u; index < values.size(); ++index) {
+                sample_gap = (std::min) (sample_gap, static_cast<double>(values[index] - values[index - 1u]));
+            }
+        }
+
+        _.log(std::format("WORLD_LIGHTING_MATERIAL stochastic_sequence sample_gap={:.4f}", sample_gap));
+        PPR_TEST_ASSERT(sample_gap >= 0.08);
+
+        // The phase and the accepted cycle both have to advance the sequence.
+        std::vector<ProbeCase> temporal;
+        for (u32 cycle = 0u; cycle < kTemporalCycles; ++cycle) {
+            for (u32 phase = 0u; phase < 4u; ++phase) {
+                temporal.push_back(make_case(kRowFirst, kRowY, 0u, phase, cycle));
+            }
+        }
+
+        const auto temporal_draws = runProbe(fixture, "probeStochasticSequence", temporal);
+        std::vector<float> temporal_u;
+        std::vector<float> temporal_v;
+        for (const float4 &draw: temporal_draws) {
+            temporal_u.push_back(draw.x);
+            temporal_v.push_back(draw.y);
+        }
+
+        PPR_TEST_ASSERT(distinct(temporal_u) and distinct(temporal_v));
+
+        // A replayed key reproduces the identical draw sequence.
+        const auto repeat = runProbe(fixture, "probeStochasticSequence", temporal);
+        for (std::size_t index = 0u; index < repeat.size(); ++index) {
+            PPR_TEST_ASSERT(repeat[index].x == temporal_draws[index].x and repeat[index].y == temporal_draws[index].y);
+        }
+    };
+
+    // The frame word is the readers' only gate, so its layout is pinned here: zero
+    // keeps every reader deterministic, the phase rides two bits, the history flag
+    // one and the accepted cycle eight.
+    PPR_UNIT_TEST (grid_frame_sampling_key_carries_the_committed_phase_history_and_cycle) {
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(0u, false, 0u) == 0u);
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(3u, false, 0u) == 0u);
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(3u, false, 200u) == 0u);
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(0u, true, 0u) == GridPass::kFrameSamplingHasHistory);
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(2u, true, 0u) == 6u);
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(0u, true, 1u) == ((1u << 8u) | 4u));
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(2u, true, 3u) == ((3u << 8u) | 6u));
+        PPR_TEST_ASSERT((GridPass::packSamplingKey(1u, true, 7u) & GridPass::kFrameSamplingPhaseMask) == 1u);
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(7u, true, 5u) == GridPass::packSamplingKey(3u, true, 5u));
+        // The cycle field is exactly eight bits; the pass wraps its counter there.
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(1u, true, 256u) == GridPass::packSamplingKey(1u, true, 0u));
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(1u, true, 255u) == GridPass::packSamplingKey(1u, true, 511u));
+
+        // The pass carries the packed word into the frame upload, and its default is
+        // the deterministic path the 1x and fixture frames use.
+        GridPass grid{};
+        PPR_TEST_ASSERT(grid.samplingKeyForTest() == 0u);
+
+        Camera camera{ECameraProjection::orthographic};
+        CameraModel model{};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{int2{0, 0}, int2{4, 4}}, ViewportLayout{}});
+        const auto snapshot = camera.getSnapshot();
+        PPR_TEST_ASSERT(
+            not grid.update(TimeSpan{}, snapshot, false, float2{1.0f, 1.0f}, GridPass::packSamplingKey(1u, true, 9u)));
+        PPR_TEST_ASSERT(grid.samplingKeyForTest() == ((9u << 8u) | 5u));
+        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, false, float2{1.0f, 1.0f}, 0u));
+        PPR_TEST_ASSERT(grid.samplingKeyForTest() == 0u);
+    };
+
     // ------------------------------------------------------------------
     // retained inspection overlay
     // ------------------------------------------------------------------
@@ -13030,6 +13328,9 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::background_dc_bilinear_preserves_chromatic_edges_and_clamps,
                 detail::WorldLightingMaterial::background_dc_bilinear_smooth_fixture_p95,
                 detail::WorldLightingMaterial::display_field_b_spline_reproduces_a_smooth_affine_ramp,
+                detail::WorldLightingMaterial::fine_ch_stochastic_draw_selects_one_joint_tap_for_a_fixed_key,
+                detail::WorldLightingMaterial::grid_frame_sampling_key_carries_the_committed_phase_history_and_cycle,
+                detail::WorldLightingMaterial::stochastic_draw_sequence_is_spread_in_space_and_time,
                 detail::WorldLightingMaterial::gas_uses_nonzero_ch_angular_mean_and_alpha_composition,
                 detail::WorldLightingMaterial::fine_ch_bilinear_preserves_transmissive_ramp_and_signed_ac,
                 detail::WorldLightingMaterial::grid_tiles_sample_rate_boundary_selects_distinct_cell_materials,

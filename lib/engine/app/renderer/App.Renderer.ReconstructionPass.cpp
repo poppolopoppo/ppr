@@ -418,6 +418,7 @@ namespace pP {
         m_history_camera_cut = 0u;
         m_history_index = 0u;
         m_phase = 0u;
+        m_cycle = 0u;
         m_history_established = false;
         m_history_reset = false;
         m_root_cursor = 0u;
@@ -708,6 +709,9 @@ namespace pP {
         m_history_reset = m_history_established and not m_pending.m_history_valid;
         m_history_index = m_pending.m_write_index;
         m_phase = m_pending.m_phase;
+        // One accepted update, one step of the probe draw's temporal sequence. The
+        // wrap is explicit so the key stays inside its eight bits.
+        m_cycle = (m_cycle + 1u) & kCommittedCycleMask;
         m_history_world = m_pending.m_world;
         m_history_grid = m_pending.m_grid;
         m_history_camera = m_pending.m_camera;

@@ -51,6 +51,10 @@ export namespace pP {
         // Mirrored by hable_temporal.slang.
         static constexpr u32 kSampleCount{4u};
         static constexpr u32 kPhaseCount{4u};
+        // Width of the probe key's accepted-cycle field. The pass owns the counter
+        // and wraps it to exactly this many bits, so the packed word is never
+        // truncated; GridPass::kFrameSamplingCycleMask mirrors it.
+        static constexpr u32 kCommittedCycleMask{0xffu};
         static constexpr float kMotionFloorPixels{0.1f};
         static constexpr float kMotionRangePixels{0.4f};
         static constexpr float kMinCurrentWeight{0.05f};
@@ -97,6 +101,29 @@ export namespace pP {
         // Read only after stage B has accepted a scene.
         [[nodiscard]] bool committedUpsampling() const noexcept {
             return not m_committed.m_pixel_debug;
+        }
+
+        // ------------------------------------------------------------------
+        // committed sampling state
+        // ------------------------------------------------------------------
+        // Sampling state of the last accepted stage-B frame, for passes that
+        // reconstruct the display field. `m_history_usable` is false at 1x, on a
+        // reset frame and before the first acceptance, so a consumer packs a zero
+        // key and stays on the deterministic reader. Rejecting or holding a frame
+        // commits nothing, so the state a rejected attempt would have used never
+        // reaches a reader.
+        //
+        // `m_cycle` counts accepted updates only, wraps at eight bits and is the
+        // only temporal state the probe draw may use: it is never seeded from the
+        // frame number, the wall clock or a submission count, so a replayed frame
+        // sequence reproduces the same draws.
+        struct CommittedSamplingState {
+            u32 m_phase{};
+            u32 m_cycle{};
+            bool m_history_usable{};
+        };
+        [[nodiscard]] CommittedSamplingState committedSamplingState() const noexcept {
+            return {m_phase, m_cycle, m_history_established and not m_history_reset};
         }
 
         // ------------------------------------------------------------------
@@ -228,6 +255,9 @@ export namespace pP {
         u64 m_history_camera_cut{};
         u32 m_history_index{};
         u32 m_phase{};
+        // Accepted updates only; steps once per committed frame and wraps at
+        // kCommittedCycleMask.
+        u32 m_cycle{};
         bool m_history_established{};
         bool m_history_reset{};
 

@@ -62,6 +62,88 @@ ChSplineAxis chSplineAxis(float world_cell_position) {
     return axis;
 }
 
+// ------------------------------------------------------------------
+// stochastic probe pilot (4x with usable history only)
+// ------------------------------------------------------------------
+// The frame word mirrors GridFrame::m_reserved_sampling0: bits 0-1 are the
+// committed reconstruction phase, bit 2 says that frame reconstructed from usable
+// temporal history, and bits 8-15 are the accepted-cycle counter. A word without
+// bit 2 keeps every reader deterministic.
+static const uint kChSamplingPhaseMask = 3u;
+static const uint kChSamplingHasHistory = 4u;
+static const uint kChSamplingCycleShift = 8u;
+static const uint kChSamplingCycleMask = 0xffu;
+
+// Interleaved gradient noise: the standard 2014 screen-space dither. It is an
+// analytic low-discrepancy gradient pattern whose value wraps every few pixels, so
+// adjacent pixels take large opposite-sign steps instead of independent uniform
+// values. That is what removes the single-pixel speckle a per-pixel hash produces.
+float chInterleavedGradientNoise(float2 pixel) {
+    return frac(52.9829189 * frac(0.06711056 * pixel.x + 0.00583715 * pixel.y));
+}
+
+// Spatiotemporal probe draw for one raster sample of one pixel: two interleaved
+// gradient taps at decorrelated spatial offsets, both translated by one
+// golden-ratio (R2) temporal stride. `frame = 4*cycle + phase` advances on every
+// accepted reconstruction frame, and the four raster sample offsets separate the
+// samples inside one pixel, which a per-pixel shift cannot do.
+//
+// This is an approximation of a spatiotemporal blue-noise mask, not the
+// Wolfe/SDBN mask: the pattern is deterministic and low-discrepancy with strongly
+// anti-correlated neighbours, but its spectrum is analytic rather than optimised,
+// so band-limited blue noise is not guaranteed.
+float2 chStochasticDraw(int2 raster_pixel, uint raster_sample, uint phase, uint cycle) {
+    // The same four raster sample offsets the spatial entries evaluate, so the draw
+    // follows the sample position rather than an abstract index.
+    static const float2 offsets[4] = {
+        float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
+
+    const float frame = float(((cycle & kChSamplingCycleMask) * 4u) + (phase & kChSamplingPhaseMask));
+    const float2 temporal = frame * float2(0.7548776662, 0.5698402910);
+    const float2 pixel = float2(raster_pixel) + offsets[raster_sample & 3u];
+    return float2(
+        chInterleavedGradientNoise(pixel + temporal),
+        chInterleavedGradientNoise(float2(pixel.y + 31.7, pixel.x + 17.3) + temporal.yx));
+}
+
+// Index of the first cumulative spline weight greater than `value`, with the last
+// entry as the fallback. The draw therefore selects an address with probability
+// exactly equal to that address's spline weight, so the selected tap is returned
+// unweighted: dividing by its probability cancels the weight.
+uint chSplineSelect(float4 weights, float value) {
+    float cumulative = weights.x;
+    if (value < cumulative) return 0u;
+    cumulative += weights.y;
+    if (value < cumulative) return 1u;
+    cumulative += weights.z;
+    if (value < cumulative) return 2u;
+    return 3u;
+}
+
+// Resolves the pilot key into one probe address. It returns false when the frame
+// has no usable history, which keeps the caller on the deterministic footprint.
+// Only the probe address is stochastic: the receiver position, the parallax-shifted
+// lighting position and every other shading input stay deterministic.
+bool chStochasticProbeAddress(
+    float2 world_cell_position, uint sampling, int2 raster_pixel, uint raster_sample, out int2 address) {
+    // Every exit path defines the out parameter so the module compiles without
+    // E41018; callers ignore the address whenever this returns false.
+    address = int2(0);
+    if ((sampling & kChSamplingHasHistory) == 0u) return false;
+
+    const float2 draw = chStochasticDraw(
+        raster_pixel, raster_sample, sampling & kChSamplingPhaseMask,
+        (sampling >> kChSamplingCycleShift) & kChSamplingCycleMask);
+    const ChSplineAxis axis_x = chSplineAxis(world_cell_position.x);
+    const ChSplineAxis axis_y = chSplineAxis(world_cell_position.y);
+    const int2 last = int2(int(kFineCHEdge) - 1);
+    address = clamp(
+        int2(axis_x.m_base - 1 + int(chSplineSelect(axis_x.m_weights, draw.x)),
+            axis_y.m_base - 1 + int(chSplineSelect(axis_y.m_weights, draw.y))),
+        int2(0), last);
+    return true;
+}
+
 // Fine-probe field sample at a continuous world-cell position. Fine probe
 // centres sit at (probe+0.5)*2 native cells, so the probe coordinate is
 // position/2-0.5. Decoded DC is interpolated in FP32 with ordinary bilinear
