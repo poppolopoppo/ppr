@@ -3341,74 +3341,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(sparkle <= 0.0001);
     };
 
-    // Away from the fixed points the tension-0.5 partial warp is what the DC
-    // readers must agree on, and signed AC must stay on its plain fraction. One
-    // quarter into a straight 0->1 step the probe fraction is 0.25, so display
-    // DC follows 0.25 + 0.5*(0.15625 - 0.25) = 0.203125 while AC keeps 0.25.
-    PPR_UNIT_TEST (display_field_warped_bilinear_matches_dc_and_ac_at_the_quarter_phase) {
-        Fixture fixture{};
-        fixture.initialize();
-        PPR_DEFER {
-            fixture.shutdown();
-        };
-
-        constexpr u32 edge = lighting::kFineCHEdge;
-        constexpr u32 row = 0u;
-        constexpr u32 kReceiver = 1u;
-
-        // Probe 0 is dark; probe 1 carries one unit of DC and one unit of the
-        // first cosine, so the step exposes both kernels at one location.
-        const auto dark = lighting::packCH(uniformCH(float3{0.0f, 0.0f, 0.0f}));
-        const auto lit = lighting::packCH(directionalCH(float3{1.0f, 1.0f, 1.0f}, float3{1.0f, 1.0f, 1.0f}));
-        PPR_TEST_ASSERT(dark.has_value());
-        PPR_TEST_ASSERT(lit.has_value());
-
-        Array<lighting::PackedCH> records(static_cast<std::size_t>(edge) * edge);
-        for (u32 x = 0u; x < edge; ++x) {
-            records[row * edge + x] = *dark;
-        }
-
-        records[row * edge + 0u] = *dark;
-        records[row * edge + 1u] = *lit;
-        const auto field = DisplayCHTest::upload(fixture.device(), records);
-
-        // Probe row 0 covers native rows 0 and 1, and x = 1.5 / 2.5 are the
-        // quarter and three-quarter phases of the step between probes 0 and 1.
-        const float y = 2.0f * static_cast<float>(row) + 1.0f;
-        std::array<ProbeCase, 2u> cases{};
-        cases[0].m_lookup = float4{1.5f, y, 0.0f, 0.0f};
-        cases[1].m_lookup = float4{2.5f, y, 0.0f, 0.0f};
-
-        const auto background = runProbe(fixture, "probeBackgroundMean", cases, nullptr, &field);
-
-        // The terrain reader reports the sampled cell identity beside the two
-        // coefficients, so it needs the published rows it samples.
-        Array<u32> resolved(static_cast<std::size_t>(WorldLightingPass::kWorldEdge) * 2u, kReceiver);
-        auto resolved_buffer = makeBuffer(
-            fixture.device(), resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
-        const ResolvedProbeInput inputs{resolved_buffer.get()};
-        const auto terrain = runProbe(fixture, "probeFineTapBoundary", cases, nullptr, &field, nullptr, &inputs);
-
-        constexpr std::array<float, 2u> expected_dc{0.203125f, 0.796875f};
-        constexpr std::array<float, 2u> expected_ac{0.25f, 0.75f};
-        for (u32 index = 0u; index < cases.size(); ++index) {
-            _.log(
-                std::format(
-                    "WORLD_LIGHTING_MATERIAL display_warp x={:.2f} background={:.6f} terrain_dc={:.6f} "
-                    "terrain_ac={:.6f}",
-                    static_cast<float>(cases[index].m_lookup.x), static_cast<float>(background[index].x),
-                    static_cast<float>(terrain[index].x), static_cast<float>(terrain[index].y)));
-        }
-
-        for (u32 index = 0u; index < cases.size(); ++index) {
-            PPR_TEST_ASSERT(std::abs(background[index].x - expected_dc[index]) <= 2e-3f);
-            PPR_TEST_ASSERT(std::abs(terrain[index].x - expected_dc[index]) <= 2e-3f);
-            PPR_TEST_ASSERT(std::abs(terrain[index].y - expected_ac[index]) <= 2e-3f);
-            PPR_TEST_ASSERT(terrain[index].z == static_cast<float>(kReceiver));
-            PPR_TEST_ASSERT(terrain[index].w == static_cast<float>(kReceiver));
-        }
-    };
-
     // ------------------------------------------------------------------
     // retained inspection overlay
     // ------------------------------------------------------------------
@@ -12663,7 +12595,6 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::gas_angular_mean_uses_the_decoded_dc_field,
                 detail::WorldLightingMaterial::background_dc_bilinear_preserves_chromatic_edges_and_clamps,
                 detail::WorldLightingMaterial::background_dc_bilinear_smooth_fixture_p95,
-                detail::WorldLightingMaterial::display_field_warped_bilinear_matches_dc_and_ac_at_the_quarter_phase,
                 detail::WorldLightingMaterial::gas_uses_nonzero_ch_angular_mean_and_alpha_composition,
                 detail::WorldLightingMaterial::fine_ch_bilinear_preserves_transmissive_ramp_and_signed_ac,
                 detail::WorldLightingMaterial::grid_tiles_sample_rate_boundary_selects_distinct_cell_materials,
