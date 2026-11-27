@@ -810,21 +810,14 @@ bool cellIsParticleOwned(uint index) {
 
 // Decode the seven stored coefficients at each tap of the 4x4 cubic B-spline
 // footprint, then interpolate at the continuous shading location before any
-// directional evaluation, or decode one stratified joint probe draw when the frame
-// word carries usable history. Every nonzero 2D weight applies to the DC and signed
+// directional evaluation. Every nonzero 2D weight applies to the DC and signed
 // AC decoded from the same address, so both are reconstructed at one effective
-// position; the stochastic draw decodes one address and returns it unweighted
-// because the draw already selected it with probability equal to its spline weight.
-// The weights are formed before the addresses clamp, so a footprint that leaves the
-// field duplicates its edge address and keeps its mass. A probe block that contains
-// a sink cell is still a published field sample here: terrain does not reject a
-// neighbouring tap, so the ramp stays continuous across a light-tight block.
-CH sampleFineCH(float2 world_cell_position, uint sampling, int2 raster_pixel, uint raster_sample) {
-    int2 stochastic;
-    if (chStochasticProbeAddress(world_cell_position, sampling, raster_pixel, raster_sample, stochastic)) {
-        return loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, stochastic);
-    }
-
+// position. The weights are formed before the addresses clamp, so a footprint
+// that leaves the field duplicates its edge address and keeps its mass. A probe
+// block that contains a sink cell is still a published field sample here:
+// terrain does not reject a neighbouring tap, so the ramp stays continuous
+// across a light-tight block.
+CH sampleFineCH(float2 world_cell_position) {
     const ChSplineAxis axis_x = chSplineAxis(world_cell_position.x);
     const ChSplineAxis axis_y = chSplineAxis(world_cell_position.y);
     const int2 last = int2(int(kFineCHEdge) - 1);
@@ -1370,13 +1363,8 @@ float4 materialSurface(uint material, float2 fine_position, float2 gradient_x,
 float4 shadeGridReactive(
     GridVertexOutput input,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
-    SamplerState.Handle g_sampler, bool point_sample, uint raster_sample, out float reactive_coverage) {
+    SamplerState.Handle g_sampler, bool point_sample, out float reactive_coverage) {
     reactive_coverage = 0;
-    // Only the probe address is stochastic: this integer raster pixel and the
-    // fragment's actual raster sample form the pilot key's spatial inputs, while
-    // the receiver position and every other shading input stay deterministic.
-    const int2 raster_pixel = int2(floor(input.position.xy));
-    const uint sampling = g_grid_frame.m_reserved_sampling0;
     float2 world_pixel_x = ddx(input.fine_position);
     float2 world_pixel_y = ddy(input.fine_position);
     uint diagnostic_mode = g_grid_frame.m_surface_mode >> 2u;
@@ -1422,8 +1410,7 @@ float4 shadeGridReactive(
             world_pixel_y, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_y);
         return categoricalMaterialSurface(
             active, resolved_material, resolved, input.fine_position, terrain_x, terrain_y,
-            sampleFineCH(input.fine_position, sampling, raster_pixel, raster_sample), g_textures, g_sampler,
-            point_sample);
+            sampleFineCH(input.fine_position), g_textures, g_sampler, point_sample);
     }
 
     // ------------------------------------------------------------------
@@ -1557,9 +1544,9 @@ float4 shadeGridReactive(
 
 float4 shadeGrid(GridVertexOutput input,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
-    SamplerState.Handle g_sampler, bool point_sample, uint raster_sample) {
+    SamplerState.Handle g_sampler, bool point_sample) {
     float unused_reactive;
-    return shadeGridReactive(input,g_textures,g_sampler,point_sample,raster_sample,unused_reactive);
+    return shadeGridReactive(input,g_textures,g_sampler,point_sample,unused_reactive);
 }
 
 struct GridReactiveOutput {
@@ -1571,7 +1558,7 @@ struct GridReactiveOutput {
 float4 fragmentGridMain(GridVertexOutput input,
     uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     uniform SamplerState.Handle g_sampler) : SV_Target {
-    return shadeGrid(input, g_textures, g_sampler, false, 0u);
+    return shadeGrid(input, g_textures, g_sampler, false);
 }
 
 // This separate entry is selected by owned spatial policy, never sample count
@@ -1589,7 +1576,7 @@ float4 fragmentGridSpatial(GridVertexOutput input, uint sample_index : SV_Sample
     input.fine_position = fine;
     input.local_cell = local;
     input.position.xy = floor(input.position.xy) + positions[sample_index];
-    return shadeGrid(input, g_textures, g_sampler, true, sample_index);
+    return shadeGrid(input, g_textures, g_sampler, true);
 }
 
 [shader("fragment")]
@@ -1605,7 +1592,7 @@ GridReactiveOutput fragmentGridReactive(GridVertexOutput input, uint sample_inde
     input.local_cell = local;
     input.position.xy = floor(input.position.xy) + positions[sample_index];
     GridReactiveOutput output;
-    output.color=shadeGridReactive(input,g_textures,g_sampler,true,sample_index,output.reactive);
+    output.color=shadeGridReactive(input,g_textures,g_sampler,true,output.reactive);
     return output;
 }
 
@@ -2560,7 +2547,7 @@ VisibleSurfaceSample particleSurfaceMarkerSample(uint material) {
 // fluid or a marker over opaque terrain.
 // `uv` and `fine` are evaluated by the entry point: a sample-rate interpolation
 // must read the entry's own varyings, so it cannot be performed inside a helper.
-float4 particleSurfaceComposite(float2 uv,float2 fine,SamplerState.Handle g_sampler,int2 raster_pixel,uint raster_sample) {
+float4 particleSurfaceComposite(float2 uv,float2 fine,SamplerState.Handle g_sampler) {
     if (terrainExcludesDensity(fine)) discard;
 
     // Preserve the categorical contour and only add coverage where multiple
@@ -2607,7 +2594,7 @@ float4 particleSurfaceComposite(float2 uv,float2 fine,SamplerState.Handle g_samp
     if (!liquid&&(g_grid_frame.m_has_resolved_cells&kGridFrameHasParticleSurfaceFineCH)!=0u) {
         // A particle reconstructs its own field from the same published probes;
         // the composite shares the one terrain reader.
-        coefficients=sampleFineCH(fine,g_grid_frame.m_reserved_sampling0,raster_pixel,raster_sample);
+        coefficients=sampleFineCH(fine);
     }
 
     VisibleSurfaceBackdrop backdrop={raster,float2(0.0),false,float3(0.0)};
@@ -2633,7 +2620,7 @@ float4 fragmentParticleSurfaceComposite(ParticleSurfaceCompositeVertexOutput inp
     uniform SamplerState.Handle g_sampler):SV_Target {
     float2 uv=EvaluateAttributeAtSample(input.uv,index);
     float2 fine=EvaluateAttributeAtSample(input.fine_position,index);
-    return particleSurfaceComposite(uv,fine,g_sampler,int2(floor(input.position.xy)),index);
+    return particleSurfaceComposite(uv,fine,g_sampler);
 }
 
 // Both surface classes draw this one program: the class is the pipeline's depth
