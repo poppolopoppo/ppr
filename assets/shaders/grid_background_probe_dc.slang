@@ -5,15 +5,26 @@
 
 #include "world_lighting_ch.slang"
 
-// Deterministic cubic B-spline DC reconstruction in grouped four-fetch form.
-// Each axis folds its four weights into two adjacent spline pairs: the pair mass
-// g is that pair's summed weight and the hardware bilinear sampler evaluates the
-// pair at its interior boundary, so gx*gy over the four Cartesian samples adds up
-// to the same 16-tap sum. The pair position is measured between the clamped pair
-// addresses, which reduces to leftIndex + w1/g and (i+1) + w3/g while the two
-// addresses are adjacent and keeps a collapsed edge pair on its single texel. A
-// pair with zero mass samples its left address rather than dividing by zero.
-float3 backgroundProbeMean(Texture2D<float4> dc, SamplerState linear_clamp, float2 world_cell_position) {
+// Deterministic cubic B-spline DC reconstruction in grouped four-fetch form, or
+// one stratified probe draw when the frame word carries usable history. Each axis
+// folds its four weights into two adjacent spline pairs: the pair mass g is that
+// pair's summed weight and the hardware bilinear sampler evaluates the pair at its
+// interior boundary, so gx*gy over the four Cartesian samples adds up to the same
+// 16-tap sum. The pair position is measured between the clamped pair addresses,
+// which reduces to leftIndex + w1/g and (i+1) + w3/g while the two addresses are
+// adjacent and keeps a collapsed edge pair on its single texel. A pair with zero
+// mass samples its left address rather than dividing by zero.
+float3 backgroundProbeMean(Texture2D<float4> dc, SamplerState linear_clamp, float2 world_cell_position,
+    uint sampling, int2 raster_pixel, uint raster_sample) {
+    // One joint draw replaces the whole footprint. The same (u, v) serves every
+    // lit layer because the draw depends only on the pixel, the raster sample and
+    // the phase. The decoded DC is returned unweighted: the draw already selected
+    // the address with probability equal to its spline weight.
+    int2 stochastic;
+    if (chStochasticProbeAddress(world_cell_position, sampling, raster_pixel, raster_sample, stochastic)) {
+        return dc.Load(int3(stochastic, 0)).rgb * kChY0;
+    }
+
     const ChSplineAxis axis_x = chSplineAxis(world_cell_position.x);
     const ChSplineAxis axis_y = chSplineAxis(world_cell_position.y);
     const int2 last = int2(int(kFineCHEdge) - 1);

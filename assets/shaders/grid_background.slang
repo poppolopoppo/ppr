@@ -123,7 +123,8 @@ float4 sampleBackground(DescriptorHandle<Texture2D<float4>> texture, SamplerStat
 // authored texture UV stays unshifted. An unshifted receiver outside the fine
 // field's [0, 1024*h)^2 domain returns black; a shifted sample is clamped to
 // the field edge, where an open-sky edge carries the solved sky integral.
-float3 backgroundLayerRadiance(float3 linear_rgb, float2 world, float2 camera, float cell, float parallax) {
+float3 backgroundLayerRadiance(float3 linear_rgb, float2 world, float2 camera, float cell, float parallax,
+    uint sampling, int2 raster_pixel, uint raster_sample) {
     float2 displacement = (world - camera) / cell;
     float depth_weight = 1.0 - clamp(parallax, 0.0, 1.0);
     float2 offset_cells = depth_weight * displacement / sqrt(256.0 + dot(displacement, displacement));
@@ -134,13 +135,20 @@ float3 backgroundLayerRadiance(float3 linear_rgb, float2 world, float2 camera, f
     // already solved rather than by nothing. Only the unshifted path above
     // returns black for an outside receiver.
     return linear_rgb * backgroundProbeMean(
-        g_fine_ch_dc, g_background_dc_sampler, clamp(shifted_cells, float2(0.0), float2(1023.0)));
+        g_fine_ch_dc, g_background_dc_sampler, clamp(shifted_cells, float2(0.0), float2(1023.0)),
+        sampling, raster_pixel, raster_sample);
 }
 
-float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample,
+// `sampling` is the grid frame's reconstruction sampling word: zero keeps the
+// deterministic probe footprint, and a nonzero key makes every lit layer share one
+// stratified joint draw for this pixel and raster sample. The single-sample optical
+// bake passes zero because it is not part of the 4x accumulation.
+float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample, uint sampling,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     SamplerState.Handle g_sampler) {
     const bool lit = g_grid_frame.m_has_resolved_cells != 0u && g_grid_frame.m_camera_ortho != 0u;
+    const int2 raster_pixel = int2(floor(input.position.xy));
+    const uint raster_sample = lightingSample == 0u ? 0u : lightingSample - 1u;
     float2 world;
     if (lit) {
         // A lit view never substitutes the near-plane fallback: an unvalidated
@@ -177,7 +185,8 @@ float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample,
         float alpha = index == 0u ? 1.0 : saturate(texel.a * tint.a);
         float3 radiance = texel.rgb * tint.rgb;
         if (lit) {
-            radiance = backgroundLayerRadiance(radiance, world, camera_world, cell, layer.m_parallax_factor);
+            radiance = backgroundLayerRadiance(
+                radiance, world, camera_world, cell, layer.m_parallax_factor, sampling, raster_pixel, raster_sample);
         }
         result = lerp(result, radiance, alpha);
     }
@@ -188,7 +197,7 @@ float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample,
 float4 fragmentBackgroundMain(BackgroundVertexOutput input,
     uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     uniform SamplerState.Handle g_sampler) : SV_Target {
-    return shadeBackground(input, 0u, g_textures, g_sampler);
+    return shadeBackground(input, 0u, 0u, g_textures, g_sampler);
 }
 
 // Direct scene composition at the admitted native sample locations. The cached
@@ -198,7 +207,7 @@ float4 fragmentBackgroundSpatial(BackgroundVertexOutput input, uint sample_index
     uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     uniform SamplerState.Handle g_sampler) : SV_Target {
     input.uv = EvaluateAttributeAtSample(input.uv, sample_index);
-    return shadeBackground(input, sample_index + 1u, g_textures, g_sampler);
+    return shadeBackground(input, sample_index + 1u, g_grid_frame.m_reserved_sampling0, g_textures, g_sampler);
 }
 
 struct BackgroundReactiveOutput {
@@ -212,7 +221,7 @@ BackgroundReactiveOutput fragmentBackgroundReactive(BackgroundVertexOutput input
     uniform SamplerState.Handle g_sampler) {
     input.uv = EvaluateAttributeAtSample(input.uv, sample_index);
     BackgroundReactiveOutput output;
-    output.color=shadeBackground(input,sample_index+1u,g_textures,g_sampler);
+    output.color=shadeBackground(input,sample_index+1u,g_grid_frame.m_reserved_sampling0,g_textures,g_sampler);
     output.reactive=0;
     return output;
 }

@@ -639,6 +639,16 @@ export namespace pP {
             float m_viewport[4]{};
             float m_camera_origin[2]{};
             u32 m_has_background{};
+            // Reconstruction sampling key, mirrored by
+            // `g_grid_frame.m_reserved_sampling0` in grid_tiles.slang and
+            // grid_background.slang and consumed by the display-field readers.
+            // Bits 0-1: the committed reconstruction phase (0..3). Bit 2: that
+            // frame reconstructed from usable temporal history, which lets the
+            // readers replace the deterministic B-spline footprint with one
+            // stratified joint probe draw. Zero keeps every reader deterministic:
+            // the 1x path, a reset frame, or a frame without history. The grid
+            // never advances this word itself; packSamplingKey below is the only
+            // producer.
             u32 m_reserved_sampling0{};
             std::array<GridBackgroundLayer, 4u> m_layers{};
             float m_camera_world_x{};
@@ -664,6 +674,20 @@ export namespace pP {
             u32 m_reserved_sampling1{};
             u32 m_reserved_sampling2{};
         };
+
+        // Reconstruction sampling key layout. The phase is the reconstruction
+        // owner's committed phase and the history bit means that same frame
+        // reconstructed from usable history, so a rejected or held frame reuses
+        // the identical word on the next attempt.
+        static constexpr u32 kFrameSamplingPhaseMask{3u};
+        static constexpr u32 kFrameSamplingHasHistory{4u};
+
+        // Packs the reconstruction owner's committed sampling state into the frame
+        // word. A frame without usable history packs zero, which keeps the display
+        // readers on the deterministic cubic B-spline.
+        [[nodiscard]] static constexpr u32 packSamplingKey(const u32 phase, const bool history_usable) noexcept {
+            return history_usable ? (phase & kFrameSamplingPhaseMask) | kFrameSamplingHasHistory : 0u;
+        }
 
         // Shared two-bit availability word, mirrored by the shader's
         // `m_has_resolved_cells` field. Bit 1 requires the same attempt's grids:
@@ -936,9 +960,12 @@ export namespace pP {
             IRhiService &rhi_service, IShaderService &shader_service, const std::filesystem::path &content_dir);
 
         // Explicit owned-frame sampling policy.
+        // `sampling_key` is the reconstruction owner's packSamplingKey output for
+        // the frame being prepared; zero keeps every display-field reader on the
+        // deterministic cubic B-spline.
         [[nodiscard]] std::error_code update(
             TimeSpan dt, const CameraSnapshot &camera_view, bool spatial_msaa = false,
-            float2 material_gradient_scale = float2{1.0f, 1.0f});
+            float2 material_gradient_scale = float2{1.0f, 1.0f}, u32 sampling_key = 0u);
         [[nodiscard]] std::error_code validateSpatialContent() const noexcept;
 
         // CPU reference draw path: plan (cull) -> resolve payloads (cache hit, or
@@ -997,6 +1024,10 @@ export namespace pP {
         }
         [[nodiscard]] rhi::DescriptorHandle terrainSamplerHandleForTest() const noexcept {
             return m_terrain_sampler_handle;
+        }
+        // The word the next frame upload will carry in GridFrame::m_reserved_sampling0.
+        [[nodiscard]] u32 samplingKeyForTest() const noexcept {
+            return m_sampling_key;
         }
 
         // Tests-only: binds externally prepared categorical state (resolved
@@ -2150,6 +2181,8 @@ export namespace pP {
 
         CameraSnapshot m_camera_view;
         float2 m_material_gradient_scale{1.0f, 1.0f};
+        // This frame's reconstruction sampling key; zero on the deterministic path.
+        u32 m_sampling_key{};
         std::array<BackgroundSlot, kTileRingSize> m_background_slots{};
         u32 m_background_cursor{};
         bool m_background_ready{};

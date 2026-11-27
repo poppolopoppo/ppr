@@ -463,7 +463,7 @@ namespace pP {
 
     std::error_code GridPass::update(
         [[maybe_unused]] TimeSpan dt, const CameraSnapshot &camera_view, const bool spatial_msaa,
-        const float2 material_gradient_scale) {
+        const float2 material_gradient_scale, const u32 sampling_key) {
         const bool valid_material_scale = std::isfinite(material_gradient_scale.x) and
                                           std::isfinite(material_gradient_scale.y) and
                                           material_gradient_scale.x > 0.0f and
@@ -505,6 +505,13 @@ namespace pP {
 
         m_camera_view = camera_view;
         m_material_gradient_scale = material_gradient_scale;
+        // The key only moves when the reconstruction owner's committed state moves,
+        // so logging the transitions proves which path the display readers take
+        // without per-frame noise.
+        if (sampling_key != m_sampling_key) {
+            PPR_LOG(GridPass, info, "Reconstruction probe sampling key changed", {{"sampling_key", sampling_key}});
+        }
+        m_sampling_key = sampling_key;
 
         return default_value_v;
     }
@@ -4279,6 +4286,9 @@ namespace pP {
     }
 
     void GridPass::fillOpticalFrame_(GridFrame &frame) const noexcept {
+        // Every frame fill goes through here, so this is the one place the
+        // reconstruction sampling key reaches both display-field readers.
+        frame.m_reserved_sampling0 = m_sampling_key;
         frame.m_has_background = m_background_ready ? 1u : 0u;
         frame.m_inverse_view_projection = m_background_camera.m_invert_jittered_view_projection;
         frame.m_viewport[0] = m_background_viewport.originX;

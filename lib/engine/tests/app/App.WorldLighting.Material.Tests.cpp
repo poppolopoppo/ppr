@@ -3775,6 +3775,144 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
     };
 
+    // The 4x pilot replaces the deterministic footprint of both readers with one
+    // joint draw. The published field tags every footprint tap with a unique
+    // (DC, AC) pair, so the returned values identify the selected address: DC
+    // encodes the X residue and AC the Y residue. That makes the test check the
+    // address itself, that DC and AC come from it together, that the value is
+    // unweighted, and that both readers share one draw.
+    PPR_UNIT_TEST (fine_ch_stochastic_draw_selects_one_joint_tap_for_a_fixed_key) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        constexpr u32 edge = lighting::kFineCHEdge;
+        Array<lighting::PackedCH> records(static_cast<std::size_t>(edge) * edge);
+        for (u32 y = 0u; y < edge; ++y) {
+            for (u32 x = 0u; x < edge; ++x) {
+                const float mean = 1.0f + static_cast<float>(x & 3u);
+                const float cosine = 0.25f + 0.25f * static_cast<float>(y & 3u);
+                const auto encoded = lighting::packCH(
+                    directionalCH(float3{mean, mean, mean}, float3{cosine, cosine, cosine}));
+                PPR_TEST_ASSERT(encoded.has_value());
+                records[y * edge + x] = *encoded;
+            }
+        }
+
+        const auto field = DisplayCHTest::upload(fixture.device(), records);
+        const auto grid = decodeDisplayProbes(records);
+
+        // Probe coordinate (10.5, 9.5): the footprint covers probes 9..12 by 8..11,
+        // whose residues are distinct in both axes.
+        const float2 kPosition{22.0f, 20.0f};
+        const int2 kRasterPixel{128, 96};
+        const int2 kBase{10, 9};
+
+        // The sixteen decoded taps of that footprint, unweighted. Duplicated edge
+        // addresses cannot occur this far from the borders.
+        std::array<std::array<float, 2u>, 16u> taps{};
+        for (u32 tap_y = 0u; tap_y < 4u; ++tap_y) {
+            for (u32 tap_x = 0u; tap_x < 4u; ++tap_x) {
+                const int x = std::clamp(kBase.x - 1 + static_cast<int>(tap_x), 0, static_cast<int>(edge) - 1);
+                const int y = std::clamp(kBase.y - 1 + static_cast<int>(tap_y), 0, static_cast<int>(edge) - 1);
+                const auto &probe = grid.m_probes[static_cast<std::size_t>(y) * edge + static_cast<std::size_t>(x)];
+                taps[tap_y * 4u + tap_x] = {
+                    static_cast<float>(static_cast<double>(probe.m_coefficients[0].x) * kInvSqrtTwoPi),
+                    static_cast<float>(static_cast<double>(probe.m_coefficients[1].x) * kInvSqrtPi)};
+            }
+        }
+
+        // Case 0 is the deterministic gate; the other sixteen are the four phases of
+        // the four raster samples for one pixel.
+        constexpr u32 kCaseCount = 17u;
+        std::array<ProbeCase, kCaseCount> cases{};
+        for (u32 index = 0u; index < cases.size(); ++index) {
+            const u32 phase = index == 0u ? 0u : (index - 1u) / 4u;
+            const u32 raster_sample = index == 0u ? 0u : (index - 1u) % 4u;
+            const u32 sampling = index == 0u ? 0u : GridPass::packSamplingKey(phase, true);
+            cases[index].m_lookup = float4{kPosition.x, kPosition.y, 0.0f, 0.0f};
+            cases[index].m_parameters = float4{
+                static_cast<float>(sampling), static_cast<float>(kRasterPixel.x), static_cast<float>(kRasterPixel.y),
+                static_cast<float>(raster_sample)};
+        }
+
+        const auto first = runProbe(fixture, "probeStochasticDraw", cases, nullptr, &field);
+        const auto repeat = runProbe(fixture, "probeStochasticDraw", cases, nullptr, &field);
+
+        // The deterministic gate still reconstructs the weighted footprint, and both
+        // readers agree on it because they share the kernel.
+        const float deterministic_dc = static_cast<float>(
+            referenceProbeSample(grid, 0u, kPosition).m_value.x * kInvSqrtTwoPi);
+        const float deterministic_ac = static_cast<float>(
+            referenceProbeSample(grid, 1u, kPosition).m_value.x * kInvSqrtPi);
+        PPR_TEST_ASSERT(std::abs(first[0].x - deterministic_dc) <= hardwareBound(3.0f, deterministic_dc));
+        PPR_TEST_ASSERT(std::abs(first[0].y - deterministic_dc) <= kReconstructionTolerance);
+        PPR_TEST_ASSERT(std::abs(first[0].z - deterministic_ac) <= kReconstructionTolerance);
+
+        std::array<bool, 16u> hit{};
+        for (u32 index = 1u; index < cases.size(); ++index) {
+            // Unweighted: the value is one footprint tap, never the blended sum.
+            u32 matched = 16u;
+            for (u32 tap = 0u; tap < taps.size(); ++tap) {
+                if (std::abs(first[index].y - taps[tap][0]) <= kReconstructionTolerance and
+                    std::abs(first[index].z - taps[tap][1]) <= kReconstructionTolerance) {
+                    matched = tap;
+                    break;
+                }
+            }
+
+            _.log(
+                std::format(
+                    "WORLD_LIGHTING_MATERIAL stochastic_draw case={} tap={} background={:.6f} dc={:.6f} ac={:.6f}",
+                    index, matched, static_cast<float>(first[index].x), static_cast<float>(first[index].y),
+                    static_cast<float>(first[index].z)));
+
+            // DC and AC from the same address: the pair is one of the sixteen taps.
+            PPR_TEST_ASSERT(matched < taps.size());
+            hit[matched] = true;
+
+            // Both readers share the draw, so the background DC is that same address.
+            PPR_TEST_ASSERT(std::abs(first[index].x - first[index].y) <= kReconstructionTolerance);
+
+            // A fixed key is reproducible.
+            PPR_TEST_ASSERT(
+                first[index].x == repeat[index].x and
+                first[index].y == repeat[index].y and
+                first[index].z == repeat[index].z);
+        }
+
+        // The phase and sample must move the draw: one address for all sixteen keys
+        // would mean the key is ignored.
+        PPR_TEST_ASSERT(std::count(hit.begin(), hit.end(), true) >= 4);
+    };
+
+    // The frame word is the readers' only gate, so its layout is pinned here: zero
+    // keeps every reader deterministic and the phase rides two bits.
+    PPR_UNIT_TEST (grid_frame_sampling_key_carries_the_committed_phase_and_history) {
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(0u, false) == 0u);
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(3u, false) == 0u);
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(0u, true) == GridPass::kFrameSamplingHasHistory);
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(2u, true) == 6u);
+        PPR_TEST_ASSERT(GridPass::packSamplingKey(7u, true) == GridPass::packSamplingKey(3u, true));
+
+        // The pass carries the packed word into the frame upload, and its default is
+        // the deterministic path the 1x and fixture frames use.
+        GridPass grid{};
+        PPR_TEST_ASSERT(grid.samplingKeyForTest() == 0u);
+
+        Camera camera{ECameraProjection::orthographic};
+        CameraModel model{};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{int2{0, 0}, int2{4, 4}}, ViewportLayout{}});
+        const auto snapshot = camera.getSnapshot();
+        PPR_TEST_ASSERT(
+            not grid.update(TimeSpan{}, snapshot, false, float2{1.0f, 1.0f}, GridPass::packSamplingKey(1u, true)));
+        PPR_TEST_ASSERT(grid.samplingKeyForTest() == 5u);
+        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, false, float2{1.0f, 1.0f}, 0u));
+        PPR_TEST_ASSERT(grid.samplingKeyForTest() == 0u);
+    };
+
     // ------------------------------------------------------------------
     // retained inspection overlay
     // ------------------------------------------------------------------
@@ -13030,6 +13168,8 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::background_dc_bilinear_preserves_chromatic_edges_and_clamps,
                 detail::WorldLightingMaterial::background_dc_bilinear_smooth_fixture_p95,
                 detail::WorldLightingMaterial::display_field_b_spline_reproduces_a_smooth_affine_ramp,
+                detail::WorldLightingMaterial::fine_ch_stochastic_draw_selects_one_joint_tap_for_a_fixed_key,
+                detail::WorldLightingMaterial::grid_frame_sampling_key_carries_the_committed_phase_and_history,
                 detail::WorldLightingMaterial::gas_uses_nonzero_ch_angular_mean_and_alpha_composition,
                 detail::WorldLightingMaterial::fine_ch_bilinear_preserves_transmissive_ramp_and_signed_ac,
                 detail::WorldLightingMaterial::grid_tiles_sample_rate_boundary_selects_distinct_cell_materials,

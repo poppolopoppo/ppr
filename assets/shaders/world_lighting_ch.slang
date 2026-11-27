@@ -62,6 +62,87 @@ ChSplineAxis chSplineAxis(float world_cell_position) {
     return axis;
 }
 
+// ------------------------------------------------------------------
+// stochastic probe pilot (4x with usable history only)
+// ------------------------------------------------------------------
+// The frame word mirrors GridFrame::m_reserved_sampling0: bits 0-1 are the
+// committed reconstruction phase and bit 2 says that frame reconstructed from
+// usable temporal history. A word without bit 2 keeps every reader deterministic.
+static const uint kChSamplingPhaseMask = 3u;
+static const uint kChSamplingHasHistory = 4u;
+
+// 4-bit reversal: an exact, cheap stratification order for the sixteen draws.
+uint chReverse4Bits(uint value) {
+    value = ((value & 0x5u) << 1u) | ((value & 0xau) >> 1u);
+    value = ((value & 0x3u) << 2u) | ((value & 0xcu) >> 2u);
+    return value;
+}
+
+// Xorshift-multiply integer hash; used only to salt the per-pixel shifts.
+uint chHash(uint value) {
+    value ^= value >> 16u;
+    value *= 0x7feb352du;
+    value ^= value >> 15u;
+    value *= 0x846ca68bu;
+    value ^= value >> 16u;
+    return value;
+}
+
+// Independent [0,1) shift from one salted integer hash.
+float chHashShift(uint seed) {
+    return float(chHash(seed) >> 8u) * (1.0 / 16777216.0);
+}
+
+// Stratified sixteen-point probe draw for one raster sample of one pixel. The key
+// is n = 4*phase + sample: the phase is the committed reconstruction phase and the
+// sample is that fragment's raster MSAA sample id, normalised with & 3 because it
+// is a raster sample index and not a sequence index. One coordinate takes the
+// 4-bit-reversed stratum, the other the forward one, and two salted per-pixel
+// shifts decorrelate neighbouring pixels. This is a stratified set of sixteen
+// points per pixel over four frames, not a blue-noise claim.
+float2 chStratifiedDraw(int2 raster_pixel, uint raster_sample, uint phase) {
+    const uint index = 4u * phase + (raster_sample & 3u);
+    const uint salt = chHash(uint(raster_pixel.x) ^ (uint(raster_pixel.y) << 16u));
+    const float shift_x = chHashShift(salt ^ 0x9e3779b9u);
+    const float shift_y = chHashShift(salt ^ 0x85ebca6bu);
+    return float2(
+        frac((float(index) + 0.5) / 16.0 + shift_x),
+        frac((float(chReverse4Bits(index)) + 0.5) / 16.0 + shift_y));
+}
+
+// Index of the first cumulative spline weight greater than `value`, with the last
+// entry as the fallback. The draw therefore selects an address with probability
+// exactly equal to that address's spline weight, so the selected tap is returned
+// unweighted: dividing by its probability cancels the weight.
+uint chSplineSelect(float4 weights, float value) {
+    float cumulative = weights.x;
+    if (value < cumulative) return 0u;
+    cumulative += weights.y;
+    if (value < cumulative) return 1u;
+    cumulative += weights.z;
+    if (value < cumulative) return 2u;
+    return 3u;
+}
+
+// Resolves the pilot key into one probe address. It returns false when the frame
+// has no usable history, which keeps the caller on the deterministic footprint.
+// Only the probe address is stochastic: the receiver position, the parallax-shifted
+// lighting position and every other shading input stay deterministic.
+bool chStochasticProbeAddress(
+    float2 world_cell_position, uint sampling, int2 raster_pixel, uint raster_sample, out int2 address) {
+    if ((sampling & kChSamplingHasHistory) == 0u) return false;
+
+    const float2 draw = chStratifiedDraw(raster_pixel, raster_sample, sampling & kChSamplingPhaseMask);
+    const ChSplineAxis axis_x = chSplineAxis(world_cell_position.x);
+    const ChSplineAxis axis_y = chSplineAxis(world_cell_position.y);
+    const int2 last = int2(int(kFineCHEdge) - 1);
+    address = clamp(
+        int2(axis_x.m_base - 1 + int(chSplineSelect(axis_x.m_weights, draw.x)),
+            axis_y.m_base - 1 + int(chSplineSelect(axis_y.m_weights, draw.y))),
+        int2(0), last);
+    return true;
+}
+
 // Fine-probe field sample at a continuous world-cell position. Fine probe
 // centres sit at (probe+0.5)*2 native cells, so the probe coordinate is
 // position/2-0.5. Decoded DC is interpolated in FP32 with ordinary bilinear

@@ -100,6 +100,23 @@ export namespace pP {
         }
 
         // ------------------------------------------------------------------
+        // committed sampling state
+        // ------------------------------------------------------------------
+        // Sampling state of the last accepted stage-B frame, for passes that
+        // reconstruct the display field. `m_history_usable` is false at 1x, on a
+        // reset frame and before the first acceptance, so a consumer packs a zero
+        // key and stays on the deterministic reader. Rejecting or holding a frame
+        // commits nothing, so the state a rejected attempt would have used never
+        // reaches a reader.
+        struct CommittedSamplingState {
+            u32 m_phase{};
+            bool m_history_usable{};
+        };
+        [[nodiscard]] CommittedSamplingState committedSamplingState() const noexcept {
+            return {m_phase, m_history_established and not m_history_reset};
+        }
+
+        // ------------------------------------------------------------------
         // tests-only committed-state observations
         // ------------------------------------------------------------------
         // Accepted stage-B state. It moves only on notifySubmitted, so a test
