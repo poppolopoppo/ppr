@@ -827,6 +827,12 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto resolved_a = readLightingWords(fixture, pass.resolvedCellsForTest());
         const auto fill_a = readLightingWords(fixture, pass.fillCellsForTest());
         const auto medium_a = readLightingWords(fixture, pass.mediumForTest());
+        rhi::IBuffer *const accepted_medium_a = pass.acceptedMediumForTest();
+        rhi::IBuffer *const tentative_medium_a = pass.tentativeMediumForTest();
+        PPR_TEST_ASSERT(accepted_medium_a != nullptr);
+        PPR_TEST_ASSERT(tentative_medium_a != nullptr);
+        PPR_TEST_ASSERT(accepted_medium_a != tentative_medium_a);
+        PPR_TEST_ASSERT(pass.mediumForTest() == accepted_medium_a);
         const auto roles_a = readLightingWords(fixture, pass.cellRolesForTest());
         const auto fine_ac_a = readLightingWords(fixture, pass.fineCHAcForTest());
         PPR_TEST_ASSERT(pass.fineCHDcForTest() != nullptr);
@@ -848,10 +854,19 @@ namespace pP::tests::detail::WorldLightingSettlement {
             PPR_TEST_ASSERT(not pass.prepare(context, b.m_inputs, WorldLightingFrame{}));
             PPR_TEST_ASSERT(pass.hasPublishedCells());
             PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
+            // The tentative attempt owns the other ring slot; the accepted
+            // medium and pointer stay on A until this attempt is accepted.
+            PPR_TEST_ASSERT(pass.acceptedMediumForTest() == accepted_medium_a);
+            PPR_TEST_ASSERT(pass.mediumForTest() == accepted_medium_a);
+            PPR_TEST_ASSERT(pass.tentativeMediumForTest() == tentative_medium_a);
+            PPR_TEST_ASSERT(readLightingWords(fixture, pass.mediumForTest()) == medium_a);
             pass.discardUnsubmitted();
         }
 
         PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
+        PPR_TEST_ASSERT(pass.acceptedMediumForTest() == accepted_medium_a);
+        PPR_TEST_ASSERT(pass.mediumForTest() == accepted_medium_a);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass.mediumForTest()) == medium_a);
         PPR_TEST_ASSERT(pass.acceptedSourceMaterialsForTest() == a.m_sources.get());
         PPR_TEST_ASSERT(pass.acceptedThermalLutForTest() == a.m_thermal.get());
         PPR_TEST_ASSERT(pass.heldVisibleMaterialsForTest() == a.m_visuals.get());

@@ -223,7 +223,11 @@ namespace pP {
             return transportStorageBuffer(device, bytes, stride, nullptr, target, label);
         };
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, storage(resources.m_hrc_medium, kHrcMediumBytes, kHrcMediumStride, "HRC per-cell medium"));
+            WorldLighting,
+            storage(resources.m_hrc_medium[0u], kHrcMediumBytes, kHrcMediumStride, "HRC per-cell medium A"));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting,
+            storage(resources.m_hrc_medium[1u], kHrcMediumBytes, kHrcMediumStride, "HRC per-cell medium B"));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, storage(resources.m_hrc_exposed, kResolvedCellBytes, sizeof(u32), "HRC exposed offsets"));
         PPR_RETURN_ERROR_ON_FAIL(
@@ -468,7 +472,12 @@ namespace pP {
             }
         }
 
-        encoder.setBufferState(resources.m_hrc_medium, rhi::ResourceState::UnorderedAccess);
+        // The attempt writes the tentative medium slot that rotates with the
+        // candidate fine-CH field. Acceptance flips m_fine_read, making this
+        // slot the accepted one; the previous accepted slot is never overwritten
+        // by a rejected/discarded prepare.
+        rhi::IBuffer *const candidate_medium = resources.m_hrc_medium[resources.m_fine_read ^ 1u].get();
+        encoder.setBufferState(candidate_medium, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(attempt.m_status, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(resources.m_resolved, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_scratch[1u], rhi::ResourceState::ShaderResource);
@@ -498,8 +507,8 @@ namespace pP {
         const std::array bindings{
             StageBinding{"g_fine_ch", prior_ch, optics},
             StageBinding{"g_hrc_intervals", resources.m_hrc_intervals, trace_stage | up | sky | down},
-            StageBinding{"g_hrc_medium_out", resources.m_hrc_medium, source},
-            StageBinding{"g_hrc_medium", resources.m_hrc_medium, gather},
+            StageBinding{"g_hrc_medium_out", candidate_medium, source},
+            StageBinding{"g_hrc_medium", candidate_medium, gather},
             StageBinding{"g_cell_role", resources.m_cell_role, source},
             StageBinding{"g_hrc_cones", resources.m_hrc_cones, sky | down | draw},
             StageBinding{"g_numeric_status", attempt.m_status, source | sky | down | draw},
@@ -602,7 +611,7 @@ namespace pP {
             WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false, kHrcTimingSource));
         // The source stage only hands its writes to later readers through the
         // transition below, which already orders them.
-        encoder.setBufferState(resources.m_hrc_medium, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(candidate_medium, rhi::ResourceState::ShaderResource);
 
         // Reference dispatch strategy: one dispatch covers all four rotations
         // (both parities are rows of the same grid) for a level. The source stage

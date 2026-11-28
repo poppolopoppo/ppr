@@ -879,6 +879,35 @@ namespace pP {
         return {};
     }
 
+    std::error_code WorldLightingPass::bindAcceptedMedium(rhi::ShaderCursor &cursor) const {
+        const rhi::ShaderCursor field = cursor["g_hrc_medium"];
+        if (not field.isValid()) {
+            return {};
+        }
+
+        rhi::IBuffer *const medium = m_resources ? m_resources->m_hrc_medium[m_resources->m_fine_read].get() : nullptr;
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, medium != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, field.setBinding(rhi::Binding(medium, projectionRange(medium))));
+        return {};
+    }
+
+    std::error_code WorldLightingPass::bindPublishedMedium(rhi::ShaderCursor &cursor) const {
+        const rhi::ShaderCursor field = cursor["g_hrc_medium"];
+        if (not field.isValid()) {
+            return {};
+        }
+
+        const u32 slot = m_resources
+                             ? (m_resources->m_armed ? (m_resources->m_fine_read ^ 1u) : m_resources->m_fine_read)
+                             : 0u;
+        rhi::IBuffer *const medium = m_resources ? m_resources->m_hrc_medium[slot].get() : nullptr;
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, medium != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, field.setBinding(rhi::Binding(medium, projectionRange(medium))));
+        return {};
+    }
+
     std::error_code WorldLightingPass::bindTerrainOwnership(rhi::ShaderCursor &cursor, bool &ownership_bound) const {
         ownership_bound = false;
         // Two per-native-cell grids travel together from this one authority: the
@@ -964,7 +993,8 @@ namespace pP {
         if (not m_resources or
             not m_resources->m_resolved or
             acceptedFineCH_() == nullptr or
-            not m_resources->m_hrc_medium or
+            not m_resources->m_hrc_medium[0u] or
+            not m_resources->m_hrc_medium[1u] or
             not m_resources->m_cell_role or
             not m_resources->m_inspection.m_program) {
             return false;
@@ -1053,7 +1083,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_visuals", visuals));
         const auto *const field = acceptedFineCH_();
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, lighting::bindDisplayCH(cursor, field->m_dc, field->m_ac));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_hrc_medium", resources.m_hrc_medium));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bindAcceptedMedium(cursor));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_role", resources.m_cell_role));
 
         context.m_pass.pushDebugGroup("WorldLighting.Inspect", {});
@@ -1197,7 +1227,15 @@ namespace pP {
     }
 
     rhi::IBuffer *WorldLightingPass::mediumForTest() const noexcept {
-        return m_resources ? m_resources->m_hrc_medium.get() : nullptr;
+        return acceptedMediumForTest();
+    }
+
+    rhi::IBuffer *WorldLightingPass::acceptedMediumForTest() const noexcept {
+        return m_resources ? m_resources->m_hrc_medium[m_resources->m_fine_read].get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::tentativeMediumForTest() const noexcept {
+        return m_resources ? m_resources->m_hrc_medium[m_resources->m_fine_read ^ 1u].get() : nullptr;
     }
 
     rhi::IBuffer *WorldLightingPass::cellRolesForTest() const noexcept {

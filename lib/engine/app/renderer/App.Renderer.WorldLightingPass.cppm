@@ -210,6 +210,19 @@ export namespace pP {
         // armed; binding errors propagate.
         [[nodiscard]] std::error_code bindFineCH(rhi::ShaderCursor &cursor) const;
 
+        // Binds the accepted per-cell medium alone. The medium ring rotates with
+        // the fine-CH publication: `m_fine_read` is the accepted slot and
+        // `m_fine_read ^ 1` is the tentative slot written by the next prepare.
+        // A reader that consumes the accepted CH must bind this slot, never the
+        // tentative one. Fails closed when nothing has been accepted.
+        [[nodiscard]] std::error_code bindAcceptedMedium(rhi::ShaderCursor &cursor) const;
+
+        // Binds the medium slot paired with publishedFineCH_(): the tentative
+        // slot while this submission's candidate CH is armed, otherwise the
+        // accepted slot. Material/background readers use this so the medium and
+        // CH always describe the same attempt.
+        [[nodiscard]] std::error_code bindPublishedMedium(rhi::ShaderCursor &cursor) const;
+
         // Binds the committed resolved-cell word alone. The particle-density
         // composite root reads that one publication field for its authoritative
         // opaque-terrain exclusion and carries no material/source/thermal
@@ -371,10 +384,12 @@ export namespace pP {
         [[nodiscard]] FenceCompletionValue heldReadSubmissionForTest() const noexcept;
         // Fail once after the first status mapping, before creating its roots.
         void failProjectionSetupOnceForTest() noexcept;
-        // Published per-cell medium (sigma, intrinsic source, scatter, flags) of
-        // the last submitted attempt. Tests read the scatter order directly; the
-        // buffer is overwritten by every attempt, so read it before the next.
+        // Accepted per-cell medium (sigma, intrinsic source, scatter, flags) of
+        // the last accepted attempt. The ring rotates with the fine-CH
+        // publication; this accessor never returns the tentative slot.
         [[nodiscard]] rhi::IBuffer *mediumForTest() const noexcept;
+        [[nodiscard]] rhi::IBuffer *acceptedMediumForTest() const noexcept;
+        [[nodiscard]] rhi::IBuffer *tentativeMediumForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *cellRolesForTest() const noexcept;
         [[nodiscard]] rhi::ITexture *fineCHDcForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *fineCHAcForTest() const noexcept;
@@ -452,7 +467,9 @@ export namespace pP {
             // ResolveCells overwrites every cell, so no clear is needed.
             rhi::ComPtr<rhi::IBuffer> m_cell_role{};
             // HRC per-cell medium (sigma/source/scatter/flags), 16 bytes per cell.
-            rhi::ComPtr<rhi::IBuffer> m_hrc_medium{};
+            // Two slots rotate with the fine-CH publication: m_fine_read is the
+            // accepted slot, m_fine_read ^ 1 the tentative slot.
+            std::array<rhi::ComPtr<rhi::IBuffer>, 2u> m_hrc_medium{};
             // One zero metadata row keeps the constant resolve binding valid for
             // a zero-particle world without inventing a publication.
             rhi::ComPtr<rhi::IBuffer> m_empty_metadata{};

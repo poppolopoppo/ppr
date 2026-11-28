@@ -1392,6 +1392,25 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_view("g_brdf_lut", m_brdf_lut_view.get()));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_sampler("g_brdf_sampler", m_brdf_sampler.get()));
 
+        // Staged visibility-trace scaffolding: the particle-surface program shares
+        // the grid_tiles module and declares the same diagnostic medium field.
+        // Mode 0 does not declare it.
+        constexpr bool kProbeVisibilityEnabled = true;
+        const rhi::ShaderCursor medium = cursor["g_hrc_medium"];
+        if (kProbeVisibilityEnabled and medium.isValid()) {
+            std::error_code medium_error = m_world.m_lighting ? m_world.m_lighting->bindPublishedMedium(cursor)
+                                                              : std::make_error_code(std::errc::state_not_recoverable);
+            if (medium_error) {
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureProbeMediumFallback_(device));
+                rhi::IBuffer *const buffer = m_probe_medium_fallback.get();
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass,
+                    buffer != nullptr ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, medium.setBinding(rhi::Binding(buffer, particleSurfaceRange(buffer))));
+            }
+        }
+
         rhi::IBuffer *const indices = m_world.m_diagnostic_atlas ? m_world.m_diagnostic_atlas.get()
                                                                  : m_world.m_cell_dummy.get();
         rhi::IBuffer *const colors = m_world.m_diagnostic_colors ? m_world.m_diagnostic_colors.get()

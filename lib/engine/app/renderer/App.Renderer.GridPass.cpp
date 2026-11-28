@@ -3211,6 +3211,29 @@ namespace pP {
         return {};
     }
 
+    // Diagnostic-only zero medium for roots that declare g_hrc_medium before any
+    // lighting publication exists. The field is absent in production mode 0, so
+    // this allocation never happens there.
+    std::error_code GridPass::ensureProbeMediumFallback_(rhi::IDevice &device) {
+        if (m_probe_medium_fallback) {
+            return {};
+        }
+
+        constexpr u64 kMediumStride = 16u;
+        const auto bytes = static_cast<std::size_t>(WorldLightingPass::kCellCount) * kMediumStride;
+        std::vector<std::byte> zeros(bytes, std::byte{0u});
+        rhi::BufferDesc buffer{};
+        buffer.size = bytes;
+        buffer.elementSize = kMediumStride;
+        buffer.memoryType = rhi::MemoryType::Upload;
+        buffer.usage = rhi::BufferUsage::ShaderResource;
+        buffer.defaultState = rhi::ResourceState::ShaderResource;
+        buffer.label = "probe visibility medium fallback";
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, device.createBuffer(buffer, zeros.data(), m_probe_medium_fallback.writeRef()));
+        return {};
+    }
+
     std::error_code GridPass::ensureSurfaceBuffers_(rhi::IDevice &device) {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureLightingFallback_(device));
         if (m_contour_cases) {
@@ -3727,6 +3750,30 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
             cursor["g_contour_cases"].setBinding(rhi::Binding(m_contour_cases, makeFullRange(m_contour_cases))));
+
+        // Staged visibility-trace scaffolding. The diagnostic shader declares the
+        // published per-cell medium; the terrain draw follows this attempt's
+        // transport in the same submission. Production mode 0 does not declare the
+        // field, so this block binds nothing and cannot affect it.
+        // The trace field is independent of the diagnostic mode. Bind it whenever
+        // the module declares it and the staged trace switch is on; a production
+        // module without the field still binds and allocates nothing.
+        constexpr bool kProbeVisibilityEnabled = true;
+        const rhi::ShaderCursor medium = cursor["g_hrc_medium"];
+        if (kProbeVisibilityEnabled and medium.isValid()) {
+            std::error_code medium_error = m_world.m_lighting ? m_world.m_lighting->bindPublishedMedium(cursor)
+                                                              : std::make_error_code(std::errc::state_not_recoverable);
+            if (medium_error) {
+                // No published attempt yet (or no lighting owner): a zero medium
+                // keeps the root valid and yields vacuum until publication.
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureProbeMediumFallback_(device));
+                rhi::IBuffer *const buffer = m_probe_medium_fallback.get();
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass,
+                    buffer != nullptr ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, medium.setBinding(rhi::Binding(buffer, makeFullRange(buffer))));
+            }
+        }
         return {};
     }
 
@@ -4355,6 +4402,28 @@ namespace pP {
                                                                       : m_lighting_fallback.get();
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, cursor["g_resolved_cells"].setBinding(rhi::Binding(resolved, makeFullRange(resolved))));
+        }
+
+        // Staged visibility-trace scaffolding: same medium authority as the
+        // terrain root. Mode 0 does not declare the field.
+        // The trace field is independent of the diagnostic mode. Bind it whenever
+        // the module declares it and the staged trace switch is on; a production
+        // module without the field still binds and allocates nothing.
+        constexpr bool kProbeVisibilityEnabled = true;
+        const rhi::ShaderCursor medium = cursor["g_hrc_medium"];
+        if (kProbeVisibilityEnabled and medium.isValid()) {
+            std::error_code medium_error = m_world.m_lighting ? m_world.m_lighting->bindPublishedMedium(cursor)
+                                                              : std::make_error_code(std::errc::state_not_recoverable);
+            if (medium_error) {
+                // No published attempt yet (or no lighting owner): a zero medium
+                // keeps the root valid and yields vacuum until publication.
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureProbeMediumFallback_(device));
+                rhi::IBuffer *const buffer = m_probe_medium_fallback.get();
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass,
+                    buffer != nullptr ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, medium.setBinding(rhi::Binding(buffer, makeFullRange(buffer))));
+            }
         }
 
         rhi::ShaderCursor coverage_cursor{};

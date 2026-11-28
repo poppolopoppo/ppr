@@ -1583,6 +1583,7 @@ export namespace pP {
         // material roots always declare. Idempotent; owns the creation so a
         // background-only path cannot reach a null buffer.
         [[nodiscard]] std::error_code ensureLightingFallback_(rhi::IDevice &device);
+        [[nodiscard]] std::error_code ensureProbeMediumFallback_(rhi::IDevice &device);
         // Keeps static g_best_row/g_cell_fill bindings valid on roots that declare
         // them when no current projection attempt owns the committed grids. The
         // shader's ownership bit is clear in that case, so they are never read.
@@ -1703,6 +1704,10 @@ export namespace pP {
         rhi::ComPtr<rhi::IBuffer> m_lighting_fallback{};
         rhi::ComPtr<rhi::ITexture> m_lighting_fallback_dc{};
         rhi::ComPtr<rhi::IBuffer> m_lighting_fallback_ac{};
+        // Zero per-cell medium used only when the diagnostic shader declares
+        // g_hrc_medium and no lighting publication is bound yet. Created lazily
+        // by ensureProbeMediumFallback_ and never allocated in production mode.
+        rhi::ComPtr<rhi::IBuffer> m_probe_medium_fallback{};
         // Tests-only external categorical state; empty in production. Resolved
         // cells and the winner grid travel together as one publication, so the
         // ownership bit requires both.
