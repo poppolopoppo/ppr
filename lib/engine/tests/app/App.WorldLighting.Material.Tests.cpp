@@ -340,6 +340,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         safe_ptr<IShaderService> m_shaders{IShaderService::get()};
         safe_ptr<IRhiService> m_rhi{IRhiService::get()};
         rhi::ComPtr<rhi::ICommandQueue> m_queue{};
+        rhi::ComPtr<rhi::IBuffer> m_probe_medium{};
 
         void initialize() {
             PPR_TEST_ASSERT(not m_shaders->initialize());
@@ -355,6 +356,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
 
         void shutdown() {
+            m_probe_medium.setNull();
             m_queue.setNull();
             PPR_TEST_ASSERT(not m_rhi->shutdown());
             PPR_TEST_ASSERT(not m_shaders->shutdown());
@@ -362,6 +364,29 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         [[nodiscard]] rhi::IDevice &device() const {
             return m_rhi->getDevice();
+        }
+
+        // Vacuum medium for the probe shader's traced reader. The zero record
+        // keeps T = 1, so the existing material leaves retain their untraced
+        // expectations while the module declares the new field.
+        [[nodiscard]] rhi::IBuffer *probeMedium() {
+            if (m_probe_medium) {
+                return m_probe_medium.get();
+            }
+
+            constexpr u64 kMediumStride = 16u;
+            constexpr u64 kMediumCount = 1024u * 1024u;
+            const std::vector<std::byte> zeros(static_cast<std::size_t>(kMediumCount * kMediumStride), std::byte{0u});
+            rhi::BufferDesc description{};
+            description.size = zeros.size();
+            description.elementSize = kMediumStride;
+            description.memoryType = rhi::MemoryType::DeviceLocal;
+            description.usage = rhi::BufferUsage::ShaderResource;
+            description.defaultState = rhi::ResourceState::ShaderResource;
+            description.label = "world lighting material probe vacuum medium";
+            PPR_TEST_ASSERT(
+                not make_error_code(device().createBuffer(description, zeros.data(), m_probe_medium.writeRef())));
+            return m_probe_medium.get();
         }
 
         [[nodiscard]] rhi::ComPtr<rhi::IShaderProgram> makeProgram(
@@ -562,6 +587,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
                                                        : DisplayCHTest::upload(device, dark, 1u);
             const auto &fine = fine_ch_override ? *fine_ch_override : fine_default;
             PPR_TEST_ASSERT(not lighting::bindDisplayCH(cursor, fine.m_dc, fine.m_ac));
+        }
+        if (cursor["g_hrc_medium"].isValid()) {
+            PPR_TEST_ASSERT(
+                not make_error_code(cursor["g_hrc_medium"].setBinding(rhi::Binding(fixture.probeMedium()))));
         }
         PPR_TEST_ASSERT(not make_error_code(cursor["g_probe_brdf"].setBinding(rhi::Binding(table_view))));
         rhi::SamplerDesc sampling{};

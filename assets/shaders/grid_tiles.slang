@@ -1,3 +1,7 @@
+#include "probe_visibility_config.slang"
+#if PPR_PROBE_VISIBILITY_ENABLED != 0 || PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5
+#include "probe_visibility_trace.slang"
+#endif
 #include "world_lighting_codec.slang"
 // The one particle shape constant set, shared with the prepare cull.
 #include "grid_particle_native.slang"
@@ -836,19 +840,64 @@ CH sampleFineCH(float2 world_cell_position, uint sampling, int2 raster_pixel, ui
         result.m_coefficients[coefficient] = float3(0.0);
     }
 
-    for (uint tap_y = 0u; tap_y < 4u; ++tap_y) {
-        for (uint tap_x = 0u; tap_x < 4u; ++tap_x) {
-            const float weight = axis_x.m_weights[tap_x] * axis_y.m_weights[tap_y];
-            if (weight <= 0.0) continue;
+#if PPR_PROBE_VISIBILITY_ENABLED != 0
+    if (probeReceiverIsSolid(world_cell_position)) {
+        // Solid receiver: the untraced plain B-spline, no trace or visits.
+        for (uint tap_y = 0u; tap_y < 4u; ++tap_y) {
+            for (uint tap_x = 0u; tap_x < 4u; ++tap_x) {
+                const float weight = axis_x.m_weights[tap_x] * axis_y.m_weights[tap_y];
+                if (weight <= 0.0) continue;
 
-            const int2 index = clamp(
-                int2(axis_x.m_base - 1 + int(tap_x), axis_y.m_base - 1 + int(tap_y)), int2(0), last);
-            const CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
-            for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
-                result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+                const int2 index = clamp(
+                    int2(axis_x.m_base - 1 + int(tap_x), axis_y.m_base - 1 + int(tap_y)), int2(0), last);
+                const CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
+                for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
+                    result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+                }
+            }
+        }
+    } else {
+        for (uint tap_y = 0u; tap_y < 4u; ++tap_y) {
+            for (uint tap_x = 0u; tap_x < 4u; ++tap_x) {
+                const float weight = axis_x.m_weights[tap_x] * axis_y.m_weights[tap_y];
+                if (weight <= 0.0) continue;
+
+                const int2 index = clamp(
+                    int2(axis_x.m_base - 1 + int(tap_x), axis_y.m_base - 1 + int(tap_y)), int2(0), last);
+                const ProbeTraceResult trace = probeTraceVisibility(
+                    world_cell_position, float2(float(2 * index.x + 1), float(2 * index.y + 1)));
+                if (trace.failed) {
+                    // Defined failure marker: a failed reference is never clear.
+                    for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
+                        result.m_coefficients[coefficient] = float3(0.0);
+                    }
+                    result.m_coefficients[0] = float3(100.0, 0.0, 100.0);
+                    return result;
+                }
+
+                CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
+                for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
+                    decoded.m_coefficients[coefficient] *= trace.transmittance;
+                    result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+                }
             }
         }
     }
+#else
+        for (uint tap_y = 0u; tap_y < 4u; ++tap_y) {
+            for (uint tap_x = 0u; tap_x < 4u; ++tap_x) {
+                const float weight = axis_x.m_weights[tap_x] * axis_y.m_weights[tap_y];
+                if (weight <= 0.0) continue;
+
+                const int2 index = clamp(
+                    int2(axis_x.m_base - 1 + int(tap_x), axis_y.m_base - 1 + int(tap_y)), int2(0), last);
+                const CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
+                for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
+                    result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+                }
+            }
+        }
+#endif
 
     return result;
 }
@@ -1314,11 +1363,7 @@ float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolve
 // never after the display transform. This scaffolding must stay 0 in production.
 // The preprocessor guard keeps a disabled diagnostic out of the translation unit
 // entirely, so the off build is byte-identical to the production module.
-#ifndef PPR_PROBE_ORDER_DIAGNOSTIC_MODE
-#define PPR_PROBE_ORDER_DIAGNOSTIC_MODE 0
-#endif
-
-#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE != 0
+#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 1 && PPR_PROBE_ORDER_DIAGNOSTIC_MODE <= 4
 static const float kProbeOrderDiagnosticGain = 20.0;
 
 float4 probeOrderDiagnostic(GridVisual visual, uint material, uint resolved, float2 fine_position,
@@ -1362,6 +1407,97 @@ float4 probeOrderDiagnostic(GridVisual visual, uint material, uint resolved, flo
     // spline weights sum to one before the addresses clamp.
     const float3 variance = max(square - expectation * expectation, float3(0.0));
     return float4(sqrt(variance) * kProbeOrderDiagnosticGain, 1.0);
+}
+#endif
+
+#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5
+// ------------------------------------------------------------------
+// traced-visibility reconstruction (staged experiment)
+// ------------------------------------------------------------------
+// For each spline tap j, Tj is the transmittance from the receiver's lighting
+// position to the probe centre qj = 2*index_j + 1. The visible CH taps are
+// Tj . Cj (componentwise, all DC and signed AC coefficients), and:
+//
+//   Dv = Sx( sum_j Wj * (Tj . Cj) )
+//   Lv = sum_j Wj * Sx( Tj . Cj )
+//   Yj = Sx( Tj . Cj )
+//   variance = sum_j Wj * (Yj - Lv)^2
+//
+// The production categorical entry shades both Dv and every Yj. Modes 7 and 8
+// use kProbeVisibilityGain = 20 for capture. Mode 9 writes the dimensionless
+// trace statistics: R = sum_j Wj * mean(Tj), G = mean visits / 9, B = max visits
+// / 9. Mode 10 writes R = sum_j Wj * (first-cell optical-depth share). These are
+// scalar debug views and are captured with a direct (no /64) post.
+float4 probeVisibilityDiagnostic(GridVisual visual, uint material, uint resolved, float2 fine_position,
+    float2 gradient_x, float2 gradient_y, StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures,
+    SamplerState.Handle sampler, bool premultiplied) {
+    const ChSplineAxis axis_x = chSplineAxis(fine_position.x);
+    const ChSplineAxis axis_y = chSplineAxis(fine_position.y);
+    const int2 last = int2(int(kFineCHEdge) - 1);
+    CH blended;
+    for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
+        blended.m_coefficients[coefficient] = float3(0.0);
+    }
+
+    float3 expectation = float3(0.0);
+    float3 square = float3(0.0);
+    float visibility = 0.0;
+    float first_share = 0.0;
+    uint visits_sum = 0u;
+    uint visits_max = 0u;
+    uint traces = 0u;
+    for (uint tap_y = 0u; tap_y < 4u; ++tap_y) {
+        for (uint tap_x = 0u; tap_x < 4u; ++tap_x) {
+            const float weight = axis_x.m_weights[tap_x] * axis_y.m_weights[tap_y];
+            if (weight <= 0.0) continue;
+
+            const int2 index = clamp(
+                int2(axis_x.m_base - 1 + int(tap_x), axis_y.m_base - 1 + int(tap_y)), int2(0), last);
+            const ProbeTraceResult trace = probeTraceVisibility(
+                fine_position, float2(float(2 * index.x + 1), float(2 * index.y + 1)));
+            if (trace.failed) return float4(1.0, 0.0, 1.0, 1.0);
+
+            CH tap_ch = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
+            for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
+                tap_ch.m_coefficients[coefficient] *= trace.transmittance;
+                blended.m_coefficients[coefficient] += tap_ch.m_coefficients[coefficient] * weight;
+            }
+
+            const float3 shaded = categoricalMaterialSurface(
+                visual, material, resolved, fine_position, gradient_x, gradient_y, tap_ch, textures, sampler,
+                premultiplied).rgb;
+            expectation += shaded * weight;
+            square += shaded * shaded * weight;
+            visibility += weight * dot(trace.transmittance, float3(1.0 / 3.0));
+            first_share += weight * probeTraceFirstShare(trace);
+            visits_sum += trace.visits;
+            visits_max = max(visits_max, trace.visits);
+            ++traces;
+        }
+    }
+
+    if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 5) {
+        return categoricalMaterialSurface(
+            visual, material, resolved, fine_position, gradient_x, gradient_y, blended, textures, sampler,
+            premultiplied);
+    }
+    if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 6) return float4(expectation, 1.0);
+    if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 7) {
+        const float3 deterministic = categoricalMaterialSurface(
+            visual, material, resolved, fine_position, gradient_x, gradient_y, blended, textures, sampler,
+            premultiplied).rgb;
+        return float4((expectation - deterministic) * kProbeVisibilityGain, 1.0);
+    }
+    if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 8) {
+        const float3 variance = max(square - expectation * expectation, float3(0.0));
+        return float4(variance * kProbeVisibilityGain, 1.0);
+    }
+
+    if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 10) return float4(first_share, 0.0, 0.0, 1.0);
+
+    const float mean_visits = traces != 0u ? float(visits_sum) / (float(traces) * float(kProbeTraceMaxVisits)) : 0.0;
+    const float max_visits = float(visits_max) / float(kProbeTraceMaxVisits);
+    return float4(visibility, mean_visits, max_visits, 1.0);
 }
 #endif
 
@@ -1502,7 +1638,11 @@ float4 shadeGridReactive(
             world_pixel_x, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_x);
         float2 terrain_y = terrainWorldGradient(
             world_pixel_y, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_y);
-#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE != 0
+#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5
+        return probeVisibilityDiagnostic(
+            active, resolved_material, resolved, input.fine_position, terrain_x, terrain_y,
+            g_textures, g_sampler, point_sample);
+#elif PPR_PROBE_ORDER_DIAGNOSTIC_MODE != 0
         return probeOrderDiagnostic(
             active, resolved_material, resolved, input.fine_position, terrain_x, terrain_y,
             g_textures, g_sampler, point_sample, sampling, raster_pixel, raster_sample);
