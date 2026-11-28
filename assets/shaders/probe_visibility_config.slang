@@ -1,7 +1,9 @@
-// Experiment scaffolding for the traced-visibility reader. Default 1 makes the
-// production terrain and background readers apply per-tap transmittance from
-// probe_visibility_trace.slang. Set 0 in a staged copy to restore the untraced
-// reader for A/B; this is a compile-time selector, never a runtime toggle.
+// Compile-time selector for the background's traced-visibility correction.
+// Default 1 makes the production background reader apply per-tap transmittance
+// from probe_visibility_trace.slang. Set 0 in a staged copy to restore the
+// untraced reader for A/B; this is a compile-time selector, never a runtime
+// toggle. The terrain reader is always untraced and does not read this switch;
+// only PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5 traces on the terrain path.
 #ifndef PPR_PROBE_VISIBILITY_ENABLED
 #define PPR_PROBE_VISIBILITY_ENABLED 1
 #endif

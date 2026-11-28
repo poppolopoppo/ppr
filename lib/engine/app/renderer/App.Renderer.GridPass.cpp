@@ -3751,13 +3751,11 @@ namespace pP {
             GridPass,
             cursor["g_contour_cases"].setBinding(rhi::Binding(m_contour_cases, makeFullRange(m_contour_cases))));
 
-        // Staged visibility-trace scaffolding. The diagnostic shader declares the
-        // published per-cell medium; the terrain draw follows this attempt's
-        // transport in the same submission. Production mode 0 does not declare the
-        // field, so this block binds nothing and cannot affect it.
-        // The trace field is independent of the diagnostic mode. Bind it whenever
-        // the module declares it and the staged trace switch is on; a production
-        // module without the field still binds and allocates nothing.
+        // Published per-cell medium for the staged terrain visibility diagnostic.
+        // The production terrain reader is always untraced and does not declare
+        // the field, so this block binds nothing there. Diagnostic mode 5+ traces
+        // the terrain and follows this attempt's transport in the same submission;
+        // a module without the field binds and allocates nothing.
         constexpr bool kProbeVisibilityEnabled = true;
         const rhi::ShaderCursor medium = cursor["g_hrc_medium"];
         if (kProbeVisibilityEnabled and medium.isValid()) {
@@ -4404,11 +4402,10 @@ namespace pP {
                 GridPass, cursor["g_resolved_cells"].setBinding(rhi::Binding(resolved, makeFullRange(resolved))));
         }
 
-        // Staged visibility-trace scaffolding: same medium authority as the
-        // terrain root. Mode 0 does not declare the field.
-        // The trace field is independent of the diagnostic mode. Bind it whenever
-        // the module declares it and the staged trace switch is on; a production
-        // module without the field still binds and allocates nothing.
+        // Published per-cell medium for the background's traced reader. The
+        // background declares the field whenever PPR_PROBE_VISIBILITY_ENABLED is
+        // on, and the bake/terrain draws follow this attempt's transport in the
+        // same submission. A module without the field binds and allocates nothing.
         constexpr bool kProbeVisibilityEnabled = true;
         const rhi::ShaderCursor medium = cursor["g_hrc_medium"];
         if (kProbeVisibilityEnabled and medium.isValid()) {

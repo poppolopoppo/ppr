@@ -1,9 +1,10 @@
 // ------------------------------------------------------------------
-// probe visibility trace (diagnostic scaffolding, default off)
+// probe visibility trace (background production, terrain diagnostics)
 // ------------------------------------------------------------------
-// Shared by the terrain and background probe readers for the design-review
-// experiment. Everything is compiled only when PPR_PROBE_ORDER_DIAGNOSTIC_MODE
-// is at least 5, so the production modules do not declare the medium field.
+// Shared by the production background probe reader and the staged terrain
+// diagnostic. The production terrain reader is always untraced. The terrain
+// diagnostic compiles this only when PPR_PROBE_ORDER_DIAGNOSTIC_MODE is at
+// least 5; the background compiles it when PPR_PROBE_VISIBILITY_ENABLED is 1.
 #ifndef PPR_PROBE_VISIBILITY_TRACE_SLANG
 #define PPR_PROBE_VISIBILITY_TRACE_SLANG
 
@@ -137,13 +138,13 @@ ProbeTraceResult probeTraceVisibility(float2 origin, float2 target) {
     return result;
 }
 
-// Receiver-origin decision for the production trace. A receiver inside a solid
-// cell is left untraced: measured first-cell optical-depth share is 0.727 (all
-// terrain) and 0.756 (cliff) with 91.5% full extinction, so tracing from inside a
-// solid receiver self-extinguishes lit faces. Air, gas and transmissive media
-// still trace per tap. Out-of-field origins have no valid medium record and keep
-// the untraced result. This is only the origin decision; the first visited cell
-// of an admitted trace is never exempted.
+// Receiver-origin decision for the production background trace. A background
+// receiver inside a solid cell is left untraced: measured first-cell
+// optical-depth share is 0.727 (all terrain) and 0.756 (cliff) with 91.5% full
+// extinction. Air, gas and transmissive media still trace per tap.
+// Out-of-field origins have no valid medium record and keep the untraced result.
+// This is only the origin decision; the first visited cell of an admitted trace
+// is never exempted. The terrain reader is always untraced and does not call it.
 bool probeReceiverIsSolid(float2 origin) {
     const int2 cell = int2(floor(origin));
     if (any(cell < int2(0)) || any(cell >= int2(int(kProbeTraceEdge)))) return true;
