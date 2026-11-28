@@ -735,6 +735,7 @@ export namespace pP {
             const rhi::ScissorRect &scissor);
         [[nodiscard]] std::error_code renderBackground(const DrawContext &context, bool terrain_draw_enabled = true);
 
+
         // Restored instanced particle classes in plan order: the opaque
         // (depth-writing) class, then the optical (premultiplied) class. Both
         // draw the same ids and indirect arguments as the gas lane, and each
@@ -1314,6 +1315,13 @@ export namespace pP {
 
         [[nodiscard]] static std::error_code validateSubmission_(const GridTileSubmission &submission) noexcept;
 
+        // True when this frame may read the cached backdrop: a visible planned
+        // terrain tile contains an optical-blend cell, or an optical particle
+        // chunk intersects the current camera. Current-frame content and camera
+        // only; the non-spatial copy path is handled by prepareBackgroundInputs
+        // because it samples the whole bake regardless of these draws.
+        [[nodiscard]] bool backdropConsumerVisible_() const;
+
         struct GridCachedPipeline;
 
         // ------------------------------------------------------------------
@@ -1397,7 +1405,13 @@ export namespace pP {
 
         struct ParticleChunk {
             std::shared_ptr<const Array<GridParticleInstance>> m_source{};
+            // Current accepted particle bounds and optical presence, maintained
+            // when the source changes. The bake-elision rule uses them as its
+            // current-frame particle authority; there is no previous-frame state.
+            float2 m_bounds_min{zero_v};
+            float2 m_bounds_max{zero_v};
             bool m_dirty{};
+            bool m_has_optical{};
         };
 
         // Each completed particle slot owns its completion-selected compaction
@@ -2050,6 +2064,14 @@ export namespace pP {
             u64 m_generation{1u};
             bool m_pending = true;
             bool m_full_pending = true;
+            // Any cell in this chunk resolves to an optical-blend terrain
+            // material. Maintained with the accepted cells, so the frame's bake
+            // rule reads current content rather than a previous demand. The
+            // optical cells' local bounds keep the per-frame visibility test
+            // tighter than the whole 128-cell chunk.
+            bool m_has_optical = false;
+            float2 m_optical_min{float2{0.0f, 0.0f}};
+            float2 m_optical_max{float2{0.0f, 0.0f}};
         };
 
 

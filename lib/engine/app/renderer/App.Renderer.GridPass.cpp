@@ -1219,10 +1219,33 @@ namespace pP {
             // Keep its partially copied cohort unless the actual cells change.
             if (changed) {
                 const u64 generation = previous == m_world.m_cell_cache.end() ? 1u : previous->second.m_generation + 1u;
+                bool has_optical = false;
+                float optical_min_x = 128.0f;
+                float optical_min_y = 128.0f;
+                float optical_max_x = 0.0f;
+                float optical_max_y = 0.0f;
+                for (u32 cell_index = 0u; cell_index < request.m_cell_materials.size(); ++cell_index) {
+                    const u16 material = request.m_cell_materials[cell_index];
+                    if (material == 0u or
+                        material >= 0xffffu or
+                        material >= m_world.m_terrain_visuals.size() or
+                        (m_world.m_terrain_visuals[material].m_surface_flags & kGridSurfaceOpticalBlend) == 0u) {
+                        continue;
+                    }
+                    const float cell_x = static_cast<float>(cell_index % 128u);
+                    const float cell_y = static_cast<float>(cell_index / 128u);
+                    has_optical = true;
+                    optical_min_x = std::min(optical_min_x, cell_x);
+                    optical_min_y = std::min(optical_min_y, cell_y);
+                    optical_max_x = std::max(optical_max_x, cell_x);
+                    optical_max_y = std::max(optical_max_y, cell_y);
+                }
                 cancelCellCohort_();
                 m_world.m_cell_cache.insert_or_assign(
                     request.m_chunk_id,
-                    GridCachedCells{std::move(packed), std::move(full_words), generation, true, has_words});
+                    GridCachedCells{
+                        std::move(packed), std::move(full_words), generation, true, has_words, has_optical,
+                        float2{optical_min_x, optical_min_y}, float2{optical_max_x, optical_max_y}});
             }
         } else {
             cancelCellCohort_();
@@ -4326,6 +4349,34 @@ namespace pP {
                 chunk.m_source = batch.m_particles;
                 chunk.m_dirty = true;
                 m_world.m_particle_seeds_dirty = true;
+
+                // Current accepted content summary for the bake-elision rule:
+                // bounds and whether any particle resolves to an optical-blend
+                // material. Recomputed only when the immutable batch changes.
+                chunk.m_bounds_min = float2{0.0f, 0.0f};
+                chunk.m_bounds_max = float2{0.0f, 0.0f};
+                chunk.m_has_optical = false;
+                if (batch.m_particles and not batch.m_particles->empty()) {
+                    float m_min_x = std::numeric_limits<float>::max();
+                    float m_min_y = std::numeric_limits<float>::max();
+                    float m_max_x = std::numeric_limits<float>::lowest();
+                    float m_max_y = std::numeric_limits<float>::lowest();
+                    for (const GridParticleInstance &particle: *batch.m_particles) {
+                        const float x = static_cast<float>(particle.m_position_x_m);
+                        const float y = static_cast<float>(particle.m_position_y_m);
+                        m_min_x = std::min(m_min_x, x);
+                        m_min_y = std::min(m_min_y, y);
+                        m_max_x = std::max(m_max_x, x);
+                        m_max_y = std::max(m_max_y, y);
+                        const u32 material = particle.m_material_id;
+                        if (material < m_world.m_terrain_visuals.size() and
+                            (m_world.m_terrain_visuals[material].m_surface_flags & kGridSurfaceOpticalBlend) != 0u) {
+                            chunk.m_has_optical = true;
+                        }
+                    }
+                    chunk.m_bounds_min = float2{m_min_x, m_min_y};
+                    chunk.m_bounds_max = float2{m_max_x, m_max_y};
+                }
             }
         }
     }
@@ -4692,6 +4743,62 @@ namespace pP {
         return entry ? entry->m_pipeline.get() : nullptr;
     }
 
+    bool GridPass::backdropConsumerVisible_() const {
+        if (m_world.m_submitted_tiles.empty()) {
+            return false;
+        }
+
+        const std::span<const GridTileSubmission> submissions{
+            m_world.m_submitted_tiles.data(), m_world.m_submitted_tiles.size()};
+        const Expected<GridTilePlan> plan = planTiles(m_camera_view, submissions, m_world.m_cell_size_m);
+        if (not plan.has_value()) {
+            // An unplannable frame is not proof of absence; keep the bake.
+            return true;
+        }
+        for (const GridPlannedTile &tile: plan->m_tiles) {
+            const auto cells = m_world.m_cell_cache.find(tile.m_chunk_id);
+            // A planned tile without an accepted cell cache falls back to its
+            // flat tint, whose material cannot be ruled out here; keep the bake.
+            if (cells == m_world.m_cell_cache.end()) {
+                return true;
+            }
+            if (not cells->second.m_has_optical) {
+                continue;
+            }
+            // Test the optical cells' own bounds, not the 128-cell chunk: a
+            // chunk can intersect the view while its optical cells do not.
+            constexpr u32 kChunkCells = 128u;
+            const float chunk_x = static_cast<float>((tile.m_chunk_id % 32u) * kChunkCells);
+            const float chunk_y = static_cast<float>((tile.m_chunk_id / 32u) * kChunkCells);
+            const float2 world_min = (float2{chunk_x, chunk_y} + cells->second.m_optical_min) * m_world.m_cell_size_m;
+            const float2 world_max = (float2{chunk_x, chunk_y} + cells->second.m_optical_max + float2{1.0f, 1.0f}) *
+                                     m_world.m_cell_size_m;
+            const float2 center = (world_min + world_max) * 0.5f;
+            const float2 extent = world_max - world_min;
+            const float guard = m_world.m_cell_size_m + kGridCullEpsilon;
+            const float half = std::max(extent.x, extent.y) * 0.5f + guard;
+            if (m_camera_view.m_frustum.isVisible(Box{float3{center.x, center.y, 0.0f}, half * 2.0f})) {
+                return true;
+            }
+        }
+
+        // A particle chunk is a consumer when its accepted bounds can reach the
+        // view. The guard covers the splat footprint beyond the stored points.
+        const float guard = m_world.m_cell_size_m * 2.0f + kGridCullEpsilon;
+        for (const ParticleChunk &chunk: m_world.m_particles) {
+            if (not chunk.m_source or chunk.m_source->empty() or not chunk.m_has_optical) {
+                continue;
+            }
+            const float2 center = (chunk.m_bounds_min + chunk.m_bounds_max) * 0.5f;
+            const float2 extent = chunk.m_bounds_max - chunk.m_bounds_min;
+            const float half = std::max(extent.x, extent.y) * 0.5f + guard;
+            if (m_camera_view.m_frustum.isVisible(Box{float3{center.x, center.y, 0.0f}, half * 2.0f})) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     std::error_code GridPass::prepareBackgroundInputs(
         const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
         const rhi::ScissorRect &scissor) {
@@ -4754,13 +4861,18 @@ namespace pP {
         m_background_cursor = selected;
         m_background_inputs_completed = effective_completed;
 
-        m_background_needs_backdrop = std::ranges::any_of(m_world.m_terrain_visuals, [](const auto &visual) {
-            return (visual.m_surface_flags & kGridSurfaceOpticalBlend) != 0u;
-        });
+        // The backdrop has a consumer only when the non-spatial copy path is
+        // encoded (it samples every bake texel) or the current frame submits an
+        // optical terrain tile or optical particle chunk in view. The world-wide
+        // optical palette is not authority: it marks the bake needed even when
+        // no visible draw can reach backdropColor.
+        const bool copy_encoded = not m_spatial_msaa;
+        m_background_needs_backdrop = copy_encoded or backdropConsumerVisible_();
         if (m_spatial_msaa and not m_background_needs_backdrop) {
-            // Reuse the same fenced background root slots without generating
-            // a single-sample intermediate. The direct MSAA draw follows.
-            m_background_ready = true;
+            // No consumer can read a backdrop this frame. Leave m_background_ready
+            // false so the binding path uses the defined fallback and no stale
+            // slot from an earlier frame is exposed.
+            m_background_ready = false;
         }
 
         return {};
@@ -4891,8 +5003,11 @@ namespace pP {
         if (not m_world.m_has_background) {
             return {};
         }
+        // The spatial path draws the background from the field and does not read
+        // the cached backdrop, so a frame whose bake was elided is still valid
+        // there. The non-spatial copy path requires the bake (guarded below).
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, m_background_ready and
+            GridPass, (m_background_ready or m_spatial_msaa) and
                               context.m_viewport.originX == m_background_viewport.originX and
                               context.m_viewport.originY == m_background_viewport.originY and
                               context.m_viewport.extentX == m_background_viewport.extentX and
@@ -4960,6 +5075,13 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, (*pipeline)->m_slot_frame_cursors[slot].setData(&frame, sizeof(frame)));
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_backdrop"].setBinding(rhi::Binding(m_background_slots[slot].m_view)));
+        // The copy path samples every bake texel, so it is only legal on a frame
+        // whose bake ran. prepareBackgroundInputs keeps copy_encoded frames
+        // baking; this guard makes a future inversion fail instead of exposing a
+        // stale slot.
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass,
+            m_background_ready ? std::error_code{} : std::make_error_code(std::errc::operation_not_permitted));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_sampler"].setDescriptorHandle(m_terrain_sampler_handle));
         context.m_pass.setRenderState(
             {.viewports = {context.m_viewport},
