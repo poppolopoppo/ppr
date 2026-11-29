@@ -30,11 +30,9 @@ def authored_surface_base(repo_root: Path, scratch: Path, name: str, size: int) 
     """Run the existing procedural writer with a private root for its outputs."""
     recipes = run_path(str(repo_root / "scripts/Generate-WorldgenAssets.py"))
     texture = recipes["texture"]
-    # The legacy writer resolves only this binding when constructing its destinations.
-    texture.__globals__["ROOT"] = scratch
     dest = scratch / "textures"
     dest.mkdir(parents=True, exist_ok=True)
-    texture(name, recipes["MATERIAL_FAMILIES"][name], overwrite=True)
+    texture(name, recipes["MATERIAL_FAMILIES"][name], output_dir=scratch, overwrite=True)
 
     with Image.open(dest / f"{name}.png") as image:
         rgb = image.convert("RGB").resize((size, size), Image.Resampling.BICUBIC)

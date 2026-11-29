@@ -1,10 +1,10 @@
 """Maintain procedural textures for PPR's canonical v3 shipped pack.
 
-Simulation and appearance TOML are authored source. This tool reads them without
-rewriting recipes or assigning IDs. Existing textures are preserved unless
---overwrite-textures is requested. All material patterns are periodic in both
-axes; normal maps derive from the albedo height field. PNG row zero is world Y
-zero. Python 3.11+, standard library only; run from any working directory.
+Simulation and appearance TOML are read-only inputs. PNGs are written under
+the explicit scratch --output-dir; existing scratch textures are preserved
+unless --overwrite-textures is requested. All material patterns are periodic
+in both axes; normal maps derive from the albedo height field. PNG row zero
+is world Y zero. Python 3.11+, standard library only.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import struct
 import tomllib
 import zlib
 
-ROOT = Path(__file__).resolve().parents[1] / "assets/worldgen/default"
+WORLDGEN_ROOT = Path(__file__).resolve().parents[1] / "assets/worldgen"
 
 # Procedural art families are keyed by semantic material name, independently of
 # compileDefinition's runtime material bindings.
@@ -172,6 +172,8 @@ def chunk(kind,data):
 
 
 def png(path,size,rgba,srgb):
+    if path.is_symlink() or (path.exists() and path.stat().st_nlink > 1):
+        raise ValueError(f"--output-dir contains a linked PNG destination: {path}")
     rows=b"".join(b"\0"+rgba[y*size*4:(y+1)*size*4] for y in range(size))
     data=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",size,size,8,6,0,0,0))
     if srgb: data+=chunk(b"sRGB",b"\0")
@@ -507,9 +509,9 @@ def industrial_sample(u,v,key):
     return h,encoded
 
 
-def texture(key,family,overwrite=False):
-    albedo_path=ROOT/f"textures/{key}.png"
-    normal_path=ROOT/f"textures/{key}_normal.png"
+def texture(key, family, *, output_dir, overwrite=False):
+    albedo_path=output_dir/f"textures/{key}.png"
+    normal_path=output_dir/f"textures/{key}_normal.png"
     write_albedo=overwrite or not albedo_path.exists()
     write_normal=overwrite or not normal_path.exists()
     if not write_albedo and not write_normal: return 0
@@ -552,7 +554,7 @@ def texture(key,family,overwrite=False):
     return int(write_albedo)+int(write_normal)
 
 
-def background_texture(profile,layer,order):
+def background_texture(profile, layer, order, *, output_dir):
     size=512; out=bytearray(); seed=710+order*19+(100 if profile=="hollows" else 0)
     palette=((.16,.18,.21),(.13,.15,.17),(.22,.24,.25),(.26,.27,.26)) if profile=="frontier" else ((.18,.17,.22),(.14,.13,.18),(.24,.22,.27),(.28,.25,.29))
     color=palette[order]
@@ -587,11 +589,15 @@ def background_texture(profile,layer,order):
                 out.extend((byte(encoded[0]),byte(encoded[1]),byte(encoded[2]),byte(alpha)))
             else:
                 out.extend((byte(color[0]*shade),byte(color[1]*shade),byte(color[2]*shade),byte(alpha)))
-    png(ROOT/f"textures/background_{profile}_{layer}.png",size,out,True)
+    png(output_dir/f"textures/background_{profile}_{layer}.png",size,out,True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pack-root", type=Path, default=WORLDGEN_ROOT / "default",
+                        help="Read the catalogue and descriptors from this pack")
+    parser.add_argument("--output-dir", type=Path, required=True,
+                        help="Write PNGs beneath this scratch directory")
     parser.add_argument("--material", action="append", default=[], metavar="KEY",
                         help="Limit texture generation to this semantic material key; repeat as needed")
     parser.add_argument("--background", action="append", default=[], choices=("frontier","hollows","lighting_showcase"),
@@ -599,15 +605,24 @@ def main():
     parser.add_argument("--overwrite-textures", action="store_true",
                         help="Explicitly regenerate selected texture maps, including existing maps")
     args = parser.parse_args()
-    with (ROOT / "pack.toml").open("rb") as stream:
+    pack_root = args.pack_root.resolve()
+    output_dir = args.output_dir.resolve()
+    if any(output_dir.is_relative_to(root) or root.is_relative_to(output_dir)
+           for root in (WORLDGEN_ROOT.resolve(), pack_root)):
+        parser.error("--output-dir must be outside assets/worldgen and separate from --pack-root")
+    textures = output_dir / "textures"
+    if textures.is_symlink() or textures.resolve() != textures:
+        parser.error("--output-dir must not contain a symlinked textures directory")
+
+    with (pack_root / "pack.toml").open("rb") as stream:
         manifest = tomllib.load(stream)
     if manifest.get("schema_version") != 1 or "assets" not in manifest:
         parser.error("pack.toml: expected the named descriptor manifest schema 1")
     declarations = manifest["assets"]
     descriptors = {}
     for key, declaration in declarations.items():
-        path = (ROOT / declaration["descriptor"]).resolve()
-        if not path.is_relative_to(ROOT.resolve()):
+        path = (pack_root / declaration["descriptor"]).resolve()
+        if not path.is_relative_to(pack_root):
             parser.error(f"{key}: descriptor escapes its pack root")
         with path.open("rb") as stream:
             descriptor = tomllib.load(stream)
@@ -625,6 +640,10 @@ def main():
             parser.error(f"{reference}: expected a declared {kind} asset")
         return descriptors[key]
 
+    def matches_source(source, stem):
+        return (not any(separator in stem for separator in ("/", "\\", ":"))
+                and source in (f"textures/{stem}.png", f"textures/{stem}.dds"))
+
     worlds = [descriptors[key] for key, declaration in declarations.items() if declaration["kind"] == "sim.world"]
     materials = {}
     for world in worlds:
@@ -635,7 +654,7 @@ def main():
     if unknown:
         parser.error("Unknown procedural material keys: " + ", ".join(sorted(unknown)))
 
-    (ROOT / "textures").mkdir(parents=True, exist_ok=True)
+    textures.mkdir(parents=True, exist_ok=True)
     generated = 0
     for key in sorted(known):
         if args.background and not args.material:
@@ -645,9 +664,9 @@ def main():
         for visual in materials[key]:
             albedo = resolve(visual["albedo_texture"], "image.texture")
             normal = resolve(visual["normal_texture"], "image.texture")
-            if albedo["source"] != f"textures/{key}.png" or normal["source"] != f"textures/{key}_normal.png":
+            if not matches_source(albedo["source"], key) or not matches_source(normal["source"], f"{key}_normal"):
                 parser.error(f"{key}: procedural generation requires its shipped texture source paths")
-        generated += texture(key, MATERIAL_FAMILIES[key], args.overwrite_textures)
+        generated += texture(key, MATERIAL_FAMILIES[key], output_dir=output_dir, overwrite=args.overwrite_textures)
     if args.background or not args.material:
         for world in worlds:
             profile = world["semantic_key"]
@@ -656,11 +675,12 @@ def main():
             stack = resolve(world["appearance"]["background_stack"], "colony.background")["definition"]
             for layer, visual in stack["layers"].items():
                 source = resolve(visual["texture"], "image.texture")["source"]
-                if source != f"textures/background_{profile}_{layer}.png":
+                stem = f"background_{profile}_{layer}"
+                if not matches_source(source, stem):
                     parser.error(f"{profile}.{layer}: procedural generation requires its shipped texture path")
-                path = ROOT / source
+                path = textures / f"{stem}.png"
                 if args.overwrite_textures or not path.exists():
-                    background_texture(profile, layer, visual["order"])
+                    background_texture(profile, layer, visual["order"], output_dir=output_dir)
                     generated += 1
     print(f"Generated {generated} PNG assets; canonical authored documents preserved; TOML syntax valid.")
 
