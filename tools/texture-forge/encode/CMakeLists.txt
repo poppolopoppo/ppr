@@ -3,7 +3,9 @@ setup_ppr_project(texture_forge_mips)
 set_target_properties(texture_forge_mips PROPERTIES CXX_MODULE_STD OFF CXX_SCAN_FOR_MODULES OFF)
 
 add_executable(texture_forge_mips_tests EXCLUDE_FROM_ALL TextureForgeMips.Tests.cpp)
-setup_ppr_project(texture_forge_mips_tests INTERNAL_PUBLIC_DEPS texture_forge_mips)
+setup_ppr_project(texture_forge_mips_tests
+    INTERNAL_PUBLIC_DEPS texture_forge_mips
+    EXTERNAL_SYSTEM_PRIVATE_DEPS mango-image)
 set_target_properties(texture_forge_mips_tests PROPERTIES CXX_MODULE_STD OFF CXX_SCAN_FOR_MODULES OFF)
 
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/TextureForgeMangoRevision.h"

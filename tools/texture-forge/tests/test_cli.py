@@ -1,7 +1,6 @@
 import json
 from pathlib import Path
 
-import pytest
 from PIL import Image
 
 from forge.cli import main
@@ -105,12 +104,9 @@ def test_multiple_model_directories_are_rejected(fixture_pack, capsys):
     assert "--model-dir may be given only once" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    "verb, task", [("validate", 11)],
-)
-def test_unimplemented_verbs_fail_cleanly(verb, task, capsys):
-    assert main([verb]) != 0
-    assert f"{verb}: not implemented until Task {task}" in capsys.readouterr().err
+def test_validate_requires_the_generated_dir(capsys):
+    assert main(["validate"]) != 0
+    assert "--generated-dir" in capsys.readouterr().err
 
 
 def test_pack_requires_the_generated_dir(capsys):

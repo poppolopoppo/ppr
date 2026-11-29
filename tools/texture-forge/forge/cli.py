@@ -15,9 +15,8 @@ from .paths import resolve
 from .publish.receipt import require_no_pending
 from .publish.recover import resume, rollback
 from .publish.stage import commit, stage
+from .qa import gates, report
 from .run import _scratch_destination, generate_run
-
-_PENDING = {"validate": 11}
 
 
 def _pack(args: argparse.Namespace) -> None:
@@ -109,6 +108,25 @@ def _publish(args: argparse.Namespace) -> None:
     commit(pack_root, stage(pack_root, changes))
 
 
+def _validate(args: argparse.Namespace) -> int:
+    base = resolve(repo_root=args.repo_root, pack_root=args.pack_root)
+    root = base.repo_root
+    generated = (root / args.generated_dir).resolve()
+    packed = (root / args.packed_dir).resolve() if args.packed_dir is not None else generated.with_name("packed")
+    if not all(path.is_relative_to(root) for path in (generated, packed)):
+        raise ValueError("--generated-dir and --packed-dir must be inside repo_root")
+    forge = resolve(repo_root=root, pack_root=base.pack_root,
+                    output_root=args.cooked_dir if args.cooked_dir is not None else generated.with_name("cooked"))
+    measurement = (root / args.measure).resolve() if args.measure is not None else None
+    paths = report.ValidationPaths(forge, generated, packed, measurement, args.published)
+    result = report.render(paths, materials=args.material)
+    result["violations"] = gates.check(result, thresholds=gates.THRESHOLDS)
+    print(json.dumps(result, indent=2))
+    for gate in result["violations"]:
+        print(f"FAIL {gate}", file=sys.stderr)
+    return int(bool(result["violations"]))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="forge")
     verbs = parser.add_subparsers(dest="verb", required=True)
@@ -151,18 +169,20 @@ def main(argv: list[str] | None = None) -> int:
     recovery = recover.add_mutually_exclusive_group(required=True)
     recovery.add_argument("--resume", action="store_const", dest="action", const=resume)
     recovery.add_argument("--rollback", action="store_const", dest="action", const=rollback)
-    for verb in _PENDING:
-        verbs.add_parser(verb)
+    validate = verbs.add_parser("validate", help="measure DDS quality against one verified cook run")
+    validate.add_argument("--repo-root", type=Path)
+    validate.add_argument("--pack-root", type=Path)
+    validate.add_argument("--generated-dir", type=Path, required=True)
+    validate.add_argument("--packed-dir", type=Path, help="defaults to packed/ next to the generated directory")
+    validate.add_argument("--cooked-dir", type=Path, help="defaults to cooked/ next to the generated directory")
+    validate.add_argument("--material", action="append", default=[], help="measure only this material's textures")
+    validate.add_argument("--measure", type=Path, help="path to texture_forge_mips_tests")
+    validate.add_argument("--published", action="store_true", help="measure installed DDS against the cook receipt")
 
     try:
-        args, extra = parser.parse_known_args(argv)
-        if args.verb not in _PENDING and extra:
-            parser.error(f"unrecognized arguments: {' '.join(extra)}")
+        args = parser.parse_args(argv)
     except SystemExit as status:
         return status.code
-    if args.verb in _PENDING:
-        print(f"forge {args.verb}: not implemented until Task {_PENDING[args.verb]}", file=sys.stderr)
-        return 1
 
     try:
         if args.verb == "pack":
@@ -177,6 +197,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.verb == "recover":
             args.action(resolve(repo_root=args.repo_root, pack_root=args.pack_root).pack_root)
             return 0
+        if args.verb == "validate":
+            return _validate(args)
         if len(args.model_dir) > 1:
             raise ValueError("--model-dir may be given only once")
         paths = resolve(repo_root=args.repo_root, pack_root=args.pack_root, authoring_root=args.authoring_root,
