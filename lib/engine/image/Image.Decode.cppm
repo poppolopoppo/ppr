@@ -28,12 +28,18 @@ export namespace pP::image {
         mem::SharedBufferView bytes, std::string_view ext, ImageDecodeDesc desc, EImageUsage usage);
 
     // ------------------------------------------------------------------
-    // block decoding
+    // canonical embedded DDS chains
     // ------------------------------------------------------------------
 
-    // Passthrough/transcode of SUPPORTED compressed sources only (KTX2/DDS blocks
-    // the Mango decoder exposes). NEVER recompresses PNG/JPG into blocks: those
-    // return function_not_supported so the caller falls back to decodeToRgba8.
-    [[nodiscard]] Expected<ImageAsset> decodeToBlocks(
-        mem::SharedBufferView bytes, std::string_view ext, EBlockTag want, ImageDecodeDesc desc);
+    struct EmbeddedChainInfo {
+        u32 m_width{}, m_height{}, m_mip_count{};
+        ENativeImageFormat m_format{};
+        EBlockTag m_tag{};
+        u64 m_payload_offset{}, m_payload_bytes{};
+    };
+
+    [[nodiscard]] Expected<EmbeddedChainInfo> inspectEmbeddedChain(
+        mem::SharedBufferView bytes, ENativeImageFormat expected, ImageDecodeDesc desc);
+    [[nodiscard]] Expected<ImageAsset> decodeEmbeddedChain(
+        mem::SharedBufferView bytes, const EmbeddedChainInfo &info, const IContext &context);
 }

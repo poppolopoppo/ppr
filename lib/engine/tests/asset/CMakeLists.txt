@@ -13,6 +13,7 @@ target_sources(engine.tests.asset
         Asset.Preparation.Tests.cpp
         # Image: image goldens + mip goldens + fixture path-join (all CPU-only).
         Asset.Image.Tests.cpp
+        Asset.Image.Embedded.Tests.cpp
         Asset.Image.Mips.Tests.cpp
         Asset.Image.Preparation.Tests.cpp
         # Mesh: mesh import, UV/normal bakes (all CPU-only). Material/pipeline

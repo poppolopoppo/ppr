@@ -11,6 +11,8 @@ import engine.image;
 import engine.mesh;
 import std;
 
+#include "pP/TestImageDdsFixture.h"
+
 namespace pP::tests::detail {
     // ------------------------------------------------------------------
     // resilience
@@ -237,32 +239,23 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(rejects > 0u);
         };
 
-        // Valid PNG bytes under a compressed extension (and truncated
-        // would-be block sources) must fail closed without recompression.
-        PPR_UNIT_TEST (fuzz_compressed_ext_rejects_without_recompress) {
-            const mem::SharedBuffer seed = seedPngBytes();
-            PPR_TEST_ASSERT(not seed.getBufferData().empty());
-            const mem::SharedBufferView seed_view = seed.getBufferData();
+        PPR_UNIT_TEST (fuzz_embedded_dds_rejects_invalid_headers_and_lengths) {
+            const auto seed = makeDdsFixture(12u, 4u);
+            constexpr auto format = image::ENativeImageFormat::bc7_srgb;
 
             FuzzRng rng{};
             for (u32 i = 0u; i < 40u; ++i) {
-                Array<std::byte> mutated{seed_view.begin(), seed_view.end()};
+                auto mutated = seed;
                 if (i % 2u == 0u) {
-                    mutated.resize(static_cast<std::size_t>(rng.next(seed_view.size() - 1u) + 1u));
+                    mutated.resize(static_cast<std::size_t>(rng.next(seed.size() - 1u) + 1u));
                 } else {
-                    mutated[static_cast<std::size_t>(rng.next(seed_view.size()))] = rng.nextByte();
+                    mutated[32u + static_cast<std::size_t>(rng.next(44u))] = std::byte{1};
                 }
-                for (const std::string_view ext: {".ktx2", ".dds"}) {
-                    const Expected<image::ImageAsset> first = image::decodeToBlocks(
-                        mem::SharedBufferView{mutated.data(), mutated.size()}, ext, image::EBlockTag::bc7,
-                        image::ImageDecodeDesc{});
-                    PPR_TEST_ASSERT(not first.has_value());
-                    const Expected<image::ImageAsset> second = image::decodeToBlocks(
-                        mem::SharedBufferView{mutated.data(), mutated.size()}, ext, image::EBlockTag::bc7,
-                        image::ImageDecodeDesc{});
-                    PPR_TEST_ASSERT(not second.has_value());
-                    PPR_TEST_ASSERT(first.error() == second.error());
-                }
+
+                const mem::SharedBufferView bytes{mutated.data(), mutated.size()};
+                const auto first = image::inspectEmbeddedChain(bytes, format, {});
+                const auto second = image::inspectEmbeddedChain(bytes, format, {});
+                PPR_TEST_ASSERT(not first and not second and first.error() == second.error());
             }
         };
 
@@ -498,7 +491,7 @@ namespace pP::tests {
     const UnitTest resilience = UnitTest::Named("resilience") / [](UnitTest::IRun &_) -> void {
         _.recurse({
             detail::Fuzz::fuzz_png_mutations_reject_deterministically,
-            detail::Fuzz::fuzz_compressed_ext_rejects_without_recompress,
+            detail::Fuzz::fuzz_embedded_dds_rejects_invalid_headers_and_lengths,
             detail::Fuzz::fuzz_image_limits_reject_over_limit,
             detail::Fuzz::fuzz_glb_mutations_fail_closed,
             detail::Fuzz::fuzz_gltf_truncations_fail_closed,

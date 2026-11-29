@@ -16,6 +16,8 @@ import std;
 namespace pP::image {
     PPR_DECLARE_LOG_CATEGORY(Image)
 
+    using pP::make_error_code;
+
     namespace {
         // ------------------------------------------------------------------
         // source validation
@@ -36,10 +38,6 @@ namespace pP::image {
 
         [[nodiscard]] bool isRgbaSource_(const std::string_view dotted) noexcept {
             return dotted == ".png" or dotted == ".jpg" or dotted == ".jpeg" or dotted == ".ktx2" or dotted == ".dds";
-        }
-
-        [[nodiscard]] bool isCompressedSource_(const std::string_view dotted) noexcept {
-            return dotted == ".ktx2" or dotted == ".dds";
         }
 
         // ------------------------------------------------------------------
@@ -132,42 +130,6 @@ namespace pP::image {
         [[nodiscard]] mango::image::Format rgba8Format_() {
             using mango::image::Format;
             return Format(32, Format::UNORM, Format::RGBA, 8, 8, 8, 8);
-        }
-
-        [[nodiscard]] u32 mangoCompressionFor_(const EBlockTag want, const bool is_srgb) noexcept {
-            using mango::image::TextureCompression;
-            switch (want) {
-                case EBlockTag::bc1: return is_srgb ? TextureCompression::DXT1_SRGB : TextureCompression::DXT1;
-                case EBlockTag::bc3: return is_srgb ? TextureCompression::DXT5_SRGB : TextureCompression::DXT5;
-                case EBlockTag::bc4: return TextureCompression::RGTC1_RED;
-                case EBlockTag::bc5: return TextureCompression::RGTC2_RG;
-                case EBlockTag::bc7:
-                    return is_srgb ? TextureCompression::BPTC_SRGB_ALPHA_UNORM : TextureCompression::BPTC_RGBA_UNORM;
-                case EBlockTag::astc4x4:
-                    return is_srgb ? TextureCompression::ASTC_SRGB_4x4 : TextureCompression::ASTC_UNORM_4x4;
-                case EBlockTag::astc6x6:
-                    return is_srgb ? TextureCompression::ASTC_SRGB_6x6 : TextureCompression::ASTC_UNORM_6x6;
-                case EBlockTag::astc8x8:
-                    return is_srgb ? TextureCompression::ASTC_SRGB_8x8 : TextureCompression::ASTC_UNORM_8x8;
-                default: return TextureCompression::NONE;
-            }
-        }
-
-        [[nodiscard]] ENativeImageFormat nativeFormatFor_(const EBlockTag want, const bool is_srgb) noexcept {
-            switch (want) {
-                case EBlockTag::bc1: return is_srgb ? ENativeImageFormat::bc1_srgb : ENativeImageFormat::bc1_linear;
-                case EBlockTag::bc3: return is_srgb ? ENativeImageFormat::bc3_srgb : ENativeImageFormat::bc3_linear;
-                case EBlockTag::bc4: return ENativeImageFormat::bc4_linear;
-                case EBlockTag::bc5: return ENativeImageFormat::bc5_linear;
-                case EBlockTag::bc7: return is_srgb ? ENativeImageFormat::bc7_srgb : ENativeImageFormat::bc7_linear;
-                case EBlockTag::astc4x4:
-                    return is_srgb ? ENativeImageFormat::astc4x4_srgb : ENativeImageFormat::astc4x4_linear;
-                case EBlockTag::astc6x6:
-                    return is_srgb ? ENativeImageFormat::astc6x6_srgb : ENativeImageFormat::astc6x6_linear;
-                case EBlockTag::astc8x8:
-                    return is_srgb ? ENativeImageFormat::astc8x8_srgb : ENativeImageFormat::astc8x8_linear;
-                default: return ENativeImageFormat::rgba8_linear;
-            }
         }
 
         // ------------------------------------------------------------------
@@ -438,185 +400,179 @@ namespace pP::image {
     }
 
     // ------------------------------------------------------------------
-    // block decoding
+    // canonical embedded DDS chains
     // ------------------------------------------------------------------
 
-    [[nodiscard]] Expected<ImageAsset> decodeToBlocks(
-        const mem::SharedBufferView bytes, const std::string_view ext, const EBlockTag want,
-        const ImageDecodeDesc desc) {
-        if (want == EBlockTag::none) [[unlikely]] {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: block target is none", {{"ext", ext}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
-        }
-        const std::string dotted = normalizeExtension_(ext);
-        if (not isRgbaSource_(dotted)) [[unlikely]] {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: unsupported extension", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
-        }
-        // Passthrough/transcode only: PNG/JPG are never recompressed into blocks.
-        if (not isCompressedSource_(dotted)) [[unlikely]] {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: block target needs a compressed source", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::function_not_supported)};
-        }
-        if (bytes.empty()) [[unlikely]] {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: empty input", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
-        }
-        if (bytes.size_bytes() < minInputBytesFor_(dotted)) [[unlikely]] {
-            PPR_LOG_ONCE(
-                Image, warning, "decode rejected: input below parser-safety floor",
-                {{"ext", dotted}, {"bytes", static_cast<u64>(bytes.size_bytes())},
-                    {"floor", static_cast<u64>(minInputBytesFor_(dotted))}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
-        }
-        if (dotted == ".png" and not validatePngChunks_({bytes.data(), bytes.size_bytes()})) [[unlikely]] {
-            PPR_LOG_ONCE(
-                Image, warning, "decode rejected: unsound PNG chunk chain",
-                {{"bytes", static_cast<u64>(bytes.size_bytes())}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
-        }
-        if (bytes.size_bytes() > desc.m_limits.m_max_input_bytes) [[unlikely]] {
-            PPR_LOG_ONCE(
-                Image, warning, "decode rejected: input exceeds production cap",
-                {{"ext", dotted}, {"bytes", static_cast<u64>(bytes.size_bytes())},
-                    {"cap", desc.m_limits.m_max_input_bytes}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
+    namespace {
+        constexpr std::size_t kDdsHeaderBytes = 148u;
+
+        [[nodiscard]] std::optional<ENativeImageFormat> ddsFormat(const u32 dxgi) noexcept {
+            switch (dxgi) {
+                case 83u: return ENativeImageFormat::bc5_linear;
+                case 98u: return ENativeImageFormat::bc7_linear;
+                case 99u: return ENativeImageFormat::bc7_srgb;
+                default: return std::nullopt;
+            }
         }
 
-        const mango::ConstMemory mango_mem{reinterpret_cast<const mango::u8 *>(bytes.data()), bytes.size_bytes()};
-        mango::image::ImageDecoder decoder{mango_mem, "memory" + dotted};
-        if (not decoder.isDecoder()) [[unlikely]] {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: no decoder for extension", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
+        [[nodiscard]] bool validEmbeddedLayout(const EmbeddedChainInfo &info, const std::size_t file_bytes) noexcept {
+            if (info.m_width == 0u or
+                info.m_height == 0u or
+                info.m_width % 4u != 0u or
+                info.m_height % 4u != 0u or
+                info.m_mip_count != static_cast<u32>(std::bit_width((std::max) (info.m_width, info.m_height))) or
+                info.m_payload_offset != kDdsHeaderBytes or
+                file_bytes < kDdsHeaderBytes or
+                info.m_payload_bytes != file_bytes - kDdsHeaderBytes) {
+                return false;
+            }
+
+            u64 remaining = info.m_payload_bytes;
+            for (u32 level = 0u; level < info.m_mip_count; ++level) {
+                const auto size = slicePitchFor(
+                    mipExtentAt(info.m_width, level), mipExtentAt(info.m_height, level), info.m_tag);
+                if (size > remaining) {
+                    return false;
+                }
+
+                remaining -= size;
+            }
+
+            return remaining == 0u;
         }
-        const mango::image::ImageHeader header = decoder.header();
-        if (header.width <= 0 or header.height <= 0) [[unlikely]] {
-            PPR_LOG_ONCE(
-                Image, warning, "decode rejected: non-positive header extents",
-                {{"ext", dotted}, {"width", header.width}, {"height", header.height}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
-        }
-        if (header.depth > 1 or header.faces > 1) [[unlikely]] {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: volume or face array is deferred", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::function_not_supported)};
-        }
-        if (static_cast<u64>(header.width) > desc.m_limits.m_max_width or
-            static_cast<u64>(header.height) > desc.m_limits.m_max_height) [[unlikely]] {
-            PPR_LOG_ONCE(
-                Image, warning, "decode rejected: header exceeds dimension caps",
-                {{"ext", dotted}, {"width", static_cast<u64>(header.width)},
-                    {"height", static_cast<u64>(header.height)}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
+    }
+
+    Expected<EmbeddedChainInfo> inspectEmbeddedChain(
+        const mem::SharedBufferView bytes, const ENativeImageFormat expected, const ImageDecodeDesc desc) {
+        if (bytes.size() < kDdsHeaderBytes or bytes.size() > desc.m_limits.m_max_input_bytes) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Image, std::errc::invalid_argument);
         }
 
-        const bool is_srgb = not header.linear;
-        const u32 mango_compression = mangoCompressionFor_(want, is_srgb);
-        if (mango_compression == mango::image::TextureCompression::NONE) [[unlikely]] {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: no block mapping for target", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::function_not_supported)};
-        }
-        // Already-blocked sources (DDS natives) only serve their own blocks: DDS
-        // ignores the transcode target and returns native bytes, so a differing
-        // target is rejected here, never silently reinterpreted. Uncompressed
-        // DDS has no blocks to pass through. KTX2 Basis (compression NONE) falls
-        // through to the transcode attempt below.
-        if (dotted == ".dds" and header.compression == mango::image::TextureCompression::NONE) [[unlikely]] {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: uncompressed DDS has no blocks to serve", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::function_not_supported)};
-        }
-        if (header.compression != mango::image::TextureCompression::NONE and header.compression != mango_compression)
-            [[unlikely]] {
-            PPR_LOG_ONCE(
-                Image, warning, "decode rejected: block target differs from native storage", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::function_not_supported)};
+        // Every read is within the size-checked, 148-byte DX10 header.
+        const auto word = [bytes](const std::size_t offset) {
+            u32 value{};
+            for (u32 i = 0u; i < 4u; ++i) {
+                value |= std::to_integer<u32>(bytes[offset + i]) << (i * 8u);
+            }
+
+            return value;
+        };
+        if (word(0u) != 0x20534444u or word(4u) != 124u or word(76u) != 32u) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Image, std::errc::invalid_argument);
         }
 
-        mango::image::ImageDecodeOptions options{};
-        options.simd = desc.m_use_simd;
-        options.multithread = false;
-        options.compression = mango_compression;
-
-        // KTX2 single-slot transcode cache is per-decoder (Mango's Interface owns
-        // its transcode buffer; each job owns its decoder) and Mango's only shared
-        // transcode state (basisu one-time init) guards itself: the transcode runs
-        // unlocked so concurrent jobs parallelize. Clone immediately while the
-        // decoder lives; the frozen copy outlives it.
-        mango::ConstMemory blob_storage{};
-        try {
-            blob_storage = decoder.memory(0, 0, 0, options);
-        } catch (const std::exception &) {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: block transcode failed", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::function_not_supported)};
-        } catch (...) {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: block transcode failed", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::function_not_supported)};
-        }
-        if (blob_storage.size == 0u) [[unlikely]] {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: block transcode produced no bytes", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::function_not_supported)};
-        }
-        const mem::SharedBufferView blob_view{
-            reinterpret_cast<const std::byte *>(blob_storage.address), blob_storage.size};
-
-        const u32 width = static_cast<u32>(header.width);
-        const u32 height = static_cast<u32>(header.height);
-        const u64 row_pitch = rowPitchFor(width, want);
-        const u64 slice_bytes = slicePitchFor(width, height, want);
-        if (slice_bytes > desc.m_limits.m_max_decoded_bytes) [[unlikely]] {
-            PPR_LOG_ONCE(
-                Image, warning, "decode rejected: unpacked bytes exceed production cap",
-                {{"ext", dotted}, {"bytes", slice_bytes}, {"cap", desc.m_limits.m_max_decoded_bytes}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
-        }
-        const auto size_bytes = static_cast<std::size_t>(slice_bytes);
-        // Exact size: a short level is truncated input while a long one is not
-        // the requested blocks (uncompressed sources serve raw bytes here) —
-        // both reject fail-closed, never reinterpreted.
-        if (blob_view.size() != size_bytes) [[unlikely]] {
-            PPR_LOG_ONCE(
-                Image, warning, "decode rejected: block bytes differ from requested size",
-                {{"ext", dotted}, {"bytes", static_cast<u64>(blob_view.size())},
-                    {"want", static_cast<u64>(size_bytes)}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
+        const auto dimension = word(132u);
+        const auto misc = word(136u);
+        const auto array_size = word(140u);
+        const auto caps2 = word(112u);
+        if (word(84u) != 0x30315844u or
+            dimension == 2u or
+            dimension == 4u or
+            (misc & 4u) != 0u or
+            (caps2 & (0xfe00u | 0x200000u)) != 0u or
+            array_size > 1u or
+            desc.m_use_flip_v) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Image, std::errc::function_not_supported);
         }
 
-        mem::UniqueBuffer job{};
-        Expected<mem::MutableBufferView> target = acquireJobBuffer_(job, size_bytes);
-        if (not target.has_value()) [[unlikely]] {
-            return std::unexpected{target.error()};
+        if (word(8u) != 0x000a1007u or
+            word(24u) != 0u or
+            word(80u) != 4u or
+            word(108u) != 0x00401008u or
+            caps2 != 0u or
+            dimension != 3u or
+            misc != 0u or
+            array_size != 1u or
+            word(144u) != 0u) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Image, std::errc::invalid_argument);
         }
-        std::ranges::copy(blob_view.subspan(0u, size_bytes), target->begin());
 
-        Expected<mem::SharedBuffer> frozen = freezeJobBuffer_(job, size_bytes);
-        if (not frozen.has_value()) [[unlikely]] {
-            return std::unexpected{frozen.error()};
+        const auto zero = [](const std::byte byte) { return byte == std::byte{}; };
+        if (not std::ranges::all_of(bytes.subspan(32u, 44u), zero) or
+            not std::ranges::all_of(bytes.subspan(88u, 20u), zero) or
+            not std::ranges::all_of(bytes.subspan(116u, 12u), zero)) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Image, std::errc::invalid_argument);
         }
+
+        const auto format = ddsFormat(word(128u));
+        if (not format) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Image, std::errc::function_not_supported);
+        }
+
+        const EmbeddedChainInfo info{
+            .m_width = word(16u),
+            .m_height = word(12u),
+            .m_mip_count = word(28u),
+            .m_format = *format,
+            .m_tag = blockTagOf(*format),
+            .m_payload_offset = kDdsHeaderBytes,
+            .m_payload_bytes = bytes.size() - kDdsHeaderBytes};
+        if (*format != expected or
+            info.m_width > desc.m_limits.m_max_width or
+            info.m_height > desc.m_limits.m_max_height or
+            info.m_payload_bytes > desc.m_limits.m_max_decoded_bytes or
+            word(20u) != slicePitchFor(info.m_width, info.m_height, info.m_tag) or
+            not validEmbeddedLayout(info, bytes.size())) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Image, std::errc::invalid_argument);
+        }
+
+        return info;
+    }
+
+    Expected<ImageAsset> decodeEmbeddedChain(
+        const mem::SharedBufferView bytes, const EmbeddedChainInfo &info, const IContext &context) {
+        PPR_RETURN_UNEXPECTED_ON_FAIL(Image, context.error());
+        const bool supported = info.m_format == ENativeImageFormat::bc5_linear or
+                               info.m_format == ENativeImageFormat::bc7_linear or
+                               info.m_format == ENativeImageFormat::bc7_srgb;
+        if (not supported or info.m_tag != blockTagOf(info.m_format) or not validEmbeddedLayout(info, bytes.size())) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Image, std::errc::invalid_argument);
+        }
+
+        const auto payload_bytes = static_cast<std::size_t>(info.m_payload_bytes);
+        mem::UniqueBuffer job;
+        const auto target = acquireJobBuffer_(job, payload_bytes);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(Image, target);
 
         ImageAsset asset{};
-        asset.m_width = width;
-        asset.m_height = height;
-        asset.m_mip_count = 1u;
-        asset.m_dimension = EImageDimension::image2d;
-        asset.m_format = nativeFormatFor_(want, is_srgb);
-        asset.m_tag = want;
-        asset.m_block_w = blockWidthOf(want);
-        asset.m_block_h = blockHeightOf(want);
-        asset.m_bytes_per_block = bytesPerBlockOf(want);
-        asset.m_is_srgb = is_srgb;
+        asset.m_width = info.m_width;
+        asset.m_height = info.m_height;
+        asset.m_mip_count = info.m_mip_count;
+        asset.m_block_w = blockWidthOf(info.m_tag);
+        asset.m_block_h = blockHeightOf(info.m_tag);
+        asset.m_bytes_per_block = bytesPerBlockOf(info.m_tag);
+        asset.m_format = info.m_format;
+        asset.m_tag = info.m_tag;
+        asset.m_is_srgb = isSrgb(info.m_format);
         asset.m_is_block = true;
-        asset.m_storage = *frozen;
-        asset.m_subresources.push_back(
-            ImageSubresource{
-                .m_view = asset.m_storage.subspan(0u, size_bytes),
-                .m_row_pitch = row_pitch,
-                .m_slice_pitch = static_cast<u64>(size_bytes),
-            });
+        asset.m_subresources.reserve(info.m_mip_count);
 
-        PPR_ASSERT(checkInvariants_(asset));
-        if (not checkInvariants_(asset)) [[unlikely]] {
-            PPR_LOG_ONCE(Image, warning, "decode rejected: asset invariant failed", {{"ext", dotted}});
-            return std::unexpected{make_error_code(errc::invalid_argument)};
+        const auto payload = bytes.subspan(kDdsHeaderBytes);
+        std::size_t offset = 0u;
+        for (u32 level = 0u; level < info.m_mip_count; ++level) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Image, context.error());
+            const auto width = mipExtentAt(info.m_width, level);
+            const auto height = mipExtentAt(info.m_height, level);
+            const auto slice = slicePitchFor(width, height, info.m_tag);
+            const auto size = static_cast<std::size_t>(slice);
+
+            std::memcpy(target->data() + offset, payload.data() + offset, size);
+            asset.m_subresources.push_back({.m_row_pitch = rowPitchFor(width, info.m_tag), .m_slice_pitch = slice});
+            offset += size;
         }
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(Image, context.error());
+        auto frozen = freezeJobBuffer_(job, payload_bytes);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(Image, frozen);
+        asset.m_storage = std::move(*frozen);
+
+        offset = 0u;
+        for (auto &subresource: asset.m_subresources) {
+            const auto size = static_cast<std::size_t>(subresource.m_slice_pitch);
+            subresource.m_view = asset.m_storage.subspan(offset, size);
+            offset += size;
+        }
+
         return asset;
     }
 }

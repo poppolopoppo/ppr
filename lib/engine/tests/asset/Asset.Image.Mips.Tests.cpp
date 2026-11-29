@@ -524,42 +524,6 @@ namespace pP::tests::detail {
             return built;
         }
 
-        void pushU32_(std::vector<std::byte> &out, const u32 value) {
-            for (int i = 0; i < 4; ++i) {
-                out.push_back(static_cast<std::byte>((value >> (i * 8)) & 0xFFu));
-            }
-        }
-
-        // Minimal single-mip 4x4 DXT1 DDS fixture (same shape as the image
-        // group): magic + 124-byte header + one 8-byte block.
-        [[nodiscard]] mem::SharedBuffer makeDxt1Fixture_() {
-            std::vector<std::byte> bytes{};
-            pushU32_(bytes, 0x20534444u);
-            pushU32_(bytes, 124u);
-            pushU32_(bytes, 0x000A1007u);
-            pushU32_(bytes, 4u);
-            pushU32_(bytes, 4u);
-            pushU32_(bytes, 8u);
-            pushU32_(bytes, 0u);
-            pushU32_(bytes, 1u);
-            for (int i = 0; i < 11; ++i) {
-                pushU32_(bytes, 0u);
-            }
-            pushU32_(bytes, 32u);
-            pushU32_(bytes, 0x4u);
-            pushU32_(bytes, 0x31545844u);
-            for (int i = 0; i < 5; ++i) {
-                pushU32_(bytes, 0u);
-            }
-            pushU32_(bytes, 0x1000u);
-            for (int i = 0; i < 4; ++i) {
-                pushU32_(bytes, 0u);
-            }
-            pushU32_(bytes, 0x001FF800u);
-            pushU32_(bytes, 0x00000000u);
-            return mem::SharedBuffer::clone(mem::SharedBufferView{bytes.data(), bytes.size()});
-        }
-
         PPR_UNIT_TEST (mips_hq_within_bounds) {
             constexpr u32 kSize = 64u;
             image::ImageAsset stepped = makeRamp_(kSize);
@@ -589,19 +553,6 @@ namespace pP::tests::detail {
                 }
             }
             PPR_TEST_ASSERT(worst <= 16u);
-
-            // Blocked passthrough rejects generation: KTX2/DDS-embedded chains
-            // stay untouched, never decoded to recompress.
-            const mem::SharedBuffer dds = makeDxt1Fixture_();
-            PPR_TEST_ASSERT(dds.isValid());
-            Expected<image::ImageAsset> blocked = image::decodeToBlocks(
-                dds.getBufferData(), ".dds", image::EBlockTag::bc1, image::ImageDecodeDesc{});
-            PPR_TEST_ASSERT(blocked.has_value());
-            PPR_TEST_ASSERT(blocked->m_mip_count == 1u);
-            const std::error_code rejected = image::generateMipChain(*blocked, image::MipGenDesc{});
-            PPR_TEST_ASSERT(rejected == image::make_error_code(image::errc::function_not_supported));
-            PPR_TEST_ASSERT(blocked->m_mip_count == 1u);
-            PPR_TEST_ASSERT(blocked->m_subresources.size() == 1u);
         };
     } // namespace MipsQuality
 } // namespace pP::tests::detail
