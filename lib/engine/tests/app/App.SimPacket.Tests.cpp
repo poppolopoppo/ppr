@@ -34,6 +34,24 @@ namespace pP::tests::detail {
             return std::move(*result);
         }
 
+        void applyAuthoredFixtureStage(
+            GridPass &pass, GridPass::GridStagedFrame &stage, const colony::test_fixture::AuthoredFixture &authored) {
+            // Packet capture carries the cooked image. The CPU settlement
+            // probes use its RGBA pixels at the current GridPass boundary.
+            PPR_TEST_ASSERT(stage.m_terrain_images.size() == 1u);
+            auto &image_slot = stage.m_terrain_images.front();
+            PPR_TEST_ASSERT(image_slot.m_format == image::ENativeImageFormat::bc7_srgb);
+
+            const auto mapped = mem::SharedBuffer::mapFile(authored.m_root / "pixel.dds");
+            PPR_TEST_ASSERT(mapped.has_value());
+            auto decoded = image::decodeToRgba8(mapped->getBufferData(), ".dds", {}, image::EImageUsage::color);
+            PPR_TEST_ASSERT(decoded.has_value());
+            PPR_TEST_ASSERT(decoded->m_width == image_slot.m_width and decoded->m_height == image_slot.m_height);
+
+            image_slot = std::move(*decoded);
+            PPR_TEST_ASSERT(not pass.applyStagedFrame(stage));
+        }
+
         // F1 game payload: owned copies captured after the tick, consumed by
         // the present/overlay phases on the same thread. These tests run the
         // production capture (makeSimFramePacket) and staged-build
@@ -350,7 +368,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(colony::isSimPacketCoherent(packet, driver.tickCount(), driver.worldGeneration()));
             PPR_TEST_ASSERT(not colony::buildGridStagedFrame(packet, stage));
             GridPass pass{};
-            PPR_TEST_ASSERT(not pass.applyStagedFrame(stage));
+            applyAuthoredFixtureStage(pass, stage, authored);
             const Array<colony::ColonyDriver::DirtyChunk> acked = packetAckSet(packet);
             driver.ackPresentChunks(std::span<const colony::ColonyDriver::DirtyChunk>{acked});
             PPR_TEST_ASSERT(pass.stagedTileCount() == driver.grid().residentChunkCount());
@@ -399,7 +417,7 @@ namespace pP::tests::detail {
             GridPass::GridStagedFrame pre_stage{};
             PPR_TEST_ASSERT(not colony::buildGridStagedFrame(packet, pre_stage));
             GridPass pass{};
-            PPR_TEST_ASSERT(not pass.applyStagedFrame(pre_stage));
+            applyAuthoredFixtureStage(pass, pre_stage, authored);
             PPR_TEST_ASSERT(pass.uploadCount() == 2u);
             // Laned ack delivery: at lane consumption, the driver dirty set
             // for the captured frame is acknowledged. Nothing went stale.
@@ -414,7 +432,7 @@ namespace pP::tests::detail {
             GridPass follow_pass{};
             GridPass::GridStagedFrame follow_stage{};
             PPR_TEST_ASSERT(not colony::buildGridStagedFrame(follow, follow_stage));
-            PPR_TEST_ASSERT(not follow_pass.applyStagedFrame(follow_stage));
+            applyAuthoredFixtureStage(follow_pass, follow_stage, authored);
             PPR_TEST_ASSERT(follow_pass.uploadCount() == 0u);
             PPR_TEST_ASSERT(follow_pass.stagedTileCount() == follow.m_resident_chunks.size());
         };
@@ -652,7 +670,7 @@ namespace pP::tests::detail {
             GridPass::GridStagedFrame fresh_stage{};
             PPR_TEST_ASSERT(not colony::buildGridStagedFrame(fresh, fresh_stage));
             GridPass fresh_pass{};
-            PPR_TEST_ASSERT(not fresh_pass.applyStagedFrame(fresh_stage));
+            applyAuthoredFixtureStage(fresh_pass, fresh_stage, authored);
             PPR_TEST_ASSERT(fresh_pass.stagedTileCount() == fresh.m_resident_chunks.size());
         };
 
@@ -689,7 +707,7 @@ namespace pP::tests::detail {
             GridPass::GridStagedFrame retry_stage{};
             PPR_TEST_ASSERT(not colony::buildGridStagedFrame(packet, retry_stage));
             GridPass retry_pass{};
-            PPR_TEST_ASSERT(not retry_pass.applyStagedFrame(retry_stage));
+            applyAuthoredFixtureStage(retry_pass, retry_stage, authored);
             PPR_TEST_ASSERT(retry_pass.uploadCount() == 1u);
             const Array<colony::ColonyDriver::DirtyChunk> fresh_ack = packetAckSet(packet);
             driver.ackPresentChunks(std::span<const colony::ColonyDriver::DirtyChunk>{fresh_ack});
@@ -724,7 +742,7 @@ namespace pP::tests::detail {
             GridPass::GridStagedFrame retry_stage{};
             PPR_TEST_ASSERT(not colony::buildGridStagedFrame(retry, retry_stage));
             GridPass retry_pass{};
-            PPR_TEST_ASSERT(not retry_pass.applyStagedFrame(retry_stage));
+            applyAuthoredFixtureStage(retry_pass, retry_stage, authored);
             const Array<colony::ColonyDriver::DirtyChunk> fresh_ack = packetAckSet(retry);
             driver.ackPresentChunks(std::span<const colony::ColonyDriver::DirtyChunk>{fresh_ack});
             PPR_TEST_ASSERT(driver.presentEditsCapture().empty());
@@ -798,7 +816,7 @@ namespace pP::tests::detail {
 
             // The retry consumes the same owned stage and clears its set.
             GridPass retry_pass{};
-            PPR_TEST_ASSERT(not retry_pass.applyStagedFrame(stage));
+            applyAuthoredFixtureStage(retry_pass, stage, authored);
             const Array<colony::ColonyDriver::DirtyChunk> fresh_ack = packetAckSet(packet);
             driver.ackPresentChunks(std::span<const colony::ColonyDriver::DirtyChunk>{fresh_ack});
             PPR_TEST_ASSERT(driver.presentEditsCapture().empty());

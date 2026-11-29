@@ -23,6 +23,8 @@ import game.colony.sim_packet;
 import game.application;
 import std;
 
+#include "pP/TestImageDdsFixture.h"
+
 namespace pP::game::tests::detail::pack {
     using namespace colony;
 
@@ -68,6 +70,7 @@ namespace pP::game::tests::detail::pack {
             texture.m_role = image::ETextureRole::colour;
             add("albedo", image::kTextureAssetKind, texture);
 
+            texture.m_source = "images/normal.dds";
             texture.m_role = image::ETextureRole::normal;
             add("normal", image::kTextureAssetKind, texture);
 
@@ -305,21 +308,12 @@ namespace pP::game::tests::detail::pack {
 
     void useSmallIdentityImages(const Fixture &fixture, const bool alternate = false) {
         // Real 4x4 PNGs with different pixel values, both valid for mip generation.
-        constexpr std::array<u8, 75u> first{
-            0x89u, 0x50u, 0x4eu, 0x47u, 0x0du, 0x0au, 0x1au, 0x0au, 0x00u, 0x00u, 0x00u, 0x0du, 0x49u, 0x48u, 0x44u,
-            0x52u, 0x00u, 0x00u, 0x00u, 0x04u, 0x00u, 0x00u, 0x00u, 0x04u, 0x08u, 0x06u, 0x00u, 0x00u, 0x00u, 0xa9u,
-            0xf1u, 0x9eu, 0x7eu, 0x00u, 0x00u, 0x00u, 0x12u, 0x49u, 0x44u, 0x41u, 0x54u, 0x78u, 0x9cu, 0x63u, 0x68u,
-            0x68u, 0xf8u, 0xffu, 0x1fu, 0x19u, 0x33u, 0x90u, 0x2eu, 0x00u, 0x00u, 0x4cu, 0x7eu, 0x2fu, 0xe1u, 0x74u,
-            0xdcu, 0xdau, 0x7cu, 0x00u, 0x00u, 0x00u, 0x00u, 0x49u, 0x45u, 0x4eu, 0x44u, 0xaeu, 0x42u, 0x60u, 0x82u};
-        constexpr std::array<u8, 75u> second{
-            0x89u, 0x50u, 0x4eu, 0x47u, 0x0du, 0x0au, 0x1au, 0x0au, 0x00u, 0x00u, 0x00u, 0x0du, 0x49u, 0x48u, 0x44u,
-            0x52u, 0x00u, 0x00u, 0x00u, 0x04u, 0x00u, 0x00u, 0x00u, 0x04u, 0x08u, 0x06u, 0x00u, 0x00u, 0x00u, 0xa9u,
-            0xf1u, 0x9eu, 0x7eu, 0x00u, 0x00u, 0x00u, 0x12u, 0x49u, 0x44u, 0x41u, 0x54u, 0x78u, 0x9cu, 0x63u, 0x38u,
-            0xd0u, 0xf0u, 0xeeu, 0x3fu, 0x32u, 0x66u, 0x20u, 0x5du, 0x00u, 0x00u, 0xb6u, 0xe6u, 0x32u, 0xd1u, 0xedu,
-            0xfbu, 0xd5u, 0x33u, 0x00u, 0x00u, 0x00u, 0x00u, 0x49u, 0x45u, 0x4eu, 0x44u, 0xaeu, 0x42u, 0x60u, 0x82u};
-        const auto bytes = alternate ? std::span<const u8>{second} : std::span<const u8>{first};
-
-        fixture.write("images/color.dds", {reinterpret_cast<const char *>(bytes.data()), bytes.size()});
+        for (const auto &[name, dxgi]:
+            {std::pair{"images/color.dds", 99u}, std::pair{"images/normal.dds", 83u},
+                std::pair{"images/arh.dds", 98u}}) {
+            const auto bytes = pP::tests::makeDdsFixture(4u, 4u, dxgi, alternate);
+            fixture.write(name, {reinterpret_cast<const char *>(bytes.data()), bytes.size()});
+        }
     }
 
     std::shared_ptr<const ContentPresentation> present(
@@ -685,7 +679,7 @@ namespace pP::game::tests::detail::pack {
                 false},
             {config::FileValue::floating(0.1), EContentDocument::backgrounds, "skies",
                 "definition.layers.layer_0.parallax_factor", false},
-            {config::FileValue::boolean(false), EContentDocument::textures, "albedo", "full_chain", false},
+            {config::FileValue::text("images/alternate.dds"), EContentDocument::textures, "albedo", "source", false},
         };
 
         for (const auto &change: changes) {
@@ -730,7 +724,7 @@ namespace pP::game::tests::detail::pack {
 
         image::TextureDescriptor data;
         data.m_schema_version = 1u;
-        data.m_source = "images/color.dds";
+        data.m_source = "images/arh.dds";
         data.m_role = image::ETextureRole::surface;
         fixture.add("arh", image::kTextureAssetKind, data);
         fixture.write("pack.toml", fixture.m_manifest);
@@ -782,7 +776,7 @@ namespace pP::game::tests::detail::pack {
 
         const auto &texture = prepared->textures()[index];
         PPR_TEST_ASSERT(texture.m_role == image::ETextureRole::surface);
-        PPR_TEST_ASSERT(texture.m_image.m_format == image::ENativeImageFormat::rgba8_linear);
+        PPR_TEST_ASSERT(texture.m_image.m_format == image::ENativeImageFormat::bc7_linear);
         PPR_TEST_ASSERT(texture.m_image.m_mip_count == 3u);
 
         fixture.write("basalt.toml", basalt_map("arh", "0.02"));
@@ -940,6 +934,7 @@ namespace pP::game::tests::detail::pack {
 
         auto previous = present(original->m_selected, diagnostics, asset::RequestGeneration{1u}, epoch);
         const auto pixels = previous->textures().front().m_image.m_storage.getBufferData().data();
+        const auto source_path = previous->textures().front().m_source_path;
 
         auto comment = session.draftSnapshot();
         const auto comment_source = std::ranges::find(
@@ -978,15 +973,13 @@ namespace pP::game::tests::detail::pack {
         previous.reset();
         PPR_TEST_ASSERT(previous_owner.expired());
         PPR_TEST_ASSERT(recomposed->textures().front().m_image.m_storage.getBufferData().data() == pixels);
-        PPR_TEST_ASSERT(
-            recomposed->textures().front().m_source_path ==
-            std::filesystem::canonical(fixture.m_root / "images/color.dds"));
+        PPR_TEST_ASSERT(recomposed->textures().front().m_source_path == source_path);
 
         PPR_TEST_ASSERT(session.undo().value());
         PPR_TEST_ASSERT(session.sourceEpoch() == epoch);
     };
 
-    PPR_UNIT_TEST (texture_setting_edit_prepares_one_image_while_null_epoch_disables_reuse) {
+    PPR_UNIT_TEST (texture_source_edit_prepares_one_image_while_null_epoch_disables_reuse) {
         Fixture fixture;
         useSmallIdentityImages(fixture);
         config::Diagnostics diagnostics;
@@ -997,8 +990,10 @@ namespace pP::game::tests::detail::pack {
         const auto previous = present(
             original->m_selected, diagnostics, asset::RequestGeneration{1u}, session.sourceEpoch());
 
+        fixture.write("images/alternate.dds", fixture.read("images/color.dds"));
         PPR_TEST_ASSERT(not session.editDefinition(
-            EContentDocument::textures, "albedo", "high_quality", config::FileValue::boolean(true), diagnostics));
+            EContentDocument::textures, "albedo", "source", config::FileValue::text("images/alternate.dds"),
+            diagnostics));
 
         const auto edited = validateContentDraft(session.draftSnapshot(), diagnostics, nullptr, kWorld);
         PPR_TEST_ASSERT(edited.has_value() and edited->m_selected);
@@ -1044,8 +1039,13 @@ namespace pP::game::tests::detail::pack {
             selected->m_selected, diagnostics, asset::RequestGeneration{2u}, reloaded.sourceEpoch(), previous);
         PPR_TEST_ASSERT(fresh->work().m_read_count == 2u and fresh->work().m_reused_count == 0u);
         PPR_TEST_ASSERT(fresh->fingerprint() != previous->fingerprint());
-        PPR_TEST_ASSERT(
-            fresh->textures().front().m_source_fingerprint != previous->textures().front().m_source_fingerprint);
+        const auto colourFingerprint = [](const ContentPresentation &presentation) {
+            const auto textures = presentation.textures();
+            const auto colour = std::ranges::find(textures, image::ETextureRole::colour, &ContentTexture::m_role);
+            PPR_TEST_ASSERT(colour != textures.end());
+            return colour->m_source_fingerprint;
+        };
+        PPR_TEST_ASSERT(colourFingerprint(*fresh) != colourFingerprint(*previous));
     };
 
     PPR_UNIT_TEST (required_texture_limits_missing_and_cancel_are_errors) {
@@ -1070,9 +1070,12 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(not absent and absent.error() == std::errc::no_such_file_or_directory);
         PPR_TEST_ASSERT(diagnostics.size() == before_absence + 1u);
         PPR_TEST_ASSERT(diagnostics.entries().back().m_property == "source");
-        PPR_TEST_ASSERT(
-            diagnostics.entries().back().m_location ==
-            catalog->textureDefinitions().front().m_descriptor.m_source.m_path.string());
+        const auto definitions = catalog->textureDefinitions();
+        const auto colour = std::ranges::find_if(definitions, [](const auto &definition) {
+            return definition.m_descriptor.m_value.m_role == image::ETextureRole::colour;
+        });
+        PPR_TEST_ASSERT(colour != definitions.end());
+        PPR_TEST_ASSERT(diagnostics.entries().back().m_location == colour->m_descriptor.m_source.m_path.string());
 
         auto [job_context, cancel] = context::withCancelClause(context::background());
         cancel(std::make_error_code(std::errc::operation_canceled));
@@ -1091,15 +1094,11 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(not stopped and stopped.error() == std::errc::operation_canceled);
     };
 
-    PPR_UNIT_TEST (earlier_mip_failure_precedes_later_texture_preparation_failure) {
+    PPR_UNIT_TEST (earlier_dds_inspection_failure_precedes_later_texture_failure) {
         Fixture fixture;
-        constexpr std::array<u8, 70u> pixel{
-            0x89u, 0x50u, 0x4eu, 0x47u, 0x0du, 0x0au, 0x1au, 0x0au, 0x00u, 0x00u, 0x00u, 0x0du, 0x49u, 0x48u, 0x44u,
-            0x52u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0x01u, 0x08u, 0x06u, 0x00u, 0x00u, 0x00u, 0x1fu,
-            0x15u, 0xc4u, 0x89u, 0x00u, 0x00u, 0x00u, 0x0du, 0x49u, 0x44u, 0x41u, 0x54u, 0x78u, 0x9cu, 0x63u, 0x68u,
-            0x68u, 0xf8u, 0xffu, 0x1fu, 0x00u, 0x06u, 0x82u, 0x02u, 0xffu, 0xb3u, 0xbeu, 0x51u, 0x33u, 0x00u, 0x00u,
-            0x00u, 0x00u, 0x49u, 0x45u, 0x4eu, 0x44u, 0xaeu, 0x42u, 0x60u, 0x82u};
-        fixture.write("images/color.dds", {reinterpret_cast<const char *>(pixel.data()), pixel.size()});
+        const auto unsupported = pP::tests::makeDdsFixture(4u, 4u, 28u);
+        fixture.write(
+            "images/unsupported.dds", {reinterpret_cast<const char *>(unsupported.data()), unsupported.size()});
         fixture.write("images/broken.dds", "corrupt");
         config::Diagnostics diagnostics;
         const auto original = fixture.load(diagnostics);
@@ -1110,9 +1109,9 @@ namespace pP::game::tests::detail::pack {
 
         // Assign the failure roles in the selected closure's actual ID order;
         // lexical descriptor names do not determine preparation precedence.
-        auto mip = first.m_descriptor.m_value;
-        mip.m_source = "images/color.dds";
-        fixture.write(first.m_descriptor.m_source.m_path.filename().string(), mip);
+        auto first_descriptor = first.m_descriptor.m_value;
+        first_descriptor.m_source = "images/unsupported.dds";
+        fixture.write(first.m_descriptor.m_source.m_path.filename().string(), first_descriptor);
 
         auto broken = second.m_descriptor.m_value;
         broken.m_source = "images/broken.dds";
@@ -1128,13 +1127,12 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(request.has_value());
 
         const auto result = request->finish(diagnostics);
-        PPR_TEST_ASSERT(not result and result.error() == image::make_error_code(image::errc::invalid_argument));
+        PPR_TEST_ASSERT(not result and result.error() == std::errc::function_not_supported);
         PPR_TEST_ASSERT(diagnostics.entries().size() == 2u);
         PPR_TEST_ASSERT(diagnostics.entries().front().m_location == first.m_descriptor.m_source.m_path.string());
-        PPR_TEST_ASSERT(diagnostics.entries().front().m_message.starts_with("Cannot generate texture mip chain"));
+        PPR_TEST_ASSERT(diagnostics.entries().front().m_code == std::errc::function_not_supported);
         PPR_TEST_ASSERT(diagnostics.entries().back().m_location == second.m_descriptor.m_source.m_path.string());
-        PPR_TEST_ASSERT(
-            diagnostics.entries().back().m_message.starts_with("Cannot decode texture within image limits"));
+        PPR_TEST_ASSERT(diagnostics.entries().back().m_code == std::errc::invalid_argument);
     };
 
     // ------------------------------------------------------------------
@@ -2101,10 +2099,10 @@ namespace pP::game::tests {
             detail::pack::surface_maps_extend_only_presentation_and_share_prepared_rows,
             detail::pack::explicit_presentation_owns_distinct_usages_and_survives_source_removal,
             detail::pack::definition_edits_recompose_current_presentation_with_unchanged_owned_images,
-            detail::pack::texture_setting_edit_prepares_one_image_while_null_epoch_disables_reuse,
+            detail::pack::texture_source_edit_prepares_one_image_while_null_epoch_disables_reuse,
             detail::pack::independent_open_epochs_force_binary_reread_even_with_equal_size_and_time,
             detail::pack::required_texture_limits_missing_and_cancel_are_errors,
-            detail::pack::earlier_mip_failure_precedes_later_texture_preparation_failure,
+            detail::pack::earlier_dds_inspection_failure_precedes_later_texture_failure,
             detail::pack::old_formats_ranges_references_and_versions_reject_without_binary_work,
             detail::pack::valid_selected_world_does_not_hide_broken_unselected_world,
             detail::pack::public_snapshots_reject_null_and_duplicate_ownership_records,

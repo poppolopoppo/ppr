@@ -21,13 +21,14 @@ namespace pP::image {
         enum class EPhase : u8 {
             base,
             base_ready,
-            mips,
+            copy,
             finished
         };
 
         TextureDefinition m_definition{};
         PreparedTexture m_prepared{};
         mem::SharedBuffer m_mapping{};
+        EmbeddedChainInfo m_chain{};
         std::filesystem::path m_path{};
         std::filesystem::file_time_type m_write_time{};
         TexturePreparationLimits m_limits{};
@@ -181,71 +182,51 @@ namespace pP::image {
             item.m_prepared.m_source_fingerprint = sourceFingerprint(bytes);
             PPR_RETURN_ERROR_ON_FAIL(Image, context.error());
 
-            const auto &descriptor = item.m_definition.m_descriptor.m_value;
+            const auto format = expectedTextureFormat(item.m_definition.m_descriptor.m_value.m_role);
+            if (not format) {
+                PPR_RETURN_ERROR_ON_FAIL(Image, std::errc::invalid_argument);
+            }
+
             const ImageDecodeDesc decode{
                 .m_limits = {
                     .m_max_width = limits.m_max_dimension,
                     .m_max_height = limits.m_max_dimension,
-                    .m_max_decoded_bytes = u64{limits.m_max_dimension} * limits.m_max_dimension * 4u,
+                    .m_max_decoded_bytes = limits.m_max_image_input_bytes,
                     .m_max_input_bytes = limits.m_max_image_input_bytes}};
-            auto image = [&] {
-                const hal::ProfileScope decode_scope{"Image.Preparation.Decode"};
-                return decodeToRgba8(
-                    bytes, item.m_path.extension().string(), decode,
-                    descriptor.m_role == ETextureRole::colour ? EImageUsage::color : EImageUsage::data);
-            }();
-            if (not image and image.error() == std::errc::not_enough_memory) {
-                throw std::bad_alloc{};
-            }
-
-            if (not image) {
+            const auto chain = inspectEmbeddedChain(bytes, *format, decode);
+            if (not chain) {
                 PPR_RETURN_ERROR_ON_FAIL(
-                    Image, fail(item, diagnostics, image.error(), "Cannot decode texture within image limits"));
+                    Image, fail(item, diagnostics, chain.error(), "Cannot inspect DDS texture for its declared role"));
             }
 
-            item.m_prepared.m_image = std::move(*image);
-            const auto &base = item.m_prepared.m_image;
-            const u32 count = safe_narrowing{std::bit_width((std::max) (base.m_width, base.m_height))};
-
-            for (u32 level = 0u; level < count; ++level) {
-                const auto bytes_at_level = slicePitchFor(
-                    mipExtentAt(base.m_width, level), mipExtentAt(base.m_height, level), EBlockTag::none);
-                if (bytes_at_level > limits.m_max_output_bytes - item.m_chain_bytes) {
-                    PPR_RETURN_ERROR_ON_FAIL(
-                        Image, fail(
-                                   item, diagnostics, std::make_error_code(std::errc::file_too_large),
-                                   "Texture mip chain exceeds output limit"));
-                }
-
-                item.m_chain_bytes += bytes_at_level;
-            }
+            item.m_chain = *chain;
+            item.m_chain_bytes = chain->m_payload_bytes;
 
             PPR_RETURN_ERROR_ON_FAIL(Image, checkSource(item, packs, diagnostics));
             PPR_RETURN_ERROR_ON_FAIL(Image, context.error());
             return {};
         }
 
-        [[nodiscard]] std::error_code prepareMips(
+        [[nodiscard]] std::error_code copyChain(
             Item &item, const asset::PackSet &packs, const IContext &context, config::Diagnostics &diagnostics) {
-            const hal::ProfileScope scope{"Image.Preparation.Mips"};
+            const hal::ProfileScope scope{"Image.Preparation.CopyChain"};
             PPR_RETURN_ERROR_ON_FAIL(Image, context.error());
-            const auto &descriptor = item.m_definition.m_descriptor.m_value;
-            const MipGenDesc mip{
-                .m_limits = {.m_max_decoded_bytes = item.m_chain_bytes},
-                .m_full_chain = true,
-                .m_normal_map = descriptor.m_role == ETextureRole::normal};
-            const auto error = generateMipChain(item.m_prepared.m_image, mip);
-            if (error == std::errc::not_enough_memory) {
+            PPR_RETURN_ERROR_ON_FAIL(Image, checkSource(item, packs, diagnostics));
+
+            auto image = decodeEmbeddedChain(item.m_mapping.getBufferData(), item.m_chain, context);
+            if (not image and image.error() == std::errc::not_enough_memory) {
                 throw std::bad_alloc{};
             }
 
-            if (error) {
-                PPR_RETURN_ERROR_ON_FAIL(Image, fail(item, diagnostics, error, "Cannot generate texture mip chain"));
+            if (not image) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Image, fail(item, diagnostics, image.error(), "Cannot copy DDS texture chain"));
             }
 
             PPR_RETURN_ERROR_ON_FAIL(Image, checkSource(item, packs, diagnostics));
             PPR_RETURN_ERROR_ON_FAIL(Image, context.error());
 
+            item.m_prepared.m_image = std::move(*image);
             item.m_mapping.reset();
             return {};
         }
@@ -264,19 +245,22 @@ namespace pP::image {
             const PreparedTexture &prepared, const TextureDescriptor &descriptor,
             const TexturePreparationLimits limits) {
             const auto &image = prepared.m_image;
-            if (prepared.m_source_bytes == 0u or
+            constexpr u64 header_bytes = 148u;
+            if (prepared.m_source_bytes < header_bytes or
                 not image.m_storage.isOwned() or
+                prepared.m_source_bytes - header_bytes != image.m_storage.getBufferData().size() or
                 image.m_width > limits.m_max_dimension or
                 image.m_height > limits.m_max_dimension or
                 image.m_width == 0u or
-                image.m_height == 0u) {
+                image.m_height == 0u or
+                image.m_width % 4u != 0u or
+                image.m_height % 4u != 0u) {
                 return false;
             }
 
             const u32 count = safe_narrowing{std::bit_width((std::max) (image.m_width, image.m_height))};
-            const auto format = descriptor.m_role == ETextureRole::colour ? ENativeImageFormat::rgba8_srgb
-                                                                          : ENativeImageFormat::rgba8_linear;
-            if (image.m_mip_count != count or image.m_format != format) {
+            const auto format = expectedTextureFormat(descriptor.m_role);
+            if (image.m_mip_count != count or not format or image.m_format != *format) {
                 return false;
             }
 
@@ -480,9 +464,9 @@ namespace pP::image {
         }
 
         PPR_RETURN_ERROR_ON_FAIL(
-            Image, item.m_phase != Item::EPhase::mips ? std::make_error_code(std::errc::state_not_recoverable)
+            Image, item.m_phase != Item::EPhase::copy ? std::make_error_code(std::errc::state_not_recoverable)
                                                       : std::error_code{});
-        PPR_RETURN_ERROR_ON_FAIL(Image, prepareMips(item, packs, context, diagnostics));
+        PPR_RETURN_ERROR_ON_FAIL(Image, copyChain(item, packs, context, diagnostics));
 
         item.m_phase = Item::EPhase::finished;
         return {};
@@ -516,7 +500,7 @@ namespace pP::image {
             return asset::EPreparationStep::defer;
         }
 
-        item.m_phase = Item::EPhase::mips;
+        item.m_phase = Item::EPhase::copy;
         return asset::EPreparationStep::again;
     }
 

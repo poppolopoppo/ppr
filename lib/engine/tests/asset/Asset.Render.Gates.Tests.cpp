@@ -18,6 +18,8 @@ import engine.mesh;
 import imgui_internal;
 import std;
 
+#include "pP/TestImageMipFixture.h"
+
 #include "../DisplayCH.TestSupport.h"
 
 namespace m3d = mango::import3d;
@@ -3413,18 +3415,24 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                     pixels[offset + 3u] = std::byte{255};
                 }
             }
-            image::ImageAsset image{};
-            image.m_width = size;
-            image.m_height = size;
-            image.m_storage = mem::SharedBuffer::clone(mem::SharedBufferView{pixels.data(), pixels.size()});
-            image.m_subresources.push_back(
-                image::ImageSubresource{
-                    .m_view = image.m_storage, .m_row_pitch = size * 4u, .m_slice_pitch = pixels.size()});
-            // Linear fixtures make the public readback's expected values direct;
-            // production sRGB decoding is covered by the image/cache gates.
-            PPR_TEST_ASSERT(
-                not image::generateMipChain(image, image::MipGenDesc{.m_full_chain = true, .m_normal_map = normal}));
+            // The probes exercise the patterned base and the neutral coarse levels independently.
+            const std::array tail_pixel{
+                std::byte{128}, std::byte{128}, normal ? std::byte{255} : std::byte{128}, std::byte{255}};
+            std::vector<std::byte> tail(size / 2u * (size / 2u) * 4u);
+            for (std::size_t offset = 0u; offset < tail.size(); offset += tail_pixel.size()) {
+                std::memcpy(tail.data() + offset, tail_pixel.data(), tail_pixel.size());
+            }
+
+            std::array<std::span<const std::byte>, 8u> levels;
+            levels[0u] = pixels;
+            for (u32 level = 1u; level < levels.size(); ++level) {
+                const auto extent = image::mipExtentAt(size, level);
+                levels[level] = {tail.data(), extent * extent * 4u};
+            }
+
+            auto image = makeRgbaMipFixture(size, size, image::ENativeImageFormat::rgba8_linear, levels);
             PPR_TEST_ASSERT(image.m_mip_count == 8u);
+            PPR_TEST_ASSERT(std::ranges::equal(image.m_subresources.back().m_view.getBufferData(), tail_pixel));
             return image;
         }
 

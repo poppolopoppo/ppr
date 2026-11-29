@@ -36,7 +36,7 @@ game/main.cpp → game.application → game.config / game.display / game.colony.
                   engine.shader → engine.core
                   engine.asset → engine.core
                   engine.math → engine.core
-                  engine.image → engine.core / engine.math / engine.asset (+ PRIVATE mango-image / stb)
+                  engine.image → engine.core / engine.math / engine.asset (+ PRIVATE mango-image)
                   engine.mesh → engine.core / engine.math (+ PRIVATE mango-import3d)
                   engine.matter → engine.core / engine.math / engine.shader / engine.rhi (private link from engine.tests.app)
 ```

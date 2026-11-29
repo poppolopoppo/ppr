@@ -1,7 +1,6 @@
 module;
 #include "pP/Macros.h"
 #include "pP/UnitTest.h"
-#include <mango/image/image.hpp>
 
 module engine.tests.asset;
 
@@ -10,12 +9,17 @@ import engine.core;
 import engine.image;
 import std;
 
+#include "pP/TestImageDdsFixture.h"
+
 namespace pP::tests::detail::ImagePreparation {
     // ------------------------------------------------------------------
     // owned named image fixtures
     // ------------------------------------------------------------------
 
     PPR_DEFINE_LOG_CATEGORY(ImagePreparationTests, verbose, none)
+
+    constexpr u64 kPayloadBytes = 112u; // 8x8 BC7 followed by three single-block levels.
+    constexpr u64 kFileBytes = 148u + kPayloadBytes;
 
     struct Fixture {
         std::filesystem::path m_root{};
@@ -51,19 +55,9 @@ namespace pP::tests::detail::ImagePreparation {
                     m_root / (name + ".toml"),
                     "schema_version = 1\nsource = \"" + name + ".dds\"\nrole = \"colour\"\n");
 
-                std::array<std::byte, 8u * 8u * 4u> pixels;
-
-                for (std::size_t pixel = 0u; pixel < pixels.size() / 4u; ++pixel) {
-                    pixels[pixel * 4u] = static_cast<std::byte>((pixel * 17u + index) & 255u);
-                    pixels[pixel * 4u + 1u] = static_cast<std::byte>((pixel * 7u) & 255u);
-                    pixels[pixel * 4u + 2u] = std::byte{96};
-                    pixels[pixel * 4u + 3u] = std::byte{255};
-                }
-
-                const mango::image::Surface surface{
-                    8, 8, mango::image::Format{32, mango::image::Format::UNORM, mango::image::Format::RGBA, 8, 8, 8, 8},
-                    8u * 4u, pixels.data()};
-                PPR_TEST_ASSERT(static_cast<bool>(surface.save((m_root / (name + ".png")).string())));
+                const auto dds = makeDdsFixture(8u, 8u, 99u, index % 2u != 0u);
+                PPR_TEST_ASSERT(dds.size() == kFileBytes);
+                write(m_root / (name + ".dds"), {reinterpret_cast<const char *>(dds.data()), dds.size()});
             }
 
             write(m_root / "pack.toml", manifest);
@@ -135,7 +129,7 @@ namespace pP::tests::detail::ImagePreparation {
     // actual processors and bounded owned results
     // ------------------------------------------------------------------
 
-    PPR_UNIT_TEST (prepared_chains_match_existing_processor_and_survive_scratch_reuse) {
+    PPR_UNIT_TEST (prepared_chains_copy_only_the_payload_and_survive_scratch_reuse) {
         Fixture fixture;
         config::Diagnostics diagnostics{32u};
         const auto packs = fixture.packs(diagnostics);
@@ -154,28 +148,29 @@ namespace pP::tests::detail::ImagePreparation {
         const auto result = request->take(diagnostics);
         PPR_TEST_ASSERT(result.has_value());
         PPR_TEST_ASSERT(*result->m_generation == 7u and result->m_value.m_textures.size() == 3u);
-        PPR_TEST_ASSERT(result->m_value.m_output_bytes == 3u * (8u * 8u + 4u * 4u + 2u * 2u + 1u) * 4u);
+        PPR_TEST_ASSERT(result->m_value.m_output_bytes == 3u * kPayloadBytes);
+        PPR_TEST_ASSERT(result->m_value.m_input_bytes == 3u * kFileBytes);
+        PPR_TEST_ASSERT(result->m_value.m_work.m_read_bytes == 3u * kFileBytes);
+        PPR_TEST_ASSERT(result->m_value.m_work.m_prepared_count == 3u);
 
         auto mapped = mem::SharedBuffer::mapFile(baseline_input.m_source_path);
         PPR_TEST_ASSERT(mapped.has_value());
 
-        auto expected = image::decodeToRgba8(mapped->getBufferData(), ".png", {}, image::EImageUsage::color);
-        PPR_TEST_ASSERT(expected.has_value());
-        PPR_TEST_ASSERT(not image::generateMipChain(*expected, {.m_full_chain = true}));
-
         const auto &first = result->m_value.m_textures.front();
-        PPR_TEST_ASSERT(first.m_image.m_mip_count == expected->m_mip_count);
+        const auto expected = mapped->getBufferData().subspan(148u);
+        const auto storage = first.m_image.m_storage.getBufferData();
         PPR_TEST_ASSERT(
-            std::ranges::equal(first.m_image.m_storage.getBufferData(), expected->m_storage.getBufferData()));
-        PPR_TEST_ASSERT(first.m_source_bytes == mapped->getBufferData().size_bytes());
+            first.m_image.m_mip_count == 4u and first.m_image.m_format == image::ENativeImageFormat::bc7_srgb);
+        PPR_TEST_ASSERT(first.m_image.m_storage.isOwned() and storage.data() != expected.data());
+        PPR_TEST_ASSERT(std::ranges::equal(storage, expected));
+        PPR_TEST_ASSERT(first.m_source_bytes == kFileBytes);
 
         {
             const auto scratch = mem::ScratchPad::open();
             Array<std::byte, mem::ScratchPad> reuse(4096u, std::byte{0x7f});
         }
 
-        PPR_TEST_ASSERT(
-            std::ranges::equal(first.m_image.m_storage.getBufferData(), expected->m_storage.getBufferData()));
+        PPR_TEST_ASSERT(std::ranges::equal(storage, expected));
     };
 
     PPR_UNIT_TEST (request_limits_and_metadata_share_authoritative_domains) {
@@ -193,12 +188,24 @@ namespace pP::tests::detail::ImagePreparation {
             packs, definitions, asset::RequestGeneration{1u}, context::background(), diagnostics, limits));
 
         limits = {};
-        limits.m_max_input_bytes = 1u;
+        limits.m_max_input_bytes = 2u * kFileBytes - 1u;
         PPR_TEST_ASSERT(not image::prepareTextures(
             packs, definitions, asset::RequestGeneration{1u}, context::background(), diagnostics, limits));
 
         limits = {};
-        limits.m_max_output_bytes = 400u;
+        limits.m_max_image_input_bytes = kFileBytes - 1u;
+        PPR_TEST_ASSERT(not image::prepareTextures(
+            packs, definitions, asset::RequestGeneration{1u}, context::background(), diagnostics, limits));
+
+        limits.m_max_input_bytes = 2u * kFileBytes;
+        limits.m_max_image_input_bytes = kFileBytes;
+        limits.m_max_output_bytes = 2u * kPayloadBytes;
+        auto exact = image::prepareTextures(
+            packs, definitions, asset::RequestGeneration{1u}, context::background(), diagnostics, limits);
+        PPR_TEST_ASSERT(exact.has_value());
+        PPR_TEST_ASSERT(exact->finish(diagnostics).has_value());
+
+        --limits.m_max_output_bytes;
         auto request = image::prepareTextures(
             packs, definitions, asset::RequestGeneration{1u}, context::background(), diagnostics, limits);
         PPR_TEST_ASSERT(request.has_value());
@@ -260,7 +267,7 @@ namespace pP::tests::detail::ImagePreparation {
         config::Diagnostics diagnostics{32u};
         const auto packs = fixture.packs(diagnostics);
         const auto definitions = Fixture::definitions(*packs, diagnostics);
-        Fixture::write(fixture.m_root / "texture_0.png", "corrupt encoded image bytes");
+        Fixture::write(fixture.m_root / "texture_0.dds", "corrupt encoded image bytes");
         auto corrupt = image::prepareTextures(
             packs, definitions, asset::RequestGeneration{1u}, context::background(), diagnostics);
         PPR_TEST_ASSERT(corrupt.has_value());
@@ -274,7 +281,7 @@ namespace pP::tests::detail::ImagePreparation {
             packs, definitions, asset::RequestGeneration{2u}, context::background(), diagnostics);
         PPR_TEST_ASSERT(changed.has_value());
 
-        Fixture::write(fixture.m_root / "texture_0.png", "replacement with a different byte count");
+        Fixture::write(fixture.m_root / "texture_0.dds", "replacement with a different byte count");
         const auto conflict = changed->finish(diagnostics);
         PPR_TEST_ASSERT(not conflict and conflict.error() == std::errc::resource_unavailable_try_again);
     };
@@ -284,16 +291,16 @@ namespace pP::tests::detail::ImagePreparation {
         config::Diagnostics diagnostics{32u};
         const auto packs = fixture.packs(diagnostics);
         const auto definitions = Fixture::definitions(*packs, diagnostics);
-        const auto escaped = fixture.m_root.parent_path() / (fixture.m_root.filename().string() + "-outside.png");
+        const auto escaped = fixture.m_root.parent_path() / (fixture.m_root.filename().string() + "-outside.dds");
         Fixture::write(escaped, "outside");
         PPR_DEFER {
             std::error_code error;
             std::filesystem::remove(escaped, error);
         };
 
-        std::filesystem::remove(fixture.m_root / "texture_0.png");
+        std::filesystem::remove(fixture.m_root / "texture_0.dds");
         std::error_code error;
-        std::filesystem::create_symlink(escaped, fixture.m_root / "texture_0.png", error);
+        std::filesystem::create_symlink(escaped, fixture.m_root / "texture_0.dds", error);
         PPR_TEST_ASSERT(not error);
 
         const auto rejected = image::prepareTextures(
@@ -323,13 +330,14 @@ namespace pP::tests::detail::ImagePreparation {
         PPR_TEST_ASSERT(result.has_value() and *result->m_generation == 2u);
         PPR_TEST_ASSERT(result->m_value.m_work.m_read_count == 0u and result->m_value.m_work.m_read_bytes == 0u);
         PPR_TEST_ASSERT(result->m_value.m_work.m_prepared_count == 0u and result->m_value.m_work.m_reused_count == 3u);
-        PPR_TEST_ASSERT(result->m_value.m_input_bytes != 0u and result->m_value.m_output_bytes == 1020u);
+        PPR_TEST_ASSERT(result->m_value.m_input_bytes == 3u * kFileBytes);
+        PPR_TEST_ASSERT(result->m_value.m_output_bytes == 3u * kPayloadBytes);
 
         reusable.clear();
         PPR_TEST_ASSERT(result->m_value.m_textures.front().m_image.m_storage.getBufferData().data() == pixels);
         PPR_TEST_ASSERT(
             result->m_value.m_textures.front().m_source_path ==
-            std::filesystem::canonical(fixture.m_root / "texture_0.png"));
+            std::filesystem::canonical(fixture.m_root / "texture_0.dds"));
 
         reusable = prepareReusable(packs, definitions, diagnostics);
         auto cancelled = image::prepareTextures(
@@ -349,7 +357,7 @@ namespace pP::tests::detail::ImagePreparation {
             packs, definitions, asset::RequestGeneration{4u}, context::background(), diagnostics, limits, reusable));
 
         limits = {};
-        limits.m_max_output_bytes = 500u;
+        limits.m_max_output_bytes = 3u * kPayloadBytes - 1u;
         PPR_TEST_ASSERT(not image::prepareTextures(
             packs, definitions, asset::RequestGeneration{5u}, context::background(), diagnostics, limits, reusable));
 
@@ -410,7 +418,7 @@ namespace pP::tests::detail::ImagePreparation {
             } else if (mutation == 3u) {
                 ++candidate.m_prepared.m_processor_version;
             } else if (mutation == 4u) {
-                candidate.m_prepared.m_source_path = fixture.m_root / "different.png";
+                candidate.m_prepared.m_source_path = fixture.m_root / "different.dds";
             } else {
                 candidate.m_prepared.m_source_bytes = 0u;
             }
@@ -437,7 +445,7 @@ namespace pP::tests::detail::ImagePreparation {
         reusable.erase(reusable.begin());
         reusable.pop_back();
         image::TexturePreparationLimits limits;
-        limits.m_max_output_bytes = 500u;
+        limits.m_max_output_bytes = 2u * kPayloadBytes - 1u;
 
         auto request = image::prepareTextures(
             packs, definitions, asset::RequestGeneration{2u}, context::background(), diagnostics, limits, reusable);
@@ -517,7 +525,7 @@ namespace pP::tests {
 
     const UnitTest image_preparation = UnitTest::Named("image_preparation") / [](UnitTest::IRun &_) -> void {
         _.recurse({
-            detail::ImagePreparation::prepared_chains_match_existing_processor_and_survive_scratch_reuse,
+            detail::ImagePreparation::prepared_chains_copy_only_the_payload_and_survive_scratch_reuse,
             detail::ImagePreparation::request_limits_and_metadata_share_authoritative_domains,
             detail::ImagePreparation::descriptor_role_and_schema_contribute_to_settings_identity,
             detail::ImagePreparation::cancellation_drains_admitted_jobs_and_keeps_owned_generation,

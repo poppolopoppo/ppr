@@ -272,7 +272,9 @@ namespace pP {
 
             const auto &surface = images[visual.m_surface_texture_index];
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, surface.m_format == image::ENativeImageFormat::rgba8_linear and not surface.m_is_srgb
+                GridPass, (surface.m_format == image::ENativeImageFormat::rgba8_linear or
+                              surface.m_format == image::ENativeImageFormat::bc7_linear) and
+                                  not surface.m_is_srgb
                               ? std::error_code{}
                               : std::make_error_code(std::errc::invalid_argument));
         }
@@ -281,8 +283,7 @@ namespace pP {
     }
 
     Expected<std::array<float, 3u>> gridFilteredAlbedoMean(const image::ImageAsset &source) {
-        // Full prepared chains reach1x1; mipCountFor is the truncated-to4px
-        // generation policy, not the image subsystem's maximum legal count.
+        // Authored fixtures can supply a partial chain; use its actual coarsest level.
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             GridPass, source.m_width > 0u and
                               source.m_height > 0u and

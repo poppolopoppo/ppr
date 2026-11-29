@@ -4061,13 +4061,19 @@ namespace pP::tests::detail::MatterGpu {
             for (const char *const name: {"distant", "caverns", "formations", "backwall"}) {
                 const auto path = std::filesystem::path{content_root} /
                                   "textures" /
-                                  std::format("background_frontier_{}.png", name);
+                                  std::format("background_frontier_{}.dds", name);
                 const auto mapped = mem::SharedBuffer::mapFile(path);
                 PPR_TEST_ASSERT(mapped.has_value());
-                auto decoded = image::decodeToRgba8(
-                    mapped->getBufferData(), ".png", image::ImageDecodeDesc{}, image::EImageUsage::color);
+
+                const auto bytes = mapped->getBufferData();
+                const auto info = image::inspectEmbeddedChain(bytes, image::ENativeImageFormat::bc7_srgb, {});
+                PPR_TEST_ASSERT(info.has_value());
+
+                // These backdrop probes magnify the base. Keep their RGBA upload path
+                // independent of the production compressed-upload cutover.
+                auto decoded = image::decodeToRgba8(bytes, ".dds", image::ImageDecodeDesc{}, image::EImageUsage::color);
                 PPR_TEST_ASSERT(decoded.has_value());
-                PPR_TEST_ASSERT(not image::generateMipChain(*decoded, image::MipGenDesc{}));
+                PPR_TEST_ASSERT(decoded->m_width == info->m_width and decoded->m_height == info->m_height);
                 backdrop.push_back(std::move(*decoded));
             }
         }

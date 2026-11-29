@@ -88,11 +88,3 @@ an unbounded GLFW X11 visibility wait. The local GLFW overlay fixes that wait;
 the existing 20-frame diagnostic depth, assertions and 450-second GPU test
 timeout are retained. Shorter-depth diagnostic experiments are recorded with
 the runtime-fix evidence, but are not the shipped policy.
-
-## STB resize
-
-`PatchStbResize.cmake` checks the pinned header hash and builds a private copy.
-Constant-sized `memmove` operations replace integer-pointer copies of float
-coefficients, preserving overlapping packing and four-byte alignment. SIMD
-resampling and all sanitizer instrumentation remain enabled. CPM sources stay
-unchanged.

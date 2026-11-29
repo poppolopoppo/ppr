@@ -8,7 +8,7 @@ CPMAddPackage(
         GIT_TAG master
 )
 
-# Create interface target for stb
+# Create interface target for rapidhash
 if(NOT TARGET rapidhash)
     add_library(rapidhash INTERFACE IMPORTED GLOBAL)
     target_include_directories(rapidhash SYSTEM INTERFACE ${rapidhash_SOURCE_DIR})

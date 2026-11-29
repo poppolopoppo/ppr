@@ -16,6 +16,8 @@ import engine.math;
 import engine.rhi;
 import engine.shader;
 
+#include "pP/TestImageMipFixture.h"
+
 #include "../DisplayCH.TestSupport.h"
 
 namespace pP::tests::detail::WorldLightingMaterial {
@@ -916,33 +918,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // categorical texture/normal probe
     // ------------------------------------------------------------------
 
-    [[nodiscard]] image::ImageAsset makeConstantImage(const float4 rgba) noexcept {
-        constexpr u32 size = 4u;
-        Array<std::byte> pixels(size * size * 4u);
-        for (u32 y = 0u; y < size; ++y) {
-            for (u32 x = 0u; x < size; ++x) {
-                const auto byte = [](const float value) {
-                    return std::byte{static_cast<u8>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f))};
-                };
-                const auto offset = (y * size + x) * 4u;
-                pixels[offset + 0u] = byte(rgba.x);
-                pixels[offset + 1u] = byte(rgba.y);
-                pixels[offset + 2u] = byte(rgba.z);
-                pixels[offset + 3u] = byte(rgba.w);
-            }
-        }
-
-        image::ImageAsset image{};
-        image.m_width = size;
-        image.m_height = size;
-        image.m_storage = mem::SharedBuffer::clone(
-            mem::SharedBufferView{reinterpret_cast<const std::byte *>(pixels.data()), pixels.size()});
-        image.m_subresources.push_back(
-            image::ImageSubresource{
-                .m_view = image.m_storage, .m_row_pitch = size * 4u, .m_slice_pitch = pixels.size()});
-        PPR_TEST_ASSERT(
-            not image::generateMipChain(image, image::MipGenDesc{.m_full_chain = true, .m_normal_map = false}));
-        return image;
+    [[nodiscard]] image::ImageAsset makeConstantImage(const float4 rgba) {
+        const auto byte = [](const float value) {
+            return std::byte{static_cast<u8>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f))};
+        };
+        return makeConstantRgbaMipFixture(4u, 4u, {byte(rgba.x), byte(rgba.y), byte(rgba.z), byte(rgba.w)}, 3u);
     }
 
     [[nodiscard]] float2 patchTranslationCpu(const int2 vertex) noexcept {
@@ -10336,7 +10316,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return pattern;
     }
 
-    [[nodiscard]] image::ImageAsset patternAsset(const PatternImage &pattern) noexcept {
+    [[nodiscard]] image::ImageAsset patternAsset(const PatternImage &pattern) {
         constexpr u32 size = 4u;
         Array<std::byte> pixels(size * size * 4u);
         for (u32 texel = 0u; texel < size * size; ++texel) {
@@ -10345,24 +10325,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
         }
 
-        image::ImageAsset image{};
-        image.m_width = size;
-        image.m_height = size;
-        // The stage's admission gate requires a LINEAR normal map (a tangent-space
-        // RGB vector is not colour), and it reads the asset's own format rather than
-        // trusting a palette flag. State it explicitly instead of inheriting the
-        // default: a decoded or authored asset that arrives as rgba8_srgb must not be
-        // able to reach the gate as a silently different enumerator.
-        image.m_format = image::ENativeImageFormat::rgba8_linear;
-        image.m_is_srgb = false;
-        image.m_storage = mem::SharedBuffer::clone(
-            mem::SharedBufferView{reinterpret_cast<const std::byte *>(pixels.data()), pixels.size()});
-        image.m_subresources.push_back(
-            image::ImageSubresource{
-                .m_view = image.m_storage, .m_row_pitch = size * 4u, .m_slice_pitch = pixels.size()});
-        PPR_TEST_ASSERT(
-            not image::generateMipChain(image, image::MipGenDesc{.m_full_chain = true, .m_normal_map = false}));
-        return image;
+        // The quadrature reference deliberately samples LOD zero.
+        const std::array levels{std::span<const std::byte>{pixels.data(), pixels.size()}};
+        return makeRgbaMipFixture(size, size, image::ENativeImageFormat::rgba8_linear, levels);
     }
 
     // Linear/Wrap bilinear fetch of mip 0, byte/255, as the element sampler returns

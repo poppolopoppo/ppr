@@ -12,7 +12,7 @@ module bindings for third-party libraries consumed by the engine.
 - **CPM packages** (`cmake/Dependencies.cmake` + per-lib files): GLFW (`find_package(glfw3)`, SYSTEM includes),
   Mango (poppolopoppo/mango `main` branch, vcpkg prefix path + triplet passthrough, AVX/AVX2/SSE2/SSE4, `BUILD_IMPORT3D ON`,
   `BUILD_TESTS OFF` + `BUILD_TOOLS OFF` (Linux bring-up: skip unneeded Mango tests/tools), no examples/OpenGL/Vulkan/shared-libs; ASan adds `/D_ANNOTATE_STL` via `CMAKE_CXX_FLAGS`), rapidhash (interface
-  target), SlangRHI (pinned `a78e208`, `SLANG_RHI_FETCH_SLANG ON` + `SLANG_RHI_FETCH_SLANG_VERSION 2026.17.1`, unity build, CPU/D3D11/Optix/CUDA off, `CXX_MODULE_STD OFF`), and STB (interface target).
+  target), and SlangRHI (pinned `a78e208`, `SLANG_RHI_FETCH_SLANG ON` + `SLANG_RHI_FETCH_SLANG_VERSION 2026.17.1`, unity build, CPU/D3D11/Optix/CUDA off, `CXX_MODULE_STD OFF`).
 - **Mango normalization** (`Mango.cmake`): each concrete `mango*` target (`mango`, `mango-core`, `mango-image`,
   `mango-import3d`, `mango-window`, `mango-opengl`, `mango-vulkan`) sets `CXX_MODULE_STD OFF` locally and strips
   `/MP`, `/arch:AVX*`, `/Ox` (genex-wrapped) plus Clang `-m(avx512|avx|sse|bmi|fma|sha|aes|pclmul|popcnt|f16c|lzcnt)`
@@ -63,11 +63,9 @@ module bindings for third-party libraries consumed by the engine.
 
 ## Key Files
 
-- `cmake/Dependencies.cmake` — package list (GLFW, Mango, rapidhash, SlangRHI, STB, DearImGui).
+- `cmake/Dependencies.cmake` — package list (GLFW, Mango, rapidhash, SlangRHI, DearImGui).
 - `DearImGui.cmake` — `imgui.base` static + `imgui` module, shared bindings cache, `CXX_MODULE_STD OFF`.
 - `SlangRHI.cmake` — Slang-RHI CPM, unity build, `CXX_MODULE_STD OFF`.
-- `PatchStbResize.cmake` — hash-checked private resize header with overlap-safe,
-  alignment-safe scalar coefficient packing; the original SIMD path is retained.
 - `PatchSlangRhiSurface.cmake` — hash-checked private Vulkan surface source copy,
   preserving outdated-swapchain status for renderer recovery without mutating CPM.
 - `PatchSlangRhiMsaa.cmake` — enabled recipe awaiting validation: hash-checked complete
@@ -97,7 +95,6 @@ module bindings for third-party libraries consumed by the engine.
   Exactly one registered replacement per enabled backend composes after the MSAA
   Vulkan device/command overlays; CPM sources remain untouched. Vulkan configure is
   verified; D3D12 anchor/runtime qualification awaits a Windows host.
-- `GLFW.cmake` / `Mango.cmake` / `rapidhash.cmake` / `STB.cmake` — per-dependency fetch/link settings.
+- `GLFW.cmake` / `Mango.cmake` / `rapidhash.cmake` — per-dependency fetch/link settings.
 - `vcpkg.json` — manifest (fmt, zlib, libdeflate, zstd, lcms, glfw, …).
 `FastNoiseLite.cmake` pins Auburn/FastNoiseLite v1.1.1 at immutable commit `7ccfbc16eb1c932568f177d63a9ba51d89bbe516` via CPM. Its SYSTEM interface include target `ppr.fast_noise_lite` is a PRIVATE dependency of `engine.sim`. The upstream header is included only by `Sim.WorldGen.Noise.cpp`. License notices and provenance are retained in `third_party/FastNoiseLite/`.
-

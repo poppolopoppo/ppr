@@ -11,6 +11,8 @@ import engine.math;
 import engine.rhi;
 import std;
 
+#include "pP/TestImageMipFixture.h"
+
 namespace pP::tests::detail {
     // ------------------------------------------------------------------
     // grid pass
@@ -156,31 +158,8 @@ namespace pP::tests::detail {
         // ------------------------------------------------------------------
 
         PPR_UNIT_TEST (grid_filtered_albedo_mean_accepts_full_and_truncated_chains) {
-            // The image subsystem admits BOTH full chains through1x1 and
-            // truncated chains through4x4. The coarse material mean consumes
-            // the last actual level without imposing the truncated policy.
-            image::ImageAsset base{};
-            base.m_width = base.m_height = 8u;
-            auto storage = mem::UniqueBuffer::allocate(8u * 8u * 4u);
-            PPR_TEST_ASSERT(not storage.materialize());
-
-            {
-                const auto pixels = storage.getMutableData();
-                PPR_TEST_ASSERT(pixels.has_value());
-
-                for (std::size_t offset = 0u; offset < pixels->size(); offset += 4u) {
-                    (*pixels)[offset] = std::byte{255};
-                    (*pixels)[offset + 1u] = std::byte{128};
-                    (*pixels)[offset + 2u] = std::byte{0};
-                    (*pixels)[offset + 3u] = std::byte{255};
-                }
-            }
-
-            PPR_TEST_ASSERT(not storage.moveToShared(&base.m_storage));
-            base.m_subresources.push_back({.m_view = base.m_storage, .m_row_pitch = 32u, .m_slice_pitch = 256u});
-
-            auto full = base;
-            PPR_TEST_ASSERT(not image::generateMipChain(full, {.m_full_chain = true}));
+            constexpr std::array pixel{std::byte{255}, std::byte{128}, std::byte{0}, std::byte{255}};
+            auto full = makeConstantRgbaMipFixture(8u, 8u, pixel, 4u);
             PPR_TEST_ASSERT(full.m_mip_count == 4u and full.m_subresources.size() == 4u);
 
             const auto full_mean = gridFilteredAlbedoMean(full);
@@ -188,8 +167,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT((*full_mean)[0] == 1.0f and (*full_mean)[2] == 0.0f);
             PPR_TEST_ASSERT(std::abs((*full_mean)[1] - 128.0f / 255.0f) <= 1e-6f);
 
-            auto truncated = base;
-            PPR_TEST_ASSERT(not image::generateMipChain(truncated, {}));
+            const auto truncated = makeConstantRgbaMipFixture(8u, 8u, pixel, 2u);
             PPR_TEST_ASSERT(truncated.m_mip_count == 2u and truncated.m_subresources.size() == 2u);
 
             const auto truncated_mean = gridFilteredAlbedoMean(truncated);
