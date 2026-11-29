@@ -2108,17 +2108,7 @@ namespace pP::game::tests::detail::checkpoint {
             PPR_TEST_ASSERT(captured.m_gpu_particles->m_world.m_content_fingerprint == captured.m_content_fingerprint);
         }
 
-        // The particle probe measures the staged rows and draw, independently
-        // of the renderer's later compressed texture upload cutover.
         PPR_TEST_ASSERT(captured.m_terrain_images.size() == presentation.textures().size());
-        for (std::size_t index = 0u; index < captured.m_terrain_images.size(); ++index) {
-            const auto &source = presentation.textures()[index];
-            const auto mapped = mem::SharedBuffer::mapFile(source.m_source_path);
-            PPR_TEST_ASSERT(mapped.has_value());
-            auto decoded = image::decodeToRgba8(mapped->getBufferData(), ".dds", {}, image::EImageUsage::color);
-            PPR_TEST_ASSERT(decoded.has_value());
-            captured.m_terrain_images[index] = std::move(*decoded);
-        }
 
         const auto rhi = IRhiService::get();
         const auto shaders = IShaderService::get();

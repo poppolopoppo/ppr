@@ -759,6 +759,11 @@ namespace pP::game::tests::detail::pack {
         const auto packet = captureCatalogPresentation(*prepared, kWorld, basalt_id, 3u, 1.0);
         PPR_TEST_ASSERT(packet.has_value());
 
+        GridStagedFrame stage{};
+        PPR_TEST_ASSERT(not buildGridStagedFrame(*packet, stage));
+        GridPass pass;
+        PPR_TEST_ASSERT(not pass.applyStagedFrame(stage));
+
         const auto visual = [&](const std::string_view key) -> const GridTerrainVisual & {
             const auto id = owner->findMaterial(key)->m_numeric_id;
             const auto found = std::ranges::find(packet->m_terrain_visuals, id, &GridTerrainVisual::m_material_id);

@@ -59,4 +59,19 @@ namespace pP::tests {
 
         return bytes;
     }
+
+    [[nodiscard, maybe_unused]] static std::vector<std::byte> makeDdsFixtureWithBc7Tail(
+        const u32 dxgi, const bool opaque_tail = false) {
+        auto bytes = makeDdsFixture(8u, 4u, dxgi);
+
+        // Mode 6, equal endpoints (64, 128, 192, 0 or 254), zero indices.
+        std::array<u8, 16u> tail{64u, 16u, 8u, 8u, 4u, 131u, 1u};
+        if (opaque_tail) {
+            tail[6u] = 255u;
+            tail[7u] = 127u;
+        }
+
+        std::ranges::transform(tail, bytes.end() - 16, [](const u8 value) { return std::byte{value}; });
+        return bytes;
+    }
 }

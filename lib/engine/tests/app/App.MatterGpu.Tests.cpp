@@ -4069,9 +4069,7 @@ namespace pP::tests::detail::MatterGpu {
                 const auto info = image::inspectEmbeddedChain(bytes, image::ENativeImageFormat::bc7_srgb, {});
                 PPR_TEST_ASSERT(info.has_value());
 
-                // These backdrop probes magnify the base. Keep their RGBA upload path
-                // independent of the production compressed-upload cutover.
-                auto decoded = image::decodeToRgba8(bytes, ".dds", image::ImageDecodeDesc{}, image::EImageUsage::color);
+                auto decoded = image::decodeEmbeddedChain(bytes, *info, *context::background());
                 PPR_TEST_ASSERT(decoded.has_value());
                 PPR_TEST_ASSERT(decoded->m_width == info->m_width and decoded->m_height == info->m_height);
                 backdrop.push_back(std::move(*decoded));

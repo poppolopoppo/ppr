@@ -42,4 +42,11 @@ export namespace pP::image {
         mem::SharedBufferView bytes, ENativeImageFormat expected, ImageDecodeDesc desc);
     [[nodiscard]] Expected<ImageAsset> decodeEmbeddedChain(
         mem::SharedBufferView bytes, const EmbeddedChainInfo &info, const IContext &context);
+
+    // ------------------------------------------------------------------
+    // coarsest BC7 sample
+    // ------------------------------------------------------------------
+
+    /// Decode RGB from the logical 1x1 tail of a complete BC7 chain, without applying transfer.
+    [[nodiscard]] Expected<std::array<u8, 3u>> decodeBc7TailRgb(const ImageAsset &asset);
 }

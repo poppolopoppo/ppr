@@ -199,7 +199,14 @@ namespace pP {
 
     namespace {
         [[nodiscard]] bool isGridColorTexture(const image::ENativeImageFormat format) noexcept {
-            return format == image::ENativeImageFormat::rgba8_linear or format == image::ENativeImageFormat::rgba8_srgb;
+            return format == image::ENativeImageFormat::rgba8_linear or
+                   format == image::ENativeImageFormat::rgba8_srgb or
+                   image::blockTagOf(format) == image::EBlockTag::bc7;
+        }
+
+        [[nodiscard]] bool hasGridFilteredMean(const image::ImageAsset &image) noexcept {
+            return image::blockTagOf(image.m_format) != image::EBlockTag::bc7 or
+                   image.m_mip_count == static_cast<u32>(std::bit_width((std::max) (image.m_width, image.m_height)));
         }
 
         [[nodiscard]] bool validGridNormal(
@@ -214,20 +221,27 @@ namespace pP {
                    images[visual.m_normal_texture_index].m_format == format;
         }
 
+        [[nodiscard]] double gridMeanChannel(const u8 channel, const bool srgb) {
+            const double value = channel / 255.0;
+            if (not srgb) {
+                return value;
+            }
+
+            return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+        }
+
         [[nodiscard]] std::array<float, 3u> filteredAlbedoMean_(const image::ImageAsset &source) {
             const auto &level = source.m_subresources.back();
             const u32 width = image::mipExtentAt(source.m_width, source.m_mip_count - 1u);
             const u32 height = image::mipExtentAt(source.m_height, source.m_mip_count - 1u);
             const auto bytes = level.m_view.getBufferData();
+            const bool srgb = image::isSrgb(source.m_format);
             std::array<double, 3u> sum{};
             for (u32 y = 0u; y < height; ++y) {
                 for (u32 x = 0u; x < width; ++x) {
                     const auto offset = static_cast<std::size_t>(y * level.m_row_pitch + x * 4u);
                     for (u32 channel = 0u; channel < 3u; ++channel) {
-                        const double value = std::to_integer<u8>(bytes[offset + channel]) / 255.0;
-                        sum[channel] += source.m_format == image::ENativeImageFormat::rgba8_srgb
-                                            ? value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4)
-                                            : value;
+                        sum[channel] += gridMeanChannel(std::to_integer<u8>(bytes[offset + channel]), srgb);
                     }
                 }
             }
@@ -290,7 +304,8 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, (surface.m_format == image::ENativeImageFormat::rgba8_linear or
                               surface.m_format == image::ENativeImageFormat::bc7_linear) and
-                                  not surface.m_is_srgb
+                                  not surface.m_is_srgb and
+                                  hasGridFilteredMean(surface)
                               ? std::error_code{}
                               : std::make_error_code(std::errc::invalid_argument));
         }
@@ -299,7 +314,19 @@ namespace pP {
     }
 
     Expected<std::array<float, 3u>> gridFilteredAlbedoMean(const image::ImageAsset &source) {
-        // Authored fixtures can supply a partial chain; use its actual coarsest level.
+        if (image::blockTagOf(source.m_format) == image::EBlockTag::bc7) {
+            const auto tail = image::decodeBc7TailRgb(source);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, tail);
+
+            const bool srgb = image::isSrgb(source.m_format);
+            return std::array{
+                static_cast<float>(gridMeanChannel((*tail)[0u], srgb)),
+                static_cast<float>(gridMeanChannel((*tail)[1u], srgb)),
+                static_cast<float>(gridMeanChannel((*tail)[2u], srgb)),
+            };
+        }
+
+        // Standalone RGBA chains can be partial; average their actual coarsest level.
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             GridPass, source.m_width > 0u and
                               source.m_height > 0u and
@@ -666,19 +693,21 @@ namespace pP {
                               ? std::error_code{}
                               : std::make_error_code(std::errc::invalid_argument));
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, visual.m_material_id > 0u and
-                                  visual.m_material_id < 0xffffu and
-                                  not material_ids.test(visual.m_material_id) and
-                                  std::isfinite(visual.m_roundness) and
-                                  visual.m_roundness >= 0.0f and
-                                  visual.m_roundness <= 1.0f and
-                                  std::isfinite(visual.m_texture_period_m) and
-                                  visual.m_texture_period_m >= 4096.0f / (std::numeric_limits<float>::max)() and
-                                  (visual.m_texture_index == 0xffffffffu or
-                                      (visual.m_texture_index < stage.m_terrain_images.size() and
-                                          isGridColorTexture(stage.m_terrain_images[visual.m_texture_index].m_format)))
-                              ? std::error_code{}
-                              : std::make_error_code(std::errc::invalid_argument));
+                GridPass,
+                visual.m_material_id > 0u and
+                        visual.m_material_id < 0xffffu and
+                        not material_ids.test(visual.m_material_id) and
+                        std::isfinite(visual.m_roundness) and
+                        visual.m_roundness >= 0.0f and
+                        visual.m_roundness <= 1.0f and
+                        std::isfinite(visual.m_texture_period_m) and
+                        visual.m_texture_period_m >= 4096.0f / (std::numeric_limits<float>::max)() and
+                        (visual.m_texture_index == 0xffffffffu or
+                            (visual.m_texture_index < stage.m_terrain_images.size() and
+                                isGridColorTexture(stage.m_terrain_images[visual.m_texture_index].m_format) and
+                                hasGridFilteredMean(stage.m_terrain_images[visual.m_texture_index])))
+                    ? std::error_code{}
+                    : std::make_error_code(std::errc::invalid_argument));
             material_ids.set(visual.m_material_id);
         }
         PPR_RETURN_ERROR_ON_FAIL(GridPass, validateParticles_(stage));

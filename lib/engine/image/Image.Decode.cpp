@@ -2,6 +2,7 @@ module;
 #include "pP/Macros.h"
 
 #include <mango/image/image.hpp>
+#include <mango/image/compression.hpp>
 
 module engine.image;
 
@@ -574,5 +575,29 @@ namespace pP::image {
         }
 
         return asset;
+    }
+
+    // ------------------------------------------------------------------
+    // coarsest BC7 sample
+    // ------------------------------------------------------------------
+
+    Expected<std::array<u8, 3u>> decodeBc7TailRgb(const ImageAsset &asset) {
+        const auto count = static_cast<u32>(std::bit_width((std::max) (asset.m_width, asset.m_height)));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            Image, blockTagOf(asset.m_format) == EBlockTag::bc7 and asset.m_mip_count == count
+                       ? std::error_code{}
+                       : std::make_error_code(std::errc::invalid_argument));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(Image, validateMipChainLayout(asset));
+
+        const auto bytes = asset.m_subresources.back().m_view.getBufferData();
+        const mango::image::TextureCompression codec{mango::image::TextureCompression::BPTC_RGBA_UNORM};
+        std::array<u8, 4u * 4u * 4u> pixels{};
+        const mango::image::Surface destination{4, 4, codec.format, 16u, pixels.data()};
+        const auto decoded = codec.decompress(
+            destination, mango::ConstMemory{reinterpret_cast<const mango::u8 *>(bytes.data()), bytes.size()});
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            Image, decoded ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+
+        return std::array{pixels[0u], pixels[1u], pixels[2u]};
     }
 }

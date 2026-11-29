@@ -216,6 +216,117 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not rejected_missing and rejected_missing.error() == std::errc::invalid_argument);
         };
 
+        [[nodiscard]] image::ImageAsset makeBc7TailFixture(
+            const image::ENativeImageFormat format, const bool opaque_tail = false) {
+            const u32 dxgi = format == image::ENativeImageFormat::bc7_srgb ? 99u : 98u;
+            const auto bytes = makeDdsFixtureWithBc7Tail(dxgi, opaque_tail);
+            const auto info = image::inspectEmbeddedChain(bytes, format, {});
+            PPR_TEST_ASSERT(info.has_value());
+            auto chain = image::decodeEmbeddedChain(bytes, *info, *context::background());
+            PPR_TEST_ASSERT(chain.has_value());
+            return std::move(*chain);
+        }
+
+        PPR_UNIT_TEST (grid_texture_slots_admit_their_formats_and_require_tight_layout) {
+            using Format = image::ENativeImageFormat;
+            constexpr std::array flat{std::byte{128}, std::byte{128}, std::byte{255}, std::byte{255}};
+            const auto rgba = makeConstantRgbaMipFixture(4u, 4u, flat, 1u);
+            auto rgba_srgb = rgba;
+            rgba_srgb.m_format = Format::rgba8_srgb;
+            rgba_srgb.m_is_srgb = true;
+
+            const auto bc5_bytes = makeDdsFixture(4u, 4u, 83u);
+            const auto bc5_info = image::inspectEmbeddedChain(bc5_bytes, Format::bc5_linear, {});
+            PPR_TEST_ASSERT(bc5_info.has_value());
+            const auto bc5 = image::decodeEmbeddedChain(bc5_bytes, *bc5_info, *context::background());
+            PPR_TEST_ASSERT(bc5.has_value());
+
+            const auto bc7_linear = makeBc7TailFixture(Format::bc7_linear);
+            const auto bc7_srgb = makeBc7TailFixture(Format::bc7_srgb);
+            enum class Slot {
+                albedo,
+                background,
+                normal,
+                surface
+            };
+            const auto admit = [](const Slot slot, const image::ImageAsset &texture, const u32 flags = 0u) {
+                GridPass::GridStagedFrame stage{};
+                stage.m_has_catalog = true;
+                GridTerrainVisual visual{.m_material_id = 1u, .m_surface_flags = flags};
+                stage.m_terrain_images.push_back(texture);
+
+                switch (slot) {
+                    case Slot::albedo: visual.m_texture_index = 0u; break;
+                    case Slot::normal: visual.m_normal_texture_index = 0u; break;
+                    case Slot::surface: visual.m_surface_texture_index = 0u; break;
+                    case Slot::background:
+                        stage.m_has_background = true;
+                        for (u32 order = 0u; order < stage.m_background_layers.size(); ++order) {
+                            stage.m_background_layers[order] = {.m_texture_index = 0u, .m_order = order};
+                        }
+                        break;
+                }
+
+                stage.m_terrain_visuals.push_back(visual);
+                GridPass pass;
+                return pass.applyStagedFrame(stage);
+            };
+
+            const image::ImageAsset *const colors[]{&rgba, &rgba_srgb, &bc7_linear, &bc7_srgb};
+            for (const auto *const color: colors) {
+                PPR_TEST_ASSERT(not admit(Slot::albedo, *color));
+                PPR_TEST_ASSERT(not admit(Slot::background, *color));
+            }
+            PPR_TEST_ASSERT(admit(Slot::albedo, *bc5) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(admit(Slot::background, *bc5) == std::errc::invalid_argument);
+
+            PPR_TEST_ASSERT(not admit(Slot::normal, rgba));
+            PPR_TEST_ASSERT(not admit(Slot::normal, *bc5, kGridSurfaceOctNormal));
+            PPR_TEST_ASSERT(admit(Slot::normal, rgba_srgb) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(admit(Slot::normal, bc7_linear, kGridSurfaceOctNormal) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(admit(Slot::normal, bc7_srgb) == std::errc::invalid_argument);
+
+            PPR_TEST_ASSERT(not admit(Slot::surface, rgba));
+            PPR_TEST_ASSERT(not admit(Slot::surface, bc7_linear));
+            PPR_TEST_ASSERT(admit(Slot::surface, rgba_srgb) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(admit(Slot::surface, bc7_srgb) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(admit(Slot::surface, *bc5) == std::errc::invalid_argument);
+
+            auto wrong_view = bc7_linear;
+            wrong_view.m_subresources.back().m_view = wrong_view.m_subresources[1u].m_view;
+            PPR_TEST_ASSERT(admit(Slot::albedo, wrong_view) == std::errc::invalid_argument);
+
+            auto wrong_count = bc7_linear;
+            --wrong_count.m_mip_count;
+            PPR_TEST_ASSERT(admit(Slot::albedo, wrong_count) == std::errc::invalid_argument);
+
+            auto wrong_pitch = bc7_linear;
+            ++wrong_pitch.m_subresources.back().m_row_pitch;
+            PPR_TEST_ASSERT(admit(Slot::albedo, wrong_pitch) == std::errc::invalid_argument);
+
+            auto partial = bc7_linear;
+            --partial.m_mip_count;
+            partial.m_subresources.pop_back();
+            partial.m_storage = partial.m_storage.subspan(0u, partial.m_storage.getBufferData().size() - 16u);
+            PPR_TEST_ASSERT(admit(Slot::albedo, partial) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(admit(Slot::surface, partial) == std::errc::invalid_argument);
+        };
+
+        PPR_UNIT_TEST (grid_bc7_tail_means_distinguish_linear_arh_and_srgb_albedo) {
+            using Format = image::ENativeImageFormat;
+            const auto linear = gridFilteredAlbedoMean(makeBc7TailFixture(Format::bc7_linear));
+            const auto different_alpha = gridFilteredAlbedoMean(makeBc7TailFixture(Format::bc7_linear, true));
+            const auto srgb = gridFilteredAlbedoMean(makeBc7TailFixture(Format::bc7_srgb));
+            PPR_TEST_ASSERT(linear.has_value() and different_alpha.has_value() and srgb.has_value());
+
+            constexpr std::array expected_linear{64.0f / 255.0f, 128.0f / 255.0f, 192.0f / 255.0f};
+            constexpr std::array expected_srgb{0.051269458f, 0.215860500f, 0.527115125f};
+            for (std::size_t channel = 0u; channel < expected_linear.size(); ++channel) {
+                PPR_TEST_ASSERT(std::abs((*linear)[channel] - expected_linear[channel]) < 1.0e-6f);
+                PPR_TEST_ASSERT(std::abs((*srgb)[channel] - expected_srgb[channel]) < 1.0e-6f);
+            }
+            PPR_TEST_ASSERT(*linear == *different_alpha);
+        };
 
         PPR_UNIT_TEST (grid_plan_converts_fine_bounds_to_metres) {
             const CameraSnapshot snapshot = orthoSnapshot800x600();
@@ -1095,6 +1206,8 @@ namespace pP::tests {
             detail::GridTiles::grid_material_validation_rejects_invalid_values,
             detail::GridTiles::grid_normal_flag_matches_the_admitted_texture,
             detail::GridTiles::grid_filtered_albedo_mean_accepts_full_and_truncated_chains,
+            detail::GridTiles::grid_texture_slots_admit_their_formats_and_require_tight_layout,
+            detail::GridTiles::grid_bc7_tail_means_distinguish_linear_arh_and_srgb_albedo,
             detail::GridTiles::grid_plan_converts_fine_bounds_to_metres,
             detail::GridTiles::grid_plan_culls_offscreen_tiles,
             detail::GridTiles::grid_dirty_upload_serves_quiescent_from_cache,

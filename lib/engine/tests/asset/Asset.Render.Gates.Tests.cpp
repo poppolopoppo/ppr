@@ -19,6 +19,7 @@ import imgui_internal;
 import std;
 
 #include "pP/TestImageMipFixture.h"
+#include "pP/TestImageDdsFixture.h"
 
 #include "../DisplayCH.TestSupport.h"
 
@@ -5137,6 +5138,18 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             stage.m_boundary_material_id = 1u;
             stage.m_reference_thickness_m = 1.0f;
             stage.m_terrain_images.push_back(std::move(image));
+            using Format = image::ENativeImageFormat;
+            for (const auto &[dxgi, format, opaque]:
+                {std::tuple{99u, Format::bc7_srgb, false}, std::tuple{98u, Format::bc7_linear, false},
+                    std::tuple{98u, Format::bc7_linear, true}}) {
+                const auto bytes = makeDdsFixtureWithBc7Tail(dxgi, opaque);
+                const auto info = image::inspectEmbeddedChain(bytes, format, {});
+                PPR_TEST_ASSERT(info.has_value());
+                auto chain = image::decodeEmbeddedChain(bytes, *info, *context::background());
+                PPR_TEST_ASSERT(chain.has_value());
+                stage.m_terrain_images.push_back(std::move(*chain));
+            }
+
             GridTerrainVisual visual{};
             visual.m_material_id = 7u;
             visual.m_color_rgba = 0xffffffffu;
@@ -5147,6 +5160,16 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             visual.m_opacity = 1.0f;
             visual.m_ior = 1.0f;
             stage.m_terrain_visuals.push_back(visual);
+
+            visual.m_material_id = 8u;
+            visual.m_texture_index = 1u;
+            visual.m_surface_texture_index = 2u;
+            stage.m_terrain_visuals.push_back(visual);
+
+            visual.m_material_id = 9u;
+            visual.m_surface_texture_index = 3u;
+            stage.m_terrain_visuals.push_back(visual);
+
             stage.m_tiles.push_back(
                 GridTileSubmission{.m_dirty_mask = 1u, .m_tile_range = {0, 0, 128, 128}, .m_chunk_id = 0u});
             GridPass::GridStagedUpload upload{};
@@ -5155,8 +5178,11 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             stage.m_uploads.push_back(std::move(upload));
             PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
 
-            const auto prepared = grid.tryPrepareCellUploads(device, kFenceValueNone);
-            PPR_TEST_ASSERT(prepared and *prepared);
+            for (std::size_t index = 0u; index < stage.m_terrain_images.size(); ++index) {
+                const auto prepared = grid.tryPrepareCellUploads(device, kFenceValueNone);
+                PPR_TEST_ASSERT(prepared and *prepared == (index + 1u == stage.m_terrain_images.size()));
+            }
+
             const auto inputs = grid.lightingInputs();
             PPR_TEST_ASSERT(inputs.has_value());
             PPR_TEST_ASSERT(inputs->m_material_count == GridPass::kGridMaterialPaletteCapacity);
@@ -5171,6 +5197,24 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(std::abs(diffuse.y - expected) <= 0.002f);
             PPR_TEST_ASSERT(std::abs(diffuse.z - expected) <= 0.002f);
             PPR_TEST_ASSERT(source.m_diffuse != *lighting::packRGB9E5(float3{1.0f, 1.0f, 1.0f}));
+
+            std::array<GridTerrainVisual, 2u> palette{};
+            PPR_TEST_ASSERT(grid.terrainPaletteForTest() != nullptr);
+            PPR_TEST_ASSERT(not make_error_code(device.readBuffer(
+                grid.terrainPaletteForTest(), 8u * sizeof(GridTerrainVisual), sizeof(palette), palette.data())));
+            for (const auto &row: palette) {
+                PPR_TEST_ASSERT(std::abs(row.m_roughness_reference - 128.0f / 255.0f) < 1.0e-6f);
+                PPR_TEST_ASSERT(std::abs(row.m_filtered_mean_rgb[0u] - 0.051269458f) < 1.0e-6f);
+                PPR_TEST_ASSERT(std::abs(row.m_filtered_mean_rgb[1u] - 0.215860500f) < 1.0e-6f);
+                PPR_TEST_ASSERT(std::abs(row.m_filtered_mean_rgb[2u] - 0.527115125f) < 1.0e-6f);
+            }
+
+            std::array<lighting::SourceMaterial, 2u> cooked_sources{};
+            PPR_TEST_ASSERT(not make_error_code(device.readBuffer(
+                inputs->m_source_materials, 8u * sizeof(lighting::SourceMaterial), sizeof(cooked_sources),
+                cooked_sources.data())));
+            PPR_TEST_ASSERT(cooked_sources[0u].m_diffuse == cooked_sources[1u].m_diffuse);
+            PPR_TEST_ASSERT(cooked_sources[0u].m_emission == cooked_sources[1u].m_emission);
         };
 
         PPR_UNIT_TEST (grid_candidate_world_retains_active_until_matching_activation) {
