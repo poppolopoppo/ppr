@@ -189,18 +189,25 @@ namespace pP::game::tests::detail::compat {
         PPR_TEST_ASSERT(gameHelpText().find("worldgen-pack-set") != std::string::npos);
     };
 
-    PPR_UNIT_TEST (pack_set_roots_are_relative_owned_and_never_discovered) {
+    // ------------------------------------------------------------------
+    // worldgen source roots
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] std::filesystem::path createPackSelectionTestDirectory() {
         const auto parent = hal::process::currentExecutablePath().parent_path();
-        std::filesystem::path directory;
         static std::atomic<u32> ordinal{};
         for (u32 attempt = 0u; attempt != 4096u; ++attempt) {
             const auto candidate = parent / ("pack-selection-test-" + std::to_string(ordinal.fetch_add(1u)));
             if (std::filesystem::create_directory(candidate)) {
-                directory = std::filesystem::canonical(candidate);
-                break;
+                return std::filesystem::canonical(candidate);
             }
         }
 
+        return {};
+    }
+
+    PPR_UNIT_TEST (pack_set_roots_are_relative_owned_and_never_discovered) {
+        const auto directory = createPackSelectionTestDirectory();
         PPR_TEST_ASSERT(not directory.empty());
         PPR_DEFER {
             std::error_code cleanup;
@@ -243,6 +250,48 @@ namespace pP::game::tests::detail::compat {
         const auto oversized = loadWorldgenRoots(settings, large);
         PPR_TEST_ASSERT(not oversized and oversized.error() == std::errc::file_too_large);
         PPR_TEST_ASSERT(roots->front() == directory / "base");
+    };
+
+    PPR_UNIT_TEST (worldgen_roots_reject_pending_forge_publish) {
+        const auto directory = createPackSelectionTestDirectory();
+        PPR_TEST_ASSERT(not directory.empty());
+        PPR_DEFER {
+            std::error_code cleanup;
+            std::filesystem::remove_all(directory, cleanup);
+            PPR_TEST_ASSERT(not cleanup);
+        };
+
+        const auto root = directory / "pack";
+        PPR_TEST_ASSERT(std::filesystem::create_directory(root));
+        PPR_TEST_ASSERT(std::filesystem::create_directory(directory / "clean"));
+        const auto receipt = root / ".forge-pending.json";
+        const auto selection = directory / "selection.toml";
+        {
+            std::ofstream marker{receipt};
+            marker << "{}";
+            PPR_TEST_ASSERT(marker.good());
+
+            std::ofstream pack_set{selection};
+            pack_set << "schema_version = 1\n[packs.a]\nroot = 'clean'\n[packs.b]\nroot = 'pack'\n";
+            PPR_TEST_ASSERT(pack_set.good());
+        }
+
+        GameSettings direct;
+        direct.m_worldgen_root = root.string();
+        GameSettings mounted;
+        mounted.m_worldgen_pack_set = selection.string();
+        for (const auto &settings: {direct, mounted}) {
+            Diagnostics diagnostics;
+            const auto roots = loadWorldgenRoots(settings, diagnostics);
+            PPR_TEST_ASSERT(not roots and roots.error() == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(diagnostics.entries().size() == 1u);
+            PPR_TEST_ASSERT(diagnostics.entries().front().m_location == receipt.string());
+        }
+
+        PPR_TEST_ASSERT(std::filesystem::remove(receipt));
+        Diagnostics recovered;
+        const auto roots = loadWorldgenRoots(mounted, recovered);
+        PPR_TEST_ASSERT(roots and roots->size() == 2u and not recovered.hasErrors());
     };
 
     PPR_UNIT_TEST (worldgen_preview_is_distinct_and_requires_explicit_output) {
@@ -982,6 +1031,7 @@ namespace pP::game::tests {
             detail::compat::map_size_uses_one_numeric_domain_for_cli_and_toml,
             detail::compat::worldgen_pack_set_and_qualified_world_are_explicit_inputs,
             detail::compat::pack_set_roots_are_relative_owned_and_never_discovered,
+            detail::compat::worldgen_roots_reject_pending_forge_publish,
             detail::compat::worldgen_preview_is_distinct_and_requires_explicit_output,
             detail::compat::display_exercise_requires_output_and_conflicts_with_other_selectors,
             detail::compat::profile_capture_requires_output_and_conflicts_with_other_selectors,

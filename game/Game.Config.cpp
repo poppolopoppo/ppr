@@ -427,6 +427,30 @@ namespace pP::game {
         };
     }
 
+    namespace {
+        [[nodiscard]] std::error_code validateWorldgenPublishState(
+            const std::filesystem::path &root, config::Diagnostics &diagnostics) {
+            const auto receipt = root / ".forge-pending.json";
+            std::error_code error;
+            const auto status = std::filesystem::symlink_status(receipt, error);
+            if (error == std::errc::no_such_file_or_directory) {
+                return {};
+            }
+            if (error) {
+                diagnostics.add(receipt.string(), "source", "Cannot inspect Texture Forge publish receipt", error);
+                PPR_RETURN_ERROR_ON_FAIL(GameConfig, error);
+            }
+
+            if (std::filesystem::exists(status)) {
+                const auto pending = std::make_error_code(std::errc::device_or_resource_busy);
+                diagnostics.add(receipt.string(), "source", "Texture Forge publish is incomplete", pending);
+                PPR_RETURN_ERROR_ON_FAIL(GameConfig, pending);
+            }
+
+            return {};
+        }
+    }
+
     Expected<Array<std::filesystem::path>> loadWorldgenRoots(
         const GameSettings &settings, config::Diagnostics &diagnostics) {
         PPR_RETURN_UNEXPECTED_ON_FAIL(
@@ -444,6 +468,7 @@ namespace pP::game {
             std::error_code error;
             auto root = std::filesystem::canonical(requested, error);
             PPR_RETURN_UNEXPECTED_ON_FAIL(GameConfig, error);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GameConfig, validateWorldgenPublishState(root, diagnostics));
 
             roots.push_back(std::move(root));
             return roots;
@@ -477,6 +502,7 @@ namespace pP::game {
         for (const auto &entry: entries) {
             const auto path = std::filesystem::canonical(file.parent_path() / entry.m_value.m_root, error);
             PPR_RETURN_UNEXPECTED_ON_FAIL(GameConfig, error);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GameConfig, validateWorldgenPublishState(path, diagnostics));
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 GameConfig, not mounted.insert(path).second
                                 ? asset::reject(
