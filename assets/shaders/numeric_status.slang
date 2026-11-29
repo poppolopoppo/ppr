@@ -18,8 +18,8 @@ struct NumericStatus {
 
 static const uint kNumericStatusWords = 8u;
 // Four projection records (clear/keys/rows/cells) followed by the transport
-// records (source preparation, terminal level L5, lower cascades L4..L1) and
-// fine reconstruction.
+// records (source preparation, terminal level L9, lower cascades) and fine
+// reconstruction.
 static const uint kNumericStatusRecords = 8u;
 static const uint kNoNumericIndex = 0xffffffffu;
 // The projection stage reports only invalid arithmetic/state (nonfinite and

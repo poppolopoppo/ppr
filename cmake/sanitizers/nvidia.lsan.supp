@@ -3,3 +3,7 @@
 # stacks retain names; never suppress unknown-module, engine, or allocator frames.
 leak:libnvidia-glcore.so
 leak:libnvidia-glsi.so
+
+# The desktop session's dbus loader retains process-owned messages and is not an
+# engine allocation; the window/display test initializes the session once.
+leak:libdbus-1.so.3

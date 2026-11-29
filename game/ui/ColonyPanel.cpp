@@ -655,6 +655,11 @@ namespace pP::colony {
                     ImGui::EndMenu();
                 }
 
+                if (ImGui::Button("Save screenshot (PNG)")) {
+                    intent = ColonyIntent{.m_kind = EColonyIntent::save_screenshot};
+                }
+                ImGui::SetItemTooltip("Writes the presented frame to captures/ and logs the reproduction record.");
+
                 ImGui::TextDisabled("Pixel scale (1/P)");
                 ImGui::SetNextItemWidth(fs * 8.0f);
                 int pixel_scale = static_cast<int>(std::clamp(state.m_pixel_scale, 1u, 8u));
@@ -1390,7 +1395,8 @@ namespace pP::colony {
             ImGui::PopFont();
         }
 
-        void drawPerformanceWindow_(const ColonyUiView &view, ColonyUiState &state, const float top) {
+        void drawPerformanceWindow_(
+            const ColonyUiView &view, ColonyUiState &state, const float top, std::optional<ColonyIntent> &intent) {
             if (not state.m_performance_open) {
                 return;
             }
@@ -1425,6 +1431,42 @@ namespace pP::colony {
                 }
 
                 drawPerformance_(view);
+
+                // The visual-report block lives with the diagnostics: one
+                // copyable capture record and the one-shot screenshot action.
+                ImGui::SeparatorText("Visual reproduction");
+                if (not view.m_reproduction_text.empty()) {
+                    std::string text{view.m_reproduction_text};
+                    const float block_height = 5.0f * ImGui::GetTextLineHeight() +
+                                               2.0f * ImGui::GetStyle().FramePadding.y;
+                    ImGui::InputTextMultiline(
+                        "##performance_reproduction", text.data(), text.size() + 1u, ImVec2{-1.0f, block_height},
+                        ImGuiInputTextFlags_ReadOnly);
+                    ImGui::SetItemTooltip("Select and copy this block when reporting a visual issue.");
+                }
+
+                ImGui::BeginDisabled(
+                    view.m_screenshot == ui::EScreenshotState::pending or
+                    view.m_screenshot == ui::EScreenshotState::unavailable);
+                if (ImGui::Button("Save screenshot (PNG)")) {
+                    intent = ColonyIntent{.m_kind = EColonyIntent::save_screenshot};
+                }
+                ImGui::EndDisabled();
+                if (view.m_screenshot == ui::EScreenshotState::unavailable) {
+                    ImGui::SetItemTooltip("Screenshot capture is unavailable in this session.");
+                }
+                if (view.m_screenshot == ui::EScreenshotState::pending) {
+                    ImGui::TextDisabled("Saving screenshot…");
+                } else if (view.m_screenshot == ui::EScreenshotState::failed) {
+                    ImGui::TextDisabled("Screenshot failed; see the log.");
+                } else if (view.m_screenshot == ui::EScreenshotState::ready and
+                           not view.m_saved_screenshot_path.empty()) {
+                    ImGui::TextDisabled("Saved PNG");
+                    std::string path{view.m_saved_screenshot_path};
+                    ImGui::SetNextItemWidth(-1.0f);
+                    ImGui::InputText(
+                        "##performance_saved_screenshot", path.data(), path.size() + 1u, ImGuiInputTextFlags_ReadOnly);
+                }
             }
 
             ImGui::End();
@@ -1680,11 +1722,10 @@ namespace pP::colony {
                         draft.m_window_mode, draft.m_monitor, draft.m_width, draft.m_height, draft.m_refresh_hz},
                 .m_pixelization = {state.m_pixel_scale, state.m_msaa_upsampling},
                 .m_lighting_post =
-                    {state.m_world_light.m_sky_hour, state.m_world_light.m_diagnostic, state.m_world_light.m_cascade,
-                        state.m_post.m_auto_exposure, state.m_post.m_exposure_ev, state.m_post.m_adaptation_tau,
-                        state.m_post.m_ev_min, state.m_post.m_ev_max, state.m_post.m_bloom,
-                        state.m_post.m_bloom_intensity, state.m_post.m_bloom_threshold, state.m_post.m_sharpen,
-                        state.m_post.m_sharpen_strength},
+                    {state.m_world_light.m_sky_hour, state.m_world_light.m_diagnostic, state.m_post.m_auto_exposure,
+                        state.m_post.m_exposure_ev, state.m_post.m_adaptation_tau, state.m_post.m_ev_min,
+                        state.m_post.m_ev_max, state.m_post.m_bloom, state.m_post.m_bloom_intensity,
+                        state.m_post.m_bloom_threshold, state.m_post.m_sharpen, state.m_post.m_sharpen_strength},
                 .m_matches = game::displayDraftMatches(draft, snap.m_view.m_committed),
                 .m_availability = {availability.m_supported, availability.m_reason},
                 .m_trial_open = game::displayTrialUnresolved(session.m_confirm),
@@ -1766,7 +1807,7 @@ namespace pP::colony {
         const float bar_height = drawTopBar_(view, shortcuts, intent, state);
         const float rail_width = drawToolRail_(shortcuts, state, intent, bar_height);
         drawColonySummary_(colony, view, shortcuts, state, intent, bar_height, rail_width);
-        drawPerformanceWindow_(view, state, bar_height);
+        drawPerformanceWindow_(view, state, bar_height, intent);
         drawHelpWindow_(shortcuts, state, intent);
         drawDisplayWindow_(display, state, intent);
         // Drawn last so the cursor read-out stays on top of the other panels;

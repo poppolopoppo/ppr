@@ -207,9 +207,10 @@ namespace pP {
         scene.m_invert_jittered_view_projection = inverse(scene.m_jittered_view_projection);
         scene.m_jitter = ndc_jitter;
 
-        // Grid geometry and the backdrop consume the unjittered scene
-        // projection. Cull in that same physical frustum, not the logical crop.
-        scene.m_frustum = makeZeroToOneFrustum(scene.m_view_projection);
+        // Grid geometry, the backdrop and the triangle scene consume the same
+        // jittered raster, so culling uses that frustum; logical history keeps
+        // the unjittered camera.
+        scene.m_frustum = makeZeroToOneFrustum(scene.m_jittered_view_projection);
         const float4x4 zero_to_one_vp = scene.m_view_projection * float4x4{
                                                                       float4{1.0f, 0.0f, 0.0f, 0.0f},
                                                                       float4{0.0f, 1.0f, 0.0f, 0.0f},
@@ -417,6 +418,7 @@ namespace pP {
         m_history_camera_cut = 0u;
         m_history_index = 0u;
         m_phase = 0u;
+        m_cycle = 0u;
         m_history_established = false;
         m_history_reset = false;
         m_root_cursor = 0u;
@@ -529,6 +531,19 @@ namespace pP {
     const CameraSnapshot &ReconstructionPass::sceneCamera() const noexcept {
         PPR_ASSERT(m_pending.m_active);
         return m_pending.m_scene_camera;
+    }
+
+    float2 ReconstructionPass::materialGradientScale() const noexcept {
+        PPR_ASSERT(m_pending.m_active);
+        const auto &resources = pendingResources_();
+        const auto &logical = m_pending.m_grid;
+        if (resources.m_pixel_debug) {
+            return materialGradientScaleForSpans(resources.m_scene_extent, logical.m_resolved);
+        }
+
+        // S and B describe the same padded projected span. The guard only
+        // translates and extends the backing; it does not change its pitch.
+        return materialGradientScaleForSpans(logical.m_raster, logical.m_backing);
     }
 
     PresentationGrid ReconstructionPass::effectiveGrid() const noexcept {
@@ -694,6 +709,9 @@ namespace pP {
         m_history_reset = m_history_established and not m_pending.m_history_valid;
         m_history_index = m_pending.m_write_index;
         m_phase = m_pending.m_phase;
+        // One accepted update, one step of the probe draw's temporal sequence. The
+        // wrap is explicit so the key stays inside its eight bits.
+        m_cycle = (m_cycle + 1u) & kCommittedCycleMask;
         m_history_world = m_pending.m_world;
         m_history_grid = m_pending.m_grid;
         m_history_camera = m_pending.m_camera;

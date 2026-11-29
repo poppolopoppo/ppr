@@ -1,6 +1,7 @@
 module;
 
 #include "pP/Macros.h"
+#include <cerrno>
 
 #include <zlib.h>
 
@@ -110,7 +111,8 @@ namespace pP {
     // surface readback to PNG
     // ------------------------------------------------------------------
 
-    std::error_code writeSurfacePng(const SurfaceFramePixels &pixels, const std::filesystem::path &path) {
+    std::error_code writeSurfacePng(
+        const SurfaceFramePixels &pixels, const std::filesystem::path &path, const ESurfacePngWriteMode mode) {
         const bool rgba = pixels.m_format == rhi::Format::RGBA8Unorm or pixels.m_format == rhi::Format::RGBA8UnormSrgb;
         const bool bgra = pixels.m_format == rhi::Format::BGRA8Unorm or pixels.m_format == rhi::Format::BGRA8UnormSrgb;
         PPR_RETURN_ERROR_ON_FAIL(
@@ -182,8 +184,20 @@ namespace pP {
         ihdr[11] = std::byte{0u}; // filter method: adaptive
         ihdr[12] = std::byte{0u}; // interlace: none
 
-        std::ofstream stream{path, std::ios::binary | std::ios::trunc};
-        PPR_RETURN_ERROR_ON_FAIL(SurfacePng, stream ? std::error_code{} : std::make_error_code(std::errc::io_error));
+        const auto disposition = mode == ESurfacePngWriteMode::exclusive ? std::ios::noreplace : std::ios::trunc;
+        errno = 0;
+        std::ofstream stream{path, std::ios::binary | disposition};
+        if (not stream) {
+            // Exclusive creation is the final no-overwrite check, including a
+            // file appearing after the caller checked the candidate name.
+            const auto error = errno != 0 ? std::error_code{errno, std::generic_category()}
+                                          : std::make_error_code(std::errc::io_error);
+            if (mode == ESurfacePngWriteMode::exclusive and error == std::errc::file_exists) {
+                return error;
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(SurfacePng, error);
+        }
 
         bool written = false;
         PPR_DEFER {

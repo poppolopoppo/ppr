@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_breccia"
+height_scale_m = 0.05
 display_name = "Breccia"
 color_rgba = "AD8F7EFF"
 albedo_texture = "texture_color_textures_breccia_png"

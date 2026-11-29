@@ -10,6 +10,10 @@ import engine.core;
 import std;
 
 export namespace pP::ui {
+    // ------------------------------------------------------------------
+    // read-only display snapshot
+    // ------------------------------------------------------------------
+
     /// One monitor's reported identity for the Display window. Assembled by
     /// the caller from the window service; a zero refresh means the service did not report
     /// one, and the panel prints "unknown" instead of guessing.
@@ -54,6 +58,10 @@ export namespace pP::ui {
         const WindowDisplayGeometry *m_geometry{nullptr};
     };
 
+    // ------------------------------------------------------------------
+    // editable display controls and actions
+    // ------------------------------------------------------------------
+
     /// Borrowed editable fields; caller retains ownership and validates emitted actions.
     struct DisplayWidgetDraft {
         EFramePacing &m_pacing;
@@ -82,7 +90,6 @@ export namespace pP::ui {
     struct LightingPostWidgetDraft {
         i32 &m_sky_hour;
         ELightingDiagnostic &m_diagnostic;
-        u32 &m_cascade;
         bool &m_auto_exposure;
         float &m_exposure_ev;
         float &m_adaptation_tau;

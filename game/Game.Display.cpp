@@ -16,6 +16,145 @@ namespace pP::game {
     // ------------------------------------------------------------------
 
     PPR_DEFINE_LOG_CATEGORY(GameDisplay, info, none)
+
+    // ------------------------------------------------------------------
+    // on-demand screenshot output
+    // ------------------------------------------------------------------
+
+    namespace {
+        void removeIncompleteScreenshotFile(const std::filesystem::path &path) {
+            std::error_code error{};
+            std::filesystem::remove(path, error);
+            if (error) {
+                PPR_LOG(
+                    GameDisplay, error, "screenshot rollback failed",
+                    {{"path", std::basic_string_view<std::filesystem::path::value_type>{path.native()}},
+                        {"category", error.category().name()}, {"code", error.value()}, {"error", error.message()}});
+            }
+        }
+
+        [[nodiscard]] std::error_code writeScreenshotSidecar(
+            const std::filesystem::path &sidecar, const std::string_view text) {
+            const auto stream_error = [] {
+                return errno != 0 ? std::error_code{errno, std::generic_category()}
+                                  : std::make_error_code(std::errc::io_error);
+            };
+
+            errno = 0;
+            std::ofstream file{sidecar, std::ios::binary | std::ios::noreplace};
+            PPR_RETURN_ERROR_ON_FAIL(GameDisplay, file ? std::error_code{} : stream_error());
+
+            errno = 0;
+            file.write(text.data(), static_cast<std::streamsize>(text.size()));
+            const auto write_error = file ? std::error_code{} : stream_error();
+
+            errno = 0;
+            file.close();
+            const auto error = write_error ? write_error : (file ? std::error_code{} : stream_error());
+            if (error) {
+                removeIncompleteScreenshotFile(sidecar);
+                PPR_RETURN_ERROR_ON_FAIL(GameDisplay, error);
+            }
+
+            return {};
+        }
+    }
+
+    std::string screenshotPathText(const std::filesystem::path &path) {
+        const auto utf8 = path.u8string();
+        return std::string{utf8.begin(), utf8.end()};
+    }
+
+    std::filesystem::path makeScreenshotPath(
+        const std::filesystem::path &directory, const std::chrono::sys_seconds utc,
+        const ui::ReproductionInfo &reproduction) {
+        std::string world;
+        for (const char c: reproduction.m_world.substr(0u, 64u)) {
+            const bool letter = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z');
+            const bool digit = c >= '0' and c <= '9';
+            world += letter or digit or c == '_' ? c : '-';
+        }
+        if (world.empty()) {
+            world = "unavailable";
+        }
+
+        const auto seed = reproduction.m_seed ? std::to_string(*reproduction.m_seed) : std::string{"unavailable"};
+        return directory / std::format("ppr-{:%Y-%m-%d-%H%M%S}-{}-s{}.png", utc, world, seed);
+    }
+
+    void logScreenshotFailure(const std::filesystem::path &path, const std::error_code error) {
+        PPR_LOG(
+            GameDisplay, error, "screenshot save failed",
+            {{"path", std::basic_string_view<std::filesystem::path::value_type>{path.native()}},
+                {"category", error.category().name()}, {"code", error.value()}, {"error", error.message()}});
+    }
+
+    Expected<std::filesystem::path> writeScreenshotResult(
+        const RenderFrameResult &result, const std::filesystem::path &destination,
+        const std::string_view reproduction) {
+        auto path = destination;
+        std::error_code error = result.m_surface_capture_error;
+        if (not error and (not result.m_surface_capture_attempted or
+                              not result.m_presented or
+                              result.m_dropped or
+                              result.m_error or
+                              not result.m_surface_pixels or
+                              not destination.is_absolute())) {
+            error = result.m_error ? result.m_error : std::make_error_code(std::errc::state_not_recoverable);
+        }
+        if (not error) {
+            std::filesystem::create_directories(destination.parent_path(), error);
+        }
+
+        if (not error) {
+            constexpr u32 max_names = 1000u;
+            for (u32 suffix = 0u; suffix < max_names; ++suffix) {
+                if (suffix != 0u) {
+                    path = destination.parent_path() / destination.stem();
+                    path += std::format("-{}.png", suffix);
+                }
+
+                // Skip ordinary collisions before encoding the PNG. The
+                // exclusive writer also covers concurrent creators.
+                if (std::filesystem::exists(path, error)) {
+                    error = std::make_error_code(std::errc::file_exists);
+                    continue;
+                }
+                if (not error) {
+                    auto sidecar = path;
+                    sidecar.replace_extension(".txt");
+                    const auto text = std::format("path    = {}\n{}\n", screenshotPathText(path), reproduction);
+                    error = writeSurfacePng(*result.m_surface_pixels, path, ESurfacePngWriteMode::exclusive);
+                    if (not error) {
+                        error = writeScreenshotSidecar(sidecar, text);
+                        if (error) {
+                            removeIncompleteScreenshotFile(path);
+                        }
+                        break;
+                    }
+                }
+                if (error != std::errc::file_exists) {
+                    break;
+                }
+            }
+        }
+
+        if (error) {
+            logScreenshotFailure(path, error);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GameDisplay, error);
+        }
+
+        PPR_LOG(
+            GameDisplay, info, "screenshot saved",
+            {{"path", std::basic_string_view<std::filesystem::path::value_type>{path.native()}},
+                {"reproduction", reproduction}});
+        return path;
+    }
+
+    // ------------------------------------------------------------------
+    // picture settings and confirmation
+    // ------------------------------------------------------------------
+
     namespace {
         [[nodiscard]] std::error_code displayException() noexcept {
             try {

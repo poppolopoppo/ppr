@@ -86,6 +86,34 @@ export namespace pP::colony {
     // selected material presentation
     // ------------------------------------------------------------------
 
+    // Authored form of a material that is solid as terrain but translucent as a
+    // dug particle. `opacity` substitutes the palette tint alpha when the
+    // material is instantiated as a particle; the sigma is the absorbing
+    // extinction of that particle form. Its presence alone means "blend and
+    // absorb when a particle owns the cell"; the terrain form is untouched.
+    struct MaterialParticleOptics {
+        double m_opacity{1.0};
+        double m_sigma_r_per_m{}, m_sigma_g_per_m{}, m_sigma_b_per_m{};
+
+        static constexpr auto describe() {
+            using namespace config;
+            using appearance_schema::metadata;
+            return std::tuple{
+                field(
+                    &MaterialParticleOptics::m_opacity, metadata("opacity"), FloatDomain{0.0, 1.0},
+                    EPresence::required),
+                field(
+                    &MaterialParticleOptics::m_sigma_r_per_m, metadata("sigma_r_per_m"),
+                    FloatDomain{0.0, static_cast<double>((std::numeric_limits<float>::max)())}, EPresence::required),
+                field(
+                    &MaterialParticleOptics::m_sigma_g_per_m, metadata("sigma_g_per_m"),
+                    FloatDomain{0.0, static_cast<double>((std::numeric_limits<float>::max)())}, EPresence::required),
+                field(
+                    &MaterialParticleOptics::m_sigma_b_per_m, metadata("sigma_b_per_m"),
+                    FloatDomain{0.0, static_cast<double>((std::numeric_limits<float>::max)())}, EPresence::required)};
+        }
+    };
+
     struct MaterialDefinition {
         std::string m_key{};
         u16 m_numeric_id{0};
@@ -110,6 +138,9 @@ export namespace pP::colony {
         double m_normal_scale{1.0}, m_refraction_depth_m{};
         std::string m_normal_source_location{};
         std::optional<MaterialTransport> m_transport{};
+        std::optional<MaterialParticleOptics> m_particle_optics{};
+        std::optional<std::string> m_surface_texture{};
+        double m_height_scale_m{};
         EMaterialTextureSampling m_texture_sampling{EMaterialTextureSampling::stochastic};
     };
 
@@ -465,7 +496,7 @@ export namespace pP::colony {
         u64 m_source_fingerprint{};
         image::ImageAsset m_image{};
         // Usage is part of asset identity, even when source bytes/path match.
-        bool m_normal_map{};
+        image::ETextureInterpretation m_interpretation{image::ETextureInterpretation::color};
     };
 
     namespace appearance_schema {
@@ -478,14 +509,21 @@ export namespace pP::colony {
     }
 
     struct MaterialAppearance {
+        static constexpr config::FloatDomain texture_period_domain{
+            4096.0 / static_cast<double>((std::numeric_limits<float>::max)()),
+            static_cast<double>((std::numeric_limits<float>::max)())};
+        static constexpr config::FloatDomain height_scale_domain{0.0, 0.05};
+
         std::string m_display_name{}, m_color_rgba{};
-        std::optional<std::string> m_albedo_texture{}, m_normal_texture{};
+        std::optional<std::string> m_albedo_texture{}, m_normal_texture{}, m_surface_texture{};
         std::optional<double> m_texture_period_m{};
         std::optional<double> m_roundness{};
         double m_metallic{}, m_roughness{1.0};
         double m_emissive_r{}, m_emissive_g{}, m_emissive_b{}, m_emissive_strength{1.0};
         double m_ior{1.5}, m_normal_scale{1.0}, m_refraction_depth_m{};
+        double m_height_scale_m{};
         std::optional<MaterialTransport> m_transport{};
+        std::optional<MaterialParticleOptics> m_particle_optics{};
         EMaterialAlphaMode m_alpha_mode{EMaterialAlphaMode::opaque};
         EMaterialTextureSampling m_texture_sampling{EMaterialTextureSampling::stochastic};
         static constexpr auto describe() {
@@ -505,15 +543,16 @@ export namespace pP::colony {
                     &MaterialAppearance::m_normal_texture, metadata("normal_texture"),
                     asset::QualifiedName::reference_domain, EPresence::optional),
                 field(
-                    &MaterialAppearance::m_texture_period_m, metadata("texture_period_m"),
-                    FloatDomain{
-                        4096.0 / static_cast<double>((std::numeric_limits<float>::max)()),
-                        static_cast<double>((std::numeric_limits<float>::max)())},
+                    &MaterialAppearance::m_surface_texture, metadata("surface_texture"),
+                    asset::QualifiedName::reference_domain, EPresence::optional),
+                field(
+                    &MaterialAppearance::m_texture_period_m, metadata("texture_period_m"), texture_period_domain,
                     EPresence::optional),
                 field(
                     &MaterialAppearance::m_roundness, metadata("roundness"), FloatDomain{0.0, 1.0},
                     EPresence::optional),
                 group(&MaterialAppearance::m_transport, metadata("transport"), EPresence::optional),
+                group(&MaterialAppearance::m_particle_optics, metadata("particle_optics"), EPresence::optional),
                 field(&MaterialAppearance::m_metallic, metadata("metallic"), FloatDomain{0.0, 1.0}),
                 field(&MaterialAppearance::m_roughness, metadata("roughness"), FloatDomain{0.0, 1.0}),
                 field(&MaterialAppearance::m_emissive_r, metadata("emissive_r"), FloatDomain{0.0, 1.0}),
@@ -525,6 +564,7 @@ export namespace pP::colony {
                 field(&MaterialAppearance::m_ior, metadata("ior"), FloatDomain{1.0, 3.0}),
                 field(&MaterialAppearance::m_normal_scale, metadata("normal_scale"), FloatDomain{0.0, 4.0}),
                 field(&MaterialAppearance::m_refraction_depth_m, metadata("refraction_depth_m"), FloatDomain{0.0, 1.0}),
+                field(&MaterialAppearance::m_height_scale_m, metadata("height_scale_m"), height_scale_domain),
                 field(
                     &MaterialAppearance::m_alpha_mode, metadata("alpha_mode"),
                     EnumDomain<EMaterialAlphaMode, 2>{
@@ -543,6 +583,14 @@ export namespace pP::colony {
     [[nodiscard]] std::error_code validateMaterialTransport(
         const MaterialAppearance &appearance, std::string_view source, std::string_view appearance_path,
         config::Diagnostics &diagnostics);
+    [[nodiscard]] std::error_code validateMaterialSurface(
+        const MaterialAppearance &appearance, bool terrain, std::string_view source, std::string_view appearance_path,
+        config::Diagnostics &diagnostics);
+    // A particle form is meaningful only for a diggable terrain material: a
+    // particle-representation material already is its own particle form.
+    [[nodiscard]] std::error_code validateMaterialParticleOptics(
+        const MaterialParticleOptics &optics, bool terrain, bool diggable, std::string_view source,
+        std::string_view appearance_path, config::Diagnostics &diagnostics);
 
     struct BiomeAppearance {
         std::string m_display_name{}, m_preview_color_rgba{};

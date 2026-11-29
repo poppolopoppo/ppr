@@ -333,6 +333,9 @@ namespace pP {
         m_gpu_timestamp_frequency = static_cast<double>(device.getInfo().timestampFrequency);
         m_gpu_query_fences = {};
         m_gpu_query_surface_frames = {};
+        m_gpu_query_labels = {};
+        m_gpu_pass_timings = {};
+        m_gpu_pass_count = 0u;
         m_last_gpu_timing.reset();
         m_last_surface_gpu_timing.reset();
         if (m_gpu_timestamp_frequency > 0.0) {
@@ -522,14 +525,26 @@ namespace pP {
     }
 
     std::optional<GpuFrameTiming> Renderer::lastGpuFrameTiming() const noexcept {
-        return m_last_gpu_timing;
+        if (not m_last_gpu_timing) {
+            return m_last_surface_gpu_timing;
+        }
+        if (not m_last_surface_gpu_timing) {
+            return m_last_gpu_timing;
+        }
+        return m_last_surface_gpu_timing->m_submission > m_last_gpu_timing->m_submission ? m_last_surface_gpu_timing
+                                                                                         : m_last_gpu_timing;
     }
 
     std::optional<GpuFrameTiming> Renderer::lastSurfaceGpuFrameTiming() const noexcept {
         return m_last_surface_gpu_timing;
     }
 
-    std::optional<u32> Renderer::beginGpuTiming_(rhi::ICommandEncoder &encoder, const bool surface_frame) noexcept {
+    std::span<const GpuFrameTiming> Renderer::gpuPassTimings() const noexcept {
+        return std::span{m_gpu_pass_timings}.first(m_gpu_pass_count);
+    }
+
+    std::optional<u32> Renderer::beginGpuTiming_(
+        rhi::ICommandEncoder &encoder, const bool surface_frame, const string_literal label) noexcept {
         if (not m_gpu_timing_enabled) {
             return {};
         }
@@ -547,6 +562,7 @@ namespace pP {
                 return {};
             }
             m_gpu_query_surface_frames[slot] = surface_frame;
+            m_gpu_query_labels[slot] = std::string(label.view());
             encoder.writeTimestamp(m_gpu_queries, slot * 2u);
             return slot;
         }
@@ -584,13 +600,29 @@ namespace pP {
                 const double milliseconds = static_cast<double>(ticks[1] - ticks[0]) *
                                             1000.0 /
                                             m_gpu_timestamp_frequency;
-                const GpuFrameTiming timing{fence, static_cast<float>(milliseconds), m_gpu_query_surface_frames[slot]};
+                const GpuFrameTiming timing{
+                    fence, static_cast<float>(milliseconds), m_gpu_query_surface_frames[slot],
+                    m_gpu_query_labels[slot]};
                 if (not m_last_gpu_timing or fence > m_last_gpu_timing->m_submission)
                     m_last_gpu_timing = timing;
 
                 if (timing.m_surface_frame and
                     (not m_last_surface_gpu_timing or fence > m_last_surface_gpu_timing->m_submission))
                     m_last_surface_gpu_timing = timing;
+
+                u32 pass_slot = m_gpu_pass_count;
+                for (u32 index = 0u; index < m_gpu_pass_count; ++index) {
+                    if (m_gpu_pass_timings[index].m_label == timing.m_label) {
+                        pass_slot = index;
+                        break;
+                    }
+                }
+                if (pass_slot < m_gpu_pass_timings.size()) {
+                    m_gpu_pass_timings[pass_slot] = timing;
+                    if (pass_slot == m_gpu_pass_count) {
+                        ++m_gpu_pass_count;
+                    }
+                }
             }
             m_gpu_query_fences[slot] = kFenceValueNone;
         }
@@ -894,7 +926,7 @@ namespace pP {
         rhi::ComPtr<rhi::ICommandEncoder> encoder;
         PPR_RETURN_ERROR_ON_FAIL(Renderer, m_graphics_queue->createCommandEncoder(encoder.writeRef()));
 
-        const auto timing_slot = beginGpuTiming_(*encoder, false);
+        const auto timing_slot = beginGpuTiming_(*encoder, false, description);
         const FenceCompletionValue completed = m_frame_fence.completed();
         const auto wait_for_fence = [this](const FenceCompletionValue value) -> std::error_code {
             return m_frame_fence.waitFor(value);
@@ -955,7 +987,11 @@ namespace pP {
         color_attachment.view = target_view.get();
         applyColorAttachmentOps_(color_attachment, options);
 
-        const string_literal description{std::in_place, render_target.getDesc().label};
+        // A texture label is optional; an unlabeled target must not build an
+        // invalid string view for GPU timing and diagnostics.
+        const char *const target_label = render_target.getDesc().label != nullptr ? render_target.getDesc().label
+                                                                                  : "render target";
+        const string_literal description{std::in_place, target_label};
         return render(
             description,
             rhi::RenderPassDesc{
@@ -1186,14 +1222,15 @@ namespace pP {
     std::error_code Renderer::renderAndPresent(
         const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
         const SurfaceIdentity identity, bool *const presented,
-        std::shared_ptr<const SurfaceFramePixels> *const readback, bool *const image_acquired) {
-        return renderAndPresentImpl_(window, passes, identity, presented, readback, image_acquired);
+        std::shared_ptr<const SurfaceFramePixels> *const readback, bool *const image_acquired,
+        std::error_code *const readback_error) {
+        return renderAndPresentImpl_(window, passes, identity, presented, readback, image_acquired, readback_error);
     }
 
     std::error_code Renderer::renderAndPresentImpl_(
         const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
-        const SurfaceIdentity identity, bool *const presented,
-        std::shared_ptr<const SurfaceFramePixels> *const readback, bool *const image_acquired) {
+        const SurfaceIdentity identity, bool *const presented, std::shared_ptr<const SurfaceFramePixels> *readback,
+        bool *const image_acquired, std::error_code *const readback_error) {
         if (presented != nullptr) {
             *presented = false;
         }
@@ -1202,6 +1239,9 @@ namespace pP {
         }
         if (image_acquired != nullptr) {
             *image_acquired = false;
+        }
+        if (readback_error != nullptr) {
+            *readback_error = {};
         }
 
         const hal::ProfileScope scope{"App.Renderer.Present"};
@@ -1525,7 +1565,7 @@ namespace pP {
                 PPR_RETAIN_ERROR_ON_FAIL(
                     Renderer, first_err, m_graphics_queue->createCommandEncoder(encoder.writeRef()));
 
-                const auto timing_slot = not first_err ? beginGpuTiming_(*encoder, true) : std::nullopt;
+                const auto timing_slot = not first_err ? beginGpuTiming_(*encoder, true, description) : std::nullopt;
                 for (const BuiltSurfacePass &built: built_passes) {
                     if (first_err) {
                         break;
@@ -1536,8 +1576,13 @@ namespace pP {
                 }
 
                 if (not first_err and readback != nullptr) {
-                    first_err = prepareSurfaceReadback_(*image);
-                    if (not first_err) {
+                    const auto error = prepareSurfaceReadback_(*image);
+                    if (error and readback_error != nullptr) {
+                        *readback_error = error;
+                        readback = nullptr;
+                    } else if (error) {
+                        first_err = error;
+                    } else {
                         const auto &stage = m_surface_readback;
                         encoder->copyTextureToBuffer(
                             stage.m_buffer, 0u, stage.m_layout.sizeInBytes, stage.m_layout.rowPitch, image, 0u, 0u,
@@ -1625,9 +1670,12 @@ namespace pP {
         // no CPU success image; the fixed slot still owns accepted GPU data.
         if (readback != nullptr and not first_err and settlement == FrameSettlement::kSubmitted) {
             const auto pixels = completeSurfaceReadback_();
-            PPR_RETURN_ERROR_ON_FAIL(Renderer, pixels);
-
-            *readback = *pixels;
+            if (not pixels and readback_error != nullptr) {
+                *readback_error = pixels.error();
+            } else {
+                PPR_RETURN_ERROR_ON_FAIL(Renderer, pixels);
+                *readback = *pixels;
+            }
         }
         return first_err;
     }

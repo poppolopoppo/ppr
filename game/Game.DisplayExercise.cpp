@@ -56,9 +56,8 @@ namespace pP::game {
         }
 
         [[nodiscard]] WorldLightDisplaySettings lightDraft(
-            const i32 sky_hour, const ELightingDiagnostic diagnostic = ELightingDiagnostic::off,
-            const u32 cascade = 1u) {
-            return WorldLightDisplaySettings{sky_hour, diagnostic, cascade};
+            const i32 sky_hour, const ELightingDiagnostic diagnostic = ELightingDiagnostic::off) {
+            return WorldLightDisplaySettings{sky_hour, diagnostic};
         }
 
         [[nodiscard]] PostDisplaySettings postDraft(
@@ -79,9 +78,7 @@ namespace pP::game {
 
         [[nodiscard]] bool sameLight(
             const WorldLightDisplaySettings &lhs, const WorldLightDisplaySettings &rhs) noexcept {
-            return lhs.m_sky_hour == rhs.m_sky_hour and
-                   lhs.m_diagnostic == rhs.m_diagnostic and
-                   lhs.m_cascade == rhs.m_cascade;
+            return lhs.m_sky_hour == rhs.m_sky_hour and lhs.m_diagnostic == rhs.m_diagnostic;
         }
 
         [[nodiscard]] bool samePixel(const PixelDisplaySettings &lhs, const PixelDisplaySettings &rhs) noexcept {
@@ -101,7 +98,7 @@ namespace pP::game {
 
         [[nodiscard]] bool sameInspection(
             const LightingInspectionSettings &lhs, const LightingInspectionSettings &rhs) noexcept {
-            return lhs.m_diagnostic == rhs.m_diagnostic and lhs.m_cascade == rhs.m_cascade;
+            return lhs.m_diagnostic == rhs.m_diagnostic;
         }
 
         [[nodiscard]] std::string withDetails(std::string_view base, std::string_view detail) {
@@ -159,10 +156,10 @@ namespace pP::game {
                 const PixelDisplaySettings pixel = step.m_keep_pixel ? observed.m_live_pixel : step.m_pixel;
                 const PostDisplaySettings post = step.m_keep_post ? observed.m_live_post : step.m_post;
                 return std::format(
-                    "pixel_scale={} sky_hour={} diagnostic={} cascade={} auto_exposure={} exposure_ev={} adaptation_tau={} ev_min={} ev_max={} bloom={} bloom_intensity={} bloom_threshold={}",
-                    pixel.m_pixel_scale, light.m_sky_hour, static_cast<u32>(light.m_diagnostic), light.m_cascade,
-                    post.m_auto_exposure, post.m_exposure_ev, post.m_adaptation_tau, post.m_ev_min, post.m_ev_max,
-                    post.m_bloom, post.m_bloom_intensity, post.m_bloom_threshold);
+                    "pixel_scale={} sky_hour={} diagnostic={} auto_exposure={} exposure_ev={} adaptation_tau={} ev_min={} ev_max={} bloom={} bloom_intensity={} bloom_threshold={}",
+                    pixel.m_pixel_scale, light.m_sky_hour, static_cast<u32>(light.m_diagnostic), post.m_auto_exposure,
+                    post.m_exposure_ev, post.m_adaptation_tau, post.m_ev_min, post.m_ev_max, post.m_bloom,
+                    post.m_bloom_intensity, post.m_bloom_threshold);
             }
             case EDisplayExerciseActionKind::capture_image: return "image=" + step.m_image;
             case EDisplayExerciseActionKind::minimize_window:
@@ -415,7 +412,7 @@ namespace pP::game {
         addStep_(
             Step{.m_kind = EDisplayExerciseActionKind::restore_live_baseline, .m_case = "post_restore_baseline_end"});
 
-        // 5. sky hours, every diagnostic enum and cascade inspection levels.
+        // 5. sky hours and every retained diagnostic.
         addCase_("inspection_restore_baseline", "5-inspection", "Restore startup live values");
         addStep_(
             Step{.m_kind = EDisplayExerciseActionKind::restore_live_baseline, .m_case = "inspection_restore_baseline"});
@@ -424,29 +421,17 @@ namespace pP::game {
             addCase_(id, "5-inspection", std::format("Sky hour {}", hour));
             addLive_(id, false, lightDraft(hour), true, {}, true, {});
         }
-        constexpr std::array diagnostics{
-            ELightingDiagnostic::off,
-            ELightingDiagnostic::probes,
-            ELightingDiagnostic::source,
-            ELightingDiagnostic::occupancy,
-            ELightingDiagnostic::jump,
-            ELightingDiagnostic::cascade,
-        };
-        for (const ELightingDiagnostic diagnostic: diagnostics) {
-            const std::string id = std::format("diagnostic_{}", static_cast<u32>(diagnostic));
-            addCase_(id, "5-inspection", std::format("Diagnostic view {}", static_cast<u32>(diagnostic)));
-            addLive_(id, false, lightDraft(12, diagnostic, 1u), true, {}, true, {}, true);
+        for (const auto &entry: lighting_diagnostic_domain.m_entries) {
+            const std::string id = std::format("diagnostic_{}", static_cast<u32>(entry.m_value));
+            addCase_(id, "5-inspection", std::format("Diagnostic view {}", entry.m_name));
+            addLive_(id, false, lightDraft(12, entry.m_value), true, {}, true, {}, true);
         }
-        for (const u32 cascade: {1u, 5u}) {
-            const std::string id = std::format("cascade_{}", cascade);
-            addCase_(id, "5-inspection", std::format("Cascade inspection level {}", cascade));
-            addLive_(id, false, lightDraft(12, ELightingDiagnostic::cascade, cascade), true, {}, true, {}, true);
-        }
+
         addCase_("inspection_capture", "5-inspection", "Inspection group capture");
         addCapture_("inspection_capture", "05-inspection.png");
         addCase_(
             "inspection_restore_baseline_end", "5-inspection",
-            "Restore startup live values after sky/diagnostic/cascade");
+            "Restore startup live values after sky and diagnostic edits");
         addStep_(
             Step{
                 .m_kind = EDisplayExerciseActionKind::restore_live_baseline,
@@ -510,7 +495,7 @@ namespace pP::game {
 
         addCase_("reset_live_picture", "8-transactions", "Reset live lighting and post through their own action");
         addLive_(
-            "reset_live_picture", false, lightDraft(23, ELightingDiagnostic::cascade, 5u), false,
+            "reset_live_picture", false, lightDraft(23, ELightingDiagnostic::occupancy), false,
             PixelDisplaySettings{5u}, false, postDraft(false, 8.0f, 1.5f, -3.0f, 3.0f, true, 1.0f, 2.0f));
         m_steps.back().m_completes_case = false;
         addStep_(
@@ -2167,16 +2152,15 @@ namespace pP::game {
             m_baseline_display.m_width, m_baseline_display.m_height, m_baseline_display.m_refresh_hz);
 
         json += std::format(
-            "\"live_baseline\":{{\"sky_hour\":{},\"diagnostic\":{},\"cascade\":{},\"pixel_scale\":{},\"auto_exposure\":{},\"exposure_ev\":{},\"adaptation_tau\":{},\"ev_min\":{},\"ev_max\":{},\"bloom\":{},\"bloom_intensity\":{},\"bloom_threshold\":{}}},\n",
+            "\"live_baseline\":{{\"sky_hour\":{},\"diagnostic\":{},\"pixel_scale\":{},\"auto_exposure\":{},\"exposure_ev\":{},\"adaptation_tau\":{},\"ev_min\":{},\"ev_max\":{},\"bloom\":{},\"bloom_intensity\":{},\"bloom_threshold\":{}}},\n",
             m_baseline_world_light.m_sky_hour, static_cast<u32>(m_baseline_world_light.m_diagnostic),
-            m_baseline_world_light.m_cascade, m_baseline_pixel.m_pixel_scale, m_baseline_post.m_auto_exposure,
-            m_baseline_post.m_exposure_ev, m_baseline_post.m_adaptation_tau, m_baseline_post.m_ev_min,
-            m_baseline_post.m_ev_max, m_baseline_post.m_bloom, m_baseline_post.m_bloom_intensity,
-            m_baseline_post.m_bloom_threshold);
+            m_baseline_pixel.m_pixel_scale, m_baseline_post.m_auto_exposure, m_baseline_post.m_exposure_ev,
+            m_baseline_post.m_adaptation_tau, m_baseline_post.m_ev_min, m_baseline_post.m_ev_max,
+            m_baseline_post.m_bloom, m_baseline_post.m_bloom_intensity, m_baseline_post.m_bloom_threshold);
         json += std::format(
             "\"retained_odd_extent\":{{\"width\":1921,\"height\":1081,\"through\":\"6-pacing\",\"reason\":{}}},\n",
             jsonString_(
-                "Group 3 leaves the odd 1921x1081 window in place so exposure, bloom, sky, diagnostic, cascade and pacing cases exercise a real odd framebuffer; group 7 restores 1280x720."));
+                "Group 3 leaves the odd 1921x1081 window in place so exposure, bloom, sky, diagnostic and pacing cases exercise a real odd framebuffer; group 7 restores 1280x720."));
 
         json += "\"cases\":[";
         for (std::size_t index = 0u; index < m_cases.size(); ++index) {

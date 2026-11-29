@@ -1,0 +1,181 @@
+P2 within-block mismatches xy NW face 0 0
+P2 within-block mismatches xy gap 0 0
+W pitch x,y px / offset at first centre in px 20.67 19.9 -2.04 2.04 heldout constant/linear 0.02837 0.00423
+  rim/whole-face knot95 original 0.018108 0.016941
+  rim/whole-face knot95 relax4 0.013263 0.012216
+  rim/whole-face knot95 override24 0.01181 0.011048
+  rim/whole-face knot95 nativeSpline4 0.008412 0.007679
+  rim/whole-face knot95 nativeSpline12 0.010502 0.009268
+  dense 9 tiles median in-tile p90 range; side model LOO RMSE vs const; 0.09063 0.0362 0.09019 knot/off/adjacent-p2 p95 0.01263 0.00211 0.01371
+   relax4 knot95 and core p90 contrast retention 0.004863 0.801
+   relax8 knot95 and core p90 contrast retention 0.006352 0.741
+   nativeNearestFace knot95 and core p90 contrast retention 0.007033 1.143
+   nativeRelax8 knot95 and core p90 contrast retention 0.007033 0.751
+   terrainCubic knot95 and core p90 contrast retention 0.004937 1.067
+   override24 knot95 and core p90 contrast retention 0.006091 0.881
+   nativeSpline4 knot95 and core p90 contrast retention 0.005077 1.04
+   nativeSpline12 knot95 and core p90 contrast retention 0.005598 0.913
+SW pitch x,y px / offset at first centre in px 20.16 20.16 -1.02 1.02 heldout constant/linear 0.04206 0.00431
+  rim/whole-face knot95 original 0.01296 0.015121
+  rim/whole-face knot95 relax4 0.01328 0.01259
+  rim/whole-face knot95 override24 0.011427 0.009725
+  rim/whole-face knot95 nativeSpline4 0.006652 0.006438
+  rim/whole-face knot95 nativeSpline12 0.009169 0.008747
+  dense 9 tiles median in-tile p90 range; side model LOO RMSE vs const; 0.15911 0.07696 0.12119 knot/off/adjacent-p2 p95 0.01599 0.00221 0.02049
+   relax4 knot95 and core p90 contrast retention 0.009434 0.867
+   relax8 knot95 and core p90 contrast retention 0.008687 0.807
+   nativeNearestFace knot95 and core p90 contrast retention 0.007517 1.118
+   nativeRelax8 knot95 and core p90 contrast retention 0.007517 0.831
+   terrainCubic knot95 and core p90 contrast retention 0.010412 1.019
+   override24 knot95 and core p90 contrast retention 0.005712 1.055
+   nativeSpline4 knot95 and core p90 contrast retention 0.005708 1.234
+   nativeSpline12 knot95 and core p90 contrast retention 0.005759 1.078
+S pitch x,y px / offset at first centre in px 19.14 20.16 1.53 1.02 heldout constant/linear 0.03667 0.00318
+  rim/whole-face knot95 original 0.0196 0.017113
+  rim/whole-face knot95 relax4 0.015756 0.013899
+  rim/whole-face knot95 override24 0.007167 0.007059
+  rim/whole-face knot95 nativeSpline4 0.006967 0.006828
+  rim/whole-face knot95 nativeSpline12 0.007185 0.00698
+  dense 9 tiles median in-tile p90 range; side model LOO RMSE vs const; 0.11062 0.04602 0.11856 knot/off/adjacent-p2 p95 0.01505 0.00243 0.01822
+   relax4 knot95 and core p90 contrast retention 0.007449 0.799
+   relax8 knot95 and core p90 contrast retention 0.007739 0.734
+   nativeNearestFace knot95 and core p90 contrast retention 0.007834 1.107
+   nativeRelax8 knot95 and core p90 contrast retention 0.007834 0.738
+   terrainCubic knot95 and core p90 contrast retention 0.007561 1.057
+   override24 knot95 and core p90 contrast retention 0.006013 0.841
+   nativeSpline4 knot95 and core p90 contrast retention 0.005562 0.99
+   nativeSpline12 knot95 and core p90 contrast retention 0.005763 0.864
+SE pitch x,y px / offset at first centre in px 20.42 20.67 -0.0 -0.51 heldout constant/linear 0.04059 0.00286
+  rim/whole-face knot95 original 0.019735 0.016544
+  rim/whole-face knot95 relax4 0.017966 0.016614
+  rim/whole-face knot95 override24 0.017168 0.01542
+  rim/whole-face knot95 nativeSpline4 0.020686 0.018235
+  rim/whole-face knot95 nativeSpline12 0.018115 0.016477
+  dense 9 tiles median in-tile p90 range; side model LOO RMSE vs const; 0.13981 0.0866 0.13743 knot/off/adjacent-p2 p95 0.01447 0.00351 0.02164
+   relax4 knot95 and core p90 contrast retention 0.008348 0.885
+   relax8 knot95 and core p90 contrast retention 0.008711 0.828
+   nativeNearestFace knot95 and core p90 contrast retention 0.00785 1.057
+   nativeRelax8 knot95 and core p90 contrast retention 0.00785 0.859
+   terrainCubic knot95 and core p90 contrast retention 0.007095 1.011
+   override24 knot95 and core p90 contrast retention 0.007455 0.9
+   nativeSpline4 knot95 and core p90 contrast retention 0.006721 1.066
+   nativeSpline12 knot95 and core p90 contrast retention 0.007583 0.933
+E pitch x,y px / offset at first centre in px 20.42 20.16 -0.51 1.53 heldout constant/linear 0.01793 0.00174
+  rim/whole-face knot95 original 0.029039 0.027126
+  rim/whole-face knot95 relax4 0.027941 0.02437
+  rim/whole-face knot95 override24 0.024048 0.020097
+  rim/whole-face knot95 nativeSpline4 0.024778 0.020589
+  rim/whole-face knot95 nativeSpline12 0.024111 0.019884
+  dense 9 tiles median in-tile p90 range; side model LOO RMSE vs const; 0.06718 0.02955 0.06401 knot/off/adjacent-p2 p95 0.00659 0.00153 0.00966
+   relax4 knot95 and core p90 contrast retention 0.004141 0.82
+   relax8 knot95 and core p90 contrast retention 0.004304 0.754
+   nativeNearestFace knot95 and core p90 contrast retention 0.004123 1.309
+   nativeRelax8 knot95 and core p90 contrast retention 0.004123 0.764
+   terrainCubic knot95 and core p90 contrast retention 0.004103 1.031
+   override24 knot95 and core p90 contrast retention 0.003277 0.79
+   nativeSpline4 knot95 and core p90 contrast retention 0.002675 0.948
+   nativeSpline12 knot95 and core p90 contrast retention 0.003005 0.821
+NE pitch x,y px / offset at first centre in px 20.42 20.67 -0.0 1.53 heldout constant/linear 0.0373 0.00458
+  rim/whole-face knot95 original 0.022981 0.021647
+  rim/whole-face knot95 relax4 0.022177 0.020538
+  rim/whole-face knot95 override24 0.017454 0.012747
+  rim/whole-face knot95 nativeSpline4 0.022547 0.016466
+  rim/whole-face knot95 nativeSpline12 0.01946 0.014023
+  dense 9 tiles median in-tile p90 range; side model LOO RMSE vs const; 0.13115 0.04258 0.13128 knot/off/adjacent-p2 p95 0.01296 0.00297 0.02036
+   relax4 knot95 and core p90 contrast retention 0.005333 0.842
+   relax8 knot95 and core p90 contrast retention 0.007116 0.782
+   nativeNearestFace knot95 and core p90 contrast retention 0.007854 1.069
+   nativeRelax8 knot95 and core p90 contrast retention 0.007854 0.818
+   terrainCubic knot95 and core p90 contrast retention 0.007173 1.061
+   override24 knot95 and core p90 contrast retention 0.0085 0.807
+   nativeSpline4 knot95 and core p90 contrast retention 0.00776 0.982
+   nativeSpline12 knot95 and core p90 contrast retention 0.008365 0.835
+N pitch x,y px / offset at first centre in px 19.9 20.42 -0.0 1.53 heldout constant/linear 0.02743 0.00483
+  rim/whole-face knot95 original 0.040498 0.038834
+  rim/whole-face knot95 relax4 0.039269 0.038049
+  rim/whole-face knot95 override24 0.00778 0.007377
+  rim/whole-face knot95 nativeSpline4 0.008196 0.007875
+  rim/whole-face knot95 nativeSpline12 0.007657 0.006985
+  dense 9 tiles median in-tile p90 range; side model LOO RMSE vs const; 0.0625 0.0268 0.07824 knot/off/adjacent-p2 p95 0.01111 0.00221 0.01727
+   relax4 knot95 and core p90 contrast retention 0.007234 0.825
+   relax8 knot95 and core p90 contrast retention 0.007442 0.786
+   nativeNearestFace knot95 and core p90 contrast retention 0.006399 1.33
+   nativeRelax8 knot95 and core p90 contrast retention 0.006399 0.781
+   terrainCubic knot95 and core p90 contrast retention 0.00591 1.05
+   override24 knot95 and core p90 contrast retention 0.006943 0.884
+   nativeSpline4 knot95 and core p90 contrast retention 0.006238 1.03
+   nativeSpline12 knot95 and core p90 contrast retention 0.006409 0.909
+NW pitch x,y px / offset at first centre in px 20.42 20.67 -2.04 1.53 heldout constant/linear 0.04053 0.00626
+  rim/whole-face knot95 original 0.020391 0.019376
+  rim/whole-face knot95 relax4 0.018455 0.016481
+  rim/whole-face knot95 override24 0.010412 0.009876
+  rim/whole-face knot95 nativeSpline4 0.008103 0.008362
+  rim/whole-face knot95 nativeSpline12 0.009014 0.008969
+  dense 9 tiles median in-tile p90 range; side model LOO RMSE vs const; 0.16957 0.05195 0.13792 knot/off/adjacent-p2 p95 0.01558 0.00317 0.02148
+   relax4 knot95 and core p90 contrast retention 0.006587 0.896
+   relax8 knot95 and core p90 contrast retention 0.007665 0.835
+   nativeNearestFace knot95 and core p90 contrast retention 0.007888 1.081
+   nativeRelax8 knot95 and core p90 contrast retention 0.007888 0.862
+   terrainCubic knot95 and core p90 contrast retention 0.010394 1.047
+   override24 knot95 and core p90 contrast retention 0.00872 0.961
+   nativeSpline4 knot95 and core p90 contrast retention 0.008487 1.154
+   nativeSpline12 knot95 and core p90 contrast retention 0.008866 0.999
+pooled p95 D2/2 at knots, mid-quads, adjacent P2 sample contrast, at native centres, all locations
+original 0.0142821 0.0025766 0.0191767 0.0036856 0.0083875
+drawOnlyDense 0.0142821 0.0025766 0.0191767 0.0036856 0.0083875
+relax1 0.0097282 0.0025766 0.0157401 0.0036856 0.0061640
+relax4 0.0071718 0.0025766 0.0132458 0.0036856 0.0048488
+relax8 0.0075255 0.0025766 0.0122762 0.0036856 0.0047524
+nativeNearestFace 0.0074350 0.0025766 0.0361137 0.0357065 0.0242845
+nativeRelax8 0.0074350 0.0025766 0.0137512 0.0084600 0.0069255
+perimeterNative 0.0142821 0.0025766 0.0146488 0.0094188 0.0094200
+override4 0.0070000 0.0025766 0.0176953 0.0138622 0.0100428
+override12 0.0070000 0.0025766 0.0135801 0.0078819 0.0063335
+override24 0.0070000 0.0025766 0.0127206 0.0061929 0.0051049
+nativeSpline4 0.0065112 0.0029751 0.0146786 0.0050832 0.0048664
+nativeSpline12 0.0068407 0.0026504 0.0126257 0.0047291 0.0045798
+nativeSpline24 0.0068475 0.0027039 0.0124648 0.0048176 0.0045921
+nativeSpline12_sideFit 0.0071605 0.0028648 0.0122177 0.0040396 0.0047184
+terrainCubic 0.0075649 0.0040988 0.0222376 0.0087944 0.0087268
+denseSpline 0.0070553 0.0031931 0.0172442 0.0048499 0.0055207
+relax4Spline 0.0076190 0.0027309 0.0141723 0.0040463 0.0049791
+shadow x/y signed h8 highpass 172 [(337, -0.001165), (369, 0.000723), (417, 0.000429), (451, -0.000245), (497, 5.4e-05)]
+shadow x/y signed h8 highpass 220 [(331, -0.000961), (377, -0.000531), (411, 0.000689), (451, -0.000205), (491, -6.6e-05)]
+shadow x/y signed h8 highpass 268 [(333, 0.001579), (377, -0.000638), (409, 0.000561), (451, -0.000209), (493, -0.000121)]
+shadow x/y signed h8 highpass 316 [(329, 0.000512), (369, -0.000412), (413, 0.000266), (455, 0.000238), (493, 0.000117)]
+shadow x/y signed h8 highpass 364 [(327, -0.001203), (375, -0.000524), (409, 0.000224), (453, 0.000372), (491, 0.000139)]
+shadow x/y signed h8 highpass 412 [(335, 0.001053), (373, -0.000613), (411, 0.000177), (451, 0.000232), (493, -0.000206)]
+shadow x/y signed h8 highpass 460 [(335, -0.001127), (371, -0.000821), (409, 0.000399), (455, -0.000243), (491, 0.000465)]
+shadow x/y signed h8 highpass 508 [(333, 0.000909), (377, -0.000447), (417, -0.00035), (449, 0.000187), (493, -0.000356)]
+shadow x/y signed h8 highpass 556 [(335, 0.000577), (375, -0.000216), (409, 0.000374), (453, -0.00034), (493, 0.000415)]
+shadow x/y signed h8 highpass 604 [(335, -0.00023), (367, 0.000386), (411, 0.000223), (457, -0.000238), (497, 0.000325)]
+shadow guided spacing min/median/max [32. 40. 48.] knot/off/all p95 0.0011481 0.0004728 0.0007079
+shadow raw chord, slope after/before Y/cell, abs slope difference p95 0.002002 0.038277 0.034654 0.015575
+shadow 38px within-interval range median; native cross substitution knee95 0.023238 0.0011174
+shadow appearance-only .25-cell Gaussian: knot p95, median/max |10-90 width change| px 0.0004152 0.589 1.754
+shadow free fits x: heldout RMSE,pitch,phase vs y296 constant/linear/cubic
+172 0.009313,31,12 0.001166,31,8 0.000281,38,0
+220 0.008021,31,16 0.000947,31,20 0.000236,41,34
+268 0.007231,31,16 0.000705,31,20 0.000332,39,38
+316 0.006490,31,16 0.000572,31,20 0.000287,36,10
+364 0.006033,31,16 0.000466,31,0 0.000280,42,34
+412 0.005800,31,28 0.000380,31,28 0.000226,35,12
+460 0.005600,31,2 0.000392,31,12 0.000298,40,0
+508 0.005259,31,2 0.000333,31,30 0.000268,31,28
+556 0.005120,31,8 0.000316,32,0 0.000256,41,30
+604 0.005337,31,14 0.000403,31,8 0.000297,41,34
+shadow x/y signed h8 highpass 700 [(327, -0.000998), (367, 0.000797), (415, 0.000984), (451, -0.00037), (491, -0.00017)]
+shadow x/y signed h8 highpass 748 [(331, 0.001128), (375, -0.001095), (409, 0.00098), (449, -0.000309), (495, 7.9e-05)]
+shadow x/y signed h8 highpass 796 [(333, 0.0008), (375, -0.000673), (409, 0.000703), (449, -0.000186), (495, 3.6e-05)]
+shadow x/y signed h8 highpass 844 [(331, 0.001335), (373, -0.000186), (409, 0.00027), (455, 0.00021), (489, -0.000127)]
+shadow x/y signed h8 highpass 892 [(331, 0.000435), (371, -0.000377), (415, -0.000317), (453, 0.000145), (489, -0.000137)]
+shadow guided spacing min/median/max [34. 40. 48.] knot/off/all p95 0.0011211 0.0005597 0.0007598
+shadow raw chord, slope after/before Y/cell, abs slope difference p95 0.002898 0.040247 0.042316 0.021973
+shadow 38px within-interval range median; native cross substitution knee95 0.018171 0.0011314
+shadow appearance-only .25-cell Gaussian: knot p95, median/max |10-90 width change| px 0.0005862 0.774 1.16
+shadow free fits x: heldout RMSE,pitch,phase vs y296 constant/linear/cubic
+700 0.008766,31,24 0.001080,37,2 0.000339,37,0
+748 0.008126,31,16 0.000929,31,20 0.000287,38,0
+796 0.007047,31,16 0.000658,31,20 0.000224,40,36
+844 0.006437,31,16 0.000653,31,16 0.000282,38,2
+892 0.005944,31,22 0.000496,31,20 0.000173,39,38

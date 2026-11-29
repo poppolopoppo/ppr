@@ -1,0 +1,59 @@
+NW native median switch/same, named seam: 0.25884897460937495 0.0013787109374999856 0.3351486572265625
+frequency cycles/cell; original, displaced, displaced diagonal, displaced axis with tent
+0.0000 1.00000 1.00000 1.00000 1.00000
+0.0625 0.98079 0.96212 0.92568 0.91367
+0.1250 0.92388 0.85623 0.73313 0.69403
+0.1875 0.83147 0.70315 0.49442 0.43243
+0.2500 0.70711 0.53033 0.28125 0.21493
+0.3750 0.38268 0.21936 0.04812 0.01976
+0.5000 0.00000 0.00000 0.00000 0.00000
+NW packed toggle pole=0 fresh: worst t90=1, residual@4=0.00000
+NW packed toggle pole=0 ramp: worst t90=4, residual@4=0.00000
+NW packed toggle pole=0 last: worst t90=4, residual@4=0.00000
+NW packed toggle pole=0.25 fresh: worst t90=2, residual@4=0.00416
+NW packed toggle pole=0.25 ramp: worst t90=4, residual@4=0.08798
+NW packed toggle pole=0.25 last: worst t90=5, residual@4=0.26754
+NW packed toggle pole=0.75 fresh: worst t90=9, residual@4=0.31712
+NW packed toggle pole=0.75 ramp: worst t90=10, residual@4=0.51668
+NW packed toggle pole=0.75 last: worst t90=12, residual@4=0.76256
+NW packed toggle pole=0.9375 fresh: worst t90=37, residual@4=0.77295
+NW packed toggle pole=0.9375 ramp: worst t90=38, residual@4=0.85452
+NW packed toggle pole=0.9375 last: worst t90=40, residual@4=0.94090
+NW packed toggle pole=0.98 fresh: worst t90=117, residual@4=0.92264
+NW packed toggle pole=0.98 ramp: worst t90=119, residual@4=0.95144
+NW packed toggle pole=0.98 last: worst t90=120, residual@4=0.98108
+NW baseline         displayed named pair |ΔY| 0.038619, sparkle 0.000000
+NW bounded cubic    displayed named pair |ΔY| 0.049106, sparkle 0.000000
+NW medial 1-2       displayed named pair |ΔY| 0.027750, sparkle 0.000000
+NW weights 0.25     displayed named pair |ΔY| 0.038581, sparkle 0.005705
+NW weights 0.75     displayed named pair |ΔY| 0.038658, sparkle 0.001511
+NW weights 0.9375   displayed named pair |ΔY| 0.039146, sparkle 0.000348
+NW weights 0.98     displayed named pair |ΔY| 0.038773, sparkle 0.000121
+NW weights folded   displayed named pair |ΔY| 0.038619, sparkle 0.000000
+NW offset 0.25      displayed named pair |ΔY| 0.034409, sparkle 0.004458
+NW offset 0.75      displayed named pair |ΔY| 0.034581, sparkle 0.001166
+NW offset 0.9375    displayed named pair |ΔY| 0.034634, sparkle 0.000266
+NW offset 0.98      displayed named pair |ΔY| 0.034497, sparkle 0.000067
+NW offset folded    displayed named pair |ΔY| 0.034415, sparkle 0.000000
+model | phase-mean probe/all/native p95 | worst-phase pooled probe p95 | sparkle RMS/p95 pixel SD | phase-mean contrasts W SW S SE E NE N NW | extremes any phase/face
+baseline         0.006319 0.003150 0.001115 0.006319 0.000000 0.000000 100.00 100.00 100.00 100.00 100.00 100.00 100.00 100.00 [100.00,100.00]
+bounded cubic    0.003727 0.003209 0.003199 0.003727 0.000000 0.000000 102.17 96.74 104.07 98.94 98.94 101.98 102.01 98.95 [96.74,104.07]
+medial 1-2       0.003352 0.001813 0.001056 0.003352 0.000000 0.000000 89.22 96.93 84.57 93.77 92.53 91.63 101.37 95.47 [84.57,101.37]
+weights 0.25     0.006298 0.003131 0.001122 0.006862 0.004258 0.008685 99.99 99.98 99.94 99.91 99.81 99.79 99.81 100.05 [95.31,106.46]
+weights 0.75     0.006309 0.003146 0.001115 0.006322 0.001105 0.002254 99.83 99.96 99.95 99.93 100.11 99.65 99.95 100.05 [99.12,101.60]
+weights 0.9375   0.006256 0.003150 0.001117 0.006244 0.000255 0.000521 99.44 99.95 99.85 100.05 100.82 99.01 100.84 100.22 [98.94,101.33]
+weights 0.98     0.006188 0.003116 0.001119 0.006193 0.000083 0.000173 97.72 99.59 99.92 100.34 103.47 99.03 101.77 100.36 [97.63,103.58]
+weights folded   0.006319 0.003150 0.001115 0.006319 0.000000 0.000000 100.00 100.00 100.00 100.00 100.00 100.00 100.00 100.00 [100.00,100.00]
+offset 0.25      0.005098 0.002673 0.001079 0.005338 0.003425 0.006540 97.03 98.19 96.57 96.77 97.78 96.26 95.57 98.75 [89.67,101.85]
+offset 0.75      0.005133 0.002685 0.001078 0.005160 0.000886 0.001699 96.89 98.09 96.70 96.79 97.93 96.19 95.69 98.77 [93.94,99.69]
+offset 0.9375    0.005232 0.002694 0.001078 0.005236 0.000203 0.000390 96.59 97.87 96.71 97.30 98.67 96.31 96.02 99.20 [95.48,99.24]
+offset 0.98      0.005237 0.002674 0.001076 0.005237 0.000056 0.000112 96.84 96.31 97.92 98.62 103.26 97.15 97.31 99.24 [96.29,103.31]
+offset folded    0.005134 0.002679 0.001078 0.005134 0.000000 0.000000 97.04 98.23 96.64 96.81 97.78 96.31 95.63 98.72 [95.63,98.72]
+W offset .75, fraction core changing >=1 sRGB code: 0.888; p95 cycle range in max RGB channel: 2.0 codes
+SW offset .75, fraction core changing >=1 sRGB code: 0.846; p95 cycle range in max RGB channel: 3.0 codes
+S offset .75, fraction core changing >=1 sRGB code: 0.980; p95 cycle range in max RGB channel: 3.0 codes
+SE offset .75, fraction core changing >=1 sRGB code: 0.858; p95 cycle range in max RGB channel: 4.0 codes
+E offset .75, fraction core changing >=1 sRGB code: 0.916; p95 cycle range in max RGB channel: 2.0 codes
+NE offset .75, fraction core changing >=1 sRGB code: 0.858; p95 cycle range in max RGB channel: 4.0 codes
+N offset .75, fraction core changing >=1 sRGB code: 0.863; p95 cycle range in max RGB channel: 3.0 codes
+NW offset .75, fraction core changing >=1 sRGB code: 0.855; p95 cycle range in max RGB channel: 3.0 codes

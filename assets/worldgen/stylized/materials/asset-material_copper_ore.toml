@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_copper_ore"
+height_scale_m = 0.05
 display_name = "Copper ore"
 color_rgba = "7F7E74FF"
 albedo_texture = "texture_color_textures_copper_ore_png"

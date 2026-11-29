@@ -1,0 +1,1 @@
+select l.value as label,count(*) as n, quantile_cont(w."end"-w.start,.5) as median_ns from VULKAN_WORKLOAD w join StringIds l on w.textId=l.id join StringIds a on w.nameId=a.id where a.value='vkCmdBeginDebugUtilsLabelEXT' and (l.value like 'Grid.Background%' or l.value like 'Grid.Terrain%') and w."end"-w.start>1 group by l.value order by l.value limit 12

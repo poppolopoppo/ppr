@@ -386,6 +386,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
         }
     };
 
+    [[nodiscard]] constexpr u32 nativeCellIndex(const u32 x, const u32 y) noexcept {
+        return y * WorldLightingPass::kWorldEdge + x;
+    }
+
     [[nodiscard]] rhi::ComPtr<rhi::IBuffer> makeLightingTestBuffer(
         rhi::IDevice &device, const u64 bytes, const u32 stride, const void *const initial = nullptr) {
         rhi::BufferDesc description{};
@@ -399,22 +403,37 @@ namespace pP::tests::detail::WorldLightingSettlement {
         return buffer;
     }
 
-    [[nodiscard]] std::vector<u32> readLightingWords(Fixture &fixture, rhi::IBuffer *const buffer) {
+    [[nodiscard]] std::vector<u32> readLightingWords(rhi::IDevice &device, rhi::IBuffer *const buffer) {
         PPR_TEST_ASSERT(buffer != nullptr);
         PPR_TEST_ASSERT(buffer->getDesc().size % sizeof(u32) == 0u);
 
         std::vector<u32> words(static_cast<std::size_t>(buffer->getDesc().size / sizeof(u32)));
-        PPR_TEST_ASSERT(
-            not make_error_code(fixture.device().readBuffer(buffer, 0u, buffer->getDesc().size, words.data())));
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(buffer, 0u, buffer->getDesc().size, words.data())));
         return words;
     }
 
-    PPR_UNIT_TEST (accepted_scene_commits_lighting_once_and_discard_commits_nothing) {
-        Fixture fixture;
-        PPR_DEFER {
-            fixture.shutdown();
-        };
-        fixture.initialize(_);
+    [[nodiscard]] std::vector<u32> readLightingWords(Fixture &fixture, rhi::IBuffer *const buffer) {
+        return readLightingWords(fixture.device(), buffer);
+    }
+
+    // The published medium record carries the intrinsic source in word 1; the
+    // duplicate source plane is gone.
+    [[nodiscard]] std::vector<u32> readSourceWords(rhi::IDevice &device, rhi::IBuffer *const medium) {
+        const auto words = readLightingWords(device, medium);
+        std::vector<u32> sources(words.size() / 4u);
+        for (std::size_t cell = 0u; cell < sources.size(); ++cell) {
+            sources[cell] = words[4u * cell + 1u];
+        }
+        return sources;
+    }
+
+    [[nodiscard]] std::vector<u32> readSourceWords(Fixture &fixture, WorldLightingPass &pass) {
+        return readSourceWords(fixture.device(), pass.mediumForTest());
+    }
+
+    [[nodiscard]] std::vector<std::byte> readEditorTexture(rhi::IDevice &device, rhi::ITexture &texture);
+
+    void run_accepted_scene(UnitTest::IRun &_, Fixture &fixture) {
 
         GridPass grid{};
         PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
@@ -456,18 +475,22 @@ namespace pP::tests::detail::WorldLightingSettlement {
         grid.notifyWorldLightingSubmitted(2u);
         PPR_TEST_ASSERT(not grid.collectWorldLightingCompleted(2u));
         PPR_TEST_ASSERT(lighting->acceptedFrameForTest() == 2u);
+    }
+
+    PPR_UNIT_TEST (accepted_scene_commits_lighting_once_and_discard_commits_nothing) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        run_accepted_scene(_, fixture);
     };
 
     // A held particle publication must hold the lighting publication too: no new
     // projection/source/fill/ownership attempt is started, the last accepted
     // outputs stay bound for the scene and the inspection overlay, and the next
     // current publication runs normally.
-    PPR_UNIT_TEST (held_publication_keeps_the_last_accepted_lighting_attempt) {
-        Fixture fixture;
-        PPR_DEFER {
-            fixture.shutdown();
-        };
-        fixture.initialize(_);
+    void run_held_publication(UnitTest::IRun &_, Fixture &fixture) {
 
         GridPass grid{};
         PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
@@ -521,6 +544,16 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(prepared_cells.has_value() and *prepared_cells);
         PPR_TEST_ASSERT(grid.lightingInputsAvailable());
 
+        // The cell cohort populates the draw atlas, not the full-world
+        // categorical input. The visibility stage flushes that input before
+        // projection, as in the production A stage.
+        CameraModel model{};
+        model.m_camera_mode = ECameraProjection::orthographic;
+        model.m_ortho_scale = 4.0f;
+        Camera camera{ECameraProjection::orthographic};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, 256, 256}});
+        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera.getSnapshot()));
+
         const auto cellIndex = [](const u32 x, const u32 y) {
             return static_cast<std::size_t>(y) * WorldLightingPass::kWorldEdge + x;
         };
@@ -564,10 +597,13 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         const auto encodeAttempt = [&](const FenceCompletionValue fence) -> std::error_code {
             auto encoder = makeEncoder(fixture);
-            PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+            PreRenderContext context{fixture.device(), *encoder, fence - 1u, {}};
+            PPR_RETURN_ERROR_ON_FAIL(Settlement, grid.prepareGpuVisibility(context));
             PPR_RETURN_ERROR_ON_FAIL(Settlement, grid.prepareWorldLighting(context, WorldLightingFrame{}));
             PPR_RETURN_ERROR_ON_FAIL(Settlement, grid.finalizeWorldLighting(context));
             submit(fixture, *encoder);
+
+            grid.notifyFrameSubmitted(fence);
             grid.notifyWorldLightingSubmitted(fence);
             return grid.collectWorldLightingCompleted(fence);
         };
@@ -581,11 +617,22 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         const auto resolved_before = readLightingWords(fixture, pass->resolvedCellsForTest());
         const auto fill_before = readLightingWords(fixture, pass->fillCellsForTest());
-        const auto source_before = readLightingWords(fixture, pass->sourceCellsForTest());
-        const auto cascades_before = readLightingWords(fixture, pass->cascadeIntervalsForTest());
-        const auto fine_ch_before = readLightingWords(fixture, pass->fineCHForTest());
-        PPR_TEST_ASSERT(source_before[cellIndex(kParticleCell, kParticleCell)] != 0u);
-        PPR_TEST_ASSERT(fill_before[cellIndex(kParticleCell, kParticleCell)] != 0u);
+        const auto source_before = readSourceWords(fixture, *pass);
+        const auto fine_ac_before = readLightingWords(fixture, pass->fineCHAcForTest());
+        PPR_TEST_ASSERT(pass->fineCHDcForTest() != nullptr);
+        const auto fine_dc_before = readEditorTexture(fixture.device(), *pass->fineCHDcForTest());
+        const auto particle = cellIndex(kParticleCell, kParticleCell);
+        PPR_TEST_ASSERT(source_before[particle] != 0u);
+        PPR_TEST_ASSERT(fill_before[particle] != 0u);
+
+        const auto medium = readLightingWords(fixture, pass->mediumForTest());
+        const auto roles = readLightingWords(fixture, pass->cellRolesForTest());
+        PPR_TEST_ASSERT(resolved_before[cellIndex(1u, 1u)] == terrain_word);
+        PPR_TEST_ASSERT(medium[4u * particle + 1u] == source_before[particle]);
+        PPR_TEST_ASSERT(medium[4u * cellIndex(128u, 128u)] == 0u);
+        PPR_TEST_ASSERT(roles[particle] == 2u);
+        PPR_TEST_ASSERT(roles[cellIndex(1u, 1u)] == 1u);
+        PPR_TEST_ASSERT(roles[cellIndex(128u, 128u)] == 0u);
 
         // The publisher released a newer epoch: this frame is held, so it must not
         // start an attempt. The last accepted outputs stay bound and stable.
@@ -604,9 +651,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // Identical to the last accepted attempt: no zeroed source, no stale CH.
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->resolvedCellsForTest()) == resolved_before);
         PPR_TEST_ASSERT(readLightingWords(fixture, pass->fillCellsForTest()) == fill_before);
-        PPR_TEST_ASSERT(readLightingWords(fixture, pass->sourceCellsForTest()) == source_before);
-        PPR_TEST_ASSERT(readLightingWords(fixture, pass->cascadeIntervalsForTest()) == cascades_before);
-        PPR_TEST_ASSERT(readLightingWords(fixture, pass->fineCHForTest()) == fine_ch_before);
+        PPR_TEST_ASSERT(readSourceWords(fixture, *pass) == source_before);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass->fineCHAcForTest()) == fine_ac_before);
+        PPR_TEST_ASSERT(pass->fineCHDcForTest() != nullptr);
+        PPR_TEST_ASSERT(readEditorTexture(fixture.device(), *pass->fineCHDcForTest()) == fine_dc_before);
         PPR_TEST_ASSERT(pass->acceptedFrameForTest() == 1u);
 
         // The next current publication runs the lighting again and updates the
@@ -625,18 +673,378 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not pass->heldAttempt());
         PPR_TEST_ASSERT(pass->acceptedFrameForTest() == 2u);
 
-        const auto source_after = readLightingWords(fixture, pass->sourceCellsForTest());
+        const auto source_after = readSourceWords(fixture, *pass);
         PPR_TEST_ASSERT(source_after != source_before);
         PPR_TEST_ASSERT(source_after[cellIndex(kParticleCell, kParticleCell)] == 0u);
         PPR_TEST_ASSERT(source_after[cellIndex(kOtherParticleCell, kOtherParticleCell)] != 0u);
-    };
+    }
 
-    PPR_UNIT_TEST (stale_publication_epoch_is_rejected_before_encode) {
+    PPR_UNIT_TEST (held_publication_keeps_the_last_accepted_lighting_attempt) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
         };
         fixture.initialize(_);
+        run_held_publication(_, fixture);
+    };
+
+    // ------------------------------------------------------------------
+    // review focus: accepted owners survive a discarded candidate
+    // ------------------------------------------------------------------
+
+    // One committed projection publication with a single particle and one
+    // terrain cell. The source palette and thermal bytes are authored per
+    // attempt so a held frame can be shown to use the accepted attempt's
+    // owners, not the discarded candidate's.
+    struct LightingPublication {
+        std::shared_ptr<std::atomic<u64>> m_live_epoch{std::make_shared<std::atomic<u64>>(0u)};
+        rhi::ComPtr<rhi::IBuffer> m_numerical{};
+        rhi::ComPtr<rhi::IBuffer> m_readonly{};
+        rhi::ComPtr<rhi::IBuffer> m_terrain{};
+        rhi::ComPtr<rhi::IBuffer> m_visuals{};
+        rhi::ComPtr<rhi::IBuffer> m_sources{};
+        rhi::ComPtr<rhi::IBuffer> m_thermal{};
+        lighting::WorldLightingInputs m_inputs{};
+        std::vector<u32> m_terrain_words{std::vector<u32>(WorldLightingPass::kCellCount, 0u)};
+        u64 m_publication{};
+
+        void publish(
+            Fixture &fixture, const u32 terrain_cell, const u32 particle_cell, const float3 emission,
+            const u8 thermal_byte) {
+            rhi::IDevice &device = fixture.device();
+            std::ranges::fill(m_terrain_words, 0u);
+            m_terrain_words[terrain_cell] = *lighting::packCell(1u, 300.0);
+            m_terrain = makeLightingTestBuffer(
+                device, m_terrain_words.size() * sizeof(u32), sizeof(u32), m_terrain_words.data());
+
+            std::array<GridTerrainVisual, 8u> visuals{};
+            for (u32 index = 0u; index < visuals.size(); ++index) {
+                visuals[index].m_material_id = index;
+                visuals[index].m_color_rgba = 0xffff'ffffu;
+            }
+
+            m_visuals = makeLightingTestBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
+
+            std::array<lighting::SourceMaterial, 8u> sources{};
+            const auto authored = lighting::makeSourceMaterial(
+                emission, 1.0, float3{0.0f, 0.0f, 0.0f}, float3{0.0f, 0.0f, 0.0f}, 0.0f);
+            PPR_TEST_ASSERT(authored.has_value());
+            sources[1] = *authored;
+            m_sources = makeLightingTestBuffer(
+                device, sizeof(sources), sizeof(lighting::SourceMaterial), sources.data());
+
+            const std::vector<u8> thermal(lighting::kThermalLutBytes, thermal_byte);
+            m_thermal = makeLightingTestBuffer(device, thermal.size(), lighting::kThermalLutStride, thermal.data());
+
+            GridParticleMetadataRow row{};
+            row.m_id_low = 1u;
+            row.m_source_row = 0u;
+            row.m_material_temperature = *lighting::packCell(1u, 300.0);
+            row.m_radius = 0.5f;
+            row.m_physical_fill_bits = std::bit_cast<u32>(0.25f);
+            const auto metadata = prepareGridParticleMetadata(device, {&row, 1u}, 1u, 1.0, ++m_publication);
+            PPR_TEST_ASSERT(metadata.has_value());
+
+            std::array<float, 18u> hot{};
+            hot[0u] = 3.0f + static_cast<float>(particle_cell % WorldLightingPass::kWorldEdge) + 0.5f;
+            hot[1u] = 3.0f + static_cast<float>(particle_cell / WorldLightingPass::kWorldEdge) + 0.5f;
+            hot[15u] = 1.0f;
+            std::array<float, 7u> cold{};
+            cold[1u] = std::numbers::pi_v<float> * 0.25f;
+            m_numerical = makeLightingTestBuffer(device, sizeof(hot), kGridParticleNumericalStride, hot.data());
+            m_readonly = makeLightingTestBuffer(device, sizeof(cold), kGridParticleReadonlyStride, cold.data());
+
+            GridParticleGpuView view{};
+            view.m_numerical = m_numerical;
+            view.m_readonly = m_readonly;
+            view.m_metadata = *metadata;
+            view.m_live_epoch = m_live_epoch;
+            view.m_world = GridWorldIdentity{1u, 1u, 1u};
+            view.m_device_epoch = m_publication;
+            view.m_publication = m_publication;
+            view.m_terrain_revision = 1u;
+            view.m_joint_tick = 1u;
+            view.m_origin = 3.0;
+            m_live_epoch->store(m_publication, std::memory_order_release);
+            PPR_TEST_ASSERT(view.current());
+
+            m_inputs = {};
+            m_inputs.m_particles = view;
+            m_inputs.m_identity = {view.m_world, view.m_publication, 1u, 1u};
+            m_inputs.m_terrain = m_terrain;
+            m_inputs.m_visible_materials = m_visuals;
+            m_inputs.m_source_materials = m_sources;
+            m_inputs.m_thermal_lut = m_thermal;
+            m_inputs.m_material_count = 8u;
+        }
+    };
+
+    PPR_UNIT_TEST (hold_after_discard_uses_accepted_light_and_palette_owners) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        const u32 cell_a = nativeCellIndex(10u, 10u);
+        LightingPublication a;
+        a.publish(fixture, nativeCellIndex(0u, 0u), cell_a, float3{1.0f, 0.0f, 0.0f}, 0x11u);
+
+        WorldLightingPass pass;
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+
+        // The first allocated but unsubmitted attempt is not a publication and
+        // cannot be held.
+        {
+            auto encoder = makeEncoder(fixture);
+            const PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+            PPR_TEST_ASSERT(not pass.prepare(context, a.m_inputs, WorldLightingFrame{}));
+            PPR_TEST_ASSERT(not pass.hasPublishedCells());
+            PPR_TEST_ASSERT(not pass.holdAcceptedAttempt());
+            pass.discardUnsubmitted();
+            PPR_TEST_ASSERT(not pass.hasPublishedCells());
+        }
+
+        // Accept A with identifiable terrain, particle, palette and thermal
+        // content.
+        {
+            auto encoder = makeEncoder(fixture);
+            const PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+            PPR_TEST_ASSERT(not pass.prepare(context, a.m_inputs, WorldLightingFrame{}));
+            PPR_TEST_ASSERT(not pass.hasPublishedCells());
+            PPR_TEST_ASSERT(not pass.finalize(context));
+            submit(fixture, *encoder);
+        }
+
+        pass.notifySubmitted(1u);
+        PPR_TEST_ASSERT(not pass.collectCompleted(1u));
+        PPR_TEST_ASSERT(pass.hasPublishedCells());
+        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
+
+        const auto resolved_a = readLightingWords(fixture, pass.resolvedCellsForTest());
+        const auto fill_a = readLightingWords(fixture, pass.fillCellsForTest());
+        const auto medium_a = readLightingWords(fixture, pass.mediumForTest());
+        rhi::IBuffer *const accepted_medium_a = pass.acceptedMediumForTest();
+        rhi::IBuffer *const tentative_medium_a = pass.tentativeMediumForTest();
+        PPR_TEST_ASSERT(accepted_medium_a != nullptr);
+        PPR_TEST_ASSERT(tentative_medium_a != nullptr);
+        PPR_TEST_ASSERT(accepted_medium_a != tentative_medium_a);
+        PPR_TEST_ASSERT(pass.mediumForTest() == accepted_medium_a);
+        const auto roles_a = readLightingWords(fixture, pass.cellRolesForTest());
+        const auto fine_ac_a = readLightingWords(fixture, pass.fineCHAcForTest());
+        PPR_TEST_ASSERT(pass.fineCHDcForTest() != nullptr);
+        const auto fine_dc_a = readEditorTexture(fixture.device(), *pass.fineCHDcForTest());
+        PPR_TEST_ASSERT(pass.acceptedSourceMaterialsForTest() == a.m_sources.get());
+        PPR_TEST_ASSERT(pass.acceptedThermalLutForTest() == a.m_thermal.get());
+        PPR_TEST_ASSERT(
+            readLightingWords(fixture, pass.acceptedSourceMaterialsForTest()) ==
+            readLightingWords(fixture, a.m_sources.get()));
+
+        // A distinguishable candidate B is prepared and definitely discarded.
+        // It must not replace A's owners or outputs.
+        const u32 cell_b = nativeCellIndex(20u, 20u);
+        LightingPublication b;
+        b.publish(fixture, nativeCellIndex(5u, 5u), cell_b, float3{0.0f, 1.0f, 0.0f}, 0x22u);
+        {
+            auto encoder = makeEncoder(fixture);
+            const PreRenderContext context{fixture.device(), *encoder, 1u, {}};
+            PPR_TEST_ASSERT(not pass.prepare(context, b.m_inputs, WorldLightingFrame{}));
+            PPR_TEST_ASSERT(pass.hasPublishedCells());
+            PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
+            // The tentative attempt owns the other ring slot; the accepted
+            // medium and pointer stay on A until this attempt is accepted.
+            PPR_TEST_ASSERT(pass.acceptedMediumForTest() == accepted_medium_a);
+            PPR_TEST_ASSERT(pass.mediumForTest() == accepted_medium_a);
+            PPR_TEST_ASSERT(pass.tentativeMediumForTest() == tentative_medium_a);
+            PPR_TEST_ASSERT(readLightingWords(fixture, pass.mediumForTest()) == medium_a);
+            pass.discardUnsubmitted();
+        }
+
+        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
+        PPR_TEST_ASSERT(pass.acceptedMediumForTest() == accepted_medium_a);
+        PPR_TEST_ASSERT(pass.mediumForTest() == accepted_medium_a);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass.mediumForTest()) == medium_a);
+        PPR_TEST_ASSERT(pass.acceptedSourceMaterialsForTest() == a.m_sources.get());
+        PPR_TEST_ASSERT(pass.acceptedThermalLutForTest() == a.m_thermal.get());
+        PPR_TEST_ASSERT(pass.heldVisibleMaterialsForTest() == a.m_visuals.get());
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass.resolvedCellsForTest()) == resolved_a);
+
+        // Hold A and execute the real inspection overlay. The held submission
+        // reads A's cells, CH, visible palette, source palette and thermal table.
+        PPR_TEST_ASSERT(pass.holdAcceptedAttempt());
+        PPR_TEST_ASSERT(pass.heldAttempt());
+        PPR_TEST_ASSERT(pass.inspectionAvailable());
+        const u32 held_slot = pass.heldSlotForTest();
+        PPR_TEST_ASSERT(held_slot < WorldLightingPass::kStatusRingSize);
+
+        rhi::ComPtr<rhi::ITexture> target = makeOffscreenTarget(fixture.device());
+        rhi::ComPtr<rhi::ITextureView> target_view{};
+        PPR_TEST_ASSERT(not make_error_code(target->getDefaultView(target_view.writeRef())));
+        CameraModel model{};
+        model.m_camera_mode = ECameraProjection::orthographic;
+        model.m_ortho_scale = 1.0f / 64.0f;
+        Camera camera{ECameraProjection::orthographic};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, 64, 64}});
+
+        {
+            rhi::RenderPassColorAttachment color{};
+            color.view = target_view.get();
+            rhi::RenderPassDesc description{};
+            description.colorAttachments = &color;
+            description.colorAttachmentCount = 1u;
+
+            auto encoder = makeEncoder(fixture);
+            auto *const render_pass = encoder->beginRenderPass(description);
+            PPR_TEST_ASSERT(render_pass != nullptr);
+            const RenderPipelineKey key{
+                RenderPipelineSignature{.m_color_formats = {rhi::Format::RGBA8Unorm}, .m_color_format_count = 1u}};
+            const DrawContext context{
+                fixture.device(), *render_pass, key, rhi::Viewport::fromSize(64.0f, 64.0f),
+                rhi::ScissorRect::fromSize(64u, 64u), int2{64, 64}, kFenceValueNone, {}};
+            PPR_TEST_ASSERT(
+                not pass.renderInspection(context, camera.getSnapshot(), {ELightingDiagnostic::occupancy}, 1.0f));
+            render_pass->end();
+            submit(fixture, *encoder);
+        }
+
+        pass.notifyReadSubmitted(2u);
+        PPR_TEST_ASSERT(pass.heldSlotForTest() == held_slot);
+        PPR_TEST_ASSERT(pass.heldReadSubmissionForTest() == 2u);
+
+        const auto pixels = readEditorTexture(fixture.device(), *target);
+        PPR_TEST_ASSERT(std::ranges::any_of(pixels, [](const std::byte value) { return value != std::byte{0}; }));
+
+        // The held read is the same accepted attempt and moves no publication
+        // state; every output and owner pair is byte-identical to A.
+        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass.resolvedCellsForTest()) == resolved_a);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass.fillCellsForTest()) == fill_a);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass.mediumForTest()) == medium_a);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass.cellRolesForTest()) == roles_a);
+        PPR_TEST_ASSERT(readLightingWords(fixture, pass.fineCHAcForTest()) == fine_ac_a);
+        PPR_TEST_ASSERT(pass.fineCHDcForTest() != nullptr);
+        PPR_TEST_ASSERT(readEditorTexture(fixture.device(), *pass.fineCHDcForTest()) == fine_dc_a);
+        PPR_TEST_ASSERT(pass.acceptedSourceMaterialsForTest() == a.m_sources.get());
+        PPR_TEST_ASSERT(pass.acceptedThermalLutForTest() == a.m_thermal.get());
+        PPR_TEST_ASSERT(
+            readLightingWords(fixture, pass.acceptedThermalLutForTest()) ==
+            readLightingWords(fixture, a.m_thermal.get()));
+        PPR_TEST_ASSERT(not pass.collectCompleted(2u));
+
+        // The next current publication is the one accepted warm update: B is
+        // prepared again, accepted once and replaces A's owners and cells.
+        {
+            auto encoder = makeEncoder(fixture);
+            const PreRenderContext context{fixture.device(), *encoder, 2u, {}};
+            PPR_TEST_ASSERT(not pass.prepare(context, b.m_inputs, WorldLightingFrame{}));
+            PPR_TEST_ASSERT(not pass.heldAttempt());
+            PPR_TEST_ASSERT(not pass.finalize(context));
+            submit(fixture, *encoder);
+        }
+
+        pass.notifySubmitted(3u);
+        PPR_TEST_ASSERT(not pass.collectCompleted(3u));
+        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 2u);
+        PPR_TEST_ASSERT(pass.acceptedSourceMaterialsForTest() == b.m_sources.get());
+        PPR_TEST_ASSERT(pass.acceptedThermalLutForTest() == b.m_thermal.get());
+        PPR_TEST_ASSERT(pass.heldVisibleMaterialsForTest() == b.m_visuals.get());
+        const auto resolved_b = readLightingWords(fixture, pass.resolvedCellsForTest());
+        PPR_TEST_ASSERT(resolved_b[cell_b] == *lighting::packCell(1u, 300.0));
+        PPR_TEST_ASSERT(resolved_b[cell_a] != *lighting::packCell(1u, 300.0));
+    };
+
+    PPR_UNIT_TEST (world_retirement_waits_for_inspection_reader) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        GridPass grid{};
+        PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not grid.shutdown());
+        };
+
+        GridScene scene;
+        GridScene::stageChunk(grid, fixture, scene);
+        PPR_TEST_ASSERT(grid.lightingInputsAvailable());
+
+        const auto encodeScene = [&](const FenceCompletionValue completed) -> std::error_code {
+            auto encoder = makeEncoder(fixture);
+            PreRenderContext context{fixture.device(), *encoder, completed, {}};
+            PPR_RETURN_ERROR_ON_FAIL(Settlement, grid.prepareWorldLighting(context, WorldLightingFrame{}));
+            PPR_RETURN_ERROR_ON_FAIL(Settlement, grid.finalizeWorldLighting(context));
+            submit(fixture, *encoder);
+            return {};
+        };
+
+        PPR_TEST_ASSERT(not encodeScene(kFenceValueNone));
+        WorldLightingPass *const old_lighting = grid.activeWorldLightingForTest();
+        PPR_TEST_ASSERT(old_lighting != nullptr);
+        const GridWorldIdentity old_world = grid.activeWorldIdentity();
+        grid.notifyFrameSubmitted(1u);
+        grid.notifyWorldLightingSubmitted(1u);
+        PPR_TEST_ASSERT(not grid.collectWorldLightingCompleted(1u));
+
+        // C on the old world. The confirmed inspection submission advances the
+        // matching world's last reader, not only the lighting slot's fence.
+        grid.notifyWorldLightingReadSubmitted(3u);
+
+        GridPass::GridStagedFrame stage{};
+        stage.m_world_edge = WorldLightingPass::kWorldEdge;
+        stage.m_cell_size_m = 1.0f;
+        stage.m_content_fingerprint = 7u;
+        GridTerrainVisual visual{};
+        visual.m_material_id = 1u;
+        visual.m_color_rgba = 0xffff'ffffu;
+        stage.m_terrain_visuals.push_back(visual);
+        stage.m_tiles.push_back(
+            GridTileSubmission{.m_dirty_mask = 1u, .m_tile_range = GridTileRange{0, 0, 128, 128}, .m_chunk_id = 0u});
+        PPR_TEST_ASSERT(not grid.stageWorldCandidate(2u, 2u, stage));
+
+        bool prepared = false;
+        for (u32 step = 0u; step < 32u and not prepared; ++step) {
+            const auto progress = grid.advanceWorldCandidate(fixture.device(), 2u, 8u);
+            PPR_TEST_ASSERT(progress.has_value());
+            prepared = *progress;
+        }
+
+        PPR_TEST_ASSERT(prepared);
+        PPR_TEST_ASSERT(not grid.activateWorldCandidate(2u, 2u, 7u));
+        PPR_TEST_ASSERT(grid.activeWorldIdentity().m_job_id == 2u);
+
+        // Completion through A/B only cannot retire the old world: its last
+        // reader is C's fence, and the old lighting owner is still present.
+        PPR_TEST_ASSERT(not grid.worldCandidateAdmissionReady(2u));
+        const auto waiting = grid.retiringWorldForTest();
+        PPR_TEST_ASSERT(waiting.m_present);
+        PPR_TEST_ASSERT(waiting.m_job_id == old_world.m_job_id);
+        PPR_TEST_ASSERT(waiting.m_world_generation == old_world.m_world_generation);
+        PPR_TEST_ASSERT(waiting.m_lighting == old_lighting);
+        PPR_TEST_ASSERT(waiting.m_last_reader == 3u);
+
+        // Completing C retires the old bundle once. Subsequent completions
+        // leave the replacement world and an absent retiring bundle alone.
+        bool retired = false;
+        for (u32 step = 0u; step < 32u and not retired; ++step) {
+            const bool ready = grid.worldCandidateAdmissionReady(3u);
+            retired = not grid.retiringWorldForTest().m_present;
+            if (retired) {
+                PPR_TEST_ASSERT(ready);
+            }
+        }
+
+        PPR_TEST_ASSERT(retired);
+        PPR_TEST_ASSERT(grid.activeWorldIdentity().m_job_id == 2u);
+        PPR_TEST_ASSERT(grid.worldCandidateAdmissionReady(4u));
+        PPR_TEST_ASSERT(not grid.retiringWorldForTest().m_present);
+    };
+
+    void run_stale_epoch(UnitTest::IRun &_, Fixture &fixture) {
 
         GridPass grid{};
         PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
@@ -752,6 +1160,15 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not grid.applyGpuParticleView(view));
         PPR_TEST_ASSERT(grid.particlePresentationForTest() == EParticlePresentation::current);
         PPR_TEST_ASSERT(grid.activeParticlePresentation().has_value());
+    }
+
+    PPR_UNIT_TEST (stale_publication_epoch_is_rejected_before_encode) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        run_stale_epoch(_, fixture);
     };
 
     // ------------------------------------------------------------------
@@ -999,12 +1416,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
     // forced lighting-status inspection at pass shutdown
     // ------------------------------------------------------------------
 
-    PPR_UNIT_TEST (lighting_status_failure_is_observed_at_pass_shutdown) {
-        Fixture fixture;
-        PPR_DEFER {
-            fixture.shutdown();
-        };
-        fixture.initialize(_);
+    void run_lighting_status_failure(UnitTest::IRun &_, Fixture &fixture) {
 
         GridPass grid{};
         PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
@@ -1040,6 +1452,37 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         grid_live = false;
         PPR_TEST_ASSERT(grid.shutdown() == std::errc::result_out_of_range);
+    }
+
+    PPR_UNIT_TEST (lighting_status_failure_is_observed_at_pass_shutdown) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        run_lighting_status_failure(_, fixture);
+    };
+
+    // ------------------------------------------------------------------
+    // routine world-staging group
+    // ------------------------------------------------------------------
+
+    // One device and one shader session serve four independent world-staging
+    // contracts. Each sub-case still creates and tears down its own GridPass, so
+    // its staged world, presentation state and shutdown verdict are unchanged;
+    // only the repeated device/session initialization is shared. The first pass
+    // pays the program compile, and later passes reuse the cached module.
+    PPR_UNIT_TEST (world_staging_publish_hold_and_reject_contracts) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        run_accepted_scene(_, fixture);
+        run_held_publication(_, fixture);
+        run_stale_epoch(_, fixture);
+        run_lighting_status_failure(_, fixture);
     };
 
     // ------------------------------------------------------------------
@@ -1084,6 +1527,17 @@ namespace pP::tests::detail::WorldLightingSettlement {
         reconstruction.notifySubmitted(10u);
         post.notifySubmitted(10u);
         PPR_TEST_ASSERT(reconstruction.historyEstablishedForTest());
+        const u32 cycle_one = reconstruction.committedSamplingState().m_cycle;
+        PPR_TEST_ASSERT(cycle_one == 1u);
+        // The probe pilot's key follows the committed state. The first accepted
+        // frame only established history, so it did not reconstruct from one and the
+        // display readers must stay deterministic.
+        PPR_TEST_ASSERT(not reconstruction.committedSamplingState().m_history_usable);
+        PPR_TEST_ASSERT(
+            GridPass::packSamplingKey(
+                reconstruction.committedSamplingState().m_phase,
+                reconstruction.committedSamplingState().m_history_usable,
+                reconstruction.committedSamplingState().m_cycle) == 0u);
         const u32 phase_one = reconstruction.acceptedPhaseForTest();
         const u32 index_one = reconstruction.historyIndexForTest();
         PPR_TEST_ASSERT(reconstruction.historyWorldForTest() == attempt.m_world);
@@ -1106,6 +1560,16 @@ namespace pP::tests::detail::WorldLightingSettlement {
         reconstruction.discardUnsubmitted();
         post.discardUnsubmitted();
         PPR_TEST_ASSERT(reconstruction.acceptedPhaseForTest() == phase_one);
+        // A rejected attempt commits neither the phase nor the history flag, so the
+        // key a discard leaves behind is the same deterministic word.
+        PPR_TEST_ASSERT(
+            GridPass::packSamplingKey(
+                reconstruction.committedSamplingState().m_phase,
+                reconstruction.committedSamplingState().m_history_usable,
+                reconstruction.committedSamplingState().m_cycle) == 0u);
+        // A rejected attempt does not advance the accepted-cycle counter either, so
+        // the temporal sequence cannot drift on discarded work.
+        PPR_TEST_ASSERT(reconstruction.committedSamplingState().m_cycle == cycle_one);
         PPR_TEST_ASSERT(reconstruction.historyIndexForTest() == index_one);
         PPR_TEST_ASSERT(reconstruction.historyUseForTest() == 10u);
         const auto exposure_rejected = post.exposureRoleForTest();
@@ -1122,6 +1586,15 @@ namespace pP::tests::detail::WorldLightingSettlement {
         reconstruction.notifySubmitted(11u);
         post.notifySubmitted(11u);
         PPR_TEST_ASSERT(reconstruction.acceptedPhaseForTest() == (phase_one + 1u) % ReconstructionPass::kPhaseCount);
+        // The second accepted frame really used history, so its key carries the
+        // committed phase and the history bit: the 4x path the readers stratify on.
+        const auto sampling_two = reconstruction.committedSamplingState();
+        PPR_TEST_ASSERT(sampling_two.m_history_usable);
+        PPR_TEST_ASSERT(sampling_two.m_phase == 1u);
+        PPR_TEST_ASSERT(sampling_two.m_cycle == 2u);
+        PPR_TEST_ASSERT(
+            GridPass::packSamplingKey(sampling_two.m_phase, sampling_two.m_history_usable, sampling_two.m_cycle) ==
+            ((2u << 8u) | 5u));
         PPR_TEST_ASSERT(reconstruction.historyIndexForTest() != index_one);
         PPR_TEST_ASSERT(reconstruction.historyUseForTest() == 11u);
         const auto exposure_two = post.exposureRoleForTest();
@@ -1166,6 +1639,14 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(single.m_accepted_upsampling == false);
         PPR_TEST_ASSERT(not test_app.msaaUpsamplingEffective());
         assert_sample_count(1u);
+        // The 1x debug path has no reconstruction phase and no usable history, so the
+        // grid key is zero and no display reader takes the stochastic draw.
+        PPR_TEST_ASSERT(not test_app.getReconstructionPassForTest().committedSamplingState().m_history_usable);
+        PPR_TEST_ASSERT(
+            GridPass::packSamplingKey(
+                test_app.getReconstructionPassForTest().committedSamplingState().m_phase,
+                test_app.getReconstructionPassForTest().committedSamplingState().m_history_usable,
+                test_app.getReconstructionPassForTest().committedSamplingState().m_cycle) == 0u);
         PPR_TEST_ASSERT(single.m_reconstruction.has_value());
         const auto &stamp = *single.m_reconstruction;
         PPR_TEST_ASSERT(not stamp.m_established);
@@ -1210,7 +1691,286 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(restored.m_reconstruction->m_established);
         PPR_TEST_ASSERT(restored.m_reconstruction->m_reset);
         PPR_TEST_ASSERT(restored.m_reconstruction->m_phase == 0u);
+        // A return from the 1x bypass resets history, so this first 4x frame again
+        // packs zero and the readers stay deterministic until the next one.
+        PPR_TEST_ASSERT(not reconstruction.committedSamplingState().m_history_usable);
 
+        // Two more accepted 4x frames prove the editor boundary itself. The first
+        // still draws with the reset word and only then commits usable history; the
+        // second draws with that committed phase, so the grid pass carries a nonzero
+        // key and the display readers take the stochastic draw.
+        retainEditorTerrain(test_app);
+        const RenderFrameResult armed = draw_frame();
+        PPR_TEST_ASSERT(armed.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(armed.m_accepted_upsampling == true);
+        PPR_TEST_ASSERT(armed.m_reconstruction.has_value() and armed.m_reconstruction->m_established);
+        PPR_TEST_ASSERT(test_app.getGridPass().samplingKeyForTest() == 0u);
+        PPR_TEST_ASSERT(reconstruction.committedSamplingState().m_history_usable);
+        PPR_TEST_ASSERT(reconstruction.committedSamplingState().m_phase == 1u);
+
+        retainEditorTerrain(test_app);
+        const RenderFrameResult stratified = draw_frame();
+        PPR_TEST_ASSERT(stratified.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(
+            test_app.getGridPass().samplingKeyForTest() ==
+            GridPass::packSamplingKey(1u, true, reconstruction.committedSamplingState().m_cycle - 1u));
+        PPR_TEST_ASSERT(test_app.getGridPass().samplingKeyForTest() != 0u);
+
+        rhi.reset();
+        PPR_TEST_ASSERT(not test_app.teardown());
+        torn_down = true;
+    };
+
+    // A target-budget failure is an optional-lane skip, not a stage-A failure.
+    // The admitted frame still submits terrain and gas, never samples or fences
+    // the retained surface, and the next changed shape re-admits immediately.
+    PPR_UNIT_TEST (editor_particle_target_oom_skips_and_recovers_without_reusing_old_surface) {
+        SettlementEditorApp test_app{std::span<const char *const>{}};
+        PPR_TEST_ASSERT(not test_app.boot());
+        bool torn_down = false;
+        PPR_DEFER {
+            if (not torn_down) {
+                std::ignore = test_app.teardown();
+            }
+        };
+
+        safe_ptr<IRhiService> rhi = test_app.getServices().get<IRhiService>();
+        PPR_TEST_ASSERT(rhi.isValid());
+        rhi::IDevice &device = rhi->getDevice();
+        safe_ptr<IWindowService> windows = test_app.getServices().get<IWindowService>();
+        PPR_TEST_ASSERT(windows.isValid());
+        SharedWindow main_window = windows->getMainWindow();
+        PPR_TEST_ASSERT(main_window.isValid());
+        GridPass &grid = test_app.getGridPass();
+        Renderer &renderer = test_app.getRenderer();
+
+        constexpr auto frame_delta = std::chrono::milliseconds{16};
+        const auto draw_until_presented = [&]() -> RenderFrameResult {
+            for (u32 attempt = 0u; attempt < 8u; ++attempt) {
+                retainEditorTerrain(test_app);
+                PPR_TEST_ASSERT(not test_app.tick(frame_delta));
+                PPR_TEST_ASSERT(not test_app.draw());
+                PPR_TEST_ASSERT(test_app.m_last_result.has_value());
+                PPR_TEST_ASSERT(not test_app.m_last_result->m_error);
+                if (test_app.m_last_result->m_presented) {
+                    return *test_app.m_last_result;
+                }
+            }
+
+            PPR_TEST_ASSERT(false);
+            return {};
+        };
+
+        const auto snapshot_slots = [&]() {
+            std::array<GridPass::ParticleSurfaceSlotForTest, 3u> slots{};
+            for (u32 slot = 0u; slot < slots.size(); ++slot) {
+                slots[slot] = grid.particleSurfaceSlotForTest(slot);
+            }
+
+            return slots;
+        };
+
+        // One direct preparation at an explicit raster size on the editor's own
+        // queue. The call is outside a frame only to exercise the target/backoff
+        // state machine; no accepted frame is involved.
+        const auto prepare_direct = [&](const u32 width, const u32 height, const u32 attempts) -> std::error_code {
+            rhi::ComPtr<rhi::ICommandEncoder> encoder;
+            PPR_TEST_ASSERT(
+                not make_error_code(renderer.graphicsQueueForTest()->createCommandEncoder(encoder.writeRef())));
+            // The direct calls below stop at target creation or the matching
+            // backoff, so they never read the camera; the editor's pending
+            // camera is valid only inside its frame.
+            const CameraSnapshot camera{};
+            const rhi::Viewport viewport = rhi::Viewport::fromSize(
+                static_cast<float>(width), static_cast<float>(height));
+            const rhi::ScissorRect scissor = rhi::ScissorRect::fromSize(width, height);
+            std::error_code error{};
+            for (u32 attempt = 0u; attempt < attempts; ++attempt) {
+                PreRenderContext context{
+                    device, *encoder, renderer.completedFenceValue(),
+                    FenceWaitHook{[&](const FenceCompletionValue value) { return renderer.waitForFenceValue(value); }}};
+                error = grid.prepareParticleSurface(context, camera, viewport, scissor);
+                if (error) {
+                    break;
+                }
+            }
+
+            rhi::ComPtr<rhi::ICommandBuffer> commands;
+            PPR_TEST_ASSERT(not make_error_code(encoder->finish(commands.writeRef())));
+            PPR_TEST_ASSERT(not make_error_code(renderer.graphicsQueueForTest()->submit(commands)));
+            PPR_TEST_ASSERT(not make_error_code(renderer.graphicsQueueForTest()->waitOnHost()));
+            return error;
+        };
+
+        stageEditorChunk(test_app);
+        // The first frame consumes the staged chunk and establishes the active
+        // world identity; retaining before it would supersede the pending stage.
+        PPR_TEST_ASSERT(not test_app.tick(frame_delta));
+        PPR_TEST_ASSERT(not test_app.draw());
+        PPR_TEST_ASSERT(test_app.m_last_result.has_value());
+        PPR_TEST_ASSERT(not test_app.m_last_result->m_error);
+        PPR_TEST_ASSERT(test_app.m_last_result->m_presented);
+
+        // A current one-row publication admits the screen-space lane at the
+        // staged material, so the first following frame creates its targets.
+        const GridWorldIdentity world = grid.activeWorldIdentity();
+        auto live = std::make_shared<std::atomic<u64>>(1u);
+        GridParticleMetadataRow row{};
+        row.m_id_low = 1u;
+        row.m_source_row = 0u;
+        row.m_material_temperature = 1u;
+        row.m_radius = 0.5f;
+        auto metadata = prepareGridParticleMetadata(device, {&row, 1u}, 1u, 1.0, 1u);
+        PPR_TEST_ASSERT(metadata.has_value());
+        std::array<float, 18u> hot{};
+        hot[0u] = hot[1u] = 3.0f + 40.5f;
+        hot[15u] = 1.0f;
+        std::array<float, 7u> cold{};
+        cold[1u] = std::numbers::pi_v<float> * 0.25f;
+        GridParticleGpuView published{};
+        published.m_numerical = makeLightingTestBuffer(device, sizeof(hot), kGridParticleNumericalStride, hot.data());
+        published.m_readonly = makeLightingTestBuffer(device, sizeof(cold), kGridParticleReadonlyStride, cold.data());
+        published.m_metadata = *metadata;
+        published.m_live_epoch = live;
+        published.m_world = world;
+        published.m_device_epoch = 1u;
+        published.m_publication = 1u;
+        published.m_terrain_revision = 1u;
+        published.m_joint_tick = 1u;
+        published.m_origin = 3.0;
+        PPR_TEST_ASSERT(published.current());
+        PPR_TEST_ASSERT(not grid.applyGpuParticleView(published));
+
+        const RenderFrameResult clean = draw_until_presented();
+        PPR_TEST_ASSERT(clean.m_presented);
+        PPR_TEST_ASSERT(grid.particleSurfaceAdmitted());
+        PPR_TEST_ASSERT(grid.particleSurfaceClassMask() != 0u);
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::ready);
+        PPR_TEST_ASSERT(not renderer.waitOnHost());
+        const auto settled_slots = snapshot_slots();
+
+        // Admitted 1x resize: the first target create succeeds and the second
+        // injection fails. Stage A must still submit; the retained bundle is
+        // neither read nor fenced.
+        const auto resized = windows->configureDisplayWindow(
+            *main_window, nullptr, main_window->m_window_position, int2{1281, 721}, std::nullopt);
+        PPR_TEST_ASSERT(resized.has_value());
+        // The native boundary preserves this exact identity and the engine RHI
+        // category maps it to the condition the seam injects below.
+        PPR_TEST_ASSERT(
+            rhi::make_error_code(rhi::errc::out_of_memory).default_error_condition() == std::errc::not_enough_memory);
+        grid.setParticleTargetAllocationFailureForTest(1u, std::make_error_code(std::errc::not_enough_memory));
+
+        RenderFrameResult oom{};
+        bool oom_frame_seen = false;
+        for (u32 attempt = 0u; attempt < 8u and not oom_frame_seen; ++attempt) {
+            retainEditorTerrain(test_app);
+            PPR_TEST_ASSERT(not test_app.tick(frame_delta));
+            const std::error_code draw_error = test_app.draw();
+            if (not test_app.m_last_result.has_value()) {
+                PPR_TEST_ASSERT(not draw_error);
+                continue;
+            }
+
+            const RenderFrameResult &candidate = *test_app.m_last_result;
+            const bool skipped = grid.particleSurfacePreparationForTest().m_preparation ==
+                                 EParticleSurfacePreparation::skipped;
+            const bool scene_rejected = candidate.m_stages[kRenderStageScene].m_settlement ==
+                                        FrameSettlement::kRejected;
+            if (skipped or scene_rejected) {
+                oom = candidate;
+                oom_frame_seen = true;
+            } else {
+                PPR_TEST_ASSERT(not draw_error);
+            }
+        }
+
+        PPR_TEST_ASSERT(oom_frame_seen);
+        PPR_TEST_ASSERT(oom.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::skipped);
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_retry_countdown == 60u);
+        PPR_TEST_ASSERT(not grid.particleSurfacePreparationForTest().m_encoded);
+        PPR_TEST_ASSERT(not grid.particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque));
+        PPR_TEST_ASSERT(not grid.particleSurfaceClassAdmitted(EGridParticleDrawClass::optical));
+
+        // The skipped frame neither fences nor replaces the bundle it declined
+        // to prepare; no slot was read, so all three retain their old owners.
+        PPR_TEST_ASSERT(not renderer.waitOnHost());
+        const auto skipped_slots = snapshot_slots();
+        for (u32 slot = 0u; slot < skipped_slots.size(); ++slot) {
+            PPR_TEST_ASSERT(skipped_slots[slot].m_label == settled_slots[slot].m_label);
+            PPR_TEST_ASSERT(skipped_slots[slot].m_width == settled_slots[slot].m_width);
+            PPR_TEST_ASSERT(skipped_slots[slot].m_height == settled_slots[slot].m_height);
+            PPR_TEST_ASSERT(skipped_slots[slot].m_last_use == settled_slots[slot].m_last_use);
+        }
+
+        // A changed shape bypasses the matching backoff and re-admits at once:
+        // terrain and gas present again through a fully accepted A/B/C frame.
+        const auto recovered_resize = windows->configureDisplayWindow(
+            *main_window, nullptr, main_window->m_window_position, int2{1153, 649}, std::nullopt);
+        PPR_TEST_ASSERT(recovered_resize.has_value());
+        const RenderFrameResult recovered = draw_until_presented();
+        PPR_TEST_ASSERT(recovered.m_presented);
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::ready);
+        for (const RenderStageResult &stage: recovered.m_stages) {
+            PPR_TEST_ASSERT(stage.m_settlement == FrameSettlement::kSubmitted);
+        }
+
+        PPR_TEST_ASSERT(not renderer.waitOnHost());
+        const auto recovered_slots = snapshot_slots();
+
+        // Non-OOM target failures still propagate and arm no skip countdown;
+        // two successive attempts prove the second one really retried. The
+        // direct shapes need only differ from the settled window raster.
+        constexpr u32 direct_width = 320u;
+        constexpr u32 direct_height = 200u;
+        grid.setParticleTargetAllocationFailureForTest(0u, std::make_error_code(std::errc::io_error));
+        PPR_TEST_ASSERT(prepare_direct(direct_width, direct_height, 1u) == std::errc::io_error);
+        PPR_TEST_ASSERT(
+            grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::unprepared);
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_retry_countdown == 0u);
+        PPR_TEST_ASSERT(not grid.particleSurfacePreparationForTest().m_encoded);
+        for (u32 slot = 0u; slot < recovered_slots.size(); ++slot) {
+            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_width == recovered_slots[slot].m_width);
+            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_height == recovered_slots[slot].m_height);
+            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_last_use == recovered_slots[slot].m_last_use);
+        }
+
+        grid.setParticleTargetAllocationFailureForTest(0u, std::make_error_code(std::errc::io_error));
+        PPR_TEST_ASSERT(prepare_direct(direct_width, direct_height, 1u) == std::errc::io_error);
+        PPR_TEST_ASSERT(
+            grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::unprepared);
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_retry_countdown == 0u);
+
+        // Matching backoff: after one failure at this shape, 60 prepares succeed
+        // without a target allocation. The armed io_error would fire on the first
+        // attempt, so the countdown is proven by the fault remaining unconsumed.
+        const u32 backoff_width = direct_width + 32u;
+        const u32 backoff_height = direct_height + 32u;
+        grid.setParticleTargetAllocationFailureForTest(1u, std::make_error_code(std::errc::not_enough_memory));
+        PPR_TEST_ASSERT(not prepare_direct(backoff_width, backoff_height, 1u));
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::skipped);
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_retry_countdown == 60u);
+        const auto backoff_slots = snapshot_slots();
+
+        grid.setParticleTargetAllocationFailureForTest(0u, std::make_error_code(std::errc::io_error));
+        PPR_TEST_ASSERT(not prepare_direct(backoff_width, backoff_height, 60u));
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_retry_countdown == 0u);
+        for (u32 slot = 0u; slot < backoff_slots.size(); ++slot) {
+            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_label == backoff_slots[slot].m_label);
+            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_width == backoff_slots[slot].m_width);
+            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_height == backoff_slots[slot].m_height);
+            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_last_use == backoff_slots[slot].m_last_use);
+        }
+
+        main_window.reset();
+        windows.reset();
+        metadata->reset();
+        published.m_numerical.setNull();
+        published.m_readonly.setNull();
+        published.m_metadata.reset();
+        published.m_live_epoch.reset();
+        live.reset();
         rhi.reset();
         PPR_TEST_ASSERT(not test_app.teardown());
         torn_down = true;
@@ -1484,7 +2244,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         stageEditorChunk(test_app);
         constexpr auto frame_delta = std::chrono::milliseconds{16};
 
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy, 1u}, 12);
+        test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy}, 12);
         PPR_TEST_ASSERT(not test_app.tick(frame_delta));
         std::size_t captured_camera_revision{};
         {
@@ -1501,7 +2261,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         const LightingInspectionStamp &stamp = *inspected.m_inspection;
         PPR_TEST_ASSERT(stamp.m_settings.m_diagnostic == ELightingDiagnostic::occupancy);
-        PPR_TEST_ASSERT(stamp.m_settings.m_cascade == 1u);
         PPR_TEST_ASSERT(stamp.m_world == inspected.m_presented_grid);
         PPR_TEST_ASSERT(stamp.m_world == test_app.getGridPass().activeWorldIdentity());
         PPR_TEST_ASSERT(stamp.m_camera_revision == captured_camera_revision);
@@ -1555,14 +2314,39 @@ namespace pP::tests::detail::WorldLightingSettlement {
             // The publisher released a newer epoch before this frame: held, not a new
             // lighting attempt.
             live->store(2u, std::memory_order_release);
-            retainEditorTerrain(test_app);
-            PPR_TEST_ASSERT(not test_app.tick(frame_delta));
-            PPR_TEST_ASSERT(not test_app.draw());
-            PPR_TEST_ASSERT(test_app.m_last_result.has_value());
-            PPR_TEST_ASSERT(not test_app.m_last_result->m_error and test_app.m_last_result->m_presented);
-            PPR_TEST_ASSERT(test_app.m_last_result->m_inspection.has_value());
-            PPR_TEST_ASSERT(lighting->heldAttempt());
-            PPR_TEST_ASSERT(lighting->acceptedFrameForTest() == accepted_before);
+            PPR_TEST_ASSERT(not test_app.getRenderer().waitOnHost());
+            const auto snapshot = [&] {
+                PPR_TEST_ASSERT(lighting->fineCHDcForTest() != nullptr);
+                auto buffers = std::array{
+                    readLightingWords(device, lighting->resolvedCellsForTest()),
+                    readLightingWords(device, lighting->fillCellsForTest()),
+                    readSourceWords(device, lighting->mediumForTest()),
+                    readLightingWords(device, lighting->mediumForTest()),
+                    readLightingWords(device, lighting->cellRolesForTest()),
+                    readLightingWords(device, lighting->fineCHAcForTest())};
+                return std::pair{std::move(buffers), readEditorTexture(device, *lighting->fineCHDcForTest())};
+            };
+
+            const auto before = snapshot();
+            for (const auto &entry: lighting_diagnostic_domain.m_entries) {
+                if (entry.m_value == ELightingDiagnostic::off) {
+                    continue;
+                }
+
+                test_app.setLightingInspectionSettings({entry.m_value}, 12);
+                retainEditorTerrain(test_app);
+                PPR_TEST_ASSERT(not test_app.tick(frame_delta));
+                PPR_TEST_ASSERT(not test_app.draw());
+                PPR_TEST_ASSERT(test_app.m_last_result.has_value());
+                PPR_TEST_ASSERT(not test_app.m_last_result->m_error and test_app.m_last_result->m_presented);
+                PPR_TEST_ASSERT(test_app.m_last_result->m_inspection.has_value());
+                PPR_TEST_ASSERT(test_app.m_last_result->m_inspection->m_settings.m_diagnostic == entry.m_value);
+                PPR_TEST_ASSERT(lighting->heldAttempt());
+                PPR_TEST_ASSERT(lighting->acceptedFrameForTest() == accepted_before);
+            }
+
+            PPR_TEST_ASSERT(not test_app.getRenderer().waitOnHost());
+            PPR_TEST_ASSERT(snapshot() == before);
         }
 
         // Off still presents the ordinary picture and posts no inspection
@@ -1570,7 +2354,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         GridPass::GridStagedFrame retained{};
         retained.m_retain_content = true;
         test_app.submitGridStage(std::move(retained));
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::off, 5u}, 12);
+        test_app.setLightingInspectionSettings({ELightingDiagnostic::off}, 12);
         PPR_TEST_ASSERT(not test_app.tick(frame_delta));
         PPR_TEST_ASSERT(not test_app.draw());
         PPR_TEST_ASSERT(test_app.m_last_result.has_value());
@@ -1604,7 +2388,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         post_edited.m_bloom_enabled = false;
         post_edited.m_bloom_threshold = 4.0f;
         test_app.setPostProcessSettings(post_baseline, 1u);
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::off, 1u}, -1);
+        test_app.setLightingInspectionSettings({ELightingDiagnostic::off}, -1);
 
         constexpr auto frame_delta = std::chrono::milliseconds{16};
         const auto run_frame = [&](const bool retain) {
@@ -1626,7 +2410,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         struct Observation {
             std::vector<std::byte> m_history{};
             std::vector<std::byte> m_exposure{};
-            std::vector<std::byte> m_fine_ch{};
+            std::vector<std::byte> m_fine_dc{};
+            std::vector<std::byte> m_fine_ac{};
             PostProcessSettings m_post_settings{};
             PostProcessPass::ExposureRoleForTest m_role{};
             u64 m_accepted_frames{};
@@ -1647,8 +2432,9 @@ namespace pP::tests::detail::WorldLightingSettlement {
             PPR_TEST_ASSERT(scene != nullptr and history != nullptr and exposure != nullptr);
             const WorldLightingPass *const lighting = test_app.getGridPass().activeWorldLightingForTest();
             PPR_TEST_ASSERT(lighting != nullptr);
-            rhi::IBuffer *const fine_ch = lighting->fineCHForTest();
-            PPR_TEST_ASSERT(fine_ch != nullptr);
+            rhi::ITexture *const fine_dc = lighting->fineCHDcForTest();
+            rhi::IBuffer *const fine_ac = lighting->fineCHAcForTest();
+            PPR_TEST_ASSERT(fine_dc != nullptr and fine_ac != nullptr);
 
             Observation observation{};
             // The stage-A scene colour target is RGBA16F 4x MSAA, so it has no
@@ -1665,10 +2451,11 @@ namespace pP::tests::detail::WorldLightingSettlement {
             observation.m_phase = reconstruction.acceptedPhaseForTest();
             observation.m_history_established = reconstruction.historyEstablishedForTest();
             observation.m_history_world = reconstruction.historyWorldForTest();
-            observation.m_fine_ch.resize(64u * sizeof(lighting::PackedCH));
-            const u64 fine_offset = (30u * 512u + 30u) * sizeof(lighting::PackedCH);
+            observation.m_fine_dc = readEditorTexture(device, *fine_dc);
+            observation.m_fine_ac.resize(64u * sizeof(lighting::PackedDisplayCHAC));
+            const u64 fine_offset = (30u * 512u + 30u) * sizeof(lighting::PackedDisplayCHAC);
             PPR_TEST_ASSERT(not make_error_code(
-                device.readBuffer(fine_ch, fine_offset, observation.m_fine_ch.size(), observation.m_fine_ch.data())));
+                device.readBuffer(fine_ac, fine_offset, observation.m_fine_ac.size(), observation.m_fine_ac.data())));
             return observation;
         };
 
@@ -1686,7 +2473,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto assert_same_committed = [&](const Observation &before, const Observation &after) {
             PPR_TEST_ASSERT(before.m_history == after.m_history);
             PPR_TEST_ASSERT(before.m_exposure == after.m_exposure);
-            PPR_TEST_ASSERT(before.m_fine_ch == after.m_fine_ch);
+            PPR_TEST_ASSERT(before.m_fine_dc == after.m_fine_dc);
+            PPR_TEST_ASSERT(before.m_fine_ac == after.m_fine_ac);
             PPR_TEST_ASSERT(same_post_settings(before.m_post_settings, after.m_post_settings));
             PPR_TEST_ASSERT(before.m_role.m_slot == after.m_role.m_slot);
             PPR_TEST_ASSERT(before.m_role.m_world == after.m_role.m_world);
@@ -1721,7 +2509,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // Diagnostic toggle at the same committed point. The inspection stamp
         // is the production-observable control; camera jitter makes a raw pixel
         // comparison non-discriminating.
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy, 1u}, -1);
+        test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy}, -1);
         const Observation diagnostic_boundary = observe();
         assert_same_committed(baseline, diagnostic_boundary);
 
@@ -1749,7 +2537,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         // Sky edit: the retained selection reaches the lighting pass, changes
         // fine-CH content, and never resets the history/lighting cadence.
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::off, 1u}, 12);
+        test_app.setLightingInspectionSettings({ELightingDiagnostic::off}, 12);
         const Observation sky_boundary = observe();
         assert_same_committed(post, sky_boundary);
 
@@ -1757,7 +2545,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const Observation sky = observe();
         assert_continuity(sky_boundary, sky);
         PPR_TEST_ASSERT(sky.m_sky_hour == 12);
-        PPR_TEST_ASSERT(sky.m_fine_ch != post.m_fine_ch);
+        PPR_TEST_ASSERT(sky.m_fine_dc != post.m_fine_dc);
         PPR_TEST_ASSERT(not sky_result.m_inspection.has_value());
 
         rhi.reset();
@@ -2266,9 +3054,13 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::ambiguous_submit_quarantines_and_stops_admission,
                 detail::WorldLightingSettlement::accepted_scene_commits_lighting_once_and_discard_commits_nothing,
                 detail::WorldLightingSettlement::held_publication_keeps_the_last_accepted_lighting_attempt,
+                detail::WorldLightingSettlement::hold_after_discard_uses_accepted_light_and_palette_owners,
+                detail::WorldLightingSettlement::world_retirement_waits_for_inspection_reader,
                 detail::WorldLightingSettlement::stale_publication_epoch_is_rejected_before_encode,
                 detail::WorldLightingSettlement::rejected_resolve_preserves_exposure_and_retained_picture,
                 detail::WorldLightingSettlement::editor_reports_the_accepted_upsampling_state_across_switches,
+                detail::WorldLightingSettlement::
+                    editor_particle_target_oom_skips_and_recovers_without_reusing_old_surface,
                 detail::WorldLightingSettlement::editor_scene_survives_a_rejected_resolve_and_settles_its_fence,
                 detail::WorldLightingSettlement::editor_inspection_stamp_matches_submitted_world_camera_and_revision,
                 detail::WorldLightingSettlement::editor_mid_history_edits_do_not_reset_or_contaminate,
@@ -2281,6 +3073,25 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::editor_world_activation_expires_a_held_publication,
                 detail::WorldLightingSettlement::editor_armed_resolve_failure_is_discarded_when_the_scene_is_rejected,
                 detail::WorldLightingSettlement::editor_review_focus_keeps_old_screen_role_until_accepted_resolve,
+            });
+        };
+        return group;
+    }
+
+    const UnitTest &world_lighting_settlement_coreTests() noexcept {
+        static const UnitTest group = UnitTest::Named("world_lighting_settlement_core") / [](UnitTest::IRun &run) {
+            run.recurse({
+                detail::WorldLightingSettlement::render_stage_result_is_value_only_ordered_and_aggregated,
+                detail::WorldLightingSettlement::credit_bound_covers_two_logical_frames_of_three_stages,
+                detail::WorldLightingSettlement::three_ordered_submissions_settle_one_value_each,
+                detail::WorldLightingSettlement::capacity_busy_later_stage_keeps_the_earlier_accepted_value,
+                detail::WorldLightingSettlement::ambiguous_submit_quarantines_and_stops_admission,
+                detail::WorldLightingSettlement::world_staging_publish_hold_and_reject_contracts,
+                detail::WorldLightingSettlement::hold_after_discard_uses_accepted_light_and_palette_owners,
+                detail::WorldLightingSettlement::world_retirement_waits_for_inspection_reader,
+                detail::WorldLightingSettlement::rejected_resolve_preserves_exposure_and_retained_picture,
+                detail::WorldLightingSettlement::accepted_resolve_commits_history_and_exposure_exactly_once,
+                detail::WorldLightingSettlement::editor_ambiguous_resolve_quarantines_and_teardown_recovers,
             });
         };
         return group;

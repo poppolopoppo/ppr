@@ -1,0 +1,14 @@
+native, fine, parent, B/record, MiB/field, MiB/pair: 1048576 262144 65536 32 8.0 16.0
+sector layout  residentMiB  warmWriteMiB  coldWriteMiB  fitReadMiB  RGB-order-bin pairs/probe
+8 96.0 24.0 96.0 96.0 24
+16 192.0 48.0 192.0 192.0 64
+parent layout: residentMiB, cold workload directional records, quarter refresh records,
+parent taps/accepted full publication, logical read MiB, trace segments, order-bin pairs/probe:
+8.0 1048576 262144 16777216 128.0 16777216 256
+existing CH pair(s) resident, separate extra pair, both candidate writes, previous display read MiB:
+32.0 16.0 16.0 8.0
+naive 8-sector fractionally shifted 2x2 gather: unique native cells max, loads/probe, read MiB
+9 72 216.0
+reader bytes/sample, RGB-scalar weight products (9 decoded triplets, naive 2D sum)
+4 128 108
+16 512 432

@@ -129,6 +129,86 @@ namespace pP::colony {
         return {};
     }
 
+    std::error_code validateMaterialSurface(
+        const MaterialAppearance &appearance, const bool terrain, const std::string_view source,
+        const std::string_view appearance_path, config::Diagnostics &diagnostics) {
+        const auto property = [&](const std::string_view name) {
+            return std::string{appearance_path} + "." + std::string{name};
+        };
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            ContentAssembly, not MaterialAppearance::height_scale_domain.validate(appearance.m_height_scale_m)
+                                 ? std::error_code{}
+                                 : asset::reject(
+                                       diagnostics, source, property("height_scale_m"),
+                                       "Height scale must be finite and between 0 and 0.05 metres"));
+
+        if (appearance.m_height_scale_m > 0.0) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                ContentAssembly,
+                terrain and appearance.m_alpha_mode == EMaterialAlphaMode::opaque and appearance.m_surface_texture
+                    ? std::error_code{}
+                    : asset::reject(
+                          diagnostics, source, property("height_scale_m"),
+                          "Height requires a mapped opaque terrain material"));
+        }
+
+        if (appearance.m_surface_texture) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                ContentAssembly, terrain ? std::error_code{}
+                                         : asset::reject(
+                                               diagnostics, source, property("surface_texture"),
+                                               "Only terrain materials may reference surface textures"));
+            PPR_RETURN_ERROR_ON_FAIL(
+                ContentAssembly,
+                appearance.m_texture_period_m and
+                        not MaterialAppearance::texture_period_domain.validate(*appearance.m_texture_period_m)
+                    ? std::error_code{}
+                    : asset::reject(
+                          diagnostics, source, property("texture_period_m"),
+                          "Surface textures require a valid world-space period"));
+        }
+
+        return {};
+    }
+
+    std::error_code validateMaterialParticleOptics(
+        const MaterialParticleOptics &optics, const bool terrain, const bool diggable, const std::string_view source,
+        const std::string_view appearance_path, config::Diagnostics &diagnostics) {
+        const std::string path = std::string{appearance_path} + ".particle_optics";
+        PPR_RETURN_ERROR_ON_FAIL(
+            ContentAssembly,
+            terrain and diggable
+                ? std::error_code{}
+                : asset::reject(diagnostics, source, path, "A particle form requires a diggable terrain material"));
+
+        const auto fits = [](const double value) {
+            return std::isfinite(value) and
+                   value >= 0.0 and
+                   value <= static_cast<double>((std::numeric_limits<float>::max)());
+        };
+
+        const float opacity = static_cast<float>(optics.m_opacity);
+        PPR_RETURN_ERROR_ON_FAIL(
+            ContentAssembly,
+            fits(optics.m_opacity) and optics.m_opacity <= 1.0 and (optics.m_opacity == 0.0 or opacity > 0.0f)
+                ? std::error_code{}
+                : asset::reject(diagnostics, source, path, "Particle opacity must fit the finite [0,1] float ABI"));
+
+        const std::array<double, 3> sigma{optics.m_sigma_r_per_m, optics.m_sigma_g_per_m, optics.m_sigma_b_per_m};
+        for (const double channel: sigma) {
+            const float coefficient = static_cast<float>(channel);
+            PPR_RETURN_ERROR_ON_FAIL(
+                ContentAssembly,
+                fits(channel) and (channel == 0.0 or coefficient > 0.0f)
+                    ? std::error_code{}
+                    : asset::reject(
+                          diagnostics, source, path, "Particle sigma must fit the finite nonnegative float ABI"));
+        }
+
+        return {};
+    }
+
     // ------------------------------------------------------------------
     // typed binding lookup and source provenance
     // ------------------------------------------------------------------
@@ -194,8 +274,8 @@ namespace pP::colony {
         }
 
         [[nodiscard]] std::error_code validateMaterialVisual(
-            const MaterialAppearance &appearance, const bool terrain, const std::string_view source,
-            config::Diagnostics &diagnostics) {
+            const MaterialAppearance &appearance, const bool terrain, const bool diggable,
+            const std::string_view source, config::Diagnostics &diagnostics) {
             const auto color = decodeAppearanceColor(
                 appearance.m_color_rgba, source, "appearance.color_rgba", diagnostics);
             PPR_RETURN_ERROR_ON_FAIL(ContentAssembly, color);
@@ -224,6 +304,13 @@ namespace pP::colony {
 
             PPR_RETURN_ERROR_ON_FAIL(
                 ContentAssembly, validateMaterialTransport(appearance, source, "appearance", diagnostics));
+            if (appearance.m_particle_optics) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    ContentAssembly,
+                    validateMaterialParticleOptics(
+                        *appearance.m_particle_optics, terrain, diggable, source, "appearance", diagnostics));
+            }
+
             return {};
         }
     }
@@ -313,7 +400,7 @@ namespace pP::colony {
                 ContentAssembly,
                 validateMaterialVisual(
                     appearance, value.m_representation == sim::definition::EMaterialRepresentation::terrain,
-                    material_source, diagnostics));
+                    value.m_diggable.value_or(false), material_source, diagnostics));
 
             if (appearance.m_albedo_texture) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
@@ -323,6 +410,11 @@ namespace pP::colony {
             if (appearance.m_normal_texture) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
                     ContentAssembly, capture_texture(*appearance.m_normal_texture, (*identity)->m_name.m_pack));
+            }
+
+            if (appearance.m_surface_texture) {
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
+                    ContentAssembly, capture_texture(*appearance.m_surface_texture, (*identity)->m_name.m_pack));
             }
 
             result.m_definition.m_materials.m_entries.push_back({binding.m_key, std::move(*physical)});

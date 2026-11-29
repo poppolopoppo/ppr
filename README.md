@@ -54,7 +54,7 @@ cmake --build --preset clang-dev --target engine.tests.core
 ctest --preset clang-dev -R '^engine[.]tests[.]core$'
 ```
 
-The example verifies core only. Build presets support both platforms; test presets provide routine and GPU-validation selections. Select the task's required targets and tests under [validation](.opencode/skills/validation/SKILL.md).
+The example verifies core only. Build presets support both platforms; test presets provide routine, GPU-validation and long-horizon selections. Select the task's required targets and tests under [validation](.opencode/skills/validation/SKILL.md).
 
 `msvc-dev` enables developer diagnostics and ASan. `msvc-live` enables Debug Edit & Continue and disables sanitizers/cache. `msvc-rel` is optimized with tests disabled; `msvc-profile` inherits it and enables profiling markers plus EMPHASIS logging. Other release presets do not automatically disable tests. See [CMakePresets.json](CMakePresets.json).
 

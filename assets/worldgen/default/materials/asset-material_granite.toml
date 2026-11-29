@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_granite"
+height_scale_m = 0.05
 display_name = "Granite"
 color_rgba = "9A9296FF"
 albedo_texture = "texture_color_textures_granite_png"
@@ -27,3 +29,9 @@ model = "opaque"
 sigma_r_per_m = 0.0
 sigma_g_per_m = 0.0
 sigma_b_per_m = 0.0
+
+[appearance.particle_optics]
+opacity = 0.752941
+sigma_r_per_m = 1.045479
+sigma_g_per_m = 1.045479
+sigma_b_per_m = 1.045479

@@ -37,8 +37,7 @@ struct GridFrame {
     float4 m_viewport;
     float2 m_camera_origin;
     uint m_has_background;
-    // The four bytes after m_has_background are padding: the layer array is
-    // 16-byte aligned on both sides of the mirror.
+    uint m_reserved_sampling0;
     BackgroundLayer m_layers[4];
     float m_camera_world_x;
     float m_camera_world_y;
@@ -54,9 +53,15 @@ struct GridFrame {
     // is bound, so it alone authorizes reading the 1-Mi-cell grid. Consumers
     // that only need the categorical publication test the word as nonzero.
     uint m_has_resolved_cells;
+    float m_material_gradient_scale_x;
+    float m_material_gradient_scale_y;
+    uint m_reserved_sampling1;
+    uint m_reserved_sampling2;
 };
 static const uint kGridFrameHasResolvedCells = 1u;
 static const uint kGridFrameHasParticleOwnership = 2u;
+static const uint kGridFrameHasCellRoles = 8u;
+static const uint kGridFrameHasParticleSurfaceFineCH = 4u;
 
 // CPU mirror GridTilePayload: 32 B = 16 rect + 4 material + 4 base
 // + 4 flags + 4 pad,
@@ -84,7 +89,7 @@ StructuredBuffer<uint> g_cell_materials;
 // Uploaded verbatim from engine.math; no separate shader case table.
 #include "grid_contour_math.slang"
 StructuredBuffer<uint> g_chunk_slots;
-// CPU GridTerrainVisual: 96 bytes. Scalar mean components occupy offsets 20/24/28.
+// CPU GridTerrainVisual: 128 bytes. Scalar mean components occupy offsets 20/24/28.
 // Texture index here is
 // the resident descriptor slot, resolved from the catalog's source index.
 struct GridVisual {
@@ -109,34 +114,47 @@ struct GridVisual {
     uint m_surface_flags;
     uint m_transport_model;
     float m_sigma_r_per_m, m_sigma_g_per_m, m_sigma_b_per_m;
+    float m_particle_opacity;
+    float m_particle_sigma_r_per_m, m_particle_sigma_g_per_m, m_particle_sigma_b_per_m;
+    uint m_surface_texture_index;
+    float m_height_scale_m;
+    float m_roughness_reference;
+    uint m_reserved_surface;
 };
 static const uint kSurfaceOpticalBlend = 1u;
 static const uint kSurfaceTextureRepeat = 2u;
 static const uint kSurfaceParticleSolid = 4u;
 static const uint kSurfaceParticleLiquid = 8u;
+// The material publishes a translucent particle form. Only particle shading may
+// substitute it; intact terrain keeps the base row.
+static const uint kSurfaceParticleForm = 16u;
 StructuredBuffer<GridVisual> g_terrain_visuals;
+
+// The particle form of one palette row. A dug terrain material keeps its opaque
+// terrain row and publishes this translucent substitute; a particle-
+// representation material carries no form flag because its base row already is
+// its particle form. The substitution happens once at every particle entry so
+// class admission, sampling, opacity and the response all read one record.
+GridVisual particleRoleVisual(GridVisual visual) {
+    if ((visual.m_surface_flags & kSurfaceParticleForm) == 0u) return visual;
+
+    // The authored particle opacity replaces the palette tint alpha, never
+    // multiplies it: a dug terrain tint is authored for its opaque form.
+    const uint alpha = uint(round(saturate(visual.m_particle_opacity) * 255.0));
+    visual.m_color_rgba = (visual.m_color_rgba & 0xffffff00u) | alpha;
+    visual.m_surface_flags |= kSurfaceOpticalBlend;
+    return visual;
+}
+
 // Terrain pass selector: 0 draws every material in one pass (the legacy
 // reference lanes), 1 discards optical-blend (translucent) cells for the
 // depth-writing opaque pass, 2 discards opaque cells for the blended
 // translucent pass. The same 128x128 chunk quad geometry is drawn twice.
-//
-// `particle_class` is the particle draw class of the current draw: 0 gas,
-// 1 opaque (depth-writing), 2 optical (blended). The class selects depth and
-// blend only; the material's own phase flags select the description family.
-// The particle vertex entry rejects every instance whose packed class bits are
-// not the class this draw owns, before rasterisation, so one draw list serves
-// all three classes.
+// The direct particle entry uses the same block to select gas.
 struct GridPassSwitch {
     uint pass;
     uint particle_class;
-    // Admitted phase mask of the surface reconstruction. Bit 0 is the liquid
-    // phase (kParticleSurfacePhaseLiquid). The direct restored classes reject
-    // every non-gas row whose own palette phase is in this mask, so the surface
-    // splat and a direct draw never present the same particle. Every valid
-    // liquid material of the publication is admitted together, so this is a
-    // phase test against each row's own material, never a material-id compare.
-    // A gas row keeps its own class path even when its material is a liquid.
-    uint surface_phase_mask;
+    uint pad;
     uint pad2;
 };
 ConstantBuffer<GridPassSwitch> g_grid_pass;
@@ -162,9 +180,7 @@ static const uint kParticleMaterialMask = 0xfffu;
 // are reserved; solid versus liquid is selected by the material's own surface
 // flags at shading time.
 static const uint kParticleClassGas = 1u;
-static const uint kParticleClassOptical = 2u;
-// Particle draw class, the per-draw constant in g_grid_pass.particle_class.
-// The class is a depth/blend state; it never selects the description family.
+// Draw classes select ownership and depth/blend state, not a phase metric.
 static const uint kParticleDrawGas = 0u;
 static const uint kParticleDrawOpaque = 1u;
 static const uint kParticleDrawOptical = 2u;
@@ -207,72 +223,50 @@ float2 particleUvOffset(uint seed) {
 // stochastic material still feeds texturePatches(uv_unwrapped) without a prior
 // frac. At x == p the sample is the seed offset itself, so the patch is anchored
 // to the particle rather than to the viewport or the world origin.
-//
-// This derivation is not consumed by the draw yet: the direct and splat paths
-// still sample the world-space UV, so exposing the seed changes no output.
 float2 particleUvUnwrapped(uint seed,float2 local_metres,float period) {
     return particleUvOffset(seed)+local_metres/period;
-}Texture2D<float4> g_particle_mask;
+}
+
+Texture2D<float4> g_particle_mask;
 SamplerState g_particle_mask_sampler;
 StructuredBuffer<ParticleGpu> g_particles;
-// Renderer-owned per-particle orientation history, one 8-byte record per packed
-// row. The prepare pass writes it fused into rank; this draw only decodes the
-// stored world-plane axis and the two amplitudes. Writer: OrientationRow in
-// grid_particle_native.slang; CPU twin: pP::ParticleOrientationGpu.
-StructuredBuffer<OrientationRow> g_particle_orientation;
 // Per-row six-byte conic draw records, pair-packed into three uints per two rows
 // by the same prepare rank that advances the canonical history. Writer: the
 // pair-packed layout documented in grid_particle_native.slang; the density splat
 // vertex decodes one record with two aligned uint loads. A structured buffer of
 // uints, exactly like g_particle_ids: the packing is explicit, and the slot
-// buffer carries a stride but no format. The direct classes keep their
-// orientation silhouette decode and never read this buffer.
+// buffer carries a stride but no format. The gas entry does not read it.
 StructuredBuffer<uint> g_particle_conic;
-// The admitted phase bits of the surface reconstruction. There is one shared
-// method for both phases, so the mask names phases, not draws or materials; the
-// liquid bit is the only one admitted until the solid migration.
-static const uint kParticleSurfacePhaseLiquid = 1u;
 
-// The single admitted surface-reconstruction configuration. The splat vertex
-// below reads it for the admitted phase mask and the one-pixel admission
-// padding; the selection, accumulation and composite entries read the phase
-// mask and the composite class. The direct classes read only
-// `g_grid_pass.surface_phase_mask`, which carries the same phase bits.
+// Per-frame splat scale and per-composite sample ownership.
 struct ParticleSurfaceFrame {
     // One density pixel in world-plane metres at the camera's z = 0 plane.
     float m_pixel_world;
-    // Phase bits whose rows this surface draw owns.
-    uint m_phase_mask;
     // The composite class of the current composite draw (kParticleDrawOpaque or
     // kParticleDrawOptical); zero for the selection and accumulation passes,
     // which serve every admitted class in one draw and let the label choose.
     uint m_composite_class;
-    uint m_pad;
+    uint m_pad0;
+    uint m_pad1;
 };
 ConstantBuffer<ParticleSurfaceFrame> g_particle_surface;
 
 // ------------------------------------------------------------------
 // particle phase and class admission
 // ------------------------------------------------------------------
-// One rule for the phase of a packed row's own material, shared by the surface
-// vertex (which admits it) and the direct classes (which exclude it). The
-// palette identity guard means an unknown id has no phase rather than inheriting
-// entry zero. A material authored as both phases is solid, exactly as the
-// existing description selection reads it; gas is a draw class, not a phase, and
-// keeps its direct mask/geometry path.
-uint particleMaterialPhase(uint material) {
-    GridVisual visual = g_terrain_visuals[min(material, 65535u)];
-    if (visual.m_material_id != material) return 0u;
+// Explicit solid authoring wins. Moving materials with no phase bits also
+// use the solid metric and response.
+bool particleMaterialLiquid(GridVisual visual) {
     bool liquid = (visual.m_surface_flags & kSurfaceParticleLiquid) != 0u;
     bool solid = (visual.m_surface_flags & kSurfaceParticleSolid) != 0u;
-    return liquid && !solid ? kParticleSurfacePhaseLiquid : 0u;
+    return liquid && !solid;
 }
 
 // The composite class a label's own palette record selects. Opaque and optical
-// liquid composites read the same label and the same reconstructed attributes;
+// composites read the same label and the same reconstructed attributes;
 // exactly one of them owns the sample.
 uint particleSurfaceClass(uint material) {
-    GridVisual visual = g_terrain_visuals[min(material, 65535u)];
+    GridVisual visual = particleRoleVisual(g_terrain_visuals[min(material, 65535u)]);
     return (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u ? kParticleDrawOptical : kParticleDrawOpaque;
 }
 struct DiagnosticColor {
@@ -298,7 +292,11 @@ StructuredBuffer<uint> g_resolved_cells;
 // material. The Q16 fill accumulation of the same attempt is not read here: the
 // prepare pass's fused target is its only consumer now.
 StructuredBuffer<uint> g_best_row;
-StructuredBuffer<PackedCH> g_fine_ch;
+// Per-cell role publication: 0 empty, 1 terrain, 2 particle. Read only when
+// kGridFrameHasCellRoles is set; otherwise the legacy winner grid is used.
+StructuredBuffer<uint> g_cell_role;
+Texture2D<float4> g_fine_ch_dc;
+StructuredBuffer<PackedDisplayCHAC> g_fine_ch_ac;
 #include "world_lighting_ch.slang"
 #include "thermal_emission.slang"
 #include "world_lighting_material.slang"
@@ -800,29 +798,57 @@ uint resolvedCellIndex(float2 fine_position) {
     return uint(cell.y) * kResolvedEdge + uint(cell.x);
 }
 
-// Decode all nine coefficients at each bilinear tap, then interpolate them at
-// the continuous shading location before any directional evaluation.
-CH sampleFineCH(float2 world_cell_position) {
-    float2 fine = world_cell_position * 0.5 - 0.5;
-    int2 base = int2(floor(fine));
-    float2 fraction = fine - float2(base);
-    int2 last = int2(int(kFineCHEdge) - 1);
+// Role publication first; the winner grid remains the fallback for fixtures
+// that have resolved cells but no role buffer.
+bool cellIsParticleOwned(uint index) {
+    if ((g_grid_frame.m_has_resolved_cells & kGridFrameHasCellRoles) != 0u) return g_cell_role[index] == 2u;
+    if ((g_grid_frame.m_has_resolved_cells & kGridFrameHasParticleOwnership) != 0u) {
+        return particleOwnsCell(index, g_best_row);
+    }
+    return false;
+}
+
+// Decode the seven stored coefficients at each tap of the 4x4 cubic B-spline
+// footprint, then interpolate at the continuous shading location before any
+// directional evaluation, or decode one stratified joint probe draw when the
+// archived pilot is enabled and the frame word carries usable history. Every
+// nonzero 2D weight applies to the DC and signed AC decoded from the same address,
+// so both are reconstructed at one effective position; the stochastic draw decodes
+// one address and returns it unweighted because the draw already selected it with
+// probability equal to its spline weight. The weights are formed before the
+// addresses clamp, so a footprint that leaves the field duplicates its edge
+// address and keeps its mass. A probe block that contains a sink cell is still a
+// published field sample here: terrain does not reject a neighbouring tap, so the
+// ramp stays continuous across a light-tight block.
+//
+// Probe exclusion is background-only; terrain uses the published CH field.
+CH sampleFineCH(float2 world_cell_position, uint sampling, int2 raster_pixel, uint raster_sample) {
+    if (kChStochasticProbeDrawEnabled != 0u) {
+        int2 stochastic;
+        if (chStochasticProbeAddress(world_cell_position, sampling, raster_pixel, raster_sample, stochastic)) {
+            return loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, stochastic);
+        }
+    }
+
+    const ChSplineAxis axis_x = chSplineAxis(world_cell_position.x);
+    const ChSplineAxis axis_y = chSplineAxis(world_cell_position.y);
+    const int2 last = int2(int(kFineCHEdge) - 1);
     CH result;
     for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
         result.m_coefficients[coefficient] = float3(0.0);
     }
 
-    for (uint tap = 0u; tap < 4u; ++tap) {
-        int2 offset = int2(int(tap % 2u), int(tap / 2u));
-        float weight =
-            (offset.x == 0 ? 1.0 - fraction.x : fraction.x) *
-            (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
-        if (weight <= 0.0) continue;
+    for (uint tap_y = 0u; tap_y < 4u; ++tap_y) {
+        for (uint tap_x = 0u; tap_x < 4u; ++tap_x) {
+            const float weight = axis_x.m_weights[tap_x] * axis_y.m_weights[tap_y];
+            if (weight <= 0.0) continue;
 
-        int2 index = clamp(base + offset, int2(0), last);
-        CH decoded = unpackCH(g_fine_ch[index.y * int(kFineCHEdge) + index.x]);
-        for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
-            result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+            const int2 index = clamp(
+                int2(axis_x.m_base - 1 + int(tap_x), axis_y.m_base - 1 + int(tap_y)), int2(0), last);
+            const CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
+            for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
+                result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+            }
         }
     }
 
@@ -922,8 +948,11 @@ float3 sampleVisibleNormal(GridVisual visual, TexturePatches patches, bool repea
 // codec's identically named mirror struct.
 bool categoricalCellOccupied(uint resolved, GridVisual visual) {
     if ((resolved & 0xffffu) == 0u) return false;
-    bool receive_only =
-        (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u && visual.m_emissive_strength == 0.0;
+    // Emitted radiance, not the strength alone, decides emission eligibility: a
+    // blend cell with a nonzero strength and black emissive colour emits nothing.
+    bool emits = max(max(visual.m_emissive_rgb.r, visual.m_emissive_rgb.g), visual.m_emissive_rgb.b) > 0.0
+              && visual.m_emissive_strength > 0.0;
+    bool receive_only = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u && !emits;
     return !receive_only;
 }
 
@@ -974,17 +1003,14 @@ struct VisibleSurfaceBackdrop {
     float3 m_unshifted_background;
 };
 
-// Current categorical/solid response: the CH diffuse/specular evaluation, the
-// BRDF pair, eligible authored emission and the (already converted) thermal
-// term. Material parameters stay per-label palette constants.
-float4 categoricalSurfaceResponse(uint material,uint resolved,float2 fine_position,
-    CH coefficients,VisibleSurfaceSample sample,bool premultiplied) {
-    GridVisual visual = g_terrain_visuals[min(material, 65535u)];
+// CH diffuse/specular, the BRDF pair, eligible authored emission and thermal.
+// The caller owns the sampling policy; particles retain neutral occlusion and
+// use their authored scalar roughness.
+float4 categoricalSurfaceResponse(GridVisual visual,uint material,uint resolved,float3 view,
+    CH coefficients,VisibleSurfaceSample sample,bool premultiplied,float roughness,float occlusion,float3 irradiance) {
     float metallic = visual.m_metallic;
-    float roughness = visual.m_roughness;
     float eta = visual.m_ior;
 
-    float3 view = surfaceToCamera(fine_position);
     float n_dot_v = visibleNoV(sample.m_normal, view);
     float2 environment = brdfLutPair(g_brdf_lut, g_brdf_sampler, n_dot_v, roughness);
     // `resolved` is the canonical material|temperature word the caller resolved
@@ -995,9 +1021,9 @@ float4 categoricalSurfaceResponse(uint material,uint resolved,float2 fine_positi
     // glow, while opaque surfaces and the approved emissive-liquid class do.
     bool occupied = categoricalCellOccupied(resolved, visual);
     float3 authored = occupied ? unpackSourceEmission(g_source_materials[material]) : float3(0.0);
-    float3 hdr = visibleMaterialResponse(
+    float3 hdr = visibleMaterialResponseWithDiffuse(
         sample.m_base.rgb, metallic, roughness, eta, sample.m_normal, view, coefficients, environment, authored,
-        sample.m_thermal);
+        sample.m_thermal, irradiance, occlusion);
 
     bool optical_blend = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
     float opacity = sample.m_alpha_reconstructed
@@ -1010,9 +1036,8 @@ float4 categoricalSurfaceResponse(uint material,uint resolved,float2 fine_positi
 // emission and the existing true-position refraction/absorption against the
 // retained background copy, then one premultiplication. It has neither CH nor
 // canonical-particle thermal input.
-float4 liquidSurfaceResponse(uint material,float2 fine_position,VisibleSurfaceSample sample,
+float4 liquidSurfaceResponse(GridVisual visual,float2 fine_position,VisibleSurfaceSample sample,
     VisibleSurfaceBackdrop backdrop,SamplerState.Handle sampler,bool premultiplied) {
-    GridVisual visual = g_terrain_visuals[min(material, 65535u)];
     float2 world = fine_position * g_grid_frame.m_cell_size_m;
     float3 normal = sample.m_normal;
     float3 color = sample.m_base.rgb;
@@ -1068,10 +1093,13 @@ float4 liquidSurfaceResponse(uint material,float2 fine_position,VisibleSurfaceSa
 // The one response entry every path uses. `liquid` is the explicit material
 // response policy (the current liquid particle response versus the current
 // categorical/solid one); it is never re-derived from a draw class.
-float4 visibleSurfaceResponse(bool liquid,bool premultiplied,uint material,uint resolved,float2 fine_position,
-    VisibleSurfaceSample sample,CH coefficients,VisibleSurfaceBackdrop backdrop,SamplerState.Handle sampler) {
-    if (liquid) return liquidSurfaceResponse(material,fine_position,sample,backdrop,sampler,premultiplied);
-    return categoricalSurfaceResponse(material,resolved,fine_position,coefficients,sample,premultiplied);
+float4 visibleSurfaceResponse(bool liquid,bool premultiplied,GridVisual visual,uint material,uint resolved,
+    float2 fine_position,VisibleSurfaceSample sample,CH coefficients,VisibleSurfaceBackdrop backdrop,
+    SamplerState.Handle sampler) {
+    if (liquid) return liquidSurfaceResponse(visual,fine_position,sample,backdrop,sampler,premultiplied);
+    return categoricalSurfaceResponse(
+        visual,material,resolved,surfaceToCamera(fine_position),coefficients,sample,premultiplied,
+        visual.m_roughness,1.0,diffuseIrradiance(coefficients,sample.m_normal));
 }
 
 // The texture-coordinate context of one particle sample, split from the physical
@@ -1114,6 +1142,14 @@ VisibleUvContext worldUvContext(float2 fine_position, float2 gradient_x, float2 
     return context;
 }
 
+// Convert the continuous plane derivative to the target lattice before the
+// existing finite-world clamp. Unity retains the original operation order.
+float2 terrainWorldGradient(float2 fine_gradient, float cell_size_m, float material_scale) {
+    float2 metres = fine_gradient * cell_size_m;
+    if (material_scale != 1.0) metres *= material_scale;
+    return clamp(metres, -2048.0, 2048.0);
+}
+
 // Particle-centred seeded context of one surface splat: the stable-identity
 // offset plus the interpolated world-plane offset, and the unwrapped world
 // gradients of that same offset over the texture period. The seed translates the
@@ -1127,18 +1163,13 @@ VisibleUvContext particleUvContext(uint seed, float2 local_metres, float2 local_
     return context;
 }
 
-// The categorical/solid sampling stage in a supplied texture context: the
-// element's own tinted albedo, decoded normal and canonical-temperature thermal.
-// The context carries the particle-attached seeded frame for a splat and the
-// world-space frame for terrain, so both use the same texture helpers.
-VisibleSurfaceSample categoricalSurfaceSampleAt(uint material, uint resolved, VisibleUvContext context,
+// The element's own tinted albedo, decoded normal and canonical-temperature
+// thermal. A terrain caller can translate the original patches; the gradients
+// still belong to the continuous, unshifted plane.
+VisibleSurfaceSample sampleCategoricalSurface(GridVisual visual, uint resolved, VisibleUvContext context,
+    TexturePatches patches, bool repeat_texture,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
-    GridVisual visual = g_terrain_visuals[min(material, 65535u)];
     float4 tint = diagnosticTint(visual.m_color_rgba, 1.0);
-    bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
-    TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
-
-    // Visible base color is sampled before metallic reduction selects kD.
     VisibleSurfaceSample sample;
     sample.m_base = visibleBaseColor(
         visual, patches, repeat_texture, context.m_gradient_x, context.m_gradient_y, textures, sampler);
@@ -1150,6 +1181,13 @@ VisibleSurfaceSample categoricalSurfaceSampleAt(uint material, uint resolved, Vi
     sample.m_alpha = 1.0;
     sample.m_alpha_reconstructed = false;
     return sample;
+}
+
+VisibleSurfaceSample categoricalSurfaceSampleAt(GridVisual visual, uint resolved, VisibleUvContext context,
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+    bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
+    TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
+    return sampleCategoricalSurface(visual, resolved, context, patches, repeat_texture, textures, sampler);
 }
 
 // The element's own albedo (variance-normalized) and sampled alpha in a supplied
@@ -1164,26 +1202,96 @@ float4 visibleElementAlbedo(GridVisual visual, VisibleUvContext context,
     return albedoVarianceNormalized(visual, albedo, patches.weights, repeat_texture);
 }
 
-// World-space context of a native-cell sample: the terrain paths keep their
-// original coordinates.
-VisibleSurfaceSample categoricalSurfaceSample(uint material, uint resolved, float2 fine_position,
-    float2 gradient_x, float2 gradient_y,
+// ------------------------------------------------------------------
+// resolved terrain ARH and one-step relief
+// ------------------------------------------------------------------
+
+float3 sampleTerrainArh(uint index, TexturePatches patches, bool repeat_texture, VisibleUvContext context,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
-    GridVisual visual = g_terrain_visuals[min(material, 65535u)];
-    return categoricalSurfaceSampleAt(
-        material, resolved,
-        worldUvContext(fine_position, gradient_x, gradient_y, visual.m_texture_period_m), textures, sampler);
+    float3 a0 = nonuniform(textures[index]).SampleGrad(
+        sampler, patches.uv0, context.m_gradient_x, context.m_gradient_y).rgb;
+    if (repeat_texture) return a0;
+
+    float3 a1 = nonuniform(textures[index]).SampleGrad(
+        sampler, patches.uv1, context.m_gradient_x, context.m_gradient_y).rgb;
+    float3 a2 = nonuniform(textures[index]).SampleGrad(
+        sampler, patches.uv2, context.m_gradient_x, context.m_gradient_y).rgb;
+    // Affine barycentric weighting with w0 = 1 - w1 - w2 retains a constant
+    // coarsest mip and the exact reference plane without a roundoff seam.
+    return saturate(a0 + patches.weights.y * (a1 - a0) + patches.weights.z * (a2 - a0));
 }
 
-float4 categoricalMaterialSurface(uint material, uint resolved, float2 fine_position,
+float terrainMaterialRoughness(GridVisual visual, float green) {
+    if (visual.m_surface_texture_index == 0xffffffffu || visual.m_roughness_reference <= 0.0)
+        return visual.m_roughness;
+
+    return saturate(visual.m_roughness * (green / visual.m_roughness_reference));
+}
+
+float2 terrainReliefOffsetUV(GridVisual visual, float height, float cell_size_m, float3 view, bool orthographic) {
+    if (visual.m_surface_texture_index == 0xffffffffu ||
+        (visual.m_surface_flags & (kSurfaceOpticalBlend | kSurfaceParticleLiquid)) != 0u)
+        return float2(0.0);
+
+    float period = visual.m_texture_period_m;
+    float cap = min(cell_size_m / 12.0, period / 64.0);
+    float amplitude = min(visual.m_height_scale_m, 2.0 * cap);
+    float depth = (height - 0.5) * amplitude;
+    if (depth == 0.0)
+        return float2(0.0);
+
+    float2 slope;
+    if (orthographic) {
+        // Fixed in world UV axes, including the view centre and tilted ortho views.
+        slope = float2(0.6, 0.8);
+    } else {
+        if (!all(isfinite(view))) return float2(0.0);
+        slope = view.xy / max(abs(view.z), 0.25);
+    }
+
+    float2 offset_m = depth * slope;
+    float squared = dot(offset_m, offset_m);
+    if (squared > cap * cap) offset_m *= cap * rsqrt(squared);
+    return offset_m / period;
+}
+
+// ------------------------------------------------------------------
+// terrain shading response
+// ------------------------------------------------------------------
+float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolved, float2 fine_position,
     float2 gradient_x, float2 gradient_y, CH coefficients,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler,
     bool premultiplied) {
-    VisibleSurfaceSample sample = categoricalSurfaceSample(
-        material, resolved, fine_position, gradient_x, gradient_y, textures, sampler);
-    VisibleSurfaceBackdrop backdrop = {float2(0.0), float2(0.0), false, float3(0.0)};
-    return visibleSurfaceResponse(
-        false, premultiplied, material, resolved, fine_position, sample, coefficients, backdrop, sampler);
+    float3 view = surfaceToCamera(fine_position);
+    float cell_size_m = g_grid_frame.m_cell_size_m;
+    VisibleUvContext context = worldUvContext(fine_position, gradient_x, gradient_y, visual.m_texture_period_m);
+    bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
+    TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
+
+    float occlusion = 1.0;
+    float roughness = visual.m_roughness;
+    if (visual.m_surface_texture_index != 0xffffffffu) {
+        uint index = visual.m_surface_texture_index;
+        const float3 arh = sampleTerrainArh(index, patches, repeat_texture, context, textures, sampler);
+        float2 offset = terrainReliefOffsetUV(
+            visual, arh.b, cell_size_m, view, g_grid_frame.m_camera_ortho != 0u);
+        // Only albedo and normal follow relief. AO and roughness reuse the
+        // unshifted height sample rather than paying for a second ARH lookup.
+        if (any(offset != 0.0)) {
+            patches.uv0 += offset;
+            patches.uv1 += offset;
+            patches.uv2 += offset;
+        }
+
+        occlusion = arh.r;
+        roughness = terrainMaterialRoughness(visual, arh.g);
+    }
+
+    VisibleSurfaceSample sample = sampleCategoricalSurface(
+        visual, resolved, context, patches, repeat_texture, textures, sampler);
+    return categoricalSurfaceResponse(
+        visual, material, resolved, view, coefficients, sample, premultiplied, roughness, occlusion,
+        terrainDiffuseIrradiance(coefficients, sample.m_normal));
 }
 
 // Optical opacity and geometric coverage are separate. Native zero-offset RGB
@@ -1196,9 +1304,8 @@ float4 categoricalMaterialSurface(uint material, uint resolved, float2 fine_posi
 // the unwrapped gradients; the stochastic path feeds texturePatches the
 // unwrapped coordinate, never a prior frac. All albedo and normal patches share
 // these gradients and translations.
-VisibleSurfaceSample liquidSurfaceSampleAt(uint material, VisibleUvContext context,
+VisibleSurfaceSample liquidSurfaceSampleAt(GridVisual visual, VisibleUvContext context,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
-    GridVisual visual = g_terrain_visuals[min(material, 65535u)];
     float4 tint = diagnosticTint(visual.m_color_rgba, 1.0);
     bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
     TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
@@ -1254,8 +1361,7 @@ VisibleSurfaceSample liquidSurfaceSample(uint material, float2 fine_position, fl
     SamplerState.Handle sampler) {
     GridVisual visual = g_terrain_visuals[min(material, 65535u)];
     return liquidSurfaceSampleAt(
-        material, worldUvContext(fine_position, gradient_x, gradient_y, visual.m_texture_period_m), textures,
-        sampler);
+        visual, worldUvContext(fine_position, gradient_x, gradient_y, visual.m_texture_period_m), textures, sampler);
 }
 
 float4 materialSurface(uint material, float2 fine_position, float2 gradient_x,
@@ -1268,21 +1374,22 @@ float4 materialSurface(uint material, float2 fine_position, float2 gradient_x,
     // the coefficient set so both policies have one call shape.
     CH no_coefficients={};
     return visibleSurfaceResponse(
-        true, premultiplied, material, 0u, fine_position, sample, no_coefficients, backdrop, sampler);
+        true, premultiplied, g_terrain_visuals[min(material, 65535u)], material, 0u, fine_position, sample,
+        no_coefficients, backdrop, sampler);
 }
 
 float4 shadeGridReactive(
     GridVertexOutput input,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
-    SamplerState.Handle g_sampler, bool point_sample, out float reactive_coverage) {
+    SamplerState.Handle g_sampler, bool point_sample, uint raster_sample, out float reactive_coverage) {
     reactive_coverage = 0;
+    // Only the probe address is stochastic: this integer raster pixel and the
+    // fragment's actual raster sample form the pilot key's spatial inputs, while
+    // the receiver position and every other shading input stay deterministic.
+    const int2 raster_pixel = int2(floor(input.position.xy));
+    const uint sampling = g_grid_frame.m_reserved_sampling0;
     float2 world_pixel_x = ddx(input.fine_position);
     float2 world_pixel_y = ddy(input.fine_position);
-    // Beyond a world-sized footprint all admitted textures already select
-    // their coarsest LOD. Bound gradients before period division to keep the
-    // smallest supported positive period finite under extreme minification.
-    float2 gradient_x = clamp(world_pixel_x * g_grid_frame.m_cell_size_m, -2048.0, 2048.0);
-    float2 gradient_y = clamp(world_pixel_y * g_grid_frame.m_cell_size_m, -2048.0, 2048.0);
     uint diagnostic_mode = g_grid_frame.m_surface_mode >> 2u;
     if (diagnostic_mode != 0u) reactive_coverage = 1;
 
@@ -1307,8 +1414,8 @@ float4 shadeGridReactive(
         // opaque and the optical terrain pass below, which share this branch.
         // The bit is clear when no committed ownership grid is bound (a fixture
         // publication with no particle attempt), which keeps that surface.
-        if ((g_grid_frame.m_has_resolved_cells & kGridFrameHasParticleOwnership) != 0u &&
-            particleOwnsCell(resolved_index, g_best_row)) {
+        if ((g_grid_frame.m_has_resolved_cells & (kGridFrameHasParticleOwnership | kGridFrameHasCellRoles)) != 0u &&
+            cellIsParticleOwned(resolved_index)) {
             discard;
         }
 
@@ -1320,9 +1427,14 @@ float4 shadeGridReactive(
         }
 
         if (active_optical) reactive_coverage = 1;
+        float2 terrain_x = terrainWorldGradient(
+            world_pixel_x, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_x);
+        float2 terrain_y = terrainWorldGradient(
+            world_pixel_y, g_grid_frame.m_cell_size_m, g_grid_frame.m_material_gradient_scale_y);
         return categoricalMaterialSurface(
-            resolved_material, resolved, input.fine_position, gradient_x, gradient_y,
-            sampleFineCH(input.fine_position), g_textures, g_sampler, point_sample);
+            active, resolved_material, resolved, input.fine_position, terrain_x, terrain_y,
+            sampleFineCH(input.fine_position, sampling, raster_pixel, raster_sample), g_textures, g_sampler,
+            point_sample);
     }
 
     // ------------------------------------------------------------------
@@ -1338,6 +1450,8 @@ float4 shadeGridReactive(
     // substitute for a supported rendered world. Task 19 owns the final
     // acceptance decision on whether this fallback can be removed; retained
     // lighting inspection no longer uses it.
+    float2 gradient_x = clamp(world_pixel_x * g_grid_frame.m_cell_size_m, -2048.0, 2048.0);
+    float2 gradient_y = clamp(world_pixel_y * g_grid_frame.m_cell_size_m, -2048.0, 2048.0);
     float2 contour_position = input.fine_position;
     if ((g_grid_frame.m_surface_mode & 3u) == 3u) {
         contour_position += boundaryDisplacement(input.fine_position, world_pixel_x, world_pixel_y, g_sampler);
@@ -1454,9 +1568,9 @@ float4 shadeGridReactive(
 
 float4 shadeGrid(GridVertexOutput input,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
-    SamplerState.Handle g_sampler, bool point_sample) {
+    SamplerState.Handle g_sampler, bool point_sample, uint raster_sample) {
     float unused_reactive;
-    return shadeGridReactive(input,g_textures,g_sampler,point_sample,unused_reactive);
+    return shadeGridReactive(input,g_textures,g_sampler,point_sample,raster_sample,unused_reactive);
 }
 
 struct GridReactiveOutput {
@@ -1468,7 +1582,7 @@ struct GridReactiveOutput {
 float4 fragmentGridMain(GridVertexOutput input,
     uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     uniform SamplerState.Handle g_sampler) : SV_Target {
-    return shadeGrid(input, g_textures, g_sampler, false);
+    return shadeGrid(input, g_textures, g_sampler, false, 0u);
 }
 
 // This separate entry is selected by owned spatial policy, never sample count
@@ -1486,7 +1600,7 @@ float4 fragmentGridSpatial(GridVertexOutput input, uint sample_index : SV_Sample
     input.fine_position = fine;
     input.local_cell = local;
     input.position.xy = floor(input.position.xy) + positions[sample_index];
-    return shadeGrid(input, g_textures, g_sampler, true);
+    return shadeGrid(input, g_textures, g_sampler, true, sample_index);
 }
 
 [shader("fragment")]
@@ -1502,50 +1616,13 @@ GridReactiveOutput fragmentGridReactive(GridVertexOutput input, uint sample_inde
     input.local_cell = local;
     input.position.xy = floor(input.position.xy) + positions[sample_index];
     GridReactiveOutput output;
-    output.color=shadeGridReactive(input,g_textures,g_sampler,true,output.reactive);
+    output.color=shadeGridReactive(input,g_textures,g_sampler,true,sample_index,output.reactive);
     return output;
 }
 
 // ------------------------------------------------------------------
-// stored per-particle orientation
+// particle quad expansion
 // ------------------------------------------------------------------
-// Task 11 increment 2 moved the whole cue solve out of the draw. The per-cell
-// winner-motion field and the committed per-cell Q16 fill field used to be walked
-// once per vertex to build an independent flow direction and surface tangent;
-// that is now one target per accepted publication, computed in the prepare rank
-// invocation and stored as the per-particle history. The vertex stage below
-// decodes that record instead: the packed world-plane axis plus the bias and
-// stretch amplitudes. No fill or winner read remains here, and a stored axis is
-// never recomputed from the fields this draw once sampled.
-
-// Unit drawing direction of the stored world-plane axis, projected into the
-// quad's (screen-axis) frame, or (0,0) when that projection is degenerate (the
-// surface is edge-on, so it has no in-plane axis to align to). Both cue
-// strengths fade with the projected length over the same 1e-5..1e-4 band and fall
-// back to the round response inside it.
-float2 particleOrientation(float3 right,float3 up,uint instance,
-    out float bias_fraction,out float stretch_fraction) {
-    bias_fraction=0.0;
-    stretch_fraction=0.0;
-    OrientationRow row=g_particle_orientation[instance];
-    uint angle=uint(row.angle_bias_stretch&0xffffu);
-    uint bias=uint((row.angle_bias_stretch>>16u)&0xffu);
-    uint stretch=uint((row.angle_bias_stretch>>24u)&0xffu);
-    if (bias==0u && stretch==0u) return float2(0.0,0.0);
-
-    // Decode the canonical unoriented angle: one trig pair per drawn vertex. The
-    // decoded pair is for drawing only and is never stored back.
-    float radians=float(angle)*kParticleOrientationPi/float(kParticleOrientationAngleCount);
-    float2 world_axis=float2(cos(radians),sin(radians));
-    float2 screen_axis=float2(dot(float3(world_axis,0.0),right),dot(float3(world_axis,0.0),up));
-    float projected=length(screen_axis);
-    float fade=smoothstep(1.0e-5,1.0e-4,projected);
-    if (!(projected>1.0e-5)) return float2(0.0,0.0);
-
-    bias_fraction=float(bias)/255.0*fade;
-    stretch_fraction=float(stretch)/255.0*fade;
-    return screen_axis/projected;
-}
 
 // One decoded conic record. Two aligned uint loads cover the six logical bytes:
 // even row 2j starts at word 3j (a = low, b = high) and spans word 3j+1 for c;
@@ -1571,47 +1648,19 @@ struct ParticleVertexOutput {
     // fine_position and uv, never reuse the pixel-centre value.
     nointerpolation uint uv_seed:TEXCOORD9;
     float2 local_m:TEXCOORD10;
-    // Quad corner in units of the row's physical radius r: 64/62 for the gas
-    // mask, and the shared support 2.0 for both restored classes (the
-    // fragment's phase SDF and falloff produce the actual silhouette). A row
-    // with published motion carries the flow cue's k here, so the quad encloses
-    // the stretched shape.
-    nointerpolation float shape_scale:TEXCOORD3;
     // Canonical packCell word rebuilt from the row: material | temperature << 16.
     nointerpolation uint canonical:TEXCOORD4;
-    // Shared stored orientation axis in the quad's (screen-axis) frame and the
-    // stretch amplitude's elongation k >= 1. Both are uniform per instance; k == 1
-    // is the un-stretched shape and the fragment evaluates today's local
-    // coordinates unchanged.
-    nointerpolation float2 flow:TEXCOORD5;
-    nointerpolation float flow_stretch:TEXCOORD6;
-    // The same shared axis carried to the fragment's tangent contour, with the
-    // stored bias strength (B/255, faded toward the round contour when the
-    // projected axis is degenerate). Both are uniform per instance.
-    nointerpolation float2 surface_tangent:TEXCOORD7;
-    nointerpolation float surface_strength:TEXCOORD8;
-    // Density-lane conic metric, uniform per instance: xyz is the corrected
-    // record scaled by 1/R^2 (so the fragment multiplies the world-plane offset
-    // directly) and w is sqrt(det) of the unscaled record, the kernel's volume
-    // normalisation. Only the splat entry reads it; the direct entries leave the
-    // neutral identity.
+
+    // World-plane conic scaled by 1/R², with the unscaled determinant root
+    // in w for weight normalization. The solid SDF uses its square root.
     nointerpolation float4 conic:TEXCOORD11;
+    nointerpolation float3 shape:TEXCOORD12;
+    nointerpolation uint solid:TEXCOORD13;
 };
 
-// Shared particle quad expansion. `surface` selects the surface reconstruction
-// entry: every non-gas row whose own palette phase is in the admitted phase mask
-// is accepted, one density pixel of admission padding is added to the quad, and
-// the class-based depth description is not consulted. The admitted phase mask
-// and padding are explicit arguments so each program declares only the constant
-// buffers its own entry reads. The direct entries pass false and keep their
-// byte-identical geometry, class rejection and admitted-phase exclusion: a
-// routed row is never drawn both directly and reconstructed.
-//
-// `minimum_extent` is a world-space floor on the quad's own half extent. The
-// presence marker passes its kParticleMarkerQuadRadius bounds here, because at far
-// zoom the reconstruction support is narrower than the pixel the marker must still
-// cover; every other entry passes zero and keeps its exact previous geometry.
-ParticleVertexOutput particleVertexCommon(uint vertex,uint instance,bool surface,uint phase_mask,float pad,
+// Surface entries share one padded conic quad. The marker can widen it at far
+// zoom, while the direct gas entry always uses its original mask quad.
+ParticleVertexOutput particleVertexCommon(uint vertex,uint instance,bool surface,float pad,
     float minimum_extent) {
     static const float2 corners[6]={float2(-1,-1),float2(1,-1),float2(1,1),
         float2(-1,-1),float2(1,1),float2(-1,1)};
@@ -1624,103 +1673,42 @@ ParticleVertexOutput particleVertexCommon(uint vertex,uint instance,bool surface
     uint material=particle.m_material_flags_temperature&kParticleMaterialMask;
     uint class_bits=(particle.m_material_flags_temperature>>12u)&0xfu;
     bool is_gas=(class_bits&kParticleClassGas)!=0u;
-    bool is_optical=(class_bits&kParticleClassOptical)!=0u;
-    uint draw_class=g_grid_pass.particle_class;
 
-    // One branch, no new buffer and no second compaction: a draw rejects the
-    // classes it does not own before rasterisation. The gas draw therefore
-    // rejects every moving row explicitly, which is what the retired fragment
-    // discard used to do. The admitted phases are rejected by the direct classes
-    // (held frames included) so nothing is drawn twice: admission is the row's
-    // own palette phase against the phase mask, so every admitted liquid
-    // material routes together and an unauthored/unlisted material stays direct.
-    // A gas row keeps the gas path, which is a different representation.
-    uint phase=particleMaterialPhase(material);
-    bool routed_elsewhere=(phase&phase_mask)!=0u&&!is_gas;
-    bool owned=surface ? routed_elsewhere
-        : (draw_class==kParticleDrawGas ? is_gas
-            : draw_class==kParticleDrawOpaque ? (!is_gas&&!is_optical)
-            : (draw_class==kParticleDrawOptical&&!is_gas&&is_optical))&&!routed_elsewhere;
-    if (!owned) {
+    if (is_gas==surface||(!surface&&g_grid_pass.particle_class!=kParticleDrawGas)) {
         output.position=float4(2.0,2.0,2.0,1.0);
         return output;
     }
 
-    // Billboard basis: the world directions of the screen axes. The stored
-    // world-plane axis is projected into this basis below.
+    // The quad follows the camera axes; its conic remains world-locked.
     float3 right=normalize(mul(float4(1,0,0,0),g_grid_frame.m_inverse_view_projection).xyz);
     float3 up=normalize(mul(float4(0,1,0,0),g_grid_frame.m_inverse_view_projection).xyz);
 
-    // Task 11 increment 2: both cues are decoded from the stored per-particle
-    // history instead of being recomputed from the committed fill and winner
-    // grids. One shared world-plane axis carries flow and tangent; the stored
-    // amplitudes stay independent (b = 0.3999 B along the surface, stretch =
-    // 1 + 0.5 S along the flow). A repeated or held publication rewrites nothing,
-    // so a paused frame decodes the same bytes. There is no dt.
-    //
-    // The density lane replaces that projected silhouette decode with the
-    // per-row conic record: its shape is a camera-independent world-plane
-    // metric, so a camera change rescales the raster footprint without
-    // re-deriving the shape and without a second source of truth for the cue.
-    //
-    // Gas keeps its mask texture and its exact previous geometry: it decodes no
-    // attribute and stays round.
-    float2 axis=float2(1.0,0.0);
-    float stretch=1.0;
-    float surface_strength=0.0;
-    if (!surface&&draw_class!=kParticleDrawGas) {
-        float bias_fraction=0.0;
-        float stretch_fraction=0.0;
-        const float2 stored_axis=particleOrientation(right,up,instance,bias_fraction,stretch_fraction);
-        if (dot(stored_axis,stored_axis)>0.5) axis=stored_axis;
-        stretch=1.0+(kParticleStretchCap-1.0)*stretch_fraction;
-        surface_strength=bias_fraction;
-    }
-
-    // The surface reconstruction's own metric: the same record the draw binds,
-    // decoded once per instance into the corrected coefficients scaled by
-    // 1/R_{surface}^2 and the kernel normalisation sqrt(det). `conic_support` is
-    // its major semiaxis in units of R_{surface} (<= 1.5 by the decoded
-    // eigenvalue floor) and therefore sizes the quad exactly like the silhouette
-    // stretch does for the direct classes.
     float4 conic=float4(1.0,0.0,1.0,1.0);
     float conic_support=1.0;
     if (surface) {
+        GridVisual visual=g_terrain_visuals[min(material,65535u)];
+        if (visual.m_material_id!=material) {
+            output.position=float4(2.0,2.0,2.0,1.0);
+            return output;
+        }
+
         ParticleConicMetric metric=particleConic(instance);
         float support_radius=particle.m_radius_m*kParticleSurfaceRadiusScale;
         float inverse_area=1.0/(support_radius*support_radius);
         conic=float4(metric.m_a*inverse_area,metric.m_b*inverse_area,metric.m_c*inverse_area,
             metric.m_sqrt_determinant);
         conic_support=metric.m_support;
+        output.solid=particleMaterialLiquid(visual) ? 0u : 1u;
+        if (output.solid!=0u) output.shape=particleConicShape(conic.xyz);
     }
 
-    // The flow metric and the tangent contour now share that one axis; the
-    // fragment scales the contour bias by the stored tangent strength.
-    float2 flow=axis;
-    float2 surface_tangent=axis;
-
-    // Gas keeps the shared mask texture and its two-texel transparent border; the
-    // direct solid keeps its rounded square inscribed in R = 2.0 r. Those are the
-    // direct silhouettes until the solid migration, so their quads keep the
-    // direct support scale; the surface reconstruction's quad follows its own
-    // smaller shared conic radius instead, multiplied by the decoded major
-    // semiaxis so a stretched row still fits.
-    //
-    // The direct quad is the un-stretched support scaled by the same k, so it
-    // encloses the stretched shape: that shape's support in any direction is at
-    // most k R = 3.000 r, inside the 3.0625 r cull margin, and the fragment
-    // applies the same bound to the minor axis, which stays at R. With stretch ==
-    // 1 every factor here is exactly the previous expression. The surface entry
-    // adds one density pixel of admission padding so a pixel whose footprint
-    // intersects the support is tested even when its centre lies outside; the
-    // kernel weight itself still vanishes at rho >= 1. Its quad follows the
-    // decoded conic's own major semiaxis, which stays correct when the projected
-    // silhouette decode is degenerate: the conic metric is world XY and needs no
-    // projection.
-    float extent=surface
-        ? particle.m_radius_m*(kParticleSurfaceRadiusScale*conic_support)+pad
-        : (draw_class==kParticleDrawGas ? particle.m_radius_m*(64.0/62.0)
-            : particle.m_radius_m*(kParticleSupportScale*stretch));
+    // Pad the field for quadrature intersections, and the gas quad for the mask
+    // texture's transparent border. A solid's rounded-square diagonal reaches
+    // kParticleRoundedSquareSupport * R, so its quad needs that much more room
+    // than the liquid disk; otherwise the square's corners clip at the quad edge.
+    float support_extent=particle.m_radius_m*(kParticleSurfaceRadiusScale*conic_support);
+    if (surface&&output.solid!=0u) support_extent*=kParticleRoundedSquareSupport;
+    float extent=surface ? support_extent+pad : particle.m_radius_m*(64.0/62.0);
     extent=max(extent,minimum_extent);
     float3 world=float3(particle.m_position,0)+(right*corners[vertex].x+up*corners[vertex].y)*extent;
     output.position=mul(float4(world,1),g_grid_frame.m_view_projection);
@@ -1729,19 +1717,14 @@ ParticleVertexOutput particleVertexCommon(uint vertex,uint instance,bool surface
     output.material=material;
     output.uv_seed=particle.m_uv_seed;
     output.local_m=world.xy-particle.m_position;
-    output.shape_scale=extent/particle.m_radius_m;
     output.canonical=material|(particle.m_material_flags_temperature&0xffff0000u);
-    output.flow=flow;
-    output.flow_stretch=stretch;
-    output.surface_tangent=surface_tangent;
-    output.surface_strength=surface_strength;
     output.conic=conic;
     return output;
 }
 
 StructuredBuffer<uint> g_particle_ids;
 
-// The three direct class draws (standard, reactive and spatial) all read the
+// The gas entries (standard, reactive and spatial) all read the
 // clip position, the native-cell offset, the material word, the seeded texture
 // context and the quad-local offset, and nothing else. Their shared vertex entry
 // therefore declares only those: every output of the stage interface is consumed
@@ -1757,7 +1740,7 @@ struct ParticleDirectVertexOutput {
 };
 
 ParticleDirectVertexOutput particleVertex(uint vertex,uint instance) {
-    ParticleVertexOutput expanded=particleVertexCommon(vertex,instance,false,g_grid_pass.surface_phase_mask,0.0,0.0);
+    ParticleVertexOutput expanded=particleVertexCommon(vertex,instance,false,0.0,0.0);
     ParticleDirectVertexOutput output;
     output.position=expanded.position;
     output.fine_position=expanded.fine_position;
@@ -1771,44 +1754,6 @@ ParticleDirectVertexOutput particleVertex(uint vertex,uint instance) {
 [shader("vertex")]
 ParticleDirectVertexOutput vertexParticleIndirectMain(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     return particleVertex(vertex,g_particle_ids[instance]);
-}
-
-// The solid and liquid fragments read the surface attributes but none of the
-// identity words the other entries carry. Their pipeline therefore declares the
-// ten attributes it consumes and nothing else: a wider output would only add
-// slots the fragment discards, and a narrower one would leave it reading a
-// location the vertex never writes.
-struct ParticleSolidLiquidVertexOutput {
-    float4 position:SV_Position;
-    float2 fine_position:TEXCOORD0;
-    float2 uv:TEXCOORD1;
-    nointerpolation uint uv_seed:TEXCOORD2;
-    float2 local_m:TEXCOORD3;
-    nointerpolation float shape_scale:TEXCOORD4;
-    nointerpolation uint canonical:TEXCOORD5;
-    nointerpolation float2 flow:TEXCOORD6;
-    nointerpolation float flow_stretch:TEXCOORD7;
-    nointerpolation float2 surface_tangent:TEXCOORD8;
-    nointerpolation float surface_strength:TEXCOORD9;
-};
-
-[shader("vertex")]
-ParticleSolidLiquidVertexOutput vertexParticleSolidLiquid(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
-    ParticleVertexOutput expanded=particleVertexCommon(vertex,g_particle_ids[instance],false,
-        g_grid_pass.surface_phase_mask,0.0,0.0);
-    ParticleSolidLiquidVertexOutput output;
-    output.position=expanded.position;
-    output.fine_position=expanded.fine_position;
-    output.uv=expanded.uv;
-    output.uv_seed=expanded.uv_seed;
-    output.local_m=expanded.local_m;
-    output.shape_scale=expanded.shape_scale;
-    output.canonical=expanded.canonical;
-    output.flow=expanded.flow;
-    output.flow_stretch=expanded.flow_stretch;
-    output.surface_tangent=expanded.surface_tangent;
-    output.surface_strength=expanded.surface_strength;
-    return output;
 }
 
 // ------------------------------------------------------------------
@@ -1906,7 +1851,7 @@ float4 shadeParticleReactive(ParticleDirectVertexOutput input,
     // to index, so the contribution is explicitly zero.
     float3 lighting = float3(0.0);
     if (g_grid_frame.m_has_resolved_cells != 0u) {
-        lighting = angularMean(input.fine_position);
+        lighting = angularMean(g_fine_ch_dc, input.fine_position);
     }
 
     // The element's own albedo and alpha, sampled in the particle-attached seeded
@@ -1976,111 +1921,8 @@ GridReactiveOutput fragmentParticleReactive(ParticleDirectVertexOutput input,uin
 }
 
 // ------------------------------------------------------------------
-// per-instance solid and liquid descriptions
+// particle surface terrain exclusion
 // ------------------------------------------------------------------
-// The restored instanced classes shade from the instance's own packed material
-// field. The phase flags on that same material choose the description family:
-// solid -> the material's PBR surface, liquid -> its optical surface. That
-// choice is independent of the draw class, which selects only depth/blend state
-// and whether authored opacity participates in the edge composite: an opaque
-// liquid (liquid phase without kSurfaceOpticalBlend) is drawn by the opaque
-// class and still shades through the liquid description, and an optical solid
-// is drawn by the optical class and still shades through the solid one.
-
-// Signed distance to the solid rounded-square boundary, in units of the row's
-// physical radius: distance to the inset rectangle (half-extent a-c) plus the
-// corner arc c. It is a distance measurement, never a mask texture fetch; the
-// fragment turns it into a one-pixel coverage ramp. The liquid silhouette is the
-// radial falloff below, so it needs no SDF.
-float particleSolidDistance(float2 local) {
-    float2 offset=abs(local)-float2(kParticleSolidInnerHalfExtentScale,kParticleSolidInnerHalfExtentScale);
-    return length(max(offset,float2(0.0)))+min(max(offset.x,offset.y),0.0)-kParticleSolidCornerScale;
-}
-
-// C1 radial falloff of the presentation support, shared by both phases. With
-// rho = |local| / R it is 1 inside R_in = (2/3) R, falls as smoothstep(1, 2/3,
-// rho) to 0 at R and is 0 beyond. t is written increasing so this is the ordinary
-// smoothstep polynomial, and both joins have zero slope. Both restored classes
-// composite this falloff premultiplied as their edge coverage, and a solid
-// multiplies it by the analytic SDF rim below, so the silhouette is the coverage
-// itself rather than a cut at alpha = 0.5; its resting half-coverage contour is
-// rho = 5/6, and the optional tangent cue below moves that contour per angle
-// inside [2/3, 1] without touching either join. The radial plateau (rho <= 2/3)
-// is exactly 1 as a falloff; final solid coverage multiplies the rim and the
-// terrain complement, so it is exactly 1 only where those leave it untouched.
-float particleFalloff(float2 local) {
-    float rho=length(local)/kParticleSupportScale;
-    float t=saturate((1.0-rho)/(1.0-kParticleFalloffInnerFraction));
-    return t*t*(3.0-2.0*t);
-}
-
-// Anisotropic metric of the optional flow cue: the sample point is compressed
-// along the flow axis by 1/k, so the un-stretched disk/rounded-square distance
-// and the falloff above, evaluated at the result, describe the shape stretched
-// by k along that axis. The stretch is a metric change rather than a rotation of
-// the shape's own frame, so k == 1 is the exact identity for every direction: a
-// solid's rounded square does not spin when a world starts stepping, and no
-// direction has to be chosen for zero motion. Since k >= 1 the stretched shape
-// contains the un-stretched one, and the cross-flow semi-axis stays R.
-float2 particleFlowLocal(float2 local,float2 flow,float stretch) {
-    if (!(stretch>1.0)) return local;
-    return local-(1.0-1.0/stretch)*dot(local,flow)*flow;
-}
-
-// Tangent-aligned contour of the optional Task 11 cue, in the same r units and
-// the same frame as particleFalloff. Only the band between the plateau and the
-// support is warped: the half-coverage contour becomes the angular edge
-// k(theta) = k0*(1 + b*(cos^2(theta) - 1/2)) with theta measured from the surface
-// tangent, so the premultiplied silhouette is longer along the surface and
-// shorter across it.
-// The warp is a Mobius map of the band coordinate with fixed endpoints and a
-// 0.5 crossing at k(theta), and the same C1 smoothstep polynomial is evaluated on
-// it, so both joins keep zero slope. The plateau and the support are returned
-// explicitly, so the function is total on its own domain: alpha is exactly 1 for
-// rho <= 2/3 (including |local| == 0) and exactly 0 at and beyond R, and no
-// support or cull change can result. Both joins are closed by
-// kParticleTangentJoinClosure, because |local| is rounded: a sample constructed
-// exactly at the support radius can arrive a few ulps inside it, and the warp
-// would then return a denormal alpha instead of 0. The contour itself is clamped
-// one hair above the plateau and to the support, so the warp can never divide by
-// a zero band offset (k_min > 2/3, the finite-band requirement) and no orientation
-// can place the contour at or beyond R (k_max <= 1, the support requirement).
-float particleTangentFalloff(float2 local,float2 tangent,float strength) {
-    // Compile-time endpoint guard, so a future constant edit fails the build
-    // instead of producing a NaN alpha at the normal direction. This Slang
-    // version rejects the declaration form of static_assert at module scope
-    // (E20001), so the assertion sits at the statement scope of its consumer; it
-    // is still evaluated at compile time (a failing b = 0.40 fails shader
-    // compilation). The CPU twin carries the same pair in App.Renderer.GridPass.cppm.
-    // The effective bias is b = kParticleTangentContourBias * strength with
-    // 0 <= strength <= 1, so proving the maximum constant bounds every bias used.
-    static_assert(kParticleTangentContourScale*(1.0-0.5*kParticleTangentContourBias)>
-        kParticleFalloffInnerFraction,
-        "the contour's minor radius must stay above the plateau: the warp divides by the band offset");
-    static_assert(kParticleTangentContourScale*(1.0+0.5*kParticleTangentContourBias)<=1.0,
-        "the contour's major radius must stay inside the support radius R");
-
-    float length_local=length(local);
-    float rho=length_local/kParticleSupportScale;
-    if (rho<=kParticleFalloffInnerFraction+kParticleTangentJoinClosure) return 1.0;
-    if (rho>=1.0-kParticleTangentJoinClosure) return 0.0;
-
-    float2 direction=local/length_local;
-    float cosine=dot(direction,tangent);
-    // b_eff = 0 gives k(theta) = k0 exactly: the resting circular contour, which
-    // is the intended behaviour for a field the energy gate does not trust.
-    float effective_bias=kParticleTangentContourBias*strength;
-    float contour=kParticleTangentContourScale*(1.0+effective_bias*(cosine*cosine-0.5));
-    contour=clamp(contour,kParticleTangentContourMinimum,1.0);
-
-    float u=(rho-kParticleFalloffInnerFraction)/(1.0-kParticleFalloffInnerFraction);
-    float u_contour=(contour-kParticleFalloffInnerFraction)/(1.0-kParticleFalloffInnerFraction);
-    float warp=2.0-1.0/u_contour;
-    float w=u*(1.0-warp)/(1.0-warp*u);
-    float t=1.0-w;
-    return t*t*(3.0-2.0*t);
-}
-
 // Pure full-cell occlusion decision. A particle is hidden by its destination
 // native cell only when the cell is owned by opaque terrain: it carries a
 // material, the committed projection recorded no particle winner for it, the
@@ -2093,212 +1935,6 @@ bool terrainOccludesParticle(uint resolved_material, uint terrain_material_id, b
     uint best_row) {
     return resolved_material!=0u && best_row==0xffffffffu &&
         terrain_material_id==resolved_material && !terrain_optical;
-}
-
-// ------------------------------------------------------------------
-// pre-edge phase surface shared by direct and density entries
-// ------------------------------------------------------------------
-// The particle's own material surface before geometric edge coverage: linear HDR
-// premultiplied RGB in .rgb and the authored optical alpha in .a (1 for the
-// opaque class, which ignores authored opacity). This is the one pre-edge
-// evaluation the direct entries and the density splat entry read. It is split at
-// the attribute boundary: `*SurfaceSample` evaluates this particle's own material
-// textures, while `visibleSurfaceResponse` performs the response from those
-// attributes and the physical sample position. The deferred composite will call
-// the same response with reconstructed attributes.
-//
-// A liquid shades through the optical surface (its albedo/normal, IOR, optical
-// thickness and absorption sigmas, refracting the backdrop copy); a solid
-// shades through the PBR surface (albedo, normal, tint, metallic, roughness,
-// authored emission and the temperature classification carried in the canonical
-// word). `blend_class` is the optical draw class: it premultiplies the authored
-// opacity and is never re-derived from the phase.
-//
-// The particle's texture coordinates are the seeded, particle-attached frame of
-// design §2.5–2.7, never the world UV: this is the same `VisibleUvContext` the
-// surface lane accumulates, so a temporary direct solid, a direct liquid and a
-// reconstructed splat of one element sample the same patch at the same point.
-// The physical position (fine_position) still drives CH, the view, refraction,
-// terrain and depth; only the texture coordinate is attached to the particle.
-float4 shadeParticleSurfaceBeforeEdge(bool liquid,bool blend_class,uint material,uint canonical,
-    float2 fine_position,float2 screen,uint seed,float2 local_m,float2 local_gradient_x,
-    float2 local_gradient_y,StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
-    SamplerState.Handle g_sampler) {
-    // Admitted positive finite period; a malformed record keeps a finite context
-    // instead of an infinite coordinate (the palette admission already validates it).
-    float period=g_terrain_visuals[min(material,65535u)].m_texture_period_m;
-    if (!(period>0.0)||!isfinite(period)) period=1.0;
-    VisibleUvContext context=particleUvContext(seed,local_m,local_gradient_x,local_gradient_y,period);
-
-    if (liquid) {
-        VisibleSurfaceSample sample=liquidSurfaceSampleAt(material,context,g_textures,g_sampler);
-        VisibleSurfaceBackdrop backdrop={screen,float2(0.0),false,float3(0.0)};
-        CH no_coefficients={};
-        return visibleSurfaceResponse(
-            true,blend_class,material,0u,fine_position,sample,no_coefficients,backdrop,g_sampler);
-    }
-
-    // A world with no published fine CH shades from an explicit zero field
-    // instead of indexing the one-element fallback.
-    CH coefficients={};
-    if (g_grid_frame.m_has_resolved_cells!=0u) coefficients=sampleFineCH(fine_position);
-    VisibleSurfaceSample sample=categoricalSurfaceSampleAt(material,canonical,context,g_textures,g_sampler);
-    VisibleSurfaceBackdrop backdrop={screen,float2(0.0),false,float3(0.0)};
-    return visibleSurfaceResponse(
-        false,blend_class,material,canonical,fine_position,sample,coefficients,backdrop,g_sampler);
-}
-
-float4 shadeSolidLiquidReactive(ParticleSolidLiquidVertexOutput input,
-    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
-    SamplerState.Handle g_sampler,bool point_sample,out float geometric_support) {
-    geometric_support=0;
-    // The draw class is the depth/blend state only; it never selects the
-    // description family.
-    bool blend_class=g_grid_pass.particle_class==kParticleDrawOptical;
-
-    // Coherent derivatives first (design §4.2): the terrain footprint and the
-    // seeded texture gradients are evaluated before any per-pixel reject, so a
-    // discard below cannot leave them undefined across a fragment quad.
-    float2 local_gradient_x=ddx(input.local_m),local_gradient_y=ddy(input.local_m);
-    ParticleTerrainFootprint footprint=particleTerrainFootprint(input.fine_position,g_sampler);
-
-    // D9: the material is the row's own id in its canonical packCell word. An
-    // absent id discards this instance and is counted on the host; it never
-    // falls back to entry 0 or to the resolved destination cell's material.
-    uint material=input.canonical&kParticleMaterialMask;
-    GridVisual visual=g_terrain_visuals[material];
-    if (visual.m_material_id!=material) discard;
-
-    // The description family is authored on this material's own phase flags, so
-    // a liquid is never shaded through the solid description and a solid never
-    // through the liquid one. An unauthored phase keeps the solid description,
-    // so every committed particle is drawn.
-    bool authored_liquid=(visual.m_surface_flags&kSurfaceParticleLiquid)!=0u;
-    bool authored_solid=(visual.m_surface_flags&kSurfaceParticleSolid)!=0u;
-    bool liquid=authored_liquid&&!authored_solid;
-
-    float2 local=(input.uv*2.0-1.0)*input.shape_scale;
-    // The optional flow cue only reshapes the local coordinates; at k == 1 this
-    // is the unchanged value, so a zero-motion row draws today's disk/rounded
-    // square bit for bit.
-    local=particleFlowLocal(local,input.flow,input.flow_stretch);
-    float falloff=particleFalloff(local);
-    // The optional tangent cue is an additional outer-edge term, not a
-    // replacement for the flow stretch above: Task 4 reshapes the local metric
-    // and this warps only the band radius, so both compose on one silhouette.
-    // It is applied only inside the open band (0 < alpha < 1), which keeps the
-    // radial falloff plateau, the support and a flat field byte-identical to
-    // today; input.surface_strength carries the stored bias strength B/255 (the
-    // same 0..1 gate the energy rule used to supply) and scales the warp toward
-    // the round k0 contour.
-    if (falloff>0.0 && falloff<1.0 && dot(input.surface_tangent,input.surface_tangent)>0.5)
-        falloff=particleTangentFalloff(local,input.surface_tangent,input.surface_strength);
-    // One coverage term now carries both restored classes: the C1 falloff, the
-    // solid's analytic rounded-square rim, and partial terrain coverage. Both
-    // classes composite it premultiplied; they differ only in depth ownership
-    // (the opaque class writes depth) and in whether authored opacity
-    // participates (the optical class) or not (the opaque class). The old hard
-    // cuts at alpha = 0.5 and at SDF <= 0 are gone: a solid's flats and corners
-    // both fade over about one pixel through the same pixel-footprint ramp. This
-    // is also the qualification on the "plateau is opaque" claim: final coverage
-    // is exactly 1 only where the rim and the terrain complement leave the radial
-    // plateau untouched (fine zoom, no terrain under the sample).
-    float shape_distance=particleSolidDistance(local);
-    // Pixel footprint in the same local (r) units: the mean of the two raster
-    // axis lengths. It is derived from the derivatives themselves, never a
-    // hardcoded pixel size, so the rim stays one pixel wide at any zoom.
-    float rim_width=0.5*(length(ddx(local))+length(ddy(local)));
-    // A liquid is the falloff disk alone. A solid's rim is the SDF coverage ramp:
-    // 1 in the interior, 0.5 on the boundary, 0 half a footprint outside it.
-    float shape_coverage=liquid ? 1.0 : saturate(0.5-shape_distance/max(rim_width,1.0e-6));
-    float terrain_coverage=particleOpaqueCoverage(footprint,point_sample);
-    float edge_coverage=falloff*shape_coverage*(1.0-terrain_coverage);
-    if (edge_coverage<=kParticleCoverageFloor) discard;
-
-    // Full-cell terrain occlusion: an opaque terrain-owned destination cell
-    // hides the particle. The per-pixel hard clip below refines contour edges;
-    // this is the whole-cell guarantee for quads whose sample lands on the cell
-    // interior. The ownership bit authorizes the committed winner-grid read, so
-    // a fallback/stale attempt never reads out of range. Particle-owned (dug)
-    // cells and empty cells draw, and optical terrain keeps blending under.
-    if ((g_grid_frame.m_has_resolved_cells&kGridFrameHasParticleOwnership)!=0u) {
-        uint occluder_cell=resolvedCellIndex(input.fine_position);
-        if (occluder_cell!=0xffffffffu) {
-            uint resolved=g_resolved_cells[occluder_cell];
-            uint occluder_material=unpackCellMaterial(resolved);
-            if (occluder_material!=0u) {
-                GridVisual occluder=g_terrain_visuals[min(occluder_material,65535u)];
-                if (terrainOccludesParticle(occluder_material,occluder.m_material_id,
-                    (occluder.m_surface_flags&kSurfaceOpticalBlend)!=0u,g_best_row[occluder_cell])) {
-                    discard;
-                }
-            }
-        }
-    }
-
-    // The per-pixel terrain hard clip is kept as the second line of defence for
-    // pixels where draw order alone is not enough. It is redundant with the
-    // coverage floor above (full terrain coverage drives edge coverage to zero)
-    // and stays as the explicit whole-cell guarantee.
-    if (terrain_coverage==1.0) discard;
-
-    geometric_support=1;
-
-    // The phase surface before edge coverage, shared with the density entry. It
-    // is still the material's own description (the liquid optical surface or the
-    // solid PBR surface), so lighting, texture, normal, temperature/emissive and
-    // backdrop evaluation are unchanged. The optical class premultiplies its
-    // authored opacity by the edge coverage; the opaque class ignores authored
-    // opacity and premultiplies only the coverage, so its interior is fully
-    // opaque where the rim and terrain complement leave coverage at 1.
-    float4 surface=shadeParticleSurfaceBeforeEdge(liquid,blend_class,material,input.canonical,
-        input.fine_position,input.position.xy,input.uv_seed,input.local_m,local_gradient_x,local_gradient_y,
-        g_textures,g_sampler);
-    if (blend_class) return float4(surface.rgb*edge_coverage,surface.a*edge_coverage);
-    return float4(surface.rgb*edge_coverage,edge_coverage);
-}
-
-[shader("fragment")]
-float4 fragmentSolidLiquidMain(ParticleSolidLiquidVertexOutput input,
-    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
-    uniform SamplerState.Handle g_sampler):SV_Target {
-    float unused_reactive;
-    return shadeSolidLiquidReactive(input,g_textures,g_sampler,false,unused_reactive);
-}
-
-[shader("fragment")]
-float4 fragmentSolidLiquidSpatial(ParticleSolidLiquidVertexOutput input,uint index:SV_SampleIndex,
-    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
-    uniform SamplerState.Handle g_sampler):SV_Target {
-    // Evaluate the entry's actual varyings before mutating either member.
-    float2 fine = EvaluateAttributeAtSample(input.fine_position, index);
-    float2 uv = EvaluateAttributeAtSample(input.uv, index);
-    static const float2 positions[4] = {
-        float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
-
-    input.fine_position = fine;
-    input.uv = uv;
-    input.position.xy = floor(input.position.xy) + positions[index];
-    float unused_reactive;
-    return shadeSolidLiquidReactive(input,g_textures,g_sampler,true,unused_reactive);
-}
-
-[shader("fragment")]
-GridReactiveOutput fragmentSolidLiquidReactive(ParticleSolidLiquidVertexOutput input,uint index:SV_SampleIndex,
-    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
-    uniform SamplerState.Handle g_sampler) {
-    // Evaluate the entry's actual varyings before mutating either member.
-    float2 fine = EvaluateAttributeAtSample(input.fine_position, index);
-    float2 uv = EvaluateAttributeAtSample(input.uv, index);
-    static const float2 positions[4] = {
-        float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
-
-    input.fine_position = fine;
-    input.uv = uv;
-    input.position.xy = floor(input.position.xy) + positions[index];
-    GridReactiveOutput output;
-    output.color=shadeSolidLiquidReactive(input,g_textures,g_sampler,true,output.reactive);
-    return output;
 }
 
 // ------------------------------------------------------------------
@@ -2347,6 +1983,7 @@ Texture2D<uint> g_particle_label;
 // four texels it differentiates.
 Texture2D<float4> g_particle_base;
 Texture2D<float4> g_particle_normal;
+Texture2D<float4> g_particle_thermal;
 // The minimum-presence winner record of the current frame's marker pass, one
 // texel per raster pixel: .xy is the nearest liquid particle's screen-space
 // centre as an offset from THIS texel's centre in pixels (unorm, +/-4 px), .z is
@@ -2362,15 +1999,18 @@ Texture2D<float4> g_particle_marker;
 // the same rule the direct particle entry applies as its whole-cell guarantee;
 // the surface field is the density of visible, non-occluded particle samples.
 bool terrainExcludesDensity(float2 fine_position) {
-    if ((g_grid_frame.m_has_resolved_cells&kGridFrameHasParticleOwnership)==0u) return false;
+    if ((g_grid_frame.m_has_resolved_cells & (kGridFrameHasParticleOwnership | kGridFrameHasCellRoles)) == 0u) {
+        return false;
+    }
     uint cell=resolvedCellIndex(fine_position);
     if (cell==0xffffffffu) return false;
     uint resolved=g_resolved_cells[cell];
     uint material=unpackCellMaterial(resolved);
     if (material==0u) return false;
     GridVisual visual=g_terrain_visuals[min(material,65535u)];
+    uint best_row=cellIsParticleOwned(cell) ? 0u : 0xffffffffu;
     return terrainOccludesParticle(material,visual.m_material_id,
-        (visual.m_surface_flags&kSurfaceOpticalBlend)!=0u,g_best_row[cell]);
+        (visual.m_surface_flags&kSurfaceOpticalBlend)!=0u,best_row);
 }
 
 // ------------------------------------------------------------------
@@ -2397,8 +2037,7 @@ struct ParticleSurfaceMarkerVertexOutput {
 
 [shader("vertex")]
 ParticleSurfaceMarkerVertexOutput vertexParticleSurfaceMarker(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
-    ParticleVertexOutput expanded=particleVertexCommon(vertex,g_particle_ids[instance],true,
-        g_particle_surface.m_phase_mask,g_particle_surface.m_pixel_world,
+    ParticleVertexOutput expanded=particleVertexCommon(vertex,g_particle_ids[instance],true,g_particle_surface.m_pixel_world,
         kParticleMarkerQuadRadius*g_particle_surface.m_pixel_world);
     ParticleSurfaceMarkerVertexOutput output;
     output.position=expanded.position;
@@ -2478,18 +2117,21 @@ struct ParticleSurfaceSelectVertexOutput {
     float2 local_m:TEXCOORD1;
     nointerpolation uint material:TEXCOORD2;
     nointerpolation float4 conic:TEXCOORD3;
+    nointerpolation float3 shape:TEXCOORD4;
+    nointerpolation uint solid:TEXCOORD5;
 };
 
 [shader("vertex")]
 ParticleSurfaceSelectVertexOutput vertexParticleSurfaceSelect(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
-    ParticleVertexOutput expanded=particleVertexCommon(vertex,g_particle_ids[instance],true,
-        g_particle_surface.m_phase_mask,g_particle_surface.m_pixel_world,0.0);
+    ParticleVertexOutput expanded=particleVertexCommon(vertex,g_particle_ids[instance],true,g_particle_surface.m_pixel_world,0.0);
     ParticleSurfaceSelectVertexOutput output;
     output.position=expanded.position;
     output.fine_position=expanded.fine_position;
     output.local_m=expanded.local_m;
     output.material=expanded.material;
     output.conic=expanded.conic;
+    output.shape=expanded.shape;
+    output.solid=expanded.solid;
     return output;
 }
 
@@ -2500,12 +2142,13 @@ struct ParticleSurfaceAccumulateVertexOutput {
     nointerpolation uint uv_seed:TEXCOORD2;
     nointerpolation uint canonical:TEXCOORD3;
     nointerpolation float4 conic:TEXCOORD4;
+    nointerpolation float3 shape:TEXCOORD5;
+    nointerpolation uint solid:TEXCOORD6;
 };
 
 [shader("vertex")]
 ParticleSurfaceAccumulateVertexOutput vertexParticleSurfaceSplat(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
-    ParticleVertexOutput expanded=particleVertexCommon(vertex,g_particle_ids[instance],true,
-        g_particle_surface.m_phase_mask,g_particle_surface.m_pixel_world,0.0);
+    ParticleVertexOutput expanded=particleVertexCommon(vertex,g_particle_ids[instance],true,g_particle_surface.m_pixel_world,0.0);
     ParticleSurfaceAccumulateVertexOutput output;
     output.position=expanded.position;
     output.fine_position=expanded.fine_position;
@@ -2513,6 +2156,8 @@ ParticleSurfaceAccumulateVertexOutput vertexParticleSurfaceSplat(uint vertex:SV_
     output.uv_seed=expanded.uv_seed;
     output.canonical=expanded.canonical;
     output.conic=expanded.conic;
+    output.shape=expanded.shape;
+    output.solid=expanded.solid;
     return output;
 }
 
@@ -2546,9 +2191,8 @@ ParticleSurfaceSelectionOutput fragmentParticleSurfaceSelect(ParticleSurfaceSele
         float2 quadrature=input.local_m+step.x*local_x+step.y*local_y;
         float2 quadrature_fine=input.fine_position+step.x*fine_x+step.y*fine_y;
         if (terrainExcludesDensity(quadrature_fine)) continue;
-        float rho2=particleDensityRhoSquared(quadrature,conic);
-        if (!(rho2<1.0)) continue;
-        nearest=min(nearest,rho2);
+        if (!(particleDensityWeight(quadrature,conic,input.shape,input.conic.w,input.solid!=0u)>0.0)) continue;
+        nearest=min(nearest,particleDensityRhoSquared(quadrature,conic));
         eligible=true;
     }
 
@@ -2566,6 +2210,8 @@ struct ParticleSurfaceAttributeOutput {
     float4 m_base_density:SV_Target0;
     // G: rgb = sum w * unit normal, a = sum w * surface alpha.
     float4 m_normal_alpha:SV_Target1;
+    // T: rgb = sum w * thermal radiance of the winner; a = all visible weight.
+    float4 m_thermal:SV_Target2;
 };
 
 // Coherent per-pixel derivatives of one particle sample. ddx/ddy are
@@ -2584,31 +2230,23 @@ struct ParticleSurfaceGradients {
     float2 m_fine_y;
 };
 
-// One fragment per raster texel of one accepted same-label splat. The weight is
-// the four-point terrain-masked kernel average; the material attributes are
+// One fragment per raster texel of an admitted splat. The four-point
+// terrain-masked weight contributes to coverage regardless of label. Only the
+// winner's material contributes attributes, which are
 // sampled ONCE at this texel's centre in the particle's own seeded texture
 // context, never at the quadrature points (those integrate weight only) and never
-// through the response (lighting, emission and refraction are deferred to the
-// composite). No CH, BRDF or backdrop input is read here.
+// through the response. CH, BRDF, authored emission and refraction are deferred
+// to the composite; only the row's thermal radiance enters the field.
 ParticleSurfaceAttributeOutput particleSurfaceAccumulate(ParticleSurfaceAccumulateVertexOutput input,uint label,
     ParticleSurfaceGradients gradients,StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     SamplerState.Handle g_sampler) {
     ParticleSurfaceAttributeOutput output;
     output.m_base_density=float4(0.0);
     output.m_normal_alpha=float4(0.0);
+    output.m_thermal=float4(0.0);
 
-    // D9: only a FOREIGN same-phase label and an unknown palette id write nothing
-    // (§4.2 and §9.3 reject a foreign material; the label partition is a material
-    // partition, never a presence test). Selection and accumulation rasterise the
-    // same quad, use the same coherent gradients and evaluate the same four
-    // terrain-masked quadrature points, so positive kernel weight (rho < 1 - 1e-6)
-    // always implies selection eligibility (rho^2 < 1) at that same texel. A
-    // positive Q at an empty L beyond rounding is therefore a selection or
-    // derivative discrepancy to diagnose, not an expected operator property.
     uint material=input.canonical&kParticleMaterialMask;
-    if (label!=0u&&label!=material) return output;
-
-    GridVisual visual=g_terrain_visuals[min(material,65535u)];
+    GridVisual visual=particleRoleVisual(g_terrain_visuals[min(material,65535u)]);
     if (visual.m_material_id!=material) return output;
     // The admitted positive finite texture period; a malformed period writes no
     // contribution instead of an infinite coordinate.
@@ -2626,20 +2264,27 @@ ParticleSurfaceAttributeOutput particleSurfaceAccumulate(ParticleSurfaceAccumula
         float2 quadrature=input.local_m+step.x*gradients.m_local_x+step.y*gradients.m_local_y;
         float2 quadrature_fine=input.fine_position+step.x*gradients.m_fine_x+step.y*gradients.m_fine_y;
         if (terrainExcludesDensity(quadrature_fine)) continue;
-        weight+=particleDensityWeight(quadrature,conic,sqrt_determinant);
+        weight+=particleDensityWeight(quadrature,conic,input.shape,sqrt_determinant,input.solid!=0u);
     }
     weight*=0.25;
     if (!(weight>0.0)) return output;
 
+    // Keep union coverage even when selection chose another material. The
+    // losing fragment must not fetch textures or add any shaded attribute.
+    output.m_thermal.a=weight;
+    if (label!=0u&&label!=material) return output;
+
     // This particle's own element attributes at the texel centre, in the
     // particle-attached seeded frame. The response never runs here.
-    VisibleSurfaceSample sample=liquidSurfaceSampleAt(material,
+    uint thermal_cell=input.solid!=0u ? input.canonical : 0u;
+    VisibleSurfaceSample sample=categoricalSurfaceSampleAt(visual,thermal_cell,
         particleUvContext(input.uv_seed,input.local_m,gradients.m_local_x,gradients.m_local_y,period),
         g_textures,g_sampler);
     float alpha=visibleSurfaceAlpha(visual,sample);
 
     output.m_base_density=float4(sample.m_base.rgb*weight,weight);
     output.m_normal_alpha=float4(sample.m_normal*weight,alpha*weight);
+    output.m_thermal.rgb=sample.m_thermal*weight;
     return output;
 }
 
@@ -2685,8 +2330,8 @@ ParticleSurfaceCompositeVertexOutput vertexParticleSurfaceComposite(uint vertex:
 }
 
 // One reconstructed attribute set for a scene sample: the winning palette
-// material, the mean base reflectance, the normalized mean normal and the mean
-// surface alpha.
+// material, mean base reflectance, normalized mean normal, mean thermal
+// radiance and mean surface alpha.
 struct ParticleSurfaceReconstruction {
     uint m_material;
     // The scene sample in target pixels, with texel i centred at i + .5. It is
@@ -2695,8 +2340,10 @@ struct ParticleSurfaceReconstruction {
     // from.
     float2 m_raster;
     float m_density;
+    float m_total_density;
     float3 m_base;
     float3 m_normal;
+    float3 m_thermal;
     float m_alpha;
 };
 
@@ -2748,25 +2395,32 @@ bool particleSurfaceReconstruct(float2 uv,out ParticleSurfaceReconstruction resu
     float beta_y[4]={-(1.0-fraction.x),-fraction.x,1.0-fraction.x,fraction.x};
 
     // Z = sum(beta * e) with e = matching or empty, U = sum(beta * matching
-    // value) for the three attribute channels the composite consumes. Only the
+    // value) for the attribute channels the composite consumes. Only the
     // DENSITY channel needs a derivative (the contour width), so its weighted sum
     // and first derivatives are scalars; the base/normal derivatives are not
     // consumed and are not accumulated.
     float air=0.0,air_x=0.0,air_y=0.0;
     float4 base_sum=float4(0.0);
     float4 normal_sum=float4(0.0);
+    float3 thermal_sum=float3(0.0);
     float density_sum=0.0,density_x=0.0,density_y=0.0;
+    float total_density=0.0;
+    uint foreign_taps=0u;
     for (uint tap=0u;tap<4u;++tap) {
         int2 texel=base+int2(int(tap&1u),int(tap>>1u));
         // A tap outside the target is zero in every channel: it is air, never a
         // replicated edge texel.
         uint label=0u;
         float4 q=float4(0.0),g=float4(0.0);
+        float4 thermal=float4(0.0);
         if (all(texel>=int2(0))&&all(texel<extent)) {
             label=g_particle_label.Load(int3(texel.x,texel.y,0));
             if (label==nearest_label) {
                 q=g_particle_base.Load(int3(texel.x,texel.y,0));
                 g=g_particle_normal.Load(int3(texel.x,texel.y,0));
+                thermal=g_particle_thermal.Load(int3(texel.x,texel.y,0));
+            } else if (label!=0u) {
+                foreign_taps|=1u<<tap;
             }
         }
 
@@ -2776,6 +2430,8 @@ bool particleSurfaceReconstruct(float2 uv,out ParticleSurfaceReconstruction resu
         air_y+=beta_y[tap]*keep;
         base_sum+=beta[tap]*q;
         normal_sum+=beta[tap]*g;
+        thermal_sum+=beta[tap]*thermal.rgb;
+        total_density+=beta[tap]*thermal.a;
         density_sum+=beta[tap]*q.a;
         density_x+=beta_x[tap]*q.a;
         density_y+=beta_y[tap]*q.a;
@@ -2791,16 +2447,28 @@ bool particleSurfaceReconstruct(float2 uv,out ParticleSurfaceReconstruction resu
     result.m_material=nearest_label;
     result.m_raster=raster;
     result.m_density=density_sum/air;
+    // Matching taps already supplied their total weight beside heat. Only a
+    // subthreshold sample needs any remaining coverage from foreign taps.
+    if (result.m_density<=kParticleDensityThreshold&&total_density<=kParticleDensityThreshold) {
+        while (foreign_taps!=0u) {
+            uint tap=uint(firstbitlow(foreign_taps));
+            foreign_taps&=foreign_taps-1u;
+            int2 texel=base+int2(int(tap&1u),int(tap>>1u));
+            total_density+=beta[tap]*g_particle_thermal.Load(int3(texel.x,texel.y,0)).a;
+        }
+    }
+    result.m_total_density=total_density;
     float density_denominator=max(density_sum,kParticleDensityEpsilon);
     result.m_base=base_sum.rgb/density_denominator;
     float3 normal_vector=normal_sum.rgb/density_denominator;
     result.m_normal=dot(normal_vector,normal_vector)>1.0e-12&&all(isfinite(normal_vector))&&
         normal_vector.z>0.0 ? normalize(normal_vector) : float3(0.0,0.0,1.0);
     result.m_alpha=normal_sum.a/density_denominator;
+    result.m_thermal=thermal_sum/density_denominator;
     return true;
 }
 
-// The presence marker of one scene sample: the nearest liquid particle's coverage,
+// The presence marker of one scene sample: the nearest particle's coverage,
 // energy and the material that owns it, all read from the winner record at this
 // sample's own raster pixel. The stored centre is a pixel offset from that texel's
 // centre, so the sample's sub-pixel position completes the distance; nothing is
@@ -2866,7 +2534,7 @@ bool particleSurfaceMarkerAt(float2 uv,out ParticleSurfaceMarker result) {
 // marker guarantees, not its albedo. An optical material keeps its authored
 // opacity, so the dot can never become a fake opaque surface.
 VisibleSurfaceSample particleSurfaceMarkerSample(uint material) {
-    GridVisual visual=g_terrain_visuals[min(material,65535u)];
+    GridVisual visual=particleRoleVisual(g_terrain_visuals[min(material,65535u)]);
     float4 tint=diagnosticTint(visual.m_color_rgba,1.0);
     // The element's own mean authored albedo, so the dot carries the material's
     // colour at subpixel scale. A record without a filtered mean (an untextured
@@ -2884,16 +2552,17 @@ VisibleSurfaceSample particleSurfaceMarkerSample(uint material) {
 }
 
 // One invocation per scene sample. The categorical reconstruction supplies D and
-// the same-label attribute means; the density threshold alone decides B, so a
-// sample is either occupied or empty and never partially covered. The presence
+// the same-label attribute means; the density threshold decides B, so a body
+// sample is either occupied or empty. Total density can keep the body connected
+// at material borders without sharing shading attributes across labels. The presence
 // marker F is unioned once as C = max(B, F), and B wins an exact tie, so a resolved
 // body keeps its own coverage and attributes bit for bit and the marker only ever
 // adds the presence a vanished field cannot express. Where the marker is the sole
 // source of a sample its own energy factor scales the shaded radiance, so a
 // sub-pixel row fades with its projected area instead of burning a hot dot; a
 // resolved sample is the field's own body data and is never scaled by it. The
-// winning sample's base, normal and alpha then shade ONCE through the shared liquid
-// response at this sample's real world position and palette material, and the
+// winning sample's attributes then shade ONCE through the material response
+// at this sample's real world position and palette material, and the
 // result is premultiplied exactly once. No element texture, seed or UV is sampled
 // here. The negligible-coverage floor discards before lighting, which also
 // suppresses the opaque class's plane-depth write, so a body sample writes depth on
@@ -2902,16 +2571,16 @@ VisibleSurfaceSample particleSurfaceMarkerSample(uint material) {
 // fluid or a marker over opaque terrain.
 // `uv` and `fine` are evaluated by the entry point: a sample-rate interpolation
 // must read the entry's own varyings, so it cannot be performed inside a helper.
-float4 particleSurfaceComposite(float2 uv,float2 fine,SamplerState.Handle g_sampler) {
+float4 particleSurfaceComposite(float2 uv,float2 fine,SamplerState.Handle g_sampler,int2 raster_pixel,uint raster_sample) {
     if (terrainExcludesDensity(fine)) discard;
 
-    // The quotient derivative is still reported by the reconstruction (its own
-    // categorical contract, pinned by its probe) but occupancy reads D alone.
+    // Preserve the categorical contour and only add coverage where multiple
+    // materials together reach the threshold. The sampled label still owns it.
     ParticleSurfaceReconstruction reconstruction;
     float derivative_x,derivative_y;
     const bool body=particleSurfaceReconstruct(uv,reconstruction,derivative_x,derivative_y);
     float coverage=body&&reconstruction.m_density>kParticleDensityEpsilon
-        ? particleDensityOccupancy(reconstruction.m_density) : 0.0;
+        ? particleDensityOccupancy(max(reconstruction.m_density,reconstruction.m_total_density)) : 0.0;
 
     ParticleSurfaceMarker marker;
     const bool marked=particleSurfaceMarkerAt(uv,marker);
@@ -2928,12 +2597,12 @@ float4 particleSurfaceComposite(float2 uv,float2 fine,SamplerState.Handle g_samp
     uint material=reconstruction.m_material;
     float2 raster=reconstruction.m_raster;
     if (resolved) {
-        // The winning label supplied this sample's parameters; Q/G supplied the
+        // The winning label supplied this sample's parameters; Q/G/T supplied the
         // attributes. The mean alpha is already the authored opacity applied once,
         // so the response must not re-derive it.
         sample.m_base=float4(reconstruction.m_base,1.0);
         sample.m_normal=reconstruction.m_normal;
-        sample.m_thermal=float3(0.0);
+        sample.m_thermal=reconstruction.m_thermal;
         sample.m_tint_alpha=1.0;
         sample.m_alpha=reconstruction.m_alpha;
         sample.m_alpha_reconstructed=true;
@@ -2943,9 +2612,17 @@ float4 particleSurfaceComposite(float2 uv,float2 fine,SamplerState.Handle g_samp
         sample=particleSurfaceMarkerSample(material);
     }
 
+    GridVisual visual=particleRoleVisual(g_terrain_visuals[min(material,65535u)]);
+    bool liquid=particleMaterialLiquid(visual);
+    CH coefficients={};
+    if (!liquid&&(g_grid_frame.m_has_resolved_cells&kGridFrameHasParticleSurfaceFineCH)!=0u) {
+        // A particle reconstructs its own field from the same published probes;
+        // the composite shares the one terrain reader.
+        coefficients=sampleFineCH(fine,g_grid_frame.m_reserved_sampling0,raster_pixel,raster_sample);
+    }
+
     VisibleSurfaceBackdrop backdrop={raster,float2(0.0),false,float3(0.0)};
-    CH no_coefficients={};
-    float4 surface=visibleSurfaceResponse(true,false,material,0u,fine,sample,no_coefficients,backdrop,g_sampler);
+    float4 surface=visibleSurfaceResponse(liquid,false,visual,material,material,fine,sample,coefficients,backdrop,g_sampler);
 
     // The marker's energy is applied ONLY where the marker is the sole source of the
     // sample (use_marker && !resolved): there the shaded radiance is the marker's own
@@ -2967,10 +2644,10 @@ float4 fragmentParticleSurfaceComposite(ParticleSurfaceCompositeVertexOutput inp
     uniform SamplerState.Handle g_sampler):SV_Target {
     float2 uv=EvaluateAttributeAtSample(input.uv,index);
     float2 fine=EvaluateAttributeAtSample(input.fine_position,index);
-    return particleSurfaceComposite(uv,fine,g_sampler);
+    return particleSurfaceComposite(uv,fine,g_sampler,int2(floor(input.position.xy)),index);
 }
 
-// Both liquid classes draw this one program: the class is the pipeline's depth
+// Both surface classes draw this one program: the class is the pipeline's depth
 // state only, and each draw rejects the samples the other class owns through the
 // lane's composite-class constant. There is no class-specific shading code.
 
@@ -3001,10 +2678,9 @@ float4 fragmentParticleSurfaceComposite(ParticleSurfaceCompositeVertexOutput inp
 static const float kParticleSurfaceSmoothingSigma=0.15;
 // Logical outputs per group edge. One output per thread: 256 threads per group.
 static const uint kParticleSurfaceFilterTile=16u;
-// Widest loaded halo along the filtered axis. 16 + 2*8 source texels of 36 bytes
-// (uint label + two float4) is 18,432 shared bytes, the design's bound. A wider
-// required halo is reported by the host and truncated here, never silently
-// claimed as the same smoothing width.
+// Widest halo along the filtered axis. The 16 x (16 + 2*8) tile has 52 bytes
+// per source texel (uint label + three float4): 26,624 bytes, plus 68 for the
+// Gaussian taps, below 32 KiB. A wider halo is reported by the host and truncated.
 static const uint kParticleSurfaceFilterMaxHalo=8u;
 static const uint kParticleSurfaceFilterColumns=kParticleSurfaceFilterTile+2u*kParticleSurfaceFilterMaxHalo;
 
@@ -3030,16 +2706,19 @@ ConstantBuffer<ParticleSurfaceFilterFrame> g_particle_filter;
 Texture2D<uint> g_particle_filter_source_label;
 Texture2D<float4> g_particle_filter_source_base;
 Texture2D<float4> g_particle_filter_source_normal;
+Texture2D<float4> g_particle_filter_source_thermal;
 RWTexture2D<uint> g_particle_filter_target_label;
 RWTexture2D<float4> g_particle_filter_target_base;
 RWTexture2D<float4> g_particle_filter_target_normal;
+RWTexture2D<float4> g_particle_filter_target_thermal;
 
 // The loaded tile, flat with a runtime row stride: `row` is the non-halo axis and
-// `column` runs -halo..tile+halo along the filtered one. 36 bytes per source
+// `column` runs -halo..tile+halo along the filtered one. 52 bytes per source
 // texel.
 groupshared uint s_filter_label[kParticleSurfaceFilterTile*kParticleSurfaceFilterColumns];
 groupshared float4 s_filter_base[kParticleSurfaceFilterTile*kParticleSurfaceFilterColumns];
 groupshared float4 s_filter_normal[kParticleSurfaceFilterTile*kParticleSurfaceFilterColumns];
+groupshared float4 s_filter_thermal[kParticleSurfaceFilterTile*kParticleSurfaceFilterColumns];
 // The raw Gaussian taps for this frame's scale, evaluated once per group in world
 // cells. They are NOT normalized: each output divides by the sum of the weights
 // it actually admitted, which is the shared denominator of every channel and of
@@ -3091,12 +2770,13 @@ void particleSurfaceFilterTile(uint3 thread:SV_GroupThreadID,uint3 group:SV_Grou
             : int2(int(origin.x)+int(row),int(origin.y)+int(column)-int(halo));
 
         uint label=0u;
-        float4 base=float4(0.0),normal=float4(0.0);
+        float4 base=float4(0.0),normal=float4(0.0),thermal=float4(0.0);
         if (all(texel>=int2(0))&&all(texel<int2(int(extent.x),int(extent.y)))) {
             uint2 inside=uint2(texel);
             label=g_particle_filter_source_label.Load(int3(int2(inside),0));
             base=g_particle_filter_source_base.Load(int3(int2(inside),0));
             normal=g_particle_filter_source_normal.Load(int3(int2(inside),0));
+            thermal=g_particle_filter_source_thermal.Load(int3(int2(inside),0));
             // A terrain-blocked source texel loads as the empty texel: zero
             // numerator, weight still in the denominator, exactly the specified
             // treatment of a blocked tap (including a blocked foreign one).
@@ -3104,6 +2784,7 @@ void particleSurfaceFilterTile(uint3 thread:SV_GroupThreadID,uint3 group:SV_Grou
                 label=0u;
                 base=float4(0.0);
                 normal=float4(0.0);
+                thermal=float4(0.0);
             }
         }
 
@@ -3111,6 +2792,7 @@ void particleSurfaceFilterTile(uint3 thread:SV_GroupThreadID,uint3 group:SV_Grou
         s_filter_label[slot]=label;
         s_filter_base[slot]=base;
         s_filter_normal[slot]=normal;
+        s_filter_thermal[slot]=thermal;
     }
 
     // Every lane reaches the barrier, including the whole out-of-range edge group.
@@ -3125,6 +2807,7 @@ void particleSurfaceFilterTile(uint3 thread:SV_GroupThreadID,uint3 group:SV_Grou
         g_particle_filter_target_label[texel]=0u;
         g_particle_filter_target_base[texel]=float4(0.0);
         g_particle_filter_target_normal[texel]=float4(0.0);
+        g_particle_filter_target_thermal[texel]=float4(0.0);
         return;
     }
 
@@ -3154,24 +2837,31 @@ void particleSurfaceFilterTile(uint3 thread:SV_GroupThreadID,uint3 group:SV_Grou
         g_particle_filter_target_label[texel]=0u;
         g_particle_filter_target_base[texel]=float4(0.0);
         g_particle_filter_target_normal[texel]=float4(0.0);
+        g_particle_filter_target_thermal[texel]=float4(0.0);
         return;
     }
 
-    // Coherent masked accumulation over offsets -halo..halo. Q.rgb, Q.a, G.rgb and
-    // G.a all use these weights and this one denominator, so the attributes stay
-    // premultiplied and the composite's ratio is unchanged by filtering.
+    // Coverage sees all taps, including foreign materials. Attribute sums
+    // still share the same-label mask; air and blocked terrain are zero for
+    // both numerators.
     float4 base=float4(0.0),normal=float4(0.0);
-    float denominator=0.0;
+    float3 thermal=float3(0.0);
+    float denominator=0.0,total_weight=0.0,total_density=0.0;
     for (uint tap=0u;tap<2u*halo+1u;++tap) {
         int neighbour=centre+int(tap)-int(halo);
+        float weight=s_filter_weight[tap];
+        float4 heat_and_coverage=s_filter_thermal[neighbour];
+        total_weight+=weight;
+        total_density+=weight*heat_and_coverage.a;
+
         uint label=s_filter_label[neighbour];
         if (label!=0u&&label!=mask) continue;
 
-        float weight=s_filter_weight[tap];
         denominator+=weight;
         if (label==mask) {
             base+=weight*s_filter_base[neighbour];
             normal+=weight*s_filter_normal[neighbour];
+            thermal+=weight*heat_and_coverage.rgb;
         }
     }
 
@@ -3179,6 +2869,7 @@ void particleSurfaceFilterTile(uint3 thread:SV_GroupThreadID,uint3 group:SV_Grou
     g_particle_filter_target_label[texel]=mask;
     g_particle_filter_target_base[texel]=base*inverse;
     g_particle_filter_target_normal[texel]=normal*inverse;
+    g_particle_filter_target_thermal[texel]=float4(thermal*inverse,total_density/total_weight);
 }
 
 // Horizontal: halo along x, accumulation field in, first scratch bundle out.
@@ -3195,78 +2886,16 @@ void smoothParticleSurfaceVertical(uint3 thread:SV_GroupThreadID,uint3 group:SV_
     particleSurfaceFilterTile(thread,group,false);
 }
 
-// ------------------------------------------------------------------
-// isolated qualification probe for the actual material palette ABI
-// ------------------------------------------------------------------
-
-struct MaterialOpticsProbeParameters {
-    uint count, reserved0, reserved1, reserved2;
-};
-struct MaterialOpticsProbe {
-    uint model;
-    float sigmaR, sigmaG, sigmaB;
-    float sourceR, sourceG, sourceB;
-    uint status;
-    float volumeR, volumeG, volumeB;
-    uint reserved;
-};
-ConstantBuffer<MaterialOpticsProbeParameters> g_material_optics_probe_params;
-RWStructuredBuffer<MaterialOpticsProbe> g_material_optics_probe;
+// Test-only reader of the actual structured palette layout.
+RWStructuredBuffer<uint4> g_palette_probe_out;
 
 [shader("compute")]
-[numthreads(64,1,1)]
-void qualifyMaterialOptics(uint3 thread : SV_DispatchThreadID)
-{
-    if (thread.x >= g_material_optics_probe_params.count)
-        return;
-
+[numthreads(2,1,1)]
+void probeTerrainPaletteABI(uint3 thread : SV_DispatchThreadID) {
     GridVisual visual = g_terrain_visuals[thread.x];
-    float3 sigma = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
-    float3 source = visual.m_emissive_rgb * visual.m_emissive_strength;
-    float3 volume = sigma * source;
-    uint model = visual.m_transport_model;
-    uint status = (model == 0x101u || model == 0x102u || model == 0x103u) ? 0 : 1;
-    if (!all(isfinite(visual.m_emissive_rgb)) || any(visual.m_emissive_rgb < 0.0) || any(visual.m_emissive_rgb > 1.0) ||
-        !isfinite(visual.m_emissive_strength) || visual.m_emissive_strength < 0.0 ||
-        !all(isfinite(sigma)) || any(sigma < 0.0) || !all(isfinite(source)) || any(source < 0.0) ||
-        !all(isfinite(volume)) || any(volume < 0.0) ||
-        any((visual.m_emissive_rgb > 0.0) && (visual.m_emissive_strength > 0.0) && (source == 0.0)) ||
-        any((sigma > 0.0) && (source > 0.0) && (volume == 0.0)) ||
-        (model != 0x103u && any(sigma != 0.0)) || (model == 0x101u && any(source != 0.0)))
-        status |= 2;
-
-    MaterialOpticsProbe result = {model, sigma.x, sigma.y, sigma.z, source.x, source.y, source.z,
-        status, volume.x, volume.y, volume.z, 0};
-    g_material_optics_probe[thread.x] = result;
+    g_palette_probe_out[2u * thread.x] = uint4(
+        visual.m_material_id, visual.m_color_rgba, visual.m_surface_flags, visual.m_transport_model);
+    g_palette_probe_out[2u * thread.x + 1u] = uint4(
+        visual.m_surface_texture_index, asuint(visual.m_height_scale_m),
+        asuint(visual.m_roughness_reference), visual.m_reserved_surface);
 }
-
-// ------------------------------------------------------------------
-// isolated bit contract for the actual raster roundness call paths
-// ------------------------------------------------------------------
-
-struct ContourRoundnessProbeParameters {
-    uint count, reserved0, reserved1, reserved2;
-};
-ConstantBuffer<ContourRoundnessProbeParameters> g_contour_roundness_probe_params;
-StructuredBuffer<uint2> g_contour_roundness_pairs;
-RWStructuredBuffer<uint4> g_contour_roundness_probe;
-
-// Bind the ordinary 304-byte GridFrame with surface_mode mask2 (numeric value2)
-// set, the real 96-byte terrain palette, and the shared points/cases. Distinct
-// nonzero pair IDs may carry equal roundness values. No production draw binds
-// these probe resources or invokes this entry.
-[shader("compute")]
-[numthreads(64,1,1)]
-void qualifyRasterContourRoundness(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_contour_roundness_probe_params.count) { return; }
-
-    uint2 pair = g_contour_roundness_pairs[thread.x];
-    uint shared_materials[4] = {pair.x, pair.y, pair.x, pair.y};
-    float shared;
-    bool has_shared = sharedSolidRoundness(shared_materials, shared);
-
-    uint outer_materials[4] = {pair.x, pair.y, pair.y, 0u};
-    float outer = outerSegmentRoundness(outer_materials, g_contour_cases[7u].m_segments[0]);
-    g_contour_roundness_probe[thread.x] = uint4(asuint(outer), asuint(shared), has_shared ? 1u : 0u, 0u);
-}
-

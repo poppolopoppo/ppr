@@ -107,7 +107,7 @@ edit-only author and belong to the coordinator's validation lane.
 
 ---
 
-**Plan:** [PB-MPM baseline correction and multi-layer plan](../../.opencode/plan/2026-11-15-pbmpm-baseline-and-multilayer.md)
+**Plan:** PB-MPM baseline correction and multi-layer plan (2026-11-15; the original plan file is not tracked). The Phase A evidence and decisions are preserved below.
 **Status:** A0, A2 (constitutive and precision), A3 and A4 complete; A1 generator and checkpoint leaves landed with bounded comparisons and structural-only exclusions detailed below; A5 closed as a documented rejection for Phase A, characterization executed, reconsider at B1. A6 Linux gates passed at the recorded frozen identity; the post-A1 exclusive fast-gate budget and Windows/D3D12 remain unverified. The pre-merge branch-row policy revision is edit-only and awaits orchestrator validation.
 **Identity:** branch `pbmpm/phase-a` in worktree `/home/bek/.local/share/opencode/worktree/4bb70a/pbmpm-phase-a`, base `61df61b954dc804fdf571e10ee42222e6be7fbbd`. Solver, matter, shader and game-factory sources are identical to the planning pin `07b9801ca3fc0b8792978eea42dbbd631560d9d7`; later commits in this checkout are renderer/lighting work.
 
@@ -128,7 +128,7 @@ Command (single-threaded, JUnit at `/tmp/opencode/a0-junit.xml`):
 
 ```sh
 ctest --test-dir out/build/clang-dev -j1 --output-on-failure --output-junit a0-junit.xml \
-  -R '^engine[.]tests[.]sim$|^engine[.]tests[.]app[.]matter|^game[.]tests$|^game[.]tests[.](matter|particle_tools|service_door|publication_hold)'
+  -R '^engine[.]tests[.]sim$|^engine[.]tests[.]app[.]matter|^game[.]tests$|^game[.]tests\.(matter|particle_tools|service_door|publication_hold)'
 ```
 
 Result: 23 entries, 22 passed, 1 failed; total 1566.63 s.

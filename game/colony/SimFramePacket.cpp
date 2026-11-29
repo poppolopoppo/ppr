@@ -9,6 +9,7 @@ import engine.core;
 import engine.app;
 import engine.sim;
 import engine.asset;
+import engine.image;
 import game.colony.content;
 import std;
 
@@ -37,9 +38,24 @@ namespace pP::colony {
             packet.m_boundary_material_id = boundary_material;
             packet.m_content_fingerprint = presentation.fingerprint();
 
-            for (const auto &texture: presentation.textures()) {
+            const auto textures = presentation.textures();
+            for (const auto &texture: textures) {
                 packet.m_terrain_images.push_back(texture.m_image);
             }
+
+            const auto texture_index =
+                [&](const std::string_view name,
+                    const std::optional<image::ETextureInterpretation> required) -> Expected<u32> {
+                const auto found = std::ranges::find_if(textures, [&](const ContentTexture &texture) {
+                    const bool matches = required ? texture.m_interpretation == *required
+                                                  : texture.m_interpretation != image::ETextureInterpretation::normal;
+                    return texture.m_path == name and matches;
+                });
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
+                    SimPresentation,
+                    found != textures.end() ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+                return static_cast<u32>(found - textures.begin());
+            };
 
             for (const MaterialDefinition &material: content.materials()) {
                 if (material.m_numeric_id == 0u) {
@@ -80,7 +96,6 @@ namespace pP::colony {
                     visual.m_sigma_per_m[2] = static_cast<float>(transport.m_sigma_b_per_m);
                 }
 
-                PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateGridMaterialOptics(visual));
                 visual.m_ior = static_cast<float>(material.m_ior);
                 visual.m_normal_scale = static_cast<float>(material.m_normal_scale);
                 visual.m_refraction_depth_m = static_cast<float>(material.m_refraction_depth_m);
@@ -95,36 +110,40 @@ namespace pP::colony {
                     visual.m_surface_flags |= kGridSurfaceParticleLiquid;
                 }
 
-                if (material.m_albedo_texture) {
-                    const auto textures = presentation.textures();
-                    for (u32 index = 0u; index < textures.size(); ++index) {
-                        if (textures[index].m_path == *material.m_albedo_texture and not textures[index].m_normal_map) {
-                            visual.m_texture_index = index;
-                            break;
-                        }
-                    }
+                // A diggable terrain material keeps its opaque terrain optics
+                // and publishes a separate translucent form for the particle it
+                // becomes after digging. The flag authorizes the substitution;
+                // particle-representation materials already carry their own form.
+                if (material.m_particle_optics) {
+                    const auto &optics = *material.m_particle_optics;
+                    visual.m_surface_flags |= kGridSurfaceParticleForm;
+                    visual.m_particle_opacity = static_cast<float>(optics.m_opacity);
+                    visual.m_particle_sigma_per_m[0] = static_cast<float>(optics.m_sigma_r_per_m);
+                    visual.m_particle_sigma_per_m[1] = static_cast<float>(optics.m_sigma_g_per_m);
+                    visual.m_particle_sigma_per_m[2] = static_cast<float>(optics.m_sigma_b_per_m);
+                }
 
-                    PPR_RETURN_ERROR_ON_FAIL(
-                        SimPresentation, visual.m_texture_index == 0xffffffffu
-                                             ? std::make_error_code(std::errc::invalid_argument)
-                                             : std::error_code{});
+                if (material.m_albedo_texture) {
+                    const auto index = texture_index(*material.m_albedo_texture, std::nullopt);
+                    PPR_RETURN_ERROR_ON_FAIL(SimPresentation, index);
+                    visual.m_texture_index = *index;
                 }
 
                 if (material.m_normal_texture) {
-                    const auto textures = presentation.textures();
-                    for (u32 index = 0u; index < textures.size(); ++index) {
-                        if (textures[index].m_path == *material.m_normal_texture and textures[index].m_normal_map) {
-                            visual.m_normal_texture_index = index;
-                            break;
-                        }
-                    }
-
-                    PPR_RETURN_ERROR_ON_FAIL(
-                        SimPresentation, visual.m_normal_texture_index == 0xffffffffu
-                                             ? std::make_error_code(std::errc::invalid_argument)
-                                             : std::error_code{});
+                    const auto index = texture_index(*material.m_normal_texture, image::ETextureInterpretation::normal);
+                    PPR_RETURN_ERROR_ON_FAIL(SimPresentation, index);
+                    visual.m_normal_texture_index = *index;
                 }
 
+                if (material.m_surface_texture) {
+                    const auto index = texture_index(*material.m_surface_texture, image::ETextureInterpretation::data);
+                    PPR_RETURN_ERROR_ON_FAIL(SimPresentation, index);
+                    visual.m_surface_texture_index = *index;
+                }
+                visual.m_height_scale_m = static_cast<float>(material.m_height_scale_m);
+
+                PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateGridMaterialOptics(visual));
+                PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateGridMaterialSurface(visual, packet.m_terrain_images));
                 packet.m_terrain_visuals.push_back(visual);
             }
 
@@ -146,18 +165,10 @@ namespace pP::colony {
                 target.m_color_rgba = layer.m_color_rgba;
                 target.m_repeat_period_m = static_cast<float>(layer.m_repeat_period_m);
                 target.m_parallax_factor = static_cast<float>(layer.m_parallax_factor);
-                const auto textures = presentation.textures();
-                for (u32 index = 0u; index < textures.size(); ++index) {
-                    if (textures[index].m_path == layer.m_texture and not textures[index].m_normal_map) {
-                        target.m_texture_index = index;
-                        break;
-                    }
-                }
 
-                PPR_RETURN_ERROR_ON_FAIL(
-                    SimPresentation, target.m_texture_index == 0xffffffffu
-                                         ? std::make_error_code(std::errc::invalid_argument)
-                                         : std::error_code{});
+                const auto index = texture_index(layer.m_texture, std::nullopt);
+                PPR_RETURN_ERROR_ON_FAIL(SimPresentation, index);
+                target.m_texture_index = *index;
             }
 
             return {};
@@ -270,6 +281,8 @@ namespace pP::colony {
             for (std::size_t index = 0u; index < packet.m_terrain_visuals.size(); ++index) {
                 const auto &visual = packet.m_terrain_visuals[index];
                 PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateGridMaterialOptics(visual));
+                PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateGridMaterialSurface(visual, packet.m_terrain_images));
+
 
                 PPR_RETURN_ERROR_ON_FAIL(
                     SimPresentation, visual.m_material_id > 0u and
@@ -285,6 +298,15 @@ namespace pP::colony {
                                                  visual.m_normal_texture_index < packet.m_terrain_images.size())
                                          ? std::error_code{}
                                          : std::make_error_code(std::errc::invalid_argument));
+
+                if (visual.m_surface_texture_index != 0xffffffffu) {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        SimPresentation, std::ranges::find(packet.m_particle_material_ids, visual.m_material_id) ==
+                                                 packet.m_particle_material_ids.end()
+                                             ? std::error_code{}
+                                             : std::make_error_code(std::errc::invalid_argument));
+                }
+
                 for (std::size_t previous = 0u; previous < index; ++previous) {
                     PPR_RETURN_ERROR_ON_FAIL(
                         SimPresentation, packet.m_terrain_visuals[previous].m_material_id != visual.m_material_id
@@ -850,4 +872,3 @@ namespace pP::colony {
     }
 
 }
-

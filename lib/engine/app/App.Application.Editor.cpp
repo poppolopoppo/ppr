@@ -453,11 +453,12 @@ namespace pP {
     }
 
     void ApplicationEditor::setLightingInspectionSettings(
-        const LightingInspectionSettings &settings, const i32 sky_hour) noexcept {
+        const LightingInspectionSettings &settings, const i32 sky_hour, const float cell_size_m) noexcept {
         // CPU-only policy set: no GPU work and no frame drain. The frame
         // request revalidates both values before any backend work.
         m_inspection = settings;
         m_sky_hour = sky_hour;
+        m_cell_size_m = cell_size_m;
     }
 
     void ApplicationEditor::setSceneVisibility(const SceneVisibility &visibility) noexcept {
@@ -1276,10 +1277,19 @@ namespace pP {
 
     std::error_code ApplicationEditor::rearmFrameCapture() {
         PPR_RETURN_ERROR_ON_FAIL(
+            Editor, m_frame_capture_success_sequence == m_frame_capture_sequence
+                        ? std::error_code{}
+                        : std::make_error_code(std::errc::operation_not_permitted));
+
+        return rearmSettledFrameCapture(m_frame_capture_sequence);
+    }
+
+    std::error_code ApplicationEditor::rearmSettledFrameCapture(const u64 sequence) {
+        PPR_RETURN_ERROR_ON_FAIL(
             Editor, m_frame_capture_armed and
                             not m_frame_capture_requested and
-                            m_frame_capture_sequence != 0u and
-                            m_frame_capture_success_sequence == m_frame_capture_sequence
+                            sequence != 0u and
+                            sequence == m_frame_capture_sequence
                         ? std::error_code{}
                         : std::make_error_code(std::errc::operation_not_permitted));
 
@@ -1523,6 +1533,7 @@ namespace pP {
             request.m_pixel_scale = m_pixel_scale;
             request.m_inspection = m_inspection;
             request.m_sky_hour = m_sky_hour;
+            request.m_cell_size_m = m_cell_size_m;
             request.m_scene = m_scene_visibility;
             request.m_msaa_upsampling = m_msaa_upsampling;
             request.m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible;
@@ -1599,6 +1610,7 @@ namespace pP {
         inline_request.m_pixel_scale = m_pixel_scale;
         inline_request.m_inspection = m_inspection;
         inline_request.m_sky_hour = m_sky_hour;
+        inline_request.m_cell_size_m = m_cell_size_m;
         inline_request.m_scene = m_scene_visibility;
         inline_request.m_msaa_upsampling = m_msaa_upsampling;
         inline_request.m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible;
@@ -1763,10 +1775,33 @@ namespace pP {
         GridWorldIdentity active_identity{};
 
         PPR_DEFER {
-            out_result.m_gpu_timing = renderer.lastGpuFrameTiming();
+            const auto passes = renderer.gpuPassTimings();
+            out_result.m_gpu_pass_count = std::min(
+                static_cast<u32>(passes.size()), static_cast<u32>(out_result.m_gpu_pass_timings.size()));
+            for (u32 index = 0u; index < out_result.m_gpu_pass_count; ++index) {
+                out_result.m_gpu_pass_timings[index] = passes[index];
+            }
+
+            if (out_result.m_gpu_pass_count > 0u) {
+                float total = 0.0f;
+                u64 submission = 0u;
+                bool surface = false;
+                for (u32 index = 0u; index < out_result.m_gpu_pass_count; ++index) {
+                    const GpuFrameTiming &pass = out_result.m_gpu_pass_timings[index];
+                    total += pass.m_milliseconds;
+                    if (pass.m_submission > submission) {
+                        submission = pass.m_submission;
+                    }
+                    surface = surface or pass.m_surface_frame;
+                }
+                out_result.m_gpu_timing = GpuFrameTiming{submission, total, surface, "frame.total"};
+            } else {
+                out_result.m_gpu_timing = renderer.lastGpuFrameTiming();
+            }
             if (request.m_observe_grid and m_grid_pass) {
                 out_result.m_grid_observations = m_grid_pass->observations();
             }
+            out_result.m_hrc_gpu_timing = m_grid_pass ? m_grid_pass->lastWorldLightingHrcGpuTiming() : std::nullopt;
         };
         // Tests-only per-stage submit-failure seam: consumed by exactly this
         // executed frame. If the frame never reaches the armed stage (A was
@@ -1942,7 +1977,13 @@ namespace pP {
 
             const bool spatial_msaa = m_reconstruction->sceneTexture().getDesc().sampleCount ==
                                       ReconstructionPass::kSampleCount;
-            const std::error_code grid_update = m_grid_pass->update(packet.m_delta_time, scene_camera, spatial_msaa);
+            // The reconstruction owner owns the committed phase, accepted cycle and
+            // whether that frame had usable history; the grid only carries the packed
+            // key to the display readers.
+            const ReconstructionPass::CommittedSamplingState sampling = m_reconstruction->committedSamplingState();
+            const std::error_code grid_update = m_grid_pass->update(
+                packet.m_delta_time, scene_camera, spatial_msaa, m_reconstruction->materialGradientScale(),
+                GridPass::packSamplingKey(sampling.m_phase, sampling.m_history_usable, sampling.m_cycle));
             if (grid_update) {
                 discardUnsubmittedStages_();
                 return grid_update;
@@ -2040,6 +2081,11 @@ namespace pP {
         bool lighting_armed{};
         const auto scene_prepare = [&](const PreRenderContext &context) -> std::error_code {
             const CpuObservationScope cpu_prepare{clock, cpu.m_grid_prepare};
+            const hal::ProfileScope scope_prepare{"Scene.Prepare"};
+            context.m_encoder.pushDebugGroup("Scene.Prepare", {});
+            PPR_DEFER {
+                context.m_encoder.popDebugGroup();
+            };
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_grid_pass->prepareBackgroundInputs(context, scene_camera, scene_viewport, scene_scissor));
 
@@ -2058,6 +2104,7 @@ namespace pP {
                                 context, WorldLightingFrame{
                                              .m_active_elapsed = packet.m_active_elapsed,
                                              .m_sky_hour = request.m_sky_hour,
+                                             .m_cell_size_m = request.m_cell_size_m,
                                          }));
                 lighting_armed = true;
             }
@@ -2080,6 +2127,11 @@ namespace pP {
         // Submission-local numeric status copies observe this attempt's draws;
         // the tail runs after the render pass ends and before submit.
         const auto scene_finalize = [&](const PreRenderContext &context) -> std::error_code {
+            const hal::ProfileScope scope_finalize{"Scene.Finalize"};
+            context.m_encoder.pushDebugGroup("Scene.Finalize", {});
+            PPR_DEFER {
+                context.m_encoder.popDebugGroup();
+            };
             return lighting_armed ? m_grid_pass->finalizeWorldLighting(context) : std::error_code{};
         };
 
@@ -2118,6 +2170,11 @@ namespace pP {
         // ------------------------------------------------------------------
         if (out_result.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted) {
             const auto resolve_prepare = [&](const PreRenderContext &context) -> std::error_code {
+                const hal::ProfileScope scope_prepare{"Post.Prepare"};
+                context.m_encoder.pushDebugGroup("Post.Prepare", {});
+                PPR_DEFER {
+                    context.m_encoder.popDebugGroup();
+                };
                 // Prepare the history or direct 1x scene view before post
                 // samples it in the same submission.
                 PPR_RETURN_ERROR_ON_FAIL(Editor, m_reconstruction->prepare(context));
@@ -2125,6 +2182,11 @@ namespace pP {
                     context, m_reconstruction->resolved(), request.m_post, packet.m_active_elapsed);
             };
             const auto resolve_finalize = [&](const PreRenderContext &context) -> std::error_code {
+                const hal::ProfileScope scope_finalize{"Post.Finalize"};
+                context.m_encoder.pushDebugGroup("Post.Finalize", {});
+                PPR_DEFER {
+                    context.m_encoder.popDebugGroup();
+                };
                 std::error_code first{};
                 PPR_RETAIN_ERROR_ON_FAIL(Editor, first, m_reconstruction->finalize(context));
                 PPR_RETAIN_ERROR_ON_FAIL(Editor, first, m_post_process->finalize(context));
@@ -2268,7 +2330,8 @@ namespace pP {
                 try {
                     frame_error = renderer.renderAndPresent(
                         window_snapshot, {surface_passes.data(), pass_count}, packet_surface, &out_result.m_presented,
-                        capture ? &out_result.m_surface_pixels : nullptr, capture ? &capture_image_acquired : nullptr);
+                        capture ? &out_result.m_surface_pixels : nullptr, capture ? &capture_image_acquired : nullptr,
+                        capture ? &out_result.m_surface_capture_error : nullptr);
                 } catch (const std::bad_alloc &) {
                     throw; // The run boundary drains accepted work before fatal propagation.
                 } catch (...) {
@@ -2315,8 +2378,10 @@ namespace pP {
                     out_result.m_surface_capture_attempted = false;
                     out_result.m_surface_capture_sequence = 0u;
                 } else {
-                    out_result.m_surface_capture_error = frame_error;
-                    if (not frame_error and (not out_result.m_presented or not out_result.m_surface_pixels)) {
+                    if (frame_error) {
+                        out_result.m_surface_capture_error = frame_error;
+                    } else if (not out_result.m_surface_capture_error and
+                               (not out_result.m_presented or not out_result.m_surface_pixels)) {
                         out_result.m_surface_capture_error = std::make_error_code(std::errc::io_error);
                     }
                 }

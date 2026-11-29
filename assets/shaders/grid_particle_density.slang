@@ -1,8 +1,8 @@
 // ------------------------------------------------------------------
 // screen-space particle surface: kernel, selection and contour mathematics
 // ------------------------------------------------------------------
-// Shared by grid_tiles.slang's direct particle entries, the per-phase label
-// selection, the attribute accumulation and the sample-rate composite. Constants
+// Shared by grid_tiles.slang's label selection,
+// attribute accumulation and sample-rate composite. Constants
 // and pure functions only: no resource binding, no entry point and no frame
 // state, so including this file adds no target, pipeline, pass or indirect
 // argument.
@@ -42,11 +42,17 @@
 // ------------------------------------------------------------------
 // kernel constants
 // ------------------------------------------------------------------
-// Revision 5 calibration, shared by both phases: one radius, one threshold, one
-// profile. kParticleSupportScale stays the DIRECT solid silhouette's R = 2 r
-// until the solid migration; this radial scale is the surface reconstruction's
-// R and the two must not be conflated.
+// Both phases share the support radius, profile and threshold. The solid's
+// SDF supplies rho instead of the disk measure and has its own area normalizer.
 static const float kParticleSurfaceRadiusScale = 1.5259485586443693;
+// q-space half-extent, corner radius and inner (flat) half-extent of the rounded
+// square. The axis half-extent is the shared support R, so an isolated solid's
+// apparent width matches the liquid disk; the diagonal reaches
+// kParticleRoundedSquareSupport * R, which the solid quad extent covers. The
+// old /kParticleSupportScale form shrank solids to 76% of the liquid support.
+static const float kParticleSolidHalfExtentQ = kParticleSolidHalfExtentScale / kParticleSurfaceRadiusScale;
+static const float kParticleSolidCornerQ = kParticleSolidCornerScale / kParticleSurfaceRadiusScale;
+static const float kParticleSolidInnerQ = kParticleSolidInnerHalfExtentScale / kParticleSurfaceRadiusScale;
 // A_2 = 10/(7 pi) = 1/(0.7 pi) is the second moment of the unit-disk profile: the
 // profile integrates to 0.7 pi, so A_2 * 0.7 pi = 1 is exactly the identity that
 // makes the plane integral of w equal V. A_2 is computed from the 10/(7 pi) form.
@@ -61,6 +67,10 @@ static const float kParticleDensitySecondMoment = 10.0 / (7.0 * 3.14159265358979
 static const float kParticleDensityAmplitude =
     kParticleDensitySecondMoment * 3.141592653589793 /
     (kParticleSurfaceRadiusScale * kParticleSurfaceRadiusScale);
+// The same ramp integrates to 2.78974191978826 over the full-support rounded
+// square (axis half-extent R). Normalize its weight to the same reference area
+// as the disk; the previous 0.9364258 calibrated the 76%-scale square.
+static const float kParticleDensityAmplitudeSolid = 0.4836220099489416;
 // The ramp occupies the band between the plateau and the support, i.e. R/3.
 static const float kParticleDensityBandFraction = 1.0 - kParticleFalloffInnerFraction;
 // theta = 5/28 ~= 0.178571429, the retained presentation threshold. With the
@@ -126,13 +136,27 @@ float particleDensityRhoSquared(float2 world_offset,float3 conic) {
 // its centre. The caller supplies the conic scaled by 1/R^2 and sqrt(det) of the
 // unscaled record. Exactly 0 at and beyond the support (rho = 1); the guard
 // closes the binary32 round-off of a sample constructed on that boundary.
-float particleDensityWeight(float2 world_offset,float3 conic,float sqrt_determinant) {
-    float rho2=particleDensityRhoSquared(world_offset,conic);
-    float rho=sqrt(rho2);
+float2 particleDensityShapeOffset(float2 offset,float3 shape) {
+    return float2(dot(shape.xy,offset),dot(shape.yz,offset));
+}
+
+float particleSolidDistanceQ(float2 q) {
+    float2 corner=abs(q)-kParticleSolidInnerQ;
+    return length(max(corner,0.0))+min(max(corner.x,corner.y),0.0)-kParticleSolidCornerQ;
+}
+
+float particleDensityRho(float2 world_offset,float3 conic,float3 shape,bool solid) {
+    if (!solid) return sqrt(particleDensityRhoSquared(world_offset,conic));
+
+    return 1.0+particleSolidDistanceQ(particleDensityShapeOffset(world_offset,shape));
+}
+
+float particleDensityWeight(float2 world_offset,float3 conic,float3 shape,float sqrt_determinant,bool solid) {
+    float rho=particleDensityRho(world_offset,conic,shape,solid);
     if (!(rho<1.0-kParticleDensitySupportClosure)) return 0.0;
 
     float t=clamp((1.0-rho)/kParticleDensityBandFraction,0.0,1.0);
-    return t*t*(3.0-2.0*t)*sqrt_determinant*kParticleDensityAmplitude;
+    return t*t*(3.0-2.0*t)*sqrt_determinant*(solid ? kParticleDensityAmplitudeSolid : kParticleDensityAmplitude);
 }
 
 // The four fixed 2x2 density-pixel quadrature positions, (+/-1/4, +/-1/4).

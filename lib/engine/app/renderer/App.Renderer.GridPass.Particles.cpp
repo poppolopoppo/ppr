@@ -54,10 +54,10 @@ namespace pP {
             u32 m_orientation_update{}, m_orientation_remap{};
             u32 m_orientation_previous_count{}, m_orientation_owned{};
             // Surface admission padding: one density pixel in world metres and the
-            // admitted phase mask. The homogeneous guard expands every row's
+            // field admission flag. The homogeneous guard expands every row's
             // visibility margin; it never enlarges the drawn support.
             float m_surface_guard{};
-            u32 m_surface_phase_mask{};
+            u32 m_surface_admitted{};
         };
 
         static_assert(sizeof(ParticlePrepareFrame) == 144u and alignof(ParticlePrepareFrame) == 16u);
@@ -70,7 +70,7 @@ namespace pP {
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_orientation_previous_count) == 128u);
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_orientation_owned) == 132u);
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_surface_guard) == 136u);
-        static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_surface_phase_mask) == 140u);
+        static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_surface_admitted) == 140u);
 
         // Consecutive held preparations before a contiguous hold is reported at
         // warning. While the solver runs the committed publication is normally one
@@ -381,6 +381,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, palette != nullptr and
                               palette->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridTerrainVisual) and
+                              palette->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridTerrainVisual) and
                               palette->getFieldCount() == 3u
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
@@ -409,12 +410,16 @@ namespace pP {
                     orientation->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(ParticleOrientationGpu) and
                     orientation->getFieldCount() == 1u and
                     frame->getSize() == sizeof(ParticlePrepareFrame) and
+                    frame->getFieldCount() == 13u and
                     frame->getFieldByIndex(1u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_cell_metres) and
                     frame->getFieldByIndex(3u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_count) and
                     frame->getFieldByIndex(7u)->getOffset() ==
                         PPR_OFFSETOF(ParticlePrepareFrame, m_orientation_update) and
                     frame->getFieldByIndex(9u)->getOffset() ==
-                        PPR_OFFSETOF(ParticlePrepareFrame, m_orientation_previous_count)
+                        PPR_OFFSETOF(ParticlePrepareFrame, m_orientation_previous_count) and
+                    frame->getFieldByIndex(12u)->getOffset() ==
+                        PPR_OFFSETOF(ParticlePrepareFrame, m_surface_admitted) and
+                    std::string_view{frame->getFieldByIndex(12u)->getName()} == "surfaceAdmitted"
                 ? std::error_code{}
                 : std::make_error_code(std::errc::invalid_argument));
 
@@ -634,7 +639,7 @@ namespace pP {
         key.m_guard = m_world.m_particle_surface.admitted()
                           ? kParticleMarkerQuadRadiusPixels * particleSurfacePixelWorld_(m_camera_view)
                           : 0.0f;
-        key.m_phase_mask = m_world.m_particle_surface.m_phase_mask;
+        key.m_surface_admitted = m_world.m_particle_surface.admitted() ? 1u : 0u;
         key.m_count = count;
         return key;
     }
@@ -830,7 +835,7 @@ namespace pP {
         frame.m_moving_count = metadata.m_moving_count;
         frame.m_block_count = std::max(1u, (count + 255u) / 256u);
         frame.m_surface_guard = key.m_guard;
-        frame.m_surface_phase_mask = key.m_phase_mask;
+        frame.m_surface_admitted = key.m_surface_admitted;
         // A hold advances no cue slew and writes no history: rank derives the
         // conic from the retained accepted word into the newly selected slot and
         // writes nothing to either orientation role.
@@ -1152,7 +1157,7 @@ namespace pP {
         // composite must not read it; the flag lives outside the particle storage
         // so it clears even before the first publication.
         m_particle_surface_encoded = false;
-        m_particle_surface_ready = false;
+        m_particle_surface_preparation = EParticleSurfacePreparation::unprepared;
         if (not m_world.m_gpu_particles) {
             return;
         }
@@ -1202,18 +1207,17 @@ namespace pP {
         // committed later.
         settleParticleAttempt_();
 
-        // Surface admission is derived before every early return, including a
-        // hold: a held frame draws the retained rows directly and must exclude the
-        // same phases the surface passes reconstruct, or the two representations
-        // would overlap.
-        deriveParticleSurfaceLane_();
-
         if (m_spatial_msaa) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, validateSpatialContent());
             PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureSpatialPrograms_(context.m_device));
         }
 
         PPR_RETURN_ERROR_ON_FAIL(GridPass, admitParticleSeeds_(context.m_device));
+
+        // Qualify newly installed seed views and holds from the same draw
+        // authority, before any path chooses which packed rows to encode.
+        deriveParticleSurfaceLane_();
+
         if (not m_world.m_gpu_particles) {
             // No committed view has ever been installed. A held stage still
             // presents no particles and is counted; a seed-only world keeps its
@@ -1307,7 +1311,7 @@ namespace pP {
         frame.m_moving_count = metadata.m_moving_count;
         frame.m_block_count = blocks;
         frame.m_surface_guard = cull.m_guard;
-        frame.m_surface_phase_mask = cull.m_phase_mask;
+        frame.m_surface_admitted = cull.m_surface_admitted;
 
         // Orientation publication planning. The orientation clock is the accepted
         // presentation identity (publication, terrain revision, joint tick) plus the
@@ -1733,23 +1737,18 @@ namespace pP {
         return result;
     }
 
-    std::error_code GridPass::renderGpuParticleClass_(
-        const DrawContext &context, const EGridParticleDrawClass draw_class) {
+    std::error_code GridPass::renderGpuGasParticles_(const DrawContext &context) {
         auto &storage = *m_world.m_gpu_particles;
         const u32 particle_slot = storage.m_selected_slot;
 
-        // Plan §3: the class pipeline declares its own depth/blend state. The
-        // gas lane keeps the retained depth-disabled lane with the blend state
-        // its fragment entry implies; the restored opaque and optical classes
-        // test depth, and only the opaque one writes it.
-        const auto pipeline = particlePipeline_(context.m_device, context.m_render_pipeline_key, draw_class);
+        const auto pipeline = particlePipeline_(context.m_device, context.m_render_pipeline_key);
         PPR_RETURN_ERROR_ON_FAIL(GridPass, pipeline);
 
         auto *const root = (*pipeline)->m_slot_roots[particle_slot].get();
         rhi::ShaderCursor cursor{root};
         // The full surface set the descriptions need: g_terrain_visuals,
         // g_source_materials, g_textures/g_sampler, g_brdf_lut/g_brdf_sampler,
-        // g_resolved_cells/g_fine_ch and g_backdrop. A missing binding fails
+        // g_resolved_cells, the display CH and g_backdrop. A missing binding fails
         // here rather than shading from a default. Binding first also derives
         // the frame availability word from the actual terrain-ownership binding
         // outcome for this submission.
@@ -1766,7 +1765,7 @@ namespace pP {
                           &m_camera_view.m_invert_view_projection, sizeof(m_camera_view.m_invert_view_projection)));
         // The class is this draw's constant; bindSurfaceBuffers_ wrote the
         // terrain pass selector in the same buffer, so set both together.
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindGridPass_(cursor, 0u, draw_class));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindGridPass_(cursor, 0u, EGridParticleDrawClass::gas));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureParticleMask_(context.m_device));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_mask"].setBinding(rhi::Binding(m_particle_mask_view)));
         PPR_RETURN_ERROR_ON_FAIL(
@@ -1782,28 +1781,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
             cursor["g_particles"].setBinding(rhi::Binding(storage.m_packed, particleRange(storage.m_packed))));
-        // Orientation history: the vertex stage decodes the stored angle and the two
-        // amplitudes. Gas decodes nothing but still binds the resolved source so the
-        // root has no unbound field.
-        rhi::IBuffer *const orientation = storage.m_orientation_draw.get();
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            orientation != nullptr ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            cursor["g_particle_orientation"].setBinding(rhi::Binding(orientation, particleRange(orientation))));
         auto &slot = storage.m_slots[particle_slot];
-        // The direct classes never read the six-byte conic record; the shared
-        // program declares it, so bind the same prepared slot the density lane
-        // uses when this program kept the field.
-        const rhi::ShaderCursor conic_field = cursor["g_particle_conic"];
-        if (conic_field.isValid()) {
-            rhi::IBuffer *const conic = slot.m_conic.get();
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass,
-                conic != nullptr ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, conic_field.setBinding(rhi::Binding(conic, particleRange(conic))));
-        }
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_particle_ids"].setBinding(rhi::Binding(slot.m_ids, particleRange(slot.m_ids))));
         (*pipeline)->m_slot_particle_buffers[particle_slot] = storage.m_packed;
@@ -1856,19 +1834,32 @@ namespace pP {
             context.m_pass.writeTimestamp(m_particle_timing_queries, 10u);
         }
 
-        // The admitted surface field is composited at each class slot: after that
-        // class's direct draw and before the other class. Every admitted liquid
-        // material's rows were rejected by the direct draws (bindGridPass_ writes
-        // the phase mask only when this frame encoded the field), so exactly one
-        // representation is visible. A mixed-class publication draws both
-        // composites; each reconstructs the same label and rejects the class that
-        // does not own the sample.
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, renderGpuParticleClass_(context, EGridParticleDrawClass::opaque));
+        if (not m_world.m_particle_surface.admitted()) {
+            return {};
+        }
+
+        // A skipped lane is an intentional absence: the frame succeeds with no
+        // solid/liquid composite, so no retained slot is sampled or fenced.
+        if (m_particle_surface_preparation == EParticleSurfacePreparation::skipped) {
+            return {};
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, m_particle_surface_preparation == EParticleSurfacePreparation::ready
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::operation_not_permitted));
+        // Reactive targets are not part of the deferred particle lane.
+        const auto &signature = static_cast<const RenderPipelineSignature &>(context.m_render_pipeline_key);
+        if (signature.colorFormats().size() != 1u) {
+            return {};
+        }
+
+        // Both composites reconstruct the same field; only the class that
+        // owns a sample writes it.
         if (particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque)) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, renderParticleSurface(context, EGridParticleDrawClass::opaque));
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, renderGpuParticleClass_(context, EGridParticleDrawClass::optical));
         if (particleSurfaceClassAdmitted(EGridParticleDrawClass::optical)) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, renderParticleSurface(context, EGridParticleDrawClass::optical));
         }
@@ -1900,7 +1891,7 @@ namespace pP {
             return {};
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, renderGpuParticleClass_(context, EGridParticleDrawClass::gas));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, renderGpuGasParticles_(context));
         // ...and closes after the last class draw, so the pair spans the three
         // classes even though the production order draws terrain opaque between
         // the solid/liquid and gas lanes.

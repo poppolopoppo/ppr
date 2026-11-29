@@ -14,7 +14,7 @@ site_attempts = 100
 site_spacing_m = 80.0
 
 [profile.boundaries]
-material = "lab_wall"
+material = "lab_seal"
 thickness_fine = 3
 warp_amplitude_m = 28.0
 warp_x_field = "warp_x"
@@ -1055,3 +1055,43 @@ id = 74
 [palette.materials.lab_magma]
 asset = "lab_magma"
 id = 75
+
+[palette.materials.lab_seal]
+asset = "lab_seal"
+id = 76
+
+[palette.materials.lab_spectrum_lamp]
+asset = "lab_spectrum_lamp"
+id = 77
+
+[palette.materials.lab_pane_warm]
+asset = "lab_pane_warm"
+id = 78
+
+[palette.materials.lab_pane_cool]
+asset = "lab_pane_cool"
+id = 79
+
+[palette.materials.lab_clay]
+asset = "lab_clay"
+id = 80
+
+[palette.materials.lab_transmission_lamp]
+asset = "lab_transmission_lamp"
+id = 81
+
+[palette.materials.lab_pile_lamp]
+asset = "lab_pile_lamp"
+id = 82
+
+[palette.materials.lab_pillar_lamp_teal]
+asset = "lab_pillar_lamp_teal"
+id = 83
+
+[palette.materials.lab_pillar_lamp_violet]
+asset = "lab_pillar_lamp_violet"
+id = 84
+
+[palette.materials.lab_pillar_glass]
+asset = "lab_pillar_glass"
+id = 85

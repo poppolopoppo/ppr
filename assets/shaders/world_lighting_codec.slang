@@ -20,6 +20,10 @@ struct PackedCH {
     uint m_ac[6];    // words 2-7: eight signed int8 RGB triplets, four bytes per word
 };
 
+struct PackedDisplayCHAC {
+    uint m_words[5]; // eighteen signed AC bytes, then BF16 step (high half of word 4)
+};
+
 struct SourceMaterial {
     uint m_emission; // RGB9E5 authored emission with strength already multiplied
     uint m_diffuse;  // RGB9E5 diffuse reflectance
@@ -223,6 +227,76 @@ PackedCH packCH(CH value) {
     return packed;
 }
 
+// ------------------------------------------------------------------
+// display CH (RGBA16F texture plus explicit AC words)
+// ------------------------------------------------------------------
+
+// The display bridge publishes Format C's C0 directly in binary16. Each
+// component keeps its own exponent, so a bright channel cannot quantize a weak
+// sibling away the way the raw feedback's shared RGB9E5 exponent does. The RGB
+// store receives an explicitly rounded representable value, and alpha is
+// positive zero because no reader consumes a luminance channel.
+float4 displayCHTexel(float3 contained_c0) {
+    return float4(
+        unpackHalf(packHalf(contained_c0.r)),
+        unpackHalf(packHalf(contained_c0.g)),
+        unpackHalf(packHalf(contained_c0.b)),
+        0.0);
+}
+
+PackedDisplayCHAC packDisplayCHAC(CH value) {
+    PackedDisplayCHAC packed = {};
+    float maximum = 0.0;
+    for (uint coefficient = 1u; coefficient <= 6u; ++coefficient) {
+        const float3 ac = abs(value.m_coefficients[coefficient]);
+        maximum = max(maximum, max(ac.x, max(ac.y, ac.z)));
+    }
+
+    const uint bits = asuint(maximum / 127.0);
+    const uint step = (bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u;
+    if (step == 0u) return packed;
+
+    packed.m_words[4] = step << 16u;
+    const float scale = asfloat(step << 16u);
+    for (uint coefficient = 0u; coefficient < 6u; ++coefficient) {
+        const float3 scaled = value.m_coefficients[coefficient + 1u] / scale;
+        const float3 base = floor(scaled);
+        const float3 fraction = scaled - base;
+        for (uint channel = 0u; channel < 3u; ++channel) {
+            int code = int(base[channel]);
+            if (fraction[channel] > 0.5 || (fraction[channel] == 0.5 && (code & 1) != 0)) ++code;
+
+            const uint component = coefficient * 3u + channel;
+            packed.m_words[component >> 2u] |=
+                (uint(clamp(code, -127, 127)) & 0xffu) << ((component & 3u) * 8u);
+        }
+    }
+    return packed;
+}
+
+float decodeDisplayCHAC(PackedDisplayCHAC packed, uint component, float step) {
+    const uint word = packed.m_words[component >> 2u];
+    const uint byte = (word >> ((component & 3u) * 8u)) & 0xffu;
+    return float(int(byte << 24u) >> 24) * step;
+}
+
+CH unpackDisplayCH(float3 c0, PackedDisplayCHAC packed) {
+    CH result;
+    result.m_coefficients[0] = c0;
+
+    const float step = asfloat(packed.m_words[4] & 0xffff0000u);
+    for (uint coefficient = 0u; coefficient < 6u; ++coefficient) {
+        const uint base = coefficient * 3u;
+        result.m_coefficients[coefficient + 1u] = float3(
+            decodeDisplayCHAC(packed, base, step),
+            decodeDisplayCHAC(packed, base + 1u, step),
+            decodeDisplayCHAC(packed, base + 2u, step));
+    }
+    result.m_coefficients[7] = float3(0.0);
+    result.m_coefficients[8] = float3(0.0);
+    return result;
+}
+
 float3 unpackSourceEmission(SourceMaterial material) {
     return unpackRGB9E5(material.m_emission);
 }
@@ -296,7 +370,7 @@ PackedInterval packInterval(Interval value) {
 // ------------------------------------------------------------------
 // visible palette classification
 // ------------------------------------------------------------------
-// 96-byte GridTerrainVisual mirror. Acceleration and source preparation read
+// 128-byte GridTerrainVisual mirror. Acceleration and source preparation read
 // the same authored classification; the projection consumes it through this
 // definition too.
 struct TerrainVisual {
@@ -318,20 +392,91 @@ struct TerrainVisual {
     uint surfaceFlags;
     uint transportModel;
     float sigma[3];
+    float particleOpacity;
+    float particleSigma[3];
+    uint surfaceTextureIndex;
+    float heightScaleM;
+    float roughnessReference;
+    uint reservedSurface;
 };
 
 static const uint kOpticalBlendSurfaceFlag = 1u;
+static const uint kParticleFormSurfaceFlag = 16u;
+static const float kOpaqueEquivalentSigmaPerM = 64.0;
+static const float kBridgeTapSinkDepth = 8.0;
 
-// Occupancy is opaque classification, not brightness or a nonzero material ID:
-// material zero is empty, a non-emissive receive-only (optical blend) surface is
-// transparent, and every other resolved material is opaque regardless of its
-// emission.
-bool resolvedCellOccupied(uint resolved, TerrainVisual visual) {
-    if ((resolved & 0xffffu) == 0u) return false;
+// Geometry classification for display readers and the exposed-face cache.
+// The transport record intentionally still uses jittered, packed depth.
+bool authoredCellIsSink(uint model, uint flags, float3 sigma, float3 particleSigma, float cellSize) {
+    if (model == 0x101u) return false;
 
-    bool receiveOnly =
-        (visual.surfaceFlags & kOpticalBlendSurfaceFlag) != 0u && visual.emissiveStrength == 0.0;
-    return !receiveOnly;
+    const float3 sigma_per_m = (flags & kParticleFormSurfaceFlag) != 0u ? particleSigma
+                             : model == 0x103u ? sigma
+                                              : float3(kOpaqueEquivalentSigmaPerM);
+    return all(sigma_per_m * cellSize >= kBridgeTapSinkDepth);
 }
+
+// The particle form of one material row. Presence of the authored form turns a
+// dug terrain material into the same translucent medium a liquid particle
+// already is: optical blend, absorbing extinction, and the authored particle
+// alpha. A particle-representation material carries no form flag because its
+// base row already is its particle form.
+TerrainVisual particleTerrainVisual(TerrainVisual visual) {
+    if ((visual.surfaceFlags & kParticleFormSurfaceFlag) == 0u) return visual;
+    visual.surfaceFlags |= kOpticalBlendSurfaceFlag;
+    visual.transportModel = 0x103u;
+    visual.sigma[0] = visual.particleSigma[0];
+    visual.sigma[1] = visual.particleSigma[1];
+    visual.sigma[2] = visual.particleSigma[2];
+    return visual;
+}
+
+// Per-cell HRC medium. Sigma, intrinsic source and scatter are RGB9E5
+// packets; flags bit 0 marks the malformed-optics opaque fallback.
+struct HrcMediumRecord {
+    uint sigma;
+    uint source;
+    uint scatter;
+    uint flags;
+};
+
+static const uint kHrcMediumOpaqueFlag = 1u;
+
+// Display-only sidecar. Selector words contain 16 two-bit cells each, in
+// row-major order. Side colours are RGBA16F packed into two words apiece;
+// side A's alpha marks an alias of the existing display DC.
+struct HrcProbeExclusion {
+    uint4 selectors;
+    uint2 sideA;
+    uint2 sideB;
+};
+
+bool hrcMediumIsSolid(HrcMediumRecord medium) {
+    return (medium.flags & kHrcMediumOpaqueFlag) != 0u ||
+        all(unpackRGB9E5(medium.sigma) >= float3(kBridgeTapSinkDepth));
+}
+
+uint2 hrcProbeSupportBit(uint cell) {
+    const uint bit = 1u << (cell & 31u);
+    return cell < 32u ? uint2(bit, 0u) : uint2(0u, bit);
+}
+
+uint2 hrcProbeFlood(uint2 seed, uint2 open) {
+    uint2 reached = seed;
+    for (uint i = 0u; i < 64u; ++i) {
+        const uint2 left = (reached & 0xfefefefeu) >> 1u;
+        const uint2 right = (reached & 0x7f7f7f7fu) << 1u;
+        const uint2 up = (reached >> 8u) | uint2(reached.y << 24u, 0u);
+        const uint2 down = (reached << 8u) | uint2(0u, reached.x >> 24u);
+        const uint2 next = reached | ((left | right | up | down) & open);
+        if (all(next == reached)) break;
+        reached = next;
+    }
+    return reached;
+}
+
+static const uint kCellRoleEmpty = 0u;
+static const uint kCellRoleTerrain = 1u;
+static const uint kCellRoleParticle = 2u;
 
 #endif

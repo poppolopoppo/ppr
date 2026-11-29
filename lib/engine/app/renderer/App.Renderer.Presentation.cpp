@@ -59,6 +59,13 @@ namespace pP {
         return grid;
     }
 
+    float2 materialGradientScaleForSpans(const int2 raster_span, const int2 target_span) noexcept {
+        PPR_ASSERT(raster_span.x > 0 and raster_span.y > 0 and target_span.x > 0 and target_span.y > 0);
+        return float2{
+            static_cast<float>(raster_span.x) / static_cast<float>(target_span.x),
+            static_cast<float>(raster_span.y) / static_cast<float>(target_span.y)};
+    }
+
     // ------------------------------------------------------------------
     // post settings
     // ------------------------------------------------------------------

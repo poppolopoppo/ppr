@@ -8,6 +8,7 @@ module game.tests;
 import engine.app;
 import engine.core;
 import engine.math;
+import engine.rhi;
 import game.config;
 import game.display;
 
@@ -19,6 +20,141 @@ namespace pP::game::tests::detail::display {
     // ------------------------------------------------------------------
 
     using namespace pP::config;
+
+    // ------------------------------------------------------------------
+    // screenshot settlement
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (screenshot_settlement_saves_unique_png_and_logs_reproduction) {
+        const auto root = std::filesystem::temp_directory_path() /
+                          std::format("ppr-screenshot-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+        const auto directory = root / "captures";
+        PPR_DEFER {
+            std::error_code cleanup;
+            std::filesystem::remove_all(root, cleanup);
+            PPR_TEST_ASSERT(not cleanup);
+        };
+        const auto utc = std::chrono::sys_days{std::chrono::year{2026} / 11 / 25} + std::chrono::seconds{5025};
+        const ::pP::ui::ReproductionInfo reproduction{.m_world = "default/frontier", .m_seed = 42u};
+        const auto destination = makeScreenshotPath(directory, utc, reproduction);
+        PPR_TEST_ASSERT(destination == directory / "ppr-2026-11-25-012345-default-frontier-s42.png");
+        const auto unsafe = makeScreenshotPath(directory, utc, {.m_world = "../a\\b:c", .m_seed = 0u});
+        PPR_TEST_ASSERT(unsafe == directory / "ppr-2026-11-25-012345----a-b-c-s0.png");
+        const std::string metadata = ::pP::ui::formatReproduction(reproduction);
+        const auto next = directory / "ppr-2026-11-25-012345-default-frontier-s42-1.png";
+
+        auto pixels = std::make_shared<SurfaceFramePixels>();
+        pixels->m_extent = int2{1, 1};
+        pixels->m_format = rhi::Format::RGBA8Unorm;
+        pixels->m_row_pitch = 4u;
+        pixels->m_bytes.assign(4u, std::byte{255u});
+        RenderFrameResult result{};
+        result.m_surface_pixels = pixels;
+        result.m_presented = true;
+        result.m_surface_capture_attempted = true;
+
+        std::atomic<bool> logged{false};
+        std::atomic<bool> logged_failure{false};
+        std::atomic<i32> logged_sidecar_code{0};
+        using PathChar = std::filesystem::path::value_type;
+        const std::basic_string_view<PathChar> expected_path{next.native()};
+        const auto blocked = directory / "blocked.png";
+        const auto blocked_sidecar = directory / "blocked.txt";
+        const auto writer = [&](const Log::Entry &entry) noexcept {
+            if (entry.m_params.empty()) {
+                return;
+            }
+
+            const auto *const path = entry.m_params->tryGet("path");
+            const auto *const text = path != nullptr ? path->as<RelativeView<PathChar>>() : nullptr;
+            if (entry.m_message == "screenshot saved" and
+                text != nullptr and
+                std::basic_string_view<PathChar>{text->data(), text->size()} == expected_path) {
+                const auto *const values = entry.m_params->tryGet("reproduction");
+                const auto *const value = values != nullptr ? values->as<opaque::Block::String>() : nullptr;
+                logged.store(
+                    value != nullptr and std::string_view{value->data(), value->size()} == metadata,
+                    std::memory_order_relaxed);
+            }
+            if (entry.m_message == "screenshot save failed" and entry.m_site.m_verbosity == Log::ELevel::error) {
+                const auto *const code = entry.m_params->tryGet("code");
+                const auto *const value = code != nullptr ? code->as<i32>() : nullptr;
+                if (text == nullptr or value == nullptr) {
+                    return;
+                }
+
+                const std::basic_string_view<PathChar> logged_path{text->data(), text->size()};
+                if (logged_path == destination.native()) {
+                    logged_failure.store(*value == static_cast<int>(std::errc::io_error), std::memory_order_relaxed);
+                } else if (logged_path == blocked.native()) {
+                    const auto *const category = entry.m_params->tryGet("category");
+                    const auto *const message = entry.m_params->tryGet("error");
+                    if (category != nullptr and message != nullptr) {
+                        logged_sidecar_code.store(*value, std::memory_order_relaxed);
+                    }
+                }
+            }
+        };
+        PPR_TEST_ASSERT(not Log::flush(true));
+        const auto previous_level = Log::setMinimumVerboseLevel(Log::ELevel::info);
+        const auto previous_policy = Log::setWriterPolicy(writer);
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not Log::flush(true));
+            Log::setWriterPolicy(previous_policy);
+            Log::setMinimumVerboseLevel(previous_level);
+        };
+
+        PPR_TEST_ASSERT(writeScreenshotResult(result, destination, metadata) == destination);
+        PPR_TEST_ASSERT(
+            writeSurfacePng(*pixels, destination, ESurfacePngWriteMode::exclusive) == std::errc::file_exists);
+        PPR_TEST_ASSERT(writeScreenshotResult(result, destination, metadata) == next);
+
+        for (const auto &path: {destination, next}) {
+            const auto utf8 = path.u8string();
+            const std::string expected_text{utf8.begin(), utf8.end()};
+            PPR_TEST_ASSERT(game::screenshotPathText(path) == expected_text);
+
+            std::ifstream file{path, std::ios::binary};
+            std::array<char, 8u> signature{};
+            file.read(signature.data(), static_cast<std::streamsize>(signature.size()));
+            PPR_TEST_ASSERT((std::string_view{signature.data(), signature.size()} == "\x89PNG\r\n\x1a\n"));
+
+            auto sidecar = path;
+            sidecar.replace_extension(".txt");
+            std::ifstream text{sidecar, std::ios::binary};
+            PPR_TEST_ASSERT(text.is_open());
+            const std::string bytes{std::istreambuf_iterator<char>{text}, std::istreambuf_iterator<char>{}};
+            PPR_TEST_ASSERT(
+                bytes == std::format(
+                             "path    = {}\nworld   = default/frontier\nseed    = 42 (0x000000000000002a)\n"
+                             "edge    = unavailable\ncamera  = unavailable\nzoom    = unavailable\n",
+                             expected_text));
+        }
+
+        PPR_TEST_ASSERT(std::filesystem::create_directory(blocked_sidecar));
+        const auto sidecar_failure = writeScreenshotResult(result, blocked, metadata);
+        PPR_TEST_ASSERT(not sidecar_failure);
+        PPR_TEST_ASSERT(not std::filesystem::exists(blocked));
+        PPR_TEST_ASSERT(std::filesystem::is_directory(blocked_sidecar));
+
+        result.m_surface_capture_error = std::make_error_code(std::errc::io_error);
+        const auto failed = writeScreenshotResult(result, destination, metadata);
+        PPR_TEST_ASSERT(not failed and failed.error() == std::errc::io_error);
+        PPR_TEST_ASSERT(not Log::flush(true));
+#if PPR_LOG_LEVEL_THRESHOLD <= PPR_LOG_LEVEL_INFO
+        PPR_TEST_ASSERT(logged.load(std::memory_order_relaxed));
+#else
+        PPR_TEST_ASSERT(not logged.load(std::memory_order_relaxed));
+#endif
+#if PPR_LOG_LEVEL_THRESHOLD <= PPR_LOG_LEVEL_ERROR
+        PPR_TEST_ASSERT(logged_failure.load(std::memory_order_relaxed));
+        PPR_TEST_ASSERT(logged_sidecar_code.load(std::memory_order_relaxed) == sidecar_failure.error().value());
+#endif
+    };
+
+    // ------------------------------------------------------------------
+    // picture settings
+    // ------------------------------------------------------------------
 
     [[nodiscard]] Resolved<DisplaySettings> committedDisplay() {
         Resolved<DisplaySettings> resolved{};
@@ -546,7 +682,6 @@ namespace pP::game::tests::detail::display {
         bool palette_removed = true;
         bool sky_hour_replaced = false;
         bool diagnostic_persisted = false;
-        bool cascade_persisted = false;
         bool pixel_persisted = false;
         for (const auto &entry: round->m_entries) {
             if (entry.m_key == "audio.volume" and entry.m_value.m_kind == EFileKind::integer) {
@@ -564,9 +699,7 @@ namespace pP::game::tests::detail::display {
             if (entry.m_key == "game.world_light.diagnostic" and entry.m_value.m_kind == EFileKind::text) {
                 diagnostic_persisted = entry.m_value.m_text == "off";
             }
-            if (entry.m_key == "game.world_light.cascade" and entry.m_value.m_kind == EFileKind::integer) {
-                cascade_persisted = entry.m_value.m_integer == 1;
-            }
+            PPR_TEST_ASSERT(entry.m_key != "game.world_light.cascade" and entry.m_key != "game.world_light.transport");
             if (entry.m_key == "game.pixel.scale" and entry.m_value.m_kind == EFileKind::integer) {
                 pixel_persisted = entry.m_value.m_integer == 3;
             }
@@ -576,7 +709,6 @@ namespace pP::game::tests::detail::display {
         PPR_TEST_ASSERT(palette_removed);
         PPR_TEST_ASSERT(sky_hour_replaced);
         PPR_TEST_ASSERT(diagnostic_persisted);
-        PPR_TEST_ASSERT(cascade_persisted);
         PPR_TEST_ASSERT(pixel_persisted);
 
         // Every game.world_light.* / game.post.* entry is a persistable schema
@@ -607,6 +739,82 @@ namespace pP::game::tests::detail::display {
                 });
                 PPR_TEST_ASSERT(persistable);
             }
+        }
+    };
+
+    PPR_UNIT_TEST (legacy_lighting_overlay_loads_and_saves_without_retired_settings) {
+        const auto path = std::filesystem::temp_directory_path() / "ppr-legacy-lighting-overlay.toml";
+        PPR_DEFER {
+            std::error_code ec{};
+            std::filesystem::remove(path, ec);
+        };
+
+        const auto reload = [&](Diagnostics &diagnostics) {
+            const auto layer = loadOverlayLayer(path, diagnostics);
+            PPR_TEST_ASSERT(layer.has_value() and layer->has_value());
+            return resolveGameCli(CliResult{}, std::span<const Layer>{&**layer, 1u}, diagnostics);
+        };
+
+        for (const std::string_view retired: {"jump", "cascade"}) {
+            const auto old = std::format(
+                "[display]\ncap_hz = 120\n[game.world_light]\nsky_hour = 3\n"
+                "transport = \"rc\"\ncascade = 5\ndiagnostic = \"{}\"\n",
+                retired);
+            PPR_TEST_ASSERT(not writeFileAtomically(path, old));
+            Diagnostics diagnostics{};
+            const auto resolved = reload(diagnostics);
+            PPR_TEST_ASSERT(resolved.has_value() and not diagnostics.hasErrors());
+            PPR_TEST_ASSERT(resolved->m_world_light.m_value.m_sky_hour == 3);
+            PPR_TEST_ASSERT(resolved->m_world_light.m_value.m_diagnostic == ELightingDiagnostic::off);
+            PPR_TEST_ASSERT(resolved->m_display.m_value.m_cap_hz == 120u);
+
+            const auto document = decode(old, "legacy lighting overlay", diagnostics);
+            PPR_TEST_ASSERT(document.has_value());
+            const auto saved = buildLightingPostOverlayDocument(
+                *document, resolved->m_world_light.m_value, resolved->m_pixel.m_value, resolved->m_post.m_value);
+            PPR_TEST_ASSERT(saved.has_value());
+            const auto bytes = encodeDisplayOverlay(*saved);
+            PPR_TEST_ASSERT(bytes.has_value());
+            PPR_TEST_ASSERT(
+                bytes->find("transport") == std::string::npos and bytes->find("cascade") == std::string::npos);
+            PPR_TEST_ASSERT(not writeFileAtomically(path, *bytes));
+
+            Diagnostics after_diagnostics{};
+            const auto after = reload(after_diagnostics);
+            PPR_TEST_ASSERT(after.has_value() and not after_diagnostics.hasErrors());
+            PPR_TEST_ASSERT(after->m_world_light.m_value.m_sky_hour == 3);
+            PPR_TEST_ASSERT(after->m_world_light.m_value.m_diagnostic == ELightingDiagnostic::off);
+            PPR_TEST_ASSERT(after->m_display.m_value.m_cap_hz == 120u);
+            const auto saved_again = buildLightingPostOverlayDocument(
+                *saved, after->m_world_light.m_value, after->m_pixel.m_value, after->m_post.m_value);
+            PPR_TEST_ASSERT(saved_again.has_value());
+            const auto repeated = encodeDisplayOverlay(*saved_again);
+            PPR_TEST_ASSERT(repeated.has_value() and *repeated == *bytes);
+        }
+
+        for (const auto &entry: lighting_diagnostic_domain.m_entries) {
+            Diagnostics diagnostics{};
+            const auto document = decode("[display]\ncap_hz = 120\n", "inspection mode round trip", diagnostics);
+            PPR_TEST_ASSERT(document.has_value());
+
+            const WorldLightDisplaySettings settings{.m_diagnostic = entry.m_value};
+            const auto overlay = buildLightingPostOverlayDocument(*document, settings, {}, {});
+            PPR_TEST_ASSERT(overlay.has_value());
+            const auto bytes = encodeDisplayOverlay(*overlay);
+            PPR_TEST_ASSERT(bytes.has_value());
+            PPR_TEST_ASSERT(not writeFileAtomically(path, *bytes));
+
+            const auto after = reload(diagnostics);
+            PPR_TEST_ASSERT(after.has_value() and not diagnostics.hasErrors());
+            PPR_TEST_ASSERT(after->m_world_light.m_value.m_diagnostic == entry.m_value);
+            PPR_TEST_ASSERT(after->m_display.m_value.m_cap_hz == 120u);
+        }
+
+        for (const std::string_view invalid: {"bogus = 2", "diagnostic = \"unknown\""}) {
+            const auto text = std::format("[game.world_light]\ntransport = \"rc\"\n{}\n", invalid);
+            PPR_TEST_ASSERT(not writeFileAtomically(path, text));
+            Diagnostics diagnostics{};
+            PPR_TEST_ASSERT(not reload(diagnostics) and diagnostics.hasErrors());
         }
     };
 
@@ -1170,6 +1378,7 @@ namespace pP::game::tests::detail::display {
 namespace pP::game::tests {
     const UnitTest game_display = UnitTest::Named("display") / [](UnitTest::IRun &_) -> void {
         _.recurse({
+            detail::display::screenshot_settlement_saves_unique_png_and_logs_reproduction,
             detail::display::draft_round_trip_matches_committed,
             detail::display::monitor_copy_failure_never_substitutes_defaults,
             detail::display::confirm_preparation_failure_preserves_complete_snapshot,
@@ -1197,6 +1406,7 @@ namespace pP::game::tests {
             detail::display::overlay_merge_replaces_display_preserves_unrelated,
             detail::display::overlay_header_documents_override_order,
             detail::display::lighting_post_overlay_round_trip_preserves_unrelated_and_post_default,
+            detail::display::legacy_lighting_overlay_loads_and_saves_without_retired_settings,
             detail::display::missing_overlay_is_absence_not_error,
             detail::display::atomic_write_round_trips_and_clears_temp,
             detail::display::atomic_write_failure_preserves_destination_and_cleans_staging,

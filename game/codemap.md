@@ -46,7 +46,7 @@ the acknowledged world/job/generation, publication, terrain revision and joint
 tick. CPU preparation, queue acceptance and GPU completion do not release it.
 The initial expected publication is held stable while the modal is open.
 
-Controls and panel intents are declared in `Game.Application.cpp` and `ui/ColonyPanel.*`: pause/step/speed/regenerate, inspect/dig/build/demolish, agent selection/follow, grid/edit overlays, help, tool-driven Colony management/tool context, independently visible Performance, Display and Menu Quit. The Display window keeps the switching transaction plus live pixelization, sky, lighting-diagnostic and post controls; the diagnostic selects the retained inspection overlay, and its cascade level is inspection-only. Regeneration is confirmed and deferred to an update boundary; Quit and native close share the host's dirty-draft/cancellation/drain path.
+Controls and panel intents are declared in `Game.Application.cpp` and `ui/ColonyPanel.*`: pause/step/speed/regenerate, inspect/dig/build/demolish, agent selection/follow, grid/edit overlays, help, tool-driven Colony management/tool context, independently visible Performance, Display and Menu Quit. The Display window keeps the switching transaction plus live pixelization, sky, HRC inspection and post controls. Regeneration is confirmed and deferred to an update boundary; Quit and native close share the host's dirty-draft/cancellation/drain path.
 
 When the session has a controlled actor, WASD supplies held fixed-tick commands
 ahead of camera input. Opposing directions cancel. Focus loss, UI keyboard capture,
@@ -156,23 +156,49 @@ The `lighting_lab` world record is one fixed 1024-square recipe owned by
 `colony/WorldGen.LightingLab.cpp`. `prepareWorld` builds its ordinary
 `sim::ChunkGrid`, catalog-keyed material blocks, initial matter columns and
 actor start without procedural rasterization, then constructs the normal
-`PreparedWorld`. All room geometry, emitters, seams, thermal/PBR swatches,
-basins and gas use normal simulation/presentation; no renderer branch
-recognizes the lab. Its first published frame applies the ordinary
-map-centred 1056-cell overview camera. `game.tests.lighting_lab` covers the
-exact recipe, deterministic content, particle seeds, checkpoint state and
+`PreparedWorld`. There is no lab-specific renderer branch. The spawn
+`(744.5, 16.5)` and map-centred 1056-cell overview are unchanged.
+
+| Fine-cell area | HRC station |
+|---|---|
+| `y=768`, `x=32/232/432/632/832` | Dark, aperture, emitter, colored L, and spectral panes |
+| `y=512`, `x=32/232/432/632/832` | Open/sealed/clear doors, one-cell seal control, and concentric pillar rings |
+| `y=256`, `x=32/432/800/876` | Chunk seam, thermal/PBR swatches, 48×48 Cornell room, and 88×56 translucent pile room |
+| `y=32`, `x=32/152/272/392/512` | Sand, water, magma, cohesive clay, and compacting snow basins |
+| `y=32`, `x=752/872` | Sealed oxygen and steam chambers |
+
+Permanent walls use non-diggable `lab_seal`, an opaque cell material with no
+particle form. The `lab_wall` coupon at `(724,40)` remains an ordinary dig and
+rebuild target outside the rooms. The pillar room has an amber 5×5 lamp at
+`(904,568)` and teal and violet 3×3 lamps at `(897,568)` and `(911,568)`.
+Each of its two rings has eight pillars around `(904,568)`: inner 5×5 glass
+pillars at axial distance 15 and diagonal offsets `(±11,±11)`, and outer
+9×9 opaque pillars at axial distance 28 and diagonal offsets `(±20,±20)`.
+
+The spectral room's green-white lamp spans `x=834..973`, `y=876..877` just
+inside the sealed roof. Its free-standing amber and cyan panes span
+`x=880..927` at `y=848..853` and `y=794..799`, respectively. The gaps above,
+between, below and beside the panes are vacuum. The separate pile room places
+a white lamp at `(920,298)` over three stepped rows of amber and cyan blocks.
+The panes, blocks, and inner pillars use authored absorbing media. Until
+explicit medium participation replaces HRC's receive-only rule, these media
+use emission strength `1` with RGB `(0,0,0)` to participate without glowing.
+
+`game.tests.lighting_lab` covers exact cells, complete seals, both rings,
+the lamp and pane palette, transmission ordering, translucent pile colors and
+occupancy, deterministic seed columns, matter laws, checkpoint state, and
 1024 rendered admission.
 
 Retained picture settings are `game.world_light.sky_hour` (-1 black boundary),
-`game.world_light.diagnostic` (off default; probes/source/occupancy/jump/cascade),
-`game.world_light.cascade` (inspection atlas L1..L5, default 1), `game.pixel.scale`
-(P1..P8, default 3) and the unchanged `game.post.*` tuple. The diagnostic and
-cascade values are read-only inspection selection, never another lighting mode or
-an active cascade-count setting; sky, diagnostic and post changes ride the next
+`game.world_light.diagnostic` (off default; probes/source/occupancy), `game.pixel.scale`
+(P1..P8, default 3) and the unchanged `game.post.*` tuple. The diagnostic
+reads the published HRC field; sky, diagnostic and post changes ride the next
 rendered frame without resetting world lighting or screen history. The Display
 window edits them live, Save persists them, and Reset restores the factory
 defaults for lighting/post (live pixelization is saved but is not part of Reset).
-Invalid domains, nonfinite post tuples and retired names fail resolution.
+Legacy file overlays drop the retired transport/cascade fields and map jump or
+cascade diagnostics to off. Other invalid keys and values still fail resolution,
+including explicit use of retired options on the command line.
 
 ## Joint world transition
 

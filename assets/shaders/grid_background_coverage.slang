@@ -10,13 +10,14 @@
 StructuredBuffer<uint> g_resolved_cells;
 StructuredBuffer<TerrainVisual> g_terrain_visuals;
 StructuredBuffer<uint> g_best_row;
+StructuredBuffer<uint> g_cell_role;
 
 // Separate from the background's current-FineCH gate: a retained categorical
 // publication and current lighting have different availability contracts.
 struct BackgroundCoverage {
     uint availability;
     uint diagnostic;
-    uint reserved0;
+    uint probeExclusionAvailable;
     uint terrainDisabled;
 };
 ConstantBuffer<BackgroundCoverage> g_background_coverage;
@@ -24,6 +25,7 @@ ConstantBuffer<BackgroundCoverage> g_background_coverage;
 // Existing GridFrame availability protocol, supplied by bindTerrainLighting_.
 static const uint kGridFrameHasResolvedCells = 1u;
 static const uint kGridFrameHasParticleOwnership = 2u;
+static const uint kGridFrameHasCellRoles = 8u;
 
 // True when one native cell is owned by opaque terrain: a nonzero resolved
 // material, the palette identity guard, no optical blend, and not a
@@ -34,8 +36,12 @@ bool backgroundCellCovered(uint2 cell) {
     uint index = cell.y * 1024u + cell.x;
     uint material = unpackCellMaterial(g_resolved_cells[index]);
     if (material == 0u) return false;
-    if ((g_background_coverage.availability & kGridFrameHasParticleOwnership) != 0u &&
-        particleOwnsCell(index, g_best_row)) return false;
+    if ((g_background_coverage.availability & kGridFrameHasCellRoles) != 0u) {
+        if (g_cell_role[index] == 2u) return false;
+    } else if ((g_background_coverage.availability & kGridFrameHasParticleOwnership) != 0u &&
+               particleOwnsCell(index, g_best_row)) {
+        return false;
+    }
 
     TerrainVisual visual = g_terrain_visuals[min(material, 65535u)];
     return visual.material == material && (visual.surfaceFlags & kOpticalBlendSurfaceFlag) == 0u;

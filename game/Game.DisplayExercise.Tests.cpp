@@ -145,6 +145,22 @@ namespace pP::game::tests::detail::display_exercise {
         }
         PPR_TEST_ASSERT(report.find("\"status\":\"pending\"") != std::string::npos);
         PPR_TEST_ASSERT(exercise.cases().size() > 60u);
+
+        const auto has_case = [&](const std::string_view id) {
+            return std::ranges::any_of(
+                exercise.cases(), [&](const DisplayExerciseCase &entry) { return entry.m_id == id; });
+        };
+
+        for (u32 id = 0u; id <= 9u; ++id) {
+            PPR_TEST_ASSERT(has_case(std::format("diagnostic_{}", id)));
+        }
+
+        for (const std::string_view retired: {"diagnostic_10", "cascade_1", "cascade_5"}) {
+            PPR_TEST_ASSERT(not has_case(retired));
+        }
+
+        PPR_TEST_ASSERT(report.find("\"cascade\":") == std::string::npos);
+        PPR_TEST_ASSERT(report.find("\"transport\":") == std::string::npos);
     };
 
     // ------------------------------------------------------------------

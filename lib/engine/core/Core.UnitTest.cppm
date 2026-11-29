@@ -121,6 +121,9 @@ namespace pP {
             TimeSpan m_watchdog_timeout{std::chrono::seconds(30)};
 
             bool m_is_child_run = false;
+            /// Abort the process after this many consecutive stall reports with
+            /// no completion. Zero keeps the watchdog report-only.
+            u32 m_watchdog_abort_reports{0u};
 
             mutable u32 m_num_executed{0u};
 

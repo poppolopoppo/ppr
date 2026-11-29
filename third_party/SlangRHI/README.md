@@ -72,6 +72,22 @@ The retired opt-in spatial route required both features; only the Hable kernel/s
 Feature exposure and actual sample-frequency integration await their own review
 and execution; the prior two-leaf Core/GPUAV pass does not qualify this append.
 
+`PatchSlangRhiTextureOom.cmake` is included after the MSAA patch in
+`SlangRHI.cmake`. It preserves a native out-of-memory result at the reviewed
+texture/resource allocation boundaries instead of collapsing it to
+`SLANG_FAIL`: Vulkan `vkCreateImage` and `vkAllocateMemory` map
+`VK_ERROR_OUT_OF_DEVICE_MEMORY` / `VK_ERROR_OUT_OF_HOST_MEMORY`, and D3D12
+allocator `CreateResource` / `CreateCommittedResource` map `E_OUTOFMEMORY`, to
+`SLANG_E_OUT_OF_MEMORY`. Diagnostics and every other failure still return
+`SLANG_FAIL`; no generic failure is reinterpreted. The pin's Vulkan
+`vk-texture.cpp` (`10797bb7…b3cb6a9d`) and D3D12 `d3d12-resource.cpp`
+(`17101471…9d3d25`) are normalized, hash-checked, replaced exactly once, and
+compiled from generated build-tree copies. The Vulkan overlay replaces exactly
+one registered source, so the MSAA Vulkan device/command overlays remain the
+only device/command replacements; D3D12 additionally adds its source directory
+to the private include path. Configure is the Linux-verified route; D3D12
+anchor/runtime qualification remains pending a Windows host.
+
 The reactive MRT append exposes `IndependentBlendEnabled` through
 `independent-blend-enabled`, only for a self-created Vulkan device with
 `m_api.m_deviceFeatures.independentBlend`. At this pin `initPhysicalDevice`

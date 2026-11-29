@@ -1,0 +1,44 @@
+periodic waves; pitch/footprint/history; mean RMS, p95, knot95/cell, temporal RMS
+2 2 2 fixed 0.117795 0.234437 0.418062 0.000000
+2 fold 2 fixed 0.140739 0.276146 0.382647 0.000000
+4 4 4 fixed 0.349607 0.681662 0.347631 0.000000
+4 2 4 gather 0.402135 0.757367 0.238175 0.058192
+4 4 4 gather 0.427530 0.798058 0.193186 0.043323
+4 4 2 gather 0.361282 0.683461 0.131005 0.054333
+4 2 2 interlace 0.117795 0.234437 0.418062 0.000000
+4 4 2 interlace 0.210597 0.407664 0.278245 0.000000
+fundamental f; fixed/regrid pitch2, fixed/regrid pitch4 0.0625 [0.93139 0.88413 0.73448 0.59511]
+fundamental f; fixed/regrid pitch2, fixed/regrid pitch4 0.125 [0.74887 0.60603 0.26477 0.10713]
+fundamental f; fixed/regrid pitch2, fixed/regrid pitch4 0.1875 [0.51135 0.31333 0.02866 0.00257]
+fundamental f; fixed/regrid pitch2, fixed/regrid pitch4 0.25 [0.28658 0.11539 0.      0.     ]
+oriented RGB lobe; n, method; radiance RMS, diffuse RMS, p95 |5-deg excess chord| Y
+8 CH float 0.1278656 0.0363132 0.0197569
+8 CH C 0.1279989 0.0364981 0.0197569
+8 CH trueHalf/int8 0.1279980 0.0364672 0.0197569
+8 CH trueHalf/int16 0.1278684 0.0363375 0.0197570
+8 DC 0.3006931 0.2845735 0.0245280
+8 direct nearest 0.1494544 0.0350840 0.1840505
+8 direct linear rgb9 0.1286143 0.0460031 0.0260128
+16 CH float 0.0760750 0.0115771 0.0179293
+16 CH C 0.0760780 0.0118242 0.0179374
+16 CH trueHalf/int8 0.0760765 0.0117284 0.0179374
+16 CH trueHalf/int16 0.0761012 0.0116468 0.0179292
+16 DC 0.3006931 0.2845735 0.0245280
+16 direct nearest 0.0821542 0.0089830 0.2081243
+16 direct linear rgb9 0.0490706 0.0131963 0.0214475
+empty ring, bins/mode; integral DC, packed DC, point-sampled DC, aligned diffuse amplitudes 8 8 [0.        0.        0.0140173 0.0194213]
+empty ring, bins/mode; integral DC, packed DC, point-sampled DC, aligned diffuse amplitudes 16 16 [0.000e+00 0.000e+00 1.080e-05 5.011e-04]
+range real/assumed (cells), bin RMS, sparkle 6 6 0.085805 0.023219
+range real/assumed (cells), bin RMS, sparkle 6 12 0.076139 0.019861
+range real/assumed (cells), bin RMS, sparkle 6 inf 0.067216 0.019721
+range real/assumed (cells), bin RMS, sparkle inf 6 0.088742 0.018516
+range real/assumed (cells), bin RMS, sparkle inf 12 0.043559 0.009139
+range real/assumed (cells), bin RMS, sparkle inf inf 0.000000 0.000000
+NW 2-cell p95 absolute native error, p90 range 0.094400 0.326742
+NW 4-cell p95 absolute native error, p90 range 0.127658 0.223953
+edge, planes, trace/up/sky/down/draw records 1024 1 2883584 8649728 1048576 9437184 1048576
+edge, planes, trace/up/sky/down/draw records 512 4 2883584 7600128 1048576 8388608 1048576
+edge, planes, trace/up/sky/down/draw records 1024 4 11534336 34598912 4194304 37748736 4194304
+pole, t90 fresh, worst per-site interlace, t99 fresh 0.25 2 8 4
+pole, t90 fresh, worst per-site interlace, t99 fresh 0.5 4 16 7
+pole, t90 fresh, worst per-site interlace, t99 fresh 0.75 9 36 17

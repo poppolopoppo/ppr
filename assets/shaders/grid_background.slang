@@ -1,15 +1,15 @@
 #include "grid_background_world.slang"
 #include "world_lighting_codec.slang"
 #include "grid_background_coverage.slang"
+#include "grid_background_probe_dc.slang"
 
 // ------------------------------------------------------------------
 // background frame and lighting bindings
 // ------------------------------------------------------------------
-// The CH helper expects the fine-field binding to exist before it is included.
-StructuredBuffer<PackedCH> g_fine_ch;
-#include "world_lighting_ch.slang"
+Texture2D<float4> g_fine_ch_dc;
+SamplerState g_background_dc_sampler;
 
-// Same 336-byte per-slot frame mirror as GridPass::GridFrame. Row vectors,
+// Same 352-byte per-slot frame mirror as GridPass::GridFrame. Row vectors,
 // +Y-up world coordinates and [0,1] depth; no backend-specific transform.
 struct BackgroundLayer {
     uint m_texture_index;
@@ -31,8 +31,7 @@ struct GridFrame {
     float4 m_viewport;
     float2 m_camera_origin;
     uint m_has_background;
-    // The four bytes after m_has_background are padding: the layer array is
-    // 16-byte aligned on both sides of the mirror.
+    uint m_reserved_sampling0;
     BackgroundLayer m_layers[4];
     float m_camera_world_x;
     float m_camera_world_y;
@@ -42,6 +41,10 @@ struct GridFrame {
     float m_camera_forward_z;
     uint m_camera_ortho;
     uint m_has_resolved_cells;
+    float m_material_gradient_scale_x;
+    float m_material_gradient_scale_y;
+    uint m_reserved_sampling1;
+    uint m_reserved_sampling2;
 };
 ConstantBuffer<GridFrame> g_grid_frame;
 Texture2D<float4> g_backdrop;
@@ -112,29 +115,37 @@ float4 sampleBackground(DescriptorHandle<Texture2D<float4>> texture, SamplerStat
 }
 
 // ------------------------------------------------------------------
-// layer receivers
+// shared background incident
 // ------------------------------------------------------------------
-// Each layer samples its own CH position: the receiving-plane point shifted
-// by at most one native cell along the camera displacement, softened by a
-// sixteen-cell length. The shifted position is a CH sample location only; the
-// authored texture UV stays unshifted. A shifted receiver outside the fine
-// field's [0, 1024*h)^2 domain has zero reflected radiance for that layer.
-float3 backgroundLayerRadiance(float3 linear_rgb, float2 world, float2 camera, float cell, float parallax) {
-    float2 displacement = (world - camera) / cell;
-    float depth_weight = 1.0 - clamp(parallax, 0.0, 1.0);
-    float2 offset_cells = depth_weight * displacement / sqrt(256.0 + dot(displacement, displacement));
-    float2 shifted_cells = world / cell + offset_cells;
-    // A receiver outside the fine field clamps to the field's own edge instead of
-    // returning black: above the world that edge is open sky, so the background
-    // layer standing in for the sky is lit by the sky integral the cascades
-    // already solved rather than by nothing.
-    return linear_rgb * angularMean(clamp(shifted_cells, float2(0.0), float2(1023.0)));
+// The probe field is sampled once per background pixel at the receiver's
+// unshifted world position (the same coordinate the terrain reader uses), and
+// that single incident value is shared by every parallax layer. Each layer keeps
+// its own parallax-shifted texture coordinate, alpha and order.
+StructuredBuffer<HrcMediumRecord> g_hrc_medium;
+
+float3 backgroundIncident(Texture2D<float4> dc, SamplerState linear_clamp, float2 world_cells,
+    uint sampling, int2 raster_pixel, uint raster_sample) {
+    // Admissibility and spline weights use the same unshifted receiver.
+    const int2 cell = int2(floor(world_cells));
+    if (g_background_coverage.probeExclusionAvailable != 0u &&
+        !hrcMediumIsSolid(g_hrc_medium[cell.x + 1024 * cell.y])) {
+        float mass;
+        return backgroundProbeExclusion(dc, linear_clamp, world_cells, mass);
+    }
+
+    return backgroundProbeMean(dc, linear_clamp, world_cells, sampling, raster_pixel, raster_sample);
 }
 
-float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample,
+// `sampling` is the grid frame's reconstruction sampling word: zero keeps the
+// deterministic probe footprint, and a nonzero key makes every lit layer share one
+// stratified joint draw for this pixel and raster sample. The single-sample optical
+// bake passes zero because it is not part of the 4x accumulation.
+float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample, uint sampling,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     SamplerState.Handle g_sampler) {
     const bool lit = g_grid_frame.m_has_resolved_cells != 0u && g_grid_frame.m_camera_ortho != 0u;
+    const int2 raster_pixel = int2(floor(input.position.xy));
+    const uint raster_sample = lightingSample == 0u ? 0u : lightingSample - 1u;
     float2 world;
     if (lit) {
         // A lit view never substitutes the near-plane fallback: an unvalidated
@@ -153,13 +164,18 @@ float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample,
     // The single-sample optical bake always passes lightingSample == 0.
     if (lightingSample != 0u && backgroundCoveredByOpaqueTerrain(world / g_grid_frame.m_cell_size_m)) discard;
 
+    const float cell = g_grid_frame.m_cell_size_m;
+    const float2 world_cells = world / cell;
     if (lit) {
-        float2 world_cells = world / g_grid_frame.m_cell_size_m;
         if (any(world_cells < 0.0) || any(world_cells >= 1024.0)) return float4(0.0, 0.0, 0.0, 1.0);
     }
 
-    const float2 camera_world = float2(g_grid_frame.m_camera_world_x, g_grid_frame.m_camera_world_y);
-    const float cell = g_grid_frame.m_cell_size_m;
+    float3 incident = float3(0.0);
+    if (lit) {
+        incident = backgroundIncident(
+            g_fine_ch_dc, g_background_dc_sampler, world_cells, sampling, raster_pixel, raster_sample);
+    }
+
     float3 result = float3(0.0);
     [unroll]
     for (uint index = 0u; index < 4u; ++index) {
@@ -171,7 +187,7 @@ float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample,
         float alpha = index == 0u ? 1.0 : saturate(texel.a * tint.a);
         float3 radiance = texel.rgb * tint.rgb;
         if (lit) {
-            radiance = backgroundLayerRadiance(radiance, world, camera_world, cell, layer.m_parallax_factor);
+            radiance *= incident;
         }
         result = lerp(result, radiance, alpha);
     }
@@ -182,7 +198,7 @@ float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample,
 float4 fragmentBackgroundMain(BackgroundVertexOutput input,
     uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     uniform SamplerState.Handle g_sampler) : SV_Target {
-    return shadeBackground(input, 0u, g_textures, g_sampler);
+    return shadeBackground(input, 0u, 0u, g_textures, g_sampler);
 }
 
 // Direct scene composition at the admitted native sample locations. The cached
@@ -192,7 +208,7 @@ float4 fragmentBackgroundSpatial(BackgroundVertexOutput input, uint sample_index
     uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     uniform SamplerState.Handle g_sampler) : SV_Target {
     input.uv = EvaluateAttributeAtSample(input.uv, sample_index);
-    return shadeBackground(input, sample_index + 1u, g_textures, g_sampler);
+    return shadeBackground(input, sample_index + 1u, g_grid_frame.m_reserved_sampling0, g_textures, g_sampler);
 }
 
 struct BackgroundReactiveOutput {
@@ -206,7 +222,7 @@ BackgroundReactiveOutput fragmentBackgroundReactive(BackgroundVertexOutput input
     uniform SamplerState.Handle g_sampler) {
     input.uv = EvaluateAttributeAtSample(input.uv, sample_index);
     BackgroundReactiveOutput output;
-    output.color=shadeBackground(input,sample_index+1u,g_textures,g_sampler);
+    output.color=shadeBackground(input,sample_index+1u,g_grid_frame.m_reserved_sampling0,g_textures,g_sampler);
     output.reactive=0;
     return output;
 }

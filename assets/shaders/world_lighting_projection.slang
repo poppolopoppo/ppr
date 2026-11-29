@@ -8,9 +8,10 @@
 // winner, and no winning payload races with the index reduction.
 //
 // A third row-major uint32 grid accumulates the cell's Q16 physical fill with a
-// 32-bit integer atomic add. Because the accumulator is an integer, the sum is
-// order-independent under the same contract as the key minima; it never feeds
-// the winner selection.
+// 32-bit saturating compare/exchange loop. The accumulator holds the exact
+// capacity instead of wrapping to empty when a cell over-fills; it is still an
+// integer, so the final sum is order-independent under the same contract as the
+// key minima and it never feeds the winner selection.
 #include "grid_particle_native.slang"
 #include "numeric_status.slang"
 #include "world_lighting_codec.slang"
@@ -35,17 +36,60 @@ RWStructuredBuffer<uint> g_best_key;
 RWStructuredBuffer<uint> g_best_row;
 RWStructuredBuffer<uint> g_cell_fill;
 RWStructuredBuffer<uint> g_resolved;
+// One role word per native cell: 0 empty, 1 terrain, 2 particle. ResolveCells
+// overwrites every cell, so this grid never needs a clear.
+RWStructuredBuffer<uint> g_cell_role_out;
 
-// Q16 fixed-point quantum of one cell's physical fill. A uint32 accumulator
-// wraps only after 2^32 quantum units, i.e. 65536 cell-volumes of fill in one
-// cell (262144 quarter-volume particles). That cannot occur in a committed
-// world, so the bound is recorded here instead of being guarded at runtime.
+// Q16 fixed-point quantum of one cell's physical fill. The accumulator's exact
+// capacity is UINT32_MAX quanta = 65535 + 65535/65536 cell volumes.
 static const float kFillQuantum = 65536.0;
+// The smallest positive normal binary32 value. A finite fill below it is not a
+// representable physical volume and is reported as malformed input.
+static const float kMinNormalFill = 1.17549435e-38;
 
 static const uint kProjectionStatusClear = 0u;
 static const uint kProjectionStatusKeys = 1u;
 static const uint kProjectionStatusRows = 2u;
 static const uint kProjectionStatusCells = 3u;
+
+// Saturating Q16 fill accumulation. Zero bits keep the legacy "unavailable"
+// meaning. A nonfinite, negative (including negative zero) or positive
+// subnormal fill is malformed: it reports invalid state at its metadata row and
+// contributes nothing, without discarding the row's otherwise-valid categorical
+// nomination. A positive normal fill at or above one whole cell volume reports
+// range and contributes the exact capacity; the test happens before scaling
+// because float(UINT_MAX) rounds to 2^32. Overflow of the sum publishes the
+// capacity and reports the native cell index, while a result that lands exactly
+// on the capacity is not an error.
+void addCellFill(uint cell, uint row, float fill) {
+    if (asuint(fill) == 0u) return;
+    if (!isfinite(fill) || fill < 0.0 || fill < kMinNormalFill) {
+        numericRecordFailure(kProjectionStatusKeys, kNumericInvalidState, row);
+        return;
+    }
+
+    uint quanta = 0xffffffffu;
+    if (fill >= kFillQuantum) {
+        numericRecordFailure(kProjectionStatusKeys, kNumericRangeError, cell);
+    } else {
+        quanta = uint(round(fill * kFillQuantum));
+    }
+
+    // The fill grid is cleared before the key reduction, and every retry starts
+    // from the value a previous compare/exchange reported: a plain load here
+    // would read a word other invocations are atomically updating.
+    uint original = 0u;
+    for (;;) {
+        const bool overflow = quanta > (0xffffffffu - original);
+        if (overflow) numericRecordFailure(kProjectionStatusKeys, kNumericRangeError, cell);
+
+        const uint next = overflow ? 0xffffffffu : original + quanta;
+        uint observed;
+        InterlockedCompareExchange(g_cell_fill[cell], original, next, observed);
+        if (observed == original) return;
+        original = observed;
+    }
+}
 
 // Candidate state: 0 accepted, 1 rejected (nonfinite, out-of-domain or
 // otherwise invalid), 4 inactive (an ordinary skip, not a failure). The
@@ -97,6 +141,15 @@ ProjectionCandidate projectionCandidate(
         return result;
     }
 
+    // An in-range palette slot may be a sparse hole: its row is addressable but
+    // its authored identity is zero (or another material). Reject it before
+    // classification, fill or nomination instead of admitting an occluder the
+    // terrain readers would discard.
+    if (g_visuals[material].material != material) {
+        result.status = 1u;
+        return result;
+    }
+
     if (any(native < 0.0) || any(native > frame.edge)) {
         result.status = 1u;
         return result;
@@ -108,8 +161,12 @@ ProjectionCandidate projectionCandidate(
     float distance2 = delta.x * delta.x + delta.y * delta.y;
     if (distance2 == 0.0) distance2 = 0.0;
 
-    TerrainVisual visual = g_visuals[material];
-    bool receiveOnly = (visual.surfaceFlags & 1u) != 0u && visual.emissiveStrength == 0.0;
+    TerrainVisual visual = particleTerrainVisual(g_visuals[material]);
+    // Emission eligibility follows the emitted radiance, not the strength alone,
+    // so a glass-like cell with strength 1 and a black colour is receive-only.
+    bool emits = max(max(visual.emissive[0], visual.emissive[1]), visual.emissive[2]) > 0.0
+              && visual.emissiveStrength > 0.0;
+    bool receiveOnly = (visual.surfaceFlags & 1u) != 0u && !emits;
 
     result.cell = cell.y * edge + cell.x;
     result.key = (receiveOnly ? 0x80000000u : 0u) | asuint(distance2);
@@ -169,9 +226,11 @@ void reduceKeys(uint3 id: SV_DispatchThreadID) {
     // fill exactly once, so the source stage can scale the cell's emitted
     // radiance by the fill of the whole cell rather than by one winner. A row
     // with unavailable fill contributes zero; the source stage then keeps the
-    // legacy full value. Gas returned above and terrain-owned cells returned
-    // just before, so neither contributes fill or nominates the cell.
-    InterlockedAdd(g_cell_fill[candidate.cell], uint(round(asfloat(metadata.physicalFillBits) * kFillQuantum)));
+    // legacy full value. Malformed fill reports invalid state at this metadata
+    // row and contributes nothing, but the row still nominates. Gas returned
+    // above and terrain-owned cells returned just before, so neither
+    // contributes fill or nominates the cell.
+    addCellFill(candidate.cell, id.x, asfloat(metadata.physicalFillBits));
 
     InterlockedMin(g_best_key[candidate.cell], candidate.key);
 }
@@ -212,15 +271,35 @@ void resolveCells(uint3 id: SV_DispatchThreadID) {
     if (id.x >= cells) return;
 
     // Every cell is overwritten: terrain, the selected particle's packed
-    // material/temperature word, or the all-zero empty cell.
+    // material/temperature word, or the all-zero empty cell. The role records
+    // which of those produced it, so no later stage infers ownership from a
+    // winner grid or a palette flag.
     uint resolved = g_terrain[id.x];
-    if (resolved == 0u) {
+    uint role = 0u;
+    if (resolved != 0u) {
+        const uint material = unpackCellMaterial(resolved);
+        if (material == 0u || material >= g_projection.materialCount ||
+            g_visuals[material].material != material) {
+            // A malformed or sparse-hole terrain word is contained as empty
+            // before any reader can index the visual palette with it. The word
+            // stays nonzero, so the particle candidate cannot take over this
+            // cell through the precedence rule.
+            numericRecordFailure(g_projection.statusRecord, kNumericInvalidState, id.x);
+            resolved = 0u;
+        } else {
+            role = 1u;
+        }
+    } else {
         uint row = g_best_row[id.x];
         if (row != 0xffffffffu) {
             uint word = g_metadata[row].materialTemperature;
-            if ((word & 0xffffu) != 0u) resolved = word;
+            if ((word & 0xffffu) != 0u) {
+                resolved = word;
+                role = 2u;
+            }
         }
     }
 
     g_resolved[id.x] = resolved;
+    g_cell_role_out[id.x] = role;
 }

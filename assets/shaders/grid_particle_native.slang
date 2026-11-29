@@ -120,47 +120,8 @@ static const float kParticleFillQuantum = 65536.0;
 // and touch neither join.
 static const float kParticleFalloffInnerFraction = 2.0/3.0;
 // Tangent-aligned contour cue (Task 11 increment 1, appearance only). The
-// half-coverage contour radius, in rho = |p| / R units, is
-// k(theta) = kParticleTangentContourScale * (1 + b_eff *
-// (cos^2(theta) - 1/2)) with theta measured from the shared stored axis. b_eff =
-// b * B/255, where B is the bias amplitude the prepare pass resolved from the
-// smoothstep energy gate on the committed fill gradient (so an ambiguous field
-// settles round: b_eff = 0 and k(theta) = k0 exactly) while a genuine surface
-// keeps the full bias. The premultiplied silhouette is longer along the surface
-// and shorter across it.
-// k0 = 5/6 is where the resting C1 falloff already reaches 0.5 coverage. b =
-// 0.3999 is the strongest four-decimal bias whose two endpoints stay strictly
-// inside the legal band in binary32, and b_eff never exceeds it:
-//   k_max = k0 * (1 + b/2) = 0.999958277   tangent direction
-//   k_min = k0 * (1 - b/2) = 0.666708350   normal direction
-// i.e. a 1.49984 : 1 silhouette aspect (1.49971 : 1 after the clamp below).
-// b = 0.40 is degenerate, not merely weaker: 0.83333331f * 0.80000001f rounds to
-// exactly float32(2/3), so k_min would sit ON the plateau while the falloff warp
-// in grid_tiles.slang divides by (contour - 2/3). k_min > 2/3 is therefore a
-// *finite-band* requirement (the warp divides by the band offset), while
-// k_max <= 1 is the *support* requirement (a contour past R would leave the
-// 3.0625 r cull margin). Both ends stay inside [2/3, 1], so the radial falloff
-// plateau, the support radius R, the interior coverage and the diagonal seam are
-// untouched for any orientation: a wrong tangent costs appearance only. Fixed
-// source values, no tuning knob; the endpoint assertion is at the top of
-// grid_tiles.slang particleTangentFalloff and proves the maximum b_eff <= b.
-static const float kParticleTangentContourScale = 5.0/6.0;
+// Bounded tangent cue used by conic preparation.
 static const float kParticleTangentContourBias = 0.3999;
-// Defensive clamp of the contour radius, in rho units: one 1e-4 hair above the
-// plateau and the support exactly. With the maximum b = 0.3999 it is nearly
-// inert - it bites only within about 0.76 degrees of the normal direction,
-// raising k_min from 0.666708 to 0.666767 - and any weaker b_eff is more inert
-// still. It removes any possibility of a zero denominator or of a contour at the
-// support for any legal bias.
-static const float kParticleTangentContourMinimum = kParticleFalloffInnerFraction+1.0e-4;
-// Round-off closure of the two contour joins, relative to R. |local| is a rounded
-// length, so a sample constructed exactly at the support radius can arrive a few
-// ulps inside it; without this hair the warp would return a denormal coverage
-// there instead of exactly 0. Closing it keeps the support boundary exactly 0
-// coverage and the radial falloff plateau exactly 1 for every tangent. It is a
-// numerical closure, not a shape or strength knob: eight binary32 ulps at rho = 1
-// (1.2e-7) and about 1e-6 R, i.e. 0.002 px at span64, far below anything visible.
-static const float kParticleTangentJoinClosure = 1.0e-6;
 // A gradient magnitude at or below this is "no surface": the numerical guard
 // against dividing by zero, not a confidence threshold. The fill field carries
 // one particle-sized quantum (16384 of the word's 65536 units, a quarter of full
@@ -303,6 +264,15 @@ ParticleConicBits particleConicBits(uint angle_bias_stretch) {
 struct ParticleConicMetric {
     float m_a,m_b,m_c,m_sqrt_determinant,m_support;
 };
+
+// Symmetric square root of the scaled inverse conic. Its output transforms a
+// world-plane offset into dimensionless support coordinates without rotating
+// the neutral square with the camera.
+float3 particleConicShape(float3 conic) {
+    float sdet=sqrt(max(conic.x*conic.z-conic.y*conic.y,0.0));
+    float denom=sqrt(max(conic.x+conic.z+2.0*sdet,1.0e-20));
+    return float3(conic.x+sdet,conic.y,conic.z+sdet)/denom;
+}
 
 ParticleConicMetric particleConicMetric(uint a_bits,uint b_bits,uint c_bits) {
     ParticleConicMetric result;

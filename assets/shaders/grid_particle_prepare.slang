@@ -27,9 +27,9 @@ static const uint kParticleMaterialLimit = 4096u;
 // Presentation clamp for the motion proxy. Not a solver limit.
 static const float kParticleMotionLimit = 64.0;
 
-// Same 96-byte GridTerrainVisual palette; circle packing consumes only ID/tint.
-// Retained carrier words preserve the full authored transport append stride.
-struct MaterialColor { uint material, rgba; uint carried[22]; };
+// Same 128-byte GridTerrainVisual palette; circle packing consumes ID/tint and
+// the retained flags at carrier word 17. The remaining words preserve stride.
+struct MaterialColor { uint material, rgba; uint carried[30]; };
 struct PrepareFrame {
     float4 planes[6];
     float cellMetres, origin;
@@ -42,14 +42,14 @@ struct PrepareFrame {
     uint orientationUpdate, orientationRemap;
     uint orientationPreviousCount, orientationOwned;
     // Surface-reconstruction admission padding: one density pixel in world
-    // metres and the admitted phase mask. The homogeneous guard expands the
+    // metres and the surface admission flag. The homogeneous guard expands the
     // visibility margin so a pixel whose centre lies just outside the analytic
-    // support still receives its intersecting footprint. Every admitted phase's
-    // rows need that padding and the cull cannot see a row's palette phase, so
+    // support still receives its intersecting footprint. The stable cull
+    // shares one visibility list between gas and the field, so
     // the guard is applied to every row of the publication: it only widens
     // visibility, never the drawn support, and zero guard means no route.
     float surfaceGuard;
-    uint surfacePhaseMask;
+    uint surfaceAdmitted;
 };
 ConstantBuffer<PrepareFrame> g_particle_prepare;
 StructuredBuffer<NumericalRow> g_numerical;
@@ -62,6 +62,19 @@ RWStructuredBuffer<uint> g_block_counts;
 RWStructuredBuffer<uint> g_block_prefix;
 RWStructuredBuffer<uint> g_particle_ids;
 RWStructuredBuffer<uint> g_particle_args;
+
+// Test-only reader; the particle entries still only consume the legacy words.
+RWStructuredBuffer<uint4> g_palette_probe_out;
+
+[shader("compute")]
+[numthreads(2,1,1)]
+void probeTerrainPaletteABI(uint3 thread : SV_DispatchThreadID) {
+    MaterialColor visual = g_particle_palette[thread.x];
+    g_palette_probe_out[2u * thread.x] = uint4(
+        visual.material, visual.rgba, visual.carried[17], visual.carried[18]);
+    g_palette_probe_out[2u * thread.x + 1u] = uint4(
+        visual.carried[26], visual.carried[27], visual.carried[28], visual.carried[29]);
+}
 // Six-byte conic records, pair-packed into three uints per two packed rows. This
 // is a derived draw cache (grid_particle_native.slang), written by the rank
 // invocation that also advances the canonical history, and it lives in the same
@@ -181,9 +194,10 @@ void packParticles(uint3 id:SV_DispatchThreadID) {
     // so carried[17] is m_surface_flags (byte 76) and carried[18] is
     // m_transport_model (byte 80). Bit 0 of the surface flags is
     // kGridSurfaceOpticalBlend on the CPU and kSurfaceOpticalBlend in
-    // grid_tiles.slang.
+    // grid_tiles.slang. Bit 4 is the authored translucent particle form a dug
+    // terrain material publishes in place of its opaque terrain optics.
     uint surface_flags=g_particle_palette[material].carried[17];
-    if ((surface_flags&1u)!=0u)
+    if ((surface_flags&(1u|16u))!=0u)
         class_flags|=kParticleClassOptical;
 
     // The fourth word is this row's stable-identity UV seed, derived from the
@@ -508,13 +522,13 @@ bool visible(PresentationRow particle) {
     // rounded square is inscribed in R = 2.0 r and the surface reconstruction's
     // conic support is at most 1.5 * 1.5259 r = 2.288923 r, so both stay inside
     // this shared 3.0625 r cull margin, which also covers the retained 1.5x flow
-    // stretch at 3.000 r. When a surface phase is admitted, every row's margin
+    // stretch at 3.000 r. When the field is admitted, every row's margin
     // grows by the homogeneous guard of its minimum-presence marker quad (a few
     // raster pixels in world units, supplied by the host): the guard is the same
     // term as expanding each cull plane by that distance, it never enlarges the
     // drawn support, and it is zero when no phase is routed.
     float radius=particle.radius*kParticleCullRadiusScale+g_particle_prepare.surfaceGuard*float(
-        g_particle_prepare.surfacePhaseMask!=0u);
+        g_particle_prepare.surfaceAdmitted!=0u);
     for (uint plane=0u;plane<6u;++plane) {
         float4 p=g_particle_prepare.planes[plane];
         if (dot(float4(particle.position,0,1),p)+radius*length(p.xyz)<0) return false;

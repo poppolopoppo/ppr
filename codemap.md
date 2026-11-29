@@ -126,8 +126,20 @@ navigation, [AGENTS.md](AGENTS.md#tests-and-delivery-readiness) for contracts, a
 for execution scope, loop selection and machine exclusivity. Owning CMake files under
 `lib/engine/tests/{core,sim,app,asset}` and `game/` define current filters, deadlines and
 resource locks; `cmake/Tests.cmake` registers `<target>[.<qualifier>]` entries through
-`ppr_add_test_entry` (`ctest -N` shows the configured inventory). The engine aggregate
-excludes game tests; full CTest includes them and CPU-only `app.game.worldgen_*` pack
+`ppr_add_test_entry` (`ctest -N` shows the configured inventory).
+
+Entry labels select the lane. `gpu_device` marks an ordinary device-backed entry;
+`gpu_validation` marks a debug-layer twin and is the only label that sets
+`PPR_TEST_GPU_VALIDATION=1`; `matter_long` holds long-horizon pressure, onset,
+convergence and recovery gates; `diagnostic` holds report-only measurement entries that
+pass without asserting a budget. The routine test presets (`clang-dev`, `msvc-dev`,
+`msvc-live`) exclude all three, so they carry the repeated-use gate (`matter_fast`);
+`*-gpu` includes only `gpu_validation`, and `*-long` includes only `matter_long`. An
+entry may be `gpu_device` and `matter_fast`; long and diagnostic entries stay out of
+routine.
+
+The engine aggregate excludes game tests; full CTest includes them and CPU-only
+`app.game.worldgen_*` pack
 load/compile validations. Core/sim are GLFW-free; app/GPU asset tests need platform/GPU
 facilities, and GPU matter tests live in the app tier. Matter observation evidence and
 the final integration matrix remain separate gates. Historical host evidence: a shared

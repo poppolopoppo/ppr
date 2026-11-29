@@ -33,6 +33,10 @@ namespace pP {
         std::error_code projectionStorageBuffer(
             rhi::IDevice &device, const u64 bytes, const u32 stride, const void *const initial,
             rhi::ComPtr<rhi::IBuffer> &result, const char *const label) {
+            if (result) {
+                return {};
+            }
+
             rhi::BufferDesc desc{};
             desc.size = bytes;
             desc.elementSize = stride;
@@ -50,6 +54,10 @@ namespace pP {
 
         std::error_code projectionReadbackBuffer(
             rhi::IDevice &device, const u64 bytes, rhi::ComPtr<rhi::IBuffer> &result, const char *const label) {
+            if (result) {
+                return {};
+            }
+
             rhi::BufferDesc desc{};
             desc.size = bytes;
             desc.elementSize = 0u;
@@ -64,37 +72,27 @@ namespace pP {
         constexpr std::array<const char *, WorldLightingPass::kNumericDispatchCount> kProjectionEntries{
             "clearWinners", "reduceKeys", "reduceRows", "resolveCells"};
 
-        constexpr std::array<const char *, kNumericStatusRecords> kNumericStageNames{
-            "clear_winners", "reduce_keys", "reduce_rows", "resolve_cells", "prepare_source", "update_terminal",
-            "update_cascade", "reconstruct_fine"};
-
-        constexpr std::array<const char *, WorldLightingPass::kTransportEntryCount> kTransportEntries{
-            "buildVisibility", "buildJump"};
-
-        // Entry slots are fixed: the source module owns record 0, the cascade
-        // module owns records 1 and 2, and the fine module owns record 7.
-        constexpr std::array<const char *, 1u> kSourceEntries{"prepareSource"};
-        constexpr std::array<const char *, 2u> kCascadeEntries{"updateTerminal", "updateCascade"};
-        constexpr std::array<const char *, 1u> kFineEntries{"reconstructFine"};
+        constexpr std::array<const char *, kNumericStatusRecords> kScalarNumericStageNames{
+            "clear_winners", "reduce_keys", "reduce_rows", "resolve_cells", "hrc_source", "hrc_trace_up",
+            "hrc_sky_down", "hrc_draw"};
 
         constexpr std::array<const char *, 2u> kInspectionEntries{"vertexInspect", "fragmentInspect"};
 
         // Mirrored field-for-field by assets/shaders/world_lighting_inspect.slang.
         struct alignas(16) InspectionStageFrame {
             float4x4 m_inverse_view_projection{identity_v};
-            float4 m_viewport{};
             u32 m_diagnostic{};
-            u32 m_cascade_level{1u};
             u32 m_encode_srgb{};
             float m_cells_per_metre{1.0f};
+            u32 m_reserved{};
         };
 
-        static_assert(sizeof(InspectionStageFrame) == 96u);
+        static_assert(sizeof(InspectionStageFrame) == 80u);
         static_assert(alignof(InspectionStageFrame) == 16u);
-        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_cells_per_metre) == 92u);
+        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_cells_per_metre) == 72u);
         static_assert(PPR_OFFSETOF(InspectionStageFrame, m_inverse_view_projection) == 0u);
-        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_viewport) == 64u);
-        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_diagnostic) == 80u);
+        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_diagnostic) == 64u);
+        static_assert(PPR_OFFSETOF(InspectionStageFrame, m_encode_srgb) == 68u);
 
         std::error_code validateProjectionInputs(const lighting::WorldLightingInputs &inputs) {
             // Only the resources these dispatches bind are required. The source
@@ -115,12 +113,13 @@ namespace pP {
                                    : std::make_error_code(std::errc::invalid_argument));
 
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, inputs.m_material_count > 0u and
-                                       inputs.m_material_count <= 65536u and
-                                       visuals->getDesc().elementSize == 96u and
-                                       visuals->getDesc().size >= static_cast<u64>(inputs.m_material_count) * 96u
-                                   ? std::error_code{}
-                                   : std::make_error_code(std::errc::invalid_argument));
+                WorldLighting,
+                inputs.m_material_count > 0u and
+                        inputs.m_material_count <= 65536u and
+                        visuals->getDesc().elementSize == sizeof(GridTerrainVisual) and
+                        visuals->getDesc().size >= static_cast<u64>(inputs.m_material_count) * sizeof(GridTerrainVisual)
+                    ? std::error_code{}
+                    : std::make_error_code(std::errc::invalid_argument));
 
             const auto &particles = inputs.m_particles;
             const bool published = particles.m_numerical or particles.m_readonly or particles.m_metadata;
@@ -131,14 +130,26 @@ namespace pP {
             // A stale committed view is not an empty world: never fabricate a
             // zero-candidate publication from a revoked epoch.
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, particles.current() and
-                                       particles.m_metadata->m_rows and
-                                       particles.m_metadata->m_count <= kGridParticleCapacity and
-                                       particles.m_metadata->m_moving_count <= particles.m_metadata->m_count and
-                                       std::isfinite(particles.m_origin) and
-                                       particles.m_origin >= 0.0
-                                   ? std::error_code{}
-                                   : std::make_error_code(std::errc::resource_unavailable_try_again));
+                WorldLighting, particles.current() ? std::error_code{}
+                                                   : std::make_error_code(std::errc::resource_unavailable_try_again));
+
+            // A current view without usable metadata is malformed, not empty.
+            // The projection binds and indexes every row, so prove the row
+            // stride and both indexed ranges before encoding.
+            const bool metadata_valid =
+                particles.m_metadata and
+                particles.m_metadata->m_rows and
+                particles.m_metadata->m_count <= kGridParticleCapacity and
+                particles.m_metadata->m_moving_count <= particles.m_metadata->m_count and
+                particles.m_metadata->m_rows->getDesc().elementSize == sizeof(GridParticleMetadataRow) and
+                particles.m_metadata->m_rows->getDesc().size >=
+                    static_cast<u64>(particles.m_metadata->m_count) * sizeof(GridParticleMetadataRow) and
+                particles.m_numerical->getDesc().size >=
+                    static_cast<u64>(particles.m_metadata->m_moving_count) * kGridParticleNumericalStride and
+                std::isfinite(particles.m_origin) and
+                particles.m_origin >= 0.0;
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, metadata_valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
             return {};
         }
 
@@ -175,15 +186,10 @@ namespace pP {
     // ------------------------------------------------------------------
 
     std::error_code validateLightingInspectionSettings(const LightingInspectionSettings &settings) noexcept {
-        if (lighting_diagnostic_domain.nameOf(settings.m_diagnostic).empty()) {
-            return std::make_error_code(std::errc::invalid_argument);
-        }
-
-        if (settings.m_cascade < WorldLightingPass::kInspectionCascadeMin or
-            settings.m_cascade > WorldLightingPass::kInspectionCascadeMax) {
-            return std::make_error_code(std::errc::invalid_argument);
-        }
-
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, lighting_diagnostic_domain.nameOf(settings.m_diagnostic).empty()
+                               ? std::make_error_code(std::errc::invalid_argument)
+                               : std::error_code{});
         return {};
     }
 
@@ -241,92 +247,7 @@ namespace pP {
             m_resources->m_programs[entry] = std::move(programs[entry]);
         }
 
-        // Full-domain acceleration entries build both visibility levels and the
-        // per-cell jump table from the resolved cells and authored palette.
-        shader::SharedModule transport_module{};
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, shaders.loadModuleFromFile(
-                               root / "shaders" / "world_lighting_visibility.slang", "world_lighting_visibility",
-                               transport_module.writeRef()));
-
-        std::array<ProjectionProgram, kTransportEntryCount> transport_programs{};
-        for (u32 entry = 0u; entry < kTransportEntryCount; ++entry) {
-            shader::ComPtr<slang::IEntryPoint> point{};
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, transport_module->findEntryPointByName(kTransportEntries[entry], point.writeRef()));
-
-            slang::IComponentType *entry_points[]{point.get()};
-            rhi::ShaderProgramDesc description{};
-            description.linkingStyle = rhi::LinkingStyle::SingleProgram;
-            description.slangGlobalScope = transport_module.get();
-            description.slangEntryPoints = entry_points;
-            description.slangEntryPointCount = 1u;
-            shader::Diagnose diagnostics;
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting,
-                device.createShaderProgram(
-                    description, transport_programs[entry].m_program.writeRef(), diagnostics.writeRef()));
-
-            rhi::ComputePipelineDesc pipeline{};
-            pipeline.program = transport_programs[entry].m_program;
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, device.createComputePipeline(pipeline, transport_programs[entry].m_pipeline.writeRef()));
-        }
-
-        for (u32 entry = 0u; entry < kTransportEntryCount; ++entry) {
-            m_resources->m_transport_programs[entry] = std::move(transport_programs[entry]);
-        }
-
-        // Cached-source, cascade and fine-reconstruction entries. One 40 MiB
-        // interval store carries L1..L5; the sky, schedule, CH basis and codecs
-        // are include-only fragments.
-        const auto load_world_lighting_programs = [&](const std::filesystem::path &file, const char *const label,
-                                                      const u32 first_entry, const std::span<const char *const> entries,
-                                                      ProjectionProgram *const programs) {
-            shader::SharedModule module{};
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, shaders.loadModuleFromFile(file, label, module.writeRef()));
-
-            for (u32 offset = 0u; offset < entries.size(); ++offset) {
-                const u32 entry = first_entry + offset;
-                shader::ComPtr<slang::IEntryPoint> point{};
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, module->findEntryPointByName(entries[offset], point.writeRef()));
-
-                slang::IComponentType *entry_points[]{point.get()};
-                rhi::ShaderProgramDesc description{};
-                description.linkingStyle = rhi::LinkingStyle::SingleProgram;
-                description.slangGlobalScope = module.get();
-                description.slangEntryPoints = entry_points;
-                description.slangEntryPointCount = 1u;
-                shader::Diagnose diagnostics;
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, device.createShaderProgram(
-                                       description, programs[entry].m_program.writeRef(), diagnostics.writeRef()));
-
-                rhi::ComputePipelineDesc pipeline{};
-                pipeline.program = programs[entry].m_program;
-                PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting, device.createComputePipeline(pipeline, programs[entry].m_pipeline.writeRef()));
-            }
-
-            return std::error_code{};
-        };
-
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, load_world_lighting_programs(
-                               root / "shaders" / "world_lighting_source.slang", "world_lighting_source", 0u,
-                               kSourceEntries, m_resources->m_cascade_programs.data()));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, load_world_lighting_programs(
-                               root / "shaders" / "world_lighting_cascade.slang", "world_lighting_cascade", 1u,
-                               kCascadeEntries, m_resources->m_cascade_programs.data()));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, load_world_lighting_programs(
-                               root / "shaders" / "world_lighting_fine.slang", "world_lighting_fine", 0u, kFineEntries,
-                               m_resources->m_fine_programs.data()));
-
-        // Retained inspection: one fullscreen render program. Its pipeline is
-        // created per acquired-surface signature on first C-stage use.
+        // HRC's scalar programs are prepared by ensureScalarResources_.
         shader::SharedModule inspect_module{};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, shaders.loadModuleFromFile(
@@ -371,7 +292,7 @@ namespace pP {
         m_device = &device;
         auto &resources = *m_resources;
         if (resources.m_resolved) {
-            return ensureTransportResources_(device);
+            return ensureScalarResources_(device);
         }
 
         const std::array<NumericStatusRecord, kNumericStatusRecords> initial_status{};
@@ -389,8 +310,8 @@ namespace pP {
 
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, projectionStorageBuffer(
-                               device, kResolvedCellBytes, sizeof(u32), nullptr, resources.m_resolved,
-                               "world-lighting resolved cells"));
+                               device, kResolvedCellBytes, sizeof(u32), nullptr, resources.m_cell_role,
+                               "world-lighting cell roles"));
 
         const GridParticleMetadataRow empty_metadata{};
         PPR_RETURN_ERROR_ON_FAIL(
@@ -408,23 +329,44 @@ namespace pP {
                 WorldLighting,
                 projectionReadbackBuffer(
                     device, kStatusAttemptBytes, attempt.m_readback, "world-lighting numeric status readback"));
-            PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting,
-                device.mapBuffer(attempt.m_readback, rhi::CpuAccessMode::Read, &attempt.m_readback_mapped));
-
-            for (u32 entry = 0u; entry < kNumericDispatchCount; ++entry) {
+            if (attempt.m_readback_mapped == nullptr) {
+                void *mapped = nullptr;
                 PPR_RETURN_ERROR_ON_FAIL(
-                    WorldLighting,
-                    device.createRootShaderObject(
-                        resources.m_programs[entry].m_program, resources.m_roots[entry][slot].writeRef()));
+                    WorldLighting, device.mapBuffer(attempt.m_readback, rhi::CpuAccessMode::Read, &mapped));
+                attempt.m_readback_mapped = mapped;
             }
 
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting, device.createRootShaderObject(
-                                   resources.m_inspection.m_program, resources.m_inspection_roots[slot].writeRef()));
+                WorldLighting, std::exchange(resources.m_fail_projection_setup_for_test, false)
+                                   ? std::make_error_code(std::errc::io_error)
+                                   : std::error_code{});
+
+            for (u32 entry = 0u; entry < kNumericDispatchCount; ++entry) {
+                auto &root = resources.m_roots[entry][slot];
+                if (root) {
+                    continue;
+                }
+
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldLighting,
+                    device.createRootShaderObject(resources.m_programs[entry].m_program, root.writeRef()));
+            }
+
+            auto &inspection_root = resources.m_inspection_roots[slot];
+            if (not inspection_root) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldLighting,
+                    device.createRootShaderObject(resources.m_inspection.m_program, inspection_root.writeRef()));
+            }
         }
 
-        return ensureTransportResources_(device);
+        // The resolved buffer marks completed projection setup. On failure
+        // before this point a retry resumes existing allocations and mappings.
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, projectionStorageBuffer(
+                               device, kResolvedCellBytes, sizeof(u32), nullptr, resources.m_resolved,
+                               "world-lighting resolved cells"));
+        return ensureScalarResources_(device);
     }
 
     void WorldLightingPass::releaseResources_() noexcept {
@@ -443,6 +385,7 @@ namespace pP {
 
         std::ignore = m_inspection_releases.drainAll();
         m_resources.reset();
+        m_last_hrc_timing.reset();
         m_ready = false;
         m_device = nullptr;
     }
@@ -509,9 +452,14 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, validateProjectionInputs(inputs));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, validateSourceInputs(inputs));
         PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, std::isfinite(frame.m_cell_size_m) and frame.m_cell_size_m > 0.0f
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::invalid_argument));
+        PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, frame.m_sky_hour >= -1 and frame.m_sky_hour <= 23
                                ? std::error_code{}
                                : std::make_error_code(std::errc::invalid_argument));
+
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, ensureResources_(context.m_device));
 
         // A real attempt supersedes any held presentation: the projection runs
@@ -553,25 +501,9 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
         }
 
-        // The resolved cells are now ordered before the visibility read, and the
-        // visibility write is ordered before the jump read and the later trace
-        // readers inside the same encoder.
-        if (auto encoding = encodeAcceleration_(context); encoding) {
-            discardUnsubmitted();
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
-        }
-
-        // Source preparation, then L5 through L1 with explicit dependencies
-        // between the stages and before any tracing reader. The source cache and
-        // intervals are shared in place, never reallocated per frame.
-        if (auto encoding = encodeCascades_(context, frame); encoding) {
-            discardUnsubmitted();
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
-        }
-
-        // Fine reads the same accepted prior as the cascades and writes a
-        // separate candidate before this submission's scene readers.
-        if (auto encoding = encodeFine_(context); encoding) {
+        // The resolved cells are now ordered before the scalar readers inside
+        // the same encoder.
+        if (auto encoding = encodeScalar_(context, frame); encoding) {
             discardUnsubmitted();
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
         }
@@ -672,22 +604,31 @@ namespace pP {
         m_resources->m_accepted_active_elapsed = attempt.m_active_elapsed;
         m_resources->m_armed = false;
         m_resources->m_held = false;
-        m_resources->m_fine_read ^= 1u;
+        // Cold retries stay four-plane until one is accepted; afterwards the
+        // schedule advances 0,1,2,3. The pass owns one world, so a particle
+        // publication appearing late is a warm update, not a new world.
+        if (m_resources->m_hrc_quadrant_cold > 0u) {
+            --m_resources->m_hrc_quadrant_cold;
+        } else {
+            m_resources->m_hrc_quadrant = (m_resources->m_hrc_quadrant + 1u) & 3u;
+        }
 
-        // Retain the overlay inputs of the accepted attempt: collection clears the
-        // slot, but a held publication must keep the inspection overlay decodable
-        // from the last accepted attempt. Both are strong references to existing
-        // world resources, never a new buffer.
+        m_resources->m_fine_read ^= 1u;
+        m_resources->m_hrc_exposure_valid = true;
+
+        // Retain the accepted publication's owners and overlay inputs: collection
+        // clears the slot, but a held publication must keep its cells, CH, palette
+        // and thermal table decodable from the last accepted attempt.
         m_resources->m_held_slot = m_resources->m_attempt_slot;
-        m_resources->m_held_jump = attempt.m_jump;
         m_resources->m_held_visible_materials = attempt.m_inputs.m_visible_materials;
+        m_resources->m_accepted_source_materials = attempt.m_inputs.m_source_materials;
+        m_resources->m_accepted_thermal_lut = attempt.m_inputs.m_thermal_lut;
     }
 
     bool WorldLightingPass::holdAcceptedAttempt() noexcept {
         if (not m_resources or
             m_resources->m_accepted_attempts == 0u or
             m_resources->m_armed or
-            not m_resources->m_held_jump or
             not m_resources->m_held_visible_materials) {
             // Nothing accepted to serve, or an attempt is mid-flight: the caller
             // must run the normal prepare instead of fabricating a publication.
@@ -707,7 +648,7 @@ namespace pP {
 
         if (m_resources->m_held) {
             // A rejected prepare can move the attempt index without replacing
-            // the held acceleration allocation that the draw actually reads.
+            // the last accepted publication that the draw actually reads.
             auto &held = m_resources->m_status[m_resources->m_held_slot];
             held.m_read_submission = std::max(held.m_read_submission, value);
             return;
@@ -728,12 +669,70 @@ namespace pP {
         }
 
         m_resources->m_armed = false;
+        m_resources->m_bound_source_materials = {};
+        m_resources->m_bound_thermal_lut = {};
         for (auto &attempt: m_resources->m_status) {
             // Only definitely-unsubmitted attempts are released; an ambiguous
             // submission stays quarantined with its slot and resources.
             if (attempt.m_pending and attempt.m_submission == kFenceValueNone) {
                 clearAttempt_(attempt);
             }
+        }
+    }
+
+    void WorldLightingPass::collectHrcTiming_(ProjectionStatusSlot &slot) noexcept {
+        if (not slot.m_hrc_timing or slot.m_submission == kFenceValueNone or m_device == nullptr) {
+            return;
+        }
+
+        constexpr u32 query_count = 2u * kHrcTimingPairCount;
+        rhi::QueryResultState state{};
+        if (make_error_code(slot.m_hrc_timing->getResultState(0u, query_count, &state)) or
+            state != rhi::QueryResultState::Resolved) {
+            return;
+        }
+
+        std::array<u64, query_count> ticks{};
+        if (make_error_code(slot.m_hrc_timing->getResult(0u, query_count, ticks.data()))) {
+            return;
+        }
+        const double frequency = static_cast<double>(m_device->getInfo().timestampFrequency);
+        if (frequency <= 0.0) {
+            return;
+        }
+
+        HrcGpuTiming timing{};
+        timing.m_submission = slot.m_submission;
+        for (u32 pair = 0u; pair < kHrcTimingPairCount; ++pair) {
+            const u64 begin = ticks[2u * pair];
+            const u64 end = ticks[2u * pair + 1u];
+            if (end < begin) {
+                continue;
+            }
+
+            const float milliseconds = static_cast<float>(static_cast<double>(end - begin) * 1000.0 / frequency);
+            timing.m_pairs[pair] = milliseconds;
+            timing.m_milliseconds += milliseconds;
+        }
+
+        const auto sum_pairs = [&](const u32 first, const u32 count) {
+            float total = 0.0f;
+            for (u32 pair = first; pair < first + count; ++pair) {
+                total += timing.m_pairs[pair];
+            }
+            return total;
+        };
+        timing.m_stages[0] = timing.m_pairs[kHrcTimingSource];
+        timing.m_stages[1] = sum_pairs(kHrcTimingTraceFirst, 2u);
+        timing.m_stages[2] = sum_pairs(kHrcTimingUpsweepFirst, kHrcTop - 1u);
+        timing.m_stages[3] = timing.m_pairs[kHrcTimingSky];
+        timing.m_stages[4] = sum_pairs(kHrcTimingDownFirst, kHrcTop);
+        timing.m_stages[5] = timing.m_pairs[kHrcTimingDraw];
+        timing.m_stages[6] = timing.m_pairs[kHrcTimingBridge];
+        // Completed attempts can arrive out of ring order. Keep the newest
+        // fence so the editor never pairs an older solve with this frame.
+        if (not m_last_hrc_timing or m_last_hrc_timing->m_submission <= timing.m_submission) {
+            m_last_hrc_timing = timing;
         }
     }
 
@@ -751,22 +750,36 @@ namespace pP {
         std::error_code first_err{};
         for (u32 record = 0u; record < records.size(); ++record) {
             const NumericStatusRecord &status = records[record];
-            const bool invalid = status.m_invalid_index != kNoNumericIndex;
-            const bool range = status.m_range_index != kNoNumericIndex;
-            if (not invalid and not range) {
-                continue;
-            }
+            // Both words may carry distinct witnesses in one record. Each is
+            // logged so a range failure cannot disappear behind a lower invalid
+            // index, while the first populated word still decides the error.
+            for (const auto &[invalid, index]:
+                std::array<std::pair<bool, u32>, 2u>{{{true, status.m_invalid_index}, {false, status.m_range_index}}}) {
+                if (index == kNoNumericIndex) {
+                    continue;
+                }
 
-            const u32 index = invalid ? status.m_invalid_index : status.m_range_index;
-            const std::error_code reported = invalid ? make_error_code(std::errc::state_not_recoverable)
-                                                     : make_error_code(std::errc::result_out_of_range);
-            PPR_LOG(
-                WorldLighting, error, "world-lighting numeric status failure",
-                {{"category", invalid ? "invalid_state" : "range_error"}, {"stage", kNumericStageNames[record]},
-                    {"index", index}, {"accepted_frame", slot.m_accepted_frame},
-                    {"model_attempt", m_resources->m_attempt_sequence}, {"world_generation", slot.m_world_generation}});
-            if (not first_err) {
-                first_err = reported;
+                // A reduce-keys invalid witness is its metadata row; every other
+                // untagged witness is a native index, and the fine bridge tags
+                // its probe indices.
+                const char *domain = "native";
+                if (numericIndexIsBridgeProbe(index)) {
+                    domain = "fine_bridge_probe";
+                } else if (invalid and record == kNumericStageReduceKeys) {
+                    domain = "metadata_row";
+                }
+
+                const auto &stage_names = kScalarNumericStageNames;
+                PPR_LOG(
+                    WorldLighting, error, "world-lighting numeric status failure",
+                    {{"category", invalid ? "invalid_state" : "range_error"}, {"stage", stage_names[record]},
+                        {"index_domain", domain}, {"index", numericIndexValue(index)},
+                        {"accepted_frame", slot.m_accepted_frame}, {"model_attempt", m_resources->m_attempt_sequence},
+                        {"world_generation", slot.m_world_generation}});
+                if (not first_err) {
+                    first_err = invalid ? make_error_code(std::errc::state_not_recoverable)
+                                        : make_error_code(std::errc::result_out_of_range);
+                }
             }
         }
 
@@ -793,6 +806,7 @@ namespace pP {
                 continue;
             }
 
+            collectHrcTiming_(attempt);
             PPR_RETAIN_ERROR_ON_FAIL(WorldLighting, first_err, inspectAttempt_(attempt));
         }
 
@@ -812,24 +826,25 @@ namespace pP {
                                : std::make_error_code(std::errc::not_connected));
 
         const auto &resources = *m_resources;
-        const auto &attempt = resources.m_status[resources.m_attempt_slot];
+        // Held publication binds the accepted attempt's tables and status slot;
+        // an armed attempt binds its own.
+        const u32 publication_slot = resources.m_held ? resources.m_held_slot : resources.m_attempt_slot;
+        const auto &attempt = resources.m_status[publication_slot];
+        const auto &source_materials = resources.m_held ? resources.m_accepted_source_materials
+                                                        : resources.m_bound_source_materials;
+        const auto &thermal_lut = resources.m_held ? resources.m_accepted_thermal_lut : resources.m_bound_thermal_lut;
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, resources.m_bound_source_materials and resources.m_bound_thermal_lut
-                               ? std::error_code{}
-                               : std::make_error_code(std::errc::not_connected));
+            WorldLighting,
+            source_materials and thermal_lut ? std::error_code{} : std::make_error_code(std::errc::not_connected));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, cursor["g_resolved_cells"].setBinding(
                                rhi::Binding(resources.m_resolved, projectionRange(resources.m_resolved))));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting,
-            cursor["g_source_materials"].setBinding(
-                rhi::Binding(resources.m_bound_source_materials, projectionRange(resources.m_bound_source_materials))));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, lighting::bindDisplayCH(cursor, field->m_dc, field->m_ac));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting,
-            cursor["g_thermal_lut"].setBinding(
-                rhi::Binding(resources.m_bound_thermal_lut, projectionRange(resources.m_bound_thermal_lut))));
+            cursor["g_source_materials"].setBinding(rhi::Binding(source_materials, projectionRange(source_materials))));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, cursor["g_thermal_lut"].setBinding(rhi::Binding(thermal_lut, projectionRange(thermal_lut))));
 
         // The numeric-status buffer is a writer-side resource: only the
         // projection/dispatch entry points declare it. Material and inspection
@@ -850,8 +865,7 @@ namespace pP {
             currentFineCHAvailable() ? std::error_code{} : std::make_error_code(std::errc::not_connected));
 
         auto *const field = publishedFineCH_();
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, cursor["g_fine_ch"].setBinding(rhi::Binding(field, projectionRange(field))));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, lighting::bindDisplayCH(cursor, field->m_dc, field->m_ac));
         return {};
     }
 
@@ -862,6 +876,44 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, cursor["g_resolved_cells"].setBinding(
                                rhi::Binding(m_resources->m_resolved, projectionRange(m_resources->m_resolved))));
+        return {};
+    }
+
+    std::error_code WorldLightingPass::bindAcceptedMedium(rhi::ShaderCursor &cursor) const {
+        const rhi::ShaderCursor field = cursor["g_hrc_medium"];
+        if (not field.isValid()) {
+            return {};
+        }
+
+        rhi::IBuffer *const medium = m_resources ? m_resources->m_hrc_medium[m_resources->m_fine_read].get() : nullptr;
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, medium != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, field.setBinding(rhi::Binding(medium, projectionRange(medium))));
+        return {};
+    }
+
+    std::error_code WorldLightingPass::bindProbeExclusion(rhi::ShaderCursor &cursor, bool &bound) const {
+        bound = false;
+        const rhi::ShaderCursor destination = cursor["g_hrc_probe_exclusion"];
+        if (not destination.isValid() or not currentFineCHAvailable()) {
+            return {};
+        }
+
+        const auto *const field = publishedFineCH_();
+        auto *const buffer = field->m_probe_exclusion.get();
+        if (not buffer) {
+            return {};
+        }
+
+        const u32 slot = m_resources->m_fine_read ^ u32(m_resources->m_armed);
+        auto *const medium = m_resources->m_hrc_medium[slot].get();
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, medium != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, cursor["g_hrc_medium"].setBinding(rhi::Binding(medium, projectionRange(medium))));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, destination.setBinding(rhi::Binding(buffer, projectionRange(buffer))));
+
+        bound = true;
         return {};
     }
 
@@ -921,6 +973,27 @@ namespace pP {
         return {};
     }
 
+    std::error_code WorldLightingPass::bindCellRoles(rhi::ShaderCursor &cursor, bool &roles_bound) const {
+        roles_bound = false;
+        const rhi::ShaderCursor roles = cursor["g_cell_role"];
+        if (not roles.isValid()) {
+            return {};
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, m_resources and m_resources->m_cell_role
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::not_connected));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting,
+            ownershipAvailable() ? std::error_code{} : std::make_error_code(std::errc::resource_unavailable_try_again));
+        rhi::IBuffer *const cell_role = m_resources->m_cell_role.get();
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, roles.setBinding(rhi::Binding(cell_role, projectionRange(cell_role))));
+        roles_bound = true;
+        return {};
+    }
+
     // ------------------------------------------------------------------
     // retained inspection overlay
     // ------------------------------------------------------------------
@@ -929,8 +1002,9 @@ namespace pP {
         if (not m_resources or
             not m_resources->m_resolved or
             acceptedFineCH_() == nullptr or
-            not m_resources->m_source or
-            not m_resources->m_cascades or
+            not m_resources->m_hrc_medium[0u] or
+            not m_resources->m_hrc_medium[1u] or
+            not m_resources->m_cell_role or
             not m_resources->m_inspection.m_program) {
             return false;
         }
@@ -938,14 +1012,11 @@ namespace pP {
         // A held publication decodes the last accepted attempt's retained overlay
         // inputs; its status slot was already collected.
         if (m_resources->m_held) {
-            return m_resources->m_held_jump and m_resources->m_held_visible_materials;
+            return m_resources->m_held_visible_materials != nullptr;
         }
 
         const auto &attempt = m_resources->m_status[m_resources->m_attempt_slot];
-        return attempt.m_pending and
-               attempt.m_submission != kFenceValueNone and
-               attempt.m_jump and
-               attempt.m_inputs.m_visible_materials;
+        return attempt.m_pending and attempt.m_submission != kFenceValueNone and attempt.m_inputs.m_visible_materials;
     }
 
     std::error_code WorldLightingPass::ensureInspectionPipeline_(
@@ -990,19 +1061,19 @@ namespace pP {
         const DrawContext &context, const CameraSnapshot &camera, const LightingInspectionSettings &settings,
         const bool encode_srgb, const float cells_per_metre) {
         auto &resources = *m_resources;
-        auto &attempt = resources.m_status[resources.m_attempt_slot];
+        // Held inspection must encode and fence the same publication slot: a
+        // rejected prepare can move m_attempt_slot away from the accepted
+        // attempt the draw actually reads.
+        const u32 publication_slot = resources.m_held ? resources.m_held_slot : resources.m_attempt_slot;
+        auto &attempt = resources.m_status[publication_slot];
 
         InspectionStageFrame values{};
         values.m_inverse_view_projection = camera.m_invert_view_projection;
-        const float width = static_cast<float>(context.m_target_extent.x);
-        const float height = static_cast<float>(context.m_target_extent.y);
-        values.m_viewport = float4{width, height, 1.0f / width, 1.0f / height};
         values.m_diagnostic = static_cast<u32>(settings.m_diagnostic);
-        values.m_cascade_level = settings.m_cascade;
         values.m_encode_srgb = encode_srgb ? 1u : 0u;
         values.m_cells_per_metre = cells_per_metre;
 
-        auto &root = *resources.m_inspection_roots[resources.m_attempt_slot];
+        auto &root = *resources.m_inspection_roots[publication_slot];
         rhi::ShaderCursor cursor{&root};
 
         const auto bind = [&](const char *const name, rhi::IBuffer *const buffer) -> std::error_code {
@@ -1017,13 +1088,12 @@ namespace pP {
         // A held publication draws from the retained accepted attempt.
         rhi::IBuffer *const visuals = resources.m_held ? resources.m_held_visible_materials.get()
                                                        : attempt.m_inputs.m_visible_materials.get();
-        rhi::ITexture *const jump = resources.m_held ? resources.m_held_jump.get() : attempt.m_jump.get();
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_resolved_cells", resources.m_resolved));
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_visuals", visuals));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_fine_ch", acceptedFineCH_()));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_source", resources.m_source));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cascades", resources.m_cascades));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, cursor["g_jump"].setBinding(rhi::Binding(jump)));
+        const auto *const field = acceptedFineCH_();
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, lighting::bindDisplayCH(cursor, field->m_dc, field->m_ac));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bindAcceptedMedium(cursor));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bind("g_cell_role", resources.m_cell_role));
 
         context.m_pass.pushDebugGroup("WorldLighting.Inspect", {});
         PPR_DEFER {
@@ -1066,29 +1136,12 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, initialize(*m_shaders, m_root));
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, m_resources and
-                                   m_resources->m_resolved and
-                                   acceptedFineCH_() != nullptr and
-                                   m_resources->m_source and
-                                   m_resources->m_cascades and
-                                   m_resources->m_inspection.m_program
-                               ? std::error_code{}
-                               : std::make_error_code(std::errc::not_connected));
-
         // The overlay decodes the attempt this frame actually submitted, or the
         // last accepted attempt retained for a held publication. A
         // never-submitted or already-collected attempt has no matching world
         // state to stamp, so the caller's view is not fabricated.
-        const auto &attempt = m_resources->m_status[m_resources->m_attempt_slot];
-        const bool available = m_resources->m_held
-                                   ? (m_resources->m_held_jump and m_resources->m_held_visible_materials)
-                                   : (attempt.m_pending and
-                                         attempt.m_submission != kFenceValueNone and
-                                         attempt.m_jump and
-                                         attempt.m_inputs.m_visible_materials);
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, available ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+            WorldLighting, inspectionAvailable() ? std::error_code{} : std::make_error_code(std::errc::not_connected));
 
         const RenderPipelineSignature &signature = context.m_render_pipeline_key;
         PPR_RETURN_ERROR_ON_FAIL(
@@ -1127,20 +1180,8 @@ namespace pP {
         return m_resources ? m_resources->m_scratch[2u].get() : nullptr;
     }
 
-    rhi::IBuffer *WorldLightingPass::accelerationVisibilityForTest() const noexcept {
-        if (not m_resources) {
-            return nullptr;
-        }
-
-        return m_resources->m_status[m_resources->m_attempt_slot].m_visibility.get();
-    }
-
-    rhi::ITexture *WorldLightingPass::accelerationJumpForTest() const noexcept {
-        if (not m_resources) {
-            return nullptr;
-        }
-
-        return m_resources->m_status[m_resources->m_attempt_slot].m_jump.get();
+    rhi::IBuffer *WorldLightingPass::bestRowsForTest() const noexcept {
+        return m_resources ? m_resources->m_scratch[1u].get() : nullptr;
     }
 
     std::span<u32> WorldLightingPass::pendingStatusWordsForTest() noexcept {
@@ -1164,27 +1205,77 @@ namespace pP {
         return m_resources and slot < kStatusRingSize and m_resources->m_status[slot].m_submission != kFenceValueNone;
     }
 
-    rhi::IBuffer *WorldLightingPass::cascadeIntervalsForTest() const noexcept {
-        return m_resources ? m_resources->m_cascades.get() : nullptr;
+    rhi::IBuffer *WorldLightingPass::acceptedSourceMaterialsForTest() const noexcept {
+        return m_resources ? m_resources->m_accepted_source_materials.get() : nullptr;
     }
 
-    rhi::IBuffer *WorldLightingPass::sourceCellsForTest() const noexcept {
-        return m_resources ? m_resources->m_source.get() : nullptr;
+    rhi::IBuffer *WorldLightingPass::acceptedThermalLutForTest() const noexcept {
+        return m_resources ? m_resources->m_accepted_thermal_lut.get() : nullptr;
     }
 
-    rhi::IBuffer *WorldLightingPass::fineCHForTest() const noexcept {
-        return acceptedFineCH_();
+    rhi::IBuffer *WorldLightingPass::heldVisibleMaterialsForTest() const noexcept {
+        return m_resources ? m_resources->m_held_visible_materials.get() : nullptr;
     }
 
-    rhi::IBuffer *WorldLightingPass::acceptedFineCH_() const noexcept {
-        return m_resources ? m_resources->m_fine_ch[m_resources->m_fine_read].get() : nullptr;
+    u32 WorldLightingPass::heldSlotForTest() const noexcept {
+        return m_resources ? m_resources->m_held_slot : kStatusRingSize;
     }
 
-    rhi::IBuffer *WorldLightingPass::candidateFineCH_() const noexcept {
-        return m_resources ? m_resources->m_fine_ch[m_resources->m_fine_read ^ 1u].get() : nullptr;
+    FenceCompletionValue WorldLightingPass::heldReadSubmissionForTest() const noexcept {
+        if (not m_resources or m_resources->m_held_slot >= kStatusRingSize) {
+            return kFenceValueNone;
+        }
+
+        return m_resources->m_status[m_resources->m_held_slot].m_read_submission;
     }
 
-    rhi::IBuffer *WorldLightingPass::publishedFineCH_() const noexcept {
+    void WorldLightingPass::failProjectionSetupOnceForTest() noexcept {
+        if (m_resources) {
+            m_resources->m_fail_projection_setup_for_test = true;
+        }
+    }
+
+    rhi::IBuffer *WorldLightingPass::mediumForTest() const noexcept {
+        return acceptedMediumForTest();
+    }
+
+    rhi::IBuffer *WorldLightingPass::acceptedMediumForTest() const noexcept {
+        return m_resources ? m_resources->m_hrc_medium[m_resources->m_fine_read].get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::tentativeMediumForTest() const noexcept {
+        return m_resources ? m_resources->m_hrc_medium[m_resources->m_fine_read ^ 1u].get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::cellRolesForTest() const noexcept {
+        return m_resources ? m_resources->m_cell_role.get() : nullptr;
+    }
+
+    rhi::ITexture *WorldLightingPass::fineCHDcForTest() const noexcept {
+        const auto *const field = acceptedFineCH_();
+        return field ? field->m_dc.get() : nullptr;
+    }
+
+    rhi::IBuffer *WorldLightingPass::fineCHAcForTest() const noexcept {
+        const auto *const field = acceptedFineCH_();
+        return field ? field->m_ac.get() : nullptr;
+    }
+
+    const WorldLightingPass::DisplayField *WorldLightingPass::acceptedFineCH_() const noexcept {
+        const auto *const field = m_resources ? &m_resources->m_fine_ch[m_resources->m_fine_read] : nullptr;
+        return field and field->m_dc and field->m_ac ? field : nullptr;
+    }
+
+    const WorldLightingPass::DisplayField *WorldLightingPass::candidateFineCH_() const noexcept {
+        const auto *const field = m_resources ? &m_resources->m_fine_ch[m_resources->m_fine_read ^ 1u] : nullptr;
+        return field and field->m_dc and field->m_ac ? field : nullptr;
+    }
+
+    std::optional<WorldLightingPass::HrcGpuTiming> WorldLightingPass::lastHrcGpuTiming() const noexcept {
+        return m_last_hrc_timing;
+    }
+
+    const WorldLightingPass::DisplayField *WorldLightingPass::publishedFineCH_() const noexcept {
         return m_resources and m_resources->m_armed ? candidateFineCH_() : acceptedFineCH_();
     }
 

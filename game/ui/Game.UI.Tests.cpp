@@ -1547,22 +1547,12 @@ descriptor = "earlier.toml"
         game::WorldLightDisplaySettings sky_draft{};
         sky_draft.m_sky_hour = 12;
         sky_draft.m_diagnostic = ELightingDiagnostic::probes;
-        sky_draft.m_cascade = 1u;
         config::Diagnostics sky_diagnostics{};
         auto sky = validateWorldLightDraft(committed_world, sky_draft, sky_diagnostics);
         PPR_TEST_ASSERT(sky.has_value());
         PPR_TEST_ASSERT(sky->m_value.m_sky_hour == 12);
         PPR_TEST_ASSERT(sky->m_value.m_diagnostic == ELightingDiagnostic::probes);
         PPR_TEST_ASSERT(not sky_diagnostics.hasErrors());
-
-        // The cascade atlas selection accepts only the retained L1..L5 levels.
-        sky_draft.m_diagnostic = ELightingDiagnostic::cascade;
-        sky_draft.m_cascade = 5u;
-        config::Diagnostics cascade_diagnostics{};
-        auto cascade = validateWorldLightDraft(committed_world, sky_draft, cascade_diagnostics);
-        PPR_TEST_ASSERT(cascade.has_value());
-        PPR_TEST_ASSERT(cascade->m_value.m_cascade == 5u);
-        PPR_TEST_ASSERT(not cascade_diagnostics.hasErrors());
 
         // Pixelization P1..P8 is a retained resolution control; P1 keeps the
         // full-size Hable resolve and P0/P9 are rejected drafts.
@@ -1590,7 +1580,6 @@ descriptor = "earlier.toml"
         const game::WorldLightDisplaySettings world_defaults{};
         PPR_TEST_ASSERT(world_defaults.m_sky_hour == 8);
         PPR_TEST_ASSERT(world_defaults.m_diagnostic == ELightingDiagnostic::off);
-        PPR_TEST_ASSERT(world_defaults.m_cascade == 1u);
         const game::PixelDisplaySettings pixel_defaults{};
         PPR_TEST_ASSERT(pixel_defaults.m_pixel_scale == 3u);
         const game::PostDisplaySettings post_defaults{};
@@ -1612,14 +1601,6 @@ descriptor = "earlier.toml"
         PPR_TEST_ASSERT(
             not validateWorldLightDraft(committed_world, unknown_diagnostic, unknown_diagnostic_diagnostics));
         PPR_TEST_ASSERT(unknown_diagnostic_diagnostics.hasErrors());
-
-        for (const u32 cascade_level: {0u, 6u}) {
-            game::WorldLightDisplaySettings invalid_cascade = sky_draft;
-            invalid_cascade.m_cascade = cascade_level;
-            config::Diagnostics invalid_cascade_diagnostics{};
-            PPR_TEST_ASSERT(not validateWorldLightDraft(committed_world, invalid_cascade, invalid_cascade_diagnostics));
-            PPR_TEST_ASSERT(invalid_cascade_diagnostics.hasErrors());
-        }
 
         for (const u32 scale: {0u, 9u}) {
             config::Diagnostics invalid_pixel_diagnostics{};
@@ -1657,6 +1638,114 @@ descriptor = "earlier.toml"
         }
     };
 
+    // ------------------------------------------------------------------
+    // Display widget
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (performance_panel_reports_reproduction_values) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        ImGui::SetCurrentContext(context);
+        ImGuiIO &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DeltaTime = 1.0f / 60.0f;
+        io.DisplaySize = ImVec2{1280.0f, 1800.0f};
+        io.Fonts->AddFontDefault();
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        const colony::ColonyPresentation presentation{.m_speed = 1u};
+        colony::ColonyUiView view{.m_colony = &presentation};
+        colony::ColonyUiState state{};
+        state.m_performance_open = true;
+
+        std::optional<colony::ColonyIntent> intent;
+        const auto draw = [&] {
+            ImGui::NewFrame();
+            ImGui::LogToBuffer();
+            const auto frame = colony::drawColonyUi(view, {}, {}, state);
+            const std::string text{context->LogBuffer.c_str()};
+            ImGui::LogFinish();
+            ImGui::Render();
+
+            intent = frame.m_intent;
+            return text;
+        };
+
+        std::ignore = draw();
+        ImGui::SetWindowSize("Performance", ImVec2{900.0f, 1600.0f});
+
+        // Without a caller-provided record the block is absent; the action
+        // still renders and capture is reported unavailable while disabled.
+        const std::string missing = draw();
+        PPR_TEST_ASSERT(not missing.contains("world   ="));
+        PPR_TEST_ASSERT(missing.contains("Save screenshot (PNG)"));
+
+        CameraSnapshot camera{};
+        camera.m_origin = float3{199.83f, -277.42f, -8.0f};
+        camera.m_camera_mode = ECameraProjection::orthographic;
+        camera.m_ortho_scale = 0.03125f;
+        camera.m_viewport_size = float2{1280.0f, 800.0f};
+        const ::pP::ui::ReproductionInfo reproduction{
+            .m_world = "default/frontier",
+            .m_seed = 42u,
+            .m_camera = &camera,
+            .m_edge_cells = 1024u,
+            .m_cells_per_metre = 3u};
+        const std::string populated_text = ::pP::ui::formatReproduction(reproduction);
+        view.m_reproduction_text = populated_text;
+        view.m_screenshot = ::pP::ui::EScreenshotState::ready;
+        const std::string populated = draw();
+        PPR_TEST_ASSERT(populated.contains("world   = default/frontier"));
+        PPR_TEST_ASSERT(populated.contains("seed    = 42 (0x000000000000002a)"));
+        PPR_TEST_ASSERT(populated.contains("edge    = 1024 cells @ 0.333333 m"));
+        PPR_TEST_ASSERT(populated.contains("camera  = (199.830, -277.420) m"));
+        PPR_TEST_ASSERT(populated.contains("zoom    = 12.500 m half-height"));
+        PPR_TEST_ASSERT(not populated.contains("Saved PNG"));
+
+        ImGuiWindow *const window = ImGui::FindWindowByName("Performance");
+        PPR_TEST_ASSERT(window != nullptr);
+        const ImGuiID button = ImHashStr("Save screenshot (PNG)", 0u, window->ID);
+        ImGui::FocusWindow(window);
+        ImGui::SetNavID(button, ImGuiNavLayer_Main, 0u, ImRect{});
+        std::ignore = draw();
+        const ImRect bounds = ImGui::WindowRectRelToAbs(window, window->NavRectRel[ImGuiNavLayer_Main]);
+        PPR_TEST_ASSERT(bounds.GetWidth() > 0.0f and bounds.GetHeight() > 0.0f);
+        const ImVec2 centre = bounds.GetCenter();
+        PPR_TEST_ASSERT(window->InnerRect.Contains(centre));
+
+        const auto click = [&] {
+            io.AddMousePosEvent(centre.x, centre.y);
+            std::ignore = draw();
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            std::ignore = draw();
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            return draw();
+        };
+        std::ignore = click();
+        PPR_TEST_ASSERT(intent.has_value());
+        PPR_TEST_ASSERT(intent->m_kind == colony::EColonyIntent::save_screenshot);
+
+        view.m_screenshot = ::pP::ui::EScreenshotState::pending;
+        const auto pending = click();
+        PPR_TEST_ASSERT(not intent);
+        PPR_TEST_ASSERT(pending.contains("Saving screenshot"));
+
+        view.m_screenshot = ::pP::ui::EScreenshotState::failed;
+        view.m_saved_screenshot_path = "/ppr/captures/ppr-2026-11-25-012345-default-frontier-s42-1.png";
+        const auto failed = draw();
+        PPR_TEST_ASSERT(failed.contains("Screenshot failed; see the log."));
+        PPR_TEST_ASSERT(not failed.contains("Saved PNG"));
+
+        view.m_screenshot = ::pP::ui::EScreenshotState::ready;
+        const auto saved = draw();
+        PPR_TEST_ASSERT(saved.contains("Saved PNG"));
+        PPR_TEST_ASSERT(saved.contains(view.m_saved_screenshot_path));
+    };
+
     PPR_UNIT_TEST (display_panel_sharpen_control_writes_the_live_post_draft) {
         ImGuiContext *const context = ImGui::CreateContext();
         PPR_DEFER {
@@ -1690,7 +1779,6 @@ descriptor = "earlier.toml"
         bool msaa_upsampling = true;
         i32 sky_hour = 12;
         ELightingDiagnostic diagnostic = ELightingDiagnostic::off;
-        u32 cascade = 1u;
         bool auto_exposure = true;
         float exposure_ev = 0.0f;
         float adaptation_tau = 0.7f;
@@ -1709,7 +1797,7 @@ descriptor = "earlier.toml"
                     refresh_hz},
             .m_pixelization = {pixel_scale, msaa_upsampling},
             .m_lighting_post =
-                {sky_hour, diagnostic, cascade, auto_exposure, exposure_ev, adaptation_tau, ev_min, ev_max, bloom,
+                {sky_hour, diagnostic, auto_exposure, exposure_ev, adaptation_tau, ev_min, ev_max, bloom,
                     bloom_intensity, bloom_threshold, sharpen, sharpen_strength},
             .m_matches = true,
             .m_availability = {true, nullptr}};
@@ -1897,6 +1985,7 @@ namespace pP::game::tests {
             detail::presentation::world_actions_close_during_activation_publication_and_shutdown,
             detail::presentation::unsaved_edits_allow_cancel_while_a_save_settles,
             detail::presentation::lighting_post_draft_validates_and_resets,
+            detail::presentation::performance_panel_reports_reproduction_values,
             detail::presentation::display_panel_sharpen_control_writes_the_live_post_draft,
             detail::presentation::live_ev_limit_edits_remain_ordered_and_valid,
         });

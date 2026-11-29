@@ -43,7 +43,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(std::is_standard_layout_v<GridTilePayload>);
 
             // GridFrame's matrix, visibility selector and metric share the shader ABI.
-            PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 336u);
+            PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 352u);
+            PPR_TEST_ASSERT(alignof(GridPass::GridFrame) == 16u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_view_projection) == 0u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_use_visible_ids) == 64u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_cell_size_m) == 68u);
@@ -53,14 +54,19 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_viewport) == 144u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_origin) == 160u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_has_background) == 168u);
-            // Offset 172 stays padding on both sides of the shader mirror.
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling0) == 172u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_layers) == 176u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_world_x) == 304u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_forward_x) == 316u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_ortho) == 328u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_has_resolved_cells) == 332u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_material_gradient_scale_x) == 336u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_material_gradient_scale_y) == 340u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling1) == 344u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling2) == 348u);
             PPR_TEST_ASSERT(sizeof(GridBackgroundLayer) == 32u);
-            PPR_TEST_ASSERT(sizeof(GridTerrainVisual) == 96u);
+            PPR_TEST_ASSERT(sizeof(GridTerrainVisual) == 128u);
+            PPR_TEST_ASSERT(alignof(GridTerrainVisual) == 16u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_filtered_mean_rgb) == 20u);
             PPR_TEST_ASSERT(sizeof(GridTerrainVisual::m_filtered_mean_rgb) == 12u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_normal_texture_index) == 32u);
@@ -69,6 +75,17 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_surface_flags) == 76u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_transport_model) == 80u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_sigma_per_m) == 84u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_particle_opacity) == 96u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_particle_sigma_per_m) == 100u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_surface_texture_index) == 112u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_height_scale_m) == 116u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_roughness_reference) == 120u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_reserved_surface) == 124u);
+            constexpr GridTerrainVisual absent_surface{};
+            PPR_TEST_ASSERT(absent_surface.m_surface_texture_index == 0xffffffffu);
+            PPR_TEST_ASSERT(absent_surface.m_height_scale_m == 0.0f and absent_surface.m_roughness_reference == 1.0f);
+            PPR_TEST_ASSERT(absent_surface.m_reserved_surface == 0u);
+
             PPR_TEST_ASSERT(sizeof(math::ContourPoint) == 8u);
             PPR_TEST_ASSERT(sizeof(math::ContourTriangle) == 16u);
             PPR_TEST_ASSERT(sizeof(math::ContourCase) == 72u);
@@ -83,6 +100,18 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(GridPass::kGridTileCacheCapacity == 1024u);
             PPR_TEST_ASSERT(GridPass::kCellsPerChunk == 16384u);
             PPR_TEST_ASSERT(GridPass::kCellWordsPerChunk == 8192u);
+        };
+
+        // ------------------------------------------------------------------
+        // terrain sampling frame
+        // ------------------------------------------------------------------
+
+        PPR_UNIT_TEST (grid_material_footprint_requires_positive_gradient_scales) {
+            CameraSnapshot camera{};
+            GridPass grid{};
+
+            PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera));
+            PPR_TEST_ASSERT(grid.update(TimeSpan{}, camera, false, float2{1.0f, 0.0f}) == std::errc::invalid_argument);
         };
 
         // ------------------------------------------------------------------
@@ -591,6 +620,24 @@ namespace pP::tests::detail {
         // indirect lane issues one single-instance arg per tile whose
         // startInstanceLocation is that tile's plan index. Staging runs
         // through the real submitTiles entry; everything stays device-free.
+        // A diggable terrain row may publish the separate translucent particle
+        // form without changing its opaque terrain optics.
+        PPR_UNIT_TEST (grid_staged_visual_accepts_a_translucent_particle_form) {
+            GridPass pass{};
+            GridPass::GridStagedFrame stage{};
+            stage.m_has_catalog = true;
+            GridTerrainVisual visual{};
+            visual.m_material_id = 1u;
+            visual.m_surface_flags = kGridSurfaceParticleSolid | kGridSurfaceParticleForm;
+            visual.m_transport_model = kGridTransportOpaqueV1;
+            visual.m_particle_opacity = 0.752941f;
+            visual.m_particle_sigma_per_m[0] = 0.5f;
+            visual.m_particle_sigma_per_m[1] = 0.5f;
+            visual.m_particle_sigma_per_m[2] = 0.5f;
+            stage.m_terrain_visuals.push_back(visual);
+            PPR_TEST_ASSERT(not pass.applyStagedFrame(stage));
+        };
+
         PPR_UNIT_TEST (grid_particle_rejection_preserves_the_retained_stage) {
             GridPass pass{};
             GridPass::GridStagedFrame original{};
@@ -1035,6 +1082,7 @@ namespace pP::tests {
     const UnitTest grid_pass = UnitTest::Named("grid_pass") / [](UnitTest::IRun &_) -> void {
         _.recurse({
             detail::GridTiles::grid_tile_payload_layout_matches_the_shader,
+            detail::GridTiles::grid_material_footprint_requires_positive_gradient_scales,
             detail::GridTiles::grid_material_validation_rejects_invalid_values,
             detail::GridTiles::grid_filtered_albedo_mean_accepts_full_and_truncated_chains,
             detail::GridTiles::grid_plan_converts_fine_bounds_to_metres,
@@ -1047,6 +1095,7 @@ namespace pP::tests {
             detail::GridTiles::grid_indirect_compaction_matches_visible_tiles,
             detail::GridTiles::grid_indirect_compaction_clamps_and_handles_empty,
             detail::GridTiles::grid_cpu_and_indirect_lanes_agree_on_plan,
+            detail::GridTiles::grid_staged_visual_accepts_a_translucent_particle_form,
             detail::GridTiles::grid_particle_rejection_preserves_the_retained_stage,
             detail::GridTiles::grid_moving_particles_allow_dense_chunks_and_closed_endpoints,
             detail::GridTiles::grid_particle_conic_quantisation_and_support_bound,

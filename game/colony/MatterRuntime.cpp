@@ -15,8 +15,12 @@ namespace pP::colony {
 
     namespace {
         std::string_view calibrationKey(const std::string_view key) {
-            // Explicit shipped lighting-lab alias; unrelated lab materials retain defaults.
-            return key == "lab_magma" ? "magma" : key;
+            // Lab-only forms share the shipped elements' solver families and calibration.
+            if (key == "lab_magma") {
+                return "magma";
+            }
+
+            return key == "lab_clay" ? "clay" : key;
         }
 
         matter::ESourceMaterial catalogFamily(const std::string_view key, const sim::EGenerationMatter phase) {
@@ -34,8 +38,9 @@ namespace pP::colony {
                 {"ruby", Family::elastic}, {"ice", Family::elastic}, {"polluted_ice", Family::elastic},
                 {"slime", Family::visco}};
 
+            const auto canonical = calibrationKey(key);
             for (const auto &[name, family]: entries) {
-                if (key == name)
+                if (canonical == name)
                     return family;
             }
 

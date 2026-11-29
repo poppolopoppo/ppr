@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_sulfur"
+height_scale_m = 0.05
 display_name = "Sulfur"
 color_rgba = "D9BA4BFF"
 albedo_texture = "texture_color_textures_sulfur_png"

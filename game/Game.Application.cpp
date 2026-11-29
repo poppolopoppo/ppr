@@ -476,6 +476,18 @@ namespace demo {
         bool m_capture_exit_pending{};
         std::atomic<bool> m_capture_frame_complete{};
         mutable std::atomic<bool> m_capture_deferred{};
+
+        struct PendingScreenshot {
+            std::filesystem::path m_destination{};
+            std::string m_reproduction{};
+            std::optional<u64> m_frame{};
+            std::chrono::sys_seconds m_utc{};
+            u64 m_sequence{};
+        };
+
+        std::optional<PendingScreenshot> m_screenshot{};
+        std::string m_saved_screenshot_path{};
+        bool m_screenshot_failed{};
         // Borrowed from the editor; released before editor shutdown.
         safe_ptr<PanCameraController> m_pan_controller{};
         // Tool gesture ownership (interaction contract items 2+5). Press
@@ -625,6 +637,9 @@ namespace demo {
         bool m_exercise_capabilities_valid{};
         DisplayCapabilities m_exercise_capabilities{};
         std::error_code m_exercise_capabilities_error{};
+        // Cold-world lighting transport committed from the display draft when a
+        // new world generation becomes active. The live world keeps the
+        // transport it was created with; the panel is a next-world selector.
         bool m_exercise_identity_queried{};
         std::string m_exercise_backend{};
         std::string m_exercise_gpu{};
@@ -3996,8 +4011,10 @@ namespace demo {
                 }
             }
 
+            const CameraSnapshot &camera = getMainCamera()->getSnapshot();
+            const u32 cells_per_metre = m_driver->cellsPerMetre();
             Expected<GridTilePlan> plan = GridPass::planTiles(
-                getMainCamera()->getSnapshot(), submissions, 1.0f / static_cast<float>(m_driver->cellsPerMetre()));
+                camera, submissions, 1.0f / static_cast<float>(cells_per_metre));
             if (not plan) [[unlikely]] {
                 return plan.error();
             }
@@ -4081,6 +4098,15 @@ namespace demo {
                 }
             }
 
+            const ui::ReproductionInfo reproduction{
+                .m_world = m_ui_presentation.m_world.m_profile,
+                .m_seed = m_ui_presentation.m_seed,
+                .m_camera = &camera,
+                .m_edge_cells = grid.edge(),
+                .m_cells_per_metre = cells_per_metre,
+            };
+            const std::string reproduction_text = ui::formatReproduction(reproduction);
+
             const colony::ColonyUiView view{
                 .m_tool_materials = m_ui_tool_materials,
                 .m_colony = &m_ui_presentation,
@@ -4153,6 +4179,9 @@ namespace demo {
 
                 .m_agent_needs = m_agent_needs_rows,
                 .m_pinned_screen = pinned_screen,
+                .m_reproduction_text = reproduction_text,
+                .m_screenshot = screenshotStatus_(),
+                .m_saved_screenshot_path = m_saved_screenshot_path,
             };
 
             // Display snapshot: the copied controller view (§5.1 requested
@@ -4189,7 +4218,13 @@ namespace demo {
                 .m_right = frame.m_chrome_right,
                 .m_left = frame.m_chrome_left};
 
-            if (frame.m_intent.has_value()) {
+            const bool screenshot = frame.m_intent and frame.m_intent->m_kind == colony::EColonyIntent::save_screenshot;
+            if (screenshot) {
+                requestScreenshot_(reproduction);
+            }
+            bindScreenshotFrame_(reproduction);
+
+            if (frame.m_intent and not screenshot) {
                 dispatchIntent_(*frame.m_intent);
             }
             if (m_input_error) {
@@ -4307,6 +4342,7 @@ namespace demo {
             m_ui_state.m_world_light = world_light;
             m_ui_state.m_pixel_scale = pixel.m_pixel_scale;
             m_ui_state.m_post = post;
+            setLightingInspectionSettings(game::lightingInspectionFrom(world_light), world_light.m_sky_hour);
         }
 
         /// Isolated persistence location selected at the executable boundary.
@@ -4523,6 +4559,7 @@ namespace demo {
             add("msaa.upsampling", msaaUpsamplingEffective() ? "on" : "off");
             add("world_light.sky_hour", std::to_string(m_ui_state.m_world_light.m_sky_hour));
             add("world_light.diagnostic", "off");
+            add("world_light.transport", "hrc");
             add("post.auto_exposure", m_ui_state.m_post.m_auto_exposure ? "true" : "false");
             add("post.exposure_ev", std::format("{:.6f}", m_ui_state.m_post.m_exposure_ev));
             add("post.adaptation_tau", std::format("{:.6f}", m_ui_state.m_post.m_adaptation_tau));
@@ -5560,8 +5597,10 @@ namespace demo {
             game::applyPostProcessSettings(m_ui_state.m_post_process, m_ui_state.m_post);
             setPostProcessSettings(m_ui_state.m_post_process, m_ui_state.m_pixel_scale);
             setMsaaUpsampling(m_ui_state.m_msaa_upsampling);
+            const float cell_size_m = m_driver ? 1.0f / static_cast<float>(m_driver->cellsPerMetre()) : 1.0f;
             setLightingInspectionSettings(
-                game::lightingInspectionFrom(m_ui_state.m_world_light), m_ui_state.m_world_light.m_sky_hour);
+                game::lightingInspectionFrom(m_ui_state.m_world_light), m_ui_state.m_world_light.m_sky_hour,
+                cell_size_m);
             setSceneVisibility(m_ui_state.m_scene_visibility);
 
             return super_t::render();
@@ -5971,6 +6010,7 @@ namespace demo {
         }
 
         [[nodiscard]] std::error_code initialize() override {
+            PPR_RETURN_ERROR_ON_FAIL(Demo, enableSurfaceReadbackAtStartup());
             PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::initialize());
             m_owned_device_settled = false;
             auto rhi_service = getServices().get<IRhiService>();
@@ -6655,6 +6695,94 @@ namespace demo {
         // actual frame settlement
         // ------------------------------------------------------------------
 
+        [[nodiscard]] ui::EScreenshotState screenshotStatus_() const noexcept {
+            if (m_screenshot or m_capture_exit_pending) {
+                return ui::EScreenshotState::pending;
+            }
+            // Automated capture modes reserve the same one-shot admission.
+            if (m_display_exercise or m_capture_frame_path or not surfaceReadbackEnabled()) {
+                return ui::EScreenshotState::unavailable;
+            }
+            return m_screenshot_failed ? ui::EScreenshotState::failed : ui::EScreenshotState::ready;
+        }
+
+        void requestScreenshot_(const ui::ReproductionInfo &reproduction) {
+            const auto status = screenshotStatus_();
+            if (status != ui::EScreenshotState::ready and status != ui::EScreenshotState::failed) {
+                return;
+            }
+
+            const auto utc = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+            const auto executable = hal::process::currentExecutablePath();
+            auto path = game::makeScreenshotPath(executable.parent_path() / "captures", utc, reproduction);
+            std::error_code error{};
+            if (executable.empty()) {
+                error = std::make_error_code(std::errc::not_connected);
+            } else {
+                auto absolute = std::filesystem::absolute(path, error);
+                if (not error) {
+                    path = std::move(absolute);
+                }
+            }
+            if (not error) {
+                error = requestFrameCapture();
+            }
+
+            m_saved_screenshot_path.clear();
+            m_screenshot_failed = static_cast<bool>(error);
+            if (error) {
+                game::logScreenshotFailure(path, error);
+                return;
+            }
+
+            m_screenshot.emplace(
+                PendingScreenshot{
+                    .m_destination = std::move(path), .m_utc = utc, .m_sequence = currentFrameCaptureSequence()});
+        }
+
+        void bindScreenshotFrame_(const ui::ReproductionInfo &reproduction) {
+            if (not m_screenshot or m_screenshot->m_frame) {
+                return;
+            }
+
+            // Exactly one frame may carry this request at a time. A
+            // never-attempted frame can be retried with its replacement's
+            // metadata; later frames cannot overwrite the in-flight stamp.
+            auto &capture = *m_screenshot;
+            capture.m_destination = game::makeScreenshotPath(
+                capture.m_destination.parent_path(), capture.m_utc, reproduction);
+            capture.m_reproduction = ui::formatReproduction(reproduction);
+            capture.m_frame = getFrameIndex();
+            setFrameCaptureEligible(true);
+        }
+
+        void settleScreenshot_(const RenderFrameResult &result) {
+            if (not m_screenshot or m_screenshot->m_frame != result.m_frame_id) {
+                return;
+            }
+
+            auto &capture = *m_screenshot;
+            if (not result.m_surface_capture_attempted) {
+                capture.m_frame.reset();
+                return;
+            }
+            if (result.m_surface_capture_sequence != capture.m_sequence) {
+                return;
+            }
+
+            const auto saved = game::writeScreenshotResult(result, capture.m_destination, capture.m_reproduction);
+            m_screenshot_failed = not saved;
+            if (saved) {
+                m_saved_screenshot_path = game::screenshotPathText(*saved);
+            }
+
+            if (const auto error = rearmSettledFrameCapture(capture.m_sequence)) {
+                game::logScreenshotFailure(saved ? *saved : capture.m_destination, error);
+                m_screenshot_failed = true;
+            }
+            m_screenshot.reset();
+        }
+
         /// Arms the one-shot capture request exactly once. The base request
         /// owns the pending bit and the sequence; this side only remembers the
         /// sequence it must settle.
@@ -6783,9 +6911,52 @@ namespace demo {
                     }
                 }
             }
+            settleScreenshot_(result);
             settleCaptureFrame_(result);
-            if (result.m_gpu_timing) {
-                m_performance_widget.observeGpu(result.m_gpu_timing->m_submission, result.m_gpu_timing->m_milliseconds);
+            {
+                std::array<ui::GpuPassSample, 16u> passes{};
+                const u32 pass_count = std::min(result.m_gpu_pass_count, 8u);
+                float total = 0.0f;
+                for (u32 index = 0u; index < pass_count; ++index) {
+                    passes[index].m_label = result.m_gpu_pass_timings[index].m_label;
+                    passes[index].m_milliseconds = result.m_gpu_pass_timings[index].m_milliseconds;
+                    total += result.m_gpu_pass_timings[index].m_milliseconds;
+                }
+
+                // The HRC pass encodes into the scene submission, so its ranges are
+                // a breakdown of the scene entry rather than additional frame work.
+                // They are listed without contributing to the frame total, and only
+                // when they belong to this scene submission (a held frame reuses the
+                // previous solve and must not relabel it as current).
+                const bool hrc_matches_scene = result.m_hrc_gpu_timing.has_value() and
+                                               result.m_hrc_gpu_timing->m_submission ==
+                                                   result.m_stages[kRenderStageScene].m_submission;
+                u32 listed = pass_count;
+                if (hrc_matches_scene) {
+                    static constexpr std::array<const char *, WorldLightingPass::kHrcStageGroupCount> kStageLabels{
+                        "HRC.Source", "HRC.Trace", "HRC.Upsweep", "HRC.Sky", "HRC.Down", "HRC.Draw", "HRC.Bridge"};
+                    for (u32 stage = 0u; stage < result.m_hrc_gpu_timing->m_stages.size() and listed < passes.size();
+                        ++stage) {
+                        passes[listed].m_label = kStageLabels[stage];
+                        passes[listed].m_milliseconds = result.m_hrc_gpu_timing->m_stages[stage];
+                        ++listed;
+                    }
+                }
+
+                if (result.m_gpu_timing) {
+                    const float reported = pass_count > 0u ? total : result.m_gpu_timing->m_milliseconds;
+                    m_performance_widget.observeGpu(result.m_gpu_timing->m_submission, reported);
+                    if (listed > 0u) {
+                        m_performance_widget.observeGpuPasses(
+                            result.m_gpu_timing->m_submission, std::span{passes}.first(listed));
+                    }
+                } else if (hrc_matches_scene) {
+                    // No whole-frame timing: show the HRC breakdown under its own
+                    // fence, never as the frame observation (it excludes projection
+                    // and exposure flood).
+                    m_performance_widget.observeGpuPasses(
+                        result.m_hrc_gpu_timing->m_submission, std::span{passes}.first(listed));
+                }
             }
             if (m_worldgen_acceptance and result.m_presented and not result.m_error and not result.m_dropped) {
                 ++m_acceptance_presentations;
@@ -7052,6 +7223,7 @@ namespace demo {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, armCaptureFrame_());
                 m_capture_exit_pending = true;
             }
+            setFrameCaptureEligible(not m_screenshot);
 
             if (m_display_exercise) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceDisplayExercise_(ITimerClock::steady().now()));
@@ -7571,8 +7743,7 @@ int runGame(const int argc, char *argv[]) try {
         // overview camera, P1, manual EV0, bloom on at defaults, sky12,
         // diagnostics off, uncapped pacing and no VSync at 1280x720 logical.
         app.noteLightingPostStartup(
-            pP::game::WorldLightDisplaySettings{
-                .m_sky_hour = 12, .m_diagnostic = pP::ELightingDiagnostic::off, .m_cascade = 1u},
+            pP::game::WorldLightDisplaySettings{.m_sky_hour = 12, .m_diagnostic = pP::ELightingDiagnostic::off},
             pP::game::PixelDisplaySettings{.m_pixel_scale = 1u},
             pP::game::PostDisplaySettings{
                 .m_auto_exposure = false,
@@ -7655,4 +7826,3 @@ int runGame(const int argc, char *argv[]) try {
 } catch (const std::bad_alloc &) {
     pP::hal::fatalExit("out-of-memory");
 }
-

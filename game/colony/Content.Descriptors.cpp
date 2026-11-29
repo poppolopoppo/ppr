@@ -158,7 +158,8 @@ namespace pP::colony {
     // ------------------------------------------------------------------
 
     std::error_code ContentDescriptorCatalog::validateLinks(config::Diagnostics &diagnostics) const {
-        const auto texture = [&](const std::string_view declaring_pack, const std::string_view name, const bool normal,
+        const auto texture = [&](const std::string_view declaring_pack, const std::string_view name,
+                                 const std::optional<image::ETextureInterpretation> required,
                                  const std::string_view source, const std::string_view property) {
             auto linked = reference(
                 *m_packs, declaring_pack, name, image::kTextureAssetKind, source, property, diagnostics);
@@ -169,9 +170,10 @@ namespace pP::colony {
                 PPR_RETURN_ERROR_ON_FAIL(ContentDescriptors, std::errc::state_not_recoverable);
             }
 
-            const bool is_normal = definition->m_descriptor.m_value.m_interpretation ==
-                                   image::ETextureInterpretation::normal;
-            if (normal != is_normal) {
+            const auto interpretation = definition->m_descriptor.m_value.m_interpretation;
+            const bool matches = required ? interpretation == *required
+                                          : interpretation != image::ETextureInterpretation::normal;
+            if (not matches) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     ContentDescriptors,
                     asset::reject(
@@ -202,17 +204,32 @@ namespace pP::colony {
             PPR_RETURN_ERROR_ON_FAIL(ContentDescriptors, physical);
             PPR_RETURN_ERROR_ON_FAIL(
                 ContentDescriptors, validateMaterialTransport(value.m_appearance, source, "appearance", diagnostics));
+            PPR_RETURN_ERROR_ON_FAIL(
+                ContentDescriptors,
+                validateMaterialSurface(
+                    value.m_appearance, value.m_representation == sim::definition::EMaterialRepresentation::terrain,
+                    source, "appearance", diagnostics));
 
             if (value.m_appearance.m_albedo_texture) {
                 PPR_RETURN_ERROR_ON_FAIL(
-                    ContentDescriptors,
-                    texture(owner, *value.m_appearance.m_albedo_texture, false, source, "appearance.albedo_texture"));
+                    ContentDescriptors, texture(
+                                            owner, *value.m_appearance.m_albedo_texture, std::nullopt, source,
+                                            "appearance.albedo_texture"));
             }
 
             if (value.m_appearance.m_normal_texture) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     ContentDescriptors,
-                    texture(owner, *value.m_appearance.m_normal_texture, true, source, "appearance.normal_texture"));
+                    texture(
+                        owner, *value.m_appearance.m_normal_texture, image::ETextureInterpretation::normal, source,
+                        "appearance.normal_texture"));
+            }
+
+            if (value.m_appearance.m_surface_texture) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    ContentDescriptors, texture(
+                                            owner, *value.m_appearance.m_surface_texture,
+                                            image::ETextureInterpretation::data, source, "appearance.surface_texture"));
             }
         }
 
@@ -224,7 +241,7 @@ namespace pP::colony {
             for (const auto &layer: entry.m_descriptor.m_value.m_definition.m_layers.m_entries) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     ContentDescriptors, texture(
-                                            (*identity)->m_name.m_pack, layer.m_value.m_texture, false, source,
+                                            (*identity)->m_name.m_pack, layer.m_value.m_texture, std::nullopt, source,
                                             "definition.layers." + layer.m_key + ".texture"));
             }
         }

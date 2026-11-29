@@ -84,6 +84,7 @@ export namespace pP::colony {
         display_revert, // revert the trial to the pre-apply values, same path
         display_use_monitor_cap, // draft paced + cap from the reported monitor refresh
         reset_lighting_post, // restore the world light and post settings to factory defaults
+        save_screenshot, // capture the presented frame, without a settings transaction
         select_preview, // m_arg = EGridDiagnosticMode; range lives in UI draft.
         open_workshop,
         quit, // same graceful host transition as the native close control
@@ -436,6 +437,12 @@ export namespace pP::colony {
         /// from the live camera. Absent when nothing is pinned or the pinned
         /// cell is off screen; a pinned read-out then falls back to the pointer.
         std::optional<ColonyScreenPoint> m_pinned_screen{};
+        /// Reproduction text and screenshot state for the Performance panel's
+        /// visual-report block. The caller formats the text once per frame and
+        /// borrows it here for the synchronous draw.
+        std::string_view m_reproduction_text{};
+        ui::EScreenshotState m_screenshot{ui::EScreenshotState::unavailable};
+        std::string_view m_saved_screenshot_path{};
     };
 
     /// Result of one panel frame: at most one intent, plus the request that

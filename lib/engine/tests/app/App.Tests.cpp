@@ -106,18 +106,22 @@ namespace pP::tests {
     const UnitTest &world_lighting_backendTests() noexcept;
 
     const UnitTest &world_lighting_codecTests() noexcept;
+    const UnitTest &world_lighting_hrc_tagged_gateTests() noexcept;
 
     const UnitTest &world_lighting_projectionTests() noexcept;
 
-    const UnitTest &world_lighting_traceTests() noexcept;
+    const UnitTest &world_lighting_scalarTests() noexcept;
 
-    const UnitTest &world_lighting_cascadeTests() noexcept;
-
-    const UnitTest &world_lighting_fineTests() noexcept;
+    const UnitTest &world_lighting_scalar_extraTests() noexcept;
 
     const UnitTest &world_lighting_materialTests() noexcept;
 
+    const UnitTest &world_lighting_material_cohortTests() noexcept;
+
+    const UnitTest &world_lighting_material_cohort_fullTests() noexcept;
+
     const UnitTest &world_lighting_settlementTests() noexcept;
+    const UnitTest &world_lighting_settlement_coreTests() noexcept;
 
     // ------------------------------------------------------------------
     // application suite
@@ -177,12 +181,15 @@ namespace pP::tests {
             matter_runtime_gpuTests(),
             world_lighting_backendTests(),
             world_lighting_codecTests(),
+            world_lighting_hrc_tagged_gateTests(),
             world_lighting_projectionTests(),
-            world_lighting_traceTests(),
-            world_lighting_cascadeTests(),
-            world_lighting_fineTests(),
+            world_lighting_scalarTests(),
+            world_lighting_scalar_extraTests(),
             world_lighting_materialTests(),
+            world_lighting_material_cohortTests(),
+            world_lighting_material_cohort_fullTests(),
             world_lighting_settlementTests(),
+            world_lighting_settlement_coreTests(),
         });
     };
 } // namespace pP::tests

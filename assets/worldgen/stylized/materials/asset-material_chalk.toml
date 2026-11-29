@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_chalk"
+height_scale_m = 0.05
 display_name = "Chalk"
 color_rgba = "D6CDB1FF"
 albedo_texture = "texture_color_textures_chalk_png"

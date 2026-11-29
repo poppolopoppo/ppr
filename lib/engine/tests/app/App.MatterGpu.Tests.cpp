@@ -16,6 +16,8 @@ import engine.math;
 import engine.app;
 import engine.image;
 
+#include "../DisplayCH.TestSupport.h"
+
 namespace pP::tests::detail::MatterGpu {
     using namespace pP::matter;
     PPR_DEFINE_LOG_CATEGORY(MatterPoolRender, info, none)
@@ -4256,19 +4258,17 @@ namespace pP::tests::detail::MatterGpu {
                         return result;
                     };
 
-                    // A constant fine-CH field (DC = 1/Y0) makes the categorical
-                    // material response unit-lit; fine-CH fitting itself is
-                    // covered by the world-lighting fine tests.
+                    // Supply constant unit DC before the categorical receiver
+                    // rejects taps that straddle materials.
                     std::vector<lighting::PackedCH> fine_ch(lighting::kFineCHRecordCount);
                     lighting::CH unit{};
                     unit.m_coefficients[0] = float3{2.5066282746f, 2.5066282746f, 2.5066282746f};
                     const auto packed_unit = lighting::packCH(unit);
                     PPR_TEST_ASSERT(packed_unit.has_value());
                     std::fill(fine_ch.begin(), fine_ch.end(), *packed_unit);
-                    PPR_TEST_ASSERT(not grid.setLightingBuffersForTest(
-                        shader_buffer(resolved.size() * sizeof(u32), sizeof(u32), resolved.data()),
-                        shader_buffer(
-                            fine_ch.size() * sizeof(lighting::PackedCH), sizeof(lighting::PackedCH), fine_ch.data())));
+                    PPR_TEST_ASSERT(not DisplayCHTest::set(
+                        grid, device, shader_buffer(resolved.size() * sizeof(u32), sizeof(u32), resolved.data()),
+                        fine_ch));
                     PPR_TEST_ASSERT(not grid.setParticleOwnershipForTest(
                         shader_buffer(ownership.size() * sizeof(u32), sizeof(u32), ownership.data())));
                     PPR_DEFER {
@@ -4318,6 +4318,11 @@ namespace pP::tests::detail::MatterGpu {
                     terrain.m_material_id = 2u;
                     terrain.m_color_rgba = 0xff0000ffu;
                     terrain.m_ior = 1.0f;
+                    // Water neighbours can reject every fine-CH tap for this
+                    // isolated cell. Use authored emission so red still proves
+                    // terrain precedence independently of receiver lighting.
+                    terrain.m_emissive_rgb[0u] = 1.0f;
+                    terrain.m_emissive_strength = 1.0f;
                     stage.m_terrain_visuals.push_back(terrain);
                     stage.m_terrain_visuals.push_back(water);
                     stage.m_tiles.push_back(
@@ -4366,7 +4371,8 @@ namespace pP::tests::detail::MatterGpu {
                             MatterPoolRender, grid.prepareBackgroundInputs(context, snapshot, viewport, scissor));
                         PPR_RETURN_ERROR_ON_FAIL(
                             MatterPoolRender, grid.prepareBackground(context, snapshot, viewport, scissor));
-                        return grid.prepareGpuParticles(context);
+                        PPR_RETURN_ERROR_ON_FAIL(MatterPoolRender, grid.prepareGpuParticles(context));
+                        return grid.prepareParticleSurface(context, snapshot, viewport, scissor);
                     };
 
                     DrawSubmission submission{"frozen actual solver pool", draw};

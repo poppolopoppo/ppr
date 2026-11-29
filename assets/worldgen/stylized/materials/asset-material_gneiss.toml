@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_gneiss"
+height_scale_m = 0.05
 display_name = "Gneiss"
 color_rgba = "8B8C96FF"
 albedo_texture = "texture_color_textures_gneiss_png"

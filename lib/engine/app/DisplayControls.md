@@ -134,9 +134,8 @@ panel's switching API.
 ## Retained live picture controls
 
 Pixelization (`game.pixel.scale`, P1..P8, default 3), sky hour
-(`game.world_light.sky_hour`, -1 black boundary), the lighting diagnostic
-(`game.world_light.diagnostic`, off default) and its inspection-only cascade
-atlas level (`game.world_light.cascade`, L1..L5, default 1) are live session
+(`game.world_light.sky_hour`, -1 black boundary), and the lighting diagnostic
+(`game.world_light.diagnostic`, off default) are live session
 values pushed to the render owner every frame. Post settings keep their existing
 `game.post.*` domains/defaults. None of these edits joins the switching draft,
 Apply, Keep or Revert; Save persists the live values and Reset restores the
@@ -146,6 +145,37 @@ reset world lighting or temporal screen history. The diagnostic overlay is drawn
 after post-processing and before native UI; it decodes published data read-only
 with the captured camera and uses the fixed inspection display curve
 `max(RGB,0)/(1+max(RGB,0))`, not scene exposure.
+
+The editor uses HRC. Old settings files may still contain `game.world_light.transport`,
+`game.world_light.cascade`, or `jump`/`cascade` diagnostic values. Loading
+ignores the two keys and maps the retired values to `off`; Save writes only the
+current fields. The retired options are not valid on the command line.
+
+### Visual issue screenshots
+
+The **Performance** panel ends with a **Visual reproduction** section: a
+copyable record with the qualified world profile, decimal and hexadecimal
+seed, native map edge and metres per cell, camera origin X/Y in metres, and
+orthographic half-height in metres, followed by **Save screenshot (PNG)**. The
+button captures the presented frame with its overlay and UI and is disabled
+until that one-shot request settles; a ready capture shows the selectable
+**Saved PNG** path, and a failure leaves a short notice. The **Debug** menu
+carries the same one-click **Save screenshot (PNG)** shortcut. The block is
+assembled by the caller from the active colony, grid and camera; the widget
+never invents a value and prints `unavailable` where one is missing.
+
+The game creates `captures/` beside the executable on demand. Names use UTC,
+a filesystem-safe profile token and the decimal seed:
+`ppr-2026-11-25-012345-default-frontier-s42.png`. On a PNG name collision a numeric suffix
+is appended; existing files are never replaced. The same-stem `.txt` sidecar is
+UTF-8, with `path    = <absolute PNG path>` followed by the five reproduction
+lines (`world`, `seed`, `edge`, `camera`, `zoom`) and a final newline. If the
+sidecar fails, the game reports the PNG path and error, and removes the newly
+written PNG; any rollback failure is also logged. The `screenshot saved` info
+record remains available in builds that include info logging, but is not
+required to find the capture. This is independent of the display settings draft.
+Runs with a CLI `--capture-frame` destination or the automated display exercise
+reserve the shared capture slot and disable the button.
 
 ## Automated display exercise
 
@@ -164,7 +194,7 @@ bounded deadlines. It emits typed panel/window intents one at a time:
   `Application::requestDisplaySettings` and the same `ColonyIntent` dispatch the
   Display panel uses; no renderer setter, GUI click, mocked window or second
   settings policy exists.
-- Live pixelization, sky, diagnostic/cascade and post edits through the same
+- Live pixelization, sky, diagnostic and post edits through the same
   session values the panel writes, followed by a fresh presented frame stamped
   with the post-edit live revision. Diagnostic changes additionally require the
   matching C-stage inspection stamp.
@@ -189,7 +219,7 @@ with an armed confirmation.
 The ordered case groups are baseline load/present, windowed 1280x720 / 1919x1079
 / 1921x1081 / 640x481 plus the platform minimum and three odd/even pairs,
 pixelization P1/2/3/8 (including 1919/1921 at P2), exposure/bloom boundaries,
-sky -1/0/12/23 and every diagnostic/cascade level, pacing/cap/VSync/throttle,
+sky -1/0/12/23 and every retained diagnostic, pacing/cap/VSync/throttle,
 fullscreen at discovered monitor modes plus primary resolution/refresh
 boundaries, disruptive Apply+Keep / Apply+Revert / Apply+timeout / Reset / Save /
 isolated resolver reload / invalid-draft rejection, and two real minimize/restore

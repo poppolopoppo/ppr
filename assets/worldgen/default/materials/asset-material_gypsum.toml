@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_gypsum"
+height_scale_m = 0.0
 display_name = "Gypsum"
 color_rgba = "EEE1C8D8"
 albedo_texture = "texture_color_textures_gypsum_png"
@@ -27,3 +29,9 @@ model = "opaque"
 sigma_r_per_m = 0.0
 sigma_g_per_m = 0.0
 sigma_b_per_m = 0.0
+
+[appearance.particle_optics]
+opacity = 0.752941
+sigma_r_per_m = 0.537833
+sigma_g_per_m = 0.537833
+sigma_b_per_m = 0.537833

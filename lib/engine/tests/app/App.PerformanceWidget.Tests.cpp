@@ -99,6 +99,31 @@ namespace pP::tests::detail::PerformanceWidgetTests {
         PPR_TEST_ASSERT(render.m_over_budget == 240u);
     };
 
+    PPR_UNIT_TEST (gpu_passes_replace_by_label_and_preserve_order) {
+        ui::PerformanceWidget widget;
+        const std::array<ui::GpuPassSample, 2u> first{{
+            {.m_label = "scene.stage", .m_milliseconds = 4.0f},
+            {.m_label = "surface", .m_milliseconds = 0.2f},
+        }};
+        widget.observeGpuPasses(1u, first);
+        PPR_TEST_ASSERT(widget.gpuPasses().size() == 2u);
+        PPR_TEST_ASSERT(widget.gpuPasses()[0].m_label == "scene.stage");
+        PPR_TEST_ASSERT(widget.gpuPasses()[0].m_milliseconds == 4.0f);
+        PPR_TEST_ASSERT(widget.gpuPasses()[1].m_milliseconds == 0.2f);
+
+        const std::array<ui::GpuPassSample, 2u> second{{
+            {.m_label = "scene.stage", .m_milliseconds = 5.0f},
+            {.m_label = "surface", .m_milliseconds = 0.3f},
+        }};
+        widget.observeGpuPasses(2u, second);
+        PPR_TEST_ASSERT(widget.gpuPasses().size() == 2u);
+        PPR_TEST_ASSERT(widget.gpuPasses()[0].m_milliseconds == 5.0f);
+        PPR_TEST_ASSERT(widget.gpuPasses()[1].m_milliseconds == 0.3f);
+
+        widget.observeGpuPasses(2u, first);
+        PPR_TEST_ASSERT(widget.gpuPasses()[0].m_milliseconds == 5.0f);
+    };
+
     PPR_UNIT_TEST (statistics_refresh_on_sample_cadence) {
         ui::PerformanceWidget widget;
         widget.observe(2.0f, 4.0f);
@@ -120,6 +145,7 @@ namespace pP::tests {
         _.recurse({
             detail::PerformanceWidgetTests::empty_history_has_zero_statistics,
             detail::PerformanceWidgetTests::gpu_history_is_asynchronous_and_deduplicates_completed_submissions,
+            detail::PerformanceWidgetTests::gpu_passes_replace_by_label_and_preserve_order,
             detail::PerformanceWidgetTests::single_sample_and_budget_boundary,
             detail::PerformanceWidgetTests::distinct_channels_report_nearest_rank_percentiles,
             detail::PerformanceWidgetTests::rolling_history_discards_oldest_samples,

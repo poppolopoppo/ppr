@@ -15,6 +15,27 @@ export namespace pP::game {
     /// boundary), never through an implicit working-directory search.
     inline constexpr std::string_view kDisplayOverlayFileName{"user-settings.toml"};
 
+    // ------------------------------------------------------------------
+    // on-demand screenshot output
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] std::filesystem::path makeScreenshotPath(
+        const std::filesystem::path &directory, std::chrono::sys_seconds utc, const ui::ReproductionInfo &reproduction);
+
+    [[nodiscard]] std::string screenshotPathText(const std::filesystem::path &path);
+
+    void logScreenshotFailure(const std::filesystem::path &path, std::error_code error);
+
+    /// Write the delivered surface as PNG and a matching UTF-8 reproduction
+    /// sidecar. Returns the absolute PNG path, including any collision suffix,
+    /// only once both writes succeed.
+    [[nodiscard]] Expected<std::filesystem::path> writeScreenshotResult(
+        const RenderFrameResult &result, const std::filesystem::path &destination, std::string_view reproduction);
+
+    // ------------------------------------------------------------------
+    // picture settings and confirmation
+    // ------------------------------------------------------------------
+
     /// Keep/Revert trial length for newly applied picture settings (seconds,
     /// ticked by the run-loop delta so the countdown uses injected time).
     inline constexpr float kDisplayConfirmSeconds{15.0f};

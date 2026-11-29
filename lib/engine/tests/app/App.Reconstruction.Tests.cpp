@@ -884,6 +884,22 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(same(odd_1921->m_raster, int2(481, 271)));
             PPR_TEST_ASSERT(same(odd_1921->m_backing, int2(962, 542)));
 
+            for (const u32 scale: {1u, 3u, 8u}) {
+                for (const int2 &window: {int2{1919, 1079}, int2{17, 13}}) {
+                    const auto grid = makePresentationGrid(window, scale);
+                    PPR_TEST_ASSERT(grid.has_value());
+                    PPR_TEST_ASSERT(
+                        same(materialGradientScaleForSpans(grid->m_raster, grid->m_backing), float2{0.5f, 0.5f}));
+                    PPR_TEST_ASSERT(
+                        same(materialGradientScaleForSpans(grid->m_resolved, grid->m_resolved), float2{1.0f, 1.0f}));
+                }
+            }
+
+            const auto partial = makePresentationGrid(int2{17, 13}, 3u);
+            PPR_TEST_ASSERT(partial.has_value() and same(partial->m_resolved, int2{6, 5}));
+            PPR_TEST_ASSERT(same(partial->m_raster, int2{3, 3}) and same(partial->m_backing, int2{6, 6}));
+            PPR_TEST_ASSERT(same(materialGradientScaleForSpans(int2{2, 3}, int2{4, 4}), float2{0.5f, 0.75f}));
+
             const auto single = makePresentationGrid(int2{1, 1}, 1u);
             PPR_TEST_ASSERT(single.has_value());
             PPR_TEST_ASSERT(
@@ -1201,6 +1217,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(same(fixture.m_pass.sceneCamera().m_viewport_size, float2{483.0f, 273.0f}));
             PPR_TEST_ASSERT(same(fixture.m_pass.sceneCamera().m_jitter, float2{0.0f, 0.0f}));
             PPR_TEST_ASSERT(same(fixture.m_pass.effectiveGrid().m_backing, int2{960, 540}));
+            PPR_TEST_ASSERT(same(fixture.m_pass.materialGradientScale(), float2{0.5f, 0.5f}));
             assertSceneCrop(camera, fixture.m_pass.sceneCamera(), *grid, float2{0.0f, 0.0f});
 
             fixture.m_pass.discardUnsubmitted();
@@ -1216,6 +1233,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(same(pixel_camera.m_viewport_size, float2{960.0f, 540.0f}));
             PPR_TEST_ASSERT(std::abs(pixel_camera.m_ortho_scale - 1919.0f / 960.0f) <= 1.0e-6f);
             PPR_TEST_ASSERT(same(pixel_camera.m_jitter, float2{0.0f, 0.0f}));
+            PPR_TEST_ASSERT(same(fixture.m_pass.materialGradientScale(), float2{1.0f, 1.0f}));
 
             for (const float4 &point: {float4{0.0f, 0.0f, 0.0f, 1.0f}, float4{1919.0f, 1079.0f, 0.0f, 1.0f}}) {
                 const float4 expected = point * camera.m_view_projection;
@@ -1237,6 +1255,7 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                     fixture.m_rhi->getDevice(), single_camera, *single, world, 0u, fixture.m_fence.completed()));
                 const float2 jitter = Gpu::phaseJitter(phase);
+                PPR_TEST_ASSERT(same(fixture.m_pass.materialGradientScale(), float2{0.5f, 0.5f}));
                 PPR_TEST_ASSERT(same(fixture.m_pass.sceneCamera().m_jitter, float2{0.5f * jitter.x, -0.5f * jitter.y}));
                 assertSceneCrop(single_camera, fixture.m_pass.sceneCamera(), *single, jitter);
                 const auto result = fixture.finishFrame(*single, 1u, float4{0.5f, 0.5f, 0.5f, 1.0f});

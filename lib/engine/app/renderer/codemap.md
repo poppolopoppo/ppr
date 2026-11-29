@@ -140,13 +140,15 @@ particle admission.
 
 `engine.app:renderer.world_lighting` is the current record-codec partition, with no
 device/pass ownership (not the removed optical oracle). `App.Renderer.WorldLighting.cppm/.cpp`
-owns checked codecs, cascade geometry and thermal-table shapes; shader mirrors live in
-`world_lighting_codec.slang` and `thermal_emission.slang`. Published strides are 8 bytes
-for `PackedInterval`/`SourceMaterial` and 32 for `PackedCH`. Storage is five 1,048,576-record
-cascades (40 MiB), a 4 MiB RGB9E5 source cache and a 512-square fine-CH field (8 MiB).
-Cascade penumbra widths span 1.024..262.144 cells. The shaders own the four-frame schedule,
-atlas addressing and terminal sky; `lastTraceFrame` supplies retained-direction identity
-to fine reconstruction. See the [shader map](../../../../assets/shaders/codemap.md).
+owns checked codecs and thermal-table shapes; shader mirrors live in
+`world_lighting_codec.slang` and `thermal_emission.slang`. `SourceMaterial` is 8
+bytes and the feedback-only `PackedCH` is 32 bytes. The 512-square feedback
+pair is 16 MiB. Each display slot instead owns a 2 MiB RGBA16F direct binary16
+C0 texture and a 5 MiB buffer of 20-byte signed AC/BF16 records (14 MiB for both
+slots). Display C0 encodes each checked channel with its own binary16 exponent
+and writes alpha positive zero; raw feedback keeps its RGB9E5 word and 32-byte
+record. The intrinsic RGB9E5 source cache is still 4 MiB.
+See the [shader map](../../../../assets/shaders/codemap.md).
 
 `engine.app:renderer.world_lighting_pass` is the per-world lighting owner
 (`WorldLightingPass`, `WorldLightingFrame`, `WorldLightingInputs`). One instance
@@ -160,8 +162,8 @@ resolved-cell/winner/fill grids. The four barrier-separated entries of
 `reduceKeys` atomic-mins the class/distance key
 of every enabled moving solid/liquid particle, `reduceRows` atomic-mins the
 metadata-row rank of exact-key candidates, and `resolveCells` overwrites every
-cell with terrain, the selected particle's `packCell` material/temperature word,
-or zero. Gas and terrain-occupied cells never nominate; the class bit places
+cell and its role with terrain, the selected particle's `packCell`
+material/temperature word, or zero. Gas and terrain-occupied cells never nominate; the class bit places
 transport surfaces ahead of receive-only transparency; the shared coordinate/key
 helper gives both reductions bit-identical binary32 squared distances, and the
 strictly increasing metadata order resolves exact ties by stable ID. Native cell
@@ -169,57 +171,33 @@ coordinates come from committed hot64 positions minus the published origin; the
 exact closed maximum endpoint belongs to cell 1023 and nonfinite/outside
 positions are rejected (never clamped).
 
-`App.Renderer.WorldLightingPass.Transport.cpp` rebuilds full-domain visibility and
-the R8Uint jump map from resolved cells and the admitted palette. Per-attempt-slot
-allocations are reused; resolved-write -> visibility-read -> jump-write -> trace-read
-ordering requires no host wait, per-frame allocation or global reduction. Dispatch
-geometry and mask layout live in `world_lighting_visibility.slang`.
-`world_lighting_trace.slang` owns slab-clipped finite-segment traversal, aligned-block
-jumps and cached-source reads. Nonfinite face parameters or non-progress report numeric
-failure, never a clear interval; rebuilding entered cells from the original ray keeps
-the next face ahead at corner/block crossings.
+`App.Renderer.WorldLightingPass.Transport.cpp::encodeScalar_` is the only
+transport path. It first publishes the 16-byte per-cell medium (sigma,
+intrinsic source, scatter, flags) using the projected cells, authored optics,
+fill, thermal table and prior accepted CH for diffuse feedback. The HRC trace
+integrates native-cell chords at levels 0–1. The encoder orders the upsweep to
+level 9, sky closure, downsweep, sector draws and the CH bridge.
 
-The same transport owner prepares the cached source before tracing and every fine write.
-`world_lighting_source.slang::prepareSource` stores one RGB9E5 word per native cell:
-physical fill scales authored + thermal emission + diffuse * prior angular mean.
-Terrain and legacy unavailable-fill rows retain full strength; particle fill saturates
-at one. Empty/receive-only/gas cells contribute zero; zero diffuse removes feedback,
-not emission. `priorAngularMean` samples prior fine-CH DC at `(cell+0.5)/2-0.5` with
-`Y0` normalization, excluding fully occupied probe blocks and renormalizing surviving
-weights (none means zero). No extra pi, cosine, normal, roughness or Fresnel factor
-applies. Production uses the pass's zero-initialized in-place fine-CH field; diagnostics
-may supply a checked prior field.
-`updateTerminal` fills L5 over the 512-square quarter-probe domain:
-four terminal sub-sectors per stored direction with `D=16,384` trace
-to the actual forward map exit (slab clip; exterior clear), closing every path
-with the analytic fixed-intensity sky and zero transmittance. A miss returns
-the sky-sector mean, a hit the cached source. `updateCascade` fills L4..L1 with
-a near segment from `c + d*a_l` to each of the four bilinearly gathered
-(clamped) parent probes at `p + d*a_(l+1)` and merges the four retained parent
-sectors `4*phi+j` by `L = Lnear + Tnear*Lfar`, `T = Tnear*Tfar`, averaging and
-weighting once. Levels share one persistent structured uint2 store (stride 8,
-five 8 MiB levels, 40 MiB); unselected intervals and never-initialized probes
-retain zero radiance and zero transmittance (never vacuum). Explicit global
-barriers order source -> L5 -> L4 -> ... -> L1 and the final SRV transition;
-nothing is reallocated per frame and there is no CPU wait or readback.
-
-`encodeFine_` owns the in-place fine-CH update; `world_lighting_fine.slang` and
-`world_lighting_ch.slang` own connector geometry, weighted orthonormal circular fitting
-and the once-applied Lanczos window. L1 indices clamp before deriving any probe identity;
-each direction uses its probe's retained trace frame (current only for uninitialized taps).
-Uninitialized far intervals are `(0,0)`, not vacuum. All nine decoded FP32 RGB coefficients
-blend by `1-exp(-2*delta_seconds)` before one encode; the first field bypasses blending.
-Each invocation reads/writes only its own 32-byte record: no neighbouring CH read,
-history copy or ping-pong field. Barriers order source reads -> fine writes -> scene
-readers across submitted frames. Only accepted submissions commit phase and active time.
-`angularMean(float2)` samples the decoded field in world-cell space with the same
-`Y0=1/sqrt(2*pi)` normalization for visible/gas use. See the shader map for the numerical
-algorithm and its qualification probes.
+The cold attempt solves all four quadrants; later accepted attempts advance
+one quadrant. The draw writes eight raw 45-degree sectors (two per quadrant)
+into 96 MiB of sector scratch. `hrcBridgeCH` gathers the four native sectors
+around each 512-square probe and projects them into the order-4 CH field for
+feedback; dense probes publish the local incident box with zero AC, mixed
+probes reproject only their open taps, and all-open probes reuse the checked
+FP32 projection C0 before RGB9E5 packing. The display DC texture stores that C0
+as direct per-channel binary16 with alpha zero. One acceptance index swaps the
+feedback record, display DC texture
+and display AC buffer together into the read slot and commits the phase and
+active time. The native exposure offsets and display incident scratch cost
+4 MiB each; the flood reuses the dead winner-key scratch and its indirect
+arguments add 12 payload bytes.
+Resource transitions and barriers order the stages and subsequent scene readers
+on the submitted encoder without a host wait.
 
 Each numeric stage owns one 32-byte `NumericStatusRecord` in the attempt's
-fixed-record status buffer: four projection stages, source preparation,
-terminal L5, lower cascades and fine reconstruction; words 0/1 are atomic
-minima of the invalid-state and range-error index, words 2..7 stay zero.
+fixed-record status buffer: four projection stages and the HRC source/medium,
+trace, sky and draw/bridge categories; words 0/1 are atomic minima of the
+invalid-state and range-error index, words 2..7 stay zero.
 `finalize` copies
 all records to a mapped readback buffer in the same submission; the pass polls settlement
 through `collectCompleted(FenceCompletionValue)` with no host wait, and a
@@ -229,7 +207,7 @@ accepted-frame/world diagnostics. A status slot is reused only after its
 submission completed and collection consumed it; `discardUnsubmitted` releases
 definitely-unsubmitted attempts and leaves ambiguous submissions quarantined;
 `shutdown` drains and inspects outstanding tickets before reporting success.
-`bind` supplies `g_resolved_cells`, `g_fine_ch`, the source-material palette, the
+`bind` supplies `g_resolved_cells`, `g_fine_ch_dc`/`g_fine_ch_ac`, the source-material palette, the
 thermal table and `g_numeric_status` to material and inspection shaders. A second
 `prepare` while an attempt is armed and not yet
 submitted or discarded is rejected with `operation_not_permitted` before it
@@ -240,15 +218,14 @@ settle that attempt with `notifySubmitted` or `discardUnsubmitted` first.
 
 `renderInspection` is the retained C-stage overlay: one fullscreen draw of
 `assets/shaders/world_lighting_inspect.slang` after post-presentation and before
-native UI. `ELightingDiagnostic` selects `off`, `probes` (fine-CH angular mean with
-the two-cell probe lattice), `source` (cached outgoing RGB), `occupancy` (empty
-black / opaque white / receive-only cyan), `jump` (class 0 occupancy in white and
-the 1/2/4/8/16/32 empty-square classes on their palette entries, outlined only
-where the selected origin-aligned square changes) or `cascade` (selected L1..L5
-atlas; left radiance, right transmittance).
-Radiance views use the fixed inspection curve `max(RGB,0)/(1+max(RGB,0))`; the
-overlay never changes exposure. `LightingInspectionSettings::m_cascade` is an
-inspection atlas level only, never the active cascade count. The draw decodes the
+native UI. The diagnostic views read published fine CH (`probes`, `ch_ac`,
+`radiance`), medium (`source`, `scatter`, `transport`, `sigma`, and radiance
+sink muting), cell role (`ownership`), or
+the resolved cells and base visuals (`occupancy`). `off` submits no overlay.
+RGB inspection views clamp RGB to nonnegative and divide all channels by `1 + peak`
+of that clamped color. Radiance instead evaluates CH along the probe-to-pixel
+direction and maps each channel separately to a ring radius. The overlay never
+changes exposure. The draw decodes the
 attempt's published data read-only and creates its surface-targeted pipeline
 lazily per acquired signature (old pipelines defer until their reader fence
 completes). `notifyReadSubmitted` extends only that attempt's slot through the
@@ -269,29 +246,32 @@ owners through the existing frame fence, including world retirement.
 `App.Renderer.GridPass.Particles.cpp` owns `grid_particle_prepare.slang`: one pack
 dispatch on source changes, then three stable frustum-compaction dispatches per
 frame. Scratch is O(N), bounded by the global 1M-particle capacity; numerical
-rows never reorder. Direct particle draws coexist with the liquid surface lane
-below; the sampled disk remains for gas and explicit legacy phase fixtures. Gas retains
+rows never reorder. Gas is the only direct particle draw; its sampled disk retains
 cold28/palette RGB and multiplies it by the current fine-CH angular mean; it alpha-composites
 over the already shaded scene without relighting the background, adding an
 ambient floor, or contributing authored/thermal transport emission. Phase flags
 are derived for every material, including terrain elements that become particles
 after digging. Radius in metres remains `cell_size_m * sqrt(volume_cells / pi)`.
 World-lighting projection selects one categorical material per native cell for
-the resolved-cell terrain path; it does not retire the current liquid surface lane.
+the resolved-cell terrain path, not the non-gas surface field below.
 
-`App.Renderer.GridPass.ParticleSurface.cpp` owns the liquid surface lane over the
+`App.Renderer.GridPass.ParticleSurface.cpp` owns the shared non-gas surface field over the
 same prepared rows and indirect arguments: a minimum-presence marker pass
 (`vertexParticleSurfaceMarker`/`fragmentParticleSurfaceMarker`, one 1.7071-raster
 sample candidate per admitted row into an 8-byte-per-texel RGBA16Unorm winner
-record), a label selection pass (L/Z), an additive attribute accumulation (Q/G), the
+record), a weight-qualified label selection pass (L/Z), an additive attribute accumulation (Q/G/T), the
 two separable world-width smoothing dispatches and the per-scene-sample deferred
-composite. The composite unions the physical body with the marker as
+composite. Coverage also retains and smooths the sum across labels in T.a:
+subthreshold material seams can reach the body threshold together without mixing
+reflectance, normals, radiance or opacity. The composite unions the physical body with the marker as
 `C = max(B, F)` and the body wins every tie, so a particle the density field cannot
 resolve at far zoom still keeps a 3-content-pixel half-coverage dot while a
-resolved body keeps its own binary occupancy and attributes bit for bit. The label,
-its synthetic depth, the two attribute sums, the marker record and the two
+resolved body keeps its own binary occupancy and attributes. Liquids use the disk
+metric and optical response; solids use the conic-deformed rounded-square metric
+and categorical CH response with reconstructed thermal radiance. The label,
+its synthetic depth, the three attribute sums, the marker record and the two
 smoothing bundles live in one completion-fenced ring slot and are rewritten every
-rendered frame.
+rendered frame. Callers prepare the field before drawing non-gas particles.
 
 Historical: Task 11 retired `App.Renderer.GridPass.Fluids.cpp`, `App.Renderer.GridPass.Solids.cpp`,
 `grid_liquid_kernel.slang`, `grid_solid_kernel.slang`, `grid_fluid_filter.slang`,
@@ -633,7 +613,10 @@ validation requirements; user visual acceptance is separate.
 - `App.Renderer.WorldLightingPass.cppm/.cpp` — per-world categorical projection owner:
   resolved cells, winner/fill scratch, numeric status ring, settlement and diagnostics
 - `App.Renderer.WorldLightingPass.Projection.cpp` — `encodeProjection_` clear/reduce/resolve encoding with the shared coordinate/key contract
-- `App.Renderer.WorldLightingPass.Transport.cpp` — full-domain visibility/R8 jump rebuild, per-attempt-slot acceleration storage, cached-source preparation, continuously scheduled L5-L1 cascade encoding and the persistent cascade/source/fine-CH storage
+- `App.Renderer.WorldLightingPass.Transport.cpp` — HRC medium and intrinsic
+  source publication, tagged interval sweeps with rotating quadrants, native
+  draw octants, scalar reduction/filter, and the fine-CH bridge from unfiltered
+  octants. The accepted and candidate fine fields are distinct buffers.
 
 ## Grid surface ownership and publication
 
@@ -648,7 +631,8 @@ contour style are reviewed manually. Automated gates cover admission, resource
 lifetime, visibility, publication and GPU timestamps.
 
 GridPass world bundles also own the bindless texture cache, source image pins,
-source-to-resident slot mapping and immutable 96-byte terrain visual palette (including per-material roundness).
+source-to-resident slot mapping and immutable 128-byte terrain visual palette
+(including per-material roundness and particle optics).
 One pass sampler/fallback and a seven-level boundary-noise texture are shared. Candidate texture preparation is bounded to
 one admitted 2048-square RGBA image per update; canceled uploads remain retained
 until a subsequent accepted frame fence covers initialization. Coordinator-side
@@ -681,17 +665,18 @@ frames keep their size. Surface data shares candidate publication and retirement
 
 ## Optical material bridge and historical qualification
 
-The authored material optical bridge appends versioned model/sigma to the existing
-`GridTerrainVisual` palette (96 bytes, previous offsets unchanged). Tags 0/0x101/
+The authored material optical bridge appended versioned model/sigma to the
+then-96-byte `GridTerrainVisual` palette (previous offsets unchanged). The
+particle optics append subsequently grew the row to 112 bytes. Tags 0/0x101/
 0x102/0x103 distinguish unavailable/vacuum/opaque/absorbing version1. Extinction is
 per world metre; existing linear emissive RGB*strength is source function S,
 absorbing derives j=sigma*S, opaque emits S once, and vacuum source/sigma are zero.
 Visual-only unavailable rows remain accepted, while strict optical conversion
 rejects missing transport. Capture/stage validation and palette equality include
 optics; shader and particle-carrier reflection plus actual upload stride checks
-cover all same-palette consumers. Dense palette storage is 6 MiB per owner rather
-than 5 MiB, with overlap under existing fence retirement. A qualification-only
-compute probe in grid_tiles reads the real 96-byte layout without entering draws.
+cover all same-palette consumers. Dense palette storage is 7 MiB per owner,
+with overlap under existing fence retirement. A qualification-only compute
+probe in grid_tiles reads the live layout without entering draws.
 Historical qualification: the bridge passed independent source review and focused
 Debug/Release schema, numeric/GPU ABI, terrain/particle raster and shipped-profile gates. Debug's
 opt-in radiance entry confirmed system Khronos Core and GPU Assisted validation;

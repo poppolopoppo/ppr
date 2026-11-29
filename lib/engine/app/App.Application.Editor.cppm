@@ -104,9 +104,10 @@ export namespace pP {
         void setPostProcessSettings(const PostProcessSettings &settings, u32 pixel_scale) noexcept;
 
         // Retained inspection selection and sky hour. CPU-only policy set like
-        // setPostProcessSettings; invalid diagnostics/cascade levels and sky
+        // setPostProcessSettings; invalid diagnostics and sky
         // hours are rejected by the frame request before backend work.
-        void setLightingInspectionSettings(const LightingInspectionSettings &settings, i32 sky_hour) noexcept;
+        void setLightingInspectionSettings(
+            const LightingInspectionSettings &settings, i32 sky_hour, float cell_size_m = 1.0f) noexcept;
 
         // Session diagnostics; changes are snapshotted in the next request.
         void setSceneVisibility(const SceneVisibility &visibility) noexcept;
@@ -134,6 +135,10 @@ export namespace pP {
         // Explicit diagnostic sequence extension. Only a clean, completed owned
         // pixel result can rearm; ordinary requestFrameCapture remains one-shot.
         [[nodiscard]] std::error_code rearmFrameCapture();
+
+        // Reset admission after a matching terminal attempt, even if its
+        // readback failed. The ordinary one-shot API does not rearm itself.
+        [[nodiscard]] std::error_code rearmSettledFrameCapture(u64 sequence);
         [[nodiscard]] u64 currentFrameCaptureSequence() const noexcept {
             return m_frame_capture_sequence;
         }
@@ -322,6 +327,7 @@ export namespace pP {
         u32 m_pixel_scale{3u};
         LightingInspectionSettings m_inspection{};
         i32 m_sky_hour{-1};
+        float m_cell_size_m{1.0f};
         std::array<SceneDepthSlot, kFrameRingSlots> m_scene_depths{};
         rhi::ComPtr<rhi::ITextureView> m_scene_color_view{};
         rhi::ComPtr<rhi::ITextureView> m_post_output_view{};

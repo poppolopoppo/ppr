@@ -77,7 +77,7 @@ ppr_add_test_entry(TARGET engine.tests.asset
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 450
-    LABELS unit engine asset gpu
+    LABELS unit engine asset gpu_device gpu
 )
 
 string(JOIN "," ppr_asset_gpu_picture_filter
@@ -95,7 +95,7 @@ ppr_add_test_entry(TARGET engine.tests.asset
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 450
-    LABELS unit engine asset gpu
+    LABELS unit engine asset gpu_device gpu
 )
 
 string(JOIN "," ppr_asset_gpu_grid_particles_filter
@@ -112,7 +112,7 @@ ppr_add_test_entry(TARGET engine.tests.asset
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 450
-    LABELS unit engine asset gpu
+    LABELS unit engine asset gpu_device gpu
 )
 
 string(JOIN "," ppr_asset_gpu_grid_surface_filter
@@ -125,7 +125,7 @@ ppr_add_test_entry(TARGET engine.tests.asset
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 450
-    LABELS unit engine asset gpu
+    LABELS unit engine asset gpu_device gpu
 )
 
 string(JOIN "," ppr_asset_gpu_misc_filter
@@ -133,7 +133,6 @@ string(JOIN "," ppr_asset_gpu_misc_filter
     "asset/render/gates/triangle_depth_occlusion_gate"
     "asset/render/gates/orm_golden_distinct_channels"
     "asset/render/gates/grid_source_palette_uses_filtered_texture_mean"
-    "asset/render/gates/grid_terrain_words_initialize_reset_and_republish_after_device_loss"
     "asset/render/gates/tangent_w_render_proof"
     "asset/render/gates/pipeline_signature_count_sensitivity"
     "asset/render/gates/pipeline_signature_tail_insensitivity"
@@ -157,7 +156,7 @@ ppr_add_test_entry(TARGET engine.tests.asset
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 450
-    LABELS unit engine asset gpu
+    LABELS unit engine asset gpu_device gpu
 )
 
 unset(ppr_asset_gpu_picture_filter)
@@ -183,7 +182,7 @@ foreach(ppr_asset_spatial IN ZIP_LISTS ppr_asset_spatial_parts ppr_asset_spatial
         LOOPS
         RESOURCE_LOCK gpu
         TIMEOUT 300
-        LABELS unit engine asset gpu
+        LABELS unit engine asset gpu_device gpu
     )
 
     ppr_add_test_entry(TARGET engine.tests.asset

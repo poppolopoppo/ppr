@@ -63,9 +63,7 @@ target_sources(engine.tests.app
         App.WorldLighting.Backend.Tests.cpp
         App.WorldLighting.Codec.Tests.cpp
         App.WorldLighting.Projection.Tests.cpp
-        App.WorldLighting.Trace.Tests.cpp
-        App.WorldLighting.Cascade.Tests.cpp
-        App.WorldLighting.Fine.Tests.cpp
+        App.WorldLighting.Scalar.Tests.cpp
         App.WorldLighting.Material.Tests.cpp
         App.WorldLighting.Settlement.Tests.cpp
 
@@ -142,7 +140,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 set(ppr_matter_resident_filter "app/matter_gpu/resident_status_and_frozen_snapshot_preserve_full_state_without_feedback,app/matter_gpu/publication_validation_checks_every_scalar_and_matches_upload_admission,app/matter_gpu/resident_append_copies_the_current_prefix_and_uploads_only_new_rows,app/matter_runtime_gpu/resident_completion_keeps_metadata_and_freezes_exact_demand_snapshot,app/matter_gpu/terrain_position_rejection_is_recoverable_and_other_verdicts_stay_fatal")
@@ -198,7 +196,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -206,7 +204,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "app/matter_gpu/dense_water_magma_snow_resident_ticks_remain_finite"
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app gpu_validation matter_long
+    LABELS unit engine app gpu_device matter_long
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -214,7 +212,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "app/matter_gpu/sustained_snow_load_converges_without_inventory_loss"
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app gpu_validation matter_long
+    LABELS unit engine app gpu_device matter_long
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -222,7 +220,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "app/matter_gpu/elastic_one_percent_shear_release_diagnostic"
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app gpu_validation matter_long
+    LABELS unit engine app gpu_device matter_long diagnostic
 )
 
 # Report-only outcomes use the same PPR_PBMPM_COST_DIAGNOSTIC opt-in as
@@ -232,7 +230,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "app/matter_gpu/calibrated_loaded_clay_and_snow_diagnostic"
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app gpu_validation
+    LABELS unit engine app gpu_device diagnostic
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -241,7 +239,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -250,7 +248,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -259,7 +257,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -268,7 +266,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 # B1's three table leaves each belong to this one exact-path shard.
@@ -278,7 +276,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -287,7 +285,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -296,7 +294,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 # Iteration-count operating-point evidence (A4): one fixed scene measured at
@@ -311,7 +309,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "${ppr_matter_cost_filter}"
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation
+    LABELS unit engine app gpu_device diagnostic
 )
 
 # Iteration-count correctness evidence (A4): rest drift, compression decay,
@@ -325,7 +323,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "${ppr_matter_correctness_filter}"
     RESOURCE_LOCK gpu
     TIMEOUT 120
-    LABELS unit engine app gpu_validation
+    LABELS unit engine app gpu_device diagnostic
 )
 
 # Absolute-FP32 / fixed-point precision characterization (A2): one liquid row per
@@ -353,7 +351,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     FILTER "${ppr_matter_precision_filter}"
     RESOURCE_LOCK gpu
     TIMEOUT 120
-    LABELS unit engine app gpu_validation
+    LABELS unit engine app gpu_device diagnostic
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -362,7 +360,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 unset(ppr_matter_terrain_filter)
@@ -404,7 +402,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 180
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -413,7 +411,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 180
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 unset(ppr_matter_runtime_filter)
@@ -425,7 +423,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 180
-    LABELS unit engine app gpu_validation matter_fast
+    LABELS unit engine app gpu_device matter_fast
 )
 
 
@@ -459,13 +457,20 @@ ppr_add_test_entry(TARGET engine.tests.app
 # terminal 10.4s + focus 10.8s + busy 9.6s + precedence 3.0s + removal
 # 3.1s + sim 2.3s + child no-op); highest budget. The gpu lock keeps its
 # GPU-backed phases from contending with other device users.
+#
+# The three death-subprocess parents arm a child app and require its exact
+# fatal exit code. Under four concurrent ASan processes plus the eight-thread
+# worldgen preview the spawn can fail before the armed path runs, which is a
+# harness-environment flake, not a gate failure; the entry therefore runs
+# alone. The same isolation already applies to services_window.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME death_lifecycle
     FILTER "app/run_gate/unknown_completion_fail_stops_process,app/run_gate/unknown_completion_diag_fail_still_fail_stops,app/run_gate/unknown_completion_message_throw_still_fail_stops,app/run_gate/saturated_run_preserves_time_and_input,app/run_gate/terminal_probe_runs_zero_client_work,app/run_gate/busy_collection_failure_latches_first,app/run_gate/focus_loss_gain_ordered_across_busy,app/run_gate/first_error_precedence_clock_over_terminal,app/run_gate/removal_confirmed_preserves_first_error,app/run_gate/sim_catch_up_preserves_skipped_time,app/run_gate/unknown_completion_child_fatal,app/run_gate/monitor_change_and_revert_report_operational_errors"
     LOOPS
+    RUN_SERIAL
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # slow_gates ~68s loop-1 dev (two_runs 20.7s + healthy 10.0s + diag_fail
@@ -477,7 +482,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # Timing-sensitive display/window and lane tests claim both the device and the
@@ -488,7 +493,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu window
     TIMEOUT 900
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # GPU functional groups create device resources; the gpu lock serializes them
@@ -499,7 +504,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # CPU functional groups: sim_packet 16.9s + sub-second groups ~0.5s live
@@ -531,7 +536,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # shader 3.3s + renderer reinit/off-thread + imgui_live shutdown/reinit are
@@ -542,16 +547,13 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # window_input 4.2s + imgui_routing 3.1s + player_service 1.3s live loop-1;
 # these touch native window and device state, so they claim both locks.
-# Window services create a native window and an ImGui context. Under a parallel
-# suite run the third-party GLFW/dbus teardown can still hold allocations when
-# LSan samples at exit, which reports a flake that never reproduces serially
-# (3/3 clean) and is not an engine allocation. Window entries are already the
-# documented exception to parallel scheduling, so this one runs alone.
+# Window services create native windows and ImGui contexts. Window entries
+# are the documented exception to parallel scheduling, so this one runs alone.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME services_window
     FILTER "app/window_input,app/imgui_routing,app/player_service"
@@ -559,8 +561,20 @@ ppr_add_test_entry(TARGET engine.tests.app
     RUN_SERIAL
     RESOURCE_LOCK gpu window
     TIMEOUT 300
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PPR_ENABLE_SANITIZER_ADDRESS)
+    find_library(ppr_window_nvidia_glx NAMES libGLX_nvidia.so.0 NO_CACHE)
+    if(ppr_window_nvidia_glx)
+        # The window entry also loads GLX, outside the Vulkan loader's
+        # unloading setting. Keep the NVIDIA GLX dependencies mapped so LSan
+        # can name their glcore/glsi frames and use the existing suppressions.
+        set_property(TEST engine.tests.app.services_window APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "LD_PRELOAD=string_prepend:${ppr_window_nvidia_glx} "
+        )
+    endif()
+endif()
 
 # render_lane 0.4s + the 11 flat app/* leaves ~5.9s live loop-1; CPU-only, so
 # no lock.
@@ -600,7 +614,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 # Always-on temporal Hable reconstruction: padded extents, lattice oracle,
@@ -613,7 +627,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -639,7 +653,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 180
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -665,7 +679,7 @@ ppr_add_test_entry(TARGET engine.tests.app
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 240
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -681,82 +695,56 @@ set_tests_properties(engine.tests.app.world_lighting_projection_gpu_validation P
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
 
-# Full-domain visibility, R8 jump construction and the common segment tracer.
-# Every leaf drives the real pass (projection + two construction dispatches) and
-# the real trace helper through device readbacks, so both entries claim the gpu
-# lock. The validation twin re-runs the identical group under the RHI debug
-# layers.
+# HRC scalar transport: full-size publication, bridge and timing probe. The
+# leaves drive the real scalar dispatches and read back the published field, so
+# HRC scalar transport: timestamp consistency over the real scalar dispatches.
+# The leaves drive the device, so both entries claim the gpu lock. The validation
+# twin re-runs under the debug layers.
 ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_trace
-    FILTER "app/world_lighting_trace/"
+    NAME world_lighting_scalar
+    FILTER "app/world_lighting_scalar/"
     LOOPS
+    RESOURCE_LOCK gpu
+    TIMEOUT 420
+    LABELS unit engine app gpu_device
+)
+
+# Formerly unregistered scalar leaves: current-path source, terminal and
+# intrinsic-source contracts that no routine entry selected. Opt-in evidence,
+# outside the repeated-use gate.
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME world_lighting_scalar_extra
+    FILTER "app/world_lighting_scalar_extra/source_buffer_contracts_are_validated_before_encoding,app/world_lighting_scalar_extra/source_and_transport_numeric_status_are_reported_and_settled,app/world_lighting_scalar_extra/source_reports_emission_without_cold_start_feedback,app/world_lighting_scalar_extra/source_hot_opaque_cell_reports_thermal_emission,app/world_lighting_scalar_extra/intrinsic_source_is_independent_of_the_accepted_field,app/world_lighting_scalar_extra/wall_albedo_returns_light_into_a_sealed_room,app/world_lighting_scalar_extra/authored_depth_and_packed_sink_classification,app/world_lighting_scalar_extra/transmissive_cavity_feedback_stays_bounded,app/world_lighting_scalar_extra/solid_surfaces_publish_their_incident_field"
     RESOURCE_LOCK gpu
     TIMEOUT 300
-    LABELS unit engine app
+    LABELS unit engine app gpu_device diagnostic
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_trace_gpu_validation
-    FILTER "app/world_lighting_trace/"
-    LOOPS
-    RESOURCE_LOCK gpu
-    TIMEOUT 480
-    LABELS unit engine app gpu_validation
-)
-
-set_tests_properties(engine.tests.app.world_lighting_trace_gpu_validation PROPERTIES
-    ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
-)
-
-# Cached-source preparation and the continuously scheduled L5-L1 transport. The
-# leaves drive the real source/terminal/cascade dispatches and read back the
-# persistent 40 MiB interval store and the 4 MiB source cache, so both entries
-# claim the gpu lock. The validation twin re-runs the identical group under the
-# RHI debug layers.
-ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_cascade
-    FILTER "app/world_lighting_cascade/"
-    LOOPS
-    RESOURCE_LOCK gpu
-    TIMEOUT 420
-    LABELS unit engine app
-)
-
-ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_cascade_gpu_validation
-    FILTER "app/world_lighting_cascade/"
+    NAME world_lighting_scalar_gpu_validation
+    FILTER "app/world_lighting_scalar/"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600
     LABELS unit engine app gpu_validation
 )
 
-set_tests_properties(engine.tests.app.world_lighting_cascade_gpu_validation PROPERTIES
+set_tests_properties(engine.tests.app.world_lighting_scalar_gpu_validation PROPERTIES
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
 
-# Fine CH reconstruction, in-place EMA and injected active-time behavior. The
-# leaves drive the real fine dispatch and test-only probes over the actual CH
-# fit/schedule helpers, so both entries claim the gpu lock.
+# Phase-end model regressions stay outside the routine matrix. The exact-path
+# list shares a text prefix with the scalar group; skip that sibling explicitly.
 ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_fine
-    FILTER "app/world_lighting_fine/"
-    LOOPS
+    NAME world_lighting_scalar_model_gpu_validation
+    FILTER "app/world_lighting_scalar_extra/authored_depth_and_packed_sink_classification,app/world_lighting_scalar_extra/transmissive_cavity_feedback_stays_bounded,app/world_lighting_scalar_extra/wall_albedo_returns_light_into_a_sealed_room,app/world_lighting_scalar_extra/solid_surfaces_publish_their_incident_field"
+    EXCLUDE "app/world_lighting_scalar"
     RESOURCE_LOCK gpu
-    TIMEOUT 420
-    LABELS unit engine app
-)
-
-ppr_add_test_entry(TARGET engine.tests.app
-    NAME world_lighting_fine_gpu_validation
-    FILTER "app/world_lighting_fine/"
-    LOOPS
-    RESOURCE_LOCK gpu
-    TIMEOUT 600
+    TIMEOUT 120
     LABELS unit engine app gpu_validation
 )
 
-set_tests_properties(engine.tests.app.world_lighting_fine_gpu_validation PROPERTIES
+set_tests_properties(engine.tests.app.world_lighting_scalar_model_gpu_validation PROPERTIES
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
 
@@ -765,16 +753,16 @@ set_tests_properties(engine.tests.app.world_lighting_fine_gpu_validation PROPERT
 # programs and read back device tables, so both entries claim the gpu lock.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_material
-    FILTER "app/world_lighting_material/"
+    FILTER "app/world_lighting_material/,app/world_lighting_material_cohort/"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 420
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_material_gpu_validation
-    FILTER "app/world_lighting_material/"
+    FILTER "app/world_lighting_material/,app/world_lighting_material_cohort_full/"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 600
@@ -795,13 +783,17 @@ set_tests_properties(engine.tests.app.world_lighting_material_gpu_validation PRO
 # real-window leaves are allocation-heavy and the entries carry the same
 # `fast_unwind_on_malloc=0` ASan property the asset editor entries use, so a
 # 900 s ceiling keeps an honest margin over the 600 s default.
+# Routine keeps the non-editor settlement leaves and one editor smoke in the
+# core subgroup. The other ten editor leaves each boot a fresh ApplicationEditor
+# (window, device, Slang session and program set), so they run only in the
+# validation lane, which still executes the full 22-leaf group.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_settlement
-    FILTER "app/world_lighting_settlement/"
+    FILTER "app/world_lighting_settlement_core/"
     LOOPS
     RESOURCE_LOCK gpu window
     TIMEOUT 900
-    LABELS unit engine app
+    LABELS unit engine app gpu_device
 )
 
 ppr_add_test_entry(TARGET engine.tests.app
@@ -833,9 +825,28 @@ endif()
 # real GPU shader/device execution, so it claims the gpu lock.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_codec
-    FILTER "app/world_lighting_codec/"
+    FILTER "app/world_lighting_codec/,app/world_lighting_hrc_tagged_gate/"
     LOOPS
     RESOURCE_LOCK gpu
-    TIMEOUT 300
-    LABELS unit engine app
+    TIMEOUT 420
+    LABELS unit engine app gpu_device
 )
+
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME world_lighting_codec_gpu_validation
+    FILTER "app/world_lighting_codec/,app/world_lighting_hrc_tagged_gate/"
+    LOOPS
+    RESOURCE_LOCK gpu
+    TIMEOUT 600
+    LABELS unit engine app gpu_validation
+)
+
+set_tests_properties(engine.tests.app.world_lighting_codec_gpu_validation PROPERTIES
+    ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
+)
+
+# The raw-half-T weak slab and direct-opacity codecs cannot meet the production
+# tolerance; their expected-failure control entries were removed because
+# WILL_FAIL inverts any nonzero exit, including a crash, so a segfault in a
+# rejected-codec experiment was recorded as a pass. The production tagged codec
+# stays in `world_lighting_codec` and is the must-pass signal-preservation gate.

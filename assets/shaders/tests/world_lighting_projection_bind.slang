@@ -12,7 +12,8 @@ struct BindProbe {
 
 ConstantBuffer<BindProbe> g_bind_probe;
 StructuredBuffer<uint> g_resolved_cells;
-StructuredBuffer<PackedCH> g_fine_ch;
+Texture2D<float4> g_fine_ch_dc;
+StructuredBuffer<PackedDisplayCHAC> g_fine_ch_ac;
 StructuredBuffer<SourceMaterial> g_source_materials;
 StructuredBuffer<float4> g_thermal_lut;
 StructuredBuffer<uint> g_numeric_status;

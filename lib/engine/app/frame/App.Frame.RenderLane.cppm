@@ -107,6 +107,7 @@ export namespace pP {
         // lighting algorithm or alter the allocated cascade count.
         LightingInspectionSettings m_inspection{};
         i32 m_sky_hour{-1};
+        float m_cell_size_m{1.0f};
         SceneVisibility m_scene{};
         bool m_msaa_upsampling{true};
 
@@ -223,6 +224,9 @@ export namespace pP {
 
         std::optional<RenderCpuObservations> m_cpu_observations{};
         std::optional<GpuFrameTiming> m_gpu_timing{};
+        std::optional<WorldLightingPass::HrcGpuTiming> m_hrc_gpu_timing{};
+        std::array<GpuFrameTiming, 16u> m_gpu_pass_timings{};
+        u32 m_gpu_pass_count{};
         std::optional<GridPassObservations> m_grid_observations{};
 
         // Distinct control completion on the existing reliable result stream.
@@ -245,7 +249,7 @@ export namespace pP {
         // Same actual-present proof for the selected jointly committed resident
         // state. CPU preparation frames and every non-present fate leave it empty.
         std::optional<GridParticlePresentationIdentity> m_presented_particles{};
-        // C-stage inspection proof: the diagnostic/cascade actually drawn, the
+        // C-stage inspection proof: the diagnostic actually drawn, the
         // matching submitted world identity, the captured camera revision and
         // the accepted C submission. Absent when no overlay was drawn.
         std::optional<LightingInspectionStamp> m_inspection{};

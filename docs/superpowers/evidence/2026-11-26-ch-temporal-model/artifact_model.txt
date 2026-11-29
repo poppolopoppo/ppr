@@ -1,0 +1,23 @@
+smooth envelope: slope, width(px), y50 at x990, dark Y, contrast, held-out RMSE 0.250000 37.000000 320.000000 0.020032 0.169407 0.005040
+hypothesis method    mean-error-p95   sparkle-rms  max-y-jump  knot-p95-Y/cell
+open      8-direct          0.0029098 0.0000000 0.0000022 0.0079992
+fallback  8-direct          0.0183106 0.0000000 0.0449634 0.0007309
+open      8-jitterEMA       0.0034331 0.0007841 0.0000022 0.0077234
+fallback  8-jitterEMA       0.0181446 0.0007990 0.0443517 0.0007309
+open      16-box-jitterEMA  0.0139150 0.0007497 0.0000021 0.0100765
+fallback  16-box-jitterEMA  0.0236967 0.0007692 0.0426603 0.0007309
+open      16-centred-EMA    0.0086399 0.0007475 0.0000021 0.0066268
+fallback  16-centred-EMA    0.0192119 0.0007675 0.0426603 0.0007309
+open      8-cubic           0.0011039 0.0000000 0.0000023 0.0002015
+fallback  8-cubic           0.0183106 0.0000000 0.0449634 0.0007309
+native    8-direct          0.0068558 0.0000000 0.0000022 0.0078751
+native    8-jitterEMA       0.0066519 0.0007848 0.0000022 0.0076294
+native    16-box-jitterEMA  0.0102012 0.0007480 0.0000021 0.0100393
+native    16-centred-EMA    0.0113817 0.0007367 0.0000021 0.0066090
+native    8-cubic           0.0070069 0.0000000 0.0000023 0.0036897
+native input before probe reconstruction, p95 |error| 0.009760549942966608
+direct matched-origin angular control 4 bins max |DC-truth| 0.0
+direct matched-origin angular control 16 bins max |DC-truth| 2.7755575615628914e-17
+1D same-side native linear fallback at x990 p95 Y error, smooth truth 0.0005680443359453721
+smooth downstream P 1 p95 on-grid |dY|, fraction ALL differences off-grid nonzero 0.0011371340784868678 1.0
+smooth downstream P 3 p95 on-grid |dY|, fraction ALL differences off-grid nonzero 0.0034128208137584742 0.0

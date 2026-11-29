@@ -191,6 +191,14 @@ namespace pP::tests::detail::WorldLightingProjection {
         // Source palette uploaded by the next publish. Zero (the default) keeps
         // the cached source black; a magnitude assertion sets its own entries.
         std::array<lighting::SourceMaterial, kMaterialCount> m_source_palette{};
+        // In-range palette slots whose authored identity is left unassigned.
+        // A hole keeps its addressable row but carries material id zero, the
+        // same sparse state the projection must reject at admission.
+        std::array<bool, kMaterialCount> m_palette_holes{};
+        // Tests-only: publish the authored fill bits without the host admission
+        // check, so the shader's own malformed-fill guard is exercised with a
+        // row the production boundary would reject.
+        bool m_raw_fill_admission{};
         u64 m_publication{};
 
         Scene() {
@@ -243,9 +251,23 @@ namespace pP::tests::detail::WorldLightingProjection {
                 cold[spec.m_source_row].m_fields[1] = std::numbers::pi_v<float>;
             }
 
-            const auto metadata = prepareGridParticleMetadata(
-                device, m_rows, moving_count, cell_metres, ++m_publication);
-            PPR_TEST_ASSERT(metadata.has_value());
+            std::shared_ptr<const GridParticleMetadataResource> metadata{};
+            if (m_raw_fill_admission) {
+                auto raw = std::make_shared<GridParticleMetadataResource>();
+                raw->m_rows = makeShaderBuffer(
+                    device, m_rows.size() * sizeof(GridParticleMetadataRow), sizeof(GridParticleMetadataRow),
+                    m_rows.data());
+                raw->m_count = static_cast<u32>(m_rows.size());
+                raw->m_moving_count = moving_count;
+                raw->m_cell_metres = cell_metres;
+                raw->m_version = ++m_publication;
+                metadata = std::move(raw);
+            } else {
+                const auto prepared = prepareGridParticleMetadata(
+                    device, m_rows, moving_count, cell_metres, ++m_publication);
+                PPR_TEST_ASSERT(prepared.has_value());
+                metadata = *prepared;
+            }
 
             m_numerical = makeShaderBuffer(device, hot.size() * sizeof(HotRow), sizeof(HotRow), hot.data());
             m_readonly = makeShaderBuffer(device, cold.size() * sizeof(ColdRow), sizeof(ColdRow), cold.data());
@@ -256,7 +278,7 @@ namespace pP::tests::detail::WorldLightingProjection {
             GridParticleGpuView view{};
             view.m_numerical = m_numerical;
             view.m_readonly = m_readonly;
-            view.m_metadata = *metadata;
+            view.m_metadata = metadata;
             view.m_live_epoch = m_live_epoch;
             view.m_world = GridWorldIdentity{1u, 1u, 1u};
             view.m_device_epoch = m_publication;
@@ -287,7 +309,7 @@ namespace pP::tests::detail::WorldLightingProjection {
         void buildMaterials(rhi::IDevice &device) {
             std::array<GridTerrainVisual, kMaterialCount> visuals{};
             for (u32 index = 0u; index < visuals.size(); ++index) {
-                visuals[index].m_material_id = index;
+                visuals[index].m_material_id = m_palette_holes[index] ? 0u : index;
                 visuals[index].m_color_rgba = 0xffff'ffffu;
             }
 
@@ -299,7 +321,7 @@ namespace pP::tests::detail::WorldLightingProjection {
             visuals[kEmissiveLiquid].m_emissive_rgb[2] = 0.5f;
             visuals[kEmissiveLiquid].m_emissive_strength = 2.0f;
 
-            m_visuals = makeShaderBuffer(device, sizeof(visuals), 96u, visuals.data());
+            m_visuals = makeShaderBuffer(device, sizeof(visuals), sizeof(GridTerrainVisual), visuals.data());
 
             // The same accepted attempt now also prepares the cached source, so
             // the world's full publication set is present: the source palette
@@ -364,7 +386,30 @@ namespace pP::tests::detail::WorldLightingProjection {
     [[nodiscard]] u32 readSourceWord(Fixture &fixture, WorldLightingPass &pass, const u32 cell) {
         u32 word{};
         PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
-            pass.sourceCellsForTest(), static_cast<u64>(cell) * sizeof(u32), sizeof(word), &word)));
+            pass.mediumForTest(), static_cast<u64>(cell) * 4u * sizeof(u32) + sizeof(u32), sizeof(word), &word)));
+        return word;
+    }
+
+    // The four-word medium record the transport source stage publishes for one
+    // native cell: sigma, intrinsic source, scatter and flags.
+    [[nodiscard]] std::array<u32, 4u> readMediumRecord(Fixture &fixture, WorldLightingPass &pass, const u32 cell) {
+        std::array<u32, 4u> words{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
+            pass.mediumForTest(), static_cast<u64>(cell) * 4u * sizeof(u32), sizeof(words), words.data())));
+        return words;
+    }
+
+    [[nodiscard]] u32 readRoleWord(Fixture &fixture, WorldLightingPass &pass, const u32 cell) {
+        u32 word{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
+            pass.cellRolesForTest(), static_cast<u64>(cell) * sizeof(u32), sizeof(word), &word)));
+        return word;
+    }
+
+    [[nodiscard]] u32 readBestRow(Fixture &fixture, WorldLightingPass &pass, const u32 cell) {
+        u32 word{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(
+            pass.bestRowsForTest(), static_cast<u64>(cell) * sizeof(u32), sizeof(word), &word)));
         return word;
     }
 
@@ -377,6 +422,69 @@ namespace pP::tests::detail::WorldLightingProjection {
     [[nodiscard]] u32 packMaterialTemperature(const u32 material, const double temperature) {
         return *lighting::packCell(static_cast<u16>(material), temperature);
     }
+
+    // ------------------------------------------------------------------
+    // prepare admission and setup retry
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (prepare_retries_after_partial_projection_setup) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        Scene scene;
+        const u32 cell = cellIndex(10u, 10u);
+        const u32 terrain = packMaterialTemperature(kOpaque, 300.0);
+        scene.m_terrain_words[cell] = terrain;
+        scene.publish(fixture, {});
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        pass.failProjectionSetupOnceForTest();
+
+        PPR_TEST_ASSERT(encodeAttempt(fixture, pass, scene.m_inputs).m_prepare == std::errc::io_error);
+        PPR_TEST_ASSERT(not pass.ownershipAvailable() and pass.acceptedFrameForTest() == 0u);
+
+        const auto retry = encodeAttempt(fixture, pass, scene.m_inputs);
+        PPR_TEST_ASSERT(not retry.m_prepare and not retry.m_finalize);
+        PPR_TEST_ASSERT(pass.currentFineCHAvailable());
+        pass.notifySubmitted(1u);
+        PPR_TEST_ASSERT(not pass.collectCompleted(1u));
+        PPR_TEST_ASSERT(readCell(fixture, pass, cell) == terrain);
+        PPR_TEST_ASSERT(pass.hasPublishedCells());
+    };
+
+    PPR_UNIT_TEST (prepare_rejects_nonpositive_and_nonfinite_cell_size) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        Scene scene;
+        scene.publish(fixture, {});
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        const auto encoder = makeEncoder(fixture);
+        const PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+
+        for (const float size:
+            {0.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+            PPR_TEST_ASSERT(
+                pass.prepare(context, scene.m_inputs, WorldLightingFrame{.m_cell_size_m = size}) ==
+                std::errc::invalid_argument);
+            PPR_TEST_ASSERT(pass.resolvedCellsForTest() == nullptr and pass.acceptedFrameForTest() == 0u);
+        }
+    };
 
     // ------------------------------------------------------------------
     // terrain precedence and empty cells
@@ -421,6 +529,112 @@ namespace pP::tests::detail::WorldLightingProjection {
         PPR_TEST_ASSERT(readCell(fixture, pass, cellIndex(10u, 10u)) == packMaterialTemperature(7u, 900.0));
         // A cell with neither terrain nor a candidate stays empty.
         PPR_TEST_ASSERT(readCell(fixture, pass, cellIndex(12u, 12u)) == 0u);
+        PPR_TEST_ASSERT(not pass.shutdown());
+    };
+
+    // A sparse in-range palette slot addresses a row whose authored identity is
+    // zero. Terrain keeps precedence in its cell, so the same-cell particle is
+    // never admitted either; the cell resolves empty and the fenced cell-status
+    // record names the native cell.
+    PPR_UNIT_TEST (resolve_reports_in_range_terrain_palette_hole_without_admitting_same_cell_particle) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        constexpr u32 hole_material = 5u;
+        const u32 hole_cell = cellIndex(20u, 20u);
+        const u32 out_of_range_cell = cellIndex(30u, 30u);
+
+        Scene scene;
+        scene.m_palette_holes[hole_material] = true;
+        scene.m_terrain_words[hole_cell] = packMaterialTemperature(hole_material, 300.0);
+        // An out-of-range terrain material remains a contained malformed word.
+        scene.m_terrain_words[out_of_range_cell] = packMaterialTemperature(kMaterialCount, 300.0);
+
+        const std::array specs{
+            ParticleSpec{
+                .m_id = 1u,
+                .m_source_row = 0u,
+                .m_material = hole_material,
+                .m_x = worldPosition(20.5f),
+                .m_y = worldPosition(20.5f),
+                .m_physical_fill = 0.5f},
+        };
+        scene.publish(fixture, specs);
+
+        WorldLightingPass pass;
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        const auto attempt = encodeAttempt(fixture, pass, scene.m_inputs);
+        PPR_TEST_ASSERT(not attempt.m_prepare);
+        PPR_TEST_ASSERT(not attempt.m_finalize);
+        pass.notifySubmitted(1u);
+
+        // Nonzero terrain precedence reaches the empty resolve first: the
+        // particle is never nominated, filled or given optical participation.
+        PPR_TEST_ASSERT(readCell(fixture, pass, hole_cell) == 0u);
+        PPR_TEST_ASSERT(readRoleWord(fixture, pass, hole_cell) == 0u);
+        PPR_TEST_ASSERT(readBestRow(fixture, pass, hole_cell) == 0xffff'ffffu);
+        PPR_TEST_ASSERT(readFillWord(fixture, pass, hole_cell) == 0u);
+        PPR_TEST_ASSERT(
+            std::ranges::all_of(readMediumRecord(fixture, pass, hole_cell), [](const u32 word) { return word == 0u; }));
+
+        PPR_TEST_ASSERT(readCell(fixture, pass, out_of_range_cell) == 0u);
+        PPR_TEST_ASSERT(readRoleWord(fixture, pass, out_of_range_cell) == 0u);
+
+        // The hole cell owns the lower native index, so the invalid-state
+        // minimum names it in the fenced cell-status record.
+        PPR_TEST_ASSERT(statusWord(pass, kStatusStageCells, 0u) == hole_cell);
+        PPR_TEST_ASSERT(statusWord(pass, kStatusStageCells, 1u) == kNoNumericIndex);
+        PPR_TEST_ASSERT(pass.collectCompleted(1u) == std::errc::state_not_recoverable);
+        PPR_TEST_ASSERT(not pass.shutdown());
+    };
+
+    // A palette hole read through a particle metadata row must not nominate a
+    // cell, accumulate fill or publish an optical source. The key stage names
+    // the metadata row in its fenced invalid-state record.
+    PPR_UNIT_TEST (particle_palette_hole_never_adds_fill_or_wins) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        constexpr u32 hole_material = 6u;
+        const u32 cell = cellIndex(40u, 40u);
+
+        Scene scene;
+        scene.m_palette_holes[hole_material] = true;
+        const std::array specs{
+            ParticleSpec{
+                .m_id = 1u,
+                .m_source_row = 0u,
+                .m_material = hole_material,
+                .m_x = worldPosition(40.5f),
+                .m_y = worldPosition(40.5f),
+                .m_physical_fill = 0.5f},
+        };
+        scene.publish(fixture, specs);
+
+        WorldLightingPass pass;
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        const auto attempt = encodeAttempt(fixture, pass, scene.m_inputs);
+        PPR_TEST_ASSERT(not attempt.m_prepare);
+        PPR_TEST_ASSERT(not attempt.m_finalize);
+        pass.notifySubmitted(1u);
+
+        PPR_TEST_ASSERT(readCell(fixture, pass, cell) == 0u);
+        PPR_TEST_ASSERT(readRoleWord(fixture, pass, cell) == 0u);
+        PPR_TEST_ASSERT(readBestRow(fixture, pass, cell) == 0xffff'ffffu);
+        PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == 0u);
+        PPR_TEST_ASSERT(
+            std::ranges::all_of(readMediumRecord(fixture, pass, cell), [](const u32 word) { return word == 0u; }));
+
+        // The metadata row, not the native cell, identifies this rejection.
+        PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == 0u);
+        PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == kNoNumericIndex);
+        PPR_TEST_ASSERT(pass.collectCompleted(1u) == std::errc::state_not_recoverable);
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
@@ -1181,6 +1395,251 @@ namespace pP::tests::detail::WorldLightingProjection {
         PPR_TEST_ASSERT(not pass.shutdown());
     };
 
+    // Quarter-volume rows for one native cell. The first row sits at the cell
+    // centre so it owns the ordered key; every following row is still inside
+    // the cell and contributes the same quarter volume.
+    [[nodiscard]] std::vector<ParticleSpec> quarterFillSpecs(const u32 count) {
+        std::vector<ParticleSpec> specs(count);
+        for (u32 index = 0u; index < count; ++index) {
+            const bool nearest = index == 0u;
+            specs[index] = ParticleSpec{
+                .m_id = index + 1u,
+                .m_source_row = index,
+                .m_material = nearest ? kOpaque : kEmissiveOpaque,
+                .m_x = worldPosition(nearest ? 70.5f : 70.75f),
+                .m_y = worldPosition(70.5f),
+                .m_physical_fill = 0.25f};
+        }
+
+        return specs;
+    }
+
+    void appendQuarterNeighbour(std::vector<ParticleSpec> &specs, const u32 x, const u32 y) {
+        const u32 row = static_cast<u32>(specs.size());
+        specs.push_back(
+            ParticleSpec{
+                .m_id = static_cast<u64>(row) + 1u,
+                .m_source_row = row,
+                .m_material = kOpaque,
+                .m_x = worldPosition(static_cast<float>(x) + 0.5f),
+                .m_y = worldPosition(static_cast<float>(y) + 0.5f),
+                .m_physical_fill = 0.25f});
+    }
+
+    // Every fill row is one quantum unless stated; the cell word is saturated
+    // and reported, the ordered winner is untouched, and a neighbouring cell
+    // and its four-row winner stay unaffected.
+    PPR_UNIT_TEST (fill_saturation_reports_without_wrapping_or_changing_the_winner) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        Scene scene;
+        WorldLightingPass pass;
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+
+        constexpr u32 kCellQuanta{0x4000u};
+        constexpr u32 kCapacity{0xffff'ffffu};
+        const u32 cell = cellIndex(70u, 70u);
+        const u32 neighbour = cellIndex(71u, 70u);
+
+        const auto run = [&](const std::span<const ParticleSpec> specs, const u32 fence, const u32 completed) {
+            scene.publish(fixture, specs);
+            const auto attempt = encodeAttempt(fixture, pass, scene.m_inputs, completed);
+            PPR_TEST_ASSERT(not attempt.m_prepare and not attempt.m_finalize);
+            pass.notifySubmitted(fence);
+        };
+
+        // 262,143 quarter rows fill exactly 0xffffc000 quanta: below capacity,
+        // clean, and the nearest centre still owns the resolved cell.
+        {
+            auto specs = quarterFillSpecs(262143u);
+            appendQuarterNeighbour(specs, 71u, 70u);
+            run(specs, 1u, kFenceValueNone);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(not pass.collectCompleted(1u));
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == 0xffff'c000u);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, neighbour) == kCellQuanta);
+            PPR_TEST_ASSERT(readCell(fixture, pass, cell) == packMaterialTemperature(kOpaque, 300.0));
+            PPR_TEST_ASSERT(readRoleWord(fixture, pass, cell) == 2u);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cellIndex(72u, 70u)) == 0u);
+        }
+
+        // 262,144 rows cross the exact capacity. The row order and stable-ID
+        // rank are permuted; the saturated word and range index name the same
+        // native cell and the winner does not move.
+        {
+            auto specs = quarterFillSpecs(262144u);
+            std::ranges::reverse(specs);
+            for (u32 index = 0u; index < specs.size(); ++index) {
+                specs[index].m_id = index + 1u;
+                specs[index].m_source_row = index;
+            }
+
+            appendQuarterNeighbour(specs, 71u, 70u);
+            run(specs, 2u, 1u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == cell);
+            PPR_TEST_ASSERT(pass.collectCompleted(2u) == std::errc::result_out_of_range);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == kCapacity);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, neighbour) == kCellQuanta);
+            PPR_TEST_ASSERT(readCell(fixture, pass, cell) == packMaterialTemperature(kOpaque, 300.0));
+            PPR_TEST_ASSERT(readRoleWord(fixture, pass, cell) == 2u);
+        }
+
+        // One more quarter row adds 0x4000 to an already saturated cell: still
+        // the capacity and range at the native cell, still no wrap to zero.
+        {
+            auto specs = quarterFillSpecs(262145u);
+            appendQuarterNeighbour(specs, 71u, 70u);
+            run(specs, 3u, 2u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == cell);
+            PPR_TEST_ASSERT(pass.collectCompleted(3u) == std::errc::result_out_of_range);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == kCapacity);
+            PPR_TEST_ASSERT(readCell(fixture, pass, cell) == packMaterialTemperature(kOpaque, 300.0));
+        }
+
+        // Exact capacity: the greatest binary32 below one cell volume is
+        // 65535.99609375, whose Q16 is 0xffffff00; 255 one-quantum rows land
+        // exactly on UINT32_MAX. That is clean.
+        std::vector<ParticleSpec> exact;
+        exact.push_back(
+            ParticleSpec{
+                .m_id = 1u,
+                .m_source_row = 0u,
+                .m_material = kOpaque,
+                .m_x = worldPosition(70.5f),
+                .m_y = worldPosition(70.5f),
+                .m_physical_fill = 65535.99609375f});
+        for (u32 index = 0u; index < 255u; ++index) {
+            exact.push_back(
+                ParticleSpec{
+                    .m_id = index + 2u,
+                    .m_source_row = index + 1u,
+                    .m_material = kEmissiveOpaque,
+                    .m_x = worldPosition(70.75f),
+                    .m_y = worldPosition(70.5f),
+                    .m_physical_fill = 1.0f / 65536.0f});
+        }
+
+        appendQuarterNeighbour(exact, 71u, 70u);
+        {
+            run(exact, 4u, 3u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(not pass.collectCompleted(4u));
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == kCapacity);
+            PPR_TEST_ASSERT(readCell(fixture, pass, cell) == packMaterialTemperature(kOpaque, 300.0));
+        }
+
+        // One further quantum is the smallest overflow and is reported.
+        {
+            auto over = exact;
+            const u32 row = static_cast<u32>(over.size());
+            over.push_back(
+                ParticleSpec{
+                    .m_id = static_cast<u64>(row) + 1u,
+                    .m_source_row = row,
+                    .m_material = kEmissiveOpaque,
+                    .m_x = worldPosition(70.75f),
+                    .m_y = worldPosition(70.5f),
+                    .m_physical_fill = 1.0f / 65536.0f});
+            run(over, 5u, 4u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == cell);
+            PPR_TEST_ASSERT(pass.collectCompleted(5u) == std::errc::result_out_of_range);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, cell) == kCapacity);
+            PPR_TEST_ASSERT(readCell(fixture, pass, cell) == packMaterialTemperature(kOpaque, 300.0));
+        }
+
+        // A single one-volume fill is checked before scaling or conversion:
+        // it cannot pass through the unsafe float(UINT_MAX) limit, contributes
+        // the capacity and reports the native cell.
+        {
+            const u32 single = cellIndex(72u, 70u);
+            const u32 single_neighbour = cellIndex(73u, 70u);
+            std::vector<ParticleSpec> specs;
+            specs.push_back(
+                ParticleSpec{
+                    .m_id = 1u,
+                    .m_source_row = 0u,
+                    .m_material = kOpaque,
+                    .m_x = worldPosition(72.5f),
+                    .m_y = worldPosition(70.5f),
+                    .m_physical_fill = 65536.0f});
+            appendQuarterNeighbour(specs, 73u, 70u);
+            run(specs, 6u, 5u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == single);
+            PPR_TEST_ASSERT(pass.collectCompleted(6u) == std::errc::result_out_of_range);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, single) == kCapacity);
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, single_neighbour) == kCellQuanta);
+            PPR_TEST_ASSERT(readCell(fixture, pass, single) == packMaterialTemperature(kOpaque, 300.0));
+        }
+
+        // Malformed fill bits report invalid state at the metadata row index,
+        // contribute zero and still nominate their cells. Zero remains the
+        // unavailable word and reports nothing. The host boundary normally
+        // rejects these rows, so publish the authored bits directly.
+        {
+            std::array<u32, 7u> malformed_cells{
+                cellIndex(80u, 70u), cellIndex(81u, 70u), cellIndex(82u, 70u), cellIndex(83u, 70u), cellIndex(84u, 70u),
+                cellIndex(85u, 70u), cellIndex(86u, 70u)};
+            std::array<float, 7u> malformed_fill{
+                std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -1.0f,
+                std::numeric_limits<float>::denorm_min(), -0.0f, 0.0f, 0.25f};
+            std::vector<ParticleSpec> specs;
+            for (u32 index = 0u; index < malformed_cells.size(); ++index) {
+                const u32 x = 80u + index;
+                specs.push_back(
+                    ParticleSpec{
+                        .m_id = index + 1u,
+                        .m_source_row = index,
+                        .m_material = kOpaque,
+                        .m_x = worldPosition(static_cast<float>(x) + 0.5f),
+                        .m_y = worldPosition(70.5f),
+                        .m_physical_fill = malformed_fill[index]});
+            }
+
+            scene.m_raw_fill_admission = true;
+            scene.publish(fixture, specs);
+            scene.m_raw_fill_admission = false;
+            const auto attempt = encodeAttempt(fixture, pass, scene.m_inputs, 6u);
+            PPR_TEST_ASSERT(not attempt.m_prepare and not attempt.m_finalize);
+            pass.notifySubmitted(7u);
+
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 0u) == 0u);
+            PPR_TEST_ASSERT(statusWord(pass, kStatusStageKeys, 1u) == kNoNumericIndex);
+            PPR_TEST_ASSERT(pass.collectCompleted(7u) == std::errc::state_not_recoverable);
+            for (u32 index = 0u; index < 6u; ++index) {
+                PPR_TEST_ASSERT(readFillWord(fixture, pass, malformed_cells[index]) == 0u);
+                PPR_TEST_ASSERT(
+                    readCell(fixture, pass, malformed_cells[index]) == packMaterialTemperature(kOpaque, 300.0));
+                PPR_TEST_ASSERT(readRoleWord(fixture, pass, malformed_cells[index]) == 2u);
+            }
+
+            PPR_TEST_ASSERT(readFillWord(fixture, pass, malformed_cells[6]) == kCellQuanta);
+        }
+
+        _.log(
+            std::format(
+                "WORLD_LIGHTING_PROJECTION fill_saturation clean={:x} capacity={:x} quarter={:x}", 0xffff'c000u,
+                kCapacity, kCellQuanta));
+    };
+
     // ------------------------------------------------------------------
     // fill-weighted transport source
     // ------------------------------------------------------------------
@@ -1490,6 +1949,66 @@ namespace pP::tests::detail::WorldLightingProjection {
     // reflected shader ABI
     // ------------------------------------------------------------------
 
+    void checkTerrainPaletteReadback(
+        Fixture &fixture, const std::string_view path, const char *const module_name, const char *const binding) {
+        shader::SharedModule module;
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / path, module_name, module.writeRef()));
+        shader::ComPtr<slang::IEntryPoint> entry;
+        PPR_TEST_ASSERT(not make_error_code(module->findEntryPointByName("probeTerrainPaletteABI", entry.writeRef())));
+
+        slang::IComponentType *entries[]{entry.get()};
+        rhi::ShaderProgramDesc description{};
+        description.linkingStyle = rhi::LinkingStyle::SingleProgram;
+        description.slangGlobalScope = module.get();
+        description.slangEntryPoints = entries;
+        description.slangEntryPointCount = 1u;
+        rhi::ComPtr<rhi::IShaderProgram> program;
+        shader::Diagnose diagnostics;
+        PPR_TEST_ASSERT(not make_error_code(
+            fixture.device().createShaderProgram(description, program.writeRef(), diagnostics.writeRef())));
+
+        rhi::ComputePipelineDesc pipeline_description{};
+        pipeline_description.program = program;
+        rhi::ComPtr<rhi::IComputePipeline> pipeline;
+        PPR_TEST_ASSERT(
+            not make_error_code(fixture.device().createComputePipeline(pipeline_description, pipeline.writeRef())));
+        rhi::ComPtr<rhi::IShaderObject> root;
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().createRootShaderObject(program, root.writeRef())));
+
+        std::array<GridTerrainVisual, 2u> palette{};
+        palette[1].m_material_id = 301u;
+        palette[1].m_color_rgba = 0x82f473b3u;
+        palette[1].m_surface_flags = 17u;
+        palette[1].m_transport_model = kGridTransportAbsorbingV1;
+        palette[1].m_surface_texture_index = 41u;
+        palette[1].m_height_scale_m = 0.03125f;
+        palette[1].m_roughness_reference = 0.75f;
+        palette[1].m_reserved_surface = 0x6ba91e5du;
+        const auto input = makeShaderBuffer(
+            fixture.device(), sizeof(palette), sizeof(GridTerrainVisual), palette.data());
+        std::array<u32, 16u> actual{};
+        const auto output = makeStorageBuffer(fixture.device(), sizeof(actual), 4u * sizeof(u32));
+        const rhi::ShaderCursor cursor{root};
+        PPR_TEST_ASSERT(not make_error_code(cursor[binding].setBinding(rhi::Binding(input))));
+        PPR_TEST_ASSERT(not make_error_code(cursor["g_palette_probe_out"].setBinding(rhi::Binding(output))));
+
+        auto encoder = makeEncoder(fixture);
+        auto *const compute = encoder->beginComputePass();
+        PPR_TEST_ASSERT(compute != nullptr);
+        compute->bindPipeline(pipeline, root);
+        compute->dispatchCompute(1u, 1u, 1u);
+        compute->end();
+
+        submit(fixture, *encoder);
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().readBuffer(output, 0u, sizeof(actual), actual.data())));
+
+        constexpr std::array<u32, 16u> expected{
+            0u, 0u, 0u, 0u, 0xffffffffu, 0u, 0x3f800000u, 0u, 301u, 0x82f473b3u, 17u, 0x103u, 41u, 0x3d000000u,
+            0x3f400000u, 0x6ba91e5du};
+        PPR_TEST_ASSERT(actual == expected);
+    }
+
     PPR_UNIT_TEST (reflected_projection_records_match_the_cpu_shapes) {
         Fixture fixture;
         PPR_DEFER {
@@ -1526,8 +2045,9 @@ namespace pP::tests::detail::WorldLightingProjection {
                  {"g_metadata", 32u},
                  // TerrainVisual / GridTerrainVisual: material, rgba, texture index/period, roundness,
                  // filteredMean[3], normal index, metallic/roughness/opacity, emissive[3]/strength,
-                 // ior, normal scale, refraction depth, surface flags, transport model, sigma[3]: 24 * 4.
-                 {"g_visuals", 96u},
+                 // ior, normal scale, refraction depth, surface flags, transport model, sigma[3], particle
+                 // opacity/sigma[3], surface texture index, height scale, roughness reference, reserved: 32 * 4.
+                 {"g_visuals", 128u},
                  {"g_terrain", 4u},
                  {"g_best_key", 4u},
                  {"g_best_row", 4u},
@@ -1541,6 +2061,12 @@ namespace pP::tests::detail::WorldLightingProjection {
                     "WORLD_LIGHTING_PROJECTION reflected name={} stride={} expected={}", name, measured, expected));
             PPR_TEST_ASSERT(measured == expected);
         }
+
+        checkTerrainPaletteReadback(fixture, "grid_tiles.slang", "grid_tiles", "g_terrain_visuals");
+        checkTerrainPaletteReadback(
+            fixture, "tests/terrain_palette_codec_probe.slang", "terrain_palette_codec_probe", "g_probe_palette");
+        checkTerrainPaletteReadback(
+            fixture, "grid_particle_prepare.slang", "grid_particle_prepare", "g_particle_palette");
 
         auto *const constants = [&]() -> slang::TypeLayoutReflection * {
             for (unsigned index = 0u; index < layout->getParameterCount(); ++index) {
@@ -1580,9 +2106,11 @@ namespace pP::tests::detail::WorldLightingProjection {
             return std::numeric_limits<u32>::max();
         };
 
-        for (const auto &[element, field, expected]: std::array<std::tuple<const char *, const char *, u32>, 7u>{{
+        for (const auto &[element, field, expected]: std::array<std::tuple<const char *, const char *, u32>, 9u>{{
                  {"g_visuals", "emissiveStrength", 60u},
                  {"g_visuals", "surfaceFlags", 76u},
+                 {"g_visuals", "particleOpacity", 96u},
+                 {"g_visuals", "particleSigma", 100u},
                  {"g_metadata", "materialTemperature", 12u},
                  {"g_metadata", "sourceRow", 8u},
                  {"g_metadata", "physicalFillBits", 28u},
@@ -1623,11 +2151,17 @@ namespace pP::tests::detail::WorldLightingProjection {
         GridTerrainVisual visual{};
         visual.m_material_id = 1u;
         visual.m_color_rgba = 0xffff'ffffu;
+        // Material 7 is authored too: an in-range slot with no identity is a
+        // sparse palette hole and is no longer admissible terrain.
+        GridTerrainVisual terrain_visual{};
+        terrain_visual.m_material_id = 7u;
+        terrain_visual.m_color_rgba = 0xffff'ffffu;
 
         GridPass::GridStagedFrame stage{};
         stage.m_world_edge = kEdge;
         stage.m_cell_size_m = 1.0f;
         stage.m_terrain_visuals.push_back(visual);
+        stage.m_terrain_visuals.push_back(terrain_visual);
         stage.m_tiles.push_back(
             GridTileSubmission{
                 .m_dirty_mask = 1u,
@@ -2308,7 +2842,12 @@ namespace pP::tests {
     const UnitTest &world_lighting_projectionTests() noexcept {
         static const UnitTest group = UnitTest::Named("world_lighting_projection") / [](UnitTest::IRun &run) {
             run.recurse({
+                detail::WorldLightingProjection::prepare_retries_after_partial_projection_setup,
+                detail::WorldLightingProjection::prepare_rejects_nonpositive_and_nonfinite_cell_size,
                 detail::WorldLightingProjection::terrain_precedence_wins_over_a_particle_candidate,
+                detail::WorldLightingProjection::
+                    resolve_reports_in_range_terrain_palette_hole_without_admitting_same_cell_particle,
+                detail::WorldLightingProjection::particle_palette_hole_never_adds_fill_or_wins,
                 detail::WorldLightingProjection::opaque_precedes_receive_only_transparent_and_nearest_center_wins,
                 detail::WorldLightingProjection::exact_distance_tie_uses_stable_id_rank_not_numerical_source_order,
                 detail::WorldLightingProjection::gas_inactive_and_removed_candidates_never_leave_a_stale_cell,
@@ -2320,6 +2859,7 @@ namespace pP::tests {
                     second_prepare_before_submission_is_rejected_without_disturbing_the_attempt,
                 detail::WorldLightingProjection::shutdown_reports_an_uninspected_pending_error,
                 detail::WorldLightingProjection::fill_reduction_sums_each_candidate_once_and_keeps_the_winner,
+                detail::WorldLightingProjection::fill_saturation_reports_without_wrapping_or_changing_the_winner,
                 detail::WorldLightingProjection::source_scales_with_cell_fill_and_is_bit_identical_at_full_fill,
                 detail::WorldLightingProjection::cell_source_never_accumulates_per_particle,
                 detail::WorldLightingProjection::two_quarter_filled_cells_add_up_to_one_half_filled_cell,

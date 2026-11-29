@@ -32,6 +32,16 @@ float3 circularHarmonicTerm(CH coefficients, uint order, float theta) {
            kMaterialInvSqrtPi;
 }
 
+float3 diffuseCircularSum(CH coefficients, float theta) {
+    float3 sum = float3(0.0);
+    for (uint order = 1u; order <= 4u; ++order) {
+        sum += circularHarmonicTerm(coefficients, order, theta) /
+               (1.0 + float(order * order));
+    }
+
+    return sum;
+}
+
 // pi * max(0, mean + length(N.xy) * sum(Hm(atan2(N.y, N.x)) / (1 + m*m))).
 // Exactly zero XY returns pi*mean without evaluating atan2(0, 0).
 float3 diffuseIrradiance(CH coefficients, float3 normal) {
@@ -39,14 +49,21 @@ float3 diffuseIrradiance(CH coefficients, float3 normal) {
     float length_xy = length(normal.xy);
     if (length_xy == 0.0) return kMaterialPi * mean;
 
-    float theta = atan2(normal.y, normal.x);
-    float3 sum = float3(0.0);
-    for (uint order = 1u; order <= 4u; ++order) {
-        sum += circularHarmonicTerm(coefficients, order, theta) /
-               (1.0 + float(order * order));
-    }
-
+    float3 sum = diffuseCircularSum(coefficients, atan2(normal.y, normal.x));
     return kMaterialPi * max(float3(0.0), mean + length_xy * sum);
+}
+
+// Terrain-only directional contrast. The asymmetric clamp bounds energy per
+// channel to [0,3*pi*mean], but does not conserve the angular mean.
+float3 terrainDiffuseIrradiance(CH coefficients, float3 normal) {
+    float3 diffuse_normal = normalize(float3(1.6 * normal.xy, normal.z));
+    float3 mean = coefficients.m_coefficients[0] * kMaterialInvSqrtTwoPi;
+    float length_xy = length(diffuse_normal.xy);
+    if (length_xy == 0.0) return kMaterialPi * mean;
+
+    float3 sum = diffuseCircularSum(coefficients, atan2(diffuse_normal.y, diffuse_normal.x));
+    float3 ac = clamp(2.0 * length_xy * sum, -mean, 2.0 * mean);
+    return kMaterialPi * max(float3(0.0), mean + ac);
 }
 
 // max(0, mean + sum(length(R.xy)^m * exp(-5*m*m*roughness*roughness)
@@ -107,13 +124,13 @@ float2 textureUvGradient(float2 world_gradient, float period) {
     return world_gradient / period;
 }
 
-// Full visible response. base_color is linear texture RGB times linear tint,
-// saturated to [0,1]; authored and thermal emission are added once and are not
-// modulated by reflectance. environment is the sampled (b, e) BRDF pair.
-float3 visibleMaterialResponse(
+// Base is linear texture RGB times linear tint, saturated to [0,1].
+// Occlusion is local to diffuse irradiance. The BRDF pair, reflection and
+// specular weight still use the original normal and same roughness.
+float3 visibleMaterialResponseWithDiffuse(
     float3 base_color, float metallic, float roughness, float eta,
     float3 normal, float3 view, CH coefficients, float2 environment,
-    float3 authored_emission, float3 thermal_emission) {
+    float3 authored_emission, float3 thermal_emission, float3 irradiance, float occlusion) {
     float3 reflectance = saturate(base_color);
     float m = metallic;
     float r = roughness;
@@ -122,16 +139,32 @@ float3 visibleMaterialResponse(
     float dielectric_f0 = (eta - 1.0) / (eta + 1.0);
     float3 f0 = lerp(float3(dielectric_f0 * dielectric_f0), reflectance, m);
     float3 fresnel = visibleFresnel(f0, r, n_dot_v);
-    float3 diffuse_weight = (1.0 - fresnel) * (1.0 - m) * reflectance / kMaterialPi;
 
     float3 reflection = reflect(-view, normal);
     float3 energy_compensation = 1.0 + f0 * (1.0 / max(environment.y, 1.0e-5) - 1.0);
     float3 specular_weight =
         max(float3(0.0), lerp(float3(environment.x), float3(environment.y), f0) * energy_compensation);
 
-    return diffuse_weight * diffuseIrradiance(coefficients, normal) +
+    // White-furnace budget: the diffuse lobe only receives what the integrated
+    // specular lobe does not already reflect, so diffuse plus specular cannot
+    // exceed the incident energy at any roughness or view angle.
+    float3 diffuse_budget = saturate(1.0 - saturate(specular_weight));
+    float3 diffuse_weight =
+        (1.0 - fresnel) * (1.0 - m) * reflectance / kMaterialPi * diffuse_budget;
+
+    return (occlusion * diffuse_weight) * irradiance +
            specular_weight * specularRadiance(coefficients, reflection, r) +
            authored_emission + thermal_emission;
+}
+
+// Non-terrain uses the existing diffuse filter without surface occlusion.
+float3 visibleMaterialResponse(
+    float3 base_color, float metallic, float roughness, float eta,
+    float3 normal, float3 view, CH coefficients, float2 environment,
+    float3 authored_emission, float3 thermal_emission) {
+    return visibleMaterialResponseWithDiffuse(
+        base_color, metallic, roughness, eta, normal, view, coefficients, environment,
+        authored_emission, thermal_emission, diffuseIrradiance(coefficients, normal), 1.0);
 }
 
 #endif

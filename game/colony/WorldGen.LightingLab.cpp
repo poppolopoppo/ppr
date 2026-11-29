@@ -20,7 +20,8 @@ namespace pP::colony {
         constexpr u32 kLabEdge = kLightingLabEdge;
         constexpr float kNormalTemperatureK = 300.0f;
         constexpr float kMagmaTemperatureK = 1800.0f;
-        constexpr u32 kBasinWidthCells = 48u;
+        constexpr float kSnowTemperatureK = 260.0f;
+        constexpr float kSteamTemperatureK = 450.0f;
         constexpr u32 kBasinHeightCells = 16u;
         constexpr u32 kBasinSubdivision = 2u;
         constexpr u32 kGasColumns = 8u;
@@ -38,59 +39,87 @@ namespace pP::colony {
 
         // Two-cell shells except the explicitly identified one-cell enclosure.
         constexpr ShellRoom shellRooms[]{
-            {32u, 768u, 208u, 176u, 2u},
-            {272u, 768u, 208u, 176u, 2u},
-            {512u, 768u, 208u, 176u, 2u},
-            {32u, 512u, 208u, 176u, 2u},
-            {272u, 512u, 208u, 176u, 2u},
-            {512u, 512u, 208u, 176u, 2u},
-            {752u, 512u, 208u, 176u, 1u},
-            {32u, 256u, 416u, 192u, 2u},
-            {32u, 32u, 208u, 176u, 2u},
-            {272u, 32u, 208u, 176u, 2u},
-            {512u, 32u, 208u, 176u, 2u},
+            {32u, 768u, 144u, 112u, 2u}, // dark control
+            {232u, 768u, 144u, 112u, 2u}, // aperture
+            {432u, 768u, 144u, 112u, 2u}, // warm emitter
+            {832u, 768u, 144u, 112u, 2u}, // spectral panes
+            {32u, 512u, 144u, 112u, 2u},
+            {232u, 512u, 144u, 112u, 2u},
+            {432u, 512u, 144u, 112u, 2u},
+            {632u, 512u, 144u, 112u, 1u}, // thin seal
+            {832u, 512u, 144u, 112u, 2u}, // pillar ring
+            {32u, 256u, 320u, 160u, 2u}, // chunk seam
+            {800u, 256u, 48u, 48u, 2u}, // Cornell's continuous outer shell
+            {876u, 256u, 88u, 56u, 2u}, // translucent pile
+            {32u, 32u, 96u, 80u, 2u},
+            {152u, 32u, 96u, 80u, 2u},
+            {272u, 32u, 96u, 80u, 2u},
+            {392u, 32u, 96u, 80u, 2u},
+            {512u, 32u, 96u, 80u, 2u},
+            {752u, 32u, 96u, 80u, 2u},
+            {872u, 32u, 96u, 80u, 2u},
         };
 
         // The colored L owns a separate shell identity and carve union.
-        constexpr ShellRoom coloredLShellRoom{752u, 768u, 208u, 176u, 2u};
-        constexpr CellRect coloredLHorizontalCorridor{754u, 770u, 204u, 48u};
-        constexpr CellRect coloredLVerticalCorridor{910u, 770u, 48u, 172u};
-        constexpr CellRect coloredLRedWall{800u, 818u, 110u, 2u};
-        constexpr CellRect coloredLGreenWall{908u, 820u, 2u, 100u};
+        constexpr CellRect coloredLShell{632u, 768u, 144u, 112u};
+        constexpr CellRect coloredLHorizontalCorridor{634u, 770u, 140u, 36u};
+        constexpr CellRect coloredLVerticalCorridor{738u, 770u, 36u, 108u};
+        constexpr CellRect coloredLRedWall{680u, 806u, 58u, 2u};
+        constexpr CellRect coloredLGreenWall{736u, 808u, 2u, 60u};
 
-        // Enclosed Cornell proof room: a two-cell shell, a colored inner-wall
-        // pair, a ceiling emitter band and two blocks. The camera views the x-y
-        // slice, so the enclosure is already a cutaway; the closed boundary is
-        // what makes multi-bounce transport observable.
-        constexpr CellRect cornellShell{800u, 20u, 64u, 64u};
-        constexpr CellRect cornellInterior{802u, 22u, 60u, 60u};
-        constexpr CellRect cornellRedWall{800u, 22u, 2u, 60u};
-        constexpr CellRect cornellGreenWall{862u, 22u, 2u, 60u};
-        constexpr CellRect cornellCeilingEmitter{816u, 82u, 32u, 2u};
-        constexpr CellRect cornellFloorBlock{820u, 22u, 8u, 8u};
-        constexpr CellRect cornellFloatingBlock{838u, 48u, 6u, 6u};
+        // The colored liners and light are inside the continuous neutral seal.
+        constexpr CellRect cornellRedWall{802u, 258u, 2u, 44u};
+        constexpr CellRect cornellGreenWall{844u, 258u, 2u, 44u};
+        constexpr CellRect cornellCeilingEmitter{812u, 300u, 24u, 2u};
+        constexpr CellRect cornellFloorBlock{815u, 258u, 6u, 6u};
+        constexpr CellRect cornellFloatingBlock{830u, 277u, 5u, 5u};
 
         constexpr CellRect matchedDoors[]{
-            {32u, 512u, 208u, 176u},
-            {272u, 512u, 208u, 176u},
-            {512u, 512u, 208u, 176u},
+            {32u, 512u, 144u, 112u},
+            {232u, 512u, 144u, 112u},
+            {432u, 512u, 144u, 112u},
         };
+        constexpr u32 kDoorXOffset = 71u;
+        constexpr u32 kDoorYOffset = 40u;
+        constexpr u32 kDoorHeight = 24u;
 
         constexpr CellRect basinShells[]{
-            {32u, 32u, 208u, 176u},
-            {272u, 32u, 208u, 176u},
-            {512u, 32u, 208u, 176u},
+            {32u, 32u, 96u, 80u},
+            {152u, 32u, 96u, 80u},
+            {272u, 32u, 96u, 80u},
+            {392u, 32u, 96u, 80u},
+            {512u, 32u, 96u, 80u},
         };
-        constexpr u32 kBasinCount = 3u;
 
-        constexpr CellRect chunkSeamBarrierVertical{127u, 280u, 2u, 144u};
-        constexpr CellRect chunkSeamBarrierHorizontal{224u, 383u, 192u, 2u};
+        constexpr CellRect chunkSeamBarrierVertical{127u, 280u, 2u, 120u};
+        constexpr CellRect chunkSeamBarrierHorizontal{224u, 383u, 112u, 2u};
         constexpr CellRect chunkSeamSource{64u, 328u, 8u, 8u};
 
-        constexpr CellRect oneCellExteriorEmitter{740u, 588u, 4u, 16u};
-        constexpr CellRect thermalSlab{512u, 256u, 448u, 2u};
+        constexpr CellRect oneCellExteriorEmitter{620u, 556u, 4u, 16u};
+        constexpr CellRect thermalSlab{432u, 256u, 320u, 2u};
+        constexpr CellRect digCoupon{724u, 40u, 2u, 16u};
         constexpr u32 kHotMetalTemperatureCount = 5u;
         constexpr u32 kPbrSquareCount = 4u;
+
+        // The ceiling lines the full interior width; the panes are free-standing.
+        constexpr CellRect transmissionCeiling{834u, 876u, 140u, 2u};
+        constexpr CellRect warmPane{880u, 848u, 48u, 6u};
+        constexpr CellRect coolPane{880u, 794u, 48u, 6u};
+
+        // One outer opaque ring, one inner transparent ring and three colored
+        // lamps. Mirrored integer centres keep the shafts symmetric.
+        constexpr CellRect pillarLamp{902u, 566u, 5u, 5u};
+        constexpr CellRect pillarTeal{896u, 567u, 3u, 3u};
+        constexpr CellRect pillarViolet{910u, 567u, 3u, 3u};
+        constexpr std::array pillarCentres{
+            std::pair{876u, 568u}, std::pair{884u, 548u}, std::pair{904u, 540u}, std::pair{924u, 548u},
+            std::pair{932u, 568u}, std::pair{924u, 588u}, std::pair{904u, 596u}, std::pair{884u, 588u}};
+        constexpr std::array innerPillarCentres{
+            std::pair{889u, 568u}, std::pair{893u, 557u}, std::pair{904u, 553u}, std::pair{915u, 557u},
+            std::pair{919u, 568u}, std::pair{915u, 579u}, std::pair{904u, 583u}, std::pair{893u, 579u}};
+
+        constexpr CellRect pileLamp{918u, 296u, 5u, 5u};
+        constexpr std::array pileLayerWidths{7u, 5u, 3u};
 
         [[nodiscard]] std::error_code fillRect(
             sim::ChunkGrid &grid, const CellRect &rect, const u16 material, const float temperature) {
@@ -119,18 +148,65 @@ namespace pP::colony {
         }
 
         struct LabPalette {
-            const MaterialDefinition *m_wall{}, *m_red{}, *m_green{}, *m_emitter{}, *m_glass{};
+            const MaterialDefinition *m_seal{}, *m_dig_wall{}, *m_red{}, *m_green{}, *m_emitter{}, *m_glass{};
+            const MaterialDefinition *m_pillar_lamp{}, *m_pillar_lamp_teal{}, *m_pillar_lamp_violet{},
+                *m_pillar_glass{};
+            const MaterialDefinition *m_transmission_lamp{}, *m_pile_lamp{};
+            const MaterialDefinition *m_warm_pane{}, *m_cool_pane{};
             const MaterialDefinition *m_hot_metal{}, *m_pbr_0{}, *m_pbr_1{}, *m_pbr_2{}, *m_pbr_3{};
-            const MaterialDefinition *m_magma{}, *m_sand{}, *m_water{}, *m_oxygen{};
+            const MaterialDefinition *m_magma{}, *m_sand{}, *m_water{}, *m_oxygen{}, *m_clay{}, *m_snow{}, *m_steam{};
+
+            [[nodiscard]] bool complete() const noexcept {
+                return m_seal and
+                       m_seal->m_diggable == false and
+                       m_seal->m_alpha_mode == EMaterialAlphaMode::opaque and
+                       not m_seal->m_particle_optics and
+                       m_seal->m_transport and
+                       m_seal->m_transport->m_model == EMaterialOpticalModel::opaque and
+                       m_dig_wall and
+                       m_red and
+                       m_green and
+                       m_emitter and
+                       m_glass and
+                       m_pillar_lamp and
+                       m_pillar_lamp_teal and
+                       m_pillar_lamp_violet and
+                       m_pillar_glass and
+                       m_transmission_lamp and
+                       m_pile_lamp and
+                       m_warm_pane and
+                       m_cool_pane and
+                       m_hot_metal and
+                       m_pbr_0 and
+                       m_pbr_1 and
+                       m_pbr_2 and
+                       m_pbr_3 and
+                       m_magma and
+                       m_sand and
+                       m_water and
+                       m_oxygen and
+                       m_clay and
+                       m_snow and
+                       m_steam;
+            }
         };
 
-        [[nodiscard]] Expected<LabPalette> resolveLabPalette(const ContentCatalog &catalog) {
-            LabPalette palette{
-                .m_wall = terrainMaterial(catalog, "lab_wall"),
+        [[nodiscard]] LabPalette findLabPalette(const ContentCatalog &catalog) noexcept {
+            return {
+                .m_seal = terrainMaterial(catalog, "lab_seal"),
+                .m_dig_wall = terrainMaterial(catalog, "lab_wall"),
                 .m_red = terrainMaterial(catalog, "lab_red"),
                 .m_green = terrainMaterial(catalog, "lab_green"),
                 .m_emitter = terrainMaterial(catalog, "lab_emitter"),
                 .m_glass = terrainMaterial(catalog, "lab_glass"),
+                .m_pillar_lamp = terrainMaterial(catalog, "lab_spectrum_lamp"),
+                .m_pillar_lamp_teal = terrainMaterial(catalog, "lab_pillar_lamp_teal"),
+                .m_pillar_lamp_violet = terrainMaterial(catalog, "lab_pillar_lamp_violet"),
+                .m_pillar_glass = terrainMaterial(catalog, "lab_pillar_glass"),
+                .m_transmission_lamp = terrainMaterial(catalog, "lab_transmission_lamp"),
+                .m_pile_lamp = terrainMaterial(catalog, "lab_pile_lamp"),
+                .m_warm_pane = terrainMaterial(catalog, "lab_pane_warm"),
+                .m_cool_pane = terrainMaterial(catalog, "lab_pane_cool"),
                 .m_hot_metal = terrainMaterial(catalog, "lab_hot_metal"),
                 .m_pbr_0 = terrainMaterial(catalog, "lab_pbr_0"),
                 .m_pbr_1 = terrainMaterial(catalog, "lab_pbr_1"),
@@ -139,30 +215,20 @@ namespace pP::colony {
                 .m_magma = particleMaterial(catalog, "lab_magma"),
                 .m_sand = particleMaterial(catalog, "sand"),
                 .m_water = particleMaterial(catalog, "water"),
-                .m_oxygen = particleMaterial(catalog, "oxygen")};
-
-            const bool complete = palette.m_wall and
-                                  palette.m_red and
-                                  palette.m_green and
-                                  palette.m_emitter and
-                                  palette.m_glass and
-                                  palette.m_hot_metal and
-                                  palette.m_pbr_0 and
-                                  palette.m_pbr_1 and
-                                  palette.m_pbr_2 and
-                                  palette.m_pbr_3 and
-                                  palette.m_magma and
-                                  palette.m_sand and
-                                  palette.m_water and
-                                  palette.m_oxygen;
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                WorldPreparation, complete ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
-            return palette;
+                .m_oxygen = particleMaterial(catalog, "oxygen"),
+                .m_clay = particleMaterial(catalog, "lab_clay"),
+                .m_snow = particleMaterial(catalog, "snow"),
+                .m_steam = particleMaterial(catalog, "steam")};
         }
+
+        // ------------------------------------------------------------------
+        // deterministic starting matter
+        // ------------------------------------------------------------------
 
         std::error_code addBasinMatter(
             sim::InitialMatter &matter, const sim::ChunkGrid &grid, const sim::GenerationRecipe &recipe,
-            const CellRect &basin, const MaterialDefinition &material, const float temperature, const u64 identity) {
+            const CellRect &basin, const u32 width, const MaterialDefinition &material, const float temperature,
+            const u64 identity) {
             sim::InitialMatterRegion region{
                 .m_identity = identity,
                 .m_material = material.m_numeric_id,
@@ -171,13 +237,13 @@ namespace pP::colony {
                 .m_spans = {},
                 .m_subdivision = kBasinSubdivision};
             const u32 origin_x = basin.m_x + 8u;
-            const u32 origin_y = basin.m_y + 80u;
+            const u32 origin_y = basin.m_y + 2u;
 
             for (u32 row = 0u; row < kBasinHeightCells; ++row) {
                 const u32 y = origin_y + row;
-                region.m_spans.push_back({y, origin_x, origin_x + kBasinWidthCells});
+                region.m_spans.push_back({y, origin_x, origin_x + width});
                 ++matter.m_span_count;
-                for (u32 column = 0u; column < kBasinWidthCells; ++column) {
+                for (u32 column = 0u; column < width; ++column) {
                     const auto area = sim::generationEmptyArea(grid, {origin_x + column, y}, recipe.m_cell_size_m);
                     PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, area ? std::error_code{} : area.error());
                     region.m_volume_m3 += *area * recipe.m_reference_thickness_m;
@@ -191,18 +257,18 @@ namespace pP::colony {
 
         std::error_code addGasMatter(
             sim::InitialMatter &matter, const sim::ChunkGrid &grid, const sim::GenerationRecipe &recipe,
-            const MaterialDefinition &material, const u64 identity) {
+            const u32 origin_x, const MaterialDefinition &material, const float temperature, const u64 identity) {
             sim::InitialMatterRegion region{
                 .m_identity = identity,
                 .m_material = material.m_numeric_id,
-                .m_temperature_k = static_cast<double>(kNormalTemperatureK),
+                .m_temperature_k = static_cast<double>(temperature),
                 .m_bulk_density_kg_m3 = material.m_reference_density_kg_m3,
                 .m_spans = {}};
 
             for (u32 row = 0u; row < kGasRows; ++row) {
                 const u32 y = 80u + 2u * row;
                 for (u32 column = 0u; column < kGasColumns; ++column) {
-                    const u32 x = 776u + 2u * column;
+                    const u32 x = origin_x + 2u * column;
                     region.m_spans.push_back({y, x, x + 1u});
                     ++matter.m_span_count;
                     const auto area = sim::generationEmptyArea(grid, {x, y}, recipe.m_cell_size_m);
@@ -265,30 +331,7 @@ namespace pP::colony {
     }
 
     bool isLightingLabWorld(const ContentCatalog &catalog, const std::string_view profile) noexcept {
-        if (not isLightingLabProfile(profile)) {
-            return false;
-        }
-
-        constexpr std::array<std::string_view, 11u> terrain_keys{
-            "lab_wall", "lab_red", "lab_green", "lab_emitter", "lab_glass", "lab_hot_metal", "lab_pbr_0", "lab_pbr_1",
-            "lab_pbr_2", "lab_pbr_3", "lab_magma"};
-        for (const auto key: terrain_keys) {
-            const auto *const material = catalog.findMaterial(key);
-            const auto expected = key == "lab_magma" ? EMaterialRepresentation::particle
-                                                     : EMaterialRepresentation::terrain;
-            if (material == nullptr or material->m_representation != expected) {
-                return false;
-            }
-        }
-
-        for (const auto key: {"sand", "water", "oxygen"}) {
-            const auto *const material = catalog.findMaterial(key);
-            if (material == nullptr or material->m_representation != EMaterialRepresentation::particle) {
-                return false;
-            }
-        }
-
-        return true;
+        return isLightingLabProfile(profile) and findLabPalette(catalog).complete();
     }
 
     std::error_code validateRenderedWorldEdge(const u32 world_edge) noexcept {
@@ -307,9 +350,12 @@ namespace pP::colony {
             WorldPreparation,
             world.m_grid.edge() == kLabEdge ? std::error_code{} : std::make_error_code(std::errc::not_supported));
 
-        auto palette = resolveLabPalette(catalog);
-        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, palette ? std::error_code{} : palette.error());
-        const auto &materials = *palette;
+        const auto materials = findLabPalette(catalog);
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldPreparation,
+            materials.complete() ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+        const u16 seal = materials.m_seal->m_numeric_id;
+
         const auto &recipe = world.m_plan.recipe();
         const double cell = recipe.m_cell_size_m;
 
@@ -318,22 +364,14 @@ namespace pP::colony {
         // ------------------------------------------------------------------
         // shells
         // ------------------------------------------------------------------
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation, fillRect(grid, floorRect, materials.m_wall->m_numeric_id, kNormalTemperatureK));
+        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, floorRect, seal, kNormalTemperatureK));
         for (const auto &room: shellRooms) {
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldPreparation, fillRect(
-                                      grid, {room.m_x, room.m_y, room.m_width, room.m_height},
-                                      materials.m_wall->m_numeric_id, kNormalTemperatureK));
+                WorldPreparation,
+                fillRect(grid, {room.m_x, room.m_y, room.m_width, room.m_height}, seal, kNormalTemperatureK));
         }
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation,
-            fillRect(
-                grid,
-                {coloredLShellRoom.m_x, coloredLShellRoom.m_y, coloredLShellRoom.m_width, coloredLShellRoom.m_height},
-                materials.m_wall->m_numeric_id, kNormalTemperatureK));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation, fillRect(grid, cornellShell, materials.m_wall->m_numeric_id, kNormalTemperatureK));
+
+        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, coloredLShell, seal, kNormalTemperatureK));
 
         // ------------------------------------------------------------------
         // carve
@@ -345,9 +383,9 @@ namespace pP::colony {
                     grid, {room.m_x + room.m_thickness, room.m_y + room.m_thickness,
                               room.m_width - 2u * room.m_thickness, room.m_height - 2u * room.m_thickness}));
         }
+
         PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, clearRect(grid, coloredLHorizontalCorridor));
         PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, clearRect(grid, coloredLVerticalCorridor));
-        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, clearRect(grid, cornellInterior));
 
         // ------------------------------------------------------------------
         // divider
@@ -355,15 +393,14 @@ namespace pP::colony {
         for (const auto &origin: matchedDoors) {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldPreparation, fillRect(
-                                      grid, {origin.m_x + 103u, origin.m_y + 2u, 2u, 172u},
-                                      materials.m_wall->m_numeric_id, kNormalTemperatureK));
+                                      grid, {origin.m_x + kDoorXOffset, origin.m_y + 2u, 2u, origin.m_height - 4u},
+                                      seal, kNormalTemperatureK));
         }
+
+        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, chunkSeamBarrierVertical, seal, kNormalTemperatureK));
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation,
-            fillRect(grid, chunkSeamBarrierVertical, materials.m_wall->m_numeric_id, kNormalTemperatureK));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation,
-            fillRect(grid, chunkSeamBarrierHorizontal, materials.m_wall->m_numeric_id, kNormalTemperatureK));
+            WorldPreparation, fillRect(grid, chunkSeamBarrierHorizontal, seal, kNormalTemperatureK));
+
         PPR_RETURN_ERROR_ON_FAIL(
             WorldPreparation, fillRect(grid, coloredLRedWall, materials.m_red->m_numeric_id, kNormalTemperatureK));
         PPR_RETURN_ERROR_ON_FAIL(
@@ -376,13 +413,16 @@ namespace pP::colony {
         // ------------------------------------------------------------------
         // aperture
         // ------------------------------------------------------------------
-        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, clearRect(grid, {368u, 942u, 16u, 2u}));
+        const auto doorway = [](const CellRect &room) {
+            return CellRect{room.m_x + kDoorXOffset, room.m_y + kDoorYOffset, 2u, kDoorHeight};
+        };
+
+        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, clearRect(grid, {296u, 878u, 16u, 2u}));
+        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, clearRect(grid, doorway(matchedDoors[0u])));
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation, clearRect(grid, {matchedDoors[0u].m_x + 103u, matchedDoors[0u].m_y + 64u, 2u, 32u}));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation, fillRect(
-                                  grid, {matchedDoors[2u].m_x + 103u, matchedDoors[2u].m_y + 64u, 2u, 32u},
-                                  materials.m_glass->m_numeric_id, kNormalTemperatureK));
+            WorldPreparation,
+            fillRect(grid, doorway(matchedDoors[2u]), materials.m_glass->m_numeric_id, kNormalTemperatureK));
+
         for (const auto &basin: basinShells) {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldPreparation,
@@ -394,42 +434,84 @@ namespace pP::colony {
         // ------------------------------------------------------------------
         PPR_RETURN_ERROR_ON_FAIL(
             WorldPreparation,
-            fillRect(grid, {536u, 844u, 8u, 8u}, materials.m_emitter->m_numeric_id, kNormalTemperatureK));
+            fillRect(grid, {456u, 816u, 8u, 8u}, materials.m_emitter->m_numeric_id, kNormalTemperatureK));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldPreparation,
-            fillRect(grid, {772u, 788u, 8u, 8u}, materials.m_emitter->m_numeric_id, kNormalTemperatureK));
+            fillRect(grid, {652u, 788u, 8u, 8u}, materials.m_emitter->m_numeric_id, kNormalTemperatureK));
+
         for (const auto &origin: matchedDoors) {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldPreparation, fillRect(
-                                      grid, {origin.m_x + 24u, origin.m_y + 76u, 8u, 8u},
+                                      grid, {origin.m_x + 20u, origin.m_y + 48u, 8u, 8u},
                                       materials.m_emitter->m_numeric_id, kNormalTemperatureK));
         }
+
         PPR_RETURN_ERROR_ON_FAIL(
             WorldPreparation,
             fillRect(grid, oneCellExteriorEmitter, materials.m_emitter->m_numeric_id, kNormalTemperatureK));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldPreparation, fillRect(grid, chunkSeamSource, materials.m_emitter->m_numeric_id, kNormalTemperatureK));
+        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, thermalSlab, seal, kNormalTemperatureK));
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation, fillRect(grid, thermalSlab, materials.m_wall->m_numeric_id, kNormalTemperatureK));
+            WorldPreparation, fillRect(grid, digCoupon, materials.m_dig_wall->m_numeric_id, kNormalTemperatureK));
 
-        // Cornell proof room: a ceiling emitter band over half the width and
-        // two white blocks, one standing on the floor and one floating, which
-        // cast the soft floor shadow and split the colored walls' reflection.
+        // The ceiling emitter and both blocks are entirely inside the neutral casing.
         PPR_RETURN_ERROR_ON_FAIL(
             WorldPreparation,
             fillRect(grid, cornellCeilingEmitter, materials.m_emitter->m_numeric_id, kNormalTemperatureK));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation, fillRect(grid, cornellFloorBlock, materials.m_wall->m_numeric_id, kNormalTemperatureK));
+        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, cornellFloorBlock, seal, kNormalTemperatureK));
+        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, cornellFloatingBlock, seal, kNormalTemperatureK));
+
+        const u16 warm = materials.m_warm_pane->m_numeric_id;
+        const u16 cool = materials.m_cool_pane->m_numeric_id;
         PPR_RETURN_ERROR_ON_FAIL(
             WorldPreparation,
-            fillRect(grid, cornellFloatingBlock, materials.m_wall->m_numeric_id, kNormalTemperatureK));
+            fillRect(grid, transmissionCeiling, materials.m_transmission_lamp->m_numeric_id, kNormalTemperatureK));
+        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, warmPane, warm, kNormalTemperatureK));
+        PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, coolPane, cool, kNormalTemperatureK));
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldPreparation, fillRect(grid, pillarLamp, materials.m_pillar_lamp->m_numeric_id, kNormalTemperatureK));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldPreparation,
+            fillRect(grid, pillarTeal, materials.m_pillar_lamp_teal->m_numeric_id, kNormalTemperatureK));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldPreparation,
+            fillRect(grid, pillarViolet, materials.m_pillar_lamp_violet->m_numeric_id, kNormalTemperatureK));
+
+        for (const auto &[x, y]: pillarCentres) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldPreparation, fillRect(grid, {x - 4u, y - 4u, 9u, 9u}, seal, kNormalTemperatureK));
+        }
+
+        for (const auto &[x, y]: innerPillarCentres) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldPreparation,
+                fillRect(grid, {x - 2u, y - 2u, 5u, 5u}, materials.m_pillar_glass->m_numeric_id, kNormalTemperatureK));
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldPreparation, fillRect(grid, pileLamp, materials.m_pile_lamp->m_numeric_id, kNormalTemperatureK));
+
+        // Alternate the pane media across each tier so neighboring blocks contrast under white light.
+        constexpr u32 block_edge = 6u;
+        for (u32 layer = 0u; layer < pileLayerWidths.size(); ++layer) {
+            const u32 left = 899u + block_edge * layer;
+            const u32 y = 264u + block_edge * layer;
+            for (u32 block = 0u; block < pileLayerWidths[layer]; ++block) {
+                const u32 x = left + block_edge * block;
+                const u16 material = (layer + block) % 2u == 0u ? warm : cool;
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldPreparation, fillRect(grid, {x, y, block_edge, block_edge}, material, kNormalTemperatureK));
+            }
+        }
 
         constexpr std::array<float, kHotMetalTemperatureCount> hot_temperatures{
             300.0f, 1500.0f, 3000.0f, 6500.0f, 10000.0f};
         for (u32 index = 0u; index < hot_temperatures.size(); ++index) {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldPreparation, fillRect(
-                                      grid, {528u + 80u * index, 288u, 16u, 16u}, materials.m_hot_metal->m_numeric_id,
+                                      grid, {448u + 56u * index, 276u, 12u, 12u}, materials.m_hot_metal->m_numeric_id,
                                       hot_temperatures[index]));
         }
 
@@ -438,7 +520,7 @@ namespace pP::colony {
         for (u32 index = 0u; index < pbr_materials.size(); ++index) {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldPreparation, fillRect(
-                                      grid, {528u + 104u * index, 368u, 24u, 24u}, pbr_materials[index]->m_numeric_id,
+                                      grid, {448u + 72u * index, 336u, 20u, 20u}, pbr_materials[index]->m_numeric_id,
                                       kNormalTemperatureK));
         }
 
@@ -446,19 +528,31 @@ namespace pP::colony {
         // particles
         // ------------------------------------------------------------------
         sim::InitialMatter matter;
-        const std::array<const MaterialDefinition *, kBasinCount> basin_materials{
-            materials.m_sand, materials.m_water, materials.m_magma};
-        const std::array<float, kBasinCount> basin_temperatures{
-            kNormalTemperatureK, kNormalTemperatureK, kMagmaTemperatureK};
-        u64 identity = 0x6c696768746c6162ull;
-        for (u32 index = 0u; index < kBasinCount; ++index) {
+        constexpr u64 identity = 0x6c696768746c6162ull;
+        const std::array basin_materials{materials.m_sand, materials.m_water, materials.m_magma};
+        const std::array basin_temperatures{kNormalTemperatureK, kNormalTemperatureK, kMagmaTemperatureK};
+        for (u32 index = 0u; index < basin_materials.size(); ++index) {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldPreparation, addBasinMatter(
-                                      matter, grid, recipe, basinShells[index], *basin_materials[index],
+                                      matter, grid, recipe, basinShells[index], 48u, *basin_materials[index],
                                       basin_temperatures[index], identity + index));
         }
+
+        // Keep the original sand, water, magma and oxygen stable ID ranges.
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation, addGasMatter(matter, grid, recipe, *materials.m_oxygen, identity + 0x10u));
+            WorldPreparation,
+            addGasMatter(matter, grid, recipe, 776u, *materials.m_oxygen, kNormalTemperatureK, identity + 0x10u));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldPreparation,
+            addBasinMatter(
+                matter, grid, recipe, basinShells[3u], 24u, *materials.m_clay, kNormalTemperatureK, identity + 0x11u));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldPreparation,
+            addBasinMatter(
+                matter, grid, recipe, basinShells[4u], 24u, *materials.m_snow, kSnowTemperatureK, identity + 0x12u));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldPreparation,
+            addGasMatter(matter, grid, recipe, 896u, *materials.m_steam, kSteamTemperatureK, identity + 0x13u));
 
         // ------------------------------------------------------------------
         // start and report

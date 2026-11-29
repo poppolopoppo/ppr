@@ -1,0 +1,44 @@
+16-phase mean (cells): -0.052245 -0.031250
+sampling      gain  pole   reader    meanRMSE  p95|err|  sparkle   knot95   totalRMS
+native        0.0 0.0000 nearest    0.21228   0.42539   0.00000   0.08459   0.21228
+native        0.0 0.0000 linear     0.11779   0.23444   0.00000   0.41806   0.11779
+native        0.0 0.0000 cubic      0.06303   0.12359   0.00000   0.10205   0.06303
+native        0.5 0.7500 linear     0.12932   0.25478   0.00901   0.39916   0.12963
+native        1.0 0.0000 linear     0.14098   0.27655   0.07999   0.38204   0.16210
+native        1.0 0.5000 linear     0.14098   0.27655   0.03498   0.38204   0.14526
+native        1.0 0.7500 linear     0.14098   0.27655   0.01797   0.38204   0.14212
+native        1.0 0.9375 linear     0.14098   0.27655   0.00448   0.38204   0.14106
+native        2.0 0.7500 linear     0.16459   0.32055   0.03595   0.34385   0.16847
+oracle        1.0 0.7500 linear     0.12576   0.24831   0.01904   0.40456   0.12720
+literal       1.0 0.7500 linear     0.24341   0.45326   0.01884   0.39314   0.24413
+frequency (cycles/native cell), axis fundamental gain (exact tent x box x phase average)
+gain  f=.0625   .125     .1875    .25     .3125*   f50   period50
+ 0.0   0.9314   0.7489   0.5113   0.2866   0.1230   0.1905   5.2493
+ 0.5   0.9224   0.7211   0.4713   0.2503   0.1014   0.1803   5.5463
+ 1.0   0.9134   0.6933   0.4313   0.2139   0.0799   0.1708   5.8548
+ 2.0   0.8955   0.6377   0.3513   0.1413   0.0368   0.1542   6.4851
+spatial decomposition: sampling (reconstructed box minus reconstructed point),
+interpolation (from exact probe points vs truth), packing (RGB9E5 DC vs float), combined
+linear 0.027920 0.093471 0.000820 0.117838
+cubic 0.032122 0.037896 0.001001 0.063118
+1-cell open strip: fraction forced nearest; p95 error; max adjacent step (same with gated cubic)
+1.0 0.29258 0.70887
+alias example, f=5/16 native: amplitude at folded 3/16; at true 5/16
+0 0.34167 0.12300
+1 0.22192 0.07989
+2 0.10217 0.03678
+quadrant phase subsets: q, phases, centered dx/dy mean
+0 [0, 4, 8, 12] +0.0104 -0.3750
+1 [1, 5, 9, 13] -0.1215 +0.1250
+2 [2, 6, 10, 14] -0.0035 -0.1250
+3 [3, 7, 11, 15] +0.1146 +0.3750
+step: pole  Neff  lagUpdates single90 fourRamp90 worst90 packOn90 packOff90 packOnEnd
+ 0.0000    1.0       0.00 1 4 4 1 1 1.00047
+ 0.5000    3.0       1.00 4 6 7 4 4 0.99736
+ 0.7500    7.0       3.00 9 10 12 8 9 0.99424
+ 0.9375   31.0      15.00 36 38 39 36 36 0.97554
+pole  independent noise SD / input SD   gain @ 1/16    @ 1/4   @ 1/2 cycles/update
+0.0000          0.99993          1.00000          1.00000          1.00000
+0.5000          0.57693          0.87555          0.44721          0.33333
+0.7500          0.37801          0.59477          0.20000          0.14286
+0.9375          0.18018          0.16322          0.04560          0.03226

@@ -26,6 +26,7 @@ export namespace pP::tests {
         u32 m_loops{mem::is_asan_enabled_v ? 3u : 1u};
         u32 m_watchdog_timeout_s{30u};
         u32 m_watchdog_repeat_s{30u};
+        u32 m_watchdog_abort_reports{0u};
 
         [[nodiscard]] static constexpr auto describe() {
             using namespace config;
@@ -77,6 +78,13 @@ export namespace pP::tests {
                     &TestSettings::m_watchdog_repeat_s,
                     Metadata{
                         "test.watchdog_repeat", "Repeat the stall report every N seconds (0 disables)", "Execution",
+                        EMutability::startup, ESource::all, false},
+                    Range<u32>{0u, (std::numeric_limits<u32>::max)()}),
+                field(
+                    &TestSettings::m_watchdog_abort_reports,
+                    Metadata{
+                        "test.watchdog_abort",
+                        "Abort after N consecutive stall reports with no completion (0 keeps report-only)", "Execution",
                         EMutability::startup, ESource::all, false},
                     Range<u32>{0u, (std::numeric_limits<u32>::max)()}),
             };

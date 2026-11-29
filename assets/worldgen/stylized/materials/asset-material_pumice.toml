@@ -4,6 +4,8 @@ representation = "terrain"
 diggable = true
 
 [appearance]
+surface_texture = "arh_pumice"
+height_scale_m = 0.05
 display_name = "Pumice"
 color_rgba = "BFB399FF"
 albedo_texture = "texture_color_textures_pumice_png"

@@ -73,8 +73,8 @@ namespace pP::ui {
             // Device report:
             "Picture device", "Change in flight", "Last problem", "Window", "Observed window", "Observed exclusive",
             // Lighting & Post:
-            "Sky hour", "Auto exposure", "Exposure EV", "Adaptation tau (s)", "EV clamp", "Bloom", "Bloom intensity",
-            "Bloom threshold", "Sharpen", "Sharpen strength"};
+            "Sky hour", "Diagnostic view", "Auto exposure", "Exposure EV", "Adaptation tau (s)", "EV clamp", "Bloom",
+            "Bloom intensity", "Bloom threshold", "Sharpen", "Sharpen strength"};
 
         void reconcileEvLimitsImpl(float &ev_min, float &ev_max, const bool edited_min) noexcept {
             ev_min = std::clamp(ev_min, -8.0f, 8.0f);
@@ -732,21 +732,6 @@ namespace pP::ui {
                     "Inspects the published lighting data; it never selects another lighting algorithm.");
             }
 
-            if (lp.m_diagnostic == ELightingDiagnostic::cascade) {
-                beginValueRow("Cascade atlas level");
-                int level = static_cast<int>(std::clamp(
-                    lp.m_cascade, WorldLightingPass::kInspectionCascadeMin, WorldLightingPass::kInspectionCascadeMax));
-                ImGui::SetNextItemWidth(-1.0f);
-                if (ImGui::SliderInt(
-                        "##lighting_cascade", &level, static_cast<int>(WorldLightingPass::kInspectionCascadeMin),
-                        static_cast<int>(WorldLightingPass::kInspectionCascadeMax))) {
-                    lp.m_cascade = static_cast<u32>(level);
-                }
-                ImGui::SetItemTooltip(
-                    "%s\n%s", "game.world_light.cascade",
-                    "Inspection-only L1..L5 atlas selection; the active cascade count is unchanged.");
-            }
-
             {
                 beginValueRow("Auto exposure");
                 ImGui::Checkbox("##post_auto_exposure", &lp.m_auto_exposure);
@@ -833,28 +818,37 @@ namespace pP::ui {
                     break;
                 case ELightingDiagnostic::probes:
                     noteText(
-                        "Fine CH angular mean with the two-cell fine-probe lattice. Radiance uses the inspection "
+                        "Published HRC angular mean with the two-cell fine-probe lattice. Radiance uses the inspection "
                         "mapping max(RGB,0)/(1+max(RGB,0)), not scene exposure.");
                     break;
                 case ELightingDiagnostic::source:
-                    noteText(
-                        "Cached outgoing RGB per native cell. Radiance uses the inspection mapping "
-                        "max(RGB,0)/(1+max(RGB,0)), not scene exposure.");
+                    noteText("Published intrinsic emission per native cell, using the inspection curve.");
+                    break;
+                case ELightingDiagnostic::scatter:
+                    noteText("Published scattered light per native cell, using the inspection curve.");
+                    break;
+                case ELightingDiagnostic::transport:
+                    noteText("Transport class from the published optical depth of each cell.");
+                    ImGui::TextUnformatted("Black: vacuum");
+                    ImGui::TextColored(ImVec4{1.0f, 0.45f, 0.0f, 1.0f}, "Amber: below sink depth");
+                    ImGui::TextColored(ImVec4{0.6f, 0.1f, 1.0f, 1.0f}, "Violet: sink depth or opaque fallback");
+                    break;
+                case ELightingDiagnostic::sigma:
+                    noteText("Published RGB optical depth per native cell, using the inspection curve.");
+                    break;
+                case ELightingDiagnostic::ownership:
+                    noteText("Published ownership: empty black, terrain white, particle cyan.");
                     break;
                 case ELightingDiagnostic::occupancy:
                     noteText("Empty cells black; opaque cells white; receive-only cells cyan.");
                     break;
-                case ELightingDiagnostic::jump:
-                    noteText(
-                        "Jump value is the side in cells (1/2/4/8/16/32) of the largest empty origin-aligned square "
-                        "containing the cell, not a distance to a wall. Class 0 is occupied and drawn white; empty "
-                        "classes are 1 red, 2 orange, 4 yellow, 8 green, 16 blue, 32 magenta. Outlines mark where "
-                        "the selected square changes, so cells of one square read as one block.");
+                case ELightingDiagnostic::ch_ac:
+                    noteText("Four-order CH AC magnitude (cool to hot); a white tick points along the first harmonic.");
                     break;
-                case ELightingDiagnostic::cascade:
+                case ELightingDiagnostic::radiance:
                     noteText(
-                        "Cascade atlas (left: radiance through the inspection curve; right: transmittance). "
-                        "Atlas x/y are each probe's per-direction sectors; the selected level is inspection-only.");
+                        "One RGB ring set per fine probe. Larger rings mean more light in that channel; "
+                        "overlapping channels mix. Half brightness marks probes whose four cells are sinks.");
                     break;
             }
             if (ImGui::Button("Reset lighting & post")) {
