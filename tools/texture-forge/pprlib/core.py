@@ -118,6 +118,19 @@ def smoothstep(e0, e1, x):
     return t * t * (3.0 - 2.0 * t)
 
 
+def sky_illumination(xx: np.ndarray, yy: np.ndarray, *,
+                     wave: Tuple[int, int] = (1, 1),
+                     phase: float = 0.9) -> np.ndarray:
+    """Large-scale illumination band that repeats after one tile.
+
+    `xx`/`yy` are tile coordinates in [0, 1). Both wavevector components are
+    whole cycles per tile, so the band wraps without a diagonal seam; a
+    fractional component leaves a hard join wherever the tile repeats.
+    """
+    return 0.5 + 0.5 * np.sin(
+        2.0 * np.pi * (wave[0] * xx + wave[1] * yy) + phase)
+
+
 def sobel_wrap(H: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """3x3 Sobel with toroidal borders (cv2 rejects BORDER_WRAP here)."""
     Hm = np.roll(H, 1, axis=1)
@@ -733,8 +746,12 @@ def _render_cavern(size, rng, spec):
         d = np.abs(a - b)
         return np.minimum(d, size - d)
 
-    # base gradient: deep navy at the top, warmer mineral haze at the bottom
-    grad = np.clip(0.40 + 0.95 * yn, 0, 1)
+    # base gradient: deep navy at the dark band, warmer mineral haze in the
+    # lit band. The light coordinate is a whole cycle of a cosine so the
+    # gradient repeats after one tile: a monotonic ramp leaves a hard join
+    # wherever the surface wraps.
+    lit = 0.5 - 0.5 * np.cos(2.0 * np.pi * yn)
+    grad = np.clip(0.40 + 0.95 * lit, 0, 1)
     col = pal[0] * (1 - grad[..., None]) + pal[3] * grad[..., None]
     H = (2.0 + 3.0 * fbm(size, rng, 2, 2)).astype(np.float32)
 
@@ -779,9 +796,10 @@ def _render_cavern(size, rng, spec):
     fog = np.clip(0.34 + 0.62 * fbm(size, rng, 2, 3), 0, 1)
     col = col * (0.86 + 0.18 * fog[..., None])
 
-    # vertical light rule: dark void at the top of the cave, lit floor below
-    col = col * (0.42 + 0.58 * smoothstep(0.10, 0.95, yn))[..., None]
-    col += pal[4][None, None, :] * (0.20 * smoothstep(0.55, 1.0, yn))[..., None]
+    # vertical light rule over the same periodic light coordinate: the dark
+    # band reads as cave void, the lit band as the floor below
+    col = col * (0.42 + 0.58 * smoothstep(0.10, 0.95, lit))[..., None]
+    col += pal[4][None, None, :] * (0.20 * smoothstep(0.55, 1.0, lit))[..., None]
 
     # gentle large-scale mottling only; no hard strata
     mottle = fbm(size, rng, 3, 3) - 0.5

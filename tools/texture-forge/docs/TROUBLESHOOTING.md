@@ -39,8 +39,9 @@ Causes seen in this repo:
    also show a step because the cut edge no longer wraps).
 
 4. **Half-image illumination.** The procedural albedo lighting uses a periodic
-   `sin(2π(x + 0.65y) + φ)` on purpose. Do not replace it with a linear
-   vignette.
+   `sin(2π(x + y) + φ)` on purpose: both wavevector components must be whole
+   cycles per tile. Do not replace it with a linear vignette or a fractional
+   direction like `0.65y`.
 
 Diagnostic that isolates the axis:
 

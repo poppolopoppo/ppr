@@ -14,6 +14,22 @@ if TYPE_CHECKING:
     from . import PlaneContext
 
 
+def _wrap_resize(img_u8: np.ndarray, size: int) -> np.ndarray:
+    """Lanczos resample whose kernel sees the pixels across the wrap cut.
+
+    Tiling the source 3×3 and cropping the centre tile gives the kernel the
+    wrapped neighbours it would sample at the border of one tile; resizing a
+    single tile instead clamps the kernel and leaves an edge join behind.
+    """
+    if img_u8.shape[0] == size and img_u8.shape[1] == size:
+        return img_u8
+
+    tiled = np.tile(img_u8, (3, 3, *([1] * (img_u8.ndim - 2))))
+    resized = Image.fromarray(tiled).resize(
+        (3 * size, 3 * size), Image.Resampling.LANCZOS)
+    return np.asarray(resized)[size:2 * size, size:2 * size].copy()
+
+
 def wrap_shrink(img_u8: np.ndarray, size: int) -> np.ndarray:
     """Downscale uint8 images with wrap safety: INTER_AREA at exact integer
     factors is a box mean, which preserves toroidal continuity (LANCZOS
@@ -22,8 +38,7 @@ def wrap_shrink(img_u8: np.ndarray, size: int) -> np.ndarray:
     if img_u8.shape[0] % size == 0 and img_u8.shape[0] != size:
         return cv2.resize(img_u8, (size, size),
                           interpolation=cv2.INTER_AREA)
-    return np.asarray(Image.fromarray(img_u8).resize(
-        (size, size), Image.LANCZOS))
+    return _wrap_resize(img_u8, size)
 
 
 def flatten_albedo(img: np.ndarray, strength: float = 0.40,
@@ -60,8 +75,9 @@ def scalar_u8(g: np.ndarray, size: int) -> np.ndarray:
 def flatten_tile(albedo: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
     from forge.diffusion.channels import _seam_blend
 
-    image = Image.fromarray((np.clip(albedo, 0, 1) * 255).astype(np.uint8))
-    detail = np.asarray(image.resize((size, size), Image.Resampling.LANCZOS), np.float32) / 255
+    detail = _wrap_resize(
+        (np.clip(albedo, 0, 1) * 255).astype(np.uint8), size
+    ).astype(np.float32) / 255
     detail = _seam_blend(detail, band=3)
     return detail, flatten_albedo(detail)
 

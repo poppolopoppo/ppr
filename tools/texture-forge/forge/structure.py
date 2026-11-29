@@ -75,12 +75,63 @@ def technique_of(name: str) -> str:
     return "pebble"
 
 
+def _integer_cycles(cycles: float) -> int:
+    """Nearest whole number of wave periods across one tile, at least one."""
+    return max(1, int(round(cycles)))
+
+
+def _tonal_wave(coord: np.ndarray, size: int, cycles: int, phase: float,
+                *, cosine: bool = False) -> np.ndarray:
+    """Sine (or cosine) of `cycles` whole periods across the tile.
+
+    `cycles` must be an integer: only then does the wave — and every field it
+    drives — repeat after `size`, so the displacement stays inside the torus
+    instead of leaving a hard join at the wrap cut.
+    """
+    wave = np.cos if cosine else np.sin
+    return wave(2.0 * np.pi * cycles * coord / size + phase)
+
+
+def _warp_axis(coord: np.ndarray, size: int, amplitude: float, cycles: int,
+               phase: float, *, cosine: bool = False) -> np.ndarray:
+    """Displace one sampling axis by a whole-cycle wave, wrapped to the tile."""
+    offset = amplitude * _tonal_wave(coord, size, cycles, phase,
+                                     cosine=cosine)
+    return (coord + offset) % size
+
+
+def _integer_wavevector(angle: float, cycles: int) -> tuple[int, int]:
+    """Nearest integer wavevector for a plane wave travelling at `angle`.
+
+    Both components are whole cycles per tile, so the plane wave repeats
+    after one tile; rounding each component keeps the direction and the
+    spatial frequency within half a cycle of the continuous draw.
+    """
+    return (int(round(cycles * np.cos(angle))),
+            int(round(cycles * np.sin(angle))))
+
+
+def _striation(xx: np.ndarray, yy: np.ndarray, size: int,
+               kx: int, ky: int, phase: float) -> np.ndarray:
+    """Plane wave with an integer wavevector; periodic on the tile."""
+    return 0.5 + 0.5 * np.sin(
+        2.0 * np.pi * (kx * xx + ky * yy) / size + phase)
+
+
 def _toroidal_site_distance(p: np.ndarray, sites: np.ndarray,
-                            size: int) -> np.ndarray:
-    """Distance from grid points p (HxWxy float) to sites (HxWx2), wrap-aware."""
-    d = np.abs(p - sites)
-    d = np.minimum(d, size - d)
-    return np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2)
+                            size: int, stretch: float = 1.0) -> np.ndarray:
+    """Distance from grid points p (HxWxy float) to sites (HxWx2), wrap-aware.
+
+    The shortest toroidal displacement is taken first and the anisotropic
+    scale is applied afterwards: stretching the absolute coordinates (or the
+    sites) would wrap at the stretched period and describe a different,
+    non-repeating metric.
+    """
+    d = p - sites
+    d = d - size * np.round(d / size)
+    scaled = d.copy()
+    scaled[..., 1] *= stretch
+    return np.sqrt(scaled[..., 0] ** 2 + scaled[..., 1] ** 2)
 
 
 def _voronoi_fields(size: int, rng: np.random.Generator, cells: int,
@@ -102,11 +153,7 @@ def _voronoi_fields(size: int, rng: np.random.Generator, cells: int,
                                   for j in (-1, 0, 1)]):
         sn = site_of_cell[(ci + di) % cells, (cj + dj) % cells]
         vn = cell_val[(ci + di) % cells, (cj + dj) % cells]
-        p = coords.copy()
-        p[..., 1] *= stretch                   # elongated cells for flakes
-        sn2 = sn.copy()
-        sn2[..., 1] *= stretch
-        d_all[..., k] = _toroidal_site_distance(p, sn2, size)
+        d_all[..., k] = _toroidal_site_distance(coords, sn, size, stretch)
         val9[..., k] = vn
     order = np.argsort(d_all, axis=-1)
     d1 = np.take_along_axis(d_all, order[..., :1], -1)[..., 0]
@@ -128,17 +175,18 @@ def vary_structure(src: np.ndarray, name: str) -> np.ndarray:
     from forge.diffusion.channels import _lum, _wrap_gauss_np
     tech = technique_of(name)
     rng = np.random.default_rng(h32(name) ^ 0x7EC4)
-    # toroidal domain warp: every material gets its own mild phase/frequency
-    # so family-mates that hit the same anchor variant still diverge
+    # toroidal domain warp: every material gets its own mild phase and a
+    # whole number of wave cycles per tile so family-mates that hit the same
+    # anchor variant still diverge without leaving a join at the wrap cut
     import cv2 as _cv
     S = src.shape[0]
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
     A1, A2 = float(rng.uniform(5, 14)), float(rng.uniform(5, 14))
-    f1 = float(rng.uniform(1.2, 2.8))
-    f2 = float(rng.uniform(1.2, 2.8))
+    f1 = _integer_cycles(float(rng.uniform(1.2, 2.8)))
+    f2 = _integer_cycles(float(rng.uniform(1.2, 2.8)))
     p1, p2 = float(rng.uniform(0, 6.3)), float(rng.uniform(0, 6.3))
-    mx = ((xx + A1 * np.sin(2 * np.pi * f1 * yy / S + p1)) % S)
-    my = ((yy + A2 * np.sin(2 * np.pi * f2 * xx / S + p2)) % S)
+    mx = _warp_axis(xx, S, A1, f1, p1)
+    my = _warp_axis(yy, S, A2, f2, p2)
     src = _cv.remap((np.clip(src, 0, 1) * 255).astype(np.uint8), mx, my,
                     _cv.INTER_LINEAR, borderMode=_cv.BORDER_WRAP
                     ).astype(np.float32) / 255.0
@@ -191,17 +239,17 @@ def vary_structure(src: np.ndarray, name: str) -> np.ndarray:
                    int(rng.integers(3, 5)))
         b = (base - base.min()) / max(base.max() - base.min(), 1e-6)
         A = float(rng.uniform(10.0, 26.0))
-        fr = float(rng.uniform(1.2, 2.8))
+        fr = _integer_cycles(float(rng.uniform(1.2, 2.8)))
         ph = float(rng.uniform(0, 2 * np.pi))
-        wx = (xx + A * np.sin(2 * np.pi * fr * yy / size + ph)) % size
-        wy = (yy + A * np.cos(2 * np.pi * fr * xx / size - ph)) % size
+        wx = _warp_axis(xx, size, A, fr, ph)
+        wy = _warp_axis(yy, size, A, fr, -ph, cosine=True)
         b = _cv.remap(b.astype(np.float32), wx, wy, _cv.INTER_LINEAR,
                       borderMode=_cv.BORDER_WRAP)
         th = float(rng.uniform(0, np.pi))
-        rr = xx * np.cos(th) + yy * np.sin(th)
-        stri = 0.5 + 0.5 * np.sin(
-            2 * np.pi * float(rng.uniform(9, 20)) * rr / size
-            + float(rng.uniform(0, 2 * np.pi)))
+        cycles = _integer_cycles(float(rng.uniform(9, 20)))
+        kx, ky = _integer_wavevector(th, cycles)
+        stri = _striation(xx, yy, size, kx, ky,
+                          float(rng.uniform(0, 2 * np.pi)))
         l2 = l * (0.72 + 0.50 * np.clip(b, 0, 1) + 0.10 * (stri - 0.5))
     elif tech == "facet":
         # gem-grade faceting: a few large, flat Voronoi planes (heavy

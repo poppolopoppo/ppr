@@ -2,11 +2,13 @@
 ================
 Seamless sampling on top of the loaded model context.
 
-Seamlessness: every nn.Conv2d in the U-Net forward path is rebuilt with
-padding_mode='circular' — the classic asymmetric-tiling patch. Toroidal
-wrapping of the U-Net's receptive field is what makes the sample periodic at
-the borders. Only U-Net convs are touched: text encoders carry no spatial
-structure, and circular padding there would be meaningless.
+Seamlessness: every nn.Conv2d in the U-Net *and VAE* forward path is rebuilt
+with padding_mode='circular' — the classic asymmetric-tiling patch. Toroidal
+wrapping of the convolutions is what keeps the receptive field from reading
+beyond the tile at the borders; the VAE is the last stage before pixels, so
+its zero-padded convs otherwise leave a visible dark frame exactly at the wrap
+cut. Only those two pixel-space networks are touched: text encoders carry no
+spatial structure, and circular padding there would be meaningless.
 
 Torch/diffusers are imported lazily at first use, so `import pprdif.sampler`
 stays torch-free (GPU stage runs only in the main process).
@@ -19,7 +21,7 @@ import numpy as np
 
 
 def make_circular_unet(pipe) -> int:
-    """Rebuild every U-Net nn.Conv2d with padding_mode='circular'.
+    """Rebuild every nn.Conv2d with padding_mode='circular'.
 
     nn.Conv2d reads padding_mode only at construction to bake the effective
     padding; mutating the live attribute is a no-op — so each conv is
@@ -108,8 +110,9 @@ class Sampler:
         self.i2i = None
         if seamless:
             n = make_circular_unet(self.t2i)
-            if not n:
-                raise RuntimeError("no UNet convs circularized")
+            m = make_circular_unet(self.t2i.vae)
+            if not n or not m:
+                raise RuntimeError("no U-Net or VAE convs circularized")
         if torch.cuda.is_available() and ctx.has_cuda:
             if not ctx.low_vram:
                 self.t2i.to("cuda")
@@ -126,6 +129,7 @@ class Sampler:
                 self.i2i.set_progress_bar_config(disable=True)
             if self.seamless:
                 make_circular_unet(self.i2i)
+                make_circular_unet(self.i2i.vae)
             if torch.cuda.is_available() and self.ctx.has_cuda:
                 if not self.ctx.low_vram:
                     self.i2i.to("cuda")
