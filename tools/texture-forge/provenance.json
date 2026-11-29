@@ -56,5 +56,32 @@
       "note": "The recorded HRC review red state was against 7d230013; resolved by commits since the merge."
     }
   },
-  "runs": []
+  "runs": [],
+  "superseded_reference": {
+    "stash_commit": "560f15bd7d4411bb265fd01240f96c67a2ac67d3",
+    "stash_base_commit": "e0328012211826a8180436af142ac817d1e704ed",
+    "stash_message": "particles working tree before hrc merge (596 files: stylized assets, docs, opencode config)",
+    "baseline_commit": "1a176537d309cc8a41b54061425258cadfcaab04",
+    "live_snapshot_commit": "3903b848e86361b2fb8fc4892521b8d771500a59",
+    "archive_path": "/home/bek/.local/share/ppr/texture-forge-recovery/560f15bd7d4411bb265fd01240f96c67a2ac67d3",
+    "manifest_sha256": "9fd1b6c895be02898afbceee0b1b09685943930c08c039e38bfc3abae98cdb8b",
+    "counts": {
+      "stash_stylized_files": 1942,
+      "stash_stylized_texture_pngs": 776,
+      "stash_stylized_changed_pngs": 520,
+      "stash_stylized_changed_material_tomls": 53,
+      "live_default_files": 2065,
+      "live_default_texture_pngs": 826,
+      "live_default_texture_tomls": 826,
+      "live_default_unregistered_sidecar_pngs": 630,
+      "live_stylized_files_checked": 2038,
+      "live_stylized_additional_files": 66,
+      "live_stylized_equivalent_default": 1966,
+      "live_stylized_equivalent_stash": 6,
+      "total_files": 4073,
+      "total_bytes": 73627631
+    },
+    "verified": true,
+    "disposition": "superseded"
+  }
 }
