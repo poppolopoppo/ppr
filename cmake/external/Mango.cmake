@@ -16,12 +16,11 @@ if (PPR_ENABLE_SANITIZER_ADDRESS)
     set(MANGO_ANNOTATE_STL_FLAG "/D_ANNOTATE_STL")
 endif ()
 
+set(PPR_TEXTURE_FORGE_MANGO_REVISION "0208414828e3fdb278d15b7c436125fdea8725ab")
 CPMAddPackage(
     NAME mango
-    #GITHUB_REPOSITORY t0rakka/mango
-    #GIT_TAG main
-        GITHUB_REPOSITORY poppolopoppo/mango
-        GIT_TAG main
+    GITHUB_REPOSITORY poppolopoppo/mango
+    GIT_TAG "${PPR_TEXTURE_FORGE_MANGO_REVISION}"
     CMAKE_ARGS
         "-DCMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}"
         "-DVCPKG_TARGET_TRIPLET=${VCPKG_TARGET_TRIPLET}"
@@ -39,6 +38,10 @@ CPMAddPackage(
         "BUILD_TESTS OFF"
         "BUILD_TOOLS OFF"
 )
+
+if(PPR_BUILD_TEXTURE_FORGE_ENCODER)
+    include("${CMAKE_CURRENT_LIST_DIR}/PatchMangoBc7.cmake")
+endif()
 
 # Remove /MP, /arch:AVX*, and /Ox from Mango targets' INTERFACE_COMPILE_OPTIONS
 # so they don't propagate to PPR targets. These per-target flags cause CMake to

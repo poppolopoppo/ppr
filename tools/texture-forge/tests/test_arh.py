@@ -121,7 +121,7 @@ def test_cli_writes_only_packed_pngs(arh_run, fixture_pack):
 
     assert main(args) == 0
     packed = generated.with_name("packed")
-    assert [path.relative_to(packed).as_posix() for path in packed.rglob("*") if path.is_file()] == [
-        "textures/arh_stone.png",
-    ]
+    assert {path.relative_to(packed).as_posix() for path in packed.rglob("*") if path.is_file()} == {
+        "textures/arh_stone.png", "packing.json",
+    }
     assert {path: path.read_bytes() for path in fixture_pack.rglob("*") if path.is_file()} == before

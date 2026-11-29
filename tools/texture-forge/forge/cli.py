@@ -1,12 +1,15 @@
 """Command-line entry point for the PPR texture forge."""
 
 import argparse
+import hashlib
+import json
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .catalogue import Catalogue
 from .cook.arh import build
+from .cook.encode import cook
 from .diffusion import GenerationMode
 from .paths import resolve
 from .publish.receipt import require_no_pending
@@ -14,7 +17,7 @@ from .publish.recover import resume, rollback
 from .publish.stage import commit, stage
 from .run import _scratch_destination, generate_run
 
-_PENDING = {"cook": 8, "validate": 11}
+_PENDING = {"validate": 11}
 
 
 def _pack(args: argparse.Namespace) -> None:
@@ -29,7 +32,12 @@ def _pack(args: argparse.Namespace) -> None:
     if output.is_relative_to(generated) or generated.is_relative_to(output):
         raise ValueError("--output-dir must be separate from --generated-dir")
 
-    candidates = build(generated, Catalogue.load(paths), stems=args.stem, mask_stems=args.mask_stem)
+    catalogue = Catalogue.load(paths)
+    generation = generated / "generation.json"
+    run_hash = hashlib.sha256(generation.read_bytes()).hexdigest()
+    candidates = build(generated, catalogue, stems=args.stem, mask_stems=args.mask_stem)
+    if hashlib.sha256(generation.read_bytes()).hexdigest() != run_hash:
+        raise ValueError(f"{generation}: generation record changed while packing")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".forge-pack-", dir=output.parent) as temporary:
         packed = Path(temporary) / "packed"
@@ -38,9 +46,33 @@ def _pack(args: argparse.Namespace) -> None:
         for candidate in candidates:
             (textures / f"{candidate.ident}.png").write_bytes(candidate.png)
 
+        record = {
+            "schema_version": 1, "pack_id": catalogue.pack_id, "generation_sha256": run_hash,
+            "files": {f"textures/{candidate.ident}.png": hashlib.sha256(candidate.png).hexdigest()
+                      for candidate in candidates},
+        }
+        (packed / "packing.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         if output.exists():
             output.rmdir()
         packed.rename(output)
+
+
+def _cook(args: argparse.Namespace) -> None:
+    base = resolve(repo_root=args.repo_root, pack_root=args.pack_root, authoring_root=args.authoring_root)
+    root = base.repo_root
+    generated = (root / args.generated_dir).resolve()
+    packed = (root / args.packed_dir).resolve() if args.packed_dir is not None else generated.with_name("packed")
+    if not all(path.is_relative_to(root) for path in (generated, packed)):
+        raise ValueError("--generated-dir and --packed-dir must be inside repo_root")
+    paths = resolve(repo_root=root, pack_root=base.pack_root, authoring_root=base.authoring_root,
+                    output_root=args.output_dir if args.output_dir is not None else generated.with_name("cooked"))
+    _scratch_destination(paths)
+    output = paths.output_root
+    if any(output.is_relative_to(path) or path.is_relative_to(output) for path in (generated, packed)):
+        raise ValueError("--output-dir must be separate from the input directories")
+
+    executable = (root / args.encoder).resolve() if args.encoder is not None else None
+    cook(generated, packed, output, Catalogue.load(paths), executable=executable)
 
 
 def _publish(args: argparse.Namespace) -> None:
@@ -100,6 +132,14 @@ def main(argv: list[str] | None = None) -> int:
     pack.add_argument("--output-dir", type=Path, help="defaults to packed/ next to the generated directory")
     pack.add_argument("--stem", action="append")
     pack.add_argument("--mask-stem", action="append", default=[])
+    cook_command = verbs.add_parser("cook", help="cook the registered textures to DDS in scratch")
+    cook_command.add_argument("--repo-root", type=Path)
+    cook_command.add_argument("--pack-root", type=Path)
+    cook_command.add_argument("--authoring-root", type=Path)
+    cook_command.add_argument("--generated-dir", type=Path, required=True)
+    cook_command.add_argument("--packed-dir", type=Path, help="defaults to packed/ next to the generated directory")
+    cook_command.add_argument("--output-dir", type=Path, help="defaults to cooked/ next to the generated directory")
+    cook_command.add_argument("--encoder", type=Path, help="path to the texture_forge_encode executable")
     publish = verbs.add_parser("publish", help="install a prepared set of pack changes")
     publish.add_argument("--repo-root", type=Path)
     publish.add_argument("--pack-root", type=Path, required=True)
@@ -127,6 +167,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.verb == "pack":
             _pack(args)
+            return 0
+        if args.verb == "cook":
+            _cook(args)
             return 0
         if args.verb == "publish":
             _publish(args)

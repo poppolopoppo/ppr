@@ -106,7 +106,7 @@ def test_multiple_model_directories_are_rejected(fixture_pack, capsys):
 
 
 @pytest.mark.parametrize(
-    "verb, task", [("cook", 8), ("validate", 11)],
+    "verb, task", [("validate", 11)],
 )
 def test_unimplemented_verbs_fail_cleanly(verb, task, capsys):
     assert main([verb]) != 0
@@ -115,4 +115,9 @@ def test_unimplemented_verbs_fail_cleanly(verb, task, capsys):
 
 def test_pack_requires_the_generated_dir(capsys):
     assert main(["pack", "--output-dir", "packed"]) != 0
+    assert "--generated-dir" in capsys.readouterr().err
+
+
+def test_cook_requires_the_generated_dir(capsys):
+    assert main(["cook", "--output-dir", "cooked"]) != 0
     assert "--generated-dir" in capsys.readouterr().err
