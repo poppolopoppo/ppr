@@ -140,6 +140,7 @@ export namespace pP {
 
         // Two 8 MiB CH fields.
         static constexpr u32 kFineCHEdge{lighting::kFineCHEdge};
+        static constexpr u32 kProbeExclusionStride{8u * sizeof(u32)};
         static constexpr u32 kFineCHRecordCount{lighting::kFineCHRecordCount};
         static constexpr u64 kFineCHBytes{lighting::kFineCHBytes};
 
@@ -217,11 +218,9 @@ export namespace pP {
         // tentative one. Fails closed when nothing has been accepted.
         [[nodiscard]] std::error_code bindAcceptedMedium(rhi::ShaderCursor &cursor) const;
 
-        // Binds the medium slot paired with publishedFineCH_(): the tentative
-        // slot while this submission's candidate CH is armed, otherwise the
-        // accepted slot. Material/background readers use this so the medium and
-        // CH always describe the same attempt.
-        [[nodiscard]] std::error_code bindPublishedMedium(rhi::ShaderCursor &cursor) const;
+        // Binds side selectors, colours and receiver medium from the same
+        // display publication as the background's CH.
+        [[nodiscard]] std::error_code bindProbeExclusion(rhi::ShaderCursor &cursor, bool &bound) const;
 
         // Binds the committed resolved-cell word alone. The particle-density
         // composite root reads that one publication field for its authoritative
@@ -456,6 +455,7 @@ export namespace pP {
         struct DisplayField {
             rhi::ComPtr<rhi::ITexture> m_dc{};
             rhi::ComPtr<rhi::IBuffer> m_ac{};
+            rhi::ComPtr<rhi::IBuffer> m_probe_exclusion{};
         };
 
         struct ProjectionResources {

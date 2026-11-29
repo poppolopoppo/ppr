@@ -1718,10 +1718,9 @@ export namespace pP {
         rhi::ComPtr<rhi::IBuffer> m_lighting_fallback{};
         rhi::ComPtr<rhi::ITexture> m_lighting_fallback_dc{};
         rhi::ComPtr<rhi::IBuffer> m_lighting_fallback_ac{};
-        // Zero per-cell medium used only when the diagnostic shader declares
-        // g_hrc_medium and no lighting publication is bound yet. Created lazily
-        // by ensureProbeMediumFallback_ and never allocated in production mode.
+        // Single-record descriptor placeholders before exclusion is published.
         rhi::ComPtr<rhi::IBuffer> m_probe_medium_fallback{};
+        rhi::ComPtr<rhi::IBuffer> m_probe_exclusion_fallback{};
         // Tests-only external categorical state; empty in production. Resolved
         // cells and the winner grid travel together as one publication, so the
         // ownership bit requires both.

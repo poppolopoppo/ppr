@@ -120,50 +120,21 @@ float4 sampleBackground(DescriptorHandle<Texture2D<float4>> texture, SamplerStat
 // The probe field is sampled once per background pixel at the receiver's
 // unshifted world position (the same coordinate the terrain reader uses), and
 // that single incident value is shared by every parallax layer. Each layer keeps
-// its own parallax-shifted texture coordinate, alpha and order. The former
-// per-layer shifted lighting position is deliberately gone: it sampled the probe
-// field and its traces up to four times per pixel and produced the visible gap
-// between terrain and background.
-#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5 || PPR_PROBE_VISIBILITY_ENABLED != 0
-struct BackgroundIncident {
-    float3 radiance;
-    float4 stats;
-    float first_share;
-};
+// its own parallax-shifted texture coordinate, alpha and order.
+StructuredBuffer<HrcMediumRecord> g_hrc_medium;
 
-BackgroundIncident backgroundIncident(Texture2D<float4> dc, SamplerState linear_clamp, float2 world_cells,
-    bool receiver_solid, uint sampling, int2 raster_pixel, uint raster_sample) {
-    BackgroundIncident result;
-    result.radiance = float3(0.0);
-    result.stats = float4(0.0, 0.0, 0.0, 1.0);
-    result.first_share = 0.0;
-#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5
-    // Diagnostics trace unconditionally at the one shared receiver position.
-    const BackgroundVisibilityResult visible = backgroundProbeVisibility(dc, linear_clamp, world_cells);
-    result.radiance = visible.radiance;
-    result.stats = visible.stats;
-    result.first_share = visible.first_share;
-#elif PPR_PROBE_VISIBILITY_ENABLED != 0
-    // Production: trace only when the receiver cell is non-solid.
-    if (receiver_solid) {
-        result.radiance = backgroundProbeMean(dc, linear_clamp, world_cells, sampling, raster_pixel, raster_sample);
-    } else {
-        const BackgroundVisibilityResult visible = backgroundProbeVisibility(dc, linear_clamp, world_cells);
-        result.radiance = visible.radiance;
-        result.stats = visible.stats;
-        result.first_share = visible.first_share;
-    }
-#else
-    result.radiance = backgroundProbeMean(dc, linear_clamp, world_cells, sampling, raster_pixel, raster_sample);
-#endif
-    return result;
-}
-#else
 float3 backgroundIncident(Texture2D<float4> dc, SamplerState linear_clamp, float2 world_cells,
-    bool receiver_solid, uint sampling, int2 raster_pixel, uint raster_sample) {
+    uint sampling, int2 raster_pixel, uint raster_sample) {
+    // Admissibility and spline weights use the same unshifted receiver.
+    const int2 cell = int2(floor(world_cells));
+    if (g_background_coverage.probeExclusionAvailable != 0u &&
+        !hrcMediumIsSolid(g_hrc_medium[cell.x + 1024 * cell.y])) {
+        float mass;
+        return backgroundProbeExclusion(dc, linear_clamp, world_cells, mass);
+    }
+
     return backgroundProbeMean(dc, linear_clamp, world_cells, sampling, raster_pixel, raster_sample);
 }
-#endif
 
 // `sampling` is the grid frame's reconstruction sampling word: zero keeps the
 // deterministic probe footprint, and a nonzero key makes every lit layer share one
@@ -199,26 +170,10 @@ float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample, uint s
         if (any(world_cells < 0.0) || any(world_cells >= 1024.0)) return float4(0.0, 0.0, 0.0, 1.0);
     }
 
-#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5 || PPR_PROBE_VISIBILITY_ENABLED != 0
-    BackgroundIncident incident;
-    incident.radiance = float3(0.0);
-    incident.stats = float4(0.0, 0.0, 0.0, 1.0);
-    incident.first_share = 0.0;
-#else
     float3 incident = float3(0.0);
-#endif
-    bool receiver_solid = false;
     if (lit) {
-        // The trace starts at world_cells, so admissibility is decided at the
-        // same coordinate. The former layer0-shifted test could admit a trace
-        // that began inside a solid block; that mismatch produced the ~0.4-cell
-        // lamp-edge strip. Air receivers still trace and retain the wall-edge
-        // leak removal.
-#if PPR_PROBE_VISIBILITY_ENABLED != 0 || PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5
-        receiver_solid = probeReceiverIsSolid(world_cells);
-#endif
         incident = backgroundIncident(
-            g_fine_ch_dc, g_background_dc_sampler, world_cells, receiver_solid, sampling, raster_pixel, raster_sample);
+            g_fine_ch_dc, g_background_dc_sampler, world_cells, sampling, raster_pixel, raster_sample);
     }
 
     float3 result = float3(0.0);
@@ -232,21 +187,7 @@ float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample, uint s
         float alpha = index == 0u ? 1.0 : saturate(texel.a * tint.a);
         float3 radiance = texel.rgb * tint.rgb;
         if (lit) {
-#if PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5
-            if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 9) {
-                radiance = incident.stats.rgb;
-            } else if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 10) {
-                radiance = float3(incident.first_share, 0.0, 0.0);
-            } else if (PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 7 || PPR_PROBE_ORDER_DIAGNOSTIC_MODE == 8) {
-                radiance = float3(0.0);
-            } else {
-                radiance *= incident.radiance;
-            }
-#elif PPR_PROBE_VISIBILITY_ENABLED != 0
-            radiance *= incident.radiance;
-#else
             radiance *= incident;
-#endif
         }
         result = lerp(result, radiance, alpha);
     }

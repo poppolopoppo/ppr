@@ -661,8 +661,21 @@ namespace pP {
         rhi::ComPtr<rhi::IShaderObject> bridge_root{};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, context.m_device.createRootShaderObject(bridge.m_program, bridge_root.writeRef()));
-        auto *const bridge_field = candidateFineCH_();
+        auto *const bridge_field = &resources.m_fine_ch[resources.m_fine_read ^ 1u];
         auto *const feedback_field = resources.m_hrc_feedback_ch[resources.m_fine_read ^ 1u].get();
+        auto &sidecar = bridge_field->m_probe_exclusion;
+        if (not sidecar) {
+            constexpr u64 bytes = static_cast<u64>(kFineCHRecordCount) * kProbeExclusionStride;
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting,
+                transportStorageBuffer(
+                    context.m_device, bytes, kProbeExclusionStride, nullptr, sidecar, "HRC display probe exclusion"));
+        }
+
+        encoder.setBufferState(sidecar, rhi::ResourceState::UnorderedAccess);
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bindHrcBuffer(bridge_root, "g_hrc_medium", candidate_medium));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, bindHrcBuffer(bridge_root, "g_hrc_probe_exclusion_out", sidecar));
+
         encoder.setBufferState(resources.m_hrc_octants, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(resources.m_hrc_display_incident, rhi::ResourceState::ShaderResource);
         encoder.setTextureState(bridge_field->m_dc, rhi::ResourceState::UnorderedAccess);
@@ -708,6 +721,8 @@ namespace pP {
         encoder.setTextureState(bridge_field->m_dc, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(bridge_field->m_ac, rhi::ResourceState::ShaderResource);
         encoder.setBufferState(feedback_field, rhi::ResourceState::ShaderResource);
+        encoder.setBufferState(sidecar, rhi::ResourceState::ShaderResource);
+
         if (attempt.m_hrc_timing) {
             encoder.writeTimestamp(attempt.m_hrc_timing, 2u * kHrcTimingBridge + 1u);
         }

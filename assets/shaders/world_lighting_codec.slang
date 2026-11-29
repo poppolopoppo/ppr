@@ -442,6 +442,39 @@ struct HrcMediumRecord {
 
 static const uint kHrcMediumOpaqueFlag = 1u;
 
+// Display-only sidecar. Selector words contain 16 two-bit cells each, in
+// row-major order. Side colours are RGBA16F packed into two words apiece;
+// side A's alpha marks an alias of the existing display DC.
+struct HrcProbeExclusion {
+    uint4 selectors;
+    uint2 sideA;
+    uint2 sideB;
+};
+
+bool hrcMediumIsSolid(HrcMediumRecord medium) {
+    return (medium.flags & kHrcMediumOpaqueFlag) != 0u ||
+        all(unpackRGB9E5(medium.sigma) >= float3(kBridgeTapSinkDepth));
+}
+
+uint2 hrcProbeSupportBit(uint cell) {
+    const uint bit = 1u << (cell & 31u);
+    return cell < 32u ? uint2(bit, 0u) : uint2(0u, bit);
+}
+
+uint2 hrcProbeFlood(uint2 seed, uint2 open) {
+    uint2 reached = seed;
+    for (uint i = 0u; i < 64u; ++i) {
+        const uint2 left = (reached & 0xfefefefeu) >> 1u;
+        const uint2 right = (reached & 0x7f7f7f7fu) << 1u;
+        const uint2 up = (reached >> 8u) | uint2(reached.y << 24u, 0u);
+        const uint2 down = (reached << 8u) | uint2(0u, reached.x >> 24u);
+        const uint2 next = reached | ((left | right | up | down) & open);
+        if (all(next == reached)) break;
+        reached = next;
+    }
+    return reached;
+}
+
 static const uint kCellRoleEmpty = 0u;
 static const uint kCellRoleTerrain = 1u;
 static const uint kCellRoleParticle = 2u;

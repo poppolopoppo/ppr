@@ -1,12 +1,7 @@
-// Background-only DC reader. Terrain, gas and inspection retain their
-// point-load bilinear or masked CH readers.
+// Background-only DC reader. Terrain, gas and inspection use their own CH readers.
 #ifndef PPR_GRID_BACKGROUND_PROBE_DC_SLANG
 #define PPR_GRID_BACKGROUND_PROBE_DC_SLANG
 
-#include "probe_visibility_config.slang"
-#if PPR_PROBE_VISIBILITY_ENABLED != 0 || PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5
-#include "probe_visibility_trace.slang"
-#endif
 #include "world_lighting_ch.slang"
 
 // Deterministic cubic B-spline DC reconstruction in grouped four-fetch form, or
@@ -71,65 +66,56 @@ float3 backgroundProbeMean(Texture2D<float4> dc, SamplerState linear_clamp, floa
            kChY0;
 }
 
-#if PPR_PROBE_VISIBILITY_ENABLED != 0 || PPR_PROBE_ORDER_DIAGNOSTIC_MODE >= 5
-// Trace statistics and reconstructed DC for the background layers. Background
-// shading is the affine kChY0*A[0], so Dv and Lv are the same value and the
-// variance is zero by construction; the modes are still computed to verify it.
-struct BackgroundVisibilityResult {
-    float3 radiance;
-    float4 stats;
-    float first_share;
-};
+// ------------------------------------------------------------------
+// side-selected cubic DC
+// ------------------------------------------------------------------
 
-BackgroundVisibilityResult backgroundProbeVisibility(
-    Texture2D<float4> dc, SamplerState linear_clamp, float2 world_cell_position) {
-    BackgroundVisibilityResult result;
-    result.radiance = float3(0.0);
-    result.stats = float4(0.0, 0.0, 0.0, 1.0);
-    result.first_share = 0.0;
+StructuredBuffer<HrcProbeExclusion> g_hrc_probe_exclusion;
 
-    const ChSplineAxis axis_x = chSplineAxis(world_cell_position.x);
-    const ChSplineAxis axis_y = chSplineAxis(world_cell_position.y);
-    const int2 last = int2(int(kFineCHEdge) - 1);
-    float visibility = 0.0;
-    float first_share = 0.0;
-    uint visits_sum = 0u;
-    uint visits_max = 0u;
-    uint traces = 0u;
-    for (uint tap_y = 0u; tap_y < 4u; ++tap_y) {
-        for (uint tap_x = 0u; tap_x < 4u; ++tap_x) {
-            const float weight = axis_x.m_weights[tap_x] * axis_y.m_weights[tap_y];
+float3 backgroundProbeExclusion(Texture2D<float4> dc, SamplerState linear_clamp, float2 position,
+    out float mass) {
+    const ChSplineAxis x = chSplineAxis(position.x);
+    const ChSplineAxis y = chSplineAxis(position.y);
+    const int2 end = int2(int(kFineCHEdge) - 1);
+    const int2 receiver = int2(floor(position));
+    float3 reference = float3(0.0);
+    float3 difference = float3(0.0);
+    bool all_aliases = true;
+    mass = 0.0;
+
+    for (uint j = 0u; j < 4u; ++j) {
+        for (uint i = 0u; i < 4u; ++i) {
+            const float weight = x.m_weights[i] * y.m_weights[j];
             if (weight <= 0.0) continue;
+            const int2 tap = clamp(int2(x.m_base + int(i) - 1, y.m_base + int(j) - 1), int2(0), end);
+            const HrcProbeExclusion record = g_hrc_probe_exclusion[tap.x + int(kFineCHEdge) * tap.y];
+            const bool alias_dc = (record.sideA.y >> 16u) != 0u;
+            all_aliases = all_aliases && alias_dc;
 
-            const int2 index = clamp(
-                int2(axis_x.m_base - 1 + int(tap_x), axis_y.m_base - 1 + int(tap_y)), int2(0), last);
-            const ProbeTraceResult trace = probeTraceVisibility(
-                world_cell_position, float2(float(2 * index.x + 1), float(2 * index.y + 1)));
-            if (trace.failed) {
-                result.radiance = float3(1.0, 0.0, 1.0);
-                result.stats = float4(1.0, 0.0, 1.0, 1.0);
-                return result;
-            }
+            const int2 relative = receiver - (tap * 2 - 3);
+            if (any(relative < 0) || any(relative >= 8)) continue;
+            const uint lane = uint(relative.x + 8 * relative.y);
+            const uint side = (record.selectors[lane / 16u] >> ((lane % 16u) * 2u)) & 3u;
+            if (side == 0u) continue;
 
-            // Point samples at the spline texel centres also read the 1x1
-            // pre-publication fallback through the clamp sampler.
-            const float2 uv = (float2(index) + 0.5) / float(kFineCHEdge);
-            const float3 tap = dc.SampleLevel(linear_clamp, uv, 0.0).rgb * kChY0;
-            result.radiance += weight * (trace.transmittance * tap);
-            visibility += weight * dot(trace.transmittance, float3(1.0 / 3.0));
-            first_share += weight * probeTraceFirstShare(trace);
-            visits_sum += trace.visits;
-            visits_max = max(visits_max, trace.visits);
-            ++traces;
+            const uint2 packed = side == 1u ? record.sideA : record.sideB;
+            const float3 coefficient = alias_dc ? dc.Load(int3(tap, 0)).rgb :
+                f16tof32(uint3(packed.x & 0xffffu, packed.x >> 16u, packed.y & 0xffffu));
+            const float3 colour = coefficient * kChY0;
+            // Evaluate the same weighted mean relative to the first admitted
+            // colour, so a constant field is exactly constant for every mask.
+            if (mass == 0.0) reference = colour;
+            difference += weight * (colour - reference);
+            mass += weight;
         }
     }
 
-    const float mean_visits = traces != 0u ? float(visits_sum) / (float(traces) * float(kProbeTraceMaxVisits)) : 0.0;
-    const float max_visits = float(visits_max) / float(kProbeTraceMaxVisits);
-    result.stats = float4(visibility, mean_visits, max_visits, 1.0);
-    result.first_share = first_share;
-    return result;
+    // Keep the existing grouped spline on a varying all-open field. A zero
+    // difference already has an exact mean, including any constant field.
+    if (all_aliases && any(difference != 0.0))
+        return backgroundProbeMean(dc, linear_clamp, position, 0u, int2(0), 0u);
+    // An open receiver's own probe selects its component, so mass >= (23/48)^2.
+    return reference + difference / mass;
 }
-#endif
 
 #endif

@@ -17,7 +17,7 @@ StructuredBuffer<uint> g_cell_role;
 struct BackgroundCoverage {
     uint availability;
     uint diagnostic;
-    uint reserved0;
+    uint probeExclusionAvailable;
     uint terrainDisabled;
 };
 ConstantBuffer<BackgroundCoverage> g_background_coverage;

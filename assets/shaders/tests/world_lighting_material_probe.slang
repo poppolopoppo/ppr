@@ -24,6 +24,34 @@ float4 probeField(uint index, uint field) {
     return g_probe_fields[index * 8u + field];
 }
 
+// ------------------------------------------------------------------
+// probe exclusion fixtures
+// ------------------------------------------------------------------
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void probeExcludedBackground(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count) return;
+
+    const float2 position = probeField(thread.x, 7u).xy;
+    float retained;
+    const float3 colour = backgroundProbeExclusion(g_fine_ch_dc, g_probe_brdf_sampler, position, retained);
+    g_probe_output[thread.x] = float4(colour, retained);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void probeExclusionConnectivity(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count) return;
+
+    const uint first = uint(probeField(thread.x, 0u).x);
+    const uint second = uint(probeField(thread.x, 0u).y);
+    const uint2 seed = hrcProbeSupportBit(first);
+    const uint2 neighbor = hrcProbeSupportBit(second);
+    const uint2 reached = hrcProbeFlood(seed, seed | neighbor);
+    g_probe_output[thread.x] = float4(any(reached & neighbor) ? 1.0 : 0.0, float3(0.0));
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void probeResponse(uint3 thread : SV_DispatchThreadID) {

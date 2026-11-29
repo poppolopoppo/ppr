@@ -340,7 +340,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         safe_ptr<IShaderService> m_shaders{IShaderService::get()};
         safe_ptr<IRhiService> m_rhi{IRhiService::get()};
         rhi::ComPtr<rhi::ICommandQueue> m_queue{};
-        rhi::ComPtr<rhi::IBuffer> m_probe_medium{};
 
         void initialize() {
             PPR_TEST_ASSERT(not m_shaders->initialize());
@@ -356,7 +355,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
 
         void shutdown() {
-            m_probe_medium.setNull();
             m_queue.setNull();
             PPR_TEST_ASSERT(not m_rhi->shutdown());
             PPR_TEST_ASSERT(not m_shaders->shutdown());
@@ -364,29 +362,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         [[nodiscard]] rhi::IDevice &device() const {
             return m_rhi->getDevice();
-        }
-
-        // Vacuum medium for the probe shader's traced reader. The zero record
-        // keeps T = 1, so the existing material leaves retain their untraced
-        // expectations while the module declares the new field.
-        [[nodiscard]] rhi::IBuffer *probeMedium() {
-            if (m_probe_medium) {
-                return m_probe_medium.get();
-            }
-
-            constexpr u64 kMediumStride = 16u;
-            constexpr u64 kMediumCount = 1024u * 1024u;
-            const std::vector<std::byte> zeros(static_cast<std::size_t>(kMediumCount * kMediumStride), std::byte{0u});
-            rhi::BufferDesc description{};
-            description.size = zeros.size();
-            description.elementSize = kMediumStride;
-            description.memoryType = rhi::MemoryType::DeviceLocal;
-            description.usage = rhi::BufferUsage::ShaderResource;
-            description.defaultState = rhi::ResourceState::ShaderResource;
-            description.label = "world lighting material probe vacuum medium";
-            PPR_TEST_ASSERT(
-                not make_error_code(device().createBuffer(description, zeros.data(), m_probe_medium.writeRef())));
-            return m_probe_medium.get();
         }
 
         [[nodiscard]] rhi::ComPtr<rhi::IShaderProgram> makeProgram(
@@ -510,7 +485,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
     [[nodiscard]] std::vector<float4> runProbe(
         Fixture &fixture, const char *const entry, const std::span<const ProbeCase> cases,
         rhi::ITextureView *const brdf_view = nullptr, const DisplayCHTest::Field *const fine_ch_override = nullptr,
-        std::vector<float4> *const detail_out = nullptr, const ResolvedProbeInput *const resolved_input = nullptr) {
+        std::vector<float4> *const detail_out = nullptr, const ResolvedProbeInput *const resolved_input = nullptr,
+        rhi::IBuffer *const exclusion = nullptr) {
         auto &device = fixture.device();
         rhi::ITextureView *table_view = brdf_view;
         Array<float4> fields(cases.size() * 8u);
@@ -588,9 +564,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             const auto &fine = fine_ch_override ? *fine_ch_override : fine_default;
             PPR_TEST_ASSERT(not lighting::bindDisplayCH(cursor, fine.m_dc, fine.m_ac));
         }
-        if (cursor["g_hrc_medium"].isValid()) {
-            PPR_TEST_ASSERT(
-                not make_error_code(cursor["g_hrc_medium"].setBinding(rhi::Binding(fixture.probeMedium()))));
+        if (exclusion) {
+            PPR_TEST_ASSERT(not make_error_code(cursor["g_hrc_probe_exclusion"].setBinding(rhi::Binding(exclusion))));
         }
         PPR_TEST_ASSERT(not make_error_code(cursor["g_probe_brdf"].setBinding(rhi::Binding(table_view))));
         rhi::SamplerDesc sampling{};
@@ -3803,6 +3778,103 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(std::abs(terrain[index].y - expected_cosine) <= kPackedPrecision);
         }
     };
+
+    // ------------------------------------------------------------------
+    // side-selected background reconstruction
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (background_probe_exclusion_preserves_constant_and_separates_diagonal_sides) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        struct Exclusion {
+            std::array<u32, 4u> m_selectors{};
+            std::array<u32, 2u> m_side_a{};
+            std::array<u32, 2u> m_side_b{};
+        };
+        static_assert(sizeof(Exclusion) == WorldLightingPass::kProbeExclusionStride);
+        constexpr u32 edge = lighting::kFineCHEdge;
+        std::vector<Exclusion> records(edge * edge);
+        const auto select = [](Exclusion &probe, const u32 lane, const u32 side) {
+            probe.m_selectors[lane / 16u] |= side << ((lane % 16u) * 2u);
+        };
+        const std::array<u32, 2u> colour_a{0x40003c00u, 0x4400u};
+        const std::array<u32, 2u> colour_b{0x44004000u, 0x3c00u};
+        auto &diagonal = records[edge + 1u];
+        select(diagonal, 27u, 1u);
+        select(diagonal, 36u, 2u);
+        diagonal.m_side_a = colour_a;
+        diagonal.m_side_b = colour_b;
+
+        // A pocket just inside a 2x2 block corner attains the stencil bound.
+        constexpr u32 pocket_x = 16u;
+        auto &pocket = records[edge + pocket_x / 2u];
+        select(pocket, 27u, 1u);
+        pocket.m_side_a = colour_a;
+
+        // The same constant with a different, partial tap mask.
+        for (const u32 tap_x: {15u, 16u, 17u}) {
+            auto &tap = records[edge + tap_x];
+            select(tap, 3u * 8u + (32u - 2u * tap_x + 3u), 1u);
+            tap.m_side_a = colour_a;
+        }
+
+        // All-open footprint delegates to the ordinary cubic reconstruction.
+        for (u32 y = 0u; y < 4u; ++y) {
+            for (u32 x = 23u; x <= 26u; ++x) {
+                auto &tap = records[y * edge + x];
+                tap.m_selectors.fill(0x55555555u);
+                tap.m_side_a[1] = 0x3c000000u;
+            }
+        }
+        const auto sidecar = makeBuffer(
+            fixture.device(), records.size() * sizeof(Exclusion), sizeof(Exclusion), records.data());
+        std::vector<lighting::PackedCH> dc(edge * edge);
+        for (u32 y = 0u; y < 4u; ++y) {
+            for (u32 x = 23u; x <= 26u; ++x) {
+                const auto packed = lighting::packCH(uniformCH(float3{float(x), float(y), 1.0f}));
+                PPR_TEST_ASSERT(packed.has_value());
+                dc[y * edge + x] = *packed;
+            }
+        }
+        const auto field = DisplayCHTest::upload(fixture.device(), dc, edge);
+
+        std::array<ProbeCase, 5u> cases{};
+        cases[0].m_lookup = float4{2.0f, 2.0f, 0.0f, 0.0f};
+        cases[1].m_lookup = float4{3.0f, 3.0f, 0.0f, 0.0f};
+        cases[2].m_lookup = float4{float(pocket_x), 2.0f, 0.0f, 0.0f};
+        cases[3].m_lookup = float4{32.25f, 2.25f, 0.0f, 0.0f};
+        cases[4].m_lookup = float4{50.25f, 3.25f, 0.0f, 0.0f};
+        const auto selected = runProbe(
+            fixture, "probeExcludedBackground", cases, nullptr, &field, nullptr, nullptr, sidecar.get());
+        const auto mean = runProbe(fixture, "probeBackgroundMean", std::span{cases}.last<1>(), nullptr, &field);
+
+        constexpr float bound = (23.0f / 48.0f) * (23.0f / 48.0f);
+        constexpr float y0 = static_cast<float>(kInvSqrtTwoPi);
+        for (const auto &v: selected) {
+            PPR_TEST_ASSERT(v.w >= bound - 1.0e-7f);
+        }
+        PPR_TEST_ASSERT(std::abs(selected[2].w - bound) < 1.0e-7f and selected[3].w > selected[2].w);
+        for (const u32 i: {0u, 2u, 3u}) {
+            PPR_TEST_ASSERT(selected[i].x == y0 and selected[i].y == 2.0f * y0 and selected[i].z == 4.0f * y0);
+        }
+        PPR_TEST_ASSERT(selected[1].x == 2.0f * y0 and selected[1].y == 4.0f * y0 and selected[1].z == y0);
+        PPR_TEST_ASSERT(selected[4].x == mean[0].x and selected[4].y == mean[0].y and selected[4].z == mean[0].z);
+
+        std::array<ProbeCase, 3u> topology{};
+        topology[0].m_base = float4{27.0f, 36.0f, 0.0f, 0.0f};
+        topology[1].m_base = float4{27.0f, 35.0f, 0.0f, 0.0f};
+        topology[2].m_base = float4{31.0f, 32.0f, 0.0f, 0.0f};
+        const auto components = runProbe(fixture, "probeExclusionConnectivity", topology);
+        PPR_TEST_ASSERT(components[0].x == 0.0f and components[1].x == 1.0f and components[2].x == 0.0f);
+    };
+
+    // ------------------------------------------------------------------
+    // archived stochastic texture filtering
+    // ------------------------------------------------------------------
 
     // The archived 4x pilot replaces the deterministic footprint of both readers
     // with one joint draw. The production readers now stay deterministic, so the
@@ -13359,6 +13431,8 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::background_dc_bilinear_preserves_chromatic_edges_and_clamps,
                 detail::WorldLightingMaterial::background_dc_bilinear_smooth_fixture_p95,
                 detail::WorldLightingMaterial::display_field_b_spline_reproduces_a_smooth_affine_ramp,
+                detail::WorldLightingMaterial::
+                    background_probe_exclusion_preserves_constant_and_separates_diagonal_sides,
                 detail::WorldLightingMaterial::fine_ch_stochastic_draw_selects_one_joint_tap_for_a_fixed_key,
                 detail::WorldLightingMaterial::grid_frame_sampling_key_carries_the_committed_phase_history_and_cycle,
                 detail::WorldLightingMaterial::stochastic_draw_sequence_is_spread_in_space_and_time,

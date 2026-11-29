@@ -892,19 +892,28 @@ namespace pP {
         return {};
     }
 
-    std::error_code WorldLightingPass::bindPublishedMedium(rhi::ShaderCursor &cursor) const {
-        const rhi::ShaderCursor field = cursor["g_hrc_medium"];
-        if (not field.isValid()) {
+    std::error_code WorldLightingPass::bindProbeExclusion(rhi::ShaderCursor &cursor, bool &bound) const {
+        bound = false;
+        const rhi::ShaderCursor destination = cursor["g_hrc_probe_exclusion"];
+        if (not destination.isValid() or not currentFineCHAvailable()) {
             return {};
         }
 
-        const u32 slot = m_resources
-                             ? (m_resources->m_armed ? (m_resources->m_fine_read ^ 1u) : m_resources->m_fine_read)
-                             : 0u;
-        rhi::IBuffer *const medium = m_resources ? m_resources->m_hrc_medium[slot].get() : nullptr;
+        const auto *const field = publishedFineCH_();
+        auto *const buffer = field->m_probe_exclusion.get();
+        if (not buffer) {
+            return {};
+        }
+
+        const u32 slot = m_resources->m_fine_read ^ u32(m_resources->m_armed);
+        auto *const medium = m_resources->m_hrc_medium[slot].get();
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, medium != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
-        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, field.setBinding(rhi::Binding(medium, projectionRange(medium))));
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, cursor["g_hrc_medium"].setBinding(rhi::Binding(medium, projectionRange(medium))));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, destination.setBinding(rhi::Binding(buffer, projectionRange(buffer))));
+
+        bound = true;
         return {};
     }
 

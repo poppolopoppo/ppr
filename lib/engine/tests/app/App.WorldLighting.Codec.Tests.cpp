@@ -742,7 +742,8 @@ namespace pP::tests::detail::WorldLightingCodec {
     }
 
     [[nodiscard]] rhi::ComPtr<rhi::IBuffer> makeStorageBuffer(
-        rhi::IDevice &device, const u64 bytes, const u32 stride, const void *const initial = nullptr) {
+        rhi::IDevice &device, const u64 bytes, const u32 stride, const void *const initial = nullptr,
+        const rhi::ResourceState state = rhi::ResourceState::UnorderedAccess) {
         rhi::BufferDesc description{};
         description.size = bytes;
         description.elementSize = stride;
@@ -752,10 +753,24 @@ namespace pP::tests::detail::WorldLightingCodec {
             static_cast<u32>(rhi::BufferUsage::UnorderedAccess) |
             static_cast<u32>(rhi::BufferUsage::CopySource) |
             static_cast<u32>(rhi::BufferUsage::CopyDestination));
-        description.defaultState = rhi::ResourceState::UnorderedAccess;
+        description.defaultState = state;
         rhi::ComPtr<rhi::IBuffer> buffer;
         PPR_TEST_ASSERT(not make_error_code(device.createBuffer(description, initial, buffer.writeRef())));
         return buffer;
+    }
+
+    void bindBridgeExclusion(rhi::IDevice &device, rhi::IShaderObject &root, const u32 edge) {
+        // Isolate coefficient transport while providing a valid sidecar input and output.
+        using Medium = std::array<u32, 4u>;
+        const std::vector<Medium> cells(edge * edge);
+        const auto medium = makeStorageBuffer(
+            device, cells.size() * sizeof(Medium), sizeof(Medium), cells.data(), rhi::ResourceState::ShaderResource);
+        const auto exclusion = makeStorageBuffer(
+            device, (cells.size() / 4u) * WorldLightingPass::kProbeExclusionStride,
+            WorldLightingPass::kProbeExclusionStride);
+
+        bindBuffer(root, "g_hrc_medium", medium);
+        bindBuffer(root, "g_hrc_probe_exclusion_out", exclusion);
     }
 
     [[nodiscard]] slang::TypeLayoutReflection *parameterElementLayout(
@@ -1418,6 +1433,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
         bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposed);
         bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
+        bindBridgeExclusion(device, *pipeline.m_root, edge);
         PPR_TEST_ASSERT(not make_error_code(
             rhi::ShaderCursor{pipeline.m_root}["g_hrc_display_dc_out"].setBinding(rhi::Binding(display_dc))));
         bindBuffer(*pipeline.m_root, "g_hrc_display_ac_out", display_buffer);
@@ -1632,6 +1648,7 @@ namespace pP::tests::detail::WorldLightingCodec {
                              std::array<PackedCH, probes> &feedback_out) {
             bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposure);
             bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
+            bindBridgeExclusion(device, *pipeline.m_root, edge);
             PPR_TEST_ASSERT(not make_error_code(
                 rhi::ShaderCursor{pipeline.m_root}["g_hrc_display_dc_out"].setBinding(rhi::Binding(display_dc))));
             bindBuffer(*pipeline.m_root, "g_hrc_display_ac_out", display_buffer);
@@ -2040,6 +2057,7 @@ namespace pP::tests::detail::WorldLightingCodec {
             bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
             bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposure);
             bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
+            bindBridgeExclusion(device, *pipeline.m_root, edge);
             bindBuffer(*pipeline.m_root, "g_numeric_status", status);
             PPR_TEST_ASSERT(not make_error_code(
                 rhi::ShaderCursor{pipeline.m_root}["g_hrc_display_dc_out"].setBinding(rhi::Binding(display_dc))));
@@ -2182,6 +2200,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         bindBuffer(*pipeline.m_root, "g_hrc_bridge_octants", octants);
         bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposed);
         bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
+        bindBridgeExclusion(device, *pipeline.m_root, edge);
 
         std::array<u32, 8u * 8u> status_words{};
         status_words.fill(0xffff'ffffu);

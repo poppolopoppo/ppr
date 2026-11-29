@@ -3234,24 +3234,22 @@ namespace pP {
         return {};
     }
 
-    // Diagnostic-only zero medium for roots that declare g_hrc_medium before any
-    // lighting publication exists. The field is absent in production mode 0, so
-    // this allocation never happens there.
+    // Placeholder descriptor before the background has a sidecar. The shader
+    // does not read medium on that path.
     std::error_code GridPass::ensureProbeMediumFallback_(rhi::IDevice &device) {
         if (m_probe_medium_fallback) {
             return {};
         }
 
         constexpr u64 kMediumStride = 16u;
-        const auto bytes = static_cast<std::size_t>(WorldLightingPass::kCellCount) * kMediumStride;
-        std::vector<std::byte> zeros(bytes, std::byte{0u});
+        const std::array<std::byte, kMediumStride> zeros{};
         rhi::BufferDesc buffer{};
-        buffer.size = bytes;
+        buffer.size = zeros.size();
         buffer.elementSize = kMediumStride;
         buffer.memoryType = rhi::MemoryType::Upload;
         buffer.usage = rhi::BufferUsage::ShaderResource;
         buffer.defaultState = rhi::ResourceState::ShaderResource;
-        buffer.label = "probe visibility medium fallback";
+        buffer.label = "background probe exclusion medium binding fallback";
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, device.createBuffer(buffer, zeros.data(), m_probe_medium_fallback.writeRef()));
         return {};
@@ -3774,27 +3772,6 @@ namespace pP {
             GridPass,
             cursor["g_contour_cases"].setBinding(rhi::Binding(m_contour_cases, makeFullRange(m_contour_cases))));
 
-        // Published per-cell medium for the staged terrain visibility diagnostic.
-        // The production terrain reader is always untraced and does not declare
-        // the field, so this block binds nothing there. Diagnostic mode 5+ traces
-        // the terrain and follows this attempt's transport in the same submission;
-        // a module without the field binds and allocates nothing.
-        constexpr bool kProbeVisibilityEnabled = true;
-        const rhi::ShaderCursor medium = cursor["g_hrc_medium"];
-        if (kProbeVisibilityEnabled and medium.isValid()) {
-            std::error_code medium_error = m_world.m_lighting ? m_world.m_lighting->bindPublishedMedium(cursor)
-                                                              : std::make_error_code(std::errc::state_not_recoverable);
-            if (medium_error) {
-                // No published attempt yet (or no lighting owner): a zero medium
-                // keeps the root valid and yields vacuum until publication.
-                PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureProbeMediumFallback_(device));
-                rhi::IBuffer *const buffer = m_probe_medium_fallback.get();
-                PPR_RETURN_ERROR_ON_FAIL(
-                    GridPass,
-                    buffer != nullptr ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
-                PPR_RETURN_ERROR_ON_FAIL(GridPass, medium.setBinding(rhi::Binding(buffer, makeFullRange(buffer))));
-            }
-        }
         return {};
     }
 
@@ -4432,7 +4409,7 @@ namespace pP {
         struct BackgroundCoverage {
             u32 m_availability{};
             u32 m_diagnostic{};
-            u32 m_reserved0{};
+            u32 m_probe_exclusion_available{};
             u32 m_terrain_disabled{};
         } coverage{};
         static_assert(sizeof(BackgroundCoverage) == 16u and alignof(BackgroundCoverage) == 4u);
@@ -4453,25 +4430,40 @@ namespace pP {
                 GridPass, cursor["g_resolved_cells"].setBinding(rhi::Binding(resolved, makeFullRange(resolved))));
         }
 
-        // Published per-cell medium for the background's traced reader. The
-        // background declares the field whenever PPR_PROBE_VISIBILITY_ENABLED is
-        // on, and the bake/terrain draws follow this attempt's transport in the
-        // same submission. A module without the field binds and allocates nothing.
-        constexpr bool kProbeVisibilityEnabled = true;
-        const rhi::ShaderCursor medium = cursor["g_hrc_medium"];
-        if (kProbeVisibilityEnabled and medium.isValid()) {
-            std::error_code medium_error = m_world.m_lighting ? m_world.m_lighting->bindPublishedMedium(cursor)
-                                                              : std::make_error_code(std::errc::state_not_recoverable);
-            if (medium_error) {
-                // No published attempt yet (or no lighting owner): a zero medium
-                // keeps the root valid and yields vacuum until publication.
+        const rhi::ShaderCursor exclusion = cursor["g_hrc_probe_exclusion"];
+        if (exclusion.isValid()) {
+            bool bound = false;
+            if (m_world.m_lighting and m_world.m_world_edge == WorldLightingPass::kWorldEdge) {
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindProbeExclusion(cursor, bound));
+            }
+
+            if (not bound) {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureProbeMediumFallback_(device));
-                rhi::IBuffer *const buffer = m_probe_medium_fallback.get();
+                auto *const medium_fallback = m_probe_medium_fallback.get();
                 PPR_RETURN_ERROR_ON_FAIL(
                     GridPass,
-                    buffer != nullptr ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
-                PPR_RETURN_ERROR_ON_FAIL(GridPass, medium.setBinding(rhi::Binding(buffer, makeFullRange(buffer))));
+                    cursor["g_hrc_medium"].setBinding(rhi::Binding(medium_fallback, makeFullRange(medium_fallback))));
+
+                if (not m_probe_exclusion_fallback) {
+                    constexpr u32 stride = WorldLightingPass::kProbeExclusionStride;
+                    const std::array<std::byte, stride> zero{};
+                    rhi::BufferDesc buffer{};
+                    buffer.size = stride;
+                    buffer.elementSize = stride;
+                    buffer.memoryType = rhi::MemoryType::Upload;
+                    buffer.usage = rhi::BufferUsage::ShaderResource;
+                    buffer.defaultState = rhi::ResourceState::ShaderResource;
+                    buffer.label = "background probe exclusion binding fallback";
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        GridPass, device.createBuffer(buffer, zero.data(), m_probe_exclusion_fallback.writeRef()));
+                }
+
+                auto *const fallback = m_probe_exclusion_fallback.get();
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, exclusion.setBinding(rhi::Binding(fallback, makeFullRange(fallback))));
             }
+
+            coverage.m_probe_exclusion_available = bound ? 1u : 0u;
         }
 
         rhi::ShaderCursor coverage_cursor{};

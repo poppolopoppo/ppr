@@ -113,31 +113,23 @@ fine-CH coefficients through one unmasked 4x4 spline reader for terrain and for
 the non-liquid particle composite: every nonzero 2D weight contributes its
 decoded DC and signed AC from the same address, and no reader consults
 resolved-cell sink identity. `backgroundProbeMean` evaluates the same kernel as
-four grouped hardware bilinear fetches. The bounded 4x stochastic pilot adds one
-conditional path to both readers: when `kChStochasticProbeDrawEnabled` is one and
+four grouped hardware bilinear fetches. Open background receivers use published
+`HrcProbeExclusion` records to select up to two four-connected sides in each
+clipped 8×8 support and renormalise the retained cubic weights. All-open
+supports alias display DC. Solid receivers and pre-publication fallback use
+the ordinary spline.
+
+The archived 4× stochastic draw has an independent compile-time gate,
+`PPR_CH_STOCHASTIC_PROBE_DRAW_ENABLED` (default 0). When it is one and
 the grid frame's sampling word carries the committed phase, the accepted cycle and
 a usable-history bit, one joint probe draw (`chStochasticDraw`/`chSplineSelect`)
 selects one address of the deterministic footprint and returns it unweighted. The
 draw is two interleaved-gradient taps translated by a golden-ratio temporal
 stride, an analytic approximation of a spatiotemporal blue-noise mask rather than
-the Wolfe mask. That switch defaults to zero because the 4x result was rejected as
-too noisy, so every material reader takes the deterministic kernel and the 1x and
-fixture paths are unchanged; the probe tests resolve the draw explicitly so the key
-and the selection stay covered. `angularMean` stays plain bilinear and is a view of the published
-field, not a pixel-exact preview of that reconstruction.
-
-`grid_tiles.slang` also carries the archived probe-order diagnostic
-(`PPR_PROBE_ORDER_DIAGNOSTIC_MODE`, default 0, experiment scaffolding only):
-mode 1 emits `L = sum_j Wj * Sx(Cj)`, mode 2 `|L - D|`, mode 3 `sigma` and mode 4
-the production `D` control, with a documented 20x capture gain on modes 2 and 3.
-It evaluates the one production `categoricalMaterialSurface` entry for `D` and
-for every footprint tap with the deterministic sample's material, geometry,
-normal, view and receiver. All four modes are scene-linear, so `mode 2 == gain *
-|mode 1 - mode 4|` holds only before the AgX/sRGB display transform. With the
-mode at 0 the preprocessor removes the diagnostic and the compiled module is
-byte-identical to the production reader. The background reader does not
-duplicate it: its angular mean is affine in the CH DC, so the two filtering
-orders are equal there by construction.
+the Wolfe mask. Production STF awaits a dedicated lighting history: one-draw
+noise needed 61–502 draws for 1-code RMS, while the composed-colour history held
+about 7–39 samples. Probe tests still resolve the draw explicitly.
+`angularMean` stays plain bilinear as a view of the published field.
 
 ## Design
 

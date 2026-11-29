@@ -836,6 +836,8 @@ CH hrcProjectCH(uint2 base, uint open_mask, float3 display_incident) {
     return field;
 }
 
+#include "world_lighting_probe_exclusion.slang"
+
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
@@ -890,6 +892,7 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
 
     g_hrc_display_dc_out[probe] = displayCHTexel(display_c0);
     g_hrc_display_ac_out[index] = ac;
+    g_hrc_probe_exclusion_out[index] = hrcBuildProbeExclusion(base, open_mask, edge, report_index);
 }
 
 // ------------------------------------------------------------------
