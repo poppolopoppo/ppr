@@ -93,3 +93,51 @@ def test_native_qualification_reports_boundary_and_spatial_sample_counts(native_
         assert [row["authored"] for row in entry["roughness_filtered"]] == [0.3, 0.8]
     tail = levels[-1]["qualification"]
     assert [entry["lod"] for entry in tail["absolute_spatial_error"]] == [0]
+
+
+def _controls(native_encoder, tmp_path, role, pixel):
+    encoder = Path(native_encoder)
+    measure = encoder.with_name("texture_forge_mips_tests" + encoder.suffix)
+    source, output = tmp_path / "source.rgba", tmp_path / "controls"
+    rgba = bytes(pixel) * (64 * 64)
+    source.write_bytes(rgba)
+    options = ["--role", role, "--width", "64", "--height", "64"]
+    subprocess.run([measure, "--qualify", output, *options, "--source-rgba", source],
+                   capture_output=True, check=True)
+    payload = subprocess.run([encoder, *options], input=rgba, capture_output=True, check=True).stdout
+    assert (output / "encoded_reference.dds").read_bytes()[dds.HEADER_SIZE:] == payload
+    return output
+
+
+def _control_trial(output, name, role):
+    levels = json.loads((output / f"{name}.json").read_bytes())
+    return {"assets": {name: {"role": role, "levels": levels}}}
+
+
+def test_surface_controls_distinguish_wrap_interior_and_alpha(native_encoder, tmp_path):
+    output = _controls(native_encoder, tmp_path, "arh", (96, 128, 160, 255))
+    identity = _control_trial(output, "reference", "surface")
+    assert not check_qualification(identity)
+
+    interior = _control_trial(output, "interior_visible", "surface")
+    failures = check_qualification(interior)
+    assert failures and all("absolute_spatial_error" in failure for failure in failures)
+    levels = interior["assets"]["interior_visible"]["levels"]
+    assert any(row["x"]["interior"][0] > 0 for row in levels[0]["qualification"]["seam_excess"])
+
+    seam = _control_trial(output, "seam_visible", "surface")
+    assert any("seam_excess" in failure for failure in check_qualification(seam))
+    alpha = _control_trial(output, "alpha_mild", "surface")
+    assert any("neutral_alpha_exact" in failure for failure in check_qualification(alpha))
+    assert dds.parse((output / "green_visible.dds").read_bytes()).dxgi == dds.DXGI["surface"]
+
+
+def test_normal_control_measures_known_facet_rotation(native_encoder, tmp_path):
+    output = _controls(native_encoder, tmp_path, "normal", (128, 128, 255, 255))
+    normal_errors = []
+    for severity in ("mild", "visible"):
+        name = f"facet_{severity}"
+        control = _control_trial(output, name, "normal")["assets"][name]
+        base = control["levels"][0]["qualification"]["absolute_spatial_error"][0]
+        normal_errors.append(base["normal_absolute"]["p99"])
+    assert normal_errors == pytest.approx([3, 18], abs=1)

@@ -1,4 +1,4 @@
-#include "TextureForgeMips.h"
+#include "TextureForgeCodec.h"
 
 #include <mango/image/compression.hpp>
 #include <mango/image/surface.hpp>
@@ -18,6 +18,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -217,8 +218,8 @@ namespace {
 
     constexpr std::size_t kDdsHeaderSize = 148;
 
-    void checkHeader(const Bytes &dds, const std::span<const Extent> sizes, const std::uint32_t dxgi) {
-        // The test-only reader accepts the canonical DX10 profile written by Forge.
+    auto ddsHeader(const std::span<const Extent> sizes, const std::uint32_t dxgi) {
+        // The measurement tool and control writer use Forge's canonical DX10 profile.
         const auto base = sizes.front();
         std::array<std::uint32_t, kDdsHeaderSize / 4> fields{
             0x20534444, 124, 0x000a1007, static_cast<std::uint32_t>(base.height),
@@ -232,13 +233,13 @@ namespace {
         fields[33] = 3; // Texture2D.
         fields[35] = 1; // One array slice.
 
+        std::array<std::uint8_t, kDdsHeaderSize> header{};
         for (std::size_t word = 0; word < fields.size(); ++word) {
             for (std::size_t byte = 0; byte < 4; ++byte) {
-                if (dds[word * 4 + byte] != static_cast<std::uint8_t>(fields[word] >> (byte * 8))) {
-                    throw std::invalid_argument("DDS header does not match the requested role and mip chain");
-                }
+                header[word * 4 + byte] = static_cast<std::uint8_t>(fields[word] >> (byte * 8));
             }
         }
+        return header;
     }
 
     Sample sampleBytes(const std::uint8_t *const bytes, const Role role) {
@@ -281,6 +282,21 @@ namespace {
             }
         }
         return level;
+    }
+
+    std::vector<Level> decodeLevels(
+        const Codec &selection, const std::span<const Extent> sizes, const std::span<const Bytes> references,
+        const std::span<const std::uint8_t> payload) {
+        const TextureCompression codec(selection.compression);
+        std::vector<Level> levels;
+        std::size_t offset = 0;
+        for (std::size_t i = 0; i < sizes.size(); ++i) {
+            const auto slice = sizes[i].sliceBytes();
+            levels.push_back(
+                decodeLevel(codec, selection.role, sizes[i], references[i], payload.subspan(offset, slice)));
+            offset += slice;
+        }
+        return levels;
     }
 
     // ------------------------------------------------------------------
@@ -776,11 +792,15 @@ namespace {
         std::cerr << path.string() << '\n';
     }
 
-    void dumpLevels(const std::filesystem::path &directory, const std::span<const Level> levels, const Role role) {
+    void requireEmptyDirectory(const std::filesystem::path &directory, const std::string_view purpose) {
         std::filesystem::create_directories(directory);
         if (not std::filesystem::is_empty(directory)) {
-            throw std::invalid_argument("level dump directory is not empty: " + directory.string());
+            throw std::invalid_argument(std::string(purpose) + " directory is not empty: " + directory.string());
         }
+    }
+
+    void dumpLevels(const std::filesystem::path &directory, const std::span<const Level> levels, const Role role) {
+        requireEmptyDirectory(directory, "level dump");
 
         for (const auto &level: levels) {
             const auto suffix = std::to_string(level.size.width) + 'x' + std::to_string(level.size.height) + ".rgba";
@@ -790,10 +810,159 @@ namespace {
     }
 
     // ------------------------------------------------------------------
+    // Qualification controls
+    // ------------------------------------------------------------------
+
+    enum class Control {
+        seam,
+        interior,
+        facet,
+        green,
+        alpha
+    };
+
+    bool selectedTexel(const Control control, const Extent size, const int x, const int y) {
+        if (control == Control::seam) {
+            return x == 0;
+        }
+
+        if (control == Control::interior) {
+            const int bx = std::min(x, size.width - 1 - x) / 4;
+            const int by = std::min(y, size.height - 1 - y) / 4;
+            if (bx == 0 or by == 0) {
+                return false;
+            }
+
+            // Reflect the checker at the tile centre so filtering preserves the seam.
+            if (size.width == 16 and size.height == 16) {
+                return (x / 4 + y / 4) % 2 == 0;
+            }
+            return (bx + by) % 2 == 0;
+        }
+
+        return x >= size.width / 4 and x < 3 * (size.width / 4) and y >= size.height / 4 and y < 3 * (size.height / 4);
+    }
+
+    void rotateControlNormal(
+        const std::span<std::uint8_t> pixel, const std::uint8_t *const reference, const double cosine,
+        const double sine) {
+        const auto normal = roleValue(sampleBytes(reference, Role::normal), Role::normal);
+        const auto horizontal = std::hypot(normal[0], normal[1]);
+        const std::array<double, 3> tangent = horizontal == 0
+                                                  ? std::array{1.0, 0.0, 0.0}
+                                                  : std::array{-normal[1] / horizontal, normal[0] / horizontal, 0.0};
+        for (std::size_t c = 0; c < tangent.size(); ++c) {
+            const double value = std::clamp(normal[c] * cosine + tangent[c] * sine, -1.0, 1.0);
+            pixel[c] = static_cast<std::uint8_t>(std::lround((value + 1.0) * 127.5));
+        }
+    }
+
+    Bytes controlPixels(
+        const Bytes &source, const Bytes &reference, const Extent size, const Role role, const Control control,
+        const bool mild) {
+        const int step = mild ? 16 : 96;
+        const double radians = (mild ? 3.0 : 18.0) * std::numbers::pi / 180.0;
+        const double cosine = std::cos(radians);
+        const double sine = std::sin(radians);
+        const std::size_t first = control == Control::green ? 1 : control == Control::alpha ? 3 : 0;
+        const std::size_t end = first == 0 ? 3 : first + 1;
+
+        Bytes result = source;
+        for (int y = 0; y < size.height; ++y) {
+            for (int x = 0; x < size.width; ++x) {
+                if (not selectedTexel(control, size, x, y)) {
+                    continue;
+                }
+
+                const auto offset = (static_cast<std::size_t>(y) * static_cast<std::size_t>(size.width) +
+                                        static_cast<std::size_t>(x)) *
+                                    4;
+                auto pixel = std::span(result).subspan(offset, 4);
+                if (role == Role::normal) {
+                    rotateControlNormal(pixel, reference.data() + offset, cosine, sine);
+                } else {
+                    for (std::size_t c = first; c < end; ++c) {
+                        pixel[c] = static_cast<std::uint8_t>(pixel[c] + (pixel[c] < 128 ? step : -step));
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    void writeControlMetrics(
+        const std::filesystem::path &path, const std::span<const Level> levels, const Role role,
+        const std::span<const double> authored) {
+        std::ofstream stream(path, std::ios::binary | std::ios::noreplace);
+        writeMeasurements(stream, levels, role, authored);
+        stream.close();
+        if (not stream) {
+            throw std::runtime_error("could not write control metrics: " + path.string());
+        }
+    }
+
+    void writeControlDds(
+        const std::filesystem::path &path, const std::span<const Extent> sizes, const std::uint32_t dxgi,
+        const Bytes &payload) {
+        const auto header = ddsHeader(sizes, dxgi);
+        std::ofstream stream(path, std::ios::binary | std::ios::noreplace);
+        stream.write(reinterpret_cast<const char *>(header.data()), static_cast<std::streamsize>(header.size()));
+        stream.write(reinterpret_cast<const char *>(payload.data()), static_cast<std::streamsize>(payload.size()));
+        stream.close();
+        if (not stream) {
+            throw std::runtime_error("could not write control DDS: " + path.string());
+        }
+    }
+
+    void qualify(
+        const std::filesystem::path &directory, const Codec &selection, const std::span<const Extent> sizes,
+        const Bytes &source, const std::span<const Bytes> references, const std::span<const double> authored) {
+        constexpr std::array controls{
+            std::pair{Control::seam, "seam"},
+            std::pair{Control::interior, "interior"},
+            std::pair{Control::facet, "facet"},
+            std::pair{Control::green, "green"},
+            std::pair{Control::alpha, "alpha"},
+        };
+        const auto size = sizes.front();
+        if (size.width < 16 or size.height < 16) {
+            throw std::invalid_argument("qualification controls need both extents at least 16 for interior blocks");
+        }
+        requireEmptyDirectory(directory, "qualification");
+
+        const auto role = selection.role;
+        const auto encoded = [&](const Bytes &input, const std::string &name) {
+            const auto payload = forge::compressMipChain(input, size.width, size.height, role);
+            writeControlDds(directory / (name + ".dds"), sizes, selection.dxgi, payload);
+            auto levels = decodeLevels(selection, sizes, references, payload);
+            writeControlMetrics(directory / (name + ".json"), levels, role, authored);
+            return levels;
+        };
+        auto identity = encoded(source, "encoded_reference");
+        for (auto &level: identity) {
+            level.decoded = level.reference;
+        }
+        writeControlMetrics(directory / "reference.json", identity, role, authored);
+
+        for (const auto &[control, name]: controls) {
+            if ((control == Control::facet and role != Role::normal) or
+                ((control == Control::green or control == Control::alpha) and role != Role::surface)) {
+                continue;
+            }
+
+            for (const bool mild: {true, false}) {
+                const auto input = controlPixels(source, references.front(), size, role, control, mild);
+                encoded(input, std::string(name) + (mild ? "_mild" : "_visible"));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Measurement command
     // ------------------------------------------------------------------
 
-    int measure(const std::span<char *> args) {
+    int measure(
+        const std::span<char *> args, const std::optional<std::filesystem::path> &qualification = std::nullopt) {
         if (args.size() % 2 != 0) {
             throw std::invalid_argument("measurement options require values");
         }
@@ -808,12 +977,17 @@ namespace {
             }
         }
         const auto dump = options.extract("--dump-levels");
-        if (options.size() != 5 or
+        if (options.size() != (qualification ? 4u : 5u) or
             not options.contains("--role") or
             not options.contains("--width") or
             not options.contains("--height") or
             not options.contains("--source-rgba") or
-            not options.contains("--dds")) {
+            (qualification ? not dump.empty() : not options.contains("--dds"))) {
+            if (qualification) {
+                throw std::invalid_argument(
+                    "usage: --qualify DIR --role color|normal|arh --width W --height H "
+                    "--source-rgba FILE [--roughness VALUE ...]");
+            }
             throw std::invalid_argument(
                 "usage: --measure --role color|normal|arh --width W --height H "
                 "--source-rgba FILE --dds FILE [--roughness VALUE ...] [--dump-levels DIR]");
@@ -847,20 +1021,21 @@ namespace {
             }
         }
         const auto source = readExact(options.at("--source-rgba"), base.pixels() * 4);
-        const auto dds = readExact(options.at("--dds"), file_size);
-        checkHeader(dds, sizes, selection.dxgi);
 
-        const auto references = forge::generateMipLevels(source.data(), base.width, base.height, selection.role);
-        const TextureCompression codec(selection.compression);
-        std::vector<Level> levels;
-        std::size_t offset = kDdsHeaderSize;
-        for (std::size_t i = 0; i < sizes.size(); ++i) {
-            const auto slice = sizes[i].sliceBytes();
-            levels.push_back(
-                decodeLevel(codec, selection.role, sizes[i], references[i], std::span(dds).subspan(offset, slice)));
-            offset += slice;
+        if (qualification) {
+            const auto references = forge::generateMipLevels(source.data(), base.width, base.height, selection.role);
+            qualify(*qualification, selection, sizes, source, references, authored);
+            return 0;
         }
 
+        const auto dds = readExact(options.at("--dds"), file_size);
+        const auto header = ddsHeader(sizes, selection.dxgi);
+        if (not std::ranges::equal(header, std::span(dds).first(kDdsHeaderSize))) {
+            throw std::invalid_argument("DDS header does not match the requested role and mip chain");
+        }
+
+        const auto references = forge::generateMipLevels(source.data(), base.width, base.height, selection.role);
+        const auto levels = decodeLevels(selection, sizes, references, std::span(dds).subspan(kDdsHeaderSize));
         writeMeasurements(std::cout, levels, selection.role, authored);
 
         if (std::cout and not dump.empty()) {
@@ -874,10 +1049,14 @@ namespace {
 int main(const int argc, char **argv) {
     if (argc > 1) {
         try {
-            if (std::string_view(argv[1]) != "--measure") {
-                throw std::invalid_argument("unknown option; use --measure or run without arguments for mip checks");
+            const std::string_view command(argv[1]);
+            if (command == "--measure") {
+                return measure(std::span(argv + 2, static_cast<std::size_t>(argc - 2)));
             }
-            return measure(std::span(argv + 2, static_cast<std::size_t>(argc - 2)));
+            if (command == "--qualify" and argc > 2) {
+                return measure(std::span(argv + 3, static_cast<std::size_t>(argc - 3)), std::filesystem::path(argv[2]));
+            }
+            throw std::invalid_argument("use --measure, --qualify DIR, or run without arguments for mip checks");
         } catch (const std::exception &error) {
             std::cerr << "texture_forge_mips_tests: " << error.what() << '\n';
             return 1;
