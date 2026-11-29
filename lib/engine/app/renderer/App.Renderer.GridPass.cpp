@@ -510,12 +510,8 @@ namespace pP {
 
         m_camera_view = camera_view;
         m_material_gradient_scale = material_gradient_scale;
-        // The key only moves when the reconstruction owner's committed state moves,
-        // so logging the transitions proves which path the display readers take
-        // without per-frame noise.
-        if (sampling_key != m_sampling_key) {
-            PPR_LOG(GridPass, info, "Reconstruction probe sampling key changed", {{"sampling_key", sampling_key}});
-        }
+        // The key packs the per-frame sampling cycle (see packSamplingKey), so it
+        // changes every frame by design; only the readers consume it.
         m_sampling_key = sampling_key;
 
         return default_value_v;
