@@ -579,10 +579,11 @@ namespace pP {
             }
             if (order_all_writes) {
                 // Required only where the next dispatch reads a location this one
-                // wrote through a buffer that keeps one state across the step
-                // (the interval pyramid and the raw draw sectors). The
-                // down-sweep only hands radiance to the next level through the
-                // ping-pong transition, which already orders it.
+                // wrote through the packed interval pyramid without a rebind the
+                // tracker can order. The raw draw sectors reach Bridge through an
+                // explicit UAV->SRV transition, and the down-sweep hands radiance
+                // to the next level through the ping-pong transition, so neither
+                // needs this call.
                 encoder.globalBarrier();
             }
             return {};
@@ -626,9 +627,14 @@ namespace pP {
             const bool trace = level < 2u;
             const u32 entry = trace ? kHrcEntryTrace : kHrcEntryUpsweep;
             const u32 timing_pair = trace ? kHrcTimingTraceFirst + level : kHrcTimingUpsweepFirst + (level - 2u);
+            // Trace L0 writes only its own interval region: hrcTraceInterval
+            // segments the medium and reads no packed interval, so nothing in the
+            // next dispatch consumes that region before the ordered edges below.
+            const bool order_level_writes = level != 0u;
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldLighting,
-                dispatch(entry, stage, hrcLevelRecords(level, true), directional_planes, true, timing_pair));
+                dispatch(
+                    entry, stage, hrcLevelRecords(level, true), directional_planes, order_level_writes, timing_pair));
         }
 
         stage.m_stage = EHrcStage::sky;
@@ -652,8 +658,12 @@ namespace pP {
         write ^= 1u;
         stage.m_stage = EHrcStage::draw;
         stage.m_status = kNumericStageFine;
+        // Bridge re-binds octants and display incident as shader-read resources
+        // below, so those transitions order Draw's writes, and Bridge's own root
+        // binds the status buffer as unordered access, which orders the shared
+        // atomic minima. Draw writes no sidecar.
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, dispatch(kHrcEntryDraw, stage, kCellCount, directional_planes, true, kHrcTimingDraw));
+            WorldLighting, dispatch(kHrcEntryDraw, stage, kCellCount, directional_planes, false, kHrcTimingDraw));
 
         // Preserve the unfiltered transport projection for feedback, alongside
         // the display projection whose dense cells publish local incident light.
