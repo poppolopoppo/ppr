@@ -139,12 +139,18 @@ float3 visibleMaterialResponseWithDiffuse(
     float dielectric_f0 = (eta - 1.0) / (eta + 1.0);
     float3 f0 = lerp(float3(dielectric_f0 * dielectric_f0), reflectance, m);
     float3 fresnel = visibleFresnel(f0, r, n_dot_v);
-    float3 diffuse_weight = (1.0 - fresnel) * (1.0 - m) * reflectance / kMaterialPi;
 
     float3 reflection = reflect(-view, normal);
     float3 energy_compensation = 1.0 + f0 * (1.0 / max(environment.y, 1.0e-5) - 1.0);
     float3 specular_weight =
         max(float3(0.0), lerp(float3(environment.x), float3(environment.y), f0) * energy_compensation);
+
+    // White-furnace budget: the diffuse lobe only receives what the integrated
+    // specular lobe does not already reflect, so diffuse plus specular cannot
+    // exceed the incident energy at any roughness or view angle.
+    float3 diffuse_budget = saturate(1.0 - saturate(specular_weight));
+    float3 diffuse_weight =
+        (1.0 - fresnel) * (1.0 - m) * reflectance / kMaterialPi * diffuse_budget;
 
     return (occlusion * diffuse_weight) * irradiance +
            specular_weight * specularRadiance(coefficients, reflection, r) +

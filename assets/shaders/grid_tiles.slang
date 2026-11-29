@@ -948,8 +948,11 @@ float3 sampleVisibleNormal(GridVisual visual, TexturePatches patches, bool repea
 // codec's identically named mirror struct.
 bool categoricalCellOccupied(uint resolved, GridVisual visual) {
     if ((resolved & 0xffffu) == 0u) return false;
-    bool receive_only =
-        (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u && visual.m_emissive_strength == 0.0;
+    // Emitted radiance, not the strength alone, decides emission eligibility: a
+    // blend cell with a nonzero strength and black emissive colour emits nothing.
+    bool emits = max(max(visual.m_emissive_rgb.r, visual.m_emissive_rgb.g), visual.m_emissive_rgb.b) > 0.0
+              && visual.m_emissive_strength > 0.0;
+    bool receive_only = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u && !emits;
     return !receive_only;
 }
 

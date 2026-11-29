@@ -162,7 +162,11 @@ ProjectionCandidate projectionCandidate(
     if (distance2 == 0.0) distance2 = 0.0;
 
     TerrainVisual visual = particleTerrainVisual(g_visuals[material]);
-    bool receiveOnly = (visual.surfaceFlags & 1u) != 0u && visual.emissiveStrength == 0.0;
+    // Emission eligibility follows the emitted radiance, not the strength alone,
+    // so a glass-like cell with strength 1 and a black colour is receive-only.
+    bool emits = max(max(visual.emissive[0], visual.emissive[1]), visual.emissive[2]) > 0.0
+              && visual.emissiveStrength > 0.0;
+    bool receiveOnly = (visual.surfaceFlags & 1u) != 0u && !emits;
 
     result.cell = cell.y * edge + cell.x;
     result.key = (receiveOnly ? 0x80000000u : 0u) | asuint(distance2);

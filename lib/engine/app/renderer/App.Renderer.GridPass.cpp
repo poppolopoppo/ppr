@@ -139,8 +139,13 @@ namespace pP {
     // ------------------------------------------------------------------
 
     Expected<lighting::SourceMaterial> gridSourceMaterial(const GridTerrainVisual &visual, const float3 texture_mean) {
-        const bool receive_only = (visual.m_surface_flags & kGridSurfaceOpticalBlend) != 0u and
-                                  visual.m_emissive_strength == 0.0f;
+        // Emission eligibility is the emitted radiance, not the strength alone: a
+        // blend cell with a nonzero strength and a black emissive colour emits
+        // nothing and stays receive-only.
+        const float peak_emission =
+            std::max({visual.m_emissive_rgb[0], visual.m_emissive_rgb[1], visual.m_emissive_rgb[2]});
+        const bool emits = peak_emission > 0.0f and visual.m_emissive_strength > 0.0f;
+        const bool receive_only = (visual.m_surface_flags & kGridSurfaceOpticalBlend) != 0u and not emits;
 
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             GridPass, visual.m_roughness >= 0.0f and
