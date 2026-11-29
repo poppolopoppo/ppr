@@ -329,6 +329,34 @@ namespace pP::game::tests::detail::pack {
     }
 
     // ------------------------------------------------------------------
+    // headless worldgen validation
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (worldgen_cli_validates_the_selected_dds_payloads) {
+        Fixture fixture;
+        useSmallIdentityImages(fixture);
+        const auto validate = [&](const int expected_exit) {
+            const std::array args{
+                std::format("-DAPP_GAME={}", PPR_TEST_APP_GAME),
+                std::format("-DPACK_ROOT={}", fixture.m_root.string()),
+                std::format("-DPROFILE={}", kWorld),
+                std::format("-DEXPECTED_EXIT={}", expected_exit),
+                std::string{"-P"},
+                std::string{PPR_TEST_WORLDGEN_VALIDATOR},
+            };
+            return hal::process::spawnAndWait(PPR_TEST_CMAKE_COMMAND, args);
+        };
+
+        PPR_TEST_ASSERT(validate(0) == 0);
+
+        auto color = fixture.read("images/color.dds");
+        color.pop_back();
+        fixture.write("images/color.dds", std::string_view{color});
+
+        PPR_TEST_ASSERT(validate(1) == 0);
+    };
+
+    // ------------------------------------------------------------------
     // catalog tools and small numeric plans
     // ------------------------------------------------------------------
 
@@ -2109,6 +2137,7 @@ namespace pP::game::tests {
             detail::pack::material_transport_changes_only_presentation_and_captures_selected_ids,
             detail::pack::surface_maps_extend_only_presentation_and_share_prepared_rows,
             detail::pack::explicit_presentation_owns_distinct_usages_and_survives_source_removal,
+            detail::pack::worldgen_cli_validates_the_selected_dds_payloads,
             detail::pack::definition_edits_recompose_current_presentation_with_unchanged_owned_images,
             detail::pack::texture_source_edit_prepares_one_image_while_null_epoch_disables_reuse,
             detail::pack::independent_open_epochs_force_binary_reread_even_with_equal_size_and_time,

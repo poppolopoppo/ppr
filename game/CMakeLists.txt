@@ -173,6 +173,11 @@ add_custom_target(run-app-game
 if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
     add_executable(game.tests Game.Tests.Main.cpp)
     target_compile_definitions(game.tests PRIVATE PPR_GAME_SOURCE_IDENTITY="${PPR_GAME_SOURCE_IDENTITY}")
+    set_property(SOURCE colony/Content.Pack.Tests.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        PPR_TEST_APP_GAME="$<TARGET_FILE:app.game>"
+        PPR_TEST_CMAKE_COMMAND="${CMAKE_COMMAND}"
+        PPR_TEST_WORLDGEN_VALIDATOR="${CMAKE_CURRENT_SOURCE_DIR}/colony/WorldGen.Validation.Tests.cmake")
+    add_dependencies(game.tests app.game)
 
     target_sources(game.tests
         PUBLIC
@@ -488,5 +493,14 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         TIMEOUT 300
         LABELS game worldgen cpu
     )
+
+    foreach(profile IN ITEMS lighting_showcase lighting_lab)
+        ppr_add_test_entry(TARGET app.game
+            NAME worldgen_${profile}
+            ARGS "--validate-worldgen;--worldgen-profile=${profile}"
+            TIMEOUT 300
+            LABELS game worldgen cpu
+        )
+    endforeach()
 
 endif()

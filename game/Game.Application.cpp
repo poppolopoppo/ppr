@@ -49,6 +49,34 @@ namespace demo {
     // headless worldgen validation
     // ------------------------------------------------------------------
 
+    int reportWorldgenFailure(
+        const std::string_view operation, const std::error_code error, const config::Diagnostics &diagnostics) {
+        std::cerr << "[worldgen] " << operation << error.message() << '\n';
+        for (const auto &entry: diagnostics.entries()) {
+            std::cerr << std::string_view{entry.m_location}.substr(0u, 1024u) << ": "
+                      << std::string_view{entry.m_property}.substr(0u, 256u) << ": "
+                      << std::string_view{entry.m_message}.substr(0u, 1024u) << '\n';
+        }
+
+        if (diagnostics.omittedCount() != 0u) {
+            std::cerr << "[worldgen] " << diagnostics.omittedCount() << " further diagnostics omitted\n";
+        }
+
+        return 1;
+    }
+
+    [[nodiscard]] Expected<std::shared_ptr<const colony::ContentPresentation>> prepareWorldgenPresentation(
+        const std::shared_ptr<const colony::ContentCatalog> &catalog, const asset::RequestGeneration generation,
+        config::Diagnostics &diagnostics) {
+        auto request = colony::ContentPresentationRequest::start(
+            catalog, generation, context::background(), diagnostics);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, request);
+
+        auto presentation = request->finish(diagnostics);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, presentation);
+        return presentation;
+    }
+
     int runWorldgenValidation(const game::GameSettings &settings) {
         pP::config::Diagnostics content_diagnostics{64u};
         auto catalog = [&]() -> Expected<colony::ContentDraftValidation> {
@@ -62,19 +90,12 @@ namespace demo {
                 settings.m_worldgen_profile);
         }();
         if (not catalog) {
-            std::cerr << "[worldgen] " << catalog.error().message() << '\n';
-            for (const auto &entry: content_diagnostics.entries()) {
-                std::cerr << std::string_view{entry.m_location}.substr(0u, 1024u) << ": "
-                          << std::string_view{entry.m_property}.substr(0u, 256u) << ": "
-                          << std::string_view{entry.m_message}.substr(0u, 1024u) << '\n';
-            }
-            if (content_diagnostics.omittedCount() != 0u) {
-                std::cerr << "[worldgen] " << content_diagnostics.omittedCount() << " further diagnostics omitted\n";
-            }
-            return 1;
+            return reportWorldgenFailure({}, catalog.error(), content_diagnostics);
         }
+
         const auto selected = catalog->m_selected;
         const auto profile = selected->worlds().front().m_key;
+        const asset::RequestGeneration generation{1u};
 
         if (settings.m_command == game::EGameCommand::validate_worldgen and not settings.m_worldgen_output) {
             const auto plan = colony::compileWorldPlan(*selected, profile, settings.m_worldgen_seed);
@@ -82,11 +103,19 @@ namespace demo {
                 std::cerr << "[worldgen] Compilation failed: " << plan.error().message() << '\n';
                 return 1;
             }
+
+            const auto presentation = prepareWorldgenPresentation(selected, generation, content_diagnostics);
+            if (not presentation) {
+                return reportWorldgenFailure("Image preparation failed: ", presentation.error(), content_diagnostics);
+            }
+
             std::println(
-                "Worldgen definitions validated across {} packs; selected World {} numeric fingerprint {:016x}",
-                catalog->m_definitions->packs().packs().size(), profile, *selected->contentFingerprint());
+                "Worldgen definitions validated across {} packs; selected World {} numeric fingerprint {:016x}; prepared {} textures",
+                catalog->m_definitions->packs().packs().size(), profile, *selected->contentFingerprint(),
+                (*presentation)->textures().size());
             return 0;
         }
+
         auto &chunks = parallel::backgroundPool();
         auto prepared = colony::prepareWorld(
             selected, profile, settings.m_worldgen_seed, ITimerClock::steady(), {.m_scheduler = &chunks});
@@ -118,18 +147,9 @@ namespace demo {
             std::println("Flat world diagnostics exported to {}", *settings.m_worldgen_output);
         }
         if (settings.m_worldgen_gpu_output) {
-            const asset::RequestGeneration generation{1u};
-            auto images = colony::ContentPresentationRequest::start(
-                prepared->catalogOwner(), generation, context::background(), content_diagnostics);
-            if (not images) {
-                std::cerr << "[worldgen] Image preparation failed: " << images.error().message() << '\n';
-                return 1;
-            }
-
-            auto presentation = images->finish(content_diagnostics);
+            auto presentation = prepareWorldgenPresentation(prepared->catalogOwner(), generation, content_diagnostics);
             if (not presentation) {
-                std::cerr << "[worldgen] Image preparation failed: " << presentation.error().message() << '\n';
-                return 1;
+                return reportWorldgenFailure("Image preparation failed: ", presentation.error(), content_diagnostics);
             }
 
             if (const auto error = prepared->attachPresentation(std::move(*presentation), generation)) {
