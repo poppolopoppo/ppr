@@ -1,159 +1,113 @@
-# Operations
+# Texture Forge operations
 
-## 1. Environment
+Install Forge and the opt-in native tools using the [quick start](../README.md).
+The commands below run from the checkout root with a final-schema scratch pack
+already prepared. Set `pack` to its path inside the checkout and use a fresh
+`run` directory for each attempt:
 
-| Need | What is present in this workspace |
-|---|---|
-| Python (procedural + validation) | system `python3` with NumPy, OpenCV 5.x, Pillow |
-| Python (diffusion) | `.venv/bin/python` with `torch 2.15.0+cu132`, `diffusers 0.42.1`, `transformers`, `accelerate` |
-| GPU | RTX 2080, 8 GB VRAM (SDXL-Turbo runs with sequential CPU offload + attention slicing) |
-| Weights | local under `.models/` (no cloud calls at generation time) |
-| Test runner | no `pytest` installed; use `python3 tests/run_tests.py` |
-
-Use `.venv/bin/python` for anything that imports `torch`/`diffusers`. The
-procedural and validation paths intentionally work on the system interpreter.
-
-## 2. Commands
-
-### Procedural pipeline
-
-```bash
-python3 ppr_generate.py                  # all assets + both sheets, ~25 s
-python3 ppr_generate.py --quick          # 256² materials / 128 px tiles
-python3 ppr_generate.py --iterate        # grid-search per-pebble params first
-python3 validate_ppr_assets.py --out output
+```sh
+forge="$PWD/tools/texture-forge/.venv/bin/forge"
+pack=path/to/final-schema-pack
+run=tools/texture-forge/output/run-01
 ```
 
-`--iterate` prints the chosen params and embeds them in `manifest.json.tuned`.
+## Native tools
 
-### Diffusion pipeline
+For `cook`, put `texture_forge_encode` on `PATH`, set
+`TEXTURE_FORGE_ENCODER` to its absolute path, or pass `--encoder /path/to/binary`.
+For `validate`, use `texture_forge_mips_tests` on `PATH`,
+`TEXTURE_FORGE_MEASURE`, or `--measure /path/to/binary`. Run both from the
+same opt-in build. For example:
 
-```bash
-# plumbing only, no GPU, reuses output/ albedos
-python3 ppr_generate_diff.py --dry --quick
-python3 validate_ppr_assets.py --out output_diff
-
-# real run (recommended quality)
-HF_HOME=$PWD/.models/hf \
-PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
-  .venv/bin/python ppr_generate_diff.py
-python3 validate_ppr_assets.py --out output_diff
+```sh
+bin="$PWD/out/build/texture-forge/tools/texture-forge/encode"
+export TEXTURE_FORGE_ENCODER="$bin/texture_forge_encode"
+export TEXTURE_FORGE_MEASURE="$bin/texture_forge_mips_tests"
+"$TEXTURE_FORGE_ENCODER" --version
 ```
 
-Useful flags (from `ppr_generate_diff.py --help`): `--out`, `--size`, `--tile`,
-`--seed`, `--quick`, `--steps`, `--guidance`, `--img2img-strength`,
-`--model {sdxl-turbo,sd15}`, `--cpu-workers`, `--dry`.
+## Regenerate one material
 
-Defaults: SDXL-Turbo → 3 steps, guidance 0.7, strength 0.55; SD 1.5 → 20
-steps, guidance 7.5, strength 0.55. Reference run: **74.85 s** total,
-stage-A per material 8.4–11.3 s.
+Use a separate preview run. Supply the material ID to `generate` and the
+albedo source stem to `pack`:
 
-### Reference measurements
-
-```bash
-python3 analyze_reference.py            # rewrites reference_spec.json + ref_crops/
+```sh
+preview=tools/texture-forge/output/preview-01
+"$forge" generate --pack-root "$pack" --material glow_rock --mode procedural \
+  --seed 11 --output-dir "$preview/generated"
+"$forge" pack --pack-root "$pack" --stem stone --generated-dir "$preview/generated"
 ```
 
-Run this only when the reference sheets or crop definitions change; it is the
-input to every G2–G4 comparison. It re-measures all three sheets and writes 21
-named material/crop entries plus palette panels into `reference_spec.json`.
+Replace `glow_rock` and `stone` with your own ID and stem. For a DDS preview,
+use a scratch pack whose complete inventory matches the preview inputs.
+`cook` walks all registered textures in the supplied pack; a partial generation
+run cannot cook a larger pack. See [Adding a material](ADDING-A-MATERIAL.md)
+for the required bindings and sidecar planes.
 
-### Tests
+## Full cook and repeatability
 
-```bash
-python3 tests/run_tests.py              # standalone runner (no pytest needed)
-# or, if pytest is installed:
-python3 -m pytest tests -q
+For a full scratch run, omit `--material` and `--stem`. Use `--mode procedural`
+for a CPU run; for diffusion use `--mode diffusion --model-dir <local-checkpoint>`
+with the required authoring inputs. Pass `--authoring-root` to `generate` to
+select an inputs-only tree other than `tools/texture-forge/authoring`.
+
+```sh
+"$forge" generate --pack-root "$pack" --mode procedural --seed 11 \
+  --output-dir "$run/generated"
+"$forge" pack --pack-root "$pack" --generated-dir "$run/generated" \
+  --output-dir "$run/packed"
+"$forge" cook --pack-root "$pack" --generated-dir "$run/generated" \
+  --packed-dir "$run/packed" --output-dir "$run/cooked"
+"$forge" validate --pack-root "$pack" --generated-dir "$run/generated" \
+  --packed-dir "$run/packed" --cooked-dir "$run/cooked" > "$run/qa-before.json"
 ```
 
-### Export to the game pack (optional)
+Keep `generation.json`, `packing.json`, and `cook.json` with their files. To
+check repeatability, run the same commands into a second fresh directory on
+the same host with the same seed, authoring inputs, pinned model, tool build
+and settings. Compare the file hashes in `generation.json` and `packing.json`
+and the DDS hashes in `cook.json`. Generation records the model and per-sample
+seeds when diffusion is used. `validate` checks one run; the two-run comparison
+and visual review are separate checks.
 
-```bash
-.venv/bin/python ppr_export_stylized.py             # anchors (GPU) + export
-.venv/bin/python ppr_export_stylized.py --no-gpu    # reuse cached anchors
+## Publish and verify
+
+Use a clean Git baseline for the paths you intend to install, and stop
+consumers that read the pack during publication. Keep the QA report and run
+receipts in scratch. Stage only the DDS files and any explicit pack metadata
+changes intended for publication; `cook.json` is not a pack file.
+
+For a pack with the existing `textures/<basename>.dds` layout, stage all cooked
+DDS files as follows:
+
+```sh
+mkdir -p "$run/publish/textures"
+cp "$run/cooked/textures/"*.dds "$run/publish/textures/"
+"$forge" publish --pack-root "$pack" --candidate-dir "$run/publish"
+"$forge" validate --pack-root "$pack" --generated-dir "$run/generated" \
+  --packed-dir "$run/packed" --cooked-dir "$run/cooked" --published > "$run/qa-after.json"
 ```
 
-This writes `/home/bek/Projects/ppr/assets/worldgen/stylized` by default. It
-assumes the target game project exists; read the module docstring before
-running it in a different checkout.
+For a targeted publication, put only the selected changes in a fresh candidate
+directory. Use `--remove` once per explicitly retired pack-relative path.
+After publication, review the Git diff and check `qa-after.json` for an empty
+`violations` list. `--published` reads DDS via the installed descriptors and
+checks their hashes against the original cook receipt.
 
-## 3. Output inventory
+## Recovery
 
-### Procedural — `output/` and repo root
+If a publish is interrupted, leave `.forge-pending.json` and `.forge-stage/`
+in place. With pack consumers still stopped, inspect the pending paths and use
+one of:
 
-```
-output/
-  materials/<7 materials>/   albedo normal emissive height ao roughness
-                             material_id wetness fog transmittance  (.png)
-  variants/<7 materials>/    variant_0..3.png
-  tiles/                     case_00..case_15, bridge, blob (+ *_mask.png),
-                             atlas_preview.png, autotile_demo_map.png
-  bombing/                   naive_tiling.png, texture_bombing.png,
-                             variant_0..3.png
-  modules/                   7 environment PNGs
-  qa_contact_sheet.png
-manifest.json                root, procedural manifest
-PPR_env_generated.png        sheet 1 (1448×1086)
-PPR_env2_generated.png       sheet 2 (1024×768)
-validation_report.json       last validation run (see caveat in VALIDATION.md)
-VALIDATION.md                human-readable last report
+```sh
+"$forge" recover --pack-root "$pack" --resume
+"$forge" recover --pack-root "$pack" --rollback
 ```
 
-### Diffusion — `output_diff/`
-
-```
-output_diff/
-  cache/<material>_master.png        stage-A master albedo
-  materials/<7 materials>/           same 10 channel filenames
-  variants/<7 materials>/            variant_0..3.png
-  tiles/                             18 tiles + masks + preview + demo map
-  bombing/                           naive vs bombed + variants
-  modules/                           7 modules
-  sheets/PPR_env_generated.png       diffusion sheets
-  sheets/PPR_env2_generated.png
-  qa_contact_sheet.png
-  manifest_diff.json                 manifest + "diffusion" block
-```
-
-### Manifests
-
-`manifest.json` and `manifest_diff.json` share:
-`generated_by`, `seed`, `size`, `tile_size`, `materials`, `channels`,
-`variants_per_material`, `transitions`, `modules`, `runtime_sec`, `sheets`,
-`autotile_demo`. The diffusion manifest adds `diffusion` (mode, model, steps,
-guidance, img2img strength, stage-A seconds, per-material channel stats).
-
-## 4. Determinism
-
-- All procedural randomness flows from `np.random.default_rng(seed)` with
-  `--seed` (default 7). `--iterate` selects params deterministically.
-- The diffusion stage uses `stable_seed()` and deterministic CPU finishing;
-  the same seed + cache state reproduces the same channels.
-- Delete `output_diff/cache/` after prompt/strength changes; otherwise stage A
-  may be skipped in `--dry` or reuse stale masters.
-- The sheets read the *previous* `validation_report.json` for the gate line.
-  Run generate then validate; the sheet line updates on the next generation.
-
-## 5. Resource notes
-
-- Procedural generation is CPU-bound and single-digit seconds per material at
-  512².
-- SDXL-Turbo on 8 GB requires `variant="fp16"`, `torch_dtype=float16`,
-  `enable_sequential_cpu_offload()` and `enable_attention_slicing()`; the
-  sampler circularises the UNet *before* offload. Do not call `.to("cuda")` on
-  the pipeline afterwards.
-- `enable_vae_tiling` does not exist on SDXL pipelines in diffusers 0.42;
-  don't re-add it.
-- Stage B is a `ProcessPoolExecutor`; its jobs must stay torch-free and
-  picklable (`functools.partial` of a module-level function).
-
-## 6. Housekeeping
-
-- Keep generated trees (`output/`, `output_diff/`, `.models/`, `.venv/`) out of
-  version control; they are reproducible from code + seeds.
-- The repo is not a git repository in this workspace. If you initialise one,
-  commit code, `reference_spec.json`, `ref_crops/`, and docs; ignore the
-  generated trees.
-- `generate_sediment.py` and the `sediment_*_production.png` files are earlier
-  exploration artifacts; leave them untouched unless you deliberately retire
-  them.
+`--resume` installs the staged bytes; `--rollback` restores the recorded Git
+baseline for the transaction's paths. If either command rejects unrecognized
+bytes, investigate the unexpected modification before retrying. A completed
+publication clears the pending receipt. To undo a completed publication, revert
+its Git commit if committed; otherwise restore the specific changed paths from
+the baseline and remove only the known new files listed in the candidate.
