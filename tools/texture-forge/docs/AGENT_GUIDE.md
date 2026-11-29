@@ -1,5 +1,7 @@
 # Agent guide — continuing this pipeline
 
+> Historical provider documentation. For current authoring, see [Texture Forge](../README.md).
+
 You are continuing a working asset pipeline. The most common failure mode is
 not bad code; it is **optimising a metric while breaking the contract** or
 **claiming success without running the validator**. Follow this protocol.

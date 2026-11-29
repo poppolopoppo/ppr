@@ -1,5 +1,7 @@
 # Troubleshooting & known traps
 
+> Historical provider documentation. For current authoring, see [Texture Forge](../README.md).
+
 This file records the failures that actually happened in this pipeline, with
 the mechanism and the fix. Read it before re-deriving a fix.
 

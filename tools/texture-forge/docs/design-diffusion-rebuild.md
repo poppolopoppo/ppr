@@ -1,5 +1,7 @@
 # PPR Tileset Forge — Diffusion Rebuild (Design)
 
+> Historical provider documentation. For current authoring, see [Texture Forge](../README.md).
+
 **Date:** 2026-11-03
 **Status:** Approved-by-directive (goal mode; brainstorming Q&A opted out)
 

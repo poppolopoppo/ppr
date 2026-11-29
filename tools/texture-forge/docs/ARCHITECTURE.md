@@ -1,5 +1,7 @@
 # Architecture
 
+> Historical provider documentation. For current authoring, see [Texture Forge](../README.md).
+
 ## 1. Two synthesis backends, one contract
 
 ```

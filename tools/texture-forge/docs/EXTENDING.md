@@ -1,5 +1,7 @@
 # Extending the pipeline
 
+> Historical provider documentation. For current authoring, see [Texture Forge](../README.md).
+
 Every recipe below ends with the same definition of done: `ppr_generate.py` (or
 the diffusion CLI) exits 0, `validate_ppr_assets.py` reports the expected gate
 set, and the contact sheets still show the change. Never make a gate pass by

@@ -1,68 +1,96 @@
-# Adding a material
+# Material and element data contract
 
-Start with a final-schema scratch pack. For each texture, register an
-`image.texture` key in `pack.toml` and point that key at a descriptor. A texture
-descriptor has exactly three fields:
+Paths in the authored column are pack-relative for pack files, Forge-relative
+for `forge/` and `pprlib/`, and checkout-relative for `assets/`.
 
-```toml
-schema_version = 1
-source = "textures/stone.dds"
-role = "colour"
-```
+| Fact | Authored in | Documented in |
+| --- | --- | --- |
+| Asset key | `pack.toml` → `[assets.<key>]` | [Asset key](#asset-key) |
+| Source path | `textures/*.toml` → `source` | [Source path](#source-path) |
+| Role | `textures/*.toml` → `role` | [Role](#role) |
+| Dimensions | `textures/*.dds` → DDS header | [Dimensions](#dimensions) |
+| Channel layout | `forge/cook/arh.py` → `build` | [Channel layout](#channel-layout) |
+| Height scale | `materials/*.toml` → `appearance.height_scale_m` | [Height scale](#height-scale) |
+| Roughness semantics | `assets/shaders/grid_tiles.slang` → `terrainMaterialRoughness` | [Roughness semantics](#roughness-semantics) |
+| Emissive mask | `forge pack --mask-stem` → selection for the run | [Emissive mask](#emissive-mask) |
+| Generation recipe | `forge/structure.py` → `FAMILY_OF` | [Generation recipe](#generation-recipe) |
+| Seed | `forge generate --seed` → selection for the run | [Seed](#seed) |
 
-- `schema_version`: integer `1`.
-- `source`: contained, pack-relative `.dds` path. Use `textures/<name>.dds` to
-  match the cook and publication layout, with a unique basename per registration.
-- `role`: `colour` (BC7 sRGB), `normal` (BC5 octahedral), or `surface` (linear BC7).
+For authoring commands, recovery and a runnable example, use the
+[texture-authoring skill](../../../.opencode/skills/texture-authoring/SKILL.md).
+For tooling setup, see [Operations](OPERATIONS.md).
 
-Set the material's `appearance.albedo_texture`, `normal_texture` and
-`surface_texture` to their registered keys. Forge takes the terrain stem from
-the albedo **source** basename: `textures/stone.dds` gives `stone`. The normal
-uses its own registered basename. Register the packed map under `arh_<stem>`,
-with `role = "surface"` and `source = "textures/arh_<stem>.dds"`. For this
-example the key and source are `arh_stone` and `textures/arh_stone.dds`.
-Authored colour and roughness remain in the material descriptor.
+### Asset key
 
-## Inputs
+The manifest registers `sim.element`, `sim.material`, and `image.texture` keys
+and names their descriptor files. Elements own physical properties; materials
+refer to an element and own appearance. `appearance.albedo_texture`,
+`appearance.normal_texture`, and `appearance.surface_texture` refer to
+registered texture keys. Reuse a registration when multiple materials share
+the same map. A terrain surface registers as `arh_<stem>`, with `<stem>` taken
+from the albedo's source basename without the extension.
 
-Forge writes albedo and normal PNGs to `generated/textures/`. Each terrain
-surface also needs four matching 8-bit sidecar planes produced in the same
-run, under `generated/planes/<stem>/`:
+### Source path
 
-| File | Use |
-| --- | --- |
-| `ao.png` | Grayscale ambient occlusion → R. |
-| `roughness.png` | Grayscale roughness → G. |
-| `height.png` | Grayscale height → B. |
-| `emissive.png` | RGB emissive input. A is opaque by default; `pack --mask-stem <stem>` uses the maximum RGB component for A. |
+A texture descriptor has exactly three fields: `schema_version` (integer `1`),
+`source`, and `role`. `source` is a contained, pack-relative `.dds` path. Forge
+cooks and stages under `textures/` and requires distinct source basenames.
+Use the [fixture descriptors](../tests/fixtures/pack/textures/) as templates.
 
-The authoring root is inputs-only. It supplies structural images and
-calibration where the recipe requires them. Keep generated PNGs, DDS and
-receipts in the scratch run. See the
-[procedural recipes](../pprlib/core.py) and
-[imported gemstone design](superpowers/specs/2026-11-12-gem-crystal-solids-design.md)
-for material-specific modelling context.
+### Role
 
-## Generate → pack → cook → publish → validate
+`colour` is BC7 sRGB, `normal` is BC5 octahedral, and `surface` is linear BC7.
+The descriptor determines the cook format.
 
-Use the commands in [Operations](OPERATIONS.md) for the whole flow.
+### Dimensions
 
-1. `forge generate`: preview with `--material <id>` or omit the selector
-   for all registered sources. A material ID and a source stem can differ.
-2. `forge pack`: produce `arh_<stem>.png` from that run's planes. Use
-   `--stem <stem>` for a selected preview; omit it for the complete pack.
-3. `forge cook`: supply the complete generated and packed inventory for
-   the chosen pack. Inspect the DDS files and run validation on the scratch
-   candidate before installing it.
-4. `forge publish`: stage only the pack-relative files you intend to
-   install. The destination files must match their Git baseline.
-5. `forge validate`: add `--published` to measure the installed DDS against
-   the same run. The JSON report includes the inventory, roles, dimensions,
-   hashes, revisions, alpha coverage and per-mip errors. Success is exit 0
-   with `"violations": []`. On failure, check the `FAIL <gate>` lines on stderr
-   and the affected asset records in the report.
+Read the installed extent from the DDS header. During authoring, the generated
+surface planes must have matching extents; Forge checks them against AO.
+Terrain generation uses `TEX_SIZE` in `forge/generation.py`; other generators
+can produce different extents.
 
-If installation was interrupted, use `forge recover` with `--rollback` to
-restore the exact recorded baseline, or `--resume` to finish installing it.
-Once installation completes, restore only the affected paths through Git if
-you need to undo it; see [recovery](OPERATIONS.md#recovery).
+### Channel layout
+
+The run supplies albedo and normal PNGs under `generated/textures/`. For ARH it
+also supplies these single-frame, 8-bit inputs from the same run under
+`generated/planes/<stem>/`:
+
+| Plane | Input | Surface channel |
+| --- | --- | --- |
+| `ao.png` | Grayscale ambient occlusion | R |
+| `roughness.png` | Grayscale roughness | G |
+| `height.png` | Grayscale height | B |
+| `emissive.png` | RGB emissive input | A, per the [mask selection](#emissive-mask) |
+
+### Height scale
+
+`appearance.height_scale_m` is the material's authored relief scale in metres.
+The height plane provides normalized variation.
+
+### Roughness semantics
+
+`appearance.roughness` is the authored reference value. With a usable surface
+reference, Grid uses `saturate(authored roughness × green / reference green)`,
+where the reference green comes from the cooked surface's tail mip. Otherwise
+it uses the authored scalar. The generated mean in `report.json` is diagnostic;
+Forge does not rewrite `appearance.roughness` or `appearance.color_rgba`.
+
+### Emissive mask
+
+Unselected surfaces pack opaque alpha. Selected stems use the maximum RGB
+component of their emissive plane as alpha, without a transfer function;
+Forge rejects an entirely black selected mask. This modulates the authored
+emission visible in Grid; transport still uses material-wide parameters.
+
+### Generation recipe
+
+`FAMILY_OF` selects the synthesis family using the albedo source stem. The
+family's procedural implementation lives in `pprlib/core.py`. Structural
+inputs and calibration belong in `tools/texture-forge/authoring/`; generated
+planes, cooked maps and receipts belong in the scratch run.
+
+### Seed
+
+The invocation selects the run seed. `generation.json` records it and, for
+diffusion runs, the model weights digest and per-sample seeds. Keep the
+receipt with the run so the image bytes can be traced to their inputs.

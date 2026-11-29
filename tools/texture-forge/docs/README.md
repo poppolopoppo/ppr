@@ -1,18 +1,21 @@
 # PPR texture pipeline — documentation
 
-This directory is the maintained entry point for extending the terrain /
-environment asset pipeline. The root `README.md` is the quick start; the files
-here are the contract and the how-to.
+> Historical provider documentation. For current authoring, see [Texture Forge](../README.md).
+
+These records describe the imported provider checkout and its standalone
+experiments. The old exporter and its pack layout are historical; current
+Forge work uses the runtime `default` pack's inventory in a final-schema
+scratch copy.
 
 | Document | Read it when |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | You need to know how the two backends fit together, what every module owns, and the exact data contracts. |
 | [EXTENDING.md](EXTENDING.md) | You are adding a material, channel, transition case, module, sheet section, or reference sheet. |
 | [VALIDATION.md](VALIDATION.md) | You are running or interpreting the G1–G11 gates, or you are tempted to change a threshold. |
-| [OPERATIONS.md](OPERATIONS.md) | You need the exact commands, environment, runtimes, output paths, determinism notes, or the export step. |
+| [OPERATIONS.md](OPERATIONS.md) | You need the current Forge native tools. |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | A gate regressed, a seam appeared, the spectrum slope will not converge, or the diffusion run will not fit in VRAM. |
 | [AGENT_GUIDE.md](AGENT_GUIDE.md) | You are an autonomous agent continuing this work. Read this before editing anything. |
-| [`../AGENTS.md`](../AGENTS.md) | Repo-root agent rules: baseline commands, hard constraints, edit ownership, current status. |
+| [PPR `AGENTS.md`](../../../AGENTS.md) | Current repository-wide engineering contract. |
 
 Related design records (not maintained as part of this guide set):
 
@@ -39,9 +42,9 @@ only the *albedo synthesis* with local SDXL-Turbo img2img, then reuse the same
 chassis for channels, tiles, bombing, modules and sheets.
 
 `ppr_export_stylized.py` is a THIRD path, not just an export step: it builds
-the 63-material game pack (aliased materials, vein ores, faceted gem solids,
-retint/wear, local augment, deterministic finishing) and writes it into the
-game's worldgen pack. Its stage ordering is part of the design: host shaping
+the historical stylized prototype (aliased materials, vein ores, faceted gem
+solids, retint/wear, local augment, deterministic finishing). Its stage ordering
+was part of the design: host shaping
 and gem crystals are painted BEFORE the augment; ore veins, the gem boundary
 apron and all modelled relief are applied AFTER it, because the diffusion
 model blends away procedural merge features. Read the stage table in
