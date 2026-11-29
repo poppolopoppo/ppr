@@ -77,6 +77,7 @@ option(PPR_WARNINGS_AS_ERRORS "Treat warnings as errors" FALSE)
 option(PPR_EDIT_AND_CONTINUE "Enable Edit & Continue (Debug, /ZI). VS generator cannot be used with import std." FALSE)
 option(PPR_ENABLE_PROFILING "Enable profiling markers (PIX events on Windows via USE_PIX; Release-genexed only, inert in Debug — cmake/compiler/MSVC.cmake:93-95)" FALSE)
 option(PPR_IMGUI_FREETYPE "M4 evaluation only: build the vendored ImGui FreeType rasterizer into imgui.base instead of stb_truetype. Requires the vcpkg manifest feature 'imgui-freetype' (preset msvc-dev-freetype). Never enabled by a default preset." FALSE)
+option(PPR_BUILD_TEXTURE_FORGE_ENCODER "Build the offline texture-forge encoder" OFF)
 set(PPR_LOGGING_LEVEL "WARNING" CACHE STRING "Minimum log severity compiled in (OFF, DEBUG, VERBOSE, INFO, EMPHASIS, WARNING, ERROR, FATAL)")
 set_property(CACHE PPR_LOGGING_LEVEL PROPERTY STRINGS OFF DEBUG VERBOSE INFO EMPHASIS WARNING ERROR FATAL)
 
@@ -199,4 +200,7 @@ endif()
 
 # Add sourced directories
 add_subdirectory(lib)
+if(PPR_BUILD_TEXTURE_FORGE_ENCODER)
+    add_subdirectory(tools/texture-forge/encode)
+endif()
 add_subdirectory(game)
