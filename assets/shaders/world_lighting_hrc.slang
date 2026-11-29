@@ -102,7 +102,7 @@ int2 hrcExposedOffset(uint record) {
     return int2(int(record << 21u) >> 21, int(record << 10u) >> 21);
 }
 
-bool resolvedCellIsSink(uint resolved, uint role) {
+bool resolvedCellIsSink(uint resolved) {
     const uint material = unpackCellMaterial(resolved);
     if (material == 0u) return false;
 
@@ -111,8 +111,7 @@ bool resolvedCellIsSink(uint resolved, uint role) {
 
     return authoredCellIsSink(
         visual.transportModel, visual.surfaceFlags, float3(visual.sigma[0], visual.sigma[1], visual.sigma[2]),
-        float3(visual.particleSigma[0], visual.particleSigma[1], visual.particleSigma[2]), g_hrc_exposure.cellSize,
-        role);
+        float3(visual.particleSigma[0], visual.particleSigma[1], visual.particleSigma[2]), g_hrc_exposure.cellSize);
 }
 
 [shader("compute")]
@@ -128,7 +127,7 @@ void hrcResetExposure() {
 void hrcSeedExposure(uint2 cell : SV_DispatchThreadID) {
     const uint edge = g_hrc_exposure.edge;
     const uint index = cell.x + cell.y * edge;
-    const bool sink = resolvedCellIsSink(g_resolved_cells[index], g_cell_role[index]);
+    const bool sink = resolvedCellIsSink(g_resolved_cells[index]);
     g_hrc_jump_out[index] = sink ? kHrcExposedSink : index + 1u;
 
     const bool changed = g_hrc_exposure.mode == 0u ? index == 0u : sink != hrcExposedSink(g_hrc_exposed[index]);
@@ -265,7 +264,7 @@ HrcOptics hrcAuthoredOptics(int2 cell) {
     if (material == 0u || role == kCellRoleEmpty) return value;
 
     const TerrainVisual visual = g_visuals[material];
-    const bool form = role == kCellRoleParticle && (visual.surfaceFlags & kParticleFormSurfaceFlag) != 0u;
+    const bool form = (visual.surfaceFlags & kParticleFormSurfaceFlag) != 0u;
     const uint model = visual.transportModel;
     float3 sigma_per_m = float3(0.0);
     if (model == 0x103u) {
