@@ -489,12 +489,18 @@ namespace pP {
         return storageBytesEqual_(pinned, asset.m_storage);
     }
 
-    Expected<rhi::Format> BindlessTextureCache::uploadFormat_(const image::ENativeImageFormat format) noexcept {
+    Expected<rhi::Format> textureUploadFormat(const image::ENativeImageFormat format) {
         switch (format) {
             case image::ENativeImageFormat::rgba8_linear: return rhi::Format::RGBA8Unorm;
             case image::ENativeImageFormat::rgba8_srgb: return rhi::Format::RGBA8UnormSrgb;
-            default: return std::unexpected{std::make_error_code(std::errc::function_not_supported)};
+            case image::ENativeImageFormat::bc5_linear: return rhi::Format::BC5Unorm;
+            case image::ENativeImageFormat::bc7_linear: return rhi::Format::BC7Unorm;
+            case image::ENativeImageFormat::bc7_srgb: return rhi::Format::BC7UnormSrgb;
+            default: break;
         }
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GpuCaches, std::errc::function_not_supported);
+        std::unreachable();
     }
 
     const BindlessTextureCache::TextureEntry *BindlessTextureCache::findEntry_(const SparseHandle key) const noexcept {
@@ -531,7 +537,7 @@ namespace pP {
             return std::unexpected{std::make_error_code(std::errc::invalid_argument)};
         }
         // Validated once here and reused below — never recomputed.
-        const Expected<rhi::Format> upload_format = uploadFormat_(asset.m_format);
+        const Expected<rhi::Format> upload_format = textureUploadFormat(asset.m_format);
         PPR_RETURN_UNEXPECTED_ON_FAIL(GpuCaches, upload_format);
 
         const DedupKey key = dedupKey_(asset);

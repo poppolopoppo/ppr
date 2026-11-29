@@ -312,6 +312,8 @@ export namespace pP {
         SparseVector<BagRangeRecord> m_ranges{};
     };
 
+    [[nodiscard]] Expected<rhi::Format> textureUploadFormat(image::ENativeImageFormat format);
+
     // Dedup FlatMap<DedupKey, TextureHandle>, refcount, pin-while-held.
     // DedupKey = {contentHash, width/height/format/mips/dimension}; lookup is
     // hash-bucket + FULL byte equality on pinned bytes (hash alone NEVER
@@ -404,8 +406,6 @@ export namespace pP {
         [[nodiscard]] static DedupKey dedupKey_(const image::ImageAsset &asset) noexcept;
 
         [[nodiscard]] static bool bytesEqual_(const mem::SharedBuffer &pinned, const image::ImageAsset &asset) noexcept;
-
-        [[nodiscard]] static Expected<rhi::Format> uploadFormat_(image::ENativeImageFormat format) noexcept;
 
         [[nodiscard]] bool onRenderThread_() const noexcept;
 

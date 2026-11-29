@@ -13,6 +13,8 @@ import engine.image;
 import engine.mesh;
 import std;
 
+#include "pP/TestImageDdsFixture.h"
+
 // Bindless cache proofs under the shared render scope (the asset/render
 // parent in Asset.Tests.cpp owns the single SharedGpu acquire): upload /
 // resolve / release, capacity telemetry, overflow + wrong-thread
@@ -132,6 +134,167 @@ namespace pP::tests::detail {
             return out;
         }
 
+
+        // ------------------------------------------------------------------
+        // native texture upload
+        // ------------------------------------------------------------------
+
+        [[nodiscard]] rhi::ComPtr<rhi::IComputePipeline> textureMipProbe_(
+            IShaderService &shader, rhi::IDevice &device) {
+            constexpr string_literal source{R"(
+                StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures;
+                RWStructuredBuffer<float4> samples;
+                uniform uint slot;
+
+                [shader("compute")]
+                [numthreads(4, 1, 1)]
+                void probe(uint3 id : SV_DispatchThreadID) {
+                    samples[id.x] = textures[slot].Load(int3(0, 0, id.x));
+                }
+            )"};
+            shader::SharedModule module;
+            PPR_TEST_ASSERT(not shader.loadModuleFromSource(
+                "texture_mip_probe", "texture_mip_probe.slang", source, module.writeRef()));
+
+            shader::ComPtr<shader::IEntryPoint> entry;
+            PPR_TEST_ASSERT(not make_error_code(module->findEntryPointByName("probe", entry.writeRef())));
+            shader::IComponentType *component = entry.get();
+            rhi::ShaderProgramDesc desc{};
+            desc.slangGlobalScope = module.get();
+            desc.slangEntryPoints = &component;
+            desc.slangEntryPointCount = 1u;
+
+            rhi::ComPtr<rhi::IShaderProgram> program;
+            shader::Diagnose diagnostics;
+            PPR_TEST_ASSERT(
+                not make_error_code(device.createShaderProgram(desc, program.writeRef(), diagnostics.writeRef())));
+
+            rhi::ComPtr<rhi::IComputePipeline> pipeline;
+            rhi::ComputePipelineDesc compute_desc{};
+            compute_desc.program = program.get();
+            PPR_TEST_ASSERT(not make_error_code(device.createComputePipeline(compute_desc, pipeline.writeRef())));
+            return pipeline;
+        }
+
+        [[nodiscard]] std::array<std::array<float, 4u>, 4u> readTextureMips_(
+            rhi::IDevice &device, rhi::IComputePipeline &pipeline, rhi::IBuffer *const heap, const u32 slot) {
+            std::array<std::array<float, 4u>, 4u> result{};
+            rhi::BufferDesc desc{};
+            desc.size = sizeof(result);
+            desc.elementSize = sizeof(result[0u]);
+            desc.usage = static_cast<rhi::BufferUsage>(
+                static_cast<u32>(rhi::BufferUsage::UnorderedAccess) | static_cast<u32>(rhi::BufferUsage::CopySource));
+            desc.defaultState = rhi::ResourceState::UnorderedAccess;
+            rhi::ComPtr<rhi::IBuffer> samples;
+            PPR_TEST_ASSERT(not make_error_code(device.createBuffer(desc, nullptr, samples.writeRef())));
+
+            rhi::ComPtr<rhi::ICommandQueue> queue;
+            PPR_TEST_ASSERT(not make_error_code(device.getQueue(rhi::QueueType::Graphics, queue.writeRef())));
+            rhi::ComPtr<rhi::ICommandEncoder> encoder;
+            PPR_TEST_ASSERT(not make_error_code(queue->createCommandEncoder(encoder.writeRef())));
+            auto *const compute = encoder->beginComputePass();
+            PPR_TEST_ASSERT(compute != nullptr);
+
+            const rhi::ShaderCursor root{compute->bindPipeline(&pipeline)};
+            PPR_TEST_ASSERT(not make_error_code(
+                root["textures"].setBinding(rhi::Binding(heap, rhi::BufferRange{0u, heap->getDesc().size}))));
+            PPR_TEST_ASSERT(not make_error_code(root["samples"].setBinding(rhi::Binding(samples.get()))));
+            PPR_TEST_ASSERT(not make_error_code(root["slot"].setData(slot)));
+            compute->dispatchCompute(1u, 1u, 1u);
+            compute->end();
+
+            rhi::ComPtr<rhi::ICommandBuffer> commands;
+            PPR_TEST_ASSERT(not make_error_code(encoder->finish(commands.writeRef())));
+            PPR_TEST_ASSERT(not make_error_code(queue->submit(commands)));
+            PPR_TEST_ASSERT(not make_error_code(queue->waitOnHost()));
+            PPR_TEST_ASSERT(not make_error_code(device.readBuffer(samples.get(), 0u, sizeof(result), result.data())));
+            return result;
+        }
+
+        PPR_UNIT_TEST (cooked_texture_upload_preserves_native_formats) {
+            const auto rhi = SharedGpu::rhiService();
+            const auto shader = SharedGpu::shaderService();
+            PPR_TEST_ASSERT(rhi.isValid() and shader.isValid());
+
+            TrianglePass pass;
+            PPR_TEST_ASSERT(not pass.initialize(*rhi, *shader, std::filesystem::current_path()));
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not pass.shutdown());
+            };
+
+            using Format = image::ENativeImageFormat;
+            PPR_TEST_ASSERT(textureUploadFormat(Format::rgba8_linear) == rhi::Format::RGBA8Unorm);
+            PPR_TEST_ASSERT(textureUploadFormat(Format::rgba8_srgb) == rhi::Format::RGBA8UnormSrgb);
+            PPR_TEST_ASSERT(textureUploadFormat(Format::bc5_linear) == rhi::Format::BC5Unorm);
+            PPR_TEST_ASSERT(textureUploadFormat(Format::bc7_linear) == rhi::Format::BC7Unorm);
+            PPR_TEST_ASSERT(textureUploadFormat(Format::bc7_srgb) == rhi::Format::BC7UnormSrgb);
+
+            auto &device = rhi->getDevice();
+            const auto pipeline = textureMipProbe_(*shader, device);
+            const auto head_reference = image::decodeToRgba8(
+                makeDdsFixture(4u, 4u), ".dds", {}, image::EImageUsage::data);
+            const auto tail_fixture = makeDdsFixture(4u, 4u, 99u, true);
+            const auto tail_reference = image::decodeToRgba8(tail_fixture, ".dds", {}, image::EImageUsage::data);
+            PPR_TEST_ASSERT(head_reference.has_value() and tail_reference.has_value());
+
+            for (const auto [dxgi, format]:
+                {std::pair{83u, Format::bc5_linear}, std::pair{98u, Format::bc7_linear},
+                    std::pair{99u, Format::bc7_srgb}}) {
+                auto bytes = makeDdsFixture(8u, 4u, dxgi == 83u ? 83u : 99u);
+                setDdsFixtureWord(bytes, 128u, dxgi);
+                if (dxgi == 83u) {
+                    bytes[bytes.size() - 16u] = bytes[bytes.size() - 15u] = std::byte{64u};
+                } else {
+                    std::copy_n(tail_fixture.begin() + kDdsFixtureHeaderBytes, 16u, bytes.end() - 16);
+                }
+
+                const auto info = image::inspectEmbeddedChain(bytes, format, {});
+                PPR_TEST_ASSERT(info.has_value());
+                const auto chain = image::decodeEmbeddedChain(bytes, *info, *context::background());
+                PPR_TEST_ASSERT(chain.has_value());
+
+                const auto handle = pass.uploadTexture(*chain);
+                PPR_TEST_ASSERT(handle.has_value());
+                const auto slot = pass.textureCache().residentIndex(*handle);
+                PPR_TEST_ASSERT(slot.has_value());
+
+                const auto samples = readTextureMips_(
+                    device, *pipeline, pass.textureCache().descriptorBuffer(), **slot);
+                for (std::size_t level = 0u; level < samples.size(); ++level) {
+                    const bool tail = level == samples.size() - 1u;
+                    if (dxgi == 83u) {
+                        PPR_TEST_ASSERT(std::abs(samples[level][0u] - (tail ? 64.0f : 128.0f) / 255.0f) < 0.001f);
+                        PPR_TEST_ASSERT(std::abs(samples[level][1u] - 128.0f / 255.0f) < 0.001f);
+                        continue;
+                    }
+
+                    const auto rgba = (tail ? tail_reference : head_reference)->m_storage.getBufferData();
+                    for (std::size_t channel = 0u; channel < 4u; ++channel) {
+                        float expected = static_cast<float>(std::to_integer<u8>(rgba[channel])) / 255.0f;
+                        if (dxgi == 99u and channel < 3u) {
+                            expected = expected <= 0.04045f ? expected / 12.92f
+                                                            : std::pow((expected + 0.055f) / 1.055f, 2.4f);
+                        }
+
+                        PPR_TEST_ASSERT(std::abs(samples[level][channel] - expected) < 0.008f);
+                    }
+                }
+            }
+
+            auto rgba = solidImage_(32u, 64u, 96u);
+            PPR_TEST_ASSERT(rgba.has_value());
+            PPR_TEST_ASSERT(pass.uploadTexture(*rgba).has_value());
+
+            rgba->m_format = Format::bc1_linear;
+            const auto format = textureUploadFormat(rgba->m_format);
+            PPR_TEST_ASSERT(not format and format.error() == std::errc::function_not_supported);
+            const auto unsupported = pass.uploadTexture(*rgba);
+            PPR_TEST_ASSERT(not unsupported and unsupported.error() == std::errc::function_not_supported);
+        };
+
+        // ------------------------------------------------------------------
+        // cache lifecycle and capacity
+        // ------------------------------------------------------------------
 
         PPR_UNIT_TEST (gpu_caches_upload_resolve_release) {
             const auto rhi = SharedGpu::rhiService();
@@ -979,6 +1142,7 @@ namespace pP::tests::detail {
 namespace pP::tests {
     const UnitTest caches = UnitTest::Named("caches") / [](UnitTest::IRun &_) -> void {
         _.recurse({
+            detail::Gpu::cooked_texture_upload_preserves_native_formats,
             detail::Gpu::gpu_caches_upload_resolve_release,
             detail::Gpu::gpu_caches_capacity_telemetry,
             detail::Gpu::gpu_caches_overflow_is_fail_closed,
