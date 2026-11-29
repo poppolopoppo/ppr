@@ -200,7 +200,7 @@ namespace pP::colony {
             textures.push_back(
                 {prepared.m_name.string(), std::move(prepared.m_source_path), prepared.m_source_bytes,
                     prepared.m_source_fingerprint, std::move(prepared.m_image),
-                    definition->m_descriptor.m_value.m_interpretation});
+                    definition->m_descriptor.m_value.m_role});
         }
 
         // The private constructor is immediately adopted by its shared RAII

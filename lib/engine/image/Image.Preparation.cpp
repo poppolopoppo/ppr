@@ -192,8 +192,7 @@ namespace pP::image {
                 const hal::ProfileScope decode_scope{"Image.Preparation.Decode"};
                 return decodeToRgba8(
                     bytes, item.m_path.extension().string(), decode,
-                    descriptor.m_interpretation == ETextureInterpretation::color ? EImageUsage::color
-                                                                                 : EImageUsage::data);
+                    descriptor.m_role == ETextureRole::colour ? EImageUsage::color : EImageUsage::data);
             }();
             if (not image and image.error() == std::errc::not_enough_memory) {
                 throw std::bad_alloc{};
@@ -206,8 +205,7 @@ namespace pP::image {
 
             item.m_prepared.m_image = std::move(*image);
             const auto &base = item.m_prepared.m_image;
-            const u32 full_count = safe_narrowing{std::bit_width((std::max) (base.m_width, base.m_height))};
-            const auto count = descriptor.m_full_chain ? full_count : mipCountFor(base.m_width, base.m_height);
+            const u32 count = safe_narrowing{std::bit_width((std::max) (base.m_width, base.m_height))};
 
             for (u32 level = 0u; level < count; ++level) {
                 const auto bytes_at_level = slicePitchFor(
@@ -234,11 +232,8 @@ namespace pP::image {
             const auto &descriptor = item.m_definition.m_descriptor.m_value;
             const MipGenDesc mip{
                 .m_limits = {.m_max_decoded_bytes = item.m_chain_bytes},
-                .m_alpha_cutoff = descriptor.m_alpha_cutoff,
-                .m_is_high_quality = descriptor.m_high_quality,
-                .m_has_preserve_coverage = descriptor.m_preserve_coverage,
-                .m_full_chain = descriptor.m_full_chain,
-                .m_normal_map = descriptor.m_interpretation == ETextureInterpretation::normal};
+                .m_full_chain = true,
+                .m_normal_map = descriptor.m_role == ETextureRole::normal};
             const auto error = generateMipChain(item.m_prepared.m_image, mip);
             if (error == std::errc::not_enough_memory) {
                 throw std::bad_alloc{};
@@ -262,12 +257,7 @@ namespace pP::image {
         [[nodiscard]] bool sameDescriptor(const TextureDescriptor &left, const TextureDescriptor &right) noexcept {
             return left.m_source == right.m_source and
                    left.m_schema_version == right.m_schema_version and
-                   left.m_interpretation == right.m_interpretation and
-                   left.m_mip_policy == right.m_mip_policy and
-                   left.m_full_chain == right.m_full_chain and
-                   left.m_high_quality == right.m_high_quality and
-                   left.m_preserve_coverage == right.m_preserve_coverage and
-                   std::bit_cast<u32>(left.m_alpha_cutoff) == std::bit_cast<u32>(right.m_alpha_cutoff);
+                   left.m_role == right.m_role;
         }
 
         [[nodiscard]] bool reusableImage(
@@ -283,11 +273,9 @@ namespace pP::image {
                 return false;
             }
 
-            const u32 full_count = safe_narrowing{std::bit_width((std::max) (image.m_width, image.m_height))};
-            const auto count = descriptor.m_full_chain ? full_count : mipCountFor(image.m_width, image.m_height);
-            const auto format = descriptor.m_interpretation == ETextureInterpretation::color
-                                    ? ENativeImageFormat::rgba8_srgb
-                                    : ENativeImageFormat::rgba8_linear;
+            const u32 count = safe_narrowing{std::bit_width((std::max) (image.m_width, image.m_height))};
+            const auto format = descriptor.m_role == ETextureRole::colour ? ENativeImageFormat::rgba8_srgb
+                                                                          : ENativeImageFormat::rgba8_linear;
             if (image.m_mip_count != count or image.m_format != format) {
                 return false;
             }
@@ -303,12 +291,7 @@ namespace pP::image {
         result.text("ppr.texture.settings.v1");
         result.integer(kTextureProcessorVersion, 4u);
         result.integer(descriptor.m_schema_version, 4u);
-        result.integer(static_cast<u8>(descriptor.m_interpretation), 1u);
-        result.integer(static_cast<u8>(descriptor.m_mip_policy), 1u);
-        result.integer(descriptor.m_full_chain, 1u);
-        result.integer(descriptor.m_high_quality, 1u);
-        result.integer(descriptor.m_preserve_coverage, 1u);
-        result.integer(std::bit_cast<u32>(descriptor.m_alpha_cutoff), 4u);
+        result.integer(static_cast<u8>(descriptor.m_role), 1u);
         return result.m_value;
     }
 
@@ -359,12 +342,10 @@ namespace pP::image {
             }
 
             const auto &descriptor = definition.m_descriptor.m_value;
-            PPR_RETURN_UNEXPECTED_ON_FAIL(Image, validateValues(descriptor, source, diagnostics));
-            if (descriptor.m_interpretation == ETextureInterpretation::normal and descriptor.m_preserve_coverage) {
-                PPR_RETURN_UNEXPECTED_ON_FAIL(
-                    Image,
-                    asset::reject(
-                        diagnostics, source, "preserve_coverage", "Normal textures cannot preserve alpha coverage"));
+            const auto descriptor_error = validateTextureDescriptor(descriptor);
+            if (descriptor_error) {
+                diagnostics.add(source, "source", "Invalid texture descriptor", descriptor_error);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(Image, descriptor_error);
             }
 
             auto path = packs.containedPath((*identity)->m_name.m_pack, descriptor.m_source, diagnostics);

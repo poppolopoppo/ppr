@@ -311,14 +311,14 @@ namespace pP::colony {
                 // A ready sidecar contains exactly the selected catalog's checked closure.
                 PPR_ASSERT(definition != definitions.end());
                 const auto settings = image::textureSettingsFingerprint(definition->m_descriptor.m_value);
-                const std::string_view interpretations[] = {"color", "data", "normal"};
+                const std::string_view roles[] = {"colour", "normal", "surface"};
 
                 result += std::format(
                     "{}{{\"path\":{},\"source_size\":{},\"source_fingerprint\":\"{:016x}\","
-                    "\"settings_fingerprint\":\"{:016x}\",\"processor_version\":{},\"interpretation\":{}}}",
+                    "\"settings_fingerprint\":\"{:016x}\",\"processor_version\":{},\"role\":{}}}",
                     first ? "" : ",", quote(texture.m_path), texture.m_source_size, texture.m_source_fingerprint,
                     settings, image::TextureProcessor::processing_revision,
-                    quote(interpretations[std::to_underlying(texture.m_interpretation)]));
+                    quote(roles[std::to_underlying(texture.m_role)]));
                 first = false;
             }
 

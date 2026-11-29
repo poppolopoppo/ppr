@@ -48,9 +48,8 @@ namespace pP::tests::detail::ImagePreparation {
                 const auto name = "texture_" + std::to_string(index);
                 manifest += "[assets." + name + "]\nkind = \"image.texture\"\ndescriptor = \"" + name + ".toml\"\n";
                 write(
-                    m_root / (name + ".toml"), "schema_version = 1\nsource = \"" +
-                                                   name +
-                                                   ".png\"\ninterpretation = \"color\"\nmip_policy = \"mitchell\"\n");
+                    m_root / (name + ".toml"),
+                    "schema_version = 1\nsource = \"" + name + ".dds\"\nrole = \"colour\"\n");
 
                 std::array<std::byte, 8u * 8u * 4u> pixels;
 
@@ -184,10 +183,6 @@ namespace pP::tests::detail::ImagePreparation {
         PPR_TEST_ASSERT(
             std::get<3u>(metadata).m_constraint.m_max == image::TexturePreparationLimits::count_domain.m_max);
 
-        const auto texture = image::TextureDescriptor::describe();
-        PPR_TEST_ASSERT(std::get<7u>(texture).m_constraint.m_min == image::MipGenDesc::alpha_cutoff_domain.m_min);
-        PPR_TEST_ASSERT(std::get<7u>(texture).m_constraint.m_exclusive_min);
-
         Fixture fixture{2u};
         config::Diagnostics diagnostics{32u};
         const auto packs = fixture.packs(diagnostics);
@@ -215,42 +210,24 @@ namespace pP::tests::detail::ImagePreparation {
         PPR_TEST_ASSERT(not rejected and rejected.error() == std::errc::file_too_large);
     };
 
-    PPR_UNIT_TEST (alpha_domain_reuse_preserves_processor_activation_and_settings_identity) {
+    PPR_UNIT_TEST (descriptor_role_and_schema_contribute_to_settings_identity) {
         Fixture fixture{1u};
         config::Diagnostics diagnostics{32u};
         const auto packs = fixture.packs(diagnostics);
-        auto definitions = Fixture::definitions(*packs, diagnostics);
-        const auto baseline = image::textureSettingsFingerprint(definitions.front().m_descriptor.m_value);
-        definitions.front().m_descriptor.m_value.m_alpha_cutoff = 0.0f;
+        const auto definitions = Fixture::definitions(*packs, diagnostics);
+        auto descriptor = definitions.front().m_descriptor.m_value;
+        const auto baseline = image::textureSettingsFingerprint(descriptor);
+
+        descriptor.m_role = image::ETextureRole::surface;
+        PPR_TEST_ASSERT(image::textureSettingsFingerprint(descriptor) != baseline);
+        descriptor.m_role = image::ETextureRole::colour;
+        descriptor.m_schema_version = 2u;
+        PPR_TEST_ASSERT(image::textureSettingsFingerprint(descriptor) != baseline);
+
+        auto invalid = definitions;
+        invalid.front().m_descriptor.m_value = std::move(descriptor);
         PPR_TEST_ASSERT(not image::prepareTextures(
-            packs, definitions, asset::RequestGeneration{1u}, context::background(), diagnostics));
-
-        definitions.front().m_descriptor.m_value.m_alpha_cutoff = image::MipGenDesc::alpha_cutoff_domain.m_max;
-        PPR_TEST_ASSERT(image::textureSettingsFingerprint(definitions.front().m_descriptor.m_value) != baseline);
-        auto request = image::prepareTextures(
-            packs, definitions, asset::RequestGeneration{2u}, context::background(), diagnostics);
-        PPR_TEST_ASSERT(request.has_value());
-
-        const auto result = request->finish(diagnostics);
-        PPR_TEST_ASSERT(result.has_value() and result->m_processing_revision == image::kTextureProcessorVersion);
-
-        auto mapped = mem::SharedBuffer::mapFile(definitions.front().m_source_path);
-        PPR_TEST_ASSERT(mapped.has_value());
-
-        const auto decoded = image::decodeToRgba8(mapped->getBufferData(), ".png", {}, image::EImageUsage::color);
-        PPR_TEST_ASSERT(decoded.has_value());
-
-        auto inactive = *decoded;
-        PPR_TEST_ASSERT(not image::generateMipChain(inactive, {.m_alpha_cutoff = 0.0f}));
-
-        auto active = *decoded;
-        const auto rejected = image::generateMipChain(
-            active, {.m_alpha_cutoff = 0.0f, .m_has_preserve_coverage = true});
-        PPR_TEST_ASSERT(rejected == std::errc::invalid_argument);
-
-        const auto nonfinite = image::generateMipChain(
-            active, {.m_alpha_cutoff = std::numeric_limits<float>::quiet_NaN(), .m_has_preserve_coverage = true});
-        PPR_TEST_ASSERT(nonfinite == std::errc::invalid_argument);
+            packs, invalid, asset::RequestGeneration{1u}, context::background(), diagnostics));
     };
 
     // ------------------------------------------------------------------
@@ -387,13 +364,13 @@ namespace pP::tests::detail::ImagePreparation {
         PPR_TEST_ASSERT(empty_result.has_value() and empty_result->m_value.m_textures.empty());
     };
 
-    PPR_UNIT_TEST (changed_settings_prepare_only_the_affected_owned_image) {
+    PPR_UNIT_TEST (old_processor_version_prepares_only_the_affected_owned_image) {
         Fixture fixture;
         config::Diagnostics diagnostics{32u};
         const auto packs = fixture.packs(diagnostics);
-        auto definitions = Fixture::definitions(*packs, diagnostics);
-        const auto reusable = prepareReusable(packs, definitions, diagnostics);
-        definitions[1u].m_descriptor.m_value.m_high_quality = true;
+        const auto definitions = Fixture::definitions(*packs, diagnostics);
+        auto reusable = prepareReusable(packs, definitions, diagnostics);
+        reusable[1u].m_prepared.m_processor_version = 1u;
 
         auto request = image::prepareTextures(
             packs, definitions, asset::RequestGeneration{2u}, context::background(), diagnostics, {}, reusable);
@@ -410,8 +387,7 @@ namespace pP::tests::detail::ImagePreparation {
         PPR_TEST_ASSERT(
             result->m_value.m_textures[0u].m_image.m_storage.getBufferData().data() ==
             reusable[0u].m_prepared.m_image.m_storage.getBufferData().data());
-        PPR_TEST_ASSERT(
-            result->m_value.m_textures[1u].m_settings_fingerprint != reusable[1u].m_prepared.m_settings_fingerprint);
+        PPR_TEST_ASSERT(result->m_value.m_textures[1u].m_processor_version == 2u);
     };
 
     PPR_UNIT_TEST (invalid_reuse_storage_layout_and_provenance_require_fresh_preparation) {
@@ -543,12 +519,12 @@ namespace pP::tests {
         _.recurse({
             detail::ImagePreparation::prepared_chains_match_existing_processor_and_survive_scratch_reuse,
             detail::ImagePreparation::request_limits_and_metadata_share_authoritative_domains,
-            detail::ImagePreparation::alpha_domain_reuse_preserves_processor_activation_and_settings_identity,
+            detail::ImagePreparation::descriptor_role_and_schema_contribute_to_settings_identity,
             detail::ImagePreparation::cancellation_drains_admitted_jobs_and_keeps_owned_generation,
             detail::ImagePreparation::binary_failure_and_revision_conflict_drain_the_request,
             detail::ImagePreparation::source_containment_is_rechecked_after_definition_import,
             detail::ImagePreparation::all_hit_requests_own_results_without_worker_admission_and_still_cancel,
-            detail::ImagePreparation::changed_settings_prepare_only_the_affected_owned_image,
+            detail::ImagePreparation::old_processor_version_prepares_only_the_affected_owned_image,
             detail::ImagePreparation::invalid_reuse_storage_layout_and_provenance_require_fresh_preparation,
             detail::ImagePreparation::mixed_reuse_charges_the_full_selected_prefix_and_cached_compressed_input,
             detail::ImagePreparation::background_worker_cannot_start_or_block_finish,

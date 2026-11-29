@@ -88,7 +88,8 @@ descriptor = "cave.toml"
 
             image::TextureDescriptor texture;
             texture.m_schema_version = 1u;
-            texture.m_source = "images/missing.png";
+            texture.m_source = "images/missing.dds";
+            texture.m_role = image::ETextureRole::colour;
             write(m_shared / "albedo.toml", texture);
 
             colony::MaterialAssetDescriptor material;
@@ -250,7 +251,7 @@ descriptor = "cave.toml"
         PPR_TEST_ASSERT(world.m_palette.m_materials.m_entries.front().m_value.m_id == 2u);
         PPR_TEST_ASSERT(world.m_profile.m_start.m_biome.m_key == "hearth");
         PPR_TEST_ASSERT(world.m_palette.m_biomes.m_entries.front().m_value.m_asset == "ppr.shared:hearth");
-        PPR_TEST_ASSERT(not std::filesystem::exists(fixture.m_shared / "images/missing.png"));
+        PPR_TEST_ASSERT(not std::filesystem::exists(fixture.m_shared / "images/missing.dds"));
 
         const auto &first = catalog->materials().front();
         const auto &second = catalog->materials().back();
@@ -286,7 +287,7 @@ descriptor = "cave.toml"
     PPR_UNIT_TEST (corrupt_binary_is_outside_definition_validation) {
         Fixture fixture;
         PPR_TEST_ASSERT(std::filesystem::create_directory(fixture.m_shared / "images"));
-        Fixture::write(fixture.m_shared / "images/missing.png", "This is not an encoded image.");
+        Fixture::write(fixture.m_shared / "images/missing.dds", "This is not an encoded image.");
 
         config::Diagnostics diagnostics{16u};
         auto catalog = fixture.catalog(diagnostics);
@@ -468,23 +469,25 @@ color_rgba = "808080ff"
 
     PPR_UNIT_TEST (unsupported_image_settings_fail_before_source_io) {
         Fixture fixture;
-        Fixture::write(fixture.m_shared / "albedo.toml", R"(schema_version = 1
-source = "images/missing.png"
-interpretation = "color"
-mip_policy = "unsupported"
-)");
+        for (const std::string_view descriptor:
+            {"schema_version = 1\nsource = \"images/missing.dds\"\nrole = \"color\"\n",
+                "schema_version = 1\nsource = \"images/missing.dds\"\nrole = \"data\"\n",
+                "schema_version = 1\nsource = \"images/missing.dds\"\n",
+                "schema_version = 2\nsource = \"images/missing.dds\"\nrole = \"colour\"\n",
+                "schema_version = 1\nsource = \"images/missing.png\"\nrole = \"colour\"\n",
+                "schema_version = 1\nsource = \"images/missing.dds\"\nrole = \"colour\"\nfull_chain = true\n",
+                "schema_version = 1\nsource = \"images/../missing.dds\"\nrole = \"colour\"\n",
+                "schema_version = 1\nsource = \"images/missing.dds\"\nrole = \"surface\"\n"}) {
+            Fixture::write(fixture.m_shared / "albedo.toml", descriptor);
+            config::Diagnostics diagnostics{16u};
+            PPR_TEST_ASSERT(not fixture.catalog(diagnostics));
+        }
 
+        Fixture::write(
+            fixture.m_shared / "albedo.toml",
+            std::string_view{"schema_version = 1\nsource = \"images/missing.dds\"\nrole = \"colour\"\n"});
         config::Diagnostics diagnostics{16u};
-        const auto rejected = fixture.catalog(diagnostics);
-        PPR_TEST_ASSERT(not rejected and rejected.error() == config::EConfigErrc::unknown_enum_value);
-
-        image::TextureDescriptor normal;
-        normal.m_schema_version = 1u;
-        normal.m_source = "images/missing.png";
-        normal.m_interpretation = image::ETextureInterpretation::normal;
-        normal.m_preserve_coverage = true;
-        Fixture::write(fixture.m_shared / "albedo.toml", normal);
-        PPR_TEST_ASSERT(not fixture.catalog(diagnostics));
+        PPR_TEST_ASSERT(fixture.catalog(diagnostics).has_value());
     };
 
     // ------------------------------------------------------------------
@@ -550,7 +553,7 @@ mip_policy = "unsupported"
             assembled->m_compiled.m_recipe.m_biomes.front().m_bands.front().m_choices.front().m_material == 2u);
         PPR_TEST_ASSERT(assembled->m_compiled.m_bindings.m_rules.front().m_profile == "frontier");
         PPR_TEST_ASSERT(assembled->m_textures.size() == 1u);
-        PPR_TEST_ASSERT(assembled->m_textures.front().m_descriptor.m_value.m_source == "images/missing.png");
+        PPR_TEST_ASSERT(assembled->m_textures.front().m_descriptor.m_value.m_source == "images/missing.dds");
         PPR_TEST_ASSERT(assembled->m_packs->packs().size() == 2u);
     };
 

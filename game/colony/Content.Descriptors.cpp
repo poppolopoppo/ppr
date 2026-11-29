@@ -159,8 +159,8 @@ namespace pP::colony {
 
     std::error_code ContentDescriptorCatalog::validateLinks(config::Diagnostics &diagnostics) const {
         const auto texture = [&](const std::string_view declaring_pack, const std::string_view name,
-                                 const std::optional<image::ETextureInterpretation> required,
-                                 const std::string_view source, const std::string_view property) {
+                                 const image::ETextureRole required, const std::string_view source,
+                                 const std::string_view property) {
             auto linked = reference(
                 *m_packs, declaring_pack, name, image::kTextureAssetKind, source, property, diagnostics);
             PPR_RETURN_ERROR_ON_FAIL(ContentDescriptors, linked);
@@ -170,14 +170,11 @@ namespace pP::colony {
                 PPR_RETURN_ERROR_ON_FAIL(ContentDescriptors, std::errc::state_not_recoverable);
             }
 
-            const auto interpretation = definition->m_descriptor.m_value.m_interpretation;
-            const bool matches = required ? interpretation == *required
-                                          : interpretation != image::ETextureInterpretation::normal;
-            if (not matches) {
+            if (definition->m_descriptor.m_value.m_role != required) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     ContentDescriptors,
                     asset::reject(
-                        diagnostics, source, property, "Texture interpretation does not match its appearance role",
+                        diagnostics, source, property, "Texture role does not match its appearance slot",
                         config::EConfigErrc::type_mismatch));
             }
 
@@ -213,23 +210,22 @@ namespace pP::colony {
             if (value.m_appearance.m_albedo_texture) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     ContentDescriptors, texture(
-                                            owner, *value.m_appearance.m_albedo_texture, std::nullopt, source,
-                                            "appearance.albedo_texture"));
+                                            owner, *value.m_appearance.m_albedo_texture, image::ETextureRole::colour,
+                                            source, "appearance.albedo_texture"));
             }
 
             if (value.m_appearance.m_normal_texture) {
                 PPR_RETURN_ERROR_ON_FAIL(
-                    ContentDescriptors,
-                    texture(
-                        owner, *value.m_appearance.m_normal_texture, image::ETextureInterpretation::normal, source,
-                        "appearance.normal_texture"));
+                    ContentDescriptors, texture(
+                                            owner, *value.m_appearance.m_normal_texture, image::ETextureRole::normal,
+                                            source, "appearance.normal_texture"));
             }
 
             if (value.m_appearance.m_surface_texture) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     ContentDescriptors, texture(
-                                            owner, *value.m_appearance.m_surface_texture,
-                                            image::ETextureInterpretation::data, source, "appearance.surface_texture"));
+                                            owner, *value.m_appearance.m_surface_texture, image::ETextureRole::surface,
+                                            source, "appearance.surface_texture"));
             }
         }
 
@@ -240,9 +236,10 @@ namespace pP::colony {
             const auto source = entry.m_descriptor.m_source.m_path.string();
             for (const auto &layer: entry.m_descriptor.m_value.m_definition.m_layers.m_entries) {
                 PPR_RETURN_ERROR_ON_FAIL(
-                    ContentDescriptors, texture(
-                                            (*identity)->m_name.m_pack, layer.m_value.m_texture, std::nullopt, source,
-                                            "definition.layers." + layer.m_key + ".texture"));
+                    ContentDescriptors,
+                    texture(
+                        (*identity)->m_name.m_pack, layer.m_value.m_texture, image::ETextureRole::colour, source,
+                        "definition.layers." + layer.m_key + ".texture"));
             }
         }
 

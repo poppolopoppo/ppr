@@ -64,10 +64,11 @@ namespace pP::game::tests::detail::pack {
 
             image::TextureDescriptor texture;
             texture.m_schema_version = 1u;
-            texture.m_source = "images/color.png";
+            texture.m_source = "images/color.dds";
+            texture.m_role = image::ETextureRole::colour;
             add("albedo", image::kTextureAssetKind, texture);
 
-            texture.m_interpretation = image::ETextureInterpretation::normal;
+            texture.m_role = image::ETextureRole::normal;
             add("normal", image::kTextureAssetKind, texture);
 
             MaterialAssetDescriptor material;
@@ -318,7 +319,7 @@ namespace pP::game::tests::detail::pack {
             0xfbu, 0xd5u, 0x33u, 0x00u, 0x00u, 0x00u, 0x00u, 0x49u, 0x45u, 0x4eu, 0x44u, 0xaeu, 0x42u, 0x60u, 0x82u};
         const auto bytes = alternate ? std::span<const u8>{second} : std::span<const u8>{first};
 
-        fixture.write("images/color.png", {reinterpret_cast<const char *>(bytes.data()), bytes.size()});
+        fixture.write("images/color.dds", {reinterpret_cast<const char *>(bytes.data()), bytes.size()});
     }
 
     std::shared_ptr<const ContentPresentation> present(
@@ -729,8 +730,8 @@ namespace pP::game::tests::detail::pack {
 
         image::TextureDescriptor data;
         data.m_schema_version = 1u;
-        data.m_source = "images/color.png";
-        data.m_interpretation = image::ETextureInterpretation::data;
+        data.m_source = "images/color.dds";
+        data.m_role = image::ETextureRole::surface;
         fixture.add("arh", image::kTextureAssetKind, data);
         fixture.write("pack.toml", fixture.m_manifest);
 
@@ -780,7 +781,7 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(visual("basalt").m_roughness_reference == 1.0f);
 
         const auto &texture = prepared->textures()[index];
-        PPR_TEST_ASSERT(texture.m_interpretation == image::ETextureInterpretation::data);
+        PPR_TEST_ASSERT(texture.m_role == image::ETextureRole::surface);
         PPR_TEST_ASSERT(texture.m_image.m_format == image::ENativeImageFormat::rgba8_linear);
         PPR_TEST_ASSERT(texture.m_image.m_mip_count == 3u);
 
@@ -897,8 +898,7 @@ namespace pP::game::tests::detail::pack {
             for (const auto &texture: retained->textures()) {
                 PPR_TEST_ASSERT(texture.m_image.m_width == 4u and texture.m_image.m_height == 4u);
                 PPR_TEST_ASSERT(texture.m_image.m_mip_count == 3u and texture.m_image.m_storage.isOwned());
-                PPR_TEST_ASSERT(
-                    texture.m_image.m_is_srgb == (texture.m_interpretation == image::ETextureInterpretation::color));
+                PPR_TEST_ASSERT(texture.m_image.m_is_srgb == (texture.m_role == image::ETextureRole::colour));
             }
 
             const auto before = retained->textures().front().m_image.m_storage.getBufferData().front();
@@ -909,7 +909,7 @@ namespace pP::game::tests::detail::pack {
             mutable_bytes->front() ^= std::byte{1u};
             PPR_TEST_ASSERT(retained->textures().front().m_image.m_storage.getBufferData().front() == before);
 
-            fixture.write("images/color.png", "corrupt");
+            fixture.write("images/color.dds", "corrupt");
             PPR_TEST_ASSERT(fixture.load(diagnostics).has_value());
             auto request = ContentPresentationRequest::start(
                 catalog, asset::RequestGeneration{8u}, context::background(), diagnostics);
@@ -980,7 +980,7 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(recomposed->textures().front().m_image.m_storage.getBufferData().data() == pixels);
         PPR_TEST_ASSERT(
             recomposed->textures().front().m_source_path ==
-            std::filesystem::canonical(fixture.m_root / "images/color.png"));
+            std::filesystem::canonical(fixture.m_root / "images/color.dds"));
 
         PPR_TEST_ASSERT(session.undo().value());
         PPR_TEST_ASSERT(session.sourceEpoch() == epoch);
@@ -1026,7 +1026,7 @@ namespace pP::game::tests::detail::pack {
 
         const auto previous = present(
             original->m_selected, diagnostics, asset::RequestGeneration{1u}, first.sourceEpoch());
-        const auto path = fixture.m_root / "images/color.png";
+        const auto path = fixture.m_root / "images/color.dds";
         const auto size = std::filesystem::file_size(path);
         const auto time = std::filesystem::last_write_time(path);
 
@@ -1055,15 +1055,15 @@ namespace pP::game::tests::detail::pack {
         auto value = fixture.load(diagnostics);
         PPR_TEST_ASSERT(value.has_value());
         auto catalog = std::make_shared<const ContentCatalog>(std::move(*value));
-        const auto original = fixture.read("images/color.png");
+        const auto original = fixture.read("images/color.dds");
 
-        std::filesystem::resize_file(fixture.m_root / "images/color.png", kMaxTextureInputBytes + 1u);
+        std::filesystem::resize_file(fixture.m_root / "images/color.dds", kMaxTextureInputBytes + 1u);
         const auto oversized = ContentPresentationRequest::start(
             catalog, asset::RequestGeneration{1u}, context::background(), diagnostics);
         PPR_TEST_ASSERT(not oversized and oversized.error() == config::EConfigErrc::out_of_range);
 
-        fixture.write("images/color.png", original);
-        PPR_TEST_ASSERT(std::filesystem::remove(fixture.m_root / "images/color.png"));
+        fixture.write("images/color.dds", original);
+        PPR_TEST_ASSERT(std::filesystem::remove(fixture.m_root / "images/color.dds"));
         const auto before_absence = diagnostics.size();
         const auto absent = ContentPresentationRequest::start(
             catalog, asset::RequestGeneration{2u}, context::background(), diagnostics);
@@ -1082,7 +1082,7 @@ namespace pP::game::tests::detail::pack {
             catalog, asset::RequestGeneration{3u}, job_context, diagnostics);
         PPR_TEST_ASSERT(not cancelled_images and cancelled_images.error() == std::errc::operation_canceled);
 
-        fixture.write("images/color.png", original);
+        fixture.write("images/color.dds", original);
         auto admitted = ContentPresentationRequest::start(
             catalog, asset::RequestGeneration{4u}, context::background(), diagnostics);
         PPR_TEST_ASSERT(admitted.has_value());
@@ -1099,8 +1099,8 @@ namespace pP::game::tests::detail::pack {
             0x15u, 0xc4u, 0x89u, 0x00u, 0x00u, 0x00u, 0x0du, 0x49u, 0x44u, 0x41u, 0x54u, 0x78u, 0x9cu, 0x63u, 0x68u,
             0x68u, 0xf8u, 0xffu, 0x1fu, 0x00u, 0x06u, 0x82u, 0x02u, 0xffu, 0xb3u, 0xbeu, 0x51u, 0x33u, 0x00u, 0x00u,
             0x00u, 0x00u, 0x49u, 0x45u, 0x4eu, 0x44u, 0xaeu, 0x42u, 0x60u, 0x82u};
-        fixture.write("images/color.png", {reinterpret_cast<const char *>(pixel.data()), pixel.size()});
-        fixture.write("images/broken.png", "corrupt");
+        fixture.write("images/color.dds", {reinterpret_cast<const char *>(pixel.data()), pixel.size()});
+        fixture.write("images/broken.dds", "corrupt");
         config::Diagnostics diagnostics;
         const auto original = fixture.load(diagnostics);
         PPR_TEST_ASSERT(original.has_value() and original->textureDefinitions().size() == 2u);
@@ -1111,11 +1111,11 @@ namespace pP::game::tests::detail::pack {
         // Assign the failure roles in the selected closure's actual ID order;
         // lexical descriptor names do not determine preparation precedence.
         auto mip = first.m_descriptor.m_value;
-        mip.m_source = "images/color.png";
+        mip.m_source = "images/color.dds";
         fixture.write(first.m_descriptor.m_source.m_path.filename().string(), mip);
 
         auto broken = second.m_descriptor.m_value;
-        broken.m_source = "images/broken.png";
+        broken.m_source = "images/broken.dds";
         fixture.write(second.m_descriptor.m_source.m_path.filename().string(), broken);
 
         auto value = fixture.load(diagnostics);
@@ -1166,7 +1166,7 @@ namespace pP::game::tests::detail::pack {
 
         fixture.write("pack.toml", "schema_version = 1\npack_id = 'old'\n[files]\nmaterials = 'materials.toml'\n");
         PPR_TEST_ASSERT(not loadContentCatalog(fixture.m_root, diagnostics));
-        PPR_TEST_ASSERT(not std::filesystem::exists(fixture.m_root / "images/color.png"));
+        PPR_TEST_ASSERT(not std::filesystem::exists(fixture.m_root / "images/color.dds"));
     };
 
     PPR_UNIT_TEST (valid_selected_world_does_not_hide_broken_unselected_world) {

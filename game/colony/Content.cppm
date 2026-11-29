@@ -496,7 +496,7 @@ export namespace pP::colony {
         u64 m_source_fingerprint{};
         image::ImageAsset m_image{};
         // Usage is part of asset identity, even when source bytes/path match.
-        image::ETextureInterpretation m_interpretation{image::ETextureInterpretation::color};
+        image::ETextureRole m_role{image::ETextureRole::colour};
     };
 
     namespace appearance_schema {

@@ -57,7 +57,8 @@ namespace pP::colony::test_fixture {
 
                 image::TextureDescriptor texture;
                 texture.m_schema_version = 1u;
-                texture.m_source = "pixel.png";
+                texture.m_source = "pixel.dds";
+                texture.m_role = image::ETextureRole::colour;
                 add("albedo", image::kTextureAssetKind, "albedo.toml", texture);
 
                 MaterialAssetDescriptor material;
@@ -262,7 +263,7 @@ namespace pP::colony::test_fixture {
                     0x9cu, 0x63u, 0x68u, 0x68u, 0xf8u, 0xffu, 0x1fu, 0x19u, 0x33u, 0x90u, 0x2eu, 0x00u, 0x00u, 0x4cu,
                     0x7eu, 0x2fu, 0xe1u, 0x74u, 0xdcu, 0xdau, 0x7cu, 0x00u, 0x00u, 0x00u, 0x00u, 0x49u, 0x45u, 0x4eu,
                     0x44u, 0xaeu, 0x42u, 0x60u, 0x82u};
-                write("pixel.png", {reinterpret_cast<const char *>(pixel.data()), pixel.size()});
+                write("pixel.dds", {reinterpret_cast<const char *>(pixel.data()), pixel.size()});
 
                 config::Diagnostics diagnostics;
                 auto request = ContentPresentationRequest::start(

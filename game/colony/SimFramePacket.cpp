@@ -43,13 +43,10 @@ namespace pP::colony {
                 packet.m_terrain_images.push_back(texture.m_image);
             }
 
-            const auto texture_index =
-                [&](const std::string_view name,
-                    const std::optional<image::ETextureInterpretation> required) -> Expected<u32> {
+            const auto texture_index = [&](const std::string_view name,
+                                           const image::ETextureRole required) -> Expected<u32> {
                 const auto found = std::ranges::find_if(textures, [&](const ContentTexture &texture) {
-                    const bool matches = required ? texture.m_interpretation == *required
-                                                  : texture.m_interpretation != image::ETextureInterpretation::normal;
-                    return texture.m_path == name and matches;
+                    return texture.m_path == name and texture.m_role == required;
                 });
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
                     SimPresentation,
@@ -124,19 +121,19 @@ namespace pP::colony {
                 }
 
                 if (material.m_albedo_texture) {
-                    const auto index = texture_index(*material.m_albedo_texture, std::nullopt);
+                    const auto index = texture_index(*material.m_albedo_texture, image::ETextureRole::colour);
                     PPR_RETURN_ERROR_ON_FAIL(SimPresentation, index);
                     visual.m_texture_index = *index;
                 }
 
                 if (material.m_normal_texture) {
-                    const auto index = texture_index(*material.m_normal_texture, image::ETextureInterpretation::normal);
+                    const auto index = texture_index(*material.m_normal_texture, image::ETextureRole::normal);
                     PPR_RETURN_ERROR_ON_FAIL(SimPresentation, index);
                     visual.m_normal_texture_index = *index;
                 }
 
                 if (material.m_surface_texture) {
-                    const auto index = texture_index(*material.m_surface_texture, image::ETextureInterpretation::data);
+                    const auto index = texture_index(*material.m_surface_texture, image::ETextureRole::surface);
                     PPR_RETURN_ERROR_ON_FAIL(SimPresentation, index);
                     visual.m_surface_texture_index = *index;
                 }
@@ -166,7 +163,7 @@ namespace pP::colony {
                 target.m_repeat_period_m = static_cast<float>(layer.m_repeat_period_m);
                 target.m_parallax_factor = static_cast<float>(layer.m_parallax_factor);
 
-                const auto index = texture_index(layer.m_texture, std::nullopt);
+                const auto index = texture_index(layer.m_texture, image::ETextureRole::colour);
                 PPR_RETURN_ERROR_ON_FAIL(SimPresentation, index);
                 target.m_texture_index = *index;
             }
