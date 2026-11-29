@@ -394,7 +394,7 @@ namespace {
     }
 
     // ------------------------------------------------------------------
-    // Per-level JSON metrics
+    // Effective roughness
     // ------------------------------------------------------------------
 
     double effectiveRoughness(const double green, const double tail, const double authored) {
@@ -417,9 +417,250 @@ namespace {
         return worst;
     }
 
+    // ------------------------------------------------------------------
+    // Qualification: wrap seams versus matched block boundaries
+    // ------------------------------------------------------------------
+
+    using Coordinates = std::array<double, 2>;
+    constexpr std::array kQualificationLods{0.0, 0.25, 0.5, 0.75};
+
+    Sample addedJump(
+        const Level &level, const Level &next, const Coordinates &before, const Coordinates &after, const double lod,
+        const Role role) {
+        const auto a = filtered(level, next, true, before[0], before[1], lod, role);
+        const auto b = filtered(level, next, true, after[0], after[1], lod, role);
+        const auto ref_a = filtered(level, next, false, before[0], before[1], lod, role);
+        const auto ref_b = filtered(level, next, false, after[0], after[1], lod, role);
+
+        if (role == Role::normal) {
+            return {std::max(0.0, angle(a, b) - angle(ref_a, ref_b)), 0, 0, 0};
+        }
+
+        Sample error{};
+        for (std::size_t channel = 0; channel < error.size(); ++channel) {
+            error[channel] = std::abs((b[channel] - a[channel]) - (ref_b[channel] - ref_a[channel]));
+        }
+        return error;
+    }
+
+    struct BoundaryStats {
+        Sample percentiles;
+        std::size_t count;
+    };
+
+    BoundaryStats boundaryStats(
+        const Level &level, const Level &next, const Role role, const double lod, const bool x_axis,
+        const bool interior) {
+        const int across = x_axis ? level.size.width : level.size.height;
+        const int along = x_axis ? level.size.height : level.size.width;
+        const int first = interior ? 4 : 0;
+        const int end = interior ? across : 1;
+        const std::size_t points = static_cast<std::size_t>(2 * along);
+        const std::size_t boundaries = static_cast<std::size_t>(interior ? (across - 1) / 4 : 1);
+        const std::size_t count = points * boundaries;
+        const std::size_t channels = role == Role::normal ? 1 : 4;
+
+        std::array<std::vector<double>, 4> errors;
+        for (auto &channel: std::span(errors).first(channels)) {
+            channel.reserve(count);
+        }
+
+        for (int boundary = first; boundary < end; boundary += 4) {
+            const double lo = (boundary - 0.25) / across;
+            const double hi = (boundary + 0.25) / across;
+            for (int point = 0; point < 2 * along; ++point) {
+                const double t = (point * 0.5 + 0.25) / along;
+                const auto error = addedJump(
+                    level, next, x_axis ? Coordinates{lo, t} : Coordinates{t, lo},
+                    x_axis ? Coordinates{hi, t} : Coordinates{t, hi}, lod, role);
+                for (std::size_t channel = 0; channel < channels; ++channel) {
+                    errors[channel].push_back(error[channel]);
+                }
+            }
+        }
+
+        BoundaryStats result{{}, count};
+        for (std::size_t channel = 0; channel < channels; ++channel) {
+            result.percentiles[channel] = p99(errors[channel]);
+        }
+        return result;
+    }
+
+    void writeComponents(std::ostream &out, const std::span<const double> values) {
+        out << '[';
+        for (std::size_t channel = 0; channel < values.size(); ++channel) {
+            if (channel != 0) {
+                out << ',';
+            }
+            out << values[channel];
+        }
+        out << ']';
+    }
+
+    void writeBoundaryTrial(
+        std::ostream &out, const Level &level, const Level &next, const Role role, const double lod,
+        const bool x_axis) {
+        const std::size_t channels = role == Role::normal ? 1 : 4;
+        const auto seam = boundaryStats(level, next, role, lod, x_axis, false);
+        out << "{\"seam_count\":" << seam.count << ",\"seam\":";
+        writeComponents(out, std::span(seam.percentiles).first(channels));
+
+        if ((x_axis ? level.size.width : level.size.height) < 16) {
+            out << ",\"interior_count\":0,\"interior\":null,\"excess\":null}";
+            return;
+        }
+
+        const auto interior = boundaryStats(level, next, role, lod, x_axis, true);
+        Sample excess{};
+        for (std::size_t channel = 0; channel < channels; ++channel) {
+            excess[channel] = std::max(0.0, seam.percentiles[channel] - interior.percentiles[channel]);
+        }
+
+        out << ",\"interior_count\":" << interior.count << ",\"interior\":";
+        writeComponents(out, std::span(interior.percentiles).first(channels));
+        out << ",\"excess\":";
+        writeComponents(out, std::span(excess).first(channels));
+        out << '}';
+    }
+
+    // ------------------------------------------------------------------
+    // Qualification: absolute error on the filtered spatial grid
+    // ------------------------------------------------------------------
+
+    struct SpatialErrors {
+        std::vector<double> errors;
+        Coordinates max_uv{};
+        double sum{};
+        double maximum{};
+
+        void append(const double error, const Coordinates &uv) {
+            if (errors.empty() or error > maximum) {
+                maximum = error;
+                max_uv = uv;
+            }
+            sum += error;
+            errors.push_back(error);
+        }
+
+        void write(std::ostream &out) {
+            out << "\"mae\":" << sum / static_cast<double>(errors.size()) << ",\"p99\":" << p99(errors)
+                << ",\"max\":" << maximum << ",\"max_uv\":";
+            writeComponents(out, max_uv);
+        }
+    };
+
+    void writeSpatialTrial(
+        std::ostream &out, const Level &level, const Level &next, const Role role, const double lod, const Level &tail,
+        const std::span<const double> authored) {
+        constexpr std::array offsets{
+            Coordinates{0.5, 0.5},
+            Coordinates{0.25, 0.25},
+            Coordinates{0.25, 0.75},
+            Coordinates{0.75, 0.25},
+            Coordinates{0.75, 0.75},
+        };
+        const std::size_t count = level.size.pixels() * offsets.size();
+        const std::size_t channels = role == Role::normal ? 3 : 4;
+        std::array<SpatialErrors, 4> channel_errors;
+        std::vector<double> angles;
+        double squared_angle = 0;
+        std::vector<SpatialErrors> roughness(role == Role::surface ? authored.size() : 0);
+        const auto reference_tail = tail.reference.front()[1];
+        const auto decoded_tail = tail.decoded.front()[1];
+
+        for (auto &channel: std::span(channel_errors).first(channels)) {
+            channel.errors.reserve(count);
+        }
+        if (role == Role::normal) {
+            angles.reserve(count);
+        }
+        for (auto &error: roughness) {
+            error.errors.reserve(count);
+        }
+
+        for (int y = 0; y < level.size.height; ++y) {
+            for (int x = 0; x < level.size.width; ++x) {
+                for (const auto &offset: offsets) {
+                    const Coordinates uv{(x + offset[0]) / level.size.width, (y + offset[1]) / level.size.height};
+                    const auto reference = filtered(level, next, false, uv[0], uv[1], lod, role);
+                    const auto decoded = filtered(level, next, true, uv[0], uv[1], lod, role);
+                    for (std::size_t channel = 0; channel < channels; ++channel) {
+                        channel_errors[channel].append(std::abs(decoded[channel] - reference[channel]), uv);
+                    }
+
+                    if (role == Role::normal) {
+                        const auto degrees = angle(reference, decoded);
+                        angles.push_back(degrees);
+                        squared_angle += degrees * degrees;
+                    }
+                    for (std::size_t i = 0; i < roughness.size(); ++i) {
+                        const double expected = effectiveRoughness(reference[1], reference_tail, authored[i]);
+                        const double actual = effectiveRoughness(decoded[1], decoded_tail, authored[i]);
+                        roughness[i].append(std::abs(actual - expected), uv);
+                    }
+                }
+            }
+        }
+
+        out << "{\"lod\":" << lod << ",\"sample_count\":" << count << ",\"channels\":[";
+        for (std::size_t channel = 0; channel < channels; ++channel) {
+            out << (channel == 0 ? "{" : ",{");
+            channel_errors[channel].write(out);
+            out << '}';
+        }
+        out << ']';
+
+        if (role == Role::normal) {
+            out << ",\"normal_absolute\":{\"rms\":" << std::sqrt(squared_angle / static_cast<double>(count))
+                << ",\"p99\":" << p99(angles) << '}';
+        }
+        if (role == Role::surface) {
+            out << ",\"roughness_filtered\":[";
+            for (std::size_t i = 0; i < roughness.size(); ++i) {
+                out << (i == 0 ? "{" : ",{") << "\"authored\":" << authored[i] << ',';
+                roughness[i].write(out);
+                out << '}';
+            }
+            out << ']';
+        }
+        out << '}';
+    }
+
+    void writeQualification(
+        std::ostream &out, const Level &level, const Level &next, const Role role, const Level &tail,
+        const std::span<const double> authored, const bool neutral_alpha) {
+        const auto lods = std::span(kQualificationLods).first(&level == &next ? 1 : kQualificationLods.size());
+        out << ",\"metrics_version\":2,\"qualification\":{\"seam_excess\":[";
+        for (const double lod: lods) {
+            out << (lod == 0 ? "{" : ",{") << "\"lod\":" << lod << ",\"x\":";
+            writeBoundaryTrial(out, level, next, role, lod, true);
+            out << ",\"y\":";
+            writeBoundaryTrial(out, level, next, role, lod, false);
+            out << '}';
+        }
+
+        out << "],\"absolute_spatial_error\":[";
+        for (const double lod: lods) {
+            if (lod != 0) {
+                out << ',';
+            }
+            writeSpatialTrial(out, level, next, role, lod, tail, authored);
+        }
+        out << ']';
+
+        if (role == Role::surface) {
+            out << ",\"neutral_alpha_exact\":" << std::boolalpha << neutral_alpha;
+        }
+        out << '}';
+    }
+
+    // ------------------------------------------------------------------
+    // Per-level JSON metrics
+    // ------------------------------------------------------------------
+
     void writeLevel(
         std::ostream &out, const Level &level, const Level &next, const Role role, const Level &tail,
-        const std::span<const double> authored) {
+        const std::span<const double> authored, const bool neutral_alpha) {
         Sample signed_error{};
         std::vector<double> angles;
         double squared_angle = 0;
@@ -480,7 +721,29 @@ namespace {
                 out << ",\"tail_green_error\":" << delta / 255.0;
             }
         }
+
+        writeQualification(out, level, next, role, tail, authored, neutral_alpha);
         out << '}';
+    }
+
+    void writeMeasurements(
+        std::ostream &out, const std::span<const Level> levels, const Role role,
+        const std::span<const double> authored) {
+        const auto opaque = [](const Sample &sample) { return sample[3] == 1.0; };
+        const bool neutral_alpha = role == Role::surface and std::ranges::all_of(levels, [&](const Level &level) {
+            return std::ranges::all_of(level.reference, opaque) and std::ranges::all_of(level.decoded, opaque);
+        });
+
+        out << std::setprecision(std::numeric_limits<double>::max_digits10) << '[';
+        for (std::size_t i = 0; i < levels.size(); ++i) {
+            if (i != 0) {
+                out << ',';
+            }
+            writeLevel(
+                out, levels[i], levels[std::min(i + 1, levels.size() - 1)], role, levels.back(), authored,
+                neutral_alpha);
+        }
+        out << "]\n";
     }
 
     // ------------------------------------------------------------------
@@ -598,16 +861,7 @@ namespace {
             offset += slice;
         }
 
-        std::cout << std::setprecision(std::numeric_limits<double>::max_digits10) << '[';
-        for (std::size_t i = 0; i < levels.size(); ++i) {
-            if (i != 0) {
-                std::cout << ',';
-            }
-            writeLevel(
-                std::cout, levels[i], levels[std::min(i + 1, levels.size() - 1)], selection.role, levels.back(),
-                authored);
-        }
-        std::cout << "]\n";
+        writeMeasurements(std::cout, levels, selection.role, authored);
 
         if (std::cout and not dump.empty()) {
             dumpLevels(dump.mapped(), levels, selection.role);

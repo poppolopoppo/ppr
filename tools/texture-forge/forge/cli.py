@@ -15,7 +15,7 @@ from .paths import resolve
 from .publish.receipt import require_no_pending
 from .publish.recover import resume, rollback
 from .publish.stage import commit, stage
-from .qa import gates, report
+from .qa import gates, qualification, report
 from .run import _scratch_destination, generate_run
 
 
@@ -126,9 +126,13 @@ def _validate(args: argparse.Namespace) -> int:
     paths = report.ValidationPaths(forge, generated, packed, measurement, args.published)
     result = report.render(paths, materials=args.material)
     result["violations"] = gates.check(result, thresholds=gates.THRESHOLDS)
+    if args.qualification:
+        result["qualification_violations"] = qualification.check_qualification(result)
     print(json.dumps(result, indent=2))
     for gate in result["violations"]:
         print(f"FAIL {gate}", file=sys.stderr)
+    for violation in result.get("qualification_violations", ()):
+        print(f"QUALIFICATION {violation}", file=sys.stderr)
     return int(bool(result["violations"]))
 
 
@@ -184,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--material", action="append", default=[], help="measure only this material's textures")
     validate.add_argument("--measure", type=Path, help="path to texture_forge_mips_tests")
     validate.add_argument("--published", action="store_true", help="measure installed DDS against the cook receipt")
+    validate.add_argument("--qualification", action="store_true", help="report trial limits without changing exit status")
 
     try:
         args = parser.parse_args(argv)

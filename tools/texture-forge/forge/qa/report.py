@@ -190,6 +190,7 @@ def render(paths: ValidationPaths, *, materials: Iterable[str]) -> dict:
             continue
         try:
             levels = _measure(binary, binding.role, info, rgba, content, roughness.get(key, set()))
+            # Keep the complete native level records, including versioned qualification metrics.
             asset["levels"] = levels
             asset["alpha_coverage"] = levels[0].get("alpha_coverage")
             report["inventory"]["measured"] += 1
