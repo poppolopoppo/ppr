@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -19,6 +20,7 @@
 #include <numbers>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -481,6 +483,53 @@ namespace {
         out << '}';
     }
 
+    // ------------------------------------------------------------------
+    // Role-space mip dumps
+    // ------------------------------------------------------------------
+
+    void dumpSamples(const std::filesystem::path &path, const std::span<const Sample> pixels, const Role role) {
+        static_assert(sizeof(float) == sizeof(std::uint32_t) and std::numeric_limits<float>::is_iec559);
+
+        std::vector<std::uint32_t> words;
+        words.reserve(pixels.size() * Sample{}.size());
+        for (const auto &pixel: pixels) {
+            for (const double component: roleValue(pixel, role)) {
+                auto word = std::bit_cast<std::uint32_t>(static_cast<float>(component));
+                if constexpr (std::endian::native == std::endian::big) {
+                    word = std::byteswap(word);
+                }
+                words.push_back(word);
+            }
+        }
+
+        std::ofstream stream(path, std::ios::binary | std::ios::noreplace);
+        stream.write(
+            reinterpret_cast<const char *>(words.data()),
+            static_cast<std::streamsize>(words.size() * sizeof(std::uint32_t)));
+        stream.close();
+        if (not stream) {
+            throw std::runtime_error("could not write level dump: " + path.string());
+        }
+        std::cerr << path.string() << '\n';
+    }
+
+    void dumpLevels(const std::filesystem::path &directory, const std::span<const Level> levels, const Role role) {
+        std::filesystem::create_directories(directory);
+        if (not std::filesystem::is_empty(directory)) {
+            throw std::invalid_argument("level dump directory is not empty: " + directory.string());
+        }
+
+        for (const auto &level: levels) {
+            const auto suffix = std::to_string(level.size.width) + 'x' + std::to_string(level.size.height) + ".rgba";
+            dumpSamples(directory / ("reference_" + suffix), level.reference, role);
+            dumpSamples(directory / ("decoded_" + suffix), level.decoded, role);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Measurement command
+    // ------------------------------------------------------------------
+
     int measure(const std::span<char *> args) {
         if (args.size() % 2 != 0) {
             throw std::invalid_argument("measurement options require values");
@@ -495,6 +544,7 @@ namespace {
                 throw std::invalid_argument("repeated measurement option");
             }
         }
+        const auto dump = options.extract("--dump-levels");
         if (options.size() != 5 or
             not options.contains("--role") or
             not options.contains("--width") or
@@ -503,7 +553,7 @@ namespace {
             not options.contains("--dds")) {
             throw std::invalid_argument(
                 "usage: --measure --role color|normal|arh --width W --height H "
-                "--source-rgba FILE --dds FILE [--roughness VALUE ...]");
+                "--source-rgba FILE --dds FILE [--roughness VALUE ...] [--dump-levels DIR]");
         }
         const auto selection = measureCodec(options.at("--role"));
         if (not authored.empty() and selection.role != Role::surface) {
@@ -558,6 +608,11 @@ namespace {
                 authored);
         }
         std::cout << "]\n";
+
+        if (std::cout and not dump.empty()) {
+            dumpLevels(dump.mapped(), levels, selection.role);
+        }
+
         return std::cout ? 0 : 1;
     }
 }
