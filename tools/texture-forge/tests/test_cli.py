@@ -106,7 +106,7 @@ def test_multiple_model_directories_are_rejected(fixture_pack, capsys):
 
 
 @pytest.mark.parametrize(
-    "verb, task", [("cook", 8), ("publish", 9), ("validate", 11), ("recover", 9)],
+    "verb, task", [("cook", 8), ("validate", 11)],
 )
 def test_unimplemented_verbs_fail_cleanly(verb, task, capsys):
     assert main([verb]) != 0

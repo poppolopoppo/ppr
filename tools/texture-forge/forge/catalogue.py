@@ -10,6 +10,7 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 from .paths import ForgePaths
+from .publish.receipt import require_no_pending
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,7 @@ class Catalogue:
     @classmethod
     def load(cls, paths: ForgePaths) -> "Catalogue":
         root = paths.pack_root.resolve()
+        require_no_pending(root)
         manifest_path = _pack_path(root, "pack.toml", str(root))
         manifest = _read_toml(manifest_path)
 

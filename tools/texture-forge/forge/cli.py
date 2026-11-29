@@ -9,9 +9,12 @@ from .catalogue import Catalogue
 from .cook.arh import build
 from .diffusion import GenerationMode
 from .paths import resolve
+from .publish.receipt import require_no_pending
+from .publish.recover import resume, rollback
+from .publish.stage import commit, stage
 from .run import _scratch_destination, generate_run
 
-_PENDING = {"cook": 8, "publish": 9, "validate": 11, "recover": 9}
+_PENDING = {"cook": 8, "validate": 11}
 
 
 def _pack(args: argparse.Namespace) -> None:
@@ -40,6 +43,40 @@ def _pack(args: argparse.Namespace) -> None:
         packed.rename(output)
 
 
+def _publish(args: argparse.Namespace) -> None:
+    paths = resolve(repo_root=args.repo_root, pack_root=args.pack_root)
+    pack_root = paths.pack_root
+    require_no_pending(pack_root)
+
+    changes = {}
+    if args.candidate_dir is not None:
+        source = (paths.repo_root / args.candidate_dir).resolve()
+        if (not source.is_relative_to(paths.repo_root) or not source.is_dir()
+                or source.is_relative_to(pack_root) or pack_root.is_relative_to(source)):
+            raise ValueError("--candidate-dir must be a scratch directory inside repo_root, separate from the pack")
+        for path in sorted(source.rglob("*")):
+            if path.is_symlink() or path.resolve() != path:
+                raise ValueError(f"{path}: symlinked publication source")
+            if not path.is_dir():
+                if not path.is_file():
+                    raise ValueError(f"{path}: expected a regular publication source")
+                changes[path.relative_to(source).as_posix()] = path.read_bytes()
+
+    for relative in args.remove:
+        if relative in changes:
+            raise ValueError(f"duplicate publication path: {relative}")
+        changes[relative] = None
+    if not changes:
+        raise ValueError("publish requires candidate files or explicit --remove paths")
+    for relative in changes:
+        if relative != "pack.toml" and (
+            not relative.startswith("textures/") or Path(relative).suffix not in (".dds", ".png", ".toml")
+        ):
+            raise ValueError(f"{relative}: expected a pack texture, descriptor, or pack.toml")
+
+    commit(pack_root, stage(pack_root, changes))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="forge")
     verbs = parser.add_subparsers(dest="verb", required=True)
@@ -63,6 +100,17 @@ def main(argv: list[str] | None = None) -> int:
     pack.add_argument("--output-dir", type=Path, help="defaults to packed/ next to the generated directory")
     pack.add_argument("--stem", action="append")
     pack.add_argument("--mask-stem", action="append", default=[])
+    publish = verbs.add_parser("publish", help="install a prepared set of pack changes")
+    publish.add_argument("--repo-root", type=Path)
+    publish.add_argument("--pack-root", type=Path, required=True)
+    publish.add_argument("--candidate-dir", type=Path, help="scratch tree of pack-relative replacement files")
+    publish.add_argument("--remove", action="append", default=[], help="remove an explicit pack-relative path")
+    recover = verbs.add_parser("recover", help="recover an interrupted pack publication")
+    recover.add_argument("--repo-root", type=Path)
+    recover.add_argument("--pack-root", type=Path, required=True)
+    recovery = recover.add_mutually_exclusive_group(required=True)
+    recovery.add_argument("--resume", action="store_const", dest="action", const=resume)
+    recovery.add_argument("--rollback", action="store_const", dest="action", const=rollback)
     for verb in _PENDING:
         verbs.add_parser(verb)
 
@@ -79,6 +127,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.verb == "pack":
             _pack(args)
+            return 0
+        if args.verb == "publish":
+            _publish(args)
+            return 0
+        if args.verb == "recover":
+            args.action(resolve(repo_root=args.repo_root, pack_root=args.pack_root).pack_root)
             return 0
         if len(args.model_dir) > 1:
             raise ValueError("--model-dir may be given only once")

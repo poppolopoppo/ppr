@@ -76,6 +76,10 @@ CMakeUserPresets.json
 *.bak
 *.swp
 
+# Interrupted texture-forge publication
+.forge-pending.json
+.forge-stage/
+
 # vcpkg
 vcpkg_installed/
 
@@ -320,6 +324,7 @@ DocProject/Help/html
 
 # Click-Once directory
 publish/
+!/tools/texture-forge/forge/publish/
 
 # Publish Web Output
 *.[Pp]ublish.xml
