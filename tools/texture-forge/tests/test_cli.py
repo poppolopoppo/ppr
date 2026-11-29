@@ -1,0 +1,118 @@
+import json
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from forge.cli import main
+
+
+def _generate_args(pack: Path) -> list[str]:
+    return ["generate", "--repo-root", str(pack.parent), "--pack-root", str(pack), "--mode", "procedural"]
+
+
+def test_unknown_verb_reports_an_error(capsys):
+    assert main(["paint"]) != 0
+    assert "paint" in capsys.readouterr().err
+
+
+def test_unknown_material_reports_an_error_without_creating_output(fixture_pack, capsys):
+    output = fixture_pack.parent / "generated"
+
+    assert main([*_generate_args(fixture_pack), "--material", "missing", "--output-dir", str(output)]) != 0
+    assert "unknown material" in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_generate_requires_an_output_dir(fixture_pack, capsys):
+    assert main(_generate_args(fixture_pack)) != 0
+    assert "--output-dir" in capsys.readouterr().err
+
+
+def test_selected_material_only_writes_scratch(fixture_pack):
+    files_before = {path: path.read_bytes() for path in fixture_pack.rglob("*.toml")}
+    output = fixture_pack.parent / "generated"
+
+    assert main([*_generate_args(fixture_pack), "--material", "glow_rock", "--output-dir", str(output)]) == 0
+    assert {path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()} == {
+        "textures/stone.png", "textures/stone_n.png",
+        "planes/stone/ao.png", "planes/stone/roughness.png", "planes/stone/height.png", "planes/stone/emissive.png",
+        "generation.json",
+    }
+    assert {path: path.read_bytes() for path in fixture_pack.rglob("*") if path.is_file()} == files_before
+    with Image.open(output / "textures/stone.png") as albedo:
+        assert albedo.mode == "RGB"
+        assert albedo.size == (256, 256)
+        assert albedo.info["srgb"] == 0
+    record = json.loads((output / "generation.json").read_text())
+    assert record["mode"] == "procedural"
+    assert record["materials"] == ["glow_rock"]
+
+
+def test_unselected_run_includes_registered_lab_textures(fixture_pack):
+    paths = fixture_pack / "textures"
+    lab = {
+        "lab_white": "colour",
+        "lab_flat_normal": "normal",
+    }
+    with (fixture_pack / "pack.toml").open("a", encoding="utf-8") as manifest:
+        for stem, role in lab.items():
+            (paths / f"{stem}.toml").write_text(
+                f'schema_version = 1\nsource = "textures/{stem}.dds"\nrole = "{role}"\n', encoding="utf-8",
+            )
+            manifest.write(f'\n[assets.{stem}]\nkind = "image.texture"\ndescriptor = "textures/{stem}.toml"\n')
+    output = fixture_pack.parent / "generated"
+
+    assert main([*_generate_args(fixture_pack), "--output-dir", str(output)]) == 0
+    with Image.open(output / "textures/lab_white.png") as white, Image.open(
+        output / "textures/lab_flat_normal.png",
+    ) as normal:
+        assert white.size == normal.size == (4, 4)
+        assert white.getpixel((0, 0)) == (255, 255, 255)
+        assert white.info["srgb"] == 0
+        assert normal.getpixel((0, 0)) == (128, 128, 255)
+        assert normal.info["gamma"] == 1.0
+
+
+def test_generate_refuses_output_through_a_symlink_into_the_pack(fixture_pack, capsys):
+    linked = fixture_pack.parent / "linked"
+    linked.symlink_to(fixture_pack, target_is_directory=True)
+
+    assert main([*_generate_args(fixture_pack), "--output-dir", str(linked / "generated")]) != 0
+    assert "output-dir" in capsys.readouterr().err
+    assert not (fixture_pack / "generated").exists()
+
+
+def test_repeated_materials_share_one_set_of_pngs(fixture_pack):
+    output = fixture_pack.parent / "generated"
+    args = [*_generate_args(fixture_pack), "--material", "dark_rock", "--material", "glow_rock",
+            "--output-dir", str(output)]
+
+    assert main(args) == 0
+    record = json.loads((output / "generation.json").read_text())
+    assert record["materials"] == ["dark_rock", "glow_rock"]
+    assert sorted(record["files"]) == [
+        "planes/stone/ao.png", "planes/stone/emissive.png", "planes/stone/height.png",
+        "planes/stone/roughness.png", "textures/stone.png", "textures/stone_n.png",
+    ]
+
+
+def test_multiple_model_directories_are_rejected(fixture_pack, capsys):
+    args = [*_generate_args(fixture_pack), "--model-dir", "one", "--model-dir", "two",
+            "--output-dir", str(fixture_pack.parent / "generated")]
+
+    assert main(args) != 0
+    assert "--model-dir may be given only once" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "verb, task", [("cook", 8), ("pack", 6), ("publish", 9), ("validate", 11), ("recover", 9)],
+)
+def test_unimplemented_verbs_fail_cleanly(verb, task, capsys):
+    assert main([verb]) != 0
+    assert f"{verb}: not implemented until Task {task}" in capsys.readouterr().err
+
+
+def test_pending_pack_explains_its_status_with_planned_arguments(capsys):
+    assert main(["pack", "--generated-dir", "generated", "--output-dir", "packed"]) != 0
+    assert "pack: not implemented until Task 6" in capsys.readouterr().err

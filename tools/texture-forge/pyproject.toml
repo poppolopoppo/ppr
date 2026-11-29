@@ -15,6 +15,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+diffusion = ["torch", "diffusers", "transformers", "accelerate", "safetensors"]
+
+[project.scripts]
+forge = "forge.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["forge*", "pprlib*"]

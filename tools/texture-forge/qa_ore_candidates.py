@@ -15,57 +15,31 @@ Usage:
     .venv/bin/python qa_ore_candidates.py --measure   # print the numbers
 """
 import os
-import sys
+import argparse
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-
-import ppr_export_stylized as X
-from forge.diffusion.channels import _seam_blend, _wrap_gauss_np, height_from_albedo
+from forge.catalogue import _read_toml
+from forge.channels.albedo import flatten_tile
+from forge.color import hex_mean, render
+from forge.diffusion import GenerationContext, GenerationMode
+from forge.diffusion.channels import _wrap_gauss_np, height_from_albedo
+from forge.generation import prepare_terrain
+from forge.paths import resolve
+from forge.veins import ORE_VEIN
 from pprlib.quality import srgb_to_lab
 
-SHIP = "/home/bek/Projects/ppr/assets/worldgen/stylized"
 OUT = os.path.join(HERE, "output_stylized")
 
-# The ore model itself (ORE_VEIN / VEIN_PARAMS / cavity_field / ore_veins /
-# retint / game_swatch / render) lives in the exporter; this harness only
-# builds tiles through the exporter's code path and measures it. Keeping one
-# copy of the algorithm means the numbers always measure what ships.
+# Use Forge's procedural preview path so the harness measures the shared
+# material recipe and its painted ownership.
 
 # ---------------------------------------------------------------------------
 # Tile construction (the exporter's own pipeline, minus the GPU augment)
 # ---------------------------------------------------------------------------
-
-
-def build(name: str) -> np.ndarray:
-    """The full pre-flatten ore tile, built exactly as the exporter does.
-
-    Mirrors `export_material`'s vein branch (family_albedo ->
-    vary_structure -> retint toward the stain -> wear_layers -> ore_veins)
-    without the GPU augment, which is a cache hit or a procedural pass
-    offline.
-    """
-    model = X.ORE_VEIN[name]
-    src, _ = X.family_albedo("dark_rock", name)
-    v = X.vary_structure(src, name)
-    chips = [model["stain"],
-             X._chip_scale(model["stain"], 0.62),
-             X._chip_scale(model["stain"], 1.30),
-             X._chip_scale(model["stain"], 0.42)]
-    alb = X.retint(v, model["stain"], chips, seed_key=name)
-    alb = X.wear_layers(alb, name)
-    return X.ore_veins(alb, name, model)
-
-
-def shipped_swatch(name: str) -> str:
-    """The swatch the pack would ship: 45% game swatch + 55% texture mean."""
-    import re
-    path = os.path.join(SHIP, "materials", f"asset-material_{name}.toml")
-    text = open(path).read()
-    return "#" + re.search(r'color_rgba = "([0-9A-F]{8})"', text).group(1)[:6]
 
 
 def seam_ratio(a: np.ndarray) -> float:
@@ -78,34 +52,35 @@ def seam_ratio(a: np.ndarray) -> float:
     return float(np.abs(edge - ref).mean()) / max(p995, 1e-6)
 
 
-def analyse(name: str):
+def analyse(name: str, pack: Path):
     """Albedo, gloss/emissive footprint, seam and render for one ore."""
-    alb = build(name)
-    small = np.asarray(Image.fromarray(
-        (np.clip(alb, 0, 1) * 255).astype(np.uint8)).resize((256, 256),
-                                                             Image.LANCZOS)).astype(np.float32) / 255
-    I_src = _seam_blend(small, band=3)
-    flat = X.flatten_albedo(I_src)
-    fp = X._mineral_footprint(I_src, flat)
+    appearance = _read_toml(pack / "materials" / f"asset-material_{name}.toml")["appearance"]
+    tint = "#" + appearance["color_rgba"][:6]
+    terrain = prepare_terrain(GenerationContext(name), GenerationMode.procedural,
+                              target_hex=tint, roughness=appearance.get("roughness", 1.0), normal_depth=0.235)
+    small, flat = flatten_tile(terrain.albedo, terrain.size)
+    fp = terrain.mineral_mask
     h = height_from_albedo(small)
     h = (h - h.min()) / max(float(h.max() - h.min()), 1e-6)
     crev = np.clip(_wrap_gauss_np(h, 4.0) - h, 0, 1)
     vein = fp > np.percentile(fp, 88)
-    gs = np.array([int(X.game_swatch(name)[i:i + 2], 16)
-                   for i in (1, 3, 5)]) / 255.0
-    sw = gs * 0.45 + flat.reshape(-1, 3).mean(0) * 0.55
+    sw = hex_mean(tint) / 255
     return dict(albedo=small, flat=flat, fp=fp, vein=vein, crev=crev,
                 swatch="#" + "".join(f"{int(v * 255):02X}" for v in sw),
                 seam=seam_ratio(small),
-                render=X.render(small, sw))
+                render=render(flat, sw))
 
 
 def main() -> int:
-    names = list(X.ORE_VEIN)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pack", type=Path, default=resolve().pack_root)
+    parser.add_argument("--measure", action="store_true")
+    args = parser.parse_args()
+    names = list(ORE_VEIN)
     print("cavity locking (gloss+emissive footprint vs the cavity network):")
     data = {}
     for n in names:
-        d = analyse(n)
+        d = analyse(n, args.pack)
         data[n] = d
         ratio = d["crev"][d["vein"]].mean() / max(d["crev"][~d["vein"]].mean(), 1e-6)
         print(f"  {n:12s} crevice ratio {ratio:.2f} "
@@ -122,26 +97,28 @@ def main() -> int:
 
     print("\nworst albedo |corr| against the shipped pack:")
     worst = []
-    for f in sorted(os.listdir(os.path.join(SHIP, "textures"))):
+    for f in sorted(os.listdir(args.pack / "textures")):
         if not f.endswith(".png") or "_" in f:
             continue
         other = np.asarray(Image.open(
-            os.path.join(SHIP, "textures", f)).convert("RGB")).astype(np.float32) / 255
+            args.pack / "textures" / f).convert("RGB")).astype(np.float32) / 255
         for n in names:
+            if data[n]["albedo"].shape != other.shape:
+                continue
             worst.append((abs(float(np.corrcoef(data[n]["albedo"].ravel(),
                                                  other.ravel())[0, 1])), n, f[:-4]))
     worst.sort(reverse=True)
     for c, n, o in worst[:5]:
         print(f"  {c:.3f}  {n} vs {o}")
 
-    if "--measure" in sys.argv:
+    if args.measure:
         return 0
 
     os.makedirs(OUT, exist_ok=True)
     rows = []
     for n in names:
         d = data[n]
-        rough = 0.95 * (1 - d["fp"]) + 0.30 * d["fp"]
+        rough = 0.95 * (1 - d["fp"]) + ORE_VEIN[n]["gloss"] * d["fp"]
         emis = np.clip(d["flat"] * d["fp"][..., None] * 0.85, 0, 1)
         rows.append(np.concatenate([
             np.asarray(Image.fromarray(

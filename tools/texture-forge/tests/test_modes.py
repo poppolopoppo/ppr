@@ -5,6 +5,9 @@ import pytest
 from PIL import Image
 
 from forge.diffusion import CacheColdError, GenerationContext, GenerationMode, generate
+from forge.diffusion.augment import _augment_score
+from forge.diffusion.augment import augmentation_cache_path, diffuse_augmentation
+from forge.generation import _augment
 
 
 def test_cached_mode_fails_on_a_cold_cache(tmp_path):
@@ -68,3 +71,42 @@ def test_diffusion_refuses_unpinned_weights_before_backend_initialization(tmp_pa
 
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         load_model(model_dir=tmp_path)
+
+
+def test_augment_score_penalises_grain_and_hue_drift():
+    """More high-frequency energy is not automatically better texture."""
+    rng = np.random.default_rng(5)
+    alb = np.clip(0.4 + rng.normal(0, 0.02, (64, 64, 3)), 0, 1).astype(np.float32)
+    fine = rng.normal(0, 0.06, (64, 64, 1)).astype(np.float32)
+    grain = np.clip(alb + fine, 0, 1)
+    clean = np.clip(alb + fine * 0.15, 0, 1)
+    s_grain = _augment_score(grain, alb)
+    s_clean = _augment_score(clean, alb)
+    assert s_clean > 0.5, float(s_clean)
+    assert s_grain < s_clean, (float(s_grain), float(s_clean))
+    # a hue-rotated candidate of the same detail must lose to the aligned one
+    shifted = np.stack([clean[..., 1], clean[..., 2], clean[..., 0]], -1)
+    assert _augment_score(shifted, alb) < _augment_score(clean, alb)
+
+
+def test_augment_cache_key_tracks_host_revision(tmp_path, monkeypatch):
+    from forge.diffusion import augment
+
+    name, tint = "copper_ore", "#A9713C"
+    ctx = GenerationContext(name, cache_root=tmp_path)
+    rgb = np.full((64, 64, 3), 0.45, dtype=np.float32)
+    expected = augmentation_cache_path(tmp_path, name, tint)
+    Image.fromarray((rgb * 255).astype(np.uint8)).save(expected)
+    assert _augment(ctx, GenerationMode.cached, rgb, tint).shape == rgb.shape
+
+    monkeypatch.setattr(augment, "HOST_REVISION", "")
+    assert augmentation_cache_path(tmp_path, name, tint) != expected
+    with pytest.raises(CacheColdError, match="missing augmentation"):
+        _augment(ctx, GenerationMode.cached, rgb, tint)
+
+    class BrokenSampler:
+        def img2img(self, *args):
+            raise RuntimeError("GPU augmentation reached")
+
+    with pytest.raises(RuntimeError, match="GPU augmentation reached"):
+        diffuse_augmentation(BrokenSampler(), rgb, name, tint, seed=11)

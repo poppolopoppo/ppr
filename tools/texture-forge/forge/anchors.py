@@ -8,12 +8,6 @@ from typing import Dict
 import numpy as np
 from PIL import Image
 
-from .structure import h32
-
-
-MASTER7 = {"sediment", "clay", "dark_rock", "metal_ore", "crystal",
-           "cavern", "water"}
-
 # new anchor families from the sheet-3 art direction
 NEW_FAMILIES = {
     "muck": {
@@ -42,6 +36,7 @@ NEW_FAMILIES = {
     },
 }
 
+
 def load_rgb(path: Path | str) -> np.ndarray:
     with Image.open(path) as image:
         return np.asarray(image.convert("RGB")).astype(np.float32) / 255.0
@@ -59,28 +54,6 @@ def match_lum(src: np.ndarray, ref: Dict) -> np.ndarray:
     tgt = lut[np.clip((cur * 255).astype(np.int32), 0, 255)]
     return np.clip(src * (tgt / np.maximum(cur, 1e-3))[..., None], 0, 1
                    ).astype(np.float32)
-
-
-def new_family_anchor(sampler, fam: str, src: np.ndarray, spec: Dict, anchor_root: Path) -> None:
-    from forge.diffusion.prompting import NEGATIVE, colour_words, STYLE_SUFFIX
-
-    info = NEW_FAMILIES[fam]
-    src = match_lum(src, spec)                             # paint ramp first
-    words = ", ".join(colour_words(c) for c in info["palette"])
-    prompt = (f"{info['subject']}, {words} palette, "
-              f"saturated stylised surface detail, {STYLE_SUFFIX}")
-    seeds = [0xD1FFED + h32(fam),
-             int(0xD1FFED + h32(fam) * 2654435761 % (1 << 30)),
-             int(0xD1FFED + h32(fam) * 40503 % (1 << 30))]
-    print(f"[anchor] {fam}: img2img 512^2 (3 single-image calls)")
-    imgs = np.stack([sampler.img2img([prompt], src, 512, [s], 3, 0.7,
-                                     0.55, NEGATIVE)[0] for s in seeds])
-    anchor_root.mkdir(parents=True, exist_ok=True)
-    for k, im in enumerate(imgs[:-1]):
-        Image.fromarray((im * 255).astype(np.uint8)).save(
-            anchor_root / f"{fam}_variant_{k}.png")
-    Image.fromarray((imgs[-1] * 255).astype(np.uint8)).save(
-        anchor_root / f"{fam}_master.png")
 
 
 def _background_prompt(name: str) -> str:
@@ -105,42 +78,6 @@ def background_rgb(sampler, name: str, seed: int) -> np.ndarray:
     from forge.diffusion.sampler import stable_seed
 
     return sampler.txt2img([_background_prompt(name)], 512, [stable_seed(name, seed)], 3, 0.7, NEGATIVE)[0]
-
-
-def background_anchor(sampler, name: str, init: np.ndarray, anchor_root: Path) -> None:
-    from forge.diffusion.prompting import NEGATIVE
-
-    h = h32(name)
-    prompt = _background_prompt(name)
-    seeds = [0x9ABC + (h & 0xFFFF), 0x9ABE + (h & 0xFFFF)]
-    imgs = np.stack([sampler.img2img([prompt], init, 512, [s], 3, 0.7,
-                                     0.40, NEGATIVE)[0] for s in seeds])
-    anchor_root.mkdir(parents=True, exist_ok=True)
-    k = h % len(imgs)
-    Image.fromarray((imgs[k] * 255).astype(np.uint8)).save(
-        anchor_root / f"bg__{name}.png")
-
-
-def _build_legacy_anchors(*, anchor_root: Path, cache_root: Path, background_textures: Path,
-                          materials: dict, sampler_factory) -> None:
-    need_fams = [f for f in NEW_FAMILIES if not (anchor_root / f"{f}_master.png").exists()]
-    # background names + init need no GPU until we get here
-    bgs = sorted(
-        path.stem for path in background_textures.glob("background*.png")
-        if "_normal" not in path.stem)
-    need_bgs = [b for b in bgs if not (anchor_root / f"bg__{b}.png").exists()]
-    if not need_fams and not need_bgs:
-        print("[anchors] cache complete")
-        return
-    print(f"[anchors] generating {len(need_fams)} families "
-          f"+ {len(need_bgs)} backgrounds (one model load)")
-    sampler = sampler_factory()
-    for fam in need_fams:
-        src = load_rgb(cache_root / f"{NEW_FAMILIES[fam]['src']}_master.png")
-        new_family_anchor(sampler, fam, src, materials[fam], anchor_root)
-    for b in need_bgs:
-        init = load_rgb(background_textures / f"{b}.png")
-        background_anchor(sampler, b, init, anchor_root)
 
 
 def build_anchors(sampler, reference: dict, family: str, size: int, seed: int) -> np.ndarray:

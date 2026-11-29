@@ -12,6 +12,14 @@ class ForgePaths:
     output_root: Path
 
 
+def _checkout_root() -> Path:
+    cwd = Path.cwd().resolve()
+    for root in (*Path(__file__).resolve().parents, cwd, *cwd.parents):
+        if (root / "tools/texture-forge/pyproject.toml").is_file():
+            return root
+    raise ValueError("cannot locate the PPR checkout; pass --repo-root")
+
+
 def resolve(
     *,
     repo_root: str | Path | None = None,
@@ -20,7 +28,7 @@ def resolve(
     output_root: str | Path | None = None,
 ) -> ForgePaths:
     """Use the source checkout by default; resolve all other roots against it."""
-    root = Path(__file__).resolve().parents[3] if repo_root is None else Path(repo_root).resolve()
+    root = _checkout_root() if repo_root is None else Path(repo_root).resolve()
 
     def resolve_root(name: str, value: str | Path | None, default: str) -> Path:
         path = (root / (default if value is None else value)).resolve()

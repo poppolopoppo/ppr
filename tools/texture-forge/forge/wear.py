@@ -82,7 +82,7 @@ def wear_layers(alb: np.ndarray, name: str) -> np.ndarray:
     procedural layers run BEFORE the GPU augmentation stage, whose job is
     to naturalize their synthetic look with real detail."""
     from forge.diffusion.channels import _wrap_gauss_np
-    fam = FAMILY_OF[name]
+    fam = FAMILY_OF.get(name, "sediment")
     level = WEAR_LEVEL.get(fam, 0.9)
     f = wear_field(synth_wear(name, alb.shape[0]))
     rng = np.random.default_rng(h32(name) ^ 0xC0FFEE)

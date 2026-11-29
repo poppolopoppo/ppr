@@ -13,21 +13,25 @@ Run: `.venv/bin/python qa_shading_inversion.py`
 """
 from __future__ import annotations
 
+import argparse
 import os
-import shutil
+from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-import ppr_export_stylized as E
+from forge.catalogue import _read_toml
+from forge.channels.albedo import flatten_tile
+from forge.diffusion import GenerationContext, GenerationMode
 from forge.diffusion.channels import (
-    height_from_albedo, normal_depth_target, normal_from_height, strength_for,
+    height_from_albedo, normal_from_height, normal_strength, strength_for,
 )
+from forge.generation import prepare_terrain
+from forge.paths import resolve
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "output_stylized")
-TMP = "/tmp/opencode/qa_shading_pack"
 VIEW = ['uranium_ore', 'emerald', 'salt', 'basalt', 'copper_ore', 'crystal']
 DEPTH = ['basalt', 'salt', 'uranium_ore', 'emerald', 'ice', 'crystal']
 MATS = sorted(set(VIEW) | set(DEPTH))
@@ -68,58 +72,25 @@ def up(img: np.ndarray) -> np.ndarray:
     return cv2.resize(img, (W, W), interpolation=cv2.INTER_NEAREST)
 
 
-def derive_source() -> dict:
-    """Run the exporter into a scratch pack, capturing the pre-flatten I."""
-    os.makedirs(os.path.join(TMP, "textures"), exist_ok=True)
-    os.makedirs(os.path.join(TMP, "materials"), exist_ok=True)
-    orig_pack, orig_out = E.PACK, E.OUT
-    orig_sig = E.signature_overlay
-    captured: dict = {}
-
-    def wrapped(alb, name):
-        out = orig_sig(alb, name)
-        captured[name] = out.copy()
-        return out
-
-    E.PACK = TMP
-    E.OUT = os.path.join(TMP, "out")
-    os.makedirs(E.OUT, exist_ok=True)
-    E.signature_overlay = wrapped
-    try:
-        for name in MATS:
-            p = os.path.join(E.DEFAULT, "materials",
-                             f"asset-material_{name}.toml")
-            if not os.path.exists(p):
-                raise SystemExit(f"missing material {name}")
-            E.export_material(name, p, sampler=None)
-    finally:
-        E.signature_overlay = orig_sig
-        E.PACK, E.OUT = orig_pack, orig_out
-
+def derive_source(pack: Path) -> dict:
+    """Compare analytic and solved normals from the same Forge preview tile."""
     data = {}
-    size = E.TEX_SIZE
+    anchor = 0.235
     for name in MATS:
-        I_src_full = captured[name]
-        I_src = np.asarray(Image.fromarray(
-            (I_src_full * 255).astype(np.uint8)).resize(
-                (size, size), Image.LANCZOS)).astype(np.float32) / 255
-        rho = np.asarray(Image.open(
-            os.path.join(orig_pack, "textures", f"{name}.png")
-        ).convert('RGB')).astype(np.float32) / 255
-        h_full = height_from_albedo(I_src_full)
+        appearance = _read_toml(pack / "materials" / f"asset-material_{name}.toml")["appearance"]
+        terrain = prepare_terrain(
+            GenerationContext(name), GenerationMode.procedural, target_hex="#" + appearance["color_rgba"][:6],
+            roughness=appearance.get("roughness", 1.0), normal_depth=anchor,
+        )
+        size = terrain.size
+        detail, flat = flatten_tile(terrain.albedo, size)
+        h_full = height_from_albedo(terrain.albedo)
         h_v6 = cv2.resize(h_full, (size, size), interpolation=cv2.INTER_AREA)
-        anchor = normal_depth_target(os.path.join(E.DEFAULT, "textures"), name)
         n_v6 = normal_from_height(h_v6, strength_for(h_v6, anchor))
-        n_solved = decode(os.path.join(orig_pack, "textures",
-                                       f"{name}_normal.png"))
-        height = np.asarray(Image.open(os.path.join(
-            orig_pack, "textures", f"{name}_height.png")).convert('RGB')
-        )[:, :, 0].astype(np.float32) / 255
-        alb = np.asarray(Image.open(os.path.join(
-            orig_pack, "textures", f"{name}.png")).convert('RGB')
-        ).astype(np.float32) / 255
-        data[name] = dict(I=I_src, rho=rho, alb=alb, n_v6=n_v6,
-                          n_v10=n_solved, h=height, anchor=anchor)
+        strength = normal_strength(size) if terrain.normal_depth is None else strength_for(terrain.height, anchor)
+        n_solved = normal_from_height(terrain.height, strength)
+        data[name] = dict(I=detail, rho=flat, alb=flat, n_v6=n_v6,
+                          n_v10=n_solved, h=terrain.height, anchor=anchor)
     return data
 
 
@@ -137,8 +108,11 @@ def label_row(imgs: list[np.ndarray], labels: list[str], name: str
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pack", type=Path, default=resolve().pack_root)
+    args = parser.parse_args()
     os.makedirs(OUT, exist_ok=True)
-    data = derive_source()
+    data = derive_source(args.pack)
 
     rows = []
     for name in VIEW:
@@ -161,7 +135,6 @@ def main() -> None:
              "v12 normal lit"], name))
     Image.fromarray(np.concatenate(rows, 0)).save(
         os.path.join(OUT, "qa_normal_depth.png"))
-    shutil.rmtree(TMP, ignore_errors=True)
     print("wrote qa_shading_inversion.png and qa_normal_depth.png")
 
 

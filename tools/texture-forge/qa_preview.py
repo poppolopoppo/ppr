@@ -28,7 +28,7 @@ from PIL import Image
 # The previewer imports the exporter's ORE_VEIN registry so the ore gating
 # and the per-ore vein gloss endpoint it decodes against are the same
 # values the exporter ships with (no duplicated constants to drift).
-from ppr_export_stylized import ORE_VEIN
+from forge.veins import ORE_VEIN
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PACK = "/home/bek/Projects/ppr/assets/worldgen/stylized"
