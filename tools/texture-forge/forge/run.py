@@ -12,7 +12,7 @@ from PIL import Image, PngImagePlugin
 from pprlib.quality import load_spec
 
 from .anchors import background_rgb, load_rgb
-from .catalogue import Catalogue, Material, TextureBinding, _read_toml
+from .catalogue import Catalogue, Material, TextureBinding, _read_toml, authored_report
 from .channels import PLANES, render
 from .channels.albedo import background_rgba, lab_white, showcase_colour
 from .channels.normal import lab_flat_normal, showcase_normal
@@ -206,6 +206,8 @@ def generate_run(
                       for path in sorted(generated.rglob("*.png"))},
         }
         (generated / "generation.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        report = authored_report(catalogue, generated)
+        (generated / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         if output.exists():
             output.rmdir()
         generated.rename(output)

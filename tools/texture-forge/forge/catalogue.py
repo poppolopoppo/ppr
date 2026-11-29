@@ -2,13 +2,17 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
+
+from PIL import Image, ImageStat
 
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
+from .generated import read_file, read_record
 from .paths import ForgePaths
 from .publish.receipt import require_no_pending
 
@@ -128,3 +132,47 @@ class Catalogue:
             if appearance.get("emissive_strength", 0) > 0 and any(rgb):
                 emitting.add(ident)
         return emitting
+
+
+def _png_mean(content: bytes, relative: str, *, colour: bool) -> list[float]:
+    modes = ("RGB", "RGBA") if colour else ("L",)
+    with Image.open(BytesIO(content)) as image:
+        if image.format != "PNG" or image.mode not in modes or image.n_frames != 1:
+            raise ValueError(f"{relative}: expected a generated {'RGB' if colour else 'grayscale'} PNG")
+        averages = ImageStat.Stat(image).mean
+    return [average / 255.0 for average in averages[:3]]
+
+
+def authored_report(catalogue: Catalogue, generated: Path) -> Mapping[str, Mapping[str, object]]:
+    """Pair authored values with normalized byte means from this run's PNGs."""
+    root = Path(generated).resolve()
+    record = read_record(root, catalogue.pack_id)
+    touched = record.get("materials")
+    if not isinstance(touched, list) or any(not isinstance(ident, str) for ident in touched):
+        raise ValueError(f"{root / 'generation.json'}: invalid generated material list")
+
+    stems = catalogue.colour_stems()
+    report = {}
+    means = {}
+    for ident in touched:
+        if ident not in stems:
+            raise ValueError(f"{ident}: generated material has no local colour binding")
+        material = catalogue.material(ident)
+        stem = stems[ident]
+        if stem not in means:
+            colour = f"textures/{stem}.png"
+            roughness = f"planes/{stem}/roughness.png"
+            rgb_mean = _png_mean(read_file(root, record, colour), colour, colour=True)
+            roughness_mean = None
+            if roughness in record["files"]:
+                roughness_mean, = _png_mean(read_file(root, record, roughness), roughness, colour=False)
+            means[stem] = rgb_mean, roughness_mean
+
+        rgb_mean, roughness_mean = means[stem]
+        report[ident] = {
+            "roughness": material.appearance.get("roughness"),
+            "map_roughness_mean": roughness_mean,
+            "color_rgba": material.appearance.get("color_rgba"),
+            "map_rgb_mean": rgb_mean,
+        }
+    return report

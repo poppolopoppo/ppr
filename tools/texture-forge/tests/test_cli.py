@@ -37,7 +37,7 @@ def test_selected_material_only_writes_scratch(fixture_pack):
     assert {path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()} == {
         "textures/stone.png", "textures/stone_n.png",
         "planes/stone/ao.png", "planes/stone/roughness.png", "planes/stone/height.png", "planes/stone/emissive.png",
-        "generation.json",
+        "generation.json", "report.json",
     }
     assert {path: path.read_bytes() for path in fixture_pack.rglob("*") if path.is_file()} == files_before
     with Image.open(output / "textures/stone.png") as albedo:
