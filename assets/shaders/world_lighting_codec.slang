@@ -407,10 +407,15 @@ static const float kBridgeTapSinkDepth = 8.0;
 
 // Geometry classification for display readers and the exposed-face cache.
 // The transport record intentionally still uses jittered, packed depth.
-bool authoredCellIsSink(uint model, uint flags, float3 sigma, float3 particleSigma, float cellSize) {
+// `role` is the committed cell role: the particle form is a property of a
+// particle-owned cell, never of the material alone, so intact terrain keeps its
+// authored solid extinction even when the material also authors a particle form.
+bool authoredCellIsSink(uint model, uint flags, float3 sigma, float3 particleSigma, float cellSize,
+    uint role) {
     if (model == 0x101u) return false;
 
-    const float3 sigma_per_m = (flags & kParticleFormSurfaceFlag) != 0u ? particleSigma
+    const bool particle_form = role == kCellRoleParticle && (flags & kParticleFormSurfaceFlag) != 0u;
+    const float3 sigma_per_m = particle_form ? particleSigma
                              : model == 0x103u ? sigma
                                               : float3(kOpaqueEquivalentSigmaPerM);
     return all(sigma_per_m * cellSize >= kBridgeTapSinkDepth);
