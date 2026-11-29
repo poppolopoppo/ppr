@@ -106,13 +106,13 @@ def test_multiple_model_directories_are_rejected(fixture_pack, capsys):
 
 
 @pytest.mark.parametrize(
-    "verb, task", [("cook", 8), ("pack", 6), ("publish", 9), ("validate", 11), ("recover", 9)],
+    "verb, task", [("cook", 8), ("publish", 9), ("validate", 11), ("recover", 9)],
 )
 def test_unimplemented_verbs_fail_cleanly(verb, task, capsys):
     assert main([verb]) != 0
     assert f"{verb}: not implemented until Task {task}" in capsys.readouterr().err
 
 
-def test_pending_pack_explains_its_status_with_planned_arguments(capsys):
-    assert main(["pack", "--generated-dir", "generated", "--output-dir", "packed"]) != 0
-    assert "pack: not implemented until Task 6" in capsys.readouterr().err
+def test_pack_requires_the_generated_dir(capsys):
+    assert main(["pack", "--output-dir", "packed"]) != 0
+    assert "--generated-dir" in capsys.readouterr().err
