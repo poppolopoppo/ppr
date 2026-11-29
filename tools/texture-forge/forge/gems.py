@@ -310,7 +310,7 @@ def gem_crystals(alb, name, spec, size_classes, coverage_target,
     two agree on where the crystals are.
     """
     S = alb.shape[0]
-    from pprdif.channels import _wrap_gauss_np
+    from forge.diffusion.channels import _wrap_gauss_np
     rng = np.random.default_rng(seed)
     cav = cavity_field(alb)
     cavw = np.clip(_wrap_gauss_np(cav, S * 0.010) * 1.8, 0, 1)
@@ -409,7 +409,7 @@ def gem_paint(alb, name, spec, crystals, fields=None, light=None):
     rather than a shape laid on top of it.
     """
     S = alb.shape[0]
-    from pprdif.channels import _wrap_gauss_np
+    from forge.diffusion.channels import _wrap_gauss_np
     if fields is None:
         fields = _gem_rasterise(crystals, S)
     mask = fields["mask"]
@@ -549,7 +549,7 @@ def gem_embed_apron(alb: np.ndarray, crystals: List[dict], seed: int,
     the placement is seeded.
     """
     S = size or alb.shape[0]
-    from pprdif.channels import _wrap_gauss_np
+    from forge.diffusion.channels import _wrap_gauss_np
     fields = _gem_rasterise(crystals, S)
     mask = (fields["mask"] > 0.5).astype(np.float32)
     own = mask.copy()

@@ -49,7 +49,7 @@ def load_rgb(path: Path | str) -> np.ndarray:
 
 def match_lum(src: np.ndarray, ref: Dict) -> np.ndarray:
     """Local luminance mapping, robust to shorter measured percentile lists."""
-    from pprdif.channels import _lum
+    from forge.diffusion.channels import _lum
     cur = _lum(src)
     ref_p = np.array(ref["luminance_p"][:7], np.float32) / 255.0
     n = len(ref_p)
@@ -62,7 +62,7 @@ def match_lum(src: np.ndarray, ref: Dict) -> np.ndarray:
 
 
 def new_family_anchor(sampler, fam: str, src: np.ndarray, spec: Dict, anchor_root: Path) -> None:
-    from pprdif.prompting import NEGATIVE, colour_words, STYLE_SUFFIX
+    from forge.diffusion.prompting import NEGATIVE, colour_words, STYLE_SUFFIX
 
     info = NEW_FAMILIES[fam]
     src = match_lum(src, spec)                             # paint ramp first
@@ -84,7 +84,7 @@ def new_family_anchor(sampler, fam: str, src: np.ndarray, spec: Dict, anchor_roo
 
 
 def _background_prompt(name: str) -> str:
-    from pprdif.prompting import STYLE_SUFFIX
+    from forge.diffusion.prompting import STYLE_SUFFIX
 
     hue_words = ("deep violet-blue shadows, distant amber glow pockets"
                  if "frontier" in name else
@@ -101,14 +101,14 @@ def _background_prompt(name: str) -> str:
 
 
 def background_rgb(sampler, name: str, seed: int) -> np.ndarray:
-    from pprdif.prompting import NEGATIVE
-    from pprdif.sampler import stable_seed
+    from forge.diffusion.prompting import NEGATIVE
+    from forge.diffusion.sampler import stable_seed
 
     return sampler.txt2img([_background_prompt(name)], 512, [stable_seed(name, seed)], 3, 0.7, NEGATIVE)[0]
 
 
 def background_anchor(sampler, name: str, init: np.ndarray, anchor_root: Path) -> None:
-    from pprdif.prompting import NEGATIVE
+    from forge.diffusion.prompting import NEGATIVE
 
     h = h32(name)
     prompt = _background_prompt(name)
@@ -121,8 +121,8 @@ def background_anchor(sampler, name: str, init: np.ndarray, anchor_root: Path) -
         anchor_root / f"bg__{name}.png")
 
 
-def build_anchors(*, anchor_root: Path, cache_root: Path, background_textures: Path,
-                  materials: dict, sampler_factory) -> None:
+def _build_legacy_anchors(*, anchor_root: Path, cache_root: Path, background_textures: Path,
+                          materials: dict, sampler_factory) -> None:
     need_fams = [f for f in NEW_FAMILIES if not (anchor_root / f"{f}_master.png").exists()]
     # background names + init need no GPU until we get here
     bgs = sorted(
@@ -141,6 +141,30 @@ def build_anchors(*, anchor_root: Path, cache_root: Path, background_textures: P
     for b in need_bgs:
         init = load_rgb(background_textures / f"{b}.png")
         background_anchor(sampler, b, init, anchor_root)
+
+
+def build_anchors(sampler, reference: dict, family: str, size: int, seed: int) -> np.ndarray:
+    """Render one family's variants and master from a fresh procedural canvas."""
+    from pprlib.core import render_material
+    from .diffusion.prompting import NEGATIVE, SPEC_KEY, STYLE_SUFFIX, build_prompt, colour_words
+    from .diffusion.sampler import sample_variants, stable_seed
+
+    custom = NEW_FAMILIES.get(family)
+    base_family = custom["src"] if custom else family
+    init = render_material(base_family, size, stable_seed(family, "base", seed))["albedo"]
+
+    if custom:
+        init = match_lum(init, reference["materials"][family])
+        words = ", ".join(colour_words(chip) for chip in custom["palette"])
+        prompt = f"{custom['subject']}, {words} palette, saturated stylised surface detail, {STYLE_SUFFIX}"
+    else:
+        prompt = build_prompt(family, reference["materials"][SPEC_KEY[family]])
+
+    return sample_variants(
+        sampler, {family: prompt}, NEGATIVE, family, size, seed, 3, 0.7,
+        0.55 if custom else 0.35, np.asarray(init, dtype=np.float32),
+        n_images=3 if custom else 5,
+    )
 
 
 # Subjects for the per-material GPU augmentation prompt (canonical

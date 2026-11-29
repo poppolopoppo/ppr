@@ -21,7 +21,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 import ppr_export_stylized as E
-from pprdif.channels import (
+from forge.diffusion.channels import (
     height_from_albedo, normal_depth_target, normal_from_height, strength_for,
 )
 

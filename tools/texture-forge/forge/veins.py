@@ -54,7 +54,7 @@ VEIN_PARAMS = dict(threshold=0.45, width=2.5, cover=0.78, strength=0.92,
 
 def cavity_field(alb: np.ndarray) -> np.ndarray:
     """The host rock's cavity network: the dips between chunk faces."""
-    from pprdif.channels import _wrap_gauss_np, height_from_albedo
+    from forge.diffusion.channels import _wrap_gauss_np, height_from_albedo
     h = height_from_albedo(alb)
     h = (h - h.min()) / max(float(h.max() - h.min()), 1e-6)
     return np.clip(_wrap_gauss_np(h, 6.0) - h, 0, 1)
@@ -69,7 +69,7 @@ def ore_veins(alb: np.ndarray, name: str, spec: dict,
     regions instead of a uniform mesh. Deterministic via `h32("fn"+name)`
     and wrap-safe (only rolls and wrapped blurs).
     """
-    from pprdif.channels import _wrap_gauss_np
+    from forge.diffusion.channels import _wrap_gauss_np
     p = dict(VEIN_PARAMS)
     if params:
         p.update(params)

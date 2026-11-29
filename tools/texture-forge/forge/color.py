@@ -73,7 +73,7 @@ def retint(src: np.ndarray, target_hex: str, chips: List[str],
     brightness (used for the soft gas volumes, whose family anchor is
     inherently dark).
     """
-    from pprdif.channels import _lum, _seam_blend, _wrap_gauss_np
+    from forge.diffusion.channels import _lum, _seam_blend, _wrap_gauss_np
     t = hex_mean(target_hex)
     tl = t.mean() / 255.0
     h, s, v = hsv(src)

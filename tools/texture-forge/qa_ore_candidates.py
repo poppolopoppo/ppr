@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import ppr_export_stylized as X
-from pprdif.channels import _seam_blend, _wrap_gauss_np, height_from_albedo
+from forge.diffusion.channels import _seam_blend, _wrap_gauss_np, height_from_albedo
 from pprlib.quality import srgb_to_lab
 
 SHIP = "/home/bek/Projects/ppr/assets/worldgen/stylized"

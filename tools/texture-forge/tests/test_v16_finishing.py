@@ -68,7 +68,7 @@ def test_ao_darkens_valleys_not_peaks():
     raisedness, which darkened PEAKS. A high-frequency ripple whose sigma-9
     blur is flat isolates the cavity term from the broad AO term: only the
     crevice band varies, so the valley must be the darker one."""
-    from pprdif.channels import ao_from_height
+    from forge.diffusion.channels import ao_from_height
     S = 128
     x = np.arange(S, dtype=np.float32)
     h = np.tile(np.sin(2 * np.pi * x / 16.0), (S, 1))
@@ -85,7 +85,7 @@ def test_normal_strength_scales_with_resolution():
     The old code measured the adoption clamp at 4.0 but encoded at 8.0,
     shipping copper at mean |n.xy| 0.468 against a 0.180 reference.
     """
-    from pprdif.channels import normal_strength
+    from forge.diffusion.channels import normal_strength
     assert abs(normal_strength(128) - 4.0) < 1e-9
     assert abs(normal_strength(256) - 8.0) < 1e-9
 
@@ -93,8 +93,8 @@ def test_normal_strength_scales_with_resolution():
 def test_normal_magnitude_uses_the_ship_convention():
     """`normal_magnitude` is the adoption gate's measure; it must describe
     the same surface the encoder ships."""
-    from pprdif.channels import normal_from_height, normal_strength
-    from pprdif.shading_inversion import normal_magnitude
+    from forge.diffusion.channels import normal_from_height, normal_strength
+    from forge.diffusion.shading_inversion import normal_magnitude
     rng = np.random.default_rng(11)
     h = np.cumsum(rng.normal(0, 1, (256, 256)), axis=0)
     h = (h - h.mean()).astype(np.float32)
@@ -107,7 +107,7 @@ def test_normal_magnitude_uses_the_ship_convention():
 def test_encoded_normal_uses_the_ship_convention():
     """The encoder must not apply its own strength on top of the calibrated
     height (the old `4.0 * size / 128` duplicated the convention)."""
-    from pprdif.channels import normal_from_height, normal_strength
+    from forge.diffusion.channels import normal_from_height, normal_strength
     rng = np.random.default_rng(12)
     h = np.cumsum(rng.normal(0, 1, (256, 256)), axis=1).astype(np.float32)
     h = h - h.mean()
@@ -231,7 +231,7 @@ def test_ore_veins_return_the_painted_footprint():
 def test_gem_host_does_not_transmit():
     """Transmission belongs to the crystal: the rock host must be opaque,
     not 0.30 as the old blend-mode base shipped."""
-    from pprdif.channels import _lum
+    from forge.diffusion.channels import _lum
     blend = [n for n in E.GEM_SET if E.game_alpha_mode(n) == "blend"]
     assert blend, "no blend-mode gem to test"
     name = blend[0]
@@ -284,9 +284,9 @@ def test_solver_is_consistent_at_production_resolution():
     though the relight correlation looked good (Astra measured cosine 0.54
     at 256 vs 0.99 at 128).
     """
-    from pprdif.channels import _wrap_gauss_np, normal_strength
+    from forge.diffusion.channels import _wrap_gauss_np, normal_strength
     from pprlib.core import sobel_wrap
-    from pprdif.shading_inversion import fit_shading, relight_corr, solve_height
+    from forge.diffusion.shading_inversion import fit_shading, relight_corr, solve_height
 
     S = 256
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
@@ -308,7 +308,7 @@ def test_solver_is_consistent_at_production_resolution():
     h0 = (h0 - h0.mean()) / (h0.std() + 1e-8)
     h = solve_height(I, rho, h0)
     assert relight_corr(h, I, rho) > 0.95
-    from pprdif.shading_inversion import normal_of
+    from forge.diffusion.shading_inversion import normal_of
     fit = fit_shading(I[..., 0], rho[..., 0], n=normal_of(h))
     cos = float(np.dot(fit.light, light))
     assert cos > 0.90, ("recovered light is wrong at 256", cos)

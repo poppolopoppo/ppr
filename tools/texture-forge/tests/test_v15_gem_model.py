@@ -35,7 +35,7 @@ def _build_gem(name):
     if name in _TILES:
         return _TILES[name]
     import cv2
-    from pprdif.channels import (_seam_blend, height_from_albedo,
+    from forge.diffusion.channels import (_seam_blend, height_from_albedo,
                                  normal_depth_target, normal_from_height)
     spec = E.GEM_SPEC[name]
     src, _ = E.family_albedo(E.FAMILY_OF[name], name)
@@ -188,7 +188,7 @@ def test_gems_have_real_volume():
     crystal's normal must be markedly stronger than the rock's, and the
     facets must point in several distinct directions.
     """
-    from pprdif.channels import normal_from_height
+    from forge.diffusion.channels import normal_from_height
     for name in GEMS:
         t = _build_gem(name)
         mask = t["mask"]

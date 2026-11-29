@@ -40,7 +40,7 @@ def flatten_albedo(img: np.ndarray, strength: float = 0.40,
     relief stays in the detailed source used for the normal/AO/height
     channels.
     """
-    from pprdif.channels import _wrap_gauss_np
+    from forge.diffusion.channels import _wrap_gauss_np
     a = np.clip(img, 0, 1).astype(np.float32)
     l = np.maximum(0.2126 * a[..., 0] + 0.7152 * a[..., 1]
                    + 0.0722 * a[..., 2], 1e-4)
@@ -50,7 +50,7 @@ def flatten_albedo(img: np.ndarray, strength: float = 0.40,
 
 
 def scalar_u8(g: np.ndarray, size: int) -> np.ndarray:
-    from pprdif.channels import _seam_blend
+    from forge.diffusion.channels import _seam_blend
 
     g3 = np.clip(g, 0, 1).astype(np.float32)[..., None]
     rr = (_seam_blend(g3, band=6)[..., 0] * 255).astype(np.uint8)
@@ -58,7 +58,7 @@ def scalar_u8(g: np.ndarray, size: int) -> np.ndarray:
 
 
 def flatten_tile(albedo: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
-    from pprdif.channels import _seam_blend
+    from forge.diffusion.channels import _seam_blend
 
     image = Image.fromarray((np.clip(albedo, 0, 1) * 255).astype(np.uint8))
     detail = np.asarray(image.resize((size, size), Image.Resampling.LANCZOS), np.float32) / 255
@@ -75,7 +75,7 @@ def render(ctx: PlaneContext) -> np.ndarray:
 
 def background_rgba(rgb: np.ndarray, stencil: Path, luminance: tuple[float, ...]) -> np.ndarray:
     """Relight fresh RGB to the tracked luminance distribution and attach the exact alpha."""
-    from pprdif.channels import _seam_blend, _wrap_gauss_np
+    from forge.diffusion.channels import _seam_blend, _wrap_gauss_np
 
     with Image.open(stencil) as image:
         if image.mode != "L" or image.size != (512, 512):
@@ -99,7 +99,7 @@ def background_rgba(rgb: np.ndarray, stencil: Path, luminance: tuple[float, ...]
 
 
 def showcase_colour(path: Path) -> np.ndarray:
-    from pprdif.channels import _seam_blend
+    from forge.diffusion.channels import _seam_blend
 
     with Image.open(path) as image:
         rgba = np.asarray(image.convert("RGBA"))

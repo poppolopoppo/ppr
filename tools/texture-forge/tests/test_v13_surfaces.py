@@ -6,7 +6,7 @@ import tempfile
 from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ppr_export_stylized as E
-from pprdif.channels import roughness_from_albedo
+from forge.diffusion.channels import roughness_from_albedo
 
 
 def test_matte_terrain():

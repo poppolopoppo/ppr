@@ -48,7 +48,7 @@ def test_chip_snap_lands_on_palette_rgb():
 def _build_ore_tile(name):
     """The ore tile as the exporter builds it, minus the GPU augment
     (which is a cache hit or a procedural pass offline)."""
-    from pprdif.channels import _seam_blend
+    from forge.diffusion.channels import _seam_blend
     spec = E.ORE_VEIN[name]
     src, _ = E.family_albedo(E.FAMILY_OF[name], name)
     v = E.vary_structure(src, name)
@@ -63,7 +63,7 @@ def _build_ore_tile(name):
 
 def _ore_channels(name):
     """The flat albedo and the chroma footprint the exporter derives."""
-    from pprdif.channels import _seam_blend
+    from forge.diffusion.channels import _seam_blend
     alb = _build_ore_tile(name)
     small = np.asarray(Image.fromarray(
         (np.clip(alb, 0, 1) * 255).astype(np.uint8)).resize(
@@ -100,7 +100,7 @@ def test_cavity_field_tracks_the_rock_structure():
     roll). The property to pin is therefore that the field responds to the
     rock's crevices and ignores its flat faces.
     """
-    from pprdif.channels import height_from_albedo
+    from forge.diffusion.channels import height_from_albedo
     S = 256
     rock = np.full((S, S, 3), 0.6, np.float32)
     rock[::32, :] = 0.2          # dark crevice lines
@@ -122,7 +122,7 @@ def test_gloss_and_emissive_follow_the_cavities():
     in the rock's CAVITY network. Measured as the mean cavity depth of
     the footprint's top decile over the mean cavity depth of the rest.
     """
-    from pprdif.channels import _wrap_gauss_np, height_from_albedo
+    from forge.diffusion.channels import _wrap_gauss_np, height_from_albedo
     for name in ["wolframite", "copper_ore", "iron_ore", "uranium_ore",
                  "autunite"]:
         small, flat, fp = _ore_channels(name)

@@ -139,7 +139,7 @@ def _restore_lowmid(h_solved: np.ndarray, h_v6: np.ndarray,
     band so the depth budget is unchanged, then rescale to the solved normal
     magnitude.  Strictly toroidal and deterministic.
     """
-    from pprdif.shading_inversion import normal_magnitude, scale_to_mag
+    from forge.diffusion.shading_inversion import normal_magnitude, scale_to_mag
 
     hs = np.asarray(h_solved, np.float32)
     hv = np.asarray(h_v6, np.float32)
@@ -177,7 +177,7 @@ def adopt_height(name: str, I128: np.ndarray, rho128: np.ndarray,
     ore/gem footprints and source shading supply final feature relief after
     inversion so equal-value veins cannot vanish in its luminance objective.
     """
-    from pprdif.shading_inversion import (
+    from forge.diffusion.shading_inversion import (
         hp_prior, normal_magnitude, relight_corr, scale_to_mag, solve_height,
     )
     anchor = float(anchor) if anchor and anchor > 0 else 0.235
@@ -240,7 +240,7 @@ def adopt_height(name: str, I128: np.ndarray, rho128: np.ndarray,
 def height_data(alb: np.ndarray, h: Optional[np.ndarray] = None
                 ) -> np.ndarray:
     """Height field in [0,1] linear (the G5/G6-closing chain)."""
-    from pprdif.channels import height_from_albedo
+    from forge.diffusion.channels import height_from_albedo
     if h is None:
         h = height_from_albedo(alb)
     return ((h - h.min()) / max(h.max() - h.min(), 1e-6)

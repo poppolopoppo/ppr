@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import ppr_export_stylized as E
-from pprdif.channels import _wrap_gauss_np, roughness_from_albedo
+from forge.diffusion.channels import _wrap_gauss_np, roughness_from_albedo
 import test_shading_inversion as T
 
 
@@ -58,7 +58,7 @@ def test_pinned_adoption() -> None:
                                restore_lowmid=True)
     assert info2["adopted"] is False
     assert not info2["lowmid_restored"] and not info2["mineral_relief"]
-    from pprdif.shading_inversion import relight_corr
+    from forge.diffusion.shading_inversion import relight_corr
     assert abs(info2["corr_out"] - relight_corr(h2, I, rho)) < 1e-3
     assert np.allclose(h2, h0 - h0.mean())
     assert E.ADOPTED_V10 <= set(E.FAMILY_OF)
@@ -67,7 +67,7 @@ def test_pinned_adoption() -> None:
 
 def test_lowmid_restore() -> None:
     """Adopted heights must take low/mid shape from v6 and keep solved highs."""
-    from pprdif.shading_inversion import normal_magnitude
+    from forge.diffusion.shading_inversion import normal_magnitude
     y, x = np.mgrid[0:256, 0:256].astype(np.float32)
     th = 2.0 * np.pi / 256.0
     v6 = (0.8 * np.sin(th * (1 * x + 1 * y))

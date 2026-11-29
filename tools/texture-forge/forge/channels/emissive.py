@@ -28,11 +28,11 @@ def emissive_data(albedo: np.ndarray, name: str, target_hex: str,
                   mineral_mask: Optional[np.ndarray] = None
                   ) -> np.ndarray:
     """Mineral-region ore glow; other materials use their luminance class."""
-    from pprdif.channels import _wrap_gauss_np
+    from forge.diffusion.channels import _wrap_gauss_np
     weight = EMISSIVE_CLASS.get(name, 0.0 if name not in GLOW_METALS else 0.35)
     if weight <= 0.0:
         return None
-    from pprdif.channels import _lum
+    from forge.diffusion.channels import _lum
     lum = _lum(albedo)
     if name in GLOW_METALS:
         if mineral_mask is None:

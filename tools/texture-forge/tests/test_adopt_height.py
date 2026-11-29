@@ -9,8 +9,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import ppr_export_stylized as E
-from pprdif.channels import _wrap_gauss_np
-from pprdif.shading_inversion import normal_magnitude, relight_corr
+from forge.diffusion.channels import _wrap_gauss_np
+from forge.diffusion.shading_inversion import normal_magnitude, relight_corr
 import test_shading_inversion as T
 
 

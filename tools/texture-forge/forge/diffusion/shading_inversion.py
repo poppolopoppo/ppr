@@ -61,7 +61,7 @@ class ShadingFit:
 
 
 def _wrap_gauss(img: np.ndarray, sigma: float) -> np.ndarray:
-    from pprdif.channels import _wrap_gauss_np
+    from forge.diffusion.channels import _wrap_gauss_np
     return _wrap_gauss_np(np.asarray(img, np.float32), float(sigma))
 
 
@@ -87,7 +87,7 @@ def normal_of(h: np.ndarray, strength: Optional[float] = None) -> np.ndarray:
     """
     h = np.asarray(h, np.float32)
     if strength is None:
-        from pprdif.channels import normal_strength
+        from forge.diffusion.channels import normal_strength
         strength = normal_strength(h.shape[0])
     gx, gy = sobel_wrap(h)
     s = float(strength) / 4.0
@@ -214,7 +214,7 @@ def solve_height(I: np.ndarray, rho: np.ndarray,
     direction perpendicular to the light (a 2-D shape prior); without it the
     current field supplies that component, which is the conservative choice.
     """
-    from pprdif.channels import normal_strength
+    from forge.diffusion.channels import normal_strength
 
     I_l = _lum(I)
     r_l = _lum(rho)

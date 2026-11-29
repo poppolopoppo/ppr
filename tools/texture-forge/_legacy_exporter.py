@@ -44,7 +44,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image
 
-from forge.anchors import MASTER7, NEW_FAMILIES, SUBJECTS, build_anchors, load_rgb, match_lum
+from forge.anchors import MASTER7, NEW_FAMILIES, SUBJECTS, _build_legacy_anchors, load_rgb, match_lum
 from forge.color import _chip_scale, chips_lab, gray, hex_mean, hsv, hsv_merge, render, retint
 from forge.gems import (
     GEM_CLEARANCE, GEM_CLUSTER_PER, GEM_COVERAGE_MAX, GEM_COVERAGE_TARGET,
@@ -64,6 +64,10 @@ from forge.channels.height import (
 )
 from forge.channels.roughness import roughness_data
 from forge.channels.normal import normal_rgb
+from forge.diffusion.augment import (
+    AUG_VERSION, HOST_REVISION, _augment_post, _augment_score,
+    augmentation_cache_path, diffuse_augmentation,
+)
 from forge.veins import GLOW_METALS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -98,8 +102,8 @@ SHOWCASE = ["showcase_housing", "showcase_pipe_horizontal",
 # anchor stage (GPU)
 # --------------------------------------------------------------------------
 def load_ctx():
-    from pprdif.models import load_model
-    return load_model("sdxl-turbo", verbose=True)
+    from forge.diffusion.models import load_model
+    return load_model(model_dir=Path(HERE) / ".models/sdxl-turbo")
 
 
 
@@ -108,7 +112,7 @@ def load_ctx():
 
 # late binding so module stays torch-free at import
 def _Sampler(*a, **kw):
-    from pprdif.sampler import Sampler
+    from forge.diffusion.sampler import Sampler
     return Sampler(*a, **kw)
 
 
@@ -130,7 +134,7 @@ def cavity_data(albedo: np.ndarray, h: Optional[np.ndarray] = None
     Coarse-minus-fine height band, same smoothing recipe as the pipeline's
     cavity-AO leg, aligned so bright pixels sit inside concave detail.
     """
-    from pprdif.channels import (
+    from forge.diffusion.channels import (
         _wrap_gauss_np, height_from_albedo,
     )
     if h is None:
@@ -172,7 +176,7 @@ def transmittance_data(albedo: np.ndarray, name: str,
     opaque and must not become translucent. For a gem the transmission is
     the crystal's, not the rock's, so it follows the gem mask.
     """
-    from pprdif.channels import _lum
+    from forge.diffusion.channels import _lum
     lum = _lum(albedo)
     l_n = (lum - lum.min()) / max(lum.max() - lum.min(), 1e-6)
     fam = FAMILY_OF[name]
@@ -207,7 +211,7 @@ def transmittance_data(albedo: np.ndarray, name: str,
 def wetness_data(alb: np.ndarray, name: str,
                  h: Optional[np.ndarray] = None) -> np.ndarray:
     """Wet film pooled in cavities + low-frequency damp patches."""
-    from pprdif.channels import (
+    from forge.diffusion.channels import (
         ao_from_height, height_from_albedo, wetness_field,
     )
     if h is None:
@@ -224,7 +228,7 @@ def wetness_data(alb: np.ndarray, name: str,
 
 def fog_data(name: str, size: int = TEX_SIZE) -> np.ndarray:
     """Volumetric fog density gate: gases/liquids hazy, rocks lean."""
-    from pprdif.channels import fog_field
+    from forge.diffusion.channels import fog_field
     f = fog_field(size, h32(name))
     fam = FAMILY_OF[name]
     if fam in ("cavern", "water"):
@@ -276,7 +280,7 @@ def opacity_data(alb_small: np.ndarray) -> np.ndarray:
     soft gradient (the whole fade band was semi-transparent); this is a hard
     chunky cut like ref_crops/s{1,3}_ms_top_edge.png. Returns HxW alpha.
     """
-    from pprdif.channels import _lum, _wrap_gauss_np
+    from forge.diffusion.channels import _lum, _wrap_gauss_np
     s = alb_small.shape[0]
     l = _lum(alb_small)
     peb = _wrap_gauss_np(np.clip(l, 0, 1), 2.2)
@@ -298,189 +302,17 @@ def opacity_data(alb_small: np.ndarray) -> np.ndarray:
 
 
 
-AUG_VERSION = 3
-
-# Bumped whenever ANY material's pre-augment tile changes. The augment
-# cache stores an img2img result OF the tile, so a stale key would
-# silently reuse diffusion detail generated over the previous bed.
-# v14: the chip-snap fix changed the pre-augment tile of 50 of 58
-# retint-path materials, and the ore rework changed the retint target
-# (hence the key) of the five vein materials.
-# v15: the gem rework moved the eight gems to the dark_rock family, the
-# shatter technique and a gem-tinted host, so their pre-augment tiles
-# changed too.
-# v15b: the crystals are now painted BEFORE the augment, so the gems'
-# pre-augment tile changed again.
-# v15c: the contact shadow, the rim blend and the per-crystal coverage
-# measurement changed it once more.
-# v15d: the boundary apron moved POST-augment (gem_embed_apron), on the
-# augmented tile's own pixels. Every pre-augment merge feature tested —
-# feathered alpha, tint halo, rim splinters, rock chips biting the rim —
-# was blended away by the model as a colour stain; the pre-augment tile
-# is back to the clean crystals that the model renders legibly.
-HOST_REVISION = 12
-
-# Per-family detail language for the augmentation prompt. Gases/liquids and
-# crystals must not be told to grow rock cracks — that was bleeding stone
-# damage into every family. Stones keep the worn/weathered vocabulary.
-AUG_DETAIL = {
-    "sediment": "grainy sand detail, chipped pebble edges, settled dust",
-    "clay": "crazed mud cracks, soft clod relief, powdery dust",
-    "dark_rock": "angular fracture facets, mineral speckle, dusty crevices",
-    "metal_ore": "ore vein glints, oxidized crust, mineral speckle",
-    "rusted_ore": "flaking oxide crust, pitted corrosion, powdery rust",
-    "crystal": "faceted glints, internal fracture lines, frosty micro-detail",
-    "halite": "translucent cube facets, bright edge glints, frosty micro-detail",
-    "cavern": "wispy volumetric billows, fine mist striations, soft turbulence",
-    "water": "caustic filaments, foam cell detail, fine ripples",
-    "muck": "soft clustered moss beads, wet organic sheen, fine fuzzy "
-            "detail",
-    "refined_carbon": "fine carbon grain, sharp facet highlights, dusty edges",
-}
-
-# compact style tail: subject + palette + detail must all survive CLIP's
-# 77-token window, so the long generic suffix is not used here
-AUG_STYLE = "chunky stylized game texture, toplight, matte, no grid, no seams"
-_NOGPU_WARNED = False
-
-
-def _augment_score(post: np.ndarray, alb: np.ndarray) -> float:
-    """Candidate quality: detail gain MINUS grain and hue-drift penalties.
-
-    A pure high-pass ratio rewards more texture of any kind: grain, damaged
-    silhouettes and family cross-talk all score as "detail". The penalties
-    are deliberately gentle — they only break ties between candidates, they
-    do not reject a material's whole augment.
-    """
-    from pprdif.channels import _lum, _wrap_gauss_np
-
-    def detail(x: np.ndarray) -> float:
-        l = _lum(x)
-        return float(np.abs(l - _wrap_gauss_np(l, 0.8)).mean())
-
-    gain = detail(post) / max(detail(alb), 1e-6)
-    ah, _, _ = hsv(np.clip(alb, 0, 1))
-    oh, _, _ = hsv(np.clip(post, 0, 1))
-    drift = float(np.abs(((oh - ah + np.pi) % (2 * np.pi)) - np.pi).mean())
-    # >2.2x the authored high-pass energy is grain, not structure: past the
-    # knee the penalty is steeper than the gain, so a pathological candidate
-    # loses to a clean one (real candidates sit at 1.1-1.6x)
-    penalty = 1.6 * max(0.0, gain - 2.2) + 1.5 * max(0.0, drift - 0.12)
-    return gain - penalty
-
-
-def _augment_post(out: np.ndarray, alb: np.ndarray) -> np.ndarray:
-    """Deterministic contract for every GPU augment — applied identically on
-    cache miss and cache hit (the old hit path skipped the luminance restore,
-    so --no-gpu output differed from the GPU run).
-
-    1. luminance percentile restore onto the pre-aug tile (structure stays
-       augmented, brightness/contrast stay authored);
-    2. hue/saturation restore toward the authored tile, allowing only a
-       small amount of diffusion colour drift — this is what stops the
-       purple/green cross-talk between neighbouring material families;
-    3. detail preservation (half the authored mid/high-frequency band) so
-       the diffusion pass naturalizes the grain without flattening it;
-    4. seam blend.
-    """
-    from pprdif.channels import _lum, _seam_blend
-    out = np.clip(out, 0, 1).astype(np.float32)
-    pcta = np.array([5, 10, 25, 50, 75, 90, 95], np.float32)
-    cur, ref = _lum(out), _lum(alb)
-    lut = np.interp(np.linspace(0, 1, 256),
-                    np.percentile(cur, pcta), np.percentile(ref, pcta))
-    g = lut[np.clip((cur * 255).astype(np.int32), 0, 255)]
-    out = np.clip(out * (g / np.maximum(cur, 1e-3))[..., None], 0, 1)
-    ah, asat, _ = hsv(alb)
-    oh, osat, ov = hsv(out)
-    dh = ((oh - ah + np.pi) % (2 * np.pi)) - np.pi
-    h_new = (ah + np.clip(dh * 0.18, -0.18, 0.18)) % (2 * np.pi)
-    s_new = np.clip(asat * 0.86 + osat * 0.14, 0, 1)
-    s_new = np.where(asat < 0.05, np.minimum(s_new, 0.05), s_new)
-    out = hsv_merge(h_new, s_new, ov)
-    # 3. detail preservation: keep half of the authored mid/high-frequency
-    # relief (sigma 4 at source scale survives the 512 -> 256 downscale).
-    # Low-strength img2img tends to flatten this grain; without the restore
-    # the "augmented" tile measures less detailed than the procedural one.
-    from pprdif.channels import _wrap_gauss_np
-    l_out = _lum(out)
-    fine = _lum(alb) - _wrap_gauss_np(_lum(alb), 4.0)
-    l_new = np.clip(l_out + 0.5 * fine, 1e-3, 1.0)
-    out = np.clip(out * (l_new / np.maximum(l_out, 1e-3))[..., None], 0, 1)
-    return _seam_blend(out, band=10).astype(np.float32)
-
-
-def gpu_augment(sampler, alb: np.ndarray, name: str, rgbhex: str,
-                candidates: int = 2) -> Tuple[np.ndarray, str]:
-    """GPU stylization stage.
-
-    Runs after the host shaping/wear and — deliberately — after the gem
-    crystals are painted, so the model adds its detail over them; the ore
-    veins and the gem boundary apron are applied after this stage because
-    the model destroys them. The authored luminance/chroma contract is
-    restored by `_augment_post`. `candidates` seeds are tried and scored by
-    `_augment_score` (micro-detail gain with grain and hue-drift penalties).
-
-    The cache key is an IDENTITY key (name + authored colour + augment
-    version + HOST_REVISION), not a content hash: it is stable across
-    cv2 float/SIMD differences, but a changed anchor, prompt or model does
-    NOT invalidate it automatically. One single-image call at a time (VRAM
-    discipline)."""
-    import hashlib
-    from pprdif.prompting import NEGATIVE, colour_words
-    tag = f"v{AUG_VERSION}c{int(candidates)}"
-    # stable identity key (name + authored colour + pipeline version + host
-    # revision) rather than raw pixel bytes: tiny cv2 float/SIMD differences
-    # between processes were flipping 1-2 materials into a cache miss on
-    # every --no-gpu rerun.
-    key = hashlib.md5(
-        f"{name}|{rgbhex}|{tag}|{HOST_REVISION}".encode()).hexdigest()[:16]
-    path = os.path.join(ANCHORS, f"aug__{name}__{key}.png")
-    if os.path.exists(path):
+def gpu_augment(sampler, alb, name, rgbhex, candidates=2):
+    path = augmentation_cache_path(Path(ANCHORS), name, rgbhex, candidates)
+    if path.is_file():
         return _augment_post(load_rgb(path), alb), "cache-hit"
     if sampler is None:
-        global _NOGPU_WARNED
-        if not _NOGPU_WARNED:
-            print("[augment] --no-gpu with a cold cache: shipping "
-                  "procedural-only tiles, not the GPU pack")
-            _NOGPU_WARNED = True
         return alb.astype(np.float32), "procedural-only"
-    fam = FAMILY_OF[name]
-    subject = NEW_FAMILIES[fam]["subject"] if fam in NEW_FAMILIES else \
-        SUBJECTS[fam]
-    detail = AUG_DETAIL.get(fam, AUG_DETAIL["sediment"])
-    if name in GEM_SET:
-        # the diffusion must see the CRYSTALS it is adding detail to: the
-        # prompt names the gem's own saturated colour, not the dark host
-        # tint, or the model pulls the crystals toward the rock
-        subject = ("dark rock bed with bright faceted crystal clusters "
-                   "embedded in it")
-        detail = ("angular fracture facets, mineral speckle, dusty crevices, "
-                  "crystal cleavage planes")
-        words = ", ".join(colour_words(GEM_SPEC[name]["palette"][1]))
-    else:
-        words = ", ".join(colour_words(rgbhex))
-    prompt = (f"{subject}, {words} palette, {detail}, {AUG_STYLE}")
-    src = (np.clip(alb, 0, 1) * 255).astype(np.uint8)
-    best, best_score = None, -np.inf
-    for k in range(max(1, int(candidates))):
-        seed = 0xADEC0DE + h32(name) + k * 0x9E37
-        raw = sampler.img2img([prompt], src.astype(np.float32) / 255.0, 512,
-                              [seed], 3, 0.7, 0.38, NEGATIVE)[0]
-        score = _augment_score(_augment_post(raw, alb), alb)
-        if best is None or score > best_score:
-            best, best_score = raw, score
-    os.makedirs(ANCHORS, exist_ok=True)
-    Image.fromarray((np.clip(best, 0, 1) * 255).astype(np.uint8)).save(path)
-    return _augment_post(best, alb), "diffusion-aug"
 
-
-
-
-
-
-
-
+    raw = diffuse_augmentation(sampler, alb, name, rgbhex, candidates=candidates)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray((np.clip(raw, 0, 1) * 255).astype(np.uint8)).save(path)
+    return _augment_post(raw, alb), "diffusion-aug"
 
 
 # --------------------------------------------------------------------------
@@ -510,7 +342,7 @@ def adopt_height(*args, **kwargs):
 
 
 def normal_rgba(albedo, size, default_textures="", name="", ref_strength=3.0, h=None, calibrate=True):
-    from pprdif.channels import normal_depth_target
+    from forge.diffusion.channels import normal_depth_target
 
     target = None
     if (h is None or calibrate) and name and default_textures and os.path.isdir(default_textures):
@@ -717,7 +549,7 @@ def family_albedo(fam: str, orig: str) -> np.ndarray:
 
 def export_material(name: str, toml_path: str, sampler=None,
                     aug_candidates: int = 2) -> Dict:
-    from pprdif.channels import _seam_blend
+    from forge.diffusion.channels import _seam_blend
     fam = FAMILY_OF[name]
     target = parse_color(toml_path) or "ABABABFF"
     game_hex = "#" + target[:6]
@@ -789,7 +621,7 @@ def export_material(name: str, toml_path: str, sampler=None,
     I_src = _seam_blend(alb_small_src, band=3)
     alb_small = flatten_albedo(I_src)
     import cv2
-    from pprdif.channels import height_from_albedo, normal_depth_target
+    from forge.diffusion.channels import height_from_albedo, normal_depth_target
     h_v6 = cv2.resize(height_from_albedo(alb), (TEX_SIZE, TEX_SIZE),
                       interpolation=cv2.INTER_AREA)
     anchor = normal_depth_target(os.path.join(DEFAULT, "textures"), name)
@@ -857,7 +689,7 @@ def export_material(name: str, toml_path: str, sampler=None,
 
 
 def export_background(name: str) -> Dict:
-    from pprdif.channels import _seam_blend, _wrap_gauss_np
+    from forge.diffusion.channels import _seam_blend, _wrap_gauss_np
     srcp = os.path.join(DEFAULT, "textures", f"{name}.png")
     d = np.asarray(Image.open(srcp).convert("RGBA")).astype(np.float32)
     alpha = d[..., 3]
@@ -891,7 +723,7 @@ def export_background(name: str) -> Dict:
 
 def export_showcase(name: str) -> Dict:
     """Presentation props: relight the default pixels (structure-critical)."""
-    from pprdif.channels import _seam_blend
+    from forge.diffusion.channels import _seam_blend
     d = np.asarray(Image.open(os.path.join(
         DEFAULT, "textures", f"{name}.png")).convert("RGBA")).astype(np.float32)
     rgb = d[..., :3] / 255.0
@@ -1098,7 +930,7 @@ def main() -> None:
     if not args.no_gpu:
         from pprlib.quality import load_spec
 
-        build_anchors(
+        _build_legacy_anchors(
             anchor_root=Path(ANCHORS), cache_root=Path(HERE) / "output_diff/cache",
             background_textures=Path(DEFAULT) / "textures", materials=load_spec()["materials"],
             sampler_factory=lambda: _Sampler(load_ctx(), seamless=True),

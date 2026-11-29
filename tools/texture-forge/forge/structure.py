@@ -125,7 +125,7 @@ def vary_structure(src: np.ndarray, name: str) -> np.ndarray:
     (domain-warped gas volume + mist striations), glint (faint crystal
     facets over the GPU anchor) — pebble family stays unchanged.
     """
-    from pprdif.channels import _lum, _wrap_gauss_np
+    from forge.diffusion.channels import _lum, _wrap_gauss_np
     tech = technique_of(name)
     rng = np.random.default_rng(h32(name) ^ 0x7EC4)
     # toroidal domain warp: every material gets its own mild phase/frequency

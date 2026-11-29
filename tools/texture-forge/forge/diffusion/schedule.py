@@ -25,6 +25,7 @@ import json
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -302,7 +303,7 @@ async def run_pipeline(opts) -> Dict:
     if not opts.dry:
         from .models import load_model
         from .sampler import Sampler
-        ctx = load_model(opts.model, verbose=True)
+        ctx = load_model(model_dir=Path(opts.model_dir))
         if ctx.cpu_mode:
             print("[warn] CPU-only machine: diffusion is much slower on CPU")
         print(f"[model] building pipelines for {ctx.key} "

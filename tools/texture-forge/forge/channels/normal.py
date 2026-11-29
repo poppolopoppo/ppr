@@ -18,7 +18,7 @@ def normal_rgb(
     target_depth: float | None = None, ref_strength: float = 3.0,
 ) -> np.ndarray:
     """Resize height before deriving its periodic gradient, then encode XYZ."""
-    from pprdif.channels import height_from_albedo, normal_from_height, normal_strength, strength_for
+    from forge.diffusion.channels import height_from_albedo, normal_from_height, normal_strength, strength_for
 
     if height is None:
         field = height_from_albedo(albedo)

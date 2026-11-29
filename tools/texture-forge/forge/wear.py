@@ -34,7 +34,7 @@ def _stamp_segment(plate: np.ndarray, p0: np.ndarray, dvec: np.ndarray,
 
 def synth_wear(name: str, size: int = 512) -> np.ndarray:
     """Fallback wear plate (no GPU): wrap-safe crack polylines, pits, dust."""
-    from pprdif.channels import _wrap_gauss_np
+    from forge.diffusion.channels import _wrap_gauss_np
     rng = np.random.default_rng(h32("wear" + name))
     S = size
     plate = np.full((S, S), 0.5, np.float32)
@@ -58,7 +58,7 @@ def synth_wear(name: str, size: int = 512) -> np.ndarray:
 def wear_field(plate: np.ndarray) -> Dict[str, np.ndarray]:
     """Extract scratch / pit / dust fields in [0,1] from a wear plate."""
     import cv2
-    from pprdif.channels import _wrap_gauss_np, _lum
+    from forge.diffusion.channels import _wrap_gauss_np, _lum
     lw = _lum(plate)
     fine = lw - _wrap_gauss_np(lw, 2.4)
     gx = np.abs(lw - np.roll(lw, 1, 1))
@@ -81,7 +81,7 @@ def wear_layers(alb: np.ndarray, name: str) -> np.ndarray:
     drawn from a synthetic per-material plate (all wrap-safe). These
     procedural layers run BEFORE the GPU augmentation stage, whose job is
     to naturalize their synthetic look with real detail."""
-    from pprdif.channels import _wrap_gauss_np
+    from forge.diffusion.channels import _wrap_gauss_np
     fam = FAMILY_OF[name]
     level = WEAR_LEVEL.get(fam, 0.9)
     f = wear_field(synth_wear(name, alb.shape[0]))

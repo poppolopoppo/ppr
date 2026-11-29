@@ -13,8 +13,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from pprlib.core import sobel_wrap
-from pprdif.channels import _wrap_gauss_np
-from pprdif.shading_inversion import (
+from forge.diffusion.channels import _wrap_gauss_np
+from forge.diffusion.shading_inversion import (
     fit_shading, hp_prior, normal_magnitude, normal_of, relight_corr,
     scale_to_mag, solve_height,
 )
@@ -44,7 +44,7 @@ def forward(h: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     # the synthetic light model must use the SHIPPED normal convention
     # (`normal_strength`), or the solver is asked to explain shading that
     # was generated under a different slope scale.
-    from pprdif.channels import normal_strength
+    from forge.diffusion.channels import normal_strength
     s = normal_strength(h.shape[0]) / 4.0
     gx, gy = sobel_wrap(h)
     n = np.stack([-gx * s, -gy * s, np.ones_like(gx)], -1)

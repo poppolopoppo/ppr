@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 def ao_data(albedo: np.ndarray, h: Optional[np.ndarray] = None
             ) -> np.ndarray:
     """HxW in [0,1]: white = unobstructed, dark = occluded (G6 chain)."""
-    from pprdif.channels import ao_from_height, height_from_albedo
+    from forge.diffusion.channels import ao_from_height, height_from_albedo
     if h is None:
         h = height_from_albedo(albedo)
     return np.clip(ao_from_height(h), 0, 1)

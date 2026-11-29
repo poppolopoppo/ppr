@@ -20,7 +20,7 @@ def roughness_data(alb: np.ndarray, base: float,
                    h: Optional[np.ndarray] = None,
                    mineral_mask: Optional[np.ndarray] = None) -> np.ndarray:
     """Surface roughness with glossy mineral regions in a matte matrix."""
-    from pprdif.channels import roughness_from_albedo
+    from forge.diffusion.channels import roughness_from_albedo
     if name in GLOW_METALS:
         if mineral_mask is None:
             mineral_mask = _mineral_footprint(alb, alb)

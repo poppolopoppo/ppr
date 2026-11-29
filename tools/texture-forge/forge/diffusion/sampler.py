@@ -102,10 +102,9 @@ class Sampler:
 
         self.ctx = ctx
         self.seamless = seamless
-        key = ctx.key
         self.t2i = AutoPipelineForText2Image.from_pretrained(
-            key.path if False else ctx.key_dir(), variant="fp16",
-            torch_dtype=torch.float16)
+            ctx.key_dir(), variant="fp16", torch_dtype=torch.float16,
+            use_safetensors=True, local_files_only=True)
         self.i2i = None
         if seamless:
             n = make_circular_unet(self.t2i)
@@ -122,7 +121,7 @@ class Sampler:
             from diffusers import AutoPipelineForImage2Image as AutoPipelineForImg2Img
             self.i2i = AutoPipelineForImg2Img.from_pretrained(
                 self.ctx.key_dir(), variant="fp16",
-                torch_dtype=torch.float16)
+                torch_dtype=torch.float16, use_safetensors=True, local_files_only=True)
             if hasattr(self.t2i, "set_progress_bar_config"):
                 self.i2i.set_progress_bar_config(disable=True)
             if self.seamless:
