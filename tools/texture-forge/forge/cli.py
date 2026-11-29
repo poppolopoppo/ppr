@@ -70,8 +70,13 @@ def _cook(args: argparse.Namespace) -> None:
     if any(output.is_relative_to(path) or path.is_relative_to(output) for path in (generated, packed)):
         raise ValueError("--output-dir must be separate from the input directories")
 
+    cache = (root / args.cache_dir).resolve() if args.cache_dir is not None else None
+    protected = (generated, packed, output, paths.pack_root, paths.authoring_root, (root / "assets").resolve())
+    if cache is not None and any(cache.is_relative_to(path) or path.is_relative_to(cache) for path in protected):
+        raise ValueError("--cache-dir must be separate from the input, output, and runtime asset directories")
+
     executable = (root / args.encoder).resolve() if args.encoder is not None else None
-    cook(generated, packed, output, Catalogue.load(paths), executable=executable)
+    cook(generated, packed, output, Catalogue.load(paths), executable=executable, cache_dir=cache)
 
 
 def _publish(args: argparse.Namespace) -> None:
@@ -158,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     cook_command.add_argument("--packed-dir", type=Path, help="defaults to packed/ next to the generated directory")
     cook_command.add_argument("--output-dir", type=Path, help="defaults to cooked/ next to the generated directory")
     cook_command.add_argument("--encoder", type=Path, help="path to the texture_forge_encode executable")
+    cook_command.add_argument("--cache-dir", type=Path, help="opt in to reusing verified DDS files in a separate cache")
     publish = verbs.add_parser("publish", help="install a prepared set of pack changes")
     publish.add_argument("--repo-root", type=Path)
     publish.add_argument("--pack-root", type=Path, required=True)

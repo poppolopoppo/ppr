@@ -88,8 +88,68 @@ def _packing_record(packed: Path, pack_id: str, generation_hash: str) -> dict:
     return record
 
 
+class _CookCache:
+    def __init__(self, directory: Path):
+        directory.mkdir(parents=True, exist_ok=True)
+        self.directory = directory
+        self.index_path = directory / "index.json"
+        self.index = self._read_index()
+
+    def _read_index(self) -> dict:
+        try:
+            index = json.loads(self.index_path.read_bytes())
+        except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+        return index if isinstance(index, dict) else {}
+
+    def read(self, key: str, expected: dict, header: bytes) -> tuple[bytes, str] | None:
+        entry = self.index.get(key)
+        if not isinstance(entry, dict) or any(entry.get(field) != value for field, value in expected.items()):
+            return None
+
+        try:
+            with (self.directory / f"{key}.dds").open("rb") as stream:
+                data = stream.read(expected["bytes"] + 1)
+        except FileNotFoundError:
+            return None
+        if len(data) != expected["bytes"] or not data.startswith(header):
+            return None
+
+        digest = hashlib.sha256(data).hexdigest()
+        return (data, digest) if digest == entry.get("dds_sha256") else None
+
+    def write(self, key: str, entry: dict, data: bytes) -> None:
+        # Serialize index updates across cooks; closing the file releases the lock.
+        with (self.directory / ".lock").open("a+b") as lock:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX)
+
+            index = self._read_index()
+            index[key] = entry
+            with TemporaryDirectory(prefix=".forge-cache-", dir=self.directory) as temporary:
+                fresh = Path(temporary)
+                payload = fresh / "payload"
+                payload.write_bytes(data)
+                metadata = fresh / "index"
+                metadata.write_text(json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+                # Publish the payload first. An interrupted update fails validation on the next read.
+                payload.replace(self.directory / f"{key}.dds")
+                metadata.replace(self.index_path)
+
+            self.index = index
+
+
 def cook(
-    generated: Path, packed: Path, output: Path, catalogue: Catalogue, *, executable: Path | None = None,
+    generated: Path, packed: Path, output: Path, catalogue: Catalogue, *,
+    executable: Path | None = None, cache_dir: Path | None = None,
 ) -> None:
     binary = _find_encoder(executable)
     version = _run([binary, "--version"]).decode("utf-8").strip()
@@ -109,6 +169,11 @@ def cook(
     if len(names) != len(set(names)):
         raise EncodeError("registered DDS sources must have distinct basenames")
 
+    cache = None
+    if cache_dir is not None:
+        encoder_digest = hashlib.sha256(Path(binary).read_bytes()).hexdigest()
+        cache = _CookCache(cache_dir)
+
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".forge-cook-", dir=output.parent) as temporary:
         candidate = Path(temporary) / "cooked"
@@ -123,14 +188,36 @@ def cook(
             height, width = rgba.shape[:2]
             command = _command(binary, binding.role, width, height)
             header = dds.header(dds.DXGI[binding.role], width, height)
-            data = header + _payload(rgba, command)
+            input_sha256 = hashlib.sha256(content).hexdigest()
+
+            hit = None
+            if cache is not None:
+                key_parts = (binding.role, input_sha256, encoder_digest, version)
+                key = hashlib.sha256(json.dumps(key_parts).encode("utf-8")).hexdigest()
+                entry = {
+                    "role": binding.role,
+                    "input_sha256": input_sha256,
+                    "encoder_digest": encoder_digest,
+                    "bytes": dds.HEADER_SIZE + dds.payload_length(width, height),
+                }
+                hit = cache.read(key, entry, header)
+
+            if hit is None:
+                data = header + _payload(rgba, command)
+                dds_sha256 = hashlib.sha256(data).hexdigest()
+                if cache is not None:
+                    cache.write(key, entry | {"dds_sha256": dds_sha256}, data)
+            else:
+                data, dds_sha256 = hit
+
             (textures / binding.source_basename).write_bytes(data)
             assets[binding.key] = {
                 "path": f"textures/{binding.source_basename}",
                 "role": binding.role,
-                "input_sha256": hashlib.sha256(content).hexdigest(),
-                "dds_sha256": hashlib.sha256(data).hexdigest(),
+                "input_sha256": input_sha256,
+                "dds_sha256": dds_sha256,
                 "command": command,
+                "cached": hit is not None,
             }
 
         receipt = {

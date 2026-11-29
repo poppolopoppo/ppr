@@ -11,6 +11,7 @@ from PIL import Image
 
 from forge.cli import main
 from forge.cook import dds
+from forge.cook import encode as cook_encoder
 from forge.cook.encode import EncodeError, encode
 
 MANGO_REVISION = "0208414828e3fdb278d15b7c436125fdea8725ab"
@@ -111,6 +112,136 @@ def cook_args(fixture_pack):
     roots = ["--repo-root", str(fixture_pack.parent), "--pack-root", str(fixture_pack)]
     assert main(["pack", *roots, "--generated-dir", "generated"]) == 0
     return ["cook", *roots, "--generated-dir", "generated", "--packed-dir", "packed"]
+
+
+@pytest.fixture
+def cache_cook(monkeypatch, fixture_pack, cook_args):
+    root = fixture_pack.parent
+    binary = root / "test-encoder"
+    binary.write_bytes(b"first executable")
+    monkeypatch.setattr(cook_encoder, "_find_encoder", lambda _: str(binary))
+    encoded_roles = []
+
+    def run(command, content=b""):
+        if command[1] == "--version":
+            return b"test encoder revision 1\n"
+        role, width, height = command[2], int(command[4]), int(command[6])
+        encoded_roles.append(role)
+        digest = hashlib.sha256(role.encode() + content).digest()
+        size = dds.payload_length(width, height)
+        return (digest * size)[:size]
+
+    monkeypatch.setattr(cook_encoder, "_run", run)
+
+    def invoke(name, *, cached=True):
+        encoded_roles.clear()
+        args = [*cook_args, "--output-dir", name]
+        if cached:
+            args += ["--cache-dir", "cache"]
+        assert main(args) == 0
+        output = root / name
+        files = {path.name: path.read_bytes() for path in (output / "textures").iterdir()}
+        return files, json.loads((output / "cook.json").read_bytes())
+
+    return invoke, encoded_roles, binary
+
+
+def test_cook_cache_cold_warm_and_disabled(fixture_pack, cache_cook):
+    root = fixture_pack.parent
+    invoke, encoded_roles, _ = cache_cook
+    baseline, baseline_receipt = invoke("disabled", cached=False)
+    assert len(encoded_roles) == 3
+    assert not (root / "cache").exists()
+
+    cold, cold_receipt = invoke("cold")
+    assert len(encoded_roles) == 3
+    assert (cold, cold_receipt) == (baseline, baseline_receipt)
+    assert all(asset["cached"] is False for asset in cold_receipt["assets"].values())
+
+    warm, warm_receipt = invoke("warm")
+    assert not encoded_roles
+    assert warm == cold
+    for asset in cold_receipt["assets"].values():
+        asset["cached"] = True
+    assert warm_receipt == cold_receipt
+
+    cache_files = {path.name: path.read_bytes() for path in (root / "cache").iterdir()}
+    assert invoke("disabled-again", cached=False) == (baseline, baseline_receipt)
+    assert len(encoded_roles) == 3
+    assert {path.name: path.read_bytes() for path in (root / "cache").iterdir()} == cache_files
+
+
+def test_cook_cache_reuses_other_assets_after_one_new_input(fixture_pack, cache_cook):
+    root = fixture_pack.parent
+    invoke, encoded_roles, _ = cache_cook
+    before, old_receipt = invoke("cold")
+
+    generated = root / "generated"
+    relative = "textures/stone.png"
+    Image.new("RGB", (4, 4), (12, 34, 56)).save(generated / relative)
+    generation = generated / "generation.json"
+    record = json.loads(generation.read_bytes())
+    record["files"][relative] = hashlib.sha256((generated / relative).read_bytes()).hexdigest()
+    generation.write_text(json.dumps(record), encoding="utf-8")
+    assert main(["pack", "--repo-root", str(root), "--pack-root", str(fixture_pack),
+                 "--generated-dir", "generated", "--output-dir", "packed-next"]) == 0
+    (root / "packed").rename(root / "packed-old")
+    (root / "packed-next").rename(root / "packed")
+
+    after, receipt = invoke("changed")
+    assert encoded_roles == ["color"]
+    assert {name for name in before if before[name] != after[name]} == {"stone.dds"}
+    assert receipt["generation_sha256"] == hashlib.sha256(generation.read_bytes()).hexdigest()
+    assert receipt["generation_sha256"] != old_receipt["generation_sha256"]
+    for entry in receipt["assets"].values():
+        name = Path(entry["path"]).name
+        assert entry["cached"] is (name != "stone.dds")
+        assert entry["dds_sha256"] == hashlib.sha256(after[name]).hexdigest()
+
+
+def test_cook_cache_changes_identity_when_executable_bytes_change(cache_cook):
+    invoke, encoded_roles, binary = cache_cook
+    expected, receipt = invoke("cold")
+    binary.write_bytes(b"different executable, same revision")
+
+    assert invoke("new-encoder") == (expected, receipt)
+    assert len(encoded_roles) == 3
+
+
+@pytest.mark.parametrize("damage", ["hash", "length"])
+def test_cook_cache_repairs_corrupt_payload(fixture_pack, cache_cook, damage):
+    invoke, encoded_roles, binary = cache_cook
+    expected, receipt = invoke("cold")
+    cache = fixture_pack.parent / "cache"
+    index_path = cache / "index.json"
+    index = json.loads(index_path.read_bytes())
+    key, entry = next((key, entry) for key, entry in index.items() if entry["role"] == "normal")
+    cached = cache / f"{key}.dds"
+    original = expected["stone_n.dds"]
+    assert entry == {
+        "role": "normal",
+        "input_sha256": next(a["input_sha256"] for a in receipt["assets"].values() if a["role"] == "normal"),
+        "dds_sha256": hashlib.sha256(original).hexdigest(),
+        "bytes": len(original),
+        "encoder_digest": hashlib.sha256(binary.read_bytes()).hexdigest(),
+    }
+    if damage == "hash":
+        cached.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+    else:
+        truncated = original[:-1]
+        cached.write_bytes(truncated)
+        entry["bytes"] = len(truncated)
+        entry["dds_sha256"] = hashlib.sha256(truncated).hexdigest()
+        index_path.write_text(json.dumps(index), encoding="utf-8")
+
+    actual, repaired = invoke("repair")
+    assert encoded_roles == ["normal"]
+    assert actual == expected
+    assert cached.read_bytes() == original
+    assert json.loads(index_path.read_bytes())[key]["dds_sha256"] == hashlib.sha256(original).hexdigest()
+    assert all(a["cached"] is (a["role"] != "normal") for a in repaired["assets"].values())
+    assert invoke("warm")[0] == expected
+    assert not encoded_roles
 
 
 def test_cook_publishes_role_correct_dds_candidates_in_scratch(native_encoder, fixture_pack, cook_args):
