@@ -83,9 +83,9 @@ def new_family_anchor(sampler, fam: str, src: np.ndarray, spec: Dict, anchor_roo
         anchor_root / f"{fam}_master.png")
 
 
-def background_anchor(sampler, name: str, init: np.ndarray, anchor_root: Path) -> None:
-    from pprdif.prompting import NEGATIVE, STYLE_SUFFIX
-    h = h32(name)
+def _background_prompt(name: str) -> str:
+    from pprdif.prompting import STYLE_SUFFIX
+
     hue_words = ("deep violet-blue shadows, distant amber glow pockets"
                  if "frontier" in name else
                  "earthy amber shadows, warm deep browns"
@@ -96,8 +96,22 @@ def background_anchor(sampler, name: str, init: np.ndarray, anchor_root: Path) -
             "backwall carved dark rock face with soft dents"
             if "backwall" in name else
             "half-hidden rocky formations jutting from the dark")
-    prompt = (f"dark distant cavern background fill, {kind}, {hue_words}, "
-              f"stylised game background, soft depth layers, {STYLE_SUFFIX}")
+    return (f"dark distant cavern background fill, {kind}, {hue_words}, "
+            f"stylised game background, soft depth layers, {STYLE_SUFFIX}")
+
+
+def background_rgb(sampler, name: str, seed: int) -> np.ndarray:
+    from pprdif.prompting import NEGATIVE
+    from pprdif.sampler import stable_seed
+
+    return sampler.txt2img([_background_prompt(name)], 512, [stable_seed(name, seed)], 3, 0.7, NEGATIVE)[0]
+
+
+def background_anchor(sampler, name: str, init: np.ndarray, anchor_root: Path) -> None:
+    from pprdif.prompting import NEGATIVE
+
+    h = h32(name)
+    prompt = _background_prompt(name)
     seeds = [0x9ABC + (h & 0xFFFF), 0x9ABE + (h & 0xFFFF)]
     imgs = np.stack([sampler.img2img([prompt], init, 512, [s], 3, 0.7,
                                      0.40, NEGATIVE)[0] for s in seeds])

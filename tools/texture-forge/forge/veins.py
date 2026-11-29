@@ -148,3 +148,6 @@ SIGNATURE = {
     "ruby": dict(mode="gem"),
     "sulfur": dict(mode="gem"),
 }
+
+
+GLOW_METALS = {"copper_ore", "iron_ore", "uranium_ore", "autunite", "wolframite"}

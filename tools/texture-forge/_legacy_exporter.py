@@ -54,6 +54,17 @@ from forge.gems import (
 from forge.structure import AUTHORED_SURFACES, FAMILY_OF, GASES, h32, technique_of, vary_structure
 from forge.veins import ORE_VEIN, SIGNATURE, cavity_field, ore_veins
 from forge.wear import wear_layers
+from forge.channels.albedo import flatten_albedo, scalar_u8, wrap_shrink
+from forge.channels.ao import ao_data
+from forge.channels.emissive import EMISSIVE_CLASS, emissive_data
+from forge.channels.height import (
+    ADOPTED_V10, PHASE1, _height_lowpass, _mineral_footprint,
+    _mineral_height, _restore_lowmid, decide_adopt, height_data,
+    adopt_height as _adopt_height,
+)
+from forge.channels.roughness import roughness_data
+from forge.channels.normal import normal_rgb
+from forge.veins import GLOW_METALS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys_path = os.environ.get("PYTHONPATH", "")
@@ -77,13 +88,6 @@ SHOWCASE = ["showcase_housing", "showcase_pipe_horizontal",
 # pbr channel sidecars: emissive class per game material
 #   0        -> black emissive map
 #   >0       -> glow weight in the same units-ish as [appearance].emissive_strength
-EMISSIVE_CLASS: Dict[str, float] = {
-    "magma": 3.0, "water": 1.0, "polluted_water": 0.55, "brine": 0.4,
-    "crystal": 0.85, "diamond": 0.7, "ruby": 0.6, "emerald": 0.6,
-    "clear_quartz": 0.5, "fluorite": 0.5, "azurite": 0.5, "glass": 0.25,
-    "crude_oil": 0.12,
-}
-GLOW_METALS = {"copper_ore", "iron_ore", "uranium_ore", "autunite", "wolframite"}
 
 
 
@@ -111,108 +115,12 @@ def _Sampler(*a, **kw):
 # --------------------------------------------------------------------------
 # export stage
 # --------------------------------------------------------------------------
-def wrap_shrink(img_u8: np.ndarray, size: int) -> np.ndarray:
-    """Downscale uint8 images with wrap safety: INTER_AREA at exact integer
-    factors is a box mean, which preserves toroidal continuity (LANCZOS
-    ringing amplifies residual seams at the borders)."""
-    import cv2
-    if img_u8.shape[0] % size == 0 and img_u8.shape[0] != size:
-        return cv2.resize(img_u8, (size, size),
-                          interpolation=cv2.INTER_AREA)
-    return np.asarray(Image.fromarray(img_u8).resize(
-        (size, size), Image.LANCZOS))
 
 
-def flatten_albedo(img: np.ndarray, strength: float = 0.40,
-                   sigma_low: float = 8.0) -> np.ndarray:
-    """Remove baked illumination from the shipped albedo tile.
-
-    Albedo is base colour only; lighting is reconstructed in realtime from
-    normal / AO / roughness / etc. The diffusion anchors bake a broad
-    illumination gradient plus per-pebble shading into luminance, which
-    reads as high-frequency noise once minified. Homomorphic-high-pass the
-    log luminance with a periodic blur to drop the low-frequency light
-    field, then keep only `strength` of the remaining luminance detail
-    around the tile median; chromaticity is preserved exactly. The full
-    relief stays in the detailed source used for the normal/AO/height
-    channels.
-    """
-    from pprdif.channels import _wrap_gauss_np
-    a = np.clip(img, 0, 1).astype(np.float32)
-    l = np.maximum(0.2126 * a[..., 0] + 0.7152 * a[..., 1]
-                   + 0.0722 * a[..., 2], 1e-4)
-    detail = np.log(l) - _wrap_gauss_np(np.log(l), sigma_low)
-    target = np.clip(float(np.median(l)) * np.exp(strength * detail), 0, 1)
-    return np.clip(a * (target / l)[..., None], 0, 1).astype(np.float32)
 
 
-def normal_rgba(albedo: np.ndarray, size: int, default_textures: str = "",
-                name: str = "", ref_strength: float = 3.0,
-                h: Optional[np.ndarray] = None,
-                calibrate: bool = True) -> np.ndarray:
-    """Normal map + alpha=255; derived with the G5/G6-closing chain.
-
-    Encoded in the default pack's convention: rgb = (n + 1) / 2, i.e. a flat
-    surface is (128, 128, 255); the engine renormalizes every mip level.
-
-    The height field is downsampled to the shipped tile size *before* the
-    toroidal gradient. Deriving at the 512 source and shrinking the encoded
-    vectors averaged them toward flat, so the old maps carried only ~1/4 of
-    the intended slope (mean |n.xy| 0.10 vs 0.235 in the default pack).
-
-    With `default_textures`/`name`, the strength is solved by bisection so
-    the tile's mean |n.xy| matches the default pack's normal for the same
-    material (azurite stays spiky, water stays calm) instead of one global
-    constant — the v6 field carries more intended slope than the old one.
-
-    When `h` is supplied (the shared shipped height), the v6 analytic field
-    is re-calibrated against the default pack's depth anchor; an adopted
-    shading-inversion solve already carries its calibrated slope, so it uses
-    the v10 physical strength 4.0 scaled by resolution
-    (4.0 * size / 128) and is not re-bisected.
-    """
-    import cv2
-    from pprdif.channels import (height_from_albedo, normal_from_height,
-                                 normal_depth_target, normal_strength,
-                                 strength_for)
-    if h is None:
-        h = height_from_albedo(albedo)
-        if h.shape[0] != size or h.shape[1] != size:
-            h = cv2.resize(h.astype(np.float32), (size, size),
-                           interpolation=cv2.INTER_AREA)
-        if name and default_textures and os.path.isdir(default_textures):
-            strength = strength_for(
-                h, normal_depth_target(default_textures, name))
-        else:
-            strength = ref_strength
-    else:
-        h = np.asarray(h, np.float32)
-        if h.shape[0] != size or h.shape[1] != size:
-            h = cv2.resize(h, (size, size), interpolation=cv2.INTER_AREA)
-        if calibrate and name and default_textures and os.path.isdir(
-                default_textures):
-            strength = strength_for(
-                h, normal_depth_target(default_textures, name))
-        else:
-            # A supplied height already carries the solved slope scale.
-            # Use the ONE shipped convention (see channels.normal_strength):
-            # the solver and the adoption clamp measured this height with
-            # the same strength, so encoding it with another would ship a
-            # different relief than the one that was calibrated.
-            strength = normal_strength(size)
-    n = normal_from_height(h, strength)
-    rgb = np.clip((n * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
-    a = np.full((size, size, 1), 255, np.uint8)
-    return np.concatenate([rgb, a], -1)
 
 
-def ao_data(albedo: np.ndarray, h: Optional[np.ndarray] = None
-            ) -> np.ndarray:
-    """HxW in [0,1]: white = unobstructed, dark = occluded (G6 chain)."""
-    from pprdif.channels import ao_from_height, height_from_albedo
-    if h is None:
-        h = height_from_albedo(albedo)
-    return np.clip(ao_from_height(h), 0, 1)
 
 
 def cavity_data(albedo: np.ndarray, h: Optional[np.ndarray] = None
@@ -237,46 +145,8 @@ def cavity_data(albedo: np.ndarray, h: Optional[np.ndarray] = None
                    0, 1) ** 1.25
 
 
-def emissive_data(albedo: np.ndarray, name: str, target_hex: str,
-                  mineral_mask: Optional[np.ndarray] = None
-                  ) -> np.ndarray:
-    """Mineral-region ore glow; other materials use their luminance class."""
-    from pprdif.channels import _wrap_gauss_np
-    weight = EMISSIVE_CLASS.get(name, 0.0 if name not in GLOW_METALS else 0.35)
-    if weight <= 0.0:
-        return None
-    from pprdif.channels import _lum
-    lum = _lum(albedo)
-    if name in GLOW_METALS:
-        if mineral_mask is None:
-            mineral_mask = _mineral_footprint(albedo, albedo)
-        # Emission follows the mineral, including dark veins, rather than
-        # selecting unrelated bright rock flecks by luminance percentile.
-        return np.clip(albedo * mineral_mask[..., None] * 0.85, 0, 1)
-    if name in GEM_SET:
-        if mineral_mask is None:
-            return None
-        # the emission belongs to the crystal, not to the rock around it:
-        # the painted facets already carry the gem's colour
-        return np.clip(albedo * mineral_mask[..., None] * 0.85 *
-                       (0.45 + 0.55 * weight), 0, 1)
-    else:
-        e = np.clip((lum - 0.52) / 0.48, 0, 1) ** 1.6
-        e = _wrap_gauss_np(e, 1.4)
-        e = np.clip(e * 1.6, 0, 1)
-    tint = (hex_mean(target_hex) / 255.0 / max(
-        hex_mean(target_hex).mean() / 255.0, 1e-3)) * weight
-    return np.clip(albedo * e[..., None] * (0.55 + 0.45 * tint[None, None, :]),
-                   0, 1)
 
 
-def gray_rgba(g: np.ndarray, size: int) -> np.ndarray:
-    from pprdif.channels import _seam_blend
-    g3 = np.clip(g, 0, 1).astype(np.float32)[..., None]
-    rr = (_seam_blend(g3, band=6)[..., 0] * 255).astype(np.uint8)
-    rr = wrap_shrink(rr, size)
-    rgb = np.stack([rr, rr, rr], -1)
-    return np.concatenate([rgb, np.full((size, size, 1), 255, np.uint8)], -1)
 
 
 SEGMENT_DESCRIPTORS = {
@@ -332,29 +202,6 @@ def transmittance_data(albedo: np.ndarray, name: str,
     return np.clip(base + k * l_n, 0, 1).astype(np.float32)
 
 
-def roughness_data(alb: np.ndarray, base: float,
-                   name: Optional[str] = None,
-                   h: Optional[np.ndarray] = None,
-                   mineral_mask: Optional[np.ndarray] = None) -> np.ndarray:
-    """Surface roughness with glossy mineral regions in a matte matrix."""
-    from pprdif.channels import roughness_from_albedo
-    if name in GLOW_METALS:
-        if mineral_mask is None:
-            mineral_mask = _mineral_footprint(alb, alb)
-        # the vein gloss target is per-ore (ORE_VEIN); the 0.22 fallback
-        # keeps a glow metal without a registry entry describable
-        gloss = ORE_VEIN.get(name, {}).get("gloss", 0.22)
-        return (0.95 * (1.0 - mineral_mask)
-                + gloss * mineral_mask).astype(np.float32)
-    if name in GEM_SET and mineral_mask is not None:
-        # the crystal facets take the game's own declared roughness for the
-        # material, clamped so even the dullest gem still reads as polished
-        # against the matte rock; the rock around them stays matte
-        gloss = float(np.clip(base, 0.02, 0.55))
-        return (0.95 * (1.0 - mineral_mask)
-                + gloss * mineral_mask).astype(np.float32)
-    return roughness_from_albedo(alb, float(np.clip(base, 0.02, 1.0)),
-                                 name=name, h=h)
 
 
 def wetness_data(alb: np.ndarray, name: str,
@@ -387,14 +234,6 @@ def fog_data(name: str, size: int = TEX_SIZE) -> np.ndarray:
     return np.clip(f * 0.66, 0, 1).astype(np.float32)
 
 
-def height_data(alb: np.ndarray, h: Optional[np.ndarray] = None
-                ) -> np.ndarray:
-    """Height field in [0,1] linear (the G5/G6-closing chain)."""
-    from pprdif.channels import height_from_albedo
-    if h is None:
-        h = height_from_albedo(alb)
-    return ((h - h.min()) / max(h.max() - h.min(), 1e-6)
-            ).astype(np.float32)
 
 
 # One deterministic identity colour per material.  Sorted order makes the
@@ -649,234 +488,51 @@ def gpu_augment(sampler, alb: np.ndarray, name: str, rgbhex: str,
 # --------------------------------------------------------------------------
 # Materials whose lit render must reveal the structure the albedo depicts.
 # SIGNATURE is the crystal/ore shard set; salt is the other visible offender.
-PHASE1 = set(SIGNATURE) | {"salt"}
 
 # v10's shipped 22/63 adoption set, pinned so the 256px re-solve keeps the
 # already-reviewed decision instead of re-gating on resolution-dependent
 # correlation noise.  (13 SIGNATURE + salt + 8 rock/metal winners.)
-ADOPTED_V10 = set(SIGNATURE) | {"salt", "ash", "basalt", "bedrock", "copper",
-                                "dirt", "gypsum", "pumice", "shale"}
 
 # Split between the albedo-derived low/mid bands and the solver's high band
 # when restoring structure into an adopted height (pixels at TEX_SIZE).
-LOWMID_SIGMA = 8.0
 
 # Flat-shaded fluids/gases have no authored relief to reveal; a correlation
 # win there is the solver fitting colour gradients, not surface structure.
 # The plan's review focus requires them to keep v6.
-NO_RELIEF = set(GASES) | {n for n, f in FAMILY_OF.items()
-                          if f == "water"}
 
 _SHADING_ROWS: List[Dict] = []
 
 
-def decide_adopt(name: str, c: float, c0: float) -> bool:
-    """Objective gate between the solved height and the v6 height.
-
-    Phase-1 materials adopt whenever the solve is non-degenerate; the rest
-    only when it beats v6 by a clear margin *and* is a good fit in absolute
-    terms, so the stone families cannot regress on a noisy correlation.
-    Flat fluids/gases are excluded outright.
-    """
-    if name in NO_RELIEF:
-        return False
-    if not np.isfinite(c) or c < 0.10:
-        return False
-    if name in PHASE1:
-        return True
-    return bool(c >= c0 + 0.10 and c >= 0.5)
+def adopt_height(*args, **kwargs):
+    height, row = _adopt_height(*args, **kwargs)
+    _SHADING_ROWS.append(row)
+    return height, row
 
 
-def _height_lowpass(height: np.ndarray, sigma: float) -> np.ndarray:
-    """Exactly periodic 2-D filter for restored height bands.
+def normal_rgba(albedo, size, default_textures="", name="", ref_strength=3.0, h=None, calibrate=True):
+    from pprdif.channels import normal_depth_target
 
-    The shared image blur pads three sigmas before OpenCV's wider kernel;
-    that leaves a small reflected-edge contribution. FFT filtering makes
-    this restoration translation-equivariant without changing v6 materials.
-    """
-    height = np.asarray(height, np.float32)
-    y = np.fft.fftfreq(height.shape[0])[:, None]
-    x = np.fft.rfftfreq(height.shape[1])[None, :]
-    transfer = np.exp(-2.0 * (np.pi * sigma) ** 2 * (x * x + y * y))
-    return np.fft.irfft2(np.fft.rfft2(height) * transfer,
-                        s=height.shape).astype(np.float32)
+    target = None
+    if (h is None or calibrate) and name and default_textures and os.path.isdir(default_textures):
+        target = normal_depth_target(default_textures, name)
+    rgb = normal_rgb(albedo, size, height=h, target_depth=target, ref_strength=ref_strength)
+    return np.dstack((rgb, np.full((size, size), 255, dtype=np.uint8)))
 
 
-def _mineral_footprint(source: np.ndarray, albedo: np.ndarray) -> np.ndarray:
-    """Shared source-derived mineral region for relief, gloss and emission."""
-    # Saturation separates coloured faces from a neutral rock matrix even
-    # when their values match. Raw RGB range underweights dark minerals.
-    chroma = np.maximum(
-        np.ptp(source, axis=-1) / np.maximum(source.max(-1), 1e-3),
-        np.ptp(albedo, axis=-1) / np.maximum(albedo.max(-1), 1e-3))
-    floor, ceiling = np.percentile(chroma, [10, 90])
-    span = float(ceiling - floor)
-    if span < 1e-5:
-        floor, ceiling = float(chroma.min()), float(chroma.max())
-        span = ceiling - floor
-    if span < 1e-5:
-        return np.zeros(source.shape[:2], np.float32)
-
-    return _height_lowpass(np.clip((chroma - floor) / span, 0, 1), 0.8)
+def gray_rgba(g, size):
+    scalar = scalar_u8(g, size)
+    return np.dstack((scalar, scalar, scalar, np.full_like(scalar, 255)))
 
 
-def _mineral_height(source: np.ndarray, albedo: np.ndarray,
-                    h_v6: np.ndarray, recessed: bool = False) -> np.ndarray:
-    """Raise chromatic mineral regions already present in the source pair.
-
-    Luminance alone misses equal-value ore veins and gems. Chroma supplies
-    their footprint, while the source/albedo shading residual supplies the
-    facet interiors. No new shapes or random fields are introduced. Wrapped
-    smoothing rounds the existing boundaries into resolvable slopes.
-
-    With `recessed=True` the mineral fills the cavity's floor instead of
-    standing proud of the matrix: inside the colour footprint the
-    substrate's grooves are replaced by the low-passed bed pushed slightly
-    below the surrounding rock face, so a vein reads as mineral exposed in
-    a fracture rather than a growth. The default (`False`) keeps the raised
-    crystal behaviour unchanged.
-    """
-
-    footprint = _mineral_footprint(source, albedo)
-    lum_i = gray(source)
-    lum_a = gray(albedo)
-    shading = np.log(np.maximum(lum_i, 1e-3) / np.maximum(lum_a, 1e-3))
-    shading = shading - _height_lowpass(shading, 8.0)
-    spread = max(float(np.percentile(np.abs(shading), 95)), 1e-4)
-    facets = np.tanh(shading / spread)
-
-    relief = footprint * (1.0 + 0.35 * facets)
-    relief -= relief.mean()
-    # The existing analytic depth supplies the scale; a flat equal-value
-    # source still needs relief for its visible chromatic inclusions.
-    amplitude = max(float(np.std(h_v6)), 0.25)
-    if recessed:
-        # The mineral fills the cavity floor: it sits at or slightly below
-        # the surrounding rock face, it does not bulge out of it. The bed
-        # carries the broad cavity shape; the boundary keeps the footprint's
-        # smoothed slope, so the recess is a resolvable grade, not a step.
-        bed = _height_lowpass(h_v6, 8.0)
-        floor = bed - 0.5 * amplitude * footprint
-        out = h_v6 * (1.0 - footprint) + floor * footprint
-        return (out - out.mean()).astype(np.float32)
-    # A mineral face replaces the substrate's grooves inside its existing
-    # colour footprint. Retain the broad bed and use source shading for the
-    # face interior; carrying rock grain through the face makes a decal.
-    bed = _height_lowpass(h_v6, 8.0)
-    out = h_v6 * (1.0 - footprint) + bed * footprint + 2.0 * amplitude * relief
-    return (out - out.mean()).astype(np.float32)
 
 
-def _restore_lowmid(h_solved: np.ndarray, h_v6: np.ndarray,
-                    sigma: float = LOWMID_SIGMA) -> np.ndarray:
-    """Composite albedo-derived low/mid structure into a solved height.
-
-    The shading-inversion solve recovers the high-frequency relief that
-    relights the flat albedo, but a single global light cannot tell broad
-    shading apart from broad height: its low/mid bands carry large amplitude
-    that is essentially uncorrelated with the source albedo and reads as
-    spurious swelling.  Keep the solved high band, replace the low band with
-    the v6 analytic (albedo-derived) low band, amplitude-matched to the solved
-    band so the depth budget is unchanged, then rescale to the solved normal
-    magnitude.  Strictly toroidal and deterministic.
-    """
-    from pprdif.shading_inversion import normal_magnitude, scale_to_mag
-
-    hs = np.asarray(h_solved, np.float32)
-    hv = np.asarray(h_v6, np.float32)
-    hs = hs - hs.mean()
-    hv = hv - hv.mean()
-    lo_s = _height_lowpass(hs, sigma)
-    lo_v = _height_lowpass(hv, sigma)
-    hi_s = hs - lo_s
-    # only the *shape* comes from the source; the solved band sets the depth
-    lo_v = lo_v * (lo_s.std() / max(lo_v.std(), 1e-8))
-    out = lo_v + hi_s
-    out = out - out.mean()
-    mag = normal_magnitude(hs)
-    if mag > 1e-6 and normal_magnitude(out) > 1e-6:
-        out = scale_to_mag(out, mag)
-    return (out - out.mean()).astype(np.float32)
 
 
-def adopt_height(name: str, I128: np.ndarray, rho128: np.ndarray,
-                 h_v6: np.ndarray, anchor: float,
-                 pinned: Optional[bool] = None,
-                 restore_lowmid: bool = False
-                 ) -> Tuple[np.ndarray, Dict]:
-    """Solve the shading-inversion height and gate it against v6.
 
-    `I128` is the detailed pre-flatten source at the shipped size, `rho128`
-    the flat albedo it is flattened into, `h_v6` the current analytic height
-    and `anchor` the default pack's mean |n.xy| for this material.  The
-    solved height is magnitude-clamped to a sane band around the anchor so a
-    pathological solve cannot spike a tile.
 
-    With `restore_lowmid` an adopted solve gets its low/mid bands replaced by
-    the albedo-derived v6 structure (see `_restore_lowmid`); non-adopted
-    materials already ship the v6 height and are untouched. Chromatic
-    ore/gem footprints and source shading supply final feature relief after
-    inversion so equal-value veins cannot vanish in its luminance objective.
-    """
-    from pprdif.shading_inversion import (
-        hp_prior, normal_magnitude, relight_corr, scale_to_mag, solve_height,
-    )
-    anchor = float(anchor) if anchor and anchor > 0 else 0.235
-    h_v6 = np.asarray(h_v6, np.float32)
-    h_v6 = h_v6 - h_v6.mean()
-    prior_mag = min(2.0 * anchor, 0.50)
-    prior = hp_prior(I128, rho128, prior_mag)
-    h = solve_height(I128, rho128, h_v6, iters=3, lam=0.6, smooth=0.7,
-                     prior=prior)
-    m = normal_magnitude(h)
-    if m < 0.6 * anchor:
-        h = scale_to_mag(h, 0.6 * anchor)
-    elif m > 1.6 * anchor:
-        h = scale_to_mag(h, 1.6 * anchor)
-    h = h - h.mean()
-    c = float(relight_corr(h, I128, rho128))
-    c0 = float(relight_corr(h_v6, I128, rho128))
-    # `pinned` carries the reviewed v10 decision through the 256px re-solve;
-    # without it (tests, ad-hoc calls) the objective gate runs as before.
-    adopted = decide_adopt(name, c, c0) if pinned is None else bool(pinned)
-    out = h if adopted else h_v6
-    restored = bool(adopted and restore_lowmid)
-    recessed_vein = False
-    crystal_relief = False
-    if restored:
-        out = _restore_lowmid(out, h_v6)
-        if name in SIGNATURE:
-            # Apply chromatic feature relief after inversion: its luminance
-            # objective cannot recover equal-value veins, especially narrow
-            # ones lost by the low-band filter. Preserve the solved slope
-            # budget. A flat solve has no budget to preserve; keep the
-            # analytic amplitude rather than amplifying a sparse vein to an
-            # unattainable tile-wide average slope.
-            mode = SIGNATURE[name].get("mode")
-            recessed_vein = mode == "vein"
-            # a gem's relief is its MODELLED crystal solid, added after the
-            # solve; the chroma footprint would only raise a flat colour
-            # patch, which is the defect the crystal model removes
-            crystal_relief = mode == "gem"
-            target_mag = normal_magnitude(h)
-            if not crystal_relief:
-                out = _mineral_height(I128, rho128, out, recessed=recessed_vein)
-            if target_mag > 1e-6 and normal_magnitude(out) > 1e-6:
-                out = scale_to_mag(out, target_mag)
-    c_out = float(relight_corr(out, I128, rho128))
-    info = {"material": name, "phase1": name in PHASE1,
-            "adopted": bool(adopted), "pinned": pinned is not None,
-            "corr_solved": round(c, 4), "corr_v6": round(c0, 4),
-            "delta": round(c - c0, 4),
-            "corr_out": round(c_out, 4),
-            "lowmid_restored": restored,
-            "mineral_relief": bool(restored and name in SIGNATURE),
-            "recessed_vein": bool(restored and recessed_vein),
-            "crystal_relief": bool(restored and crystal_relief),
-            "magnitude": round(float(normal_magnitude(out)), 4),
-            "anchor": round(anchor, 4)}
-    _SHADING_ROWS.append(info)
-    return out, info
+
+
+
 
 
 def write_shading_report() -> None:
