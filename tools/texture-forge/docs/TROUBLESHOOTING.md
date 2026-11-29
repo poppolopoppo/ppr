@@ -43,6 +43,14 @@ Causes seen in this repo:
    cycles per tile. Do not replace it with a linear vignette or a fractional
    direction like `0.65y`.
 
+5. **Diffusion VAE boundary.** Circular-padding the U-Net is not enough: the
+   VAE's stride-2 `Downsample2D` pads a constant-zero row and column before
+   its convolution (`diffusers/models/downsampling.py`), which leaves a frame
+   at the wrap cut in every encode. `forge.diffusion.sampler.make_circular_vae`
+   rebuilds those downsamplers with wrapped padding; a seam that survives it
+   is content the diffusion pass invented, not a padding defect — compare a
+   rolled encode/decode before blaming the sampler.
+
 Diagnostic that isolates the axis:
 
 ```python

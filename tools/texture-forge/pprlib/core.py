@@ -491,10 +491,11 @@ def _bed_albedo(H: np.ndarray, ID: np.ndarray, colours: np.ndarray,
     col += (np.clip(diff, 0, 1) ** 5 * 0.16)[..., None] * spec_col
     col += (rim * spec.rim_gain)[..., None] * rgb(spec.rim_color)
 
-    # large-scale illumination that wraps seamlessly (no screen-space gradient)
+    # large-scale illumination that wraps seamlessly: one whole cycle per
+    # tile in both axes, so the band has no screen-space gradient
     yy = np.arange(H.shape[0], dtype=np.float32)[:, None] / H.shape[0]
     xx = np.arange(H.shape[1], dtype=np.float32)[None, :] / H.shape[1]
-    sky = 0.5 + 0.5 * np.sin(2.0 * np.pi * (xx + 0.65 * yy) + 0.9)
+    sky = sky_illumination(xx, yy)
     col *= (0.90 + 0.14 * sky)[..., None]
     col[..., 2] *= (1.02 - 0.06 * sky)
 

@@ -80,8 +80,8 @@ def _integer_cycles(cycles: float) -> int:
     return max(1, int(round(cycles)))
 
 
-def _tonal_wave(coord: np.ndarray, size: int, cycles: int, phase: float,
-                *, cosine: bool = False) -> np.ndarray:
+def _tonal_wave(driver: np.ndarray, size: int, cycles: int,
+                phase: float, *, cosine: bool = False) -> np.ndarray:
     """Sine (or cosine) of `cycles` whole periods across the tile.
 
     `cycles` must be an integer: only then does the wave — and every field it
@@ -89,15 +89,22 @@ def _tonal_wave(coord: np.ndarray, size: int, cycles: int, phase: float,
     instead of leaving a hard join at the wrap cut.
     """
     wave = np.cos if cosine else np.sin
-    return wave(2.0 * np.pi * cycles * coord / size + phase)
+    return wave(2.0 * np.pi * cycles * driver / size + phase)
 
 
-def _warp_axis(coord: np.ndarray, size: int, amplitude: float, cycles: int,
-               phase: float, *, cosine: bool = False) -> np.ndarray:
-    """Displace one sampling axis by a whole-cycle wave, wrapped to the tile."""
-    offset = amplitude * _tonal_wave(coord, size, cycles, phase,
+def _warp_axis(base: np.ndarray, driver: np.ndarray, size: int,
+               amplitude: float, cycles: int, phase: float,
+               *, cosine: bool = False) -> np.ndarray:
+    """Displace `base` by a whole-cycle wave of the *other* axis.
+
+    Keeping the axis being moved separate from the coordinate that drives the
+    displacement preserves the cross-axis bend: x bends as a function of y and
+    y as a function of x. Driving the base axis with itself would turn the
+    bend into an axis-aligned squeeze.
+    """
+    offset = amplitude * _tonal_wave(driver, size, cycles, phase,
                                      cosine=cosine)
-    return (coord + offset) % size
+    return (base + offset) % size
 
 
 def _integer_wavevector(angle: float, cycles: int) -> tuple[int, int]:
@@ -134,32 +141,57 @@ def _toroidal_site_distance(p: np.ndarray, sites: np.ndarray,
     return np.sqrt(scaled[..., 0] ** 2 + scaled[..., 1] ** 2)
 
 
-def _voronoi_fields(size: int, rng: np.random.Generator, cells: int,
-                    stretch: float = 1.0) -> Tuple[np.ndarray, np.ndarray]:
-    """Periodic jittered-grid Voronoi: (d2-d1) crack band + per-cell value."""
-    coords = np.stack(np.meshgrid(np.arange(size), np.arange(size),
-                                  indexing="ij"), -1).astype(np.float32)
+def _voronoi_sites(size: int, rng: np.random.Generator, cells: int
+                   ) -> Tuple[np.ndarray, np.ndarray]:
+    """Jittered one-site-per-cell layout, positions in tile pixels."""
     jit = rng.random((cells, cells, 2)).astype(np.float32)
     cell_w = size / cells
     site_of_cell = ((np.stack(np.meshgrid(np.arange(cells),
                                           np.arange(cells), indexing="ij"),
                               -1) + jit) * cell_w).astype(np.float32)
+    cell_val = rng.random((cells, cells)).astype(np.float32)
+    return site_of_cell, cell_val
+
+
+def _candidate_radius(stretch: float) -> int:
+    """Cell offsets that can hold a nearest or second-nearest site.
+
+    A query in the middle of its cell is at most `cw * sqrt(1 + s^2)` from
+    that cell's site (s = y stretch), while a site `k` cells away is at least
+    `min(1, s) * (k - 1) * cw` away in the stretched metric. Any site beyond
+    that inside the nearest distance cannot be nearest, so the search radius
+    is the smallest k that covers the bound: two rings for s = 1 and three for
+    the largest supported stretch (2.5). A fixed one-ring window truncates the
+    nearest and second-nearest candidates under stretch, and that truncation
+    changes across the wrap cut.
+    """
+    reach = float(np.sqrt(1.0 + stretch * stretch)) / min(1.0, stretch)
+    return int(np.ceil(reach))
+
+
+def _voronoi_fields(size: int, rng: np.random.Generator, cells: int,
+                    stretch: float = 1.0) -> Tuple[np.ndarray, np.ndarray]:
+    """Periodic jittered-grid Voronoi: (d2-d1) crack band + per-cell value."""
+    coords = np.stack(np.meshgrid(np.arange(size), np.arange(size),
+                                  indexing="ij"), -1).astype(np.float32)
+    cell_w = size / cells
+    site_of_cell, cell_val = _voronoi_sites(size, rng, cells)
     ci = np.clip((coords[..., 0] // cell_w).astype(int) % cells, 0, cells - 1)
     cj = np.clip((coords[..., 1] // cell_w).astype(int) % cells, 0, cells - 1)
-    d_all = np.full((size, size, 9), 1e9, np.float32)
-    val9 = np.zeros((size, size, 9), np.float32)
-    cell_val = rng.random((cells, cells)).astype(np.float32)
-    for k, (di, dj) in enumerate([(i, j) for i in (-1, 0, 1)
-                                  for j in (-1, 0, 1)]):
+    radius = _candidate_radius(stretch)
+    offsets = [(i, j) for i in range(-radius, radius + 1)
+               for j in range(-radius, radius + 1)]
+    d_all = np.full((size, size, len(offsets)), 1e9, np.float32)
+    val_all = np.zeros((size, size, len(offsets)), np.float32)
+    for k, (di, dj) in enumerate(offsets):
         sn = site_of_cell[(ci + di) % cells, (cj + dj) % cells]
         vn = cell_val[(ci + di) % cells, (cj + dj) % cells]
         d_all[..., k] = _toroidal_site_distance(coords, sn, size, stretch)
-        val9[..., k] = vn
-    order = np.argsort(d_all, axis=-1)
-    d1 = np.take_along_axis(d_all, order[..., :1], -1)[..., 0]
-    d2 = np.take_along_axis(d_all, order[..., 1:2], -1)[..., 0]
-    v1 = np.take_along_axis(val9, order[..., :1], -1)[..., 0]
-    return d2 - d1, v1
+        val_all[..., k] = vn
+    two = np.partition(d_all, 1, axis=-1)[..., :2]
+    nearest = np.argmin(d_all, axis=-1)[..., None]
+    v1 = np.take_along_axis(val_all, nearest, -1)[..., 0]
+    return two[..., 1] - two[..., 0], v1
 
 
 def vary_structure(src: np.ndarray, name: str) -> np.ndarray:
@@ -185,8 +217,8 @@ def vary_structure(src: np.ndarray, name: str) -> np.ndarray:
     f1 = _integer_cycles(float(rng.uniform(1.2, 2.8)))
     f2 = _integer_cycles(float(rng.uniform(1.2, 2.8)))
     p1, p2 = float(rng.uniform(0, 6.3)), float(rng.uniform(0, 6.3))
-    mx = _warp_axis(xx, S, A1, f1, p1)
-    my = _warp_axis(yy, S, A2, f2, p2)
+    mx = _warp_axis(xx, yy, S, A1, f1, p1)
+    my = _warp_axis(yy, xx, S, A2, f2, p2)
     src = _cv.remap((np.clip(src, 0, 1) * 255).astype(np.uint8), mx, my,
                     _cv.INTER_LINEAR, borderMode=_cv.BORDER_WRAP
                     ).astype(np.float32) / 255.0
@@ -241,8 +273,8 @@ def vary_structure(src: np.ndarray, name: str) -> np.ndarray:
         A = float(rng.uniform(10.0, 26.0))
         fr = _integer_cycles(float(rng.uniform(1.2, 2.8)))
         ph = float(rng.uniform(0, 2 * np.pi))
-        wx = _warp_axis(xx, size, A, fr, ph)
-        wy = _warp_axis(yy, size, A, fr, -ph, cosine=True)
+        wx = _warp_axis(xx, yy, size, A, fr, ph)
+        wy = _warp_axis(yy, xx, size, A, fr, -ph, cosine=True)
         b = _cv.remap(b.astype(np.float32), wx, wy, _cv.INTER_LINEAR,
                       borderMode=_cv.BORDER_WRAP)
         th = float(rng.uniform(0, np.pi))

@@ -2,13 +2,18 @@
 ================
 Seamless sampling on top of the loaded model context.
 
-Seamlessness: every nn.Conv2d in the U-Net *and VAE* forward path is rebuilt
-with padding_mode='circular' — the classic asymmetric-tiling patch. Toroidal
-wrapping of the convolutions is what keeps the receptive field from reading
-beyond the tile at the borders; the VAE is the last stage before pixels, so
-its zero-padded convs otherwise leave a visible dark frame exactly at the wrap
-cut. Only those two pixel-space networks are touched: text encoders carry no
-spatial structure, and circular padding there would be meaningless.
+Seamlessness: every nn.Conv2d in the U-Net and VAE forward path is switched
+to padding_mode='circular'. PyTorch applies that mode during forward
+(`torch/nn/modules/conv.py`), so the attribute can simply be set. Two things
+still need explicit handling in the VAE:
+
+* `Downsample2D` pads right/bottom with constant zeros *before* its stride-2
+  convolution (`diffusers/models/downsampling.py`), so it needs a reborn
+  conv that pads symmetrically and circularly instead.
+* Nothing else in the encoder/decoder reads outside the tile.
+
+Only the U-Net and VAE are touched: text encoders carry no spatial structure,
+and circular padding there would be meaningless.
 
 Torch/diffusers are imported lazily at first use, so `import pprdif.sampler`
 stays torch-free (GPU stage runs only in the main process).
@@ -20,36 +25,58 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 
 
-def make_circular_unet(pipe) -> int:
-    """Rebuild every nn.Conv2d with padding_mode='circular'.
+def make_circular_convs(module) -> int:
+    """Set padding_mode='circular' on every nn.Conv2d under `module`.
 
-    nn.Conv2d reads padding_mode only at construction to bake the effective
-    padding; mutating the live attribute is a no-op — so each conv is
-    replaced by an identical module constructed with padding_mode='circular'
-    and copied weights. Returns the number of convs patched.
+    PyTorch's Conv2d checks `padding_mode` during the forward pass and pads
+    the input itself, so no module rebuild is needed. Returns the count.
     """
     import torch
-    unet = getattr(pipe, "unet", pipe)
+
     count = 0
-    for name, mod in list(unet.named_modules()):
-        if not isinstance(mod, torch.nn.Conv2d) or mod.padding_mode != "zeros":
+    for mod in module.modules():
+        if isinstance(mod, torch.nn.Conv2d) and mod.padding_mode != "circular":
+            mod.padding_mode = "circular"
+            count += 1
+    return count
+
+
+def make_wrapped_downsamplers(module) -> int:
+    """Replace VAE zero-padded stride-2 downsamplers with wrapped ones.
+
+    `Downsample2D` with `padding == 0` appends a constant-zero row and column
+    before a padding-free convolution, which injects a hard border for any
+    size. Rebuilding its conv with padding 1 and circular padding keeps the
+    same output extent while reading the wrapped neighbours instead.
+    """
+    import torch
+
+    count = 0
+    for mod in module.modules():
+        if type(mod).__name__ != "Downsample2D":
             continue
-        new = torch.nn.Conv2d(
-            mod.in_channels, mod.out_channels, mod.kernel_size, mod.stride,
-            mod.padding, mod.dilation, mod.groups, mod.bias is not None,
-            padding_mode="circular")
-        new.weight.data.copy_(mod.weight.data)
-        if mod.bias is not None:
-            new.bias.data.copy_(mod.bias.data)
-        new.to(mod.weight.device, mod.weight.dtype)
-        if "." in name:
-            parent_name, attr = name.rsplit(".", 1)
-            parent = unet.get_submodule(parent_name)
-        else:
-            parent, attr = unet, name
-        setattr(parent, attr, new)
+        if not getattr(mod, "use_conv", False) or mod.padding != 0:
+            continue
+        conv = mod.conv
+        wrapped = torch.nn.Conv2d(
+            conv.in_channels, conv.out_channels, conv.kernel_size,
+            conv.stride, 1, conv.dilation, conv.groups,
+            conv.bias is not None, padding_mode="circular")
+        wrapped.weight.data.copy_(conv.weight.data)
+        if conv.bias is not None:
+            wrapped.bias.data.copy_(conv.bias.data)
+        wrapped.to(conv.weight.device, conv.weight.dtype)
+        mod.conv = wrapped
+        if hasattr(mod, "Conv2d_0"):
+            mod.Conv2d_0 = wrapped
+        mod.padding = 1
         count += 1
     return count
+
+
+def make_circular_vae(vae) -> tuple[int, int]:
+    """Circularise a VAE: convs plus its wrapped stride-2 downsamplers."""
+    return make_circular_convs(vae), make_wrapped_downsamplers(vae)
 
 
 def _apply_lowvram(pipe, tight: bool):
@@ -109,10 +136,10 @@ class Sampler:
             use_safetensors=True, local_files_only=True)
         self.i2i = None
         if seamless:
-            n = make_circular_unet(self.t2i)
-            m = make_circular_unet(self.t2i.vae)
-            if not n or not m:
-                raise RuntimeError("no U-Net or VAE convs circularized")
+            n = make_circular_convs(self.t2i.unet)
+            m, d = make_circular_vae(self.t2i.vae)
+            if not n or not m or not d:
+                raise RuntimeError("U-Net or VAE boundary not wrapped")
         if torch.cuda.is_available() and ctx.has_cuda:
             if not ctx.low_vram:
                 self.t2i.to("cuda")
@@ -128,8 +155,8 @@ class Sampler:
             if hasattr(self.t2i, "set_progress_bar_config"):
                 self.i2i.set_progress_bar_config(disable=True)
             if self.seamless:
-                make_circular_unet(self.i2i)
-                make_circular_unet(self.i2i.vae)
+                make_circular_convs(self.i2i.unet)
+                make_circular_vae(self.i2i.vae)
             if torch.cuda.is_available() and self.ctx.has_cuda:
                 if not self.ctx.low_vram:
                     self.i2i.to("cuda")
