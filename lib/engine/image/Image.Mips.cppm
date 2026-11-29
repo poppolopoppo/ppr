@@ -20,6 +20,10 @@ export namespace pP::image {
         return extent > 0u ? extent : 1u;
     }
 
-    /// Validate an owned, tightly packed RGBA8 or block chain. Partial chains are legal.
+    /// Validate owned, tightly packed RGBA8 or block storage. Partial chains are legal.
+    /// The format determines transfer; this check does not inspect the redundant sRGB flag.
+    [[nodiscard]] std::error_code validateMipChainLayout(const ImageAsset &asset);
+
+    /// Validate layout and agreement between the format and the sRGB flag.
     [[nodiscard]] std::error_code validateMipChain(const ImageAsset &asset);
 }

@@ -130,6 +130,9 @@ namespace pP::colony {
                     const auto index = texture_index(*material.m_normal_texture, image::ETextureRole::normal);
                     PPR_RETURN_ERROR_ON_FAIL(SimPresentation, index);
                     visual.m_normal_texture_index = *index;
+                    if (textures[*index].m_image.m_format == image::ENativeImageFormat::bc5_linear) {
+                        visual.m_surface_flags |= kGridSurfaceOctNormal;
+                    }
                 }
 
                 if (material.m_surface_texture) {

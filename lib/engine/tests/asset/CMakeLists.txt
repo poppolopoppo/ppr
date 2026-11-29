@@ -236,7 +236,7 @@ endif()
 # engine.tests.app.gpu_validation without globally serializing CTest.
 ppr_add_test_entry(TARGET engine.tests.asset
     NAME gpu_validation
-    FILTER "asset/render/gates/grid_compute_visibility_matches_reference_and_draws,asset/render/caches/cooked_texture_upload_preserves_native_formats"
+    FILTER "asset/render/gates/grid_compute_visibility_matches_reference_and_draws,asset/render/caches/cooked_texture_upload_preserves_native_formats,asset/render/caches/cooked_flat_normal_decodes_to_exact_positive_z_at_every_mip"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300

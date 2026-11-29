@@ -128,6 +128,7 @@ static const uint kSurfaceParticleLiquid = 8u;
 // The material publishes a translucent particle form. Only particle shading may
 // substitute it; intact terrain keeps the base row.
 static const uint kSurfaceParticleForm = 16u;
+static const uint kSurfaceOctNormal = 0x20u;
 StructuredBuffer<GridVisual> g_terrain_visuals;
 
 // The particle form of one palette row. A dug terrain material keeps its opaque
@@ -775,6 +776,30 @@ float3 decodePatchNormal(float3 value) {
     return decoded;
 }
 
+float3 decodeOctNormal(float2 value) {
+    if (all(abs(value - (128.0 / 255.0)) <= (0.5 / 255.0))) {
+        return float3(0.0, 0.0, 1.0);
+    }
+
+    float2 p = 2.0 * value - 1.0;
+    float l1 = abs(p.x) + abs(p.y);
+    p /= max(1.0, l1);
+    float z = max(0.0, 1.0 - abs(p.x) - abs(p.y));
+    return normalize(float3(p, z));
+}
+
+float3 decodeStoredNormal(GridVisual visual, float3 value) {
+    return (visual.m_surface_flags & kSurfaceOctNormal) != 0u
+        ? decodeOctNormal(value.xy)
+        : decodePatchNormal(value);
+}
+
+bool usablePatchBlend(GridVisual visual, float3 normal) {
+    // The octahedral diamond includes tangent directions (z = 0).
+    bool front = normal.z > 0.0 || (normal.z == 0.0 && (visual.m_surface_flags & kSurfaceOctNormal) != 0u);
+    return front && all(isfinite(normal)) && dot(normal, normal) > 1.0e-8;
+}
+
 float4 decorateSurface(float4 surface, float2 decoration) {
     // A solid boundary has its own opacity, independent of optical opacity.
     // Normalize premultiplied contributions for the pass's straight-alpha blend.
@@ -922,19 +947,19 @@ float3 sampleVisibleNormal(GridVisual visual, TexturePatches patches, bool repea
     float3 normal = float3(0.0, 0.0, 1.0);
     if (visual.m_normal_texture_index == 0xffffffffu) return normal;
 
-    float3 n0 = decodePatchNormal(nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
+    float3 n0 = decodeStoredNormal(visual, nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
         sampler, patches.uv0, uv_gradient_x, uv_gradient_y).xyz);
     float3 n1 = float3(0.0), n2 = float3(0.0);
     if (!repeat_texture) {
-        n1 = decodePatchNormal(nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
+        n1 = decodeStoredNormal(visual, nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
             sampler, patches.uv1, uv_gradient_x, uv_gradient_y).xyz);
-        n2 = decodePatchNormal(nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
+        n2 = decodeStoredNormal(visual, nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
             sampler, patches.uv2, uv_gradient_x, uv_gradient_y).xyz);
     }
 
     float3 decoded = n0 * patches.weights.x + n1 * patches.weights.y + n2 * patches.weights.z;
     decoded.xy *= visual.m_normal_scale;
-    if (all(isfinite(decoded)) && decoded.z > 0.0 && dot(decoded, decoded) > 1.0e-8) {
+    if (usablePatchBlend(visual, decoded)) {
         normal = normalize(decoded);
     }
 
@@ -1330,18 +1355,18 @@ VisibleSurfaceSample liquidSurfaceSampleAt(GridVisual visual, VisibleUvContext c
 
     float3 normal = float3(0.0, 0.0, 1.0);
     if (visual.m_normal_texture_index != 0xffffffffu) {
-        float3 n0 = decodePatchNormal(nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
+        float3 n0 = decodeStoredNormal(visual, nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
             sampler, patches.uv0, uv_gradient_x, uv_gradient_y).xyz);
         float3 n1 = float3(0.0), n2 = float3(0.0);
         if (!repeat_texture) {
-            n1 = decodePatchNormal(nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
+            n1 = decodeStoredNormal(visual, nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
                 sampler, patches.uv1, uv_gradient_x, uv_gradient_y).xyz);
-            n2 = decodePatchNormal(nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
+            n2 = decodeStoredNormal(visual, nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
                 sampler, patches.uv2, uv_gradient_x, uv_gradient_y).xyz);
         }
         float3 decoded = n0 * weights.x + n1 * weights.y + n2 * weights.z;
         decoded.xy *= visual.m_normal_scale;
-        if (all(isfinite(decoded)) && decoded.z > 0.0 && dot(decoded, decoded) > 1.0e-8) {
+        if (usablePatchBlend(visual, decoded)) {
             normal = normalize(decoded);
         }
     }

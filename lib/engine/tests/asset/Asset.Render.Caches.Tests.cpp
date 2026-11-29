@@ -139,8 +139,7 @@ namespace pP::tests::detail {
         // native texture upload
         // ------------------------------------------------------------------
 
-        [[nodiscard]] rhi::ComPtr<rhi::IComputePipeline> textureMipProbe_(
-            IShaderService &shader, rhi::IDevice &device) {
+        [[nodiscard]] shader::SharedModule textureMipProbe_(IShaderService &shader) {
             constexpr string_literal source{R"(
                 StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures;
                 RWStructuredBuffer<float4> samples;
@@ -155,7 +154,11 @@ namespace pP::tests::detail {
             shader::SharedModule module;
             PPR_TEST_ASSERT(not shader.loadModuleFromSource(
                 "texture_mip_probe", "texture_mip_probe.slang", source, module.writeRef()));
+            return module;
+        }
 
+        [[nodiscard]] rhi::ComPtr<rhi::IComputePipeline> textureProbePipeline_(
+            rhi::IDevice &device, const shader::SharedModule &module) {
             shader::ComPtr<shader::IEntryPoint> entry;
             PPR_TEST_ASSERT(not make_error_code(module->findEntryPointByName("probe", entry.writeRef())));
             shader::IComponentType *component = entry.get();
@@ -230,7 +233,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(textureUploadFormat(Format::bc7_srgb) == rhi::Format::BC7UnormSrgb);
 
             auto &device = rhi->getDevice();
-            const auto pipeline = textureMipProbe_(*shader, device);
+            const auto pipeline = textureProbePipeline_(device, textureMipProbe_(*shader));
             const auto head_reference = image::decodeToRgba8(
                 makeDdsFixture(4u, 4u), ".dds", {}, image::EImageUsage::data);
             const auto tail_fixture = makeDdsFixture(4u, 4u, 99u, true);
@@ -290,6 +293,39 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not format and format.error() == std::errc::function_not_supported);
             const auto unsupported = pass.uploadTexture(*rgba);
             PPR_TEST_ASSERT(not unsupported and unsupported.error() == std::errc::function_not_supported);
+        };
+
+        PPR_UNIT_TEST (cooked_flat_normal_decodes_to_exact_positive_z_at_every_mip) {
+            const auto rhi = SharedGpu::rhiService();
+            const auto shader = SharedGpu::shaderService();
+            PPR_TEST_ASSERT(rhi.isValid() and shader.isValid());
+
+            TrianglePass pass;
+            PPR_TEST_ASSERT(not pass.initialize(*rhi, *shader, std::filesystem::current_path()));
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not pass.shutdown());
+            };
+
+            const auto bytes = makeDdsFixture(8u, 4u, 83u);
+            const auto info = image::inspectEmbeddedChain(bytes, image::ENativeImageFormat::bc5_linear, {});
+            PPR_TEST_ASSERT(info.has_value() and info->m_mip_count == 4u);
+            const auto chain = image::decodeEmbeddedChain(bytes, *info, *context::background());
+            PPR_TEST_ASSERT(chain.has_value());
+            const auto handle = pass.uploadTexture(*chain);
+            PPR_TEST_ASSERT(handle.has_value());
+            const auto slot = pass.textureCache().residentIndex(*handle);
+            PPR_TEST_ASSERT(slot.has_value());
+
+            shader::SharedModule module;
+            PPR_TEST_ASSERT(not shader->loadModuleFromFile(
+                std::filesystem::current_path() / "shaders/tests/grid_oct_probe.slang", "grid_oct_probe",
+                module.writeRef()));
+            auto &device = rhi->getDevice();
+            const auto pipeline = textureProbePipeline_(device, module);
+            const auto samples = readTextureMips_(device, *pipeline, pass.textureCache().descriptorBuffer(), **slot);
+            for (const auto &sample: samples) {
+                PPR_TEST_ASSERT(sample[0u] == 0.0f and sample[1u] == 0.0f and sample[2u] == 1.0f);
+            }
         };
 
         // ------------------------------------------------------------------
@@ -1143,6 +1179,7 @@ namespace pP::tests {
     const UnitTest caches = UnitTest::Named("caches") / [](UnitTest::IRun &_) -> void {
         _.recurse({
             detail::Gpu::cooked_texture_upload_preserves_native_formats,
+            detail::Gpu::cooked_flat_normal_decodes_to_exact_positive_z_at_every_mip,
             detail::Gpu::gpu_caches_upload_resolve_release,
             detail::Gpu::gpu_caches_capacity_telemetry,
             detail::Gpu::gpu_caches_overflow_is_fail_closed,

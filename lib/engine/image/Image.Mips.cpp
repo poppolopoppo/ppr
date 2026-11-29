@@ -15,7 +15,7 @@ namespace pP::image {
     // owned mip layout validation
     // ------------------------------------------------------------------
 
-    std::error_code validateMipChain(const ImageAsset &asset) {
+    std::error_code validateMipChainLayout(const ImageAsset &asset) {
         const auto tag = blockTagOf(asset.m_format);
         const bool rgba = asset.m_format == ENativeImageFormat::rgba8_linear or
                           asset.m_format == ENativeImageFormat::rgba8_srgb;
@@ -23,7 +23,6 @@ namespace pP::image {
             (not rgba and tag == EBlockTag::none) or
             asset.m_tag != tag or
             asset.m_is_block != (tag != EBlockTag::none) or
-            asset.m_is_srgb != isSrgb(asset.m_format) or
             asset.m_block_w != blockWidthOf(tag) or
             asset.m_block_h != blockHeightOf(tag) or
             asset.m_bytes_per_block != bytesPerBlockOf(tag) or
@@ -63,6 +62,14 @@ namespace pP::image {
 
         PPR_RETURN_ERROR_ON_FAIL(
             Image, offset != storage.size() ? make_error_code(errc::invalid_argument) : std::error_code{});
+        return {};
+    }
+
+    std::error_code validateMipChain(const ImageAsset &asset) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            Image,
+            asset.m_is_srgb == isSrgb(asset.m_format) ? std::error_code{} : make_error_code(errc::invalid_argument));
+        PPR_RETURN_ERROR_ON_FAIL(Image, validateMipChainLayout(asset));
         return {};
     }
 }

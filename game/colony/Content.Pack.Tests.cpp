@@ -889,6 +889,12 @@ namespace pP::game::tests::detail::pack {
                 (liquid_visual->m_surface_flags & kGridSurfaceParticleLiquid) != 0u and
                 (liquid_visual->m_surface_flags & kGridSurfaceParticleSolid) == 0u);
 
+            PPR_TEST_ASSERT(solid_visual->m_normal_texture_index < stage.m_terrain_images.size());
+            PPR_TEST_ASSERT(
+                stage.m_terrain_images[solid_visual->m_normal_texture_index].m_format ==
+                image::ENativeImageFormat::bc5_linear);
+            PPR_TEST_ASSERT((solid_visual->m_surface_flags & kGridSurfaceOctNormal) != 0u);
+
             for (const auto &texture: retained->textures()) {
                 PPR_TEST_ASSERT(texture.m_image.m_width == 4u and texture.m_image.m_height == 4u);
                 PPR_TEST_ASSERT(texture.m_image.m_mip_count == 3u and texture.m_image.m_storage.isOwned());

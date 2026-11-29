@@ -198,6 +198,22 @@ namespace pP {
     }
 
     namespace {
+        [[nodiscard]] bool isGridColorTexture(const image::ENativeImageFormat format) noexcept {
+            return format == image::ENativeImageFormat::rgba8_linear or format == image::ENativeImageFormat::rgba8_srgb;
+        }
+
+        [[nodiscard]] bool validGridNormal(
+            const GridTerrainVisual &visual, const std::span<const image::ImageAsset> images) noexcept {
+            const bool oct = (visual.m_surface_flags & kGridSurfaceOctNormal) != 0u;
+            if (visual.m_normal_texture_index == 0xffffffffu) {
+                return not oct;
+            }
+
+            const auto format = oct ? image::ENativeImageFormat::bc5_linear : image::ENativeImageFormat::rgba8_linear;
+            return visual.m_normal_texture_index < images.size() and
+                   images[visual.m_normal_texture_index].m_format == format;
+        }
+
         [[nodiscard]] std::array<float, 3u> filteredAlbedoMean_(const image::ImageAsset &source) {
             const auto &level = source.m_subresources.back();
             const u32 width = image::mipExtentAt(source.m_width, source.m_mip_count - 1u);
@@ -576,6 +592,7 @@ namespace pP {
                 PPR_RETURN_ERROR_ON_FAIL(
                     GridPass, layer.m_order == order and
                                       layer.m_texture_index < stage.m_terrain_images.size() and
+                                      isGridColorTexture(stage.m_terrain_images[layer.m_texture_index].m_format) and
                                       std::isfinite(layer.m_repeat_period_m) and
                                       layer.m_repeat_period_m >= 0.125f and
                                       layer.m_repeat_period_m <= 65536.0f and
@@ -602,47 +619,15 @@ namespace pP {
         u64 decoded_bytes = 0u;
         for (const auto &image: stage.m_terrain_images) {
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, image.m_width > 0u and
-                                  image.m_width <= 2048u and
-                                  image.m_height > 0u and
-                                  image.m_height <= 2048u and
-                                  image.m_storage.isOwned() and
-                                  image.m_mip_count > 0u and
-                                  image.m_mip_count <=
-                                      static_cast<u32>(std::bit_width((std::max) (image.m_width, image.m_height))) and
-                                  image.m_subresources.size() == image.m_mip_count and
-                                  image.m_dimension == image::EImageDimension::image2d and
-                                  not image.m_is_block and
-                                  image.m_tag == image::EBlockTag::none and
-                                  (image.m_format == image::ENativeImageFormat::rgba8_linear or
-                                      image.m_format == image::ENativeImageFormat::rgba8_srgb) and
-                                  image.m_storage.isMaterialized()
-                              ? std::error_code{}
-                              : std::make_error_code(std::errc::invalid_argument));
+                GridPass,
+                image.m_width <= 2048u and
+                        image.m_height <= 2048u and
+                        (isGridColorTexture(image.m_format) or image.m_format == image::ENativeImageFormat::bc5_linear)
+                    ? std::error_code{}
+                    : std::make_error_code(std::errc::invalid_argument));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, image::validateMipChainLayout(image));
+
             const u64 bytes = image.m_storage.getBufferData().size();
-            u64 offset = 0u;
-            for (u32 level = 0u; level < image.m_mip_count; ++level) {
-                const u64 width = image::mipExtentAt(image.m_width, level);
-                const u64 height = image::mipExtentAt(image.m_height, level);
-                const u64 expected = width * height * 4u;
-                const auto &subresource = image.m_subresources[level];
-                PPR_RETURN_ERROR_ON_FAIL(
-                    GridPass, offset <= bytes and expected <= bytes - offset
-                                  ? std::error_code{}
-                                  : std::make_error_code(std::errc::invalid_argument));
-                PPR_RETURN_ERROR_ON_FAIL(
-                    GridPass, subresource.m_view.isMaterialized() and
-                                      subresource.m_view.getBufferData().data() ==
-                                          image.m_storage.getBufferData().data() + offset and
-                                      subresource.m_view.getBufferData().size() == expected and
-                                      subresource.m_row_pitch == width * 4u and
-                                      subresource.m_slice_pitch == expected
-                                  ? std::error_code{}
-                                  : std::make_error_code(std::errc::invalid_argument));
-                offset += expected;
-            }
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, bytes == offset ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, bytes <= 128u * 1024u * 1024u - decoded_bytes
                               ? std::error_code{}
@@ -673,13 +658,11 @@ namespace pP {
                                                                 kGridSurfaceTextureRepeat |
                                                                 kGridSurfaceParticleSolid |
                                                                 kGridSurfaceParticleLiquid |
-                                                                kGridSurfaceParticleForm)) == 0u and
+                                                                kGridSurfaceParticleForm |
+                                                                kGridSurfaceOctNormal)) == 0u and
                                   (visual.m_surface_flags & (kGridSurfaceParticleSolid | kGridSurfaceParticleLiquid)) !=
                                       (kGridSurfaceParticleSolid | kGridSurfaceParticleLiquid) and
-                                  (visual.m_normal_texture_index == 0xffffffffu or
-                                      (visual.m_normal_texture_index < stage.m_terrain_images.size() and
-                                          stage.m_terrain_images[visual.m_normal_texture_index].m_format ==
-                                              image::ENativeImageFormat::rgba8_linear))
+                                  validGridNormal(visual, stage.m_terrain_images)
                               ? std::error_code{}
                               : std::make_error_code(std::errc::invalid_argument));
             PPR_RETURN_ERROR_ON_FAIL(
@@ -692,7 +675,8 @@ namespace pP {
                                   std::isfinite(visual.m_texture_period_m) and
                                   visual.m_texture_period_m >= 4096.0f / (std::numeric_limits<float>::max)() and
                                   (visual.m_texture_index == 0xffffffffu or
-                                      visual.m_texture_index < stage.m_terrain_images.size())
+                                      (visual.m_texture_index < stage.m_terrain_images.size() and
+                                          isGridColorTexture(stage.m_terrain_images[visual.m_texture_index].m_format)))
                               ? std::error_code{}
                               : std::make_error_code(std::errc::invalid_argument));
             material_ids.set(visual.m_material_id);

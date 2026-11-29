@@ -59,6 +59,7 @@ export namespace pP {
     // terrain-form flag: only a particle-owned cell substitutes the particle
     // opacity/sigma, so intact terrain keeps its authored opaque optics.
     inline constexpr u32 kGridSurfaceParticleForm = 16u;
+    inline constexpr u32 kGridSurfaceOctNormal = 0x20u;
 
     // Tagged version1 authored transport, independent of visual alpha/IOR/phase.
     inline constexpr u32 kGridTransportUnavailable = 0u;

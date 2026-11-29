@@ -12,6 +12,7 @@ import engine.rhi;
 import std;
 
 #include "pP/TestImageMipFixture.h"
+#include "pP/TestImageDdsFixture.h"
 
 namespace pP::tests::detail {
     // ------------------------------------------------------------------
@@ -154,8 +155,38 @@ namespace pP::tests::detail {
         };
 
         // ------------------------------------------------------------------
-        // coarse filtered albedo mean
+        // normal admission and coarse texture means
         // ------------------------------------------------------------------
+
+        PPR_UNIT_TEST (grid_normal_flag_matches_the_admitted_texture) {
+            using Format = image::ENativeImageFormat;
+            static_assert(kGridSurfaceOctNormal == 0x20u);
+            const auto bytes = makeDdsFixture(4u, 4u, 83u);
+            const auto info = image::inspectEmbeddedChain(bytes, Format::bc5_linear, {});
+            PPR_TEST_ASSERT(info.has_value());
+            const auto cooked = image::decodeEmbeddedChain(bytes, *info, *context::background());
+            PPR_TEST_ASSERT(cooked.has_value());
+
+            constexpr std::array flat{std::byte{128}, std::byte{128}, std::byte{255}, std::byte{255}};
+            const auto rgba = makeConstantRgbaMipFixture(4u, 4u, flat, 1u);
+            const auto admit = [](const image::ImageAsset &normal, const u32 index, const u32 flags) {
+                GridPass::GridStagedFrame stage{};
+                stage.m_has_catalog = true;
+                stage.m_terrain_images.push_back(normal);
+                stage.m_terrain_visuals.push_back(
+                    GridTerrainVisual{.m_material_id = 1u, .m_normal_texture_index = index, .m_surface_flags = flags});
+
+                GridPass pass;
+                return pass.applyStagedFrame(stage);
+            };
+
+            PPR_TEST_ASSERT(not admit(rgba, 0u, 0u));
+            PPR_TEST_ASSERT(not admit(*cooked, 0u, kGridSurfaceOctNormal));
+            PPR_TEST_ASSERT(admit(*cooked, 0u, 0u) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(admit(rgba, 0u, kGridSurfaceOctNormal) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(admit(rgba, 0xffffffffu, kGridSurfaceOctNormal) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(admit(rgba, 0u, 0x40u) == std::errc::invalid_argument);
+        };
 
         PPR_UNIT_TEST (grid_filtered_albedo_mean_accepts_full_and_truncated_chains) {
             constexpr std::array pixel{std::byte{255}, std::byte{128}, std::byte{0}, std::byte{255}};
@@ -1062,6 +1093,7 @@ namespace pP::tests {
             detail::GridTiles::grid_tile_payload_layout_matches_the_shader,
             detail::GridTiles::grid_material_footprint_requires_positive_gradient_scales,
             detail::GridTiles::grid_material_validation_rejects_invalid_values,
+            detail::GridTiles::grid_normal_flag_matches_the_admitted_texture,
             detail::GridTiles::grid_filtered_albedo_mean_accepts_full_and_truncated_chains,
             detail::GridTiles::grid_plan_converts_fine_bounds_to_metres,
             detail::GridTiles::grid_plan_culls_offscreen_tiles,
