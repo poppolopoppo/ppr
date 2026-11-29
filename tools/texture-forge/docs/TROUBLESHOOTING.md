@@ -44,12 +44,24 @@ Causes seen in this repo:
    direction like `0.65y`.
 
 5. **Diffusion VAE boundary.** Circular-padding the U-Net is not enough: the
-   VAE's stride-2 `Downsample2D` pads a constant-zero row and column before
-   its convolution (`diffusers/models/downsampling.py`), which leaves a frame
-   at the wrap cut in every encode. `forge.diffusion.sampler.make_circular_vae`
-   rebuilds those downsamplers with wrapped padding; a seam that survives it
-   is content the diffusion pass invented, not a padding defect — compare a
-   rolled encode/decode before blaming the sampler.
+   VAE's stride-2 `Downsample2D` appends a zero row and column and then runs
+   an *unpadded* convolution, so its sampling phase starts at input index 2j
+   (`diffusers/models/downsampling.py`). `make_circular_vae` keeps that
+   module's own forward, convolution, weights and phase and changes only the
+   extension to circular. `tests/test_periodicity.py` checks it against the
+   original module on even and odd extents, and a rolled encode/decode checks
+   that the encoder and decoder boundary is closed: they read outside the tile
+   only through wrapped neighbours.
+
+   That is all it establishes. A seam that survives in a *generated* tile is
+   not evidence of a padding defect: the toroidal patch and the VAE phase are
+   the fixed operators, while the content is drawn, so one tile can carry a
+   boundary mismatch that a different noise draw does not. The augment
+   selector (`forge/diffusion/augment.py:_augment_score`) ranks its two
+   candidates by detail gain and hue/grain penalties, not by seam quality, so
+   it does not prefer the cleaner boundary. Compare like with like as well: a
+   raw-stage excess and the exported reference excess are different
+   measurements and should not be quoted interchangeably.
 
 Diagnostic that isolates the axis:
 

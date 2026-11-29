@@ -179,8 +179,10 @@ def _voronoi_fields(size: int, rng: np.random.Generator, cells: int,
     ci = np.clip((coords[..., 0] // cell_w).astype(int) % cells, 0, cells - 1)
     cj = np.clip((coords[..., 1] // cell_w).astype(int) % cells, 0, cells - 1)
     radius = _candidate_radius(stretch)
-    offsets = [(i, j) for i in range(-radius, radius + 1)
-               for j in range(-radius, radius + 1)]
+    # A window wider than the grid revisits cells; enumerate each physical
+    # cell once, or the nearest-two are the same site twice (d2 - d1 == 0).
+    steps = sorted({offset % cells for offset in range(-radius, radius + 1)})
+    offsets = [(di, dj) for di in steps for dj in steps]
     d_all = np.full((size, size, len(offsets)), 1e9, np.float32)
     val_all = np.zeros((size, size, len(offsets)), np.float32)
     for k, (di, dj) in enumerate(offsets):

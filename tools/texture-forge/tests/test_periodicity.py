@@ -6,8 +6,9 @@ one-sided smoothness *across the wrap cut* rather than comparing the first and
 last texel: adjacent texels across the cut are a normal pixel apart, and a
 periodic sawtooth with a step also satisfies "the field repeats".
 
-The cut oracle is deliberately validated against negative controls (a
-sawtooth and a kink) so a green suite means the oracle can fail.
+The cut oracle reports which check rejected a field, and it is exercised by
+controls on both sides: a sawtooth (value gap), a triangle kink (slope) and a
+smooth symmetric peak (must pass).
 """
 
 import copy
@@ -18,8 +19,8 @@ import pytest
 
 from forge.channels.albedo import _wrap_resize
 from forge.structure import (
-    _integer_wavevector,
     _integer_cycles,
+    _integer_wavevector,
     _striation,
     _toroidal_site_distance,
     _voronoi_fields,
@@ -41,6 +42,14 @@ EPSILONS = (1e-2, 1e-3, 1e-4)
 # ------------------------------------------------------------------
 # cut oracle
 # ------------------------------------------------------------------
+class CutDiscontinuity(AssertionError):
+    """A field fails the cut oracle; `reason` names the check that rejected it."""
+
+    def __init__(self, reason, detail):
+        super().__init__(f"cut {reason}: {detail}")
+        self.reason = reason
+
+
 def _toroidal_difference(size: int):
     """Shortest toroidal difference, for fields whose values are positions."""
     def difference(a, b):
@@ -48,46 +57,56 @@ def _toroidal_difference(size: int):
     return difference
 
 
-def assert_smooth_across_cut(sample, *, amplitude, eps=EPSILONS,
-                             difference=None, slope_rtol=1e-2):
+def assert_smooth_across_cut(sample, *, amplitude, slope_scale=1.0,
+                             eps=EPSILONS, difference=None, slope_rtol=1e-2):
     """Assert `sample` is a continuous, C1 function across the wrap cut.
 
     `sample(epsilon, side)` returns the field `epsilon` away from the cut on
     that side (+1 above, -1 below); `sample(0.0, 0)` is the cut itself. The
-    value gap must vanish as epsilon shrinks, and the one-sided slopes taken
-    at the smallest epsilon must agree. A field with a step fails the first
-    test; a kink (continuous but not differentiable) fails the second.
+    value gap at the smallest epsilon must be negligible; if the coarsest gap
+    is meaningful it must also shrink. The one-sided slopes at the smallest
+    epsilon must agree within `slope_rtol * slope_scale`, with an absolute
+    floor near a zero derivative so a smooth symmetric peak is accepted. A
+    field with a step fails on the value gap; a continuous kink fails on the
+    slope.
     """
     subtract = difference or (lambda a, b: a - b)
+    gap_tolerance = 1e-3 * amplitude
 
     gaps = [float(np.max(np.abs(subtract(sample(e, 1), sample(e, -1)))))
             for e in eps]
-    assert gaps[-1] <= 1e-3 * amplitude, gaps
-    assert gaps[-1] < 0.5 * gaps[0], gaps
+    if gaps[-1] > gap_tolerance:
+        raise CutDiscontinuity("value gap", gaps)
+    # a symmetric field is already gap-free at every epsilon; only require a
+    # shrinking gap when the coarse sample actually leaves one
+    if gaps[0] > gap_tolerance and gaps[-1] >= 0.5 * gaps[0]:
+        raise CutDiscontinuity("value gap not shrinking", gaps)
 
     e = eps[-1]
     centre = sample(0.0, 0)
     right = subtract(sample(e, 1), centre) / e
     left = subtract(centre, sample(e, -1)) / e
-    scale = max(float(np.max(np.abs(right))), float(np.max(np.abs(left))), 1e-12)
     mismatch = float(np.max(np.abs(right - left)))
-    assert mismatch <= slope_rtol * scale, (mismatch, scale)
+    tolerance = (slope_rtol + 1e-4) * slope_scale
+    if mismatch > tolerance:
+        raise CutDiscontinuity("slope", (mismatch, tolerance))
 
 
-def test_cut_oracle_rejects_a_sawtooth():
-    """A periodic sawtooth has a step at the cut: the oracle must fail."""
+def test_cut_oracle_rejects_a_sawtooth_on_the_value_gap():
+    """A periodic sawtooth steps at the cut: the value check must reject it."""
     size = 64
 
     def sawtooth(eps, side):
         u = eps if side > 0 else size - eps
         return np.full((1, size), (u % size) / size)
 
-    with pytest.raises(AssertionError):
+    with pytest.raises(CutDiscontinuity) as caught:
         assert_smooth_across_cut(sawtooth, amplitude=1.0)
+    assert caught.value.reason == "value gap"
 
 
-def test_cut_oracle_rejects_a_kink():
-    """A triangle wave is continuous but kinked at the cut: slopes differ."""
+def test_cut_oracle_rejects_a_kink_on_the_slope():
+    """A triangle wave has no gap but disagrees in slope at the cut."""
     size = 64
 
     def triangle(eps, side):
@@ -95,8 +114,23 @@ def test_cut_oracle_rejects_a_kink():
         phase = (u % size) / size
         return np.full((1, size), 1.0 - abs(2.0 * phase - 1.0))
 
-    with pytest.raises(AssertionError):
+    with pytest.raises(CutDiscontinuity) as caught:
         assert_smooth_across_cut(triangle, amplitude=1.0)
+    assert caught.value.reason == "slope"
+
+
+def test_cut_oracle_accepts_a_smooth_symmetric_peak():
+    """A cosine peaking on the cut has no gap and a vanishing slope: pass."""
+    size = 64
+
+    def peak(eps, side):
+        u = eps if side > 0 else size - eps
+        return np.full((1, size), np.cos(2.0 * np.pi * (u % size) / size))
+
+    assert_smooth_across_cut(peak, amplitude=1.0)
+
+    constant = np.full((1, size), 0.25)
+    assert_smooth_across_cut(lambda eps, side: constant, amplitude=1.0)
 
 
 # ------------------------------------------------------------------
@@ -123,19 +157,41 @@ def _warp_samples(size, component, axis, *, amplitude, cycles, phase,
     return sample
 
 
+def _warp_slope_scale(size, amplitude, cycles):
+    return 1.0 + 2.0 * np.pi * amplitude * cycles / size
+
+
 def test_domain_warp_maps_are_smooth_across_both_cuts():
     """x bends as a function of y (and y as a function of x), whole cycles."""
     size = 96
+    amplitude = 11.0
     for cycles in (_integer_cycles(1.2), _integer_cycles(2.8)):
         for cosine in (False, True):
             for component in ("x", "y"):
                 for axis in (0, 1):
                     sample = _warp_samples(
-                        size, component, axis, amplitude=11.0, cycles=cycles,
-                        phase=1.1, cosine=cosine)
+                        size, component, axis, amplitude=amplitude,
+                        cycles=cycles, phase=1.1, cosine=cosine)
                     assert_smooth_across_cut(
                         sample, amplitude=size,
+                        slope_scale=_warp_slope_scale(size, amplitude, cycles),
                         difference=_toroidal_difference(size))
+
+
+def test_billow_warp_maps_are_smooth_across_both_cuts():
+    """The billow warp uses the same maps with a cosine y-driver."""
+    size = 96
+    amplitude = 26.0
+    for cycles in (1, 2, 3):
+        for component in ("x", "y"):
+            for axis in (0, 1):
+                sample = _warp_samples(
+                    size, component, axis, amplitude=amplitude,
+                    cycles=cycles, phase=-0.7, cosine=(component == "y"))
+                assert_smooth_across_cut(
+                    sample, amplitude=size,
+                    slope_scale=_warp_slope_scale(size, amplitude, cycles),
+                    difference=_toroidal_difference(size))
 
 
 def test_domain_warp_keeps_the_cross_axis_driver():
@@ -202,8 +258,9 @@ def test_striations_are_smooth_across_both_cuts():
         return _striation(line[:, None], np.full((1, 1), u), size,
                           kx, ky, 0.3)
 
-    assert_smooth_across_cut(sample_x, amplitude=1.0)
-    assert_smooth_across_cut(sample_y, amplitude=1.0)
+    slope_scale = np.pi * max(kx, ky) / size
+    assert_smooth_across_cut(sample_x, amplitude=1.0, slope_scale=slope_scale)
+    assert_smooth_across_cut(sample_y, amplitude=1.0, slope_scale=slope_scale)
 
 
 # ------------------------------------------------------------------
@@ -233,8 +290,8 @@ def test_sky_illumination_is_smooth_across_both_cuts():
         u = eps if side > 0 else size - eps
         return sky_illumination(line[:, None], np.full((1, 1), u))
 
-    assert_smooth_across_cut(sample_x, amplitude=1.0)
-    assert_smooth_across_cut(sample_y, amplitude=1.0)
+    assert_smooth_across_cut(sample_x, amplitude=1.0, slope_scale=np.pi)
+    assert_smooth_across_cut(sample_y, amplitude=1.0, slope_scale=np.pi)
 
 
 def test_bed_albedo_uses_the_periodic_illumination():
@@ -279,10 +336,15 @@ def _exhaustive_band(sites_all, size, stretch, rows, columns):
     return two[..., 1] - two[..., 0]
 
 
+@pytest.mark.parametrize("cells", [4, 7])
 @pytest.mark.parametrize("stretch", [0.8, 1.0, 1.2, 1.6, 2.0, 2.5])
-def test_stretched_voronoi_covers_the_supported_range(stretch):
-    """The candidate window is sufficient from stretch 0.8 through 2.5."""
-    size, cells = 48, 7
+def test_stretched_voronoi_covers_the_supported_range(cells, stretch):
+    """The candidate window is sufficient from stretch 0.8 through 2.5.
+
+    Four cells makes the window wider than the grid at the upper stretches,
+    which is the duplicate-site case.
+    """
+    size = 48
     sites, _ = _voronoi_sites(size, np.random.default_rng(11), cells)
     band, _ = _voronoi_fields(size, np.random.default_rng(11), cells,
                               stretch)
@@ -291,14 +353,20 @@ def test_stretched_voronoi_covers_the_supported_range(stretch):
     assert np.array_equal(band, expected)
 
 
-def test_stretched_voronoi_matches_all_sites():
-    """The windowed candidate search must reproduce an exhaustive search."""
-    size, cells, stretch = 64, 9, 2.3
-    seed = 5
-    sites, _ = _voronoi_sites(size, np.random.default_rng(seed), cells)
+def test_voronoi_window_deduplicates_wrapped_cells():
+    """A window wider than the grid must not count the same site twice.
 
+    size 48, four cells, stretch 1.79, seed 0: enumerating wrapped offsets
+    without deduping returns one physical site as both nearest and
+    second-nearest at (0, 0), so d2 - d1 collapses to 0 where the distinct
+    sites give 0.1315794.
+    """
+    size, cells, stretch, seed = 48, 4, 1.79, 0
+    sites, _ = _voronoi_sites(size, np.random.default_rng(seed), cells)
     band, _ = _voronoi_fields(size, np.random.default_rng(seed), cells,
                               stretch)
+    assert band[0, 0] == pytest.approx(0.1315794, abs=1e-6)
+
     expected = _exhaustive_band(sites, size, stretch, np.arange(size),
                                 np.arange(size))
     assert np.array_equal(band, expected)
@@ -442,3 +510,115 @@ def test_vae_oracle_rejects_the_raw_encoder():
     latent, _, rolled_latent, _ = _vae_round_trip(vae, x, 8, -1)
     assert not torch.allclose(rolled_latent, torch.roll(latent, 1, -1),
                               atol=1e-4)
+
+
+def _centre_tap_downsample():
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("diffusers")
+    from diffusers.models.downsampling import Downsample2D
+
+    module = Downsample2D(1, use_conv=True, padding=0)
+    with torch.no_grad():
+        module.conv.weight.zero_()
+        module.conv.weight[0, 0, 1, 1] = 1.0
+        module.conv.bias.zero_()
+    return module
+
+
+@pytest.mark.parametrize("extent", [8, 9])
+def test_vae_downsampler_keeps_the_conv_phase(extent):
+    """The wrapped extension must not shift the kernel's sampling grid.
+
+    A centre tap makes the phase explicit: the original right/bottom extension
+    samples input (1, 1) first for both extents, and a 9-wide input yields 4
+    outputs. The reviewed rebuild (symmetric circular padding) started at
+    (0, 0) and turned 9 into 5 outputs.
+    """
+    torch = pytest.importorskip("torch")
+    from forge.diffusion.sampler import make_wrapped_downsamplers
+
+    x = torch.arange(extent * extent, dtype=torch.float32).reshape(
+        1, 1, extent, extent)
+    reference = _centre_tap_downsample()(x)
+
+    module = _centre_tap_downsample()
+    wrapped, expected = make_wrapped_downsamplers(module)
+    assert (wrapped, expected) == (1, 1)
+
+    got = module(x)
+    assert tuple(got.shape) == tuple(reference.shape)
+    assert got[0, 0, 0, 0].item() == float(extent + 1)   # input (1, 1)
+    assert torch.equal(got, reference)      # a centre tap never reads the extension
+
+
+@pytest.mark.parametrize("extent", [8, 9])
+def test_vae_downsampler_extension_is_circular(extent):
+    """The extension is circular and touches only the appended rows/columns."""
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("diffusers")
+    import torch.nn.functional as F
+    from diffusers.models.downsampling import Downsample2D
+    from forge.diffusion.sampler import make_wrapped_downsamplers
+
+    torch.manual_seed(0)
+    module = Downsample2D(1, use_conv=True, padding=0)
+    x = torch.randn(1, 1, extent, extent)
+    zero_extension = module(x)
+
+    explicit = module.conv(F.pad(x, (0, 1, 0, 1), mode="circular"))
+    zero_pad = module.conv(F.pad(x, (0, 1, 0, 1), mode="constant"))
+    # the module is exactly "right/bottom extension + its own convolution", so
+    # swapping only the extension is a like-for-like replacement
+    assert torch.equal(zero_pad, zero_extension)
+
+    make_wrapped_downsamplers(module)
+    got = module(x)
+
+    assert tuple(got.shape) == tuple(zero_extension.shape)
+    assert torch.allclose(got, explicit)
+
+    if extent % 2 == 0:
+        # the last output row/column reads the appended extension
+        assert torch.equal(got[..., :-1, :-1], zero_extension[..., :-1, :-1])
+        assert not torch.allclose(got[..., -1, :], zero_extension[..., -1, :])
+        assert not torch.allclose(got[..., :, -1], zero_extension[..., :, -1])
+    else:
+        # an odd extent leaves the appended row/column unsampled
+        assert torch.equal(got, zero_extension)
+
+
+def test_vae_downsampler_rejects_the_symmetric_rebuild():
+    """Negative control: the reviewed rebuild shifted phase and changed extent."""
+    torch = pytest.importorskip("torch")
+    from diffusers.models.downsampling import Downsample2D
+
+    for extent in (8, 9):
+        reference = Downsample2D(1, use_conv=True, padding=0)
+        with torch.no_grad():
+            reference.conv.weight.zero_()
+            reference.conv.weight[0, 0, 1, 1] = 1.0
+            reference.conv.bias.zero_()
+        rebuilt = torch.nn.Conv2d(1, 1, 3, 2, 1, padding_mode="circular")
+        rebuilt.weight.data.copy_(reference.conv.weight.data)
+        rebuilt.bias.data.copy_(reference.conv.bias.data)
+
+        x = torch.arange(extent * extent, dtype=torch.float32).reshape(
+            1, 1, extent, extent)
+        with torch.inference_mode():
+            shifted = rebuilt(x)
+        assert shifted[0, 0, 0, 0].item() == 0.0    # phase moved to (0, 0)
+        assert shifted.shape[-1] == (4 if extent == 8 else 5)
+
+
+def test_circular_patch_fails_closed_without_a_handled_downsampler():
+    """A VAE-shaped object with no expected downsampler must not pass."""
+    torch = pytest.importorskip("torch")
+    from forge.diffusion.sampler import _require_wrapped
+
+    class _Pipe:
+        def __init__(self):
+            self.unet = torch.nn.Conv2d(1, 1, 3, 1, 1)
+            self.vae = torch.nn.Conv2d(1, 1, 3, 1, 1)
+
+    with pytest.raises(RuntimeError):
+        _require_wrapped(_Pipe())

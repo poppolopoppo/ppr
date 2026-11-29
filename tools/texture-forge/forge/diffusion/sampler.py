@@ -4,12 +4,15 @@ Seamless sampling on top of the loaded model context.
 
 Seamlessness: every nn.Conv2d in the U-Net and VAE forward path is switched
 to padding_mode='circular'. PyTorch applies that mode during forward
-(`torch/nn/modules/conv.py`), so the attribute can simply be set. Two things
-still need explicit handling in the VAE:
+(`torch/nn/modules/conv.py`), so the attribute can simply be set. Two VAE
+details still need explicit handling:
 
-* `Downsample2D` pads right/bottom with constant zeros *before* its stride-2
-  convolution (`diffusers/models/downsampling.py`), so it needs a reborn
-  conv that pads symmetrically and circularly instead.
+* `Downsample2D` appends one *zero* row and column and then runs an unpadded
+  stride-2 convolution, so its kernel starts at input index ``2j``
+  (`diffusers/models/downsampling.py`). Rebuilding the conv with padding 1
+  would shift that phase; instead the module is wrapped so only the
+  right/bottom extension becomes the wrapped neighbour, leaving the
+  convolution, weights and stride untouched.
 * Nothing else in the encoder/decoder reads outside the tile.
 
 Only the U-Net and VAE are touched: text encoders carry no spatial structure,
@@ -41,42 +44,62 @@ def make_circular_convs(module) -> int:
     return count
 
 
-def make_wrapped_downsamplers(module) -> int:
-    """Replace VAE zero-padded stride-2 downsamplers with wrapped ones.
+def _zero_extension_downsamplers(module) -> list:
+    """`Downsample2D` modules that append a zero row and column before conv."""
+    return [mod for mod in module.modules()
+            if type(mod).__name__ == "Downsample2D"
+            and getattr(mod, "use_conv", False)
+            and getattr(mod, "padding", None) == 0
+            and getattr(mod, "norm", None) is None]
 
-    `Downsample2D` with `padding == 0` appends a constant-zero row and column
-    before a padding-free convolution, which injects a hard border for any
-    size. Rebuilding its conv with padding 1 and circular padding keeps the
-    same output extent while reading the wrapped neighbours instead.
+
+def make_wrapped_downsamplers(module) -> tuple[int, int]:
+    """Change a VAE downsampler's right/bottom extension to circular.
+
+    `Downsample2D` appends one zero row and column and then runs an unpadded
+    stride-2 convolution, so its kernel starts at input index 2j. That
+    extension is the only part of the module that reads outside the tile.
+    The module's own forward, weights, stride, kernel and phase are kept; only
+    the extension becomes the wrapped neighbour. Returns
+    ``(wrapped, expected)`` so the caller can fail closed.
     """
-    import torch
+    import torch.nn.functional as F
 
-    count = 0
-    for mod in module.modules():
-        if type(mod).__name__ != "Downsample2D":
-            continue
-        if not getattr(mod, "use_conv", False) or mod.padding != 0:
-            continue
-        conv = mod.conv
-        wrapped = torch.nn.Conv2d(
-            conv.in_channels, conv.out_channels, conv.kernel_size,
-            conv.stride, 1, conv.dilation, conv.groups,
-            conv.bias is not None, padding_mode="circular")
-        wrapped.weight.data.copy_(conv.weight.data)
-        if conv.bias is not None:
-            wrapped.bias.data.copy_(conv.bias.data)
-        wrapped.to(conv.weight.device, conv.weight.dtype)
-        mod.conv = wrapped
-        if hasattr(mod, "Conv2d_0"):
-            mod.Conv2d_0 = wrapped
+    expected = _zero_extension_downsamplers(module)
+    for mod in expected:
+        original_forward = mod.forward
+
+        def wrapped_forward(hidden_states, *args, _forward=original_forward,
+                            **kwargs):
+            extended = F.pad(hidden_states, (0, 1, 0, 1), mode="circular")
+            return _forward(extended, *args, **kwargs)
+
+        mod.forward = wrapped_forward
+        # the extension now happens above; suppress the module's zero pad
         mod.padding = 1
-        count += 1
-    return count
+        mod._ppr_wrapped_extension = True
+
+    wrapped = sum(1 for mod in module.modules()
+                  if getattr(mod, "_ppr_wrapped_extension", False))
+    return wrapped, len(expected)
 
 
-def make_circular_vae(vae) -> tuple[int, int]:
-    """Circularise a VAE: convs plus its wrapped stride-2 downsamplers."""
-    return make_circular_convs(vae), make_wrapped_downsamplers(vae)
+def make_circular_vae(vae) -> tuple[int, int, int]:
+    """Circularise a VAE; returns (convs, downsamplers, expected downsamplers)."""
+    convs = make_circular_convs(vae)
+    wrapped, expected = make_wrapped_downsamplers(vae)
+    return convs, wrapped, expected
+
+
+def _require_wrapped(pipe) -> None:
+    """Fail closed unless the U-Net and every expected VAE boundary is wrapped."""
+    convs = make_circular_convs(pipe.unet)
+    vae_convs, downsamplers, expected = make_circular_vae(pipe.vae)
+    if not convs or not vae_convs or expected == 0 or downsamplers != expected:
+        raise RuntimeError(
+            f"{type(pipe).__name__}: circular patch incomplete "
+            f"(unet convs {convs}, vae convs {vae_convs}, "
+            f"downsamplers {downsamplers}/{expected})")
 
 
 def _apply_lowvram(pipe, tight: bool):
@@ -136,10 +159,7 @@ class Sampler:
             use_safetensors=True, local_files_only=True)
         self.i2i = None
         if seamless:
-            n = make_circular_convs(self.t2i.unet)
-            m, d = make_circular_vae(self.t2i.vae)
-            if not n or not m or not d:
-                raise RuntimeError("U-Net or VAE boundary not wrapped")
+            _require_wrapped(self.t2i)
         if torch.cuda.is_available() and ctx.has_cuda:
             if not ctx.low_vram:
                 self.t2i.to("cuda")
@@ -155,8 +175,7 @@ class Sampler:
             if hasattr(self.t2i, "set_progress_bar_config"):
                 self.i2i.set_progress_bar_config(disable=True)
             if self.seamless:
-                make_circular_convs(self.i2i.unet)
-                make_circular_vae(self.i2i.vae)
+                _require_wrapped(self.i2i)
             if torch.cuda.is_available() and self.ctx.has_cuda:
                 if not self.ctx.low_vram:
                     self.i2i.to("cuda")
