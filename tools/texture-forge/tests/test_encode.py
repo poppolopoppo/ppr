@@ -74,6 +74,90 @@ def test_flat_normal_has_exact_bc5_endpoints_through_the_tail(native_encoder):
     assert payload == (expected_channel * 2) * (len(payload) // 16)
 
 
+def _surface_fixture():
+    pixels = np.full((4, 12, 4), 255, dtype=np.uint8)
+    ramp = np.arange(16).reshape(4, 4, 1)
+    pixels[:, :4, :3] = [1, 8, 1] + ramp * [7, 5, 3]
+    pixels[:, 4:8, :3] = [1, 8, 1] + ramp * [2, 2, 2]
+    pixels[:, 8:, :3] = [73, 129, 202]
+    return pixels
+
+
+def _mango_surface_levels(native_encoder, tmp_path, name, pixels, payload):
+    encoder = Path(native_encoder)
+    measure = encoder.with_name("texture_forge_mips_tests" + encoder.suffix)
+    height, width = pixels.shape[:2]
+    source, texture, dump = (tmp_path / f"{name}{suffix}" for suffix in (".rgba", ".dds", "-dump"))
+    source.write_bytes(pixels.tobytes())
+    texture.write_bytes(dds.header(dds.DXGI["surface"], width, height) + payload)
+    subprocess.run([measure, "--measure", "--role", "arh", "--width", str(width), "--height", str(height),
+                    "--source-rgba", source, "--dds", texture, "--dump-levels", dump],
+                   capture_output=True, check=True)
+    return [
+        np.rint(np.fromfile(dump / f"decoded_{w}x{h}.rgba", dtype="<f4").reshape(h, w, 4) * 255).astype(int)
+        for w, h in dds.chain_levels(width, height)
+    ]
+
+
+def _bc7_mode(block):
+    return (block[0] & -block[0]).bit_length() - 1
+
+
+def _mode6_endpoints(block):
+    bits = int.from_bytes(block, "little")
+    return np.array([
+        [2 * ((bits >> (7 + 14 * channel + 7 * end)) & 127) + ((bits >> (63 + end)) & 1)
+         for end in range(2)]
+        for channel in range(4)
+    ])
+
+
+def test_neutral_surface_repairs_only_offending_mode6_blocks(native_encoder, tmp_path):
+    pixels = _surface_fixture()
+    # Colour and surface pass identical RGBA8 base pixels to the same BC7 encoder.
+    raw_base = encode(pixels, role="colour")
+    actual = encode(pixels, role="surface")
+    assert encode(pixels, role="surface") == actual
+    original_levels = _mango_surface_levels(native_encoder, tmp_path, "original", pixels, raw_base)
+    repaired_levels = _mango_surface_levels(native_encoder, tmp_path, "repaired", pixels, actual)
+    assert all((level[..., 3] == 255).all() for level in repaired_levels)
+
+    worst = np.zeros(3, dtype=int)
+    cases = set()
+    repair_mask = 0xFFFF << 49
+    for column in range(3):
+        offset = column * 16
+        before, after = (payload[offset:offset+16] for payload in (raw_base, actual))
+        mode = _bc7_mode(before)
+        old_pixels = original_levels[0][:, column*4:(column+1)*4]
+        new_pixels = repaired_levels[0][:, column*4:(column+1)*4]
+        offending = (old_pixels[..., 3] != 255).any()
+        if offending:
+            assert _bc7_mode(after) == mode == 6 and before != after
+            assert not ((int.from_bytes(before, "little") ^ int.from_bytes(after, "little")) & ~repair_mask)
+            endpoints = _mode6_endpoints(after)
+            assert (endpoints[3] == 255).all()
+            worst = np.maximum(worst, np.abs((endpoints - _mode6_endpoints(before))[:3]).max(axis=1))
+            assert np.abs(old_pixels[..., :3] - new_pixels[..., :3]).max() <= 1
+            cases.add("repaired mode 6")
+        else:
+            assert before == after
+            cases.add("opaque mode 6" if mode == 6 else "non-mode-6")
+    assert cases == {"repaired mode 6", "opaque mode 6", "non-mode-6"}
+    assert worst.tolist() == [1, 1, 1]
+
+
+def test_varying_surface_keeps_bc7_bytes_at_the_base(native_encoder, tmp_path):
+    pixels = _surface_fixture()
+    # One changed byte, in a different block, disables repair for the whole texture.
+    pixels[-1, -1, 3] = 254
+    expected = encode(pixels, role="colour")[:48]
+    actual = encode(pixels, role="surface")
+    assert actual[:48] == expected
+    levels = _mango_surface_levels(native_encoder, tmp_path, "varying", pixels, actual)
+    assert (levels[0][:, :4, 3] != 255).any()
+
+
 @pytest.mark.parametrize(
     "status, stdout, error",
     [(1, bytes(48), "failed"), (0, bytes(47), "expected 48"), (0, bytes(49), "expected 48")],

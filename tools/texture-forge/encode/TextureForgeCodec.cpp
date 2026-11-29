@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -130,6 +131,50 @@ namespace {
     }
 
     // ------------------------------------------------------------------
+    // Neutral BC7 alpha
+    // ------------------------------------------------------------------
+
+    bool hasOpaqueAlpha(const std::span<const std::uint8_t> rgba) {
+        for (std::size_t alpha = 3; alpha < rgba.size(); alpha += 4) {
+            if (rgba[alpha] != 255) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void repairNeutralBc7Alpha(const TextureCompression &codec, const std::span<std::uint8_t> blocks) {
+        // Mango EmitBlock writes the 7-bit mode prefix, then two 7-bit endpoints for each of R, G, B, A,
+        // followed by the two shared endpoint P-bits. Alpha spans bits 49–62; P0/P1 are bits 63/64.
+        constexpr std::size_t block_bytes = 16;
+        constexpr std::uint8_t alpha0_mask = 0xfe;
+        constexpr std::uint8_t p1_mask = 0x01;
+
+        // Mango decodes RGBA by writing one 32-bit word per pixel.
+        alignas(std::uint32_t) std::array<std::uint8_t, 64> decoded{};
+        for (std::size_t offset = 0; offset < blocks.size(); offset += block_bytes) {
+            const auto block = blocks.subspan(offset, block_bytes);
+            if (std::countr_zero(block.front()) != 6) {
+                continue;
+            }
+
+            if ((block[6] & alpha0_mask) == alpha0_mask and block[7] == 0xff and (block[8] & p1_mask) != 0) {
+                continue;
+            }
+
+            // A sub-255 endpoint can still yield opaque samples at the selected indices.
+            codec.decodeBlock(codec, decoded.data(), block.data(), 16);
+            if (hasOpaqueAlpha(decoded)) {
+                continue;
+            }
+
+            block[6] |= alpha0_mask;
+            block[7] = 0xff;
+            block[8] |= p1_mask;
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Tight block payloads
     // ------------------------------------------------------------------
 
@@ -169,6 +214,7 @@ namespace forge {
     // ------------------------------------------------------------------
 
     Bytes compressMipChain(const std::span<const std::uint8_t> base, int width, int height, const Role role) {
+        const bool neutral_surface = role == Role::surface and hasOpaqueAlpha(base);
         const auto levels = generateMipLevels(base.data(), width, height, role);
         const auto codec = codecFor(role);
         const mango::image::LinearFormat rgba8(32, mango::image::Format::UNORM, mango::image::Format::RGBA, 8, 8, 8, 8);
@@ -191,6 +237,8 @@ namespace forge {
             }
             if (role == Role::normal) {
                 refineBc5(padded, padded_width, padded_height, blocks);
+            } else if (neutral_surface) {
+                repairNeutralBc7Alpha(codec, blocks);
             }
 
             width = std::max(1, width / 2);

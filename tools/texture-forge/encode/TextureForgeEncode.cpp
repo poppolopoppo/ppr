@@ -28,7 +28,7 @@ namespace {
     using forge::Role;
     using Bytes = std::vector<std::uint8_t>;
 
-    constexpr int kEncoderRevision = 1;
+    constexpr int kEncoderRevision = 2;
 
     struct Request {
         Role role;
