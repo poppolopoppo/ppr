@@ -1,0 +1,12 @@
+schema_version = 1
+element = "stone"
+representation = "terrain"
+diggable = true
+
+[appearance]
+display_name = "Dark Rock"
+color_rgba = "604E40FF"
+albedo_texture = "rock_albedo"
+texture_period_m = 1.0
+emissive_rgb = [0.0, 0.0, 0.0]
+emissive_strength = 2.0

@@ -1,0 +1,3 @@
+schema_version = 1
+source = "textures/stone.dds"
+role = "colour"

@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "preflight": {
+    "recorded_at": "2026-11-29",
+    "baseline_commit": "1a176537d309cc8a41b54061425258cadfcaab04",
+    "baseline_branch": "particles",
+    "work_branch": "feat/texture-forge",
+    "stash_objects": {
+      "stash@{0}": {
+        "object": "560f15bd7d4411bb265fd01240f96c67a2ac67d3",
+        "message": "particles working tree before hrc merge (596 files: stylized assets, docs, opencode config)",
+        "disposition": "superseded"
+      },
+      "stash@{1}": {
+        "object": "8271a171148a99fca684a168a8c9acea48d2954c",
+        "message": "task-6b paused: atlas dilation (pending cascade fix)",
+        "disposition": "out-of-scope"
+      }
+    },
+    "inventory": {
+      "manifest_bytes": 72180,
+      "manifest_sha256": "b0e1e14b248b258f1befc2c19e6be09339470f0c073eec3976be3b16ffffcb95",
+      "assets": {
+        "image.texture": 196,
+        "sim.element": 64,
+        "sim.material": 91,
+        "sim.field": 44,
+        "sim.biome": 11,
+        "sim.feature": 26,
+        "sim.rule": 168,
+        "colony.background": 3,
+        "sim.world": 4
+      },
+      "registered_texture_sources": 196,
+      "unregistered_png": 630,
+      "texture_toml": 826,
+      "stylized_references_outside_pack": 0
+    },
+    "profiles": ["frontier", "hollows", "lighting_showcase", "lighting_lab"],
+    "relief_tests": {
+      "command": "engine.tests.app --run-test app/world_lighting_material/<name>",
+      "results": [
+        {
+          "name": "terrain_relief_does_not_move_the_ao_or_roughness_sample",
+          "result": "pass",
+          "seconds": 2.8
+        },
+        {
+          "name": "terrain_relief_uses_fixed_ortho_tilt_and_bounded_perspective",
+          "result": "pass",
+          "seconds": 1.34,
+          "detail": "cases=21, max UV/roughness error=1.86e-09, ortho white=(+0.0075,+0.0100)"
+        }
+      ],
+      "verdict": "green",
+      "note": "The recorded HRC review red state was against 7d230013; resolved by commits since the merge."
+    }
+  },
+  "runs": []
+}

@@ -1,0 +1,14 @@
+schema_version = 1
+element = "stone"
+representation = "terrain"
+diggable = true
+
+[appearance]
+display_name = "Glow Rock"
+color_rgba = "8A6B52FF"
+albedo_texture = "forge.fixture:rock_albedo"
+normal_texture = "rock_normal"
+surface_texture = "arh_stone"
+texture_period_m = 1.0
+emissive_rgb = [1.0, 0.25, 0.0]
+emissive_strength = 2.0

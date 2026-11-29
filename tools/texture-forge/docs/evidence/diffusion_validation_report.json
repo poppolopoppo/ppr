@@ -1,0 +1,627 @@
+{
+  "passed": 11,
+  "total": 11,
+  "gates": [
+    {
+      "id": "G1",
+      "title": "Tileability (wrap seam)",
+      "pass": true,
+      "evidence": "worst seam / p99.5(adjacent diffs) 0.865 (limit 1.02), 35 channel maps"
+    },
+    {
+      "id": "G2",
+      "title": "Palette adherence",
+      "pass": true,
+      "evidence": "min within-\u0394E22 0.94, min ramp entries 6"
+    },
+    {
+      "id": "G3",
+      "title": "Stylisation (contrast / silhouette / highlight)",
+      "pass": true,
+      "evidence": "7/7 materials inside reference envelope"
+    },
+    {
+      "id": "G4",
+      "title": "Detail spectrum",
+      "pass": true,
+      "evidence": "max slope delta 0.42 (limit 0.70)"
+    },
+    {
+      "id": "G5",
+      "title": "Normal map validity",
+      "pass": true,
+      "evidence": "max unit error 0.0018, min mean z 0.98"
+    },
+    {
+      "id": "G6",
+      "title": "AO / height relationship",
+      "pass": true,
+      "evidence": "min corr 0.98, AO mean range 0.47\u20130.55"
+    },
+    {
+      "id": "G7",
+      "title": "Lighting-mask isolation",
+      "pass": true,
+      "evidence": "7/7 materials valid"
+    },
+    {
+      "id": "G8",
+      "title": "Marching-squares autotile set",
+      "pass": true,
+      "evidence": "18/18 tiles, complement error 0.0039, perimeter error 0.0028, demo coverage 0.59"
+    },
+    {
+      "id": "G9",
+      "title": "Texture bombing breaks repetition",
+      "pass": true,
+      "evidence": "naive autocorr 1.00 (\u22650.60), bombed 0.22 (\u22640.55), variant diff 34.336"
+    },
+    {
+      "id": "G10",
+      "title": "Environment modules",
+      "pass": true,
+      "evidence": "7/7 modules readable with warm light + dark cavity"
+    },
+    {
+      "id": "G11",
+      "title": "Contact sheets + manifest",
+      "pass": true,
+      "evidence": "sheet1 1448x1086, sheet2 1024x768, 6 section bars each, 7 materials / 10 channels / 18 tiles / 7 modules"
+    }
+  ],
+  "details": {
+    "G1": {
+      "sediment/albedo": {
+        "ratio": 0.0,
+        "edge": 0.0,
+        "p995": 1e-06,
+        "percentile": 0.0
+      },
+      "sediment/normal": {
+        "ratio": 0.431,
+        "edge": 0.844,
+        "p995": 13.667,
+        "percentile": 48.9
+      },
+      "sediment/height": {
+        "ratio": 0.514,
+        "edge": 2.465,
+        "p995": 28.0,
+        "percentile": 47.6
+      },
+      "sediment/ao": {
+        "ratio": 1.233,
+        "edge": 1.422,
+        "p995": 4.0,
+        "percentile": 69.7
+      },
+      "sediment/roughness": {
+        "ratio": 0.563,
+        "edge": 2.637,
+        "p995": 23.0,
+        "percentile": 44.5
+      },
+      "clay/albedo": {
+        "ratio": 0.0,
+        "edge": 0.0,
+        "p995": 1e-06,
+        "percentile": 0.0
+      },
+      "clay/normal": {
+        "ratio": 0.69,
+        "edge": 0.972,
+        "p995": 10.667,
+        "percentile": 57.0
+      },
+      "clay/height": {
+        "ratio": 0.585,
+        "edge": 1.906,
+        "p995": 19.0,
+        "percentile": 37.4
+      },
+      "clay/ao": {
+        "ratio": 1.188,
+        "edge": 1.34,
+        "p995": 4.0,
+        "percentile": 70.4
+      },
+      "clay/roughness": {
+        "ratio": 0.707,
+        "edge": 3.02,
+        "p995": 21.0,
+        "percentile": 56.1
+      },
+      "dark_rock/albedo": {
+        "ratio": 0.188,
+        "edge": 1.261,
+        "p995": 103.333,
+        "percentile": 35.3
+      },
+      "dark_rock/normal": {
+        "ratio": 0.503,
+        "edge": 0.88,
+        "p995": 16.0,
+        "percentile": 60.5
+      },
+      "dark_rock/height": {
+        "ratio": 0.519,
+        "edge": 1.939,
+        "p995": 27.0,
+        "percentile": 37.2
+      },
+      "dark_rock/ao": {
+        "ratio": 1.021,
+        "edge": 1.195,
+        "p995": 4.0,
+        "percentile": 69.1
+      },
+      "dark_rock/roughness": {
+        "ratio": 0.54,
+        "edge": 2.482,
+        "p995": 29.0,
+        "percentile": 53.3
+      },
+      "metal_ore/albedo": {
+        "ratio": 0.2,
+        "edge": 2.211,
+        "p995": 121.333,
+        "percentile": 36.4
+      },
+      "metal_ore/normal": {
+        "ratio": 0.51,
+        "edge": 0.925,
+        "p995": 15.333,
+        "percentile": 53.8
+      },
+      "metal_ore/height": {
+        "ratio": 0.543,
+        "edge": 2.027,
+        "p995": 27.0,
+        "percentile": 54.4
+      },
+      "metal_ore/ao": {
+        "ratio": 1.186,
+        "edge": 1.262,
+        "p995": 4.0,
+        "percentile": 73.0
+      },
+      "metal_ore/roughness": {
+        "ratio": 0.645,
+        "edge": 3.705,
+        "p995": 28.0,
+        "percentile": 49.2
+      },
+      "crystal/albedo": {
+        "ratio": 0.228,
+        "edge": 2.305,
+        "p995": 131.667,
+        "percentile": 42.3
+      },
+      "crystal/normal": {
+        "ratio": 0.523,
+        "edge": 0.88,
+        "p995": 14.333,
+        "percentile": 56.7
+      },
+      "crystal/height": {
+        "ratio": 0.424,
+        "edge": 1.51,
+        "p995": 28.0,
+        "percentile": 45.6
+      },
+      "crystal/ao": {
+        "ratio": 0.814,
+        "edge": 0.885,
+        "p995": 4.0,
+        "percentile": 29.2
+      },
+      "crystal/roughness": {
+        "ratio": 0.39,
+        "edge": 1.436,
+        "p995": 21.0,
+        "percentile": 41.5
+      },
+      "cavern/albedo": {
+        "ratio": 7.662,
+        "edge": 14.516,
+        "p995": 31.667,
+        "percentile": 97.6
+      },
+      "cavern/normal": {
+        "ratio": 10.867,
+        "edge": 2.395,
+        "p995": 3.333,
+        "percentile": 99.0
+      },
+      "cavern/height": {
+        "ratio": 3.462,
+        "edge": 4.846,
+        "p995": 21.0,
+        "percentile": 93.6
+      },
+      "cavern/ao": {
+        "ratio": 8.044,
+        "edge": 4.324,
+        "p995": 5.0,
+        "percentile": 99.4
+      },
+      "cavern/roughness": {
+        "ratio": 7.322,
+        "edge": 12.121,
+        "p995": 27.0,
+        "percentile": 97.4
+      },
+      "water/albedo": {
+        "ratio": 0.0,
+        "edge": 0.0,
+        "p995": 1e-06,
+        "percentile": 0.0
+      },
+      "water/normal": {
+        "ratio": 1.036,
+        "edge": 0.642,
+        "p995": 5.667,
+        "percentile": 67.1
+      },
+      "water/height": {
+        "ratio": 1.076,
+        "edge": 3.188,
+        "p995": 19.0,
+        "percentile": 74.9
+      },
+      "water/ao": {
+        "ratio": 1.104,
+        "edge": 0.936,
+        "p995": 3.0,
+        "percentile": 35.5
+      },
+      "water/roughness": {
+        "ratio": 0.544,
+        "edge": 0.865,
+        "p995": 35.0,
+        "percentile": 83.4
+      }
+    },
+    "G2": {
+      "sediment": {
+        "within_dE22": 0.981,
+        "ramp_entries_used": 7
+      },
+      "clay": {
+        "within_dE22": 0.969,
+        "ramp_entries_used": 7
+      },
+      "dark_rock": {
+        "within_dE22": 1.0,
+        "ramp_entries_used": 7
+      },
+      "metal_ore": {
+        "within_dE22": 0.998,
+        "ramp_entries_used": 7
+      },
+      "crystal": {
+        "within_dE22": 0.946,
+        "ramp_entries_used": 7
+      },
+      "cavern": {
+        "within_dE22": 0.994,
+        "ramp_entries_used": 6
+      },
+      "water": {
+        "within_dE22": 0.943,
+        "ramp_entries_used": 7
+      }
+    },
+    "G3": {
+      "sediment": {
+        "contrast": 168.0,
+        "ref_contrast": 177.0,
+        "contrast_ratio": 0.95,
+        "edge_density": 0.536,
+        "ref_edge": 0.68968,
+        "edge_ratio": 0.78,
+        "highlight_cov": 0.073,
+        "shadow_cov": 0.214,
+        "spectrum_slope": -2.586,
+        "ref_slope": -2.3191,
+        "spectrum_delta": 0.267,
+        "pass": true
+      },
+      "clay": {
+        "contrast": 103.0,
+        "ref_contrast": 105.0,
+        "contrast_ratio": 0.98,
+        "edge_density": 0.426,
+        "ref_edge": 0.72076,
+        "edge_ratio": 0.59,
+        "highlight_cov": 0.079,
+        "shadow_cov": 0.218,
+        "spectrum_slope": -2.602,
+        "ref_slope": -2.8163,
+        "spectrum_delta": 0.215,
+        "pass": true
+      },
+      "dark_rock": {
+        "contrast": 124.0,
+        "ref_contrast": 101.0,
+        "contrast_ratio": 1.23,
+        "edge_density": 0.4,
+        "ref_edge": 0.70303,
+        "edge_ratio": 0.57,
+        "highlight_cov": 0.08,
+        "shadow_cov": 0.211,
+        "spectrum_slope": -2.411,
+        "ref_slope": -2.73,
+        "spectrum_delta": 0.319,
+        "pass": true
+      },
+      "metal_ore": {
+        "contrast": 185.0,
+        "ref_contrast": 152.0,
+        "contrast_ratio": 1.22,
+        "edge_density": 0.546,
+        "ref_edge": 0.84364,
+        "edge_ratio": 0.65,
+        "highlight_cov": 0.079,
+        "shadow_cov": 0.218,
+        "spectrum_slope": -2.281,
+        "ref_slope": -2.492,
+        "spectrum_delta": 0.211,
+        "pass": true
+      },
+      "crystal": {
+        "contrast": 192.0,
+        "ref_contrast": 187.2,
+        "contrast_ratio": 1.03,
+        "edge_density": 0.469,
+        "ref_edge": 0.72848,
+        "edge_ratio": 0.64,
+        "highlight_cov": 0.079,
+        "shadow_cov": 0.214,
+        "spectrum_slope": -2.424,
+        "ref_slope": -2.7377,
+        "spectrum_delta": 0.314,
+        "pass": true
+      },
+      "cavern": {
+        "contrast": 87.0,
+        "ref_contrast": 88.0,
+        "contrast_ratio": 0.99,
+        "edge_density": 0.104,
+        "ref_edge": 0.19174,
+        "edge_ratio": 0.54,
+        "highlight_cov": 0.079,
+        "shadow_cov": 0.219,
+        "spectrum_slope": -3.547,
+        "ref_slope": -3.905,
+        "spectrum_delta": 0.358,
+        "pass": true
+      },
+      "water": {
+        "contrast": 150.0,
+        "ref_contrast": 169.0,
+        "contrast_ratio": 0.89,
+        "edge_density": 0.317,
+        "ref_edge": 0.56705,
+        "edge_ratio": 0.56,
+        "highlight_cov": 0.08,
+        "shadow_cov": 0.205,
+        "spectrum_slope": -2.548,
+        "ref_slope": -2.9663,
+        "spectrum_delta": 0.419,
+        "pass": true
+      }
+    },
+    "G4": {
+      "sediment": 0.267,
+      "clay": 0.215,
+      "dark_rock": 0.319,
+      "metal_ore": 0.211,
+      "crystal": 0.314,
+      "cavern": 0.358,
+      "water": 0.419
+    },
+    "G5": {
+      "sediment": {
+        "unit_error": 0.0017,
+        "mean_z": 0.981
+      },
+      "clay": {
+        "unit_error": 0.0017,
+        "mean_z": 0.99
+      },
+      "dark_rock": {
+        "unit_error": 0.0018,
+        "mean_z": 0.981
+      },
+      "metal_ore": {
+        "unit_error": 0.0018,
+        "mean_z": 0.984
+      },
+      "crystal": {
+        "unit_error": 0.0016,
+        "mean_z": 0.98
+      },
+      "cavern": {
+        "unit_error": 0.0002,
+        "mean_z": 1.0
+      },
+      "water": {
+        "unit_error": 0.0009,
+        "mean_z": 0.997
+      }
+    },
+    "G6": {
+      "sediment": {
+        "corr_ao_height": 0.979,
+        "ao_mean": 0.531,
+        "pass": true
+      },
+      "clay": {
+        "corr_ao_height": 0.987,
+        "ao_mean": 0.525,
+        "pass": true
+      },
+      "dark_rock": {
+        "corr_ao_height": 0.979,
+        "ao_mean": 0.503,
+        "pass": true
+      },
+      "metal_ore": {
+        "corr_ao_height": 0.984,
+        "ao_mean": 0.551,
+        "pass": true
+      },
+      "crystal": {
+        "corr_ao_height": 0.989,
+        "ao_mean": 0.467,
+        "pass": true
+      },
+      "cavern": {
+        "corr_ao_height": 0.99,
+        "ao_mean": 0.473,
+        "pass": true
+      },
+      "water": {
+        "corr_ao_height": 0.988,
+        "ao_mean": 0.553,
+        "pass": true
+      }
+    },
+    "G7": {
+      "sediment": {
+        "emissive_cov": 0.0,
+        "wet_mean": 0.355,
+        "fog_std": 0.102,
+        "trans_mean": 0.114,
+        "pass": true
+      },
+      "clay": {
+        "emissive_cov": 0.0,
+        "wet_mean": 0.352,
+        "fog_std": 0.102,
+        "trans_mean": 0.083,
+        "pass": true
+      },
+      "dark_rock": {
+        "emissive_cov": 0.0,
+        "wet_mean": 0.0,
+        "fog_std": 0.102,
+        "trans_mean": 0.051,
+        "pass": true
+      },
+      "metal_ore": {
+        "emissive_cov": 0.0564,
+        "wet_mean": 0.0,
+        "fog_std": 0.102,
+        "trans_mean": 0.051,
+        "pass": true
+      },
+      "crystal": {
+        "emissive_cov": 0.0711,
+        "wet_mean": 0.0,
+        "fog_std": 0.102,
+        "trans_mean": 0.396,
+        "pass": true
+      },
+      "cavern": {
+        "emissive_cov": 0.0,
+        "wet_mean": 0.0,
+        "fog_std": 0.102,
+        "trans_mean": 0.02,
+        "pass": true
+      },
+      "water": {
+        "emissive_cov": 0.0961,
+        "wet_mean": 1.0,
+        "fog_std": 0.102,
+        "trans_mean": 0.858,
+        "pass": true
+      }
+    },
+    "G8": {
+      "coverage": {
+        "case_00": 0.0,
+        "case_01": 0.153,
+        "case_02": 0.167,
+        "case_03": 0.535,
+        "case_04": 0.16,
+        "case_05": 0.555,
+        "case_06": 0.516,
+        "case_07": 0.843,
+        "case_08": 0.157,
+        "case_09": 0.484,
+        "case_10": 0.445,
+        "case_11": 0.84,
+        "case_12": 0.465,
+        "case_13": 0.833,
+        "case_14": 0.847,
+        "case_15": 1.0,
+        "bridge": 0.339,
+        "blob": 0.311
+      },
+      "demo_coverage": 0.585
+    },
+    "G9": {
+      "naive_peak": 1.0,
+      "bombed_peak": 0.216,
+      "variant_diff": 34.3358
+    },
+    "G10": {
+      "carved_wall": {
+        "contrast": 0.515,
+        "dark_frac": 0.325,
+        "warm_frac": 0.0699,
+        "edge": 0.087,
+        "pass": true
+      },
+      "platform_edge": {
+        "contrast": 0.723,
+        "dark_frac": 0.263,
+        "warm_frac": 0.1806,
+        "edge": 0.116,
+        "pass": true
+      },
+      "ladder_shaft": {
+        "contrast": 0.643,
+        "dark_frac": 0.099,
+        "warm_frac": 0.2366,
+        "edge": 0.173,
+        "pass": true
+      },
+      "pipe_junction": {
+        "contrast": 0.477,
+        "dark_frac": 0.138,
+        "warm_frac": 0.058,
+        "edge": 0.068,
+        "pass": true
+      },
+      "reservoir_tank": {
+        "contrast": 0.54,
+        "dark_frac": 0.201,
+        "warm_frac": 0.1242,
+        "edge": 0.08,
+        "pass": true
+      },
+      "crystal_pocket": {
+        "contrast": 0.541,
+        "dark_frac": 0.071,
+        "warm_frac": 0.0169,
+        "edge": 0.058,
+        "pass": true
+      },
+      "waterfall_basin": {
+        "contrast": 0.661,
+        "dark_frac": 0.034,
+        "warm_frac": 0.0603,
+        "edge": 0.1,
+        "pass": true
+      }
+    },
+    "G11": {
+      "navy_frac_sheet1": 0.118,
+      "navy_frac_sheet2": 0.117
+    }
+  },
+  "reference_spec": "reference_spec.json"
+}

@@ -1,0 +1,3 @@
+schema_version = 1
+source = "textures/arh_stone.dds"
+role = "surface"

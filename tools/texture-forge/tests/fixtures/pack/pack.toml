@@ -1,0 +1,22 @@
+schema_version = 1
+pack_id = "forge.fixture"
+
+[assets.rock_albedo]
+kind = "image.texture"
+descriptor = "textures/colour.toml"
+
+[assets.rock_normal]
+kind = "image.texture"
+descriptor = "textures/normal.toml"
+
+[assets.arh_stone]
+kind = "image.texture"
+descriptor = "textures/surface.toml"
+
+[assets.glow_rock]
+kind = "sim.material"
+descriptor = "materials/glow_rock.toml"
+
+[assets.dark_rock]
+kind = "sim.material"
+descriptor = "materials/dark_rock.toml"

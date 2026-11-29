@@ -1,0 +1,64 @@
+{
+  "generated_by": "ppr_generate.py",
+  "seed": 7,
+  "size": 512,
+  "tile_size": 192,
+  "materials": [
+    "sediment",
+    "clay",
+    "dark_rock",
+    "metal_ore",
+    "crystal",
+    "cavern",
+    "water"
+  ],
+  "channels": [
+    "albedo",
+    "normal",
+    "emissive",
+    "height",
+    "ao",
+    "roughness",
+    "material_id",
+    "wetness",
+    "fog",
+    "transmittance"
+  ],
+  "variants_per_material": 4,
+  "transitions": [
+    "case_00",
+    "case_01",
+    "case_02",
+    "case_03",
+    "case_04",
+    "case_05",
+    "case_06",
+    "case_07",
+    "case_08",
+    "case_09",
+    "case_10",
+    "case_11",
+    "case_12",
+    "case_13",
+    "case_14",
+    "case_15",
+    "bridge",
+    "blob"
+  ],
+  "modules": [
+    "carved_wall",
+    "platform_edge",
+    "ladder_shaft",
+    "pipe_junction",
+    "reservoir_tank",
+    "crystal_pocket",
+    "waterfall_basin"
+  ],
+  "tuned": {},
+  "runtime_sec": 25.02,
+  "sheets": [
+    "PPR_env_generated.png",
+    "PPR_env2_generated.png"
+  ],
+  "autotile_demo": "output/tiles/autotile_demo_map.png"
+}
