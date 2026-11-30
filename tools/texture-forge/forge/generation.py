@@ -13,7 +13,7 @@ from .channels.albedo import _wrap_resize, flatten_tile
 from .channels.height import ADOPTED_V10, adopt_height
 from .color import _chip_scale, gray, hex_mean, retint
 from .diffusion import GenerationContext, GenerationMode, generate
-from .diffusion.augment import diffuse_augmentation
+from .diffusion.augment import REVIEWED_TURBO_SEED, SINGLE_TURBO_CANDIDATE, diffuse_augmentation
 from .diffusion.channels import height_from_albedo
 from .gems import (
     GEM_CLUSTER_PER, GEM_COVERAGE_MAX, GEM_COVERAGE_TARGET, GEM_SIZE_CLASSES, GEM_SPEC,
@@ -49,12 +49,16 @@ def authored_surface_base(repo_root: Path, scratch: Path, name: str, size: int) 
 def _augment(ctx: GenerationContext, mode: GenerationMode, albedo: np.ndarray, tint: str) -> np.ndarray:
     if mode is GenerationMode.procedural:
         return albedo
+
     profile = ctx.profile
+    reviewed_turbo = (profile.key == "turbo" and ctx.seed == REVIEWED_TURBO_SEED
+                      and ctx.steps is None and ctx.guidance is None)
+    candidates = 1 if reviewed_turbo and ctx.name in SINGLE_TURBO_CANDIDATE else 2
     return diffuse_augmentation(
         ctx.sampler, albedo, ctx.name, tint, seed=ctx.seed,
         steps=profile.steps if ctx.steps is None else ctx.steps,
         guidance=profile.guidance if ctx.guidance is None else ctx.guidance,
-        strength=profile.augment_strength)
+        strength=profile.augment_strength, candidates=candidates)
 
 
 def prepare_terrain(

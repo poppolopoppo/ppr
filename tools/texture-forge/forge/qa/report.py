@@ -185,30 +185,44 @@ def _bindings(catalogue: Catalogue, materials: tuple[str, ...]) -> tuple[set[str
     return keys, roughness
 
 
-def _measure(binary: str, role: str, info: dds.DdsInfo, rgba, content: bytes, roughness: set[float]) -> list[dict]:
+def _levels_match(levels, info: dds.DdsInfo) -> bool:
+    return (isinstance(levels, list) and len(levels) == info.mip_count
+            and all(isinstance(level, dict) and (level.get("width"), level.get("height")) == extent
+                    for level, extent in zip(levels, info.levels)))
+
+
+def _measure(binary: str, info: dds.DdsInfo, rgba: bytes, content: bytes, arguments: list[str]) -> list[dict]:
     with TemporaryDirectory(prefix="forge-measure-") as temporary:
         source = Path(temporary) / "source.rgba"
         texture = Path(temporary) / "texture.dds"
-        source.write_bytes(rgba.tobytes())
+        source.write_bytes(rgba)
         texture.write_bytes(content)
-        command = _command(binary, role, info.width, info.height)
         result = subprocess.run(
-            [binary, "--measure", *command[1:], "--source-rgba", source.name, "--dds", texture.name,
-             *(arg for value in sorted(roughness) for arg in ("--roughness", str(value)))],
+            [binary, *arguments, "--source-rgba", source.name, "--dds", texture.name],
             cwd=temporary, capture_output=True, check=False,
         )
     if result.returncode:
         raise ValueError(f"measurement exited {result.returncode}: {result.stderr.decode(errors='replace').strip()}")
 
     levels = json.loads(result.stdout)
-    if (not isinstance(levels, list) or len(levels) != info.mip_count
-            or any(not isinstance(level, dict) or (level.get("width"), level.get("height")) != extent
-                   for level, extent in zip(levels, info.levels))):
+    if not _levels_match(levels, info):
         raise ValueError("measurement returned an invalid mip inventory")
     return levels
 
 
-def render(paths: ValidationPaths, *, materials: Iterable[str]) -> dict:
+def _matching_levels(previous, asset: dict, info: dds.DdsInfo) -> list[dict] | None:
+    if not isinstance(previous, dict) or previous.get("errors") != {}:
+        return None
+
+    match_fields = ("role", "dds", "dds_sha256", "source", "source_sha256", "measurement_input")
+    if any(previous.get(field) != asset[field] for field in match_fields):
+        return None
+
+    levels = previous.get("levels")
+    return levels if _levels_match(levels, info) else None
+
+
+def render(paths: ValidationPaths, *, materials: Iterable[str], prior: dict | None = None) -> dict:
     """Return the registered inventory, verified provenance and native per-level metrics."""
     forge = paths.forge
     selected = tuple(materials)
@@ -275,6 +289,14 @@ def render(paths: ValidationPaths, *, materials: Iterable[str]) -> dict:
     report["input_records"] = records
     report["generation_sha256"] = generation_hash
     report["generation"] = {key: generated[key] for key in ("mode", "seed", "model", "samples") if key in generated}
+    prior_assets = {}
+    if prior is not None:
+        report["reused_measurements"] = 0
+        if (prior.get("errors") == {} and prior.get("pack_id") == report["pack_id"]
+                and prior.get("measurement") == report.get("measurement")
+                and isinstance(prior.get("assets"), dict)):
+            prior_assets = prior["assets"]
+
     for key in sorted(keys):
         binding = catalogue.textures[key]
         asset = {"role": binding.role, "encoder": receipt["encoder"], "cooker_revision": receipt["schema_version"],
@@ -335,8 +357,19 @@ def render(paths: ValidationPaths, *, materials: Iterable[str]) -> dict:
         if binary is None:
             asset["errors"]["measurement"] = report["errors"]["measurement"]
             continue
+
+        surface_roughness = sorted(roughness.get(key, set()))
+        arguments = ["--measure", *_command(binary, binding.role, info.width, info.height)[1:],
+                     *(arg for value in surface_roughness for arg in ("--roughness", str(value)))]
+        rgba_bytes = rgba.tobytes()
+        asset["measurement_input"] = {"arguments": arguments, "rgba_sha256": _sha256(rgba_bytes)}
         try:
-            levels = _measure(binary, binding.role, info, rgba, content, roughness.get(key, set()))
+            levels = _matching_levels(prior_assets.get(key), asset, info)
+            if levels is None:
+                levels = _measure(binary, info, rgba_bytes, content, arguments)
+            else:
+                report["reused_measurements"] += 1
+
             # Keep the complete native level records, including versioned qualification metrics.
             asset["levels"] = levels
             asset["alpha_coverage"] = levels[0].get("alpha_coverage")

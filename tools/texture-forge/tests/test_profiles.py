@@ -127,8 +127,6 @@ def test_background_rgb_passes_the_schedule_to_the_sampler():
 
 
 def test_augmentation_uses_the_profile_schedule():
-    from types import SimpleNamespace
-
     from forge.generation import _augment
 
     class Sampler:
@@ -147,6 +145,32 @@ def test_augmentation_uses_the_profile_schedule():
     _augment(ctx, GenerationMode.diffusion, rgb, "#808080")
 
     assert set(sampler.calls) == {(24, 4.0, 0.38)}
+
+
+@pytest.mark.parametrize(("stem", "seed", "override", "seeds"), [
+    ("gneiss", 11, None, [1251935590]),
+    ("gneiss", 11, 3, [1251935590, 1491714916]),
+    ("gneiss", 12, None, [391216828, 1950746553]),
+    ("snow", 11, None, [1013999684, 2107074360]),
+])
+def test_turbo_terrain_uses_reviewed_candidate_budget(stem, seed, override, seeds):
+    from forge.generation import _augment
+
+    class Sampler:
+        def __init__(self):
+            self.seeds = []
+
+        def img2img(self, prompts, init, size, seeds, steps, guidance, strength, negative):
+            self.seeds.extend(seeds)
+            return np.full((1, size, size, 3), 0.5, np.float32)
+
+    sampler = Sampler()
+    ctx = GenerationContext(stem, size=8, seed=seed, sampler=sampler, steps=override)
+    rgb = np.full((8, 8, 3), 0.5, np.float32)
+
+    _augment(ctx, GenerationMode.diffusion, rgb, "#808080")
+
+    assert sampler.seeds == seeds
 
 
 def test_save_raw_writes_the_pre_finish_anchor_and_record(fixture_pack):

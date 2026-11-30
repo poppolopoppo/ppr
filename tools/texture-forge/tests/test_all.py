@@ -1,6 +1,7 @@
 """`forge all` discovery, download control and end-to-end equivalence."""
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -290,6 +291,50 @@ def test_stage_failure_names_the_stage(fixture_pack, tmp_path, capsys):
 
     assert status == 1
     assert "generate: unknown material 'missing'" in capsys.readouterr().err
+
+
+def test_published_validation_reuses_only_matching_measurements(fixture_pack, tmp_path, capsys):
+    encoder = _stub(tmp_path / "encode", ENCODER_STUB)
+    measure = _stub(tmp_path / "measure", MEASURE_STUB)
+    common = ["--repo-root", str(fixture_pack.parent), "--pack-root", str(fixture_pack)]
+    args = ["--measure", str(measure)]
+    assert main(["all", *common, *args, "--out", "run", "--mode", "procedural",
+                 "--encoder", str(encoder)]) == 0
+    capsys.readouterr()
+
+    args = ["validate", *common, *args, "--generated-dir", "run/generated",
+            "--packed-dir", "run/packed", "--cooked-dir", "run/cooked"]
+    assert main(args) == 0
+    scratch = json.loads(capsys.readouterr().out)
+    prior = tmp_path / "prior.json"
+    prior.write_text(json.dumps(scratch))
+
+    for source in (fixture_pack.parent / "run/cooked/textures").glob("*.dds"):
+        (fixture_pack / "textures" / source.name).write_bytes(source.read_bytes())
+
+    published = [*args, "--published", "--reuse-qa", str(prior)]
+    assert main(published) == 0
+    installed = json.loads(capsys.readouterr().out)
+    assert installed["reused_measurements"] == 3
+    assert installed["assets"] == scratch["assets"]
+
+    material = fixture_pack / "materials/glow_rock.toml"
+    material.write_text(material.read_text() + "\nroughness = 0.31\n")
+    assert main(published) == 0
+    assert json.loads(capsys.readouterr().out)["reused_measurements"] == 2
+
+    texture = fixture_pack / "textures/stone.dds"
+    clean = texture.read_bytes()
+    texture.write_bytes(clean[:-1] + bytes([clean[-1] ^ 1]))
+    assert main(published) == 1
+    broken = json.loads(capsys.readouterr().out)
+    assert broken["violations"] == ["dds"]
+    assert broken["reused_measurements"] == 1
+
+    texture.write_bytes(clean)
+    measure.write_text(MEASURE_STUB + "\n# Different measurer bytes.\n")
+    assert main(published) == 0
+    assert json.loads(capsys.readouterr().out)["reused_measurements"] == 0
 
 
 def test_tool_env_var_accepts_a_command_on_path(tmp_path, monkeypatch):

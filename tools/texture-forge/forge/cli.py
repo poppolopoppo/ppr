@@ -190,7 +190,7 @@ def _all(args: argparse.Namespace, argv: list[str]) -> int:
     result = _timed("validate", lambda: _validation(SimpleNamespace(
         repo_root=repo_root, pack_root=pack_root, generated_dir=generated, packed_dir=packed,
         cooked_dir=cooked, material=args.material, measure=measure, published=False, qualification=False,
-        candidate_dir=None, remove=[], qa_report=None)))
+        candidate_dir=None, remove=[], qa_report=None, reuse_qa=None)))
 
     inventory = result["inventory"]
     for kind, message in sorted(result.get("errors", {}).items()):
@@ -350,6 +350,14 @@ def _validation(args: argparse.Namespace) -> dict:
     forge = resolve(repo_root=root, pack_root=base.pack_root,
                     output_root=args.cooked_dir if args.cooked_dir is not None else generated.with_name("cooked"))
     measurement = (root / args.measure).resolve() if args.measure is not None else None
+    prior = None
+    if args.reuse_qa is not None:
+        if not args.published:
+            raise ValueError("--reuse-qa requires --published")
+        prior = json.loads(_absolute(root, args.reuse_qa).read_bytes())
+        if not isinstance(prior, dict):
+            raise ValueError("--reuse-qa requires a Forge QA report")
+
     candidate = None
     approval = None
     if args.candidate_dir is not None or args.remove or args.qa_report is not None:
@@ -367,7 +375,7 @@ def _validation(args: argparse.Namespace) -> dict:
             raise ValueError("--qa-report must be a separate scratch JSON file inside repo_root")
 
     paths = report.ValidationPaths(forge, generated, packed, measurement, args.published, candidate)
-    result = report.render(paths, materials=args.material)
+    result = report.render(paths, materials=args.material, prior=prior)
     result["violations"] = gates.check(result, thresholds=gates.THRESHOLDS)
     if args.qualification:
         result["qualification_violations"] = qualification.check_qualification(result)
@@ -444,6 +452,7 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--material", action="append", default=[], help="measure only this material's textures")
     validate.add_argument("--measure", type=Path, help="path to texture_forge_mips_tests")
     validate.add_argument("--published", action="store_true", help="measure installed DDS against the cook receipt")
+    validate.add_argument("--reuse-qa", type=Path, help="reuse exact matching measurements with --published")
     validate.add_argument("--candidate-dir", type=Path, help="scratch tree of pack-relative replacements to approve")
     validate.add_argument("--remove", action="append", default=[], help="approve removal of a pack-relative path")
     validate.add_argument("--qa-report", type=Path, help="approval path; defaults to qa.json in the cook directory")

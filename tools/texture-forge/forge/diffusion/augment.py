@@ -30,6 +30,17 @@ AUG_DETAIL = {
 
 AUG_STYLE = "seamless stylized game texture"
 
+# The seed-11 production Turbo comparison found that the first sample already
+# produced byte-identical maps for these stems.
+REVIEWED_TURBO_SEED = 11
+SINGLE_TURBO_CANDIDATE = frozenset({
+    "algae", "anhydrite", "ash", "autunite", "basalt", "bedrock", "brine",
+    "chlorine", "clay", "conglomerate", "copper_ore", "crystal", "diamond",
+    "dirt", "dolomite", "fluorite", "gneiss", "granite", "gypsum", "ice",
+    "iron_ore", "laterite", "limestone", "magma", "polluted_water", "pumice",
+    "regolith", "ruby", "sandstone", "shale", "slime", "steam", "tuff", "uranium_ore",
+})
+
 
 def _augment_score(post: np.ndarray, alb: np.ndarray) -> float:
     """Candidate quality: detail gain MINUS grain and hue-drift penalties.
@@ -118,12 +129,16 @@ def diffuse_augmentation(sampler, alb: np.ndarray, name: str, rgbhex: str, *,
     prompt = f"{detail}, {subject}, {words} palette, {AUG_STYLE}"
     src = (np.clip(alb, 0, 1) * 255).astype(np.uint8)
     best, best_score = None, -np.inf
-    for k in range(max(1, int(candidates))):
+    count = max(1, int(candidates))
+    for k in range(count):
         sample_seed = (0xADEC0DE + h32(name) + k * 0x9E37 if seed is None
                        else stable_seed(name, "augment", k, seed))
         raw = sampler.img2img([prompt], src.astype(np.float32) / 255.0, alb.shape[0],
                               [sample_seed], steps, guidance, strength, NEGATIVE)[0]
         processed = _augment_post(raw, alb)
+        if count == 1:
+            return processed
+
         score = _augment_score(processed, alb)
         if best is None or score > best_score:
             best, best_score = processed, score

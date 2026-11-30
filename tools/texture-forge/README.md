@@ -66,6 +66,13 @@ publish. It writes a passing approval to `qa.json` in the cook directory (or
 candidate and removals. Keep the run inputs and measurement executable until
 publication completes.
 
+For the installed-byte check, `forge validate --published --reuse-qa <report>`
+can reuse native measurements from a previous validation of the same inputs.
+Forge still reads and verifies the installed DDS and reference PNG, checks the
+measurer and its arguments (including material roughness), and reruns the gates.
+It measures any asset without an exact match. Candidate approval always measures
+the candidate.
+
 For an offline diffusion preview, record a fresh run with `--save-raw <dir>`,
 then use `generate --mode cached --cache-dir <dir>/preview` with the same seed
 and recipe. Cached runs verify the recorded sampler inputs and can run without
