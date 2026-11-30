@@ -19,9 +19,9 @@ STRUCTURE = FORGE / "authoring/structure"
 GENERATOR = REPO / "scripts/Generate-WorldgenAssets.py"
 
 ALPHA = {
-    "frontier": (0, 0, 158, 255),
+    "frontier": (115, 204, 0, 255),
     "hollows": (0, 204, 158, 255),
-    "lighting_showcase": (0, 0, 158, 255),
+    "lighting_showcase": (0, 204, 0, 255),
 }
 ALPHA_RANGE = {"backwall": (0, 115), "caverns": (0, 204), "formations": (0, 158), "distant": (255, 255)}
 SHOWCASE = {
@@ -43,7 +43,7 @@ def test_authoring_contains_only_structure_inputs_with_pinned_pixels():
             relative = f"backgrounds/background_{profile}_{layer}_alpha.png"
             with Image.open(STRUCTURE / relative) as image:
                 assert (image.mode, image.size, image.getextrema(), image.getpixel((123, 234))) == (
-                    "L", (512, 512), extent, pixel,
+                    "L", (1024, 1024), extent, pixel,
                 )
             expected.add(f"structure/{relative}")
 
