@@ -159,29 +159,15 @@ def _gem_local(cry, size, scale):
 
 
 def _gem_roof_mask(cry, gx, gy, scale):
-    """The crystal's footprint and its roof height (normalised, 0..1).
-
-    The outline is CHIPPED: the polygon's radius is modulated by a smooth
-    noise in the crystal's local frame, so the silhouette is a broken,
-    natural edge rather than a clean polygon. A clean polygon reads as a
-    low-poly 3D model, not as a crystal.
-    """
+    """Return the footprint, normalised roof height, and face sector."""
     px = gx - cry["apex"][0] * scale
     py = gy - cry["apex"][1] * scale
     angs = cry["angs"]
     radii = cry["radii"] * scale
     th = (np.arctan2(py, px) + 2 * np.pi) % (2 * np.pi)
-    sec = np.clip(np.searchsorted(angs, th, side="right") - 1, 0,
-                  len(angs) - 1)
-    sec2 = (sec + 1) % len(angs)
-    # the polygon's radius at this angle (linear between the vertices)
-    span = (angs[sec2] - angs[sec]) % (2 * np.pi)
-    t = ((th - angs[sec]) % (2 * np.pi)) / np.maximum(span, 1e-6)
-    poly_r = radii[sec] + t * (radii[sec2] - radii[sec])
-    # The outline is NOT chipped here on purpose: a ragged procedural
-    # silhouette reads as ROCK to the diffusion model, which then blends the
-    # crystal away. A clean polygon reads as a crystal, and the augment
-    # breaks its edges organically.
+    # The last face joins the last and first vertices across angle zero.
+    sec = (np.searchsorted(angs, th, side="right") - 1) % len(angs)
+
     inside = np.zeros(px.shape, bool)
     roof = np.zeros(px.shape, np.float32)
     table = max(float(cry["table"]), 1e-3)
@@ -190,11 +176,9 @@ def _gem_roof_mask(cry, gx, gy, scale):
         sel = (bA >= 0) & (bB >= 0) & (bC >= 0) & (sec == s)
         if not sel.any():
             continue
-        if not sel.any():
-            continue
         inside |= sel
         roof = np.where(sel, np.minimum(bA / table, 1.0), roof)
-    return inside, roof
+    return inside, roof, sec
 
 
 def _gem_surface(cry, gx, gy):
@@ -229,20 +213,15 @@ def _gem_rasterise(crystals, size, amp_fn=None):
         amp = float(amp_fn(cry)) if amp_fn else float(cry["roof"] * scale)
         if amp <= 0.0:
             continue
-        inside, prof = _gem_roof_mask(cry, gx, gy, scale)
+        inside, prof, sec = _gem_roof_mask(cry, gx, gy, scale)
         if not inside.any():
             continue
         hp = amp * prof + _gem_surface(cry, gx, gy) * cry["rough"] * scale
         hp = np.where(inside, hp, -1e9)
         # the per-face normal
-        px = gx - cry["apex"][0] * scale
-        py = gy - cry["apex"][1] * scale
         angs = cry["angs"]
         radii = cry["radii"] * scale
-        th = (np.arctan2(py, px) + 2 * np.pi) % (2 * np.pi)
-        sec = np.clip(np.searchsorted(angs, th, side="right") - 1, 0,
-                      len(angs) - 1)
-        lnrm = np.zeros(px.shape + (3,), np.float32)
+        lnrm = np.zeros(inside.shape + (3,), np.float32)
         for s in range(len(angs)):
             sel = (sec == s) & inside
             if not sel.any():
@@ -291,7 +270,7 @@ def _gem_add_cover(cover, cry, size):
     """Accumulate one crystal's footprint into the coverage mask."""
     scale = size / 512.0
     gx, gy, xs_abs, ys_abs = _gem_local(cry, size, scale)
-    inside, _ = _gem_roof_mask(cry, gx, gy, scale)
+    inside, _, _ = _gem_roof_mask(cry, gx, gy, scale)
     if not inside.any():
         return
     cover[np.ix_(ys_abs, xs_abs)] |= inside
@@ -619,7 +598,7 @@ def _gem_base_field(crystals, size):
     scale = size / 512.0
     for cry in crystals:
         gx, gy, xs_abs, ys_abs = _gem_local(cry, size, scale)
-        inside, _ = _gem_roof_mask(cry, gx, gy, scale)
+        inside, _, _ = _gem_roof_mask(cry, gx, gy, scale)
         if not inside.any():
             continue
         idx = np.ix_(ys_abs, xs_abs)

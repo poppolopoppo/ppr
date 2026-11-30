@@ -14,7 +14,7 @@ from forge.diffusion import GenerationContext, GenerationMode, generate
 from forge.diffusion.channels import height_from_albedo
 from forge.gems import (
     GEM_CLUSTER_PER, GEM_COVERAGE_MAX, GEM_COVERAGE_TARGET, GEM_SIZE_CLASSES,
-    _gem_measure_cover, _gem_rasterise, gem_crystals, gem_embed_apron, gem_paint, gem_relief,
+    _gem_add_cover, _gem_measure_cover, _gem_rasterise, gem_crystals, gem_embed_apron, gem_paint, gem_relief,
 )
 from forge.generation import prepare_terrain
 from forge.structure import FAMILY_OF, h32, technique_of, vary_structure
@@ -86,6 +86,33 @@ def test_crystals_tile_across_the_seam():
                           edge["roof"]), "the roof does not tile"
     assert np.array_equal(np.roll(inner["nrm"], 128, axis=1),
                           edge["nrm"]), "the normals do not tile"
+
+
+def test_rotated_square_has_all_four_face_sectors():
+    size, centre, radius = 512, 256, 30.4
+    angles = 0.74 + np.arange(4) * np.pi / 2
+    crystal = dict(cx=centre, cy=centre, angs=angles, radii=np.full(4, radius),
+                   apex=(0., 0.), table=1., roof=10., ripple=(0.,) * 6, rough=0.,
+                   tilt=[(0., 0.)] * 4, tone=1, alt=False)
+    y, x = np.mgrid[:size, :size] - centre
+    points = np.stack((x, y), axis=-1)
+    face_angles = angles + np.pi / 4
+    directions = np.stack((np.cos(face_angles), np.sin(face_angles)))
+    projection = points @ directions
+    expected = projection.max(axis=-1) < radius / np.sqrt(2)
+    assert expected.sum() == 1849
+
+    coverage = np.zeros((size, size), dtype=bool)
+    _gem_add_cover(coverage, crystal, size)
+    assert coverage.sum() == 1849
+    np.testing.assert_array_equal(coverage, expected)
+
+    fields = _gem_rasterise([crystal], size)
+    np.testing.assert_array_equal(fields["mask"] > 0.5, expected)
+    interior = expected & ((x != 0) | (y != 0))
+    normal_xy = fields["nrm"][interior, :2]
+    normal_xy = normal_xy / np.linalg.norm(normal_xy, axis=-1, keepdims=True)
+    np.testing.assert_allclose(normal_xy, directions.T[projection[interior].argmax(axis=-1)], atol=1e-6)
 
 
 def test_crystals_are_not_perfect_geometry():

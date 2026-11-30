@@ -141,6 +141,27 @@ def test_augmentation_replay_requires_the_same_input_tile(tmp_path):
         _augment(ctx, GenerationMode.cached, rgb + 0.1, tint)
 
 
+@pytest.mark.parametrize("name,tint,colour,feature", [
+    ("basalt", "#823CBE", "violet", "angular fracture facets"),
+    ("chlorine", "#285A32", "forest green", "wispy volumetric billows"),
+    ("fluorite", "#000000", "violet", "crystal cleavage planes"),
+])
+def test_augmentation_prompt_keeps_colour_words_and_distinguishing_feature(name, tint, colour, feature):
+    class Backend:
+        def img2img(self, prompts, init, size, seeds, steps, guidance, strength, negative):
+            self.prompt, = prompts
+            return init[None]
+
+    backend = Backend()
+    tile = np.full((4, 4, 3), 0.45, np.float32)
+    diffuse_augmentation(backend, tile, name, tint, seed=11, candidates=1,
+                         steps=4, guidance=1.0, strength=0.38)
+
+    assert f"{colour} palette" in backend.prompt
+    assert feature in backend.prompt
+    assert backend.prompt.index(feature) < backend.prompt.index("game texture")
+
+
 def test_augmentation_propagates_sampling_failure():
     class BrokenSampler:
         def img2img(self, *args):

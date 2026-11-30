@@ -28,9 +28,7 @@ AUG_DETAIL = {
     "refined_carbon": "fine carbon grain, sharp facet highlights, dusty edges",
 }
 
-# compact style tail: subject + palette + detail must all survive CLIP's
-# 77-token window, so the long generic suffix is not used here
-AUG_STYLE = "chunky stylized game texture, toplight, matte, no grid, no seams"
+AUG_STYLE = "seamless stylized game texture"
 
 
 def _augment_score(post: np.ndarray, alb: np.ndarray) -> float:
@@ -110,14 +108,14 @@ def diffuse_augmentation(sampler, alb: np.ndarray, name: str, rgbhex: str, *,
         # the diffusion must see the CRYSTALS it is adding detail to: the
         # prompt names the gem's own saturated colour, not the dark host
         # tint, or the model pulls the crystals toward the rock
-        subject = ("dark rock bed with bright faceted crystal clusters "
-                   "embedded in it")
-        detail = ("angular fracture facets, mineral speckle, dusty crevices, "
-                  "crystal cleavage planes")
-        words = ", ".join(colour_words(GEM_SPEC[name]["palette"][1]))
+        subject = "faceted crystal clusters in dark rock"
+        detail = "crystal cleavage planes, mineral speckle"
+        words = colour_words(GEM_SPEC[name]["palette"][1])
     else:
-        words = ", ".join(colour_words(rgbhex))
-    prompt = (f"{subject}, {words} palette, {detail}, {AUG_STYLE}")
+        words = colour_words(rgbhex)
+
+    # Keep the feature near the start of both SDXL text encoders' token window.
+    prompt = f"{detail}, {subject}, {words} palette, {AUG_STYLE}"
     src = (np.clip(alb, 0, 1) * 255).astype(np.uint8)
     best, best_score = None, -np.inf
     for k in range(max(1, int(candidates))):
