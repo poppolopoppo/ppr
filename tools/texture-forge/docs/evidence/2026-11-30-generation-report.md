@@ -10,11 +10,14 @@ the cook record for provenance; they are not the permission.
 ## Result
 
 - Generated, packed and cooked twice; the two runs are byte-identical.
-- QA measured 12 of 12. The binary stencil edge fails `bilinear_edge_p99` and
+- Stencil coverage is restored to the original masks: Frontier backwall 28.44%, formations 47.05%, caverns 70.31%; Hollows backwall 35.19%, formations 44.27%, caverns 63.45%; the three distant layers stay fully opaque.
+- QA measured 12 of 12. The report lists the failing asset/gate rows so the signed disposition is bound to what was measured, not just to the cohort bytes. The binary stencil edge fails `bilinear_edge_p99` and
   `trilinear_edge_p99`; the signed disposition accepts those rows as the
   stencil-edge compression artefact described in the release-r3 exception.
 - `forge publish` installed the 12 DDS; `app.game --validate-worldgen
   --worldgen-profile=frontier` prepared 177 textures with no failure.
+
+The shader now reconstructs one luminance scalar after BC7 decode, so the decoded channels cannot drift apart under neutral light.
 
 ## Scope
 

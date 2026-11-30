@@ -205,7 +205,11 @@ float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample, uint s
             uv, dx / layer.m_repeat_period_m, dy / layer.m_repeat_period_m);
         float4 tint = linearTint(layer.m_color_rgba);
         float alpha = index == 0u ? 1.0 : saturate(texel.a * tint.a);
-        float3 radiance = texel.rgb * tint.rgb;
+        // The backdrop contract is exactly grayscale. BC7 stores RGB channels
+        // independently, so reconstruct one scalar after decode instead of
+        // trusting the three channels to stay equal.
+        float luma = dot(texel.rgb, float3(0.2126, 0.7152, 0.0722));
+        float3 radiance = float3(luma) * tint.rgb;
         radiance *= backgroundFogGain(layer.m_order);
         if (lit) {
             radiance *= incident;

@@ -262,6 +262,31 @@ def verify_generation_report(path: Path, candidate: Publication, result: dict, *
             or not isinstance(generator.get("model_profile"), str)
             or not isinstance(generator.get("recipe_sha256"), str) or not generator["recipe_sha256"]):
         raise ValueError(f"{path}: malformed generator identity")
+    records = [entry["path"] for entry in result.get("input_records", ())
+               if Path(entry["path"]).name == "generation.json"]
+    if not records:
+        raise ValueError(f"{path}: generation report has no generation record to bind")
+    generation = json.loads(Path(records[0]).read_bytes())
+    if (generator["seed"] != generation.get("seed")
+            or generator["recipe_sha256"] != generation.get("recipe_sha256")):
+        raise ValueError(f"{path}: generator identity does not match the generation record")
+
+    failures = report.get("failures")
+    if not isinstance(failures, list):
+        raise ValueError(f"{path}: generation report failures must be a list")
+    declared = set()
+    for row in failures:
+        if (not isinstance(row, dict) or not isinstance(row.get("asset"), str) or not row["asset"]
+                or not isinstance(row.get("gate"), str) or not row["gate"]
+                or not _nonnegative_number(row.get("ratio"))):
+            raise ValueError(f"{path}: malformed generation report failure row")
+        declared.add((row["asset"], row["gate"]))
+    measured = set()
+    for asset, measurement in result.get("assets", {}).items():
+        for gate in gates.check({"assets": {asset: measurement}}, thresholds=gates.THRESHOLDS):
+            measured.add((asset, gate))
+    if declared != measured:
+        raise ValueError(f"{path}: generation report failures do not match the measured QA rows")
 
     inventory = report.get("inventory")
     if (not isinstance(inventory, dict) or type(inventory.get("expected")) is not int

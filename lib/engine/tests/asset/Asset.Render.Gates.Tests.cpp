@@ -3620,9 +3620,13 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                     }
 
                     const auto actual = gateTexel_(pixels, x, y);
+                    // The backdrop contract is grayscale: the shader reconstructs
+                    // one luminance scalar after decode, so compare every channel
+                    // to the luminance of the CR-blended RGB.
+                    const double luma = 0.2126 * expected[0] + 0.7152 * expected[1] + 0.0722 * expected[2];
+                    const int expected_byte = int(std::lround(std::max(0.0, std::min(255.0, luma * kFarthestFogGain))));
+                    PPR_TEST_ASSERT(actual[0] == actual[1] and actual[1] == actual[2]);
                     for (u32 channel = 0u; channel < 3u; ++channel) {
-                        const int expected_byte = int(
-                            std::lround(std::max(0.0, std::min(255.0, expected[channel] * kFarthestFogGain))));
                         PPR_TEST_ASSERT(std::abs(int(actual[channel]) - expected_byte) <= 2);
                     }
                 }

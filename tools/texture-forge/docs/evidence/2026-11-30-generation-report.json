@@ -19,31 +19,123 @@
   "generator": {
     "seed": 11,
     "model_profile": "turbo",
-    "recipe_sha256": "8e5dee5247d9833995393d1b9d34eb3736eb3609ffa90a19239fd6dea5cdddf8"
+    "recipe_sha256": "40b902b1829ca9c45e7704eafa2370d930f47f2bc17c3c20e0c26da2f8bff7a2"
   },
   "inventory": {
     "expected": 12,
     "measured": 12
   },
+  "failures": [
+    {
+      "asset": "texture_color_textures_background_frontier_backwall_png",
+      "gate": "bilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_frontier_backwall_png",
+      "gate": "trilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_frontier_caverns_png",
+      "gate": "bilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_frontier_caverns_png",
+      "gate": "trilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_frontier_formations_png",
+      "gate": "bilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_frontier_formations_png",
+      "gate": "trilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_hollows_backwall_png",
+      "gate": "bilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_hollows_backwall_png",
+      "gate": "trilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_hollows_caverns_png",
+      "gate": "bilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_hollows_caverns_png",
+      "gate": "trilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_hollows_formations_png",
+      "gate": "bilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_hollows_formations_png",
+      "gate": "trilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_lighting_showcase_backwall_png",
+      "gate": "bilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_lighting_showcase_backwall_png",
+      "gate": "trilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_lighting_showcase_caverns_png",
+      "gate": "bilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_lighting_showcase_caverns_png",
+      "gate": "trilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_lighting_showcase_formations_png",
+      "gate": "bilinear_edge_p99",
+      "ratio": 1.0
+    },
+    {
+      "asset": "texture_color_textures_background_lighting_showcase_formations_png",
+      "gate": "trilinear_edge_p99",
+      "ratio": 1.0
+    }
+  ],
   "disposition": {
     "signed": true,
-    "reason": "1024 geological cohort reviewed at the opening camera and play scale; remaining seam and edge failures are the binary stencil edge recorded in the QA report."
+    "reason": "1024 geological cohort reviewed at the opening camera and play scale; binary stencil-edge rows accepted."
   },
   "publication": {
     "pack_id": "ppr_frontier",
     "changes": {
-      "textures/background_frontier_backwall.dds": "d0fc5efed042935c64ca56030c9ca26aa9cf276bab4d31ca9cfe5c270427a3f3",
-      "textures/background_frontier_caverns.dds": "83ad6abd607988f2facf68071a07cc3ba872ca8a2ab86be0f6862c7416d4b77a",
+      "textures/background_frontier_backwall.dds": "f3da29547f462d561767b28f388e6a42ec98dcf9afc539d6ae799c9d6cc3c0cd",
+      "textures/background_frontier_caverns.dds": "b3e395d8e51ea75f011093faf928f5f60732f934d3c550d75408a793d42b613b",
       "textures/background_frontier_distant.dds": "e2306ff3cfee19dd836258451aca43c9f223fb63de8ae77208a438bef6c8abf5",
-      "textures/background_frontier_formations.dds": "e41090e14e154e9615f02b057b4c1cae8eccc2d443c01078f3899ee576f34f57",
-      "textures/background_hollows_backwall.dds": "4dfa244992ff4a2fd5c531ac0e9e79183894562a87a3e4acd0df8a969b03a651",
-      "textures/background_hollows_caverns.dds": "b8f064366006eb2a51375060bc0a24d509451814d28df97e3e1ebc58b88dcd72",
+      "textures/background_frontier_formations.dds": "44b34f663864799580017d1f8d13191a6f20fba62688d15ed899f214cc371b5b",
+      "textures/background_hollows_backwall.dds": "47ead58cf70089aef7dfa7ad834c795827448afa46096a8ab1a176da50b06a35",
+      "textures/background_hollows_caverns.dds": "9bc33b050587ccfc1e675c9e8504dca4588433b6ae289f5b31079827ee34c908",
       "textures/background_hollows_distant.dds": "b0b1981a0c8507cd303a14d5a6bfca819e716987d85749aae7e0ff7703271600",
-      "textures/background_hollows_formations.dds": "59c32a4b00581bb46b3608f0d5a06a226d32665af6b9d5e75a6c783ccf147153",
-      "textures/background_lighting_showcase_backwall.dds": "48f45b8bd6bde038fba48ab840210ea5dd917800b1a146d5b12a0eac21063c29",
-      "textures/background_lighting_showcase_caverns.dds": "445a1641df3d1f46f185e70c0afc6e8bdb257d9a863f27c611c3762391be53dd",
+      "textures/background_hollows_formations.dds": "091d1dd1e9fa814ff111d8bbb891ea5f29ca72e434c89faeb4546bdfde54b8e1",
+      "textures/background_lighting_showcase_backwall.dds": "ec1d59fa4c4871b4ace8408d034ac8582dcf8afc4ab7a398ea1cfb04c05211a6",
+      "textures/background_lighting_showcase_caverns.dds": "f41deda7c5162f672bc58221ec0714801ea71355aa50f77485a522e490acce7f",
       "textures/background_lighting_showcase_distant.dds": "22b038629225935f015a805274b2b106fdee6a63edb853151e542ed0f33bea57",
-      "textures/background_lighting_showcase_formations.dds": "1bac11e496396a4ce570c3f1bcc46bf1a8cc85d8073b2cadb7a0779dfbac175c"
+      "textures/background_lighting_showcase_formations.dds": "feb053b75ce5f744866097e501b9595e97ae2f88c5472bb485407aa9b30c1aa9"
     },
     "files": {
       "pack.toml": "b0e1e14b248b258f1befc2c19e6be09339470f0c073eec3976be3b16ffffcb95",
@@ -666,18 +758,18 @@
       "textures/autunite_normal.dds": "d79986e926917b0d40864b7b3d08e9aed90bbb61f656d95c4576d69e20c44db6",
       "textures/azurite.dds": "1eae391326a71c2db2ecb9390b8efa18017546f81068985590f1d24f594f3381",
       "textures/azurite_normal.dds": "fc1864683ccbd8ac5a31cab8f0500a0999360fe1d6ccba2b61f7100b2ac266d7",
-      "textures/background_frontier_backwall.dds": "d0fc5efed042935c64ca56030c9ca26aa9cf276bab4d31ca9cfe5c270427a3f3",
-      "textures/background_frontier_caverns.dds": "83ad6abd607988f2facf68071a07cc3ba872ca8a2ab86be0f6862c7416d4b77a",
+      "textures/background_frontier_backwall.dds": "f3da29547f462d561767b28f388e6a42ec98dcf9afc539d6ae799c9d6cc3c0cd",
+      "textures/background_frontier_caverns.dds": "b3e395d8e51ea75f011093faf928f5f60732f934d3c550d75408a793d42b613b",
       "textures/background_frontier_distant.dds": "e2306ff3cfee19dd836258451aca43c9f223fb63de8ae77208a438bef6c8abf5",
-      "textures/background_frontier_formations.dds": "e41090e14e154e9615f02b057b4c1cae8eccc2d443c01078f3899ee576f34f57",
-      "textures/background_hollows_backwall.dds": "4dfa244992ff4a2fd5c531ac0e9e79183894562a87a3e4acd0df8a969b03a651",
-      "textures/background_hollows_caverns.dds": "b8f064366006eb2a51375060bc0a24d509451814d28df97e3e1ebc58b88dcd72",
+      "textures/background_frontier_formations.dds": "44b34f663864799580017d1f8d13191a6f20fba62688d15ed899f214cc371b5b",
+      "textures/background_hollows_backwall.dds": "47ead58cf70089aef7dfa7ad834c795827448afa46096a8ab1a176da50b06a35",
+      "textures/background_hollows_caverns.dds": "9bc33b050587ccfc1e675c9e8504dca4588433b6ae289f5b31079827ee34c908",
       "textures/background_hollows_distant.dds": "b0b1981a0c8507cd303a14d5a6bfca819e716987d85749aae7e0ff7703271600",
-      "textures/background_hollows_formations.dds": "59c32a4b00581bb46b3608f0d5a06a226d32665af6b9d5e75a6c783ccf147153",
-      "textures/background_lighting_showcase_backwall.dds": "48f45b8bd6bde038fba48ab840210ea5dd917800b1a146d5b12a0eac21063c29",
-      "textures/background_lighting_showcase_caverns.dds": "445a1641df3d1f46f185e70c0afc6e8bdb257d9a863f27c611c3762391be53dd",
+      "textures/background_hollows_formations.dds": "091d1dd1e9fa814ff111d8bbb891ea5f29ca72e434c89faeb4546bdfde54b8e1",
+      "textures/background_lighting_showcase_backwall.dds": "ec1d59fa4c4871b4ace8408d034ac8582dcf8afc4ab7a398ea1cfb04c05211a6",
+      "textures/background_lighting_showcase_caverns.dds": "f41deda7c5162f672bc58221ec0714801ea71355aa50f77485a522e490acce7f",
       "textures/background_lighting_showcase_distant.dds": "22b038629225935f015a805274b2b106fdee6a63edb853151e542ed0f33bea57",
-      "textures/background_lighting_showcase_formations.dds": "1bac11e496396a4ce570c3f1bcc46bf1a8cc85d8073b2cadb7a0779dfbac175c",
+      "textures/background_lighting_showcase_formations.dds": "feb053b75ce5f744866097e501b9595e97ae2f88c5472bb485407aa9b30c1aa9",
       "textures/basalt.dds": "aed56603cfc6f421bb2bb3f7f15a674f86bdb55c190e6d64d32b8e84cdfc48b0",
       "textures/basalt_normal.dds": "ff148eeb6307f372539e7511703d4c3f57af30b5af903547cb713fcd1b689360",
       "textures/bedrock.dds": "e2724e858897ccd4f8133dfa46482fc2340d68f91d7c0b400ed621b652aed1dc",

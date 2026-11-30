@@ -361,6 +361,8 @@ def _publish(args: argparse.Namespace) -> None:
     require_no_pending(paths.pack_root)
     exception = _exception_path(paths.repo_root, args)
     generation_report = _generation_report_path(paths.repo_root, args)
+    if exception is not None and generation_report is not None:
+        raise ValueError("--exception and --generation-report are mutually exclusive")
     install_candidate(paths.pack_root, _candidate_changes(paths, args),
                       _absolute(paths.repo_root, args.qa_report), exception=exception,
                       generation_report=generation_report)
@@ -403,8 +405,8 @@ def _validation(args: argparse.Namespace) -> dict:
                 or approval == forge.output_root / "cook.json"
                 or (args.candidate_dir is not None and approval.is_relative_to(_absolute(root, args.candidate_dir)))):
             raise ValueError("--qa-report must be a separate scratch JSON file inside repo_root")
-        if exception == approval:
-            raise ValueError("--exception must be separate from --qa-report")
+        if exception == approval or generation_report == approval:
+            raise ValueError("--exception and --generation-report must be separate from --qa-report")
     elif exception is not None or generation_report is not None:
         raise ValueError("--exception and --generation-report require a publication candidate")
 
