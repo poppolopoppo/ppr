@@ -94,10 +94,9 @@ def _augment_post(out: np.ndarray, alb: np.ndarray) -> np.ndarray:
        small amount of diffusion colour drift — this is what stops the
        purple/green cross-talk between neighbouring material families;
     3. detail preservation (half the authored mid/high-frequency band) so
-       the diffusion pass naturalizes the grain without flattening it;
-    4. seam blend.
+       the diffusion pass naturalizes the grain without flattening it.
     """
-    from forge.diffusion.channels import _lum, _seam_blend
+    from forge.diffusion.channels import _lum
     out = np.clip(out, 0, 1).astype(np.float32)
     pcta = np.array([5, 10, 25, 50, 75, 90, 95], np.float32)
     cur, ref = _lum(out), _lum(alb)
@@ -121,7 +120,7 @@ def _augment_post(out: np.ndarray, alb: np.ndarray) -> np.ndarray:
     fine = _lum(alb) - _wrap_gauss_np(_lum(alb), 4.0)
     l_new = np.clip(l_out + 0.5 * fine, 1e-3, 1.0)
     out = np.clip(out * (l_new / np.maximum(l_out, 1e-3))[..., None], 0, 1)
-    return _seam_blend(out, band=10).astype(np.float32)
+    return out.astype(np.float32)
 
 
 def augmentation_cache_path(root: Path, name: str, rgbhex: str, candidates: int = 2) -> Path:

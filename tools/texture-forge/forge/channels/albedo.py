@@ -65,20 +65,15 @@ def flatten_albedo(img: np.ndarray, strength: float = 0.40,
 
 
 def scalar_u8(g: np.ndarray, size: int) -> np.ndarray:
-    from forge.diffusion.channels import _seam_blend
-
     g3 = np.clip(g, 0, 1).astype(np.float32)[..., None]
-    rr = (_seam_blend(g3, band=6)[..., 0] * 255).astype(np.uint8)
+    rr = (g3[..., 0] * 255).astype(np.uint8)
     return wrap_shrink(rr, size)
 
 
 def flatten_tile(albedo: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
-    from forge.diffusion.channels import _seam_blend
-
     detail = _wrap_resize(
         (np.clip(albedo, 0, 1) * 255).astype(np.uint8), size
     ).astype(np.float32) / 255
-    detail = _seam_blend(detail, band=3)
     return detail, flatten_albedo(detail)
 
 
