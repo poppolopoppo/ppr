@@ -14,19 +14,23 @@ if TYPE_CHECKING:
     from . import PlaneContext
 
 
-def _wrap_resize(img_u8: np.ndarray, size: int) -> np.ndarray:
-    """Lanczos resample whose kernel sees the pixels across the wrap cut.
+def _wrap_resize(img_u8: np.ndarray, size: int,
+                 resample: Image.Resampling = Image.Resampling.LANCZOS
+                 ) -> np.ndarray:
+    """Resample whose kernel sees the pixels across the wrap cut.
 
     Tiling the source 3×3 and cropping the centre tile gives the kernel the
     wrapped neighbours it would sample at the border of one tile; resizing a
     single tile instead clamps the kernel and leaves an edge join behind.
+    `resample` selects the kernel: Lanczos for the downscales, bicubic for the
+    authored-base enlargement.
     """
     if img_u8.shape[0] == size and img_u8.shape[1] == size:
         return img_u8
 
     tiled = np.tile(img_u8, (3, 3, *([1] * (img_u8.ndim - 2))))
     resized = Image.fromarray(tiled).resize(
-        (3 * size, 3 * size), Image.Resampling.LANCZOS)
+        (3 * size, 3 * size), resample)
     return np.asarray(resized)[size:2 * size, size:2 * size].copy()
 
 

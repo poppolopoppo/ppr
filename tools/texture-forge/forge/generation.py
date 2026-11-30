@@ -9,7 +9,7 @@ from PIL import Image
 
 from .anchors import load_rgb
 from .channels import PlaneContext
-from .channels.albedo import flatten_tile
+from .channels.albedo import _wrap_resize, flatten_tile
 from .channels.height import ADOPTED_V10, adopt_height
 from .color import _chip_scale, gray, hex_mean, retint
 from .diffusion import CacheColdError, GenerationContext, GenerationMode, generate
@@ -27,7 +27,13 @@ TEX_SIZE = 256
 
 
 def authored_surface_base(repo_root: Path, scratch: Path, name: str, size: int) -> np.ndarray:
-    """Run the existing procedural writer with a private root for its outputs."""
+    """Run the existing procedural writer with a private root for its outputs.
+
+    The writer emits a 128² tile; enlarging it here is the only resample in the
+    authored path, so it must read the pixels across the wrap cut. A clamped
+    bicubic leaves the edge row frozen while its neighbour blends, which turns
+    the masonry drawing's correct mortar joint at the wrap into a step.
+    """
     recipes = run_path(str(repo_root / "scripts/Generate-WorldgenAssets.py"))
     texture = recipes["texture"]
     dest = scratch / "textures"
@@ -35,8 +41,9 @@ def authored_surface_base(repo_root: Path, scratch: Path, name: str, size: int) 
     texture(name, recipes["MATERIAL_FAMILIES"][name], output_dir=scratch, overwrite=True)
 
     with Image.open(dest / f"{name}.png") as image:
-        rgb = image.convert("RGB").resize((size, size), Image.Resampling.BICUBIC)
-        return np.asarray(rgb, dtype=np.float32) / 255
+        rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    base = _wrap_resize(rgb, size, Image.Resampling.BICUBIC)
+    return base.astype(np.float32) / 255
 
 
 def _augment(ctx: GenerationContext, mode: GenerationMode, albedo: np.ndarray, tint: str) -> np.ndarray:

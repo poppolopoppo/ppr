@@ -16,6 +16,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from forge.channels.albedo import _wrap_resize
 from forge.structure import (
@@ -424,6 +425,51 @@ def test_wrap_resize_is_translation_equivariant():
                           np.roll(resized, 1, axis=0))
     assert resized.shape == (32, 32)
     assert np.array_equal(_wrap_resize(resized, 32), resized)
+
+
+# ------------------------------------------------------------------
+# authored-base enlargement
+# ------------------------------------------------------------------
+def test_authored_base_enlargement_is_wrap_extensive():
+    """The 128->512 authored-base resize must not clamp at the wrap cut.
+
+    The masonry drawing puts one mortar course on the wrap (native rows 127,
+    0 and 1), which is periodic. A clamped bicubic freezes the edge row while
+    its neighbour blends, so the first and last output rows differ; the
+    wrapped resize continues the drawing across the cut. The interior mortar
+    courses are the periodic analogues of the wrap cut, so the enlarged wrap
+    must land inside their range.
+    """
+    size = 128
+    u = np.arange(size, dtype=np.float64)[None, :] / size
+    v = np.arange(size, dtype=np.float64)[:, None] / size
+    course = (v * 4).astype(int)
+    x = (u * 4 + (course % 2) * 0.5) % 1
+    y = (v * 4) % 1
+    mortar = np.minimum(np.minimum(x, 1 - x), np.minimum(y, 1 - y)) < 0.045
+    shade = np.where(mortar, 0.20, 0.68)
+    source = np.repeat((np.clip(0.55 + 0.50 * shade, 0, 1) * 255
+                        ).round().astype(np.uint8)[..., None], 3, -1)
+
+    def y_cut(image):
+        lum = (image.astype(np.float32) / 255.0) @ np.array(
+            [0.2126, 0.7152, 0.0722])
+        cuts = np.abs(np.diff(lum, axis=0)).mean(axis=1)
+        wrap = float(np.abs(lum[0] - lum[-1]).mean())
+        return wrap, cuts
+
+    wrapped = _wrap_resize(source, 512, Image.Resampling.BICUBIC)
+    clamped = np.asarray(Image.fromarray(source).resize(
+        (512, 512), Image.Resampling.BICUBIC))
+
+    wrapped_wrap, wrapped_cuts = y_cut(wrapped)
+    clamped_wrap, _ = y_cut(clamped)
+    seams = np.concatenate([wrapped_cuts[b - 1:b + 2] for b in (128, 256, 384)])
+
+    assert wrapped.shape == clamped.shape == (512, 512, 3)
+    assert wrapped_wrap <= seams.max(), (wrapped_wrap, seams.max())
+    assert wrapped_wrap < 0.5 * clamped_wrap, (wrapped_wrap, clamped_wrap)
+    assert clamped_wrap > seams.max(), (clamped_wrap, seams.max())
 
 
 # ------------------------------------------------------------------
