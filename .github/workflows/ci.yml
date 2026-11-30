@@ -70,7 +70,9 @@ jobs:
       - name: Clone vcpkg
         shell: bash
         run: |
-          git clone --depth 1 https://github.com/microsoft/vcpkg.git "$PPR_VCPKG_ROOT"
+          # vcpkg checks out the manifest's builtin-baseline by commit id, so a
+          # shallow clone cannot satisfy vcpkg.json's baseline.
+          git clone https://github.com/microsoft/vcpkg.git "$PPR_VCPKG_ROOT"
           echo "VCPKG_ROOT=$PPR_VCPKG_ROOT" >> "$GITHUB_ENV"
 
       - name: Cache vcpkg artifacts
