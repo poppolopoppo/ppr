@@ -19,7 +19,7 @@ from .gems import (
     GEM_CLUSTER_PER, GEM_COVERAGE_MAX, GEM_COVERAGE_TARGET, GEM_SIZE_CLASSES, GEM_SPEC,
     gem_crystals, gem_embed_apron, gem_paint, gem_relief,
 )
-from .structure import AUTHORED_SURFACES, GASES, h32, vary_structure
+from .structure import AUTHORED_SURFACES, GASES, PIGMENT_VALUE_FLOORS, h32, material_pigment, vary_structure
 from .veins import ORE_VEIN, ore_veins
 from .wear import wear_layers
 
@@ -71,6 +71,7 @@ def prepare_terrain(
     tint = vein["stain"] if vein else gem["host"] if gem else target_hex
     crystals = None
     mineral = None
+    pigment = None
 
     if name in AUTHORED_SURFACES:
         if authored_base is None:
@@ -83,7 +84,8 @@ def prepare_terrain(
         anchor = generate(ctx, mode)
         if raw_sink is not None:
             raw_sink(name, anchor)
-        base = vary_structure(anchor, name)
+        pigment = material_pigment(name, anchor.shape[0])
+        base = vary_structure(anchor, name, pigment=pigment)
         chips = [tint, *(_chip_scale(tint, factor) for factor in (0.62, 1.30, 0.42))]
         albedo = wear_layers(retint(base, tint, chips, lum_abs=name in GASES, seed_key=name), name)
         if gem:
@@ -100,6 +102,13 @@ def prepare_terrain(
             albedo, mineral = ore_veins(albedo, name, vein, return_mask=True)
 
     detail, flat = flatten_tile(albedo, size)
+    if pigment is not None:
+        # The homomorphic flatten removes baked illumination; put back only
+        # the authored body pigment, using the same field as the relief input.
+        body = cv2.resize(pigment, (size, size), interpolation=cv2.INTER_AREA)
+        value = max(float(np.median(gray(flat))), 1e-3)
+        gain = max(1.0, PIGMENT_VALUE_FLOORS.get(name, 0.0) / value)
+        flat = np.clip(flat * (body * gain)[..., None], 0, 1)
     analytic = cv2.resize(height_from_albedo(albedo), (size, size), interpolation=cv2.INTER_AREA)
     relief, gate = adopt_height(
         name, detail, flat, analytic, normal_depth, pinned=name in ADOPTED_V10, restore_lowmid=True,
@@ -110,6 +119,10 @@ def prepare_terrain(
         relief, _ = gem_relief(crystals, relief)
     if mineral is not None:
         mineral = cv2.resize(mineral, (size, size), interpolation=cv2.INTER_AREA)
+        if gem and "habit" in gem:
+            # Make the quartz/diamond footprint a compositional pigment change
+            # so its habit persists after albedo flattening and mip filtering.
+            flat = np.clip(flat * (1.0 + 0.65 * (mineral - mineral.mean()))[..., None], 0, 1)
 
     depth = None if gate["adopted"] else normal_depth
     return PlaneContext(albedo, relief, name, tint, size, roughness, depth, mineral, flat)

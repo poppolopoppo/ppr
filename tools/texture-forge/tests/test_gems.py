@@ -240,6 +240,36 @@ def test_gem_coverage_is_bounded():
         assert COVERAGE_LO <= cov <= COVERAGE_HI, (name, cov)
 
 
+def test_quartz_prisms_are_longer_than_compact_diamond_crystals():
+    def aspect(crystal):
+        angle = crystal["angs"]
+        vertices = crystal["radii"] * np.array([np.cos(angle), np.sin(angle)])
+        axes = np.linalg.svd(vertices, compute_uv=False)
+        return axes[0] / axes[1]
+
+    quartz = [aspect(c) for c in _build_gem("clear_quartz")["crystals"]]
+    diamond = [aspect(c) for c in _build_gem("diamond")["crystals"]]
+    assert np.median(quartz) > 2.0
+    assert np.median(diamond) < 1.25
+
+
+def test_host_remains_matte_after_authored_roughness_normalization():
+    import tomllib
+    from pathlib import Path
+
+    material_dir = Path(__file__).resolve().parents[3] / "assets/worldgen/default/materials"
+    footprint = np.zeros((8, 8), np.float32)
+    footprint[:, :2] = 1.0
+    albedo = np.full((8, 8, 3), 0.5, np.float32)
+    for stem in ("diamond", "crystal", "clear_quartz"):
+        descriptor = material_dir / f"asset-material_{stem}.toml"
+        scalar = tomllib.loads(descriptor.read_text())["appearance"]["roughness"]
+        green = roughness_data(albedo, scalar, name=stem, mineral_mask=footprint)
+        effective = np.clip(scalar * green / green.mean(), 0, 1)
+        assert np.median(effective[footprint == 0]) >= 0.70, stem
+        assert np.median(effective[footprint == 1]) <= 0.25, stem
+
+
 def test_crystal_size_classes_resolve():
     """All three size classes are present and the hero class resolves.
 

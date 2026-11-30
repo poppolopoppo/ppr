@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
-from ..gems import GEM_SET
+from ..gems import GEM_SPEC
 from ..veins import GLOW_METALS, ORE_VEIN
 from .albedo import scalar_u8, wrap_shrink
 from .height import _mineral_footprint
@@ -29,11 +29,10 @@ def roughness_data(alb: np.ndarray, base: float,
         gloss = ORE_VEIN.get(name, {}).get("gloss", 0.22)
         return (0.95 * (1.0 - mineral_mask)
                 + gloss * mineral_mask).astype(np.float32)
-    if name in GEM_SET and mineral_mask is not None:
-        # the crystal facets take the game's own declared roughness for the
-        # material, clamped so even the dullest gem still reads as polished
-        # against the matte rock; the rock around them stays matte
-        gloss = float(np.clip(base, 0.02, 0.55))
+    if name in GEM_SPEC and mineral_mask is not None:
+        # The material scalar controls the tail-normalized host; the mineral
+        # recipe controls the inset facets separately within that same ratio.
+        gloss = GEM_SPEC[name]["gloss"]
         return (0.95 * (1.0 - mineral_mask)
                 + gloss * mineral_mask).astype(np.float32)
     return roughness_from_albedo(alb, float(np.clip(base, 0.02, 1.0)),

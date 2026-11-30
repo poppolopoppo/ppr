@@ -1,0 +1,156 @@
+{
+  "period_pixels": [
+    18,
+    37
+  ],
+  "lights": [
+    "neutral",
+    "raking"
+  ],
+  "blind": true,
+  "materials": {
+    "material_diamond": {
+      "descriptor_sha256": "3edaf15e278d1558c978d179133a5d3ffdca03cda70dae033b1dedbc793d8dcc",
+      "dds_sha256": {
+        "colour": "a51e8bc7679b3d5a93cdbedbd92717e690f8b30b1af7129366863696dac80214",
+        "normal": "e71f9cda7c48e5dbba21bd21a655580df448e6217ef0d1ef78d7d0feb6bf8cf6",
+        "surface": "d9a795ca69d497efc800222031c1c90600cea7824d165a04a57d270b0058db3a"
+      },
+      "roughness_p50": {
+        "18": 0.794749,
+        "37": 0.841455
+      }
+    },
+    "material_bedrock": {
+      "descriptor_sha256": "2bcc95ecb6521284246aa61c2d9a51e2b3513bd00914dfe29401e172367b8895",
+      "dds_sha256": {
+        "colour": "4432518153eeaf96c4126ca31ed573d6054f24152eb424e23a96ed7fa9b07b16",
+        "normal": "4e33b75bdd26fe6d7815198387d1adc3fc573e401535f3abc2c3b07fdd2db1b9",
+        "surface": "e0355480c79b85c874eb0f4bef2f77e525096bdbfe32911acfcbcd7ebd0aa409"
+      },
+      "roughness_p50": {
+        "18": 0.881002,
+        "37": 0.880792
+      }
+    },
+    "material_pumice": {
+      "descriptor_sha256": "1ed623f7965fc86c928328574cde8a842443087a4ffd6ec149da20266e9e2130",
+      "dds_sha256": {
+        "colour": "247ee3a7ef83b89f754f7c64b240dcdb884c4007519b9f3c305cf206834d65bb",
+        "normal": "50cf8311f5759ebee7612b9d4e41393d805e46b66ae87dc7b005323d87df4307",
+        "surface": "7ebcfc794e0d99e81cc677d49cc6aaac272bda773af05e94c5eff6e8aa468191"
+      },
+      "roughness_p50": {
+        "18": 0.982668,
+        "37": 0.982441
+      }
+    },
+    "material_snow": {
+      "descriptor_sha256": "c6ae8181511c0858263ddcd1f14a80ccefcf784615072eea7e3e0ee634b49cb0",
+      "dds_sha256": {
+        "colour": "9efc82fb1ce0deee5c1db5ee9039ae3f7b23f6428232146892020b36e4781b75",
+        "normal": "ce6dbaf8422a38d96cf6d0fb23d4bd348e0fe0251da853086051bcd83b1df3ba"
+      },
+      "roughness_p50": {
+        "18": 0.97,
+        "37": 0.97
+      }
+    },
+    "material_dolomite": {
+      "descriptor_sha256": "6b254153a8d3b594dafc8a4c903affc70f586389e8ad9268f6750e0227a6a694",
+      "dds_sha256": {
+        "colour": "2902f7b258e9c0cce3590cd9ba42aa7fdd7332bc99b0a1853f8c64878713aeb5",
+        "normal": "d1e78423b6b183cd83ecfcba7adf3d7d8a455663d1ed7e40d733b243b50edf9d",
+        "surface": "9f04597601acaee29586d6fa3a390069ba7726723c34a17b7e97e2ecf818dfe5"
+      },
+      "roughness_p50": {
+        "18": 0.629794,
+        "37": 0.630124
+      }
+    },
+    "material_clear_quartz": {
+      "descriptor_sha256": "e9cd871a4a03db8d55db904e231de6e2a073027dbdb22a226a0141edb0de3b90",
+      "dds_sha256": {
+        "colour": "343eda5b1407b4f9b07a3903df1e55633c03971e5158a0009dbd027ccec2a910",
+        "normal": "01f63977a8355e4d1ac96528db915bcd2b4a02784d3a4792b0ea4f91f886a033",
+        "surface": "54fa31d80bf4aa4ade3f3629fcb8d93d308988517079c44605bdc9648c644214"
+      },
+      "roughness_p50": {
+        "18": 0.788198,
+        "37": 0.831255
+      }
+    },
+    "material_crystal": {
+      "descriptor_sha256": "14a8eab8c905136b173560685bfc9168a1e9f7117ea485dadcbfda61f5811e55",
+      "dds_sha256": {
+        "colour": "1c5692621a4147c7f79e3e5aec01c7970e7adbf48b10e2103c5bae1a49915294",
+        "normal": "2cc6823db4d9fe0109e7f0aac9d1a49b56a576902012b9697eed428825573953",
+        "surface": "0f9501dd4a23a05938c6b9f105de74429e9fffaac46d32de7c9afbee63862dd0"
+      },
+      "roughness_p50": {
+        "18": 0.779927,
+        "37": 0.819672
+      }
+    },
+    "material_salt": {
+      "descriptor_sha256": "0275a868045ea2724e1f49498ff3cbee81cb93c013bba77e9e90cd34204df37e",
+      "dds_sha256": {
+        "colour": "56bf12165ef8c90b9791f209d8d189516cee50e448b67223c6e0ced276d910b3",
+        "normal": "081f3bf0abb4daf643dad8b03dcda0d3f182fc77a8eeaf244b551e993f477ce9",
+        "surface": "8eca747126bfb6f622dd6eba319ebdcc77fa45f1eb23b3f43d3a20feca21f900"
+      },
+      "roughness_p50": {
+        "18": 0.364664,
+        "37": 0.365987
+      }
+    },
+    "material_ice": {
+      "descriptor_sha256": "42cb0148792f2c444f8f84f41bbf109fb5d7447226e9789d7cdf404fc95cc580",
+      "dds_sha256": {
+        "colour": "5b9bf5072a4bf55b7fd723646e55e4c34374fcea3139b4fcfe4cf27f8a691e6a",
+        "normal": "cb91a4d8085dac3c1f2920d9b36ebc3ae10a775ff9ad5325432f223fc5ea473a",
+        "surface": "d1a1880ddd5faf35ee426a1d32d6dc0b53db6b0b586a1f54d07cbc627b64d43c"
+      },
+      "roughness_p50": {
+        "18": 0.17776,
+        "37": 0.177732
+      }
+    },
+    "material_gneiss": {
+      "descriptor_sha256": "5b8cb51862fbc938b0754c98a1b8cb8e1f78c996f1972a37f17f17e38a7d4bdc",
+      "dds_sha256": {
+        "colour": "9cd68575f5d6c14129081142ea4076cf92a6fdf0af74e67d91ce085c62f0cb77",
+        "normal": "e1b6a269887a207c6b5b0e653ba5f75a01d506ac9f9b8789a0ac834358d1ac8f",
+        "surface": "725344e4cb9e8ef403268435496a02399dad10f1ad3483b1cf90fc135f775841"
+      },
+      "roughness_p50": {
+        "18": 0.807466,
+        "37": 0.807452
+      }
+    },
+    "material_coal": {
+      "descriptor_sha256": "9386817ed8c0f45f43b38176206381b2d9a8ef7aa5bcb647259d7d77dc1c8fc9",
+      "dds_sha256": {
+        "colour": "338a522a6dd1f8c161d2bd8fe7b186a04645ed5140581f6aa50e752c2592e1e7",
+        "normal": "6eb3698587543deb203bb4c0da2509fb7393fe701abe42268ed43168ff5c85a5",
+        "surface": "589f7fb50c5f4e2362418ba4e7be439860e72a9f072aa29fd68781cdc0d430aa"
+      },
+      "roughness_p50": {
+        "18": 0.910196,
+        "37": 0.910406
+      }
+    },
+    "material_granite": {
+      "descriptor_sha256": "804ca2eb4346d0dd9172b618632d46c94551a403afceda6e20a87655356aacf8",
+      "dds_sha256": {
+        "colour": "2958d0104dd0c54cc2d724e9cce8a7d7a0e0782f439a7ebb376aca81e3ac05aa",
+        "normal": "43423d3f4a3354c50443a3ef8c58bf6a9d143c6f0e7aa2245b07044d058f08bc",
+        "surface": "79962fb2edaca8e683f6ad09ca25a5d6fc8ee6ddba87b67e7c5dfbd802e38bfd"
+      },
+      "roughness_p50": {
+        "18": 0.830849,
+        "37": 0.830813
+      }
+    }
+  }
+}

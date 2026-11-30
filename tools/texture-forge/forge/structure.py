@@ -126,7 +126,7 @@ def _striation(xx: np.ndarray, yy: np.ndarray, size: int,
 
 
 def _toroidal_site_distance(p: np.ndarray, sites: np.ndarray,
-                            size: int, stretch: float = 1.0) -> np.ndarray:
+                            size: int, stretch: float = 1.0, *, square: bool = False) -> np.ndarray:
     """Distance from grid points p (HxWxy float) to sites (HxWx2), wrap-aware.
 
     The shortest toroidal displacement is taken first and the anisotropic
@@ -138,6 +138,8 @@ def _toroidal_site_distance(p: np.ndarray, sites: np.ndarray,
     d = d - size * np.round(d / size)
     scaled = d.copy()
     scaled[..., 1] *= stretch
+    if square:
+        return np.max(np.abs(scaled), axis=-1)
     return np.sqrt(scaled[..., 0] ** 2 + scaled[..., 1] ** 2)
 
 
@@ -170,7 +172,8 @@ def _candidate_radius(stretch: float) -> int:
 
 
 def _voronoi_fields(size: int, rng: np.random.Generator, cells: int,
-                    stretch: float = 1.0) -> Tuple[np.ndarray, np.ndarray]:
+                    stretch: float = 1.0, *, distance: bool = False,
+                    square: bool = False) -> Tuple[np.ndarray, np.ndarray]:
     """Periodic jittered-grid Voronoi: (d2-d1) crack band + per-cell value."""
     coords = np.stack(np.meshgrid(np.arange(size), np.arange(size),
                                   indexing="ij"), -1).astype(np.float32)
@@ -188,15 +191,71 @@ def _voronoi_fields(size: int, rng: np.random.Generator, cells: int,
     for k, (di, dj) in enumerate(offsets):
         sn = site_of_cell[(ci + di) % cells, (cj + dj) % cells]
         vn = cell_val[(ci + di) % cells, (cj + dj) % cells]
-        d_all[..., k] = _toroidal_site_distance(coords, sn, size, stretch)
+        d_all[..., k] = _toroidal_site_distance(coords, sn, size, stretch, square=square)
         val_all[..., k] = vn
     two = np.partition(d_all, 1, axis=-1)[..., :2]
     nearest = np.argmin(d_all, axis=-1)[..., None]
     v1 = np.take_along_axis(val_all, nearest, -1)[..., 0]
-    return two[..., 1] - two[..., 0], v1
+    field = two[..., 0] if distance else two[..., 1] - two[..., 0]
+    return field, v1
 
 
-def vary_structure(src: np.ndarray, name: str) -> np.ndarray:
+_PIGMENT_STRENGTH = {
+    "coal": 0.72, "gneiss": 0.72, "pumice": 1.02, "dolomite": 0.65,
+    "salt": 0.82, "snow": 0.32, "ice": 0.28,
+}
+PIGMENT_VALUE_FLOORS = {"coal": 0.41, "salt": 0.70, "snow": 0.85, "ice": 0.66}
+
+
+def material_pigment(name: str, size: int) -> np.ndarray | None:
+    """Broad mineral structure that is pigment rather than baked illumination."""
+    if name not in _PIGMENT_STRENGTH:
+        return None
+
+    from pprlib.core import fbm, smoothstep
+
+    rng = np.random.default_rng(h32("pigment-" + name))
+    y, x = np.mgrid[:size, :size].astype(np.float32) / size
+    phase = 2 * np.pi * float(rng.random())
+    fold = np.sin(2 * np.pi * x + phase)
+
+    if name == "gneiss":
+        irregular = fbm(size, rng, 3, 2) - 0.5
+        rock = 4 * (y + 0.10 * fold + 0.055 * irregular) + 0.17 * np.sin(4 * np.pi * x + phase / 2)
+        broad = 0.5 + 0.5 * np.cos(2 * np.pi * rock)
+        laminae = 0.5 + 0.5 * np.cos(4 * np.pi * rock + 0.8)
+        value = 0.80 * broad + 0.16 * laminae + 0.10 * irregular
+    elif name == "coal":
+        # Two uneven sets of dull cleat faces catch a little neutral light.
+        cleats = np.sin(2 * np.pi * (3 * y + x + 0.075 * fold))
+        value = 0.55 * smoothstep(-0.55, 0.65, cleats) + 0.45 * fbm(size, rng, 6, 2)
+    elif name == "ice":
+        # Long continuous sheets rather than grains or closed cells.
+        sheet = np.sin(2 * np.pi * (x + 0.14 * np.sin(2 * np.pi * y + phase)))
+        value = 0.6 + 0.24 * sheet - 0.20 * np.exp(-np.square((sheet + 0.15) / 0.17))
+    else:
+        cells = {"pumice": 6, "dolomite": 4, "salt": 4, "snow": 4}[name]
+        distance, tone = _voronoi_fields(size, rng, cells, distance=True, square=name == "salt")
+        distance *= cells / size
+        if name == "pumice":
+            radius = 0.16 + 0.27 * tone
+            value = smoothstep(0.70, 1.18, distance / radius)
+        elif name == "salt":
+            outer = 0.30 + 0.16 * tone
+            face = 1.0 - smoothstep(0.78, 1.0, distance / outer)
+            value = 0.20 + (0.50 + 0.30 * tone) * face
+        elif name == "snow":
+            # Broad soft aggregates. Avoid high-frequency crystal glint.
+            dome = np.exp(-np.square(distance / 0.42))
+            value = 0.68 * dome + 0.32 * fbm(size, rng, 3, 2)
+        else:
+            rounded = np.exp(-np.square(distance / 0.48))
+            value = 0.25 + (0.44 + 0.24 * tone) * rounded
+
+    return (1.0 + _PIGMENT_STRENGTH[name] * (value - value.mean())).astype(np.float32)
+
+
+def vary_structure(src: np.ndarray, name: str, *, pigment: np.ndarray | None = None) -> np.ndarray:
     """Structural relief variety per technique, wrap-safe, pre-retint.
 
     Operates on luminance (chroma preserved), so the style-preserving
@@ -224,6 +283,10 @@ def vary_structure(src: np.ndarray, name: str) -> np.ndarray:
     src = _cv.remap((np.clip(src, 0, 1) * 255).astype(np.uint8), mx, my,
                     _cv.INTER_LINEAR, borderMode=_cv.BORDER_WRAP
                     ).astype(np.float32) / 255.0
+    if pigment is not None:
+        sigma = {"ice": 11.0, "snow": 8.0, "salt": 5.0}.get(name, 2.2)
+        softened = 0.85 * _wrap_gauss_np(src, sigma) + 0.15 * src
+        return np.clip(softened * pigment[..., None], 0, 1)
     if tech == "pebble":
         return src
     size = src.shape[0]

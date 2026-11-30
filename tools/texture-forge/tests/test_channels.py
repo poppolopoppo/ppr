@@ -230,6 +230,13 @@ def test_matte_terrain():
     assert gem.mean() < 0.15 and metal.mean() < 0.4
 
 
+def test_gas_does_not_receive_rock_wear():
+    from forge.wear import wear_layers
+
+    gas = np.random.default_rng(11).random((32, 32, 3), dtype=np.float32)
+    np.testing.assert_array_equal(wear_layers(gas, "chlorine"), gas)
+
+
 def test_ore_regions():
     a = np.full((64, 64, 3), 0.35, np.float32)
     a[16:48, 20:44] = [0.1, 0.5, 0.12]

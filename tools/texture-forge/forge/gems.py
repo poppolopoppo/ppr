@@ -30,22 +30,22 @@ from .veins import cavity_field
 #          coloured.
 # alt    : the second mineral phase, applied to ~20% of the crystals.
 GEM_SPEC: Dict[str, dict] = {
-    "crystal": dict(host="#554766",
+    "crystal": dict(host="#554766", gloss=0.12,
                     palette=("#5B2E9E", "#8F4FE8", "#B583FF"), alt="#B48CFF"),
-    "diamond": dict(host="#475866",
+    "diamond": dict(host="#475866", gloss=0.04, habit="octahedral",
                     palette=("#5E7E92", "#9CC4DC", "#C4E2F2"), alt="#C8E4F4"),
-    "emerald": dict(host="#476659",
+    "emerald": dict(host="#476659", gloss=0.11,
                     palette=("#155F3B", "#25C86A", "#4BFF96"), alt="#4FE0A6"),
-    "ruby": dict(host="#66474E",
+    "ruby": dict(host="#66474E", gloss=0.08,
                  palette=("#8E0E28", "#E82048", "#FF4A70"), alt="#E85070"),
-    "azurite": dict(host="#475466",
+    "azurite": dict(host="#475466", gloss=0.43,
                     palette=("#17408C", "#3070DC", "#5C9CFF"), alt="#5C93E8"),
-    "fluorite": dict(host="#4E4766",
+    "fluorite": dict(host="#4E4766", gloss=0.18,
                      palette=("#5B3A9E", "#8F5FE0", "#B58AFF"), alt="#B48CFF"),
-    "clear_quartz": dict(host="#474E66",
+    "clear_quartz": dict(host="#474E66", gloss=0.10, habit="prismatic",
                          palette=("#6B7488", "#A0AEC4", "#CBD5E4"),
                          alt="#C9D2E2"),
-    "sulfur": dict(host="#666047",
+    "sulfur": dict(host="#666047", gloss=0.55,
                    palette=("#8A6A12", "#E0C03C", "#F7DC6A"), alt="#F0D060"),
 }
 
@@ -279,6 +279,30 @@ def _gem_add_cover(cover, cry, size):
 # --------------------------------------------------------------------------
 # placement
 # --------------------------------------------------------------------------
+
+def _gem_outline(rng, radius, habit):
+    if habit is None:
+        sides = int(rng.integers(4, 9))
+        angles = np.sort(rng.uniform(0, 2 * np.pi, sides))
+        return angles, radius * rng.uniform(0.80, 1.20, sides)
+
+    if habit == "prismatic":
+        # Long faces with pointed terminations at either end.
+        x = np.array([1.65, 0.95, -0.95, -1.65, -0.95, 0.95])
+        y = np.array([0.0, 0.60, 0.60, 0.0, -0.60, -0.60])
+        angle = np.arctan2(y, x)
+        radial = np.hypot(x, y)
+    else:
+        # Four compact triangular roof faces on an equant octahedral habit.
+        angle = np.arange(4) * np.pi / 2
+        radial = np.ones(4)
+
+    angle = (angle + rng.uniform(0, 2 * np.pi)) % (2 * np.pi)
+    radial *= radius * rng.uniform(0.94, 1.06, len(angle))
+    order = angle.argsort()
+    return angle[order], radial[order]
+
+
 def gem_crystals(alb, name, spec, size_classes, coverage_target,
                  coverage_max, cluster_per, seed="gem"):
     """The seeded list of crystal solids for one gem.
@@ -326,11 +350,8 @@ def gem_crystals(alb, name, spec, size_classes, coverage_target,
             jx = cx + rng.uniform(-spread, spread)
             jy = cy + rng.uniform(-spread, spread)
             r = float(rng.uniform(r_lo, r_hi))
-            sides = int(rng.integers(4, 9))
-            angs = np.sort(rng.uniform(0, 2 * np.pi, sides))
-            # a notched silhouette: the radii vary a lot, so the outline is
-            # chipped rather than a clean polygon
-            radii = r * rng.uniform(0.80, 1.20, sides)
+            angs, radii = _gem_outline(rng, r, spec.get("habit"))
+            sides = len(angs)
             tw = float(tonef[int(jy) % S, int(jx) % S])
             ti = int(np.searchsorted(np.cumsum((0.30, 0.50, 0.20)), tw))
             ti = min(ti, 2)

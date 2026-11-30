@@ -6,7 +6,7 @@ from typing import Dict
 
 import numpy as np
 
-from .structure import FAMILY_OF, h32
+from .structure import FAMILY_OF, GASES, h32
 
 
 # wear intensity per family: stones weather hard, crystal/gas/liquid lean
@@ -81,6 +81,9 @@ def wear_layers(alb: np.ndarray, name: str) -> np.ndarray:
     drawn from a synthetic per-material plate (all wrap-safe). These
     procedural layers run BEFORE the GPU augmentation stage, whose job is
     to naturalize their synthetic look with real detail."""
+    if name in GASES or name in ("snow", "ice"):
+        return alb
+
     from forge.diffusion.channels import _wrap_gauss_np
     fam = FAMILY_OF.get(name, "sediment")
     level = WEAR_LEVEL.get(fam, 0.9)
