@@ -2735,7 +2735,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         };
 
         // A nonunit uniform field must appear exactly once: squaring it or
-        // applying it to alpha fails these values.
+        // applying it to alpha fails these values. The only opaque layer here is
+        // order 0, so every lit value also carries the farthest layer's aerial
+        // perspective gain from grid_background.slang.
+        constexpr float kBackgroundBaseGain = 0.55f;
         const auto lit = capture(snapshot, uniformCH(float3{0.5f, 0.25f, 0.125f}));
         // This fixture never runs the categorical draw, so the fallback buffer
         // can only have come from the background preparation path.
@@ -2745,23 +2748,24 @@ namespace pP::tests::detail::WorldLightingMaterial {
             std::format(
                 "WORLD_LIGHTING_MATERIAL background_receiver lit=({:.4f},{:.4f},{:.4f},{:.4f})", lit_center[0],
                 lit_center[1], lit_center[2], lit_center[3]));
-        PPR_TEST_ASSERT(std::abs(lit_center[0] - 0.5f) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(lit_center[1] - 0.25f) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(lit_center[2] - 0.125f) <= 0.003f);
+        PPR_TEST_ASSERT(std::abs(lit_center[0] - 0.5f * kBackgroundBaseGain) <= 0.003f);
+        PPR_TEST_ASSERT(std::abs(lit_center[1] - 0.25f * kBackgroundBaseGain) <= 0.003f);
+        PPR_TEST_ASSERT(std::abs(lit_center[2] - 0.125f * kBackgroundBaseGain) <= 0.003f);
         PPR_TEST_ASSERT(std::abs(lit_center[3] - 1.0f) <= 0.003f);
 
         // A perspective camera has no affine z=0 receiving plane, so the same
         // staged background must use the authored unlit fallback: the nonzero
-        // uniform field leaves the white layer white instead of black.
+        // uniform field leaves the white layer at its fogged base gain instead
+        // of black.
         const auto unlit = capture(perspective_snapshot, uniformCH(float3{0.5f, 0.25f, 0.125f}));
         const auto unlit_center = pixel(unlit, kEdge / 2u, kEdge / 2u);
         _.log(
             std::format(
                 "WORLD_LIGHTING_MATERIAL background_receiver unlit=({:.4f},{:.4f},{:.4f},{:.4f})", unlit_center[0],
                 unlit_center[1], unlit_center[2], unlit_center[3]));
-        PPR_TEST_ASSERT(std::abs(unlit_center[0] - 1.0f) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(unlit_center[1] - 1.0f) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(unlit_center[2] - 1.0f) <= 0.003f);
+        PPR_TEST_ASSERT(std::abs(unlit_center[0] - kBackgroundBaseGain) <= 0.003f);
+        PPR_TEST_ASSERT(std::abs(unlit_center[1] - kBackgroundBaseGain) <= 0.003f);
+        PPR_TEST_ASSERT(std::abs(unlit_center[2] - kBackgroundBaseGain) <= 0.003f);
         PPR_TEST_ASSERT(std::abs(unlit_center[3] - 1.0f) <= 0.003f);
 
         // A zero field yields zero reflected HDR while the layer stays opaque.
@@ -2777,9 +2781,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // the nearest solved value. With a uniform field the exterior pixel is
         // therefore identical to the centre, and nothing is emitted as zero.
         const auto exterior = pixel(lit, kEdge - 1u, kEdge / 2u);
-        PPR_TEST_ASSERT(std::abs(exterior[0] - 0.5f) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(exterior[1] - 0.25f) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(exterior[2] - 0.125f) <= 0.003f);
+        PPR_TEST_ASSERT(std::abs(exterior[0] - 0.5f * kBackgroundBaseGain) <= 0.003f);
+        PPR_TEST_ASSERT(std::abs(exterior[1] - 0.25f * kBackgroundBaseGain) <= 0.003f);
+        PPR_TEST_ASSERT(std::abs(exterior[2] - 0.125f * kBackgroundBaseGain) <= 0.003f);
         PPR_TEST_ASSERT(std::abs(exterior[3] - 1.0f) <= 0.003f);
 
         // Capture before terrain can overwrite the background. The interior
@@ -2803,9 +2807,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         for (const auto &value:
             {pixel(without_terrain, kInteriorX, kMidY), pixel(with_terrain, kEdgeCellX, kMidY),
                 pixel(without_terrain, kEdgeCellX, kMidY)}) {
-            PPR_TEST_ASSERT(std::abs(value[0] - 0.5f) <= 0.003f);
-            PPR_TEST_ASSERT(std::abs(value[1] - 0.25f) <= 0.003f);
-            PPR_TEST_ASSERT(std::abs(value[2] - 0.125f) <= 0.003f);
+            PPR_TEST_ASSERT(std::abs(value[0] - 0.5f * kBackgroundBaseGain) <= 0.003f);
+            PPR_TEST_ASSERT(std::abs(value[1] - 0.25f * kBackgroundBaseGain) <= 0.003f);
+            PPR_TEST_ASSERT(std::abs(value[2] - 0.125f * kBackgroundBaseGain) <= 0.003f);
             PPR_TEST_ASSERT(std::abs(value[3] - 1.0f) <= 0.003f);
         }
 

@@ -21,6 +21,21 @@ struct BackgroundLayer {
     uint m_reserved1;
     uint m_reserved2;
 };
+
+// ------------------------------------------------------------------
+// aerial perspective
+// ------------------------------------------------------------------
+// Layers composite from the farthest (order 0) to the nearest (order 3). A
+// progressive luminance gain stands in for height fog: distant structure loses
+// light before the near silhouettes, lowering the background wash before bloom
+// and tone mapping without changing each layer's own contrast. Tune the single
+// floor here; the nearest layer always keeps its authored brightness.
+static const float kBackgroundFogFloor = 0.55;
+
+float backgroundFogGain(uint order) {
+    return lerp(1.0, kBackgroundFogFloor, float(3u - min(order, 3u)) / 3.0);
+}
+
 struct GridFrame {
     float4x4 m_view_projection;
     uint m_use_visible_ids;
@@ -187,6 +202,7 @@ float4 shadeBackground(BackgroundVertexOutput input, uint lightingSample, uint s
         float4 tint = linearTint(layer.m_color_rgba);
         float alpha = index == 0u ? 1.0 : saturate(texel.a * tint.a);
         float3 radiance = texel.rgb * tint.rgb;
+        radiance *= backgroundFogGain(layer.m_order);
         if (lit) {
             radiance *= incident;
         }
