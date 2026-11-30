@@ -74,7 +74,7 @@ surface filters are approximations.
 
 ## Build
 
-Use CMake 4.3+, Ninja, and a toolchain that supports C++23 modules and `import std`.
+Use CMake 4.4+, Ninja, and a toolchain that supports C++23 modules and `import std`.
 On Linux the Clang presets use Clang/libc++ and the `x64-linux-libcxx` vcpkg
 overlay triplet. Set `VCPKG_ROOT` as described in the
 [build-system skill](.opencode/skills/build-system/SKILL.md).

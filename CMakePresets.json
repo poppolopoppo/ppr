@@ -2,7 +2,7 @@
   "version": 12,
   "cmakeMinimumRequired": {
     "major": 4,
-    "minor": 3,
+    "minor": 4,
     "patch": 0
   },
   "configurePresets": [

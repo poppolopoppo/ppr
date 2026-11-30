@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 4.3 FATAL_ERROR)
+cmake_minimum_required(VERSION 4.4 FATAL_ERROR)
 
 include(cmake/PreventInSourceBuilds.cmake)
 

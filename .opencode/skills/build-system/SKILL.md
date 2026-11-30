@@ -25,7 +25,7 @@ trees per preset and host; never reuse Windows caches or module artifacts on Lin
 
 ### Linux — native shell and Clang/libc++
 
-Use a native shell with CMake 4.3+, Ninja, Clang/clang++, matching
+Use a native shell with CMake 4.4+, Ninja, Clang/clang++, matching
 `clang-scan-deps`, and libc++/libc++abi with `import std` module sources/manifest.
 Check tool versions and paths before configuring; do not assume the system's
 unversioned Clang points to the intended installation. The Clang helper discovers
@@ -118,7 +118,7 @@ build target, not a test executable.
 
 ## Current project facts
 
-- CMake 4.3+ and C++23 are required. The project enables C++ module scanning
+- CMake 4.4+ and C++23 are required. The project enables C++ module scanning
   and `CXX_MODULE_STD`; the experimental `import std` UUID is version-gated in
   the root `CMakeLists.txt`.
 - The default generator is single-config Ninja. This avoids the documented
