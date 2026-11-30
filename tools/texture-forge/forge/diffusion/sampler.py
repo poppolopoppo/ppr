@@ -23,6 +23,7 @@ stays torch-free (GPU stage runs only in the main process).
 """
 from __future__ import annotations
 
+import types
 from typing import Dict, List, Optional, Sequence
 
 import numpy as np
@@ -44,62 +45,91 @@ def make_circular_convs(module) -> int:
     return count
 
 
-def _zero_extension_downsamplers(module) -> list:
-    """`Downsample2D` modules that append a zero row and column before conv."""
-    return [mod for mod in module.modules()
+def _required_downsamplers(module) -> list:
+    """Every `Downsample2D` that appends its own right/bottom extension.
+
+    Membership comes from the module's original configuration (`use_conv` and
+    `padding == 0`), which wrapping never changes, so repeated calls see the
+    same required set and coverage is a final-state question rather than a
+    mutation count.
+    """
+    return [(name, mod) for name, mod in module.named_modules()
             if type(mod).__name__ == "Downsample2D"
             and getattr(mod, "use_conv", False)
-            and getattr(mod, "padding", None) == 0
-            and getattr(mod, "norm", None) is None]
+            and getattr(mod, "padding", None) == 0]
+
+
+def _wrapped_downsample_forward(self, hidden_states, *args, **kwargs):
+    """Wrapped right/bottom extension, then the module's own convolution."""
+    import torch.nn.functional as F
+
+    extended = F.pad(hidden_states, (0, 1, 0, 1), mode="circular")
+    return self.conv(extended)
 
 
 def make_wrapped_downsamplers(module) -> tuple[int, int]:
-    """Change a VAE downsampler's right/bottom extension to circular.
+    """Wrap the right/bottom extension of every required downsampler.
 
     `Downsample2D` appends one zero row and column and then runs an unpadded
     stride-2 convolution, so its kernel starts at input index 2j. That
-    extension is the only part of the module that reads outside the tile.
-    The module's own forward, weights, stride, kernel and phase are kept; only
-    the extension becomes the wrapped neighbour. Returns
-    ``(wrapped, expected)`` so the caller can fail closed.
+    extension is the only part of the module that reads outside the tile; the
+    convolution, weights, bias, stride and phase are untouched and only the
+    extension becomes the wrapped neighbour.
+
+    Returns ``(wrapped, required)`` as final-state totals: `required` counts
+    every zero-extension downsampler present and `wrapped` how many carry the
+    wrapped extension, so both are the same on every call. A required module
+    whose inner norm would run after the extension (before normalising) cannot
+    be wrapped and is rejected by name instead of being dropped from the
+    denominator.
     """
-    import torch.nn.functional as F
+    required = _required_downsamplers(module)
+    unsupported = [name for name, mod in required
+                   if getattr(mod, "norm", None) is not None]
+    if unsupported:
+        raise RuntimeError(
+            "Downsample2D extension cannot be wrapped (inner norm): "
+            + ", ".join(unsupported))
 
-    expected = _zero_extension_downsamplers(module)
-    for mod in expected:
-        original_forward = mod.forward
+    for _, mod in required:
+        if not getattr(mod, "_ppr_wrapped_extension", False):
+            mod.forward = types.MethodType(_wrapped_downsample_forward, mod)
+            mod._ppr_wrapped_extension = True
 
-        def wrapped_forward(hidden_states, *args, _forward=original_forward,
-                            **kwargs):
-            extended = F.pad(hidden_states, (0, 1, 0, 1), mode="circular")
-            return _forward(extended, *args, **kwargs)
-
-        mod.forward = wrapped_forward
-        # the extension now happens above; suppress the module's zero pad
-        mod.padding = 1
-        mod._ppr_wrapped_extension = True
-
-    wrapped = sum(1 for mod in module.modules()
+    wrapped = sum(1 for _, mod in required
                   if getattr(mod, "_ppr_wrapped_extension", False))
-    return wrapped, len(expected)
+    return wrapped, len(required)
 
 
 def make_circular_vae(vae) -> tuple[int, int, int]:
-    """Circularise a VAE; returns (convs, downsamplers, expected downsamplers)."""
+    """Circularise a VAE; returns (convs changed, wrapped, required).
+
+    The downsampler totals are final-state counts and are identical on every
+    call; the conv count reports new mutations only.
+    """
     convs = make_circular_convs(vae)
-    wrapped, expected = make_wrapped_downsamplers(vae)
-    return convs, wrapped, expected
+    wrapped, required = make_wrapped_downsamplers(vae)
+    return convs, wrapped, required
+
+
+def _unwrapped_convs(*modules) -> int:
+    import torch
+
+    return sum(1 for module in modules for mod in module.modules()
+               if isinstance(mod, torch.nn.Conv2d)
+               and mod.padding_mode != "circular")
 
 
 def _require_wrapped(pipe) -> None:
-    """Fail closed unless the U-Net and every expected VAE boundary is wrapped."""
-    convs = make_circular_convs(pipe.unet)
-    vae_convs, downsamplers, expected = make_circular_vae(pipe.vae)
-    if not convs or not vae_convs or expected == 0 or downsamplers != expected:
+    """Fail closed unless every conv and required downsampler ends up wrapped."""
+    make_circular_convs(pipe.unet)
+    make_circular_convs(pipe.vae)
+    wrapped, required = make_wrapped_downsamplers(pipe.vae)
+    missing = _unwrapped_convs(pipe.unet, pipe.vae)
+    if missing or required == 0 or wrapped != required:
         raise RuntimeError(
             f"{type(pipe).__name__}: circular patch incomplete "
-            f"(unet convs {convs}, vae convs {vae_convs}, "
-            f"downsamplers {downsamplers}/{expected})")
+            f"(unwrapped convs {missing}, downsamplers {wrapped}/{required})")
 
 
 def _apply_lowvram(pipe, tight: bool):
@@ -169,17 +199,20 @@ class Sampler:
         if self.i2i is None:
             import torch
             from diffusers import AutoPipelineForImage2Image as AutoPipelineForImg2Img
-            self.i2i = AutoPipelineForImg2Img.from_pretrained(
+            pipeline = AutoPipelineForImg2Img.from_pretrained(
                 self.ctx.key_dir(), variant="fp16",
                 torch_dtype=torch.float16, use_safetensors=True, local_files_only=True)
             if hasattr(self.t2i, "set_progress_bar_config"):
-                self.i2i.set_progress_bar_config(disable=True)
+                pipeline.set_progress_bar_config(disable=True)
             if self.seamless:
-                _require_wrapped(self.i2i)
+                _require_wrapped(pipeline)
             if torch.cuda.is_available() and self.ctx.has_cuda:
                 if not self.ctx.low_vram:
-                    self.i2i.to("cuda")
-                _apply_lowvram(self.i2i, self.ctx.low_vram)
+                    pipeline.to("cuda")
+                _apply_lowvram(pipeline, self.ctx.low_vram)
+            # cache only a fully set up and verified pipeline, so a failed
+            # attempt cannot leave an unverified object for the retry
+            self.i2i = pipeline
         return self.i2i
 
     # ------------------------------------------------------------------

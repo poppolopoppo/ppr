@@ -575,7 +575,9 @@ def test_vae_downsampler_extension_is_circular(extent):
     got = module(x)
 
     assert tuple(got.shape) == tuple(zero_extension.shape)
-    assert torch.allclose(got, explicit)
+    # bit-exact against the explicit composition: the wrapped forward is
+    # circular-pad then the untouched convolution, nothing else
+    assert torch.equal(got, explicit)
 
     if extent % 2 == 0:
         # the last output row/column reads the appended extension
@@ -622,3 +624,119 @@ def test_circular_patch_fails_closed_without_a_handled_downsampler():
 
     with pytest.raises(RuntimeError):
         _require_wrapped(_Pipe())
+
+
+def test_vae_downsampler_rejects_an_unsupported_norm():
+    """An inner norm keeps its zero extension: reject it by name, change nothing.
+
+    A mixed module (one plain downsampler plus one `ln_norm` downsampler) must
+    fail closed before any module is wrapped, and the message must name the
+    unsupported module rather than quietly shrinking the denominator.
+    """
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("diffusers")
+    from diffusers.models.downsampling import Downsample2D
+    from forge.diffusion.sampler import _require_wrapped, make_wrapped_downsamplers
+
+    holder = torch.nn.ModuleDict({
+        "plain": Downsample2D(4, use_conv=True, padding=0),
+        "normed": Downsample2D(4, use_conv=True, padding=0,
+                               norm_type="ln_norm"),
+    })
+
+    with pytest.raises(RuntimeError, match="normed"):
+        make_wrapped_downsamplers(holder)
+
+    # fail closed before mutating: the plain module keeps its own forward
+    assert "forward" not in holder["plain"].__dict__
+    assert not hasattr(holder["plain"], "_ppr_wrapped_extension")
+    assert holder["plain"].padding == 0
+
+    class _Pipe:
+        def __init__(self):
+            self.unet = torch.nn.Conv2d(1, 1, 3, 1, 1)
+            self.vae = holder
+
+    with pytest.raises(RuntimeError, match="normed"):
+        _require_wrapped(_Pipe())
+
+
+def test_vae_patch_is_repeatable_and_not_double_padded():
+    """A second patch must report the same totals and not extend twice."""
+    torch = pytest.importorskip("torch")
+    from forge.diffusion.sampler import _require_wrapped, make_circular_vae
+
+    vae = _small_vae().eval()
+    first = make_circular_vae(vae)
+    assert first[1] == first[2] == 3
+
+    x = _periodic_image(torch)
+    with torch.inference_mode():
+        before = vae.encode(x).latent_dist.mean
+
+    second = make_circular_vae(vae)
+    assert second[1:] == first[1:]        # final-state totals, not mutations
+
+    with torch.inference_mode():
+        after = vae.encode(x).latent_dist.mean
+    assert torch.equal(before, after)     # a double extension would shift this
+
+    class _Pipe:
+        def __init__(self):
+            self.unet = torch.nn.Conv2d(1, 1, 3, 1, 1)
+            self.vae = vae
+
+    pipe = _Pipe()
+    _require_wrapped(pipe)
+    _require_wrapped(pipe)                # verification is repeatable too
+
+
+def test_img2img_is_cached_only_after_verification(monkeypatch):
+    """A failed img2img setup must not leave an unverified pipeline cached."""
+    torch = pytest.importorskip("torch")
+    import sys
+    import types
+    from forge.diffusion.sampler import Sampler
+
+    class Downsample2D(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.use_conv = True
+            self.padding = 0
+            self.norm = None
+            self.conv = torch.nn.Conv2d(4, 4, 3, 2, 0)
+
+    class _Pipeline:
+        def __init__(self, vae):
+            self.unet = torch.nn.Conv2d(1, 1, 3, 1, 1)
+            self.vae = vae
+
+        def set_progress_bar_config(self, disable=True):
+            pass
+
+    built = []
+
+    class _Factory:
+        @staticmethod
+        def from_pretrained(*args, **kwargs):
+            return built.pop(0)
+
+    fake = types.ModuleType("diffusers")
+    fake.AutoPipelineForImage2Image = _Factory
+    monkeypatch.setitem(sys.modules, "diffusers", fake)
+
+    sampler = object.__new__(Sampler)
+    sampler.ctx = types.SimpleNamespace(
+        has_cuda=False, low_vram=False, key_dir=lambda: "unused")
+    sampler.seamless = True
+    sampler.t2i = object()
+    sampler.i2i = None
+
+    built.append(_Pipeline(torch.nn.Conv2d(1, 1, 3, 1, 1)))   # no downsampler
+    with pytest.raises(RuntimeError):
+        sampler._get_i2i()
+    assert sampler.i2i is None            # failure is not cached
+
+    good = _Pipeline(torch.nn.ModuleDict({"down": Downsample2D()}))
+    built.append(good)
+    assert sampler._get_i2i() is good     # verified pipeline is cached
