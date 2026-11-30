@@ -13,7 +13,7 @@ from PIL import Image, PngImagePlugin
 from pprlib.quality import load_spec
 
 from .anchors import BACKGROUND_SIZE, background_rgb
-from .catalogue import Catalogue, Material, TextureBinding, _read_toml, authored_report
+from .catalogue import Catalogue, Material, TextureBinding, _read_toml, authored_report, background_binding
 from .channels import PLANES, render
 from .channels.albedo import _wrap_resize, background_rgba, lab_white, showcase_colour
 from .channels.normal import lab_flat_normal, showcase_normal
@@ -64,9 +64,7 @@ def _groups(catalogue: Catalogue, requested: list[str]):
 def _background_bindings(catalogue: Catalogue, names: list[str]) -> dict[str, TextureBinding]:
     bindings: dict[str, TextureBinding] = {}
     for name in dict.fromkeys(names):
-        binding = catalogue.textures.get(name)
-        if binding is None or binding.role != "colour" or not name.startswith("background_"):
-            raise ValueError(f"unknown background {name!r}")
+        _, binding = background_binding(catalogue, name)
         bindings[name] = binding
     return bindings
 

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..catalogue import Catalogue, _read_toml, tomllib
+from ..catalogue import Catalogue, _read_toml, background_binding, tomllib
 from ..cook import dds
 from ..cook.encode import _command, _decode_png, _packing_record
 from ..generated import read_file, read_record
@@ -271,10 +271,8 @@ def _bindings(catalogue: Catalogue, materials: tuple[str, ...],
               backgrounds: tuple[str, ...] = ()) -> tuple[set[str], dict[str, set[float]]]:
     keys = set() if materials or backgrounds else set(catalogue.textures)
     for name in backgrounds:
-        binding = catalogue.textures.get(name)
-        if binding is None or binding.role != "colour" or not name.startswith("background_"):
-            raise ValueError(f"unknown background {name!r}")
-        keys.add(name)
+        key, _ = background_binding(catalogue, name)
+        keys.add(key)
     roughness: dict[str, set[float]] = {}
     for ident in (materials if materials or backgrounds else catalogue.materials):
         material = catalogue.material(ident)

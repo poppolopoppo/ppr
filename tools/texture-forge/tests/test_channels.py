@@ -56,6 +56,24 @@ def test_every_background_prompt_names_geology():
         assert any(word in text for word in ("strata", "shelf", "outcrop", "rock face"))
 
 
+def test_derived_stencil_is_two_level_and_keeps_coverage():
+    from forge.channels.albedo import derive_background_stencil
+
+    field = np.tile(np.linspace(0, 1, 256, endpoint=False), (256, 1))
+    stencil = derive_background_stencil(field, coverage=0.25, level=204)
+
+    assert stencil.shape == (256, 256)
+    assert set(np.unique(stencil)) == {0, 204}
+    assert np.count_nonzero(stencil) / stencil.size == pytest.approx(0.25, abs=0.01)
+
+
+def test_derived_stencil_rejects_an_invalid_coverage():
+    from forge.channels.albedo import derive_background_stencil
+
+    with pytest.raises(ValueError, match="coverage"):
+        derive_background_stencil(np.zeros((4, 4)), coverage=0.0, level=255)
+
+
 def test_background_preserves_the_exact_stencil(tmp_path):
     alpha = np.tile((np.arange(1024) % 256).astype(np.uint8), (1024, 1))
     stencil = tmp_path / "background_alpha.png"

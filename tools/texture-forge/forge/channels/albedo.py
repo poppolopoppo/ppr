@@ -187,6 +187,27 @@ def background_rgba(rgb: np.ndarray, stencil: Path, luminance: tuple[float, ...]
     return np.dstack((value, value, value, alpha))
 
 
+def derive_background_stencil(field: np.ndarray, *, coverage: float, level: int) -> np.ndarray:
+    """Cut a two-level coverage stencil from one generated structure field.
+
+    The threshold is the field quantile that leaves `coverage` of the texels at
+    or above it, so the layer keeps its authored area while the silhouette
+    follows the generated geology. The result is exactly `{0, level}`.
+    """
+    values = np.asarray(field)
+    if values.ndim != 2 or values.size == 0:
+        raise ValueError("background stencil field must be a non-empty 2D array")
+    if not np.isfinite(values).all():
+        raise ValueError("background stencil field must be finite")
+    if not 0.0 < coverage <= 1.0:
+        raise ValueError(f"background stencil coverage must be in (0, 1], got {coverage}")
+    if not 0 <= level <= 255:
+        raise ValueError(f"background stencil level must be in [0, 255], got {level}")
+
+    threshold = np.quantile(values, 1.0 - coverage)
+    return np.where(values >= threshold, np.uint8(level), np.uint8(0))
+
+
 def showcase_colour(path: Path) -> np.ndarray:
     from forge.diffusion.channels import _seam_blend
 
