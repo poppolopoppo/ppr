@@ -47,6 +47,15 @@ def test_emissive_keeps_chroma(terrain):
     assert np.any(render("emissive", terrain)[..., 0] != render("emissive", terrain)[..., 1])
 
 
+def test_every_background_prompt_names_geology():
+    from forge.anchors import BACKGROUND_LAYERS, _background_prompt
+    assert len(BACKGROUND_LAYERS) == 12
+    for stem in BACKGROUND_LAYERS:
+        text = _background_prompt(f"background_{stem}").lower()
+        assert "abstract" not in text
+        assert any(word in text for word in ("strata", "shelf", "outcrop", "rock face"))
+
+
 def test_background_preserves_the_exact_stencil(tmp_path):
     alpha = np.tile((np.arange(1024) % 256).astype(np.uint8), (1024, 1))
     stencil = tmp_path / "background_alpha.png"

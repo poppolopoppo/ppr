@@ -53,67 +53,60 @@ BACKGROUND_SIZE = 1024
 
 BACKGROUND_PROMPT_PREFIX = (
     "Seamless repeating grayscale game backdrop, pale neutral values, matte "
-    "diffuse tone, broad quiet space, flat even illumination, abstract shapes "
-    "continuing beyond the tile.")
+    "diffuse tone, readable mineral geology, flat even illumination, no colour "
+    "cast, structure continuing across the tile.")
 
 # Authored shape language per background layer. The backdrop is a pale, matte,
 # exactly grayscale value field: distance comes from occlusion, edge softness
 # and localized light, while blue, amber and violet belong to the lighting.
 BACKGROUND_LAYERS = {
     "frontier_distant":
-        "Open mineral haze. One broad oblique drift breaks into soft uneven "
-        "patches and fades away; most of the field has no traceable outline.",
+        "Distant sedimentary wall seen through haze, broad horizontal strata "
+        "bands with erosion channels, low contrast, no single focal object.",
     "frontier_caverns":
-        "Long quiet recesses beneath interrupted shelf shoulders. A few soft "
-        "arcs enter and leave the field; the space between them reads before "
-        "the shelves.",
+        "Receding strata shelves and broken ledges at several depths, deep "
+        "crevice shadows between shelves, a few rounded rubble piles.",
     "frontier_formations":
-        "Low broken lobes of sediment crossing in loose diagonal groups, "
-        "rounded shoulders and a few blunt ends, wide empty spaces between "
-        "groups.",
+        "Chunky eroded rock outcrops and rubble fans, angular broken ledges, "
+        "sparse stone debris, readable silhouettes against pale haze.",
     "frontier_backwall":
-        "Worn chalky shelf faces seen straight on, shallow broad dents and "
-        "short interrupted ledges, soft edges, generous untouched stone.",
+        "Near rock face with visible strata, fractured slabs, drill scars, "
+        "small crystal pockets, matte stone.",
     "hollows_distant":
-        "Deep open space suggested by slowly turning veils. Broad quiet "
-        "intervals, soft asymmetric changes of value, no enclosed centre and "
-        "no countable hollows.",
+        "Deep open rock basin seen through haze, distant strata fading into "
+        "soft intervals, low contrast, no enclosed centre.",
     "hollows_caverns":
-        "Partial concave shoulders overlap at unequal depths, one edge legible "
-        "for a short distance before dissolving. Leave wide gaps; never "
-        "complete a ring or a tunnel mouth.",
+        "Concave strata shoulders overlapping at unequal depths, broken "
+        "ledges and rubble caught in the hollows, wide gaps between shelves.",
     "hollows_formations":
-        "Blunt inward folds around asymmetric hollows, paired curved "
-        "shoulders separated by quiet gaps, soft cut-paper shapes in "
-        "neighboring grays.",
+        "Blunt curved outcrops around asymmetric hollows, paired rock "
+        "shoulders separated by quiet gaps, soft cut-paper rubble in "
+        "neighbouring greys.",
     "hollows_backwall":
-        "Weathered stone with broad thumbprint depressions, interrupted rims "
-        "and a few flattened saddles, quiet matte interiors, no drilled "
-        "holes.",
+        "Weathered rock face with broad thumbprint depressions, interrupted "
+        "strata rims and flattened saddles, quiet matte stone.",
     "lighting_showcase_distant":
-        "A quiet open field with a barely visible broad change of plane fading "
-        "at both ends. No distinct shape for the eye to settle on.",
+        "Quiet broad rock plane fading into haze, barely visible strata bands, "
+        "no distinct focal object.",
     "lighting_showcase_caverns":
-        "Two or three scales of shallow planar overlap, long soft "
-        "transitions, calm open field, understated changes in gray value.",
+        "Sparse shallow strata shelves at two or three scales, long soft "
+        "transitions, calm open stone.",
     "lighting_showcase_formations":
-        "Sparse low wedges with rounded ends, angled in different "
-        "directions, separated by generous plain gray areas, gently softened "
-        "boundaries.",
+        "Sparse low rock outcrops with rounded ends, scattered rubble, generous "
+        "plain stone between them, gently softened ledges.",
     "lighting_showcase_backwall":
-        "Broad satinless stone faces with sparse shallow bevel shapes, mostly "
-        "flat continuous gray, subtle edges that leave room for projected "
-        "light.",
+        "Broad matte rock face with sparse shallow strata bevels, mostly flat "
+        "continuous stone, subtle ledges for projected light.",
 }
 
 # Checklist for the backdrop: the light owns these colours. At three steps the
 # negative is weak, so the positive prompt and the finish must work without it.
 BACKGROUND_NEGATIVE = (
-    "colored light, magenta, violet, amber glow, neon, emissive crystals, "
-    "lamps, bloom, highlights, cast shadows, black void, vignette, "
-    "spotlight, horizon, landscape, tunnel entrance, stalactites, boulders, "
-    "brickwork, pipes, characters, symbols, grid, stripes, checkerboard, "
-    "sharp grain, frame, text, watermark")
+    "colored light, magenta, violet, amber glow, neon, glowing crystals, "
+    "emissive glow, lamps, bloom, highlights, cast shadows, black void, "
+    "vignette, spotlight, horizon, landscape, tunnel entrance, brickwork, "
+    "pipes, characters, symbols, grid, stripes, checkerboard, sharp grain, "
+    "frame, text, watermark")
 
 
 def _background_prompt(name: str) -> str:
