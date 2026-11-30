@@ -50,12 +50,54 @@ def test_background_preserves_the_exact_stencil(tmp_path):
     alpha = np.tile(np.arange(512, dtype=np.uint8), (512, 1))
     stencil = tmp_path / "background_alpha.png"
     Image.fromarray(alpha).save(stencil)
-    rgb = np.broadcast_to(np.array([0.62, 0.4, 0.22], dtype=np.float32), (512, 512, 3))
+    # a shape field, not a colour: the finish keeps only its luminance
+    ramp = np.linspace(0.15, 0.85, 512, dtype=np.float32)[None, :, None]
+    rgb = np.broadcast_to(ramp, (512, 512, 3)).copy()
+    rgb[..., 1] *= 0.7
+    rgb[..., 2] *= 0.4
+    target = (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)
 
-    rgba = background_rgba(rgb, stencil, (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65))
+    rgba = background_rgba(rgb, stencil, target)
 
     np.testing.assert_array_equal(rgba[..., 3], alpha)
-    assert rgba[200, 200, 0] > rgba[200, 200, 2]
+    # exactly grayscale: one value in all three channels, no channel ratios
+    np.testing.assert_array_equal(rgba[..., 0], rgba[..., 1])
+    np.testing.assert_array_equal(rgba[..., 1], rgba[..., 2])
+
+    codes = np.percentile(rgba[..., 0].astype(np.float32),
+                          [5, 10, 25, 50, 75, 90, 95])
+    np.testing.assert_allclose(codes, np.asarray(target) * 255.0, atol=1.0)
+    # the tails extrapolate instead of clamping to the outer authored anchors
+    assert rgba[..., 0].min() < target[0] * 255.0
+    assert rgba[..., 0].max() > target[-1] * 255.0
+
+
+def test_background_rejects_a_nearly_constant_draw(tmp_path):
+    alpha = np.full((512, 512), 255, dtype=np.uint8)
+    stencil = tmp_path / "background_alpha.png"
+    Image.fromarray(alpha).save(stencil)
+    flat = np.full((512, 512, 3), 0.5, dtype=np.float32)
+    flat += np.random.default_rng(0).normal(0, 1e-4, flat.shape).astype(np.float32)
+
+    with pytest.raises(ValueError, match="nearly constant"):
+        background_rgba(flat, stencil, (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65))
+
+
+def test_background_feather_is_opt_in(tmp_path):
+    alpha = np.full((512, 512), 255, dtype=np.uint8)
+    stencil = tmp_path / "background_alpha.png"
+    Image.fromarray(alpha).save(stencil)
+    ramp = np.tile(np.linspace(0.1, 0.9, 512, dtype=np.float32)[None, :, None],
+                   (512, 1, 3))
+    target = (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)
+
+    plain = background_rgba(ramp, stencil, target)
+    feathered = background_rgba(ramp, stencil, target, feather=True)
+
+    assert not np.array_equal(plain[..., 0], feathered[..., 0])
+    # the feather is a border band: the interior is untouched
+    np.testing.assert_array_equal(plain[40:-40, 40:-40, 0],
+                                  feathered[40:-40, 40:-40, 0])
 
 
 def test_background_requests_fresh_seeded_rgb_and_versions_its_cache(tmp_path):
@@ -67,9 +109,16 @@ def test_background_requests_fresh_seeded_rgb_and_versions_its_cache(tmp_path):
 
     class Sampler:
         def txt2img(self, prompts, size, seeds, steps, guidance, negative):
-            assert "amber" in prompts[0]
+            assert prompts[0].startswith(
+                "Seamless repeating grayscale game backdrop, pale neutral values")
+            assert "stone" not in prompts[0].lower()
+            assert "amber" in negative      # the light owns the colour words
             assert size == 512
-            return np.full((1, size, size, 3), seeds[0] % 256, dtype=np.float32) / 255
+            phase = (seeds[0] % 997) / 997.0
+            ramp = 0.1 + 0.8 * ((np.linspace(0, 1, size, dtype=np.float32)
+                                 + phase) % 1.0)
+            return np.broadcast_to(ramp[None, :, None],
+                                   (1, size, size, 3)).copy()
 
     name = "background_frontier_caverns"
     one = background_rgb(Sampler(), name, seed=11)

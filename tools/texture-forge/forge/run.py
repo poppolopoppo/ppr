@@ -27,7 +27,7 @@ from .structure import AUTHORED_SURFACES
 
 # Bump when the background RGB sampler or pipeline changes without changing its
 # prompt or seed.
-BACKGROUND_REVISION = 1
+BACKGROUND_REVISION = 2
 
 
 class _RecordingSampler:
@@ -97,7 +97,8 @@ def background_cache_path(cache_root: Path, stem: str) -> Path:
     return cache_root / f"bg__{stem}__{cache_revision('background', BACKGROUND_REVISION)}.png"
 
 
-def _special_texture(binding, structure, mode, seed, calibration, sampler, cache_root):
+def _special_texture(binding, structure, mode, seed, calibration, sampler, cache_root,
+                     *, background_feather: bool = False):
     stem = Path(binding.source_basename).stem
     if stem == "lab_white" and binding.role == "colour":
         return lab_white()
@@ -123,7 +124,8 @@ def _special_texture(binding, structure, mode, seed, calibration, sampler, cache
             raise CacheColdError(f"{stem}: missing background anchor {path}") from error
     else:
         base = generate(GenerationContext("cavern", seed=stable_seed(stem, seed)), mode)
-    return background_rgba(base, structure / "backgrounds" / f"{stem}_alpha.png", luminance)
+    return background_rgba(base, structure / "backgrounds" / f"{stem}_alpha.png",
+                           luminance, feather=background_feather)
 
 
 def _scratch_destination(paths: ForgePaths) -> None:
@@ -137,7 +139,7 @@ def _scratch_destination(paths: ForgePaths) -> None:
 
 def generate_run(
     paths: ForgePaths, catalogue: Catalogue, *, requested: list[str], mode: GenerationMode,
-    seed: int, model_dir: Path, cache_root: Path,
+    seed: int, model_dir: Path, cache_root: Path, background_feather: bool = False,
 ) -> None:
     _scratch_destination(paths)
     groups = _groups(catalogue, requested)
@@ -178,7 +180,8 @@ def generate_run(
             }
             if stem == "lab_white" or stem.startswith("showcase_"):
                 for binding in [colour, *sorted(normals, key=lambda row: row.key)]:
-                    emit(binding, _special_texture(binding, structure, mode, seed, calibration, sampler, cache_root))
+                    emit(binding, _special_texture(binding, structure, mode, seed, calibration, sampler,
+                                                   cache_root, background_feather=background_feather))
                 continue
 
             hex_rgba = material.appearance.get("color_rgba")
@@ -208,7 +211,8 @@ def generate_run(
             for binding in catalogue.textures.values():
                 name = Path(binding.source_basename).with_suffix(".png").name
                 if binding.role != "surface" and generated / "textures" / name not in written:
-                    emit(binding, _special_texture(binding, structure, mode, seed, calibration, sampler, cache_root))
+                    emit(binding, _special_texture(binding, structure, mode, seed, calibration, sampler,
+                                                   cache_root, background_feather=background_feather))
 
         record = {
             "schema_version": 1, "pack_id": catalogue.pack_id, "mode": mode.value, "seed": seed,

@@ -63,6 +63,17 @@ def test_background_and_terrain_calibration_is_complete():
     for values in targets.values():
         assert len(values) == 7 and values == sorted(values)
         assert all(math.isfinite(value) and 0 <= value <= 1 for value in values)
+        codes = [value * 255.0 for value in values]
+        assert all(112 <= code <= 184 for code in codes), codes
+    # authored pale backdrop targets, pinned in 8-bit sRGB codes
+    authored = {
+        "background_frontier_distant": [150, 152, 155, 158, 161, 164, 166],
+        "background_frontier_caverns": [141, 144, 149, 153, 157, 162, 165],
+        "background_hollows_formations": [127, 132, 138, 144, 150, 156, 161],
+        "background_lighting_showcase_backwall": [145, 148, 151, 155, 159, 162, 165],
+    }
+    for stem, codes in authored.items():
+        assert [round(value * 255.0, 3) for value in targets[stem]] == codes
     depth = calibration["normal_depth"]
     assert len(depth) == 63 and all(math.isfinite(value) and 0 < value <= 1 for value in depth.values())
     assert depth["water"] == pytest.approx(0.05178367)

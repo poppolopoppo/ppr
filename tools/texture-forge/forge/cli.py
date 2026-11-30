@@ -148,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
     generate.add_argument("--model-dir", type=Path, action="append", default=[])
     generate.add_argument("--cache-dir", type=Path)
     generate.add_argument("--seed", type=int, default=11)
+    generate.add_argument("--background-feather", action="store_true",
+                          help="pilot control: restore the 24 px background edge feather")
     modes = generate.add_mutually_exclusive_group()
     modes.add_argument("--mode", choices=[mode.value for mode in GenerationMode], default="diffusion")
     modes.add_argument("--no-gpu", action="store_const", dest="mode", const="cached", help="select cached preview mode")
@@ -220,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
         generate_run(
             paths, Catalogue.load(paths), requested=args.material, mode=GenerationMode(args.mode), seed=args.seed,
             model_dir=(paths.repo_root / model).resolve(), cache_root=(paths.repo_root / cache).resolve(),
+            background_feather=args.background_feather,
         )
     except (OSError, ValueError, KeyError, RuntimeError, ImportError) as error:
         print(f"forge {args.verb}: {error}", file=sys.stderr)

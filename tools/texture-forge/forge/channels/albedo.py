@@ -88,8 +88,59 @@ def render(ctx: PlaneContext) -> np.ndarray:
     return (np.clip(flattened, 0, 1) * 255).astype(np.uint8)
 
 
-def background_rgba(rgb: np.ndarray, stencil: Path, luminance: tuple[float, ...]) -> np.ndarray:
-    """Relight fresh RGB to the tracked luminance distribution and attach the exact alpha."""
+BACKGROUND_QUANTILES = (5, 10, 25, 50, 75, 90, 95)
+BACKGROUND_FEATHER_BAND = 24
+# Below this p1..p99 spread the authored curve would stretch quantization
+# noise into apparent relief (a 16-40 code span over a 5-code-wide draw).
+BACKGROUND_MIN_SPREAD = 0.02
+
+
+def _tail_slope(anchors: np.ndarray, codes: np.ndarray, *, from_start: bool) -> float:
+    """Slope of the nearest segment with a real input span."""
+    diffs = np.diff(anchors)
+    steps = np.diff(codes)
+    order = range(len(diffs)) if from_start else range(len(diffs) - 1, -1, -1)
+    for index in order:
+        if diffs[index] > 1e-6:
+            return float(steps[index] / diffs[index])
+    return 0.0
+
+
+def _map_shape_to_codes(field: np.ndarray, anchors: np.ndarray,
+                        codes: np.ndarray) -> np.ndarray:
+    """Monotone percentile map that extrapolates the tails.
+
+    The seven authored quantiles pin the middle of the distribution; values
+    outside them follow the nearest segment's slope instead of clamping to a
+    plateau, so the outer five percent keep their relief.
+    """
+    anchors = np.asarray(anchors, np.float64)
+    codes = np.asarray(codes, np.float64)
+    mapped = np.interp(field, anchors, codes)
+
+    low = field < anchors[0]
+    if low.any():
+        mapped[low] = codes[0] + (field[low] - anchors[0]) * _tail_slope(
+            anchors, codes, from_start=True)
+    high = field > anchors[-1]
+    if high.any():
+        mapped[high] = codes[-1] + (field[high] - anchors[-1]) * _tail_slope(
+            anchors, codes, from_start=False)
+    return mapped
+
+
+def background_rgba(rgb: np.ndarray, stencil: Path, luminance: tuple[float, ...],
+                    *, feather: bool = False) -> np.ndarray:
+    """Turn a generated draw into one authored grayscale shape field.
+
+    The diffusion RGB supplies only shape: its luminance becomes one scalar
+    value written to all three channels, so the source is exactly grayscale
+    and cannot carry a colour cast. The value is mapped monotonically onto the
+    authored seven-percentile curve, the alpha stencil is attached unchanged,
+    and a nearly constant draw is rejected rather than stretched into relief.
+    `feather` is the pilot control that restores the old 24 px edge feather;
+    production runs without it.
+    """
     from forge.diffusion.channels import _seam_blend, _wrap_gauss_np
 
     with Image.open(stencil) as image:
@@ -103,14 +154,24 @@ def background_rgba(rgb: np.ndarray, stencil: Path, luminance: tuple[float, ...]
     if target.shape != (7,) or not np.all((0 <= target) & (target <= 1)) or np.any(np.diff(target) < 0):
         raise ValueError(f"{stencil}: expected seven ordered, normalized luminance percentiles")
 
-    current = gray(rgb)
-    quantiles = [5, 10, 25, 50, 75, 90, 95]
-    lut = np.interp(np.linspace(0, 1, 256), np.percentile(current, quantiles), target)
-    mapped = lut[np.clip((current * 255).astype(np.int32), 0, 255)]
-    lit = np.clip(rgb * (mapped / np.maximum(current, 1e-3))[..., None], 0, 1)
-    lit = _seam_blend(lit, band=24)
-    lit = _wrap_gauss_np(lit, 1.0) * 0.25 + lit * 0.75
-    return np.dstack(((lit * 255).astype(np.uint8), alpha))
+    field = gray(rgb).astype(np.float64)
+    spread = float(np.percentile(field, 99) - np.percentile(field, 1))
+    if not np.isfinite(spread) or spread < BACKGROUND_MIN_SPREAD:
+        raise ValueError(
+            f"{stencil}: generated draw is nearly constant (p1..p99 spread "
+            f"{spread:.4f} < {BACKGROUND_MIN_SPREAD}); mapping it would "
+            "stretch noise into apparent relief")
+
+    anchors = np.percentile(field, BACKGROUND_QUANTILES)
+    value = _map_shape_to_codes(field, anchors, target.astype(np.float64) * 255.0)
+
+    if feather:
+        stacked = np.repeat(value[..., None], 3, axis=-1) / 255.0
+        value = _seam_blend(stacked, band=BACKGROUND_FEATHER_BAND)[..., 0] * 255.0
+    value = _wrap_gauss_np(value, 1.0) * 0.25 + value * 0.75
+
+    value = np.clip(np.rint(value), 0, 255).astype(np.uint8)
+    return np.dstack((value, value, value, alpha))
 
 
 def showcase_colour(path: Path) -> np.ndarray:

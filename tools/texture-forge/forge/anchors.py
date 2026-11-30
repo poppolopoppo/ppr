@@ -56,28 +56,85 @@ def match_lum(src: np.ndarray, ref: Dict) -> np.ndarray:
                    ).astype(np.float32)
 
 
-def _background_prompt(name: str) -> str:
-    from forge.diffusion.prompting import STYLE_SUFFIX
+BACKGROUND_PROMPT_PREFIX = (
+    "Seamless repeating grayscale game backdrop, pale neutral values, matte "
+    "diffuse tone, broad quiet space, flat even illumination, abstract shapes "
+    "continuing beyond the tile.")
 
-    hue_words = ("deep violet-blue shadows, distant amber glow pockets"
-                 if "frontier" in name else
-                 "earthy amber shadows, warm deep browns"
-                 if "hollows" in name else
-                 "cool slate shadows with faint warm lamps")
-    kind = ("rounded far-cavern rock silhouettes in misty depth layers"
-            if "caverns" in name or "distant" in name else
-            "backwall carved dark rock face with soft dents"
-            if "backwall" in name else
-            "half-hidden rocky formations jutting from the dark")
-    return (f"dark distant cavern background fill, {kind}, {hue_words}, "
-            f"stylised game background, soft depth layers, {STYLE_SUFFIX}")
+# Authored shape language per background layer. The backdrop is a pale, matte,
+# exactly grayscale value field: distance comes from occlusion, edge softness
+# and localized light, while blue, amber and violet belong to the lighting.
+BACKGROUND_LAYERS = {
+    "frontier_distant":
+        "Open mineral haze. One broad oblique drift breaks into soft uneven "
+        "patches and fades away; most of the field has no traceable outline.",
+    "frontier_caverns":
+        "Long quiet recesses beneath interrupted shelf shoulders. A few soft "
+        "arcs enter and leave the field; the space between them reads before "
+        "the shelves.",
+    "frontier_formations":
+        "Low broken lobes of sediment crossing in loose diagonal groups, "
+        "rounded shoulders and a few blunt ends, wide empty spaces between "
+        "groups.",
+    "frontier_backwall":
+        "Worn chalky shelf faces seen straight on, shallow broad dents and "
+        "short interrupted ledges, soft edges, generous untouched stone.",
+    "hollows_distant":
+        "Deep open space suggested by slowly turning veils. Broad quiet "
+        "intervals, soft asymmetric changes of value, no enclosed centre and "
+        "no countable hollows.",
+    "hollows_caverns":
+        "Partial concave shoulders overlap at unequal depths, one edge legible "
+        "for a short distance before dissolving. Leave wide gaps; never "
+        "complete a ring or a tunnel mouth.",
+    "hollows_formations":
+        "Blunt inward folds around asymmetric hollows, paired curved "
+        "shoulders separated by quiet gaps, soft cut-paper shapes in "
+        "neighboring grays.",
+    "hollows_backwall":
+        "Weathered stone with broad thumbprint depressions, interrupted rims "
+        "and a few flattened saddles, quiet matte interiors, no drilled "
+        "holes.",
+    "lighting_showcase_distant":
+        "A quiet open field with a barely visible broad change of plane fading "
+        "at both ends. No distinct shape for the eye to settle on.",
+    "lighting_showcase_caverns":
+        "Two or three scales of shallow planar overlap, long soft "
+        "transitions, calm open field, understated changes in gray value.",
+    "lighting_showcase_formations":
+        "Sparse low wedges with rounded ends, angled in different "
+        "directions, separated by generous plain gray areas, gently softened "
+        "boundaries.",
+    "lighting_showcase_backwall":
+        "Broad satinless stone faces with sparse shallow bevel shapes, mostly "
+        "flat continuous gray, subtle edges that leave room for projected "
+        "light.",
+}
+
+# Checklist for the backdrop: the light owns these colours. At three steps the
+# negative is weak, so the positive prompt and the finish must work without it.
+BACKGROUND_NEGATIVE = (
+    "colored light, magenta, violet, amber glow, neon, emissive crystals, "
+    "lamps, bloom, highlights, cast shadows, black void, vignette, "
+    "spotlight, horizon, landscape, tunnel entrance, stalactites, boulders, "
+    "brickwork, pipes, characters, symbols, grid, stripes, checkerboard, "
+    "sharp grain, frame, text, watermark")
+
+
+def _background_prompt(name: str) -> str:
+    key = name.removeprefix("background_")
+    text = BACKGROUND_LAYERS.get(key)
+    if text is None:
+        raise ValueError(f"{name}: no authored background prompt")
+    return f"{BACKGROUND_PROMPT_PREFIX} {text}"
 
 
 def background_rgb(sampler, name: str, seed: int) -> np.ndarray:
-    from forge.diffusion.prompting import NEGATIVE
     from forge.diffusion.sampler import stable_seed
 
-    return sampler.txt2img([_background_prompt(name)], 512, [stable_seed(name, seed)], 3, 0.7, NEGATIVE)[0]
+    return sampler.txt2img([_background_prompt(name)], 512,
+                           [stable_seed(name, seed)], 3, 0.7,
+                           BACKGROUND_NEGATIVE)[0]
 
 
 def build_anchors(sampler, reference: dict, family: str, size: int, seed: int) -> np.ndarray:
