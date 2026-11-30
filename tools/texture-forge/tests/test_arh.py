@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import replace
 from io import BytesIO
 
 import numpy as np
@@ -13,10 +14,14 @@ from forge.paths import resolve
 
 
 @pytest.fixture
-def arh_run(fixture_pack):
+def arh_run(fixture_pack, request):
     catalogue = Catalogue.load(resolve(repo_root=fixture_pack.parent, pack_root=fixture_pack))
+    stem = getattr(request, "param", "stone")
+    if stem == "water":
+        binding = replace(catalogue.textures["arh_stone"], key="arh_water", source_basename="arh_water.dds")
+        catalogue = replace(catalogue, textures={"arh_water": binding})
     generated = fixture_pack.parent / "generated"
-    directory = generated / "planes" / "stone"
+    directory = generated / "planes" / stem
     directory.mkdir(parents=True)
     planes = {
         "ao": [[7, 51], [93, 255]],
@@ -56,6 +61,22 @@ def test_pack_preserves_rgb_and_defaults_to_full_alpha(arh_run):
     with Image.open(BytesIO(candidate.png)) as image:
         rgba = np.asarray(image)
     np.testing.assert_array_equal(rgba[..., :3], np.dstack([planes[name] for name in ARH_PLANES[:3]]))
+    np.testing.assert_array_equal(rgba[..., 3], np.full((2, 2), 255))
+
+
+@pytest.mark.parametrize("arh_run", ["water"], indirect=True)
+@pytest.mark.parametrize("green,gain", [([[24, 26], [36, 23]], 4), ([[24, 26], [64, 23]], 1)])
+def test_water_uses_roughness_headroom_without_clipping(arh_run, green, gain):
+    catalogue, generated, directory, planes, write_record = arh_run
+    Image.fromarray(np.array(green, dtype=np.uint8)).save(directory / "roughness.png")
+    write_record()
+
+    (candidate,) = build(generated, catalogue)
+    with Image.open(BytesIO(candidate.png)) as image:
+        rgba = np.asarray(image)
+    np.testing.assert_array_equal(rgba[..., 1], np.array(green) * gain)
+    np.testing.assert_array_equal(rgba[..., 0], planes["ao"])
+    np.testing.assert_array_equal(rgba[..., 2], planes["height"])
     np.testing.assert_array_equal(rgba[..., 3], np.full((2, 2), 255))
 
 

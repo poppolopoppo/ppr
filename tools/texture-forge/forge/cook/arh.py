@@ -85,7 +85,12 @@ def build(
                 if image.size != extent:
                     raise ArhPackError(f"{relative}: dimensions {image.size} differ from AO {extent}")
                 if plane != "emissive":
-                    channels.append(_scalar(image, relative))
+                    scalar = _scalar(image, relative)
+                    if stem == "water" and plane == "roughness" and scalar.getextrema()[1] <= 255 // 4:
+                        # Use the available green range without changing the
+                        # roughness ratio sampled against the mip tail.
+                        scalar = scalar.point(lambda value: value * 4)
+                    channels.append(scalar)
                     continue
 
                 if image.mode not in ("RGB", "RGBA"):
