@@ -269,3 +269,13 @@ the sampling test should still exercise a magnified fixture.
 
 Revert the asset commit (12 DDS plus the descriptors if touched) and the shader
 commit. The previous cohort and the previous filter remain in Git.
+
+## Revision 2026-11-30 (owner)
+
+- The farthest layer's fog gain is **0.75**, not 0.30. The smaller per-layer
+  steps keep a 70–80 % brightness range, so distance still separates the layers
+  without flattening the backdrop.
+- The **four-tap cubic B-spline** is restored for magnification. Nine-tap
+  Catmull-Rom did not prove substantially better and costs 36 texture samples
+  per invocation versus 16. Keep the post-BC7 luminance reconstruction so the
+  decoded backdrop stays exactly grayscale.

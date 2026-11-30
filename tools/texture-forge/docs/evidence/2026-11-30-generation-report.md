@@ -17,7 +17,7 @@ the cook record for provenance; they are not the permission.
 - `forge publish` installed the 12 DDS; `app.game --validate-worldgen
   --worldgen-profile=frontier` prepared 177 textures with no failure.
 
-The shader now reconstructs one luminance scalar after BC7 decode, so the decoded channels cannot drift apart under neutral light.
+The shader now reconstructs one luminance scalar after BC7 decode, so the decoded channels cannot drift apart under neutral light. The farthest layer keeps 75% of the nearest layer fog gain, and the shader uses the four-tap cubic B-spline for magnification.
 
 ## Scope
 

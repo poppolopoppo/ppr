@@ -3563,7 +3563,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(differing_pixels(base, after_rejection) == 0u);
         };
 
-        PPR_UNIT_TEST (background_magnification_matches_wrapped_catmull_rom_reference) {
+        PPR_UNIT_TEST (background_magnification_matches_wrapped_cubic_reference) {
             const auto rhi = SharedGpu::rhiService();
             const auto shader = SharedGpu::shaderService();
             Renderer *const renderer = SharedGpu::renderer();
@@ -3588,17 +3588,17 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             const auto basis = [](const double distance) {
                 const double d = std::abs(distance);
                 if (d < 1.0)
-                    return (1.5 * d - 2.5) * d * d + 1.0;
+                    return (4.0 - 6.0 * d * d + 3.0 * d * d * d) / 6.0;
 
-                return d < 2.0 ? ((-0.5 * d + 2.5) * d - 4.0) * d + 2.0 : 0.0;
+                return d < 2.0 ? std::pow(2.0 - d, 3.0) / 6.0 : 0.0;
             };
 
-            // This is a sixteen-point Catmull-Rom convolution, independent of
-            // the shader's nine bilinear taps. The view crosses both repeat
+            // This is a sixteen-point cardinal B-spline convolution, independent of
+            // the shader's four bilinear taps. The view crosses both repeat
             // seams and magnifies each source texel to hundreds of pixels.
             // Layer 0 carries the farthest fog gain (0.30), so the reference
             // scales by it exactly as the shader does.
-            constexpr double kFarthestFogGain = 0.30;
+            constexpr double kFarthestFogGain = 0.75;
             for (const u32 y: {4u, 31u, 63u, 95u, 123u}) {
                 for (const u32 x: {4u, 31u, 63u, 95u, 123u}) {
                     const double world_x = 7.8 + (double(x) + 0.5) * 0.8 / 128.0;
@@ -6124,7 +6124,7 @@ namespace pP::tests {
             detail::Gate::spatial_msaa4_matches_grid_reference_and_affine_moments,
             detail::Gate::spatial_grid_samples_preserve_contours_materials_normals_and_emission,
             detail::Gate::spatial_hdr_grading_and_native_ui_follow_reconstruction,
-            detail::Gate::background_magnification_matches_wrapped_catmull_rom_reference,
+            detail::Gate::background_magnification_matches_wrapped_cubic_reference,
             detail::Gate::grid_particle_support_and_resource_repeat,
             detail::Gate::grid_stochastic_world_uvs_mips_and_chunk_seams,
             detail::Gate::grid_categorical_resolved_boundary_and_translucency,

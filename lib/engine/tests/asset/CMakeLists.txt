@@ -87,7 +87,7 @@ string(JOIN "," ppr_asset_gpu_picture_filter
     "asset/render/gates/picture_hdr_rejected_policy_preserves_prepared_frame_and_history"
     "asset/render/gates/spatial_msaa4_raster_thresholds_recover_indexed_pattern"
     "asset/render/gates/spatial_msaa4_matches_grid_reference_and_affine_moments"
-    "asset/render/gates/background_magnification_matches_wrapped_catmull_rom_reference"
+    "asset/render/gates/background_magnification_matches_wrapped_cubic_reference"
 )
 
 ppr_add_test_entry(TARGET engine.tests.asset
