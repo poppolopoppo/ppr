@@ -66,6 +66,13 @@ publish. It writes a passing approval to `qa.json` in the cook directory (or
 candidate and removals. Keep the run inputs and measurement executable until
 publication completes.
 
+For a granted hash-scoped exception, pass the same `--exception <file.json>`
+to candidate `validate` and `publish`. Keep that file inside the checkout
+and outside the candidate tree. Forge matches the inventory counts and the
+DDS binding and hash of every listed row, and requires a row for each failing
+asset and numeric gate. The approval retains the raw violations, records the
+exception digest, and becomes stale if the candidate or exception changes.
+
 For the installed-byte check, `forge validate --published --reuse-qa <report>`
 can reuse native measurements from a previous validation of the same inputs.
 Forge still reads and verifies the installed DDS and reference PNG, checks the

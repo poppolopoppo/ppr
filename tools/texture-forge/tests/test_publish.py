@@ -251,9 +251,8 @@ def test_commit_installs_payloads_then_descriptors_then_removals_then_manifest(g
     assert not (pack / ".forge-pending.json").exists()
 
 
-@pytest.mark.parametrize("damage", [None, "missing report", "gate version", "dds", "descriptor", "source",
-                                   "measurer", "dangling removal"])
-def test_cli_publishes_only_the_exact_validated_candidate(fixture_pack, cook_args, capsys, damage):
+@pytest.fixture
+def publication_commands(fixture_pack, cook_args):
     pack = fixture_pack
     root = pack.parent
     encoder = _stub(root / "encode", ENCODER_STUB)
@@ -280,6 +279,15 @@ def test_cli_publishes_only_the_exact_validated_candidate(fixture_pack, cook_arg
     validate = ["validate", *common, "--generated-dir", "generated", "--measure", str(measure),
                 *candidate_args, *qa_args]
     publish = ["publish", *common, *candidate_args, *qa_args]
+    return validate, publish, candidates, qa, measure
+
+
+@pytest.mark.parametrize("damage", [None, "missing report", "gate version", "dds", "descriptor", "source",
+                                   "measurer", "dangling removal"])
+def test_cli_publishes_only_the_exact_validated_candidate(fixture_pack, publication_commands, capsys, damage):
+    pack = fixture_pack
+    root = pack.parent
+    validate, publish, candidates, qa, measure = publication_commands
     assert main(validate) == 0
     assert qa.is_file()
     capsys.readouterr()
@@ -312,6 +320,129 @@ def test_cli_publishes_only_the_exact_validated_candidate(fixture_pack, cook_arg
         assert status != 0
         assert {path.relative_to(pack): path.read_bytes() for path in pack.rglob("*") if path.is_file()} == before
         assert not (pack / ".forge-stage").exists()
+
+
+@pytest.fixture
+def failing_publication(publication_commands, capsys):
+    validate, publish, candidates, qa, measure = publication_commands
+    measure.write_text(MEASURE_STUB.replace(
+        "    levels.append(level)",
+        '''    if width == 4 and role == "normal":
+        level["angular_p99"] = 9.0
+    if width == 4 and role in ("color", "arh"):
+        level["bilinear_edge_p99"] = 0.04
+    levels.append(level)''',
+    ))
+
+    assert main(validate) == 1
+    output = capsys.readouterr()
+    raw = json.loads(output.out)
+    assert raw["violations"] == ["angular_p99", "bilinear_edge_p99"]
+    assert not qa.exists()
+
+    entries = [("rock_normal", "angular_p99", 9.0, 8),
+               ("rock_albedo", "bilinear_edge_p99", 0.04, 0.03),
+               ("arh_stone", "bilinear_edge_p99", 0.04, 0.03)]
+    rows = []
+    for asset, metric, value, limit in entries:
+        binding = raw["assets"][asset]
+        rows.append({"asset": asset, "role": binding["role"], "dds": binding["dds"],
+                     "dds_sha256": binding["dds_sha256"], "metric": metric,
+                     "mip": 4, "value": value, "limit": limit, "ratio": value / limit})
+    exception = qa.with_name("exception.json")
+    record = {"gate_names": raw["violations"], "inventory": raw["inventory"], "profile": "turbo",
+              "steps": 4, "guidance": 1.0, "seed": 11, "rows": rows}
+    exception.write_text(json.dumps(record))
+    return validate, publish, candidates, qa, exception, record
+
+
+def test_cli_approves_and_publishes_exact_exception(fixture_pack, failing_publication, capsys):
+    validate, publish, candidates, qa, exception, record = failing_publication
+    violations = list(record["gate_names"])
+    record["gate_names"].append("trilinear_edge_p99")
+    exception.write_text(json.dumps(record))
+
+    option = ["--exception", str(exception)]
+    assert main([*validate, *option]) == 0, capsys.readouterr().err
+    approved = json.loads(qa.read_bytes())
+    assert approved["violations"] == violations
+    assert approved["exception"] == {"path": str(exception), "sha256": _digest(exception.read_bytes()),
+                                     "gate_names": violations}
+
+    assert main(publish) == 1
+    assert "expected a passing QA report" in capsys.readouterr().err
+    assert main([*publish, *option]) == 0, capsys.readouterr().err
+    assert (fixture_pack / "textures/stone.dds").read_bytes() == (candidates / "textures/stone.dds").read_bytes()
+
+
+@pytest.mark.parametrize("damage,message", [
+    ("foreign hash", "rock_normal: exception DDS hash does not match the candidate"),
+    ("unknown asset", "foreign_normal: exception asset is not present in the candidate"),
+    ("gate", "exception does not list violating gate angular_p99"),
+    ("rows", "rock_normal: exception has no row for angular_p99"),
+    ("asset", "arh_stone: exception has no row for bilinear_edge_p99"),
+    ("inventory", "exception inventory measured count"),
+    ("malformed", "exception row 1"),
+    ("outside", "--exception must be a separate JSON file inside repo_root"),
+    ("inside", "--exception must be a separate JSON file inside repo_root"),
+])
+def test_cli_refuses_invalid_exception(failing_publication, capsys, damage, message):
+    validate, _, candidates, qa, exception, record = failing_publication
+    if damage == "foreign hash":
+        record["rows"][0]["dds_sha256"] = "f" * 64
+    elif damage == "unknown asset":
+        record["rows"][0]["asset"] = "foreign_normal"
+    elif damage == "gate":
+        record["gate_names"].remove("angular_p99")
+    elif damage == "rows":
+        record["rows"].pop(0)
+    elif damage == "asset":
+        record["rows"].pop()
+    elif damage == "inventory":
+        record["inventory"]["measured"] -= 1
+    elif damage == "malformed":
+        record["rows"][0]["mip"] = True
+    elif damage == "outside":
+        exception = qa.parent.parent / f"{qa.parent.name}-exception.json"
+    elif damage == "inside":
+        exception = candidates / exception.name
+    exception.write_text(json.dumps(record))
+
+    assert main([*validate, "--exception", str(exception)]) == 1
+    assert message in capsys.readouterr().err
+    assert not qa.exists()
+
+
+@pytest.mark.parametrize("damage,message", [
+    ("dds", "stale QA report for this candidate or gate version"),
+    ("edited", "exception file changed since validation"),
+    ("missing", "exception file is missing"),
+    ("other path", "does not match the approved exception path"),
+    ("outside", "--exception must be a separate JSON file inside repo_root"),
+    ("inside", "--exception must be a separate JSON file inside repo_root"),
+])
+def test_cli_publish_rechecks_exception_approval(fixture_pack, failing_publication, capsys, damage, message):
+    validate, publish, candidates, qa, exception, _ = failing_publication
+    assert main([*validate, "--exception", str(exception)]) == 0, capsys.readouterr().err
+    capsys.readouterr()
+    if damage == "dds":
+        path = candidates / "textures/stone.dds"
+        path.write_bytes(path.read_bytes() + b"changed")
+    elif damage == "edited":
+        exception.write_bytes(exception.read_bytes() + b"\n")
+    elif damage == "missing":
+        exception.unlink()
+    else:
+        locations = {"other path": qa.with_name("different.json"),
+                     "outside": qa.parent.parent / f"{qa.parent.name}-exception.json",
+                     "inside": candidates / exception.name}
+        target = locations[damage]
+        target.write_bytes(exception.read_bytes())
+        exception = target
+
+    assert main([*publish, "--exception", str(exception)]) == 1
+    assert message in capsys.readouterr().err
+    assert not (fixture_pack / ".forge-stage").exists()
 
 
 def test_cli_recovers_pending_scratch_pack(git_pack, monkeypatch):

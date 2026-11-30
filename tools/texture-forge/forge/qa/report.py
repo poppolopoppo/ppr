@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -130,8 +131,95 @@ def _require_coverage(candidate: Publication, result: dict) -> None:
             raise ValueError(f"{key}: QA report does not match the candidate DDS binding")
 
 
+def _nonnegative_number(value) -> bool:
+    return (type(value) is int or (type(value) is float and math.isfinite(value))) and value >= 0
+
+
+def verify_exception(path: Path, candidate: Publication, result: dict, *, approved_digest: str | None = None) -> dict:
+    """Check a hash-scoped grant against the measured failures and candidate bytes."""
+    if path.resolve() != path or (path.exists() and not path.is_file()):
+        raise ValueError(f"{path}: expected a regular exception file")
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError as error:
+        raise ValueError(f"{path}: exception file is missing") from error
+
+    digest = _sha256(content)
+    if approved_digest is not None and digest != approved_digest:
+        raise ValueError(f"{path}: exception file changed since validation")
+    try:
+        grant = json.loads(content)
+    except (ValueError, UnicodeError) as error:
+        raise ValueError(f"{path}: malformed exception JSON: {error}") from error
+    if (not isinstance(grant, dict) or not isinstance(grant.get("profile"), str) or not grant["profile"].strip()
+            or type(grant.get("seed")) is not int or type(grant.get("steps")) is not int or grant["steps"] <= 0
+            or not _nonnegative_number(grant.get("guidance"))):
+        raise ValueError(f"{path}: malformed exception run metadata")
+
+    gate_names = grant.get("gate_names")
+    if not isinstance(gate_names, list) or any(not isinstance(name, str) or not name for name in gate_names):
+        raise ValueError(f"{path}: exception gate_names must be a list of metric names")
+    declared = set(gate_names)
+    for gate in result["violations"]:
+        if gate not in declared:
+            raise ValueError(f"{path}: exception does not list violating gate {gate}")
+    if result["errors"]:
+        raise ValueError(f"{path}: exception cannot cover QA error {min(result['errors'])}")
+
+    inventory = grant.get("inventory")
+    if not isinstance(inventory, dict):
+        raise ValueError(f"{path}: exception inventory must contain expected and measured counts")
+    for count in ("expected", "measured"):
+        if type(inventory.get(count)) is not int or inventory[count] != result["inventory"][count]:
+            raise ValueError(f"{path}: exception inventory {count} count does not match the QA report")
+    if inventory["expected"] != inventory["measured"]:
+        raise ValueError(f"{path}: exception requires a fully measured inventory")
+
+    rows = grant.get("rows")
+    if not isinstance(rows, list):
+        raise ValueError(f"{path}: exception rows must be a list")
+    covered = set()
+    hashes = {}
+    for index, row in enumerate(rows, 1):
+        if (not isinstance(row, dict)
+                or any(not isinstance(row.get(field), str) or not row[field]
+                       for field in ("asset", "role", "dds", "dds_sha256", "metric"))
+                or type(row.get("mip")) is not int or row["mip"] <= 0
+                or any(not _nonnegative_number(row.get(field)) for field in ("value", "limit", "ratio"))):
+            raise ValueError(f"{path}: exception row {index} is malformed")
+
+        asset, metric = row["asset"], row["metric"]
+        source = candidate.sources.get(asset)
+        if source is None:
+            raise ValueError(f"{path}: {asset}: exception asset is not present in the candidate")
+        role = candidate.catalogue.textures[asset].role
+        if row["dds"] != source or row["role"] != role:
+            raise ValueError(f"{path}: {asset}: exception DDS path or role does not match the candidate")
+        if source not in hashes:
+            hashes[source] = _sha256(candidate.files[source])
+        if row["dds_sha256"] != hashes[source]:
+            raise ValueError(f"{path}: {asset}: exception DDS hash does not match the candidate")
+        if metric not in declared or metric not in gates.THRESHOLDS[role]:
+            raise ValueError(f"{path}: {asset}: exception row has an invalid metric {metric}")
+        covered.add((asset, metric))
+
+    for asset, measurement in sorted(result["assets"].items()):
+        failed = gates.check({"assets": {asset: measurement}}, thresholds=gates.THRESHOLDS)
+        for gate in failed:
+            if gate not in gates.THRESHOLDS.get(measurement["role"], {}):
+                raise ValueError(f"{path}: {asset}: exception cannot cover QA error {gate}")
+            if (asset, gate) not in covered:
+                raise ValueError(f"{path}: {asset}: exception has no row for {gate}")
+
+    missing = set(result["violations"]) - {metric for _, metric in covered}
+    if missing:
+        raise ValueError(f"{path}: exception has no row for {min(missing)}")
+
+    return {"path": str(path), "sha256": digest, "gate_names": result["violations"]}
+
+
 def persist(path: Path, candidate: Publication, result: dict) -> None:
-    """Write a passing approval atomically so an interruption cannot leave a partial report."""
+    """Write an approval atomically so an interruption cannot leave a partial report."""
     _require_coverage(candidate, result)
     result["publication"] = candidate.inventory() | {"gate_version": _gate_version()}
     with TemporaryDirectory(prefix=".forge-qa-", dir=path.parent) as temporary:
@@ -140,17 +228,31 @@ def persist(path: Path, candidate: Publication, result: dict) -> None:
         fresh.replace(path)
 
 
-def require_approval(root: Path, changes: Mapping[str, bytes | None], path: Path) -> None:
+def require_approval(root: Path, changes: Mapping[str, bytes | None], path: Path,
+                     *, exception: Path | None = None) -> None:
     result = json.loads(path.read_bytes())
     try:
-        if (not isinstance(result, dict) or result.get("violations") != []
-                or gates.check(result, thresholds=gates.THRESHOLDS)):
+        if not isinstance(result, dict):
+            raise ValueError(f"{path}: expected a passing QA report")
+        violations = gates.check(result, thresholds=gates.THRESHOLDS)
+        grant = result.get("exception")
+        if (result.get("violations") != violations
+                or (violations and (exception is None or not isinstance(grant, dict)))
+                or (not violations and "exception" in result)):
             raise ValueError(f"{path}: expected a passing QA report")
 
         candidate = publication(root, changes)
         if result.get("publication") != candidate.inventory() | {"gate_version": _gate_version()}:
             raise ValueError(f"{path}: stale QA report for this candidate or gate version")
         _require_coverage(candidate, result)
+
+        if violations:
+            if grant.get("path") != str(exception):
+                raise ValueError(f"{exception}: does not match the approved exception path")
+            if not isinstance(grant.get("sha256"), str):
+                raise ValueError(f"{path}: missing exception digest in QA approval")
+            if grant != verify_exception(exception, candidate, result, approved_digest=grant["sha256"]):
+                raise ValueError(f"{path}: exception coverage does not match the QA approval")
 
         identities = [result["measurement"], *result["input_records"],
                       *(asset["reference_file"] for asset in result["assets"].values())]

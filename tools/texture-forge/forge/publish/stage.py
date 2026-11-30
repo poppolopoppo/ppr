@@ -203,12 +203,13 @@ def _commit(pack_root: Path, directory: Path, transaction: Receipt) -> None:
     _finish(pack_root, directory, transaction, actions, forward=True)
 
 
-def publish(pack_root: Path, changes: Mapping[str, bytes | None], qa_report: Path) -> None:
+def publish(pack_root: Path, changes: Mapping[str, bytes | None], qa_report: Path,
+            *, exception: Path | None = None) -> None:
     """Admit, stage and install only the approved pack state."""
     pack_root = Path(pack_root).resolve(strict=True)
     receipt.require_no_pending(pack_root)
-    require_approval(pack_root, changes, qa_report)
+    require_approval(pack_root, changes, qa_report, exception=exception)
     with _locked(pack_root) as directory:
         receipt.require_no_pending(pack_root)
-        require_approval(pack_root, changes, qa_report)
+        require_approval(pack_root, changes, qa_report, exception=exception)
         _commit(pack_root, directory, _stage(pack_root, directory, changes))
