@@ -2,9 +2,49 @@ import json
 import shutil
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 from forge.cli import main
+
+
+def _add_background_fixture(pack: Path) -> str:
+    stem = "background_frontier_distant"
+    repo = pack.parent
+    (pack / "textures" / f"{stem}.toml").write_text(
+        f'schema_version = 1\nsource = "textures/{stem}.dds"\nrole = "colour"\n', encoding="utf-8")
+    with (pack / "pack.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write(f'\n[assets.{stem}]\nkind = "image.texture"\ndescriptor = "textures/{stem}.toml"\n')
+    structure = repo / "tools/texture-forge/authoring/structure"
+    (structure / "backgrounds").mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.full((512, 512), 255, np.uint8), "L").save(
+        structure / "backgrounds" / f"{stem}_alpha.png")
+    (structure / "calibration.toml").write_text(
+        f"[background_luminance]\n{stem} = [0.600, 0.610, 0.620, 0.630, 0.640, 0.650, 0.660]\n",
+        encoding="utf-8")
+    return stem
+
+
+def test_generate_selects_only_the_requested_background(fixture_pack):
+    stem = _add_background_fixture(fixture_pack)
+    output = fixture_pack.parent / "generated"
+
+    assert main([*_generate_args(fixture_pack), "--background", stem, "--output-dir", str(output)]) == 0
+    assert {path.name for path in (output / "textures").glob("*.png")} == {f"{stem}.png"}
+
+
+def test_bindings_scopes_the_inventory_to_the_background(fixture_pack):
+    from forge.catalogue import Catalogue
+    from forge.paths import resolve
+    from forge.qa import report
+
+    stem = _add_background_fixture(fixture_pack)
+    paths = resolve(repo_root=fixture_pack.parent, pack_root=fixture_pack)
+    catalogue = Catalogue.load(paths)
+
+    keys, _ = report._bindings(catalogue, (), (stem,))
+
+    assert keys == {stem}
 
 
 def _generate_args(pack: Path) -> list[str]:

@@ -178,19 +178,20 @@ def _all(args: argparse.Namespace, argv: list[str]) -> int:
         cache_root=cache if cache is not None else repo_root / "tools/texture-forge/output/cache",
         background_feather=args.background_feather, model_source=model_source,
         model_profile=profile.key,
-        save_raw=_absolute(repo_root, args.save_raw) if args.save_raw is not None else None))
+        save_raw=_absolute(repo_root, args.save_raw) if args.save_raw is not None else None,
+        backgrounds=args.background))
     _timed("pack", lambda: _pack(SimpleNamespace(
         repo_root=repo_root, pack_root=pack_root, authoring_root=None,
         generated_dir=generated, output_dir=packed,
-        stem=_packed_stems(catalogue, args.material), mask_stem=args.mask_stem)))
+        stem=[] if args.background else _packed_stems(catalogue, args.material), mask_stem=args.mask_stem)))
     _timed("cook", lambda: _cook(SimpleNamespace(
         repo_root=repo_root, pack_root=pack_root, authoring_root=None,
         generated_dir=generated, packed_dir=packed, output_dir=cooked,
-        encoder=encoder, cache_dir=cache, material=args.material)))
+        encoder=encoder, cache_dir=cache, material=args.material, background=args.background)))
     result = _timed("validate", lambda: _validation(SimpleNamespace(
         repo_root=repo_root, pack_root=pack_root, generated_dir=generated, packed_dir=packed,
-        cooked_dir=cooked, material=args.material, measure=measure, published=False, qualification=False,
-        candidate_dir=None, remove=[], qa_report=None, reuse_qa=None, exception=None)))
+        cooked_dir=cooked, material=args.material, background=args.background, measure=measure, published=False,
+        qualification=False, candidate_dir=None, remove=[], qa_report=None, reuse_qa=None, exception=None)))
 
     inventory = result["inventory"]
     for kind, message in sorted(result.get("errors", {}).items()):
@@ -300,7 +301,8 @@ def _cook(args: argparse.Namespace) -> None:
 
     executable = (root / args.encoder).resolve() if args.encoder is not None else None
     catalogue = Catalogue.load(paths)
-    selected = report._bindings(catalogue, tuple(args.material))[0] if args.material else None
+    selected = (report._bindings(catalogue, tuple(args.material), tuple(args.background))[0]
+                if (args.material or args.background) else None)
     cook(generated, packed, output, catalogue, executable=executable, cache_dir=cache, keys=selected)
 
 
@@ -391,7 +393,7 @@ def _validation(args: argparse.Namespace) -> dict:
         raise ValueError("--exception requires a publication candidate")
 
     paths = report.ValidationPaths(forge, generated, packed, measurement, args.published, candidate)
-    result = report.render(paths, materials=args.material, prior=prior)
+    result = report.render(paths, materials=args.material, backgrounds=args.background, prior=prior)
     result["violations"] = gates.check(result, thresholds=gates.THRESHOLDS)
     if args.qualification:
         result["qualification_violations"] = qualification.check_qualification(result)
@@ -423,6 +425,8 @@ def main(argv: list[str] | None = None) -> int:
     generate.add_argument("--authoring-root", type=Path)
     generate.add_argument("--output-dir", type=Path, required=True)
     generate.add_argument("--material", action="append", default=[])
+    generate.add_argument("--background", action="append", default=[],
+                          help="generate only this background colour texture")
     generate.add_argument("--model-dir", type=Path, action="append", default=[])
     generate.add_argument("--cache-dir", type=Path)
     generate.add_argument("--seed", type=int, default=11)
@@ -451,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
     cook_command.add_argument("--encoder", type=Path, help="path to the texture_forge_encode executable")
     cook_command.add_argument("--cache-dir", type=Path, help="opt in to reusing verified DDS files in a separate cache")
     cook_command.add_argument("--material", action="append", default=[], help="cook only this material's textures")
+    cook_command.add_argument("--background", action="append", default=[],
+                              help="cook only this background colour texture")
     publish = verbs.add_parser("publish", help="install a prepared set of pack changes")
     publish.add_argument("--repo-root", type=Path)
     publish.add_argument("--pack-root", type=Path, required=True)
@@ -471,6 +477,8 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--packed-dir", type=Path, help="defaults to packed/ next to the generated directory")
     validate.add_argument("--cooked-dir", type=Path, help="defaults to cooked/ next to the generated directory")
     validate.add_argument("--material", action="append", default=[], help="measure only this material's textures")
+    validate.add_argument("--background", action="append", default=[],
+                          help="measure only this background colour texture")
     validate.add_argument("--measure", type=Path, help="path to texture_forge_mips_tests")
     validate.add_argument("--published", action="store_true", help="measure installed DDS against the cook receipt")
     validate.add_argument("--reuse-qa", type=Path, help="reuse exact matching measurements with --published")
@@ -498,6 +506,8 @@ def main(argv: list[str] | None = None) -> int:
     all_command.add_argument("--out", type=Path, required=True,
                              help="run root; writes generated/, packed/ and cooked/ below it")
     all_command.add_argument("--material", action="append", default=[])
+    all_command.add_argument("--background", action="append", default=[],
+                             help="run only this background colour texture")
     all_command.add_argument("--mask-stem", action="append", default=[],
                              help="enable an additional authored surface emission mask")
     all_command.add_argument("--seed", type=int, default=11)
@@ -553,6 +563,7 @@ def main(argv: list[str] | None = None) -> int:
             model_dir=(paths.repo_root / model).resolve(), cache_root=(paths.repo_root / cache).resolve(),
             background_feather=args.background_feather, model_profile=args.model_profile,
             save_raw=_absolute(paths.repo_root, args.save_raw) if args.save_raw is not None else None,
+            backgrounds=args.background,
         )
     except (OSError, ValueError, KeyError, RuntimeError, ImportError) as error:
         print(f"forge {args.verb}: {error}", file=sys.stderr)

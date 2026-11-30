@@ -61,6 +61,16 @@ def _groups(catalogue: Catalogue, requested: list[str]):
     return groups
 
 
+def _background_bindings(catalogue: Catalogue, names: list[str]) -> dict[str, TextureBinding]:
+    bindings: dict[str, TextureBinding] = {}
+    for name in dict.fromkeys(names):
+        binding = catalogue.textures.get(name)
+        if binding is None or binding.role != "colour" or not name.startswith("background_"):
+            raise ValueError(f"unknown background {name!r}")
+        bindings[name] = binding
+    return bindings
+
+
 def recipe_owners(catalogue: Catalogue) -> dict[str, Material]:
     return {stem: min(materials, key=lambda row: (row.ident != f"material_{stem}", row.ident))
             for stem, materials in _groups(catalogue, []).items()}
@@ -110,7 +120,7 @@ def _special_texture(binding, structure, mode, seed, calibration, sampler,
                                           profile=profile, steps=steps, guidance=guidance), mode)
         base = _wrap_resize((np.clip(base, 0.0, 1.0) * 255.0).astype(np.uint8), BACKGROUND_SIZE)
     if raw_sink is not None:
-        raw_sink(stem, base)
+        raw_sink(stem, base.astype(np.float32) / (255.0 if base.dtype == np.uint8 else 1.0))
     return background_rgba(base, structure / "backgrounds" / f"{stem}_alpha.png",
                            luminance, size=BACKGROUND_SIZE, feather=background_feather)
 
@@ -157,10 +167,11 @@ def generate_run(
     paths: ForgePaths, catalogue: Catalogue, *, requested: list[str], mode: GenerationMode,
     seed: int, model_dir: Path, cache_root: Path, background_feather: bool = False,
     model_source: dict | None = None, model_profile: str = DEFAULT_PROFILE,
-    save_raw: Path | None = None,
+    save_raw: Path | None = None, backgrounds: list[str] | None = None,
 ) -> None:
     _scratch_destination(paths)
-    groups = _groups(catalogue, requested)
+    background_bindings = _background_bindings(catalogue, list(backgrounds or []))
+    groups = {} if background_bindings else _groups(catalogue, requested)
     owners = recipe_owners(catalogue)
     anchor_indices = anchor_plan(groups)
     structure = paths.authoring_root / "structure"
@@ -253,7 +264,12 @@ def generate_run(
                     _write_png(generated / "planes" / stem / f"{name}.png", render(name, terrain),
                                srgb=name == "emissive")
 
-        if not requested:
+        if background_bindings:
+            for binding in background_bindings.values():
+                emit(binding, _special_texture(binding, structure, mode, seed, calibration, sampler,
+                                               background_feather=background_feather, profile=profile,
+                                               raw_sink=raw_sink))
+        elif not requested:
             for binding in catalogue.textures.values():
                 name = Path(binding.source_basename).with_suffix(".png").name
                 if binding.role != "surface" and generated / "textures" / name not in written:

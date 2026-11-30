@@ -80,7 +80,7 @@ BACKGROUND_LAYERS = {
         "ledges and rubble caught in the hollows, wide gaps between shelves.",
     "hollows_formations":
         "Blunt curved outcrops around asymmetric hollows, paired rock "
-        "shoulders separated by quiet gaps, soft cut-paper rubble in "
+        "shoulders separated by quiet gaps, soft rounded rubble in "
         "neighbouring greys.",
     "hollows_backwall":
         "Weathered rock face with broad thumbprint depressions, interrupted "
@@ -105,8 +105,8 @@ BACKGROUND_NEGATIVE = (
     "colored light, magenta, violet, amber glow, neon, glowing crystals, "
     "emissive glow, lamps, bloom, highlights, cast shadows, black void, "
     "vignette, spotlight, horizon, landscape, tunnel entrance, brickwork, "
-    "pipes, characters, symbols, grid, stripes, checkerboard, sharp grain, "
-    "frame, text, watermark")
+    "pipes, characters, symbols, grid, regular graphic stripes, checkerboard, "
+    "sharp grain, frame, text, watermark")
 
 
 def _background_prompt(name: str) -> str:

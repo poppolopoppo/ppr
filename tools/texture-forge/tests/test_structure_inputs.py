@@ -76,6 +76,25 @@ def test_background_and_terrain_calibration_is_complete():
     }
     for stem, codes in authored.items():
         assert [round(value * 255.0, 3) for value in targets[stem]] == codes
+    # every curve keeps its authored median and its curve-B span
+    shape = {
+        "background_frontier_distant": (158, 32),
+        "background_hollows_distant": (154, 32),
+        "background_lighting_showcase_distant": (161, 24),
+        "background_frontier_caverns": (153, 48),
+        "background_hollows_caverns": (149, 48),
+        "background_lighting_showcase_caverns": (159, 24),
+        "background_frontier_formations": (148, 56),
+        "background_hollows_formations": (144, 56),
+        "background_lighting_showcase_formations": (157, 36),
+        "background_frontier_backwall": (144, 56),
+        "background_hollows_backwall": (141, 56),
+        "background_lighting_showcase_backwall": (155, 40),
+    }
+    for stem, (median, span) in shape.items():
+        codes = [round(value * 255.0) for value in targets[stem]]
+        assert codes[3] == median, (stem, codes)
+        assert codes[-1] - codes[0] == span, (stem, codes)
     depth = calibration["normal_depth"]
     assert len(depth) == 63 and all(math.isfinite(value) and 0 < value <= 1 for value in depth.values())
     assert depth["water"] == pytest.approx(0.05178367)

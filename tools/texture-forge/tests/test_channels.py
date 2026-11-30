@@ -125,6 +125,55 @@ def test_background_rejects_a_mismatched_size(tmp_path):
                         (0.4,) * 7, size=1024)
 
 
+def test_procedural_background_sends_normalized_raw(tmp_path):
+    from types import SimpleNamespace
+
+    from forge.anchors import BACKGROUND_SIZE
+    from forge.diffusion import GenerationMode
+    from forge.run import _special_texture
+
+    name = "background_frontier_distant"
+    structure = tmp_path / "structure"
+    (structure / "backgrounds").mkdir(parents=True)
+    Image.fromarray(np.full((512, 512), 255, np.uint8), "L").save(
+        structure / "backgrounds" / f"{name}_alpha.png")
+    binding = SimpleNamespace(source_basename=f"{name}.png", role="colour")
+    calibration = {"background_luminance": {name: (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)}}
+    captured = {}
+
+    def sink(stem, pixels):
+        captured["pixels"] = pixels
+
+    result = _special_texture(binding, structure, GenerationMode.procedural, 11, calibration, None,
+                              raw_sink=sink)
+
+    assert result.shape == (BACKGROUND_SIZE, BACKGROUND_SIZE, 4)
+    assert captured["pixels"].max() <= 1.0
+    assert 0.0 < captured["pixels"].mean() < 0.95
+
+
+def test_background_rejects_a_non_square_stencil(tmp_path):
+    alpha = np.full((512, 511), 255, np.uint8)
+    stencil = tmp_path / "background_alpha.png"
+    Image.fromarray(alpha).save(stencil)
+    ramp = np.tile(np.linspace(0.1, 0.9, 1024, dtype=np.float32)[None, :, None], (1024, 1, 3))
+
+    with pytest.raises(ValueError, match="square"):
+        background_rgba(ramp, stencil, (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65), size=1024)
+
+
+def test_background_stencil_wraps_across_both_axes(tmp_path):
+    alpha = np.zeros((512, 512), np.uint8)
+    alpha[:8, :8] = 255
+    stencil = tmp_path / "background_alpha.png"
+    Image.fromarray(alpha).save(stencil)
+    ramp = np.tile(np.linspace(0.1, 0.9, 1024, dtype=np.float32)[None, :, None], (1024, 1, 3))
+
+    rgba = background_rgba(ramp, stencil, (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65), size=1024)
+
+    assert rgba[0, 0, 3] > 0 and rgba[-1, -1, 3] > 0
+
+
 def test_background_resizes_the_stencil_torus_safely(tmp_path):
     from forge.channels.albedo import _wrap_resize
 

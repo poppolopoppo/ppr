@@ -154,9 +154,11 @@ def background_rgba(rgb: np.ndarray, stencil: Path, luminance: tuple[float, ...]
         if image.mode != "L":
             raise ValueError(f"{stencil}: expected a grayscale alpha stencil")
         alpha = np.asarray(image)
+    if alpha.ndim != 2 or alpha.shape[0] != alpha.shape[1]:
+        raise ValueError(f"{stencil}: expected a square grayscale alpha stencil")
     if alpha.shape != (size, size):
-        if alpha.ndim != 2:
-            raise ValueError(f"{stencil}: expected a {size}×{size} grayscale alpha stencil")
+        if alpha.shape != (512, 512):
+            raise ValueError(f"{stencil}: expected a {size}×{size} or 512×512 grayscale alpha stencil")
         alpha = _wrap_resize(alpha, size, Image.Resampling.BICUBIC)
 
     if rgb.shape != (size, size, 3):

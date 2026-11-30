@@ -267,10 +267,16 @@ def require_approval(root: Path, changes: Mapping[str, bytes | None], path: Path
         raise ValueError(f"{path}: invalid publication inventory or QA report: {error}") from error
 
 
-def _bindings(catalogue: Catalogue, materials: tuple[str, ...]) -> tuple[set[str], dict[str, set[float]]]:
-    keys = set() if materials else set(catalogue.textures)
+def _bindings(catalogue: Catalogue, materials: tuple[str, ...],
+              backgrounds: tuple[str, ...] = ()) -> tuple[set[str], dict[str, set[float]]]:
+    keys = set() if materials or backgrounds else set(catalogue.textures)
+    for name in backgrounds:
+        binding = catalogue.textures.get(name)
+        if binding is None or binding.role != "colour" or not name.startswith("background_"):
+            raise ValueError(f"unknown background {name!r}")
+        keys.add(name)
     roughness: dict[str, set[float]] = {}
-    for ident in materials or catalogue.materials:
+    for ident in (materials if materials or backgrounds else catalogue.materials):
         material = catalogue.material(ident)
         for slot, role in _SLOTS.items():
             reference = material.appearance.get(slot)
@@ -327,14 +333,15 @@ def _matching_levels(previous, asset: dict, info: dds.DdsInfo) -> list[dict] | N
     return levels if _levels_match(levels, info) else None
 
 
-def render(paths: ValidationPaths, *, materials: Iterable[str], prior: dict | None = None) -> dict:
+def render(paths: ValidationPaths, *, materials: Iterable[str], backgrounds: Iterable[str] = (),
+           prior: dict | None = None) -> dict:
     """Return the registered inventory, verified provenance and native per-level metrics."""
     forge = paths.forge
     selected = tuple(materials)
     report = {"pack_id": None, "inventory": {"expected": 0, "measured": 0}, "assets": {}, "errors": {}}
     try:
         catalogue = Catalogue.load(forge) if paths.candidate is None else paths.candidate.catalogue
-        keys, roughness = _bindings(catalogue, selected)
+        keys, roughness = _bindings(catalogue, selected, tuple(backgrounds))
         if paths.candidate is not None and selected:
             _, roughness = _bindings(catalogue, ())
     except _RoleError as error:
