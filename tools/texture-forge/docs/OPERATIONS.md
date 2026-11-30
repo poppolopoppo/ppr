@@ -36,6 +36,23 @@ pinned revision with `huggingface_hub.snapshot_download` (JSON, tokenizer,
 scheduler and `*.fp16.safetensors` files), verifies the four components against
 their pinned SHA-256 and records the revision in the generation record.
 
+## Model comparison
+
+```sh
+forge compare --out tools/texture-forge/output/model-compare \
+  --asset material_sandstone --asset material_crystal
+```
+
+Variants are data in `forge/compare.py`; the defaults are `turbo-3step`
+(turbo, 3 steps, guidance 0.7), `turbo-4step` (turbo, 4 steps, guidance 1.0,
+CFG off) and `base-24step` (`sdxl-base`, 24 steps, guidance 4.0). `--variant`
+selects a subset. For every asset and variant it writes `raw/` (the pre-finish
+anchor), `finished/` (the exported source), `tiles/` (3x3 at 2x nearest, no
+phase roll) and `compare/<asset>.png` (one labelled row per variant), plus a
+`README.md` with the variant table. Cook is not part of `compare`.
+`forge generate --model-profile sdxl-base --save-raw DIR` writes the raw anchor
+of a normal run instead.
+
 ## Native tools
 
 For `cook`, put `texture_forge_encode` on `PATH`, set

@@ -202,6 +202,36 @@ def _all(args: argparse.Namespace, argv: list[str]) -> int:
     return int(bool(result["violations"]))
 
 
+def _compare(args: argparse.Namespace, argv: list[str]) -> int:
+    from .compare import resolve_variants, run_compare
+
+    repo_root = resolve(repo_root=args.repo_root).repo_root
+    pack_root = _resolve_pack_root(repo_root, args.pack_root)
+    out = _absolute(repo_root, args.out)
+    variants = resolve_variants(args.variant)
+    mode = GenerationMode(args.mode)
+
+    model_dirs = {}
+    if mode is GenerationMode.diffusion:
+        _ensure_torch(argv)
+        for variant in variants:
+            profile = MODEL_PROFILES[variant.profile]
+            if profile.key in model_dirs:
+                continue
+            model_dir = _resolve_model_dir(repo_root, None, profile)
+            if not (model_dir / "model_index.json").is_file():
+                if not args.download:
+                    raise RuntimeError(
+                        f"no {profile.key} checkpoint at {model_dir}; set {profile.env_var}, or run "
+                        "with --download to fetch the pinned snapshot")
+                _download_model(model_dir, profile)
+            model_dirs[profile.key] = model_dir
+
+    paths = resolve(repo_root=repo_root, pack_root=pack_root, output_root=out)
+    return run_compare(paths, Catalogue.load(paths), assets=args.asset, variants=variants,
+                       mode=mode, seed=args.seed, model_dirs=model_dirs)
+
+
 def _pack(args: argparse.Namespace) -> None:
     base = resolve(repo_root=args.repo_root, pack_root=args.pack_root, authoring_root=args.authoring_root)
     generated = (base.repo_root / args.generated_dir).resolve()
@@ -384,6 +414,17 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--measure", type=Path, help="path to texture_forge_mips_tests")
     validate.add_argument("--published", action="store_true", help="measure installed DDS against the cook receipt")
     validate.add_argument("--qualification", action="store_true", help="report trial limits without changing exit status")
+    compare = verbs.add_parser("compare", help="run the same assets under several diffusion schedules")
+    compare.add_argument("--repo-root", type=Path, help="checkout root; discovered by default")
+    compare.add_argument("--out", type=Path, required=True, help="review directory, absent or empty")
+    compare.add_argument("--asset", action="append", required=True, help="material ident, repeatable")
+    compare.add_argument("--variant", action="append", default=[],
+                         help="variant label (repeatable); defaults to turbo-3step, turbo-4step, base-24step")
+    compare.add_argument("--seed", type=int, default=11)
+    compare.add_argument("--mode", choices=["diffusion", "procedural"], default="diffusion")
+    compare.add_argument("--pack-root", type=Path)
+    compare.add_argument("--download", action="store_true",
+                         help="fetch any missing pinned snapshot for the selected profiles")
     all_command = verbs.add_parser("all", help="generate, pack, cook and validate one scratch run")
     all_command.add_argument("--repo-root", type=Path, help="checkout root; discovered by default")
     all_command.add_argument("--out", type=Path, required=True,
@@ -412,6 +453,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.verb == "all":
             return _all(args, arguments)
+        if args.verb == "compare":
+            return _compare(args, arguments)
         if args.verb == "pack":
             _pack(args)
             return 0

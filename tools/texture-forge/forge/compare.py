@@ -1,0 +1,216 @@
+"""Run one asset set under several diffusion schedules and write review sheets."""
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from pprlib.quality import load_spec
+
+from .anchors import NEW_FAMILIES, anchor_strength
+from .catalogue import Catalogue, _read_toml
+from .channels import render
+from .diffusion import GenerationContext, GenerationMode
+from .diffusion.models import MODEL_PROFILES, profile_of
+from .generation import authored_surface_base, prepare_terrain
+from .paths import ForgePaths
+from .run import _depth, _scratch_destination, _write_png
+from .structure import AUTHORED_SURFACES, FAMILY_OF
+
+TILE_SCALE = 2
+TILE_COPIES = 3
+CELL = 384
+LABEL_WIDTH = 240
+GAP = 8
+
+
+@dataclass(frozen=True)
+class Variant:
+    """One sampling schedule under one model profile."""
+
+    label: str
+    profile: str
+    steps: int
+    guidance: float
+    strength: float | None = None
+
+
+DEFAULT_VARIANTS = (
+    Variant("turbo-3step", "turbo", 3, 0.7),
+    Variant("turbo-4step", "turbo", 4, 1.0),
+    Variant("base-24step", "sdxl-base", 24, 4.0),
+)
+
+
+def variant_table() -> dict[str, Variant]:
+    return {variant.label: variant for variant in DEFAULT_VARIANTS}
+
+
+def resolve_variants(labels) -> list[Variant]:
+    """The requested variants in order, or the three defaults."""
+    if not labels:
+        return list(DEFAULT_VARIANTS)
+    known = variant_table()
+    selected = []
+    for label in labels:
+        if label not in known:
+            raise ValueError(f"unknown variant {label!r}; expected one of {', '.join(sorted(known))}")
+        if known[label] not in selected:
+            selected.append(known[label])
+    return selected
+
+
+def _strength(variant: Variant, family: str) -> float:
+    if variant.strength is not None:
+        return variant.strength
+    return anchor_strength(MODEL_PROFILES[variant.profile], family)
+
+
+def _font(size: int):
+    try:
+        return ImageFont.truetype("DejaVuSans.ttf", size)
+    except OSError:
+        try:
+            return ImageFont.load_default(size=size)
+        except TypeError:  # Pillow without sized default fonts
+            return ImageFont.load_default()
+
+
+def _tile(pixels: np.ndarray) -> Image.Image:
+    image = Image.fromarray(pixels)
+    scaled = image.resize((image.width * TILE_SCALE, image.height * TILE_SCALE),
+                         Image.Resampling.NEAREST)
+    tiled = Image.new("RGB", (scaled.width * TILE_COPIES, scaled.height * TILE_COPIES))
+    for row in range(TILE_COPIES):
+        for column in range(TILE_COPIES):
+            tiled.paste(scaled, (column * scaled.width, row * scaled.height))
+    return tiled
+
+
+def _sheet(asset: str, rows: list[tuple[Variant, Image.Image, Image.Image, Image.Image]]) -> Image.Image:
+    header = 34
+    sheet = Image.new("RGB", (LABEL_WIDTH + 3 * CELL, header + len(rows) * (CELL + GAP)), (24, 24, 28))
+    draw = ImageDraw.Draw(sheet)
+    font = _font(18)
+    small = _font(15)
+    for index, title in enumerate(("raw anchor", "finished", "3x3 tile")):
+        draw.text((LABEL_WIDTH + index * CELL + 10, 8), title, fill=(230, 230, 230), font=font)
+
+    for row_index, (variant, raw, finished, tile) in enumerate(rows):
+        top = header + row_index * (CELL + GAP)
+        draw.text((12, top + 12), variant.label, fill=(255, 255, 255), font=font)
+        draw.text((12, top + 40), f"steps {variant.steps}", fill=(200, 200, 200), font=small)
+        draw.text((12, top + 62), f"guidance {variant.guidance:g}", fill=(200, 200, 200), font=small)
+        draw.text((12, top + 84), f"profile {variant.profile}", fill=(200, 200, 200), font=small)
+        for column, cell in enumerate((raw, finished, tile)):
+            sheet.paste(cell.resize((CELL, CELL), Image.Resampling.LANCZOS),
+                        (LABEL_WIDTH + column * CELL, top))
+    return sheet
+
+
+def run_compare(paths: ForgePaths, catalogue: Catalogue, *, assets: list[str], variants: list[Variant],
+                mode: GenerationMode, seed: int, model_dirs: dict[str, Path]) -> int:
+    """Write raw/finished/tile evidence and one labelled sheet per asset."""
+    _scratch_destination(paths)
+    out = paths.output_root
+    for name in ("raw", "finished", "tiles", "compare"):
+        (out / name).mkdir(parents=True, exist_ok=True)
+
+    stems = catalogue.colour_stems()
+    for asset in assets:
+        if asset not in stems:
+            raise ValueError(f"{asset}: material has no local colour texture to generate")
+    calibration_path = paths.authoring_root / "structure/calibration.toml"
+    calibration = _read_toml(calibration_path) if calibration_path.is_file() else {}
+    reference = load_spec(str(paths.repo_root / "tools/texture-forge/reference_spec.json")) \
+        if mode is GenerationMode.diffusion else None
+    samplers = {}
+    if mode is GenerationMode.diffusion:
+        from .diffusion.models import load_model
+        from .diffusion.sampler import Sampler
+
+        for variant in variants:
+            if variant.profile not in samplers:
+                samplers[variant.profile] = Sampler(
+                    load_model(model_dir=model_dirs[variant.profile], profile=variant.profile))
+
+    sheets: dict[str, list] = {asset: [] for asset in assets}
+    with TemporaryDirectory(prefix=".forge-compare-", dir=out) as temporary:
+        scratch = Path(temporary)
+        for variant in variants:
+            profile = profile_of(variant.profile)
+            anchors = {}
+            for asset in assets:
+                material = catalogue.material(asset)
+                stem = stems[asset]
+                ctx = GenerationContext(
+                    stem, seed=seed, sampler=samplers.get(variant.profile), reference=reference,
+                    anchors=anchors, profile=profile, steps=variant.steps,
+                    guidance=variant.guidance, strength=variant.strength)
+                base = authored_surface_base(paths.repo_root, scratch / f"{variant.label}-{stem}", stem, ctx.size) \
+                    if stem in AUTHORED_SURFACES else None
+                captured = {}
+
+                def capture(name, anchor, sink=captured):
+                    sink["anchor"] = anchor
+
+                hex_rgba = material.appearance.get("color_rgba")
+                if not isinstance(hex_rgba, str) or re.fullmatch(r"[0-9a-fA-F]{8}", hex_rgba) is None:
+                    raise ValueError(f"{material.path}: expected an eight-digit color_rgba")
+                terrain = prepare_terrain(
+                    ctx, mode, target_hex="#" + hex_rgba[:6].upper(),
+                    roughness=float(material.appearance.get("roughness", 1.0)),
+                    normal_depth=_depth(calibration, stem, mode), authored_base=base,
+                    raw_sink=capture)
+                raw = (np.clip(captured["anchor"], 0, 1) * 255).astype(np.uint8)
+                finished = render("albedo", terrain)
+                tile = _tile(finished)
+
+                _write_png(out / "raw" / f"{asset}__{variant.label}.png", raw, srgb=True)
+                _write_png(out / "finished" / f"{asset}__{variant.label}.png", finished, srgb=True)
+                tile.save(out / "tiles" / f"{asset}__{variant.label}.png")
+                sheets[asset].append((variant, Image.fromarray(raw), Image.fromarray(finished), tile))
+
+    for asset, rows in sheets.items():
+        _sheet(asset, rows).save(out / "compare" / f"{asset}.png")
+    (out / "README.md").write_text(_readme_text(assets, variants, stems, mode, seed), encoding="utf-8")
+    print(f"compare: {len(assets)} assets x {len(variants)} variants -> {out}")
+    return 0
+
+
+def _readme_text(assets, variants, stems, mode, seed) -> str:
+    custom = ", ".join(sorted(NEW_FAMILIES))
+    lines = [
+        "# Model comparison",
+        "",
+        f"Mode: `{mode.value}`. Seed: `{seed}`. One directory per evidence kind:",
+        "`raw/` is the pre-finish anchor, `finished/` the exported source, `tiles/` a",
+        f"{TILE_COPIES}x{TILE_COPIES} repeat at {TILE_SCALE}x nearest without a phase roll,",
+        "and `compare/<asset>.png` one labelled row per variant.",
+        "",
+        "| variant | profile | repo | revision | steps | guidance | strength | seed |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for variant in variants:
+        profile = MODEL_PROFILES[variant.profile]
+        strength = (f"{variant.strength:g}" if variant.strength is not None else
+                    f"{profile.anchor_strength:g} (derived {profile.custom_strength:g})")
+        lines.append(f"| {variant.label} | {profile.key} | {profile.repo} | `{profile.revision}` "
+                     f"| {variant.steps} | {variant.guidance:g} | {strength} | {seed} |")
+    lines += [
+        "",
+        f"Strength `0.35` is the profile default; the derived families ({custom}) use "
+        "`0.55` unless a variant pins a strength.",
+        "",
+        "## Assets",
+        "",
+    ]
+    for asset in assets:
+        stem = stems[asset]
+        family = FAMILY_OF.get(stem, stem)
+        used = ", ".join(f"{variant.label}={_strength(variant, family):g}" for variant in variants)
+        lines.append(f"- `{asset}` (stem `{stem}`, family `{family}`): {used}")
+    return "\n".join(lines) + "\n"
+

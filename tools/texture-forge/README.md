@@ -49,6 +49,7 @@ snapshot instead. `--mode procedural` needs neither model weights nor a GPU. See
 | Verb | Purpose |
 | --- | --- |
 | `forge all` | Run generate, pack, cook and validate for one scratch run. |
+| `forge compare` | Run the same assets under several diffusion schedules and write review images. |
 | `forge generate` | Emit PNG inputs, hashes and generation provenance. |
 | `forge pack` | Assemble the terrain surface inputs into ARH PNGs. |
 | `forge cook` | Encode the complete registered inventory into DDS and write `cook.json`. |
