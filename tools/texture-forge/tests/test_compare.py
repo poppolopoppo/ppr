@@ -1,8 +1,8 @@
 """`forge compare` variant resolution and review-directory layout."""
 
-import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -92,4 +92,72 @@ def test_compare_reports_an_unknown_asset(fixture_pack, tmp_path, capsys):
                    "--asset", "missing"])
 
     assert status == 1
-    assert "missing: material has no local colour texture" in capsys.readouterr().err
+    assert "missing: unknown material or background asset" in capsys.readouterr().err
+
+
+def _add_background(pack: Path, stem: str, role: str = "colour") -> None:
+    (pack / "textures" / f"{stem}.toml").write_text(
+        f'schema_version = 1\nsource = "textures/{stem}.dds"\nrole = "{role}"\n', encoding="utf-8")
+    with (pack / "pack.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write(f'\n[assets.{stem}]\nkind = "image.texture"\ndescriptor = "textures/{stem}.toml"\n')
+
+
+def _background_structure(repo: Path, stem: str = "background_frontier_distant") -> None:
+    structure = repo / "tools/texture-forge/authoring/structure"
+    (structure / "backgrounds").mkdir(parents=True, exist_ok=True)
+    stencil = np.tile(np.arange(512, dtype=np.uint8), (512, 1))
+    Image.fromarray(stencil).save(structure / "backgrounds" / f"{stem}_alpha.png")
+    (structure / "calibration.toml").write_text(
+        "[background_luminance]\n"
+        f"{stem} = [0.600, 0.610, 0.620, 0.630, 0.640, 0.650, 0.660]\n", encoding="utf-8")
+
+
+def test_compare_accepts_a_background_colour_stem(fixture_pack, tmp_path):
+    repo = fixture_pack.parent
+    stem = "background_frontier_distant"
+    _add_background(fixture_pack, stem)
+    _background_structure(repo, stem)
+    out = tmp_path / "review"
+
+    assert main(["compare", "--repo-root", str(repo), "--pack-root", str(fixture_pack),
+                 "--out", str(out), "--mode", "procedural",
+                 "--asset", "glow_rock", "--asset", stem]) == 0
+
+    labels = ["turbo-3step", "turbo-4step", "base-24step"]
+    for asset in ("glow_rock", stem):
+        for label in labels:
+            assert (out / "raw" / f"{asset}__{label}.png").is_file()
+            assert (out / "finished" / f"{asset}__{label}.png").is_file()
+            assert (out / "tiles" / f"{asset}__{label}.png").is_file()
+        with Image.open(out / "compare" / f"{asset}.png") as sheet:
+            assert sheet.size == (compare.LABEL_WIDTH + 3 * compare.CELL,
+                                  34 + 3 * (compare.CELL + compare.GAP))
+
+    with Image.open(out / "raw" / f"{stem}__base-24step.png") as raw:
+        assert raw.size == (512, 512) and raw.mode == "RGB"
+    with Image.open(out / "finished" / f"{stem}__base-24step.png") as finished:
+        pixels = np.asarray(finished.convert("RGBA"))
+        assert pixels.shape == (512, 512, 4)
+        # the production finish writes one value to all three channels
+        assert np.array_equal(pixels[..., 0], pixels[..., 1])
+        assert np.array_equal(pixels[..., 1], pixels[..., 2])
+        with Image.open(repo / "tools/texture-forge/authoring/structure/backgrounds" / f"{stem}_alpha.png") as stencil:
+            assert np.array_equal(pixels[..., 3], np.asarray(stencil))
+    with Image.open(out / "tiles" / f"{stem}__base-24step.png") as tile:
+        assert tile.size == (512 * 2 * 3, 512 * 2 * 3)
+
+    readme = (out / "README.md").read_text(encoding="utf-8")
+    assert f"- `{stem}` (background stem, colour): turbo-3step=txt2img" in readme
+    assert "- `glow_rock` (stem `stone`, family `stone`): turbo-3step=0.35" in readme
+
+
+def test_compare_rejects_a_non_colour_background_stem(fixture_pack, tmp_path, capsys):
+    stem = "background_frontier_normal"
+    _add_background(fixture_pack, stem, role="normal")
+
+    status = main(["compare", "--repo-root", str(fixture_pack.parent), "--pack-root", str(fixture_pack),
+                   "--out", str(tmp_path / "review"), "--mode", "procedural", "--asset", stem])
+
+    assert status == 1
+    assert f"{stem}: no registered colour background texture" in capsys.readouterr().err
+    assert not (tmp_path / "review").exists()

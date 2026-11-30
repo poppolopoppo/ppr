@@ -99,7 +99,9 @@ def background_cache_path(cache_root: Path, stem: str) -> Path:
 
 
 def _special_texture(binding, structure, mode, seed, calibration, sampler, cache_root,
-                     *, background_feather: bool = False, profile=None):
+                     *, background_feather: bool = False, profile=None,
+                     steps: int | None = None, guidance: float | None = None,
+                     raw_sink=None):
     from .diffusion.models import MODEL_PROFILES
 
     profile = MODEL_PROFILES[DEFAULT_PROFILE] if profile is None else profile
@@ -119,8 +121,9 @@ def _special_texture(binding, structure, mode, seed, calibration, sampler, cache
         raise ValueError(f"calibration.toml: missing background_luminance.{stem}")
     if mode is GenerationMode.diffusion:
         sampler.asset = stem
-        base = background_rgb(sampler, stem, seed, steps=profile.steps,
-                              guidance=profile.guidance)
+        base = background_rgb(sampler, stem, seed,
+                              steps=profile.steps if steps is None else steps,
+                              guidance=profile.guidance if guidance is None else guidance)
     elif mode is GenerationMode.cached:
         path = background_cache_path(cache_root, stem)
         try:
@@ -128,7 +131,10 @@ def _special_texture(binding, structure, mode, seed, calibration, sampler, cache
         except FileNotFoundError as error:
             raise CacheColdError(f"{stem}: missing background anchor {path}") from error
     else:
-        base = generate(GenerationContext("cavern", seed=stable_seed(stem, seed)), mode)
+        base = generate(GenerationContext("cavern", seed=stable_seed(stem, seed),
+                                          profile=profile, steps=steps, guidance=guidance), mode)
+    if raw_sink is not None:
+        raw_sink(stem, base)
     return background_rgba(base, structure / "backgrounds" / f"{stem}_alpha.png",
                            luminance, feather=background_feather)
 
