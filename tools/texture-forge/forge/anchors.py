@@ -129,15 +129,22 @@ def _background_prompt(name: str) -> str:
     return f"{BACKGROUND_PROMPT_PREFIX} {text}"
 
 
-def background_rgb(sampler, name: str, seed: int) -> np.ndarray:
+def anchor_strength(profile, family: str) -> float:
+    """Image-to-image strength this profile uses for one anchor family."""
+    return profile.custom_strength if family in NEW_FAMILIES else profile.anchor_strength
+
+
+def background_rgb(sampler, name: str, seed: int, *, steps: int,
+                   guidance: float) -> np.ndarray:
     from forge.diffusion.sampler import stable_seed
 
     return sampler.txt2img([_background_prompt(name)], 512,
-                           [stable_seed(name, seed)], 3, 0.7,
+                           [stable_seed(name, seed)], steps, guidance,
                            BACKGROUND_NEGATIVE)[0]
 
 
-def build_anchors(sampler, reference: dict, family: str, size: int, seed: int) -> np.ndarray:
+def build_anchors(sampler, reference: dict, family: str, size: int, seed: int, *,
+                  steps: int, guidance: float, strength: float) -> np.ndarray:
     """Render one family's variants and master from a fresh procedural canvas."""
     from pprlib.core import render_material
     from .diffusion.prompting import NEGATIVE, SPEC_KEY, STYLE_SUFFIX, build_prompt, colour_words
@@ -155,8 +162,8 @@ def build_anchors(sampler, reference: dict, family: str, size: int, seed: int) -
         prompt = build_prompt(family, reference["materials"][SPEC_KEY[family]])
 
     return sample_variants(
-        sampler, {family: prompt}, NEGATIVE, family, size, seed, 3, 0.7,
-        0.55 if custom else 0.35, np.asarray(init, dtype=np.float32),
+        sampler, {family: prompt}, NEGATIVE, family, size, seed, steps,
+        guidance, strength, np.asarray(init, dtype=np.float32),
         n_images=3 if custom else 5,
     )
 

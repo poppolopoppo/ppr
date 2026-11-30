@@ -15,6 +15,7 @@ from .catalogue import Catalogue
 from .cook.arh import build
 from .cook.encode import cook
 from .diffusion import GenerationMode
+from .diffusion.models import DEFAULT_PROFILE, MODEL_PROFILES, profile_of
 from .paths import resolve
 from .publish.receipt import require_no_pending
 from .publish.recover import resume, rollback
@@ -22,11 +23,7 @@ from .publish.stage import commit, stage
 from .qa import gates, qualification, report
 from .run import _scratch_destination, generate_run
 
-# Pinned SDXL-Turbo snapshot; the four fp16 components are verified by load_model.
-MODEL_REPO = "stabilityai/sdxl-turbo"
-MODEL_REVISION = "71153311d3dbb46851df1931d3ca6e939de83304"
-LOCAL_MODEL_DIR = Path("tools/.models/sdxl-turbo")
-SHARED_MODEL_DIR = Path("/home/bek/Projects/textures/.models/sdxl-turbo")
+# Pinned snapshot download patterns; the profile owns repo and revision.
 MODEL_PATTERNS = ("*.json", "**/*.json", "**/*.fp16.safetensors",
                   "tokenizer/*", "tokenizer_2/*", "scheduler/*")
 ENCODER = "texture_forge_encode"
@@ -67,16 +64,18 @@ def _resolve_pack_root(repo_root: Path, explicit) -> Path:
     return _absolute(repo_root, explicit) if explicit is not None else repo_root / "assets/worldgen/default"
 
 
-def _resolve_model_dir(repo_root: Path, explicit) -> Path:
+def _resolve_model_dir(repo_root: Path, explicit, profile=None) -> Path:
+    profile = MODEL_PROFILES[DEFAULT_PROFILE] if profile is None else profile
     if explicit is not None:
         return _absolute(repo_root, explicit)
-    if os.environ.get("PPR_SDXL_TURBO"):
-        return Path(os.environ["PPR_SDXL_TURBO"]).resolve()
-    local = repo_root / LOCAL_MODEL_DIR
+    if os.environ.get(profile.env_var):
+        return Path(os.environ[profile.env_var]).resolve()
+    local = repo_root / profile.local_dir
     if (local / "model_index.json").is_file():
         return local
-    if (SHARED_MODEL_DIR / "model_index.json").is_file():
-        return SHARED_MODEL_DIR
+    shared = Path(profile.shared_dir)
+    if (shared / "model_index.json").is_file():
+        return shared
     return local
 
 
@@ -100,8 +99,9 @@ def _ensure_torch(argv: list[str]) -> None:
         "or bootstrap one:\n  " + BOOTSTRAP_HINT)
 
 
-def _download_model(model_dir: Path) -> dict:
-    """Fetch the pinned snapshot and verify its fp16 components."""
+def _download_model(model_dir: Path, profile=None) -> dict:
+    """Fetch the selected profile's pinned snapshot and verify its components."""
+    profile = MODEL_PROFILES[DEFAULT_PROFILE] if profile is None else profile
     try:
         import huggingface_hub
     except ImportError as error:
@@ -109,17 +109,17 @@ def _download_model(model_dir: Path) -> dict:
                            + BOOTSTRAP_HINT) from error
     model_dir.mkdir(parents=True, exist_ok=True)
     huggingface_hub.snapshot_download(
-        repo_id=MODEL_REPO, revision=MODEL_REVISION, local_dir=str(model_dir),
+        repo_id=profile.repo, revision=profile.revision, local_dir=str(model_dir),
         allow_patterns=list(MODEL_PATTERNS))
-    from .diffusion.models import _WEIGHT_HASHES, load_model
+    from .diffusion.models import load_model
     try:
-        context = load_model(model_dir=model_dir)
+        context = load_model(model_dir=model_dir, profile=profile.key)
     except (OSError, ValueError) as error:
         raise RuntimeError(
-            f"{model_dir}: the downloaded snapshot does not reproduce the pinned weights ({error}); "
-            "remove the directory and retry --download") from error
-    return {"repo": MODEL_REPO, "revision": MODEL_REVISION,
-            "weights": dict(_WEIGHT_HASHES), "weights_sha256": context.weights_sha256}
+            f"{model_dir}: the downloaded snapshot does not reproduce the pinned {profile.key} weights "
+            f"({error}); remove the directory and retry --download") from error
+    return {"repo": profile.repo, "revision": profile.revision,
+            "weights_sha256": context.weights_sha256}
 
 
 def _packed_stems(catalogue: Catalogue, materials: list[str]) -> list[str] | None:
@@ -149,20 +149,22 @@ def _all(args: argparse.Namespace, argv: list[str]) -> int:
     out = _absolute(repo_root, args.out)
     generated, packed, cooked = out / "generated", out / "packed", out / "cooked"
     mode = GenerationMode(args.mode)
-
+    profile = profile_of(args.model_profile)
+    if mode is GenerationMode.cached and profile.key != DEFAULT_PROFILE:
+        raise ValueError("--model-profile needs --mode diffusion or procedural; cached anchors are turbo-only")
     model_source = None
     if mode is GenerationMode.diffusion or args.download:
         if mode is GenerationMode.diffusion:
             _ensure_torch(argv)
-        model_dir = _resolve_model_dir(repo_root, args.model_dir)
+        model_dir = _resolve_model_dir(repo_root, args.model_dir, profile)
         if not (model_dir / "model_index.json").is_file():
             if not args.download:
                 raise RuntimeError(
-                    f"no SDXL-Turbo checkpoint at {model_dir}; pass --model-dir, set PPR_SDXL_TURBO, "
+                    f"no {profile.key} checkpoint at {model_dir}; pass --model-dir, set {profile.env_var}, "
                     "or run with --download to fetch the pinned snapshot")
-            model_source = _download_model(model_dir)
+            model_source = _download_model(model_dir, profile)
     else:
-        model_dir = repo_root / LOCAL_MODEL_DIR
+        model_dir = repo_root / profile.local_dir
 
     encoder = _resolve_tool(repo_root, args.encoder, "TEXTURE_FORGE_ENCODER", ENCODER)
     measure = _resolve_tool(repo_root, args.measure, "TEXTURE_FORGE_MEASURE", MEASURER)
@@ -174,7 +176,9 @@ def _all(args: argparse.Namespace, argv: list[str]) -> int:
     _timed("generate", lambda: generate_run(
         paths, catalogue, requested=args.material, mode=mode, seed=args.seed, model_dir=model_dir,
         cache_root=cache if cache is not None else repo_root / "tools/texture-forge/output/cache",
-        background_feather=args.background_feather, model_source=model_source))
+        background_feather=args.background_feather, model_source=model_source,
+        model_profile=profile.key,
+        save_raw=_absolute(repo_root, args.save_raw) if args.save_raw is not None else None))
     _timed("pack", lambda: _pack(SimpleNamespace(
         repo_root=repo_root, pack_root=pack_root, authoring_root=None,
         generated_dir=generated, output_dir=packed,
@@ -334,6 +338,8 @@ def main(argv: list[str] | None = None) -> int:
     generate.add_argument("--model-dir", type=Path, action="append", default=[])
     generate.add_argument("--cache-dir", type=Path)
     generate.add_argument("--seed", type=int, default=11)
+    generate.add_argument("--model-profile", choices=sorted(MODEL_PROFILES), default=DEFAULT_PROFILE)
+    generate.add_argument("--save-raw", type=Path, help="write each pre-finish anchor and its record")
     generate.add_argument("--background-feather", action="store_true",
                           help="pilot control: restore the 24 px background edge feather")
     modes = generate.add_mutually_exclusive_group()
@@ -392,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
     all_command.add_argument("--model-dir", type=Path)
     all_command.add_argument("--pack-root", type=Path)
     all_command.add_argument("--cache-dir", type=Path)
+    all_command.add_argument("--model-profile", choices=sorted(MODEL_PROFILES), default=DEFAULT_PROFILE)
+    all_command.add_argument("--save-raw", type=Path, help="write each pre-finish anchor and its record")
     all_command.add_argument("--background-feather", action="store_true",
                              help="pilot control: restore the 24 px background edge feather")
 
@@ -425,10 +433,13 @@ def main(argv: list[str] | None = None) -> int:
         tools = paths.repo_root / "tools/texture-forge"
         model = args.model_dir[0] if args.model_dir else tools / ".models/sdxl-turbo"
         cache = args.cache_dir if args.cache_dir is not None else tools / "output/cache"
+        if GenerationMode(args.mode) is GenerationMode.cached and args.model_profile != DEFAULT_PROFILE:
+            raise ValueError("--model-profile needs --mode diffusion or procedural; cached anchors are turbo-only")
         generate_run(
             paths, Catalogue.load(paths), requested=args.material, mode=GenerationMode(args.mode), seed=args.seed,
             model_dir=(paths.repo_root / model).resolve(), cache_root=(paths.repo_root / cache).resolve(),
-            background_feather=args.background_feather,
+            background_feather=args.background_feather, model_profile=args.model_profile,
+            save_raw=_absolute(paths.repo_root, args.save_raw) if args.save_raw is not None else None,
         )
     except (OSError, ValueError, KeyError, RuntimeError, ImportError) as error:
         print(f"forge {args.verb}: {error}", file=sys.stderr)

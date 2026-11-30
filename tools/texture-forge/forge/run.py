@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import numpy as np
 from PIL import Image, PngImagePlugin
 
 from pprlib.quality import load_spec
@@ -17,12 +18,12 @@ from .channels import PLANES, render
 from .channels.albedo import background_rgba, lab_white, showcase_colour
 from .channels.normal import lab_flat_normal, showcase_normal
 from .diffusion import CacheColdError, GenerationContext, GenerationMode, generate
-from .diffusion.models import load_model
+from .diffusion.models import DEFAULT_PROFILE, profile_of
 from .diffusion.revision import cache_revision
 from .diffusion.sampler import Sampler, stable_seed
 from .generation import authored_surface_base, prepare_terrain
 from .paths import ForgePaths
-from .structure import AUTHORED_SURFACES
+from .structure import AUTHORED_SURFACES, FAMILY_OF
 
 
 # Bump when the background RGB sampler or pipeline changes without changing its
@@ -98,7 +99,10 @@ def background_cache_path(cache_root: Path, stem: str) -> Path:
 
 
 def _special_texture(binding, structure, mode, seed, calibration, sampler, cache_root,
-                     *, background_feather: bool = False):
+                     *, background_feather: bool = False, profile=None):
+    from .diffusion.models import MODEL_PROFILES
+
+    profile = MODEL_PROFILES[DEFAULT_PROFILE] if profile is None else profile
     stem = Path(binding.source_basename).stem
     if stem == "lab_white" and binding.role == "colour":
         return lab_white()
@@ -115,7 +119,8 @@ def _special_texture(binding, structure, mode, seed, calibration, sampler, cache
         raise ValueError(f"calibration.toml: missing background_luminance.{stem}")
     if mode is GenerationMode.diffusion:
         sampler.asset = stem
-        base = background_rgb(sampler, stem, seed)
+        base = background_rgb(sampler, stem, seed, steps=profile.steps,
+                              guidance=profile.guidance)
     elif mode is GenerationMode.cached:
         path = background_cache_path(cache_root, stem)
         try:
@@ -137,24 +142,59 @@ def _scratch_destination(paths: ForgePaths) -> None:
         raise ValueError("--output-dir must be absent or an empty scratch directory")
 
 
+def _raw_writer(root: Path, paths: ForgePaths, profile, seed: int):
+    """Write one pre-finish anchor PNG and its provenance record."""
+    protected = (paths.pack_root, paths.authoring_root, (paths.repo_root / "assets").resolve())
+    if any(root.is_relative_to(path) or path.is_relative_to(root) for path in protected):
+        raise ValueError("--save-raw must be separate from the pack, authoring, and runtime assets")
+    root.mkdir(parents=True, exist_ok=True)
+
+    def write(name: str, anchor) -> None:
+        from .anchors import anchor_strength
+
+        family = FAMILY_OF.get(name, name)
+        _write_png(root / f"{name}.png",
+                   (np.clip(anchor, 0, 1) * 255).astype(np.uint8), srgb=True)
+        record = {
+            "stem": name, "family": family,
+            "model_profile": profile.key, "repo": profile.repo,
+            "revision": profile.revision, "steps": profile.steps,
+            "guidance": profile.guidance,
+            "strength": anchor_strength(profile, family), "seed": seed,
+        }
+        (root / f"{name}.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+    return write
+
+
 def generate_run(
     paths: ForgePaths, catalogue: Catalogue, *, requested: list[str], mode: GenerationMode,
     seed: int, model_dir: Path, cache_root: Path, background_feather: bool = False,
-    model_source: dict | None = None,
+    model_source: dict | None = None, model_profile: str = DEFAULT_PROFILE,
+    save_raw: Path | None = None,
 ) -> None:
     _scratch_destination(paths)
     groups = _groups(catalogue, requested)
     structure = paths.authoring_root / "structure"
     calibration_path = structure / "calibration.toml"
     calibration = _read_toml(calibration_path) if calibration_path.is_file() else {}
-    sampler = reference = model_revision = None
+    sampler = reference = model = None
     if mode is GenerationMode.diffusion:
-        model = load_model(model_dir=model_dir)
+        from .diffusion.models import load_model
+
+        model = load_model(model_dir=model_dir, profile=model_profile)
         sampler = _RecordingSampler(Sampler(model))
-        model_revision = {"name": model.key, "weights_sha256": model.weights_sha256}
-        if model_source is not None:
-            model_revision = {**model_revision, "source": dict(model_source)}
         reference = load_spec(str(paths.repo_root / "tools/texture-forge/reference_spec.json"))
+    profile = profile_of(model_profile)
+    model_revision = {
+        "name": profile.key, "repo": profile.repo, "revision": profile.revision,
+        "steps": profile.steps, "guidance": profile.guidance,
+        "weights_sha256": model.weights_sha256 if model is not None else None,
+        "components": dict(model.component_hashes) if model is not None else {},
+    }
+    if model_source is not None:
+        model_revision = {**model_revision, "source": dict(model_source)}
+    raw_sink = _raw_writer(save_raw.resolve(), paths, profile, seed) if save_raw is not None else None
 
     output = paths.output_root
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -184,7 +224,8 @@ def generate_run(
             if stem == "lab_white" or stem.startswith("showcase_"):
                 for binding in [colour, *sorted(normals, key=lambda row: row.key)]:
                     emit(binding, _special_texture(binding, structure, mode, seed, calibration, sampler,
-                                                   cache_root, background_feather=background_feather))
+                                                   cache_root, background_feather=background_feather,
+                                                   profile=profile))
                 continue
 
             hex_rgba = material.appearance.get("color_rgba")
@@ -192,7 +233,7 @@ def generate_run(
                 raise ValueError(f"{material.path}: expected an eight-digit color_rgba")
             depth = _depth(calibration, stem, mode)
             ctx = GenerationContext(stem, seed=seed, cache_root=cache_root, sampler=sampler,
-                                    reference=reference, anchors=anchors)
+                                    reference=reference, anchors=anchors, profile=profile)
             if sampler is not None:
                 sampler.asset = stem
             base = authored_surface_base(paths.repo_root, scratch / "bases", stem, ctx.size) \
@@ -200,7 +241,7 @@ def generate_run(
             terrain = prepare_terrain(
                 ctx, mode, target_hex="#" + hex_rgba[:6].upper(),
                 roughness=float(material.appearance.get("roughness", 1.0)),
-                normal_depth=depth, authored_base=base,
+                normal_depth=depth, authored_base=base, raw_sink=raw_sink,
             )
             emit(colour, render("albedo", terrain))
             if normals:
@@ -215,7 +256,8 @@ def generate_run(
                 name = Path(binding.source_basename).with_suffix(".png").name
                 if binding.role != "surface" and generated / "textures" / name not in written:
                     emit(binding, _special_texture(binding, structure, mode, seed, calibration, sampler,
-                                                   cache_root, background_feather=background_feather))
+                                                   cache_root, background_feather=background_feather,
+                                                   profile=profile))
 
         record = {
             "schema_version": 1, "pack_id": catalogue.pack_id, "mode": mode.value, "seed": seed,

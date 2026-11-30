@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from runpy import run_path
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -60,7 +61,12 @@ def _augment(ctx: GenerationContext, mode: GenerationMode, albedo: np.ndarray, t
         if raw.shape != albedo.shape:
             raise ValueError(f"{path}: augmentation dimensions do not match its anchor")
     else:
-        raw = diffuse_augmentation(ctx.sampler, albedo, ctx.name, tint, seed=ctx.seed)
+        profile = ctx.profile
+        raw = diffuse_augmentation(
+            ctx.sampler, albedo, ctx.name, tint, seed=ctx.seed,
+            steps=profile.steps if ctx.steps is None else ctx.steps,
+            guidance=profile.guidance if ctx.guidance is None else ctx.guidance,
+            strength=profile.augment_strength)
 
     return _augment_post(raw, albedo)
 
@@ -68,6 +74,7 @@ def _augment(ctx: GenerationContext, mode: GenerationMode, albedo: np.ndarray, t
 def prepare_terrain(
     ctx: GenerationContext, mode: GenerationMode, *, target_hex: str, roughness: float,
     normal_depth: float, size: int = TEX_SIZE, authored_base: np.ndarray | None = None,
+    raw_sink: Callable[[str, np.ndarray], None] | None = None,
 ) -> PlaneContext:
     """Build the detailed tile, shared relief, and painted mineral ownership once."""
     name = ctx.name
@@ -83,7 +90,10 @@ def prepare_terrain(
         value = gray(authored_base)
         albedo = np.clip(value[..., None] / max(float(value.mean()), 1e-4) * (hex_mean(tint) / 255), 0, 1)
     else:
-        base = vary_structure(generate(ctx, mode), name)
+        anchor = generate(ctx, mode)
+        if raw_sink is not None:
+            raw_sink(name, anchor)
+        base = vary_structure(anchor, name)
         chips = [tint, *(_chip_scale(tint, factor) for factor in (0.62, 1.30, 0.42))]
         albedo = wear_layers(retint(base, tint, chips, lum_abs=name in GASES, seed_key=name), name)
         if gem:

@@ -1,12 +1,19 @@
-"""Open the pinned local SDXL-Turbo checkpoint for a diffusion run."""
+"""Open a pinned local SDXL checkpoint for a diffusion run.
+
+Two profiles are supported: the distilled Turbo model used by the shipped
+pipeline, and the SDXL base model the owner reviews against it. A profile pins
+the repository revision and the sampling schedule; Turbo additionally pins the
+four fp16 component hashes, while base records the hashes it verified so the
+run provenance identifies the exact weights.
+"""
 
 import hashlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
-# Only the four fp16 components loaded by the pipeline, in digest order.
+# The four fp16 components loaded by the pipeline, in digest order.
 _WEIGHT_HASHES = {
     "text_encoder/model.fp16.safetensors": "660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd",
     "text_encoder_2/model.fp16.safetensors": "ec310df2af79c318e24d20511b601a591ca8cd4f1fce1d8dff822a356bcdb1f4",
@@ -14,12 +21,80 @@ _WEIGHT_HASHES = {
     "vae/diffusion_pytorch_model.fp16.safetensors": "02ee4bd18e5d16e7fe5fc5b85b4aefa2cba6db28897f674226c9d6ddd2f34f06",
 }
 
+# Both repositories ship the same four fp16 components under these names.
+_SDXL_COMPONENTS = tuple(_WEIGHT_HASHES)
+
+
+@dataclass(frozen=True)
+class ModelProfile:
+    """One pinned checkpoint plus the schedule the forge samples it with."""
+
+    key: str
+    repo: str
+    revision: str
+    steps: int
+    guidance: float
+    anchor_strength: float
+    custom_strength: float
+    augment_strength: float
+    weights: dict[str, str] | None = None
+    env_var: str = ""
+    local_dir: str = ""
+    shared_dir: str = ""
+
+
+MODEL_PROFILES = {
+    "turbo": ModelProfile(
+        key="turbo",
+        repo="stabilityai/sdxl-turbo",
+        revision="71153311d3dbb46851df1931d3ca6e939de83304",
+        steps=3,
+        guidance=0.7,
+        anchor_strength=0.35,
+        custom_strength=0.55,
+        augment_strength=0.38,
+        weights=_WEIGHT_HASHES,
+        env_var="PPR_SDXL_TURBO",
+        local_dir="tools/.models/sdxl-turbo",
+        shared_dir="/home/bek/Projects/textures/.models/sdxl-turbo",
+    ),
+    "sdxl-base": ModelProfile(
+        key="sdxl-base",
+        repo="stabilityai/stable-diffusion-xl-base-1.0",
+        revision="462165984030d82259a11f4367a4eed129e94a7b",
+        steps=24,
+        guidance=4.0,
+        anchor_strength=0.35,
+        custom_strength=0.55,
+        augment_strength=0.38,
+        weights=None,
+        env_var="PPR_SDXL_BASE",
+        local_dir="tools/.models/stable-diffusion-xl-base-1.0",
+        shared_dir="/home/bek/Projects/textures/.models/stable-diffusion-xl-base-1.0",
+    ),
+}
+
+DEFAULT_PROFILE = "turbo"
+
+
+def profile_of(name: str | None) -> ModelProfile:
+    """Resolve a profile name; `None` selects the default."""
+    key = DEFAULT_PROFILE if name is None else name
+    try:
+        return MODEL_PROFILES[key]
+    except KeyError:
+        raise ValueError(
+            f"unknown model profile {key!r}; expected one of {', '.join(sorted(MODEL_PROFILES))}"
+        ) from None
+
 
 @dataclass(frozen=True)
 class ModelContext:
     directory: Path
     weights_sha256: str
     low_vram: bool
+    profile: ModelProfile = field(default_factory=lambda: MODEL_PROFILES[DEFAULT_PROFILE])
+    component_hashes: dict[str, str] = field(default_factory=dict)
     key = "sdxl-turbo"
     device = "cuda"
     has_cuda = True
@@ -32,21 +107,34 @@ class ModelContext:
         return str(self.directory)
 
 
-def load_model(*, model_dir: Path) -> ModelContext:
+def _verify_components(model_dir: Path, profile: ModelProfile) -> tuple[dict[str, str], str]:
+    """Check presence (and, when pinned, the digest) of every fp16 component."""
     index = model_dir / "model_index.json"
     if not index.is_file():
-        raise FileNotFoundError(f"{index}: missing local SDXL-Turbo checkpoint")
-
+        raise FileNotFoundError(
+            f"{index}: missing local {profile.key} checkpoint ({profile.repo}@{profile.revision})")
+    hashes = {}
     fingerprint = hashlib.sha256()
-    for relative, expected in _WEIGHT_HASHES.items():
+    for relative in _SDXL_COMPONENTS:
         path = model_dir / relative
+        if not path.is_file():
+            raise FileNotFoundError(f"{path}: missing {profile.key} component")
         digest = hashlib.sha256()
         with path.open("rb") as weights:
             for block in iter(lambda: weights.read(8 * 1024 * 1024), b""):
                 digest.update(block)
-        if digest.hexdigest() != expected:
-            raise ValueError(f"{path}: SHA-256 mismatch for pinned SDXL-Turbo weights")
-        fingerprint.update(f"{relative}\0{expected}\n".encode("ascii"))
+        actual = digest.hexdigest()
+        expected = (profile.weights or {}).get(relative)
+        if expected is not None and actual != expected:
+            raise ValueError(f"{path}: SHA-256 mismatch for pinned {profile.key} weights")
+        hashes[relative] = actual
+        fingerprint.update(f"{relative}\0{actual}\n".encode("ascii"))
+    return hashes, fingerprint.hexdigest()
+
+
+def load_model(*, model_dir: Path, profile: str | None = DEFAULT_PROFILE) -> ModelContext:
+    selected = profile_of(profile)
+    component_hashes, fingerprint = _verify_components(model_dir, selected)
 
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     import torch
@@ -59,4 +147,5 @@ def load_model(*, model_dir: Path) -> ModelContext:
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.cudnn.benchmark = False
     free_bytes, _ = torch.cuda.mem_get_info()
-    return ModelContext(model_dir, fingerprint.hexdigest(), free_bytes < 7.5 * (1 << 30))
+    return ModelContext(model_dir, fingerprint, free_bytes < 7.5 * (1 << 30),
+                        selected, component_hashes)

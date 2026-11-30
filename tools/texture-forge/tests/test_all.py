@@ -9,6 +9,7 @@ import pytest
 
 from forge import cli
 from forge.cli import main
+from forge.diffusion.models import MODEL_PROFILES
 
 
 # ------------------------------------------------------------------
@@ -48,35 +49,42 @@ def test_missing_tool_names_the_build_command(tmp_path, monkeypatch):
 
 
 def test_model_dir_resolution_order(tmp_path, monkeypatch):
+    from dataclasses import replace
+
     monkeypatch.delenv("PPR_SDXL_TURBO", raising=False)
-    monkeypatch.setattr(cli, "SHARED_MODEL_DIR", tmp_path / "shared")
-    local = tmp_path / "tools/.models/sdxl-turbo"
+    profile = replace(MODEL_PROFILES["turbo"], shared_dir=str(tmp_path / "shared"))
+    monkeypatch.setitem(cli.MODEL_PROFILES, "turbo", profile)
+    local = tmp_path / profile.local_dir
 
-    assert cli._resolve_model_dir(tmp_path, None) == local        # no checkpoint anywhere yet
+    assert cli._resolve_model_dir(tmp_path, None, profile) == local   # no checkpoint anywhere yet
 
-    cli.SHARED_MODEL_DIR.mkdir(parents=True)
-    (cli.SHARED_MODEL_DIR / "model_index.json").write_text("{}")
-    assert cli._resolve_model_dir(tmp_path, None) == cli.SHARED_MODEL_DIR
+    shared = Path(profile.shared_dir)
+    shared.mkdir(parents=True)
+    (shared / "model_index.json").write_text("{}")
+    assert cli._resolve_model_dir(tmp_path, None, profile) == shared
 
     local.mkdir(parents=True)
     (local / "model_index.json").write_text("{}")
-    assert cli._resolve_model_dir(tmp_path, None) == local
+    assert cli._resolve_model_dir(tmp_path, None, profile) == local
 
-    monkeypatch.setenv("PPR_SDXL_TURBO", str(tmp_path / "env-model"))
-    assert cli._resolve_model_dir(tmp_path, None) == (tmp_path / "env-model").resolve()
+    monkeypatch.setenv(profile.env_var, str(tmp_path / "env-model"))
+    assert cli._resolve_model_dir(tmp_path, None, profile) == (tmp_path / "env-model").resolve()
 
     explicit = tmp_path / "explicit-model"
-    assert cli._resolve_model_dir(tmp_path, explicit) == explicit.resolve()
+    assert cli._resolve_model_dir(tmp_path, explicit, profile) == explicit.resolve()
 
 
 def test_missing_model_hints_at_download(tmp_path, monkeypatch):
+    from dataclasses import replace
+
     monkeypatch.setattr(cli, "_torch_available", lambda: True)
     monkeypatch.delenv("PPR_SDXL_TURBO", raising=False)
-    monkeypatch.setattr(cli, "SHARED_MODEL_DIR", tmp_path / "shared")
+    monkeypatch.setitem(cli.MODEL_PROFILES, "turbo",
+                        replace(MODEL_PROFILES["turbo"], shared_dir=str(tmp_path / "shared")))
     args = argparse.Namespace(
         repo_root=tmp_path, pack_root=None, out=tmp_path / "run", material=[], seed=11,
         mode="diffusion", download=False, encoder=None, measure=None, model_dir=None,
-        cache_dir=None, background_feather=False)
+        cache_dir=None, background_feather=False, model_profile="turbo", save_raw=None)
 
     with pytest.raises(RuntimeError, match="run with --download"):
         cli._all(args, ["all"])
@@ -118,8 +126,8 @@ def test_download_requests_the_pinned_snapshot(tmp_path, monkeypatch):
 
     (call,) = calls
     assert call["repo_id"] == "stabilityai/sdxl-turbo"
-    assert call["revision"] == cli.MODEL_REVISION
-    assert len(cli.MODEL_REVISION) == 40
+    assert call["revision"] == MODEL_PROFILES["turbo"].revision
+    assert len(MODEL_PROFILES["turbo"].revision) == 40
     assert call["local_dir"] == str(model)
     patterns = call["allow_patterns"]
     assert "**/*.fp16.safetensors" in patterns
@@ -135,7 +143,7 @@ def test_download_reports_a_hash_mismatch(tmp_path, monkeypatch):
     calls = []
     _fake_hub(monkeypatch, calls, files)
 
-    with pytest.raises(RuntimeError, match="does not reproduce the pinned weights"):
+    with pytest.raises(RuntimeError, match="does not reproduce the pinned"):
         cli._download_model(tmp_path / "model")
 
 

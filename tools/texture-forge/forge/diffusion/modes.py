@@ -8,8 +8,9 @@ import numpy as np
 
 from pprlib.core import MATERIAL_SPECS, render_material
 
-from ..anchors import NEW_FAMILIES, build_anchors, load_rgb
+from ..anchors import NEW_FAMILIES, anchor_strength, build_anchors, load_rgb
 from ..structure import FAMILY_OF, h32
+from .models import DEFAULT_PROFILE, MODEL_PROFILES, ModelProfile
 from .revision import cache_revision
 from .sampler import Sampler, stable_seed
 
@@ -37,6 +38,11 @@ class GenerationContext:
     sampler: Sampler | None = None
     reference: dict | None = None
     anchors: dict[tuple[str, int, int], np.ndarray] = field(default_factory=dict)
+    profile: ModelProfile = field(default_factory=lambda: MODEL_PROFILES[DEFAULT_PROFILE])
+    # Per-run schedule overrides (comparison variants); None keeps the profile.
+    steps: int | None = None
+    guidance: float | None = None
+    strength: float | None = None
 
 
 def anchor_cache_paths(cache_root: Path, family: str, variant: int) -> tuple[Path, Path]:
@@ -82,7 +88,12 @@ def generate(ctx: GenerationContext, mode: GenerationMode) -> np.ndarray:
             raise ValueError(f"{ctx.name}: no diffusion family recipe")
         key = (family, ctx.seed, ctx.size)
         if key not in ctx.anchors:
-            ctx.anchors[key] = build_anchors(ctx.sampler, ctx.reference, family, ctx.size, ctx.seed)
+            ctx.anchors[key] = build_anchors(
+                ctx.sampler, ctx.reference, family, ctx.size, ctx.seed,
+                steps=ctx.profile.steps if ctx.steps is None else ctx.steps,
+                guidance=ctx.profile.guidance if ctx.guidance is None else ctx.guidance,
+                strength=(anchor_strength(ctx.profile, family)
+                          if ctx.strength is None else ctx.strength))
         rgb = ctx.anchors[key][variant]
     else:
         raise ValueError(f"unknown generation mode {mode!r}")

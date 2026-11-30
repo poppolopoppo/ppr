@@ -136,6 +136,7 @@ def augmentation_cache_path(root: Path, name: str, rgbhex: str, candidates: int 
 
 
 def diffuse_augmentation(sampler, alb: np.ndarray, name: str, rgbhex: str, *,
+                         steps: int, guidance: float, strength: float,
                          candidates: int = 2, seed: int | None = None) -> np.ndarray:
     """Return the best fresh img2img result before luminance/chroma restoration."""
     fam = FAMILY_OF.get(name, name)
@@ -160,7 +161,7 @@ def diffuse_augmentation(sampler, alb: np.ndarray, name: str, rgbhex: str, *,
         sample_seed = (0xADEC0DE + h32(name) + k * 0x9E37 if seed is None
                        else stable_seed(name, "augment", k, seed))
         raw = sampler.img2img([prompt], src.astype(np.float32) / 255.0, alb.shape[0],
-                              [sample_seed], 3, 0.7, 0.38, NEGATIVE)[0]
+                              [sample_seed], steps, guidance, strength, NEGATIVE)[0]
         score = _augment_score(_augment_post(raw, alb), alb)
         if best is None or score > best_score:
             best, best_score = raw, score
