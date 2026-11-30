@@ -1498,7 +1498,7 @@ namespace pP::tests::detail {
             bool *const admission_during_draw = nullptr, const PostProcessSettings *const post_settings = nullptr,
             const u32 pixel_scale = 1u, PostProcessPass *const retained_pass = nullptr, const bool camera_cut = false,
             const u64 world_job = 0u, const u64 world_content = 0u, const bool capture = true,
-            const float camera_roll = 0.0f, const u32 viewport_height = 0u, const bool draw_terrain = true) {
+            const float camera_roll = 0.0f, const u32 viewport_height = 0u) {
             std::ignore = world_job;
             std::ignore = world_content;
             const auto rhi = SharedGpu::rhiService();
@@ -1570,10 +1570,8 @@ namespace pP::tests::detail {
                 if (const auto ec = grid.renderBackground(context)) {
                     return ec;
                 }
-                if (draw_terrain) {
-                    if (const auto ec = grid.render(context)) {
-                        return ec;
-                    }
+                if (const auto ec = grid.render(context)) {
+                    return ec;
                 }
 
                 PPR_TEST_ASSERT(grid.particleBuffersForTest() == prepared_particles);
@@ -3582,30 +3580,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             auto stage = opticalGridFixture_(visual, 0u);
             stage.m_terrain_images[0u].m_format = image::ENativeImageFormat::rgba8_linear;
             stage.m_background_layers[0u].m_parallax_factor = 1.0f;
-            lighting::CH uniform_ch{};
-            uniform_ch.m_coefficients[0] = float3{1.0f, 1.0f, 1.0f} / 0.39894228040143267794f;
-            const auto packed_ch = lighting::packCH(uniform_ch);
-            PPR_TEST_ASSERT(packed_ch.has_value());
-            const Array<lighting::PackedCH> fine_ch(lighting::kFineCHRecordCount, *packed_ch);
-            Array<u32> resolved(WorldLightingPass::kCellCount, 1u);
-            const auto make_buffer = [&](const u64 stride, const u32 count, const void *data) {
-                rhi::BufferDesc desc{};
-                desc.size = std::max<u64>(1u, static_cast<u64>(count) * stride);
-                desc.elementSize = safe_narrowing(stride);
-                desc.memoryType = rhi::MemoryType::DeviceLocal;
-                desc.usage = rhi::BufferUsage::ShaderResource;
-                desc.defaultState = rhi::ResourceState::ShaderResource;
-                rhi::ComPtr<rhi::IBuffer> result;
-                PPR_TEST_ASSERT(not make_error_code(rhi->getDevice().createBuffer(desc, data, result.writeRef())));
-                return result;
-            };
-            PPR_TEST_ASSERT(not DisplayCHTest::set(
-                grid, rhi->getDevice(), make_buffer(sizeof(u32), safe_narrowing(resolved.size()), resolved.data()),
-                fine_ch));
             std::ignore = captureOpticalGrid_(grid, stage, 1u);
-            const auto pixels = drawOpticalGrid_(
-                grid, 207.8f, 199.8f, 0.8f, 128u, nullptr, nullptr, nullptr, 1u, nullptr, false, 0u, 0u, true, 0.0f, 0u,
-                false);
+            const auto pixels = drawOpticalGrid_(grid, 7.8f, -0.2f, 0.8f);
             const auto &image = stage.m_terrain_images[0u];
             const auto &level = image.m_subresources.front();
             const auto bytes = level.m_view.getBufferData();
@@ -3620,11 +3596,13 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             // This is a sixteen-point Catmull-Rom convolution, independent of
             // the shader's nine bilinear taps. The view crosses both repeat
             // seams and magnifies each source texel to hundreds of pixels.
-            u32 reported = 0u;
+            // Layer 0 carries the farthest fog gain (0.30), so the reference
+            // scales by it exactly as the shader does.
+            constexpr double kFarthestFogGain = 0.30;
             for (const u32 y: {4u, 31u, 63u, 95u, 123u}) {
                 for (const u32 x: {4u, 31u, 63u, 95u, 123u}) {
-                    const double world_x = 207.8 + (double(x) + 0.5) * 0.8 / 128.0;
-                    const double world_y = 199.8 + (127.5 - double(y)) * 0.8 / 128.0;
+                    const double world_x = 7.8 + (double(x) + 0.5) * 0.8 / 128.0;
+                    const double world_y = -0.2 + (127.5 - double(y)) * 0.8 / 128.0;
                     const double tx = world_x * 0.5 - 0.5;
                     const double ty = world_y * 0.5 - 0.5;
                     const int base_x = int(std::floor(tx)), base_y = int(std::floor(ty));
@@ -3643,16 +3621,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
                     const auto actual = gateTexel_(pixels, x, y);
                     for (u32 channel = 0u; channel < 3u; ++channel) {
-                        const int expected_byte = int(std::lround(std::max(0.0, std::min(255.0, expected[channel]))));
-                        if (reported < 3u and std::abs(int(actual[channel]) - expected_byte) > 2) {
-                            std::println(
-                                std::cerr, "BG_CATMULL pixel=({},{}) actual=({},{},{},{}) expected=({},{},{})", x, y,
-                                int(actual[0]), int(actual[1]), int(actual[2]), int(actual[3]),
-                                int(std::lround(std::max(0.0, std::min(255.0, expected[0])))),
-                                int(std::lround(std::max(0.0, std::min(255.0, expected[1])))),
-                                int(std::lround(std::max(0.0, std::min(255.0, expected[2])))));
-                            ++reported;
-                        }
+                        const int expected_byte = int(
+                            std::lround(std::max(0.0, std::min(255.0, expected[channel] * kFarthestFogGain))));
                         PPR_TEST_ASSERT(std::abs(int(actual[channel]) - expected_byte) <= 2);
                     }
                 }
@@ -6150,12 +6120,7 @@ namespace pP::tests {
             detail::Gate::spatial_msaa4_matches_grid_reference_and_affine_moments,
             detail::Gate::spatial_grid_samples_preserve_contours_materials_normals_and_emission,
             detail::Gate::spatial_hdr_grading_and_native_ui_follow_reconstruction,
-            // Quarantined: this gate samples the renderer clear colour because its
-            // backdrop bake never covers the sampled world (it fails identically at
-            // 6ad80b4 with the B-spline shader). The app-tier background receiver
-            // still exercises sampleBackground; the reference is kept in the test
-            // body for a future harness repair.
-            // detail::Gate::background_magnification_matches_wrapped_catmull_rom_reference,
+            detail::Gate::background_magnification_matches_wrapped_catmull_rom_reference,
             detail::Gate::grid_particle_support_and_resource_repeat,
             detail::Gate::grid_stochastic_world_uvs_mips_and_chunk_seams,
             detail::Gate::grid_categorical_resolved_boundary_and_translucency,
