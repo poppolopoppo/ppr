@@ -20,10 +20,20 @@ from forge.diffusion.models import (
 
 def test_profile_defaults_match_the_current_literals():
     turbo = MODEL_PROFILES["turbo"]
-    assert (turbo.steps, turbo.guidance) == (3, 0.7)
+    assert (turbo.steps, turbo.guidance) == (4, 1.0)
     assert (turbo.anchor_strength, turbo.custom_strength, turbo.augment_strength) == (0.35, 0.55, 0.38)
     assert turbo.repo == "stabilityai/sdxl-turbo"
     assert len(turbo.revision) == 40 and turbo.weights
+    assert turbo.weights == {
+        "text_encoder/model.fp16.safetensors":
+            "660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd",
+        "text_encoder_2/model.fp16.safetensors":
+            "ec310df2af79c318e24d20511b601a591ca8cd4f1fce1d8dff822a356bcdb1f4",
+        "unet/diffusion_pytorch_model.fp16.safetensors":
+            "48fa46161a745f48d4054df3fe13804ee255486bca893403b60373c188fd1bdb",
+        "vae/diffusion_pytorch_model.fp16.safetensors":
+            "02ee4bd18e5d16e7fe5fc5b85b4aefa2cba6db28897f674226c9d6ddd2f34f06",
+    }
 
     base = MODEL_PROFILES["sdxl-base"]
     assert (base.steps, base.guidance) == (24, 4.0)
@@ -34,6 +44,34 @@ def test_profile_defaults_match_the_current_literals():
     assert profile_of(None) is turbo and profile_of(DEFAULT_PROFILE) is turbo
     with pytest.raises(ValueError, match="unknown model profile"):
         profile_of("midjourney")
+
+
+def test_cache_revisions_follow_the_schedule_bump():
+    from pathlib import Path
+
+    from forge.diffusion import augment, modes
+    from forge.diffusion.revision import cache_revision
+
+    assert modes.ANCHOR_REVISION == 2
+    assert augment.AUG_VERSION == 5
+    assert cache_revision("anchor", modes.ANCHOR_REVISION) == "sdxl-turbo@5379d6f2961a-anchor-v2"
+    assert cache_revision("augment", augment.AUG_VERSION) == "sdxl-turbo@5379d6f2961a-augment-v5"
+    assert cache_revision("anchor", modes.ANCHOR_REVISION) != cache_revision("anchor", 1)
+    assert cache_revision("augment", augment.AUG_VERSION) != cache_revision("augment", 4)
+
+    master, variant = modes.anchor_cache_paths(Path("/tmp"), "dark_rock", 0)
+    assert master.name == "dark_rock_sdxl-turbo@5379d6f2961a-anchor-v2_master.png"
+    assert variant.name == "dark_rock_sdxl-turbo@5379d6f2961a-anchor-v2_variant_0.png"
+    assert "__sdxl-turbo@5379d6f2961a-augment-v5__" in augment.augmentation_cache_path(
+        Path("/tmp"), "dark_rock", "#808080").name
+
+
+def test_sdxl_base_profile_is_untouched():
+    base = MODEL_PROFILES["sdxl-base"]
+    assert (base.steps, base.guidance) == (24, 4.0)
+    assert (base.anchor_strength, base.custom_strength, base.augment_strength) == (0.35, 0.55, 0.38)
+    assert base.revision == "462165984030d82259a11f4367a4eed129e94a7b"
+    assert base.weights is None
 
 
 def test_anchor_strength_keeps_the_derived_family_bump():
@@ -140,7 +178,7 @@ def test_save_raw_writes_the_pre_finish_anchor_and_record(fixture_pack):
     assert record == {
         "stem": "stone", "family": "stone", "model_profile": "turbo",
         "repo": "stabilityai/sdxl-turbo", "revision": MODEL_PROFILES["turbo"].revision,
-        "steps": 3, "guidance": 0.7, "strength": 0.35, "seed": 11,
+        "steps": 4, "guidance": 1.0, "strength": 0.35, "seed": 11,
     }
 
 

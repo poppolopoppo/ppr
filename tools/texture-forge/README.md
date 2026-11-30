@@ -41,7 +41,9 @@ the venv's `Scripts\python.exe` and `Scripts\forge.exe`.
 For `--mode diffusion`, install `tools/texture-forge[diffusion]` as above and
 supply the pinned local SDXL-Turbo checkpoint with `--model-dir`, `PPR_SDXL_TURBO`
 or a shared `tools/.models/sdxl-turbo`; `forge all --download` fetches the pinned
-snapshot instead. `--mode procedural` needs neither model weights nor a GPU. See
+snapshot instead. The default `turbo` schedule is 4 steps at guidance 1.0
+(CFG off); `--model-profile sdxl-base` samples 24 steps at guidance 4.0.
+`--mode procedural` needs neither model weights nor a GPU. See
 [operations](docs/OPERATIONS.md) for discovery and the native tools.
 
 ## Commands

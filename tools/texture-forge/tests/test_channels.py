@@ -146,8 +146,8 @@ def test_background_requests_fresh_seeded_rgb_and_versions_its_cache(tmp_path):
                                    (1, size, size, 3)).copy()
 
     name = "background_frontier_caverns"
-    one = background_rgb(Sampler(), name, seed=11, steps=3, guidance=0.7)
-    two = background_rgb(Sampler(), name, seed=12, steps=3, guidance=0.7)
+    one = background_rgb(Sampler(), name, seed=11, steps=4, guidance=1.0)
+    two = background_rgb(Sampler(), name, seed=12, steps=4, guidance=1.0)
 
     assert one.shape == (512, 512, 3)
     assert not np.array_equal(one, two)

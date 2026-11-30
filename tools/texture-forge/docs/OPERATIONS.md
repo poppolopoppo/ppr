@@ -44,8 +44,9 @@ forge compare --out tools/texture-forge/output/model-compare \
 ```
 
 Variants are data in `forge/compare.py`; the defaults are `turbo-3step`
-(turbo, 3 steps, guidance 0.7), `turbo-4step` (turbo, 4 steps, guidance 1.0,
-CFG off) and `base-24step` (`sdxl-base`, 24 steps, guidance 4.0). `--variant`
+(turbo, 3 steps, guidance 0.7), `turbo-4step` (turbo, 4 steps, guidance 1.0)
+and `base-24step` (`sdxl-base`, 24 steps, guidance 4.0). The production turbo
+profile now uses `turbo-4step`: 4 steps at guidance 1.0 (CFG off). `--variant`
 selects a subset. For every asset and variant it writes `raw/` (the pre-finish
 anchor), `finished/` (the exported source), `tiles/` (3x3 at 2x nearest, no
 phase roll) and `compare/<asset>.png` (one labelled row per variant), plus a

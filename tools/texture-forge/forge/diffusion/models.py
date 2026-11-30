@@ -48,8 +48,8 @@ MODEL_PROFILES = {
         key="turbo",
         repo="stabilityai/sdxl-turbo",
         revision="71153311d3dbb46851df1931d3ca6e939de83304",
-        steps=3,
-        guidance=0.7,
+        steps=4,
+        guidance=1.0,
         anchor_strength=0.35,
         custom_strength=0.55,
         augment_strength=0.38,
@@ -100,8 +100,6 @@ class ModelContext:
     has_cuda = True
     cpu_mode = False
     native_size = 512
-    default_steps = 3
-    default_guidance = 0.7
 
     def key_dir(self) -> str:
         return str(self.directory)

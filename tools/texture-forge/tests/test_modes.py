@@ -133,4 +133,4 @@ def test_augment_cache_key_tracks_host_revision(tmp_path, monkeypatch):
 
     with pytest.raises(RuntimeError, match="GPU augmentation reached"):
         diffuse_augmentation(BrokenSampler(), rgb, name, tint, seed=11,
-                             steps=3, guidance=0.7, strength=0.38)
+                             steps=4, guidance=1.0, strength=0.38)

@@ -16,7 +16,8 @@ from .sampler import stable_seed
 
 # v4: the periodicity and authored-resize work revised the augmentation method
 # itself, so results produced by the v3 pipeline must not be reused.
-AUG_VERSION = 4
+# v5: the turbo profile moved from 3 steps / guidance 0.7 to 4 steps / 1.0.
+AUG_VERSION = 5
 
 # Bumped whenever ANY material's pre-augment tile changes. The augment
 # cache stores an img2img result OF the tile, so a stale key would

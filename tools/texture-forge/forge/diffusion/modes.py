@@ -16,7 +16,8 @@ from .sampler import Sampler, stable_seed
 
 
 # Bump when the anchor sampler or pipeline changes without changing its inputs.
-ANCHOR_REVISION = 1
+# v2: the turbo profile moved from 3 steps / guidance 0.7 to 4 steps / 1.0.
+ANCHOR_REVISION = 2
 
 
 class GenerationMode(str, Enum):
