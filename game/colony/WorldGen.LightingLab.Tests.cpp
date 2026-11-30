@@ -362,7 +362,7 @@ namespace pP::game::tests::detail::lighting_lab {
             PPR_TEST_ASSERT(std::abs(material->m_metallic - pbr_values[index].second) < 1.0e-12);
             PPR_TEST_ASSERT(material->m_albedo_texture and material->m_albedo_texture->ends_with(":bay_tread_albedo"));
             PPR_TEST_ASSERT(material->m_normal_texture and material->m_normal_texture->ends_with(":bay_tread_normal"));
-            PPR_TEST_ASSERT(material->m_texture_period_m == 1.0 and material->m_normal_scale == 1.0);
+            PPR_TEST_ASSERT(material->m_texture_period_m == 2.0 and material->m_normal_scale == 1.0);
             expectLinearColor(material->m_color_rgba, 1.0, 1.0, 1.0);
         }
 
