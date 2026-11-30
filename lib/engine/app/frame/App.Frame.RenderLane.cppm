@@ -108,6 +108,7 @@ export namespace pP {
         LightingInspectionSettings m_inspection{};
         i32 m_sky_hour{-1};
         float m_cell_size_m{1.0f};
+        WorldLightingControls m_lighting{};
         SceneVisibility m_scene{};
         bool m_msaa_upsampling{true};
 

@@ -45,6 +45,7 @@ struct GridFrame {
     float m_material_gradient_scale_y;
     uint m_reserved_sampling1;
     uint m_reserved_sampling2;
+    float4 m_ambient_irradiance;
 };
 ConstantBuffer<GridFrame> g_grid_frame;
 Texture2D<float4> g_backdrop;

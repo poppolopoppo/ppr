@@ -107,7 +107,8 @@ export namespace pP {
         // setPostProcessSettings; invalid diagnostics and sky
         // hours are rejected by the frame request before backend work.
         void setLightingInspectionSettings(
-            const LightingInspectionSettings &settings, i32 sky_hour, float cell_size_m = 1.0f) noexcept;
+            const LightingInspectionSettings &settings, i32 sky_hour, float cell_size_m = 1.0f,
+            const WorldLightingControls &lighting = {}) noexcept;
 
         // Session diagnostics; changes are snapshotted in the next request.
         void setSceneVisibility(const SceneVisibility &visibility) noexcept;
@@ -328,6 +329,7 @@ export namespace pP {
         LightingInspectionSettings m_inspection{};
         i32 m_sky_hour{-1};
         float m_cell_size_m{1.0f};
+        WorldLightingControls m_lighting{};
         std::array<SceneDepthSlot, kFrameRingSlots> m_scene_depths{};
         rhi::ComPtr<rhi::ITextureView> m_scene_color_view{};
         rhi::ComPtr<rhi::ITextureView> m_post_output_view{};

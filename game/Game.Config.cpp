@@ -153,9 +153,8 @@ namespace pP::game {
 
     namespace {
         /// Builds a runtime layer from a plain settings struct: every member
-        /// becomes a typed runtime assignment under its canonical name. The two
-        /// display-settings schemas are bool/integer/float only, so no enum or
-        /// string conversion is needed.
+        /// becomes a typed runtime assignment under its canonical name.
+        /// Spell enums by their schema name and pass scalar values directly.
         template<typename Settings>
         [[nodiscard]] config::Layer runtimeLayerFrom(const Settings &settings, const std::string origin) {
             config::Layer layer{};
@@ -169,6 +168,8 @@ namespace pP::game {
                     source = config::SourceValue::boolean(value);
                 } else if constexpr (std::is_floating_point_v<T>) {
                     source = config::SourceValue::floating(static_cast<double>(value));
+                } else if constexpr (std::is_same_v<T, ELightingDiagnostic>) {
+                    source = config::SourceValue::text(std::string{lighting_diagnostic_domain.nameOf(value)});
                 } else {
                     static_assert(std::is_integral_v<T>);
                     source = config::SourceValue::integer(static_cast<i64>(value));
@@ -176,25 +177,6 @@ namespace pP::game {
                 layer.m_assignments.push_back(
                     config::Assignment{std::string{member.m_metadata.m_name}, "", source, origin, order++});
             });
-            return layer;
-        }
-
-        // The world-light domain carries one enum, so its draft layer spells the
-        // canonical domain name instead of the integer-only generic visitor.
-        [[nodiscard]] config::Layer worldLightRuntimeLayer(
-            const WorldLightDisplaySettings &settings, const std::string origin) {
-            config::Layer layer{};
-            layer.m_source = config::ESource::runtime;
-            layer.m_origin = origin;
-            layer.m_assignments.push_back(
-                config::Assignment{
-                    "game.world_light.sky_hour", "panel", config::SourceValue::integer(settings.m_sky_hour), origin,
-                    0u});
-            layer.m_assignments.push_back(
-                config::Assignment{
-                    "game.world_light.diagnostic", "panel",
-                    config::SourceValue::text(std::string{lighting_diagnostic_domain.nameOf(settings.m_diagnostic)}),
-                    origin, 1u});
             return layer;
         }
 
@@ -256,6 +238,10 @@ namespace pP::game {
             "Lighting inspection (off, probes, source, scatter, transport, sigma, ownership, occupancy, ch_ac, "
             "radiance).",
             "world-light-diagnostic", false);
+        append("lighting.sky_intensity", "Analytic sky and sun intensity multiplier.", "sky-intensity", false);
+        append("lighting.ambient_color", "Packed linear RGB ambient colour (24-bit integer).", "ambient-color", false);
+        append("lighting.ambient_intensity", "Ambient diffuse irradiance intensity.", "ambient-intensity", false);
+        append("lighting.diffuse_boost", "Additional gain on previous-frame diffuse feedback.", "diffuse-boost", false);
 
         append(
             "game.pixel.scale", "Pixelization factor P (1..8): render the scene at 1/P resolution and enlarge it.",
@@ -293,15 +279,16 @@ namespace pP::game {
         config::Resolved<PostDisplaySettings> post_committed{};
         PPR_RETURN_UNEXPECTED_ON_FAIL(GameConfig, validatePostDraft(post_committed, post, validation_diagnostics));
 
-        const auto strip_prefix = [](std::string_view key) {
+        const auto is_managed = [](std::string_view key) {
             return key.starts_with("game.world_light.") or
+                   key.starts_with("lighting.") or
                    key.starts_with("game.pixel.") or
                    key.starts_with("game.post.");
         };
 
         config::Document merged{};
         for (const auto &entry: existing.m_entries) {
-            if (strip_prefix(entry.m_key)) {
+            if (is_managed(entry.m_key)) {
                 continue;
             }
             merged.m_entries.push_back(entry);
@@ -349,8 +336,7 @@ namespace pP::game {
         config::Diagnostics &diagnostics) {
         config::Resolved<WorldLightDisplaySettings> scratch = committed;
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GameConfig,
-            config::applyRuntime(scratch, worldLightRuntimeLayer(draft, "lighting-post-panel"), diagnostics));
+            GameConfig, config::applyRuntime(scratch, runtimeLayerFrom(draft, "lighting-post-panel"), diagnostics));
         return scratch;
     }
 
@@ -731,7 +717,7 @@ namespace pP::game {
             Array<config::Assignment> pixel_assigns{};
             Array<config::Assignment> post_assigns{};
             for (const auto &assignment: layer.m_assignments) {
-                if (assignment.m_name.starts_with("game.world_light.")) {
+                if (assignment.m_name.starts_with("game.world_light.") or assignment.m_name.starts_with("lighting.")) {
                     world_light_assigns.push_back(assignment);
                 } else if (assignment.m_name.starts_with("game.pixel.")) {
                     pixel_assigns.push_back(assignment);

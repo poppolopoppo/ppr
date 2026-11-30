@@ -242,6 +242,11 @@ export namespace pP::game {
         i32 m_sky_hour{8};
         ELightingDiagnostic m_diagnostic{ELightingDiagnostic::off};
 
+        float m_sky_intensity{1.0f};
+        u32 m_ambient_color{WorldLightingControls::kDefaultAmbientColor};
+        float m_ambient_intensity{};
+        float m_diffuse_boost{};
+
         [[nodiscard]] static constexpr auto describe() {
             using namespace config;
 
@@ -259,6 +264,30 @@ export namespace pP::game {
                         "game.world_light.diagnostic", "Retained lighting inspection view", "World lighting",
                         EMutability::runtime, ESource::all, true},
                     lighting_diagnostic_domain),
+                field(
+                    &WorldLightDisplaySettings::m_sky_intensity,
+                    Metadata{
+                        "lighting.sky_intensity", "Analytic sky (and sun) intensity multiplier", "World lighting",
+                        EMutability::runtime, ESource::all, true},
+                    Range<float>{0.0f, WorldLightingControls::kMaxSkyIntensity}),
+                field(
+                    &WorldLightDisplaySettings::m_ambient_color,
+                    Metadata{
+                        "lighting.ambient_color", "Packed linear RGB ambient colour (0xRRGGBB)", "World lighting",
+                        EMutability::runtime, ESource::all, true},
+                    Range<u32>{0u, 0xffffffu}),
+                field(
+                    &WorldLightDisplaySettings::m_ambient_intensity,
+                    Metadata{
+                        "lighting.ambient_intensity", "Ambient diffuse irradiance intensity", "World lighting",
+                        EMutability::runtime, ESource::all, true},
+                    Range<float>{0.0f, 1.0f}),
+                field(
+                    &WorldLightDisplaySettings::m_diffuse_boost,
+                    Metadata{
+                        "lighting.diffuse_boost", "Additional gain on previous-frame diffuse feedback",
+                        "World lighting", EMutability::runtime, ESource::all, true},
+                    Range<float>{0.0f, WorldLightingControls::kMaxDiffuseBoost}),
             };
         }
     };
@@ -267,6 +296,12 @@ export namespace pP::game {
     [[nodiscard]] constexpr LightingInspectionSettings lightingInspectionFrom(
         const WorldLightDisplaySettings &settings) noexcept {
         return LightingInspectionSettings{settings.m_diagnostic};
+    }
+
+    [[nodiscard]] constexpr WorldLightingControls lightingControlsFrom(
+        const WorldLightDisplaySettings &settings) noexcept {
+        return {
+            settings.m_sky_intensity, settings.m_ambient_color, settings.m_ambient_intensity, settings.m_diffuse_boost};
     }
 
     /// Retained pixelization control: the resolved-scene resolution factor P.

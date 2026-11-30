@@ -680,6 +680,22 @@ namespace pP::colony {
                     state.m_world_light.m_sky_hour = static_cast<i32>(sky_hour);
                 }
 
+                ImGui::SetNextItemWidth(fs * 8.0f);
+                ui::editLightingGain(
+                    "Sky intensity", state.m_world_light.m_sky_intensity, WorldLightingControls::kMaxSkyIntensity,
+                    "%.2fx");
+
+                ImGui::SetNextItemWidth(fs * 8.0f);
+                ui::editLightingAmbientColor("Ambient color", state.m_world_light.m_ambient_color);
+
+                ImGui::SetNextItemWidth(fs * 8.0f);
+                ui::editLightingGain("Ambient intensity", state.m_world_light.m_ambient_intensity, 1.0f, "%.2f");
+
+                ImGui::SetNextItemWidth(fs * 8.0f);
+                ui::editLightingGain(
+                    "Diffuse boost", state.m_world_light.m_diffuse_boost, WorldLightingControls::kMaxDiffuseBoost,
+                    "%.2f");
+
                 if (ImGui::MenuItem("Simulation running", nullptr, not colony.m_paused)) {
                     intent = ColonyIntent{.m_kind = EColonyIntent::pause_toggle};
                 }
@@ -1722,10 +1738,13 @@ namespace pP::colony {
                         draft.m_window_mode, draft.m_monitor, draft.m_width, draft.m_height, draft.m_refresh_hz},
                 .m_pixelization = {state.m_pixel_scale, state.m_msaa_upsampling},
                 .m_lighting_post =
-                    {state.m_world_light.m_sky_hour, state.m_world_light.m_diagnostic, state.m_post.m_auto_exposure,
-                        state.m_post.m_exposure_ev, state.m_post.m_adaptation_tau, state.m_post.m_ev_min,
-                        state.m_post.m_ev_max, state.m_post.m_bloom, state.m_post.m_bloom_intensity,
-                        state.m_post.m_bloom_threshold, state.m_post.m_sharpen, state.m_post.m_sharpen_strength},
+                    {state.m_world_light.m_sky_hour, state.m_world_light.m_diagnostic,
+                        state.m_world_light.m_sky_intensity, state.m_world_light.m_ambient_color,
+                        state.m_world_light.m_ambient_intensity, state.m_world_light.m_diffuse_boost,
+                        state.m_post.m_auto_exposure, state.m_post.m_exposure_ev, state.m_post.m_adaptation_tau,
+                        state.m_post.m_ev_min, state.m_post.m_ev_max, state.m_post.m_bloom,
+                        state.m_post.m_bloom_intensity, state.m_post.m_bloom_threshold, state.m_post.m_sharpen,
+                        state.m_post.m_sharpen_strength},
                 .m_matches = game::displayDraftMatches(draft, snap.m_view.m_committed),
                 .m_availability = {availability.m_supported, availability.m_reason},
                 .m_trial_open = game::displayTrialUnresolved(session.m_confirm),

@@ -25,6 +25,8 @@ struct HrcStage {
     // solve uses 0/1, an opposite pair uses base 0 or 1 with stride 2.
     uint quadrantBase;
     uint quadrantStride;
+    float skyIntensity;
+    float diffuseBoost;
 };
 
 ConstantBuffer<HrcStage> g_hrc_stage;
@@ -320,6 +322,12 @@ float3 hrcPriorDC(int2 cell) {
     return max(float3(0.0), c0 / total * kHrcY0);
 }
 
+// Scale only previous-frame irradiance re-injected by diffuse transport.
+float3 hrcBoostDiffuseFeedback(float3 irradiance) {
+    irradiance *= 1.0 + g_hrc_stage.diffuseBoost;
+    return irradiance;
+}
+
 float3 hrcScatter(int2 cell, uint index, const HrcOptics optics) {
     // A cell-quantized isotropic order cannot represent the incident light on
     // a light-tight cell's individual faces. The hit-face gather owns those.
@@ -331,7 +339,7 @@ float3 hrcScatter(int2 cell, uint index, const HrcOptics optics) {
     const float fill = sourceFillFactor(g_best_row[index], g_cell_fill[index]);
     // A binary open-neighbour mask would introduce cell-scale discontinuities
     // into the otherwise bilinearly smooth incident field in transmissive media.
-    return fill * albedo * hrcPriorDC(cell);
+    return fill * albedo * hrcBoostDiffuseFeedback(hrcPriorDC(cell));
 }
 
 // Scene 0 readers use the published record. Fixtures must never dereference the
@@ -382,7 +390,7 @@ float3 hrcSkyIntegral(uint count, uint direction, uint quadrant) {
     const float lo = (float(direction) - half_count) / half_count;
     const float rotation = kSkyTwoPi * (0.25 * float(quadrant) + float(g_hrc_stage.skyHour) / 24.0);
     const float2 angles = float2(atan(lo), atan(lo + 1.0 / half_count)) + rotation;
-    return worldLightingSkyIntegrate(angles) * (kSkyTwoPi * kSkyIntensity);
+    return worldLightingSkyIntegrate(angles) * (kSkyTwoPi * g_hrc_stage.skyIntensity);
 }
 
 bool hrcInGrid(uint level, int2 p) {
@@ -456,8 +464,8 @@ TaggedRay hrcIntegrate(int2 cell, float distance, float2 entry_normal) {
         if (all(incident >= 0) && all(incident < int(g_hrc_stage.edge))) {
             const uint material = g_resolved_cells[index] & 0xffffu;
             const float fill = sourceFillFactor(g_best_row[index], g_cell_fill[index]);
-            source += fill * unpackSourceDiffuse(g_source_materials[material]) *
-                      priorFaceIrradiance(incident, entry_normal);
+            const float3 irradiance = hrcBoostDiffuseFeedback(priorFaceIrradiance(incident, entry_normal));
+            source += fill * unpackSourceDiffuse(g_source_materials[material]) * irradiance;
         }
     }
     return integrateCell(optics.sigma, source, distance, optics.opaque);

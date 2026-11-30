@@ -90,6 +90,11 @@ export namespace pP::ui {
     struct LightingPostWidgetDraft {
         i32 &m_sky_hour;
         ELightingDiagnostic &m_diagnostic;
+        float &m_sky_intensity;
+        u32 &m_ambient_color;
+        float &m_ambient_intensity;
+        float &m_diffuse_boost;
+
         bool &m_auto_exposure;
         float &m_exposure_ev;
         float &m_adaptation_tau;
@@ -101,6 +106,10 @@ export namespace pP::ui {
         bool &m_sharpen;
         float &m_sharpen_strength;
     };
+
+    /// Live lighting edits replace the current value only if the input is valid.
+    void editLightingGain(const char *label, float &value, float maximum, const char *format);
+    void editLightingAmbientColor(const char *label, u32 &color);
 
     /// Stable ids for the live "Lighting & Post" section that tests resolve
     /// through the body window's navigation rects. The table owns the override id

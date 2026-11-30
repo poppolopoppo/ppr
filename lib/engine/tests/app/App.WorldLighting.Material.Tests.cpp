@@ -1241,6 +1241,42 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(close3(doubled, single * 2.0f, (std::max) (1.0e-5f, 2.0e-4f * doubled.z)));
     };
 
+    PPR_UNIT_TEST (ambient_defaults_match_previous_hdr_bytes_and_respect_diffuse_occlusion) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        std::array<ProbeCase, 12u> cases{};
+        for (u32 index = 0u; index < cases.size(); ++index) {
+            const u32 variant = index % 3u;
+            auto &item = cases[index];
+            item.m_base = float4{0.6f, 0.5f, 0.3f, 0.0f};
+            item.m_parameters = float4{0.1f, 0.4f, 1.45f, 0.0f};
+            item.m_direction = index < 6u ? float4{0.0f, 0.0f, 1.0f, 0.0f} : float4{0.2f, -0.3f, 0.93f, 0.0f};
+            item.m_view = float4{0.0f, 0.0f, 1.0f, 0.0f};
+            item.m_environment = float4{0.4f, 0.8f, variant == 2u ? 0.0f : 0.5f, 0.0f};
+            item.m_authored = float4{0.1f, 0.2f, 0.3f, 0.0f};
+            item.m_thermal = float4{0.3f, 0.2f, 0.1f, 0.0f};
+            item.m_lookup = variant == 0u ? float4{0.0f, 0.0f, 0.0f, 0.0f} : float4{0.2f, 0.3f, 0.4f, 0.0f};
+            item.m_lookup.w = static_cast<float>((index / 3u) % 2u);
+            item.m_ch = directionalCH(float3{0.5f, 0.7f, 1.1f}, float3{0.2f, -0.1f, 0.15f});
+        }
+
+        std::vector<float4> previous;
+        const auto actual = runProbe(fixture, "probeAmbient", cases, nullptr, nullptr, &previous);
+        for (u32 index = 0u; index < cases.size(); ++index) {
+            if (index % 3u == 1u) {
+                PPR_TEST_ASSERT(actual[index].x > previous[index * 8u].x);
+                PPR_TEST_ASSERT(actual[index].y > previous[index * 8u].y);
+                PPR_TEST_ASSERT(actual[index].z > previous[index * 8u].z);
+            } else {
+                PPR_TEST_ASSERT(std::memcmp(&actual[index], &previous[index * 8u], sizeof(float4)) == 0);
+            }
+        }
+    };
+
     PPR_UNIT_TEST (metallic_and_roughness_endpoints_change_visible_response) {
         Fixture fixture{};
         fixture.initialize();
@@ -1916,7 +1952,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             fixture.shutdown();
         };
 
-        PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 352u);
+        PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 368u);
         const auto verify_frame = [&](const char *const file, const char *const module_name) {
             shader::SharedModule module{};
             PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
@@ -1946,12 +1982,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
 
             PPR_TEST_ASSERT(frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridPass::GridFrame));
-            for (const auto &[name, offset]: std::array<std::pair<const char *, u32>, 13u>{
+            for (const auto &[name, offset]: std::array<std::pair<const char *, u32>, 14u>{
                      std::pair{"m_reserved_sampling0", 172u}, {"m_camera_world_x", 304u}, {"m_camera_world_y", 308u},
                      {"m_camera_world_z", 312u}, {"m_camera_forward_x", 316u}, {"m_camera_forward_y", 320u},
                      {"m_camera_forward_z", 324u}, {"m_camera_ortho", 328u}, {"m_has_resolved_cells", 332u},
                      {"m_material_gradient_scale_x", 336u}, {"m_material_gradient_scale_y", 340u},
-                     {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u}}) {
+                     {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u}, {"m_ambient_irradiance", 352u}}) {
                 bool matched = false;
                 for (unsigned index = 0u; index < frame->getFieldCount(); ++index) {
                     auto *const field = frame->getFieldByIndex(index);
@@ -13243,6 +13279,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::categorical_view_vector_matches_the_literal_grid_frame_path,
                 detail::WorldLightingMaterial::categorical_base_color_normal_bombing_and_period_contracts,
                 detail::WorldLightingMaterial::doubling_environment_doubles_reflected_hdr,
+                detail::WorldLightingMaterial::ambient_defaults_match_previous_hdr_bytes_and_respect_diffuse_occlusion,
                 detail::WorldLightingMaterial::metallic_and_roughness_endpoints_change_visible_response,
                 detail::WorldLightingMaterial::authored_albedo_and_normal_change_visible_response,
                 detail::WorldLightingMaterial::uniform_environment_is_independent_of_ch_direction,

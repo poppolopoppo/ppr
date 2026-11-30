@@ -193,6 +193,20 @@ namespace pP {
         return {};
     }
 
+    std::error_code validateWorldLightingControls(const WorldLightingControls &controls) noexcept {
+        const auto in_range = [](const float value, const float maximum) noexcept {
+            return std::isfinite(value) and value >= 0.0f and value <= maximum;
+        };
+
+        const bool valid = in_range(controls.m_sky_intensity, WorldLightingControls::kMaxSkyIntensity) and
+                           controls.m_ambient_color <= 0xffffffu and
+                           in_range(controls.m_ambient_intensity, 1.0f) and
+                           in_range(controls.m_diffuse_boost, WorldLightingControls::kMaxDiffuseBoost);
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldLighting, valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+        return {};
+    }
+
     WorldLightingPass::~WorldLightingPass() {
         releaseResources_();
     }
@@ -459,6 +473,7 @@ namespace pP {
             WorldLighting, frame.m_sky_hour >= -1 and frame.m_sky_hour <= 23
                                ? std::error_code{}
                                : std::make_error_code(std::errc::invalid_argument));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, validateWorldLightingControls(frame.m_lighting));
 
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, ensureResources_(context.m_device));
 

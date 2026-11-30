@@ -78,7 +78,12 @@ namespace pP::game {
 
         [[nodiscard]] bool sameLight(
             const WorldLightDisplaySettings &lhs, const WorldLightDisplaySettings &rhs) noexcept {
-            return lhs.m_sky_hour == rhs.m_sky_hour and lhs.m_diagnostic == rhs.m_diagnostic;
+            return lhs.m_sky_hour == rhs.m_sky_hour and
+                   lhs.m_diagnostic == rhs.m_diagnostic and
+                   lhs.m_sky_intensity == rhs.m_sky_intensity and
+                   lhs.m_ambient_color == rhs.m_ambient_color and
+                   lhs.m_ambient_intensity == rhs.m_ambient_intensity and
+                   lhs.m_diffuse_boost == rhs.m_diffuse_boost;
         }
 
         [[nodiscard]] bool samePixel(const PixelDisplaySettings &lhs, const PixelDisplaySettings &rhs) noexcept {

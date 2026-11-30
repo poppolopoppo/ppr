@@ -1352,6 +1352,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         u32 m_batch_interval_stride{};
         u32 m_quadrant_base{};
         u32 m_quadrant_stride{1u};
+        float m_sky_intensity{5.0f};
+        float m_diffuse_boost{};
     };
 
     static_assert(sizeof(HrcStageMirror) == 64u and alignof(HrcStageMirror) == 16u);
@@ -1360,7 +1362,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_OFFSETOF(HrcStageMirror, m_scene) == 32u and
         PPR_OFFSETOF(HrcStageMirror, m_cell_size_m) == 36u and
         PPR_OFFSETOF(HrcStageMirror, m_uniform_sky) == 40u and
-        PPR_OFFSETOF(HrcStageMirror, m_batch_interval_stride) == 44u);
+        PPR_OFFSETOF(HrcStageMirror, m_batch_interval_stride) == 44u and
+        PPR_OFFSETOF(HrcStageMirror, m_sky_intensity) == 56u and
+        PPR_OFFSETOF(HrcStageMirror, m_diffuse_boost) == 60u);
 
     constexpr u32 kHrcTestEdge = 16u;
     constexpr u32 kHrcTestTop = 3u;
@@ -2277,6 +2281,7 @@ namespace pP::tests::detail::WorldLightingCodec {
     struct HrcDrawSeed {
         CH m_prior{};
         std::array<u32, kHrcTestCells> m_exposed{};
+        lighting::SourceMaterial m_material{};
     };
 
     [[nodiscard]] u32 hrcTestCount(const u32 level, const bool intervals) {
@@ -2291,7 +2296,8 @@ namespace pP::tests::detail::WorldLightingCodec {
     [[nodiscard]] HrcScalarResult hrcRunScalar(
         UnitTest::IRun &run, const u32 scene, const bool uniform_sky, const u32 quadrants = 4u, const i32 sky_hour = -1,
         const bool batched = false, const bool check_source_transition = false, const HrcBindingProbe bindings = {},
-        const HrcDrawSeed *const draw_seed = nullptr) {
+        const HrcDrawSeed *const draw_seed = nullptr, const float sky_intensity = 5.0f,
+        const float diffuse_boost = 0.0f) {
         Fixture fixture;
         PPR_DEFER {
             fixture.shutdown();
@@ -2373,15 +2379,14 @@ namespace pP::tests::detail::WorldLightingCodec {
             return winners;
         }();
         constexpr GridTerrainVisual vacuum_visual{};
-        constexpr lighting::SourceMaterial black_material{};
+        const lighting::SourceMaterial material = draw_seed ? draw_seed->m_material : lighting::SourceMaterial{};
         const auto resolved = makeStorageBuffer(device, sizeof(empty), sizeof(u32), empty.data());
         const auto roles = makeStorageBuffer(device, sizeof(empty), sizeof(u32), empty.data());
         const auto display_incident = makeStorageBuffer(device, sizeof(empty), sizeof(u32));
         const auto fill = makeStorageBuffer(device, sizeof(empty), sizeof(u32), empty.data());
         const auto winner = makeStorageBuffer(device, sizeof(no_winner), sizeof(u32), no_winner.data());
         const auto visuals = makeStorageBuffer(device, sizeof(vacuum_visual), sizeof(vacuum_visual), &vacuum_visual);
-        const auto materials = makeStorageBuffer(
-            device, sizeof(black_material), sizeof(black_material), &black_material);
+        const auto materials = makeStorageBuffer(device, sizeof(material), sizeof(material), &material);
         const std::vector<u8> thermal_data(lighting::kThermalLutBytes);
         const auto thermal = makeStorageBuffer(
             device, thermal_data.size(), lighting::kThermalLutStride, thermal_data.data());
@@ -2487,7 +2492,8 @@ namespace pP::tests::detail::WorldLightingCodec {
             encoder->globalBarrier();
         };
 
-        const HrcStageMirror prepare_source{.m_edge = kHrcTestEdge, .m_operation = 7u, .m_scene = scene};
+        const HrcStageMirror prepare_source{
+            .m_edge = kHrcTestEdge, .m_operation = 7u, .m_scene = scene, .m_diffuse_boost = diffuse_boost};
         dispatch(prepare_source, kHrcTestCells);
         // Each pass exercises the complete concrete HRC layout. Only one
         // group executes; it rewrites the same already-valid source prefix.
@@ -2503,7 +2509,9 @@ namespace pP::tests::detail::WorldLightingCodec {
                 .m_sky_hour = sky_hour,
                 .m_scene = scene,
                 .m_uniform_sky = static_cast<u32>(uniform_sky),
-                .m_batch_interval_stride = batched ? records : 0u};
+                .m_batch_interval_stride = batched ? records : 0u,
+                .m_sky_intensity = sky_intensity,
+                .m_diffuse_boost = diffuse_boost};
             for (u32 level = 0u; level <= kHrcTestTop; ++level) {
                 stage.m_level = level;
                 stage.m_operation = level < 2u ? 0u : 1u;
@@ -2625,6 +2633,10 @@ namespace pP::tests::detail::WorldLightingCodec {
         const auto sky = hrcRunScalar(_, 0u, true);
         const auto quadrant = hrcRunScalar(_, 0u, true, 1u);
         const auto outdoor = hrcRunScalar(_, 0u, false, 4u, 12);
+        const auto zero_intensity = hrcRunScalar(_, 0u, false, 4u, 12, false, false, {}, nullptr, 0.0f);
+        const auto half_intensity = hrcRunScalar(_, 0u, false, 4u, 12, false, false, {}, nullptr, 2.5f);
+        PPR_TEST_ASSERT(std::memcmp(black.m_draw.data(), zero_intensity.m_draw.data(), sizeof(black.m_draw)) == 0);
+
         constexpr std::array colors{0.25, 0.5, 1.0};
         constexpr double turn = 2.0 * std::numbers::pi;
         constexpr std::array sky_rgb{0.2, 0.5, 1.0};
@@ -2641,8 +2653,39 @@ namespace pP::tests::detail::WorldLightingCodec {
                     0.01);
                 const double incident = (sky_rgb[channel] * turn + sun_rgb[channel] * sun_integral) * turn * 5.0 / 6.0;
                 PPR_TEST_ASSERT(std::abs(static_cast<double>(outdoor.m_draw[index][channel]) - incident) < 0.03);
+                PPR_TEST_ASSERT(half_intensity.m_draw[index][channel] == outdoor.m_draw[index][channel] * 0.5f);
             }
         }
+    };
+
+    PPR_UNIT_TEST (gpu_diffuse_boost_scales_prior_face_feedback_only) {
+        constexpr u32 kEmittingWall{3u};
+        const auto emission = hrcRunScalar(_, kEmittingWall, false);
+        const auto boosted_emission = hrcRunScalar(
+            _, kEmittingWall, false, 4u, -1, false, false, {}, nullptr, 5.0f, 2.0f);
+        PPR_TEST_ASSERT(
+            std::memcmp(emission.m_draw.data(), boosted_emission.m_draw.data(), sizeof(emission.m_draw)) == 0);
+
+        HrcDrawSeed seed{};
+        seed.m_prior = zeroCH();
+        seed.m_prior.m_coefficients[0] = float3{2.0f, 2.0f, 2.0f};
+        const auto diffuse = packRGB9E5(float3{0.5f, 0.5f, 0.5f});
+        PPR_TEST_ASSERT(diffuse.has_value());
+        seed.m_material.m_diffuse = *diffuse;
+
+        const auto original = hrcRunScalar(_, kEmittingWall, false, 4u, -1, false, false, {}, &seed);
+        const auto boosted = hrcRunScalar(_, kEmittingWall, false, 4u, -1, false, false, {}, &seed, 5.0f, 2.0f);
+        float strongest_feedback = 0.0f;
+        for (u32 index = 0u; index < kHrcTestCells; ++index) {
+            for (u32 channel = 0u; channel < 3u; ++channel) {
+                const float intrinsic = emission.m_draw[index][channel];
+                const float feedback = original.m_draw[index][channel] - intrinsic;
+                strongest_feedback = std::max(strongest_feedback, feedback);
+                PPR_TEST_ASSERT(std::abs(boosted.m_draw[index][channel] - (intrinsic + 3.0f * feedback)) < 0.02f);
+            }
+        }
+
+        PPR_TEST_ASSERT(strongest_feedback > 0.1f);
     };
 
     PPR_UNIT_TEST (gpu_reduced_scalar_optics_and_rotation) {
@@ -3329,6 +3372,7 @@ namespace pP::tests {
                 detail::WorldLightingCodec::gpu_tagged_rejects_invalid_codes_and_inputs,
                 detail::WorldLightingCodec::gpu_tagged_paths_meet_stage_and_analytic_gates,
                 detail::WorldLightingCodec::gpu_reduced_scalar_vacuum_sky_corners_and_quadrants,
+                detail::WorldLightingCodec::gpu_diffuse_boost_scales_prior_face_feedback_only,
                 detail::WorldLightingCodec::gpu_reduced_source_overwrites_poison_and_emitting_to_empty,
                 detail::WorldLightingCodec::scalar_pilot_admits_then_rejects_missing_inputs_before_publication,
                 detail::WorldLightingCodec::gpu_reduced_scalar_optics_and_rotation,

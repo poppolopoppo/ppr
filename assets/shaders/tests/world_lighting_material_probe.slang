@@ -109,6 +109,48 @@ void probeTerrainPbr(uint3 thread : SV_DispatchThreadID) {
     g_probe_output[thread.x] = float4(hdr, 0.0);
 }
 
+// Frozen pre-ambient filters. The default image must preserve both the pole
+// and directional branches of each filter on the executing backend.
+float3 preAmbientIrradiance(CH coefficients, float3 normal, bool terrain) {
+    if (terrain) normal = normalize(float3(1.6 * normal.xy, normal.z));
+
+    float3 mean = coefficients.m_coefficients[0] * kMaterialInvSqrtTwoPi;
+    float length_xy = length(normal.xy);
+    if (length_xy == 0.0) return kMaterialPi * mean;
+
+    float3 sum = diffuseCircularSum(coefficients, atan2(normal.y, normal.x));
+    float3 ac = terrain ? clamp(2.0 * length_xy * sum, -mean, 2.0 * mean) : length_xy * sum;
+    return kMaterialPi * max(float3(0.0), mean + ac);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void probeAmbient(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count) return;
+
+    const uint index = thread.x;
+    const CH coefficients = unpackCH(g_probe_ch[index]);
+    const float3 normal = normalize(probeField(index, 2u).xyz);
+    const float4 controls = probeField(index, 7u);
+    const bool terrain = controls.w != 0.0;
+    const float3 irradiance = terrain ? terrainDiffuseIrradiance(coefficients, normal, controls.xyz)
+                                      : diffuseIrradiance(coefficients, normal, controls.xyz);
+    const float3 previous = preAmbientIrradiance(coefficients, normal, terrain);
+
+    const float4 parameters = probeField(index, 1u);
+    const float4 environment = probeField(index, 4u);
+    const float3 base = probeField(index, 0u).rgb;
+    const float3 view = normalize(probeField(index, 3u).xyz);
+    const float3 authored = probeField(index, 5u).rgb;
+    const float3 thermal = probeField(index, 6u).rgb;
+    g_probe_output[index] = float4(visibleMaterialResponseWithDiffuse(
+        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, environment.xy,
+        authored, thermal, irradiance, environment.z), 0.0);
+    g_probe_detail[index * 8u] = float4(visibleMaterialResponseWithDiffuse(
+        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, environment.xy,
+        authored, thermal, previous, environment.z), 0.0);
+}
+
 // Frozen pre-P4 angular specular filter. Keep its operations independent of
 // the terrain diffuse filter so this compares bits on the executing backend.
 float3 preP4Specular(CH coefficients, float3 reflection, float roughness) {

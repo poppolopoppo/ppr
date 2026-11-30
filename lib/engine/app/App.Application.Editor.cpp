@@ -453,12 +453,14 @@ namespace pP {
     }
 
     void ApplicationEditor::setLightingInspectionSettings(
-        const LightingInspectionSettings &settings, const i32 sky_hour, const float cell_size_m) noexcept {
+        const LightingInspectionSettings &settings, const i32 sky_hour, const float cell_size_m,
+        const WorldLightingControls &lighting) noexcept {
         // CPU-only policy set: no GPU work and no frame drain. The frame
-        // request revalidates both values before any backend work.
+        // request revalidates the settings before any backend work.
         m_inspection = settings;
         m_sky_hour = sky_hour;
         m_cell_size_m = cell_size_m;
+        m_lighting = lighting;
     }
 
     void ApplicationEditor::setSceneVisibility(const SceneVisibility &visibility) noexcept {
@@ -1533,6 +1535,7 @@ namespace pP {
             request.m_pixel_scale = m_pixel_scale;
             request.m_inspection = m_inspection;
             request.m_sky_hour = m_sky_hour;
+            request.m_lighting = m_lighting;
             request.m_cell_size_m = m_cell_size_m;
             request.m_scene = m_scene_visibility;
             request.m_msaa_upsampling = m_msaa_upsampling;
@@ -1610,6 +1613,7 @@ namespace pP {
         inline_request.m_pixel_scale = m_pixel_scale;
         inline_request.m_inspection = m_inspection;
         inline_request.m_sky_hour = m_sky_hour;
+        inline_request.m_lighting = m_lighting;
         inline_request.m_cell_size_m = m_cell_size_m;
         inline_request.m_scene = m_scene_visibility;
         inline_request.m_msaa_upsampling = m_msaa_upsampling;
@@ -1867,6 +1871,7 @@ namespace pP {
         // the retained P1..8 resolution control to the real framebuffer extent.
         PPR_RETURN_ERROR_ON_FAIL(Editor, validatePostProcessSettings(request.m_post));
         PPR_RETURN_ERROR_ON_FAIL(Editor, validateLightingInspectionSettings(request.m_inspection));
+        PPR_RETURN_ERROR_ON_FAIL(Editor, validateWorldLightingControls(request.m_lighting));
         PPR_RETURN_ERROR_ON_FAIL(
             Editor, request.m_sky_hour >= -1 and request.m_sky_hour <= 23
                         ? std::error_code{}
@@ -1981,9 +1986,12 @@ namespace pP {
             // whether that frame had usable history; the grid only carries the packed
             // key to the display readers.
             const ReconstructionPass::CommittedSamplingState sampling = m_reconstruction->committedSamplingState();
+            const float3 ambient_irradiance = unpackLightingColor(request.m_lighting.m_ambient_color) *
+                                              request.m_lighting.m_ambient_intensity;
             const std::error_code grid_update = m_grid_pass->update(
                 packet.m_delta_time, scene_camera, spatial_msaa, m_reconstruction->materialGradientScale(),
-                GridPass::packSamplingKey(sampling.m_phase, sampling.m_history_usable, sampling.m_cycle));
+                GridPass::packSamplingKey(sampling.m_phase, sampling.m_history_usable, sampling.m_cycle),
+                ambient_irradiance);
             if (grid_update) {
                 discardUnsubmittedStages_();
                 return grid_update;
@@ -2105,6 +2113,7 @@ namespace pP {
                                              .m_active_elapsed = packet.m_active_elapsed,
                                              .m_sky_hour = request.m_sky_hour,
                                              .m_cell_size_m = request.m_cell_size_m,
+                                             .m_lighting = request.m_lighting,
                                          }));
                 lighting_armed = true;
             }

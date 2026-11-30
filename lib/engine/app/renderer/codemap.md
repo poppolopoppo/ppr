@@ -194,6 +194,17 @@ arguments add 12 payload bytes.
 Resource transitions and barriers order the stages and subsequent scene readers
 on the submitted encoder without a host wait.
 
+The live lighting controls travel with the queued or inline frame snapshot.
+HRC uses `lighting.sky_intensity` (`1.0`, range `[0,16]`) to scale the analytic
+sky and sun's original intensity of `5.0`. `lighting.diffuse_boost` (`0.0`, range
+`[0,2]`) applies `1 + boost` to previous-frame irradiance re-injected by diffuse
+scatter and solid hit faces. It does not multiply the emission or specular terms;
+specular still sees the resulting shared probe field.
+The Grid pass adds `lighting.ambient_color` (linear packed RGB `0x808C99`, a
+cool grey) times `lighting.ambient_intensity` (`0.0`, range `[0,1]`) to diffuse
+irradiance before the BRDF and surface occlusion. It does not feed ambient
+back into transport.
+
 Each numeric stage owns one 32-byte `NumericStatusRecord` in the attempt's
 fixed-record status buffer: four projection stages and the HRC source/medium,
 trace, sky and draw/bridge categories; words 0/1 are atomic minima of the

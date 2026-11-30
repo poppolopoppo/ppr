@@ -20,6 +20,25 @@ export namespace pP {
     // owned world-lighting owner values
     // ------------------------------------------------------------------
 
+    struct WorldLightingControls {
+        static constexpr u32 kDefaultAmbientColor{0x808c99u}; // Cool grey, linear RGB.
+        static constexpr float kMaxSkyIntensity{16.0f};
+        static constexpr float kMaxDiffuseBoost{2.0f};
+
+        float m_sky_intensity{1.0f};
+        u32 m_ambient_color{kDefaultAmbientColor}; // Packed RRGGBB, linear RGB.
+        float m_ambient_intensity{};
+        float m_diffuse_boost{};
+    };
+
+    [[nodiscard]] inline float3 unpackLightingColor(const u32 rgb) noexcept {
+        return float3{
+            static_cast<float>((rgb >> 16u) & 0xffu) / 255.0f, static_cast<float>((rgb >> 8u) & 0xffu) / 255.0f,
+            static_cast<float>(rgb & 0xffu) / 255.0f};
+    }
+
+    [[nodiscard]] std::error_code validateWorldLightingControls(const WorldLightingControls &controls) noexcept;
+
     // One accepted lighting attempt's input values. The projection is
     // camera-free and time-independent; the transport stage consumes the
     // selected sky hour. m_active_elapsed is the application's cumulative
@@ -35,6 +54,7 @@ export namespace pP {
         // Native-cell physical size in metres. HRC media use it to convert
         // authored sigma-per-metre into inverse native-cell extinction.
         float m_cell_size_m{1.0f};
+        WorldLightingControls m_lighting{};
     };
 
     // ------------------------------------------------------------------

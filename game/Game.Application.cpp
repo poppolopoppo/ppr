@@ -4362,7 +4362,9 @@ namespace demo {
             m_ui_state.m_world_light = world_light;
             m_ui_state.m_pixel_scale = pixel.m_pixel_scale;
             m_ui_state.m_post = post;
-            setLightingInspectionSettings(game::lightingInspectionFrom(world_light), world_light.m_sky_hour);
+            setLightingInspectionSettings(
+                game::lightingInspectionFrom(world_light), world_light.m_sky_hour, 1.0f,
+                game::lightingControlsFrom(world_light));
         }
 
         /// Isolated persistence location selected at the executable boundary.
@@ -5620,7 +5622,7 @@ namespace demo {
             const float cell_size_m = m_driver ? 1.0f / static_cast<float>(m_driver->cellsPerMetre()) : 1.0f;
             setLightingInspectionSettings(
                 game::lightingInspectionFrom(m_ui_state.m_world_light), m_ui_state.m_world_light.m_sky_hour,
-                cell_size_m);
+                cell_size_m, game::lightingControlsFrom(m_ui_state.m_world_light));
             setSceneVisibility(m_ui_state.m_scene_visibility);
 
             return super_t::render();

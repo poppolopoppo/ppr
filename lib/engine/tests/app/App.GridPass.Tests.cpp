@@ -46,7 +46,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(std::is_standard_layout_v<GridTilePayload>);
 
             // GridFrame's matrix, visibility selector and metric share the shader ABI.
-            PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 352u);
+            PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 368u);
             PPR_TEST_ASSERT(alignof(GridPass::GridFrame) == 16u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_view_projection) == 0u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_use_visible_ids) == 64u);
@@ -67,6 +67,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_material_gradient_scale_y) == 340u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling1) == 344u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling2) == 348u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_ambient_irradiance) == 352u);
             PPR_TEST_ASSERT(sizeof(GridBackgroundLayer) == 32u);
             PPR_TEST_ASSERT(sizeof(GridTerrainVisual) == 128u);
             PPR_TEST_ASSERT(alignof(GridTerrainVisual) == 16u);

@@ -66,6 +66,8 @@ namespace pP {
             // uses 0/1; an opposite pair uses base 0 or 1 with stride 2.
             u32 m_quadrant_base{};
             u32 m_quadrant_stride{1u};
+            float m_sky_intensity{5.0f};
+            float m_diffuse_boost{};
         };
 
         static_assert(sizeof(HrcStageFrame) == 64u and alignof(HrcStageFrame) == 16u);
@@ -75,7 +77,9 @@ namespace pP {
             PPR_OFFSETOF(HrcStageFrame, m_uniform_sky) == 40u and
             PPR_OFFSETOF(HrcStageFrame, m_batch_interval_stride) == 44u and
             PPR_OFFSETOF(HrcStageFrame, m_quadrant_base) == 48u and
-            PPR_OFFSETOF(HrcStageFrame, m_quadrant_stride) == 52u);
+            PPR_OFFSETOF(HrcStageFrame, m_quadrant_stride) == 52u and
+            PPR_OFFSETOF(HrcStageFrame, m_sky_intensity) == 56u and
+            PPR_OFFSETOF(HrcStageFrame, m_diffuse_boost) == 60u);
 
         struct alignas(16) HrcExposureFrame {
             u32 m_edge{WorldLightingPass::kWorldEdge};
@@ -607,7 +611,9 @@ namespace pP {
             .m_scene = 0u,
             .m_cell_size_m = frame.m_cell_size_m,
             .m_quadrant_base = full_solve ? 0u : resources.m_hrc_quadrant,
-            .m_quadrant_stride = 1u};
+            .m_quadrant_stride = 1u,
+            .m_sky_intensity = 5.0f * frame.m_lighting.m_sky_intensity,
+            .m_diffuse_boost = frame.m_lighting.m_diffuse_boost};
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, dispatch(kHrcEntrySource, stage, kCellCount, 1u, false, kHrcTimingSource));
         // The source stage only hands its writes to later readers through the

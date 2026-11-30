@@ -920,6 +920,7 @@ namespace pP::game::tests::detail::compat {
         const WorldLightDisplaySettings defaults{};
         PPR_TEST_ASSERT(defaults.m_sky_hour == 8);
         PPR_TEST_ASSERT(defaults.m_diagnostic == ELightingDiagnostic::off);
+
         const PixelDisplaySettings pixel_defaults{};
         PPR_TEST_ASSERT(pixel_defaults.m_pixel_scale == 3u);
 
@@ -933,6 +934,89 @@ namespace pP::game::tests::detail::compat {
             Diagnostics diagnostics;
             PPR_TEST_ASSERT(not resolveCli({obsolete}, diagnostics));
             PPR_TEST_ASSERT(diagnostics.hasErrors());
+        }
+    };
+
+    PPR_UNIT_TEST (lighting_controls_validate_and_round_trip) {
+        const WorldLightDisplaySettings defaults{};
+        PPR_TEST_ASSERT(defaults.m_sky_intensity == 1.0f);
+        PPR_TEST_ASSERT(defaults.m_ambient_color == 0x808c99u);
+        PPR_TEST_ASSERT(defaults.m_ambient_intensity == 0.0f);
+        PPR_TEST_ASSERT(defaults.m_diffuse_boost == 0.0f);
+
+        const auto assert_rejected = [](const WorldLightDisplaySettings &draft) {
+            config::Diagnostics diagnostics{};
+            PPR_TEST_ASSERT(not validateWorldLightDraft({}, draft, diagnostics));
+            PPR_TEST_ASSERT(diagnostics.hasErrors());
+        };
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        for (const float value: {-1.0f, 17.0f, nan, inf}) {
+            auto draft = defaults;
+            draft.m_sky_intensity = value;
+            assert_rejected(draft);
+        }
+
+        auto draft = defaults;
+        draft.m_ambient_color = 0x1000000u;
+        assert_rejected(draft);
+        for (const float value: {-1.0f, 1.1f, nan, inf}) {
+            draft = defaults;
+            draft.m_ambient_intensity = value;
+            assert_rejected(draft);
+        }
+
+        for (const float value: {-1.0f, 2.1f, nan, inf}) {
+            draft = defaults;
+            draft.m_diffuse_boost = value;
+            assert_rejected(draft);
+        }
+
+        draft = defaults;
+        draft.m_sky_intensity = 16.0f;
+        draft.m_ambient_color = 0xffffffu;
+        draft.m_ambient_intensity = 1.0f;
+        draft.m_diffuse_boost = 2.0f;
+        config::Diagnostics diagnostics{};
+        const auto accepted = validateWorldLightDraft({}, draft, diagnostics);
+        PPR_TEST_ASSERT(accepted.has_value());
+        PPR_TEST_ASSERT(accepted->m_value.m_sky_intensity == draft.m_sky_intensity);
+        PPR_TEST_ASSERT(accepted->m_value.m_ambient_color == draft.m_ambient_color);
+        PPR_TEST_ASSERT(accepted->m_value.m_ambient_intensity == draft.m_ambient_intensity);
+        PPR_TEST_ASSERT(accepted->m_value.m_diffuse_boost == draft.m_diffuse_boost);
+
+        Diagnostics cli_diagnostics{};
+        const auto configured = resolveCli(
+            {"--lighting.sky_intensity=3", "--lighting.ambient_color=8421504", "--lighting.ambient_intensity=0.25",
+                "--lighting.diffuse_boost=1.5"},
+            cli_diagnostics);
+        PPR_TEST_ASSERT(configured.has_value() and not cli_diagnostics.hasErrors());
+
+        const auto &value = configured->m_world_light.m_value;
+        PPR_TEST_ASSERT(value.m_sky_intensity == 3.0f);
+        PPR_TEST_ASSERT(value.m_ambient_color == 0x808080u);
+        PPR_TEST_ASSERT(value.m_ambient_intensity == 0.25f);
+        PPR_TEST_ASSERT(value.m_diffuse_boost == 1.5f);
+
+        const auto overlay = buildLightingPostOverlayDocument({}, value, {}, {});
+        PPR_TEST_ASSERT(overlay.has_value());
+        const Layer layer = toLayer(*overlay, "lighting-post.toml");
+        Diagnostics overlay_diagnostics{};
+        const auto restored = resolveGameCli(CliResult{}, std::span{&layer, 1u}, overlay_diagnostics);
+        PPR_TEST_ASSERT(restored.has_value() and not overlay_diagnostics.hasErrors());
+
+        const auto &reloaded = restored->m_world_light.m_value;
+        PPR_TEST_ASSERT(reloaded.m_sky_intensity == value.m_sky_intensity);
+        PPR_TEST_ASSERT(reloaded.m_ambient_color == value.m_ambient_color);
+        PPR_TEST_ASSERT(reloaded.m_ambient_intensity == value.m_ambient_intensity);
+        PPR_TEST_ASSERT(reloaded.m_diffuse_boost == value.m_diffuse_boost);
+
+        for (const char *const invalid:
+            {"--lighting.sky_intensity=inf", "--lighting.ambient_color=nan", "--lighting.ambient_color=-1",
+                "--lighting.ambient_intensity=nan", "--lighting.diffuse_boost=inf"}) {
+            Diagnostics rejected{};
+            PPR_TEST_ASSERT(not resolveCli({invalid}, rejected));
+            PPR_TEST_ASSERT(rejected.hasErrors());
         }
     };
 
@@ -1054,6 +1138,7 @@ namespace pP::game::tests {
             detail::compat::executable_boundary_rejects_unknown_options,
             detail::compat::sky_and_post_settings_parse_and_validate,
             detail::compat::retired_world_light_settings_are_rejected,
+            detail::compat::lighting_controls_validate_and_round_trip,
             detail::compat::invalid_post_draft_is_rejected_and_not_persisted,
             detail::compat::sharpen_defaults_round_trip_and_mapping,
             detail::compat::retired_crash_harness_rejected,

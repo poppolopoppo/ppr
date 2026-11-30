@@ -42,28 +42,33 @@ float3 diffuseCircularSum(CH coefficients, float theta) {
     return sum;
 }
 
+float3 addAmbientIrradiance(float3 irradiance, float3 ambient) {
+    // Preserve the old result bit for bit when ambient is disabled.
+    return any(ambient != 0.0) ? irradiance + ambient : irradiance;
+}
+
 // pi * max(0, mean + length(N.xy) * sum(Hm(atan2(N.y, N.x)) / (1 + m*m))).
 // Exactly zero XY returns pi*mean without evaluating atan2(0, 0).
-float3 diffuseIrradiance(CH coefficients, float3 normal) {
+float3 diffuseIrradiance(CH coefficients, float3 normal, float3 ambient = float3(0.0)) {
     float3 mean = coefficients.m_coefficients[0] * kMaterialInvSqrtTwoPi;
     float length_xy = length(normal.xy);
-    if (length_xy == 0.0) return kMaterialPi * mean;
+    if (length_xy == 0.0) return addAmbientIrradiance(kMaterialPi * mean, ambient);
 
     float3 sum = diffuseCircularSum(coefficients, atan2(normal.y, normal.x));
-    return kMaterialPi * max(float3(0.0), mean + length_xy * sum);
+    return addAmbientIrradiance(kMaterialPi * max(float3(0.0), mean + length_xy * sum), ambient);
 }
 
 // Terrain-only directional contrast. The asymmetric clamp bounds energy per
 // channel to [0,3*pi*mean], but does not conserve the angular mean.
-float3 terrainDiffuseIrradiance(CH coefficients, float3 normal) {
+float3 terrainDiffuseIrradiance(CH coefficients, float3 normal, float3 ambient = float3(0.0)) {
     float3 diffuse_normal = normalize(float3(1.6 * normal.xy, normal.z));
     float3 mean = coefficients.m_coefficients[0] * kMaterialInvSqrtTwoPi;
     float length_xy = length(diffuse_normal.xy);
-    if (length_xy == 0.0) return kMaterialPi * mean;
+    if (length_xy == 0.0) return addAmbientIrradiance(kMaterialPi * mean, ambient);
 
     float3 sum = diffuseCircularSum(coefficients, atan2(diffuse_normal.y, diffuse_normal.x));
     float3 ac = clamp(2.0 * length_xy * sum, -mean, 2.0 * mean);
-    return kMaterialPi * max(float3(0.0), mean + ac);
+    return addAmbientIrradiance(kMaterialPi * max(float3(0.0), mean + ac), ambient);
 }
 
 // max(0, mean + sum(length(R.xy)^m * exp(-5*m*m*roughness*roughness)

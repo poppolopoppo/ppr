@@ -508,11 +508,14 @@ namespace pP {
     void GridPass::fillTerrainSamplingFrame_(GridFrame &frame) const noexcept {
         frame.m_material_gradient_scale_x = m_material_gradient_scale.x;
         frame.m_material_gradient_scale_y = m_material_gradient_scale.y;
+        frame.m_ambient_irradiance[0] = m_ambient_irradiance.x;
+        frame.m_ambient_irradiance[1] = m_ambient_irradiance.y;
+        frame.m_ambient_irradiance[2] = m_ambient_irradiance.z;
     }
 
     std::error_code GridPass::update(
         [[maybe_unused]] TimeSpan dt, const CameraSnapshot &camera_view, const bool spatial_msaa,
-        const float2 material_gradient_scale, const u32 sampling_key) {
+        const float2 material_gradient_scale, const u32 sampling_key, const float3 ambient_irradiance) {
         const bool valid_material_scale = std::isfinite(material_gradient_scale.x) and
                                           std::isfinite(material_gradient_scale.y) and
                                           material_gradient_scale.x > 0.0f and
@@ -554,6 +557,7 @@ namespace pP {
 
         m_camera_view = camera_view;
         m_material_gradient_scale = material_gradient_scale;
+        m_ambient_irradiance = ambient_irradiance;
         // The key packs the per-frame sampling cycle (see packSamplingKey), so it
         // changes every frame by design; only the readers consume it.
         m_sampling_key = sampling_key;

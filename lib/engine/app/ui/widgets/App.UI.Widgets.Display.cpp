@@ -2,6 +2,7 @@ module;
 
 module engine.app;
 import :display.settings;
+import :renderer.world_lighting_pass;
 import :ui.imgui;
 import :ui.widgets.display;
 import engine.core;
@@ -340,6 +341,34 @@ namespace pP::ui {
     // ------------------------------------------------------------------
     // display widget
     // ------------------------------------------------------------------
+
+    void editLightingGain(const char *const label, float &value, const float maximum, const char *const format) {
+        float draft = value;
+        if (ImGui::SliderFloat(label, &draft, 0.0f, maximum, format) and
+            std::isfinite(draft) and
+            draft >= 0.0f and
+            draft <= maximum) {
+            value = draft;
+        }
+    }
+
+    void editLightingAmbientColor(const char *const label, u32 &color) {
+        const auto linear = unpackLightingColor(color);
+        float rgb[]{linear.x, linear.y, linear.z};
+        if (not ImGui::ColorEdit3(label, rgb, ImGuiColorEditFlags_Uint8)) {
+            return;
+        }
+
+        const auto in_range = [](const float value) {
+            return std::isfinite(value) and value >= 0.0f and value <= 1.0f;
+        };
+        if (not std::ranges::all_of(rgb, in_range)) {
+            return;
+        }
+
+        const auto channel = [](const float value) { return static_cast<u32>(std::lround(value * 255.0f)); };
+        color = (channel(rgb[0]) << 16u) | (channel(rgb[1]) << 8u) | channel(rgb[2]);
+    }
 
     /// Dedicated Display window (help-window precedent: centered, fixed
     /// chrome, reopenable). Edits land in the session draft only; every
@@ -696,9 +725,7 @@ namespace pP::ui {
             "Pixelization is a rendering-resolution control; the UI stays native. "
             "Changes apply immediately and are not part of Apply or Save.");
 
-        // Post settings are live session controls (applied to the post owner
-        // every frame); the retained sky hour is a begin-time control. Neither
-        // edits the display draft or joins Apply/Save.
+        // Lighting and post edits are live and independent of display Apply/Save.
         ImGui::SeparatorText("Lighting & Post");
         if (beginLabelTable(kLightingPostTableId, label_width)) {
             const LightingPostWidgetDraft &lp = state.m_lighting_post;
@@ -712,6 +739,27 @@ namespace pP::ui {
                 }
                 ImGui::SetItemTooltip("Field sky solar hour (-1 uses the black boundary sky).");
             }
+
+            beginValueRow("Sky intensity");
+            ImGui::SetNextItemWidth(-1.0f);
+            editLightingGain(
+                "##lighting_sky_intensity", lp.m_sky_intensity, WorldLightingControls::kMaxSkyIntensity, "%.2fx");
+            ImGui::SetItemTooltip("Multiplier on the analytic sky and sun. 1x keeps the original intensity.");
+
+            beginValueRow("Ambient color");
+            ImGui::SetNextItemWidth(-1.0f);
+            editLightingAmbientColor("##lighting_ambient_color", lp.m_ambient_color);
+            ImGui::SetItemTooltip("Linear RGB for ambient diffuse irradiance, subject to surface occlusion.");
+
+            beginValueRow("Ambient intensity");
+            ImGui::SetNextItemWidth(-1.0f);
+            editLightingGain("##lighting_ambient_intensity", lp.m_ambient_intensity, 1.0f, "%.2f");
+
+            beginValueRow("Diffuse boost");
+            ImGui::SetNextItemWidth(-1.0f);
+            editLightingGain(
+                "##lighting_diffuse_boost", lp.m_diffuse_boost, WorldLightingControls::kMaxDiffuseBoost, "%.2f");
+            ImGui::SetItemTooltip("Adds gain to irradiance re-injected by diffuse transport from the previous frame.");
 
             {
                 beginValueRow("Diagnostic view");

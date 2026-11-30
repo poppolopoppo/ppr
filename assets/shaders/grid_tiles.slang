@@ -57,6 +57,7 @@ struct GridFrame {
     float m_material_gradient_scale_y;
     uint m_reserved_sampling1;
     uint m_reserved_sampling2;
+    float4 m_ambient_irradiance;
 };
 static const uint kGridFrameHasResolvedCells = 1u;
 static const uint kGridFrameHasParticleOwnership = 2u;
@@ -1127,7 +1128,7 @@ float4 visibleSurfaceResponse(bool liquid,bool premultiplied,GridVisual visual,u
     if (liquid) return liquidSurfaceResponse(visual,fine_position,sample,backdrop,sampler,premultiplied);
     return categoricalSurfaceResponse(
         visual,material,resolved,surfaceToCamera(fine_position),coefficients,sample,premultiplied,
-        visual.m_roughness,1.0,diffuseIrradiance(coefficients,sample.m_normal),1.0);
+        visual.m_roughness,1.0,diffuseIrradiance(coefficients,sample.m_normal,g_grid_frame.m_ambient_irradiance.rgb),1.0);
 }
 
 // The texture-coordinate context of one particle sample, split from the physical
@@ -1321,7 +1322,7 @@ float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolve
         visual, resolved, context, patches, repeat_texture, textures, sampler);
     return categoricalSurfaceResponse(
         visual, material, resolved, view, coefficients, sample, premultiplied, roughness, occlusion,
-        terrainDiffuseIrradiance(coefficients, sample.m_normal), emission_mask);
+        terrainDiffuseIrradiance(coefficients, sample.m_normal, g_grid_frame.m_ambient_irradiance.rgb), emission_mask);
 }
 
 // Optical opacity and geometric coverage are separate. Native zero-offset RGB

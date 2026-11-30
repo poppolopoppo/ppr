@@ -1780,6 +1780,10 @@ descriptor = "earlier.toml"
         i32 sky_hour = 12;
         ELightingDiagnostic diagnostic = ELightingDiagnostic::off;
         bool auto_exposure = true;
+        float sky_intensity = 1.0f;
+        u32 ambient_color = WorldLightingControls::kDefaultAmbientColor;
+        float ambient_intensity = 0.0f;
+        float diffuse_boost = 0.0f;
         float exposure_ev = 0.0f;
         float adaptation_tau = 0.7f;
         float ev_min = -4.0f;
@@ -1797,8 +1801,9 @@ descriptor = "earlier.toml"
                     refresh_hz},
             .m_pixelization = {pixel_scale, msaa_upsampling},
             .m_lighting_post =
-                {sky_hour, diagnostic, auto_exposure, exposure_ev, adaptation_tau, ev_min, ev_max, bloom,
-                    bloom_intensity, bloom_threshold, sharpen, sharpen_strength},
+                {sky_hour, diagnostic, sky_intensity, ambient_color, ambient_intensity, diffuse_boost, auto_exposure,
+                    exposure_ev, adaptation_tau, ev_min, ev_max, bloom, bloom_intensity, bloom_threshold, sharpen,
+                    sharpen_strength},
             .m_matches = true,
             .m_availability = {true, nullptr}};
         bool open = true;

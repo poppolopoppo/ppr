@@ -16,7 +16,6 @@ static const float3 kSkyColor = float3(0.2, 0.5, 1.0);
 static const float3 kSunColor = float3(20.0, 10.0, 2.0);
 static const float kSkySunAngle = 5.0;
 static const float kSkySunSharpness = 64.0;
-static const float kSkyIntensity = 5.0;
 
 // Unwrapped interval integral; the caller supplies bounds whose width is one
 // narrow sector, so at most one 2*pi seam split occurs.
@@ -46,13 +45,13 @@ float3 worldLightingSkyIntegrate(float2 angle) {
 // One fixed stored-sector mean. Negative hours are the black boundary sky; 0..23
 // rotate the whole sky by 2*pi*hour/24. The rotation is immutable for a frame
 // and independent of simulation, presentation and accumulation time.
-float3 worldLightingSkySectorMean(uint sector, uint directions, int hour) {
+float3 worldLightingSkySectorMean(uint sector, uint directions, int hour, float sky_intensity) {
     if (hour < 0) return float3(0.0);
 
     float width = kSkyTwoPi / float(directions);
     float rotation = kSkyTwoPi * float(hour) / 24.0;
     float2 bounds = float2(float(sector), float(sector + 1u)) * width + rotation;
-    return worldLightingSkyIntegrate(bounds) * (kSkyTwoPi * kSkyIntensity / width);
+    return worldLightingSkyIntegrate(bounds) * (kSkyTwoPi * sky_intensity / width);
 }
 
 #endif

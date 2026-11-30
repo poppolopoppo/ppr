@@ -675,6 +675,7 @@ export namespace pP {
             float m_material_gradient_scale_y{1.0f};
             u32 m_reserved_sampling1{};
             u32 m_reserved_sampling2{};
+            float m_ambient_irradiance[4]{};
         };
 
         // Reconstruction sampling key layout. The phase and cycle are the
@@ -707,7 +708,7 @@ export namespace pP {
         // The per-cell role publication (empty/terrain/particle) is available.
         static constexpr u32 kFrameHasCellRoles{8u};
 
-        static_assert(sizeof(GridFrame) == 352u);
+        static_assert(sizeof(GridFrame) == 368u);
         static_assert(alignof(GridFrame) == 16u);
         // Mango matrices have non-trivial copy/destruction; their established
         // row-major wire representation is pinned by these size/offset checks.
@@ -723,6 +724,7 @@ export namespace pP {
         static_assert(PPR_OFFSETOF(GridFrame, m_material_gradient_scale_y) == 340u);
         static_assert(PPR_OFFSETOF(GridFrame, m_reserved_sampling1) == 344u);
         static_assert(PPR_OFFSETOF(GridFrame, m_reserved_sampling2) == 348u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_ambient_irradiance) == 352u);
 
         // Background prerequisites (seeds, visuals/palette, camera/viewport,
         // ring slot) separate from the cached-backdrop encoding. The Editor
@@ -976,7 +978,8 @@ export namespace pP {
         // deterministic cubic B-spline.
         [[nodiscard]] std::error_code update(
             TimeSpan dt, const CameraSnapshot &camera_view, bool spatial_msaa = false,
-            float2 material_gradient_scale = float2{1.0f, 1.0f}, u32 sampling_key = 0u);
+            float2 material_gradient_scale = float2{1.0f, 1.0f}, u32 sampling_key = 0u,
+            float3 ambient_irradiance = float3{0.0f, 0.0f, 0.0f});
         [[nodiscard]] std::error_code validateSpatialContent() const noexcept;
 
         // CPU reference draw path: plan (cull) -> resolve payloads (cache hit, or
@@ -2217,6 +2220,7 @@ export namespace pP {
 
         CameraSnapshot m_camera_view;
         float2 m_material_gradient_scale{1.0f, 1.0f};
+        float3 m_ambient_irradiance{0.0f, 0.0f, 0.0f};
         // This frame's reconstruction sampling key; zero on the deterministic path.
         u32 m_sampling_key{};
         std::array<BackgroundSlot, kTileRingSize> m_background_slots{};
