@@ -35,7 +35,10 @@ jobs:
             preset: clang-dev
             msvc_dev_cmd: false
     env:
-      VCPKG_ROOT: ${{ github.workspace }}/_vcpkg
+      # ilammy/msvc-dev-cmd exports VCPKG_ROOT pointing at the vcpkg bundled with
+      # Visual Studio, so the clone destination uses its own variable and
+      # VCPKG_ROOT is re-exported from it once the clone exists.
+      PPR_VCPKG_ROOT: ${{ github.workspace }}/_vcpkg
       VCPKG_DISABLE_METRICS: "1"
 
     steps:
@@ -57,22 +60,24 @@ jobs:
             xvfb xauth \
             libvulkan1 mesa-vulkan-drivers
 
-      - name: Setup CMake 4.3 and Ninja
+      - name: Setup CMake 4.5 and Ninja
         # Upstream publishes full v4.x.y tags only; a floating @v4 ref does not resolve.
         uses: lukka/get-cmake@v4.5.1
         with:
-          cmakeVersion: 4.3.0
+          cmakeVersion: 4.5.1
           ninjaVersion: latest
 
       - name: Clone vcpkg
         shell: bash
-        run: git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+        run: |
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git "$PPR_VCPKG_ROOT"
+          echo "VCPKG_ROOT=$PPR_VCPKG_ROOT" >> "$GITHUB_ENV"
 
       - name: Cache vcpkg artifacts
         uses: actions/cache@v4
         with:
           path: |
-            ${{ env.VCPKG_ROOT }}/downloads
+            ${{ env.PPR_VCPKG_ROOT }}/downloads
             ${{ github.workspace }}/out/build/${{ matrix.preset }}/vcpkg_installed
           key: vcpkg-${{ runner.os }}-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
@@ -89,12 +94,12 @@ jobs:
       - name: Bootstrap vcpkg on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: '& "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics'
+        run: '& "$env:PPR_VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics'
 
       - name: Bootstrap vcpkg on Linux
         if: runner.os == 'Linux'
         shell: bash
-        run: '"$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics'
+        run: '"$PPR_VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics'
 
       - name: Configure
         run: cmake --preset ${{ matrix.preset }}
