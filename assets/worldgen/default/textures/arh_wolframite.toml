@@ -1,8 +1,3 @@
 schema_version = 1
-source = "textures/arh_wolframite.png"
-interpretation = "data"
-mip_policy = "mitchell"
-full_chain = true
-high_quality = false
-preserve_coverage = false
-alpha_cutoff = 0.5
+source = "textures/arh_wolframite.dds"
+role = "surface"
