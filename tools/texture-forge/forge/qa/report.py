@@ -221,6 +221,69 @@ def verify_exception(path: Path, candidate: Publication, result: dict, *, approv
     return {"path": str(path), "sha256": digest, "gate_names": result["violations"]}
 
 
+def verify_generation_report(path: Path, candidate: Publication, result: dict, *,
+                             approved_digest: str | None = None) -> dict:
+    """Check one signed generation report against the candidate and its QA run.
+
+    The report is the approval unit for a cohort: it names the assets, records
+    the generator identity and the measured inventory, and carries one signed
+    disposition. Per-texture hashes stay in the cook record; the report is bound
+    to the candidate by its publication inventory and gate version.
+    """
+    if path.resolve() != path or (path.exists() and not path.is_file()):
+        raise ValueError(f"{path}: expected a regular generation report")
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError as error:
+        raise ValueError(f"{path}: generation report is missing") from error
+
+    digest = _sha256(content)
+    if approved_digest is not None and digest != approved_digest:
+        raise ValueError(f"{path}: generation report changed since validation")
+    try:
+        report = json.loads(content)
+    except (ValueError, UnicodeError) as error:
+        raise ValueError(f"{path}: malformed generation report JSON: {error}") from error
+    if (not isinstance(report, dict) or report.get("schema_version") != 1
+            or report.get("kind") != "generation-report"):
+        raise ValueError(f"{path}: malformed generation report")
+
+    cohort = report.get("cohort")
+    if not isinstance(cohort, str) or not cohort.strip():
+        raise ValueError(f"{path}: generation report needs a cohort name")
+    assets = report.get("assets")
+    if not isinstance(assets, list) or any(not isinstance(asset, str) or not asset for asset in assets):
+        raise ValueError(f"{path}: generation report assets must be a list of names")
+    if set(assets) != set(candidate.affected):
+        raise ValueError(f"{path}: generation report asset coverage does not match the candidate")
+
+    generator = report.get("generator")
+    if (not isinstance(generator, dict) or type(generator.get("seed")) is not int
+            or not isinstance(generator.get("model_profile"), str)
+            or not isinstance(generator.get("recipe_sha256"), str) or not generator["recipe_sha256"]):
+        raise ValueError(f"{path}: malformed generator identity")
+
+    inventory = report.get("inventory")
+    if (not isinstance(inventory, dict) or type(inventory.get("expected")) is not int
+            or type(inventory.get("measured")) is not int
+            or inventory["expected"] != result["inventory"]["expected"]
+            or inventory["measured"] != result["inventory"]["measured"]):
+        raise ValueError(f"{path}: generation report inventory does not match the QA report")
+    if inventory["expected"] != inventory["measured"]:
+        raise ValueError(f"{path}: generation report requires a fully measured inventory")
+    if result["errors"]:
+        raise ValueError(f"{path}: generation report cannot cover QA error {min(result['errors'])}")
+
+    disposition = report.get("disposition")
+    if (not isinstance(disposition, dict) or disposition.get("signed") is not True
+            or not isinstance(disposition.get("reason"), str) or not disposition["reason"].strip()):
+        raise ValueError(f"{path}: generation report needs one signed disposition")
+
+    if report.get("publication") != candidate.inventory() | {"gate_version": _gate_version()}:
+        raise ValueError(f"{path}: generation report is stale for this candidate")
+    return {"path": str(path), "sha256": digest}
+
+
 def persist(path: Path, candidate: Publication, result: dict) -> None:
     """Write an approval atomically so an interruption cannot leave a partial report."""
     _require_coverage(candidate, result)
@@ -232,16 +295,16 @@ def persist(path: Path, candidate: Publication, result: dict) -> None:
 
 
 def require_approval(root: Path, changes: Mapping[str, bytes | None], path: Path,
-                     *, exception: Path | None = None) -> None:
+                     *, exception: Path | None = None, generation_report: Path | None = None) -> None:
     result = json.loads(path.read_bytes())
     try:
         if not isinstance(result, dict):
             raise ValueError(f"{path}: expected a passing QA report")
         violations = gates.check(result, thresholds=gates.THRESHOLDS)
-        grant = result.get("exception")
+        grant = result.get("exception", result.get("generation_report"))
         if (result.get("violations") != violations
-                or (violations and (exception is None or not isinstance(grant, dict)))
-                or (not violations and "exception" in result)):
+                or (violations and (grant is None or not isinstance(grant, dict)))
+                or (not violations and ("exception" in result or "generation_report" in result))):
             raise ValueError(f"{path}: expected a passing QA report")
 
         candidate = publication(root, changes)
@@ -250,12 +313,26 @@ def require_approval(root: Path, changes: Mapping[str, bytes | None], path: Path
         _require_coverage(candidate, result)
 
         if violations:
-            if grant.get("path") != str(exception):
-                raise ValueError(f"{exception}: does not match the approved exception path")
-            if not isinstance(grant.get("sha256"), str):
-                raise ValueError(f"{path}: missing exception digest in QA approval")
-            if grant != verify_exception(exception, candidate, result, approved_digest=grant["sha256"]):
-                raise ValueError(f"{path}: exception coverage does not match the QA approval")
+            if "generation_report" in result:
+                if generation_report is None:
+                    raise ValueError(f"{path}: expected a passing QA report")
+                approved = result["generation_report"]
+                if approved.get("path") != str(generation_report):
+                    raise ValueError(f"{path}: generation report path does not match the approval")
+                if not isinstance(approved.get("sha256"), str):
+                    raise ValueError(f"{path}: missing generation report digest in QA approval")
+                if approved != verify_generation_report(
+                        generation_report, candidate, result, approved_digest=approved["sha256"]):
+                    raise ValueError(f"{path}: generation report does not match the QA approval")
+            else:
+                if exception is None:
+                    raise ValueError(f"{path}: expected a passing QA report")
+                if grant.get("path") != str(exception):
+                    raise ValueError(f"{exception}: does not match the approved exception path")
+                if not isinstance(grant.get("sha256"), str):
+                    raise ValueError(f"{path}: missing exception digest in QA approval")
+                if grant != verify_exception(exception, candidate, result, approved_digest=grant["sha256"]):
+                    raise ValueError(f"{path}: exception coverage does not match the QA approval")
 
         identities = [result["measurement"], *result["input_records"],
                       *(asset["reference_file"] for asset in result["assets"].values())]

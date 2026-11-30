@@ -345,12 +345,25 @@ def _exception_path(root: Path, args: argparse.Namespace) -> Path | None:
     return path
 
 
+def _generation_report_path(root: Path, args: argparse.Namespace) -> Path | None:
+    if getattr(args, "generation_report", None) is None:
+        return None
+    path = _absolute(root, args.generation_report)
+    if (not path.is_relative_to(root) or path.suffix != ".json"
+            or (args.candidate_dir is not None and path.is_relative_to(_absolute(root, args.candidate_dir)))):
+        raise ValueError(
+            "--generation-report must be a separate JSON file inside repo_root, outside the candidate directory")
+    return path
+
+
 def _publish(args: argparse.Namespace) -> None:
     paths = resolve(repo_root=args.repo_root, pack_root=args.pack_root)
     require_no_pending(paths.pack_root)
     exception = _exception_path(paths.repo_root, args)
+    generation_report = _generation_report_path(paths.repo_root, args)
     install_candidate(paths.pack_root, _candidate_changes(paths, args),
-                      _absolute(paths.repo_root, args.qa_report), exception=exception)
+                      _absolute(paths.repo_root, args.qa_report), exception=exception,
+                      generation_report=generation_report)
 
 
 def _validation(args: argparse.Namespace) -> dict:
@@ -374,6 +387,9 @@ def _validation(args: argparse.Namespace) -> dict:
     candidate = None
     approval = None
     exception = _exception_path(root, args)
+    generation_report = _generation_report_path(root, args)
+    if exception is not None and generation_report is not None:
+        raise ValueError("--exception and --generation-report are mutually exclusive")
     if args.candidate_dir is not None or args.remove or args.qa_report is not None:
         if args.published:
             raise ValueError("--published cannot be used to approve a publication candidate")
@@ -389,8 +405,8 @@ def _validation(args: argparse.Namespace) -> dict:
             raise ValueError("--qa-report must be a separate scratch JSON file inside repo_root")
         if exception == approval:
             raise ValueError("--exception must be separate from --qa-report")
-    elif exception is not None:
-        raise ValueError("--exception requires a publication candidate")
+    elif exception is not None or generation_report is not None:
+        raise ValueError("--exception and --generation-report require a publication candidate")
 
     paths = report.ValidationPaths(forge, generated, packed, measurement, args.published, candidate)
     result = report.render(paths, materials=args.material, backgrounds=args.background, prior=prior)
@@ -400,7 +416,9 @@ def _validation(args: argparse.Namespace) -> dict:
     if candidate is not None:
         if result["violations"] and exception is not None:
             result["exception"] = report.verify_exception(exception, candidate, result)
-        if not result["violations"] or "exception" in result:
+        if result["violations"] and generation_report is not None:
+            result["generation_report"] = report.verify_generation_report(generation_report, candidate, result)
+        if not result["violations"] or "exception" in result or "generation_report" in result:
             report.persist(approval, candidate, result)
     return result
 
@@ -408,12 +426,12 @@ def _validation(args: argparse.Namespace) -> dict:
 def _validate(args: argparse.Namespace) -> int:
     result = _validation(args)
     print(json.dumps(result, indent=2))
-    status = "EXCEPTED" if "exception" in result else "FAIL"
+    status = "EXCEPTED" if ("exception" in result or "generation_report" in result) else "FAIL"
     for gate in result["violations"]:
         print(f"{status} {gate}", file=sys.stderr)
     for violation in result.get("qualification_violations", ()):
         print(f"QUALIFICATION {violation}", file=sys.stderr)
-    return int(bool(result["violations"]) and "exception" not in result)
+    return int(bool(result["violations"]) and "exception" not in result and "generation_report" not in result)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -464,6 +482,8 @@ def main(argv: list[str] | None = None) -> int:
     publish.add_argument("--remove", action="append", default=[], help="remove an explicit pack-relative path")
     publish.add_argument("--qa-report", type=Path, required=True, help="passing report for these exact changes")
     publish.add_argument("--exception", type=Path, help="the same hash-scoped exception used to approve the candidate")
+    publish.add_argument("--generation-report", type=Path,
+                         help="the same signed generation report used to approve the candidate")
     recover = verbs.add_parser("recover", help="recover an interrupted pack publication")
     recover.add_argument("--repo-root", type=Path)
     recover.add_argument("--pack-root", type=Path, required=True)
@@ -486,6 +506,8 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--remove", action="append", default=[], help="approve removal of a pack-relative path")
     validate.add_argument("--qa-report", type=Path, help="approval path; defaults to qa.json in the cook directory")
     validate.add_argument("--exception", type=Path, help="hash-scoped exception for candidate approval")
+    validate.add_argument("--generation-report", type=Path,
+                          help="signed generation report for candidate approval")
     validate.add_argument("--qualification", action="store_true", help="report trial limits without changing exit status")
     compare = verbs.add_parser("compare", help="run the same assets under several diffusion schedules")
     compare.add_argument("--repo-root", type=Path, help="checkout root; discovered by default")

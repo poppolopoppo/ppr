@@ -463,3 +463,78 @@ def test_generate_refuses_pending_pack_before_reading_descriptors(git_pack, caps
                  "--mode", "procedural", "--output-dir", str(output)]) != 0
     assert "pending receipt" in capsys.readouterr().err
     assert not output.exists()
+
+
+class _GenerationCandidate:
+    def __init__(self, affected: set[str], files: dict[str, bytes]) -> None:
+        self.affected = affected
+        self.files = files
+
+    def inventory(self) -> dict:
+        return {"pack_id": "forge.fixture",
+                "files": [{"path": path, "sha256": "0" * 64} for path in sorted(self.files)]}
+
+
+def _generation_payload(candidate, *, assets=None, signed=True, inventory=(1, 1)) -> dict:
+    from forge.qa import report
+
+    return {
+        "schema_version": 1,
+        "kind": "generation-report",
+        "cohort": "background",
+        "assets": sorted(candidate.affected) if assets is None else assets,
+        "generator": {"seed": 11, "model_profile": "turbo", "recipe_sha256": "a" * 64},
+        "inventory": {"expected": inventory[0], "measured": inventory[1]},
+        "disposition": {"signed": signed, "reason": "reviewed at play scale"},
+        "publication": candidate.inventory() | {"gate_version": report._gate_version()},
+    }
+
+
+def test_generation_report_accepts_a_signed_cohort(tmp_path):
+    from forge.qa import report
+
+    candidate = _GenerationCandidate({"background_frontier_distant"}, {"textures/a.dds": b"x"})
+    path = tmp_path / "generation.json"
+    path.write_text(json.dumps(_generation_payload(candidate)), encoding="utf-8")
+    result = {"inventory": {"expected": 1, "measured": 1}, "errors": {}}
+
+    assert report.verify_generation_report(path, candidate, result) == {
+        "path": str(path), "sha256": report._sha256(path.read_bytes())}
+
+
+def test_generation_report_rejects_missing_asset(tmp_path):
+    from forge.qa import report
+
+    candidate = _GenerationCandidate({"background_frontier_distant"}, {"textures/a.dds": b"x"})
+    path = tmp_path / "generation.json"
+    path.write_text(json.dumps(_generation_payload(candidate, assets=[])), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="asset coverage"):
+        report.verify_generation_report(path, candidate, {"inventory": {"expected": 1, "measured": 1},
+                                                         "errors": {}})
+
+
+def test_generation_report_requires_a_signed_disposition(tmp_path):
+    from forge.qa import report
+
+    candidate = _GenerationCandidate({"background_frontier_distant"}, {"textures/a.dds": b"x"})
+    path = tmp_path / "generation.json"
+    path.write_text(json.dumps(_generation_payload(candidate, signed=False)), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="signed disposition"):
+        report.verify_generation_report(path, candidate, {"inventory": {"expected": 1, "measured": 1},
+                                                         "errors": {}})
+
+
+def test_generation_report_rejects_a_stale_publication(tmp_path):
+    from forge.qa import report
+
+    candidate = _GenerationCandidate({"background_frontier_distant"}, {"textures/a.dds": b"x"})
+    payload = _generation_payload(candidate)
+    payload["publication"]["gate_version"] = "stale"
+    path = tmp_path / "generation.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="stale"):
+        report.verify_generation_report(path, candidate, {"inventory": {"expected": 1, "measured": 1},
+                                                         "errors": {}})
