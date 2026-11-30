@@ -531,6 +531,8 @@ def main(argv: list[str] | None = None) -> int:
         return status.code
 
     try:
+        if getattr(args, "background", None) and getattr(args, "material", None):
+            raise ValueError("--material and --background are mutually exclusive")
         if args.verb == "all":
             return _all(args, arguments)
         if args.verb == "compare":

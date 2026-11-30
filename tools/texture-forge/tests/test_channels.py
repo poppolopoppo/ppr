@@ -64,7 +64,18 @@ def test_derived_stencil_is_two_level_and_keeps_coverage():
 
     assert stencil.shape == (256, 256)
     assert set(np.unique(stencil)) == {0, 204}
-    assert np.count_nonzero(stencil) / stencil.size == pytest.approx(0.25, abs=0.01)
+    assert np.count_nonzero(stencil) == round(0.25 * stencil.size)
+
+
+def test_derived_stencil_hits_the_exact_count_with_ties():
+    from forge.channels.albedo import derive_background_stencil
+
+    field = np.zeros((100, 100))
+    field[:50] = 1.0
+    stencil = derive_background_stencil(field, coverage=0.25, level=255)
+
+    assert np.count_nonzero(stencil) == 2500
+    assert set(np.unique(stencil)) == {0, 255}
 
 
 def test_derived_stencil_rejects_an_invalid_coverage():

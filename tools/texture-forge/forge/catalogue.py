@@ -193,8 +193,11 @@ def authored_report(catalogue: Catalogue, generated: Path) -> Mapping[str, Mappi
 
 def background_binding(catalogue: Catalogue, name: str) -> tuple[str, TextureBinding]:
     """Resolve an authored backdrop stem (the source basename) to its colour key."""
-    for key, binding in catalogue.textures.items():
-        if (binding.role == "colour" and name.startswith("background_")
-                and Path(binding.source_basename).stem == name):
-            return key, binding
-    raise ValueError(f"unknown background {name!r}")
+    matches = [(key, binding) for key, binding in catalogue.textures.items()
+               if (binding.role == "colour" and name.startswith("background_")
+                   and Path(binding.source_basename).stem == name)]
+    if not matches:
+        raise ValueError(f"unknown background {name!r}")
+    if len(matches) > 1:
+        raise ValueError(f"ambiguous background {name!r}: {', '.join(key for key, _ in matches)}")
+    return matches[0]

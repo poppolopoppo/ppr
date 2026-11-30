@@ -205,7 +205,17 @@ def derive_background_stencil(field: np.ndarray, *, coverage: float, level: int)
         raise ValueError(f"background stencil level must be in [0, 255], got {level}")
 
     threshold = np.quantile(values, 1.0 - coverage)
-    return np.where(values >= threshold, np.uint8(level), np.uint8(0))
+    above = values > threshold
+    stencil = np.where(above, np.uint8(level), np.uint8(0))
+    # 8-bit fields repeat the threshold value, so the strict mask can fall short
+    # of the requested area; fill the tied texels deterministically in raster
+    # order to hit the exact count.
+    target = int(round(coverage * values.size))
+    deficit = target - int(np.count_nonzero(above))
+    if deficit > 0:
+        tied = np.flatnonzero((values == threshold).reshape(-1))
+        stencil.reshape(-1)[tied[:deficit]] = np.uint8(level)
+    return stencil
 
 
 def showcase_colour(path: Path) -> np.ndarray:

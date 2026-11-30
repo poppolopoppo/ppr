@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from forge.cli import main
@@ -45,6 +46,30 @@ def test_bindings_scopes_the_inventory_to_the_background(fixture_pack):
     keys, _ = report._bindings(catalogue, (), (stem,))
 
     assert keys == {stem}
+
+
+def test_background_binding_rejects_duplicate_basenames(fixture_pack):
+    from forge.catalogue import Catalogue, background_binding
+    from forge.paths import resolve
+
+    stem = _add_background_fixture(fixture_pack)
+    (fixture_pack / "textures" / "duplicate.toml").write_text(
+        f'schema_version = 1\nsource = "textures/{stem}.dds"\nrole = "colour"\n', encoding="utf-8")
+    with (fixture_pack / "pack.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write(f'\n[assets.duplicate_{stem}]\nkind = "image.texture"\ndescriptor = "textures/duplicate.toml"\n')
+    catalogue = Catalogue.load(resolve(repo_root=fixture_pack.parent, pack_root=fixture_pack))
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        background_binding(catalogue, stem)
+
+
+def test_generate_rejects_material_and_background_together(fixture_pack, capsys):
+    stem = _add_background_fixture(fixture_pack)
+    output = fixture_pack.parent / "generated"
+
+    assert main([*_generate_args(fixture_pack), "--material", "glow_rock", "--background", stem,
+                 "--output-dir", str(output)]) != 0
+    assert "mutually exclusive" in capsys.readouterr().err
 
 
 def _generate_args(pack: Path) -> list[str]:
