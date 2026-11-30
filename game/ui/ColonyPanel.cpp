@@ -709,6 +709,21 @@ namespace pP::colony {
                 ImGui::SetItemTooltip("Particle projection, preparation, lighting and terrain retirement continue.");
 
                 ImGui::Checkbox("Bloom", &state.m_post.m_bloom);
+
+                ImGui::SeparatorText("Exposure");
+                bool fixed_exposure = not state.m_post.m_auto_exposure;
+                if (ImGui::Checkbox("Fixed exposure", &fixed_exposure)) {
+                    state.m_post.m_auto_exposure = not fixed_exposure;
+                }
+                ImGui::SetItemTooltip("Checked disables histogram adaptation; total exposure is exp2(offset).");
+
+                ImGui::TextDisabled("Exposure offset (EV)");
+                ImGui::SetNextItemWidth(fs * 8.0f);
+                float exposure_offset = state.m_post.m_exposure_ev;
+                if (ImGui::SliderFloat("##debug_exposure_offset", &exposure_offset, -16.0f, 16.0f, "%+.2f")) {
+                    state.m_post.m_exposure_ev = std::clamp(exposure_offset, -16.0f, 16.0f);
+                }
+
                 ImGui::EndPopup();
             }
 

@@ -27,8 +27,8 @@ export namespace pP {
 
         float m_sky_intensity{1.0f};
         u32 m_ambient_color{kDefaultAmbientColor}; // Packed RRGGBB, linear RGB.
-        float m_ambient_intensity{};
-        float m_diffuse_boost{};
+        float m_ambient_intensity{0.05f};
+        float m_diffuse_boost{0.25f};
     };
 
     [[nodiscard]] inline float3 unpackLightingColor(const u32 rgb) noexcept {
