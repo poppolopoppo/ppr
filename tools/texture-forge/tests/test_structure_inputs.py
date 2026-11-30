@@ -65,12 +65,14 @@ def test_background_and_terrain_calibration_is_complete():
         assert all(math.isfinite(value) and 0 <= value <= 1 for value in values)
         codes = [value * 255.0 for value in values]
         assert all(112 <= code <= 184 for code in codes), codes
+        rounded = [round(code) for code in codes]
+        assert 24 <= rounded[-1] - rounded[0] <= 56, codes
     # authored pale backdrop targets, pinned in 8-bit sRGB codes
     authored = {
-        "background_frontier_distant": [150, 152, 155, 158, 161, 164, 166],
-        "background_frontier_caverns": [141, 144, 149, 153, 157, 162, 165],
-        "background_hollows_formations": [127, 132, 138, 144, 150, 156, 161],
-        "background_lighting_showcase_backwall": [145, 148, 151, 155, 159, 162, 165],
+        "background_frontier_distant": [142, 147, 153, 158, 163, 169, 174],
+        "background_frontier_caverns": [129, 137, 145, 153, 161, 169, 177],
+        "background_hollows_formations": [116, 125, 135, 144, 153, 163, 172],
+        "background_lighting_showcase_backwall": [135, 142, 148, 155, 162, 168, 175],
     }
     for stem, codes in authored.items():
         assert [round(value * 255.0, 3) for value in targets[stem]] == codes
