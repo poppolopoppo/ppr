@@ -1,6 +1,6 @@
 """Read the material and texture registrations of a single worldgen pack."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -80,8 +80,12 @@ class Catalogue:
     def load(cls, paths: ForgePaths) -> "Catalogue":
         root = paths.pack_root.resolve()
         require_no_pending(root)
+        return cls.read(root, _read_toml)
+
+    @classmethod
+    def read(cls, root: Path, read_toml: Callable[[Path], dict]) -> "Catalogue":
         manifest_path = _pack_path(root, "pack.toml", str(root))
-        manifest = _read_toml(manifest_path)
+        manifest = read_toml(manifest_path)
 
         materials: dict[str, Material] = {}
         textures: dict[str, TextureBinding] = {}
@@ -91,7 +95,7 @@ class Catalogue:
                 continue
 
             path = _pack_path(root, entry["descriptor"], f"{manifest_path}: assets.{key}.descriptor")
-            descriptor = _read_toml(path)
+            descriptor = read_toml(path)
             if kind == "sim.material":
                 materials[key] = Material(key, path, descriptor["representation"], descriptor.get("appearance", {}))
             else:

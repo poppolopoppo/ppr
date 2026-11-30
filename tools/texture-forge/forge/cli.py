@@ -16,10 +16,10 @@ from .cook.arh import build
 from .cook.encode import cook
 from .diffusion import GenerationMode
 from .diffusion.models import DEFAULT_PROFILE, MODEL_PROFILES, profile_of
-from .paths import resolve
+from .paths import ForgePaths, resolve
 from .publish.receipt import require_no_pending
 from .publish.recover import resume, rollback
-from .publish.stage import commit, stage
+from .publish.stage import publish as install_candidate
 from .qa import gates, qualification, report
 from .run import _scratch_destination, generate_run
 
@@ -189,7 +189,8 @@ def _all(args: argparse.Namespace, argv: list[str]) -> int:
         encoder=encoder, cache_dir=cache, material=args.material)))
     result = _timed("validate", lambda: _validation(SimpleNamespace(
         repo_root=repo_root, pack_root=pack_root, generated_dir=generated, packed_dir=packed,
-        cooked_dir=cooked, material=args.material, measure=measure, published=False, qualification=False)))
+        cooked_dir=cooked, material=args.material, measure=measure, published=False, qualification=False,
+        candidate_dir=None, remove=[], qa_report=None)))
 
     inventory = result["inventory"]
     for kind, message in sorted(result.get("errors", {}).items()):
@@ -294,16 +295,12 @@ def _cook(args: argparse.Namespace) -> None:
     cook(generated, packed, output, catalogue, executable=executable, cache_dir=cache, keys=selected)
 
 
-def _publish(args: argparse.Namespace) -> None:
-    paths = resolve(repo_root=args.repo_root, pack_root=args.pack_root)
-    pack_root = paths.pack_root
-    require_no_pending(pack_root)
-
+def _candidate_changes(paths: ForgePaths, args: argparse.Namespace) -> dict[str, bytes | None]:
     changes = {}
     if args.candidate_dir is not None:
         source = (paths.repo_root / args.candidate_dir).resolve()
         if (not source.is_relative_to(paths.repo_root) or not source.is_dir()
-                or source.is_relative_to(pack_root) or pack_root.is_relative_to(source)):
+                or source.is_relative_to(paths.pack_root) or paths.pack_root.is_relative_to(source)):
             raise ValueError("--candidate-dir must be a scratch directory inside repo_root, separate from the pack")
         for path in sorted(source.rglob("*")):
             if path.is_symlink() or path.resolve() != path:
@@ -317,15 +314,21 @@ def _publish(args: argparse.Namespace) -> None:
         if relative in changes:
             raise ValueError(f"duplicate publication path: {relative}")
         changes[relative] = None
-    if not changes:
-        raise ValueError("publish requires candidate files or explicit --remove paths")
     for relative in changes:
         if relative != "pack.toml" and (
             not relative.startswith("textures/") or Path(relative).suffix not in (".dds", ".png", ".toml")
         ):
             raise ValueError(f"{relative}: expected a pack texture, descriptor, or pack.toml")
+    if not changes:
+        raise ValueError("publication requires candidate files or explicit --remove paths")
+    return changes
 
-    commit(pack_root, stage(pack_root, changes))
+
+def _publish(args: argparse.Namespace) -> None:
+    paths = resolve(repo_root=args.repo_root, pack_root=args.pack_root)
+    require_no_pending(paths.pack_root)
+    install_candidate(paths.pack_root, _candidate_changes(paths, args),
+                      _absolute(paths.repo_root, args.qa_report))
 
 
 def _validation(args: argparse.Namespace) -> dict:
@@ -338,11 +341,29 @@ def _validation(args: argparse.Namespace) -> dict:
     forge = resolve(repo_root=root, pack_root=base.pack_root,
                     output_root=args.cooked_dir if args.cooked_dir is not None else generated.with_name("cooked"))
     measurement = (root / args.measure).resolve() if args.measure is not None else None
-    paths = report.ValidationPaths(forge, generated, packed, measurement, args.published)
+    candidate = None
+    approval = None
+    if args.candidate_dir is not None or args.remove or args.qa_report is not None:
+        if args.published:
+            raise ValueError("--published cannot be used to approve a publication candidate")
+        require_no_pending(forge.pack_root)
+        candidate = report.publication(forge.pack_root, _candidate_changes(forge, args))
+        approval = (_absolute(root, args.qa_report) if args.qa_report is not None
+                    else forge.output_root / "qa.json")
+        protected = (forge.pack_root, generated, packed, forge.authoring_root, root / "assets")
+        if (not approval.is_relative_to(root) or approval.suffix != ".json"
+                or any(approval.is_relative_to(directory) for directory in protected)
+                or approval == forge.output_root / "cook.json"
+                or (args.candidate_dir is not None and approval.is_relative_to(_absolute(root, args.candidate_dir)))):
+            raise ValueError("--qa-report must be a separate scratch JSON file inside repo_root")
+
+    paths = report.ValidationPaths(forge, generated, packed, measurement, args.published, candidate)
     result = report.render(paths, materials=args.material)
     result["violations"] = gates.check(result, thresholds=gates.THRESHOLDS)
     if args.qualification:
         result["qualification_violations"] = qualification.check_qualification(result)
+    if candidate is not None and not result["violations"]:
+        report.persist(approval, candidate, result)
     return result
 
 
@@ -398,6 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     publish.add_argument("--pack-root", type=Path, required=True)
     publish.add_argument("--candidate-dir", type=Path, help="scratch tree of pack-relative replacement files")
     publish.add_argument("--remove", action="append", default=[], help="remove an explicit pack-relative path")
+    publish.add_argument("--qa-report", type=Path, required=True, help="passing report for these exact changes")
     recover = verbs.add_parser("recover", help="recover an interrupted pack publication")
     recover.add_argument("--repo-root", type=Path)
     recover.add_argument("--pack-root", type=Path, required=True)
@@ -413,6 +435,9 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--material", action="append", default=[], help="measure only this material's textures")
     validate.add_argument("--measure", type=Path, help="path to texture_forge_mips_tests")
     validate.add_argument("--published", action="store_true", help="measure installed DDS against the cook receipt")
+    validate.add_argument("--candidate-dir", type=Path, help="scratch tree of pack-relative replacements to approve")
+    validate.add_argument("--remove", action="append", default=[], help="approve removal of a pack-relative path")
+    validate.add_argument("--qa-report", type=Path, help="approval path; defaults to qa.json in the cook directory")
     validate.add_argument("--qualification", action="store_true", help="report trial limits without changing exit status")
     compare = verbs.add_parser("compare", help="run the same assets under several diffusion schedules")
     compare.add_argument("--repo-root", type=Path, help="checkout root; discovered by default")

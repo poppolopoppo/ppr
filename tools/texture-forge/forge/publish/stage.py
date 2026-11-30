@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ..qa.report import require_approval
 from . import receipt
 from .receipt import Entry, Receipt
 
@@ -110,31 +111,28 @@ def _blob_path(directory: Path, digest: str) -> Path:
     return path
 
 
-def stage(pack_root: Path, changes: Mapping[str, bytes | None]) -> Receipt:
-    """Check touched destinations against HEAD and stage all replacement bytes."""
-    pack_root = Path(pack_root).resolve(strict=True)
+def _stage(pack_root: Path, directory: Path, changes: Mapping[str, bytes | None]) -> Receipt:
+    """Check touched destinations against HEAD and stage replacement bytes under the pack lock."""
     receipt.require_no_pending(pack_root)
-    with _locked(pack_root) as directory:
-        receipt.require_no_pending(pack_root)
-        head = _git(pack_root, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
-        baseline = _baseline(pack_root, head)
+    head = _git(pack_root, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+    baseline = _baseline(pack_root, head)
 
-        entries = []
-        for path, content in changes.items():
-            current = _current(pack_root, path)
-            if current != _digest(baseline.content(path)):
-                raise ValueError(f"{path}: destination does not match its Git baseline")
-            changed = _digest(content)
-            if changed != current:
-                entries.append(Entry(path, current, changed))
-        transaction = receipt._validate(pack_root, head, entries)
+    entries = []
+    for path, content in changes.items():
+        current = _current(pack_root, path)
+        if current != _digest(baseline.content(path)):
+            raise ValueError(f"{path}: destination does not match its Git baseline")
+        changed = _digest(content)
+        if changed != current:
+            entries.append(Entry(path, current, changed))
+    transaction = receipt._validate(pack_root, head, entries)
 
-        for entry in transaction.entries:
-            if entry.after_sha256 is not None:
-                blob = _blob_path(directory, entry.after_sha256)
-                if not blob.exists() or _digest(blob.read_bytes()) != entry.after_sha256:
-                    _replace(directory, blob, changes[entry.path])
-        return transaction
+    for entry in transaction.entries:
+        if entry.after_sha256 is not None:
+            blob = _blob_path(directory, entry.after_sha256)
+            if not blob.exists() or _digest(blob.read_bytes()) != entry.after_sha256:
+                _replace(directory, blob, changes[entry.path])
+    return transaction
 
 
 def _staged_bytes(directory: Path, entry: Entry) -> bytes:
@@ -192,16 +190,25 @@ def _finish(pack_root: Path, directory: Path, transaction: Receipt, actions, *, 
         _blob_path(directory, digest).unlink(missing_ok=True)
 
 
-def commit(pack_root: Path, transaction: Receipt) -> None:
+def _commit(pack_root: Path, directory: Path, transaction: Receipt) -> None:
     """Install staged sources only after validating them and writing the receipt."""
+    receipt.require_no_pending(pack_root)
+    transaction = receipt._validate(pack_root, transaction.baseline_head, transaction.entries)
+    if not transaction.entries:
+        return
+
+    actions = _prepare(pack_root, directory, transaction, lambda entry: _staged_bytes(directory, entry),
+                       forward=True, fresh=True)
+    receipt.write(pack_root, transaction.baseline_head, transaction.entries)
+    _finish(pack_root, directory, transaction, actions, forward=True)
+
+
+def publish(pack_root: Path, changes: Mapping[str, bytes | None], qa_report: Path) -> None:
+    """Admit, stage and install only the approved pack state."""
     pack_root = Path(pack_root).resolve(strict=True)
+    receipt.require_no_pending(pack_root)
+    require_approval(pack_root, changes, qa_report)
     with _locked(pack_root) as directory:
         receipt.require_no_pending(pack_root)
-        transaction = receipt._validate(pack_root, transaction.baseline_head, transaction.entries)
-        if not transaction.entries:
-            return
-
-        actions = _prepare(pack_root, directory, transaction, lambda entry: _staged_bytes(directory, entry),
-                           forward=True, fresh=True)
-        receipt.write(pack_root, transaction.baseline_head, transaction.entries)
-        _finish(pack_root, directory, transaction, actions, forward=True)
+        require_approval(pack_root, changes, qa_report)
+        _commit(pack_root, directory, _stage(pack_root, directory, changes))

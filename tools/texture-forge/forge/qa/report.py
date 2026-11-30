@@ -1,20 +1,24 @@
 """Measure a cooked candidate or its installed counterpart against one verified run."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
 import shutil
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..catalogue import Catalogue, _read_toml
+from ..catalogue import Catalogue, _read_toml, tomllib
 from ..cook import dds
 from ..cook.encode import _command, _decode_png, _packing_record
 from ..generated import read_file, read_record
 from ..paths import ForgePaths
+from ..publish.receipt import destination
+from . import gates
 
 _SLOTS = {"albedo_texture": "colour", "normal_texture": "normal", "surface_texture": "surface"}
 
@@ -30,10 +34,132 @@ class ValidationPaths:
     packed: Path
     measurement: Path | None = None
     published: bool = False
+    candidate: Publication | None = None
 
 
 def _sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+@dataclass(frozen=True)
+class Publication:
+    catalogue: Catalogue
+    files: dict[str, bytes]
+    sources: dict[str, str]
+    affected: set[str]
+    changes: dict[str, str | None]
+
+    def inventory(self) -> dict:
+        return {"pack_id": self.catalogue.pack_id, "changes": self.changes,
+                "files": {name: _sha256(content) for name, content in self.files.items()}}
+
+
+def publication(root: Path, changes: Mapping[str, bytes | None]) -> Publication:
+    """Inspect the complete pack after overlaying the candidate, without altering it."""
+    files: dict[str, bytes] = {}
+
+    def read(relative: str) -> bytes:
+        if relative not in files:
+            path = destination(root, relative)
+            content = changes[relative] if relative in changes else path.read_bytes()
+            if content is None:
+                raise ValueError(f"{relative}: removal leaves a dangling pack reference")
+            files[relative] = content
+        return files[relative]
+
+    def read_toml(path: Path) -> dict:
+        return tomllib.loads(read(path.relative_to(root).as_posix()).decode("utf-8"))
+
+    catalogue = Catalogue.read(root, read_toml)
+    _bindings(catalogue, ())
+    manifest_path = root / "pack.toml"
+    manifest = read_toml(manifest_path)
+    registrations = manifest.get("assets", {})
+    original = _read_toml(manifest_path).get("assets", {}) if "pack.toml" in changes else registrations
+
+    for entry in registrations.values():
+        # Every retained registration must have a descriptor, even if Forge does not cook it.
+        relative = entry["descriptor"]
+        read(relative)
+        if entry["kind"] != "colony.background":
+            continue
+        background = read_toml(root / relative)
+        for layer in background["definition"]["layers"].values():
+            reference = layer.get("texture")
+            if reference is None:
+                continue
+            owner, separator, key = reference.rpartition(":")
+            if separator and owner != catalogue.pack_id:
+                continue
+            if key not in catalogue.textures or catalogue.textures[key].role != "colour":
+                raise ValueError(f"{relative}: dangling colour texture reference {reference!r}")
+
+    sources, affected = {}, set()
+    for key, binding in catalogue.textures.items():
+        descriptor = binding.descriptor_path.relative_to(root).as_posix()
+        source = read_toml(binding.descriptor_path)["source"]
+        read(source)
+        sources[key] = source
+        if descriptor in changes or source in changes or registrations[key] != original.get(key):
+            affected.add(key)
+
+    known = {"pack.toml", *sources.values(),
+             *(binding.descriptor_path.relative_to(root).as_posix() for binding in catalogue.textures.values())}
+    for relative, content in changes.items():
+        destination(root, relative)
+        if content is not None and relative not in known:
+            raise ValueError(f"{relative}: replacement has no registered texture binding")
+
+    digests = {name: None if content is None else _sha256(content) for name, content in changes.items()}
+    return Publication(catalogue, files, sources, affected, digests)
+
+
+def _gate_version() -> str:
+    return _sha256(Path(gates.__file__).read_bytes())
+
+
+def _require_coverage(candidate: Publication, result: dict) -> None:
+    if (candidate.catalogue.pack_id != result["pack_id"]
+            or not candidate.affected.issubset(result["assets"])
+            or result["inventory"]["measured"] != len(result["assets"])):
+        raise ValueError("QA report does not cover the candidate texture inventory")
+    for key, asset in result["assets"].items():
+        source = candidate.sources.get(key)
+        if (source is None or asset["dds"] != source or asset["dds_sha256"] != _sha256(candidate.files[source])
+                or asset["role"] != candidate.catalogue.textures[key].role):
+            raise ValueError(f"{key}: QA report does not match the candidate DDS binding")
+
+
+def persist(path: Path, candidate: Publication, result: dict) -> None:
+    """Write a passing approval atomically so an interruption cannot leave a partial report."""
+    _require_coverage(candidate, result)
+    result["publication"] = candidate.inventory() | {"gate_version": _gate_version()}
+    with TemporaryDirectory(prefix=".forge-qa-", dir=path.parent) as temporary:
+        fresh = Path(temporary) / path.name
+        fresh.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        fresh.replace(path)
+
+
+def require_approval(root: Path, changes: Mapping[str, bytes | None], path: Path) -> None:
+    result = json.loads(path.read_bytes())
+    try:
+        if (not isinstance(result, dict) or result.get("violations") != []
+                or gates.check(result, thresholds=gates.THRESHOLDS)):
+            raise ValueError(f"{path}: expected a passing QA report")
+
+        candidate = publication(root, changes)
+        if result.get("publication") != candidate.inventory() | {"gate_version": _gate_version()}:
+            raise ValueError(f"{path}: stale QA report for this candidate or gate version")
+        _require_coverage(candidate, result)
+
+        identities = [result["measurement"], *result["input_records"],
+                      *(asset["reference_file"] for asset in result["assets"].values())]
+        for identity in identities:
+            source = Path(identity["path"])
+            if source.resolve() != source or _sha256(source.read_bytes()) != identity["sha256"]:
+                raise ValueError(f"{source}: stale QA input or measurer")
+    except (KeyError, TypeError) as error:
+        raise ValueError(f"{path}: invalid publication inventory or QA report: {error}") from error
 
 
 def _bindings(catalogue: Catalogue, materials: tuple[str, ...]) -> tuple[set[str], dict[str, set[float]]]:
@@ -88,8 +214,10 @@ def render(paths: ValidationPaths, *, materials: Iterable[str]) -> dict:
     selected = tuple(materials)
     report = {"pack_id": None, "inventory": {"expected": 0, "measured": 0}, "assets": {}, "errors": {}}
     try:
-        catalogue = Catalogue.load(forge)
+        catalogue = Catalogue.load(forge) if paths.candidate is None else paths.candidate.catalogue
         keys, roughness = _bindings(catalogue, selected)
+        if paths.candidate is not None and selected:
+            _, roughness = _bindings(catalogue, ())
     except _RoleError as error:
         report["errors"]["role"] = str(error)
         return report
@@ -105,15 +233,24 @@ def render(paths: ValidationPaths, *, materials: Iterable[str]) -> dict:
         generated = read_record(paths.generated, catalogue.pack_id)
         if _sha256(generation_path.read_bytes()) != generation_hash:
             raise ValueError(f"{generation_path}: changed while opening the run")
-        packing = (_packing_record(paths.packed, catalogue.pack_id, generation_hash)
-                   if any(catalogue.textures[key].role == "surface" for key in keys) else None)
+        records = [{"path": str(generation_path), "sha256": generation_hash}]
+        packing = None
+        if any(catalogue.textures[key].role == "surface" for key in keys):
+            packing_path = paths.packed / "packing.json"
+            packing_hash = _sha256(packing_path.read_bytes())
+            packing = _packing_record(paths.packed, catalogue.pack_id, generation_hash)
+            if _sha256(packing_path.read_bytes()) != packing_hash:
+                raise ValueError(f"{packing_path}: changed while opening the run")
+            records.append({"path": str(packing_path), "sha256": packing_hash})
     except (OSError, ValueError, RuntimeError) as error:
         report["errors"]["reference"] = str(error)
         return report
 
     try:
         receipt_path = forge.output_root / "cook.json"
-        receipt = json.loads(receipt_path.read_bytes())
+        receipt_bytes = receipt_path.read_bytes()
+        receipt = json.loads(receipt_bytes)
+        records.append({"path": str(receipt_path), "sha256": _sha256(receipt_bytes)})
         if (not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int
                 or receipt["schema_version"] != 1 or receipt.get("pack_id") != catalogue.pack_id
                 or receipt.get("generation_sha256") != generation_hash
@@ -131,8 +268,11 @@ def render(paths: ValidationPaths, *, materials: Iterable[str]) -> dict:
     if binary is None:
         report["errors"]["measurement"] = "texture_forge_mips_tests is unavailable; build it or pass --measure"
     else:
-        binary = str(Path(binary).resolve())
+        binary_path = Path(binary).resolve()
+        binary = str(binary_path)
+        report["measurement"] = {"path": binary, "sha256": _sha256(binary_path.read_bytes())}
 
+    report["input_records"] = records
     report["generation_sha256"] = generation_hash
     report["generation"] = {key: generated[key] for key in ("mode", "seed", "model", "samples") if key in generated}
     for key in sorted(keys):
@@ -150,12 +290,17 @@ def render(paths: ValidationPaths, *, materials: Iterable[str]) -> dict:
             continue
 
         try:
-            root = forge.pack_root if paths.published else forge.output_root
-            dds_path = root / (_read_toml(binding.descriptor_path)["source"] if paths.published else relative)
-            if not dds_path.is_relative_to(root) or dds_path.resolve() != dds_path:
-                raise ValueError(f"{dds_path}: invalid DDS path or symlink")
-            asset["dds"] = dds_path.relative_to(root).as_posix()
-            content = dds_path.read_bytes()
+            if paths.candidate is not None:
+                asset["dds"] = paths.candidate.sources[key]
+                dds_path = forge.pack_root / asset["dds"]
+                content = paths.candidate.files[asset["dds"]]
+            else:
+                root = forge.pack_root if paths.published else forge.output_root
+                dds_path = root / (_read_toml(binding.descriptor_path)["source"] if paths.published else relative)
+                if not dds_path.is_relative_to(root) or dds_path.resolve() != dds_path:
+                    raise ValueError(f"{dds_path}: invalid DDS path or symlink")
+                asset["dds"] = dds_path.relative_to(root).as_posix()
+                content = dds_path.read_bytes()
             info = dds.parse(content)
         except (OSError, ValueError, KeyError) as error:
             asset["errors"]["dds"] = str(error)
@@ -181,6 +326,8 @@ def render(paths: ValidationPaths, *, materials: Iterable[str]) -> dict:
             if rgba.shape[:2] != (info.height, info.width):
                 raise ValueError(f"{png}: source dimensions do not match the DDS")
             asset.update(source=png, source_sha256=source_hash)
+            source_dir = paths.packed if binding.role == "surface" else paths.generated
+            asset["reference_file"] = {"path": str(source_dir / png), "sha256": source_hash}
         except (OSError, ValueError, RuntimeError) as error:
             asset["errors"]["reference"] = str(error)
             continue
@@ -197,4 +344,6 @@ def render(paths: ValidationPaths, *, materials: Iterable[str]) -> dict:
         except (OSError, ValueError) as error:
             asset["errors"]["measurement"] = str(error)
 
+    if binary is not None and _sha256(Path(binary).read_bytes()) != report["measurement"]["sha256"]:
+        report["errors"]["measurement"] = f"{binary}: changed while taking measurements"
     return report

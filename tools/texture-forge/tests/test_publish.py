@@ -10,7 +10,20 @@ from forge.cli import main
 from forge.publish import receipt
 from forge.publish.receipt import Entry
 from forge.publish.recover import resume, rollback
-from forge.publish.stage import commit, stage
+from forge.publish.stage import _commit, _locked, _stage
+from test_all import ENCODER_STUB, MEASURE_STUB, _stub
+from test_encode import cook_args
+
+
+def stage(pack, changes):
+    receipt.require_no_pending(pack)
+    with _locked(pack) as directory:
+        return _stage(pack, directory, changes)
+
+
+def commit(pack, transaction):
+    with _locked(pack) as directory:
+        _commit(pack, directory, transaction)
 
 
 def _digest(content: bytes) -> str:
@@ -238,16 +251,67 @@ def test_commit_installs_payloads_then_descriptors_then_removals_then_manifest(g
     assert not (pack / ".forge-pending.json").exists()
 
 
-def test_cli_publishes_explicit_scratch_candidates(git_pack):
-    pack, _, _ = git_pack
-    candidates = pack.parent / "candidates"
-    (candidates / "textures").mkdir(parents=True)
-    (candidates / "textures/stone.dds").write_bytes(b"new payload")
-    args = ["--repo-root", str(pack.parent), "--pack-root", str(pack)]
+@pytest.mark.parametrize("damage", [None, "missing report", "gate version", "dds", "descriptor", "source",
+                                   "measurer", "dangling removal"])
+def test_cli_publishes_only_the_exact_validated_candidate(fixture_pack, cook_args, capsys, damage):
+    pack = fixture_pack
+    root = pack.parent
+    encoder = _stub(root / "encode", ENCODER_STUB)
+    measure = _stub(root / "measure", MEASURE_STUB)
+    assert main([*cook_args, "--encoder", str(encoder)]) == 0
 
-    assert main(["publish", *args, "--candidate-dir", str(candidates)]) == 0
-    assert (pack / "textures/stone.dds").read_bytes() == b"new payload"
-    assert (candidates / "textures/stone.dds").read_bytes() == b"new payload"
+    def git(*args):
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Forge Test",
+                        "-c", "user.email=forge@example.test", "-c", "commit.gpgsign=false",
+                        "-c", "core.hooksPath=/dev/null", *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", pack.name)
+    git("commit", "-qm", "baseline")
+    candidates = root / "candidates"
+    (candidates / "textures").mkdir(parents=True)
+    for source in (root / "cooked/textures").glob("*.dds"):
+        (candidates / "textures" / source.name).write_bytes(source.read_bytes())
+
+    common = ["--repo-root", str(root), "--pack-root", str(pack)]
+    candidate_args = ["--candidate-dir", str(candidates)]
+    qa = root / "qa.json"
+    qa_args = ["--qa-report", str(qa)]
+    validate = ["validate", *common, "--generated-dir", "generated", "--measure", str(measure),
+                *candidate_args, *qa_args]
+    publish = ["publish", *common, *candidate_args, *qa_args]
+    assert main(validate) == 0
+    assert qa.is_file()
+    capsys.readouterr()
+
+    if damage == "missing report":
+        qa.unlink()
+    elif damage == "gate version":
+        payload = json.loads(qa.read_bytes())
+        payload["publication"]["gate_version"] = "earlier"
+        qa.write_text(json.dumps(payload))
+    elif damage == "dds":
+        (candidates / "textures/stone.dds").write_bytes(b"changed DDS")
+    elif damage == "descriptor":
+        descriptor = pack / "textures/colour.toml"
+        descriptor.write_bytes(descriptor.read_bytes() + b"\n# changed descriptor\n")
+    elif damage == "source":
+        (root / "generated/textures/stone.png").write_bytes(b"changed source")
+    elif damage == "measurer":
+        measure.write_text(MEASURE_STUB + "\n# changed executable\n")
+    elif damage == "dangling removal":
+        publish += ["--remove", "textures/colour.toml"]
+
+    before = {path.relative_to(pack): path.read_bytes() for path in pack.rglob("*") if path.is_file()}
+    status = main(publish)
+    if damage is None:
+        assert status == 0, capsys.readouterr().err
+        for source in (candidates / "textures").glob("*.dds"):
+            assert (pack / "textures" / source.name).read_bytes() == source.read_bytes()
+    else:
+        assert status != 0
+        assert {path.relative_to(pack): path.read_bytes() for path in pack.rglob("*") if path.is_file()} == before
+        assert not (pack / ".forge-stage").exists()
 
 
 def test_cli_recovers_pending_scratch_pack(git_pack, monkeypatch):

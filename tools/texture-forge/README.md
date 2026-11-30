@@ -55,9 +55,16 @@ snapshot instead. The default `turbo` schedule is 4 steps at guidance 1.0
 | `forge generate` | Emit PNG inputs, hashes and generation provenance. |
 | `forge pack` | Assemble the terrain surface inputs into ARH PNGs. |
 | `forge cook` | Encode the complete registered inventory into DDS and write `cook.json`. |
-| `forge publish` | Install explicit pack changes using a Git baseline and a pending receipt. |
+| `forge publish` | Install QA-approved pack changes using a Git baseline and a pending receipt. |
 | `forge validate` | Report inventory and quality metrics for scratch or installed DDS. |
 | `forge recover` | Resume or roll back an interrupted publication. |
+
+To approve a publication, give `forge validate` the destination `--pack-root`,
+cook run, and the exact `--candidate-dir` and `--remove` arguments you intend to
+publish. It writes a passing approval to `qa.json` in the cook directory (or
+`--qa-report`). Pass that file to `forge publish --qa-report` with the same
+candidate and removals. Keep the run inputs and measurement executable until
+publication completes.
 
 ## Authoring
 
