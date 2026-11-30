@@ -1,5 +1,6 @@
 """Model profiles, their schedules, and the pre-finish anchor record."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -46,24 +47,12 @@ def test_profile_defaults_match_the_current_literals():
         profile_of("midjourney")
 
 
-def test_cache_revisions_follow_the_schedule_bump():
-    from pathlib import Path
-
-    from forge.diffusion import augment, modes
-    from forge.diffusion.revision import cache_revision
-
-    assert modes.ANCHOR_REVISION == 2
-    assert augment.AUG_VERSION == 5
-    assert cache_revision("anchor", modes.ANCHOR_REVISION) == "sdxl-turbo@5379d6f2961a-anchor-v2"
-    assert cache_revision("augment", augment.AUG_VERSION) == "sdxl-turbo@5379d6f2961a-augment-v5"
-    assert cache_revision("anchor", modes.ANCHOR_REVISION) != cache_revision("anchor", 1)
-    assert cache_revision("augment", augment.AUG_VERSION) != cache_revision("augment", 4)
-
-    master, variant = modes.anchor_cache_paths(Path("/tmp"), "dark_rock", 0)
-    assert master.name == "dark_rock_sdxl-turbo@5379d6f2961a-anchor-v2_master.png"
-    assert variant.name == "dark_rock_sdxl-turbo@5379d6f2961a-anchor-v2_variant_0.png"
-    assert "__sdxl-turbo@5379d6f2961a-augment-v5__" in augment.augmentation_cache_path(
-        Path("/tmp"), "dark_rock", "#808080").name
+def test_turbo_record_links_the_licence_at_the_model_revision():
+    licence = MODEL_PROFILES["turbo"].record()["licence"]
+    assert licence["name"] == "Stability AI Community License Agreement (July 5, 2024)"
+    assert licence["url"] == (
+        "https://huggingface.co/stabilityai/sdxl-turbo/blob/71153311d3dbb46851df1931d3ca6e939de83304/LICENSE.md"
+    )
 
 
 def test_sdxl_base_profile_is_untouched():
@@ -175,11 +164,17 @@ def test_save_raw_writes_the_pre_finish_anchor_and_record(fixture_pack):
         assert anchor.tobytes() != finished.tobytes()      # the finish is not the anchor
 
     record = json.loads((raw / "stone.json").read_text())
-    assert record == {
+    assert {
         "stem": "stone", "family": "stone", "model_profile": "turbo",
         "repo": "stabilityai/sdxl-turbo", "revision": MODEL_PROFILES["turbo"].revision,
         "steps": 4, "guidance": 1.0, "strength": 0.35, "seed": 11,
-    }
+    }.items() <= record.items()
+    generation = json.loads((generated / "generation.json").read_text())
+    assert record["mode"] == "procedural"
+    assert record["recipe_sha256"] == generation["recipe_sha256"]
+    assert record["environment"] == generation["environment"]
+    assert record["model"] == generation["model"]
+    assert record["sha256"] == hashlib.sha256((raw / "stone.png").read_bytes()).hexdigest()
 
 
 def test_base_profile_records_component_hashes_without_a_pin(tmp_path):

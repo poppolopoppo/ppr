@@ -66,6 +66,11 @@ publish. It writes a passing approval to `qa.json` in the cook directory (or
 candidate and removals. Keep the run inputs and measurement executable until
 publication completes.
 
+For an offline diffusion preview, record a fresh run with `--save-raw <dir>`,
+then use `generate --mode cached --cache-dir <dir>/preview` with the same seed
+and recipe. Cached runs verify the recorded sampler inputs and can run without
+the GPU stack. The preview record retains the checkpoint and producer environment.
+
 ## Authoring
 
 - [Texture-authoring skill](../../.opencode/skills/texture-authoring/SKILL.md):

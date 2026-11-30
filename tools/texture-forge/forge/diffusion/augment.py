@@ -1,7 +1,4 @@
-"""Diffusion material augmentation and its explicit preview cache key."""
-
-import hashlib
-from pathlib import Path
+"""Diffusion material augmentation."""
 
 import numpy as np
 
@@ -10,36 +7,8 @@ from ..color import hsv, hsv_merge
 from ..gems import GEM_SET, GEM_SPEC
 from ..structure import FAMILY_OF, h32
 from .prompting import NEGATIVE, colour_words
-from .revision import cache_revision
 from .sampler import stable_seed
 
-
-# v4: the periodicity and authored-resize work revised the augmentation method
-# itself, so results produced by the v3 pipeline must not be reused.
-# v5: the turbo profile moved from 3 steps / guidance 0.7 to 4 steps / 1.0.
-AUG_VERSION = 5
-
-# Bumped whenever ANY material's pre-augment tile changes. The augment
-# cache stores an img2img result OF the tile, so a stale key would
-# silently reuse diffusion detail generated over the previous bed.
-# v14: the chip-snap fix changed the pre-augment tile of 50 of 58
-# retint-path materials, and the ore rework changed the retint target
-# (hence the key) of the five vein materials.
-# v15: the gem rework moved the eight gems to the dark_rock family, the
-# shatter technique and a gem-tinted host, so their pre-augment tiles
-# changed too.
-# v15b: the crystals are now painted BEFORE the augment, so the gems'
-# pre-augment tile changed again.
-# v15c: the contact shadow, the rim blend and the per-crystal coverage
-# measurement changed it once more.
-# v15d: the boundary apron moved POST-augment (gem_embed_apron), on the
-# augmented tile's own pixels. Every pre-augment merge feature tested —
-# feathered alpha, tint halo, rim splinters, rock chips biting the rim —
-# was blended away by the model as a colour stain; the pre-augment tile
-# is back to the clean crystals that the model renders legibly.
-# v16: the periodicity fixes and the authored-base resize changed the
-# pre-augment bed again, so entries over the previous bed are stale.
-HOST_REVISION = 13
 
 # Per-family detail language for the augmentation prompt. Gases/liquids and
 # crystals must not be told to grow rock cracks — that was bleeding stone
@@ -127,13 +96,6 @@ def _augment_post(out: np.ndarray, alb: np.ndarray) -> np.ndarray:
     l_new = np.clip(l_out + 0.5 * fine, 1e-3, 1.0)
     out = np.clip(out * (l_new / np.maximum(l_out, 1e-3))[..., None], 0, 1)
     return out.astype(np.float32)
-
-
-def augmentation_cache_path(root: Path, name: str, rgbhex: str, candidates: int = 2) -> Path:
-    tag = f"v{AUG_VERSION}c{int(candidates)}"
-    key = hashlib.md5(f"{name}|{rgbhex}|{tag}|{HOST_REVISION}".encode()).hexdigest()[:16]
-    revision = cache_revision("augment", AUG_VERSION)
-    return root / f"aug__{name}__{revision}__{key}.png"
 
 
 def diffuse_augmentation(sampler, alb: np.ndarray, name: str, rgbhex: str, *,

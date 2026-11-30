@@ -1,7 +1,9 @@
 """Run one asset set under several diffusion schedules and write review sheets."""
 
+import hashlib
+import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -14,9 +16,10 @@ from .catalogue import Catalogue, _read_toml
 from .channels import render
 from .diffusion import GenerationContext, GenerationMode
 from .diffusion.models import MODEL_PROFILES, profile_of
+from .diffusion.replay import RunSampler, environment, recipe_hash
 from .generation import authored_surface_base, prepare_terrain
 from .paths import ForgePaths
-from .run import _depth, _scratch_destination, _special_texture, _write_png
+from .run import _depth, _scratch_destination, _special_texture, _write_png, recipe_owners
 from .structure import AUTHORED_SURFACES, FAMILY_OF
 
 TILE_SCALE = 2
@@ -96,7 +99,7 @@ def _sheet(asset: str, rows: list[tuple[Variant, Image.Image, Image.Image, Image
     draw = ImageDraw.Draw(sheet)
     font = _font(18)
     small = _font(15)
-    for index, title in enumerate(("raw anchor", "finished", "3x3 tile")):
+    for index, title in enumerate(("raw input", "finished", "3x3 tile")):
         draw.text((LABEL_WIDTH + index * CELL + 10, 8), title, fill=(230, 230, 230), font=font)
 
     for row_index, (variant, raw, finished, tile) in enumerate(rows):
@@ -141,27 +144,37 @@ def resolve_assets(catalogue: Catalogue, assets: list[str]) -> list[tuple[str, s
     return resolved
 
 
+def sampling_required(catalogue: Catalogue, assets: list[str]) -> bool:
+    stems = catalogue.colour_stems()
+    return any(kind == "background" or stems[asset] not in AUTHORED_SURFACES
+               for asset, kind, _ in resolve_assets(catalogue, assets))
+
+
 def run_compare(paths: ForgePaths, catalogue: Catalogue, *, assets: list[str], variants: list[Variant],
                 mode: GenerationMode, seed: int, model_dirs: dict[str, Path]) -> int:
     """Write raw/finished/tile evidence and one labelled sheet per asset."""
     _scratch_destination(paths)
     out = paths.output_root
     stems = catalogue.colour_stems()
+    owners = recipe_owners(catalogue)
     resolved = resolve_assets(catalogue, assets)
     structure = paths.authoring_root / "structure"
     calibration_path = structure / "calibration.toml"
     calibration = _read_toml(calibration_path) if calibration_path.is_file() else {}
-    reference = load_spec(str(paths.repo_root / "tools/texture-forge/reference_spec.json")) \
-        if mode is GenerationMode.diffusion else None
-    samplers = {}
-    if mode is GenerationMode.diffusion:
+    reference = None
+    backends = {}
+    if model_dirs:
         from .diffusion.models import load_model
         from .diffusion.sampler import Sampler
 
-        for variant in variants:
-            if variant.profile not in samplers:
-                samplers[variant.profile] = Sampler(
-                    load_model(model_dir=model_dirs[variant.profile], profile=variant.profile))
+        reference = load_spec(str(paths.repo_root / "tools/texture-forge/reference_spec.json"))
+        for name, directory in model_dirs.items():
+            model = load_model(model_dir=directory, profile=name)
+            backends[name] = Sampler(model), model.record()
+
+    recipe = recipe_hash(paths)
+    execution = environment(gpu=bool(backends))
+    variant_records = {}
 
     for name in ("raw", "finished", "tiles", "compare"):
         (out / name).mkdir(parents=True, exist_ok=True)
@@ -171,6 +184,14 @@ def run_compare(paths: ForgePaths, catalogue: Catalogue, *, assets: list[str], v
         scratch = Path(temporary)
         for variant in variants:
             profile = profile_of(variant.profile)
+            sampler = None
+            model_record = profile.record() | {"used": False}
+            if variant.profile in backends:
+                backend, model_record = backends[variant.profile]
+                sampler = RunSampler(backend, seed=seed, recipe=recipe, model=model_record,
+                                     environment=execution)
+            variant_records[variant.label] = {"schedule": asdict(variant), "model": model_record,
+                                              "samples": sampler.calls if sampler else []}
             anchors = {}
             for asset, kind, payload in resolved:
                 captured = {}
@@ -181,14 +202,16 @@ def run_compare(paths: ForgePaths, catalogue: Catalogue, *, assets: list[str], v
                 if kind == "background":
                     # the production special-texture path: prompt, stencil, calibrated finish
                     finished = _special_texture(
-                        payload, structure, mode, seed, calibration, samplers.get(variant.profile),
-                        None, profile=profile, steps=variant.steps,
+                        payload, structure, mode, seed, calibration, sampler,
+                        profile=profile, steps=variant.steps,
                         guidance=variant.guidance, raw_sink=capture)
                 else:
                     stem = stems[asset]
-                    material = payload
+                    material = owners[stem]
+                    if sampler is not None:
+                        sampler.asset = stem
                     ctx = GenerationContext(
-                        stem, seed=seed, sampler=samplers.get(variant.profile), reference=reference,
+                        stem, seed=seed, sampler=sampler, reference=reference,
                         anchors=anchors, profile=profile, steps=variant.steps,
                         guidance=variant.guidance, strength=variant.strength)
                     base = authored_surface_base(
@@ -214,6 +237,16 @@ def run_compare(paths: ForgePaths, catalogue: Catalogue, *, assets: list[str], v
     for asset, rows in sheets.items():
         _sheet(asset, rows).save(out / "compare" / f"{asset}.png")
     (out / "README.md").write_text(_readme_text(resolved, variants, stems, mode, seed), encoding="utf-8")
+    record = {
+        "schema_version": 1, "mode": mode.value, "seed": seed, "recipe_sha256": recipe,
+        "environment": execution, "variants": variant_records,
+        "recipes": {asset: {"owner": owners[stems[asset]].ident,
+                            "descriptor_sha256": hashlib.sha256(owners[stems[asset]].path.read_bytes()).hexdigest()}
+                    for asset, kind, _ in resolved if kind == "material"},
+        "files": {path.relative_to(out).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                  for path in sorted(out.rglob("*.png"))},
+    }
+    (out / "compare.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(f"compare: {len(assets)} assets x {len(variants)} variants -> {out}")
     return 0
 
@@ -251,8 +284,10 @@ def _readme_text(resolved, variants, stems, mode, seed) -> str:
             lines.append(f"- `{asset}` (background stem, colour): {used}")
             continue
         stem = stems[asset]
+        if stem in AUTHORED_SURFACES:
+            lines.append(f"- `{asset}` (stem `{stem}`): authored base, no diffusion samples")
+            continue
         family = FAMILY_OF.get(stem, stem)
         used = ", ".join(f"{variant.label}={_strength(variant, family):g}" for variant in variants)
         lines.append(f"- `{asset}` (stem `{stem}`, family `{family}`): {used}")
     return "\n".join(lines) + "\n"
-

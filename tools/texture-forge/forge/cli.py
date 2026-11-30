@@ -204,16 +204,18 @@ def _all(args: argparse.Namespace, argv: list[str]) -> int:
 
 
 def _compare(args: argparse.Namespace, argv: list[str]) -> int:
-    from .compare import resolve_variants, run_compare
+    from .compare import resolve_variants, run_compare, sampling_required
 
     repo_root = resolve(repo_root=args.repo_root).repo_root
     pack_root = _resolve_pack_root(repo_root, args.pack_root)
     out = _absolute(repo_root, args.out)
     variants = resolve_variants(args.variant)
     mode = GenerationMode(args.mode)
+    paths = resolve(repo_root=repo_root, pack_root=pack_root, output_root=out)
+    catalogue = Catalogue.load(paths)
 
     model_dirs = {}
-    if mode is GenerationMode.diffusion:
+    if mode is GenerationMode.diffusion and sampling_required(catalogue, args.asset):
         _ensure_torch(argv)
         for variant in variants:
             profile = MODEL_PROFILES[variant.profile]
@@ -228,8 +230,7 @@ def _compare(args: argparse.Namespace, argv: list[str]) -> int:
                 _download_model(model_dir, profile)
             model_dirs[profile.key] = model_dir
 
-    paths = resolve(repo_root=repo_root, pack_root=pack_root, output_root=out)
-    return run_compare(paths, Catalogue.load(paths), assets=args.asset, variants=variants,
+    return run_compare(paths, catalogue, assets=args.asset, variants=variants,
                        mode=mode, seed=args.seed, model_dirs=model_dirs)
 
 
@@ -390,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
     generate.add_argument("--cache-dir", type=Path)
     generate.add_argument("--seed", type=int, default=11)
     generate.add_argument("--model-profile", choices=sorted(MODEL_PROFILES), default=DEFAULT_PROFILE)
-    generate.add_argument("--save-raw", type=Path, help="write each pre-finish anchor and its record")
+    generate.add_argument("--save-raw", type=Path, help="write raw inputs and a replayable diffusion preview")
     generate.add_argument("--background-feather", action="store_true",
                           help="pilot control: restore the 24 px background edge feather")
     modes = generate.add_mutually_exclusive_group()
@@ -465,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     all_command.add_argument("--pack-root", type=Path)
     all_command.add_argument("--cache-dir", type=Path)
     all_command.add_argument("--model-profile", choices=sorted(MODEL_PROFILES), default=DEFAULT_PROFILE)
-    all_command.add_argument("--save-raw", type=Path, help="write each pre-finish anchor and its record")
+    all_command.add_argument("--save-raw", type=Path, help="write raw inputs and a replayable diffusion preview")
     all_command.add_argument("--background-feather", action="store_true",
                              help="pilot control: restore the 24 px background edge feather")
 

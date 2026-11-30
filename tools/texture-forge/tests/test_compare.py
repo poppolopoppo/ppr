@@ -1,5 +1,6 @@
 """`forge compare` variant resolution and review-directory layout."""
 
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -93,6 +94,24 @@ def test_compare_reports_an_unknown_asset(fixture_pack, tmp_path, capsys):
 
     assert status == 1
     assert "missing: unknown material or background asset" in capsys.readouterr().err
+
+
+def test_compare_captures_the_authored_iron_base(fixture_pack):
+    repo = fixture_pack.parent
+    scripts = repo / "scripts"
+    scripts.mkdir()
+    original = Path(__file__).resolve().parents[3] / "scripts/Generate-WorldgenAssets.py"
+    shutil.copyfile(original, scripts / original.name)
+    descriptor = fixture_pack / "textures" / "colour.toml"
+    descriptor.write_text(descriptor.read_text().replace("stone.dds", "iron.dds"))
+    out = repo / "review"
+
+    assert main(["compare", "--repo-root", str(repo), "--pack-root", str(fixture_pack),
+                 "--out", str(out), "--mode", "procedural",
+                 "--asset", "glow_rock", "--variant", "turbo-4step"]) == 0
+    with Image.open(out / "raw/glow_rock__turbo-4step.png") as raw:
+        assert raw.size == (512, 512)
+        assert np.ptp(np.asarray(raw)) > 0
 
 
 def _add_background(pack: Path, stem: str, role: str = "colour") -> None:

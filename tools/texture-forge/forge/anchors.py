@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Dict
 
 import numpy as np
-from PIL import Image
 
 # new anchor families from the sheet-3 art direction
 NEW_FAMILIES = {
@@ -35,11 +33,6 @@ NEW_FAMILIES = {
                    "glowing cubes",
     },
 }
-
-
-def load_rgb(path: Path | str) -> np.ndarray:
-    with Image.open(path) as image:
-        return np.asarray(image.convert("RGB")).astype(np.float32) / 255.0
 
 
 def match_lum(src: np.ndarray, ref: Dict) -> np.ndarray:

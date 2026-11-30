@@ -1,19 +1,17 @@
-import hashlib
 import sys
 
 import numpy as np
 import pytest
-from PIL import Image
 
 from forge.diffusion import CacheColdError, GenerationContext, GenerationMode, generate
 from forge.diffusion.augment import _augment_score
-from forge.diffusion.augment import augmentation_cache_path, diffuse_augmentation
-from forge.diffusion.modes import anchor_cache_paths
+from forge.diffusion.augment import diffuse_augmentation
+from forge.diffusion.replay import RunSampler
 from forge.generation import _augment
 
 
-def test_cached_mode_fails_on_a_cold_cache(tmp_path):
-    ctx = GenerationContext("basalt", cache_root=tmp_path)
+def test_cached_mode_fails_without_a_preview_sampler():
+    ctx = GenerationContext("basalt")
 
     with pytest.raises(CacheColdError, match="dark_rock"):
         generate(ctx, GenerationMode.cached)
@@ -23,23 +21,49 @@ def test_cached_mode_reads_anchor_without_initializing_gpu(tmp_path, monkeypatch
     # A cached run has to work even when the GPU stack cannot be imported.
     monkeypatch.setitem(sys.modules, "torch", None)
     monkeypatch.setitem(sys.modules, "diffusers", None)
-    rgb = np.full((32, 32, 3), [19, 77, 148], dtype=np.uint8)
-    stale = tmp_path / "dark_rock_master.png"
-    Image.fromarray(np.full_like(rgb, 9)).save(stale)
-    ctx = GenerationContext("basalt", size=32, cache_root=tmp_path)
+    class Backend:
+        def img2img(self, prompts, init, size, seeds, steps, guidance, strength, negative):
+            return np.full((1, size, size, 3), 0.75, dtype=np.float32)
 
-    with pytest.raises(CacheColdError, match="dark_rock"):
-        generate(ctx, GenerationMode.cached)
+    model = {"name": "turbo"}
+    reference = {"materials": {"dark_rock": {"luminance_p": [15, 30, 50]}}}
+    live = RunSampler(Backend(), seed=11, recipe="recipe", model=model, environment={"python": "producer"},
+                      directory=tmp_path)
+    expected = generate(GenerationContext("basalt", size=32, sampler=live, reference=reference),
+                        GenerationMode.diffusion)
 
-    master, _ = anchor_cache_paths(tmp_path, "dark_rock", 0)
-    assert master != stale
-    Image.fromarray(rgb).save(master)
-    np.testing.assert_array_equal(generate(ctx, GenerationMode.cached), rgb.astype(np.float32) / 255)
+    replay = RunSampler.replay(tmp_path, seed=11, recipe="recipe", profile=model)
+    ctx = GenerationContext("basalt", size=32, sampler=replay, reference=reference)
+    np.testing.assert_array_equal(generate(ctx, GenerationMode.cached), expected)
 
 
-def test_procedural_mode_renders_even_with_a_cache_entry(tmp_path):
-    Image.fromarray(np.zeros((64, 64, 3), dtype=np.uint8)).save(tmp_path / "dark_rock_master.png")
-    ctx = GenerationContext("basalt", size=64, seed=11, cache_root=tmp_path)
+def test_preview_record_cannot_replay_a_different_run_seed(tmp_path):
+    class Backend:
+        def txt2img(self, prompts, size, seeds, steps, guidance, negative):
+            return np.full((1, size, size, 3), 112 / 255, np.float32)
+
+    model = {"name": "turbo"}
+    record = RunSampler(Backend(), seed=11, recipe="recipe-A", model=model, environment={"python": "producer"},
+                        directory=tmp_path)
+    expected = record.txt2img(["fixture"], 4, [22], 4, 1.0, "")
+    replay = RunSampler.replay(tmp_path, seed=11, recipe="recipe-A", profile=model)
+    np.testing.assert_array_equal(replay.txt2img(["fixture"], 4, [22], 4, 1.0, ""), expected)
+
+    with pytest.raises(CacheColdError, match="seed"):
+        RunSampler.replay(tmp_path, seed=12, recipe="recipe-A", profile=model)
+    with pytest.raises(CacheColdError, match="recipe"):
+        RunSampler.replay(tmp_path, seed=11, recipe="recipe-B", profile=model)
+    with pytest.raises(CacheColdError, match="checkpoint"):
+        RunSampler.replay(tmp_path, seed=11, recipe="recipe-A", profile={"name": "other"})
+    with pytest.raises(CacheColdError, match="missing preview"):
+        replay.txt2img(["different prompt"], 4, [22], 4, 1.0, "")
+    next(tmp_path.glob("*.npy")).write_bytes(b"changed sample")
+    with pytest.raises(CacheColdError, match="stale preview"):
+        replay.txt2img(["fixture"], 4, [22], 4, 1.0, "")
+
+
+def test_procedural_mode_renders_without_a_sampler():
+    ctx = GenerationContext("basalt", size=64, seed=11)
 
     tile = generate(ctx, GenerationMode.procedural)
 
@@ -49,7 +73,7 @@ def test_procedural_mode_renders_even_with_a_cache_entry(tmp_path):
     np.testing.assert_array_equal(tile, generate(ctx, GenerationMode.procedural))
 
 
-def test_diffusion_builds_fresh_anchors_and_shares_only_this_runs_family(tmp_path):
+def test_diffusion_builds_fresh_anchors_and_shares_only_this_runs_family():
     class Sampler:
         seeds = []
 
@@ -57,10 +81,9 @@ def test_diffusion_builds_fresh_anchors_and_shares_only_this_runs_family(tmp_pat
             self.seeds.extend(seeds)
             return np.full((1, size, size, 3), 0.75, dtype=np.float32)
 
-    Image.fromarray(np.zeros((32, 32, 3), dtype=np.uint8)).save(tmp_path / "dark_rock_master.png")
     reference = {"materials": {"dark_rock": {"luminance_p": [15, 30, 50]}}}
     sampler = Sampler()
-    first = GenerationContext("basalt", size=32, sampler=sampler, reference=reference, cache_root=tmp_path)
+    first = GenerationContext("basalt", size=32, sampler=sampler, reference=reference)
     second = GenerationContext("granite", size=32, sampler=sampler, reference=reference, anchors=first.anchors)
 
     assert np.all(generate(first, GenerationMode.diffusion) == 0.75)
@@ -98,39 +121,31 @@ def test_augment_score_penalises_grain_and_hue_drift():
     assert _augment_score(shifted, alb) < _augment_score(clean, alb)
 
 
-def test_augment_cache_key_tracks_host_revision(tmp_path, monkeypatch):
-    from forge.diffusion import augment, revision
-
+def test_augmentation_replay_requires_the_same_input_tile(tmp_path):
     name, tint = "copper_ore", "#A9713C"
-    ctx = GenerationContext(name, cache_root=tmp_path)
     rgb = np.full((64, 64, 3), 0.45, dtype=np.float32)
-    expected = augmentation_cache_path(tmp_path, name, tint)
-    old_key = hashlib.md5(f"{name}|{tint}|v3c2|12".encode()).hexdigest()[:16]
-    stale = tmp_path / f"aug__{name}__{old_key}.png"
-    assert expected != stale
-    Image.fromarray((rgb * 255).astype(np.uint8)).save(stale)
-    with pytest.raises(CacheColdError, match="missing augmentation"):
-        _augment(ctx, GenerationMode.cached, rgb, tint)
 
-    Image.fromarray((rgb * 255).astype(np.uint8)).save(expected)
-    assert _augment(ctx, GenerationMode.cached, rgb, tint).shape == rgb.shape
+    class Backend:
+        def img2img(self, prompts, init, size, seeds, steps, guidance, strength, negative):
+            return init[None]
 
-    original_model = revision.MODEL_REVISION
-    monkeypatch.setattr(revision, "MODEL_REVISION", original_model + "-other")
-    assert augmentation_cache_path(tmp_path, name, tint) != expected
-    with pytest.raises(CacheColdError, match="missing augmentation"):
-        _augment(ctx, GenerationMode.cached, rgb, tint)
-    monkeypatch.setattr(revision, "MODEL_REVISION", original_model)
+    model = {"name": "turbo"}
+    live = RunSampler(Backend(), seed=11, recipe="recipe", model=model, environment={"python": "producer"},
+                      directory=tmp_path)
+    expected = _augment(GenerationContext(name, sampler=live), GenerationMode.diffusion, rgb, tint)
+    replay = RunSampler.replay(tmp_path, seed=11, recipe="recipe", profile=model)
+    ctx = GenerationContext(name, sampler=replay)
 
-    monkeypatch.setattr(augment, "HOST_REVISION", "")
-    assert augmentation_cache_path(tmp_path, name, tint) != expected
-    with pytest.raises(CacheColdError, match="missing augmentation"):
-        _augment(ctx, GenerationMode.cached, rgb, tint)
+    np.testing.assert_array_equal(_augment(ctx, GenerationMode.cached, rgb, tint), expected)
+    with pytest.raises(CacheColdError, match="missing preview"):
+        _augment(ctx, GenerationMode.cached, rgb + 0.1, tint)
 
+
+def test_augmentation_propagates_sampling_failure():
     class BrokenSampler:
         def img2img(self, *args):
             raise RuntimeError("GPU augmentation reached")
 
     with pytest.raises(RuntimeError, match="GPU augmentation reached"):
-        diffuse_augmentation(BrokenSampler(), rgb, name, tint, seed=11,
+        diffuse_augmentation(BrokenSampler(), np.full((4, 4, 3), 0.45, np.float32), "copper_ore", "#A9713C", seed=11,
                              steps=4, guidance=1.0, strength=0.38)

@@ -8,13 +8,12 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .anchors import load_rgb
 from .channels import PlaneContext
 from .channels.albedo import _wrap_resize, flatten_tile
 from .channels.height import ADOPTED_V10, adopt_height
 from .color import _chip_scale, gray, hex_mean, retint
-from .diffusion import CacheColdError, GenerationContext, GenerationMode, generate
-from .diffusion.augment import _augment_post, augmentation_cache_path, diffuse_augmentation
+from .diffusion import GenerationContext, GenerationMode, generate
+from .diffusion.augment import _augment_post, diffuse_augmentation
 from .diffusion.channels import height_from_albedo
 from .gems import (
     GEM_CLUSTER_PER, GEM_COVERAGE_MAX, GEM_COVERAGE_TARGET, GEM_SIZE_CLASSES, GEM_SPEC,
@@ -50,23 +49,12 @@ def authored_surface_base(repo_root: Path, scratch: Path, name: str, size: int) 
 def _augment(ctx: GenerationContext, mode: GenerationMode, albedo: np.ndarray, tint: str) -> np.ndarray:
     if mode is GenerationMode.procedural:
         return albedo
-    if mode is GenerationMode.cached:
-        if ctx.cache_root is None:
-            raise CacheColdError(f"{ctx.name}: no augmentation cache root")
-        path = augmentation_cache_path(ctx.cache_root, ctx.name, tint)
-        try:
-            raw = load_rgb(path)
-        except FileNotFoundError as error:
-            raise CacheColdError(f"{ctx.name}: missing augmentation {path}") from error
-        if raw.shape != albedo.shape:
-            raise ValueError(f"{path}: augmentation dimensions do not match its anchor")
-    else:
-        profile = ctx.profile
-        raw = diffuse_augmentation(
-            ctx.sampler, albedo, ctx.name, tint, seed=ctx.seed,
-            steps=profile.steps if ctx.steps is None else ctx.steps,
-            guidance=profile.guidance if ctx.guidance is None else ctx.guidance,
-            strength=profile.augment_strength)
+    profile = ctx.profile
+    raw = diffuse_augmentation(
+        ctx.sampler, albedo, ctx.name, tint, seed=ctx.seed,
+        steps=profile.steps if ctx.steps is None else ctx.steps,
+        guidance=profile.guidance if ctx.guidance is None else ctx.guidance,
+        strength=profile.augment_strength)
 
     return _augment_post(raw, albedo)
 
@@ -87,6 +75,8 @@ def prepare_terrain(
     if name in AUTHORED_SURFACES:
         if authored_base is None:
             raise ValueError(f"{name}: missing a fresh procedural surface base")
+        if raw_sink is not None:
+            raw_sink(name, authored_base)
         value = gray(authored_base)
         albedo = np.clip(value[..., None] / max(float(value.mean()), 1e-4) * (hex_mean(tint) / 255), 0, 1)
     else:

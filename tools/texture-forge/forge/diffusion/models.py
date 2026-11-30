@@ -41,6 +41,17 @@ class ModelProfile:
     env_var: str = ""
     local_dir: str = ""
     shared_dir: str = ""
+    licence: str | None = None
+
+    def record(self) -> dict:
+        result = {"name": self.key, "repo": self.repo, "revision": self.revision,
+                  "steps": self.steps, "guidance": self.guidance}
+        if self.licence:
+            result["licence"] = {"name": self.licence,
+                                 "url": f"https://huggingface.co/{self.repo}/blob/{self.revision}/LICENSE.md"}
+        if self.weights is not None:
+            result["components"] = dict(self.weights)
+        return result
 
 
 MODEL_PROFILES = {
@@ -57,6 +68,7 @@ MODEL_PROFILES = {
         env_var="PPR_SDXL_TURBO",
         local_dir="tools/.models/sdxl-turbo",
         shared_dir="/home/bek/Projects/textures/.models/sdxl-turbo",
+        licence="Stability AI Community License Agreement (July 5, 2024)",
     ),
     "sdxl-base": ModelProfile(
         key="sdxl-base",
@@ -95,6 +107,7 @@ class ModelContext:
     low_vram: bool
     profile: ModelProfile = field(default_factory=lambda: MODEL_PROFILES[DEFAULT_PROFILE])
     component_hashes: dict[str, str] = field(default_factory=dict)
+    input_hashes: dict[str, str] = field(default_factory=dict)
     key = "sdxl-turbo"
     device = "cuda"
     has_cuda = True
@@ -103,6 +116,12 @@ class ModelContext:
 
     def key_dir(self) -> str:
         return str(self.directory)
+
+    def record(self) -> dict:
+        return self.profile.record() | {
+            "weights_sha256": self.weights_sha256, "components": self.component_hashes,
+            "inputs": self.input_hashes, "low_vram": self.low_vram,
+        }
 
 
 def _verify_components(model_dir: Path, profile: ModelProfile) -> tuple[dict[str, str], str]:
@@ -133,6 +152,12 @@ def _verify_components(model_dir: Path, profile: ModelProfile) -> tuple[dict[str
 def load_model(*, model_dir: Path, profile: str | None = DEFAULT_PROFILE) -> ModelContext:
     selected = profile_of(profile)
     component_hashes, fingerprint = _verify_components(model_dir, selected)
+    model_inputs = ["model_index.json"]
+    for name in ("text_encoder", "text_encoder_2", "unet", "vae", "scheduler", "tokenizer", "tokenizer_2"):
+        model_inputs.extend(path.relative_to(model_dir).as_posix() for path in (model_dir / name).iterdir()
+                            if path.is_file() and path.suffix in (".json", ".txt"))
+    input_hashes = {name: hashlib.sha256((model_dir / name).read_bytes()).hexdigest()
+                    for name in sorted(model_inputs)}
 
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     import torch
@@ -146,4 +171,4 @@ def load_model(*, model_dir: Path, profile: str | None = DEFAULT_PROFILE) -> Mod
     torch.backends.cudnn.benchmark = False
     free_bytes, _ = torch.cuda.mem_get_info()
     return ModelContext(model_dir, fingerprint, free_bytes < 7.5 * (1 << 30),
-                        selected, component_hashes)
+                        selected, component_hashes, input_hashes)

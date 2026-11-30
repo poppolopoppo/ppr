@@ -125,12 +125,13 @@ def test_background_feather_is_opt_in(tmp_path):
                                   feathered[40:-40, 40:-40, 0])
 
 
-def test_background_requests_fresh_seeded_rgb_and_versions_its_cache(tmp_path):
+def test_background_replays_only_its_recorded_seed(tmp_path):
     from types import SimpleNamespace
 
     from forge.anchors import background_rgb
     from forge.diffusion import CacheColdError, GenerationMode
-    from forge.run import _special_texture, background_cache_path
+    from forge.diffusion.replay import RunSampler
+    from forge.run import _special_texture
 
     class Sampler:
         def txt2img(self, prompts, size, seeds, steps, guidance, negative):
@@ -152,8 +153,6 @@ def test_background_requests_fresh_seeded_rgb_and_versions_its_cache(tmp_path):
     assert one.shape == (512, 512, 3)
     assert not np.array_equal(one, two)
 
-    stale = tmp_path / f"bg__{name}.png"
-    Image.fromarray(np.zeros((512, 512, 3), dtype=np.uint8)).save(stale)
     structure = tmp_path / "structure"
     (structure / "backgrounds").mkdir(parents=True)
     alpha = np.tile(np.arange(512, dtype=np.uint8), (512, 1))
@@ -161,16 +160,15 @@ def test_background_requests_fresh_seeded_rgb_and_versions_its_cache(tmp_path):
     binding = SimpleNamespace(source_basename=f"{name}.png", role="colour")
     calibration = {"background_luminance": {name: (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)}}
 
-    with pytest.raises(CacheColdError, match="missing background anchor"):
-        _special_texture(binding, structure, GenerationMode.cached, 11, calibration, None, tmp_path)
-
-    cached = background_cache_path(tmp_path, name)
-    assert cached != stale
-    gradient = np.tile(np.linspace(0, 255, 512, dtype=np.uint8)[None, :, None], (512, 1, 3))
-    Image.fromarray(gradient).save(cached)
-    assert _special_texture(
-        binding, structure, GenerationMode.cached, 11, calibration, None, tmp_path,
-    ).shape == (512, 512, 4)
+    model = {"name": "turbo"}
+    live = RunSampler(Sampler(), seed=11, recipe="background", model=model, environment={"python": "producer"},
+                      directory=tmp_path)
+    expected = _special_texture(binding, structure, GenerationMode.diffusion, 11, calibration, live)
+    replay = RunSampler.replay(tmp_path, seed=11, recipe="background", profile=model)
+    np.testing.assert_array_equal(
+        _special_texture(binding, structure, GenerationMode.cached, 11, calibration, replay), expected)
+    with pytest.raises(CacheColdError, match="missing preview"):
+        _special_texture(binding, structure, GenerationMode.cached, 12, calibration, replay)
 
 
 def test_showcase_colour_is_relit_and_normal_pixels_are_unchanged(tmp_path):

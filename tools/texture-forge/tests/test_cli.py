@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 from PIL import Image
@@ -94,6 +95,32 @@ def test_repeated_materials_share_one_set_of_pngs(fixture_pack):
         "planes/stone/ao.png", "planes/stone/emissive.png", "planes/stone/height.png",
         "planes/stone/roughness.png", "textures/stone.png", "textures/stone_n.png",
     ]
+
+
+def test_glass_alias_uses_the_same_recipe_as_full_catalogue(fixture_pack):
+    repo = fixture_pack.parent
+    scripts = repo / "scripts"
+    scripts.mkdir()
+    original = Path(__file__).resolve().parents[3] / "scripts/Generate-WorldgenAssets.py"
+    shutil.copyfile(original, scripts / original.name)
+    for path in (fixture_pack / "textures").glob("*.toml"):
+        path.write_text(path.read_text().replace("stone", "glass"))
+
+    with (fixture_pack / "pack.toml").open("a") as manifest:
+        for ident, tint, roughness in (("material_glass", "90AEDEFF", 0.28), ("lab_glass", "303838FF", 0.65)):
+            entry = f'\n[assets.{ident}]\nkind = "sim.material"\ndescriptor = "materials/{ident}.toml"\n'
+            manifest.write(entry)
+            (fixture_pack / "materials" / f"{ident}.toml").write_text(
+                'representation = "tile"\n[appearance]\nalbedo_texture = "rock_albedo"\n'
+                f'normal_texture = "rock_normal"\ncolor_rgba = "{tint}"\nroughness = {roughness}\n'
+            )
+
+    full, targeted = repo / "full", repo / "targeted"
+    assert main([*_generate_args(fixture_pack), "--output-dir", str(full)]) == 0
+    assert main([*_generate_args(fixture_pack), "--material", "lab_glass", "--output-dir", str(targeted)]) == 0
+    expected = json.loads((full / "generation.json").read_bytes())["files"]
+    actual = json.loads((targeted / "generation.json").read_bytes())["files"]
+    assert actual and actual == expected
 
 
 def test_multiple_model_directories_are_rejected(fixture_pack, capsys):
