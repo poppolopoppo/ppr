@@ -93,6 +93,12 @@ BACKGROUND_FEATHER_BAND = 24
 # Below this p1..p99 spread the authored curve would stretch quantization
 # noise into apparent relief (a 16-40 code span over a 5-code-wide draw).
 BACKGROUND_MIN_SPREAD = 0.02
+# Authored output bound for the unlit backdrop, in 8-bit sRGB codes. Tails may
+# extrapolate beyond the p5/p95 anchors but must stay inside this range: a
+# brighter or darker texel would leave the range the lighting contract was
+# designed around.
+BACKGROUND_MIN_CODE = 112
+BACKGROUND_MAX_CODE = 184
 
 
 def _tail_slope(anchors: np.ndarray, codes: np.ndarray, *, from_start: bool) -> float:
@@ -170,7 +176,7 @@ def background_rgba(rgb: np.ndarray, stencil: Path, luminance: tuple[float, ...]
         value = _seam_blend(stacked, band=BACKGROUND_FEATHER_BAND)[..., 0] * 255.0
     value = _wrap_gauss_np(value, 1.0) * 0.25 + value * 0.75
 
-    value = np.clip(np.rint(value), 0, 255).astype(np.uint8)
+    value = np.clip(np.rint(value), BACKGROUND_MIN_CODE, BACKGROUND_MAX_CODE).astype(np.uint8)
     return np.dstack((value, value, value, alpha))
 
 

@@ -27,7 +27,7 @@ from .structure import AUTHORED_SURFACES
 
 # Bump when the background RGB sampler or pipeline changes without changing its
 # prompt or seed.
-BACKGROUND_REVISION = 2
+BACKGROUND_REVISION = 3
 
 
 class _RecordingSampler:

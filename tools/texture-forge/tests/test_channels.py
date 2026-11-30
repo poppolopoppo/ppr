@@ -3,7 +3,8 @@ import pytest
 from PIL import Image
 
 from forge.channels import PLANES, PlaneContext, render
-from forge.channels.albedo import background_rgba, lab_white, showcase_colour
+from forge.channels.albedo import (BACKGROUND_MAX_CODE, BACKGROUND_MIN_CODE, background_rgba, lab_white,
+                                   showcase_colour)
 from forge.channels.normal import lab_flat_normal, showcase_normal
 from forge.channels.emissive import emissive_data
 from pathlib import Path
@@ -55,7 +56,7 @@ def test_background_preserves_the_exact_stencil(tmp_path):
     rgb = np.broadcast_to(ramp, (512, 512, 3)).copy()
     rgb[..., 1] *= 0.7
     rgb[..., 2] *= 0.4
-    target = (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)
+    target = np.asarray((124, 130, 137, 144, 151, 158, 164), dtype=np.float64) / 255.0
 
     rgba = background_rgba(rgb, stencil, target)
 
@@ -66,10 +67,34 @@ def test_background_preserves_the_exact_stencil(tmp_path):
 
     codes = np.percentile(rgba[..., 0].astype(np.float32),
                           [5, 10, 25, 50, 75, 90, 95])
-    np.testing.assert_allclose(codes, np.asarray(target) * 255.0, atol=1.0)
-    # the tails extrapolate instead of clamping to the outer authored anchors
-    assert rgba[..., 0].min() < target[0] * 255.0
-    assert rgba[..., 0].max() > target[-1] * 255.0
+    np.testing.assert_allclose(codes, target * 255.0, atol=1.0)
+    # tails move toward the authored limits without leaving the output bound
+    assert rgba[..., 0].min() >= BACKGROUND_MIN_CODE
+    assert rgba[..., 0].max() <= BACKGROUND_MAX_CODE
+
+
+def test_background_clamps_the_tails_to_the_authored_bound(tmp_path):
+    """A shape field whose tails would leave 112..184 must be clamped, not allow it.
+
+    A ramp spans its whole range, so the outer texels extrapolate below p5 and
+    above p95. With a target that already spans the bound, those tails would
+    leave it; they must stop at 112 and 184.
+    """
+    alpha = np.full((512, 512), 255, dtype=np.uint8)
+    stencil = tmp_path / "background_alpha.png"
+    Image.fromarray(alpha).save(stencil)
+    ramp = np.linspace(0.0, 1.0, 512, dtype=np.float32)[None, :, None]
+    rgb = np.broadcast_to(ramp, (512, 512, 3)).copy()
+    target = np.asarray(
+        (BACKGROUND_MIN_CODE, 124, 136, 148, 160, 172, BACKGROUND_MAX_CODE), dtype=np.float64) / 255.0
+
+    rgba = background_rgba(rgb, stencil, target)
+
+    values = rgba[..., 0].astype(np.int32)
+    assert values.min() == BACKGROUND_MIN_CODE
+    assert values.max() == BACKGROUND_MAX_CODE
+    np.testing.assert_array_equal(rgba[..., 0], rgba[..., 1])
+    np.testing.assert_array_equal(rgba[..., 1], rgba[..., 2])
 
 
 def test_background_rejects_a_nearly_constant_draw(tmp_path):
