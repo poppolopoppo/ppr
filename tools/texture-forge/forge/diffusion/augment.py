@@ -99,7 +99,7 @@ def _augment_post(out: np.ndarray, alb: np.ndarray) -> np.ndarray:
 def diffuse_augmentation(sampler, alb: np.ndarray, name: str, rgbhex: str, *,
                          steps: int, guidance: float, strength: float,
                          candidates: int = 2, seed: int | None = None) -> np.ndarray:
-    """Return the best fresh img2img result before luminance/chroma restoration."""
+    """Return the winning img2img result after luminance and chroma restoration."""
     fam = FAMILY_OF.get(name, name)
     subject = NEW_FAMILIES[fam]["subject"] if fam in NEW_FAMILIES else \
         SUBJECTS.get(fam, SUBJECTS["sediment"])
@@ -123,7 +123,8 @@ def diffuse_augmentation(sampler, alb: np.ndarray, name: str, rgbhex: str, *,
                        else stable_seed(name, "augment", k, seed))
         raw = sampler.img2img([prompt], src.astype(np.float32) / 255.0, alb.shape[0],
                               [sample_seed], steps, guidance, strength, NEGATIVE)[0]
-        score = _augment_score(_augment_post(raw, alb), alb)
+        processed = _augment_post(raw, alb)
+        score = _augment_score(processed, alb)
         if best is None or score > best_score:
-            best, best_score = raw, score
+            best, best_score = processed, score
     return best

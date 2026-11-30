@@ -19,6 +19,7 @@ from .channels.albedo import background_rgba, lab_white, showcase_colour
 from .channels.normal import lab_flat_normal, showcase_normal
 from .diffusion import CacheColdError, GenerationContext, GenerationMode, generate
 from .diffusion.models import DEFAULT_PROFILE, profile_of
+from .diffusion.modes import anchor_plan
 from .diffusion.replay import RunSampler, environment, recipe_hash
 from .diffusion.sampler import Sampler, stable_seed
 from .generation import authored_surface_base, prepare_terrain
@@ -160,6 +161,7 @@ def generate_run(
     _scratch_destination(paths)
     groups = _groups(catalogue, requested)
     owners = recipe_owners(catalogue)
+    anchor_indices = anchor_plan(groups)
     structure = paths.authoring_root / "structure"
     calibration_path = structure / "calibration.toml"
     calibration = _read_toml(calibration_path) if calibration_path.is_file() else {}
@@ -228,7 +230,8 @@ def generate_run(
                 raise ValueError(f"{material.path}: expected an eight-digit color_rgba")
             depth = _depth(calibration, stem, mode)
             ctx = GenerationContext(stem, seed=seed, sampler=sampler,
-                                    reference=reference, anchors=anchors, profile=profile)
+                                    reference=reference, anchors=anchors, anchor_indices=anchor_indices,
+                                    profile=profile)
             if sampler is not None:
                 sampler.asset = stem
             base = authored_surface_base(paths.repo_root, scratch / "bases", stem, ctx.size) \
@@ -243,8 +246,11 @@ def generate_run(
                 pixels = render("normal", terrain)
                 for normal in sorted(normals, key=lambda row: row.key):
                     emit(normal, pixels)
-            for name in PLANES[2:]:
-                _write_png(generated / "planes" / stem / f"{name}.png", render(name, terrain), srgb=name == "emissive")
+            surface = catalogue.textures.get(f"arh_{stem}")
+            if surface is not None and surface.role == "surface":
+                for name in PLANES[2:]:
+                    _write_png(generated / "planes" / stem / f"{name}.png", render(name, terrain),
+                               srgb=name == "emissive")
 
         if not requested:
             for binding in catalogue.textures.values():

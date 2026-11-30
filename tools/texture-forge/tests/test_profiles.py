@@ -73,7 +73,7 @@ def test_build_anchors_passes_the_schedule_to_the_sampler(monkeypatch):
     calls = []
 
     def fake_sample(sampler, prompts, negative, material, size, seed, steps,
-                    guidance, strength, init, n_images=5, batch_cap=1):
+                    guidance, strength, init, n_images=5, batch_cap=1, indices=None):
         calls.append({"steps": steps, "guidance": guidance, "strength": strength,
                       "init": init.shape})
         return np.zeros((n_images, size, size, 3), np.float32)
@@ -93,9 +93,9 @@ def test_build_anchors_passes_the_schedule_to_the_sampler(monkeypatch):
 def test_generate_resolves_profile_then_run_overrides(monkeypatch):
     seen = []
 
-    def fake_build(sampler, reference, family, size, seed, *, steps, guidance, strength):
+    def fake_build(sampler, reference, family, size, seed, *, steps, guidance, strength, indices):
         seen.append((family, steps, guidance, strength))
-        return np.full((5, size, size, 3), 0.5, np.float32)
+        return np.full((len(indices), size, size, 3), 0.5, np.float32)
 
     monkeypatch.setattr("forge.diffusion.modes.build_anchors", fake_build)
     base = MODEL_PROFILES["sdxl-base"]

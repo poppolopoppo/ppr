@@ -237,6 +237,18 @@ def test_gas_does_not_receive_rock_wear():
     np.testing.assert_array_equal(wear_layers(gas, "chlorine"), gas)
 
 
+def test_pinned_reject_keeps_analytic_height_without_inverting(monkeypatch):
+    def unexpected_inversion(*args, **kwargs):
+        pytest.fail("a pinned reject has no production inversion")
+
+    monkeypatch.setattr("forge.generation.adopt_height", unexpected_inversion)
+    ctx = GenerationContext("granite", size=64)
+    terrain = prepare_terrain(ctx, GenerationMode.procedural, target_hex="#888888",
+                              roughness=0.8, normal_depth=0.25, size=32)
+    assert terrain.normal_depth == 0.25
+    assert np.ptp(terrain.height) > 0
+
+
 def test_ore_regions():
     a = np.full((64, 64, 3), 0.35, np.float32)
     a[16:48, 20:44] = [0.1, 0.5, 0.12]

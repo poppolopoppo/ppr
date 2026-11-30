@@ -16,6 +16,7 @@ from .catalogue import Catalogue, _read_toml
 from .channels import render
 from .diffusion import GenerationContext, GenerationMode
 from .diffusion.models import MODEL_PROFILES, profile_of
+from .diffusion.modes import anchor_plan
 from .diffusion.replay import RunSampler, environment, recipe_hash
 from .generation import authored_surface_base, prepare_terrain
 from .paths import ForgePaths
@@ -158,6 +159,7 @@ def run_compare(paths: ForgePaths, catalogue: Catalogue, *, assets: list[str], v
     stems = catalogue.colour_stems()
     owners = recipe_owners(catalogue)
     resolved = resolve_assets(catalogue, assets)
+    anchor_indices = anchor_plan(stems[asset] for asset, kind, _ in resolved if kind == "material")
     structure = paths.authoring_root / "structure"
     calibration_path = structure / "calibration.toml"
     calibration = _read_toml(calibration_path) if calibration_path.is_file() else {}
@@ -212,7 +214,7 @@ def run_compare(paths: ForgePaths, catalogue: Catalogue, *, assets: list[str], v
                         sampler.asset = stem
                     ctx = GenerationContext(
                         stem, seed=seed, sampler=sampler, reference=reference,
-                        anchors=anchors, profile=profile, steps=variant.steps,
+                        anchors=anchors, anchor_indices=anchor_indices, profile=profile, steps=variant.steps,
                         guidance=variant.guidance, strength=variant.strength)
                     base = authored_surface_base(
                         paths.repo_root, scratch / f"{variant.label}-{stem}", stem, ctx.size) \

@@ -13,7 +13,7 @@ from .channels.albedo import _wrap_resize, flatten_tile
 from .channels.height import ADOPTED_V10, adopt_height
 from .color import _chip_scale, gray, hex_mean, retint
 from .diffusion import GenerationContext, GenerationMode, generate
-from .diffusion.augment import _augment_post, diffuse_augmentation
+from .diffusion.augment import diffuse_augmentation
 from .diffusion.channels import height_from_albedo
 from .gems import (
     GEM_CLUSTER_PER, GEM_COVERAGE_MAX, GEM_COVERAGE_TARGET, GEM_SIZE_CLASSES, GEM_SPEC,
@@ -50,13 +50,11 @@ def _augment(ctx: GenerationContext, mode: GenerationMode, albedo: np.ndarray, t
     if mode is GenerationMode.procedural:
         return albedo
     profile = ctx.profile
-    raw = diffuse_augmentation(
+    return diffuse_augmentation(
         ctx.sampler, albedo, ctx.name, tint, seed=ctx.seed,
         steps=profile.steps if ctx.steps is None else ctx.steps,
         guidance=profile.guidance if ctx.guidance is None else ctx.guidance,
         strength=profile.augment_strength)
-
-    return _augment_post(raw, albedo)
 
 
 def prepare_terrain(
@@ -110,11 +108,10 @@ def prepare_terrain(
         gain = max(1.0, PIGMENT_VALUE_FLOORS.get(name, 0.0) / value)
         flat = np.clip(flat * (body * gain)[..., None], 0, 1)
     analytic = cv2.resize(height_from_albedo(albedo), (size, size), interpolation=cv2.INTER_AREA)
-    relief, gate = adopt_height(
-        name, detail, flat, analytic, normal_depth, pinned=name in ADOPTED_V10, restore_lowmid=True,
-    )
-    if not gate["adopted"]:
-        relief = analytic
+    relief, depth = analytic, normal_depth
+    if name in ADOPTED_V10:
+        relief, _ = adopt_height(name, detail, flat, analytic, normal_depth, pinned=True, restore_lowmid=True)
+        depth = None
     if crystals is not None:
         relief, _ = gem_relief(crystals, relief)
     if mineral is not None:
@@ -124,5 +121,4 @@ def prepare_terrain(
             # so its habit persists after albedo flattening and mip filtering.
             flat = np.clip(flat * (1.0 + 0.65 * (mineral - mineral.mean()))[..., None], 0, 1)
 
-    depth = None if gate["adopted"] else normal_depth
     return PlaneContext(albedo, relief, name, tint, size, roughness, depth, mineral, flat)

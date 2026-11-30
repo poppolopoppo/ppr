@@ -253,16 +253,15 @@ def sample_variants(sampler: Sampler, prompts: Dict[str, str], negative: str,
                     material: str, size: int, seed: int, steps: int,
                     guidance: float, strength: float,
                     init: Optional[np.ndarray], n_images: int = 5,
-                    batch_cap: int = 1) -> np.ndarray:
-    """Generate n_images (4 variants + master full-bleed) for one material.
+                    batch_cap: int = 1, indices: Sequence[int] | None = None) -> np.ndarray:
+    """Sample the requested variant indices, or the complete legacy sequence.
 
-    Seeds are stable-hash(material, k, seed) -> reproducible manifest-level.
-    Leading images are batched (<= batch_cap, VRAM-limited) sharing the one
-    init crop so the micro-variants of a material stay style-coherent.
+    The stable seed belongs to the original variant index, independent of its
+    position in this run's batch.
     """
-    seeds = [stable_seed(material, k, seed) for k in range(n_images)]
+    seeds = [stable_seed(material, k, seed) for k in (range(n_images) if indices is None else indices)]
     chunks: List[np.ndarray] = []
-    for i in range(0, n_images, batch_cap):
+    for i in range(0, len(seeds), batch_cap):
         bs = seeds[i:i + batch_cap]
         pr = [prompts[material]] * len(bs)
         if init is not None and strength > 0:

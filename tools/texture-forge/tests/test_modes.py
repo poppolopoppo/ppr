@@ -85,11 +85,12 @@ def test_diffusion_builds_fresh_anchors_and_shares_only_this_runs_family():
     sampler = Sampler()
     first = GenerationContext("basalt", size=32, sampler=sampler, reference=reference)
     second = GenerationContext("granite", size=32, sampler=sampler, reference=reference, anchors=first.anchors)
+    third = GenerationContext("gneiss", size=32, sampler=sampler, reference=reference, anchors=first.anchors)
 
     assert np.all(generate(first, GenerationMode.diffusion) == 0.75)
     assert np.all(generate(second, GenerationMode.diffusion) == 0.75)
-    assert len(set(sampler.seeds)) == 5
-    assert len(sampler.seeds) == 5
+    assert np.all(generate(third, GenerationMode.diffusion) == 0.75)
+    assert sampler.seeds == [83335819, 1269309647]
 
 
 def test_diffusion_refuses_unpinned_weights_before_backend_initialization(tmp_path, monkeypatch):
@@ -170,3 +171,14 @@ def test_augmentation_propagates_sampling_failure():
     with pytest.raises(RuntimeError, match="GPU augmentation reached"):
         diffuse_augmentation(BrokenSampler(), np.full((4, 4, 3), 0.45, np.float32), "copper_ore", "#A9713C", seed=11,
                              steps=4, guidance=1.0, strength=0.38)
+
+
+def test_augmentation_returns_the_processed_sample():
+    class Backend:
+        def img2img(self, prompts, init, size, seeds, steps, guidance, strength, negative):
+            return np.full((1, size, size, 3), 0.75, np.float32)
+
+    tile = np.full((4, 4, 3), 0.25, np.float32)
+    outcome = diffuse_augmentation(Backend(), tile, "basalt", "#808080", seed=11, candidates=1,
+                                   steps=4, guidance=1.0, strength=0.38)
+    np.testing.assert_allclose(outcome, tile, atol=2 / 255)

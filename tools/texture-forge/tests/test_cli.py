@@ -74,6 +74,21 @@ def test_unselected_run_includes_registered_lab_textures(fixture_pack):
         assert normal.info["gamma"] == 1.0
 
 
+def test_colour_and_normal_without_surface_do_not_write_surface_planes(fixture_pack):
+    manifest = fixture_pack / "pack.toml"
+    text = manifest.read_text().replace(
+        '[assets.arh_stone]\nkind = "image.texture"\ndescriptor = "textures/surface.toml"\n\n', "")
+    manifest.write_text(text)
+    for path in (fixture_pack / "materials").glob("*.toml"):
+        path.write_text(path.read_text().replace('surface_texture = "arh_stone"\n', ""))
+    out = fixture_pack.parent / "generated"
+
+    assert main([*_generate_args(fixture_pack), "--output-dir", str(out)]) == 0
+    record = json.loads((out / "generation.json").read_bytes())
+    assert set(record["files"]) == {"textures/stone.png", "textures/stone_n.png"}
+    assert not (out / "planes").exists()
+
+
 def test_generate_refuses_output_through_a_symlink_into_the_pack(fixture_pack, capsys):
     linked = fixture_pack.parent / "linked"
     linked.symlink_to(fixture_pack, target_is_directory=True)
@@ -105,13 +120,18 @@ def test_glass_alias_uses_the_same_recipe_as_full_catalogue(fixture_pack):
     shutil.copyfile(original, scripts / original.name)
     for path in (fixture_pack / "textures").glob("*.toml"):
         path.write_text(path.read_text().replace("stone", "glass"))
+    manifest_path = fixture_pack / "pack.toml"
+    manifest_path.write_text(manifest_path.read_text().replace("arh_stone", "arh_glass"))
+    for path in (fixture_pack / "materials").glob("*.toml"):
+        path.write_text(path.read_text().replace("arh_stone", "arh_glass"))
 
-    with (fixture_pack / "pack.toml").open("a") as manifest:
+    with manifest_path.open("a") as manifest:
         for ident, tint, roughness in (("material_glass", "90AEDEFF", 0.28), ("lab_glass", "303838FF", 0.65)):
             entry = f'\n[assets.{ident}]\nkind = "sim.material"\ndescriptor = "materials/{ident}.toml"\n'
             manifest.write(entry)
             (fixture_pack / "materials" / f"{ident}.toml").write_text(
                 'representation = "tile"\n[appearance]\nalbedo_texture = "rock_albedo"\n'
+                'surface_texture = "arh_glass"\n'
                 f'normal_texture = "rock_normal"\ncolor_rgba = "{tint}"\nroughness = {roughness}\n'
             )
 
@@ -120,7 +140,7 @@ def test_glass_alias_uses_the_same_recipe_as_full_catalogue(fixture_pack):
     assert main([*_generate_args(fixture_pack), "--material", "lab_glass", "--output-dir", str(targeted)]) == 0
     expected = json.loads((full / "generation.json").read_bytes())["files"]
     actual = json.loads((targeted / "generation.json").read_bytes())["files"]
-    assert actual and actual == expected
+    assert len(actual) == 6 and actual == expected
 
 
 def test_multiple_model_directories_are_rejected(fixture_pack, capsys):

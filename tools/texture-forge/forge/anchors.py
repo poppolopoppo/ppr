@@ -137,8 +137,9 @@ def background_rgb(sampler, name: str, seed: int, *, steps: int,
 
 
 def build_anchors(sampler, reference: dict, family: str, size: int, seed: int, *,
-                  steps: int, guidance: float, strength: float) -> np.ndarray:
-    """Render one family's variants and master from a fresh procedural canvas."""
+                  steps: int, guidance: float, strength: float,
+                  indices: tuple[int, ...] | None = None) -> np.ndarray:
+    """Render the selected family variants from a fresh procedural canvas."""
     from pprlib.core import render_material
     from .diffusion.prompting import NEGATIVE, SPEC_KEY, STYLE_SUFFIX, build_prompt, colour_words
     from .diffusion.sampler import sample_variants, stable_seed
@@ -157,7 +158,7 @@ def build_anchors(sampler, reference: dict, family: str, size: int, seed: int, *
     return sample_variants(
         sampler, {family: prompt}, NEGATIVE, family, size, seed, steps,
         guidance, strength, np.asarray(init, dtype=np.float32),
-        n_images=3 if custom else 5,
+        n_images=3 if custom else 5, indices=indices,
     )
 
 
