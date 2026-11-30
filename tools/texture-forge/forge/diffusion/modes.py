@@ -10,7 +10,12 @@ from pprlib.core import MATERIAL_SPECS, render_material
 
 from ..anchors import NEW_FAMILIES, build_anchors, load_rgb
 from ..structure import FAMILY_OF, h32
+from .revision import cache_revision
 from .sampler import Sampler, stable_seed
+
+
+# Bump when the anchor sampler or pipeline changes without changing its inputs.
+ANCHOR_REVISION = 1
 
 
 class GenerationMode(str, Enum):
@@ -32,6 +37,13 @@ class GenerationContext:
     sampler: Sampler | None = None
     reference: dict | None = None
     anchors: dict[tuple[str, int, int], np.ndarray] = field(default_factory=dict)
+
+
+def anchor_cache_paths(cache_root: Path, family: str, variant: int) -> tuple[Path, Path]:
+    """Versioned master and variant paths for one cached family anchor."""
+    revision = cache_revision("anchor", ANCHOR_REVISION)
+    return (cache_root / f"{family}_{revision}_master.png",
+            cache_root / f"{family}_{revision}_variant_{variant}.png")
 
 
 def _variant_transform(rgb: np.ndarray, name: str) -> np.ndarray:
@@ -58,8 +70,7 @@ def generate(ctx: GenerationContext, mode: GenerationMode) -> np.ndarray:
     if mode is GenerationMode.cached:
         if ctx.cache_root is None:
             raise CacheColdError(f"{family}: no cache root")
-        master = ctx.cache_root / f"{family}_master.png"
-        path = ctx.cache_root / f"{family}_variant_{variant}.png"
+        master, path = anchor_cache_paths(ctx.cache_root, family, variant)
         try:
             rgb = load_rgb(path if path.is_file() else master)
         except FileNotFoundError as error:

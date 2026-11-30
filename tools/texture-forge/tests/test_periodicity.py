@@ -13,12 +13,14 @@ smooth symmetric peak (must pass).
 
 import copy
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
 
 from forge.channels.albedo import _wrap_resize
+from forge.generation import authored_surface_base
 from forge.structure import (
     _integer_cycles,
     _integer_wavevector,
@@ -430,46 +432,63 @@ def test_wrap_resize_is_translation_equivariant():
 # ------------------------------------------------------------------
 # authored-base enlargement
 # ------------------------------------------------------------------
-def test_authored_base_enlargement_is_wrap_extensive():
-    """The 128->512 authored-base resize must not clamp at the wrap cut.
+def _y_cut(image):
+    lum = (image.astype(np.float32) / 255.0) @ np.array([0.2126, 0.7152, 0.0722])
+    cuts = np.abs(np.diff(lum, axis=0)).mean(axis=1)
+    wrap = float(np.abs(lum[0] - lum[-1]).mean())
+    return wrap, cuts
 
-    The masonry drawing puts one mortar course on the wrap (native rows 127,
-    0 and 1), which is periodic. A clamped bicubic freezes the edge row while
-    its neighbour blends, so the first and last output rows differ; the
-    wrapped resize continues the drawing across the cut. The interior mortar
-    courses are the periodic analogues of the wrap cut, so the enlarged wrap
-    must land inside their range.
-    """
-    size = 128
-    u = np.arange(size, dtype=np.float64)[None, :] / size
-    v = np.arange(size, dtype=np.float64)[:, None] / size
-    course = (v * 4).astype(int)
-    x = (u * 4 + (course % 2) * 0.5) % 1
-    y = (v * 4) % 1
-    mortar = np.minimum(np.minimum(x, 1 - x), np.minimum(y, 1 - y)) < 0.045
-    shade = np.where(mortar, 0.20, 0.68)
-    source = np.repeat((np.clip(0.55 + 0.50 * shade, 0, 1) * 255
-                        ).round().astype(np.uint8)[..., None], 3, -1)
 
-    def y_cut(image):
-        lum = (image.astype(np.float32) / 255.0) @ np.array(
-            [0.2126, 0.7152, 0.0722])
-        cuts = np.abs(np.diff(lum, axis=0)).mean(axis=1)
-        wrap = float(np.abs(lum[0] - lum[-1]).mean())
-        return wrap, cuts
-
-    wrapped = _wrap_resize(source, 512, Image.Resampling.BICUBIC)
+def _assert_wrap_extensive(image, source, size=512):
     clamped = np.asarray(Image.fromarray(source).resize(
-        (512, 512), Image.Resampling.BICUBIC))
+        (size, size), Image.Resampling.BICUBIC))
+    wrapped_wrap, wrapped_cuts = _y_cut(image)
+    clamped_wrap, _ = _y_cut(clamped)
+    seams = np.concatenate([
+        wrapped_cuts[b - 1:b + 2] for b in (size // 4, size // 2, 3 * size // 4)
+    ])
 
-    wrapped_wrap, wrapped_cuts = y_cut(wrapped)
-    clamped_wrap, _ = y_cut(clamped)
-    seams = np.concatenate([wrapped_cuts[b - 1:b + 2] for b in (128, 256, 384)])
-
-    assert wrapped.shape == clamped.shape == (512, 512, 3)
+    assert image.shape == clamped.shape == (size, size, 3)
     assert wrapped_wrap <= seams.max(), (wrapped_wrap, seams.max())
     assert wrapped_wrap < 0.5 * clamped_wrap, (wrapped_wrap, clamped_wrap)
     assert clamped_wrap > seams.max(), (clamped_wrap, seams.max())
+
+
+def test_authored_base_enlargement_is_wrap_extensive(tmp_path, monkeypatch):
+    """The 128->512 authored-base resize must not clamp at the wrap cut.
+
+    The production writer draws the masonry tile; `authored_surface_base`
+    enlarges it. A clamped bicubic freezes the edge row while its neighbour
+    blends, so the first and last output rows differ; the wrapped resize
+    continues the drawing across the cut. The interior mortar courses are the
+    periodic analogues of the wrap cut, so the enlarged wrap must land inside
+    their range.
+    """
+    repo = Path(__file__).resolve().parents[3]
+    wrapped = np.round(authored_surface_base(
+        repo, tmp_path / "wrapped", "masonry", 512) * 255).astype(np.uint8)
+    with Image.open(tmp_path / "wrapped" / "textures" / "masonry.png") as image:
+        source = np.asarray(image.convert("RGB"), dtype=np.uint8)
+
+    _assert_wrap_extensive(wrapped, source)
+
+    # Wiring control: the same production call, with only its resample clamped,
+    # must fail the oracle; restoring the wrapped resample must pass again.
+    import forge.generation as generation
+
+    def clamped_resize(rgb, size, resample):
+        return np.asarray(Image.fromarray(rgb).resize((size, size), resample))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(generation, "_wrap_resize", clamped_resize)
+        reverted = np.round(authored_surface_base(
+            repo, tmp_path / "reverted", "masonry", 512) * 255).astype(np.uint8)
+        with pytest.raises(AssertionError):
+            _assert_wrap_extensive(reverted, source)
+
+    restored = np.round(authored_surface_base(
+        repo, tmp_path / "restored", "masonry", 512) * 255).astype(np.uint8)
+    _assert_wrap_extensive(restored, source)
 
 
 # ------------------------------------------------------------------

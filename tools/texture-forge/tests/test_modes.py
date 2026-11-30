@@ -1,3 +1,4 @@
+import hashlib
 import sys
 
 import numpy as np
@@ -7,6 +8,7 @@ from PIL import Image
 from forge.diffusion import CacheColdError, GenerationContext, GenerationMode, generate
 from forge.diffusion.augment import _augment_score
 from forge.diffusion.augment import augmentation_cache_path, diffuse_augmentation
+from forge.diffusion.modes import anchor_cache_paths
 from forge.generation import _augment
 
 
@@ -22,9 +24,16 @@ def test_cached_mode_reads_anchor_without_initializing_gpu(tmp_path, monkeypatch
     monkeypatch.setitem(sys.modules, "torch", None)
     monkeypatch.setitem(sys.modules, "diffusers", None)
     rgb = np.full((32, 32, 3), [19, 77, 148], dtype=np.uint8)
-    Image.fromarray(rgb).save(tmp_path / "dark_rock_master.png")
+    stale = tmp_path / "dark_rock_master.png"
+    Image.fromarray(np.full_like(rgb, 9)).save(stale)
     ctx = GenerationContext("basalt", size=32, cache_root=tmp_path)
 
+    with pytest.raises(CacheColdError, match="dark_rock"):
+        generate(ctx, GenerationMode.cached)
+
+    master, _ = anchor_cache_paths(tmp_path, "dark_rock", 0)
+    assert master != stale
+    Image.fromarray(rgb).save(master)
     np.testing.assert_array_equal(generate(ctx, GenerationMode.cached), rgb.astype(np.float32) / 255)
 
 
@@ -90,14 +99,28 @@ def test_augment_score_penalises_grain_and_hue_drift():
 
 
 def test_augment_cache_key_tracks_host_revision(tmp_path, monkeypatch):
-    from forge.diffusion import augment
+    from forge.diffusion import augment, revision
 
     name, tint = "copper_ore", "#A9713C"
     ctx = GenerationContext(name, cache_root=tmp_path)
     rgb = np.full((64, 64, 3), 0.45, dtype=np.float32)
     expected = augmentation_cache_path(tmp_path, name, tint)
+    old_key = hashlib.md5(f"{name}|{tint}|v3c2|12".encode()).hexdigest()[:16]
+    stale = tmp_path / f"aug__{name}__{old_key}.png"
+    assert expected != stale
+    Image.fromarray((rgb * 255).astype(np.uint8)).save(stale)
+    with pytest.raises(CacheColdError, match="missing augmentation"):
+        _augment(ctx, GenerationMode.cached, rgb, tint)
+
     Image.fromarray((rgb * 255).astype(np.uint8)).save(expected)
     assert _augment(ctx, GenerationMode.cached, rgb, tint).shape == rgb.shape
+
+    original_model = revision.MODEL_REVISION
+    monkeypatch.setattr(revision, "MODEL_REVISION", original_model + "-other")
+    assert augmentation_cache_path(tmp_path, name, tint) != expected
+    with pytest.raises(CacheColdError, match="missing augmentation"):
+        _augment(ctx, GenerationMode.cached, rgb, tint)
+    monkeypatch.setattr(revision, "MODEL_REVISION", original_model)
 
     monkeypatch.setattr(augment, "HOST_REVISION", "")
     assert augmentation_cache_path(tmp_path, name, tint) != expected

@@ -58,8 +58,12 @@ def test_background_preserves_the_exact_stencil(tmp_path):
     assert rgba[200, 200, 0] > rgba[200, 200, 2]
 
 
-def test_background_requests_fresh_seeded_rgb():
+def test_background_requests_fresh_seeded_rgb_and_versions_its_cache(tmp_path):
+    from types import SimpleNamespace
+
     from forge.anchors import background_rgb
+    from forge.diffusion import CacheColdError, GenerationMode
+    from forge.run import _special_texture, background_cache_path
 
     class Sampler:
         def txt2img(self, prompts, size, seeds, steps, guidance, negative):
@@ -73,6 +77,26 @@ def test_background_requests_fresh_seeded_rgb():
 
     assert one.shape == (512, 512, 3)
     assert not np.array_equal(one, two)
+
+    stale = tmp_path / f"bg__{name}.png"
+    Image.fromarray(np.zeros((512, 512, 3), dtype=np.uint8)).save(stale)
+    structure = tmp_path / "structure"
+    (structure / "backgrounds").mkdir(parents=True)
+    alpha = np.tile(np.arange(512, dtype=np.uint8), (512, 1))
+    Image.fromarray(alpha).save(structure / "backgrounds" / f"{name}_alpha.png")
+    binding = SimpleNamespace(source_basename=f"{name}.png", role="colour")
+    calibration = {"background_luminance": {name: (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)}}
+
+    with pytest.raises(CacheColdError, match="missing background anchor"):
+        _special_texture(binding, structure, GenerationMode.cached, 11, calibration, None, tmp_path)
+
+    cached = background_cache_path(tmp_path, name)
+    assert cached != stale
+    gradient = np.tile(np.linspace(0, 255, 512, dtype=np.uint8)[None, :, None], (512, 1, 3))
+    Image.fromarray(gradient).save(cached)
+    assert _special_texture(
+        binding, structure, GenerationMode.cached, 11, calibration, None, tmp_path,
+    ).shape == (512, 512, 4)
 
 
 def test_showcase_colour_is_relit_and_normal_pixels_are_unchanged(tmp_path):

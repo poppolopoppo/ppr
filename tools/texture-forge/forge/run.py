@@ -18,10 +18,16 @@ from .channels.albedo import background_rgba, lab_white, showcase_colour
 from .channels.normal import lab_flat_normal, showcase_normal
 from .diffusion import CacheColdError, GenerationContext, GenerationMode, generate
 from .diffusion.models import load_model
+from .diffusion.revision import cache_revision
 from .diffusion.sampler import Sampler, stable_seed
 from .generation import authored_surface_base, prepare_terrain
 from .paths import ForgePaths
 from .structure import AUTHORED_SURFACES
+
+
+# Bump when the background RGB sampler or pipeline changes without changing its
+# prompt or seed.
+BACKGROUND_REVISION = 1
 
 
 class _RecordingSampler:
@@ -86,6 +92,11 @@ def _depth(calibration: dict, stem: str, mode: GenerationMode) -> float:
     return float(value)
 
 
+def background_cache_path(cache_root: Path, stem: str) -> Path:
+    """Versioned path for one cached background RGB preview."""
+    return cache_root / f"bg__{stem}__{cache_revision('background', BACKGROUND_REVISION)}.png"
+
+
 def _special_texture(binding, structure, mode, seed, calibration, sampler, cache_root):
     stem = Path(binding.source_basename).stem
     if stem == "lab_white" and binding.role == "colour":
@@ -105,7 +116,7 @@ def _special_texture(binding, structure, mode, seed, calibration, sampler, cache
         sampler.asset = stem
         base = background_rgb(sampler, stem, seed)
     elif mode is GenerationMode.cached:
-        path = cache_root / f"bg__{stem}.png"
+        path = background_cache_path(cache_root, stem)
         try:
             base = load_rgb(path)
         except FileNotFoundError as error:

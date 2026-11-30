@@ -10,10 +10,13 @@ from ..color import hsv, hsv_merge
 from ..gems import GEM_SET, GEM_SPEC
 from ..structure import FAMILY_OF, h32
 from .prompting import NEGATIVE, colour_words
+from .revision import cache_revision
 from .sampler import stable_seed
 
 
-AUG_VERSION = 3
+# v4: the periodicity and authored-resize work revised the augmentation method
+# itself, so results produced by the v3 pipeline must not be reused.
+AUG_VERSION = 4
 
 # Bumped whenever ANY material's pre-augment tile changes. The augment
 # cache stores an img2img result OF the tile, so a stale key would
@@ -33,7 +36,9 @@ AUG_VERSION = 3
 # feathered alpha, tint halo, rim splinters, rock chips biting the rim —
 # was blended away by the model as a colour stain; the pre-augment tile
 # is back to the clean crystals that the model renders legibly.
-HOST_REVISION = 12
+# v16: the periodicity fixes and the authored-base resize changed the
+# pre-augment bed again, so entries over the previous bed are stale.
+HOST_REVISION = 13
 
 # Per-family detail language for the augmentation prompt. Gases/liquids and
 # crystals must not be told to grow rock cracks — that was bleeding stone
@@ -126,7 +131,8 @@ def _augment_post(out: np.ndarray, alb: np.ndarray) -> np.ndarray:
 def augmentation_cache_path(root: Path, name: str, rgbhex: str, candidates: int = 2) -> Path:
     tag = f"v{AUG_VERSION}c{int(candidates)}"
     key = hashlib.md5(f"{name}|{rgbhex}|{tag}|{HOST_REVISION}".encode()).hexdigest()[:16]
-    return root / f"aug__{name}__{key}.png"
+    revision = cache_revision("augment", AUG_VERSION)
+    return root / f"aug__{name}__{revision}__{key}.png"
 
 
 def diffuse_augmentation(sampler, alb: np.ndarray, name: str, rgbhex: str, *,
