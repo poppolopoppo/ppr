@@ -1,5 +1,6 @@
 """`forge compare` variant resolution and review-directory layout."""
 
+import json
 import shutil
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from PIL import Image
 
 from forge import compare
 from forge.cli import main
+from forge.cook.dds import DXGI, header
 
 
 def test_default_variants_are_the_three_review_schedules():
@@ -112,6 +114,39 @@ def test_compare_captures_the_authored_iron_base(fixture_pack):
     with Image.open(out / "raw/glow_rock__turbo-4step.png") as raw:
         assert raw.size == (512, 512)
         assert np.ptp(np.asarray(raw)) > 0
+
+
+def test_play_scale_reads_cooked_tail_and_writes_colour_and_grayscale(fixture_pack):
+    def bc7(rgba):
+        # One mode-6 block with equal endpoints and zero indices.
+        bits = 1 << 6
+        for i, value in enumerate(rgba):
+            bits |= (value // 2) << (7 + 14 * i)
+            bits |= (value // 2) << (14 + 14 * i)
+        return bits.to_bytes(16, "little")
+
+    textures = fixture_pack / "textures"
+    (textures / "stone.dds").write_bytes(header(DXGI["colour"], 4, 4) + bc7((192, 192, 192, 254)) * 3)
+    (textures / "stone_n.dds").write_bytes(header(DXGI["normal"], 4, 4) + (bytes([128, 128]) + bytes(6)) * 6)
+    (textures / "arh_stone.dds").write_bytes(
+        header(DXGI["surface"], 4, 4) + bc7((254, 128, 128, 254)) * 2 + bc7((254, 64, 128, 254)))
+    material = fixture_pack / "materials/glow_rock.toml"
+    material.write_text(material.read_text().replace("emissive_strength = 2.0", "emissive_strength = 0.0")
+                        + "\nroughness = 0.4\n")
+
+    out = fixture_pack.parent / "play-scale"
+    args = ["compare", "--repo-root", str(fixture_pack.parent), "--pack-root", str(fixture_pack),
+            "--out", str(out), "--asset", "glow_rock", "--play-scale"]
+    assert main(args) == 0
+    record = json.loads((out / "play-scale.json").read_bytes())
+    assert record["period_pixels"] == [18, 37]
+    assert record["materials"]["glow_rock"]["roughness_p50"] == {"18": 0.8, "37": 0.8}
+    with Image.open(out / "play-scale.png") as sheet:
+        pixels = np.asarray(sheet)
+    col = pixels[35:140, 140:220]
+    gray = pixels[152:256, 140:220]
+    assert np.median(col[..., 0]) > np.median(col[..., 2])
+    np.testing.assert_array_equal(gray[..., 0], gray[..., 2])
 
 
 def _add_background(pack: Path, stem: str, role: str = "colour") -> None:

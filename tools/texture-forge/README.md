@@ -71,6 +71,11 @@ then use `generate --mode cached --cache-dir <dir>/preview` with the same seed
 and recipe. Cached runs verify the recorded sampler inputs and can run without
 the GPU stack. The preview record retains the checkpoint and producer environment.
 
+For material review, `forge compare --play-scale --asset <material> --out <dir>`
+shows the cooked DDS at 18 and 37 pixels per period. Repeat `--asset` to place
+materials side by side. The default is the installed pack; `--cooked-dir` lets
+you review a scratch cook and `--blind` replaces material labels with numbers.
+
 ## Authoring
 
 - [Texture-authoring skill](../../.opencode/skills/texture-authoring/SKILL.md):

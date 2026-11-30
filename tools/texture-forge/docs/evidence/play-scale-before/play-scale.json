@@ -1,0 +1,226 @@
+{
+  "period_pixels": [
+    18,
+    37
+  ],
+  "lights": [
+    "neutral",
+    "raking"
+  ],
+  "blind": false,
+  "materials": {
+    "material_coal": {
+      "descriptor_sha256": "bd6eb616cbc531edf88abc0a275c833fdc05842219f7df9f287a81d22a2c27d9",
+      "dds_sha256": {
+        "colour": "1327bf0d8747234bcedbdfd07d094a4228f5dcc0393bc2c1c16f9195f65f3ade",
+        "normal": "07570d6926e2326d93291007f5a4db758247ae43cb29142d5a2de369e4335d60",
+        "surface": "e94331639e291a8b12ae4cccb359958b1007cf47636227850d9d24d6b4d15891"
+      },
+      "roughness_p50": {
+        "18": 0.914171,
+        "37": 0.914783
+      }
+    },
+    "material_bedrock": {
+      "descriptor_sha256": "2bcc95ecb6521284246aa61c2d9a51e2b3513bd00914dfe29401e172367b8895",
+      "dds_sha256": {
+        "colour": "4432518153eeaf96c4126ca31ed573d6054f24152eb424e23a96ed7fa9b07b16",
+        "normal": "4e33b75bdd26fe6d7815198387d1adc3fc573e401535f3abc2c3b07fdd2db1b9",
+        "surface": "e0355480c79b85c874eb0f4bef2f77e525096bdbfe32911acfcbcd7ebd0aa409"
+      },
+      "roughness_p50": {
+        "18": 0.881002,
+        "37": 0.880792
+      }
+    },
+    "material_gneiss": {
+      "descriptor_sha256": "5b8cb51862fbc938b0754c98a1b8cb8e1f78c996f1972a37f17f17e38a7d4bdc",
+      "dds_sha256": {
+        "colour": "6cf4fb118b2f3ce1a2e626e7be269d71fc501afd0861248f757663a63d944650",
+        "normal": "2fd6c1e8af9303562469b7433dc4d7e438cde2277b8fc58bee9b886a44a0ea7f",
+        "surface": "73377e6097539694d950ef1526c7532e7af7f9588c2e31d1211cb935c7168812"
+      },
+      "roughness_p50": {
+        "18": 0.80767,
+        "37": 0.80633
+      }
+    },
+    "material_granite": {
+      "descriptor_sha256": "804ca2eb4346d0dd9172b618632d46c94551a403afceda6e20a87655356aacf8",
+      "dds_sha256": {
+        "colour": "2958d0104dd0c54cc2d724e9cce8a7d7a0e0782f439a7ebb376aca81e3ac05aa",
+        "normal": "43423d3f4a3354c50443a3ef8c58bf6a9d143c6f0e7aa2245b07044d058f08bc",
+        "surface": "79962fb2edaca8e683f6ad09ca25a5d6fc8ee6ddba87b67e7c5dfbd802e38bfd"
+      },
+      "roughness_p50": {
+        "18": 0.830849,
+        "37": 0.830813
+      }
+    },
+    "material_pumice": {
+      "descriptor_sha256": "1ed623f7965fc86c928328574cde8a842443087a4ffd6ec149da20266e9e2130",
+      "dds_sha256": {
+        "colour": "2aa08aca9849c017acd4822eeeed641a8a9e5c5c675bbebeaded0e3ad189a13f",
+        "normal": "d30020040e2dbd74720dd24e39e7a6c5cbe35aadc3a89e304d2863234a29ae0e",
+        "surface": "4b839f80b4cf70849ce71c5b489d2f55dccc7b818dd389b936eeb5f81b5b4637"
+      },
+      "roughness_p50": {
+        "18": 0.981443,
+        "37": 0.980742
+      }
+    },
+    "material_dolomite": {
+      "descriptor_sha256": "6b254153a8d3b594dafc8a4c903affc70f586389e8ad9268f6750e0227a6a694",
+      "dds_sha256": {
+        "colour": "3feafc22e06daee896f7fde5c060f26959b4e803f6a808a62911b21cf0db418b",
+        "normal": "a4406ef1f35577cdec0894474d365bbb3900749a0a9e12eed45b0c4c935e1851",
+        "surface": "7bb9279730e9ce669b56c3908e8c89769eac4a5d0824495f36be71db60d78804"
+      },
+      "roughness_p50": {
+        "18": 0.626986,
+        "37": 0.626963
+      }
+    },
+    "material_calcite": {
+      "descriptor_sha256": "8c3107bf7ed487b8291deed455c73716e54952a24da3d89b240c39d38754e114",
+      "dds_sha256": {
+        "colour": "c0f1683d3bb9e16ac8dad58b8258c81c59769657a8a6e6d95ff4ab24d5fe6ef6",
+        "normal": "e196fb947a6c262fb053a5e860010111b3ec30295088de5824af7e6254989a9e",
+        "surface": "cbc10bc49634e608f19c1c9a6f7de89bf61edbeaf41d1d4981f5a9c56e186238"
+      },
+      "roughness_p50": {
+        "18": 0.23832,
+        "37": 0.238701
+      }
+    },
+    "material_gypsum": {
+      "descriptor_sha256": "f5e6853856157fabee90f6f7979a55850e142cdb8479c57d3bbd59aff071b22b",
+      "dds_sha256": {
+        "colour": "81c55c0aac0240bbadd82901ffa322c05938705de91cab0a6ca17631331ba8a0",
+        "normal": "d02c1596232c064ed76b7f3b8e92b0175d2e0e07d671ca25f0b81b1e6b5885cb",
+        "surface": "ed9fa809a1a9d4845b07bfa68c56bf7c3f24d9db1cddf1eead5543d84653c1b6"
+      },
+      "roughness_p50": {
+        "18": 0.379509,
+        "37": 0.380012
+      }
+    },
+    "material_salt": {
+      "descriptor_sha256": "0275a868045ea2724e1f49498ff3cbee81cb93c013bba77e9e90cd34204df37e",
+      "dds_sha256": {
+        "colour": "bb17087cb416426fba63e4cd275eae8a0ba6097fb8b365071121315ef4b37ea8",
+        "normal": "78d60a356ed2b4efae6d061dcd7ee569991fc1dd6508cff5a151ed410f118886",
+        "surface": "a13b9dea60e9adbe9e21f95e559220be59296133386499ccc00b873b93d4cc2b"
+      },
+      "roughness_p50": {
+        "18": 0.35836,
+        "37": 0.357507
+      }
+    },
+    "material_snow": {
+      "descriptor_sha256": "c6ae8181511c0858263ddcd1f14a80ccefcf784615072eea7e3e0ee634b49cb0",
+      "dds_sha256": {
+        "colour": "3d888f2b73d5e3356ce2cd9a25f638daf48a43aa6f5e1234960d55e1de5c4303",
+        "normal": "b4dbd176406b9def7f05b2c3805d30efb3622291006e2c2e87e9fdd67b3c4b26"
+      },
+      "roughness_p50": {
+        "18": 0.97,
+        "37": 0.97
+      }
+    },
+    "material_ice": {
+      "descriptor_sha256": "42cb0148792f2c444f8f84f41bbf109fb5d7447226e9789d7cdf404fc95cc580",
+      "dds_sha256": {
+        "colour": "68c6ff86ed856ce59771b81296e64ad8054581530fd024bd24e4b22e2df1021a",
+        "normal": "e4ef6363bdbe691168b7d4d21011a507c755fa0c12cd693cee30ed77cfaff149",
+        "surface": "2799b3292d54211a0155b9b30c9786cd99421d40ed1da42222160b723fd866af"
+      },
+      "roughness_p50": {
+        "18": 0.178538,
+        "37": 0.178606
+      }
+    },
+    "material_clear_quartz": {
+      "descriptor_sha256": "668f3c10f3db96a149b6ba6a2a0cc0dd55449323eb65192ba56108541d156782",
+      "dds_sha256": {
+        "colour": "aea6614f85b06212664a31d844511e10e56328e6f231e97b888d16d584e3a49c",
+        "normal": "36abbb6c4c572f9beefd80d023d578dfd704ef1a540bae1b9247457869961bfc",
+        "surface": "d2c6f3aa91d63fa18442b765353ffc568ab3126f4db2eb8a79581f0dec516195"
+      },
+      "roughness_p50": {
+        "18": 0.105564,
+        "37": 0.109607
+      }
+    },
+    "material_diamond": {
+      "descriptor_sha256": "1487c6fd8bd8ebbfa68bfc72420f4613bdb059fe18db6225520b966b1d617ea6",
+      "dds_sha256": {
+        "colour": "aba591cf5afb33c39781b91d971d62dacfcaffd8331620e05972b6ad6ee858d4",
+        "normal": "0a9b0676061c4e3b68496c71ad6585a165a41f16db665c5d585e73bb28231b6e",
+        "surface": "a27a7f966d1302a90813d7786ad4392c9f83111a1d0cf364b1a8826217e7bfb3"
+      },
+      "roughness_p50": {
+        "18": 0.043255,
+        "37": 0.044993
+      }
+    },
+    "material_crystal": {
+      "descriptor_sha256": "ad22d98a8a2ba2269db9801e82d4fcbbba5ce70407ed100b91eeed4b9bfc0307",
+      "dds_sha256": {
+        "colour": "436d88642c61b67bc56c6ab8318e2104136b64fe1b82b87eca7eb657d2f96b27",
+        "normal": "1cde1756ceed86548f69696c1f057a41323d46c114153806a71a4036b1d371ca",
+        "surface": "c2c2017664c6bbbeac15a1a55d10ea117b1ab185e15c589a9fb6a99005d5b5dd"
+      },
+      "roughness_p50": {
+        "18": 0.128233,
+        "37": 0.134126
+      }
+    },
+    "material_water": {
+      "descriptor_sha256": "29569ba5a4ab2abb48cae01901d79a0e8511dcb74e73345b964722d4989899c4",
+      "dds_sha256": {
+        "colour": "32b00f4a7681d31a457cbd6f4243203de259a829148646aeee602367e24a377c",
+        "normal": "e9ec5f6e19873e74c6b2fb59101687127311921d09d09db5ad159196ef021387"
+      },
+      "roughness_p50": {
+        "18": 0.12,
+        "37": 0.12
+      }
+    },
+    "material_chlorine": {
+      "descriptor_sha256": "58482f8e26bfdea3c3c9996d39d1514480c9dc5602bb73f757ba15669b380e40",
+      "dds_sha256": {
+        "colour": "d881f5496faa1c5cbb7a527c7f1cb0f628a63b68222d58ea7f9cfd8b66256690",
+        "normal": "65cf2c37f50f36fb22b95839c479c8014c6cdf6175a27acdb551e0754768339c"
+      },
+      "roughness_p50": {
+        "18": 1.0,
+        "37": 1.0
+      }
+    },
+    "material_masonry": {
+      "descriptor_sha256": "76a624f814d74c06fe82a6bb6503a59b85d789ab4f86483dfe09e60f8dd5ecc8",
+      "dds_sha256": {
+        "colour": "c80932f1e65c67ced6a43abf44361cae05af0b222b77d1a53447c3eb2b5c5dce",
+        "normal": "83379fcf7180356843682c51cf94ea3c057dd78b62f09b93ba364ebd263ba109",
+        "surface": "4c37dedf57d8b73822ec9605d9c2c551916b4104d2c138f3ff08fdf8b3b8ba73"
+      },
+      "roughness_p50": {
+        "18": 0.853827,
+        "37": 0.853512
+      }
+    },
+    "material_iron": {
+      "descriptor_sha256": "9f9592e55312f79db8369ed03ae80e24869e129f461cd49778af3a86dc72bdf4",
+      "dds_sha256": {
+        "colour": "dde595b5d9a6af99682251cbce6bbef562e3f641d7f55ea20329240b51cb3d68",
+        "normal": "7335ba4989e46789ff0486cefbaa6508b387c180cd3be1dda84bb6566cc84d47",
+        "surface": "b3cd61808df93b1b48928fa0a852cf98ea8e3209758bd005896b13e3e759fdf1"
+      },
+      "roughness_p50": {
+        "18": 0.430834,
+        "37": 0.430489
+      }
+    }
+  }
+}

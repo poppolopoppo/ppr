@@ -209,10 +209,18 @@ def _compare(args: argparse.Namespace, argv: list[str]) -> int:
     repo_root = resolve(repo_root=args.repo_root).repo_root
     pack_root = _resolve_pack_root(repo_root, args.pack_root)
     out = _absolute(repo_root, args.out)
-    variants = resolve_variants(args.variant)
-    mode = GenerationMode(args.mode)
     paths = resolve(repo_root=repo_root, pack_root=pack_root, output_root=out)
     catalogue = Catalogue.load(paths)
+    if args.play_scale:
+        from .qa.play_scale import render
+
+        cooked = _absolute(repo_root, args.cooked_dir) if args.cooked_dir is not None else None
+        return render(paths, catalogue, assets=args.asset, cooked=cooked, blind=args.blind)
+    if args.cooked_dir is not None or args.blind:
+        raise ValueError("--cooked-dir and --blind need --play-scale")
+
+    variants = resolve_variants(args.variant)
+    mode = GenerationMode(args.mode)
 
     model_dirs = {}
     if mode is GenerationMode.diffusion and sampling_required(catalogue, args.asset):
@@ -449,6 +457,9 @@ def main(argv: list[str] | None = None) -> int:
     compare.add_argument("--seed", type=int, default=11)
     compare.add_argument("--mode", choices=["diffusion", "procedural"], default="diffusion")
     compare.add_argument("--pack-root", type=Path)
+    compare.add_argument("--play-scale", action="store_true", help="review adjacent cooked materials at 18 and 37 px")
+    compare.add_argument("--cooked-dir", type=Path, help="DDS cook to review; defaults to the installed pack")
+    compare.add_argument("--blind", action="store_true", help="label play-scale swatches by number")
     compare.add_argument("--download", action="store_true",
                          help="fetch any missing pinned snapshot for the selected profiles")
     all_command = verbs.add_parser("all", help="generate, pack, cook and validate one scratch run")

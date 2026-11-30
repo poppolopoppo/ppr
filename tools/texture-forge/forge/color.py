@@ -127,6 +127,16 @@ def retint(src: np.ndarray, target_hex: str, chips: List[str],
     out = np.clip(out + tone[..., None], 0, 1)
     return out.astype(np.float32)
 
+def srgb_to_linear(x: np.ndarray) -> np.ndarray:
+    x = np.asarray(x, np.float32)
+    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+
+
+def linear_to_srgb(x: np.ndarray) -> np.ndarray:
+    x = np.clip(np.asarray(x, np.float32), 0.0, 1.0)
+    return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(x, 1 / 2.4) - 0.055)
+
+
 def render(small: np.ndarray, swatch: np.ndarray) -> np.ndarray:
     """Reproduce the engine's albedo composite (sRGB out).
 
@@ -138,20 +148,11 @@ def render(small: np.ndarray, swatch: np.ndarray) -> np.ndarray:
 
     `swatch` is the sRGB swatch as a float RGB triple in [0, 1].
     """
-    def _to_linear(x):
-        x = np.asarray(x, np.float32)
-        return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
-
-    def _to_srgb(x):
-        x = np.clip(np.asarray(x, np.float32), 0.0, 1.0)
-        return np.where(x <= 0.0031308, x * 12.92,
-                        1.055 * np.power(x, 1 / 2.4) - 0.055)
-
-    lin = _to_linear(small)
+    lin = srgb_to_linear(small)
     mean = lin.reshape(-1, 3).mean(0)
     norm = np.clip(mean + (lin - mean) * 2.0, 0, 1)
-    tint = _to_linear(np.asarray(swatch, np.float32))
-    return _to_srgb(np.clip(norm * tint, 0, 1))
+    tint = srgb_to_linear(swatch)
+    return linear_to_srgb(np.clip(norm * tint, 0, 1))
 
 def gray(rgb: np.ndarray) -> np.ndarray:
     """Luminance in [0,1], robust to float or uint8 input."""
