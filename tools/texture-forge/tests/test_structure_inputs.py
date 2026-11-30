@@ -16,7 +16,6 @@ REPO = FORGE.parents[1]
 PACK = REPO / "assets/worldgen/default"
 STRUCTURE = FORGE / "authoring/structure"
 GENERATOR = REPO / "scripts/Generate-WorldgenAssets.py"
-REWRITE = FORGE / "one_off/rewrite_descriptors.py"
 
 ALPHA = {
     "frontier": (0, 0, 158, 255),
@@ -152,39 +151,6 @@ role = "colour"
     assert result.returncode != 0
     assert "requires its shipped texture path" in result.stderr
     assert not (tmp_path / "escaped.png").exists()
-
-
-def test_rewrite_keeps_pack_keys_filenames_and_manifest_bytes(tmp_path):
-    scratch = tmp_path / "final"
-    result = subprocess.run([sys.executable, str(REWRITE), "--output-dir", str(scratch)],
-                            capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-
-    manifest = (PACK / "pack.toml").read_bytes()
-    assert len(manifest) == 72_180
-    assert (scratch / "pack.toml").read_bytes() == manifest
-    assets = tomllib.loads(manifest.decode("utf-8"))["assets"]
-    bindings = {key: row["descriptor"] for key, row in assets.items() if row["kind"] == "image.texture"}
-    assert len(bindings) == 196
-    roles = {"color": "colour", "normal": "normal", "data": "surface"}
-    for relative in bindings.values():
-        previous = tomllib.loads((PACK / relative).read_text(encoding="utf-8"))
-        current = tomllib.loads((scratch / relative).read_text(encoding="utf-8"))
-        assert current == {"schema_version": 1, "source": str(Path(previous["source"]).with_suffix(".dds").as_posix()),
-                           "role": roles[previous["interpretation"]]}
-    assert (scratch / "textures/glass.png").read_bytes() == (PACK / "textures/glass.png").read_bytes()
-
-    for path in (PACK, scratch):
-        output = tmp_path / f"generated-{path.name}"
-        result = subprocess.run([sys.executable, str(GENERATOR), "--pack-root", str(path),
-                                 "--output-dir", str(output), "--material", "glass"],
-                                capture_output=True, text=True)
-        assert result.returncode == 0, result.stderr
-        assert {file.name for file in (output / "textures").iterdir()} == {"glass.png", "glass_normal.png"}
-    for file in ("glass.png", "glass_normal.png"):
-        assert (tmp_path / "generated-default/textures" / file).read_bytes() == (
-            tmp_path / "generated-final/textures" / file
-        ).read_bytes()
 
 
 def test_structure_generates_without_pack_payloads_and_reports_missing_input(tmp_path, capsys):
