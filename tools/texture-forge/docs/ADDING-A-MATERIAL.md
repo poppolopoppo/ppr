@@ -12,7 +12,7 @@ for `forge/` and `pprlib/`, and checkout-relative for `assets/`.
 | Channel layout | `forge/cook/arh.py` → `build` | [Channel layout](#channel-layout) |
 | Height scale | `materials/*.toml` → `appearance.height_scale_m` | [Height scale](#height-scale) |
 | Roughness semantics | `assets/shaders/grid_tiles.slang` → `terrainMaterialRoughness` | [Roughness semantics](#roughness-semantics) |
-| Emissive mask | `forge pack --mask-stem` → selection for the run | [Emissive mask](#emissive-mask) |
+| Emissive mask | `forge pack` / `forge all` → authored and explicit selections | [Emissive mask](#emissive-mask) |
 | Generation recipe | `forge/structure.py` → `FAMILY_OF` | [Generation recipe](#generation-recipe) |
 | Seed | `forge generate --seed` → selection for the run | [Seed](#seed) |
 
@@ -77,10 +77,12 @@ Forge does not rewrite `appearance.roughness` or `appearance.color_rgba`.
 
 ### Emissive mask
 
-Unselected surfaces pack opaque alpha. Selected stems use the maximum RGB
-component of their emissive plane as alpha, without a transfer function;
-Forge rejects an entirely black selected mask. This modulates the authored
-emission visible in Grid; transport still uses material-wide parameters.
+`pack` and `all` enable the mask for `arh_crystal`, shared by the regular
+crystal and the lighting showcase violet sculpture. `--mask-stem` selects
+additional stems. Selected stems use the maximum RGB component of their
+emissive plane as linear alpha; Forge rejects an entirely black selected mask.
+Other surfaces pack opaque alpha. Grid applies the mask to eligible visible
+authored emission only; thermal emission and transport are independent.
 
 ### Generation recipe
 

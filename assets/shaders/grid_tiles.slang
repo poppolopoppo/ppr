@@ -1032,7 +1032,8 @@ struct VisibleSurfaceBackdrop {
 // The caller owns the sampling policy; particles retain neutral occlusion and
 // use their authored scalar roughness.
 float4 categoricalSurfaceResponse(GridVisual visual,uint material,uint resolved,float3 view,
-    CH coefficients,VisibleSurfaceSample sample,bool premultiplied,float roughness,float occlusion,float3 irradiance) {
+    CH coefficients,VisibleSurfaceSample sample,bool premultiplied,float roughness,float occlusion,
+    float3 irradiance,float emission_mask) {
     float metallic = visual.m_metallic;
     float eta = visual.m_ior;
 
@@ -1045,7 +1046,9 @@ float4 categoricalSurfaceResponse(GridVisual visual,uint material,uint resolved,
     // receive-only transparent cells and gas never acquire a thermal or authored
     // glow, while opaque surfaces and the approved emissive-liquid class do.
     bool occupied = categoricalCellOccupied(resolved, visual);
-    float3 authored = occupied ? unpackSourceEmission(g_source_materials[material]) : float3(0.0);
+    // The spatial mask is local to visible authored emission. Transport and
+    // thermal emission retain their independently resolved source values.
+    float3 authored = occupied ? unpackSourceEmission(g_source_materials[material]) * emission_mask : float3(0.0);
     float3 hdr = visibleMaterialResponseWithDiffuse(
         sample.m_base.rgb, metallic, roughness, eta, sample.m_normal, view, coefficients, environment, authored,
         sample.m_thermal, irradiance, occlusion);
@@ -1124,7 +1127,7 @@ float4 visibleSurfaceResponse(bool liquid,bool premultiplied,GridVisual visual,u
     if (liquid) return liquidSurfaceResponse(visual,fine_position,sample,backdrop,sampler,premultiplied);
     return categoricalSurfaceResponse(
         visual,material,resolved,surfaceToCamera(fine_position),coefficients,sample,premultiplied,
-        visual.m_roughness,1.0,diffuseIrradiance(coefficients,sample.m_normal));
+        visual.m_roughness,1.0,diffuseIrradiance(coefficients,sample.m_normal),1.0);
 }
 
 // The texture-coordinate context of one particle sample, split from the physical
@@ -1231,16 +1234,16 @@ float4 visibleElementAlbedo(GridVisual visual, VisibleUvContext context,
 // resolved terrain ARH and one-step relief
 // ------------------------------------------------------------------
 
-float3 sampleTerrainArh(uint index, TexturePatches patches, bool repeat_texture, VisibleUvContext context,
+float4 sampleTerrainArh(uint index, TexturePatches patches, bool repeat_texture, VisibleUvContext context,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
-    float3 a0 = nonuniform(textures[index]).SampleGrad(
-        sampler, patches.uv0, context.m_gradient_x, context.m_gradient_y).rgb;
+    float4 a0 = nonuniform(textures[index]).SampleGrad(
+        sampler, patches.uv0, context.m_gradient_x, context.m_gradient_y);
     if (repeat_texture) return a0;
 
-    float3 a1 = nonuniform(textures[index]).SampleGrad(
-        sampler, patches.uv1, context.m_gradient_x, context.m_gradient_y).rgb;
-    float3 a2 = nonuniform(textures[index]).SampleGrad(
-        sampler, patches.uv2, context.m_gradient_x, context.m_gradient_y).rgb;
+    float4 a1 = nonuniform(textures[index]).SampleGrad(
+        sampler, patches.uv1, context.m_gradient_x, context.m_gradient_y);
+    float4 a2 = nonuniform(textures[index]).SampleGrad(
+        sampler, patches.uv2, context.m_gradient_x, context.m_gradient_y);
     // Affine barycentric weighting with w0 = 1 - w1 - w2 retains a constant
     // coarsest mip and the exact reference plane without a roundoff seam.
     return saturate(a0 + patches.weights.y * (a1 - a0) + patches.weights.z * (a2 - a0));
@@ -1295,13 +1298,14 @@ float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolve
 
     float occlusion = 1.0;
     float roughness = visual.m_roughness;
+    float emission_mask = 1.0;
     if (visual.m_surface_texture_index != 0xffffffffu) {
         uint index = visual.m_surface_texture_index;
-        const float3 arh = sampleTerrainArh(index, patches, repeat_texture, context, textures, sampler);
+        const float4 arh = sampleTerrainArh(index, patches, repeat_texture, context, textures, sampler);
         float2 offset = terrainReliefOffsetUV(
             visual, arh.b, cell_size_m, view, g_grid_frame.m_camera_ortho != 0u);
-        // Only albedo and normal follow relief. AO and roughness reuse the
-        // unshifted height sample rather than paying for a second ARH lookup.
+        // Only albedo and normal follow relief. AO, roughness and the emission
+        // mask reuse the unshifted sample.
         if (any(offset != 0.0)) {
             patches.uv0 += offset;
             patches.uv1 += offset;
@@ -1310,13 +1314,14 @@ float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolve
 
         occlusion = arh.r;
         roughness = terrainMaterialRoughness(visual, arh.g);
+        emission_mask = arh.a;
     }
 
     VisibleSurfaceSample sample = sampleCategoricalSurface(
         visual, resolved, context, patches, repeat_texture, textures, sampler);
     return categoricalSurfaceResponse(
         visual, material, resolved, view, coefficients, sample, premultiplied, roughness, occlusion,
-        terrainDiffuseIrradiance(coefficients, sample.m_normal));
+        terrainDiffuseIrradiance(coefficients, sample.m_normal), emission_mask);
 }
 
 // Optical opacity and geometric coverage are separate. Native zero-offset RGB

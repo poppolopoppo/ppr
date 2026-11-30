@@ -237,13 +237,19 @@ def _tree(root: Path) -> dict[str, bytes]:
             for path in sorted(root.rglob("*")) if path.is_file()}
 
 
-def test_all_material_run_matches_separate_verbs(fixture_pack, tmp_path):
+@pytest.mark.parametrize("stem", ["stone", "crystal"])
+def test_all_material_run_matches_separate_verbs(fixture_pack, tmp_path, stem):
+    from PIL import Image
+
     repo = fixture_pack.parent
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     encoder = _stub(stubs / "encode", ENCODER_STUB)
     measure = _stub(stubs / "measure", MEASURE_STUB)
     common = ["--repo-root", str(repo), "--pack-root", str(fixture_pack)]
+    if stem == "crystal":
+        for path in fixture_pack.rglob("*.toml"):
+            path.write_text(path.read_text().replace("stone", stem))
 
     run = tmp_path / "run"
     assert main(["all", *common, "--out", str(run), "--material", "glow_rock",
@@ -254,7 +260,7 @@ def test_all_material_run_matches_separate_verbs(fixture_pack, tmp_path):
     assert main(["generate", *common, "--output-dir", str(separate / "generated"),
                  "--material", "glow_rock", "--mode", "procedural"]) == 0
     assert main(["pack", *common, "--generated-dir", str(separate / "generated"),
-                 "--output-dir", str(separate / "packed"), "--stem", "stone"]) == 0
+                 "--output-dir", str(separate / "packed"), "--stem", stem]) == 0
     assert main(["cook", *common, "--generated-dir", str(separate / "generated"),
                  "--packed-dir", str(separate / "packed"), "--output-dir", str(separate / "cooked"),
                  "--encoder", str(encoder)]) == 0
@@ -264,7 +270,13 @@ def test_all_material_run_matches_separate_verbs(fixture_pack, tmp_path):
 
     assert _tree(run) == _tree(separate)
     assert sorted(p.relative_to(run).as_posix() for p in run.rglob("*.dds")) == [
-        "cooked/textures/arh_stone.dds", "cooked/textures/stone.dds", "cooked/textures/stone_n.dds"]
+        f"cooked/textures/arh_{stem}.dds", f"cooked/textures/{stem}.dds", f"cooked/textures/{stem}_n.dds"]
+    with Image.open(run / "packed" / "textures" / f"arh_{stem}.png") as packed_surface:
+        alpha_min, alpha_max = packed_surface.getchannel("A").getextrema()
+    if stem == "crystal":
+        assert alpha_min == 0 < alpha_max
+    else:
+        assert (alpha_min, alpha_max) == (255, 255)
 
 
 def test_stage_failure_names_the_stage(fixture_pack, tmp_path, capsys):

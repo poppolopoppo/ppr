@@ -12,6 +12,7 @@ from ..catalogue import Catalogue
 from ..generated import read_file, read_record
 
 ARH_PLANES = ("ao", "roughness", "height", "emissive")
+AUTHORED_EMISSION_MASKS = frozenset({"crystal"})
 
 
 class ArhPackError(ValueError):
@@ -68,6 +69,7 @@ def build(
     masked = set(mask_stems)
     if masked - selected:
         raise ArhPackError(f"mask stems not selected for packing: {', '.join(sorted(masked - selected))}")
+    masked.update(AUTHORED_EMISSION_MASKS & selected)
 
     root = Path(generated_dir).resolve()
     try:

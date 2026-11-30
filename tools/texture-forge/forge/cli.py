@@ -182,7 +182,7 @@ def _all(args: argparse.Namespace, argv: list[str]) -> int:
     _timed("pack", lambda: _pack(SimpleNamespace(
         repo_root=repo_root, pack_root=pack_root, authoring_root=None,
         generated_dir=generated, output_dir=packed,
-        stem=_packed_stems(catalogue, args.material), mask_stem=[])))
+        stem=_packed_stems(catalogue, args.material), mask_stem=args.mask_stem)))
     _timed("cook", lambda: _cook(SimpleNamespace(
         repo_root=repo_root, pack_root=pack_root, authoring_root=None,
         generated_dir=generated, packed_dir=packed, output_dir=cooked,
@@ -456,6 +456,8 @@ def main(argv: list[str] | None = None) -> int:
     all_command.add_argument("--out", type=Path, required=True,
                              help="run root; writes generated/, packed/ and cooked/ below it")
     all_command.add_argument("--material", action="append", default=[])
+    all_command.add_argument("--mask-stem", action="append", default=[],
+                             help="enable an additional authored surface emission mask")
     all_command.add_argument("--seed", type=int, default=11)
     all_command.add_argument("--mode", choices=[mode.value for mode in GenerationMode], default="diffusion")
     all_command.add_argument("--download", action="store_true",

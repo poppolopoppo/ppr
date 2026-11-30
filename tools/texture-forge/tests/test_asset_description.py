@@ -19,7 +19,7 @@ AUTHORED_IN = {
     "Channel layout": "`forge/cook/arh.py` → `build`",
     "Height scale": "`materials/*.toml` → `appearance.height_scale_m`",
     "Roughness semantics": "`assets/shaders/grid_tiles.slang` → `terrainMaterialRoughness`",
-    "Emissive mask": "`forge pack --mask-stem` → selection for the run",
+    "Emissive mask": "`forge pack` / `forge all` → authored and explicit selections",
     "Generation recipe": "`forge/structure.py` → `FAMILY_OF`",
     "Seed": "`forge generate --seed` → selection for the run",
 }
