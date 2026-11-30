@@ -12,10 +12,10 @@ from PIL import Image, PngImagePlugin
 
 from pprlib.quality import load_spec
 
-from .anchors import background_rgb
+from .anchors import BACKGROUND_SIZE, background_rgb
 from .catalogue import Catalogue, Material, TextureBinding, _read_toml, authored_report
 from .channels import PLANES, render
-from .channels.albedo import background_rgba, lab_white, showcase_colour
+from .channels.albedo import _wrap_resize, background_rgba, lab_white, showcase_colour
 from .channels.normal import lab_flat_normal, showcase_normal
 from .diffusion import CacheColdError, GenerationContext, GenerationMode, generate
 from .diffusion.models import DEFAULT_PROFILE, profile_of
@@ -108,10 +108,11 @@ def _special_texture(binding, structure, mode, seed, calibration, sampler,
     else:
         base = generate(GenerationContext("cavern", seed=stable_seed(stem, seed),
                                           profile=profile, steps=steps, guidance=guidance), mode)
+        base = _wrap_resize((np.clip(base, 0.0, 1.0) * 255.0).astype(np.uint8), BACKGROUND_SIZE)
     if raw_sink is not None:
         raw_sink(stem, base)
     return background_rgba(base, structure / "backgrounds" / f"{stem}_alpha.png",
-                           luminance, feather=background_feather)
+                           luminance, size=BACKGROUND_SIZE, feather=background_feather)
 
 
 def _scratch_destination(paths: ForgePaths) -> None:

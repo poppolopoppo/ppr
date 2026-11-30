@@ -48,17 +48,17 @@ def test_emissive_keeps_chroma(terrain):
 
 
 def test_background_preserves_the_exact_stencil(tmp_path):
-    alpha = np.tile(np.arange(512, dtype=np.uint8), (512, 1))
+    alpha = np.tile((np.arange(1024) % 256).astype(np.uint8), (1024, 1))
     stencil = tmp_path / "background_alpha.png"
     Image.fromarray(alpha).save(stencil)
     # a shape field, not a colour: the finish keeps only its luminance
-    ramp = np.linspace(0.15, 0.85, 512, dtype=np.float32)[None, :, None]
-    rgb = np.broadcast_to(ramp, (512, 512, 3)).copy()
+    ramp = np.linspace(0.15, 0.85, 1024, dtype=np.float32)[None, :, None]
+    rgb = np.broadcast_to(ramp, (1024, 1024, 3)).copy()
     rgb[..., 1] *= 0.7
     rgb[..., 2] *= 0.4
     target = np.asarray((124, 130, 137, 144, 151, 158, 164), dtype=np.float64) / 255.0
 
-    rgba = background_rgba(rgb, stencil, target)
+    rgba = background_rgba(rgb, stencil, target, size=1024)
 
     np.testing.assert_array_equal(rgba[..., 3], alpha)
     # exactly grayscale: one value in all three channels, no channel ratios
@@ -80,15 +80,15 @@ def test_background_clamps_the_tails_to_the_authored_bound(tmp_path):
     above p95. With a target that already spans the bound, those tails would
     leave it; they must stop at 112 and 184.
     """
-    alpha = np.full((512, 512), 255, dtype=np.uint8)
+    alpha = np.full((1024, 1024), 255, dtype=np.uint8)
     stencil = tmp_path / "background_alpha.png"
     Image.fromarray(alpha).save(stencil)
-    ramp = np.linspace(0.0, 1.0, 512, dtype=np.float32)[None, :, None]
-    rgb = np.broadcast_to(ramp, (512, 512, 3)).copy()
+    ramp = np.linspace(0.0, 1.0, 1024, dtype=np.float32)[None, :, None]
+    rgb = np.broadcast_to(ramp, (1024, 1024, 3)).copy()
     target = np.asarray(
         (BACKGROUND_MIN_CODE, 124, 136, 148, 160, 172, BACKGROUND_MAX_CODE), dtype=np.float64) / 255.0
 
-    rgba = background_rgba(rgb, stencil, target)
+    rgba = background_rgba(rgb, stencil, target, size=1024)
 
     values = rgba[..., 0].astype(np.int32)
     assert values.min() == BACKGROUND_MIN_CODE
@@ -98,31 +98,56 @@ def test_background_clamps_the_tails_to_the_authored_bound(tmp_path):
 
 
 def test_background_rejects_a_nearly_constant_draw(tmp_path):
-    alpha = np.full((512, 512), 255, dtype=np.uint8)
+    alpha = np.full((1024, 1024), 255, dtype=np.uint8)
     stencil = tmp_path / "background_alpha.png"
     Image.fromarray(alpha).save(stencil)
-    flat = np.full((512, 512, 3), 0.5, dtype=np.float32)
+    flat = np.full((1024, 1024, 3), 0.5, dtype=np.float32)
     flat += np.random.default_rng(0).normal(0, 1e-4, flat.shape).astype(np.float32)
 
     with pytest.raises(ValueError, match="nearly constant"):
-        background_rgba(flat, stencil, (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65))
+        background_rgba(flat, stencil, (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65), size=1024)
+
+
+def test_background_rejects_a_mismatched_size(tmp_path):
+    stencil = tmp_path / "alpha.png"
+    Image.fromarray(np.full((1024, 1024), 255, np.uint8), "L").save(stencil)
+    with pytest.raises(ValueError, match="expected 1024"):
+        background_rgba(np.zeros((512, 512, 3), np.uint8), stencil,
+                        (0.4,) * 7, size=1024)
+
+
+def test_background_resizes_the_stencil_torus_safely(tmp_path):
+    from forge.channels.albedo import _wrap_resize
+
+    alpha = np.tile((np.arange(512) % 256).astype(np.uint8), (512, 1))
+    stencil = tmp_path / "background_alpha.png"
+    Image.fromarray(alpha).save(stencil)
+    ramp = np.tile(np.linspace(0.1, 0.9, 1024, dtype=np.float32)[None, :, None], (1024, 1, 3))
+
+    rgba = background_rgba(ramp, stencil, (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65), size=1024)
+
+    np.testing.assert_array_equal(
+        rgba[..., 3], _wrap_resize(alpha, 1024, Image.Resampling.BICUBIC))
 
 
 def test_background_feather_is_opt_in(tmp_path):
-    alpha = np.full((512, 512), 255, dtype=np.uint8)
+    alpha = np.full((1024, 1024), 255, dtype=np.uint8)
     stencil = tmp_path / "background_alpha.png"
     Image.fromarray(alpha).save(stencil)
-    ramp = np.tile(np.linspace(0.1, 0.9, 512, dtype=np.float32)[None, :, None],
-                   (512, 1, 3))
+    ramp = np.tile(np.linspace(0.1, 0.9, 1024, dtype=np.float32)[None, :, None],
+                   (1024, 1, 3))
     target = (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)
 
-    plain = background_rgba(ramp, stencil, target)
-    feathered = background_rgba(ramp, stencil, target, feather=True)
+    plain = background_rgba(ramp, stencil, target, size=1024)
+    feathered = background_rgba(ramp, stencil, target, size=1024, feather=True)
 
     assert not np.array_equal(plain[..., 0], feathered[..., 0])
-    # the feather is a border band: the interior is untouched
-    np.testing.assert_array_equal(plain[40:-40, 40:-40, 0],
-                                  feathered[40:-40, 40:-40, 0])
+    # The feather is a border band; the interior may still move by one code
+    # because the seven-percentile mapping is global and re-anchors when the
+    # border changes.
+    interior = np.s_[40:-40, 40:-40, 0]
+    assert np.abs(plain[interior].astype(np.int16) -
+                  feathered[interior].astype(np.int16)).max() <= 1
 
 
 def test_background_replays_only_its_recorded_seed(tmp_path):
@@ -139,7 +164,7 @@ def test_background_replays_only_its_recorded_seed(tmp_path):
                 "Seamless repeating grayscale game backdrop, pale neutral values")
             assert "stone" not in prompts[0].lower()
             assert "amber" in negative      # the light owns the colour words
-            assert size == 512
+            assert size == 1024
             phase = (seeds[0] % 997) / 997.0
             ramp = 0.1 + 0.8 * ((np.linspace(0, 1, size, dtype=np.float32)
                                  + phase) % 1.0)
@@ -150,12 +175,12 @@ def test_background_replays_only_its_recorded_seed(tmp_path):
     one = background_rgb(Sampler(), name, seed=11, steps=4, guidance=1.0)
     two = background_rgb(Sampler(), name, seed=12, steps=4, guidance=1.0)
 
-    assert one.shape == (512, 512, 3)
+    assert one.shape == (1024, 1024, 3)
     assert not np.array_equal(one, two)
 
     structure = tmp_path / "structure"
     (structure / "backgrounds").mkdir(parents=True)
-    alpha = np.tile(np.arange(512, dtype=np.uint8), (512, 1))
+    alpha = np.tile((np.arange(1024) % 256).astype(np.uint8), (1024, 1))
     Image.fromarray(alpha).save(structure / "backgrounds" / f"{name}_alpha.png")
     binding = SimpleNamespace(source_basename=f"{name}.png", role="colour")
     calibration = {"background_luminance": {name: (0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65)}}

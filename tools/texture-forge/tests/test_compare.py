@@ -188,17 +188,19 @@ def test_compare_accepts_a_background_colour_stem(fixture_pack, tmp_path):
                                   34 + 3 * (compare.CELL + compare.GAP))
 
     with Image.open(out / "raw" / f"{stem}__base-24step.png") as raw:
-        assert raw.size == (512, 512) and raw.mode == "RGB"
+        assert raw.size == (1024, 1024) and raw.mode == "RGB"
     with Image.open(out / "finished" / f"{stem}__base-24step.png") as finished:
         pixels = np.asarray(finished.convert("RGBA"))
-        assert pixels.shape == (512, 512, 4)
+        assert pixels.shape == (1024, 1024, 4)
         # the production finish writes one value to all three channels
         assert np.array_equal(pixels[..., 0], pixels[..., 1])
         assert np.array_equal(pixels[..., 1], pixels[..., 2])
+        from forge.channels.albedo import _wrap_resize
         with Image.open(repo / "tools/texture-forge/authoring/structure/backgrounds" / f"{stem}_alpha.png") as stencil:
-            assert np.array_equal(pixels[..., 3], np.asarray(stencil))
+            assert np.array_equal(pixels[..., 3],
+                                  _wrap_resize(np.asarray(stencil), 1024, Image.Resampling.BICUBIC))
     with Image.open(out / "tiles" / f"{stem}__base-24step.png") as tile:
-        assert tile.size == (512 * 2 * 3, 512 * 2 * 3)
+        assert tile.size == (1024 * 2 * 3, 1024 * 2 * 3)
 
     readme = (out / "README.md").read_text(encoding="utf-8")
     assert f"- `{stem}` (background stem, colour): turbo-3step=txt2img" in readme

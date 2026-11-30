@@ -49,6 +49,8 @@ def match_lum(src: np.ndarray, ref: Dict) -> np.ndarray:
                    ).astype(np.float32)
 
 
+BACKGROUND_SIZE = 1024
+
 BACKGROUND_PROMPT_PREFIX = (
     "Seamless repeating grayscale game backdrop, pale neutral values, matte "
     "diffuse tone, broad quiet space, flat even illumination, abstract shapes "
@@ -128,10 +130,10 @@ def anchor_strength(profile, family: str) -> float:
 
 
 def background_rgb(sampler, name: str, seed: int, *, steps: int,
-                   guidance: float) -> np.ndarray:
+                   guidance: float, size: int = BACKGROUND_SIZE) -> np.ndarray:
     from forge.diffusion.sampler import stable_seed
 
-    return sampler.txt2img([_background_prompt(name)], 512,
+    return sampler.txt2img([_background_prompt(name)], size,
                            [stable_seed(name, seed)], steps, guidance,
                            BACKGROUND_NEGATIVE)[0]
 

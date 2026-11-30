@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -175,8 +176,10 @@ def test_structure_generates_without_pack_payloads_and_reports_missing_input(tmp
     for stem in stems:
         with Image.open(output / f"{stem}.png") as image:
             if stem.startswith("background_"):
+                from forge.channels.albedo import _wrap_resize
                 with Image.open(STRUCTURE / "backgrounds" / f"{stem}_alpha.png") as stencil:
-                    assert image.getchannel("A").tobytes() == stencil.tobytes()
+                    expected = _wrap_resize(np.asarray(stencil), 1024, Image.Resampling.BICUBIC)
+                    assert image.getchannel("A").tobytes() == expected.tobytes()
             elif stem.endswith("_normal"):
                 with Image.open(STRUCTURE / "showcase" / f"{stem}.png") as original:
                     assert image.convert("RGB").tobytes() == original.convert("RGB").tobytes()

@@ -136,7 +136,7 @@ def _map_shape_to_codes(field: np.ndarray, anchors: np.ndarray,
 
 
 def background_rgba(rgb: np.ndarray, stencil: Path, luminance: tuple[float, ...],
-                    *, feather: bool = False) -> np.ndarray:
+                    *, size: int, feather: bool = False) -> np.ndarray:
     """Turn a generated draw into one authored grayscale shape field.
 
     The diffusion RGB supplies only shape: its luminance becomes one scalar
@@ -144,18 +144,23 @@ def background_rgba(rgb: np.ndarray, stencil: Path, luminance: tuple[float, ...]
     and cannot carry a colour cast. The value is mapped monotonically onto the
     authored seven-percentile curve, the alpha stencil is attached unchanged,
     and a nearly constant draw is rejected rather than stretched into relief.
-    `feather` is the pilot control that restores the old 24 px edge feather;
-    production runs without it.
+    A stencil authored at another extent is resampled through its wrapped
+    neighbours, never clamped at the tile edge. `feather` is the pilot control
+    that restores the old 24 px edge feather; production runs without it.
     """
     from forge.diffusion.channels import _seam_blend, _wrap_gauss_np
 
     with Image.open(stencil) as image:
-        if image.mode != "L" or image.size != (512, 512):
-            raise ValueError(f"{stencil}: expected a 512×512 grayscale alpha stencil")
+        if image.mode != "L":
+            raise ValueError(f"{stencil}: expected a grayscale alpha stencil")
         alpha = np.asarray(image)
+    if alpha.shape != (size, size):
+        if alpha.ndim != 2:
+            raise ValueError(f"{stencil}: expected a {size}×{size} grayscale alpha stencil")
+        alpha = _wrap_resize(alpha, size, Image.Resampling.BICUBIC)
 
-    if rgb.shape != (512, 512, 3):
-        raise ValueError(f"{stencil}: expected 512×512 generated RGB")
+    if rgb.shape != (size, size, 3):
+        raise ValueError(f"{stencil}: expected {size}×{size} generated RGB, got {rgb.shape}")
     target = np.asarray(luminance, dtype=np.float32)
     if target.shape != (7,) or not np.all((0 <= target) & (target <= 1)) or np.any(np.diff(target) < 0):
         raise ValueError(f"{stencil}: expected seven ordered, normalized luminance percentiles")
