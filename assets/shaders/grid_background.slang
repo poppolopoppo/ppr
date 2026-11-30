@@ -86,9 +86,10 @@ float4 linearTint(uint rgba) {
     return color;
 }
 
-// Cubic B-spline reconstruction uses four hardware bilinear taps instead of
-// sixteen point taps. The shared wrap sampler keeps the support continuous
-// across repeated texture boundaries, including negative world coordinates.
+// Catmull-Rom reconstruction uses nine hardware bilinear taps: three along
+// each axis (the left texel, the interpolated middle pair, the right texel).
+// The shared wrap sampler keeps the support continuous across repeated
+// texture boundaries, including negative world coordinates.
 float4 sampleBackground(DescriptorHandle<Texture2D<float4>> texture, SamplerState.Handle sampler,
     float2 uv, float2 dx, float2 dy) {
     uint width, height;
@@ -99,35 +100,38 @@ float4 sampleBackground(DescriptorHandle<Texture2D<float4>> texture, SamplerStat
         return nonuniform(texture).SampleGrad(sampler, uv, dx, dy);
     }
 
-    float2 pixel = uv * extent - 0.5;
-    float2 base = floor(pixel);
-    float2 f = pixel - base;
-    float2 f2 = f * f;
-    float2 f3 = f2 * f;
-    float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
-    float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
-    float2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
-    float2 w3 = f3 / 6.0;
-    float2 left_weight = w0 + w1;
-    float2 right_weight = w2 + w3;
-    float2 left_uv = (base - 0.5 + w1 / left_weight) / extent;
-    float2 right_uv = (base + 1.5 + w3 / right_weight) / extent;
+    float2 sample_pos = uv * extent;
+    float2 center = floor(sample_pos - 0.5) + 0.5;
+    float2 f = sample_pos - center;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 offset12 = w2 / max(w12, 1.0e-6);
+    float2 texel0 = (center - 1.0) / extent;
+    float2 texel3 = (center + 2.0) / extent;
+    float2 texel12 = (center + offset12) / extent;
 
-    float4 lower = lerp(
-        nonuniform(texture).SampleLevel(sampler, left_uv, 0.0),
-        nonuniform(texture).SampleLevel(sampler, float2(right_uv.x, left_uv.y), 0.0), right_weight.x);
-    float4 upper = lerp(
-        nonuniform(texture).SampleLevel(sampler, float2(left_uv.x, right_uv.y), 0.0),
-        nonuniform(texture).SampleLevel(sampler, right_uv, 0.0), right_weight.x);
-    float4 cubic = lerp(lower, upper, right_weight.y);
+    float4 result = 0.0;
+    result += nonuniform(texture).SampleLevel(sampler, float2(texel0.x, texel0.y), 0.0) * (w0.x * w0.y);
+    result += nonuniform(texture).SampleLevel(sampler, float2(texel12.x, texel0.y), 0.0) * (w12.x * w0.y);
+    result += nonuniform(texture).SampleLevel(sampler, float2(texel3.x, texel0.y), 0.0) * (w3.x * w0.y);
+    result += nonuniform(texture).SampleLevel(sampler, float2(texel0.x, texel12.y), 0.0) * (w0.x * w12.y);
+    result += nonuniform(texture).SampleLevel(sampler, float2(texel12.x, texel12.y), 0.0) * (w12.x * w12.y);
+    result += nonuniform(texture).SampleLevel(sampler, float2(texel3.x, texel12.y), 0.0) * (w3.x * w12.y);
+    result += nonuniform(texture).SampleLevel(sampler, float2(texel0.x, texel3.y), 0.0) * (w0.x * w3.y);
+    result += nonuniform(texture).SampleLevel(sampler, float2(texel12.x, texel3.y), 0.0) * (w12.x * w3.y);
+    result += nonuniform(texture).SampleLevel(sampler, float2(texel3.x, texel3.y), 0.0) * (w3.x * w3.y);
+    result = float4(max(result.rgb, 0.0), saturate(result.a));
     if (footprint <= 0.75) {
-        return cubic;
+        return result;
     }
 
     // Fade back to the existing gradient/mip filter as the texture approaches
     // minification, avoiding a sudden reconstruction change at one texel/pixel.
     float4 filtered = nonuniform(texture).SampleGrad(sampler, uv, dx, dy);
-    return lerp(cubic, filtered, smoothstep(0.75, 1.0, footprint));
+    return lerp(result, filtered, smoothstep(0.75, 1.0, footprint));
 }
 
 // ------------------------------------------------------------------
