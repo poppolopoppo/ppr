@@ -130,8 +130,10 @@ float2 textureUvGradient(float2 world_gradient, float period) {
 }
 
 // Base is linear texture RGB times linear tint, saturated to [0,1].
-// Occlusion is local to diffuse irradiance. The BRDF pair, reflection and
-// specular weight still use the original normal and same roughness.
+// Occlusion attenuates the whole indirect response: diffuse irradiance and
+// probe specular radiance alike. The BRDF pair, reflection, specular weight and
+// the emission terms are unaffected, and the BRDF still uses the original
+// normal and same roughness.
 float3 visibleMaterialResponseWithDiffuse(
     float3 base_color, float metallic, float roughness, float eta,
     float3 normal, float3 view, CH coefficients, float2 environment,
@@ -157,9 +159,10 @@ float3 visibleMaterialResponseWithDiffuse(
     float3 diffuse_weight =
         (1.0 - fresnel) * (1.0 - m) * reflectance / kMaterialPi * diffuse_budget;
 
-    return (occlusion * diffuse_weight) * irradiance +
-           specular_weight * specularRadiance(coefficients, reflection, r) +
-           authored_emission + thermal_emission;
+    float3 indirect = diffuse_weight * irradiance +
+                      specular_weight * specularRadiance(coefficients, reflection, r);
+
+    return occlusion * indirect + authored_emission + thermal_emission;
 }
 
 // Non-terrain uses the existing diffuse filter without surface occlusion.

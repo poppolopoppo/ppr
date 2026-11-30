@@ -2403,7 +2403,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             cases.size(), maximum_error, float(actual[4u].x), float(actual[4u].y));
     };
 
-    PPR_UNIT_TEST (terrain_ao_modulates_only_diffuse) {
+    PPR_UNIT_TEST (terrain_ao_modulates_the_whole_indirect_response) {
         Fixture fixture{};
         fixture.initialize();
         PPR_DEFER {
@@ -2419,22 +2419,28 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const auto actual = runProbe(fixture, "probeTerrainPbr", cases);
         for (u32 channel = 0u; channel < 3u; ++channel) {
-            const float non_diffuse = cases[0u].m_authored[channel] + cases[0u].m_thermal[channel] + 0.125f;
-            // The AO term multiplies diffuse irradiance only: at zero AO the
-            // response is the non-diffuse part, and each step of the AO term adds
-            // the same diffuse increment. The absolute scale carries the energy
-            // budget, so the identity is the increment, not its value.
-            PPR_TEST_ASSERT(std::abs(actual[0u][channel] - non_diffuse) < 0.001f);
+            const float emission = cases[0u].m_authored[channel] + cases[0u].m_thermal[channel];
+            // AO attenuates diffuse irradiance and probe specular together, so
+            // zero AO leaves only the emission terms and each AO step adds the
+            // same half of the complete indirect response.
+            PPR_TEST_ASSERT(std::abs(actual[0u][channel] - emission) < 0.001f);
+
             const float step = actual[1u][channel] - actual[0u][channel];
             PPR_TEST_ASSERT(step > 0.0f);
             PPR_TEST_ASSERT(std::abs((actual[2u][channel] - actual[1u][channel]) - step) < 0.001f);
 
-            PPR_TEST_ASSERT(actual[3u][channel] == actual[4u][channel] and actual[4u][channel] == actual[5u][channel]);
+            // A metal has no diffuse lobe; its probe specular must still follow AO.
+            PPR_TEST_ASSERT(std::abs(actual[3u][channel] - emission) < 0.001f);
+
+            const float metal_step = actual[4u][channel] - actual[3u][channel];
+            PPR_TEST_ASSERT(metal_step > 0.0f);
+            PPR_TEST_ASSERT(std::abs((actual[5u][channel] - actual[4u][channel]) - metal_step) < 0.001f);
         }
 
         std::println(
-            std::cerr, "TERRAIN_AO red at 0/0.5/1={:.6f}/{:.6f}/{:.6f}; metallic red constant {:.6f}",
-            float(actual[0u].x), float(actual[1u].x), float(actual[2u].x), float(actual[3u].x));
+            std::cerr, "TERRAIN_AO red at 0/0.5/1={:.6f}/{:.6f}/{:.6f}; metal red at 0/0.5/1={:.6f}/{:.6f}/{:.6f}",
+            float(actual[0u].x), float(actual[1u].x), float(actual[2u].x), float(actual[3u].x), float(actual[4u].x),
+            float(actual[5u].x));
     };
 
     // ------------------------------------------------------------------
@@ -13301,7 +13307,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::terrain_texture_footprint_selects_one_finer_mip_in_a_fragment_draw,
                 detail::WorldLightingMaterial::terrain_relief_does_not_move_the_ao_or_roughness_sample,
                 detail::WorldLightingMaterial::terrain_relief_uses_fixed_ortho_tilt_and_bounded_perspective,
-                detail::WorldLightingMaterial::terrain_ao_modulates_only_diffuse,
+                detail::WorldLightingMaterial::terrain_ao_modulates_the_whole_indirect_response,
                 detail::WorldLightingMaterial::terrain_anisotropy_preserves_dc_bounds_and_specular_bits,
                 detail::WorldLightingMaterial::background_layers_receive_light_at_bounded_offsets,
                 detail::WorldLightingMaterial::opaque_thermal_glow_and_receive_only_thermal_exclusion,

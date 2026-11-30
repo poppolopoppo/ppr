@@ -192,9 +192,12 @@ void probeTerrainAnisotropy(uint3 thread : SV_DispatchThreadID) {
     float2 lut = brdfLutPair(g_probe_brdf, g_probe_brdf_sampler, n_dot_v, parameters.y);
     float3 reflection = reflect(-view, normal);
     float3 spec = specularRadiance(coefficients, reflection, parameters.y);
+    // Occlusion now attenuates specular as well, so isolate the specular term by
+    // zeroing irradiance instead of the occlusion. This keeps the frozen
+    // specular filter comparison on the executing backend.
     float3 weighted = visibleMaterialResponseWithDiffuse(
         base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, lut,
-        float3(0.0), float3(0.0), irradiance, 0.0);
+        float3(0.0), float3(0.0), float3(0.0), 1.0);
 
     float previous_no_v = max(dot(normal, view), 1.0e-5);
     float2 previous_lut = g_probe_brdf.SampleLevel(
