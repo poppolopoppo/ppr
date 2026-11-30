@@ -58,7 +58,8 @@ jobs:
             libvulkan1 mesa-vulkan-drivers
 
       - name: Setup CMake 4.3 and Ninja
-        uses: lukka/get-cmake@v4
+        # Upstream publishes full v4.x.y tags only; a floating @v4 ref does not resolve.
+        uses: lukka/get-cmake@v4.5.1
         with:
           cmakeVersion: 4.3.0
           ninjaVersion: latest
