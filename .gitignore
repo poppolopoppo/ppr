@@ -659,3 +659,6 @@ imgui.ini
 !.opencode/skills/build-introspection/
 !.opencode/skills/build-introspection/SKILL.md
 !.opencode/skills/build-introspection/Inspect-BuildFileApi.ps1
+
+# Texture Forge model checkpoints downloaded on demand (multi-GB, host-local).
+tools/.models/
