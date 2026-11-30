@@ -84,6 +84,9 @@ For an offline diffusion preview, record a fresh run with `--save-raw <dir>`,
 then use `generate --mode cached --cache-dir <dir>/preview` with the same seed
 and recipe. Cached runs verify the recorded sampler inputs and can run without
 the GPU stack. The preview record retains the checkpoint and producer environment.
+The recipe includes the pack manifest and its registered material and texture
+descriptors, so a retint changes the recipe identity even at the same seed.
+Full and targeted runs against the same pack use the same recipe identity.
 
 For material review, `forge compare --play-scale --asset <material> --out <dir>`
 shows the cooked DDS at 18 and 37 pixels per period. Repeat `--asset` to place

@@ -68,10 +68,13 @@ def publication(root: Path, changes: Mapping[str, bytes | None]) -> Publication:
             files[relative] = content
         return files[relative]
 
-    def read_toml(path: Path) -> dict:
-        return tomllib.loads(read(path.relative_to(root).as_posix()).decode("utf-8"))
+    def read_path(path: Path) -> bytes:
+        return read(path.relative_to(root).as_posix())
 
-    catalogue = Catalogue.read(root, read_toml)
+    def read_toml(path: Path) -> dict:
+        return tomllib.loads(read_path(path).decode("utf-8"))
+
+    catalogue = Catalogue.read(root, read_path)
     _bindings(catalogue, ())
     manifest_path = root / "pack.toml"
     manifest = read_toml(manifest_path)

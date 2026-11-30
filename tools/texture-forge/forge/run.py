@@ -166,7 +166,7 @@ def generate_run(
     calibration_path = structure / "calibration.toml"
     calibration = _read_toml(calibration_path) if calibration_path.is_file() else {}
     profile = profile_of(model_profile)
-    recipe = recipe_hash(paths)
+    recipe = recipe_hash(paths, catalogue)
     sampler = reference = model = None
     model_revision = profile.record() | {"weights_sha256": None, "components": {}}
     if mode is GenerationMode.diffusion:
@@ -264,7 +264,7 @@ def generate_run(
             "schema_version": 1, "pack_id": catalogue.pack_id, "seed": seed, **provenance,
             "materials": chosen, "samples": sampler.calls if sampler else [],
             "recipes": {stem: {"owner": owners[stem].ident,
-                               "descriptor_sha256": hashlib.sha256(owners[stem].path.read_bytes()).hexdigest()}
+                               "descriptor_sha256": catalogue.descriptor_hashes[owners[stem].path]}
                         for stem in groups},
             "files": {path.relative_to(generated).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                       for path in sorted(generated.rglob("*.png"))},

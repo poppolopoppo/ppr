@@ -14,6 +14,7 @@ import numpy as np
 import PIL
 
 from .modes import CacheColdError
+from ..catalogue import Catalogue
 from ..paths import ForgePaths
 
 
@@ -32,7 +33,7 @@ def _write(path: Path, content: bytes) -> None:
         fresh.replace(path)
 
 
-def recipe_hash(paths: ForgePaths) -> str:
+def recipe_hash(paths: ForgePaths, catalogue: Catalogue) -> str:
     package = Path(__file__).resolve().parents[2]
     inputs = {}
     for directory in ("forge", "pprlib"):
@@ -40,6 +41,9 @@ def recipe_hash(paths: ForgePaths) -> str:
                        for p in (package / directory).rglob("*.py")})
     inputs.update({f"authoring/{p.relative_to(paths.authoring_root).as_posix()}": _sha(p.read_bytes())
                    for p in paths.authoring_root.rglob("*") if p.is_file()})
+    # Use the descriptor bytes the catalogue parsed, independent of selection.
+    inputs.update({f"pack/{path.relative_to(paths.pack_root).as_posix()}": digest
+                   for path, digest in catalogue.descriptor_hashes.items()})
     for relative in ("scripts/Generate-WorldgenAssets.py", "tools/texture-forge/reference_spec.json"):
         source = paths.repo_root / relative
         if source.is_file():

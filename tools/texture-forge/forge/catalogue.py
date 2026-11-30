@@ -1,5 +1,6 @@
 """Read the material and texture registrations of a single worldgen pack."""
 
+import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from io import BytesIO
@@ -75,15 +76,23 @@ class Catalogue:
     pack_id: str
     materials: Mapping[str, Material]
     textures: Mapping[str, TextureBinding]
+    descriptor_hashes: Mapping[Path, str]
 
     @classmethod
     def load(cls, paths: ForgePaths) -> "Catalogue":
         root = paths.pack_root.resolve()
         require_no_pending(root)
-        return cls.read(root, _read_toml)
+        return cls.read(root, Path.read_bytes)
 
     @classmethod
-    def read(cls, root: Path, read_toml: Callable[[Path], dict]) -> "Catalogue":
+    def read(cls, root: Path, read_bytes: Callable[[Path], bytes]) -> "Catalogue":
+        descriptor_hashes = {}
+
+        def read_toml(path: Path) -> dict:
+            content = read_bytes(path)
+            descriptor_hashes[path] = hashlib.sha256(content).hexdigest()
+            return tomllib.loads(content.decode("utf-8"))
+
         manifest_path = _pack_path(root, "pack.toml", str(root))
         manifest = read_toml(manifest_path)
 
@@ -101,7 +110,7 @@ class Catalogue:
             else:
                 textures[key] = _texture_binding(root, key, path, descriptor)
 
-        return cls(manifest["pack_id"], materials, textures)
+        return cls(manifest["pack_id"], materials, textures, descriptor_hashes)
 
     def material(self, ident: str) -> Material:
         return self.materials[ident]

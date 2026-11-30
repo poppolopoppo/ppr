@@ -143,6 +143,26 @@ def test_glass_alias_uses_the_same_recipe_as_full_catalogue(fixture_pack):
     assert len(actual) == 6 and actual == expected
 
 
+def test_generation_identity_binds_the_authored_material_descriptor(fixture_pack):
+    def generate(directory, *selection):
+        output = fixture_pack.parent / directory
+        assert main([*_generate_args(fixture_pack), "--output-dir", str(output), *selection]) == 0
+        return json.loads((output / "generation.json").read_bytes())
+
+    full = generate("full")
+    targeted = generate("targeted", "--material", "dark_rock")
+    assert full["recipe_sha256"] == targeted["recipe_sha256"]
+    assert full["files"]["textures/stone.png"] == targeted["files"]["textures/stone.png"]
+
+    descriptor = fixture_pack / "materials/dark_rock.toml"
+    descriptor.write_text(descriptor.read_text().replace("604E40FF", "53515CFF"))
+    retinted = generate("retinted", "--material", "dark_rock")
+
+    assert retinted["recipes"]["stone"] != targeted["recipes"]["stone"]
+    assert retinted["files"]["textures/stone.png"] != targeted["files"]["textures/stone.png"]
+    assert retinted["recipe_sha256"] != targeted["recipe_sha256"]
+
+
 def test_multiple_model_directories_are_rejected(fixture_pack, capsys):
     args = [*_generate_args(fixture_pack), "--model-dir", "one", "--model-dir", "two",
             "--output-dir", str(fixture_pack.parent / "generated")]

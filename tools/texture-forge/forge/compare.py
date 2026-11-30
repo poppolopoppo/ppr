@@ -174,7 +174,7 @@ def run_compare(paths: ForgePaths, catalogue: Catalogue, *, assets: list[str], v
             model = load_model(model_dir=directory, profile=name)
             backends[name] = Sampler(model), model.record()
 
-    recipe = recipe_hash(paths)
+    recipe = recipe_hash(paths, catalogue)
     execution = environment(gpu=bool(backends))
     variant_records = {}
 
@@ -243,7 +243,7 @@ def run_compare(paths: ForgePaths, catalogue: Catalogue, *, assets: list[str], v
         "schema_version": 1, "mode": mode.value, "seed": seed, "recipe_sha256": recipe,
         "environment": execution, "variants": variant_records,
         "recipes": {asset: {"owner": owners[stems[asset]].ident,
-                            "descriptor_sha256": hashlib.sha256(owners[stems[asset]].path.read_bytes()).hexdigest()}
+                            "descriptor_sha256": catalogue.descriptor_hashes[owners[stems[asset]].path]}
                     for asset, kind, _ in resolved if kind == "material"},
         "files": {path.relative_to(out).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                   for path in sorted(out.rglob("*.png"))},
