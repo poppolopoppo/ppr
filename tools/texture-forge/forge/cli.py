@@ -3,9 +3,13 @@
 import argparse
 import hashlib
 import json
+import os
+import shutil
 import sys
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from .catalogue import Catalogue
 from .cook.arh import build
@@ -17,6 +21,181 @@ from .publish.recover import resume, rollback
 from .publish.stage import commit, stage
 from .qa import gates, qualification, report
 from .run import _scratch_destination, generate_run
+
+# Pinned SDXL-Turbo snapshot; the four fp16 components are verified by load_model.
+MODEL_REPO = "stabilityai/sdxl-turbo"
+MODEL_REVISION = "71153311d3dbb46851df1931d3ca6e939de83304"
+LOCAL_MODEL_DIR = Path("tools/.models/sdxl-turbo")
+SHARED_MODEL_DIR = Path("/home/bek/Projects/textures/.models/sdxl-turbo")
+MODEL_PATTERNS = ("*.json", "**/*.json", "**/*.fp16.safetensors",
+                  "tokenizer/*", "tokenizer_2/*", "scheduler/*")
+ENCODER = "texture_forge_encode"
+MEASURER = "texture_forge_mips_tests"
+BUILD_HINT = ("cmake --preset clang-dev -B out/build/texture-forge -DPPR_BUILD_TEXTURE_FORGE_ENCODER=ON\n"
+              "  cmake --build out/build/texture-forge --target {target}")
+BOOTSTRAP_HINT = ("python3 -m venv tools/texture-forge/.venv\n"
+                  "  tools/texture-forge/.venv/bin/python -m pip install -e 'tools/texture-forge[dev,diffusion]'")
+
+
+def _absolute(repo_root: Path, path) -> Path:
+    return (repo_root / Path(path)).resolve()
+
+
+def _newest_binary(repo_root: Path, name: str) -> Path | None:
+    """Highest-mtime match among out/build/*/tools/texture-forge/encode/<name>."""
+    matches = [path for path in (repo_root / "out/build").glob(f"*/tools/texture-forge/encode/{name}")
+               if path.is_file()]
+    return max(matches, key=lambda path: path.stat().st_mtime) if matches else None
+
+
+def _resolve_tool(repo_root: Path, explicit, variable: str, name: str) -> Path:
+    if explicit is not None:
+        found = _absolute(repo_root, explicit)
+    elif os.environ.get(variable):
+        found = Path(os.environ[variable])
+    else:
+        found = _newest_binary(repo_root, name)
+    if found is not None and not found.is_file() and shutil.which(str(found)):
+        found = Path(shutil.which(str(found)))
+    if found is None or not found.is_file():
+        where = f" at {found}" if found is not None else ""
+        raise RuntimeError(f"{name} not found{where}; build it:\n  " + BUILD_HINT.format(target=name))
+    return found.resolve()
+
+
+def _resolve_pack_root(repo_root: Path, explicit) -> Path:
+    return _absolute(repo_root, explicit) if explicit is not None else repo_root / "assets/worldgen/default"
+
+
+def _resolve_model_dir(repo_root: Path, explicit) -> Path:
+    if explicit is not None:
+        return _absolute(repo_root, explicit)
+    if os.environ.get("PPR_SDXL_TURBO"):
+        return Path(os.environ["PPR_SDXL_TURBO"]).resolve()
+    local = repo_root / LOCAL_MODEL_DIR
+    if (local / "model_index.json").is_file():
+        return local
+    if (SHARED_MODEL_DIR / "model_index.json").is_file():
+        return SHARED_MODEL_DIR
+    return local
+
+
+def _torch_available() -> bool:
+    try:
+        import torch  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _ensure_torch(argv: list[str]) -> None:
+    """Re-exec under PPR_FORGE_PYTHON when torch is missing, else fail with the bootstrap."""
+    if _torch_available():
+        return
+    candidate = os.environ.get("PPR_FORGE_PYTHON")
+    if candidate and Path(candidate).resolve() != Path(sys.executable).resolve():
+        os.execv(candidate, [candidate, "-m", "forge.cli", *argv])
+    raise RuntimeError(
+        f"torch is not importable in {sys.executable}; set PPR_FORGE_PYTHON to an interpreter with torch, "
+        "or bootstrap one:\n  " + BOOTSTRAP_HINT)
+
+
+def _download_model(model_dir: Path) -> dict:
+    """Fetch the pinned snapshot and verify its fp16 components."""
+    try:
+        import huggingface_hub
+    except ImportError as error:
+        raise RuntimeError("--download needs huggingface_hub; install the diffusion extras:\n  "
+                           + BOOTSTRAP_HINT) from error
+    model_dir.mkdir(parents=True, exist_ok=True)
+    huggingface_hub.snapshot_download(
+        repo_id=MODEL_REPO, revision=MODEL_REVISION, local_dir=str(model_dir),
+        allow_patterns=list(MODEL_PATTERNS))
+    from .diffusion.models import _WEIGHT_HASHES, load_model
+    try:
+        context = load_model(model_dir=model_dir)
+    except (OSError, ValueError) as error:
+        raise RuntimeError(
+            f"{model_dir}: the downloaded snapshot does not reproduce the pinned weights ({error}); "
+            "remove the directory and retry --download") from error
+    return {"repo": MODEL_REPO, "revision": MODEL_REVISION,
+            "weights": dict(_WEIGHT_HASHES), "weights_sha256": context.weights_sha256}
+
+
+def _packed_stems(catalogue: Catalogue, materials: list[str]) -> list[str] | None:
+    """Colour stems for the requested materials that have a registered surface."""
+    if not materials:
+        return None
+    surfaces = {key.removeprefix("arh_") for key, binding in catalogue.textures.items()
+                if key.startswith("arh_") and binding.role == "surface"}
+    stems = catalogue.colour_stems()
+    return [stem for stem in dict.fromkeys(stems[ident] for ident in materials) if stem in surfaces]
+
+
+def _timed(name: str, function):
+    started = time.perf_counter()
+    try:
+        result = function()
+    except (OSError, ValueError, KeyError, RuntimeError, ImportError) as error:
+        raise RuntimeError(f"{name}: {error}") from error
+    print(f"{name:9s} {time.perf_counter() - started:7.1f} s")
+    return result
+
+
+def _all(args: argparse.Namespace, argv: list[str]) -> int:
+    """Run generate -> pack -> cook -> validate with discovered tools and paths."""
+    repo_root = resolve(repo_root=args.repo_root).repo_root
+    pack_root = _resolve_pack_root(repo_root, args.pack_root)
+    out = _absolute(repo_root, args.out)
+    generated, packed, cooked = out / "generated", out / "packed", out / "cooked"
+    mode = GenerationMode(args.mode)
+
+    model_source = None
+    if mode is GenerationMode.diffusion or args.download:
+        if mode is GenerationMode.diffusion:
+            _ensure_torch(argv)
+        model_dir = _resolve_model_dir(repo_root, args.model_dir)
+        if not (model_dir / "model_index.json").is_file():
+            if not args.download:
+                raise RuntimeError(
+                    f"no SDXL-Turbo checkpoint at {model_dir}; pass --model-dir, set PPR_SDXL_TURBO, "
+                    "or run with --download to fetch the pinned snapshot")
+            model_source = _download_model(model_dir)
+    else:
+        model_dir = repo_root / LOCAL_MODEL_DIR
+
+    encoder = _resolve_tool(repo_root, args.encoder, "TEXTURE_FORGE_ENCODER", ENCODER)
+    measure = _resolve_tool(repo_root, args.measure, "TEXTURE_FORGE_MEASURE", MEASURER)
+    cache = _absolute(repo_root, args.cache_dir) if args.cache_dir is not None else None
+
+    paths = resolve(repo_root=repo_root, pack_root=pack_root, output_root=generated)
+    catalogue = Catalogue.load(paths)
+
+    _timed("generate", lambda: generate_run(
+        paths, catalogue, requested=args.material, mode=mode, seed=args.seed, model_dir=model_dir,
+        cache_root=cache if cache is not None else repo_root / "tools/texture-forge/output/cache",
+        background_feather=args.background_feather, model_source=model_source))
+    _timed("pack", lambda: _pack(SimpleNamespace(
+        repo_root=repo_root, pack_root=pack_root, authoring_root=None,
+        generated_dir=generated, output_dir=packed,
+        stem=_packed_stems(catalogue, args.material), mask_stem=[])))
+    _timed("cook", lambda: _cook(SimpleNamespace(
+        repo_root=repo_root, pack_root=pack_root, authoring_root=None,
+        generated_dir=generated, packed_dir=packed, output_dir=cooked,
+        encoder=encoder, cache_dir=cache, material=args.material)))
+    result = _timed("validate", lambda: _validation(SimpleNamespace(
+        repo_root=repo_root, pack_root=pack_root, generated_dir=generated, packed_dir=packed,
+        cooked_dir=cooked, material=args.material, measure=measure, published=False, qualification=False)))
+
+    inventory = result["inventory"]
+    for kind, message in sorted(result.get("errors", {}).items()):
+        print(f"ERROR {kind}: {message}", file=sys.stderr)
+    print(f"inventory {inventory['measured']}/{inventory['expected']} measured, "
+          f"{len(result['assets'])} assets, {len(result['violations'])} violations")
+    for gate in result["violations"]:
+        print(f"FAIL {gate}", file=sys.stderr)
+    print(f"forge all: {'PASS' if not result['violations'] else 'FAIL'}")
+    return int(bool(result["violations"]))
 
 
 def _pack(args: argparse.Namespace) -> None:
@@ -76,7 +255,9 @@ def _cook(args: argparse.Namespace) -> None:
         raise ValueError("--cache-dir must be separate from the input, output, and runtime asset directories")
 
     executable = (root / args.encoder).resolve() if args.encoder is not None else None
-    cook(generated, packed, output, Catalogue.load(paths), executable=executable, cache_dir=cache)
+    catalogue = Catalogue.load(paths)
+    selected = report._bindings(catalogue, tuple(args.material))[0] if args.material else None
+    cook(generated, packed, output, catalogue, executable=executable, cache_dir=cache, keys=selected)
 
 
 def _publish(args: argparse.Namespace) -> None:
@@ -113,7 +294,7 @@ def _publish(args: argparse.Namespace) -> None:
     commit(pack_root, stage(pack_root, changes))
 
 
-def _validate(args: argparse.Namespace) -> int:
+def _validation(args: argparse.Namespace) -> dict:
     base = resolve(repo_root=args.repo_root, pack_root=args.pack_root)
     root = base.repo_root
     generated = (root / args.generated_dir).resolve()
@@ -128,6 +309,11 @@ def _validate(args: argparse.Namespace) -> int:
     result["violations"] = gates.check(result, thresholds=gates.THRESHOLDS)
     if args.qualification:
         result["qualification_violations"] = qualification.check_qualification(result)
+    return result
+
+
+def _validate(args: argparse.Namespace) -> int:
+    result = _validation(args)
     print(json.dumps(result, indent=2))
     for gate in result["violations"]:
         print(f"FAIL {gate}", file=sys.stderr)
@@ -170,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
     cook_command.add_argument("--output-dir", type=Path, help="defaults to cooked/ next to the generated directory")
     cook_command.add_argument("--encoder", type=Path, help="path to the texture_forge_encode executable")
     cook_command.add_argument("--cache-dir", type=Path, help="opt in to reusing verified DDS files in a separate cache")
+    cook_command.add_argument("--material", action="append", default=[], help="cook only this material's textures")
     publish = verbs.add_parser("publish", help="install a prepared set of pack changes")
     publish.add_argument("--repo-root", type=Path)
     publish.add_argument("--pack-root", type=Path, required=True)
@@ -191,13 +378,32 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--measure", type=Path, help="path to texture_forge_mips_tests")
     validate.add_argument("--published", action="store_true", help="measure installed DDS against the cook receipt")
     validate.add_argument("--qualification", action="store_true", help="report trial limits without changing exit status")
+    all_command = verbs.add_parser("all", help="generate, pack, cook and validate one scratch run")
+    all_command.add_argument("--repo-root", type=Path, help="checkout root; discovered by default")
+    all_command.add_argument("--out", type=Path, required=True,
+                             help="run root; writes generated/, packed/ and cooked/ below it")
+    all_command.add_argument("--material", action="append", default=[])
+    all_command.add_argument("--seed", type=int, default=11)
+    all_command.add_argument("--mode", choices=[mode.value for mode in GenerationMode], default="diffusion")
+    all_command.add_argument("--download", action="store_true",
+                             help="fetch the pinned SDXL-Turbo snapshot when the model directory is empty")
+    all_command.add_argument("--encoder", type=Path)
+    all_command.add_argument("--measure", type=Path)
+    all_command.add_argument("--model-dir", type=Path)
+    all_command.add_argument("--pack-root", type=Path)
+    all_command.add_argument("--cache-dir", type=Path)
+    all_command.add_argument("--background-feather", action="store_true",
+                             help="pilot control: restore the 24 px background edge feather")
 
+    arguments = list(sys.argv[1:] if argv is None else argv)
     try:
-        args = parser.parse_args(argv)
+        args = parser.parse_args(arguments)
     except SystemExit as status:
         return status.code
 
     try:
+        if args.verb == "all":
+            return _all(args, arguments)
         if args.verb == "pack":
             _pack(args)
             return 0

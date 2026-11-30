@@ -5,13 +5,26 @@ cooks role-specific DDS mip chains, and measures the results against the
 uncompressed inputs. Generation, packing, cooking, and QA use scratch runs.
 Publication installs a prepared set of pack-relative changes.
 
-**Current checkout:** All six commands are implemented. The shipped
-`assets/worldgen/default` pack still uses the pre-cutover descriptors. Use an
-explicit final-schema scratch pack for Forge work until the data cutover lands.
+All seven commands are implemented; the shipped `assets/worldgen/default` pack
+uses the final-schema descriptors, so it is the default `forge all` pack root.
+
+## Quick start
+
+From the PPR checkout root on Linux:
+
+```sh
+tools/texture-forge/.venv/bin/python -m pip install -e 'tools/texture-forge[dev,diffusion]'
+tools/texture-forge/.venv/bin/forge all --out tools/texture-forge/output/run-r1
+```
+
+`forge all` runs `generate` -> `pack` -> `cook` -> `validate` into
+`<out>/generated`, `<out>/packed` and `<out>/cooked`, discovers the encoder,
+measurer and model, and exits with the validation gate. Add `--material` (repeatable)
+for one material, or `--download` to fetch the pinned SDXL-Turbo snapshot.
 
 ## Install
 
-From the PPR checkout root on Linux:
+Create the venv once (the quick start assumes it exists):
 
 ```sh
 python3 -m venv tools/texture-forge/.venv
@@ -25,15 +38,17 @@ Use the repository's [build prerequisites](../../AGENTS.md#agent-host-and-platfo
 On Windows, use the `msvc-dev` preset from the configured developer shell and
 the venv's `Scripts\python.exe` and `Scripts\forge.exe`.
 
-For `--mode diffusion`, also install `tools/texture-forge[diffusion]` in the
-venv and supply the pinned local SDXL-Turbo checkpoint with `--model-dir`.
-`--mode procedural` needs neither model weights nor a GPU. See
-[binary discovery](docs/OPERATIONS.md#native-tools) for `cook` and `validate`.
+For `--mode diffusion`, install `tools/texture-forge[diffusion]` as above and
+supply the pinned local SDXL-Turbo checkpoint with `--model-dir`, `PPR_SDXL_TURBO`
+or a shared `tools/.models/sdxl-turbo`; `forge all --download` fetches the pinned
+snapshot instead. `--mode procedural` needs neither model weights nor a GPU. See
+[operations](docs/OPERATIONS.md) for discovery and the native tools.
 
 ## Commands
 
 | Verb | Purpose |
 | --- | --- |
+| `forge all` | Run generate, pack, cook and validate for one scratch run. |
 | `forge generate` | Emit PNG inputs, hashes and generation provenance. |
 | `forge pack` | Assemble the terrain surface inputs into ARH PNGs. |
 | `forge cook` | Encode the complete registered inventory into DDS and write `cook.json`. |

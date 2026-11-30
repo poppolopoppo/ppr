@@ -140,6 +140,7 @@ def _scratch_destination(paths: ForgePaths) -> None:
 def generate_run(
     paths: ForgePaths, catalogue: Catalogue, *, requested: list[str], mode: GenerationMode,
     seed: int, model_dir: Path, cache_root: Path, background_feather: bool = False,
+    model_source: dict | None = None,
 ) -> None:
     _scratch_destination(paths)
     groups = _groups(catalogue, requested)
@@ -151,6 +152,8 @@ def generate_run(
         model = load_model(model_dir=model_dir)
         sampler = _RecordingSampler(Sampler(model))
         model_revision = {"name": model.key, "weights_sha256": model.weights_sha256}
+        if model_source is not None:
+            model_revision = {**model_revision, "source": dict(model_source)}
         reference = load_spec(str(paths.repo_root / "tools/texture-forge/reference_spec.json"))
 
     output = paths.output_root

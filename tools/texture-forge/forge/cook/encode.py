@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Iterable
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -150,6 +151,7 @@ class _CookCache:
 def cook(
     generated: Path, packed: Path, output: Path, catalogue: Catalogue, *,
     executable: Path | None = None, cache_dir: Path | None = None,
+    keys: Iterable[str] | None = None,
 ) -> None:
     binary = _find_encoder(executable)
     version = _run([binary, "--version"]).decode("utf-8").strip()
@@ -161,7 +163,11 @@ def cook(
     record = read_record(generated, catalogue.pack_id)
     if hashlib.sha256(generation_path.read_bytes()).hexdigest() != generation_hash:
         raise EncodeError(f"{generation_path}: generation record changed while opening the run")
-    bindings = sorted(catalogue.textures.values(), key=lambda binding: binding.key)
+    selected = None if keys is None else set(keys)
+    bindings = [binding for binding in sorted(catalogue.textures.values(), key=lambda binding: binding.key)
+                if selected is None or binding.key in selected]
+    if not bindings:
+        raise EncodeError("cook: no registered textures selected")
     packing = _packing_record(packed, catalogue.pack_id, generation_hash) if any(
         binding.role == "surface" for binding in bindings
     ) else None
