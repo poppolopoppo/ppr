@@ -2738,7 +2738,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // applying it to alpha fails these values. The only opaque layer here is
         // order 0, so every lit value also carries the farthest layer's aerial
         // perspective gain from grid_background.slang.
-        constexpr float kBackgroundBaseGain = 0.55f;
+        constexpr float kBackgroundBaseGain = 0.30f;
         const auto lit = capture(snapshot, uniformCH(float3{0.5f, 0.25f, 0.125f}));
         // This fixture never runs the categorical draw, so the fallback buffer
         // can only have come from the background preparation path.

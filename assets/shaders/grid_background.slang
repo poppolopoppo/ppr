@@ -30,7 +30,7 @@ struct BackgroundLayer {
 // light before the near silhouettes, lowering the background wash before bloom
 // and tone mapping without changing each layer's own contrast. Tune the single
 // floor here; the nearest layer always keeps its authored brightness.
-static const float kBackgroundFogFloor = 0.55;
+static const float kBackgroundFogFloor = 0.30;
 
 float backgroundFogGain(uint order) {
     return lerp(1.0, kBackgroundFogFloor, float(3u - min(order, 3u)) / 3.0);
