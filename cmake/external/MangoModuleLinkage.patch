@@ -1,0 +1,857 @@
+diff --git a/include/mango/core/bits.hpp b/include/mango/core/bits.hpp
+index 429256b3..b037b2cc 100644
+--- a/include/mango/core/bits.hpp
++++ b/include/mango/core/bits.hpp
+@@ -151,25 +151,25 @@ namespace mango
+ 
+ #if MANGO_CPP_VERSION >= 20
+ 
+-    static constexpr
++    constexpr
+     u32 u32_ror(u32 value, int count)
+     {
+         return std::rotr(value, count);
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_rol(u32 value, int count)
+     {
+         return std::rotl(value, count);
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_ror(u64 value, int count)
+     {
+         return std::rotr(value, count);
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_rol(u64 value, int count)
+     {
+         return std::rotl(value, count);
+@@ -177,28 +177,28 @@ namespace mango
+ 
+ #else
+ 
+-    static constexpr
++    constexpr
+     u32 u32_rol(u32 value, int count)
+     {
+         count &= 31;
+         return (value << count) | (value >> (32 - count));
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_ror(u32 value, int count)
+     {
+         count &= 31;
+         return (value >> count) | (value << (32 - count));
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_rol(u64 value, int count)
+     {
+         count &= 63;
+         return (value << count) | (value >> (64 - count));
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_ror(u64 value, int count)
+     {
+         count &= 63;
+@@ -211,31 +211,31 @@ namespace mango
+     // unsigned mask builders
+     // --------------------------------------------------------------
+ 
+-    static constexpr
++    constexpr
+     u8 u8_mask(u8 c0, u8 c1, u8 c2, u8 c3) noexcept
+     {
+         return u8((c3 << 6) | (c2 << 4) | (c1 << 2) | c0);
+     }
+ 
+-    static constexpr
++    constexpr
+     u16 u16_mask(char c0, char c1) noexcept
+     {
+         return u16((c1 << 8) | c0);
+     }
+ 
+-    static constexpr
++    constexpr
+     u16 u16_mask_rev(char c0, char c1) noexcept
+     {
+         return u16((c0 << 8) | c1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_mask(char c0, char c1, char c2, char c3) noexcept
+     {
+         return u32((c3 << 24) | (c2 << 16) | (c1 << 8) | c0);
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_mask_rev(char c0, char c1, char c2, char c3) noexcept
+     {
+         return u32((c0 << 24) | (c1 << 16) | (c2 << 8) | c3);
+@@ -286,7 +286,7 @@ namespace mango
+         return u8(byteclamp(value));
+     }
+ 
+-    static constexpr
++    constexpr
+     int mul8bit(int a, int b)
+     {
+         // (a * b) / 255
+@@ -294,28 +294,28 @@ namespace mango
+         return (temp + (temp >> 8)) >> 8;
+     }
+ 
+-    static constexpr
++    constexpr
+     int div255(int value)
+     {
+         // value / 255
+         return (value + 128 + (value >> 8)) >> 8;
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 div_floor(u32 value, u32 multiple)
+     {
+         // plain division
+         return value / multiple;
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 div_ceil(u32 value, u32 multiple)
+     {
+         // round to next multiple
+         return (value + multiple - 1) / multiple;
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 round_ceil(u32 value, u32 multiple)
+     {
+         // round to next multiple
+@@ -323,7 +323,7 @@ namespace mango
+     }
+ 
+     template <typename T>
+-    static constexpr
++    constexpr
+     T modulo(T value, T range)
+     {
+         using S = std::make_signed_t<T>;
+@@ -342,7 +342,7 @@ namespace mango
+         NOTE: crackle() and pop() functions removed for copyright reasons.
+     */
+ 
+-    static constexpr
++    constexpr
+     u32 wang_hash(u32 seed)
+     {
+         // What's this weird-looking code?
+@@ -414,56 +414,56 @@ namespace mango
+     // scale / extend
+     // ----------------------------------------------------------------------------
+ 
+-    static constexpr
++    constexpr
+     u16 u16_scale(u16 value, int from, int to)
+     {
+         // scale value "from" bits "to" bits
+         return u16(value * ((1 << to) - 1) / ((1 << from) - 1));
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_scale(u32 value, int from, int to)
+     {
+         // scale value "from" bits "to" bits
+         return value * ((1u << to) - 1) / ((1u << from) - 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_scale(u64 value, int from, int to)
+     {
+         // scale value "from" bits "to" bits
+         return value * ((1ull << to) - 1) / ((1ull << from) - 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u8 u8_extend(u32 value, int from, int to)
+     {
+         // bit-pattern replicating scaling (can at most double the bits)
+         return u8((value << (to - from)) | (value >> (from * 2 - to)));
+     }
+ 
+-    static constexpr
++    constexpr
+     u16 u16_extend(u16 value, int from, int to)
+     {
+         // bit-pattern replicating scaling (can at most double the bits)
+         return u16((value << (to - from)) | (value >> (from * 2 - to)));
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_extend(u32 value, int from, int to)
+     {
+         // bit-pattern replicating scaling (can at most double the bits)
+         return (value << (to - from)) | (value >> (from * 2 - to));
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_extend(u64 value, int from, int to)
+     {
+         // bit-pattern replicating scaling (can at most double the bits)
+         return (value << (to - from)) | (value >> (from * 2 - to));
+     }
+ 
+-    static constexpr
++    constexpr
+     s16 s16_extend(s16 value, int bits)
+     {
+         // sign-extend to 16 bits
+@@ -471,7 +471,7 @@ namespace mango
+         return (value ^ mask) - mask;
+     }
+ 
+-    static constexpr
++    constexpr
+     s32 s32_extend(s32 value, int bits)
+     {
+         // sign-extend to 32 bits
+@@ -479,7 +479,7 @@ namespace mango
+         return s32((value ^ mask) - mask);
+     }
+ 
+-    static constexpr
++    constexpr
+     s64 s64_extend(s64 value, int bits)
+     {
+         // sign-extend to 64 bits
+@@ -504,7 +504,7 @@ namespace mango
+     // 16 bits
+     // ----------------------------------------------------------------------------
+ 
+-    static constexpr
++    constexpr
+     u16 u16_select(u16 mask, u16 a, u16 b)
+     {
+         // bitwise mask ? a : b
+@@ -527,7 +527,7 @@ namespace mango
+ 
+     // least significant zero
+ 
+-    static constexpr
++    constexpr
+     u32 u32_mask_inclusive_lsz(u32 value)
+     {
+         // value:  xxxxxxx01111
+@@ -537,7 +537,7 @@ namespace mango
+         return value ^ (value + 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_mask_exclusive_lsz(u32 value)
+     {
+         // value:  xxxxxxx01111
+@@ -547,7 +547,7 @@ namespace mango
+         return value & (~value - 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_extend_inclusive_lsz(u32 value)
+     {
+         // value:  xxxxxxx01111
+@@ -555,7 +555,7 @@ namespace mango
+         return ~value | (value + 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_extend_exclusive_lsz(u32 value)
+     {
+         // value:  xxxxxxx01111
+@@ -565,7 +565,7 @@ namespace mango
+ 
+     // least significant bit
+ 
+-    static constexpr
++    constexpr
+     u32 u32_mask_inclusive_lsb(u32 value)
+     {
+         // value:  xxxxxx100000
+@@ -575,7 +575,7 @@ namespace mango
+         return value ^ (value - 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_mask_exclusive_lsb(u32 value)
+     {
+         // value:  xxxxxx100000
+@@ -585,7 +585,7 @@ namespace mango
+         return ~value & (value - 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_extend_inclusive_lsb(u32 value)
+     {
+         // value:  xxxxxxxx100
+@@ -593,7 +593,7 @@ namespace mango
+         return value | (0 - value);
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_extend_exclusive_lsb(u32 value)
+     {
+         // value:  xxxxxxxx100
+@@ -926,7 +926,7 @@ namespace mango
+ 
+ #else
+ 
+-    static constexpr
++    constexpr
+     u32 u32_extract_bits(u32 value, u32 offset, u32 size)
+     {
+         return (value >> offset) & ((1 << size) - 1);
+@@ -934,7 +934,7 @@ namespace mango
+ 
+ #endif
+ 
+-    static constexpr
++    constexpr
+     u32 u32_parity(u32 value)
+     {
+         value ^= value >> 16;
+@@ -1036,14 +1036,14 @@ namespace mango
+ 
+ #endif
+ 
+-    static constexpr
++    constexpr
+     u32 u32_select(u32 mask, u32 a, u32 b)
+     {
+         // bitwise mask ? a : b
+         return (mask & (a ^ b)) ^ b;
+     }
+ 
+-    static constexpr
++    constexpr
+     bool u32_has_zero_byte(u32 value)
+     {
+         return ((value - 0x01010101) & ~value & 0x80808080) != 0;
+@@ -1068,7 +1068,7 @@ namespace mango
+         return mask + 1;
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 u32_clamp(u32 value, u32 low, u32 high)
+     {
+         return (value < low) ? low : (high < value) ? high : value;
+@@ -1088,27 +1088,27 @@ namespace mango
+ 
+     // least significant zero
+ 
+-    static constexpr
++    constexpr
+     u64 u64_mask_inclusive_lsz(u64 value)
+     {
+         // NOTE: 0xffffffffffffffff evaluates to 0xffffffffffffffff
+         return value ^ (value + 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_mask_exclusive_lsz(u64 value)
+     {
+         // NOTE: 0xffffffffffffffff evaluates to 0xffffffffffffffff
+         return value & (~value - 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_extend_inclusive_lsz(u64 value)
+     {
+         return ~value | (value + 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_extend_exclusive_lsz(u64 value)
+     {
+         return ~value ^ (value + 1);
+@@ -1116,27 +1116,27 @@ namespace mango
+ 
+     // least significant bit
+ 
+-    static constexpr
++    constexpr
+     u64 u64_mask_inclusive_lsb(u64 value)
+     {
+         // NOTE: 0 evaluates to 0xffffffffffffffff
+         return value ^ (value - 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_mask_exclusive_lsb(u64 value)
+     {
+         // NOTE: 0 evaluates to 0xffffffffffffffff
+         return ~value & (value - 1);
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_extend_inclusive_lsb(u64 value)
+     {
+         return value | (0 - value);
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_extend_exclusive_lsb(u64 value)
+     {
+         return value ^ (0 - value);
+@@ -1478,7 +1478,7 @@ namespace mango
+ 
+ #else
+ 
+-    static constexpr
++    constexpr
+     u64 u64_extract_bits(u64 value, int offset, int size)
+     {
+         return (value >> offset) & ((1ull << size) - 1);
+@@ -1486,7 +1486,7 @@ namespace mango
+ 
+ #endif
+ 
+-    static constexpr
++    constexpr
+     u64 u64_parity(u64 value)
+     {
+         value ^= value >> 32;
+@@ -1603,14 +1603,14 @@ namespace mango
+ 
+ #endif
+ 
+-    static constexpr
++    constexpr
+     u64 u64_select(u64 mask, u64 a, u64 b)
+     {
+         // bitwise mask ? a : b
+         return (mask & (a ^ b)) ^ b;
+     }
+ 
+-    static constexpr
++    constexpr
+     bool u64_has_zero_byte(u64 value)
+     {
+         return (~value & (value - 0x0101010101010101) & 0x8080808080808080) != 0;
+@@ -1635,7 +1635,7 @@ namespace mango
+         return mask + 1;
+     }
+ 
+-    static constexpr
++    constexpr
+     u64 u64_clamp(u64 value, u64 low, u64 high)
+     {
+         return (value < low) ? low : (high < value) ? high : value;
+diff --git a/include/mango/core/print.hpp b/include/mango/core/print.hpp
+index 0d4f81a0..d86d87e6 100644
+--- a/include/mango/core/print.hpp
++++ b/include/mango/core/print.hpp
+@@ -27,7 +27,7 @@ namespace mango
+     // print()
+     // ----------------------------------------------------------------------------------
+ 
+-    static inline
++    inline
+     void print(Print target, const std::string& text)
+     {
+         if (isEnable(target))
+@@ -36,7 +36,7 @@ namespace mango
+         }
+     }
+ 
+-    static inline
++    inline
+     void print(Print target, int indent, const std::string& text)
+     {
+         if (isEnable(target))
+@@ -46,7 +46,7 @@ namespace mango
+     }
+ 
+     template <typename... T>
+-    static inline
++    inline
+     void print(Print target, fmt::format_string<T...> fmt, T&&... args)
+     {
+         if (isEnable(target))
+@@ -56,7 +56,7 @@ namespace mango
+     }
+ 
+     template <typename... T>
+-    static inline
++    inline
+     void print(Print target, int indent, fmt::format_string<T...> fmt, T&&... args)
+     {
+         if (isEnable(target))
+@@ -65,27 +65,27 @@ namespace mango
+         }
+     }
+ 
+-    static inline
++    inline
+     void print(const std::string& text)
+     {
+         print(Print::Verbose, text);
+     }
+ 
+-    static inline
++    inline
+     void print(int indent, const std::string& text)
+     {
+         print(Print::Verbose, indent, text);
+     }
+ 
+     template <typename... T>
+-    static inline
++    inline
+     void print(fmt::format_string<T...> fmt, T&&... args)
+     {
+         print(Print::Verbose, fmt, std::forward<T>(args)...);
+     }
+ 
+     template <typename... T>
+-    static inline
++    inline
+     void print(int indent, fmt::format_string<T...> fmt, T&&... args)
+     {
+         print(Print::Verbose, indent, fmt, std::forward<T>(args)...);
+@@ -95,7 +95,7 @@ namespace mango
+     // printLine()
+     // ----------------------------------------------------------------------------------
+ 
+-    static inline
++    inline
+     void printLine(Print target, const std::string& text)
+     {
+         if (isEnable(target))
+@@ -104,7 +104,7 @@ namespace mango
+         }
+     }
+ 
+-    static inline
++    inline
+     void printLine(Print target, int indent, const std::string& text)
+     {
+         if (isEnable(target))
+@@ -114,7 +114,7 @@ namespace mango
+     }
+ 
+     template <typename... T>
+-    static inline
++    inline
+     void printLine(Print target, fmt::format_string<T...> fmt, T&&... args)
+     {
+         if (isEnable(target))
+@@ -124,7 +124,7 @@ namespace mango
+     }
+ 
+     template <typename... T>
+-    static inline
++    inline
+     void printLine(Print target, int indent, fmt::format_string<T...> fmt, T&&... args)
+     {
+         if (isEnable(target))
+@@ -133,27 +133,27 @@ namespace mango
+         }
+     }
+ 
+-    static inline
++    inline
+     void printLine(const std::string& text)
+     {
+         printLine(Print::Verbose, text);
+     }
+ 
+-    static inline
++    inline
+     void printLine(int indent, const std::string& text)
+     {
+         printLine(Print::Verbose, indent, text);
+     }
+ 
+     template <typename... T>
+-    static inline
++    inline
+     void printLine(fmt::format_string<T...> fmt, T&&... args)
+     {
+         printLine(Print::Verbose, fmt, std::forward<T>(args)...);
+     }
+ 
+     template <typename... T>
+-    static inline
++    inline
+     void printLine(int indent, fmt::format_string<T...> fmt, T&&... args)
+     {
+         printLine(Print::Verbose, indent, fmt, std::forward<T>(args)...);
+diff --git a/include/mango/filesystem/hbs.hpp b/include/mango/filesystem/hbs.hpp
+index 846238df..242caa1d 100644
+--- a/include/mango/filesystem/hbs.hpp
++++ b/include/mango/filesystem/hbs.hpp
+@@ -67,7 +67,7 @@ namespace mango::filesystem
+     */
+ 
+     // major = high byte, minor = low byte (1.0 -> 0x0100)
+-    constexpr u32 HBS_VERSION = 0x0100;
++    inline constexpr u32 HBS_VERSION = 0x0100;
+ 
+     enum : u32
+     {
+diff --git a/include/mango/image/color.hpp b/include/mango/image/color.hpp
+index 8f0945ba..80824df4 100644
+--- a/include/mango/image/color.hpp
++++ b/include/mango/image/color.hpp
+@@ -13,13 +13,13 @@ namespace mango::image
+ 
+     class Surface;
+ 
+-    static constexpr
++    constexpr
+     u32 makeBGRA(u32 red, u32 green, u32 blue, u32 alpha) noexcept
+     {
+         return (alpha << 24) | (red << 16) | (green << 8) | blue;
+     }
+ 
+-    static constexpr
++    constexpr
+     u32 makeRGBA(u32 red, u32 green, u32 blue, u32 alpha) noexcept
+     {
+         return (alpha << 24) | (blue << 16) | (green << 8) | red;
+diff --git a/include/mango/image/compression.hpp b/include/mango/image/compression.hpp
+index 5561358d..18362fa6 100644
+--- a/include/mango/image/compression.hpp
++++ b/include/mango/image/compression.hpp
+@@ -15,7 +15,7 @@ namespace mango::image
+ {
+     class Surface;
+ 
+-    static constexpr
++    constexpr
+     u32 makeTextureCompression(u32 format, u32 index, u32 flags) noexcept
+     {
+         return flags | (index << 8) | format;
+@@ -300,13 +300,13 @@ namespace mango
+ 
+     namespace opengl
+     {
+-        static inline
++        inline
+         u32 getTextureCompression(u32 format)
+         {
+             return image::TextureCompression(opengl::TextureFormat(format)).compression;
+         }
+ 
+-        static inline
++        inline
+         u32 getTextureFormat(u32 compression)
+         {
+             return image::TextureCompression(compression).opengl;
+@@ -315,13 +315,13 @@ namespace mango
+ 
+     namespace vulkan
+     {
+-        static inline
++        inline
+         u32 getTextureCompression(u32 format)
+         {
+             return image::TextureCompression(vulkan::TextureFormat(format)).compression;
+         }
+ 
+-        static inline
++        inline
+         u32 getTextureFormat(u32 compression)
+         {
+             return image::TextureCompression(compression).vulkan;
+@@ -330,13 +330,13 @@ namespace mango
+ 
+     namespace dxgi
+     {
+-        static inline
++        inline
+         u32 getTextureCompression(u32 format)
+         {
+             return image::TextureCompression(dxgi::TextureFormat(format)).compression;
+         }
+ 
+-        static inline
++        inline
+         u32 getTextureFormat(u32 compression)
+         {
+             return image::TextureCompression(compression).dxgi;
+diff --git a/include/mango/math/native.hpp b/include/mango/math/native.hpp
+index a3605e1a..2bc95fc5 100644
+--- a/include/mango/math/native.hpp
++++ b/include/mango/math/native.hpp
+@@ -28,9 +28,9 @@ namespace mango::math::detail
+ namespace mango::math
+ {
+ 
+-    constexpr int native_float_bits = simd::native_float_bits;
+-    constexpr int native_int_bits   = simd::native_int_bits;
+-    constexpr int kernel_bits       = simd::kernel_bits;
++    inline constexpr int native_float_bits = simd::native_float_bits;
++    inline constexpr int native_int_bits   = simd::native_int_bits;
++    inline constexpr int kernel_bits       = simd::kernel_bits;
+ 
+     // -----------------------------------------------------------------
+     // Widest native hardware vectors (W = wide)
+diff --git a/include/mango/math/spline.hpp b/include/mango/math/spline.hpp
+index 3c77a728..8bd55872 100644
+--- a/include/mango/math/spline.hpp
++++ b/include/mango/math/spline.hpp
+@@ -10,7 +10,7 @@
+ namespace mango::math
+ {
+ 
+-    static constexpr double pi = 3.14159265358979323846264338327;
++    inline constexpr double pi = 3.14159265358979323846264338327;
+ 
+     // ------------------------------------------------------------------
+     // easing functions
+diff --git a/include/mango/math/vector.hpp b/include/mango/math/vector.hpp
+index 008146a4..87187fc6 100644
+--- a/include/mango/math/vector.hpp
++++ b/include/mango/math/vector.hpp
+@@ -784,8 +784,8 @@ namespace mango::math
+     };
+ 
+     template <typename T>
+-    concept resolves_to_vector = 
+-        is_vector<T> || 
++    concept resolves_to_vector =
++        is_vector<T> ||
+         is_simd_vector<T> ||
+         is_shuffle_accessor<std::remove_cvref_t<T>>::value;
+ 
+@@ -830,7 +830,7 @@ namespace mango::math
+ 
+     template <typename... Args>
+     concept has_vector = (is_vector<Args> || ...) &&
+-        ((is_vector_or_scalar<Args> || 
++        ((is_vector_or_scalar<Args> ||
+         is_shuffle_accessor<std::remove_cvref_t<Args>>::value) && ...);
+ 
+     template <typename... Args>
+@@ -986,7 +986,7 @@ namespace mango::math
+     struct has_unique_indices<I> : std::true_type {};
+ 
+     template <int I, int... Rest>
+-    struct has_unique_indices<I, Rest...> 
++    struct has_unique_indices<I, Rest...>
+         : std::bool_constant<((I != Rest) && ...) && has_unique_indices<Rest...>::value>
+     {};
+ 
+@@ -2111,7 +2111,7 @@ namespace mango::math
+     // ------------------------------------------------------------------
+ 
+     template <typename A, typename B>
+-        requires resolves_to_vector<A> && (A::VectorSize == 2) && 
++        requires resolves_to_vector<A> && (A::VectorSize == 2) &&
+                  resolves_to_vector<B> && (B::VectorSize == 2)
+     inline auto dot(const A& va, const B& vb)
+     {
+@@ -2122,7 +2122,7 @@ namespace mango::math
+     }
+ 
+     template <typename A, typename B>
+-        requires resolves_to_vector<A> && (A::VectorSize == 3) && 
++        requires resolves_to_vector<A> && (A::VectorSize == 3) &&
+                  resolves_to_vector<B> && (B::VectorSize == 3)
+     inline auto dot(const A& va, const B& vb)
+     {
+@@ -2133,7 +2133,7 @@ namespace mango::math
+     }
+ 
+     template <typename A, typename B>
+-        requires resolves_to_vector<A> && (A::VectorSize == 4) && 
++        requires resolves_to_vector<A> && (A::VectorSize == 4) &&
+                  resolves_to_vector<B> && (B::VectorSize == 4)
+     inline auto dot(const A& va, const B& vb)
+     {
+@@ -2804,21 +2804,21 @@ namespace mango::math
+     // This is enforced by requiring "VectorType" declaration in the Vector specialization.
+ 
+     template <typename D, typename S>
+-    static constexpr D reinterpret(S s) noexcept
++    constexpr D reinterpret(S s) noexcept
+     {
+         typename S::VectorType temp = s;
+         return simd::reinterpret<typename D::VectorType>(temp);
+     }
+ 
+     template <typename D, typename S>
+-    static constexpr D convert(S s) noexcept
++    constexpr D convert(S s) noexcept
+     {
+         typename S::VectorType temp = s;
+         return simd::convert<typename D::VectorType>(temp);
+     }
+ 
+     template <typename D, typename S>
+-    static constexpr D truncate(S s) noexcept
++    constexpr D truncate(S s) noexcept
+     {
+         typename S::VectorType temp = s;
+         return simd::truncate<typename D::VectorType>(temp);
+@@ -2833,8 +2833,8 @@ namespace mango::math
+     //     f32x4_ustore(ptr, value);
+ 
+ #define MATH_LOAD_STORE_ALIAS(T) \
+-    static constexpr auto T##_uload = simd::T##_uload; \
+-    static constexpr auto T##_ustore = simd::T##_ustore
++    inline constexpr auto T##_uload = simd::T##_uload; \
++    inline constexpr auto T##_ustore = simd::T##_ustore
+ 
+     MATH_LOAD_STORE_ALIAS(s32x2);
+     MATH_LOAD_STORE_ALIAS(u32x2);
+diff --git a/include/mango/simd/simd.hpp b/include/mango/simd/simd.hpp
+index 64da0668..7509c885 100644
+--- a/include/mango/simd/simd.hpp
++++ b/include/mango/simd/simd.hpp
+@@ -1020,9 +1020,9 @@ namespace mango::simd
+     // SIMD native and kernel bits
+     // --------------------------------------------------------------
+ 
+-    constexpr int native_float_bits = detail::widest_hardware_bits<f32x16, f32x8, f32x4, f32x2>();
+-    constexpr int native_int_bits   = detail::widest_hardware_bits<s32x16, s32x8, s32x4, s32x2>();
+-    constexpr int kernel_bits       = std::min(native_float_bits, native_int_bits);
++    inline constexpr int native_float_bits = detail::widest_hardware_bits<f32x16, f32x8, f32x4, f32x2>();
++    inline constexpr int native_int_bits   = detail::widest_hardware_bits<s32x16, s32x8, s32x4, s32x2>();
++    inline constexpr int kernel_bits       = std::min(native_float_bits, native_int_bits);
+ 
+ #if defined(MANGO_ENABLE_SIMD)
+     static_assert(kernel_bits == MANGO_SIMD_VECTOR_SIZE);

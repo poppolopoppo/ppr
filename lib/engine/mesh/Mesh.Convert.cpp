@@ -1013,8 +1013,8 @@ namespace pP::mesh {
                 return default_value_v;
             }
 
-            // Missing-tangent fallback: in-fork MikkTSpace regen.
-            // Mirrors the fork's own needTangent path (import_gltf.cpp:932-940
+            // Missing-tangent fallback: Mango's MikkTSpace regen.
+            // Mirrors Mango's own needTangent path (import_gltf.cpp:932-940
             // + 1020-1023): per primitive gated on the referenced material's
             // normal map, soup built from already-flipped (x,y,-z) data,
             // tangents written back per corner with first-corner-wins for

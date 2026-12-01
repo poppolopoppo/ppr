@@ -10,7 +10,8 @@ module bindings for third-party libraries consumed by the engine.
 - **FastNoiseLite** (`FastNoiseLite.cmake`): immutable v1.1.1 source revision, private header-only numeric worldgen dependency. `PatchFastNoiseLite.cmake` verifies the header hash and generates a per-build copy with defined unsigned wraparound arithmetic; licenses and modification notes live in `third_party/FastNoiseLite/`.
 
 - **CPM packages** (`cmake/Dependencies.cmake` + per-lib files): GLFW (`find_package(glfw3)`, SYSTEM includes),
-  Mango (poppolopoppo/mango `main` branch, vcpkg prefix path + triplet passthrough, AVX/AVX2/SSE2/SSE4, `BUILD_IMPORT3D ON`,
+  Mango (upstream `t0rakka/mango` pinned to `3c203ae4` and patched for module linkage by `PatchMangoModuleLinkage.cmake`
+  + `MangoModuleLinkage.patch`, vcpkg prefix path + triplet passthrough, AVX/AVX2/SSE2/SSE4, `BUILD_IMPORT3D ON`,
   `BUILD_TESTS OFF` + `BUILD_TOOLS OFF` (Linux bring-up: skip unneeded Mango tests/tools), no examples/OpenGL/Vulkan/shared-libs; ASan adds `/D_ANNOTATE_STL` via `CMAKE_CXX_FLAGS`), rapidhash (interface
   target), and SlangRHI (pinned `a78e208`, `SLANG_RHI_FETCH_SLANG ON` + `SLANG_RHI_FETCH_SLANG_VERSION 2026.17.1`, unity build, CPU/D3D11/Optix/CUDA off, `CXX_MODULE_STD OFF`).
 - **Mango normalization** (`Mango.cmake`): each concrete `mango*` target (`mango`, `mango-core`, `mango-image`,
@@ -96,5 +97,7 @@ module bindings for third-party libraries consumed by the engine.
   Vulkan device/command overlays; CPM sources remain untouched. Vulkan configure is
   verified; D3D12 anchor/runtime qualification awaits a Windows host.
 - `GLFW.cmake` / `Mango.cmake` / `rapidhash.cmake` — per-dependency fetch/link settings.
+- `PatchMangoModuleLinkage.cmake` / `MangoModuleLinkage.patch` — hash-keyed, fail-closed linkage patch applied to the
+  upstream Mango checkout (replaces the former fork).
 - `vcpkg.json` — manifest (fmt, zlib, libdeflate, zstd, lcms, glfw, …).
 `FastNoiseLite.cmake` pins Auburn/FastNoiseLite v1.1.1 at immutable commit `7ccfbc16eb1c932568f177d63a9ba51d89bbe516` via CPM. Its SYSTEM interface include target `ppr.fast_noise_lite` is a PRIVATE dependency of `engine.sim`. The upstream header is included only by `Sim.WorldGen.Noise.cpp`. License notices and provenance are retained in `third_party/FastNoiseLite/`.

@@ -14,7 +14,7 @@ from forge.cook import dds
 from forge.cook import encode as cook_encoder
 from forge.cook.encode import EncodeError, encode
 
-MANGO_REVISION = "0208414828e3fdb278d15b7c436125fdea8725ab"
+MANGO_REVISION = "3c203ae44de9e6b1b84a876fd58ed3a00cc34dd4"
 
 
 @pytest.fixture

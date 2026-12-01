@@ -649,7 +649,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not scene->m_materials.empty());
             const mesh::MaterialAsset &quad_mat = scene->m_materials.front();
 
-            // Independent MikkTSpace reference, straight from the fork (not
+            // Independent MikkTSpace reference, straight from Mango (not
             // through the converter): soup from converted positions/normals/
             // uvs, tangents read back per corner.
             m3d::Mesh soup{};

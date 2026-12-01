@@ -16,11 +16,22 @@ if (PPR_ENABLE_SANITIZER_ADDRESS)
     set(MANGO_ANNOTATE_STL_FLAG "/D_ANNOTATE_STL")
 endif ()
 
-set(PPR_TEXTURE_FORGE_MANGO_REVISION "0208414828e3fdb278d15b7c436125fdea8725ab")
+set(PPR_TEXTURE_FORGE_MANGO_REVISION "3c203ae44de9e6b1b84a876fd58ed3a00cc34dd4")
+
+# Upstream Mango declares header-only API with namespace-scope `static`, which
+# blocks re-export through `engine.math`'s module interface. The linkage-only
+# fix is carried as a local patch instead of a fork, and the CPM cache key
+# includes the recipe hash so a changed patch never reuses a patched checkout.
+set(_mango_module_patch "${CMAKE_CURRENT_LIST_DIR}/MangoModuleLinkage.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_mango_module_patch}")
+file(SHA256 "${_mango_module_patch}" _mango_module_patch_hash)
+string(SHA256 _mango_source_cache_key "${PPR_TEXTURE_FORGE_MANGO_REVISION};${_mango_module_patch_hash}")
+
 CPMAddPackage(
     NAME mango
-    GITHUB_REPOSITORY poppolopoppo/mango
+    GITHUB_REPOSITORY t0rakka/mango
     GIT_TAG "${PPR_TEXTURE_FORGE_MANGO_REVISION}"
+    CUSTOM_CACHE_KEY "${_mango_source_cache_key}"
     CMAKE_ARGS
         "-DCMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}"
         "-DVCPKG_TARGET_TRIPLET=${VCPKG_TARGET_TRIPLET}"
@@ -37,6 +48,14 @@ CPMAddPackage(
         "BUILD_SHARED_LIBS OFF"
         "BUILD_TESTS OFF"
         "BUILD_TOOLS OFF"
+)
+
+execute_process(
+    COMMAND "${CMAKE_COMMAND}"
+        "-DMANGO_SOURCE_DIR=${mango_SOURCE_DIR}"
+        "-DMANGO_PATCH=${_mango_module_patch}"
+        -P "${CMAKE_CURRENT_LIST_DIR}/PatchMangoModuleLinkage.cmake"
+    COMMAND_ERROR_IS_FATAL ANY
 )
 
 if(PPR_BUILD_TEXTURE_FORGE_ENCODER)

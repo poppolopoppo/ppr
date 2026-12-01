@@ -1,3 +1,7 @@
 # Vendored datasets keep their upstream bytes: the CIE CSV must retain its
 # original CRLF line endings so its pinned SHA-256 stays verifiable.
 third_party/CIE/CIE_xyz_1931_2deg.csv -text -diff
+
+# The Mango linkage patch must keep the exact bytes of the upstream checkouts it
+# applies to (simd/simd.hpp is CRLF upstream), so no EOL conversion either way.
+cmake/external/MangoModuleLinkage.patch -text

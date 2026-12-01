@@ -31,7 +31,7 @@ here (`:types` + `:convert`); GPU
   thread-safe `importAndConvert(dir, file, limits = kDefaultMeshLimits)`: Mango `importScene` per call
   (GLB embeds re-resolved from PPR's own `mapFile` mapping via `resolveGlbEmbeds`; file refs mapped
   once per convert with `file_cache` dedupe by resolved path), verbatim LH copy
-  (file-tangent `w` negated, missing tangents via in-fork MikkTSpace regen gated on the
+  (file-tangent `w` negated, missing tangents via Mango's MikkTSpace regen gated on the
   material normal map), file-order indices + base honour, V-down no-flip, MR split
   (roughness=`.g`/metallic=`.b` linear), strip/fan expanded to lists mirroring Mango winding.
   Nodes become `math::Transform`s (`fromMatrix` per node, worlds via `multiply(local, parentWorld)`
