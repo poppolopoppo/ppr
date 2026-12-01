@@ -1249,6 +1249,20 @@ namespace pP::game {
         action.m_kind = step.m_kind;
         action.m_case = step.m_case;
         action.m_image = step.m_image;
+        if (auto *const trace = observed.m_frame_trace) {
+            trace->main({
+                .m_event = "request",
+                .m_phase = "exercise",
+                .m_reason = actionName_(step.m_kind).data(),
+                .m_frame = observed.m_presented_frame,
+                .m_generation = observed.m_surface_generation,
+                .m_revision = observed.m_settings_revision,
+                .m_baseline_frame = m_await_frame,
+                .m_extent = observed.m_framebuffer_extent,
+                .m_target = int2{static_cast<i32>(step.m_draft.m_width), static_cast<i32>(step.m_draft.m_height)},
+            });
+        }
+
         if (step.m_kind == EDisplayExerciseActionKind::quit) {
             m_quit_emitted = true;
         }
@@ -1292,9 +1306,29 @@ namespace pP::game {
         // Geometry or  acknowledgement alone does not prove the native surface
         // settled; starting another resize before it does overlaps the trial.
         const auto freshSurfacePresented = [&]() {
-            return not m_await_window_change or (observed.m_presented_frame > m_await_frame and
-                                                    observed.m_presented_generation != 0u and
-                                                    observed.m_presented_generation >= observed.m_surface_generation);
+            if (not m_await_window_change) {
+                return true;
+            }
+
+            const bool fresh = observed.m_presented_frame > m_await_frame and
+                               observed.m_presented_generation != 0u and
+                               observed.m_presented_generation >= observed.m_surface_generation;
+            if (auto *const trace = observed.m_frame_trace; trace and fresh) {
+                trace->main({
+                    .m_event = "observed",
+                    .m_phase = "exercise",
+                    .m_reason = actionName_(step.m_kind).data(),
+                    .m_frame = observed.m_presented_frame,
+                    .m_generation = observed.m_presented_generation,
+                    .m_revision = observed.m_settings_revision,
+                    .m_baseline_frame = m_await_frame,
+                    .m_expected_generation = observed.m_surface_generation,
+                    .m_extent = observed.m_framebuffer_extent,
+                    .m_target = observed.m_logical_extent,
+                });
+            }
+
+            return fresh;
         };
 
         if (step.m_kind == EDisplayExerciseActionKind::wait_suspension) {

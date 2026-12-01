@@ -86,6 +86,7 @@ export namespace pP::game {
     /// deliberately carries no window/pass pointer or borrowed storage: no
     /// callback borrowing the observation can escape the advance call.
     struct DisplayExerciseObservation final {
+        FrameTrace *m_frame_trace{};
         // capability snapshot (host-refreshed, owned copy):
         DisplayCapabilities m_capabilities{};
         bool m_capabilities_available{};

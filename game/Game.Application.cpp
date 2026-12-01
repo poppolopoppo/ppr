@@ -3379,6 +3379,7 @@ namespace demo {
             }
 
             observation.m_committed = displayController().committed();
+            observation.m_frame_trace = frameTrace();
             observation.m_settings_revision = displayController().resolved().m_revision;
             observation.m_surface_generation = displayController().applied().m_generation;
             observation.m_transaction_pending = displayController().pending().has_value();

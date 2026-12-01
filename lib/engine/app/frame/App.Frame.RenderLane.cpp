@@ -99,10 +99,11 @@ namespace pP {
     // render lane
     // ------------------------------------------------------------------
 
-    RenderLane::RenderLane(const ITimerClock &clock)
+    RenderLane::RenderLane(const ITimerClock &clock, FrameTrace *const trace)
         : m_frames(std::make_shared<RawChannel>(kFrameDepth, sizeof(std::shared_ptr<const RenderFrameRequest>))),
           m_results(std::make_shared<RawChannel>(kResultDepth, kResultPayloadBytes)),
-          m_controls(std::make_shared<RawChannel>(kControlDepth, sizeof(RenderControl))), m_execution_clock{clock} {
+          m_controls(std::make_shared<RawChannel>(kControlDepth, sizeof(RenderControl))), m_execution_clock{clock},
+          m_frame_trace{trace} {
         // Overflow stash is pre-sized so the bounded 2-permit settlement
         // path stays allocation-free in practice: pushes never allocate
         // until the stash itself overflows (terminal path, above).
@@ -313,6 +314,32 @@ namespace pP {
         return request.m_world_boundary == m_world_boundary ? ERenderFrameDrop::none : ERenderFrameDrop::stale_boundary;
     }
 
+    void RenderLane::traceFrameAdmission_(
+        const RenderFrameRequest &request, const char *const phase, const char *const reason, const bool writer_sealed,
+        const bool worker, const bool enqueue) const noexcept {
+        FrameTraceEvent event{
+            .m_event = "admission",
+            .m_phase = phase,
+            .m_reason = reason,
+            .m_mode = request.retainedPictureOnly() ? "retained_C" : "live_AB",
+            .m_boundary = request.m_world_boundary.value_or(WorldBoundary{}),
+            .m_writer_sealed = writer_sealed,
+        };
+        if (request.m_packet) {
+            event.stamp(*request.m_packet);
+        }
+
+        if (worker) {
+            m_frame_trace->lane(event);
+        } else {
+            m_frame_trace->main(event);
+            if (enqueue) {
+                event.m_event = "enqueue";
+                m_frame_trace->main(event);
+            }
+        }
+    }
+
     std::error_code RenderLane::submitFrame(RenderFrameRequest request, ERenderFrameDrop *const drop_reason) noexcept {
         if (drop_reason) {
             *drop_reason = ERenderFrameDrop::none;
@@ -321,20 +348,36 @@ namespace pP {
         if (m_stop_initiated.load(std::memory_order_acquire) or not m_running.load(std::memory_order_acquire))
             [[unlikely]] {
             const std::error_code closed{std::make_error_code(std::errc::operation_canceled)};
+            if (m_frame_trace) {
+                traceFrameAdmission_(request, "enqueue", "closed", false, false);
+            }
 
             return closed;
         }
 
+        ERenderFrameDrop rejected{};
+        bool writer_sealed{};
         {
             const std::lock_guard guard{m_sync_mutex};
-            const auto rejected = frameAdmission_(request);
-            if (rejected != ERenderFrameDrop::none) {
-                if (drop_reason) {
-                    *drop_reason = rejected;
-                }
-
-                return std::make_error_code(std::errc::device_or_resource_busy);
+            rejected = frameAdmission_(request);
+            if (m_frame_trace) {
+                writer_sealed = m_world_writer.has_value();
             }
+        }
+
+        if (rejected != ERenderFrameDrop::none) {
+            if (drop_reason) {
+                *drop_reason = rejected;
+            }
+
+            if (m_frame_trace) {
+                const char *const reason = rejected == ERenderFrameDrop::writer_sealed ? "writer_sealed"
+                                           : not request.m_world_boundary              ? "no_boundary"
+                                                                                       : "stale_boundary";
+                traceFrameAdmission_(request, "enqueue", reason, writer_sealed, false);
+            }
+
+            return std::make_error_code(std::errc::device_or_resource_busy);
         }
 
         auto reserved = m_frames->producerReserve(
@@ -347,6 +390,11 @@ namespace pP {
                 }
             }
             const std::error_code translated = translateProduceError_(reserved.error());
+            if (m_frame_trace) {
+                traceFrameAdmission_(
+                    request, "enqueue", reserved.error() == RawChannel::error_full ? "queue_full" : "transport",
+                    writer_sealed, false);
+            }
 
             return translated;
         }
@@ -369,6 +417,11 @@ namespace pP {
 
             return error;
         }
+        if (m_frame_trace) {
+            const auto &queued = *static_cast<const std::shared_ptr<const RenderFrameRequest> *>(reserved->data());
+            traceFrameAdmission_(*queued, "enqueue", "accepted", writer_sealed, false, true);
+        }
+
         m_frames->producerSubmit(*reserved);
         m_submitted_count.fetch_add(1u, std::memory_order_acq_rel);
 
@@ -1198,16 +1251,31 @@ namespace pP {
         result.m_reservation_frame_id = holder->m_reservation_frame_id;
         RenderFrameExecutor *executor = nullptr;
         ERenderFrameDrop rejected{};
+        bool writer_sealed{};
         {
             const std::lock_guard guard{m_sync_mutex};
             // Only a live scene reader claims the boundary; a retained
             // picture can execute without joining the writer transaction.
             rejected = frameAdmission_(*holder);
+            if (m_frame_trace) {
+                writer_sealed = m_world_writer.has_value();
+            }
         }
         {
             const std::lock_guard guard{m_callback_mutex};
             executor = m_executor ? &m_executor : nullptr;
         }
+        if (m_frame_trace) {
+            const char *reason = executor ? "accepted" : "no_executor";
+            if (rejected == ERenderFrameDrop::writer_sealed) {
+                reason = "writer_sealed";
+            } else if (rejected == ERenderFrameDrop::stale_boundary) {
+                reason = holder->m_world_boundary ? "stale_boundary" : "no_boundary";
+            }
+
+            traceFrameAdmission_(*holder, "claim", reason, writer_sealed, true);
+        }
+
         {
             // Executor runs OUTSIDE the callback lock: it may legitimately
             // need the same mutex indirectly (wake/notify/timeout paths), so

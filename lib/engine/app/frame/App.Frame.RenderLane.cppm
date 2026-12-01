@@ -471,7 +471,7 @@ export namespace pP {
         static constexpr std::size_t kResultDepth{4u};
         static constexpr std::size_t kControlDepth{8u};
 
-        explicit RenderLane(const ITimerClock &clock = ITimerClock::steady());
+        explicit RenderLane(const ITimerClock &clock = ITimerClock::steady(), FrameTrace *trace = nullptr);
 
         RenderLane(const RenderLane &) = delete;
 
@@ -748,6 +748,9 @@ export namespace pP {
         std::optional<WorldBoundary> m_world_boundary{};
         std::optional<WorldUpdateTicket> m_world_writer{};
         [[nodiscard]] ERenderFrameDrop frameAdmission_(const RenderFrameRequest &request) const noexcept;
+        void traceFrameAdmission_(
+            const RenderFrameRequest &request, const char *phase, const char *reason, bool writer_sealed, bool worker,
+            bool enqueue = false) const noexcept;
         u64 m_operation_sequence{};
         // Set by requestStop: no new owned operation is accepted afterwards,
         // so a release can never be posted behind the exit it precedes.
@@ -764,6 +767,7 @@ export namespace pP {
         std::atomic<u64> m_submitted_count{0u};
         std::atomic<u64> m_dropped_count{0u};
         const ITimerClock &m_execution_clock;
+        FrameTrace *const m_frame_trace;
         // First lane error + terminal class as generic errc values (0 =
         // none); reconstructed with the generic category on read.
         std::atomic<int> m_first_error{0};
