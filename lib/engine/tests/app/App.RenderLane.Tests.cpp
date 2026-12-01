@@ -925,6 +925,90 @@ namespace pP::tests::detail {
                     alignof(RenderLaneOperationAvailability)));
         };
 
+        PPR_UNIT_TEST (world_reader_requires_the_exact_released_sequence) {
+            std::atomic<u32> reads{};
+            RenderLane lane{};
+            PPR_DEFER {
+                lane.requestStop();
+                std::ignore = lane.join();
+            };
+            PPR_TEST_ASSERT(not lane.start(
+                {},
+                [&](const RenderFrameRequest &, RenderFrameResult &) -> std::error_code {
+                    ++reads;
+                    return {};
+                },
+                {}, {}));
+
+            const WorldBoundary initial{27u, 32u, 0u, EWorldBoundaryPhase::initial};
+            PPR_TEST_ASSERT(not lane.bindWorldBoundary(initial));
+            const WorldUpdateTicket first{initial, 1u};
+            PPR_TEST_ASSERT(not lane.sealWorldBoundary(first));
+            RenderFrameRequest stale{};
+            stale.m_world_boundary = initial;
+            PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
+
+            PPR_TEST_ASSERT(not lane.releaseWorldBoundary(first));
+            PPR_TEST_ASSERT(lane.releaseWorldBoundary(first) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
+            stale.m_world_boundary->m_released_sequence = 1u;
+            PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
+            stale.m_world_boundary.reset();
+            PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(reads.load() == 0u);
+
+            const WorldBoundary successor{27u, 32u, 1u, EWorldBoundaryPhase::released};
+            const WorldUpdateTicket second{successor, 3u};
+            PPR_TEST_ASSERT(not lane.sealWorldBoundary(second));
+            PPR_TEST_ASSERT(lane.releaseWorldBoundary(first) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(not lane.releaseWorldBoundary(second));
+        };
+
+        PPR_UNIT_TEST (retained_operation_survives_duplicate_wakes_and_stop) {
+            std::binary_semaphore submitted{0};
+            std::atomic<bool> fence_ready{};
+            u32 submissions{}, installs{};
+            RenderLane lane{};
+            PPR_DEFER {
+                fence_ready.store(true);
+                lane.requestStop();
+                std::ignore = lane.join();
+            };
+            PPR_TEST_ASSERT(not lane.start({}, {}, {}, {}));
+
+            auto operation = std::make_unique<RenderLaneContinuation>([&]() -> Expected<bool> {
+                if (submissions == 0u) {
+                    ++submissions;
+                    submitted.release();
+                }
+
+                if (not fence_ready.load()) {
+                    return false;
+                }
+
+                ++installs;
+                return true;
+            });
+            const auto ticket = lane.tryBeginContinuation(operation);
+            PPR_TEST_ASSERT(ticket and not operation);
+            PPR_TEST_ASSERT(submitted.try_acquire_for(std::chrono::seconds{30}));
+
+            lane.postControl(RenderControl::Kind::kWake);
+            lane.postControl(RenderControl::Kind::kWake);
+            PPR_TEST_ASSERT(lane.operationStatus(*ticket) == ERenderLaneOperationStatus::pending);
+
+            lane.requestStop();
+            fence_ready.store(true);
+            PPR_TEST_ASSERT(not lane.join());
+
+            const auto complete = lane.takeOperation(*ticket);
+            PPR_TEST_ASSERT(complete and *complete and (**complete).m_ran);
+            PPR_TEST_ASSERT(not (**complete).m_operation_error);
+            PPR_TEST_ASSERT(submissions == 1u and installs == 1u);
+            const auto duplicate = lane.takeOperation(*ticket);
+            PPR_TEST_ASSERT(not duplicate and duplicate.error() == std::errc::invalid_argument);
+        };
+
         PPR_UNIT_TEST (queued_operation_cancel_destroys_captures_before_acknowledgement) {
             std::binary_semaphore entered{0}, release{0};
             bool released = false;
@@ -2116,6 +2200,8 @@ namespace pP::tests {
             detail::RenderLaneGate::throwing_wait_pump_restored_and_first_terminal_error_retained,
             detail::RenderLaneGate::throwing_wait_pump_keeps_installed_replacement,
             detail::RenderLaneGate::owned_operation_wakes_without_frames_and_holds_completed_slot,
+            detail::RenderLaneGate::world_reader_requires_the_exact_released_sequence,
+            detail::RenderLaneGate::retained_operation_survives_duplicate_wakes_and_stop,
             detail::RenderLaneGate::queued_operation_cancel_destroys_captures_before_acknowledgement,
             detail::RenderLaneGate::small_callable_reentry_never_runs_under_slot_lock,
             detail::RenderLaneGate::running_operation_cancel_retains_original_error_and_post_stop_take,

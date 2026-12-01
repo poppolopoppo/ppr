@@ -527,9 +527,10 @@ namespace pP::tests::detail {
                     pipeline.targets = &target;
                     pipeline.targetCount = 1u;
                     pipeline.multisample.sampleCount = 4u;
-                    pipeline.depthStencil.format = rhi::Format::Undefined;
-                    pipeline.depthStencil.depthTestEnable = false;
-                    pipeline.depthStencil.depthWriteEnable = false;
+                    pipeline.depthStencil.format = rhi::Format::D32Float;
+                    pipeline.depthStencil.depthTestEnable = true;
+                    pipeline.depthStencil.depthWriteEnable = true;
+                    pipeline.depthStencil.depthFunc = rhi::ComparisonFunc::Always;
                     pipeline.rasterizer.cullMode = rhi::CullMode::None;
                     PPR_TEST_ASSERT(
                         not make_error_code(device.createRenderPipeline(pipeline, m_probe_pipeline.writeRef())));
@@ -578,7 +579,7 @@ namespace pP::tests::detail {
                     return value;
                 }
 
-                void renderScene(
+                u64 renderScene(
                     const PresentationGrid &grid, const u32 mode, const float4 base, const bool wait = true) {
                     const auto &effective = m_pass.effectiveGrid();
                     PPR_TEST_ASSERT(same(effective.m_resolved, grid.m_resolved));
@@ -605,6 +606,10 @@ namespace pP::tests::detail {
                     rhi::RenderPassDesc pass_description{};
                     pass_description.colorAttachments = colors.data();
                     pass_description.colorAttachmentCount = 1u;
+                    rhi::RenderPassDepthStencilAttachment depth{};
+                    depth.view = &m_pass.sceneDepthView();
+                    depth.depthClearValue = 1.0f;
+                    pass_description.depthStencilAttachment = &depth;
                     auto *const pass = encoder->beginRenderPass(pass_description);
                     PPR_TEST_ASSERT(pass != nullptr);
                     pass->setRenderState(
@@ -622,7 +627,7 @@ namespace pP::tests::detail {
                     encoder->setTextureState(&m_pass.sceneTexture(), range, rhi::ResourceState::ShaderResource);
 
                     const auto value = submit(*encoder, wait);
-                    m_pass.notifySceneSubmitted(value);
+                    return m_pass.notifySceneSubmitted(value);
                 }
 
                 struct FrameResult {
@@ -634,18 +639,20 @@ namespace pP::tests::detail {
                 // already run. Used by commit-semantics and fence tests.
                 FrameResult finishFrame(
                     const PresentationGrid &grid, const u32 mode, const float4 base, const bool wait = true) {
-                    auto &device = m_rhi->getDevice();
-                    renderScene(grid, mode, base, wait);
+                    return resolveScene(renderScene(grid, mode, base, wait), wait);
+                }
 
+                FrameResult resolveScene(const u64 serial, const bool wait = true) {
+                    auto &device = m_rhi->getDevice();
                     ResolvedHdrView resolved{};
                     rhi::ComPtr<rhi::ICommandEncoder> encoder;
                     PPR_TEST_ASSERT(not make_error_code(m_queue->createCommandEncoder(encoder.writeRef())));
                     const PreRenderContext context{device, *encoder, m_fence.completed(), {}};
-                    PPR_TEST_ASSERT(not m_pass.prepare(context));
+                    PPR_TEST_ASSERT(not m_pass.prepare(context, serial));
                     resolved = m_pass.resolved();
                     PPR_TEST_ASSERT(not m_pass.finalize(context));
                     const auto value = submit(*encoder, wait);
-                    m_pass.notifySubmitted(value);
+                    m_pass.notifySubmitted(value, serial);
                     if (wait) {
                         PPR_TEST_ASSERT(not m_pass.collectCompleted(value));
                     }
@@ -696,8 +703,7 @@ namespace pP::tests::detail {
                     return result;
                 }
 
-                // Test seam: rewrite the committed history texture with the same
-                // valid-region bytes and arbitrary padding.
+                // Test seam: replace the valid history texels and poison padding.
                 void writeHistory(const ResolvedHdrView &view, const PresentationGrid &grid, const Readback &values) {
                     std::vector<u16> upload(
                         static_cast<std::size_t>(grid.m_backing.x) * static_cast<std::size_t>(grid.m_backing.y) * 4u);
@@ -712,7 +718,7 @@ namespace pP::tests::detail {
                             upload[texel + 0u] = toHalf(color.x);
                             upload[texel + 1u] = toHalf(color.y);
                             upload[texel + 2u] = toHalf(color.z);
-                            upload[texel + 3u] = toHalf(inside ? 1.0f : 0.0f);
+                            upload[texel + 3u] = toHalf(inside ? values.m_alpha[offset] : 0.0f);
                         }
                     }
 
@@ -748,8 +754,7 @@ namespace pP::tests::detail {
                     submit(*encoder, true);
                 }
 
-                [[nodiscard]] std::vector<float3> dumpScene() {
-                    const PresentationGrid &grid = m_pass.effectiveGrid();
+                [[nodiscard]] std::vector<float3> dumpScene(rhi::ITexture &scene, const PresentationGrid &grid) {
                     auto &device = m_rhi->getDevice();
                     const u32 width = static_cast<u32>(grid.m_raster.x) * 4u;
                     const u32 height = static_cast<u32>(grid.m_raster.y);
@@ -767,7 +772,7 @@ namespace pP::tests::detail {
                     rhi::ComPtr<rhi::ITexture> dump;
                     PPR_TEST_ASSERT(not make_error_code(device.createTexture(description, nullptr, dump.writeRef())));
                     rhi::ComPtr<rhi::ITextureView> dump_view = dump->getDefaultView();
-                    rhi::ComPtr<rhi::ITextureView> scene_view = m_pass.sceneTexture().getDefaultView();
+                    rhi::ComPtr<rhi::ITextureView> scene_view = scene.getDefaultView();
 
                     ProbeParameters parameters{};
                     parameters.m_extent = grid.m_raster;
@@ -781,7 +786,7 @@ namespace pP::tests::detail {
                     const rhi::SubresourceRange range{.layer = 0u, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
                     rhi::ComPtr<rhi::ICommandEncoder> encoder;
                     PPR_TEST_ASSERT(not make_error_code(m_queue->createCommandEncoder(encoder.writeRef())));
-                    encoder->setTextureState(&m_pass.sceneTexture(), range, rhi::ResourceState::ShaderResource);
+                    encoder->setTextureState(&scene, range, rhi::ResourceState::ShaderResource);
                     encoder->setTextureState(dump, range, rhi::ResourceState::UnorderedAccess);
                     auto *const pass = encoder->beginComputePass();
                     PPR_TEST_ASSERT(pass != nullptr);
@@ -1344,9 +1349,11 @@ namespace pP::tests::detail {
             const auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
             PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                 fixture.m_rhi->getDevice(), camera, *grid, world, 0u, fixture.m_fence.completed()));
-            fixture.renderScene(*grid, 0u, float4{0.0f, 0.0f, 0.0f, 1.0f});
-            const auto actual = fixture.dumpScene();
-            fixture.m_pass.discardUnsubmitted();
+            const PresentationGrid effective = fixture.m_pass.effectiveGrid();
+            rhi::ITexture &scene = fixture.m_pass.sceneTexture();
+            const u64 serial = fixture.renderScene(*grid, 0u, float4{0.0f, 0.0f, 0.0f, 1.0f});
+            const auto actual = fixture.dumpScene(scene, effective);
+            fixture.m_pass.discardUnsubmitted(serial);
 
             const auto expected = Oracle::makeProbeSamples(grid->m_raster, 1.0f);
             PPR_TEST_ASSERT(actual.size() == expected.size());
@@ -1691,8 +1698,8 @@ namespace pP::tests::detail {
             // camera/history role.
             PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                 fixture.m_rhi->getDevice(), other_camera, *grid, world, 0u, fixture.m_fence.completed()));
-            fixture.renderScene(*grid, 0u, float4{0.0f, 0.0f, 0.0f, 0.2f});
-            fixture.m_pass.discardUnsubmitted();
+            const u64 serial = fixture.renderScene(*grid, 0u, float4{0.0f, 0.0f, 0.0f, 0.2f});
+            fixture.m_pass.discardUnsubmitted(serial);
 
             PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                 fixture.m_rhi->getDevice(), camera, *grid, world, 0u, fixture.m_fence.completed()));
@@ -1758,15 +1765,15 @@ namespace pP::tests::detail {
             // must remain byte-identical and usable.
             PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                 fixture.m_rhi->getDevice(), camera1, *grid1, world, 0u, fixture.m_fence.completed()));
-            fixture.renderScene(*grid1, 0u, float4{0.0f, 0.0f, 0.0f, 0.2f});
+            const u64 serial = fixture.renderScene(*grid1, 0u, float4{0.0f, 0.0f, 0.0f, 0.2f});
             {
                 auto &device = fixture.m_rhi->getDevice();
                 rhi::ComPtr<rhi::ICommandEncoder> encoder;
                 PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
                 const PreRenderContext context{device, *encoder, fixture.m_fence.completed(), {}};
-                PPR_TEST_ASSERT(not fixture.m_pass.prepare(context));
+                PPR_TEST_ASSERT(not fixture.m_pass.prepare(context, serial));
             }
-            fixture.m_pass.discardUnsubmitted();
+            fixture.m_pass.discardUnsubmitted(serial);
 
             const auto after_discard = fixture.readResolved(committed_view, *grid0);
             PPR_TEST_ASSERT(after_discard.m_rgb.size() == committed.m_rgb.size());
@@ -1911,6 +1918,288 @@ namespace pP::tests::detail {
         };
 
         // ------------------------------------------------------------------
+        // depth-aware history
+        // ------------------------------------------------------------------
+
+        PPR_UNIT_TEST (gpu_perspective_front_backdrop_and_wall_at_zoom_limits) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const int2 window{18, 12};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            auto &device = fixture.m_rhi->getDevice();
+            constexpr float h = 1.0f / 3.0f;
+            constexpr float aspect = 1.5f;
+            constexpr float backdrop_z = 2.0f * h;
+            const float2 pan{0.25f * h, -0.5f * h};
+            const int2 pixel{8, 6};
+            const auto index = static_cast<std::size_t>(pixel.y * grid->m_backing.x + pixel.x);
+            u64 cut = 0u;
+
+            const auto camera_at = [&](const float2 centre, const float height) {
+                const CameraModel model = makePlaneCameraModel(centre, height, h, h);
+                CameraSnapshot camera{};
+                camera = model;
+                camera.m_view = float4x4::translate(-model.m_origin.x, -model.m_origin.y, -model.m_origin.z);
+                camera.m_projection = rhi::getPerspectiveMatrix(model.m_fov, aspect, model.m_z_near, model.m_z_far);
+                camera.m_view_projection = camera.m_view * camera.m_projection;
+                camera.m_invert_view_projection = inverse(camera.m_view_projection);
+                camera.m_viewport_size = float2{18.0f, 12.0f};
+                return camera;
+            };
+
+            for (const float height: {8.0f * h, 1024.0f * h / aspect}) {
+                const CameraSnapshot camera = camera_at(pan, height);
+                const CameraSnapshot previous = camera_at(float2{zero_v}, height);
+                for (const float plane: {0.0f, backdrop_z, 0.75f * h}) {
+                    const bool backdrop = plane == backdrop_z;
+                    const float view_z = plane - camera.m_origin.z;
+                    const float scale = camera.m_z_far / (camera.m_z_far - camera.m_z_near);
+                    const float d32 = scale * (1.0f - camera.m_z_near / view_z);
+                    const auto world = Gpu::worldIdentity(21u);
+                    const ReconstructionPass::SceneInputs inputs{.m_cell_size_m = h, .m_backdrop_world_z = backdrop_z};
+                    const float4 scene_data{0.25f, 0.5f, 0.75f, backdrop ? 1.0f : d32};
+
+                    PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
+                        device, previous, *grid, world, ++cut, fixture.m_fence.completed(), false, inputs));
+                    const auto first = fixture.finishFrame(*grid, 3u, scene_data);
+                    auto history = fixture.readResolved(first.m_view, *grid);
+                    PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_reset);
+                    PPR_TEST_ASSERT(std::abs(history.m_alpha[index] - view_z) < 0.001f * view_z);
+
+                    // A linear previous colour field gives its exact bilinear
+                    // expectation at any predicted resolved pixel position.
+                    const auto previous_color = [](const float x, const float y) { return 0.03f * x + 0.025f * y; };
+                    for (i32 y = 0; y < grid->m_resolved.y; ++y) {
+                        for (i32 x = 0; x < grid->m_resolved.x; ++x) {
+                            const float value = previous_color(
+                                static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f);
+                            history.m_rgb[static_cast<std::size_t>(y * grid->m_backing.x + x)] = float3{
+                                value, value, value};
+                        }
+                    }
+                    fixture.writeHistory(first.m_view, *grid, history);
+
+                    PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
+                        device, camera, *grid, world, cut, fixture.m_fence.completed(), false, inputs));
+                    // Phase one, residue (2,0): the foremost tie picks sample
+                    // zero at the block origin; backdrop instead uses the centre.
+                    const float2 raster_position = backdrop ? float2{5.75f, 4.25f} : float2{5.375f, 4.125f};
+                    const float2 logical_position = (raster_position - float2{1.5f, 1.0f}) * 2.0f;
+                    const PresentationGrid effective = fixture.m_pass.effectiveGrid();
+                    const float2 raster_ndc{
+                        2.0f * raster_position.x / static_cast<float>(effective.m_raster.x) - 1.0f,
+                        1.0f - 2.0f * raster_position.y / static_cast<float>(effective.m_raster.y)};
+                    const auto &raster_camera = fixture.m_pass.sceneCamera();
+                    const float4 world_h = float4{raster_ndc.x, raster_ndc.y, d32, 1.0f} *
+                                           raster_camera.m_invert_jittered_view_projection;
+                    const float4 predicted = (world_h / world_h.w) * previous.m_view_projection;
+
+                    // Closed-form change in previous resolved coordinates
+                    // from translating the eye on this particular depth plane.
+                    const float metres_per_pixel = height *
+                                                   view_z /
+                                                   (-camera.m_origin.z * static_cast<float>(window.y));
+                    const float2 expected{
+                        logical_position.x + pan.x / metres_per_pixel, logical_position.y - pan.y / metres_per_pixel};
+                    PPR_TEST_ASSERT(std::abs(predicted.w - view_z) < 0.001f * view_z);
+                    PPR_TEST_ASSERT(std::abs((predicted.x / predicted.w + 1.0f) * 9.0f - expected.x) < 0.004f);
+                    PPR_TEST_ASSERT(std::abs((1.0f - predicted.y / predicted.w) * 6.0f - expected.y) < 0.004f);
+
+                    const auto frame = fixture.finishFrame(*grid, 6u, scene_data);
+                    const auto output = fixture.readResolved(frame.m_view, *grid);
+                    PPR_TEST_ASSERT(not fixture.m_pass.historyStamp().m_reset);
+                    PPR_TEST_ASSERT(std::abs(output.m_alpha[index] - view_z) < 0.001f * view_z);
+
+                    // The mode-six residue has node values .5, .5, 1, 1.
+                    const float motion = length(expected - float2{8.5f, 6.5f});
+                    const float current_weight = 0.05f + 0.20f * std::clamp((motion - 0.1f) / 0.4f, 0.0f, 1.0f);
+                    const float rgb = 0.75f * current_weight +
+                                      previous_color(expected.x, expected.y) * (1.0f - current_weight);
+                    Gpu::assertClose(output.m_rgb[index], float3{rgb, rgb, rgb}, 3.0e-3f);
+                }
+            }
+        };
+
+        PPR_UNIT_TEST (gpu_one_dynamic_or_clear_tap_invalidates_covered_history) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const int2 window{12, 8};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            const auto world = Gpu::worldIdentity(22u);
+            const auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
+            const auto index = static_cast<std::size_t>(4 * grid->m_backing.x + 4);
+            const float4 color_and_depth{0.5f, 0.25f, 0.125f, 0.625f};
+
+            for (const u32 mode: {3u, 4u, 5u}) {
+                // Reset to residue (0,0) so the fixture modifies exactly one
+                // of the seven original stencil taps for this resolved pixel.
+                const auto frame = fixture.runFrame(camera, *grid, world, mode, mode, color_and_depth);
+                const auto output = fixture.readResolved(frame.m_view, *grid);
+                Gpu::assertClose(output.m_rgb[index], float3{0.5f, 0.25f, 0.125f}, 1.0e-3f);
+                PPR_TEST_ASSERT(output.m_alpha[index] == (mode == 3u ? 0.625f : 0.0f));
+            }
+        };
+
+        PPR_UNIT_TEST (gpu_previous_distance_mismatch_rejects_a_contributing_tap) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const int2 window{20, 12};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            const auto world = Gpu::worldIdentity(23u);
+            const auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
+            const auto first = fixture.runFrame(camera, *grid, world, 0u, 0u, float4{0.0f, 0.0f, 0.0f, 1.0f});
+            auto previous = fixture.readResolved(first.m_view, *grid);
+            const auto samples = Oracle::makeProbeSamples(grid->m_raster, 1.0f);
+            constexpr float tint = 0.75f;
+            const auto spatial = Oracle::expectedFrame(samples, *grid, camera, 1u, false, {}, *grid, camera, tint);
+            const auto blended = Oracle::expectedFrame(
+                samples, *grid, camera, 1u, true, previous.m_rgb, *grid, camera, tint);
+
+            // Choose an interior texel where the clamp and blend have a
+            // measurable effect, so a spatial-only false positive is visible.
+            std::optional<std::size_t> rejected;
+            std::optional<std::size_t> control;
+            for (i32 y = 2; y < grid->m_resolved.y - 2; ++y) {
+                for (i32 x = 2; x < grid->m_resolved.x - 2; ++x) {
+                    const auto index = static_cast<std::size_t>(y * grid->m_backing.x + x);
+                    if (std::abs(spatial[index].x - blended[index].x) > 0.03f) {
+                        if (not rejected) {
+                            rejected = index;
+                        } else if (index > *rejected + static_cast<std::size_t>(grid->m_backing.x) + 1u) {
+                            control = index;
+                        }
+                    }
+                }
+            }
+
+            PPR_TEST_ASSERT(rejected.has_value() and control.has_value());
+            previous.m_alpha[*rejected] = 4.0f;
+            fixture.writeHistory(first.m_view, *grid, previous);
+
+            const auto frame = fixture.runFrame(camera, *grid, world, 0u, 0u, float4{0.0f, 0.0f, 0.0f, tint});
+            const auto result = fixture.readResolved(frame.m_view, *grid);
+            Gpu::assertClose(result.m_rgb[*rejected], spatial[*rejected], 3.0e-3f);
+            Gpu::assertClose(result.m_rgb[*control], blended[*control], 3.0e-3f);
+            PPR_TEST_ASSERT(result.m_alpha[*rejected] == 1.0f);
+        };
+
+        PPR_UNIT_TEST (gpu_only_coverage_revision_resets_after_content_changes) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const int2 window{12, 8};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            const auto world = Gpu::worldIdentity(24u);
+            const auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
+            auto &device = fixture.m_rhi->getDevice();
+            const auto submit = [&](const u64 coverage, const float4 scene_color) {
+                PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
+                    device, camera, *grid, world, 0u, fixture.m_fence.completed(), false,
+                    {.m_coverage_revision = coverage}));
+                std::ignore = fixture.finishFrame(*grid, 1u, scene_color);
+                return fixture.m_pass.historyStamp();
+            };
+
+            PPR_TEST_ASSERT(submit(17u, float4{0.25f, 0.25f, 0.25f, 1.0f}).m_reset);
+            PPR_TEST_ASSERT(not submit(17u, float4{1.0f, 0.25f, 0.25f, 1.0f}).m_reset); // Heat.
+            PPR_TEST_ASSERT(not submit(17u, float4{0.25f, 1.0f, 0.25f, 1.0f}).m_reset); // Same-class paint.
+            PPR_TEST_ASSERT(submit(18u, float4{0.25f, 0.25f, 0.25f, 1.0f}).m_reset); // Coverage.
+        };
+
+        // ------------------------------------------------------------------
+        // ordered scene writers
+        // ------------------------------------------------------------------
+
+        PPR_UNIT_TEST (gpu_history_writers_follow_scene_acceptance_order) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const int2 window{12, 8};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            const auto world = Gpu::worldIdentity(11u);
+            const auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
+            auto &device = fixture.m_rhi->getDevice();
+            const auto stage_scene = [&] {
+                PPR_TEST_ASSERT(
+                    not fixture.m_pass.beginFrame(device, camera, *grid, world, 0u, fixture.m_fence.completed()));
+                return fixture.renderScene(*grid, 1u, float4{0.5f, 0.25f, 0.0f, 1.0f});
+            };
+
+            const u64 first = stage_scene();
+            const u64 second = stage_scene();
+            PPR_TEST_ASSERT(first == 1u and second == 2u);
+
+            rhi::ComPtr<rhi::ICommandEncoder> encoder;
+            PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
+            const PreRenderContext context{device, *encoder, fixture.m_fence.completed(), {}};
+            PPR_TEST_ASSERT(fixture.m_pass.prepare(context, second) == std::errc::device_or_resource_busy);
+
+            std::ignore = fixture.resolveScene(first);
+            PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_presentation_serial == first);
+            PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_phase == 0u);
+
+            std::ignore = fixture.resolveScene(second);
+            PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_presentation_serial == second);
+            PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_phase == 1u);
+        };
+
+        PPR_UNIT_TEST (gpu_declined_history_writer_cannot_resume) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const int2 window{12, 8};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            const auto world = Gpu::worldIdentity(12u);
+            const auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
+            auto &device = fixture.m_rhi->getDevice();
+            const auto stage_scene = [&] {
+                PPR_TEST_ASSERT(
+                    not fixture.m_pass.beginFrame(device, camera, *grid, world, 0u, fixture.m_fence.completed()));
+                return fixture.renderScene(*grid, 1u, float4{0.5f, 0.25f, 0.0f, 1.0f});
+            };
+
+            const u64 first = stage_scene();
+            const u64 second = stage_scene();
+            fixture.m_pass.discardUnsubmitted(first);
+            PPR_TEST_ASSERT(not fixture.m_pass.historyStamp().m_established);
+            std::ignore = fixture.resolveScene(second);
+
+            rhi::ComPtr<rhi::ICommandEncoder> encoder;
+            PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
+            const PreRenderContext context{device, *encoder, fixture.m_fence.completed(), {}};
+            PPR_TEST_ASSERT(fixture.m_pass.prepare(context, first) == std::errc::operation_not_permitted);
+            PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_presentation_serial == second);
+            PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_phase == 0u);
+        };
+
+        // ------------------------------------------------------------------
         // reconstruction groups
         // ------------------------------------------------------------------
 
@@ -1943,6 +2232,12 @@ namespace pP::tests::detail {
                 gpu_unaccepted_extent_change_preserves_committed_history,
                 gpu_busy_extent_change_preserves_committed_history,
                 gpu_resource_reuse_waits_for_reader_fence,
+                gpu_perspective_front_backdrop_and_wall_at_zoom_limits,
+                gpu_one_dynamic_or_clear_tap_invalidates_covered_history,
+                gpu_previous_distance_mismatch_rejects_a_contributing_tap,
+                gpu_only_coverage_revision_resets_after_content_changes,
+                gpu_history_writers_follow_scene_acceptance_order,
+                gpu_declined_history_writer_cannot_resume,
             });
         };
     } // namespace Reconstruction

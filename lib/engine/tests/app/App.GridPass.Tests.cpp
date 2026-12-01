@@ -1,6 +1,8 @@
 module;
 #include "pP/Macros.h"
 #include "pP/UnitTest.h"
+#include "../../app/renderer/App.Renderer.Binary16.h"
+#include <slang.h>
 
 module engine.tests.app;
 
@@ -9,6 +11,7 @@ import engine.app;
 import engine.image;
 import engine.math;
 import engine.rhi;
+import engine.shader;
 import std;
 
 #include "pP/TestImageMipFixture.h"
@@ -90,13 +93,10 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(absent_surface.m_height_scale_m == 0.0f and absent_surface.m_roughness_reference == 1.0f);
             PPR_TEST_ASSERT(absent_surface.m_reserved_surface == 0u);
 
-            PPR_TEST_ASSERT(sizeof(math::ContourPoint) == 8u);
-            PPR_TEST_ASSERT(sizeof(math::ContourTriangle) == 16u);
-            PPR_TEST_ASSERT(sizeof(math::ContourCase) == 72u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(math::ContourCase, m_segment_count) == 0u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(math::ContourCase, m_triangle_count) == 4u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(math::ContourCase, m_segments) == 8u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(math::ContourCase, m_triangles) == 24u);
+            PPR_TEST_ASSERT(sizeof(math::ContourPoint) == 4u);
+            PPR_TEST_ASSERT(sizeof(math::ContourTriangle) == 4u);
+            PPR_TEST_ASSERT(sizeof(math::ContourCase) == 16u);
+            PPR_TEST_ASSERT(math::contourWords().size_bytes() == 808u);
 
             // Chunk-sized granularity: one tile per chunk, never a second
             // tiling system; the cache clamps at one entry per world chunk.
@@ -104,6 +104,137 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(GridPass::kGridTileCacheCapacity == 1024u);
             PPR_TEST_ASSERT(GridPass::kCellsPerChunk == 16384u);
             PPR_TEST_ASSERT(GridPass::kCellWordsPerChunk == 8192u);
+        };
+
+        // ------------------------------------------------------------------
+        // slab extraction and copy payloads
+        // ------------------------------------------------------------------
+
+        PPR_UNIT_TEST (slab_blocks_merge_only_full_rectangles_and_horizontal_runs) {
+            constexpr u32 edge = 32u;
+            const u32 stone = *lighting::packCell(1u, 300.0);
+            Array<u32> words(edge * edge, 0u);
+            const auto empty = SlabTerrain::create(edge, words);
+            PPR_TEST_ASSERT(empty.has_value());
+            PPR_TEST_ASSERT(empty->block(4u).m_group_counts == SlabGroupCounts{});
+            PPR_TEST_ASSERT(empty->nonemptyTiles() == 16u); // virtual-solid rim
+            PPR_TEST_ASSERT(std::ranges::all_of(empty->block(4u).m_records, [](const SlabInstance &row) {
+                return row == SlabInstance{};
+            }));
+
+            std::ranges::fill(words, stone);
+            const auto full = SlabTerrain::create(edge, words);
+            PPR_TEST_ASSERT(full.has_value());
+            const SlabInstance whole{0x0010'0010u, 0x000f'1010u};
+            const SlabInstance rim{0x0020'0020u, 0x000f'0101u};
+            PPR_TEST_ASSERT(full->block(4u).m_group_counts[15] == 1u);
+            PPR_TEST_ASSERT(full->block(4u).m_records.front() == whole);
+            PPR_TEST_ASSERT(full->block(8u).m_records.front() == rim);
+            PPR_TEST_ASSERT(full->nonemptyTiles() == 0u);
+
+            std::ranges::fill(words, 0u);
+            for (u32 y = 17u; y <= 19u; ++y) {
+                for (u32 x = 14u; x <= 19u; ++x) {
+                    words[y * edge + x] = stone;
+                }
+            }
+
+            const auto runs = SlabTerrain::create(edge, words);
+            PPR_TEST_ASSERT(runs.has_value());
+            const auto &west = runs->block(3u);
+            const auto &east = runs->block(4u);
+            const std::array west_runs{
+                SlabInstance{0x0012'000fu, 0x000f'0101u}, SlabInstance{0x0013'000fu, 0x000f'0101u}};
+            const std::array east_runs{
+                SlabInstance{0x0012'0010u, 0x000f'0104u}, SlabInstance{0x0013'0010u, 0x000f'0104u}};
+            const auto full_runs = [](const SlabBlock &block) {
+                const u32 count = block.m_group_counts[15];
+                const u32 prefix = std::accumulate(block.m_group_counts.begin(), block.m_group_counts.end(), 0u);
+                return std::span{block.m_records}.subspan(prefix - count, count);
+            };
+            PPR_TEST_ASSERT(std::ranges::equal(full_runs(west), west_runs));
+            PPR_TEST_ASSERT(std::ranges::equal(full_runs(east), east_runs));
+            PPR_TEST_ASSERT(east.m_group_counts[3] == 4u and east.m_group_counts[12] == 4u);
+            PPR_TEST_ASSERT(runs->nonemptyTiles() == 18u);
+        };
+
+        PPR_UNIT_TEST (slab_incremental_words_and_padded_blocks_match_fresh_extraction) {
+            constexpr u32 edge = 35u;
+            Array<u32> words(edge * edge, 0u);
+            auto incremental = SlabTerrain::create(edge, words);
+            PPR_TEST_ASSERT(incremental.has_value());
+
+            const auto batch = [&](const std::span<const SlabCellWrite> writes) {
+                for (const auto write: writes) {
+                    const u32 x = write.m_xy & 0xffffu;
+                    const u32 y = write.m_xy >> 16u;
+                    const auto packed = lighting::packCell(write.m_new_id, static_cast<double>(write.m_new_k));
+                    PPR_TEST_ASSERT(packed.has_value());
+                    words[y * edge + x] = *packed;
+                }
+
+                auto result = incremental->apply(writes);
+                PPR_TEST_ASSERT(result.has_value());
+                const auto fresh = SlabTerrain::create(edge, words);
+                PPR_TEST_ASSERT(fresh.has_value());
+                PPR_TEST_ASSERT(std::ranges::equal(incremental->staticWords(), fresh->staticWords()));
+                PPR_TEST_ASSERT(std::ranges::equal(incremental->caseWords(), fresh->caseWords()));
+                PPR_TEST_ASSERT(std::ranges::equal(incremental->tileWords(), fresh->tileWords()));
+                PPR_TEST_ASSERT(incremental->nonemptyTiles() == fresh->nonemptyTiles());
+
+                for (u32 block = 0u; block < 9u; ++block) {
+                    const auto &actual = incremental->block(block);
+                    const auto &expected = fresh->block(block);
+                    PPR_TEST_ASSERT(std::memcmp(&actual, &expected, sizeof(SlabBlock)) == 0);
+                }
+
+                return std::move(*result);
+            };
+
+            const auto edit = [&](const SlabCellWrite write) { return batch(std::span{&write, 1u}); };
+
+            // These four incident duals straddle both block axes.
+            constexpr u32 seam = 0x000f'000fu;
+            const auto grown = edit({seam, 0u, 1u, 0.0f, 300.0f});
+            PPR_TEST_ASSERT(grown.m_blocks.size() == 4u);
+            PPR_TEST_ASSERT(grown.m_static_ranges.size() == 1u);
+            PPR_TEST_ASSERT(grown.m_static_ranges.front().m_first_word == 15u * edge + 15u);
+            PPR_TEST_ASSERT(grown.m_static_ranges.front().m_count == 1u);
+            const auto case_at = [&](const u32 x, const u32 y) {
+                const u32 k = y * 36u + x;
+                return (incremental->caseWords()[k / 8u] >> (4u * (k % 8u))) & 15u;
+            };
+            PPR_TEST_ASSERT(case_at(15u, 15u) == 4u and case_at(16u, 15u) == 8u);
+            PPR_TEST_ASSERT(case_at(15u, 16u) == 2u and case_at(16u, 16u) == 1u);
+
+            const auto heated = edit({seam, 1u, 1u, 300.0f, 450.0f});
+            PPR_TEST_ASSERT(heated.m_blocks.empty() and heated.m_static_words.size() == 1u);
+            PPR_TEST_ASSERT(heated.m_static_words.front() == *lighting::packCell(1u, 450.0));
+
+            const auto dug = edit({seam, 1u, 0u, 450.0f, 0.0f});
+            const auto empty_block = std::ranges::find(dug.m_blocks, 4u, &SlabBlockUpload::m_block_id);
+            PPR_TEST_ASSERT(empty_block != dug.m_blocks.end() and empty_block->m_records.empty());
+            PPR_TEST_ASSERT(incremental->block(4u).m_records.front() == SlabInstance{});
+
+            // Adjacent writes share two dirty duals and one contiguous static range.
+            constexpr std::array grow_pair{
+                SlabCellWrite{seam, 0u, 1u, 0.0f, 300.0f}, SlabCellWrite{seam + 1u, 0u, 1u, 0.0f, 300.0f}};
+            const auto pair = batch(grow_pair);
+            PPR_TEST_ASSERT(pair.m_blocks.size() == 4u);
+            PPR_TEST_ASSERT(pair.m_static_ranges.size() == 1u and pair.m_static_ranges.front().m_count == 2u);
+
+            const auto quantized_unchanged = edit({seam, 1u, 1u, 300.0f, 300.01f});
+            PPR_TEST_ASSERT(quantized_unchanged.m_blocks.empty() and quantized_unchanged.m_static_ranges.empty());
+
+            std::mt19937 flips{23489u};
+            for (u32 i = 0u; i < 80u; ++i) {
+                const u32 x = static_cast<u32>(flips() % edge);
+                const u32 y = static_cast<u32>(flips() % edge);
+                const bool occupied = words[y * edge + x] != 0u;
+                edit(
+                    {x | (y << 16u), static_cast<u16>(occupied), static_cast<u16>(not occupied),
+                        occupied ? 300.0f : 0.0f, occupied ? 0.0f : 300.0f});
+            }
         };
 
         // ------------------------------------------------------------------
@@ -657,90 +788,6 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(pass.cachedTileCount() == GridPass::kGridTileCacheCapacity);
         };
 
-        // Indirect compaction exactness: one arg per visible tile in plan
-        // order, each carrying its tile's first-payload offset. The layout
-        // mirrors the ortho cull test above: chunk 1 is far off-screen and
-        // chunk 3 starts one cell past the x = 800 edge, so the visible set
-        // is chunks {0, 2} with compacted offsets {0, 1}. Pure CPU like
-        // planTiles: no device, no GPU readback.
-        PPR_UNIT_TEST (grid_indirect_compaction_matches_visible_tiles) {
-            PPR_TEST_ASSERT(sizeof(rhi::IndirectDrawArguments) == 16u);
-
-            const CameraSnapshot snapshot = orthoSnapshot800x600();
-
-            const GridTileSubmission submissions[] = {
-                {.m_dirty_mask = 1u, .m_tile_range = {0, 0, 128, 128}, .m_chunk_id = 0u, .m_material_id = 3u},
-                {.m_dirty_mask = 1u, .m_tile_range = {2000, 2000, 2128, 2128}, .m_chunk_id = 1u, .m_material_id = 4u},
-                {.m_dirty_mask = 0u, .m_tile_range = {800, 0, 928, 128}, .m_chunk_id = 2u, .m_material_id = 5u},
-                {.m_dirty_mask = 0u, .m_tile_range = {801, 0, 929, 128}, .m_chunk_id = 3u, .m_material_id = 6u},
-            };
-            const Expected<GridTilePlan> plan = GridPass::planTiles(snapshot, submissions);
-            PPR_TEST_ASSERT(plan.has_value());
-            PPR_TEST_ASSERT(plan->m_tiles.size() == 2u);
-
-            const Expected<Array<rhi::IndirectDrawArguments>> args = GridPass::compactIndirect(*plan);
-            PPR_TEST_ASSERT(args.has_value());
-            PPR_TEST_ASSERT(args->size() == 2u);
-
-            PPR_TEST_ASSERT((*args)[0].vertexCountPerInstance == GridPass::kGridTileVertexCount);
-            PPR_TEST_ASSERT((*args)[0].instanceCount == 1u);
-            PPR_TEST_ASSERT((*args)[0].startVertexLocation == 0u);
-            PPR_TEST_ASSERT((*args)[0].startInstanceLocation == 0u);
-
-            PPR_TEST_ASSERT((*args)[1].vertexCountPerInstance == GridPass::kGridTileVertexCount);
-            PPR_TEST_ASSERT((*args)[1].instanceCount == 1u);
-            PPR_TEST_ASSERT((*args)[1].startVertexLocation == 0u);
-            PPR_TEST_ASSERT((*args)[1].startInstanceLocation == 1u);
-        };
-
-        // Compaction capacity clamp + empty-set behavior: an empty plan
-        // compacts to zero args (zero tiles → zero draws, and the encode
-        // returns before any pass call), a full-budget plan compacts whole,
-        // and one tile past the budget fails closed with no_buffer_space —
-        // the same policy as the tile-cache upload lane.
-        PPR_UNIT_TEST (grid_indirect_compaction_clamps_and_handles_empty) {
-            const GridTilePlan empty_plan{};
-            const Expected<Array<rhi::IndirectDrawArguments>> empty_args = GridPass::compactIndirect(empty_plan);
-            PPR_TEST_ASSERT(empty_args.has_value());
-            PPR_TEST_ASSERT(empty_args->empty());
-
-            GridTilePlan full_plan{};
-            full_plan.m_tiles.reserve(GridPass::kGridTileCacheCapacity);
-            for (u32 index = 0u; index < GridPass::kGridTileCacheCapacity; ++index) {
-                full_plan.m_tiles.push_back(
-                    GridPlannedTile{
-                        .m_submission_index = index,
-                        .m_chunk_id = index,
-                    });
-            }
-            const Expected<Array<rhi::IndirectDrawArguments>> full_args = GridPass::compactIndirect(full_plan);
-            PPR_TEST_ASSERT(full_args.has_value());
-            PPR_TEST_ASSERT(full_args->size() == GridPass::kGridTileCacheCapacity);
-            PPR_TEST_ASSERT((*full_args)[0u].startInstanceLocation == 0u);
-            PPR_TEST_ASSERT(
-                (*full_args)[GridPass::kGridTileCacheCapacity - 1u].startInstanceLocation ==
-                GridPass::kGridTileCacheCapacity - 1u);
-
-            GridTilePlan over_plan{};
-            over_plan.m_tiles.reserve(GridPass::kGridTileCacheCapacity + 1u);
-            for (u32 index = 0u; index <= GridPass::kGridTileCacheCapacity; ++index) {
-                over_plan.m_tiles.push_back(
-                    GridPlannedTile{
-                        .m_submission_index = index,
-                        .m_chunk_id = index,
-                    });
-            }
-            const Expected<Array<rhi::IndirectDrawArguments>> over_args = GridPass::compactIndirect(over_plan);
-            PPR_TEST_ASSERT(not over_args.has_value());
-            PPR_TEST_ASSERT(over_args.error() == std::make_error_code(std::errc::no_buffer_space));
-        };
-
-        // CPU/indirect agreement: both lanes derive from the same plan, so
-        // the indirect lane covers the same visible set in the same order.
-        // The CPU lane draws one instance per planned tile in plan order; the
-        // indirect lane issues one single-instance arg per tile whose
-        // startInstanceLocation is that tile's plan index. Staging runs
-        // through the real submitTiles entry; everything stays device-free.
         // A diggable terrain row may publish the separate translucent particle
         // form without changing its opaque terrain optics.
         PPR_UNIT_TEST (grid_staged_visual_accepts_a_translucent_particle_form) {
@@ -868,39 +915,6 @@ namespace pP::tests::detail {
                 stage.m_particle_batches[0u].m_chunk_id = 1022u;
                 PPR_TEST_ASSERT(pass.applyStagedFrame(stage) == std::errc::invalid_argument);
             }
-        };
-
-        PPR_UNIT_TEST (grid_cpu_and_indirect_lanes_agree_on_plan) {
-            GridPass pass{};
-            const GridTileSubmission staged[] = {
-                {.m_dirty_mask = 1u, .m_tile_range = {0, 0, 128, 128}, .m_chunk_id = 10u, .m_material_id = 1u},
-                {.m_dirty_mask = 1u, .m_tile_range = {2000, 2000, 2128, 2128}, .m_chunk_id = 11u, .m_material_id = 2u},
-                {.m_dirty_mask = 0u, .m_tile_range = {128, 0, 256, 128}, .m_chunk_id = 12u, .m_material_id = 3u},
-                {.m_dirty_mask = 0u, .m_tile_range = {3000, 3000, 3128, 3128}, .m_chunk_id = 13u, .m_material_id = 4u},
-            };
-            PPR_TEST_ASSERT(not pass.submitTiles(staged));
-            PPR_TEST_ASSERT(pass.stagedTileCount() == 4u);
-
-            const CameraSnapshot snapshot = orthoSnapshot800x600();
-            const Expected<GridTilePlan> plan = GridPass::planTiles(snapshot, staged);
-            PPR_TEST_ASSERT(plan.has_value());
-            PPR_TEST_ASSERT(plan->m_tiles.size() == 2u);
-            PPR_TEST_ASSERT(plan->m_tiles[0].m_chunk_id == 10u);
-            PPR_TEST_ASSERT(plan->m_tiles[1].m_chunk_id == 12u);
-
-            const Expected<Array<rhi::IndirectDrawArguments>> args = GridPass::compactIndirect(*plan);
-            PPR_TEST_ASSERT(args.has_value());
-            PPR_TEST_ASSERT(args->size() == plan->m_tiles.size());
-
-            // Same visible set, same order, same total instance coverage.
-            u32 covered_instances = 0u;
-            const u32 arg_count = safe_narrowing(args->size());
-            for (u32 index = 0u; index < arg_count; ++index) {
-                PPR_TEST_ASSERT((*args)[index].instanceCount == 1u);
-                PPR_TEST_ASSERT((*args)[index].startInstanceLocation == index);
-                covered_instances += (*args)[index].instanceCount;
-            }
-            PPR_TEST_ASSERT(covered_instances == plan->m_tiles.size());
         };
 
         // ------------------------------------------------------------------
@@ -1195,6 +1209,1073 @@ namespace pP::tests::detail {
             // The logical record stays six bytes: approximately 6 N.
             PPR_TEST_ASSERT(gridParticleConicBytes(1'048'576u) == 6u * 1'048'576u);
         };
+
+        // ------------------------------------------------------------------
+        // particle surface depth and optical path length
+        // ------------------------------------------------------------------
+
+        struct ParticleFieldFixture {
+            safe_ptr<IShaderService> m_shaders{IShaderService::get()};
+            safe_ptr<IRhiService> m_rhi{IRhiService::get()};
+            rhi::ComPtr<rhi::ICommandQueue> m_queue{};
+
+            void initialize() {
+                PPR_TEST_ASSERT(not m_shaders->initialize());
+#ifdef _WIN32
+                constexpr auto backend = rhi::DeviceType::D3D12;
+#else
+                constexpr auto backend = rhi::DeviceType::Vulkan;
+#endif
+                PPR_TEST_ASSERT(not m_rhi->initialize(backend, *m_shaders));
+                PPR_TEST_ASSERT(not make_error_code(device().getQueue(rhi::QueueType::Graphics, m_queue.writeRef())));
+            }
+
+            void shutdown() {
+                m_queue.setNull();
+                const auto rhi_shutdown = m_rhi->shutdown();
+                const auto shader_shutdown = m_shaders->shutdown();
+
+                if (std::uncaught_exceptions() == 0) {
+                    PPR_TEST_ASSERT(not rhi_shutdown);
+                    PPR_TEST_ASSERT(not shader_shutdown);
+                }
+            }
+
+            [[nodiscard]] rhi::IDevice &device() const {
+                return m_rhi->getDevice();
+            }
+
+            [[nodiscard]] rhi::ComPtr<rhi::ICommandEncoder> encoder() const {
+                rhi::ComPtr<rhi::ICommandEncoder> command_encoder{};
+                PPR_TEST_ASSERT(not make_error_code(m_queue->createCommandEncoder(command_encoder.writeRef())));
+                return command_encoder;
+            }
+
+            void submitAndWait(rhi::ICommandEncoder &command_encoder) const {
+                rhi::ComPtr<rhi::ICommandBuffer> commands{};
+                PPR_TEST_ASSERT(not make_error_code(command_encoder.finish(commands.writeRef())));
+                PPR_TEST_ASSERT(not make_error_code(m_queue->submit(commands)));
+                PPR_TEST_ASSERT(not make_error_code(m_queue->waitOnHost()));
+            }
+
+            template<typename T>
+            [[nodiscard]] Array<T> readRow(rhi::ITexture *const texture, const u32 y) const {
+                PPR_TEST_ASSERT(texture != nullptr);
+                shader::ComPtr<ISlangBlob> blob{};
+                rhi::SubresourceLayout layout{};
+                PPR_TEST_ASSERT(not make_error_code(device().readTexture(texture, 0u, 0u, blob.writeRef(), &layout)));
+
+                Array<T> row(static_cast<std::size_t>(texture->getDesc().size.width));
+                PPR_TEST_ASSERT(y < texture->getDesc().size.height and row.size() * sizeof(T) <= layout.rowPitch);
+                const auto *const pixels = static_cast<const std::byte *>(blob->getBufferPointer());
+                std::memcpy(row.data(), pixels + y * layout.rowPitch, row.size() * sizeof(T));
+                return row;
+            }
+        };
+
+        PPR_UNIT_TEST (particle_field_publishes_nearest_sphere_depth_and_additive_same_label_chords) {
+            constexpr u32 extent = 65u;
+            constexpr u32 centre = extent / 2u;
+            constexpr double large_radius = 0.375;
+            constexpr double small_radius = 0.25;
+            constexpr double centre_distance = 4.0;
+            constexpr double thickness = 1.0;
+
+            ParticleFieldFixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            GridPass grid{};
+            PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not grid.shutdown());
+            };
+            grid.preserveParticleSelectionDepthForTest();
+
+            CameraModel model{};
+            model.m_origin = float3{8.0f, 8.0f, -3.5f};
+            model.m_fov = std::numbers::pi_v<float> / 2.0f;
+            model.m_z_near = 0.125f;
+            model.m_z_far = 16.0f;
+            Camera camera{ECameraProjection::perspective};
+            camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, extent, extent}});
+            const auto snapshot = camera.getSnapshot();
+            const auto viewport = rhi::Viewport::fromSize(static_cast<float>(extent), static_cast<float>(extent));
+            const auto scissor = rhi::ScissorRect::fromSize(extent, extent);
+
+            GridTerrainVisual liquid{};
+            liquid.m_material_id = 1u;
+            liquid.m_color_rgba = 0xffffffffu;
+            liquid.m_surface_flags = kGridSurfaceParticleLiquid;
+            GridTerrainVisual foreign = liquid;
+            foreign.m_material_id = 2u;
+
+            const auto sphere = [&](const u64 id, const double radius, const u32 material) {
+                GridParticleInstance row{};
+                row.m_id = id;
+                row.m_position_x_m = 8.0;
+                row.m_position_y_m = 8.0;
+                row.m_volume_m3 = std::numbers::pi * radius * radius * thickness;
+                row.m_mass_kg = 1.0;
+                row.m_temperature_k = 300.0;
+                row.m_material_id = material;
+                return row;
+            };
+            const auto encode = [&](const Array<GridParticleInstance> &rows, const FenceCompletionValue fence) {
+                GridStagedFrame stage{};
+                stage.m_cell_size_m = 1.0f;
+                stage.m_reference_thickness_m = static_cast<float>(thickness);
+                stage.m_boundary_material_id = liquid.m_material_id;
+                stage.m_terrain_visuals = {liquid, foreign};
+                stage.m_particle_batches.push_back({0u, std::make_shared<const Array<GridParticleInstance>>(rows)});
+                PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
+                PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
+
+                const auto encoder = fixture.encoder();
+                const PreRenderContext context{fixture.device(), *encoder, fence - 1u};
+                PPR_TEST_ASSERT(not grid.prepareGpuParticles(context));
+                PPR_TEST_ASSERT(not grid.prepareParticleSurface(context, snapshot, viewport, scissor));
+                fixture.submitAndWait(*encoder);
+                grid.notifyFrameSubmitted(fence);
+
+                const auto targets = grid.particleSurfaceTargetsForTest();
+                PPR_TEST_ASSERT(targets.m_label != nullptr and targets.m_depth != nullptr);
+                PPR_TEST_ASSERT(targets.m_label->getDesc().format == rhi::Format::R32Uint);
+                PPR_TEST_ASSERT(targets.m_depth->getDesc().format == rhi::Format::D32Float);
+                PPR_TEST_ASSERT(targets.m_label->getDesc().size.width == extent);
+                PPR_TEST_ASSERT(targets.m_label->getDesc().size.height == extent);
+                return targets;
+            };
+
+            using HalfRgba = std::array<u16, 4>;
+            const auto single = encode({sphere(3u, large_radius, 1u)}, 1u);
+            const auto labels = fixture.readRow<u32>(single.m_label, centre);
+            const auto depths = fixture.readRow<float>(single.m_depth, centre);
+            const auto chords = fixture.readRow<HalfRgba>(single.m_normal, centre);
+            const auto filtered_chords = fixture.readRow<HalfRgba>(single.m_filtered_normal, centre);
+
+            const double near_clip = static_cast<double>(model.m_z_near);
+            const double far_clip = static_cast<double>(model.m_z_far);
+            const double eye_z = static_cast<double>(model.m_origin.z);
+            for (const u32 offset: {0u, 1u, 3u, 4u}) {
+                // For this axis-aligned camera with a 90° FOV, the ray's
+                // transverse/forward ratio is exactly the horizontal NDC.
+                const double ndc = 2.0 * offset / extent;
+                const double u_z = 1.0 / std::sqrt(1.0 + ndc * ndc);
+                const double distance_sq = centre_distance * centre_distance * ndc * ndc / (1.0 + ndc * ndc);
+                const double discriminant = large_radius * large_radius - distance_sq;
+                PPR_TEST_ASSERT((discriminant < 0.0) == (offset == 4u));
+
+                const double half_chord = std::sqrt(std::max(0.0, discriminant));
+                const double view_z = discriminant >= 0.0 ? (centre_distance * u_z - half_chord) * u_z
+                                                          : centre_distance;
+                const double device_z = far_clip / (far_clip - near_clip) * (1.0 - near_clip / view_z);
+
+                const u32 x = centre + offset;
+                const double stored_z = static_cast<double>(details::decodeHalf(static_cast<u16>(labels[x] >> 16u)));
+                const double stored_chord = static_cast<double>(details::decodeHalf(chords[x][0]));
+                PPR_TEST_ASSERT((labels[x] & 0xffffu) == 1u);
+                PPR_TEST_ASSERT(std::abs(stored_z - (view_z + eye_z)) < 0.00025);
+                PPR_TEST_ASSERT(std::abs(static_cast<double>(depths[x]) - device_z) < 0.000002);
+                PPR_TEST_ASSERT(std::abs(stored_chord - 2.0 * half_chord / thickness) < 0.001);
+            }
+
+            PPR_TEST_ASSERT(labels[centre + 8u] == 0u);
+            PPR_TEST_ASSERT(depths[centre + 8u] == 1.0f);
+
+            // Farther spheres are first in stable order; only the same-label
+            // farther sphere may add path length after the nearer sphere wins.
+            const auto overlap = encode(
+                {sphere(1u, small_radius, 2u), sphere(2u, small_radius, 1u), sphere(3u, large_radius, 1u)}, 2u);
+            PPR_TEST_ASSERT(fixture.readRow<u32>(overlap.m_label, centre)[centre] == labels[centre]);
+            PPR_TEST_ASSERT(fixture.readRow<float>(overlap.m_depth, centre)[centre] == depths[centre]);
+            const auto overlap_chords = fixture.readRow<HalfRgba>(overlap.m_normal, centre);
+            PPR_TEST_ASSERT(details::decodeHalf(overlap_chords[centre][0]) == 1.25f);
+
+            const auto doubled = encode({sphere(2u, large_radius, 1u), sphere(3u, large_radius, 1u)}, 3u);
+            const auto double_chords = fixture.readRow<HalfRgba>(doubled.m_normal, centre);
+            PPR_TEST_ASSERT(
+                details::decodeHalf(double_chords[centre][0]) == 2.0f * details::decodeHalf(chords[centre][0]));
+            PPR_TEST_ASSERT(fixture.readRow<u32>(doubled.m_label, centre)[centre] == labels[centre]);
+            const auto filtered_double_chords = fixture.readRow<HalfRgba>(doubled.m_filtered_normal, centre);
+            PPR_TEST_ASSERT(
+                std::abs(
+                    details::decodeHalf(filtered_double_chords[centre][0]) -
+                    2.0f * details::decodeHalf(filtered_chords[centre][0])) < 0.001f);
+        };
+
+        PPR_UNIT_TEST (particle_field_filters_a_depth_ramp_without_air_or_foreign_depth) {
+            constexpr u32 extent = 7u;
+            constexpr u32 row = 3u;
+            constexpr std::array<u32, extent> materials{0u, 1u, 1u, 1u, 1u, 2u, 2u};
+            constexpr std::array<float, extent> depths{0.0f, 0.25f, 0.375f, 0.5f, 0.25f, 0.875f, 0.875f};
+            using HalfRgba = std::array<u16, 4>;
+
+            ParticleFieldFixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            shader::SharedModule module{};
+            PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+                std::filesystem::current_path() / "shaders" / "grid_tiles.slang", "grid_tiles", module.writeRef()));
+            const auto create_pipeline = [&](const char *const name) {
+                shader::ComPtr<slang::IEntryPoint> entry{};
+                PPR_TEST_ASSERT(not make_error_code(module->findEntryPointByName(name, entry.writeRef())));
+                slang::IComponentType *entries[]{entry.get()};
+                rhi::ShaderProgramDesc desc{};
+                desc.linkingStyle = rhi::LinkingStyle::SingleProgram;
+                desc.slangGlobalScope = module.get();
+                desc.slangEntryPoints = entries;
+                desc.slangEntryPointCount = 1u;
+                rhi::ComPtr<rhi::IShaderProgram> program{};
+                PPR_TEST_ASSERT(not make_error_code(fixture.device().createShaderProgram(desc, program.writeRef())));
+
+                rhi::ComputePipelineDesc compute{};
+                compute.program = program;
+                rhi::ComPtr<rhi::IComputePipeline> pipeline{};
+                PPR_TEST_ASSERT(
+                    not make_error_code(fixture.device().createComputePipeline(compute, pipeline.writeRef())));
+                return pipeline;
+            };
+
+            std::array<u32, extent * extent> label_pixels{};
+            std::array<HalfRgba, extent * extent> geometry_pixels{}, zeros{};
+            for (u32 y = 0u; y < extent; ++y) {
+                for (u32 x = 0u; x < extent; ++x) {
+                    const u16 packed_depth = details::encodeHalf(static_cast<double>(depths[x]));
+                    label_pixels[y * extent + x] = materials[x] | (u32{packed_depth} << 16u);
+                    geometry_pixels[y * extent + x][0] = materials[x] == 1u ? 0x3400u : 0x0000u;
+                }
+
+                // Emulate an additive FP16 overlap overflow on the last tap.
+                geometry_pixels[y * extent + 6u][0] = 0x7c00u;
+            }
+
+            struct Image {
+                rhi::ComPtr<rhi::ITexture> m_texture{};
+                rhi::ComPtr<rhi::ITextureView> m_view{};
+            };
+            const auto image = [&](const rhi::Format format, const rhi::SubresourceData *const initial) {
+                rhi::TextureDesc desc{};
+                desc.size = {extent, extent, 1u};
+                desc.format = format;
+                desc.usage = static_cast<rhi::TextureUsage>(
+                    static_cast<u32>(rhi::TextureUsage::ShaderResource) |
+                    static_cast<u32>(rhi::TextureUsage::UnorderedAccess) |
+                    static_cast<u32>(rhi::TextureUsage::CopySource) |
+                    static_cast<u32>(rhi::TextureUsage::CopyDestination));
+                desc.defaultState = rhi::ResourceState::ShaderResource;
+                Image result{};
+                PPR_TEST_ASSERT(
+                    not make_error_code(fixture.device().createTexture(desc, initial, result.m_texture.writeRef())));
+                PPR_TEST_ASSERT(not make_error_code(result.m_texture->getDefaultView(result.m_view.writeRef())));
+                return result;
+            };
+            const rhi::SubresourceData label_data{label_pixels.data(), extent * sizeof(u32), sizeof(label_pixels)};
+            const rhi::SubresourceData geometry_data{
+                geometry_pixels.data(), extent * sizeof(HalfRgba), sizeof(geometry_pixels)};
+            const rhi::SubresourceData zero_data{zeros.data(), extent * sizeof(HalfRgba), sizeof(zeros)};
+            const auto bundle = [&](const rhi::SubresourceData *const label, const rhi::SubresourceData *const geometry,
+                                    const rhi::SubresourceData *const other) {
+                return std::array{
+                    image(rhi::Format::R32Uint, label), image(rhi::Format::RGBA16Float, other),
+                    image(rhi::Format::RGBA16Float, geometry), image(rhi::Format::RGBA16Float, other)};
+            };
+            const auto raw = bundle(&label_data, &geometry_data, &zero_data);
+            const auto horizontal = bundle(nullptr, nullptr, nullptr);
+            const auto vertical = bundle(nullptr, nullptr, nullptr);
+
+            std::array<GridTerrainVisual, 3u> visuals{};
+            for (u32 id = 1u; id < visuals.size(); ++id) {
+                visuals[id].m_material_id = id;
+                visuals[id].m_surface_flags = kGridSurfaceParticleLiquid;
+            }
+
+            rhi::BufferDesc palette_desc{};
+            palette_desc.size = sizeof(visuals);
+            palette_desc.elementSize = sizeof(GridTerrainVisual);
+            palette_desc.usage = rhi::BufferUsage::ShaderResource;
+            palette_desc.defaultState = rhi::ResourceState::ShaderResource;
+            rhi::ComPtr<rhi::IBuffer> palette{};
+            PPR_TEST_ASSERT(
+                not make_error_code(fixture.device().createBuffer(palette_desc, visuals.data(), palette.writeRef())));
+
+            const auto h_pipeline = create_pipeline("smoothParticleSurfaceHorizontal");
+            const auto v_pipeline = create_pipeline("smoothParticleSurfaceVertical");
+            const auto normal_pipeline = create_pipeline("probeParticleSurfaceDepth");
+            const auto encoder = fixture.encoder();
+            const auto encode_axis = [&](rhi::IComputePipeline *const pipeline, const auto &source,
+                                         const auto &target) {
+                for (u32 index = 0u; index < source.size(); ++index) {
+                    encoder->setTextureState(source[index].m_texture.get(), rhi::ResourceState::ShaderResource);
+                    encoder->setTextureState(target[index].m_texture.get(), rhi::ResourceState::UnorderedAccess);
+                }
+
+                auto *const pass = encoder->beginComputePass();
+                PPR_TEST_ASSERT(pass != nullptr);
+                rhi::ShaderCursor cursor{pass->bindPipeline(pipeline)};
+
+                struct FilterFrame {
+                    float m_samples_per_cell{1.0f / 0.15f};
+                    float m_sigma_cell{0.15f};
+                    u32 m_halo{1u};
+                    u32 m_pad{};
+                    u32 m_width{extent};
+                    u32 m_height{extent};
+                    u32 m_pad2{};
+                    u32 m_pad3{};
+                };
+                const FilterFrame frame{};
+                static_assert(sizeof(frame) == 32u);
+                rhi::ShaderCursor constants{};
+                PPR_TEST_ASSERT(not make_error_code(cursor["g_particle_filter"].getDereferenced(constants)));
+                PPR_TEST_ASSERT(not make_error_code(constants.setData(&frame, sizeof(frame))));
+                PPR_TEST_ASSERT(not make_error_code(
+                    cursor["g_terrain_visuals"].setBinding(
+                        rhi::Binding(palette.get(), rhi::BufferRange{.offset = 0u, .size = sizeof(visuals)}))));
+
+                constexpr std::array inputs{
+                    "g_particle_filter_source_label", "g_particle_filter_source_base",
+                    "g_particle_filter_source_normal", "g_particle_filter_source_thermal"};
+                constexpr std::array outputs{
+                    "g_particle_filter_target_label", "g_particle_filter_target_base",
+                    "g_particle_filter_target_normal", "g_particle_filter_target_thermal"};
+                for (u32 index = 0u; index < inputs.size(); ++index) {
+                    PPR_TEST_ASSERT(
+                        not make_error_code(cursor[inputs[index]].setBinding(rhi::Binding(source[index].m_view))));
+                    PPR_TEST_ASSERT(
+                        not make_error_code(cursor[outputs[index]].setBinding(rhi::Binding(target[index].m_view))));
+                }
+
+                pass->dispatchCompute(1u, 1u, 1u);
+                pass->end();
+                encoder->globalBarrier();
+            };
+            encode_axis(h_pipeline, raw, horizontal);
+            encode_axis(v_pipeline, horizontal, vertical);
+
+            CameraModel model{};
+            model.m_camera_mode = ECameraProjection::orthographic;
+            model.m_origin = float3{0.0f, 0.0f, -2.0f};
+            model.m_z_far = 16.0f;
+            Camera camera{ECameraProjection::orthographic};
+            camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, extent, extent}});
+            const auto snapshot = camera.getSnapshot();
+            GridPass::GridFrame frame{};
+            frame.m_inverse_view_projection = snapshot.m_invert_jittered_view_projection;
+            frame.m_camera_ortho = 1u;
+            frame.m_camera_world_z = model.m_origin.z;
+            frame.m_camera_forward_z = 1.0f;
+
+            std::array<std::array<float, 4u>, extent *(extent - 1u)> samples{};
+            rhi::BufferDesc result_desc{};
+            result_desc.size = sizeof(samples);
+            result_desc.elementSize = sizeof(samples[0]);
+            result_desc.usage = static_cast<rhi::BufferUsage>(
+                static_cast<u32>(rhi::BufferUsage::UnorderedAccess) | static_cast<u32>(rhi::BufferUsage::CopySource));
+            result_desc.defaultState = rhi::ResourceState::UnorderedAccess;
+            rhi::ComPtr<rhi::IBuffer> results{};
+            PPR_TEST_ASSERT(
+                not make_error_code(fixture.device().createBuffer(result_desc, nullptr, results.writeRef())));
+
+            encoder->setTextureState(vertical[0].m_texture.get(), rhi::ResourceState::ShaderResource);
+            auto *const pass = encoder->beginComputePass();
+            PPR_TEST_ASSERT(pass != nullptr);
+            rhi::ShaderCursor probe{pass->bindPipeline(normal_pipeline)};
+            rhi::ShaderCursor frame_cursor{};
+            PPR_TEST_ASSERT(not make_error_code(probe["g_grid_frame"].getDereferenced(frame_cursor)));
+            PPR_TEST_ASSERT(not make_error_code(frame_cursor.setData(&frame, sizeof(frame))));
+            PPR_TEST_ASSERT(not make_error_code(
+                probe["g_particle_filter_source_label"].setBinding(rhi::Binding(vertical[0].m_view))));
+            PPR_TEST_ASSERT(not make_error_code(
+                probe["g_particle_depth_probe_out"].setBinding(
+                    rhi::Binding(results.get(), rhi::BufferRange{.offset = 0u, .size = sizeof(samples)}))));
+            pass->dispatchCompute(extent - 1u, extent - 1u, 1u);
+            pass->end();
+            fixture.submitAndWait(*encoder);
+            PPR_TEST_ASSERT(
+                not make_error_code(fixture.device().readBuffer(results, 0u, sizeof(samples), samples.data())));
+
+            // V is the identity on this interior row of the repeated ramp.
+            // At x=0 air must not pull depth toward zero. At x=4 the foreign
+            // .875 tap does not enter the depth sum or its denominator.
+            const double side = std::exp(-0.5);
+            const std::array expected{
+                0.25, (0.25 + 0.375 * side) / (1.0 + side), 0.375, (0.5 + (0.375 + 0.25) * side) / (1.0 + 2.0 * side),
+                (0.25 + 0.5 * side) / (1.0 + side), 0.875, 0.875};
+            const double edge_chord = 0.25 * side / (1.0 + 2.0 * side);
+            const double saturated_chord = 64.0 * side / (1.0 + side);
+
+            using ::pP::details::decodeHalf;
+            using ::pP::details::encodeHalf;
+            for (const auto *const filtered: {&horizontal, &vertical}) {
+                const auto words = fixture.readRow<u32>((*filtered)[0].m_texture.get(), row);
+                for (u32 x = 0u; x < extent; ++x) {
+                    PPR_TEST_ASSERT((words[x] & 0xffffu) == (x < 5u ? 1u : 2u));
+                    PPR_TEST_ASSERT(static_cast<u16>(words[x] >> 16u) == encodeHalf(expected[x]));
+                }
+
+                const auto chord_row = fixture.readRow<HalfRgba>((*filtered)[2].m_texture.get(), row);
+                PPR_TEST_ASSERT(chord_row[0][0] == encodeHalf(edge_chord));
+                PPR_TEST_ASSERT(chord_row[4][0] == encodeHalf(0.25));
+                PPR_TEST_ASSERT(chord_row[5][0] == encodeHalf(saturated_chord));
+            }
+
+            for (const u32 x: {1u, 3u, 4u, 5u}) {
+                const float left = decodeHalf(encodeHalf(expected[x]));
+                const float right = x == 4u ? left : decodeHalf(encodeHalf(expected[x + 1u]));
+                const float slope = right - left; // one metre per pixel
+                const float inv_length = 1.0f / std::sqrt(1.0f + slope * slope);
+                const auto sample = samples[row * (extent - 1u) + x];
+                PPR_TEST_ASSERT(std::abs(sample[0] - 0.5f * (left + right)) < 0.00001f);
+                PPR_TEST_ASSERT(std::abs(sample[1] - slope * inv_length) < 0.00001f);
+                PPR_TEST_ASSERT(std::abs(sample[2]) < 0.00001f);
+                PPR_TEST_ASSERT(std::abs(sample[3] + inv_length) < 0.00001f);
+            }
+        };
+
+        // ------------------------------------------------------------------
+        // optical particle scene samples
+        // ------------------------------------------------------------------
+
+        // A test-only depth writer for the wall/hole and actor cases. Reading
+        // individual samples avoids a resolve masking an incorrect depth tie.
+        constexpr auto kOpticsProbeSource = R"slang(
+            struct Probe {
+                float4 depths;
+                float4 color;
+            };
+            ConstantBuffer<Probe> g_probe;
+            Texture2DMS<float4, 4> g_color;
+            Texture2DMS<float, 4> g_depth;
+            RWStructuredBuffer<float4> g_samples;
+
+            [shader("vertex")]
+            float4 probeVertex(uint vertex : SV_VertexID) : SV_Position {
+                float2 uv = float2((vertex << 1u) & 2u, vertex & 2u);
+                return float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+            }
+
+            struct ProbeFragment {
+                float4 color : SV_Target;
+                float depth : SV_Depth;
+            };
+
+            [shader("fragment")]
+            ProbeFragment probeOccluders(uint sample : SV_SampleIndex) {
+                ProbeFragment output = {g_probe.color, g_probe.depths[sample]};
+                if (output.depth == 1.0) discard;
+                return output;
+            }
+
+            [shader("compute")]
+            [numthreads(1, 1, 1)]
+            void probeSceneSamples(uint3 thread : SV_DispatchThreadID) {
+                for (uint sample = 0u; sample < 4u; ++sample) {
+                    int2 pixel = int2(thread.xy) + int2(32, 32);
+                    uint target = (thread.x * 4u + sample) * 2u;
+                    g_samples[target] = g_color.Load(pixel, sample);
+                    g_samples[target + 1u] = float4(g_depth.Load(pixel, sample), 0.0, 0.0, 0.0);
+                }
+            }
+        )slang";
+
+        struct ParticleOpticsFixture {
+            static constexpr u32 kExtent{65u};
+            static constexpr u32 kProbedPixels{4u};
+            using SceneSamples = std::array<std::array<float, 4u>, kProbedPixels * 8u>;
+
+            ParticleFieldFixture &m_gpu;
+            GridPass m_grid{};
+            shader::SharedModule m_probe{};
+            rhi::ComPtr<rhi::IRenderPipeline> m_occluder{};
+            rhi::ComPtr<rhi::IComputePipeline> m_dump{};
+            rhi::ComPtr<rhi::ITexture> m_color{}, m_depth{};
+            rhi::ComPtr<rhi::ITextureView> m_color_view{}, m_depth_view{};
+            rhi::ComPtr<rhi::IBuffer> m_samples{};
+            CameraSnapshot m_camera{};
+            FenceCompletionValue m_frame{};
+
+            explicit ParticleOpticsFixture(ParticleFieldFixture &gpu) noexcept : m_gpu{gpu} {
+            }
+
+            [[nodiscard]] rhi::ComPtr<rhi::IShaderProgram> program(
+                const std::initializer_list<const char *> names) const {
+                std::array<shader::ComPtr<slang::IEntryPoint>, 2> owners{};
+                std::array<slang::IComponentType *, 2> entries{};
+                u32 index{};
+                for (const char *const name: names) {
+                    PPR_TEST_ASSERT(not make_error_code(m_probe->findEntryPointByName(name, owners[index].writeRef())));
+                    entries[index] = owners[index].get();
+                    ++index;
+                }
+
+                rhi::ShaderProgramDesc desc{};
+                desc.linkingStyle = rhi::LinkingStyle::SingleProgram;
+                desc.slangGlobalScope = m_probe.get();
+                desc.slangEntryPoints = entries.data();
+                desc.slangEntryPointCount = index;
+                rhi::ComPtr<rhi::IShaderProgram> result{};
+                PPR_TEST_ASSERT(not make_error_code(m_gpu.device().createShaderProgram(desc, result.writeRef())));
+                return result;
+            }
+
+            void prepareScene() {
+                PPR_TEST_ASSERT(not m_grid.initialize(*m_gpu.m_rhi, *m_gpu.m_shaders, std::filesystem::current_path()));
+                m_grid.preserveParticleSelectionDepthForTest();
+                PPR_TEST_ASSERT(not m_gpu.m_shaders->loadModuleFromSource(
+                    "particle_optics_probe", "particle_optics_probe.slang",
+                    string_literal{std::in_place, kOpticsProbeSource}, m_probe.writeRef()));
+
+                auto &device = m_gpu.device();
+                constexpr rhi::ColorTargetDesc target{.format = rhi::Format::RGBA16Float, .color = {}, .alpha = {}};
+                const auto graphics_program = program({"probeVertex", "probeOccluders"});
+                rhi::RenderPipelineDesc graphics{};
+                graphics.program = graphics_program;
+                graphics.targets = &target;
+                graphics.targetCount = 1u;
+                graphics.multisample.sampleCount = 4u;
+                graphics.depthStencil.format = rhi::Format::D32Float;
+                graphics.depthStencil.depthTestEnable = true;
+                graphics.depthStencil.depthWriteEnable = true;
+                graphics.depthStencil.depthFunc = rhi::ComparisonFunc::Less;
+                graphics.rasterizer.cullMode = rhi::CullMode::None;
+                PPR_TEST_ASSERT(not make_error_code(device.createRenderPipeline(graphics, m_occluder.writeRef())));
+
+                const auto compute_program = program({"probeSceneSamples"});
+                rhi::ComputePipelineDesc compute{};
+                compute.program = compute_program;
+                PPR_TEST_ASSERT(not make_error_code(device.createComputePipeline(compute, m_dump.writeRef())));
+
+                rhi::TextureDesc texture{};
+                texture.type = rhi::TextureType::Texture2DMS;
+                texture.size = {kExtent, kExtent, 1u};
+                texture.sampleCount = 4u;
+                texture.format = rhi::Format::RGBA16Float;
+                texture.defaultState = rhi::ResourceState::RenderTarget;
+                texture.usage = static_cast<rhi::TextureUsage>(
+                    static_cast<u32>(rhi::TextureUsage::RenderTarget) |
+                    static_cast<u32>(rhi::TextureUsage::ShaderResource));
+                PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, nullptr, m_color.writeRef())));
+                PPR_TEST_ASSERT(not make_error_code(m_color->getDefaultView(m_color_view.writeRef())));
+
+                texture.format = rhi::Format::D32Float;
+                texture.defaultState = rhi::ResourceState::DepthWrite;
+                texture.usage = static_cast<rhi::TextureUsage>(
+                    static_cast<u32>(rhi::TextureUsage::DepthStencil) |
+                    static_cast<u32>(rhi::TextureUsage::ShaderResource));
+                PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, nullptr, m_depth.writeRef())));
+                PPR_TEST_ASSERT(not make_error_code(m_depth->getDefaultView(m_depth_view.writeRef())));
+
+                rhi::BufferDesc buffer{};
+                buffer.size = sizeof(SceneSamples);
+                buffer.elementSize = sizeof(SceneSamples::value_type);
+                buffer.usage = static_cast<rhi::BufferUsage>(
+                    static_cast<u32>(rhi::BufferUsage::UnorderedAccess) |
+                    static_cast<u32>(rhi::BufferUsage::CopySource));
+                buffer.defaultState = rhi::ResourceState::UnorderedAccess;
+                PPR_TEST_ASSERT(not make_error_code(device.createBuffer(buffer, nullptr, m_samples.writeRef())));
+
+                CameraModel model{};
+                model.m_origin = float3{8.0f, 8.0f, -3.5f};
+                model.m_fov = 0.872664626f;
+                model.m_z_near = 0.125f;
+                model.m_z_far = 16.0f;
+                Camera camera{ECameraProjection::perspective};
+                camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, kExtent, kExtent}});
+                m_camera = camera.getSnapshot();
+            }
+
+            void replaceCatalog() {
+                // Authored material and artwork are immutable within one
+                // installed world. The fixture has waited for every submission.
+                PPR_TEST_ASSERT(not m_grid.shutdown());
+                PPR_TEST_ASSERT(not m_grid.initialize(*m_gpu.m_rhi, *m_gpu.m_shaders, std::filesystem::current_path()));
+                m_grid.preserveParticleSelectionDepthForTest();
+            }
+
+            void finishScene() {
+                const auto wait = make_error_code(m_gpu.m_queue->waitOnHost());
+                const auto shutdown = m_grid.shutdown();
+
+                // Preserve the original test exception. Scene members are
+                // destroyed next, before the outer device shutdown guard.
+                if (std::uncaught_exceptions() == 0) {
+                    PPR_TEST_ASSERT(not wait);
+                    PPR_TEST_ASSERT(not shutdown);
+                }
+            }
+
+            [[nodiscard]] float depthAt(const float z) const {
+                const float4 clip = float4{8.0f, 8.0f, z, 1.0f} * m_camera.m_jittered_view_projection;
+                return clip.z / clip.w;
+            }
+
+            [[nodiscard]] rhi::ComPtr<rhi::IBuffer> inputRows(
+                const void *const rows, const u32 stride, const u32 count) const {
+                rhi::BufferDesc desc{};
+                desc.size = u64{stride} * count;
+                desc.elementSize = stride;
+                desc.usage = rhi::BufferUsage::ShaderResource;
+                desc.defaultState = rhi::ResourceState::ShaderResource;
+                rhi::ComPtr<rhi::IBuffer> result{};
+                PPR_TEST_ASSERT(not make_error_code(m_gpu.device().createBuffer(desc, rows, result.writeRef())));
+                return result;
+            }
+
+            [[nodiscard]] SceneSamples render(
+                const GridPass::GridStagedFrame &stage, const std::array<float, 4u> &depths,
+                const std::array<float, 4u> &occluder_color, const bool particles = true, const bool gas = false) {
+                PPR_TEST_ASSERT(not m_grid.applyStagedFrame(stage));
+                if (stage.m_gpu_particles) {
+                    PPR_TEST_ASSERT(not m_grid.applyGpuParticleView(*stage.m_gpu_particles));
+                }
+
+                // Match the Editor's pre-frame publication. These stages have
+                // no cell uploads, and each call can admit one catalog image.
+                auto &device = m_gpu.device();
+                const auto upload_attempts = std::max(std::size_t{1u}, stage.m_terrain_images.size());
+                bool published = false;
+                for (std::size_t attempt = 0u; attempt < upload_attempts; ++attempt) {
+                    const auto ready = m_grid.tryPrepareCellUploads(device, m_frame);
+                    PPR_TEST_ASSERT(ready.has_value());
+                    if (*ready) {
+                        published = true;
+                        break;
+                    }
+                }
+
+                PPR_TEST_ASSERT(published);
+                PPR_TEST_ASSERT(
+                    not m_grid.update(TimeSpan{}, m_camera, true, float2{1.0f, 1.0f}, 0u, float3{1.0f, 1.0f, 1.0f}));
+
+                const auto viewport = rhi::Viewport::fromSize(float{kExtent}, float{kExtent});
+                const auto scissor = rhi::ScissorRect::fromSize(kExtent, kExtent);
+                const auto commands = m_gpu.encoder();
+                const PreRenderContext prepare{device, *commands, m_frame};
+                PPR_TEST_ASSERT(not m_grid.prepareBackgroundInputs(prepare, m_camera, viewport, scissor));
+                PPR_TEST_ASSERT(not m_grid.prepareBackground(prepare, m_camera, viewport, scissor));
+                if (particles or gas) {
+                    PPR_TEST_ASSERT(not m_grid.prepareGpuParticles(prepare));
+                    PPR_TEST_ASSERT(not m_grid.prepareParticleSurface(prepare, m_camera, viewport, scissor));
+                }
+
+                commands->setTextureState(m_color, rhi::ResourceState::RenderTarget);
+                commands->setTextureState(m_depth, rhi::ResourceState::DepthWrite);
+                const rhi::RenderPassColorAttachment color{.view = m_color_view, .clearValue = {1, 1, 1, 1}};
+                rhi::RenderPassDepthStencilAttachment depth{};
+                depth.view = m_depth_view;
+                depth.depthClearValue = 1.0f;
+                rhi::RenderPassDesc scene{};
+                scene.colorAttachments = &color;
+                scene.colorAttachmentCount = 1u;
+                scene.depthStencilAttachment = &depth;
+                auto *const pass = commands->beginRenderPass(scene);
+                PPR_TEST_ASSERT(pass != nullptr);
+
+                RenderPipelineSignature signature{};
+                signature.m_color_formats[0u] = rhi::Format::RGBA16Float;
+                signature.m_color_format_count = 1u;
+                signature.m_depth_stencil_format = rhi::Format::D32Float;
+                signature.m_sample_count = SampleCount::x4;
+                const RenderPipelineKey key{signature};
+                const DrawContext draw{device, *pass, key, viewport, scissor, int2{kExtent, kExtent}, m_frame};
+                if (stage.m_has_background) {
+                    PPR_TEST_ASSERT(not m_grid.renderBackground(draw));
+                }
+
+                pass->setRenderState(
+                    {.viewports = {viewport},
+                        .viewportCount = 1u,
+                        .scissorRects = {scissor},
+                        .scissorRectCount = 1u,
+                        .vertexBuffers = {},
+                        .indexBuffer = {}});
+                rhi::ShaderCursor occluder{pass->bindPipeline(m_occluder)};
+                rhi::ShaderCursor constants{};
+                PPR_TEST_ASSERT(not make_error_code(occluder["g_probe"].getDereferenced(constants)));
+                const std::array parameters{depths, occluder_color};
+                PPR_TEST_ASSERT(not make_error_code(constants.setData(parameters.data(), sizeof(parameters))));
+                pass->draw({.vertexCount = 3u});
+
+                if (particles) {
+                    PPR_TEST_ASSERT(not m_grid.renderSolidLiquidParticles(draw));
+                }
+                if (gas) {
+                    PPR_TEST_ASSERT(not m_grid.renderGasParticles(draw));
+                }
+                pass->end();
+
+                commands->setTextureState(m_color, rhi::ResourceState::ShaderResource);
+                commands->setTextureState(m_depth, rhi::ResourceState::ShaderResource);
+                commands->setBufferState(m_samples, rhi::ResourceState::UnorderedAccess);
+                auto *const dump = commands->beginComputePass();
+                PPR_TEST_ASSERT(dump != nullptr);
+                rhi::ShaderCursor reader{dump->bindPipeline(m_dump)};
+                PPR_TEST_ASSERT(not make_error_code(reader["g_color"].setBinding(rhi::Binding(m_color_view))));
+                PPR_TEST_ASSERT(not make_error_code(reader["g_depth"].setBinding(rhi::Binding(m_depth_view))));
+                PPR_TEST_ASSERT(not make_error_code(
+                    reader["g_samples"].setBinding(
+                        rhi::Binding(m_samples.get(), rhi::BufferRange{.offset = 0u, .size = sizeof(SceneSamples)}))));
+                dump->dispatchCompute(kProbedPixels, 1u, 1u);
+                dump->end();
+                m_gpu.submitAndWait(*commands);
+                m_grid.notifyFrameSubmitted(++m_frame);
+
+                SceneSamples samples{};
+                PPR_TEST_ASSERT(not make_error_code(device.readBuffer(m_samples, 0u, sizeof(samples), samples.data())));
+                return samples;
+            }
+        };
+
+        [[nodiscard]] GridPass::GridStagedFrame opticsStage(const std::initializer_list<GridTerrainVisual> materials) {
+            constexpr GridTerrainVisual rim{
+                .m_material_id = 4u, .m_color_rgba = 0x404040ffu, .m_transport_model = kGridTransportOpaqueV1};
+            GridPass::GridStagedFrame stage{};
+            stage.m_boundary_material_id = rim.m_material_id;
+            stage.m_terrain_visuals = materials;
+            stage.m_terrain_visuals.push_back(rim);
+            return stage;
+        }
+
+        [[nodiscard]] GridParticleInstance opticsParticle(
+            const u64 id, const double radius, const u32 material, const double x = 8.0) {
+            return {
+                .m_id = id,
+                .m_position_x_m = x,
+                .m_position_y_m = 8.0,
+                .m_volume_m3 = std::numbers::pi * radius * radius,
+                .m_mass_kg = 1.0,
+                .m_temperature_k = 300.0,
+                .m_material_id = material};
+        }
+
+        void setOpticsParticles(GridPass::GridStagedFrame &stage, const Array<GridParticleInstance> &rows) {
+            stage.m_particle_batches = {{0u, std::make_shared<const Array<GridParticleInstance>>(rows)}};
+        }
+
+        void setOpticsArtwork(GridPass::GridStagedFrame &stage, const bool reverse, const bool pattern) {
+            constexpr std::array white{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
+            stage.m_terrain_images = {makeConstantRgbaMipFixture(4u, 4u, white, 1u)};
+            stage.m_has_background = true;
+            for (u32 layer = 0u; layer < stage.m_background_layers.size(); ++layer) {
+                stage.m_background_layers[layer] = {
+                    .m_texture_index = 0u,
+                    .m_order = layer,
+                    .m_color_rgba = layer == 0u or layer == 3u ? 0xffffffffu : 0u,
+                    .m_repeat_period_m = 16.0f,
+                    .m_parallax_factor = 1.0f};
+            }
+
+            if (not pattern) {
+                return;
+            }
+
+            // Artwork textures carry grayscale plus alpha. Two tinted layers
+            // put a red / blue boundary through the camera's centre.
+            constexpr u32 width = 32u;
+            std::array<std::byte, width * 4u> rgba{};
+            rgba.fill(std::byte{255});
+            for (u32 x = 0u; x < width; ++x) {
+                const bool red = (x < width / 2u) != reverse;
+                rgba[x * 4u + 3u] = std::byte{static_cast<u8>(red ? 0u : 255u)};
+            }
+
+            const std::array levels{std::span<const std::byte>{rgba}};
+            stage.m_terrain_images.push_back(
+                makeRgbaMipFixture(width, 1u, image::ENativeImageFormat::rgba8_linear, levels));
+            stage.m_background_layers[0u].m_color_rgba = 0xff0000ffu;
+            stage.m_background_layers[3u].m_texture_index = 1u;
+            stage.m_background_layers[3u].m_color_rgba = 0x0000ffffu;
+        }
+
+        PPR_UNIT_TEST (particle_optics_refracts_only_artwork_and_absorbs_the_additive_view_chord) {
+            ParticleFieldFixture gpu{};
+            PPR_DEFER {
+                gpu.shutdown();
+            };
+            gpu.initialize();
+
+            ParticleOpticsFixture fixture{gpu};
+            PPR_DEFER {
+                fixture.finishScene();
+            };
+            fixture.prepareScene();
+
+            constexpr std::array no_occluder{1.0f, 1.0f, 1.0f, 1.0f};
+            constexpr std::array wall_color{0.0f, 1.0f, 0.0f, 1.0f};
+            constexpr std::array alternate_wall{1.0f, 1.0f, 0.0f, 1.0f};
+            GridTerrainVisual water{.m_material_id = 1u, .m_color_rgba = 0x000000ffu};
+            water.m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend;
+            water.m_opacity = 0.125f;
+            water.m_ior = 1.0f;
+            water.m_transport_model = kGridTransportAbsorbingV1;
+            std::ranges::fill(water.m_sigma_per_m, 2.0f);
+
+            auto stage = opticsStage({water});
+            setOpticsArtwork(stage, false, false);
+            const auto one = opticsParticle(1u, 0.375, 1u);
+            const auto two = opticsParticle(2u, 0.375, 1u);
+            setOpticsParticles(stage, {one});
+
+            const auto background = fixture.render(stage, no_occluder, wall_color, false);
+            PPR_TEST_ASSERT(background[0u][0u] == 1.0f and background[0u][3u] == 1.0f);
+
+            const auto thin = fixture.render(stage, no_occluder, wall_color);
+            using HalfRgba = std::array<u16, 4>;
+            auto *const chord = fixture.m_grid.particleSurfaceTargetsForTest().m_filtered_normal;
+            const auto top = gpu.readRow<HalfRgba>(chord, 31u);
+            const auto middle = gpu.readRow<HalfRgba>(chord, 32u);
+            // Sample 0 at (.375,.125) interpolates four chord values around
+            // (32,32) with fractional position (.875,.625).
+            const auto span = [](const HalfRgba &left, const HalfRgba &right) {
+                return std::lerp(details::decodeHalf(left[0u]), details::decodeHalf(right[0u]), 0.875f);
+            };
+            const float length = std::lerp(span(top[31u], top[32u]), span(middle[31u], middle[32u]), 0.625f);
+            PPR_TEST_ASSERT(length > 0.5f and length < 0.75f);
+            PPR_TEST_ASSERT(std::abs(thin[0u][0u] - (1.0f - water.m_opacity) * std::exp(-2.0f * length)) < 0.003f);
+            PPR_TEST_ASSERT(thin[0u][3u] == 0.0f and thin[1u][0u] == 1.0f);
+
+            setOpticsParticles(stage, {one, two});
+            const auto doubled = fixture.render(stage, no_occluder, wall_color);
+            PPR_TEST_ASSERT(std::abs(doubled[0u][0u] - (1.0f - water.m_opacity) * std::exp(-4.0f * length)) < 0.003f);
+
+            fixture.replaceCatalog();
+            std::ranges::fill(stage.m_terrain_visuals[0u].m_sigma_per_m, 0.0f);
+            const auto lossless = fixture.render(stage, no_occluder, wall_color);
+            PPR_TEST_ASSERT(std::abs(lossless[0u][0u] - (1.0f - water.m_opacity)) < 0.001f);
+
+            fixture.replaceCatalog();
+            stage.m_terrain_visuals[0u].m_opacity = 0.0f;
+            const auto invisible = fixture.render(stage, no_occluder, wall_color);
+            PPR_TEST_ASSERT(invisible[0u][0u] == 1.0f and invisible[0u][3u] == 1.0f);
+
+            fixture.replaceCatalog();
+            stage.m_terrain_visuals[0u].m_opacity = water.m_opacity;
+            stage.m_terrain_visuals[0u].m_ior = 2.0f;
+            stage.m_terrain_visuals[0u].m_refraction_depth_m = 1.0f;
+            setOpticsArtwork(stage, false, true);
+            const std::array wall_behind{
+                fixture.depthAt(0.75f), fixture.depthAt(0.75f), fixture.depthAt(0.75f), fixture.depthAt(0.75f)};
+            const auto refracted = fixture.render(stage, wall_behind, wall_color);
+            const auto changed_wall = fixture.render(stage, wall_behind, alternate_wall);
+            constexpr u32 off_axis = 3u * 8u + 2u;
+            PPR_TEST_ASSERT(refracted[off_axis] == changed_wall[off_axis]);
+            PPR_TEST_ASSERT(refracted[off_axis][1u] < 0.001f and refracted[off_axis][3u] == 0.0f);
+
+            fixture.replaceCatalog();
+            stage.m_terrain_visuals[0u].m_ior = 1.0f;
+            const auto unshifted = fixture.render(stage, wall_behind, wall_color);
+            PPR_TEST_ASSERT(std::abs(refracted[off_axis][0u] - unshifted[off_axis][0u]) > 0.01f);
+
+            fixture.replaceCatalog();
+            stage.m_terrain_visuals[0u].m_ior = 2.0f;
+            setOpticsArtwork(stage, true, true);
+            const auto changed_artwork = fixture.render(stage, wall_behind, wall_color);
+            PPR_TEST_ASSERT(std::abs(refracted[off_axis][0u] - changed_artwork[off_axis][0u]) > 0.05f);
+        };
+
+        PPR_UNIT_TEST (particle_optics_respects_per_sample_scene_depth_and_gas_loses_a_coplanar_tie) {
+            ParticleFieldFixture gpu{};
+            PPR_DEFER {
+                gpu.shutdown();
+            };
+            gpu.initialize();
+
+            ParticleOpticsFixture fixture{gpu};
+            PPR_DEFER {
+                fixture.finishScene();
+            };
+            fixture.prepareScene();
+
+            GridTerrainVisual water{.m_material_id = 1u, .m_color_rgba = 0xff0000ffu};
+            water.m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend;
+            water.m_opacity = 0.75f;
+            constexpr GridTerrainVisual solid{.m_material_id = 2u, .m_color_rgba = 0x0000ffffu};
+            constexpr GridTerrainVisual steam{.m_material_id = 3u, .m_color_rgba = 0xffffffffu};
+            constexpr std::array blocker{0.0f, 1.0f, 0.0f, 1.0f};
+            const std::array depths{fixture.depthAt(0.0f), fixture.depthAt(0.0625f), fixture.depthAt(0.25f), 1.0f};
+
+            auto stage = opticsStage({water, solid, steam});
+            setOpticsParticles(stage, {opticsParticle(2u, 0.375, 2u)});
+            const auto splat = fixture.render(stage, depths, blocker);
+            for (const u32 sample: {0u, 1u, 2u}) {
+                PPR_TEST_ASSERT(splat[2u * sample] == blocker);
+            }
+            PPR_TEST_ASSERT(splat[6u][2u] > splat[6u][0u] and splat[6u][3u] == 0.0f);
+            PPR_TEST_ASSERT(std::abs(splat[7u][0u] - fixture.depthAt(0.5f)) < 0.000001f);
+
+            // Both rows overlap at the probe: the solid's centre plane is
+            // behind the sphere entry. Occluder samples represent the slab
+            // front, an actor in front of water, a wall inside it and a hole.
+            setOpticsParticles(stage, {opticsParticle(1u, 0.375, 1u), opticsParticle(2u, 0.375, 2u)});
+            const auto with_water = fixture.render(stage, depths, blocker);
+            PPR_TEST_ASSERT(with_water[0u] == blocker and with_water[2u] == blocker);
+            PPR_TEST_ASSERT(with_water[4u][0u] > 0.45f and with_water[4u][3u] == 0.0f);
+            PPR_TEST_ASSERT(with_water[6u][0u] > with_water[6u][2u] and with_water[6u][3u] == 0.0f);
+            for (u32 sample = 0u; sample < depths.size(); ++sample) {
+                PPR_TEST_ASSERT(with_water[2u * sample + 1u][0u] == depths[sample]);
+            }
+
+            // A depth between two evaluations of the same filtered surface
+            // must divide this pixel itself, even with no geometric occluder
+            // edge or change of nearest categorical texel inside the pixel.
+            setOpticsParticles(stage, {opticsParticle(1u, 0.375, 1u, 7.9375)});
+            std::ignore = fixture.render(stage, depths, blocker);
+            auto *const label = fixture.m_grid.particleSurfaceTargetsForTest().m_filtered_label;
+            const auto middle = gpu.readRow<u32>(label, 32u);
+            const auto above = gpu.readRow<u32>(label, 31u);
+            const auto z = [](const u32 word) {
+                PPR_TEST_ASSERT((word & 0xffffu) == 1u);
+                return details::decodeHalf(static_cast<u16>(word >> 16u));
+            };
+            const float near = std::lerp(
+                std::lerp(z(above[31u]), z(above[32u]), 0.875f), std::lerp(z(middle[31u]), z(middle[32u]), 0.875f),
+                0.625f);
+            const float far = std::lerp(
+                std::lerp(z(above[32u]), z(above[33u]), 0.375f), std::lerp(z(middle[32u]), z(middle[33u]), 0.375f),
+                0.875f);
+            PPR_TEST_ASSERT(far > near);
+            const float divide = fixture.depthAt(std::midpoint(near, far));
+            const auto split = fixture.render(stage, {divide, divide, divide, divide}, blocker);
+            PPR_TEST_ASSERT(split[0u][3u] == 0.0f and split[2u] == blocker);
+
+            // Use the ordinary resident view to put a gas disk in the same
+            // scene. Uniform zero incident light makes its blend measurable
+            // as dimming; changing depth cannot be hidden by that blend.
+            fixture.replaceCatalog();
+            std::array<float, 18u> moving{};
+            moving[0u] = 11.0f;
+            moving[1u] = 11.0f;
+            moving[4u] = 1.0f;
+            moving[7u] = 1.0f;
+            moving[15u] = 1.0f;
+            const std::array hot{moving, moving};
+            constexpr float volume = std::numbers::pi_v<float> * 0.375f * 0.375f;
+            const std::array cold{
+                std::array{1.0f, volume, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f},
+                std::array{1.0f, volume, 2.0f, 0.0f, 0.0f, 1.0f, 0.0f}};
+            const std::array metadata{
+                GridParticleMetadataRow{
+                    .m_id_low = 1u, .m_source_row = 0u, .m_material_temperature = 1u, .m_radius = 0.375f},
+                GridParticleMetadataRow{
+                    .m_id_low = 2u, .m_source_row = 1u, .m_material_temperature = 2u, .m_radius = 0.375f},
+                GridParticleMetadataRow{
+                    .m_id_low = 3u,
+                    .m_material_temperature = 3u,
+                    .m_gas_x = 8.0f,
+                    .m_gas_y = 8.0f,
+                    .m_radius = 0.375f}};
+            constexpr u64 publication = 1u;
+            constexpr u32 moving_count = 2u;
+            const auto prepared = prepareGridParticleMetadata(gpu.device(), metadata, moving_count, 1.0, publication);
+            PPR_TEST_ASSERT(prepared.has_value());
+
+            GridParticleGpuView view{};
+            static_assert(sizeof(hot[0u]) == kGridParticleNumericalStride);
+            static_assert(sizeof(cold[0u]) == kGridParticleReadonlyStride);
+            view.m_numerical = fixture.inputRows(hot.data(), kGridParticleNumericalStride, moving_count);
+            view.m_readonly = fixture.inputRows(cold.data(), kGridParticleReadonlyStride, moving_count);
+            view.m_metadata = *prepared;
+            view.m_live_epoch = std::make_shared<std::atomic<u64>>(publication);
+            view.m_world = fixture.m_grid.activeWorldIdentity();
+            view.m_device_epoch = publication;
+            view.m_publication = publication;
+            stage.m_particle_batches.clear();
+            stage.m_particle_presentation = EParticlePresentation::current;
+            stage.m_gpu_particles = view;
+
+            const auto before_gas = fixture.render(stage, depths, blocker);
+            const auto after_gas = fixture.render(stage, depths, blocker, true, true);
+            PPR_TEST_ASSERT(after_gas[0u] == before_gas[0u] and after_gas[0u] == blocker);
+            PPR_TEST_ASSERT(after_gas[2u][1u] < before_gas[2u][1u] and after_gas[2u][3u] == 0.0f);
+            PPR_TEST_ASSERT(after_gas[6u][0u] < before_gas[6u][0u]);
+            for (u32 sample = 0u; sample < depths.size(); ++sample) {
+                PPR_TEST_ASSERT(after_gas[2u * sample + 1u][0u] == depths[sample]);
+            }
+        };
+
+        PPR_UNIT_TEST (particle_optics_marker_only_film_reveals_bright_static_samples_when_it_moves) {
+            ParticleFieldFixture gpu{};
+            PPR_DEFER {
+                gpu.shutdown();
+            };
+            gpu.initialize();
+
+            ParticleOpticsFixture fixture{gpu};
+            PPR_DEFER {
+                fixture.finishScene();
+            };
+            fixture.prepareScene();
+
+            GridTerrainVisual water{.m_material_id = 1u, .m_color_rgba = 0x000000ffu};
+            water.m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend;
+            water.m_opacity = 0.5f;
+            water.m_ior = 1.0f;
+            water.m_transport_model = kGridTransportAbsorbingV1;
+            std::ranges::fill(water.m_sigma_per_m, 20.0f);
+            const float terrain = fixture.depthAt(0.75f);
+            const std::array depths{terrain, terrain, terrain, terrain};
+            constexpr std::array bright{1.0f, 1.0f, 1.0f, 1.0f};
+
+            auto stage = opticsStage({water});
+            setOpticsArtwork(stage, false, false);
+            setOpticsParticles(stage, {opticsParticle(1u, 0.004, 1u)});
+            const auto film = fixture.render(stage, depths, bright);
+            PPR_TEST_ASSERT(film[0u][0u] < 0.998f and film[0u][0u] > 0.95f);
+            PPR_TEST_ASSERT(film[0u][3u] == 0.0f and film[1u][0u] == terrain);
+
+            setOpticsParticles(stage, {opticsParticle(1u, 0.004, 1u, 9.0)});
+            const auto revealed = fixture.render(stage, depths, bright);
+            for (u32 sample = 0u; sample < depths.size(); ++sample) {
+                PPR_TEST_ASSERT(revealed[2u * sample] == bright);
+                PPR_TEST_ASSERT(revealed[2u * sample + 1u][0u] == terrain);
+            }
+        };
+
+        PPR_UNIT_TEST (particle_optics_uses_the_authored_normal_only_for_solids) {
+            ParticleFieldFixture gpu{};
+            PPR_DEFER {
+                gpu.shutdown();
+            };
+            gpu.initialize();
+
+            ParticleOpticsFixture fixture{gpu};
+            PPR_DEFER {
+                fixture.finishScene();
+            };
+            fixture.prepareScene();
+
+            constexpr std::array clear_depth{1.0f, 1.0f, 1.0f, 1.0f};
+            constexpr std::array unused{0.0f, 0.0f, 0.0f, 0.0f};
+            constexpr std::array flat{std::byte{128}, std::byte{128}, std::byte{255}, std::byte{255}};
+            constexpr std::array tilted{std::byte{255}, std::byte{128}, std::byte{138}, std::byte{255}};
+            auto stage = opticsStage({GridTerrainVisual{
+                .m_material_id = 1u, .m_color_rgba = 0xff0000ffu, .m_normal_texture_index = 0u, .m_roughness = 0.25f}});
+            stage.m_terrain_images = {
+                makeConstantRgbaMipFixture(4u, 4u, flat, 1u), makeConstantRgbaMipFixture(4u, 4u, tilted, 1u)};
+            setOpticsParticles(stage, {opticsParticle(1u, 0.375, 1u)});
+
+            const auto solid_flat = fixture.render(stage, clear_depth, unused);
+            fixture.replaceCatalog();
+            stage.m_terrain_visuals[0u].m_normal_texture_index = 1u;
+            const auto solid_tilt = fixture.render(stage, clear_depth, unused);
+            PPR_TEST_ASSERT(std::abs(solid_flat[0u][0u] - solid_tilt[0u][0u]) > 0.02f);
+            PPR_TEST_ASSERT(solid_flat[1u] == solid_tilt[1u]);
+
+            fixture.replaceCatalog();
+            stage.m_terrain_visuals[0u].m_surface_flags = kGridSurfaceParticleLiquid;
+            const auto liquid_tilt = fixture.render(stage, clear_depth, unused);
+            fixture.replaceCatalog();
+            stage.m_terrain_visuals[0u].m_normal_texture_index = 0u;
+            const auto liquid_flat = fixture.render(stage, clear_depth, unused);
+            PPR_TEST_ASSERT(liquid_flat[0u][3u] == 0.0f and liquid_flat[0u][0u] > 0.5f);
+            PPR_TEST_ASSERT(liquid_flat == liquid_tilt);
+        };
     }
 
 } // namespace pP::tests::detail
@@ -1203,6 +2284,8 @@ namespace pP::tests {
     const UnitTest grid_pass = UnitTest::Named("grid_pass") / [](UnitTest::IRun &_) -> void {
         _.recurse({
             detail::GridTiles::grid_tile_payload_layout_matches_the_shader,
+            detail::GridTiles::slab_blocks_merge_only_full_rectangles_and_horizontal_runs,
+            detail::GridTiles::slab_incremental_words_and_padded_blocks_match_fresh_extraction,
             detail::GridTiles::grid_material_footprint_requires_positive_gradient_scales,
             detail::GridTiles::grid_material_validation_rejects_invalid_values,
             detail::GridTiles::grid_normal_flag_matches_the_admitted_texture,
@@ -1216,15 +2299,18 @@ namespace pP::tests {
             detail::GridTiles::grid_cell_upload_replaces_dirty_and_clean_requests_are_no_ops,
             detail::GridTiles::grid_clear_cache_preserves_staging_but_clear_tiles_does_not_invalidate_cache,
             detail::GridTiles::grid_tile_cache_capacity_clamps,
-            detail::GridTiles::grid_indirect_compaction_matches_visible_tiles,
-            detail::GridTiles::grid_indirect_compaction_clamps_and_handles_empty,
-            detail::GridTiles::grid_cpu_and_indirect_lanes_agree_on_plan,
             detail::GridTiles::grid_staged_visual_accepts_a_translucent_particle_form,
             detail::GridTiles::grid_particle_rejection_preserves_the_retained_stage,
             detail::GridTiles::grid_moving_particles_allow_dense_chunks_and_closed_endpoints,
             detail::GridTiles::grid_particle_conic_quantisation_and_support_bound,
             detail::GridTiles::grid_particle_conic_pair_packing_round_trips_every_row,
             detail::GridTiles::grid_particle_conic_slot_sizing_matches_the_peer_review,
+            detail::GridTiles::particle_field_publishes_nearest_sphere_depth_and_additive_same_label_chords,
+            detail::GridTiles::particle_field_filters_a_depth_ramp_without_air_or_foreign_depth,
+            detail::GridTiles::particle_optics_refracts_only_artwork_and_absorbs_the_additive_view_chord,
+            detail::GridTiles::particle_optics_respects_per_sample_scene_depth_and_gas_loses_a_coplanar_tie,
+            detail::GridTiles::particle_optics_marker_only_film_reveals_bright_static_samples_when_it_moves,
+            detail::GridTiles::particle_optics_uses_the_authored_normal_only_for_solids,
         });
     };
 

@@ -72,6 +72,15 @@ float3 backgroundProbeMean(Texture2D<float4> dc, SamplerState linear_clamp, floa
 
 StructuredBuffer<HrcProbeExclusion> g_hrc_probe_exclusion;
 
+void accumulateBackgroundProbe(float3 colour, float weight, inout float3 reference,
+    inout float3 difference, inout float mass) {
+    // Measure against the first admitted colour so side selection reproduces
+    // a constant field exactly for every mask.
+    if (mass == 0.0) reference = colour;
+    difference += weight * (colour - reference);
+    mass += weight;
+}
+
 float3 backgroundProbeExclusion(Texture2D<float4> dc, SamplerState linear_clamp, float2 position,
     out float mass) {
     const ChSplineAxis x = chSplineAxis(position.x);
@@ -80,6 +89,8 @@ float3 backgroundProbeExclusion(Texture2D<float4> dc, SamplerState linear_clamp,
     const int2 receiver = int2(floor(position));
     float3 reference = float3(0.0);
     float3 difference = float3(0.0);
+    uint alias_taps = 0u;
+    float alias_mass = 0.0;
     bool all_aliases = true;
     mass = 0.0;
 
@@ -98,22 +109,35 @@ float3 backgroundProbeExclusion(Texture2D<float4> dc, SamplerState linear_clamp,
             const uint side = (record.selectors[lane / 16u] >> ((lane % 16u) * 2u)) & 3u;
             if (side == 0u) continue;
 
+            if (alias_dc) {
+                alias_taps |= 1u << (j * 4u + i);
+                alias_mass += weight;
+                continue;
+            }
+
             const uint2 packed = side == 1u ? record.sideA : record.sideB;
-            const float3 coefficient = alias_dc ? dc.Load(int3(tap, 0)).rgb :
-                f16tof32(uint3(packed.x & 0xffffu, packed.x >> 16u, packed.y & 0xffffu));
-            const float3 colour = coefficient * kChY0;
-            // Evaluate the same weighted mean relative to the first admitted
-            // colour, so a constant field is exactly constant for every mask.
-            if (mass == 0.0) reference = colour;
-            difference += weight * (colour - reference);
-            mass += weight;
+            const float3 coefficient = f16tof32(uint3(packed.x & 0xffffu, packed.x >> 16u, packed.y & 0xffffu));
+            accumulateBackgroundProbe(coefficient * kChY0, weight, reference, difference, mass);
         }
     }
 
-    // Keep the existing grouped spline on a varying all-open field. A zero
-    // difference already has an exact mean, including any constant field.
-    if (all_aliases && any(difference != 0.0))
+    // When all supports are open, the grouped footprint is the only DC read.
+    // For mixed support, read just the admitted aliases of the masked footprint.
+    if (all_aliases) {
+        mass = alias_mass;
         return backgroundProbeMean(dc, linear_clamp, position, 0u, int2(0), 0u);
+    }
+
+    while (alias_taps != 0u) {
+        const uint lane = uint(firstbitlow(alias_taps));
+        alias_taps &= alias_taps - 1u;
+        const uint i = lane % 4u;
+        const uint j = lane / 4u;
+        const int2 tap = clamp(int2(x.m_base + int(i) - 1, y.m_base + int(j) - 1), int2(0), end);
+        const float3 colour = dc.Load(int3(tap, 0)).rgb * kChY0;
+        accumulateBackgroundProbe(colour, x.m_weights[i] * y.m_weights[j], reference, difference, mass);
+    }
+
     // An open receiver's own probe selects its component, so mass >= (23/48)^2.
     return reference + difference / mass;
 }

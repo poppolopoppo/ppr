@@ -10,6 +10,7 @@ import :renderer.grid_pass;
 import :renderer.presentation;
 import :renderer.reconstruction_pass;
 import :renderer.triangle_pass;
+import :renderer.types;
 import :renderer.world_lighting_pass;
 import :ui.imgui;
 import :window.handle;
@@ -86,6 +87,17 @@ export namespace pP {
 
     using GridWorldExecutor = std23::move_only_function<void(const GridWorldCommand &, GridWorldResult &)>;
 
+    // ------------------------------------------------------------------
+    // world reader admission
+    // ------------------------------------------------------------------
+
+    struct WorldUpdateTicket {
+        WorldBoundary m_source{};
+        u64 m_sequence{};
+
+        [[nodiscard]] bool operator==(const WorldUpdateTicket &) const noexcept = default;
+    };
+
     // Scene draws only; preparation and transport are independent.
     struct SceneVisibility {
         bool m_background{true};
@@ -122,6 +134,8 @@ export namespace pP {
         u64 m_reservation_epoch{0u};
         u64 m_reservation_frame_id{0u};
         u64 m_surface_capture_sequence{}; // Snapshot of the main-side diagnostic request.
+        std::optional<u64> m_coverage_revision{};
+        std::optional<WorldBoundary> m_world_boundary{};
     };
 
     struct RenderSurfaceRequest {
@@ -244,6 +258,9 @@ export namespace pP {
         // Value-only accepted reconstruction history role for this frame.
         // Absent when stage B was never attempted.
         std::optional<ReconstructionHistoryStamp> m_reconstruction{};
+        // Producer of the pixels presented by C. Retained C carries the
+        // original accepted B stamp, including its serial and resolved extent.
+        std::optional<ReconstructionHistoryStamp> m_presented_reconstruction{};
         // Present only when stage B accepts the mode carried by the request.
         std::optional<bool> m_accepted_upsampling{};
 
@@ -314,9 +331,11 @@ export namespace pP {
         // worker error) carries the same metadata.
         bool m_grid_reset_caches{false};
         bool m_grid_full_refresh{false};
+        u64 m_grid_slab_revision{}; // confirmed stage-A acceptance; zero has no receipt
         u64 m_grid_ack_seed{0u};
         Array<u32> m_grid_ack_chunk_ids{};
         Array<u64> m_grid_ack_revisions{};
+        std::optional<WorldBoundary> m_world_boundary{};
     };
 
     // Independent control/wake path. Hints never wait; transactions explicitly
@@ -348,6 +367,9 @@ export namespace pP {
     // Owned operation executed ON the lane (startup/teardown or an explicitly
     // admitted device-owner action). No frame or draw target is required.
     using RenderLaneOperation = std23::move_only_function<std::error_code()>;
+
+    /// False leaves the same admitted record pending; true or error settles it.
+    using RenderLaneContinuation = std23::move_only_function<Expected<bool>()>;
 
     // ------------------------------------------------------------------
     // correlated owned lane operations
@@ -483,6 +505,16 @@ export namespace pP {
         [[nodiscard]] Expected<RenderLaneOperationTicket> tryBeginOperation(
             std::unique_ptr<RenderLaneOperation> &operation);
 
+        /// Same slot and take contract as a one-shot operation. The lane drives
+        /// fence checks on idle/control wakes, including during stop.
+        [[nodiscard]] Expected<RenderLaneOperationTicket> tryBeginContinuation(
+            std::unique_ptr<RenderLaneContinuation> &operation);
+
+        [[nodiscard]] std::error_code bindWorldBoundary(WorldBoundary boundary);
+        [[nodiscard]] std::error_code sealWorldBoundary(const WorldUpdateTicket &ticket);
+        [[nodiscard]] std::error_code releaseWorldBoundary(const WorldUpdateTicket &ticket);
+        void retireWorldBoundary(WorldBoundary boundary) noexcept;
+
         // Expected absence means only this exact accepted ticket is pending.
         // Wrong, expired or consumed tickets fail without touching another slot.
         // Completion is published after callback/capture access ends, before
@@ -606,8 +638,8 @@ export namespace pP {
         // Returns true when any control message was serviced.
         bool handleControlEvent_() noexcept;
 
-        [[nodiscard]] Expected<std::shared_ptr<RenderLaneOperationTicket::Record>> admitOperation_(
-            std::unique_ptr<RenderLaneOperation> &operation);
+        [[nodiscard]] Expected<RenderLaneOperationTicket> admitOperation_(
+            std::unique_ptr<RenderLaneOperation> *operation, std::unique_ptr<RenderLaneContinuation> *continuation);
 
         // Caller holds m_sync_mutex and an independent owning record reference.
         [[nodiscard]] std::optional<RenderLaneOperationCompletion> consumeOperationLocked_(
@@ -616,7 +648,8 @@ export namespace pP {
         // Capture destruction has already finished outside every internal lock.
         void completeOperation_(const std::shared_ptr<RenderLaneOperationTicket::Record> &record) noexcept;
 
-        void runOperationIfPending_() noexcept;
+        /// Returns true while a retained continuation still owns an unfinished phase.
+        bool runOperationIfPending_() noexcept;
 
         // One logical retirement sweep for the current moment: retires
         // fence work ON the lane and refreshes the main-side admission
@@ -692,6 +725,8 @@ export namespace pP {
         mutable std::mutex m_sync_mutex{};
         std::condition_variable m_sync_condition{};
         std::shared_ptr<RenderLaneOperationTicket::Record> m_operation_record{};
+        std::optional<WorldBoundary> m_world_boundary{};
+        std::optional<WorldUpdateTicket> m_world_writer{};
         u64 m_operation_sequence{};
         // Set by requestStop: no new owned operation is accepted afterwards,
         // so a release can never be posted behind the exit it precedes.

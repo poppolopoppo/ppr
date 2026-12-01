@@ -101,6 +101,7 @@ target_sources(engine.app
         renderer/App.Renderer.GridPass.cpp
         renderer/App.Renderer.GridPass.Particles.cpp
         renderer/App.Renderer.GridPass.ParticleSurface.cpp
+        renderer/App.Renderer.GridPass.Slab.cpp
         renderer/App.Renderer.PostProcessPass.cpp
         renderer/App.Renderer.Presentation.cpp
         renderer/App.Renderer.ReconstructionPass.cpp

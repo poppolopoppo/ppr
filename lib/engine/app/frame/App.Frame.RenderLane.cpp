@@ -77,11 +77,13 @@ namespace pP {
         enum class Phase : u8 {
             queued,
             running,
+            pending,
             settling,
             completed
         };
 
         std::unique_ptr<RenderLaneOperation> m_operation{};
+        std::unique_ptr<RenderLaneContinuation> m_continuation{};
         std::error_code m_result{};
         u64 m_sequence{};
         Phase m_phase{Phase::queued};
@@ -307,6 +309,14 @@ namespace pP {
 
             return closed;
         }
+
+        {
+            const std::lock_guard guard{m_sync_mutex};
+            if (m_world_writer or request.m_world_boundary != m_world_boundary) {
+                return std::make_error_code(std::errc::device_or_resource_busy);
+            }
+        }
+
         auto reserved = m_frames->producerReserve(sizeof(request), RawChannel::drop_if_full);
         if (not reserved.has_value()) [[unlikely]] {
             if (reserved.error() == RawChannel::error_full) {
@@ -340,6 +350,51 @@ namespace pP {
         return default_value_v;
     }
 
+    std::error_code RenderLane::bindWorldBoundary(const WorldBoundary boundary) {
+        const std::lock_guard guard{m_sync_mutex};
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldControls, boundary.isBound() and (not m_world_writer or m_world_writer->m_source != m_world_boundary)
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::device_or_resource_busy));
+
+        m_world_boundary = boundary;
+        m_world_writer.reset();
+        return {};
+    }
+
+    std::error_code RenderLane::sealWorldBoundary(const WorldUpdateTicket &ticket) {
+        const std::lock_guard guard{m_sync_mutex};
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldControls, not m_world_writer and
+                                   m_world_boundary == ticket.m_source and
+                                   ticket.m_sequence > ticket.m_source.m_released_sequence
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::invalid_argument));
+
+        m_world_writer = ticket;
+        return {};
+    }
+
+    std::error_code RenderLane::releaseWorldBoundary(const WorldUpdateTicket &ticket) {
+        const std::lock_guard guard{m_sync_mutex};
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldControls, m_world_writer == ticket and m_world_boundary == ticket.m_source
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::invalid_argument));
+
+        m_world_boundary->m_released_sequence = ticket.m_sequence;
+        m_world_boundary->m_phase = EWorldBoundaryPhase::released;
+        m_world_writer.reset();
+        return {};
+    }
+
+    void RenderLane::retireWorldBoundary(const WorldBoundary boundary) noexcept {
+        const std::lock_guard guard{m_sync_mutex};
+        if (m_world_boundary == boundary) {
+            m_world_boundary.reset();
+        }
+    }
+
     void RenderLane::postControl(const RenderControl::Kind kind) noexcept {
         if (kind == RenderControl::Kind::kExit) {
             // Exit survives a full control queue: the atomic is the signal,
@@ -355,11 +410,12 @@ namespace pP {
         // exit atomic and both queues every iteration, so nothing is lost.
     }
 
-    Expected<std::shared_ptr<RenderLaneOperationTicket::Record>> RenderLane::admitOperation_(
-        std::unique_ptr<RenderLaneOperation> &operation) {
+    Expected<RenderLaneOperationTicket> RenderLane::admitOperation_(
+        std::unique_ptr<RenderLaneOperation> *const operation,
+        std::unique_ptr<RenderLaneContinuation> *const continuation) {
+        const bool valid = operation ? *operation and **operation : *continuation and **continuation;
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            WorldControls,
-            operation and *operation ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+            WorldControls, valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
 
         std::error_code error{};
         std::shared_ptr<RenderLaneOperationTicket::Record> record;
@@ -379,7 +435,11 @@ namespace pP {
                 // The weak ticket retains this record identity, not the lane.
                 record = std::make_shared<RenderLaneOperationTicket::Record>();
                 record->m_sequence = m_operation_sequence + 1u;
-                record->m_operation = std::move(operation);
+                if (operation) {
+                    record->m_operation = std::move(*operation);
+                } else {
+                    record->m_continuation = std::move(*continuation);
+                }
                 m_operation_sequence = record->m_sequence;
                 m_operation_record = record;
             }
@@ -388,17 +448,19 @@ namespace pP {
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldControls, error);
 
         postControl(RenderControl::Kind::kWake);
-        return record;
+        RenderLaneOperationTicket ticket;
+        ticket.m_record = record;
+        ticket.m_sequence = record->m_sequence;
+        return ticket;
     }
 
     Expected<RenderLaneOperationTicket> RenderLane::tryBeginOperation(std::unique_ptr<RenderLaneOperation> &operation) {
-        auto admitted = admitOperation_(operation);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldControls, admitted);
+        return admitOperation_(&operation, nullptr);
+    }
 
-        RenderLaneOperationTicket ticket;
-        ticket.m_record = *admitted;
-        ticket.m_sequence = (*admitted)->m_sequence;
-        return ticket;
+    Expected<RenderLaneOperationTicket> RenderLane::tryBeginContinuation(
+        std::unique_ptr<RenderLaneContinuation> &operation) {
+        return admitOperation_(nullptr, &operation);
     }
 
     std::optional<RenderLaneOperationCompletion> RenderLane::consumeOperationLocked_(
@@ -490,7 +552,7 @@ namespace pP {
                 record->m_result = std::make_error_code(std::errc::operation_canceled);
                 record->m_phase = Phase::settling;
                 disposition = ERenderLaneCancelDisposition::cancelled_before_run;
-            } else if (record->m_phase == Phase::running) {
+            } else if (record->m_phase == Phase::running or record->m_phase == Phase::pending) {
                 record->m_cancel_requested = true;
                 disposition = ERenderLaneCancelDisposition::running;
             } else if (record->m_phase == Phase::settling) {
@@ -505,6 +567,7 @@ namespace pP {
             // Destructors may reenter take/cancel. They see pending/settling,
             // never a false running state or premature no-further-access proof.
             record->m_operation.reset();
+            record->m_continuation.reset();
             completeOperation_(record);
         }
 
@@ -598,6 +661,7 @@ namespace pP {
 
             if (queued_cancel) {
                 record->m_operation.reset();
+                record->m_continuation.reset();
                 completeOperation_(record);
 
                 const std::lock_guard guard{m_sync_mutex};
@@ -1022,13 +1086,15 @@ namespace pP {
         }
     }
 
-    void RenderLane::runOperationIfPending_() noexcept {
+    bool RenderLane::runOperationIfPending_() noexcept {
         using Phase = RenderLaneOperationTicket::Record::Phase;
         std::shared_ptr<RenderLaneOperationTicket::Record> record;
         {
             const std::lock_guard guard{m_sync_mutex};
-            if (not m_operation_record or m_operation_record->m_phase != Phase::queued)
-                return;
+            if (not m_operation_record or
+                (m_operation_record->m_phase != Phase::queued and m_operation_record->m_phase != Phase::pending)) {
+                return false;
+            }
 
             record = m_operation_record;
             record->m_phase = Phase::running;
@@ -1037,7 +1103,20 @@ namespace pP {
 
         std::error_code result{};
         try {
-            result = (*record->m_operation)();
+            if (record->m_continuation) {
+                const auto advanced = (*record->m_continuation)();
+                if (advanced and not *advanced) {
+                    const std::lock_guard guard{m_sync_mutex};
+                    record->m_phase = Phase::pending;
+                    return true;
+                }
+
+                if (not advanced) {
+                    result = advanced.error();
+                }
+            } else {
+                result = (*record->m_operation)();
+            }
         } catch (...) {
             result = laneExceptionError_();
         }
@@ -1049,11 +1128,13 @@ namespace pP {
         }
 
         record->m_operation.reset();
+        record->m_continuation.reset();
 
         if (result)
             noteFirstError_(result);
 
         completeOperation_(record);
+        return false;
     }
 
     void RenderLane::handleFrameEvent_() noexcept {
@@ -1088,6 +1169,13 @@ namespace pP {
         result.m_reservation_epoch = holder->m_reservation_epoch;
         result.m_reservation_frame_id = holder->m_reservation_frame_id;
         RenderFrameExecutor *executor = nullptr;
+        bool world_reader_admitted = false;
+        {
+            const std::lock_guard guard{m_sync_mutex};
+            // An admitted executor runs ahead of any later writer operation
+            // on this lane. Unclaimed packets cannot cross the seal.
+            world_reader_admitted = not m_world_writer and holder->m_world_boundary == m_world_boundary;
+        }
         {
             const std::lock_guard guard{m_callback_mutex};
             executor = m_executor ? &m_executor : nullptr;
@@ -1102,7 +1190,7 @@ namespace pP {
             // lock ownership would deadlock escalation. Reseating (via
             // setExecutor) never races a running executor — the contract
             // binds it before the first submit.
-            if (executor != nullptr) {
+            if (executor != nullptr and world_reader_admitted) {
                 const hal::ProfileScope scope_lane_execute{"PPR.Frame.LaneExecute"};
                 try {
                     result.m_error = (*executor)(*holder, result);
@@ -1112,7 +1200,8 @@ namespace pP {
                     result.m_error = std::make_error_code(std::errc::state_not_recoverable);
                 }
             } else {
-                result.m_error = std::make_error_code(std::errc::not_connected);
+                result.m_error = world_reader_admitted ? std::make_error_code(std::errc::not_connected)
+                                                       : std::error_code{};
                 result.m_dropped = true;
                 try {
                     result.m_grid_reset_caches = holder->m_grid_stage.m_reset_caches;
@@ -1430,6 +1519,7 @@ namespace pP {
 
         bool have_event = false;
         std::size_t event_index = 0u;
+        bool continuation_pending = false;
         auto advance = [&]() noexcept {
             if (have_event) {
                 if (event_index == 0u) {
@@ -1451,10 +1541,14 @@ namespace pP {
                 // completes and main wakes with fresh admissions. Driven by
                 // the worker-published outstanding count, never the aggregate
                 // hint (which may lag and is not an atomic snapshot).
-                if (m_last_sweep_outstanding.load(std::memory_order_acquire) != 0u) {
+                if (continuation_pending or m_last_sweep_outstanding.load(std::memory_order_acquire) != 0u) {
                     if (not wake.waitFor(
                             std::chrono::duration_cast<std::chrono::milliseconds>(FramePacer::kWakeQuantum))) {
-                        sweepEstimateOnLane_();
+                        continuation_pending = runOperationIfPending_();
+                        if (m_last_sweep_outstanding.load(std::memory_order_acquire) != 0u) {
+                            sweepEstimateOnLane_();
+                        }
+
                         continue;
                     }
                 } else {
@@ -1465,7 +1559,7 @@ namespace pP {
 
         advance();
         for (;;) {
-            runOperationIfPending_();
+            continuation_pending = runOperationIfPending_();
             // Control first: exit/config must preempt queued frames.
             const bool control_seen = handleControlEvent_();
             // Control path must sweep: kWake/post-config may have pushed
@@ -1480,7 +1574,7 @@ namespace pP {
             if (have_event and event_index == 0u) {
                 handleFrameEvent_();
             }
-            runOperationIfPending_();
+            continuation_pending = runOperationIfPending_();
             if (m_exit_requested.load(std::memory_order_acquire)) {
                 break;
             }
@@ -1571,7 +1665,11 @@ namespace pP {
             m_final_sweep_error.compare_exchange_strong(expected, value, std::memory_order_acq_rel);
             noteFirstError_(err);
         }
-        runOperationIfPending_();
+        // Join's existing deadline owns fail-stop escalation if this exact
+        // submission never becomes safely retireable.
+        while (runOperationIfPending_()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
         // Two-step park: settle an accepted operation before and after the
         // stopped publication. Stop serialized admission earlier; accepted
         // async completions remain occupied and can still be taken after join.

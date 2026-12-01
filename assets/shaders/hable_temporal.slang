@@ -10,17 +10,21 @@ struct ReconstructionParameters {
     int2 m_resolved_extent;
     int2 m_scene_crop_origin;
     int2 m_backing_extent;
-    int2 m_window_extent;
+    uint2 m_reserved0;
     int2 m_previous_window_extent;
     float2 m_jitter;
-    uint m_pixel_scale;
+    uint m_reserved1;
     uint m_previous_pixel_scale;
     uint m_history_valid;
-    uint m_reserved0;
+    float m_backdrop_world_z;
+    int2 m_raster_extent;
+    float m_h;
+    float m_current_eye_z;
 };
 ConstantBuffer<ReconstructionParameters> g_reconstruction;
 
 Texture2DMS<float4, 4> g_scene;
+Texture2DMS<float, 4> g_scene_depth;
 Texture2D<float4> g_history_previous;
 RWTexture2D<float4> g_history_next;
 
@@ -46,17 +50,34 @@ int2 latticeBase(int2 pixel) {
 // known sample and which row/column brackets the other three need. Each
 // residue therefore has one static stencil whose seven distinct source
 // samples are loaded once and reused by every diamond and by the bounds.
-// Origins are the block's floor-divided source pixel, so every load is
-// `origin + <constant offset>` at a constant sample index.
-//
-// Residue tables, offsets relative to the block origin and sample index:
-//
-//   (0,0)  (-1,0)s0  (0,0)s0  (0,-1)s2  (0,0)s2  (-1,0)s1  (0,0)s1  (0,1)s0
-//   (2,0)  (0,0)s0   (1,0)s0  (0,-1)s3  (0,0)s3  (0,-1)s1  (0,0)s1  (-1,0)s1
-//   (0,2)  (0,0)s2   (1,0)s2  (0,0)s0   (0,1)s0  (-1,0)s3  (0,0)s3  (0,1)s2
-//   (2,2)  (0,0)s2   (1,0)s2  (0,-1)s3  (0,0)s3  (0,0)s1   (0,1)s1  (1,0)s3
-//
-// Node order is (0,0), (1,0), (0,1), (1,1) in (dx,dy).
+// RGB, alpha and D32 use these same addresses; the D32 loads are skipped
+// altogether if any of the original colour samples is dynamic.
+struct StencilAddress {
+    int2 m_offset;
+    int m_sample;
+};
+
+static const StencilAddress kResidue00[7] = {
+    {int2(-1, 0), 0}, {int2(0, 0), 0}, {int2(0, -1), 2}, {int2(0, 0), 2},
+    {int2(-1, 0), 1}, {int2(0, 0), 1}, {int2(0, 1), 0},
+};
+static const StencilAddress kResidue20[7] = {
+    {int2(0, 0), 0}, {int2(1, 0), 0}, {int2(0, -1), 3}, {int2(0, 0), 3},
+    {int2(0, -1), 1}, {int2(0, 0), 1}, {int2(-1, 0), 1},
+};
+static const StencilAddress kResidue02[7] = {
+    {int2(0, 0), 2}, {int2(1, 0), 2}, {int2(0, 0), 0}, {int2(0, 1), 0},
+    {int2(-1, 0), 3}, {int2(0, 0), 3}, {int2(0, 1), 2},
+};
+static const StencilAddress kResidue22[7] = {
+    {int2(0, 0), 2}, {int2(1, 0), 2}, {int2(0, -1), 3}, {int2(0, 0), 3},
+    {int2(0, 0), 1}, {int2(0, 1), 1}, {int2(1, 0), 3},
+};
+
+// Standard 4× sample offsets from each raster pixel's top-left corner.
+static const float2 kSampleOffsets[4] = {
+    float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875),
+};
 
 struct Reconstructed {
     float3 m_color;
@@ -110,114 +131,128 @@ Reconstructed latticeValue(
     return result;
 }
 
-// Residue (0,0): known sample 0 at block node (1,0).
-Reconstructed interiorResidue00(int2 origin) {
-    const float3 d0 = g_scene.Load(origin + int2(-1, 0), 0).rgb;
-    const float3 d1 = g_scene.Load(origin, 0).rgb;
-    const float3 d2 = g_scene.Load(origin + int2(0, -1), 2).rgb;
-    const float3 d3 = g_scene.Load(origin, 2).rgb;
-    const float3 d4 = g_scene.Load(origin + int2(-1, 0), 1).rgb;
-    const float3 d5 = g_scene.Load(origin, 1).rgb;
-    const float3 d6 = g_scene.Load(origin + int2(0, 1), 0).rgb;
+// Node order is (0,0), (1,0), (0,1), (1,1) in (dx,dy).
+Reconstructed reconstructColor(float3 d[7], uint residue) {
+    if (residue == 0) {
+        return latticeValue(
+            diamondValue(d[0], d[1], d[2], d[3]), knownValue(d[1]),
+            diamondValue(d[4], d[5], d[2], d[3]), diamondValue(d[4], d[5], d[1], d[6]));
+    }
+
+    if (residue == 1) {
+        return latticeValue(
+            diamondValue(d[0], d[1], d[2], d[3]), diamondValue(d[0], d[1], d[4], d[5]),
+            diamondValue(d[6], d[5], d[2], d[3]), knownValue(d[5]));
+    }
+
+    if (residue == 2) {
+        return latticeValue(
+            knownValue(d[0]), diamondValue(d[0], d[1], d[2], d[3]),
+            diamondValue(d[4], d[5], d[0], d[6]), diamondValue(d[4], d[5], d[2], d[3]));
+    }
 
     return latticeValue(
-        diamondValue(d0, d1, d2, d3),
-        knownValue(d1),
-        diamondValue(d4, d5, d2, d3),
-        diamondValue(d4, d5, d1, d6));
+        diamondValue(d[0], d[1], d[2], d[3]), diamondValue(d[0], d[1], d[4], d[5]),
+        knownValue(d[3]), diamondValue(d[3], d[6], d[4], d[5]));
 }
 
-// Residue (2,0): known sample 1 at block node (1,1).
-Reconstructed interiorResidue20(int2 origin) {
-    const float3 d0 = g_scene.Load(origin, 0).rgb;
-    const float3 d1 = g_scene.Load(origin + int2(1, 0), 0).rgb;
-    const float3 d2 = g_scene.Load(origin + int2(0, -1), 3).rgb;
-    const float3 d3 = g_scene.Load(origin, 3).rgb;
-    const float3 d4 = g_scene.Load(origin + int2(0, -1), 1).rgb;
-    const float3 d5 = g_scene.Load(origin, 1).rgb;
-    const float3 d6 = g_scene.Load(origin + int2(-1, 0), 1).rgb;
+// ------------------------------------------------------------------
+// current surface depth
+// ------------------------------------------------------------------
 
-    return latticeValue(
-        diamondValue(d0, d1, d2, d3),
-        diamondValue(d0, d1, d4, d5),
-        diamondValue(d6, d5, d2, d3),
-        knownValue(d5));
+// For positive finite view distance, FP16 spacing is 2^(exponent - 10),
+// with a floor of 2^-24 in the subnormal range.
+float halfUlp(float distance) {
+    const int binary32_exponent = int(asuint(distance) >> 23u);
+    return asfloat(uint(max(103, binary32_exponent - 10)) << 23u);
 }
 
-// Residue (0,2): known sample 2 at block node (0,0).
-Reconstructed interiorResidue02(int2 origin) {
-    const float3 d0 = g_scene.Load(origin, 2).rgb;
-    const float3 d1 = g_scene.Load(origin + int2(1, 0), 2).rgb;
-    const float3 d2 = g_scene.Load(origin, 0).rgb;
-    const float3 d3 = g_scene.Load(origin + int2(0, 1), 0).rgb;
-    const float3 d4 = g_scene.Load(origin + int2(-1, 0), 3).rgb;
-    const float3 d5 = g_scene.Load(origin, 3).rgb;
-    const float3 d6 = g_scene.Load(origin + int2(0, 1), 2).rgb;
+bool unprojectRaster(float2 raster, float depth, out float3 world) {
+    const float2 ndc = raster / float2(g_reconstruction.m_raster_extent) *
+                       float2(2.0, -2.0) + float2(-1.0, 1.0);
+    const float4 point = mul(float4(ndc, depth, 1.0), g_reconstruction.m_current_inverse_view_projection);
+    world = float3(0.0);
+    if (abs(point.w) < 1.0e-12) { return false; }
 
-    return latticeValue(
-        knownValue(d0),
-        diamondValue(d0, d1, d2, d3),
-        diamondValue(d4, d5, d0, d6),
-        diamondValue(d4, d5, d2, d3));
+    world = point.xyz / point.w;
+    return all(isfinite(world));
 }
 
-// Residue (2,2): known sample 3 at block node (0,1).
-Reconstructed interiorResidue22(int2 origin) {
-    const float3 d0 = g_scene.Load(origin, 2).rgb;
-    const float3 d1 = g_scene.Load(origin + int2(1, 0), 2).rgb;
-    const float3 d2 = g_scene.Load(origin + int2(0, -1), 3).rgb;
-    const float3 d3 = g_scene.Load(origin, 3).rgb;
-    const float3 d4 = g_scene.Load(origin, 1).rgb;
-    const float3 d5 = g_scene.Load(origin + int2(0, 1), 1).rgb;
-    const float3 d6 = g_scene.Load(origin + int2(1, 0), 3).rgb;
+bool backdropPoint(float2 current_pixel, out float3 world) {
+    // A's crop maps logical pixel units to half-rate raster texels, starting
+    // at the leading guard. Add A's jitter before applying its inverse: the
+    // resulting ray is through the unjittered logical centre.
+    const float2 raster = float2(g_reconstruction.m_scene_crop_origin) +
+                          0.5 * current_pixel + g_reconstruction.m_jitter;
+    float3 near_point, far_point;
+    world = float3(0.0);
+    if (!unprojectRaster(raster, 0.0, near_point) || !unprojectRaster(raster, 1.0, far_point)) {
+        return false;
+    }
 
-    return latticeValue(
-        diamondValue(d0, d1, d2, d3),
-        diamondValue(d0, d1, d4, d5),
-        knownValue(d3),
-        diamondValue(d3, d6, d4, d5));
+    const float3 direction = far_point - near_point;
+    if (abs(direction.z) < 1.0e-12) { return false; }
+
+    const float plane = g_reconstruction.m_backdrop_world_z;
+    world = float3(near_point.xy + ((plane - near_point.z) / direction.z) * direction.xy, plane);
+    return all(isfinite(world));
 }
 
-// Interior resolved pixel: the block residue selects its static stencil.
-// Every referenced sample is valid by the dispatch contract, so this path
-// never validates an address and cannot fail.
-Reconstructed reconstructCurrent(int2 pixel) {
-    const int2 base = latticeBase(pixel);
-    const int2 origin = base / 4 + g_reconstruction.m_scene_crop_origin;
-    const uint residue = uint(((base.x >> 1) & 1) | (base.y & 2));
+bool validDistance(float distance) {
+    return distance > 0.0 && distance <= 65504.0;
+}
 
-    if (residue == 0) { return interiorResidue00(origin); }
-    if (residue == 1) { return interiorResidue20(origin); }
-    if (residue == 2) { return interiorResidue02(origin); }
-    return interiorResidue22(origin);
+float2 samplePosition(int2 origin, StencilAddress address) {
+    return float2(origin + address.m_offset) + kSampleOffsets[address.m_sample];
+}
+
+bool reconstructSurface(int2 origin, StencilAddress addresses[7], float2 current_pixel, out float3 world) {
+    float nearest = 1.0;
+    float farthest = 0.0;
+    StencilAddress near_address = addresses[0];
+    StencilAddress far_address = addresses[0];
+
+    [unroll]
+    for (int i = 0; i < 7; ++i) {
+        const StencilAddress address = addresses[i];
+        const float depth = g_scene_depth.Load(origin + address.m_offset, address.m_sample);
+        if (depth < nearest) {
+            nearest = depth;
+            near_address = address;
+        }
+        if (depth > farthest) {
+            farthest = depth;
+            far_address = address;
+        }
+    }
+
+    world = float3(0.0);
+    if (nearest == 1.0) { return backdropPoint(current_pixel, world); }
+    if (farthest == 1.0) { return false; }
+
+    // D32 is monotone in view Z for the fixed-axis camera. Unproject its
+    // extrema and retain the nearest sample's actual subpixel world point.
+    float3 far_world;
+    if (!unprojectRaster(samplePosition(origin, near_address), nearest, world) ||
+        !unprojectRaster(samplePosition(origin, far_address), farthest, far_world)) {
+        return false;
+    }
+
+    const float view_z = world.z - g_reconstruction.m_current_eye_z;
+    return validDistance(view_z) &&
+           far_world.z - world.z <= max(0.05 * g_reconstruction.m_h, 2.0 * halfUlp(view_z));
 }
 
 // ------------------------------------------------------------------
 // temporal tail
 // ------------------------------------------------------------------
-// Current unjittered world-plane position of a resolved pixel centre, then the
-// previous accepted unjittered camera/padded-grid mapping.
-bool reprojectPrevious(float2 current_pixel, out float2 previous_pixel) {
-    previous_pixel = float2(0.0, 0.0);
-    const float px = float(g_reconstruction.m_pixel_scale);
-    const float2 ndc = float2(
-        2.0 * px * current_pixel.x / float(g_reconstruction.m_window_extent.x) - 1.0,
-        1.0 - 2.0 * px * current_pixel.y / float(g_reconstruction.m_window_extent.y));
-
-    float4 near_world = mul(float4(ndc, 0.0, 1.0), g_reconstruction.m_current_inverse_view_projection);
-    float4 far_world = mul(float4(ndc, 1.0, 1.0), g_reconstruction.m_current_inverse_view_projection);
-    if (abs(near_world.w) < 1.0e-12 || abs(far_world.w) < 1.0e-12) { return false; }
-    near_world /= near_world.w;
-    far_world /= far_world.w;
-
-    const float depth_delta = far_world.z - near_world.z;
-    if (abs(depth_delta) < 1.0e-12) { return false; }
-    const float t = -near_world.z / depth_delta;
-    const float3 world = near_world.xyz + t * (far_world.xyz - near_world.xyz);
-
+bool reprojectPrevious(float3 world, out float2 previous_pixel, out float view_z) {
     const float4 previous_clip = mul(float4(world, 1.0), g_reconstruction.m_previous_view_projection);
-    if (previous_clip.w <= 1.0e-12) { return false; }
-    const float2 previous_ndc = previous_clip.xy / previous_clip.w;
+    view_z = previous_clip.w;
+    previous_pixel = float2(0.0);
+    if (!validDistance(view_z)) { return false; }
+
+    const float2 previous_ndc = previous_clip.xy / view_z;
     const float previous_scale = float(g_reconstruction.m_previous_pixel_scale);
     previous_pixel = float2(
         (previous_ndc.x + 1.0) * 0.5 * float(g_reconstruction.m_previous_window_extent.x) / previous_scale,
@@ -228,14 +263,19 @@ bool reprojectPrevious(float2 current_pixel, out float2 previous_pixel) {
 
 // Bilinear prior history only when every nonzero-weight texel is inside the
 // valid R rectangle. Invalid history is never clamped into the image.
-bool sampleHistory(float2 previous_pixel, out float3 color) {
+bool sampleHistory(float2 previous_pixel, float view_z, out float3 color) {
     const float2 centre = previous_pixel - 0.5;
+    color = float3(0.0, 0.0, 0.0);
+    if (any(centre < 0.0) || any(centre > float2(g_reconstruction.m_resolved_extent - 1))) {
+        return false;
+    }
+
     const int2 base = int2(int(floor(centre.x)), int(floor(centre.y)));
     const float2 fraction = centre - float2(base);
     const float2 weights_x = float2(1.0 - fraction.x, fraction.x);
     const float2 weights_y = float2(1.0 - fraction.y, fraction.y);
 
-    color = float3(0.0, 0.0, 0.0);
+    const float tolerance = max(0.02 * g_reconstruction.m_h, 2.0 * halfUlp(view_z));
     [unroll]
     for (int y = 0; y < 2; ++y) {
         [unroll]
@@ -250,28 +290,57 @@ bool sampleHistory(float2 previous_pixel, out float3 color) {
                 texel.y >= g_reconstruction.m_resolved_extent.y) {
                 return false;
             }
-            color += weight * g_history_previous.Load(int3(texel, 0)).rgb;
+            const float4 history = g_history_previous.Load(int3(texel, 0));
+            if (!validDistance(history.a) || abs(history.a - view_z) > tolerance) { return false; }
+
+            color += weight * history.rgb;
         }
     }
     return true;
 }
 
-// Reprojected history clamp and blend, then the valid history write.
-void resolveTemporal(int2 pixel, float3 current, float3 minimum, float3 maximum) {
+void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint residue) {
+    float3 samples[7];
+    bool has_dynamic_sample = false;
+    [unroll]
+    for (int i = 0; i < 7; ++i) {
+        const StencilAddress address = addresses[i];
+        const float4 sample = g_scene.Load(origin + address.m_offset, address.m_sample);
+        samples[i] = sample.rgb;
+        has_dynamic_sample = has_dynamic_sample || sample.a != 1.0;
+    }
+
+    const Reconstructed current = reconstructColor(samples, residue);
+    if (has_dynamic_sample) {
+        g_history_next[pixel] = float4(current.m_color, 0.0);
+        return;
+    }
+
     const float2 current_pixel = float2(pixel) + 0.5;
-    float3 result = current;
+    float3 world;
+    const bool surface_valid = reconstructSurface(origin, addresses, current_pixel, world);
+    const float current_view_z = world.z - g_reconstruction.m_current_eye_z;
+    if (!surface_valid || !validDistance(current_view_z)) {
+        g_history_next[pixel] = float4(current.m_color, 0.0);
+        return;
+    }
+
+    float3 result = current.m_color;
     if (g_reconstruction.m_history_valid != 0) {
         float2 previous_pixel;
+        float previous_view_z;
         float3 history;
-        if (reprojectPrevious(current_pixel, previous_pixel) && sampleHistory(previous_pixel, history)) {
+        if (reprojectPrevious(world, previous_pixel, previous_view_z) &&
+            sampleHistory(previous_pixel, previous_view_z, history)) {
             const float motion = length(previous_pixel - current_pixel);
             const float motion_t = saturate((motion - 0.1) / 0.4);
             const float current_weight = lerp(0.05, 0.25, motion_t);
-            result = current * current_weight + clamp(history, minimum, maximum) * (1.0 - current_weight);
+            result = current.m_color * current_weight +
+                     clamp(history, current.m_minimum, current.m_maximum) * (1.0 - current_weight);
         }
     }
 
-    g_history_next[pixel] = float4(result, 1.0);
+    g_history_next[pixel] = float4(result, current_view_z);
 }
 
 // ------------------------------------------------------------------
@@ -290,6 +359,11 @@ void reconstructTemporal(uint3 id : SV_DispatchThreadID) {
         return;
     }
 
-    const Reconstructed current = reconstructCurrent(pixel);
-    resolveTemporal(pixel, current.m_color, current.m_minimum, current.m_maximum);
+    const int2 base = latticeBase(pixel);
+    const int2 origin = base / 4 + g_reconstruction.m_scene_crop_origin;
+    const uint residue = uint(((base.x >> 1) & 1) | (base.y & 2));
+    if (residue == 0) { resolveStencil(pixel, origin, kResidue00, 0u); }
+    else if (residue == 1) { resolveStencil(pixel, origin, kResidue20, 1u); }
+    else if (residue == 2) { resolveStencil(pixel, origin, kResidue02, 2u); }
+    else { resolveStencil(pixel, origin, kResidue22, 3u); }
 }

@@ -6,11 +6,20 @@ module;
 module engine.tests.app;
 
 import std;
+import engine.asset;
 import engine.core;
 import engine.app;
+import engine.image;
 import engine.math;
 import engine.rhi;
 import engine.shader;
+import engine.sim;
+import game.colony.content;
+import game.colony.driver;
+import game.colony.sim_packet;
+import game.colony.worldgen;
+
+#include "Colony.AuthoredFixture.Tests.h"
 
 namespace pP::tests::detail::WorldLightingSettlement {
     // ReSharper disable once CppUseInternalLinkage
@@ -1211,7 +1220,19 @@ namespace pP::tests::detail::WorldLightingSettlement {
         }
 
         PPR_TEST_ASSERT(not post.retainedPictureAvailable(extent, world));
-        post.notifySubmitted(1u);
+        const WorldBoundary produced{19u, 32u, 15u, EWorldBoundaryPhase::released};
+        const GridParticlePresentationIdentity particles{world, 8u, 9u, 12u};
+        ReconstructionHistoryStamp history{};
+        history.m_presentation_serial = 1u;
+        history.m_grid.m_resolved = extent;
+        history.m_established = true;
+        history.m_reset = true;
+        post.notifySubmitted(
+            1u, {.m_boundary = produced,
+                    .m_grid = world,
+                    .m_particles = particles,
+                    .m_presentation_serial = 1u,
+                    .m_history = history});
         PPR_TEST_ASSERT(post.retainedPictureAvailable(extent, world));
         PPR_TEST_ASSERT(not post.retainedPictureAvailable(int2{32, 64}, world));
         PPR_TEST_ASSERT(not post.retainedPictureAvailable(extent, GridWorldIdentity{2u, 1u, 1u}));
@@ -1227,13 +1248,45 @@ namespace pP::tests::detail::WorldLightingSettlement {
         post.discardUnsubmitted();
         PPR_TEST_ASSERT(post.retainedPictureAvailable(extent, world));
         post.selectRetainedPicture(extent);
+        const auto retained = post.selectedPictureSource();
+        PPR_TEST_ASSERT(
+            retained.m_boundary == produced and retained.m_grid == world and retained.m_particles == particles);
+        PPR_TEST_ASSERT(retained.m_extent.x == extent.x and retained.m_extent.y == extent.y);
+        PPR_TEST_ASSERT(retained.m_presentation_serial == 1u and retained.m_history.m_reset);
+
+        // A later producer from a newer particle epoch cannot retarget an
+        // already-selected C, even if its own B is accepted first.
+        const WorldBoundary newer_boundary{19u, 32u, 16u, EWorldBoundaryPhase::released};
+        const GridParticlePresentationIdentity newer_particles{world, 9u, 10u, 13u};
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, world, 1u));
+        {
+            auto encoder = makeEncoder(fixture);
+            PreRenderContext context{fixture.device(), *encoder, 1u, {}};
+            PPR_TEST_ASSERT(not post.prepare(context, view, settings, active_elapsed));
+            submit(fixture, *encoder);
+        }
+        history.m_presentation_serial = 2u;
+        history.m_reset = false;
+        post.notifySubmitted(
+            2u, {.m_boundary = newer_boundary,
+                    .m_grid = world,
+                    .m_particles = newer_particles,
+                    .m_presentation_serial = 2u,
+                    .m_history = history});
 
         // Stage C presenting that retained picture extends its reader fence and
         // commits no new exposure/history state.
-        post.notifyPresented(2u);
+        post.notifyPresented(3u);
+        const auto presented = post.presentedPictureSource();
+        PPR_TEST_ASSERT(presented.m_boundary == produced and presented.m_particles == particles);
+        PPR_TEST_ASSERT(presented.m_presentation_serial == 1u and presented.m_history.m_presentation_serial == 1u);
         PPR_TEST_ASSERT(post.retainedPictureAvailable(extent, world));
-        PPR_TEST_ASSERT(not post.collectCompleted(2u));
-        PPR_TEST_ASSERT(post.retainedPictureAvailable(extent, world));
+
+        post.selectRetainedPicture(extent);
+        PPR_TEST_ASSERT(post.selectedPictureSource().m_particles == newer_particles);
+        post.discardUnsubmittedPresentation();
+        PPR_TEST_ASSERT(post.presentedPictureSource().m_presentation_serial == 1u);
+        PPR_TEST_ASSERT(not post.collectCompleted(3u));
     };
 
     // ------------------------------------------------------------------
@@ -1401,14 +1454,29 @@ namespace pP::tests::detail::WorldLightingSettlement {
         TimeSpan m_active_elapsed{};
     };
 
+    u64 submitResolveScene(Fixture &fixture, ReconstructionPass &reconstruction, const FenceCompletionValue value) {
+        auto encoder = makeEncoder(fixture);
+        const rhi::ComPtr<rhi::ITextureView> color = reconstruction.sceneTexture().getDefaultView();
+        const std::array colors{rhi::RenderPassColorAttachment{.view = color}};
+        const rhi::RenderPassDepthStencilAttachment depth{.view = &reconstruction.sceneDepthView()};
+        const rhi::RenderPassDesc description{
+            .colorAttachments = colors.data(), .colorAttachmentCount = 1u, .depthStencilAttachment = &depth};
+        auto *const pass = encoder->beginRenderPass(description);
+        PPR_TEST_ASSERT(pass != nullptr);
+        pass->end();
+        submit(fixture, *encoder);
+        return reconstruction.notifySceneSubmitted(value);
+    }
+
     void encodeResolve(
         Fixture &fixture, ReconstructionPass &reconstruction, PostProcessPass &post, const ResolveAttempt &attempt,
-        const FenceCompletionValue completed) {
+        const FenceCompletionValue completed, const u64 serial) {
         auto encoder = makeEncoder(fixture);
         PreRenderContext context{fixture.device(), *encoder, completed, {}};
-        PPR_TEST_ASSERT(not reconstruction.prepare(context));
+        PPR_TEST_ASSERT(not reconstruction.prepare(context, serial));
         PPR_TEST_ASSERT(
             not post.prepare(context, reconstruction.resolved(), PostProcessSettings{}, attempt.m_active_elapsed));
+        PPR_TEST_ASSERT(not reconstruction.finalize(context));
         submit(fixture, *encoder);
     }
 
@@ -1523,9 +1591,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
             fixture.device(), attempt.m_snapshot, attempt.m_grid, attempt.m_world, 1u, kFenceValueNone));
         PPR_TEST_ASSERT(
             not post.beginFrame(fixture.device(), attempt.m_grid.m_resolved, attempt.m_world, kFenceValueNone));
-        encodeResolve(fixture, reconstruction, post, attempt, kFenceValueNone);
-        reconstruction.notifySubmitted(10u);
-        post.notifySubmitted(10u);
+        const u64 first_serial = submitResolveScene(fixture, reconstruction, 9u);
+        encodeResolve(fixture, reconstruction, post, attempt, 9u, first_serial);
+        reconstruction.notifySubmitted(10u, first_serial);
+        post.notifySubmitted(10u, {});
         PPR_TEST_ASSERT(reconstruction.historyEstablishedForTest());
         const u32 cycle_one = reconstruction.committedSamplingState().m_cycle;
         PPR_TEST_ASSERT(cycle_one == 1u);
@@ -1550,14 +1619,15 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not reconstruction.beginFrame(
             fixture.device(), attempt.m_snapshot, attempt.m_grid, attempt.m_world, 1u, 10u));
         PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), attempt.m_grid.m_resolved, attempt.m_world, 10u));
+        const u64 rejected_serial = submitResolveScene(fixture, reconstruction, 11u);
         {
             auto encoder = makeEncoder(fixture);
-            PreRenderContext context{fixture.device(), *encoder, 10u, {}};
-            PPR_TEST_ASSERT(not reconstruction.prepare(context));
+            PreRenderContext context{fixture.device(), *encoder, 11u, {}};
+            PPR_TEST_ASSERT(not reconstruction.prepare(context, rejected_serial));
             PPR_TEST_ASSERT(not post.prepare(
                 context, reconstruction.resolved(), PostProcessSettings{}, std::chrono::milliseconds{999}));
         }
-        reconstruction.discardUnsubmitted();
+        reconstruction.discardUnsubmitted(rejected_serial);
         post.discardUnsubmitted();
         PPR_TEST_ASSERT(reconstruction.acceptedPhaseForTest() == phase_one);
         // A rejected attempt commits neither the phase nor the history flag, so the
@@ -1580,11 +1650,12 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // Accepted B 2: history and exposure advance exactly one step.
         attempt.m_active_elapsed = std::chrono::milliseconds{500};
         PPR_TEST_ASSERT(not reconstruction.beginFrame(
-            fixture.device(), attempt.m_snapshot, attempt.m_grid, attempt.m_world, 1u, 10u));
-        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), attempt.m_grid.m_resolved, attempt.m_world, 10u));
-        encodeResolve(fixture, reconstruction, post, attempt, 10u);
-        reconstruction.notifySubmitted(11u);
-        post.notifySubmitted(11u);
+            fixture.device(), attempt.m_snapshot, attempt.m_grid, attempt.m_world, 1u, 11u));
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), attempt.m_grid.m_resolved, attempt.m_world, 11u));
+        const u64 second_serial = submitResolveScene(fixture, reconstruction, 12u);
+        encodeResolve(fixture, reconstruction, post, attempt, 12u, second_serial);
+        reconstruction.notifySubmitted(13u, second_serial);
+        post.notifySubmitted(13u, {});
         PPR_TEST_ASSERT(reconstruction.acceptedPhaseForTest() == (phase_one + 1u) % ReconstructionPass::kPhaseCount);
         // The second accepted frame really used history, so its key carries the
         // committed phase and the history bit: the 4x path the readers stratify on.
@@ -1596,10 +1667,162 @@ namespace pP::tests::detail::WorldLightingSettlement {
             GridPass::packSamplingKey(sampling_two.m_phase, sampling_two.m_history_usable, sampling_two.m_cycle) ==
             ((2u << 8u) | 5u));
         PPR_TEST_ASSERT(reconstruction.historyIndexForTest() != index_one);
-        PPR_TEST_ASSERT(reconstruction.historyUseForTest() == 11u);
+        PPR_TEST_ASSERT(reconstruction.historyUseForTest() == 13u);
         const auto exposure_two = post.exposureRoleForTest();
         PPR_TEST_ASSERT(exposure_two.m_active_baseline == std::chrono::milliseconds{500});
         PPR_TEST_ASSERT(exposure_two.m_world == attempt.m_world);
+    };
+
+    PPR_UNIT_TEST (editor_publishes_colony_slab_install_and_native_edit) {
+        // The editor's HRC projector has the same fixed domain as a rendered
+        // colony. An authoring-size grid would exercise the no-CH fallback.
+        constexpr u32 edge = WorldLightingPass::kWorldEdge;
+        colony::test_fixture::AuthoredFixture authored{false, edge};
+        constexpr u64 generation = 9u;
+        constexpr u64 job = 1u;
+        constexpr sim::GlobalCellPos first{20u, 20u};
+        constexpr u32 word = first.m_y * edge + first.m_x;
+        constexpr u32 block = (edge + kSlabBlockEdge) / kSlabBlockEdge + 1u;
+
+        auto prepared = authored.prepare(11u, generation);
+        PPR_TEST_ASSERT(prepared.has_value());
+        auto &world = *prepared;
+
+        const auto *const basalt = world.catalog().findMaterial("basalt");
+        PPR_TEST_ASSERT(basalt != nullptr);
+        const auto packed = lighting::packCell(basalt->m_numeric_id, 300.0);
+        PPR_TEST_ASSERT(packed.has_value());
+        const u32 static_word = *packed;
+
+        world.grid() = sim::ChunkGrid{edge};
+        PPR_TEST_ASSERT(not world.grid().setCell(first, {basalt->m_numeric_id, 300.0f}));
+        PPR_TEST_ASSERT(not world.grid().setCell({first.m_x + 1u, first.m_y}, {basalt->m_numeric_id, 300.0f}));
+
+        colony::ColonyDriver driver;
+        PPR_TEST_ASSERT(not driver.initPrepared(
+            {.m_seed = 11u, .m_world_generation = generation, .m_world_edge = edge}, std::move(world)));
+        PPR_DEFER {
+            std::ignore = driver.shutdown();
+        };
+        driver.setPaused(true);
+
+        const auto install = colony::captureWorldPresentation(driver);
+        PPR_TEST_ASSERT(install and install->m_slab and install->m_slab->m_initial);
+        PPR_TEST_ASSERT(install->m_tiles.empty() and install->m_uploads.empty());
+        const auto &initial = install->m_slab->m_edits;
+        PPR_TEST_ASSERT(initial.m_static_words.size() == edge * edge);
+        PPR_TEST_ASSERT(
+            initial.m_static_words[word] == static_word and initial.m_static_words[word + 1u] == static_word);
+        const auto live = std::ranges::find(initial.m_blocks, block, &SlabBlockUpload::m_block_id);
+        PPR_TEST_ASSERT(live != initial.m_blocks.end() and live->m_records.size() == 6u);
+        SlabGroupCounts counts{};
+        for (const u32 group: {1u, 2u, 3u, 4u, 8u, 12u}) {
+            counts[group] = 1u;
+        }
+
+        PPR_TEST_ASSERT(live->m_group_counts == counts);
+
+        SettlementEditorApp app{std::span<const char *const>{}};
+        PPR_TEST_ASSERT(not app.boot());
+        PPR_DEFER {
+            std::ignore = app.teardown();
+        };
+        const GridWorldIdentity identity{job, generation, install->m_content_fingerprint};
+        u64 sequence = 0u;
+        const auto submit_world = [&](const EGridWorldCommand kind) {
+            auto command = std::make_shared<GridWorldCommand>();
+            command->m_kind = kind;
+            command->m_sequence = ++sequence;
+            command->m_job_id = identity.m_job_id;
+            command->m_world_generation = identity.m_world_generation;
+            command->m_content_fingerprint = identity.m_content_fingerprint;
+            if (kind == EGridWorldCommand::begin) {
+                command->m_stage = colony::makeWorldCandidateHeader(*install, identity);
+                command->m_final_batch = true;
+            }
+
+            PPR_TEST_ASSERT(not app.submitGridWorld(std::move(command)));
+            PPR_TEST_ASSERT(app.m_last_world_result and not app.m_last_world_result->m_error);
+            return *app.m_last_world_result;
+        };
+
+        PPR_TEST_ASSERT(submit_world(EGridWorldCommand::begin).m_applied);
+        bool ready = false;
+        for (u32 attempt = 0u; attempt < 64u and not ready; ++attempt) {
+            ready = submit_world(EGridWorldCommand::advance).m_ready;
+        }
+
+        PPR_TEST_ASSERT(ready and submit_world(EGridWorldCommand::activate).m_applied);
+        const auto draw = [&](GridStagedFrame stage) {
+            PPR_TEST_ASSERT(not app.tick(std::chrono::milliseconds{16}));
+            app.submitGridStage(std::move(stage));
+            PPR_TEST_ASSERT(not app.draw());
+            PPR_TEST_ASSERT(app.m_last_result and not app.m_last_result->m_error);
+
+            const auto &scene = app.m_last_result->m_stages[kRenderStageScene];
+            PPR_TEST_ASSERT(scene.m_settlement == FrameSettlement::kSubmitted);
+            PPR_TEST_ASSERT(scene.m_submission != kFenceValueNone);
+            // Read back the words and instances only once stage A's copies
+            // have completed, including under GPU-assisted validation.
+            PPR_TEST_ASSERT(not app.getRenderer().waitForFenceValue(scene.m_submission));
+            return *app.m_last_result;
+        };
+
+        const auto stage_packet = [&](const u64 frame) {
+            const auto packet = colony::makeSimFramePacket(frame, driver);
+            PPR_TEST_ASSERT(packet and colony::isSimPacketCoherent(*packet, driver.presentationBoundary()));
+            GridStagedFrame stage{};
+            PPR_TEST_ASSERT(not colony::buildGridStagedFrame(*packet, stage));
+            PPR_TEST_ASSERT(stage.m_tiles.empty() and stage.m_uploads.empty());
+            return stage;
+        };
+
+        std::ignore = draw(stage_packet(1u));
+        auto &grid = app.getGridPass();
+        PPR_TEST_ASSERT(grid.slabRevision() == install->m_slab->m_revision and grid.slabEditCountForTest() == 0u);
+        const auto *const lighting = grid.activeWorldLightingForTest();
+        PPR_TEST_ASSERT(lighting != nullptr and lighting->hasPublishedCells());
+        const auto lighting_inputs = grid.lightingInputs();
+        PPR_TEST_ASSERT(lighting_inputs and grid.slabInstancesForTest());
+        auto rhi = app.getServices().get<IRhiService>();
+        auto &device = rhi->getDevice();
+        std::array<u32, 2u> uploaded_words{};
+        Array<SlabInstance> records(live->m_records.size());
+        constexpr u64 offset = static_cast<u64>(block) * kSlabBlockCapacity * sizeof(SlabInstance);
+        const auto read = [&] {
+            PPR_TEST_ASSERT(not make_error_code(device.readBuffer(
+                lighting_inputs->m_terrain.get(), word * sizeof(u32), sizeof(uploaded_words), uploaded_words.data())));
+            PPR_TEST_ASSERT(not make_error_code(device.readBuffer(
+                grid.slabInstancesForTest(), offset, records.size() * sizeof(SlabInstance), records.data())));
+        };
+
+        read();
+        PPR_TEST_ASSERT(uploaded_words == std::array<u32, 2u>{static_word, static_word});
+        PPR_TEST_ASSERT(records == live->m_records);
+
+        PPR_TEST_ASSERT(not driver.requestDig(first, 2u, 1u));
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
+        const auto edit = stage_packet(2u);
+        PPR_TEST_ASSERT(edit.m_slab and not edit.m_slab->m_initial);
+        const auto &delta = edit.m_slab->m_edits;
+        PPR_TEST_ASSERT(delta.m_static_ranges.size() == 1u);
+        PPR_TEST_ASSERT(
+            delta.m_static_ranges.front().m_first_word == word and delta.m_static_ranges.front().m_count == 2u);
+        PPR_TEST_ASSERT(delta.m_static_words == Array<u32>{0u, 0u});
+        PPR_TEST_ASSERT(delta.m_blocks.size() == 1u and delta.m_blocks.front().m_block_id == block);
+        PPR_TEST_ASSERT(delta.m_blocks.front().m_records.empty());
+
+        const auto receipt = draw(edit);
+        PPR_TEST_ASSERT(receipt.m_grid_stage_applied and receipt.m_grid_slab_revision == edit.m_slab->m_revision);
+        PPR_TEST_ASSERT(grid.slabEditCountForTest() == 1u);
+        read();
+        PPR_TEST_ASSERT(uploaded_words == std::array<u32, 2u>{0u, 0u});
+        PPR_TEST_ASSERT(std::ranges::all_of(records, [](const SlabInstance &row) { return row == SlabInstance{}; }));
+
+        std::ignore = draw(edit);
+        PPR_TEST_ASSERT(grid.slabEditCountForTest() == 1u);
+        driver.ackSlabRevision(receipt.m_grid_slab_revision);
+        PPR_TEST_ASSERT(not stage_packet(3u).m_slab);
     };
 
     PPR_UNIT_TEST (editor_reports_the_accepted_upsampling_state_across_switches) {
@@ -3058,6 +3281,7 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::world_retirement_waits_for_inspection_reader,
                 detail::WorldLightingSettlement::stale_publication_epoch_is_rejected_before_encode,
                 detail::WorldLightingSettlement::rejected_resolve_preserves_exposure_and_retained_picture,
+                detail::WorldLightingSettlement::editor_publishes_colony_slab_install_and_native_edit,
                 detail::WorldLightingSettlement::editor_reports_the_accepted_upsampling_state_across_switches,
                 detail::WorldLightingSettlement::
                     editor_particle_target_oom_skips_and_recovers_without_reusing_old_surface,

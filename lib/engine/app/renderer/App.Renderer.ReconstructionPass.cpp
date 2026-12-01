@@ -25,34 +25,37 @@ namespace pP {
     // ------------------------------------------------------------------
 
     namespace {
-        // Mirrors hable_temporal.slang. The unjittered current inverse
-        // view-projection rebuilds the world-plane position for each resolved
-        // pixel; the previous accepted unjittered view-projection maps that
-        // position into the previous resolved grid. Mango vectors have a
-        // user-provided empty default constructor, so every vector member is
-        // zeroed explicitly rather than with `{}`; `prepare` assigns them all.
+        // The inverse is stage A's actual guarded, jittered raster VP. The
+        // previous matrix is the last accepted logical, unjittered VP.
         struct alignas(16) ReconstructionParameters {
             float4x4 m_current_inverse_view_projection{identity_v};
             float4x4 m_previous_view_projection{identity_v};
             int2 m_resolved_extent{0, 0};
             int2 m_scene_crop_origin{0, 0};
             int2 m_backing_extent{0, 0};
-            int2 m_window_extent{0, 0};
+            std::array<u32, 2> m_reserved0{};
             int2 m_previous_window_extent{0, 0};
             float2 m_jitter{0.0f, 0.0f};
-            u32 m_pixel_scale{};
+            u32 m_reserved1{};
             u32 m_previous_pixel_scale{};
             u32 m_history_valid{};
-            u32 m_reserved0{};
+            float m_backdrop_world_z{};
+            int2 m_raster_extent{0, 0};
+            float m_h{};
+            float m_current_eye_z{};
         };
-        static_assert(sizeof(ReconstructionParameters) == 192u);
+        static_assert(sizeof(ReconstructionParameters) == 208u);
         static_assert(alignof(ReconstructionParameters) == 16u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_resolved_extent) == 128u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_scene_crop_origin) == 136u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_window_extent) == 160u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_jitter) == 168u);
-        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_pixel_scale) == 176u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_pixel_scale) == 180u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_history_valid) == 184u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_backdrop_world_z) == 188u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_raster_extent) == 192u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_h) == 200u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_current_eye_z) == 204u);
 
         [[nodiscard]] rhi::SubresourceRange baseRange() noexcept {
             return {.layer = 0u, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
@@ -123,7 +126,12 @@ namespace pP {
                     layout, "m_previous_window_extent",
                     PPR_OFFSETOF(ReconstructionParameters, m_previous_window_extent)) and
                 hasFieldOffset(layout, "m_jitter", PPR_OFFSETOF(ReconstructionParameters, m_jitter)) and
-                hasFieldOffset(layout, "m_history_valid", PPR_OFFSETOF(ReconstructionParameters, m_history_valid));
+                hasFieldOffset(layout, "m_history_valid", PPR_OFFSETOF(ReconstructionParameters, m_history_valid)) and
+                hasFieldOffset(
+                    layout, "m_backdrop_world_z", PPR_OFFSETOF(ReconstructionParameters, m_backdrop_world_z)) and
+                hasFieldOffset(layout, "m_raster_extent", PPR_OFFSETOF(ReconstructionParameters, m_raster_extent)) and
+                hasFieldOffset(layout, "m_h", PPR_OFFSETOF(ReconstructionParameters, m_h)) and
+                hasFieldOffset(layout, "m_current_eye_z", PPR_OFFSETOF(ReconstructionParameters, m_current_eye_z));
 
             PPR_RETURN_ERROR_ON_FAIL(
                 Reconstruction, fields_match ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
@@ -132,13 +140,14 @@ namespace pP {
 
         [[nodiscard]] std::error_code configureResolveRoot(
             rhi::IShaderObject &root, const ReconstructionParameters &parameters,
-            const rhi::ComPtr<rhi::ITextureView> &scene, const rhi::ComPtr<rhi::ITextureView> &previous,
-            const rhi::ComPtr<rhi::ITextureView> &next) {
+            const rhi::ComPtr<rhi::ITextureView> &scene, const rhi::ComPtr<rhi::ITextureView> &depth,
+            const rhi::ComPtr<rhi::ITextureView> &previous, const rhi::ComPtr<rhi::ITextureView> &next) {
             rhi::ShaderCursor cursor{&root};
             rhi::ShaderCursor constants;
             PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor["g_reconstruction"].getDereferenced(constants));
             PPR_RETURN_ERROR_ON_FAIL(Reconstruction, constants.setData(&parameters, sizeof(parameters)));
             PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor["g_scene"].setBinding(rhi::Binding(scene)));
+            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor["g_scene_depth"].setBinding(rhi::Binding(depth)));
             PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor["g_history_previous"].setBinding(rhi::Binding(previous)));
             PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor["g_history_next"].setBinding(rhi::Binding(next)));
             return {};
@@ -292,28 +301,41 @@ namespace pP {
         return {};
     }
 
-    bool ReconstructionPass::matchesExtents_(
-        const FrameResources &resources, const PresentationGrid &grid, const bool pixel_debug) noexcept {
-        return resources.m_scene and
-               resources.m_pixel_debug == pixel_debug and
-               resources.m_scene_extent.x == grid.m_raster.x and
-               resources.m_scene_extent.y == grid.m_raster.y and
-               resources.m_backing_extent.x == grid.m_backing.x and
-               resources.m_backing_extent.y == grid.m_backing.y and
-               (pixel_debug or resources.m_history[0]);
+    bool ReconstructionPass::historyMatches_(const SceneSlot &scene) const noexcept {
+        return m_history_established and
+               m_history_world == scene.m_world and
+               m_history_camera_cut == scene.m_camera_cut and
+               m_history_grid == scene.m_grid and
+               m_history_coverage_revision == scene.m_inputs.m_coverage_revision;
     }
 
-    Expected<ReconstructionPass::FrameResources> ReconstructionPass::createResources_(
-        rhi::IDevice &device, const PresentationGrid &grid, const bool pixel_debug) const {
-        // Allocate into locals; the caller publishes the extents only after
-        // every object exists, so a partial failure cannot leave a wrong-sized
-        // or null view under the old extent.
-        ReconstructionPass::FrameResources resources{};
+    u32 ReconstructionPass::oldestScene_() const noexcept {
+        u32 oldest = kFrameRingSlots;
+        for (u32 slot = 0u; slot < kFrameRingSlots; ++slot) {
+            const u64 serial = m_scenes[slot].m_serial;
+            if (serial != 0u and (oldest == kFrameRingSlots or serial < m_scenes[oldest].m_serial)) {
+                oldest = slot;
+            }
+        }
 
+        return oldest;
+    }
+
+    std::error_code ReconstructionPass::ensureSceneTextures_(
+        rhi::IDevice &device, SceneSlot &slot, const int2 extent, const bool pixel_debug) {
+        if (slot.m_color and
+            slot.m_pixel_debug == pixel_debug and
+            slot.m_effective_grid.m_raster.x == extent.x and
+            slot.m_effective_grid.m_raster.y == extent.y) {
+            return {};
+        }
+
+        // The reservation is already fence-complete. Replace both attachments
+        // together after creation succeeds, keeping the old slot on failure.
         rhi::TextureDesc scene_description{};
         scene_description.type = pixel_debug ? rhi::TextureType::Texture2D : rhi::TextureType::Texture2DMS;
         scene_description.size = {
-            .width = static_cast<u32>(grid.m_raster.x), .height = static_cast<u32>(grid.m_raster.y), .depth = 1u};
+            .width = static_cast<u32>(extent.x), .height = static_cast<u32>(extent.y), .depth = 1u};
         scene_description.arrayLength = 1u;
         scene_description.mipCount = 1u;
         scene_description.format = rhi::Format::RGBA16Float;
@@ -323,16 +345,41 @@ namespace pP {
             static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
         scene_description.defaultState = rhi::ResourceState::RenderTarget;
         scene_description.label = "reconstruction scene color";
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            Reconstruction, device.createTexture(scene_description, nullptr, resources.m_scene.writeRef()));
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            Reconstruction, resources.m_scene->getDefaultView(resources.m_scene_view.writeRef()));
+        rhi::ComPtr<rhi::ITexture> color;
+        rhi::ComPtr<rhi::ITextureView> color_view;
+        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, device.createTexture(scene_description, nullptr, color.writeRef()));
+        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, color->getDefaultView(color_view.writeRef()));
 
-        for (u32 index = 0u; index < resources.m_history.size() and not pixel_debug; ++index) {
+        rhi::TextureDesc depth_description = scene_description;
+        depth_description.format = rhi::Format::D32Float;
+        depth_description.usage = rhi::TextureUsage::DepthStencil;
+        if (not pixel_debug) {
+            depth_description.usage = static_cast<rhi::TextureUsage>(
+                static_cast<u32>(rhi::TextureUsage::DepthStencil) |
+                static_cast<u32>(rhi::TextureUsage::ShaderResource));
+        }
+        depth_description.defaultState = rhi::ResourceState::DepthWrite;
+        depth_description.label = "reconstruction scene depth";
+        rhi::ComPtr<rhi::ITexture> depth;
+        rhi::ComPtr<rhi::ITextureView> depth_view;
+        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, device.createTexture(depth_description, nullptr, depth.writeRef()));
+        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, depth->getDefaultView(depth_view.writeRef()));
+
+        slot.m_color = std::move(color);
+        slot.m_color_view = std::move(color_view);
+        slot.m_depth = std::move(depth);
+        slot.m_depth_view = std::move(depth_view);
+        return {};
+    }
+
+    Expected<ReconstructionPass::HistoryResources> ReconstructionPass::createHistory_(
+        rhi::IDevice &device, const int2 extent) {
+        HistoryResources resources{};
+        for (u32 index = 0u; index < resources.m_history.size(); ++index) {
             rhi::TextureDesc history_description{};
             history_description.type = rhi::TextureType::Texture2D;
             history_description.size = {
-                .width = static_cast<u32>(grid.m_backing.x), .height = static_cast<u32>(grid.m_backing.y), .depth = 1u};
+                .width = static_cast<u32>(extent.x), .height = static_cast<u32>(extent.y), .depth = 1u};
             history_description.arrayLength = 1u;
             history_description.mipCount = 1u;
             history_description.format = rhi::Format::RGBA16Float;
@@ -355,21 +402,11 @@ namespace pP {
                 resources.m_history[index]->getDefaultView(resources.m_history_views[index].writeRef()));
         }
 
-        resources.m_scene_extent = grid.m_raster;
-        resources.m_backing_extent = grid.m_backing;
-        resources.m_pixel_debug = pixel_debug;
+        resources.m_backing_extent = extent;
         return resources;
     }
 
-    void ReconstructionPass::deferResources_(ReconstructionPass::FrameResources &&resources) noexcept {
-        if (resources.m_scene) {
-            m_deferred_releases.defer(
-                resources.m_scene_use, [held = std::move(resources.m_scene)]() mutable { held.setNull(); });
-        }
-        if (resources.m_scene_view) {
-            m_deferred_releases.defer(
-                resources.m_scene_use, [held = std::move(resources.m_scene_view)]() mutable { held.setNull(); });
-        }
+    void ReconstructionPass::deferHistory_(HistoryResources &&resources) noexcept {
         for (u32 index = 0u; index < resources.m_history.size(); ++index) {
             if (resources.m_history[index]) {
                 m_deferred_releases.defer(
@@ -384,12 +421,8 @@ namespace pP {
         }
     }
 
-    ReconstructionPass::FrameResources &ReconstructionPass::pendingResources_() noexcept {
-        return m_pending.m_tentative ? *m_tentative : m_committed;
-    }
-
-    const ReconstructionPass::FrameResources &ReconstructionPass::pendingResources_() const noexcept {
-        return m_pending.m_tentative ? *m_tentative : m_committed;
+    const ReconstructionPass::HistoryResources &ReconstructionPass::writerHistory_() const noexcept {
+        return m_tentative ? *m_tentative : m_committed;
     }
 
     std::error_code ReconstructionPass::shutdown() {
@@ -407,22 +440,32 @@ namespace pP {
 
     void ReconstructionPass::releaseGpuResources_() noexcept {
         std::ignore = m_deferred_releases.drainAll();
-        m_committed = FrameResources{};
+        m_committed = HistoryResources{};
         m_tentative.reset();
         m_resolve = ResolveKernel{};
         m_root_use = {};
+        m_root_cursor = 0u;
+
+        m_scenes = {};
+        m_committed_scene_texture.setNull();
+        m_last_scene_serial = 0u;
+        m_staged_scene = kFrameRingSlots;
+        m_scene_cursor = 0u;
 
         m_history_grid = {};
         m_history_camera = CameraSnapshot{};
         m_history_world = {};
         m_history_camera_cut = 0u;
+        m_history_coverage_revision = 0u;
+        m_history_serial = 0u;
         m_history_index = 0u;
         m_phase = 0u;
+        m_history_raster_phase = 0u;
         m_cycle = 0u;
         m_history_established = false;
         m_history_reset = false;
-        m_root_cursor = 0u;
-        m_pending = PendingFrame{};
+        m_writer = {};
+        m_admission_stopped = false;
         m_ready = false;
     }
 
@@ -433,8 +476,18 @@ namespace pP {
     std::error_code ReconstructionPass::beginFrame(
         rhi::IDevice &device, const CameraSnapshot &camera, const PresentationGrid &grid, const GridWorldIdentity world,
         const u64 camera_cut, const FenceCompletionValue completed, const bool pixel_debug) {
+        return beginFrame(device, camera, grid, world, camera_cut, completed, pixel_debug, SceneInputs{});
+    }
+
+    std::error_code ReconstructionPass::beginFrame(
+        rhi::IDevice &device, const CameraSnapshot &camera, const PresentationGrid &grid, const GridWorldIdentity world,
+        const u64 camera_cut, const FenceCompletionValue completed, const bool pixel_debug, const SceneInputs inputs) {
         PPR_RETURN_ERROR_ON_FAIL(
             Reconstruction, m_ready ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, not m_admission_stopped and m_staged_scene == kFrameRingSlots
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::operation_not_permitted));
 
         // The caller supplies the checked W/P/R/S/B tuple; recomputing it keeps
         // every derived extent and the padding arithmetic verified here.
@@ -445,19 +498,11 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             Reconstruction, *expected == grid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
         PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction,
-            m_pending.m_active ? std::make_error_code(std::errc::operation_not_permitted) : std::error_code{});
-
-        // Only 4x binds a reconstruction root; never reuse one an earlier B
-        // submission might still be reading.
-        u32 root{};
-        if (not pixel_debug) {
-            root = selectRingSlot(completed, m_root_use, m_root_cursor);
-            PPR_RETURN_ERROR_ON_FAIL(
-                Reconstruction, slotFenceComplete(completed, m_root_use[root])
-                                    ? std::error_code{}
-                                    : std::make_error_code(std::errc::device_or_resource_busy));
-        }
+            Reconstruction, std::isfinite(inputs.m_cell_size_m) and
+                                    inputs.m_cell_size_m > 0.0f and
+                                    std::isfinite(inputs.m_backdrop_world_z)
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::invalid_argument));
 
         PresentationGrid effective = grid;
         if (pixel_debug) {
@@ -489,77 +534,94 @@ namespace pP {
                                 ? std::error_code{}
                                 : std::make_error_code(std::errc::value_too_large));
 
-        // Extent and mode changes replace the cohort only on acceptance.
-        PPR_ASSERT(not m_tentative);
-        if (not matchesExtents_(m_committed, effective, pixel_debug)) {
-            auto created = createResources_(device, effective, pixel_debug);
-            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, created.has_value() ? std::error_code{} : created.error());
-            m_tentative = std::move(*created);
+        // An accepted A still awaiting B owns its slot even when A's own fence
+        // is complete. Another A can use any of the other completed slots.
+        u32 selected = kFrameRingSlots;
+        const SceneSlot *latest = nullptr;
+        for (u32 offset = 0u; offset < kFrameRingSlots; ++offset) {
+            const u32 index = (m_scene_cursor + offset) % kFrameRingSlots;
+            const SceneSlot &slot = m_scenes[index];
+            if (slot.m_serial != 0u and (latest == nullptr or slot.m_serial > latest->m_serial)) {
+                latest = &slot;
+            }
+
+            if (selected == kFrameRingSlots and slot.m_serial == 0u and slotFenceComplete(completed, slot.m_last_use)) {
+                selected = index;
+            }
         }
 
-        const bool reset = not pixel_debug and (not m_history_established or
-                                                   m_history_world != world or
-                                                   m_history_camera_cut != camera_cut or
-                                                   m_history_grid != grid);
-        const u32 phase = pixel_debug or reset ? 0u : (m_phase + 1u) % kPhaseCount;
-        // With a reused committed pair, always write the non-committed member
-        // so even a reset attempt cannot overwrite the accepted history bytes
-        // before notifySubmitted. A tentative pair starts at zero.
-        const u32 write_index = pixel_debug or m_tentative.has_value() ? 0u : 1u - m_history_index;
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction,
+            selected < kFrameRingSlots ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, m_last_scene_serial < std::numeric_limits<u64>::max()
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::value_too_large));
 
-        m_pending = PendingFrame{};
-        m_pending.m_camera = CameraSnapshot{camera};
-        m_pending.m_scene_camera = makeSceneCamera_(camera, effective, phaseJitter_(phase), pixel_debug);
-        m_pending.m_grid = grid;
-        m_pending.m_world = world;
-        m_pending.m_camera_cut = camera_cut;
-        m_pending.m_phase = phase;
-        m_pending.m_root = root;
-        m_pending.m_write_index = write_index;
-        m_pending.m_previous_index = 1u - write_index;
-        m_pending.m_history_valid = not pixel_debug and not reset;
-        m_pending.m_tentative = m_tentative.has_value();
-        m_pending.m_active = true;
+        SceneSlot &slot = m_scenes[selected];
+        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, ensureSceneTextures_(device, slot, effective.m_raster, pixel_debug));
+        slot.m_camera = camera;
+        slot.m_world = world;
+        slot.m_inputs = inputs;
+        slot.m_camera_cut = camera_cut;
+        slot.m_grid = grid;
+        slot.m_effective_grid = effective;
+        slot.m_pixel_debug = pixel_debug;
 
+        // A's jitter is fixed when rasterized. Predict from the latest scene,
+        // then let B derive the committed sampling phase independently if an
+        // earlier scene was declined. B always uses this actual raster jitter.
+        u32 raster_phase = 0u;
         if (not pixel_debug) {
-            m_root_cursor = (root + 1u) % kFrameRingSlots;
+            if (latest != nullptr and
+                not latest->m_pixel_debug and
+                latest->m_world == world and
+                latest->m_camera_cut == camera_cut and
+                latest->m_grid == grid and
+                latest->m_inputs.m_coverage_revision == inputs.m_coverage_revision) {
+                raster_phase = (latest->m_raster_phase + 1u) % kPhaseCount;
+            } else if (latest == nullptr and historyMatches_(slot)) {
+                raster_phase = (m_history_raster_phase + 1u) % kPhaseCount;
+            }
         }
 
+        slot.m_raster_phase = raster_phase;
+        slot.m_scene_camera = makeSceneCamera_(camera, effective, phaseJitter_(raster_phase), pixel_debug);
+        m_staged_scene = selected;
+        m_scene_cursor = (selected + 1u) % kFrameRingSlots;
         return {};
     }
 
     const CameraSnapshot &ReconstructionPass::sceneCamera() const noexcept {
-        PPR_ASSERT(m_pending.m_active);
-        return m_pending.m_scene_camera;
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        return m_scenes[m_staged_scene].m_scene_camera;
     }
 
     float2 ReconstructionPass::materialGradientScale() const noexcept {
-        PPR_ASSERT(m_pending.m_active);
-        const auto &resources = pendingResources_();
-        const auto &logical = m_pending.m_grid;
-        if (resources.m_pixel_debug) {
-            return materialGradientScaleForSpans(resources.m_scene_extent, logical.m_resolved);
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        const SceneSlot &scene = m_scenes[m_staged_scene];
+        if (scene.m_pixel_debug) {
+            return materialGradientScaleForSpans(scene.m_effective_grid.m_raster, scene.m_grid.m_resolved);
         }
 
         // S and B describe the same padded projected span. The guard only
         // translates and extends the backing; it does not change its pitch.
-        return materialGradientScaleForSpans(logical.m_raster, logical.m_backing);
+        return materialGradientScaleForSpans(scene.m_grid.m_raster, scene.m_grid.m_backing);
     }
 
     PresentationGrid ReconstructionPass::effectiveGrid() const noexcept {
-        PPR_ASSERT(m_pending.m_active);
-        const FrameResources &resources = pendingResources_();
-        PresentationGrid effective = m_pending.m_grid;
-        effective.m_raster = resources.m_scene_extent;
-        effective.m_backing = resources.m_backing_extent;
-        return effective;
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        return m_scenes[m_staged_scene].m_effective_grid;
     }
 
     rhi::ITexture &ReconstructionPass::sceneTexture() const noexcept {
-        PPR_ASSERT(m_pending.m_active);
-        const FrameResources &resources = pendingResources_();
-        PPR_ASSERT(resources.m_scene);
-        return *resources.m_scene;
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        return *m_scenes[m_staged_scene].m_color;
+    }
+
+    rhi::ITextureView &ReconstructionPass::sceneDepthView() const noexcept {
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        return *m_scenes[m_staged_scene].m_depth_view;
     }
 
     // ------------------------------------------------------------------
@@ -577,52 +639,90 @@ namespace pP {
         return {};
     }
 
-    std::error_code ReconstructionPass::prepare(const PreRenderContext &context) {
+    std::error_code ReconstructionPass::prepare(const PreRenderContext &context, const u64 serial) {
         PPR_RETURN_ERROR_ON_FAIL(
             Reconstruction, m_ready ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+        const u32 oldest = oldestScene_();
         PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction, m_pending.m_active and not m_pending.m_prepared
+            Reconstruction, not m_admission_stopped and oldest < kFrameRingSlots
                                 ? std::error_code{}
                                 : std::make_error_code(std::errc::operation_not_permitted));
 
-        const PendingFrame &pending = m_pending;
-        const FrameResources &resources = pendingResources_();
-        if (resources.m_pixel_debug) {
-            context.m_encoder.setTextureState(resources.m_scene, baseRange(), rhi::ResourceState::ShaderResource);
-            m_pending.m_prepared = true;
+        const SceneSlot &scene = m_scenes[oldest];
+        if (scene.m_serial != serial) {
+            const bool waiting = serial != 0u and std::ranges::any_of(m_scenes, [serial](const SceneSlot &slot) {
+                return slot.m_serial == serial;
+            });
+            PPR_RETURN_ERROR_ON_FAIL(
+                Reconstruction, std::make_error_code(
+                                    waiting ? std::errc::device_or_resource_busy : std::errc::operation_not_permitted));
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, m_writer.m_scene == kFrameRingSlots
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::operation_not_permitted));
+
+        if (scene.m_pixel_debug) {
+            m_writer.m_scene = oldest;
+            context.m_encoder.setTextureState(scene.m_color, baseRange(), rhi::ResourceState::ShaderResource);
+            m_writer.m_prepared = true;
             return {};
         }
 
-        rhi::ITexture *const scene = resources.m_scene.get();
-        rhi::ITexture *const previous = resources.m_history[pending.m_previous_index].get();
-        rhi::ITexture *const next = resources.m_history[pending.m_write_index].get();
-        const rhi::ComPtr<rhi::ITextureView> &scene_view = resources.m_scene_view;
-        const rhi::ComPtr<rhi::ITextureView> &previous_view = resources.m_history_views[pending.m_previous_index];
-        const rhi::ComPtr<rhi::ITextureView> &next_view = resources.m_history_views[pending.m_write_index];
+        const u32 root = selectRingSlot(context.m_completed_fence_value, m_root_use, m_root_cursor);
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, slotFenceComplete(context.m_completed_fence_value, m_root_use[root])
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::device_or_resource_busy));
 
-        const float2 jitter = phaseJitter_(pending.m_phase);
+        const int2 extent = scene.m_grid.m_backing;
+        if (not m_committed.m_history[0] or
+            m_committed.m_backing_extent.x != extent.x or
+            m_committed.m_backing_extent.y != extent.y) {
+            auto created = createHistory_(context.m_device, extent);
+            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, created);
+            m_tentative = std::move(*created);
+        }
+
+        const bool history_valid = historyMatches_(scene);
+        const u32 write_index = m_tentative ? 0u : 1u - m_history_index;
+        m_writer = PendingWriter{
+            .m_scene = oldest,
+            .m_root = root,
+            .m_write_index = write_index,
+            .m_phase = history_valid ? (m_phase + 1u) % kPhaseCount : 0u,
+            .m_history_valid = history_valid};
+        m_root_cursor = (root + 1u) % kFrameRingSlots;
+
+        const HistoryResources &resources = writerHistory_();
+        const u32 previous_index = 1u - write_index;
+        rhi::ITexture *const previous = resources.m_history[previous_index].get();
+        rhi::ITexture *const next = resources.m_history[write_index].get();
         ReconstructionParameters parameters{};
-        parameters.m_current_inverse_view_projection = pending.m_camera.m_invert_view_projection;
-        parameters.m_previous_view_projection = pending.m_history_valid ? m_history_camera.m_view_projection
-                                                                        : pending.m_camera.m_view_projection;
-        parameters.m_resolved_extent = pending.m_grid.m_resolved;
+        parameters.m_current_inverse_view_projection = scene.m_scene_camera.m_invert_jittered_view_projection;
+        parameters.m_previous_view_projection = history_valid ? m_history_camera.m_view_projection
+                                                              : scene.m_camera.m_view_projection;
+        parameters.m_resolved_extent = scene.m_grid.m_resolved;
         parameters.m_scene_crop_origin = int2{kSceneGuardLead, kSceneGuardLead};
-        parameters.m_backing_extent = pending.m_grid.m_backing;
-        parameters.m_window_extent = pending.m_grid.m_window;
-        parameters.m_previous_window_extent = pending.m_history_valid ? m_history_grid.m_window
-                                                                      : pending.m_grid.m_window;
-        parameters.m_jitter = jitter;
-        parameters.m_pixel_scale = pending.m_grid.m_pixel_scale;
-        parameters.m_previous_pixel_scale = pending.m_history_valid ? m_history_grid.m_pixel_scale
-                                                                    : pending.m_grid.m_pixel_scale;
-        parameters.m_history_valid = pending.m_history_valid ? 1u : 0u;
+        parameters.m_backing_extent = extent;
+        parameters.m_previous_window_extent = history_valid ? m_history_grid.m_window : scene.m_grid.m_window;
+        parameters.m_jitter = phaseJitter_(scene.m_raster_phase);
+        parameters.m_previous_pixel_scale = history_valid ? m_history_grid.m_pixel_scale : scene.m_grid.m_pixel_scale;
+        parameters.m_history_valid = history_valid ? 1u : 0u;
+        parameters.m_backdrop_world_z = scene.m_inputs.m_backdrop_world_z;
+        parameters.m_raster_extent = scene.m_effective_grid.m_raster;
+        parameters.m_h = scene.m_inputs.m_cell_size_m;
+        parameters.m_current_eye_z = scene.m_camera.m_origin.z;
 
         PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction,
-            configureResolveRoot(*m_resolve.m_roots[pending.m_root], parameters, scene_view, previous_view, next_view));
+            Reconstruction, configureResolveRoot(
+                                *m_resolve.m_roots[root], parameters, scene.m_color_view, scene.m_depth_view,
+                                resources.m_history_views[previous_index], resources.m_history_views[write_index]));
 
         const rhi::SubresourceRange range = baseRange();
-        context.m_encoder.setTextureState(scene, range, rhi::ResourceState::ShaderResource);
+        context.m_encoder.setTextureState(scene.m_color, range, rhi::ResourceState::ShaderResource);
+        context.m_encoder.setTextureState(scene.m_depth, range, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(previous, range, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(next, range, rhi::ResourceState::UnorderedAccess);
 
@@ -632,43 +732,38 @@ namespace pP {
             context.m_encoder.popDebugGroup();
         };
 
-        PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction, encodeDispatch_(m_resolve, pending.m_root, pending.m_grid.m_backing, context));
+        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, encodeDispatch_(m_resolve, root, extent, context));
 
         // Post-processing in the same stage-B submission reads the written
         // history as a shader resource.
         context.m_encoder.setTextureState(next, range, rhi::ResourceState::ShaderResource);
-        m_pending.m_prepared = true;
+        m_writer.m_prepared = true;
         return {};
     }
 
     ResolvedHdrView ReconstructionPass::resolved() const {
-        PPR_ASSERT(m_pending.m_active and m_pending.m_prepared);
-        const FrameResources &resources = pendingResources_();
+        PPR_ASSERT(m_writer.m_prepared);
+        const SceneSlot &scene = m_scenes[m_writer.m_scene];
         ResolvedHdrView view{};
-        view.m_view = resources.m_pixel_debug ? resources.m_scene_view
-                                              : resources.m_history_views[m_pending.m_write_index];
-        view.m_world = m_pending.m_world;
-        view.m_backing = resources.m_backing_extent;
-        view.m_valid = m_pending.m_grid.m_resolved;
+        view.m_view = scene.m_pixel_debug ? scene.m_color_view
+                                          : writerHistory_().m_history_views[m_writer.m_write_index];
+        view.m_world = scene.m_world;
+        view.m_backing = scene.m_effective_grid.m_backing;
+        view.m_valid = scene.m_grid.m_resolved;
         return view;
     }
 
     std::error_code ReconstructionPass::finalize(const PreRenderContext &context) {
         PPR_RETURN_ERROR_ON_FAIL(
             Reconstruction, m_ready ? std::error_code{} : std::make_error_code(std::errc::not_connected));
-        if (not m_pending.m_active or not m_pending.m_prepared) {
+        if (not m_writer.m_prepared) {
             return {};
         }
 
-        const FrameResources &resources = pendingResources_();
+        const SceneSlot &scene = m_scenes[m_writer.m_scene];
         const rhi::SubresourceRange range = baseRange();
-        if (not resources.m_pixel_debug) {
-            context.m_encoder.setTextureState(
-                resources.m_history[m_pending.m_write_index], range, rhi::ResourceState::ShaderResource);
-        }
 
-        context.m_encoder.setTextureState(resources.m_scene, range, rhi::ResourceState::RenderTarget);
+        context.m_encoder.setTextureState(scene.m_color, range, rhi::ResourceState::RenderTarget);
         return {};
     }
 
@@ -676,58 +771,87 @@ namespace pP {
     // settlement
     // ------------------------------------------------------------------
 
-    void ReconstructionPass::notifySceneSubmitted(const FenceCompletionValue submit_value) noexcept {
-        if (not m_pending.m_active) {
-            return;
-        }
+    u64 ReconstructionPass::notifySceneSubmitted(const FenceCompletionValue submit_value) noexcept {
+        PPR_ASSERT(not m_admission_stopped and m_staged_scene < kFrameRingSlots and submit_value != kFenceValueNone);
 
-        FrameResources &resources = pendingResources_();
-        resources.m_scene_use = std::max(resources.m_scene_use, submit_value);
+        SceneSlot &scene = m_scenes[m_staged_scene];
+        scene.m_last_use = submit_value;
+        scene.m_scene_submit = submit_value;
+        scene.m_serial = ++m_last_scene_serial;
+        m_staged_scene = kFrameRingSlots;
+        return scene.m_serial;
     }
 
-    void ReconstructionPass::notifySubmitted(const FenceCompletionValue submit_value) noexcept {
-        if (not m_pending.m_active or not m_pending.m_prepared) {
+    void ReconstructionPass::notifySubmitted(const FenceCompletionValue submit_value, const u64 serial) noexcept {
+        if (m_admission_stopped or not m_writer.m_prepared or m_scenes[m_writer.m_scene].m_serial != serial) {
             return;
         }
 
-        FrameResources &resources = pendingResources_();
-        resources.m_scene_use = std::max(resources.m_scene_use, submit_value);
-        if (not resources.m_pixel_debug) {
+        SceneSlot &scene = m_scenes[m_writer.m_scene];
+        PPR_ASSERT(submit_value > scene.m_scene_submit);
+        scene.m_last_use = submit_value;
+        if (not scene.m_pixel_debug) {
+            HistoryResources &resources = m_tentative ? *m_tentative : m_committed;
             resources.m_history_use = std::max(resources.m_history_use, submit_value);
-            m_root_use[m_pending.m_root] = std::max(m_root_use[m_pending.m_root], submit_value);
+            m_root_use[m_writer.m_root] = submit_value;
         }
 
-        if (m_pending.m_tentative) {
-            // Acceptance swaps the tentative pair in and retires the old
-            // committed pair only after its readers complete.
-            deferResources_(std::move(m_committed));
-            m_committed = std::move(*m_tentative);
+        if (m_tentative or scene.m_pixel_debug) {
+            deferHistory_(std::move(m_committed));
+            m_committed = m_tentative ? std::move(*m_tentative) : HistoryResources{};
             m_tentative.reset();
         }
 
-        m_history_established = not m_committed.m_pixel_debug;
-        m_history_reset = m_history_established and not m_pending.m_history_valid;
-        m_history_index = m_pending.m_write_index;
-        m_phase = m_pending.m_phase;
-        // One accepted update, one step of the probe draw's temporal sequence. The
-        // wrap is explicit so the key stays inside its eight bits.
+        m_history_established = not scene.m_pixel_debug;
+        m_history_reset = m_history_established and not m_writer.m_history_valid;
+        m_history_index = m_writer.m_write_index;
+        m_phase = m_writer.m_phase;
+        m_history_raster_phase = scene.m_raster_phase;
         m_cycle = (m_cycle + 1u) & kCommittedCycleMask;
-        m_history_world = m_pending.m_world;
-        m_history_grid = m_pending.m_grid;
-        m_history_camera = m_pending.m_camera;
-        m_history_camera_cut = m_pending.m_camera_cut;
-        m_pending = PendingFrame{};
+        m_history_world = scene.m_world;
+        m_history_grid = scene.m_grid;
+        m_history_camera = scene.m_camera;
+        m_history_camera_cut = scene.m_camera_cut;
+        m_history_coverage_revision = scene.m_inputs.m_coverage_revision;
+        m_history_serial = serial;
+        m_committed_scene_texture = scene.m_color;
+
+        scene.m_serial = 0u;
+        m_writer = {};
     }
 
     void ReconstructionPass::discardUnsubmitted() noexcept {
-        // Definitely unsubmitted work commits nothing. A tentative allocation
-        // is retired after its reported stage-A readers; the committed pair and
-        // all accepted history state remain valid.
-        if (m_pending.m_tentative and m_tentative) {
-            deferResources_(std::move(*m_tentative));
-            m_tentative.reset();
+        if (not m_admission_stopped) {
+            m_staged_scene = kFrameRingSlots;
         }
-        m_pending = PendingFrame{};
+    }
+
+    void ReconstructionPass::discardUnsubmitted(const u64 serial) noexcept {
+        if (m_admission_stopped or serial == 0u) {
+            return;
+        }
+
+        for (u32 slot = 0u; slot < kFrameRingSlots; ++slot) {
+            if (m_scenes[slot].m_serial != serial) {
+                continue;
+            }
+
+            if (m_writer.m_scene == slot) {
+                m_tentative.reset();
+                m_writer = {};
+            }
+
+            // A's fence still protects the attachments. Clearing this serial
+            // removes its only admission path, even if a later scene uses the slot.
+            m_scenes[slot].m_serial = 0u;
+            return;
+        }
+    }
+
+    void ReconstructionPass::stopAdmission() noexcept {
+        // The writer's roots and resources may be in flight. Teardown owns them
+        // after the renderer settles the queue/device.
+        m_admission_stopped = true;
     }
 
     std::error_code ReconstructionPass::collectCompleted(const FenceCompletionValue completed) {

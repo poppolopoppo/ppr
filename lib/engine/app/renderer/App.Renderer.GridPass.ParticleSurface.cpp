@@ -20,15 +20,15 @@ namespace pP {
     // One field for non-gas rows, using the prepared IDs and indirect arguments
     // that also feed the separate gas draw:
     //
-    //   label selection  L = R32Uint winning material, Z = D32Float minimum
-    //                    eligible rho^2. No blend, strict Less, depth writes.
+    //   label selection  R32Uint L = winning material and binary16 world Z;
+    //                    transient D32Float = nearest projected physical depth.
     //   presence marker  M = RGBA16Unorm nearest centre (pixel offset from
     //                    the texel centre) + its material, Z = nearest pixel
     //                    distance. No blend, strict Less, depth writes, one
     //                    candidate quad of 1.7071 raster samples per admitted row.
     //   accumulation     Q/G carry the winning material's weighted reflectance,
-    //                    normal, opacity and density. T holds its weighted thermal
-    //                    radiance and the density of all materials. Additive, no depth.
+    //                    solid normal or liquid chord/T, opacity and density. T holds
+    //                    weighted solid thermal radiance and all-material density.
     //   smoothing        two separable tiled Gaussian dispatches at sigma = 0.15
     //                    world cell (+/-3 sigma), label-masked except for total density.
     //                    Horizontal into a
@@ -57,12 +57,12 @@ namespace pP {
         struct ParticleSurfaceConstants {
             float m_pixel_world{};
             u32 m_composite_class{};
-            u32 m_pad0{};
+            float m_slab_thickness{};
             u32 m_pad1{};
         };
         static_assert(sizeof(ParticleSurfaceConstants) == 16u and alignof(ParticleSurfaceConstants) == 4u);
         static_assert(PPR_OFFSETOF(ParticleSurfaceConstants, m_composite_class) == 4u);
-        static_assert(PPR_OFFSETOF(ParticleSurfaceConstants, m_pad0) == 8u);
+        static_assert(PPR_OFFSETOF(ParticleSurfaceConstants, m_slab_thickness) == 8u);
         static_assert(PPR_OFFSETOF(ParticleSurfaceConstants, m_pad1) == 12u);
         // A resolved-cell publication can outlive the CH available to this
         // submission. Only advertise CH when the bound view is complete.
@@ -89,13 +89,13 @@ namespace pP {
         // grid_tiles.slang kParticleSurfaceSmoothingSigma and
         // kParticleSurfaceFilterMaxHalo. The sigma is the design's one admitted
         // smoothing scale in world native cells; the halo bound is what one 16x16
-        // group's shared tile can load (26,624 bytes at the widest halo), so a
-        // wider requirement is reported rather than silently truncated.
+        // group's shared tile can load (26,624 bytes at the widest halo). The
+        // spatial support is capped; sigma still follows the camera.
         constexpr float kParticleSurfaceSmoothingSigma{0.15f};
         constexpr u32 kParticleSurfaceFilterMaxHalo{8u};
         constexpr u32 kParticleSurfaceFilterTile{16u};
 
-        // Raster samples per world native cell at the camera's drawing plane. The
+        // Raster samples per world native cell at the particle centre layer. The
         // smoothing sigma and its tap count are both derived from it, so the world
         // width of the filter is constant across the zoom range.
         float particleSurfaceSamplesPerCell(const float cell_size_m, const float pixel_world) noexcept {
@@ -107,8 +107,7 @@ namespace pP {
             return std::isfinite(samples) ? samples : 0.0f;
         }
 
-        // ceil(3*sigma*samples_per_cell), unclamped: the diagnostic and the
-        // constant block both compare it against the shared tile's bound.
+        // ceil(3*sigma*samples_per_cell), before applying the shared tile's cap.
         u32 particleSurfaceRequiredHalo(const float samples_per_cell) noexcept {
             if (not (samples_per_cell > 0.0f)) {
                 return 0u;
@@ -119,7 +118,8 @@ namespace pP {
                 return 0u;
             }
 
-            return static_cast<u32>(std::min(required, 4096.0f));
+            const double max_halo = static_cast<double>(std::numeric_limits<u32>::max());
+            return static_cast<u32>(std::min(static_cast<double>(required), max_halo));
         }
     }
 
@@ -165,6 +165,9 @@ namespace pP {
                                         ? EGridParticleDrawClass::optical
                                         : EGridParticleDrawClass::opaque;
             lane.m_class_mask |= 1u << static_cast<u32>(draw_class);
+            const bool liquid = (visual->m_surface_flags & kGridSurfaceParticleLiquid) != 0u and
+                                (visual->m_surface_flags & kGridSurfaceParticleSolid) == 0u;
+            lane.m_transmissive_liquid |= liquid and draw_class == EGridParticleDrawClass::optical;
             ++admitted_materials;
         }
 
@@ -200,6 +203,13 @@ namespace pP {
         m_particle_target_failure_error = error;
     }
 
+    void GridPass::preserveParticleSelectionDepthForTest() noexcept {
+        PPR_ASSERT(std::ranges::none_of(m_particle_surface_slots, [](const auto &slot) {
+            return slot.m_depth.get() != nullptr;
+        }));
+        m_particle_surface_readback = true;
+    }
+
     std::error_code GridPass::ensureParticleSurfaceTarget_(
         rhi::IDevice &device, ParticleSurfaceSlot &slot, const u32 width, const u32 height) {
         // A complete bundle at the requested size is the only reusable state: a
@@ -226,7 +236,7 @@ namespace pP {
 
         // One-shot test seam: the successful creates counted here are target
         // textures only, never views, pipelines, samplers or unrelated textures.
-        const auto create_target = [&](const rhi::TextureDesc &texture_desc, rhi::ITexture **out) -> std::error_code {
+        const auto create_target = [&](rhi::TextureDesc texture_desc, rhi::ITexture **out) -> std::error_code {
             if (m_particle_target_failure_remaining) {
                 if (*m_particle_target_failure_remaining == 0u) {
                     const std::error_code error = m_particle_target_failure_error;
@@ -235,6 +245,11 @@ namespace pP {
                 }
 
                 --*m_particle_target_failure_remaining;
+            }
+
+            if (m_particle_surface_readback) {
+                texture_desc.usage = static_cast<rhi::TextureUsage>(
+                    static_cast<u32>(texture_desc.usage) | static_cast<u32>(rhi::TextureUsage::CopySource));
             }
 
             return make_error_code(device.createTexture(texture_desc, nullptr, out));
@@ -260,8 +275,8 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(desc, bundle.m_label.writeRef()));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bundle.m_label->getDefaultView(bundle.m_label_view.writeRef()));
 
-        // Selection depth: the synthetic rho^2 distance, never scene depth and
-        // never sampled at composite.
+        // Transient: synthetic for the marker, then cleared for physical
+        // nearest selection. L is the durable depth record.
         desc.format = rhi::Format::D32Float;
         desc.usage = rhi::TextureUsage::DepthStencil;
         desc.defaultState = rhi::ResourceState::DepthWrite;
@@ -279,7 +294,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(desc, bundle.m_base.writeRef()));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bundle.m_base->getDefaultView(bundle.m_base_view.writeRef()));
 
-        desc.label = "grid particle surface normal+alpha (G)";
+        desc.label = "grid particle surface geometry+alpha (G)";
         PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(desc, bundle.m_normal.writeRef()));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bundle.m_normal->getDefaultView(bundle.m_normal_view.writeRef()));
 
@@ -368,20 +383,19 @@ namespace pP {
             return 0.0f;
         }
 
-        // Perspective: the world size of a pixel at the z = 0 plane varies across
-        // the raster, so take the largest of the centre and the four edge
-        // midpoints. Conservatism here only widens admission; the kernel weight
-        // still vanishes outside the analytic support.
-        const auto plane_point = [&camera](const float2 ndc) noexcept {
-            const float4 near_h = float4{ndc.x, ndc.y, 0.0f, 1.0f} * camera.m_invert_view_projection;
-            const float4 far_h = float4{ndc.x, ndc.y, 1.0f, 1.0f} * camera.m_invert_view_projection;
+        // Perspective may change the pitch over the raster. Take the largest
+        // of the centre and four edge midpoints on the particle centre layer.
+        const float layer = 0.5f * m_world.m_reference_thickness_m;
+        const auto plane_point = [&camera, layer](const float2 ndc) noexcept {
+            const float4 near_h = float4{ndc.x, ndc.y, 0.0f, 1.0f} * camera.m_invert_jittered_view_projection;
+            const float4 far_h = float4{ndc.x, ndc.y, 1.0f, 1.0f} * camera.m_invert_jittered_view_projection;
             if (near_h.w == 0.0f or far_h.w == 0.0f) {
                 return float2{0.0f, 0.0f};
             }
 
             const float3 near_point = near_h.xyz / near_h.w;
             const float3 direction = far_h.xyz / far_h.w - near_point;
-            const float t = std::abs(direction.z) > 1.0e-8f ? -near_point.z / direction.z : 0.0f;
+            const float t = std::abs(direction.z) > 1.0e-8f ? (layer - near_point.z) / direction.z : 0.0f;
             return float2{near_point.x + direction.x * t, near_point.y + direction.y * t};
         };
 
@@ -430,13 +444,17 @@ namespace pP {
                               lane_frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(ParticleSurfaceConstants)
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
-        for (const auto &[name, offset]: std::array<std::pair<const char *, u32>, 4u>{
-                 std::pair{"m_pixel_world", 0u}, {"m_composite_class", 4u}, {"m_pad0", 8u}, {"m_pad1", 12u}}) {
+        for (const auto &[name, offset]:
+            std::array<std::pair<const char *, u32>, 4u>{
+                std::pair{"m_pixel_world", 0u}, {"m_composite_class", 4u}, {"m_slab_thickness", 8u}, {"m_pad1", 12u}}) {
             bool matched = false;
+            const auto scalar = offset == 0u or offset == 8u ? slang::TypeReflection::Float32
+                                                             : slang::TypeReflection::UInt32;
             for (unsigned index = 0u; index < lane_frame->getFieldCount(); ++index) {
                 auto *const field = lane_frame->getFieldByIndex(index);
                 if (std::string_view{field->getName()} == name) {
-                    matched = field->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM) == offset;
+                    matched = field->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM) == offset and
+                              field->getTypeLayout()->getType()->getScalarType() == scalar;
                     break;
                 }
             }
@@ -559,12 +577,14 @@ namespace pP {
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
 
+        const bool composite = state == EParticleSurfacePipelineState::composite;
+        const bool dynamic_alpha = composite and m_spatial_msaa and signature.m_sample_count == SampleCount::x4;
         if (cache and ((key and static_cast<const RenderPipelineSignature &>(*key) != signature) or
-                          cache->m_pipeline->getProgram() != program)) {
-            if (cache) {
-                m_deferred_releases.defer(m_last_submitted_value, [held = std::move(*cache)]() mutable { held = {}; });
-                cache.reset();
-            }
+                          cache->m_pipeline->getProgram() != program or
+                          (composite and (cache->m_pipeline->getDesc().targets[0].alpha.srcFactor ==
+                                             rhi::BlendFactor::Zero) != dynamic_alpha))) {
+            m_deferred_releases.defer(m_last_submitted_value, [held = std::move(*cache)]() mutable { held = {}; });
+            cache.reset();
             key.reset();
         }
 
@@ -575,8 +595,7 @@ namespace pP {
                 target.format = formats[index];
                 switch (state) {
                     case EParticleSurfacePipelineState::selection:
-                        // Winner record or integer label: no blend, full write
-                        // mask. Depth is the synthetic selection distance.
+                        // Winner record or integer label: no blend, full write mask.
                         target.enableBlend = false;
                         break;
                     case EParticleSurfacePipelineState::attributes:
@@ -591,13 +610,18 @@ namespace pP {
                         // The composite blends premultiplied once: C*P over the scene.
                         target.enableBlend = true;
                         target.color = {rhi::BlendFactor::One, rhi::BlendFactor::InvSrcAlpha, rhi::BlendOp::Add};
-                        target.alpha = target.color;
+                        // Hable alpha is eligibility, independent of RGB coverage.
+                        target.alpha =
+                            dynamic_alpha
+                                ? rhi::
+                                      AspectBlendDesc{rhi::BlendFactor::Zero, rhi::BlendFactor::Zero, rhi::BlendOp::Add}
+                                : target.color;
                         break;
                 }
             }
 
             const bool selection = state == EParticleSurfacePipelineState::selection;
-            const bool depth_test = selection or state == EParticleSurfacePipelineState::composite;
+            const bool depth_test = selection or composite;
             rhi::RenderPipelineDesc desc{};
             desc.program = program;
             desc.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
@@ -607,12 +631,9 @@ namespace pP {
             desc.depthStencil.format = signature.m_depth_stencil_format.value_or(rhi::Format::Undefined);
             desc.depthStencil.depthTestEnable = depth_test and signature.m_depth_stencil_format.has_value();
             desc.depthStencil.depthWriteEnable = desc.depthStencil.depthTestEnable and (selection or depth_write);
-            // Selection is the nearest-footprint test (strict Less, ties keep the
-            // first stable instance), and the marker pass shares that state: the
-            // nearest centre wins, an exact tie keeps the first stable instance.
-            // The composite shares the scene plane depth with the coplanar terrain
-            // and particles (LessEqual).
-            desc.depthStencil.depthFunc = selection ? rhi::ComparisonFunc::Less : rhi::ComparisonFunc::LessEqual;
+            // Strict Less keeps the nearest selection hit and lets already
+            // rasterized scene geometry own exact composite depth ties.
+            desc.depthStencil.depthFunc = rhi::ComparisonFunc::Less;
             desc.rasterizer.cullMode = rhi::CullMode::None;
             desc.label = label;
 
@@ -671,19 +692,23 @@ namespace pP {
                 conic != nullptr ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
         }
 
-        // Every root that this frame's two passes use is fully rebound: roots are
+        // Every root that this frame's raster passes use is fully rebound: roots are
         // per pipeline AND per slot, so a slot a given pass has never visited
         // inherits nothing.
+        const std::array raster_viewport{viewport.originX, viewport.originY, viewport.extentX, viewport.extentY};
         const auto bind_common = [&](GridCachedPipeline &pipeline, rhi::ShaderCursor &cursor) -> std::error_code {
             u32 availability{};
             PPR_RETURN_ERROR_ON_FAIL(GridPass, bindParticleSurfaceInputs_(context.m_device, cursor, availability));
+            auto &frame_cursor = pipeline.m_slot_frame_cursors[slot_index];
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, uploadParticleSurfaceFrame_(frame_cursor, availability));
+            // Selection and accumulation rays use this pass's exact guarded raster.
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, uploadParticleSurfaceFrame_(pipeline.m_slot_frame_cursors[slot_index], availability));
+                GridPass, frame_cursor["m_viewport"].setData(raster_viewport.data(), sizeof(raster_viewport)));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, bindGridPass_(cursor, 0u, EGridParticleDrawClass::opaque));
 
             ParticleSurfaceConstants constants{};
             constants.m_pixel_world = m_particle_surface_pixel_world;
-            constants.m_composite_class = 0u;
+            constants.m_slab_thickness = m_world.m_reference_thickness_m;
             const rhi::ShaderCursor lane_field = cursor["g_particle_surface"];
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass,
@@ -785,8 +810,8 @@ namespace pP {
             context.m_encoder.writeTimestamp(m_particle_timing_queries, 7u);
         }
 
-        // Both winner passes write the slot's synthetic distance buffer in separate
-        // passes; order the two depth writes before the selection pass clears it and
+        // Both winner passes use the slot's D32 in separate passes. Order the
+        // writes before physical selection clears the marker distance, and
         // publish the record to the composite's later read.
         context.m_encoder.globalBarrier();
         state(slot.m_marker.get(), rhi::ResourceState::ShaderResource);
@@ -815,10 +840,9 @@ namespace pP {
         rhi::RenderPassDepthStencilAttachment depth_attachment{};
         depth_attachment.view = slot.m_depth_view;
         depth_attachment.depthLoadOp = rhi::LoadOp::Clear;
-        // Selection distance is consumed only by this pass: the next selection
-        // clears it and neither accumulation nor composite samples it, so the
-        // store is discarded. The attachment itself stays.
-        depth_attachment.depthStoreOp = rhi::StoreOp::DontCare;
+        // Physical D32 is transient; readers decode linear Z from L. Only the
+        // fixed-input fixture retains D32 to compare against the closed form.
+        depth_attachment.depthStoreOp = m_particle_surface_readback ? rhi::StoreOp::Store : rhi::StoreOp::DontCare;
         depth_attachment.depthClearValue = 1.0f;
 
         {
@@ -995,6 +1019,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, program.m_pipeline and
                               program.m_roots[slot_index] and
+                              m_world.m_terrain_palette and
                               source.complete() and
                               target.complete() and
                               width != 0u and
@@ -1006,14 +1031,9 @@ namespace pP {
         // bind different bundles, so they cannot share a root.
         auto *const root = program.m_roots[slot_index].get();
         rhi::ShaderCursor cursor{root};
-        u32 availability{};
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindParticleSurfaceInputs_(context.m_device, cursor, availability));
-        rhi::ShaderCursor frame_cursor{};
-        const rhi::ShaderCursor frame_field = cursor["g_grid_frame"];
+        auto *const palette = m_world.m_terrain_palette.get();
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, frame_field.isValid() ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, frame_field.getDereferenced(frame_cursor));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, uploadParticleSurfaceFrame_(frame_cursor, availability));
+            GridPass, cursor["g_terrain_visuals"].setBinding(rhi::Binding(palette, particleSurfaceRange(palette))));
 
         ParticleSurfaceFilterConstants constants{};
         constants.m_samples_per_cell = samples_per_cell;
@@ -1081,6 +1101,12 @@ namespace pP {
         if (not lane.admitted()) {
             return {};
         }
+
+        const float thickness = m_world.m_reference_thickness_m;
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, std::isnormal(thickness) and thickness > 0.0f and thickness <= 65'504.0f
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::invalid_argument));
 
         // Ensure the shared surface owners before the passes open: a retryable
         // terrain-visual upload must not leave a render pass open, and the passes
@@ -1152,29 +1178,13 @@ namespace pP {
 
         m_particle_surface_pixel_world = particleSurfacePixelWorld_(camera);
 
-        // This frame's smoothing scale: sigma is a world width, so the tap count is
-        // derived from the camera's own pixels-per-cell every frame. A truncated
-        // requirement is reported on the transition (the release log level compiles
-        // the record out, so the comparison, not the record, is what keeps this
-        // state meaningful).
+        // Sigma follows the world width; only the number of taps is capped.
         m_particle_surface_filter_samples_per_cell = particleSurfaceSamplesPerCell(
             m_world.m_cell_size_m, m_particle_surface_pixel_world);
-        const u32 required_halo = particleSurfaceRequiredHalo(m_particle_surface_filter_samples_per_cell);
-        m_particle_surface_filter_halo = std::min(required_halo, kParticleSurfaceFilterMaxHalo);
-        if (required_halo != m_particle_surface_filter_required_halo) [[unlikely]] {
-            if (required_halo > kParticleSurfaceFilterMaxHalo) {
-                PPR_LOG(
-                    GridPass, warning, "particle surface smoothing truncated by the shared tile",
-                    {
-                        {"required_halo", required_halo},
-                        {"loaded_halo", m_particle_surface_filter_halo},
-                        {"samples_per_cell", m_particle_surface_filter_samples_per_cell},
-                        {"sigma_samples", kParticleSurfaceSmoothingSigma * m_particle_surface_filter_samples_per_cell},
-                    });
-            }
-
-            m_particle_surface_filter_required_halo = required_halo;
-        }
+        m_particle_surface_filter_required_halo = particleSurfaceRequiredHalo(
+            m_particle_surface_filter_samples_per_cell);
+        m_particle_surface_filter_halo = std::min(
+            m_particle_surface_filter_required_halo, kParticleSurfaceFilterMaxHalo);
 
         // Labelled selection, then same-label attributes, then the two separable
         // smoothing passes: the accumulation targets clear their exact empty value
@@ -1202,9 +1212,8 @@ namespace pP {
         }
 
         const bool optical = draw_class == EGridParticleDrawClass::optical;
-        // Composite state per class: both test LessEqual against the scene plane;
-        // only the opaque class writes depth, and only where the coverage floor
-        // let the fragment survive. The program is shared; the class is state.
+        // Both classes test their physical sample depth against scene D32.
+        // The optical class leaves the attachment unchanged.
         const auto pipeline = particleSurfacePipeline_(
             context.m_device, context.m_render_pipeline_key, m_particle_surface_composite_program.get(),
             optical ? m_particle_surface_composite_optical_key : m_particle_surface_composite_opaque_key,
@@ -1231,6 +1240,8 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bindParticleSurfaceInputs_(context.m_device, cursor, availability));
         owners.clear();
         owners.push_back(backdrop_view);
+        composite.m_slot_backdrop_views[m_particle_surface_slot] = backdrop_view.get();
+
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
             uploadParticleSurfaceFrame_(composite.m_slot_frame_cursors[m_particle_surface_slot], availability));
@@ -1238,6 +1249,7 @@ namespace pP {
         ParticleSurfaceConstants constants{};
         constants.m_pixel_world = m_particle_surface_pixel_world;
         constants.m_composite_class = static_cast<u32>(draw_class);
+        constants.m_slab_thickness = m_world.m_reference_thickness_m;
         rhi::ShaderCursor lane_cursor{};
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_surface"].getDereferenced(lane_cursor));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, lane_cursor.setData(&constants, sizeof(constants)));
@@ -1273,8 +1285,8 @@ namespace pP {
                 .indexBuffer = {}});
         context.m_pass.bindPipeline(composite.m_pipeline, root);
         markPipelineUse_(composite, m_particle_surface_slot);
-        // Full-raster triangle covering the scene plane; the per-sample fragment
-        // reconstructs, thresholds and shades once per surviving sample.
+        // A clip-space triangle invokes the fragment at each scene sample;
+        // only the reconstructed and projected hit supplies depth.
         context.m_pass.draw({.vertexCount = 3u});
         ++m_draw_commands;
         if (m_particle_timing_queries) {
@@ -1289,7 +1301,7 @@ namespace pP {
 
         // The field also runs without a background pass. Reconstruct with the
         // same current camera used to project the splats, not the backdrop's.
-        const auto &inverse = m_camera_view.m_invert_view_projection;
+        const auto &inverse = m_camera_view.m_invert_jittered_view_projection;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, frame_cursor["m_inverse_view_projection"].setData(&inverse, sizeof(inverse)));
         return {};
@@ -1312,10 +1324,6 @@ namespace pP {
         rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &availability) {
         availability = 0u;
         PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureParticleSurfaceOwners_(device));
-        // The diagnostic fallback the material set always declares; the surface
-        // passes never read it, but a valid descriptor keeps the root complete.
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureCellBuffer_(device, false));
-
         // Every binding is validity-guarded: a resource the linker dropped from
         // this program is skipped instead of dereferencing an invalid cursor. A
         // declared field whose owner was never created is a reported error, never
@@ -1356,17 +1364,6 @@ namespace pP {
             return {};
         };
 
-        // Categorical publication. The one required categorical field is bound
-        // through the same ordered authority the composite uses.
-        if (m_world.m_lighting and
-            m_world.m_lighting->hasPublishedCells() and
-            m_world.m_world_edge == WorldLightingPass::kWorldEdge) {
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindResolvedCells(cursor));
-        } else {
-            rhi::IBuffer *const resolved = m_test_resolved ? m_test_resolved.get() : m_lighting_fallback.get();
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_resolved_cells", resolved));
-        }
-
         // The categorical response uses the committed CH when available, just
         // like terrain. Entries without a CH input need no descriptor.
         bool fine_ch_bound = false;
@@ -1392,14 +1389,6 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_view("g_brdf_lut", m_brdf_lut_view.get()));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_sampler("g_brdf_sampler", m_brdf_sampler.get()));
 
-        rhi::IBuffer *const indices = m_world.m_diagnostic_atlas ? m_world.m_diagnostic_atlas.get()
-                                                                 : m_world.m_cell_dummy.get();
-        rhi::IBuffer *const colors = m_world.m_diagnostic_colors ? m_world.m_diagnostic_colors.get()
-                                                                 : m_world.m_terrain_palette.get();
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_diagnostic_indices", indices));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_diagnostic_colors", colors));
-
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_view("g_boundary_noise", m_boundary_noise_view.get()));
         rhi::IBuffer *const descriptors = m_world.m_texture_inventory and m_world.m_texture_inventory->m_cache
                                               ? m_world.m_texture_inventory->m_cache->descriptorBuffer()
                                               : nullptr;
@@ -1418,16 +1407,6 @@ namespace pP {
                           "g_backdrop", m_background_ready ? m_background_slots[m_background_cursor].m_view.get()
                                                            : m_terrain_fallback_view.get()));
 
-        // Fields only a non-folded dead branch could declare. Their content is
-        // never read by these entries; the buffers exist so the root stays complete.
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, bind_buffer("g_chunk_slots", m_chunk_slot_buffers[m_tile_ring_cursor].get()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_contour_points", m_contour_points.get()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_contour_cases", m_contour_cases.get()));
-        const bool has_cells = m_world.m_visibility_has_cells or m_world.m_cell_atlas != nullptr;
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            bind_buffer("g_cell_materials", has_cells ? m_world.m_cell_atlas.get() : m_world.m_cell_dummy.get()));
         if (cursor["g_particle_mask"].isValid() or cursor["g_particle_mask_sampler"].isValid()) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureParticleMask_(device));
         }
@@ -1435,12 +1414,8 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_view("g_particle_mask", m_particle_mask_view.get()));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_sampler("g_particle_mask_sampler", m_particle_mask_sampler.get()));
 
-        // One authority for the ownership bit and the committed winner grid. It
-        // binds the zero fallback and clears the bit when no current attempt owns
-        // the grid, so the explicit shader test stays false.
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindTerrainLighting_(cursor, availability));
         if (fine_ch_bound) {
-            availability |= kParticleSurfaceHasFineCH;
+            availability = kParticleSurfaceHasFineCH;
         }
 
         return {};
