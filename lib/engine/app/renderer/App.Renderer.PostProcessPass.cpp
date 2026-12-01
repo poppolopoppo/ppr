@@ -748,7 +748,8 @@ namespace pP {
 
         m_cursor = 0u;
         m_selected = 0u;
-        m_presented_slot = 0u;
+        m_picture_read.reset();
+        m_presented_picture_source = {};
         m_resolved_extent = int2{zero_v};
         m_frame_world = {};
         m_exposure_slot = 0u;
@@ -779,28 +780,20 @@ namespace pP {
                              ? std::error_code{}
                              : std::make_error_code(std::errc::invalid_argument));
 
-        std::array<FenceCompletionValue, kFrameRingSlots> values{};
-        for (u32 index = 0u; index < kFrameRingSlots; ++index) {
-            values[index] = m_slots[index].m_last_use;
-        }
-
         // The committed exposure texture is read as this frame's previous
-        // offset; the same slot must never be selected for its write in the same
-        // dispatch. Walk past it (and any incomplete slot) without a host wait.
-        u32 selected = selectRingSlot(completed, values, m_cursor);
-        for (u32 attempt = 0u; attempt < kFrameRingSlots; ++attempt) {
-            if (not slotFenceComplete(completed, values[selected])) {
-                return std::make_error_code(std::errc::device_or_resource_busy);
-            }
-
-            if (not m_exposure_valid or selected != m_exposure_slot) {
+        // offset. Neither that slot nor a slot selected by C may be rewritten.
+        u32 selected = kFrameRingSlots;
+        for (u32 offset = 0u; offset < kFrameRingSlots; ++offset) {
+            const u32 index = (m_cursor + offset) % kFrameRingSlots;
+            if ((not m_exposure_valid or index != m_exposure_slot) and
+                (not m_picture_read or index != m_picture_read->m_slot) and
+                slotFenceComplete(completed, m_slots[index].m_last_use)) {
+                selected = index;
                 break;
             }
-
-            selected = (selected + 1u) % kFrameRingSlots;
         }
 
-        if (m_exposure_valid and selected == m_exposure_slot) {
+        if (selected == kFrameRingSlots) {
             // Capacity-busy is a transient outcome for the owner lane; no
             // host wait is introduced in steady-state rendering.
             return std::make_error_code(std::errc::device_or_resource_busy);
@@ -812,7 +805,7 @@ namespace pP {
                               slot.m_extent.y != resolved_extent.y;
         PPR_RETURN_ERROR_ON_FAIL(PostProcess, createSlot_(device, slot, resolved_extent, recreate));
 
-        m_cursor = selected;
+        m_cursor = (selected + 1u) % kFrameRingSlots;
         m_selected = selected;
         m_resolved_extent = resolved_extent;
         m_frame_world = world;
@@ -1253,12 +1246,14 @@ namespace pP {
 
     std::error_code PostProcessPass::present(const DrawContext &context, const PresentationGrid &grid) {
         const hal::ProfileScope scope{"App.Pass.PostProcess.Present"};
+        const u32 source_slot = m_picture_read ? m_picture_read->m_slot : m_selected;
         PPR_RETURN_ERROR_ON_FAIL(
-            PostProcess, m_ready and m_selected < kFrameRingSlots and m_slots[m_selected].m_output
+            PostProcess, m_ready and source_slot < kFrameRingSlots and m_slots[source_slot].m_output
                              ? std::error_code{}
                              : std::make_error_code(std::errc::operation_not_permitted));
 
-        OutputSlot &slot = m_slots[m_selected];
+        OutputSlot &slot = m_slots[source_slot];
+        PPR_ASSERT(not m_picture_read or slot.m_picture_generation == m_picture_read->m_generation);
 
         // The pass's own bookkeeping: the resolved extent this frame was begun
         // with and the user's pixel scale. A disagreement here means the wrong
@@ -1327,7 +1322,6 @@ namespace pP {
         });
         context.m_pass.bindPipeline(m_present_pipeline, slot.m_present_root);
         context.m_pass.draw({.vertexCount = 3u});
-        m_presented_slot = m_selected;
         return {};
     }
 
@@ -1345,7 +1339,7 @@ namespace pP {
     }
 
     void PostProcessPass::selectRetainedPicture(const int2 resolved_extent) noexcept {
-        if (not m_ready or not m_exposure_valid or m_exposure_slot >= kFrameRingSlots) {
+        if (not m_ready or m_picture_read or not m_exposure_valid or m_exposure_slot >= kFrameRingSlots) {
             return;
         }
 
@@ -1354,9 +1348,8 @@ namespace pP {
             return;
         }
 
-        m_selected = m_exposure_slot;
-        m_resolved_extent = resolved_extent;
-        m_frame_world = m_exposure_world;
+        m_picture_read = PictureReadLease{
+            .m_source = slot.m_picture_source, .m_generation = slot.m_picture_generation, .m_slot = m_exposure_slot};
     }
 
     std::error_code PostProcessPass::finalize(const PreRenderContext &) {
@@ -1369,12 +1362,15 @@ namespace pP {
     // frame settlement
     // ------------------------------------------------------------------
 
-    void PostProcessPass::notifySubmitted(const FenceCompletionValue submit_value) noexcept {
+    void PostProcessPass::notifySubmitted(const FenceCompletionValue submit_value, PictureSource source) noexcept {
         m_last_submitted_value = submit_value;
         if (m_selected < kFrameRingSlots) {
             OutputSlot &slot = m_slots[m_selected];
             slot.m_last_use = std::max(slot.m_last_use, submit_value);
             slot.m_retained_submission = submit_value;
+            slot.m_picture_generation = submit_value;
+            source.m_extent = slot.m_extent;
+            slot.m_picture_source = source;
 
             // The exposure history texture was read by this submission; extend
             // its reader fence so its slot cannot be rewritten before completion.
@@ -1397,13 +1393,29 @@ namespace pP {
         m_rendered = false;
     }
 
+    PostProcessPass::PictureSource PostProcessPass::selectedPictureSource() const noexcept {
+        return m_picture_read ? m_picture_read->m_source : PictureSource{};
+    }
+
+    PostProcessPass::PictureSource PostProcessPass::presentedPictureSource() const noexcept {
+        return m_presented_picture_source;
+    }
+
     void PostProcessPass::notifyPresented(const FenceCompletionValue present_value) noexcept {
         // Stage C (and any retained-picture draw) is a reader of the output
         // picture, so the slot stays pinned through that submission.
-        if (m_presented_slot < kFrameRingSlots) {
-            OutputSlot &slot = m_slots[m_presented_slot];
+        if (m_picture_read) {
+            OutputSlot &slot = m_slots[m_picture_read->m_slot];
+            PPR_ASSERT(slot.m_picture_generation == m_picture_read->m_generation);
             slot.m_last_use = std::max(slot.m_last_use, present_value);
+            m_last_submitted_value = std::max(m_last_submitted_value, present_value);
+            m_presented_picture_source = m_picture_read->m_source;
+            m_picture_read.reset();
         }
+    }
+
+    void PostProcessPass::discardUnsubmittedPresentation() noexcept {
+        m_picture_read.reset();
     }
 
     void PostProcessPass::discardUnsubmitted() noexcept {

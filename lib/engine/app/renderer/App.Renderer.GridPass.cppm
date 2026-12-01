@@ -540,6 +540,125 @@ export namespace pP {
         Array<GridPlannedTile> m_tiles{};
     };
 
+    // ------------------------------------------------------------------
+    // slab extraction and owned upload payloads
+    // ------------------------------------------------------------------
+
+    inline constexpr u32 kSlabBlockEdge{16u};
+    inline constexpr u32 kSlabBlockCapacity{kSlabBlockEdge * kSlabBlockEdge};
+
+    struct SlabInstance {
+        u32 m_origin{}; // biased dual x16, y16
+        u32 m_shape{}; // width8, height8, case8, zero8
+
+        [[nodiscard]] bool operator==(const SlabInstance &) const noexcept = default;
+    };
+    static_assert(std::is_standard_layout_v<SlabInstance> and std::is_trivially_copyable_v<SlabInstance>);
+    static_assert(sizeof(SlabInstance) == 8u and alignof(SlabInstance) == 4u);
+    static_assert(PPR_OFFSETOF(SlabInstance, m_origin) == 0u);
+    static_assert(PPR_OFFSETOF(SlabInstance, m_shape) == 4u);
+
+    using SlabGroupCounts = std::array<u16, 16u>;
+    static_assert(sizeof(SlabGroupCounts) == 32u and alignof(SlabGroupCounts) == 2u);
+
+    struct SlabBlock {
+        std::array<SlabInstance, kSlabBlockCapacity> m_records{};
+        SlabGroupCounts m_group_counts{};
+    };
+    static_assert(std::is_standard_layout_v<SlabBlock> and std::is_trivially_copyable_v<SlabBlock>);
+    static_assert(sizeof(SlabBlock) == 2080u and alignof(SlabBlock) == 4u);
+    static_assert(PPR_OFFSETOF(SlabBlock, m_records) == 0u);
+    static_assert(PPR_OFFSETOF(SlabBlock, m_group_counts) == 2048u);
+
+    struct SlabCellWrite {
+        u32 m_xy{};
+        u16 m_old_id{}, m_new_id{};
+        float m_old_k{}, m_new_k{};
+    };
+    static_assert(std::is_standard_layout_v<SlabCellWrite> and std::is_trivially_copyable_v<SlabCellWrite>);
+    static_assert(sizeof(SlabCellWrite) == 16u and alignof(SlabCellWrite) == 4u);
+    static_assert(PPR_OFFSETOF(SlabCellWrite, m_xy) == 0u);
+    static_assert(PPR_OFFSETOF(SlabCellWrite, m_old_id) == 4u);
+    static_assert(PPR_OFFSETOF(SlabCellWrite, m_new_id) == 6u);
+    static_assert(PPR_OFFSETOF(SlabCellWrite, m_old_k) == 8u);
+    static_assert(PPR_OFFSETOF(SlabCellWrite, m_new_k) == 12u);
+
+    struct SlabWordRange {
+        u32 m_first_word{}, m_count{};
+    };
+    static_assert(std::is_standard_layout_v<SlabWordRange> and std::is_trivially_copyable_v<SlabWordRange>);
+    static_assert(sizeof(SlabWordRange) == 8u and alignof(SlabWordRange) == 4u);
+    static_assert(PPR_OFFSETOF(SlabWordRange, m_first_word) == 0u);
+    static_assert(PPR_OFFSETOF(SlabWordRange, m_count) == 4u);
+
+    struct SlabBlockUpload {
+        Array<SlabInstance> m_records{}; // group-ordered live prefix only
+        SlabGroupCounts m_group_counts{};
+        u32 m_block_id{};
+    };
+
+    struct SlabEdits {
+        Array<SlabWordRange> m_static_ranges{};
+        Array<u32> m_static_words{};
+        Array<SlabBlockUpload> m_blocks{};
+    };
+
+    struct SlabPublication {
+        SlabEdits m_edits{};
+        u64 m_revision{}, m_ticket{};
+        bool m_initial{};
+    };
+
+    class SlabTerrain {
+    public:
+        // Full row-major native input uses lighting::packCell. Omitted native
+        // chunks have word zero; virtual samples outside the input are solid.
+        [[nodiscard]] static Expected<SlabTerrain> create(u32 edge, Array<u32> static_words);
+
+        // Writes are coalesced and strictly increasing in packed (y,x) order.
+        // Reject malformed or stale inputs before mutating any of the mirrors.
+        [[nodiscard]] Expected<SlabEdits> apply(std::span<const SlabCellWrite> writes);
+        /// Publish the final values of native writes against the owned mirror.
+        /// Returns the changed biased dual indices for the physics handoff.
+        [[nodiscard]] Expected<SlabEdits> applyFromMirror(
+            std::span<const SlabCellWrite> writes, Array<u32> &changed_duals);
+
+        [[nodiscard]] std::span<const u32> staticWords() const noexcept {
+            return m_static_words;
+        }
+        [[nodiscard]] std::span<const u32> caseWords() const noexcept {
+            return m_case_words;
+        }
+        [[nodiscard]] std::span<const u32> tileWords() const noexcept {
+            return m_tile_words;
+        }
+        [[nodiscard]] u32 nonemptyTiles() const noexcept {
+            return m_nonempty_tiles;
+        }
+        [[nodiscard]] const SlabBlock &block(const u32 id) const noexcept {
+            return m_blocks[id];
+        }
+        [[nodiscard]] Array<SlabBlockUpload> initialBlocks() const;
+        [[nodiscard]] SlabBlockUpload captureBlock(u32 id) const;
+
+    private:
+        SlabTerrain() = default;
+
+        [[nodiscard]] Expected<SlabEdits> apply_(std::span<const SlabCellWrite> writes, Array<u32> *changed_duals);
+        [[nodiscard]] u32 caseAt_(u32 x, u32 y) const noexcept;
+        void refreshDual_(u32 index) noexcept;
+        void refreshTile_(u32 tile) noexcept;
+        void refreshBlock_(u32 id) noexcept;
+
+        Array<u32> m_static_words{}, m_case_words{}, m_tile_words{};
+        Array<SlabBlock> m_blocks{};
+        u32 m_edge{}, m_dual_edge{}, m_tile_edge{}, m_block_edge{}, m_nonempty_tiles{};
+    };
+
+    // ------------------------------------------------------------------
+    // grid pass observations
+    // ------------------------------------------------------------------
+
     // Owner-lane snapshot. Counts describe encoded commands and retained terrain
     // resources, not GPU completion, driver allocation size or total VRAM.
     struct GridPassObservations {
@@ -624,10 +743,6 @@ export namespace pP {
         // palettes share this one sizing rule.
         static constexpr u32 kGridMaterialPaletteCapacity{65536u};
 
-        // Indirect-lane vertex count: 6 non-indexed verts per tile quad, the
-        // same geometry the CPU-staged drawInstanced path draws.
-        static constexpr u32 kGridTileVertexCount{6u};
-
         // Per-frame raster view-projection and visibility lookup mode. The
         // render owner may supply temporal jitter; it never enters pipeline keys.
         struct GridFrame {
@@ -642,7 +757,7 @@ export namespace pP {
             u32 m_has_background{};
             // Reconstruction sampling key, mirrored by
             // `g_grid_frame.m_reserved_sampling0` in grid_tiles.slang and
-            // grid_background.slang and consumed by the display-field readers.
+            // consumed by the display-field readers.
             // Bits 0-1: the committed reconstruction phase (0..3). Bit 2: that
             // frame reconstructed from usable temporal history, which lets the
             // readers replace the deterministic B-spline footprint with one joint
@@ -736,21 +851,18 @@ export namespace pP {
         [[nodiscard]] std::error_code prepareBackground(
             const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
             const rhi::ScissorRect &scissor);
-        [[nodiscard]] std::error_code renderBackground(const DrawContext &context, bool terrain_draw_enabled = true);
+        [[nodiscard]] std::error_code renderBackground(const DrawContext &context);
+
+        [[nodiscard]] float backdropReceiverZ() const noexcept;
 
 
-        // Restored instanced particle classes in plan order: the opaque
-        // (depth-writing) class, then the optical (premultiplied) class. Both
-        // draw the same ids and indirect arguments as the gas lane, and each
-        // instance shades from its own material's phase flags — the class selects
-        // only depth/blend, so an opaque liquid still takes the liquid
-        // description. Terrain opaque must be drawn after this and before
-        // renderGasParticles.
+        // After the slab and opaque actors: composite the prepared field's
+        // depth-writing class, then its optical class. Phase selects material
+        // response independently of the depth/blend class.
         [[nodiscard]] std::error_code renderSolidLiquidParticles(const DrawContext &context);
 
-        // The gas lane at its existing slot in the scene order. Its vertex entry
-        // explicitly rejects every moving row; the retired fragment discard used
-        // to do that.
+        // After the field composite: gas tests at the front plane, with no
+        // depth write. Its vertex entry rejects moving rows.
         [[nodiscard]] std::error_code renderGasParticles(const DrawContext &context);
 
         // ------------------------------------------------------------------
@@ -818,6 +930,7 @@ export namespace pP {
             // encoded frame, so a probe can pin the tap count it is exercising.
             float m_samples_per_cell{};
             u32 m_halo{};
+            u32 m_required_halo{};
         };
         [[nodiscard]] ParticleSurfaceTargetsForTest particleSurfaceTargetsForTest() const noexcept {
             const ParticleSurfaceSlot &slot = m_particle_surface_slots[m_particle_surface_slot];
@@ -826,7 +939,7 @@ export namespace pP {
                 slot.m_vertical.m_label.get(), slot.m_vertical.m_base.get(), slot.m_vertical.m_normal.get(),
                 slot.m_vertical.m_thermal.get(), slot.m_marker.get(), m_world.m_particle_surface.m_class_mask,
                 m_particle_surface_pixel_world, m_particle_surface_filter_samples_per_cell,
-                m_particle_surface_filter_halo};
+                m_particle_surface_filter_halo, m_particle_surface_filter_required_halo};
         }
 
         // Test-only readiness, backoff and slot-fence observation. Proves that a
@@ -871,6 +984,10 @@ export namespace pP {
         void setParticleTargetAllocationFailureForTest(
             u32 successful_creates_before_failure, std::error_code error) noexcept;
 
+        // Call before the first surface preparation. Only fixtures retain D32
+        // and request copy-source usage on the surface targets for readback.
+        void preserveParticleSelectionDepthForTest() noexcept;
+
         // Convenience for single-pass callers (capture and fixtures): all three
         // classes in the same order, gas last.
         [[nodiscard]] std::error_code renderParticles(const DrawContext &context);
@@ -898,15 +1015,39 @@ export namespace pP {
         [[nodiscard]] Expected<lighting::WorldLightingInputs> lightingInputs() const;
 
         // Normal (non-logging) availability query for production branching:
-        // true when the admitted world supplies every publication owner world
-        // lighting consumes. A world that has not published its catalog yet
-        // keeps the documented flat fallback and prepares no lighting.
+        // true when the admitted world supplies every publication owner for
+        // the projector's fixed domain. Other extents use the flat fallback.
         [[nodiscard]] bool lightingInputsAvailable() const noexcept {
-            return m_thermal_lut and
+            return m_world.m_world_edge == WorldLightingPass::kWorldEdge and
+                   m_thermal_lut and
                    m_world.m_terrain_cells and
                    m_world.m_terrain_palette and
                    m_world.m_source_materials;
         }
+
+        /// A slab in the projector's domain must publish lighting in stage A.
+        /// Missing inputs are a preparation error, even on its first frame.
+        [[nodiscard]] bool worldLightingRequired() const noexcept {
+            return (m_world.m_slab and m_world.m_world_edge == WorldLightingPass::kWorldEdge) or
+                   lightingInputsAvailable();
+        }
+
+        // Numeric slab install/edit staging on the GridPass owner lane. The
+        // install takes its fixed metric and boundary material from this world.
+        // The ticket is the operation sequence within this world. The owner
+        // supplies only the accepted world's payloads, with increasing tickets.
+        [[nodiscard]] std::error_code stageSlabInitial(
+            u32 edge, u64 revision, Array<u32> initial_words, Array<SlabBlockUpload> blocks, u64 seed = 0u);
+        [[nodiscard]] std::error_code stageSlabEdits(
+            u64 ticket, u64 revision, Array<SlabWordRange> static_word_ranges, Array<u32> static_words,
+            Array<SlabBlockUpload> blocks);
+        /// A retained or unrelated frame cannot submit an earlier edit offer.
+        /// The activated world's initial upload remains pending.
+        void discardPendingSlabEdit() noexcept;
+        [[nodiscard]] std::error_code prepareSlabUploads(const PreRenderContext &context);
+        [[nodiscard]] u64 slabRevision() const noexcept;
+        [[nodiscard]] u64 slabEditCountForTest() const noexcept;
+        [[nodiscard]] rhi::IBuffer *slabInstancesForTest() const noexcept;
 
         // ------------------------------------------------------------------
         // world-lighting owner
@@ -983,26 +1124,12 @@ export namespace pP {
         [[nodiscard]] std::error_code validateSpatialContent() const noexcept;
 
         // CPU reference draw path: plan (cull) -> resolve payloads (cache hit, or
-        // stage cold from the submission) -> upload tile ring -> one
-        // instanced draw (6 verts per quad, startInstanceLocation 0,
-        // g_tile_base uniform carries the payload base because
-        // SV_InstanceID is draw-local). Failure is fail-closed but NOT an
-        // atomic frame: planning and payload upload are all-or-nothing, while
-        // a group that cannot encode stops the frame with prior draws
-        // standing (single draw here, so the frame is either whole or empty).
+        // stage cold from the submission) -> upload the tile payload ring ->
+        // one instanced draw (6 verts per quad, startInstanceLocation 0).
         [[nodiscard]] std::error_code render(const DrawContext &draw_context);
 
-        // Additive multi-draw-indirect lane beside render(): the CPU-staged
-        // drawInstanced path above keeps working untouched. Compaction is
-        // pure CPU (compactIndirect, unit-testable without a device); the
-        // encode binds the same pipeline/payloads and issues one drawIndirect
-        // over the CPU-compacted args. Retained as a reference lane.
-        [[nodiscard]] static Expected<Array<rhi::IndirectDrawArguments>> compactIndirect(const GridTilePlan &plan);
-
-        [[nodiscard]] std::error_code renderIndirect(const DrawContext &draw_context);
-
-        // Production lane: reset/cull into per-slot IDs and one indirect draw
-        // record before the render pass, then consume them without CPU readback.
+        // Production lane: prepare the installed slab's indirect list, or reset
+        // and cull the debug tiles on the GPU. Draws consume the prepared list.
         [[nodiscard]] std::error_code prepareGpuVisibility(const PreRenderContext &context);
         [[nodiscard]] std::error_code renderGpuIndirect(const DrawContext &context);
 
@@ -1293,8 +1420,7 @@ export namespace pP {
         [[nodiscard]] u64 growthWaitCount() const noexcept {
             return m_growth_wait_count;
         }
-        // Last-use completion per ring slot (shared cursor: one array covers
-        // the payload ring and the indirect-args ring together).
+        // Last-use completion per shared render slot.
         [[nodiscard]] std::array<FenceCompletionValue, 3u> slotCompletionValues() const noexcept {
             return m_tile_slot_values;
         }
@@ -1447,9 +1573,7 @@ export namespace pP {
         struct ParticleCullKey {
             std::array<std::array<float, 4u>, 6u> m_planes{};
             float m_guard{};
-            // The admitted surface phase mask the guard and exclusion were derived
-            // for. A phase admission change is a different compaction answer.
-            u32 m_surface_admitted{};
+            float m_centre_layer{};
             u32 m_count{};
 
             [[nodiscard]] bool operator==(const ParticleCullKey &) const = default;
@@ -1576,11 +1700,12 @@ export namespace pP {
         // terrain and background lanes keep the depth-disabled defaults; the
         // restored particle classes declare their own.
         struct GridPipelineState {
+            const char *m_label{"grid optical content pipeline"};
             bool m_blend{false};
             bool m_premultiplied{false};
             bool m_depth_test{false};
             bool m_depth_write{false};
-            const char *m_label{"grid optical content pipeline"};
+            bool m_dynamic_alpha{false};
         };
 
         // Every caller supplies the state explicitly: a `= {}` default would
@@ -1597,23 +1722,44 @@ export namespace pP {
             rhi::IDevice &device, const RenderPipelineSignature &signature);
         void fillOpticalFrame_(GridFrame &frame) const noexcept;
         void fillTerrainSamplingFrame_(GridFrame &frame) const noexcept;
-        // Ensures the zero resolved-cell/CH fallback the background and
-        // material roots always declare. Idempotent; owns the creation so a
-        // background-only path cannot reach a null buffer.
+        // Ensures the zero resolved-cell/CH fallback used by the material roots
+        // and the unlit background. Idempotent.
         [[nodiscard]] std::error_code ensureLightingFallback_(rhi::IDevice &device);
         [[nodiscard]] std::error_code ensureProbeMediumFallback_(rhi::IDevice &device);
         // Keeps static g_best_row/g_cell_fill bindings valid on roots that declare
         // them when no current projection attempt owns the committed grids. The
         // shader's ownership bit is clear in that case, so they are never read.
         [[nodiscard]] std::error_code bindOwnershipFallback_(rhi::ShaderCursor &cursor) const;
-        // Background frame tail: captured camera position, forward and
-        // orthographic flag, plus the shared optical frame fields.
-        void fillBackgroundFrame_(GridFrame &frame) const noexcept;
-        // Binds the background receiver's fine CH input and reports whether the
-        // field is live. With no current field the zero fallback is ensured and
-        // bound, and the gate stays clear, so no unlit layer indexes it.
+        // ------------------------------------------------------------------
+        // backdrop receiver and immutable artwork
+        // ------------------------------------------------------------------
+
+        struct alignas(16) BackgroundFrame {
+            static constexpr u32 kHasFineCH{1u};
+            static constexpr u32 kHasProbeExclusion{2u};
+
+            float4x4 m_inverse_view_projection{identity_v};
+            std::array<GridBackgroundLayer, 4u> m_layers{};
+            float m_camera_origin[2]{};
+            float m_raster_extent[2]{};
+            float m_cell_size_m{};
+            float m_receiver_z{};
+            u32 m_sampling{};
+            u32 m_lighting_flags{};
+        };
+        static_assert(sizeof(BackgroundFrame) == 224u and alignof(BackgroundFrame) == 16u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_inverse_view_projection) == 0u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_layers) == 64u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_origin) == 192u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_raster_extent) == 200u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_cell_size_m) == 208u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_receiver_z) == 212u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_sampling) == 216u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_lighting_flags) == 220u);
+
+        void fillBackgroundFrame_(BackgroundFrame &frame) const noexcept;
         [[nodiscard]] std::error_code bindBackgroundFineCH_(
-            rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &has_resolved_cells, bool terrain_draw_enabled);
+            rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &lighting_flags);
         void clearOpticalResources_() noexcept;
         [[nodiscard]] std::error_code ensureSpatialPrograms_(rhi::IDevice &device, bool reactive = false);
 
@@ -1656,9 +1802,6 @@ export namespace pP {
         [[nodiscard]] std::error_code ensureTilePayloads_(
             rhi::IDevice &device, u32 tile_count, FenceCompletionValue completed, FenceWaitHook &wait_for_fence);
 
-        [[nodiscard]] std::error_code ensureIndirectArgs_(
-            rhi::IDevice &device, u32 arg_count, FenceCompletionValue completed, FenceWaitHook &wait_for_fence);
-
         [[nodiscard]] std::error_code ensureCellBuffer_(rhi::IDevice &device, bool atlas_required);
 
         // Loads the generated thermal table and creates its single device copy.
@@ -1688,11 +1831,6 @@ export namespace pP {
         // runs when one is supplied (the growth/replacement path), while
         // shutdown and device loss release still-mapped buffers as-is.
         void releaseTilePayloads_(rhi::IDevice *device) noexcept;
-
-        // Drops the whole indirect-args ring under the same contract as the
-        // payload ring above. The shared ring cursor is owned by the payload
-        // ring's release, so this one leaves it alone.
-        void releaseIndirectArgs_(rhi::IDevice *device) noexcept;
 
         // ------------------------------------------------------------------
         // pass-owned GPU resources
@@ -1780,6 +1918,7 @@ export namespace pP {
             // Bit (1u << static_cast<u32>(class)) for each admitted class.
             u32 m_class_mask{0u};
             bool m_admitted{};
+            bool m_transmissive_liquid{};
 
             [[nodiscard]] bool admitted() const noexcept {
                 return m_admitted;
@@ -1943,9 +2082,7 @@ export namespace pP {
         // m_vertical, which is the field the composite reconstructs.
         ParticleSurfaceFilterProgram m_particle_surface_filter_horizontal{};
         ParticleSurfaceFilterProgram m_particle_surface_filter_vertical{};
-        // The unclamped ceil(3*sigma*samples_per_cell) of the last encoded frame,
-        // kept only so the truncation diagnostic fires on a transition instead of
-        // on every frame. The shared tile's bound is what it is compared against.
+        // The unclamped ceil(3*sigma*samples_per_cell), for the cost fixture.
         u32 m_particle_surface_filter_required_halo{};
         std::array<ParticleSurfaceSlot, kTileRingSize> m_particle_surface_slots{};
         // The slot this frame encoded. Recorded by notifyFrameSubmitted; a
@@ -1959,6 +2096,7 @@ export namespace pP {
         float m_particle_surface_filter_samples_per_cell{};
         u32 m_particle_surface_filter_halo{};
         bool m_particle_surface_encoded{};
+        bool m_particle_surface_readback{};
         EParticleSurfacePreparation m_particle_surface_preparation{EParticleSurfacePreparation::unprepared};
         // A failed optional target allocation must not fail the frame. Retry
         // after a short backoff, or immediately when the extent or MSAA mode
@@ -2025,10 +2163,7 @@ export namespace pP {
         std::array<void *, kTileRingSize> m_tile_payload_mapped{};
         u32 m_tile_ring_cursor{0u};
         u64 m_tile_payload_capacity = 0u;
-        // Shared-cursor coverage, once: the indirect-args ring rotates with
-        // the payload ring on the same cursor, so ONE completion array
-        // (m_tile_slot_values) governs both. A submission references both
-        // slots together; they retire together.
+        // Completion for the payload ring and resources indexed by its cursor.
         std::array<FenceCompletionValue, kTileRingSize> m_tile_slot_values{};
         u32 m_last_used_slot{0u};
 
@@ -2042,15 +2177,6 @@ export namespace pP {
         // Gate 1 telemetry (see accessors above).
         u64 m_atlas_write_count{0u};
         u64 m_growth_wait_count{0u};
-
-        // The compacted MDI args ring: one IndirectDrawArguments per visible
-        // tile, written by the CPU each submit. Same 3-slot rotation on the
-        // shared cursor as the payload ring (governed by the same
-        // m_tile_slot_values, covered once), so a frame's write never lands
-        // in a buffer an in-flight frame is still reading.
-        std::array<rhi::ComPtr<rhi::IBuffer>, kTileRingSize> m_indirect_args{};
-        std::array<void *, kTileRingSize> m_indirect_args_mapped{};
-        u64 m_indirect_args_capacity = 0u;
 
         // Bounded 64 MiB Upload atlas: 2048 physical slots for 1024 logical
         // chunks. Published and retained-table slots stay pinned; retired slots
@@ -2118,6 +2244,53 @@ export namespace pP {
         // One world owns its palette, atlas mappings and retained draw
         // state. Candidate preparation can exchange this value on the owner
         // lane without moving pass programs, completion rings or the camera.
+        // ------------------------------------------------------------------
+        // slab upload and draw state
+        // ------------------------------------------------------------------
+
+        struct SlabPendingUpload {
+            SlabEdits m_edits{};
+            Array<SlabInstance> m_initial_instances{};
+            u64 m_ticket{}, m_revision{};
+        };
+
+        struct SlabArgsSlot {
+            Array<rhi::IndirectDrawArguments> m_args{};
+            rhi::ComPtr<rhi::IBuffer> m_buffer{};
+            FenceCompletionValue m_last_use{kFenceValueNone};
+        };
+
+        struct SlabUploadState {
+            std::array<SlabArgsSlot, 2u> m_args_slots{};
+            std::optional<SlabPendingUpload> m_pending{};
+            Array<SlabGroupCounts> m_groups{};
+            Array<rhi::IndirectDrawArguments> m_args_scratch{};
+            rhi::ComPtr<rhi::IBuffer> m_instances{}, m_template_vertices{};
+            u64 m_ticket{}, m_revision{}, m_seed{}, m_accepted_edits{};
+            std::optional<u32> m_draw_slot{};
+            float m_cell_size_m{}, m_thickness_m{};
+            u32 m_boundary_material_id{};
+            bool m_encoded{};
+            bool m_draw_prepared{}, m_args_uploaded{}, m_args_read{};
+        };
+
+        [[nodiscard]] std::error_code prepareSlabDraw_(const PreRenderContext &context);
+        [[nodiscard]] std::error_code applySlabPublication_(const GridStagedFrame &stage);
+        [[nodiscard]] std::error_code renderSlab_(const DrawContext &context);
+        [[nodiscard]] std::error_code ensureSlabPipeline_(
+            rhi::IDevice &device, const RenderPipelineSignature &signature);
+
+        void commitSlabUploads_() noexcept;
+        void settleSlabDraw_(FenceCompletionValue submitted) noexcept;
+
+        rhi::ComPtr<rhi::IShaderProgram> m_slab_program{};
+        rhi::ComPtr<rhi::IRenderPipeline> m_slab_pipeline{};
+        std::optional<RenderPipelineSignature> m_slab_signature{};
+
+        // ------------------------------------------------------------------
+        // per-world resources
+        // ------------------------------------------------------------------
+
         struct WorldResources {
             std::unique_ptr<GpuParticleStorage> m_gpu_particles{};
             std::shared_ptr<std::atomic<u64>> m_initial_particle_epoch{};
@@ -2176,6 +2349,7 @@ export namespace pP {
             // CPU code never writes GPU-readable device memory directly.
             rhi::ComPtr<rhi::IBuffer> m_terrain_cells{};
             rhi::ComPtr<rhi::IBuffer> m_terrain_staging{};
+            std::unique_ptr<SlabUploadState> m_slab{};
             void *m_terrain_staging_mapped{};
             std::array<FenceCompletionValue, kTileRingSize> m_terrain_staging_values{};
             Array<u32> m_terrain_encoded_chunks{};
@@ -2280,6 +2454,9 @@ export namespace pP {
     struct GridStagedFrame {
         // Render the retained grid and actors while the client session is frozen.
         bool m_retain_content{false};
+        // A live writer has sealed the scene. The inline editor must decline
+        // it as the worker's admission gate would.
+        bool m_scene_boundary_closed{};
         // Static terrain can retain its checked cohort while the ordinary game
         // actor overlay advances; frozen-session callers keep the default false.
         bool m_update_actors_on_retained_terrain{};
@@ -2304,6 +2481,7 @@ export namespace pP {
         EParticlePresentation m_particle_presentation{EParticlePresentation::seeds};
         Array<GridTileSubmission> m_tiles{};
         Array<GridStagedUpload> m_uploads{};
+        std::shared_ptr<const SlabPublication> m_slab{};
         EGridDiagnosticMode m_diagnostic_mode{EGridDiagnosticMode::textured};
         u64 m_diagnostic_revision{};
         Array<GridDiagnosticColor> m_diagnostic_palette{};
@@ -2326,5 +2504,6 @@ export namespace pP {
         u64 m_ack_seed{};
         Array<u32> m_ack_chunk_ids{};
         Array<u64> m_ack_revisions{};
+        std::optional<WorldBoundary> m_world_boundary{};
     };
 }

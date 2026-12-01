@@ -240,8 +240,9 @@ export namespace pP {
         // staged payloads for this frame. The game's present/submit phases
         // must run between super_t::update()/render() to structurally
         // minimize the lifetime of the editor's private staging buffer.
-        void submitGridStage(GridPass::GridStagedFrame stage) noexcept {
+        void submitGridStage(GridPass::GridStagedFrame stage, std::optional<u64> coverage_revision = {}) noexcept {
             m_grid_stage = std::move(stage);
+            m_grid_coverage_revision = coverage_revision;
         }
         [[nodiscard]] std::error_code submitGridWorld(std::shared_ptr<const GridWorldCommand> command);
         void submitTriangleStage(TrianglePass::TriangleStagedFrame stage) noexcept {
@@ -270,6 +271,17 @@ export namespace pP {
         [[nodiscard]] virtual std::error_code executeRenderWork_(
             const RenderFrameRequest &request, RenderFrameResult &out_result);
 
+        // ------------------------------------------------------------------
+        // presentation and stage settlement
+        // ------------------------------------------------------------------
+
+        // A sealed scene passes no world identity: C selects the post owner's
+        // retained output by extent and reads its producer stamps.
+        [[nodiscard]] std::error_code executePresentStage_(
+            const RenderFrameRequest &request, RenderFrameResult &out_result, const PresentationGrid &grid,
+            std::optional<GridWorldIdentity> scene_world, bool lighting_armed, std::optional<u32> injected_stage,
+            const ITimerClock *clock, RenderCpuObservations &cpu);
+
         // Submission acceptance is independent of present: every participant
         // stamps off the accepted SUBMIT value (lastSubmitted advancement),
         // never off the present verdict.
@@ -277,8 +289,11 @@ export namespace pP {
         // and accepted value; acceptance commits the stage's owned state once,
         // a definite rejection commits nothing, and a possibly-executed submit
         // quarantines dependent resources (never a retry or in-place rollback).
-        void settleSceneStage_(RenderFrameResult &out, FenceCompletionValue before, std::error_code error) noexcept;
-        void settleResolveStage_(RenderFrameResult &out, FenceCompletionValue before, std::error_code error) noexcept;
+        [[nodiscard]] u64 settleSceneStage_(
+            RenderFrameResult &out, FenceCompletionValue before, std::error_code error) noexcept;
+        void settleResolveStage_(
+            RenderFrameResult &out, FenceCompletionValue before, std::error_code error,
+            PostProcessPass::PictureSource source) noexcept;
         void settlePresentStage_(RenderFrameResult &out, FenceCompletionValue before, std::error_code error) noexcept;
         // Definitely-unsubmitted release for A's armed owners (lighting
         // attempt, reconstruction pending frame, post pending frame).
@@ -292,25 +307,18 @@ export namespace pP {
         safe_ptr<IRhiService> m_lane_rhi_service{};
         safe_ptr<IShaderService> m_lane_shader_service{};
         u64 m_lane_dropped_frames{0u};
+        u64 m_active_coverage_revision{};
+        GridWorldIdentity m_active_coverage_world{};
+        std::optional<u64> m_grid_coverage_revision{};
 
         std::optional<mesh::SceneAsset> m_scene{};
         Array<image::ImageAsset> m_images{};
         TrianglePass::UploadedScene m_uploaded_scene{};
 
-        // Reconstruction owns scene color. Each completion-gated depth slot
-        // matches that scene's raster extent and sample count.
-        struct SceneDepthSlot {
-            rhi::ComPtr<rhi::ITexture> m_depth{};
-            rhi::ComPtr<rhi::ITextureView> m_view{};
-            int2 m_extent{zero_v};
-            FenceCompletionValue m_last_use{kFenceValueNone};
-        };
-
-        [[nodiscard]] std::error_code ensureSceneDepth_(rhi::IDevice &device, int2 raster_extent, u32 samples);
         // Resolves the stage-A/B attachment views for this frame (scene color
         // and post output), recreating a cached view only when its texture
         // identity changed.
-        [[nodiscard]] std::error_code resolveStageAttachments_(rhi::IDevice &device, int2 raster_extent);
+        [[nodiscard]] std::error_code resolveStageAttachments_();
         void releaseStageTargets_() noexcept;
 
         std::unique_ptr<Player> m_player{};
@@ -330,7 +338,6 @@ export namespace pP {
         i32 m_sky_hour{-1};
         float m_cell_size_m{1.0f};
         WorldLightingControls m_lighting{};
-        std::array<SceneDepthSlot, kFrameRingSlots> m_scene_depths{};
         rhi::ComPtr<rhi::ITextureView> m_scene_color_view{};
         rhi::ComPtr<rhi::ITextureView> m_post_output_view{};
         const rhi::ITexture *m_scene_color_texture{};
@@ -339,8 +346,6 @@ export namespace pP {
         // camera-cut generation that resets screen history.
         TimeSpan m_active_elapsed{};
         u64 m_camera_cut_generation{};
-        u32 m_scene_depth_cursor{};
-        u32 m_scene_depth_selected{};
         SceneVisibility m_scene_visibility{};
         bool m_msaa_upsampling{true};
         bool m_msaa_committed{true};

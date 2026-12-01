@@ -92,6 +92,268 @@ namespace pP::tests::detail {
         PPR_TEST_ASSERT(not snapshot.m_frustum.isVisible(Box{float3{300.0f, 100.0f, 0.5f}, 0.1f}));
     };
 
+    // ------------------------------------------------------------------
+    // fixed-plane perspective camera
+    // ------------------------------------------------------------------
+
+    [[nodiscard]] PlaneCameraViewport planeViewport(const int2 extent) noexcept {
+        return {
+            .m_client_size = float2{static_cast<float>(extent.x), static_cast<float>(extent.y)},
+            .m_native_size = extent,
+            .m_picture_size = extent};
+    }
+
+    struct PlaneCameraFixture {
+        PanCameraController m_controller{};
+        InputMapping m_mapping{"PlaneCamera"};
+        InputListener m_listener{};
+        Camera m_camera{};
+        PlaneCameraViewport m_viewport{planeViewport(int2{801, 603})};
+
+        PlaneCameraFixture() {
+            m_controller.provideInputActionKeyMappings(m_mapping);
+            m_listener.addInputMapping(SharedInputMapping{&m_mapping}, 0);
+            PPR_TEST_ASSERT(not m_controller.setWorldGeometry(100.0f, 0.25f, 1.0f));
+            PPR_TEST_ASSERT(not m_controller.setPlaneHeight(24.0f));
+            m_controller.focusOn(float2{50.0f, 50.0f});
+            update();
+        }
+
+        void update() {
+            m_controller.setViewport(m_viewport);
+            m_camera.updateModel(std::chrono::milliseconds{16}, m_controller, testViewport(m_viewport.m_native_size));
+        }
+
+        void cursor(const float2 pos) {
+            const InputMessage event{
+                InputKey::mouse_2d, InputValue{InputAxis2D{.m_absolute = pos, .m_relative = float2{zero_v}}},
+                InputDeviceID{0u}, EInputMessageEvent::axis};
+            (void) m_listener.postKeyEvent(std::chrono::milliseconds{1}, event);
+        }
+
+        void button(const InputKey key, const bool pressed) {
+            const InputMessage event{
+                key, InputValue{InputDigital{pressed}}, InputDeviceID{0u},
+                pressed ? EInputMessageEvent::pressed : EInputMessageEvent::released};
+            (void) m_listener.postKeyEvent(std::chrono::milliseconds{1}, event);
+        }
+
+        void wheel(const float notches) {
+            const InputMessage event{
+                InputKey::mouse_wheel_axis_y, InputValue{InputAxis1D{.m_absolute = notches, .m_relative = notches}},
+                InputDeviceID{0u}, EInputMessageEvent::axis};
+            (void) m_listener.postKeyEvent(std::chrono::milliseconds{1}, event);
+            update();
+        }
+
+        [[nodiscard]] float2 pick(const float2 cursor) const {
+            const auto point = pickCameraPlane(m_camera.getSnapshot(), m_viewport, cursor);
+            PPR_TEST_ASSERT(point.has_value());
+            return *point;
+        }
+    };
+
+    PPR_UNIT_TEST (plane_camera_projects_front_with_positive_increasing_depth) {
+        PlaneCameraFixture fixture;
+        fixture.wheel(100.0f);
+        const float minimum = fixture.m_controller.getPlaneHeight();
+        fixture.wheel(-100.0f);
+        const float maximum = fixture.m_controller.getPlaneHeight();
+        for (const float height: {minimum, maximum}) {
+            PPR_TEST_ASSERT(not fixture.m_controller.setPlaneHeight(height));
+            fixture.update();
+
+            const CameraSnapshot &snapshot = fixture.m_camera.getSnapshot();
+            const float distance_to_plane = height / (2.0f * std::tan(25.0f * pi_v<float> / 180.0f));
+            const float4 view_eye = float4{snapshot.m_origin, 1.0f} * snapshot.m_view;
+            const float4 view_front = float4{50.0f, 50.0f, 0.0f, 1.0f} * snapshot.m_view;
+            PPR_TEST_ASSERT(distance(view_eye, float4{0.0f, 0.0f, 0.0f, 1.0f}) < kEps);
+            PPR_TEST_ASSERT(distance(view_front, float4{0.0f, 0.0f, distance_to_plane, 1.0f}) < kEps);
+            PPR_TEST_ASSERT(snapshot.m_origin.z < 0.0f);
+            PPR_TEST_ASSERT(std::abs(snapshot.m_fov - 50.0f * pi_v<float> / 180.0f) < kEps);
+            PPR_TEST_ASSERT(
+                std::abs(snapshot.m_z_near - std::max(distance_to_plane / 2.0f, distance_to_plane - 1.0f)) < kEps);
+            PPR_TEST_ASSERT(std::abs(snapshot.m_z_far - (distance_to_plane + 5.0f)) < kEps);
+            PPR_TEST_ASSERT(snapshot.m_right.x > 0.999f);
+            PPR_TEST_ASSERT(not snapshot.m_frustum.isVisible(Box{snapshot.m_origin - math::axis_z, 0.1f}));
+
+            const float4 front = view_front * snapshot.m_projection;
+            const float4 wall = float4{50.0f, 50.0f, 0.5f, 1.0f} * snapshot.m_view_projection;
+            const float4 rear = float4{50.0f, 50.0f, 1.0f, 1.0f} * snapshot.m_view_projection;
+            const float4 right = float4{50.25f, 50.0f, 0.0f, 1.0f} * snapshot.m_view_projection;
+            PPR_TEST_ASSERT(0.0f < front.z / front.w and front.z / front.w < wall.z / wall.w);
+            PPR_TEST_ASSERT(wall.z / wall.w < rear.z / rear.w and rear.z / rear.w < 1.0f);
+            PPR_TEST_ASSERT(right.x / right.w > front.x / front.w);
+        }
+    };
+
+    PPR_UNIT_TEST (plane_camera_wheel_anchors_odd_native_pixels_across_resize) {
+        PlaneCameraFixture fixture;
+        const float2 cursor{169.25f, 498.0f};
+        fixture.cursor(cursor);
+        const float2 before = fixture.pick(cursor);
+        fixture.wheel(1.0f);
+        PPR_TEST_ASSERT(std::abs(fixture.m_controller.getPlaneHeight() - 20.0f) < kEps);
+        PPR_TEST_ASSERT(distance(fixture.pick(cursor), before) < kEps);
+
+        fixture.update();
+        PPR_TEST_ASSERT(std::abs(fixture.m_controller.getPlaneHeight() - 20.0f) < kEps);
+        PPR_TEST_ASSERT(distance(fixture.pick(cursor), before) < kEps);
+
+        fixture.m_viewport = planeViewport(int2{923, 621});
+        fixture.update();
+        PPR_TEST_ASSERT(std::abs(fixture.m_controller.getPlaneHeight() - 20.0f) < kEps);
+
+        const float2 resized = fixture.pick(cursor);
+        fixture.wheel(-2.0f);
+        PPR_TEST_ASSERT(std::abs(fixture.m_controller.getPlaneHeight() - 28.8f) < kEps);
+        PPR_TEST_ASSERT(distance(fixture.pick(cursor), resized) < kEps);
+    };
+
+    PPR_UNIT_TEST (plane_camera_drag_keeps_pressed_world_point_with_no_inertial_lag) {
+        PlaneCameraFixture fixture;
+        const float2 press{477.5f, 301.0f};
+        const float2 moved{573.0f, 192.0f};
+        const float2 anchor = fixture.pick(press);
+        fixture.cursor(press);
+        fixture.button(InputKey::middle_mouse_button, true);
+        fixture.cursor(moved);
+        fixture.update();
+        PPR_TEST_ASSERT(distance(fixture.pick(moved), anchor) < kEps);
+
+        fixture.m_viewport = planeViewport(int2{927, 541});
+        fixture.update();
+        PPR_TEST_ASSERT(distance(fixture.pick(moved), anchor) < kEps);
+
+        fixture.button(InputKey::middle_mouse_button, false);
+        fixture.update();
+        const float2 centre = fixture.m_controller.getCentre();
+        fixture.cursor(press);
+        fixture.update();
+        PPR_TEST_ASSERT(distance(fixture.m_controller.getCentre(), centre) < kEps);
+    };
+
+    PPR_UNIT_TEST (plane_camera_edge_zoom_anchors_before_world_clamp) {
+        PlaneCameraFixture fixture;
+        const float aspect = 801.0f / 603.0f;
+        const float left_bound = 12.0f * aspect;
+        fixture.m_controller.focusOn(float2{0.0f, 50.0f});
+        fixture.update();
+        PPR_TEST_ASSERT(std::abs(fixture.m_controller.getCentre().x - left_bound) < kEps);
+
+        const float2 cursor{0.0f, 413.0f};
+        fixture.cursor(cursor);
+        const float2 before = fixture.pick(cursor);
+        fixture.wheel(100.0f);
+        PPR_TEST_ASSERT(std::abs(fixture.m_controller.getPlaneHeight() - 2.0f) < kEps);
+        PPR_TEST_ASSERT(distance(fixture.pick(cursor), before) < kEps);
+
+        fixture.wheel(-100.0f);
+        const float max_height = 100.0f / aspect;
+        PPR_TEST_ASSERT(std::abs(fixture.m_controller.getPlaneHeight() - max_height) < kEps);
+        PPR_TEST_ASSERT(std::abs(fixture.m_controller.getCentre().x - 50.0f) < kEps);
+    };
+
+    PPR_UNIT_TEST (plane_camera_pick_rejects_missed_plane_and_undoes_native_picture_mapping) {
+        const std::array samples{float2{4.0f, -3.0f}};
+        PlaneCameraFixture fixture;
+        fixture.m_camera.setJitterSamples(CameraJitterSamples{std::span<const float2>(samples)});
+        fixture.update();
+
+        const auto &snapshot = fixture.m_camera.getSnapshot();
+        PPR_TEST_ASSERT(std::abs(snapshot.m_jitter.x) > kEps);
+
+        const PlaneCameraViewport viewport{
+            .m_client_size = float2{200.0f, 150.0f},
+            .m_native_size = int2{400, 300},
+            .m_picture_origin = int2{0, 20},
+            .m_picture_size = int2{403, 277}};
+        const float2 cursor{100.0f, 79.0f};
+        const auto point = pickCameraPlane(snapshot, viewport, cursor);
+        PPR_TEST_ASSERT(point.has_value());
+        PPR_TEST_ASSERT(std::abs(point->x - (50.0f + (200.5f / 403.0f - 0.5f) * 24.0f * 801.0f / 603.0f)) < kEps);
+        PPR_TEST_ASSERT(std::abs(point->y - 50.0f) < kEps);
+
+        const float4 clip = float4{point->x, point->y, 0.0f, 1.0f} * snapshot.m_view_projection;
+        const float2 client = viewport.clientAt(float2{clip.x / clip.w, clip.y / clip.w});
+        PPR_TEST_ASSERT(distance(client, float2{100.25f, 79.25f}) < kEps);
+
+        PPR_TEST_ASSERT(not pickCameraPlane(snapshot, viewport, float2{100.0f, 9.99f}));
+        PPR_TEST_ASSERT(not pickCameraPlane(snapshot, viewport, float2{200.0f, 79.0f}));
+        PPR_TEST_ASSERT(
+            not pickCameraPlane(snapshot, viewport, float2{std::numeric_limits<float>::quiet_NaN(), 79.0f}));
+
+        CameraModel clipped = makePlaneCameraModel(float2{50.0f, 50.0f}, 24.0f, 0.25f, 1.0f);
+        clipped.m_z_far = -clipped.m_origin.z - 0.5f;
+        fixture.m_camera.updateModel(std::chrono::milliseconds{16}, clipped, testViewport(int2{801, 603}));
+        PPR_TEST_ASSERT(not pickCameraPlane(fixture.m_camera.getSnapshot(), viewport, cursor));
+    };
+
+    PPR_UNIT_TEST (plane_camera_keyboard_pan_tracks_logical_plane_scale) {
+        PlaneCameraFixture fixture;
+        fixture.m_controller.setPositionInertia(100000.0f);
+        fixture.m_viewport.m_client_size = float2{400.5f, 301.5f};
+        fixture.update();
+
+        fixture.button(InputKey::d, true);
+        fixture.update();
+        const float first_x = fixture.m_controller.getCentre().x;
+        PPR_TEST_ASSERT(std::abs(first_x - (50.0f + 600.0f * 24.0f / 301.5f * 0.016f)) < kEps);
+
+        fixture.wheel(1.0f); // A held key immediately uses the new metres per logical pixel.
+        const float zoomed_x = fixture.m_controller.getCentre().x;
+        PPR_TEST_ASSERT(std::abs(zoomed_x - first_x - 600.0f * 20.0f / 301.5f * 0.016f) < kEps);
+
+        fixture.button(InputKey::d, false);
+        fixture.update();
+        PPR_TEST_ASSERT(std::abs(fixture.m_controller.getCentre().x - zoomed_x) < kEps);
+    };
+
+    PPR_UNIT_TEST (plane_camera_focus_and_follow_are_centred) {
+        PlaneCameraFixture fixture;
+        fixture.m_controller.setPositionInertia(100000.0f);
+        fixture.m_controller.focusOn(float2{30.0f, 40.0f});
+        fixture.update();
+        PPR_TEST_ASSERT(fixture.m_camera.hasCameraCut());
+        PPR_TEST_ASSERT(distance(fixture.pick(float2{400.0f, 301.0f}), float2{30.0f, 40.0f}) < kEps);
+
+        fixture.m_controller.setFollowTarget(float2{60.0f, 40.0f});
+        fixture.update();
+        PPR_TEST_ASSERT(fixture.m_controller.getCentre().x > 30.0f and fixture.m_controller.getCentre().x < 60.0f);
+
+        fixture.button(InputKey::w, true);
+        fixture.update();
+        PPR_TEST_ASSERT(not fixture.m_controller.getFollowTarget().has_value());
+        PPR_TEST_ASSERT(fixture.m_controller.getCentre().y > 40.0f);
+    };
+
+    PPR_UNIT_TEST (plane_camera_restores_centre_and_height_after_preview) {
+        PlaneCameraFixture fixture;
+        fixture.m_controller.focusOn(float2{35.0f, 60.0f});
+        fixture.wheel(1.0f);
+        const float2 centre = fixture.m_controller.getCentre();
+        const float height = fixture.m_controller.getPlaneHeight();
+
+        PPR_TEST_ASSERT(not fixture.m_controller.setWorldGeometry(80.0f, 0.5f, 2.0f));
+        PPR_TEST_ASSERT(not fixture.m_controller.setPlaneHeight(36.0f));
+        fixture.m_controller.focusOn(float2{40.0f, 40.0f});
+        fixture.update();
+
+        fixture.m_viewport = planeViewport(int2{719, 497});
+        PPR_TEST_ASSERT(not fixture.m_controller.setWorldGeometry(100.0f, 0.25f, 1.0f));
+        PPR_TEST_ASSERT(not fixture.m_controller.setPlaneHeight(height));
+        fixture.m_controller.focusOn(centre);
+        fixture.update();
+
+        PPR_TEST_ASSERT(fixture.m_camera.hasCameraCut());
+        PPR_TEST_ASSERT(std::abs(fixture.m_controller.getPlaneHeight() - height) < kEps);
+        PPR_TEST_ASSERT(distance(fixture.pick(float2{359.0f, 248.0f}), centre) < kEps);
+    };
+
+    // ------------------------------------------------------------------
+    // view matrices and camera state
+    // ------------------------------------------------------------------
+
     PPR_UNIT_TEST (look_at_canonical) {
         const float4x4 view = float4x4::lookat(
             float3{0.0f, 0.0f, 1.0f}, float3{0.0f, 0.0f, 0.0f}, float3{0.0f, 1.0f, 0.0f});
@@ -504,35 +766,6 @@ namespace pP::tests::detail {
         }
         const Quaternion rot_100ms = mouse_rotation(std::chrono::milliseconds{100});
         PPR_TEST_ASSERT(dot(rot_1ms, rot_100ms) > 1.0f - kEps);
-
-        // Hoisted: single Pan fixture reused for both dts (was 2 fixtures).
-        PanCameraController wheel_ctrl;
-        wheel_ctrl.setPositionInertia(100000.0f);
-        InputMapping wheel_mapping{"PanCameraWheelImpulse"};
-        wheel_ctrl.provideInputActionKeyMappings(wheel_mapping);
-        InputListener wheel_listener;
-        wheel_listener.addInputMapping(SharedInputMapping{&wheel_mapping}, 0);
-        const InputMessage wheel{
-            InputKey::mouse_wheel_axis_y, InputValue{InputAxis1D{.m_absolute = 1.0f, .m_relative = 1.0f}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        const auto wheel_zoom = [&](const TimeSpan dt) {
-            (void) wheel_listener.postKeyEvent(std::chrono::milliseconds{1}, wheel);
-            CameraModel model{};
-            wheel_ctrl.updateCameraModel(dt, model);
-            const float first_scale = model.m_ortho_scale;
-            PPR_TEST_ASSERT(first_scale < 1.0f);
-            PPR_TEST_ASSERT(std::abs(model.m_origin.z) < kEps);
-            wheel_ctrl.updateCameraModel(dt, model);
-            PPR_TEST_ASSERT(std::abs(model.m_ortho_scale - first_scale) < kEps);
-            PPR_TEST_ASSERT(std::abs(model.m_origin.z) < kEps);
-            return first_scale;
-        };
-
-        const float scale_1ms = wheel_zoom(std::chrono::milliseconds{1});
-        wheel_ctrl.resetInputState();
-        (void) wheel_ctrl.setOrthoScale(1.0f);
-        const float scale_100ms = wheel_zoom(std::chrono::milliseconds{100});
-        PPR_TEST_ASSERT(std::abs(scale_1ms - scale_100ms) < kEps);
     };
 
     PPR_UNIT_TEST (free_camera_gamepad_rate) {
@@ -569,6 +802,11 @@ namespace pP::tests::detail {
     PPR_UNIT_TEST (camera_key_handoff_retires_rate_before_consumed_release) {
         PanCameraController controller;
         controller.setPositionInertia(100000.0f);
+        controller.setViewport(planeViewport(int2{801, 603}));
+        controller.focusOn(float2{100.0f, 100.0f});
+        CameraModel model{};
+        controller.updateCameraModel(std::chrono::milliseconds{16}, model);
+
         InputMapping camera_mapping{"CameraHandoff"};
         controller.provideInputActionKeyMappings(camera_mapping);
         InputAction gameplay{"GameplayHandoff", EInputValueType::digital, EInputActionFlags::none};
@@ -580,10 +818,9 @@ namespace pP::tests::detail {
         const InputMessage press{
             InputKey::d, InputValue{InputDigital{true}}, InputDeviceID{0u}, EInputMessageEvent::pressed};
         (void) listener.postKeyEvent(std::chrono::milliseconds{1}, press);
-        CameraModel model{};
         controller.updateCameraModel(std::chrono::milliseconds{16}, model);
         const auto position = model.m_origin;
-        PPR_TEST_ASSERT(position.x > 0.0f);
+        PPR_TEST_ASSERT(position.x > 100.0f);
 
         gameplay.setConsumeInput(true);
         controller.resetInputState();
@@ -1016,597 +1253,6 @@ namespace pP::tests::detail {
         PPR_TEST_ASSERT(distance(ctrl.getPosition(), float3{1.0f, 2.0f, 3.0f}) < kEps);
     };
 
-    // Pan maps WASD to plane axes (W/S vertical, A/D horizontal) and Q/E to depth.
-    // Hoisted: single fixture reused for all 8 directions (was 8 fixtures).
-    PPR_UNIT_TEST (pan_camera_key_directions) {
-        PanCameraController ctrl;
-        InputMapping mapping{"PanCameraDirections"};
-        ctrl.provideInputActionKeyMappings(mapping);
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        const auto displacement = [&](const InputKey key) {
-            const InputMessage press{
-                key, InputValue{InputDigital{true}}, InputDeviceID{0u}, EInputMessageEvent::pressed};
-            (void) listener.postKeyEvent(std::chrono::milliseconds{250}, press);
-            CameraModel model{};
-            ctrl.updateCameraModel(std::chrono::milliseconds{250}, model);
-            const float3 origin = model.m_origin;
-            // Reset for the next direction: clear the held rate and teleport
-            // the eye back to zero (sign-only asserts tolerate filter
-            // re-convergence; default inertia is unpinned).
-            ctrl.resetInputState();
-            ctrl.translate(float3{zero_v}, true);
-            {
-                CameraModel reset_model{};
-                ctrl.updateCameraModel(std::chrono::milliseconds{16}, reset_model);
-            }
-            return origin;
-        };
-
-        PPR_TEST_ASSERT(displacement(InputKey::w).y > 1e-2f);
-        PPR_TEST_ASSERT(displacement(InputKey::s).y < -1e-2f);
-        PPR_TEST_ASSERT(displacement(InputKey::a).x < -1e-2f);
-        PPR_TEST_ASSERT(displacement(InputKey::d).x > 1e-2f);
-        PPR_TEST_ASSERT(displacement(InputKey::q).z < -1e-2f);
-        PPR_TEST_ASSERT(displacement(InputKey::e).z > 1e-2f);
-        PPR_TEST_ASSERT(displacement(InputKey::gamepad_dpad_left).x < -1e-2f);
-        PPR_TEST_ASSERT(displacement(InputKey::gamepad_dpad_right).x > 1e-2f);
-    };
-
-    // The pan pose stays on its plane with the plane basis.
-    // NOTE: axis-aligned plane â€” axis inputs are exactly unit, and
-    // isNormalized's default (10x float eps) covers oblique normalize() output.
-    PPR_UNIT_TEST (pan_camera_parallel_plane) {
-        PanCameraController ctrl;
-        const float3 normal{0.0f, 0.0f, -1.0f};
-        const float3 point{2.0f, -1.0f, 0.5f};
-        ctrl.setParallelPlane(normal, float3{0.0f, 1.0f, 0.0f}, true);
-        const float3 eye{point.x + normal.x * 7.0f + 1.0f, point.y + normal.y * 7.0f, point.z + normal.z * 7.0f - 1.0f};
-        ctrl.translate(eye, true);
-        CameraModel model{};
-        ctrl.updateCameraModel(std::chrono::milliseconds{250}, model);
-        PPR_TEST_ASSERT(distance(model.m_origin, eye) < 1e-3f);
-        PPR_TEST_ASSERT(model.m_has_camera_cut);
-        const float3 forward = quaternionTransform(model.m_basis, math::axis_z);
-        PPR_TEST_ASSERT(std::abs(forward.x + normal.x) < 1e-3f);
-        PPR_TEST_ASSERT(std::abs(forward.y + normal.y) < 1e-3f);
-        PPR_TEST_ASSERT(std::abs(forward.z + normal.z) < 1e-3f);
-    };
-
-    PPR_UNIT_TEST (pan_camera_ortho_scale_validates_explicit_bounds) {
-        PanCameraController controller;
-        PPR_TEST_ASSERT(controller.getOrthoScale() == 1.0f);
-        PPR_TEST_ASSERT(not controller.setOrthoScale(0.001f));
-        PPR_TEST_ASSERT(not controller.setOrthoScale(1000.0f));
-        PPR_TEST_ASSERT(not controller.setOrthoScale(0.25f));
-
-        constexpr float invalid_scales[]{0.0f, -1.0f, 0.0009f, 1000.1f};
-        for (const float scale: invalid_scales) {
-            PPR_TEST_ASSERT(controller.setOrthoScale(scale) == std::make_error_code(std::errc::invalid_argument));
-            PPR_TEST_ASSERT(controller.getOrthoScale() == 0.25f);
-        }
-        PPR_TEST_ASSERT(
-            controller.setOrthoScale(std::numeric_limits<float>::infinity()) ==
-            std::make_error_code(std::errc::invalid_argument));
-        PPR_TEST_ASSERT(
-            controller.setOrthoScale(-std::numeric_limits<float>::infinity()) ==
-            std::make_error_code(std::errc::invalid_argument));
-        PPR_TEST_ASSERT(
-            controller.setOrthoScale(std::numeric_limits<float>::quiet_NaN()) ==
-            std::make_error_code(std::errc::invalid_argument));
-        PPR_TEST_ASSERT(controller.getOrthoScale() == 0.25f);
-
-        CameraModel model{};
-        controller.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(model.m_ortho_scale == 0.25f);
-    };
-
-    // A world-bounded camera never zooms the visible rect past the world:
-    // the scale ceiling is the tightest axis ratio, so an over-large request
-    // clamps instead of failing or escaping the bounds.
-    PPR_UNIT_TEST (ortho_scale_cannot_exceed_world_extent) {
-        PanCameraController camera;
-        PPR_TEST_ASSERT(not camera.setWorldBounds(float2{0, 0}, float2{128, 128}));
-        camera.setViewportSize(float2{1920, 1080});
-        PPR_TEST_ASSERT(not camera.setOrthoScale(1000.0f));
-        const float max_scale = 128.0f / 1920.0f;
-        PPR_TEST_ASSERT(camera.getOrthoScale() <= max_scale);
-        PPR_TEST_ASSERT(camera.getOrthoScale() >= 0.001f);
-    };
-
-    // A viewport resize can make a previously valid scale exceed the world:
-    // the next update re-clamps so viewport * scale stays within the bounds.
-    PPR_UNIT_TEST (ortho_scale_reclamps_after_viewport_growth) {
-        PanCameraController camera;
-        PPR_TEST_ASSERT(not camera.setWorldBounds(float2{0, 0}, float2{128, 128}));
-        camera.setViewportSize(float2{640, 360});
-        PPR_TEST_ASSERT(not camera.setOrthoScale(0.2f));
-        camera.setViewportSize(float2{1920, 1080});
-
-        CameraModel model{};
-        camera.updateCameraModel(std::chrono::milliseconds{16}, model);
-        const float max_scale = 128.0f / 1920.0f;
-        PPR_TEST_ASSERT(camera.getOrthoScale() <= max_scale);
-        PPR_TEST_ASSERT(camera.getOrthoScale() >= 0.001f);
-    };
-
-    PPR_UNIT_TEST (pan_camera_wheel_zoom_anchors_cursor_and_never_moves_depth) {
-        PanCameraController controller;
-        PPR_TEST_ASSERT(not controller.setOrthoScale(0.25f));
-        InputMapping mapping{"PanCameraOrthoWheel"};
-        controller.provideInputActionKeyMappings(mapping);
-        const auto wheel_bindings = std::ranges::count_if(mapping.m_keymap, [](const InputActionKeyMapping &binding) {
-            return binding.m_key == InputKey::mouse_wheel_axis_y;
-        });
-        PPR_TEST_ASSERT(wheel_bindings == 1);
-
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        const InputMessage wheel_up{
-            InputKey::mouse_wheel_axis_y, InputValue{InputAxis1D{.m_absolute = 1.0f, .m_relative = 1.0f}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, wheel_up);
-        CameraModel model{};
-        controller.updateCameraModel(std::chrono::milliseconds{16}, model);
-        const float zoomed_scale = 0.25f * std::exp(-0.1f);
-        PPR_TEST_ASSERT(std::abs(controller.getOrthoScale() - zoomed_scale) < kEps);
-        PPR_TEST_ASSERT(std::abs(model.m_ortho_scale - zoomed_scale) < kEps);
-        PPR_TEST_ASSERT(std::abs(model.m_origin.z) < kEps);
-
-        controller.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(std::abs(model.m_ortho_scale - zoomed_scale) < kEps);
-        PPR_TEST_ASSERT(std::abs(model.m_origin.z) < kEps);
-
-        const InputMessage wheel_down{
-            InputKey::mouse_wheel_axis_y, InputValue{InputAxis1D{.m_absolute = -1.0f, .m_relative = -1.0f}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, wheel_down);
-        controller.resetInputState();
-        controller.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(std::abs(model.m_ortho_scale - zoomed_scale) < kEps);
-        PPR_TEST_ASSERT(std::abs(model.m_origin.z) < kEps);
-
-        // Anchored contract: the ground point under the cursor is invariant.
-        // Identity-ish plane basis, eye (100,100,-0.5), viewport 800x600,
-        // cursor (600,100): pre-zoom ground hit is (400,350,0).
-        PanCameraController anchored;
-        anchored.setPositionInertia(100000.0f);
-        anchored.setViewportSize(float2{800.0f, 600.0f});
-        PPR_TEST_ASSERT(not anchored.setOrthoScale(0.5f));
-        InputMapping anchored_mapping{"PanCameraAnchoredZoom"};
-        anchored.provideInputActionKeyMappings(anchored_mapping);
-        InputListener anchored_listener;
-        anchored_listener.addInputMapping(SharedInputMapping{&anchored_mapping}, 0);
-        anchored.setParallelPlane(float3{0.0f, 0.0f, -1.0f}, float3{0.0f, 1.0f, 0.0f}, true);
-        anchored.translate(float3{100.0f, 100.0f, -0.5f}, true);
-        CameraModel anchored_model{};
-        anchored.updateCameraModel(std::chrono::milliseconds{16}, anchored_model);
-        const InputMessage cursor_at{
-            InputKey::mouse_2d,
-            InputValue{InputAxis2D{.m_absolute = float2{600.0f, 100.0f}, .m_relative = float2{0.0f, 0.0f}}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        (void) anchored_listener.postKeyEvent(std::chrono::milliseconds{1}, cursor_at);
-        anchored.updateCameraModel(std::chrono::milliseconds{16}, anchored_model);
-        PPR_TEST_ASSERT(distance(anchored_model.m_origin, float3{100.0f, 100.0f, -0.5f}) < kEps);
-        (void) anchored_listener.postKeyEvent(std::chrono::milliseconds{1}, wheel_up);
-        anchored.updateCameraModel(std::chrono::milliseconds{16}, anchored_model);
-        const float anchored_scale = 0.5f * std::exp(-0.1f);
-        PPR_TEST_ASSERT(std::abs(anchored.getOrthoScale() - anchored_scale) < kEps);
-        const float3 anchored_eye = anchored_model.m_origin;
-        PPR_TEST_ASSERT(std::abs(anchored_eye.x + 600.0f * anchored_scale - 400.0f) < 1e-2f);
-        PPR_TEST_ASSERT(std::abs(anchored_eye.y + (600.0f - 100.0f) * anchored_scale - 350.0f) < 1e-2f);
-        PPR_TEST_ASSERT(std::abs(anchored_eye.z + 0.5f) < kEps);
-    };
-
-    // MMB-held grab-pan moves the eye against the cursor delta at current
-    // scale: +40/+30px at 0.5 lands (-20,+15) world through the plane basis.
-    PPR_UNIT_TEST (pan_camera_grab_pan_direction_sign) {
-        PanCameraController ctrl;
-        ctrl.setPositionInertia(100000.0f);
-        InputMapping mapping{"PanCameraGrabSign"};
-        ctrl.provideInputActionKeyMappings(mapping);
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        ctrl.setParallelPlane(float3{0.0f, 0.0f, -1.0f}, float3{0.0f, 1.0f, 0.0f}, true);
-        ctrl.translate(float3{100.0f, 100.0f, -0.5f}, true);
-        CameraModel model{};
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(not ctrl.setOrthoScale(0.5f));
-        const InputMessage grab_press{
-            InputKey::middle_mouse_button, InputValue{InputDigital{true}}, InputDeviceID{0u},
-            EInputMessageEvent::pressed};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, grab_press);
-        const InputMessage drag{
-            InputKey::mouse_2d,
-            InputValue{InputAxis2D{.m_absolute = float2{440.0f, 330.0f}, .m_relative = float2{40.0f, 30.0f}}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, drag);
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(std::abs(model.m_origin.x - 80.0f) < 1e-2f);
-        PPR_TEST_ASSERT(std::abs(model.m_origin.y - 115.0f) < 1e-2f);
-        PPR_TEST_ASSERT(std::abs(model.m_origin.z + 0.5f) < kEps);
-
-        // Released: the identical motion adds nothing more.
-        const InputMessage grab_release{
-            InputKey::middle_mouse_button, InputValue{InputDigital{false}}, InputDeviceID{0u},
-            EInputMessageEvent::released};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, grab_release);
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, drag);
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(std::abs(model.m_origin.x - 80.0f) < 1e-2f);
-        PPR_TEST_ASSERT(std::abs(model.m_origin.y - 115.0f) < 1e-2f);
-    };
-
-    // Equal screen displacement scales with zoom: 100px drag moves 100
-    // world units at 1x, 25 at 0.25x.
-    // Hoisted: single fixture reused for both scales (was 2 fixtures).
-    PPR_UNIT_TEST (pan_camera_grab_matches_scale) {
-        PanCameraController ctrl;
-        ctrl.setPositionInertia(100000.0f);
-        InputMapping mapping{"PanCameraGrabScale"};
-        ctrl.provideInputActionKeyMappings(mapping);
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        const auto dragAt = [&](const float scale) {
-            // Clear the previous grab hold; the translate below resets the
-            // eye exactly (pinned inertia makes the reset exact).
-            ctrl.resetInputState();
-            ctrl.translate(float3{0.0f, 0.0f, -0.5f}, true);
-            CameraModel model{};
-            ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-            (void) ctrl.setOrthoScale(scale);
-            const InputMessage grab_press{
-                InputKey::middle_mouse_button, InputValue{InputDigital{true}}, InputDeviceID{0u},
-                EInputMessageEvent::pressed};
-            (void) listener.postKeyEvent(std::chrono::milliseconds{1}, grab_press);
-            const InputMessage drag{
-                InputKey::mouse_2d,
-                InputValue{InputAxis2D{.m_absolute = float2{100.0f, 0.0f}, .m_relative = float2{100.0f, 0.0f}}},
-                InputDeviceID{0u}, EInputMessageEvent::axis};
-            (void) listener.postKeyEvent(std::chrono::milliseconds{1}, drag);
-            ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-            return model.m_origin.x;
-        };
-        PPR_TEST_ASSERT(std::abs(dragAt(1.0f) + 100.0f) < 1e-2f);
-        PPR_TEST_ASSERT(std::abs(dragAt(0.25f) + 25.0f) < 1e-2f);
-    };
-
-    // Cursor motion without MMB never pans (it only records for anchoring).
-    PPR_UNIT_TEST (pan_camera_cursor_motion_alone_never_pans) {
-        PanCameraController ctrl;
-        ctrl.setPositionInertia(100000.0f);
-        InputMapping mapping{"PanCameraCursorAlone"};
-        ctrl.provideInputActionKeyMappings(mapping);
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        const float3 eye{50.0f, 60.0f, -0.5f};
-        ctrl.translate(eye, true);
-        CameraModel model{};
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        for (int i = 0; i < 4; ++i) {
-            const InputMessage drift{
-                InputKey::mouse_2d,
-                InputValue{
-                    InputAxis2D{.m_absolute = float2{100.0f * i, 50.0f * i}, .m_relative = float2{100.0f, 50.0f}}},
-                InputDeviceID{0u}, EInputMessageEvent::axis};
-            (void) listener.postKeyEvent(std::chrono::milliseconds{1}, drift);
-            ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-            PPR_TEST_ASSERT(distance(model.m_origin, eye) < kEps);
-        }
-    };
-
-    // Plane rate law: 600 world-units/s per scale unit at 1x multiplier.
-    // Hoisted: single fixture reused for both scales (was 2 fixtures).
-    PPR_UNIT_TEST (pan_camera_keyboard_speed_law) {
-        PanCameraController ctrl;
-        ctrl.setPositionInertia(100000.0f);
-        InputMapping mapping{"PanCameraSpeedLaw"};
-        ctrl.provideInputActionKeyMappings(mapping);
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        const auto holdW = [&](const float scale) {
-            (void) ctrl.setOrthoScale(scale);
-            const InputMessage press{
-                InputKey::w, InputValue{InputDigital{true}}, InputDeviceID{0u}, EInputMessageEvent::pressed};
-            (void) listener.postKeyEvent(std::chrono::milliseconds{1}, press);
-            CameraModel model{};
-            ctrl.updateCameraModel(std::chrono::milliseconds{250}, model);
-            const float y = model.m_origin.y;
-            // Reset for the next scale (pinned inertia makes it exact).
-            ctrl.resetInputState();
-            ctrl.translate(float3{zero_v}, true);
-            {
-                CameraModel reset_model{};
-                ctrl.updateCameraModel(std::chrono::milliseconds{16}, reset_model);
-            }
-            return y;
-        };
-        const float at1 = holdW(1.0f);
-        const float at025 = holdW(0.25f);
-        PPR_TEST_ASSERT(std::abs(at1 - 150.0f) < 1.0f);
-        PPR_TEST_ASSERT(std::abs(at025 - 37.5f) < 1.0f);
-        PPR_TEST_ASSERT(std::abs(at1 / at025 - 4.0f) < 1e-2f);
-    };
-
-    // Equal wall time converges regardless of partitioning; zero/negative
-    // dt rests and huge dt clamps to 250ms exactly.
-    // Hoisted: single fixture reused for all 6 cases (was 6 fixtures).
-    PPR_UNIT_TEST (pan_camera_dt_partition_invariant_and_clamped) {
-        PanCameraController ctrl;
-        ctrl.setPositionInertia(100000.0f);
-        InputMapping mapping{"PanCameraDtPartition"};
-        ctrl.provideInputActionKeyMappings(mapping);
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        const InputMessage press{
-            InputKey::w, InputValue{InputDigital{true}}, InputDeviceID{0u}, EInputMessageEvent::pressed};
-        const auto resetEye = [&]() {
-            // Teleport back to zero; the baseline update consumes the cut.
-            // Pinned inertia makes the reset exact.
-            ctrl.resetInputState();
-            ctrl.translate(float3{zero_v}, true);
-            CameraModel reset_model{};
-            ctrl.updateCameraModel(std::chrono::milliseconds{16}, reset_model);
-        };
-        const auto holdW = [&](const int steps, const TimeSpan step) {
-            resetEye();
-            (void) listener.postKeyEvent(std::chrono::milliseconds{1}, press);
-            CameraModel model{};
-            for (int i = 0; i < steps; ++i) {
-                ctrl.updateCameraModel(step, model);
-            }
-            return model.m_origin.y;
-        };
-        const float at100 = holdW(10, TimeSpan{std::chrono::milliseconds{100}});
-        const float at250 = holdW(4, TimeSpan{std::chrono::milliseconds{250}});
-        PPR_TEST_ASSERT(at100 > 500.0f);
-        PPR_TEST_ASSERT(std::abs(at100 - at250) < 1.0f);
-
-        const auto holdOnce = [&](const TimeSpan step) {
-            resetEye();
-            (void) listener.postKeyEvent(std::chrono::milliseconds{1}, press);
-            CameraModel model{};
-            ctrl.updateCameraModel(step, model);
-            return model.m_origin.y;
-        };
-        PPR_TEST_ASSERT(holdOnce(TimeSpan{std::chrono::milliseconds{0}}) == 0.0f);
-        PPR_TEST_ASSERT(holdOnce(TimeSpan{std::chrono::milliseconds{-5}}) == 0.0f);
-        // Sequenced explicitly: the original nested call evaluated its two
-        // holdOnce cases in unspecified order on shared state.
-        const float ten_s = holdOnce(TimeSpan{std::chrono::seconds{10}});
-        const float clamp_250 = holdOnce(TimeSpan{std::chrono::milliseconds{250}});
-        PPR_TEST_ASSERT(ten_s == clamp_250);
-    };
-
-    // Bounds clamp the eye rect; a viewport larger than the world re-clamps
-    // the scale to fit instead of centering; unset bounds preserve unbounded
-    // motion. Hoisted: single fixture reused for all 3 cases (was 3 fixtures).
-    PPR_UNIT_TEST (pan_camera_world_bounds_clamp_and_centering) {
-        PanCameraController ctrl;
-        ctrl.setPositionInertia(100000.0f);
-        InputMapping mapping{"PanCameraBounds"};
-        ctrl.provideInputActionKeyMappings(mapping);
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        const InputMessage press{
-            InputKey::d, InputValue{InputDigital{true}}, InputDeviceID{0u}, EInputMessageEvent::pressed};
-        const auto holdD = [&](const bool bounded, const float2 viewport, const float2 bounds_min,
-                               const float2 bounds_max) {
-            // Reconfigure first so the teleport baseline clamps with the new
-            // bounds; pinned inertia makes the reset exact.
-            ctrl.resetInputState();
-            if (bounded) {
-                (void) ctrl.setWorldBounds(bounds_min, bounds_max);
-            } else {
-                ctrl.clearWorldBounds();
-            }
-            ctrl.setViewportSize(viewport);
-            ctrl.translate(float3{zero_v}, true);
-            {
-                CameraModel reset_model{};
-                ctrl.updateCameraModel(std::chrono::milliseconds{16}, reset_model);
-            }
-            (void) listener.postKeyEvent(std::chrono::milliseconds{1}, press);
-            CameraModel model{};
-            for (int i = 0; i < 8; ++i) {
-                ctrl.updateCameraModel(std::chrono::milliseconds{250}, model);
-            }
-            return model.m_origin;
-        };
-        // 100px viewport at 1x: eye.x in [0, 200-100] pins at 100.
-        const float3 clamped = holdD(true, float2{100.0f, 100.0f}, float2{0.0f, 0.0f}, float2{200.0f, 200.0f});
-        PPR_TEST_ASSERT(std::abs(clamped.x - 100.0f) < 1e-3f);
-        // 800px viewport over a 200-wide world: the scale re-clamps to 0.25 so
-        // the visible width fits exactly and the eye pins at the world minimum.
-        const float3 centered = holdD(true, float2{800.0f, 600.0f}, float2{0.0f, 0.0f}, float2{200.0f, 200.0f});
-        PPR_TEST_ASSERT(std::abs(centered.x) < 1e-3f);
-        PPR_TEST_ASSERT(std::abs(centered.y) < 1e-3f);
-        // Unbounded: the same input runs free.
-        const float3 free = holdD(false, float2{100.0f, 100.0f}, float2{0.0f, 0.0f}, float2{200.0f, 200.0f});
-        PPR_TEST_ASSERT(free.x > 150.0f);
-    };
-
-    // The ortho scale clamps so the visible rect cannot exceed the world: an
-    // over-large request fits the world instead, and focusOn still centres the
-    // snapshot (the eye lands at the world minimum, not past it).
-    PPR_UNIT_TEST (pan_camera_native_crop_centres_the_actual_snapshot) {
-        constexpr float cell_metres = 1.0f / 3.0f;
-        const float2 minimum{0.0f, 0.0f};
-        const float2 maximum{64.0f * cell_metres, 36.0f * cell_metres};
-        const float2 centre = (minimum + maximum) * 0.5f;
-        const int2 extent{3840, 2160};
-
-        PanCameraController controller;
-        controller.setParallelPlane(float3{0.0f, 0.0f, -1.0f}, math::axis_y, true);
-        PPR_TEST_ASSERT(not controller.setWorldBounds(minimum, maximum));
-        controller.setViewportSize(float2{float(extent.x), float(extent.y)});
-        PPR_TEST_ASSERT(not controller.setOrthoScale(14.0f / float(extent.y)));
-        const float max_scale = std::min(
-            (maximum.x - minimum.x) / float(extent.x), (maximum.y - minimum.y) / float(extent.y));
-        PPR_TEST_ASSERT(controller.getOrthoScale() <= max_scale);
-        controller.translate(float3{0.0f, 0.0f, -0.5f}, true);
-        controller.focusOn(centre);
-
-        Camera camera{ECameraProjection::orthographic};
-        camera.updateModel(std::chrono::milliseconds{16}, controller, testViewport(extent));
-        const auto &snapshot = camera.getSnapshot();
-        const float4 clip = float4{float3{centre.x, centre.y, 0.0f}, 1.0f} * snapshot.m_view_projection;
-        PPR_TEST_ASSERT(std::abs(clip.w - 1.0f) < kEps);
-        PPR_TEST_ASSERT(std::abs(clip.x / clip.w) < kEps and std::abs(clip.y / clip.w) < kEps);
-        PPR_TEST_ASSERT(snapshot.m_origin.x <= minimum.x + kEps and snapshot.m_origin.y <= minimum.y + kEps);
-    };
-
-    // Clamp wins over anchoring: eye at the wall stays walled while the
-    // scale still applies; the unbounded twin shows the anchor pull.
-    // Hoisted: single fixture reused for both cases (was 2 fixtures).
-    PPR_UNIT_TEST (pan_camera_zoom_clamp_wins_over_anchor) {
-        PanCameraController ctrl;
-        ctrl.setPositionInertia(100000.0f);
-        InputMapping mapping{"PanCameraClampWins"};
-        ctrl.provideInputActionKeyMappings(mapping);
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        const InputMessage corner{
-            InputKey::mouse_2d,
-            InputValue{InputAxis2D{.m_absolute = float2{199.0f, 1.0f}, .m_relative = float2{0.0f, 0.0f}}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        const InputMessage wheel_out{
-            InputKey::mouse_wheel_axis_y, InputValue{InputAxis1D{.m_absolute = -10.0f, .m_relative = -10.0f}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        const auto zoomOut = [&](const bool bounded) {
-            // Reconfigure first; the translate below resets the eye exactly
-            // (pinned inertia makes the reset exact).
-            ctrl.resetInputState();
-            if (bounded) {
-                (void) ctrl.setWorldBounds(float2{0.0f, 0.0f}, float2{100.0f, 100.0f});
-            } else {
-                ctrl.clearWorldBounds();
-            }
-            ctrl.setViewportSize(float2{200.0f, 200.0f});
-            (void) ctrl.setOrthoScale(0.1f);
-            ctrl.translate(float3{0.0f, 0.0f, -0.5f}, true);
-            CameraModel model{};
-            ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-            (void) listener.postKeyEvent(std::chrono::milliseconds{1}, corner);
-            ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-
-            (void) listener.postKeyEvent(std::chrono::milliseconds{1}, wheel_out);
-            ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-            return model;
-        };
-        const float grown = 0.1f * std::exp(1.0f);
-        const CameraModel walled = zoomOut(true);
-        PPR_TEST_ASSERT(std::abs(walled.m_ortho_scale - grown) < kEps);
-        PPR_TEST_ASSERT(std::abs(walled.m_origin.x) < kEps);
-        PPR_TEST_ASSERT(std::abs(walled.m_origin.y) < kEps);
-
-        const CameraModel pulled = zoomOut(false);
-        PPR_TEST_ASSERT(std::abs(pulled.m_ortho_scale - grown) < kEps);
-        PPR_TEST_ASSERT(pulled.m_origin.x < -1.0f);
-        PPR_TEST_ASSERT(pulled.m_origin.y < -1.0f);
-    };
-
-    // Scale saturates at [0.001, 1000] staying finite; without viewport
-    // info the anchor step is a no-op (scale still applies, pose exact).
-    PPR_UNIT_TEST (pan_camera_scale_clamp_and_invalid_viewport_noop) {
-        PanCameraController ctrl;
-        ctrl.setPositionInertia(100000.0f);
-        InputMapping mapping{"PanCameraScaleClamp"};
-        ctrl.provideInputActionKeyMappings(mapping);
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        const float3 eye{20.0f, 30.0f, -0.5f};
-        ctrl.translate(eye, true);
-        CameraModel model{};
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-
-        const InputMessage cursor_at{
-            InputKey::mouse_2d,
-            InputValue{InputAxis2D{.m_absolute = float2{700.0f, 500.0f}, .m_relative = float2{0.0f, 0.0f}}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, cursor_at);
-
-        const InputMessage wheel_in{
-            InputKey::mouse_wheel_axis_y, InputValue{InputAxis1D{.m_absolute = 100.0f, .m_relative = 100.0f}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, wheel_in);
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(model.m_ortho_scale == 0.001f);
-        PPR_TEST_ASSERT(distance(model.m_origin, eye) < kEps);
-        PPR_TEST_ASSERT(std::isfinite(model.m_origin.x) and std::isfinite(model.m_origin.y));
-
-        const InputMessage wheel_out{
-            InputKey::mouse_wheel_axis_y, InputValue{InputAxis1D{.m_absolute = -100.0f, .m_relative = -100.0f}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, wheel_out);
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        // Two-notch saturation: 0.001 * e^10 ~= 22.03 after the first, so a
-        // second identical notch is needed to clamp at exactly 1000.0f.
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, wheel_out);
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(model.m_ortho_scale == 1000.0f);
-        PPR_TEST_ASSERT(distance(model.m_origin, eye) < kEps);
-    };
-
-    // Game-owned focus: teleport cut keeping depth.
-    PPR_UNIT_TEST (pan_camera_focus_teleport) {
-        PanCameraController ctrl;
-        ctrl.setPositionInertia(100000.0f);
-        ctrl.translate(float3{0.0f, 0.0f, -0.5f}, true);
-        CameraModel model{};
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        ctrl.focusOn(float2{30.0f, 40.0f});
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(distance(model.m_origin, float3{30.0f, 40.0f, -0.5f}) < kEps);
-        PPR_TEST_ASSERT(model.m_has_camera_cut);
-    };
-
-    // Follow eases toward the target in bounded steps; any manual
-    // pan/zoom input cancels it.
-    PPR_UNIT_TEST (pan_camera_follow_eases_and_cancels) {
-        PanCameraController ctrl;
-        ctrl.setPositionInertia(100000.0f);
-        InputMapping mapping{"PanCameraFollow"};
-        ctrl.provideInputActionKeyMappings(mapping);
-        InputListener listener;
-        listener.addInputMapping(SharedInputMapping{&mapping}, 0);
-        ctrl.translate(float3{0.0f, 0.0f, -0.5f}, true);
-        CameraModel model{};
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        ctrl.setFollowTarget(float3{100.0f, 0.0f, 0.0f});
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        // One 16ms step at the plane law: 600 * 1 * 0.016 = 9.6 units.
-        PPR_TEST_ASSERT(std::abs(model.m_origin.x - 9.6f) < 1e-3f);
-        PPR_TEST_ASSERT(std::abs(model.m_origin.y) < kEps);
-        for (int i = 0; i < 4; ++i) {
-            ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        }
-        PPR_TEST_ASSERT(model.m_origin.x > 40.0f);
-        PPR_TEST_ASSERT(model.m_origin.x < 100.0f);
-
-        // Manual input cancels: W press hands motion back to the keyboard.
-        const InputMessage press{
-            InputKey::w, InputValue{InputDigital{true}}, InputDeviceID{0u}, EInputMessageEvent::pressed};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, press);
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(not ctrl.getFollowTarget().has_value());
-        const float handed_off = model.m_origin.y;
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(model.m_origin.y > handed_off);
-
-        // Zoom input cancels too (keyboard released first to isolate it).
-        const InputMessage release{
-            InputKey::w, InputValue{InputDigital{false}}, InputDeviceID{0u}, EInputMessageEvent::released};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, release);
-        ctrl.setFollowTarget(float3{100.0f, 0.0f, 0.0f});
-        const InputMessage wheel{
-            InputKey::mouse_wheel_axis_y, InputValue{InputAxis1D{.m_absolute = 1.0f, .m_relative = 1.0f}},
-            InputDeviceID{0u}, EInputMessageEvent::axis};
-        (void) listener.postKeyEvent(std::chrono::milliseconds{1}, wheel);
-        ctrl.updateCameraModel(std::chrono::milliseconds{16}, model);
-        PPR_TEST_ASSERT(not ctrl.getFollowTarget().has_value());
-    };
-
     // Orbit keeps target/radius: lookAt fixes both, setOrbitRadius re-seats the eye.
     PPR_UNIT_TEST (orbit_camera_look_at_and_radius) {
         OrbitCameraController ctrl;
@@ -1733,6 +1379,14 @@ namespace pP::tests {
             detail::camera_model,
             detail::ortho_default_scale_preserves_pixel_extent,
             detail::ortho_scale_updates_projection_inverse_and_frustum,
+            detail::plane_camera_projects_front_with_positive_increasing_depth,
+            detail::plane_camera_wheel_anchors_odd_native_pixels_across_resize,
+            detail::plane_camera_drag_keeps_pressed_world_point_with_no_inertial_lag,
+            detail::plane_camera_edge_zoom_anchors_before_world_clamp,
+            detail::plane_camera_pick_rejects_missed_plane_and_undoes_native_picture_mapping,
+            detail::plane_camera_keyboard_pan_tracks_logical_plane_scale,
+            detail::plane_camera_focus_and_follow_are_centred,
+            detail::plane_camera_restores_centre_and_height_after_preview,
             detail::viewport_size,
             detail::velocity,
             detail::cut_velocity,
@@ -1771,23 +1425,6 @@ namespace pP::tests {
             detail::free_camera_pitch_clamped,
             detail::free_camera_accessors,
             detail::free_camera_retuned_rates,
-            detail::pan_camera_key_directions,
-            detail::pan_camera_parallel_plane,
-            detail::pan_camera_ortho_scale_validates_explicit_bounds,
-            detail::ortho_scale_cannot_exceed_world_extent,
-            detail::ortho_scale_reclamps_after_viewport_growth,
-            detail::pan_camera_wheel_zoom_anchors_cursor_and_never_moves_depth,
-            detail::pan_camera_grab_pan_direction_sign,
-            detail::pan_camera_grab_matches_scale,
-            detail::pan_camera_cursor_motion_alone_never_pans,
-            detail::pan_camera_keyboard_speed_law,
-            detail::pan_camera_dt_partition_invariant_and_clamped,
-            detail::pan_camera_world_bounds_clamp_and_centering,
-            detail::pan_camera_native_crop_centres_the_actual_snapshot,
-            detail::pan_camera_zoom_clamp_wins_over_anchor,
-            detail::pan_camera_scale_clamp_and_invalid_viewport_noop,
-            detail::pan_camera_focus_teleport,
-            detail::pan_camera_follow_eases_and_cancels,
             detail::orbit_camera_look_at_and_radius,
             detail::free_camera_primed_held_key_partition_invariant,
         });

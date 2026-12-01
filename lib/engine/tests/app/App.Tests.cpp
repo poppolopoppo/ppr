@@ -99,6 +99,8 @@ namespace pP::tests {
 
     const UnitTest &matter_gpuTests() noexcept;
 
+    const UnitTest &matter_occupancyTests() noexcept;
+
     const UnitTest &matter_adapterTests() noexcept;
 
     const UnitTest &matter_runtime_gpuTests() noexcept;
@@ -177,6 +179,7 @@ namespace pP::tests {
             zerov_probeTests(),
             matter_forkTests(),
             matter_gpuTests(),
+            matter_occupancyTests(),
             matter_adapterTests(),
             matter_runtime_gpuTests(),
             world_lighting_backendTests(),

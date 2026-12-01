@@ -41,15 +41,9 @@ struct PrepareFrame {
     // clock: there is no dt in this mechanism.
     uint orientationUpdate, orientationRemap;
     uint orientationPreviousCount, orientationOwned;
-    // Surface-reconstruction admission padding: one density pixel in world
-    // metres and the surface admission flag. The homogeneous guard expands the
-    // visibility margin so a pixel whose centre lies just outside the analytic
-    // support still receives its intersecting footprint. The stable cull
-    // shares one visibility list between gas and the field, so
-    // the guard is applied to every row of the publication: it only widens
-    // visibility, never the drawn support, and zero guard means no route.
+    // Surface guard in world metres and the centre Z shared by non-gas rows.
     float surfaceGuard;
-    uint surfaceAdmitted;
+    float centreLayer;
 };
 ConstantBuffer<PrepareFrame> g_particle_prepare;
 StructuredBuffer<NumericalRow> g_numerical;
@@ -518,20 +512,16 @@ bool visible(PresentationRow particle) {
     // count excludes them and the vertex stage never loads such a row.
     if (!all(isfinite(particle.position)) || !(particle.radius>0.0))
         return false;
-    // Enclose the drawn support, not only the disk quad: the direct solid's
-    // rounded square is inscribed in R = 2.0 r and the surface reconstruction's
-    // conic support is at most 1.5 * 1.5259 r = 2.288923 r, so both stay inside
-    // this shared 3.0625 r cull margin, which also covers the retained 1.5x flow
-    // stretch at 3.000 r. When the field is admitted, every row's margin
-    // grows by the homogeneous guard of its minimum-presence marker quad (a few
-    // raster pixels in world units, supplied by the host): the guard is the same
-    // term as expanding each cull plane by that distance, it never enlarges the
-    // drawn support, and it is zero when no phase is routed.
-    float radius=particle.radius*kParticleCullRadiusScale+g_particle_prepare.surfaceGuard*float(
-        g_particle_prepare.surfaceAdmitted!=0u);
+    // The existing 3.0625 r bound encloses the stretched conic and the
+    // optical sphere's AABB (its radius is at most the physical radius).
+    // Cull the union and the marker guard at the same layer as rasterization.
+    uint phase=(particle.material_flags_temperature>>12u)&0xfu;
+    bool gas=(phase&kParticleClassGas)!=0u;
+    float layer=gas ? 0.0 : g_particle_prepare.centreLayer;
+    float radius=particle.radius*kParticleCullRadiusScale+g_particle_prepare.surfaceGuard;
     for (uint plane=0u;plane<6u;++plane) {
         float4 p=g_particle_prepare.planes[plane];
-        if (dot(float4(particle.position,0,1),p)+radius*length(p.xyz)<0) return false;
+        if (dot(float4(particle.position,layer,1),p)+radius*length(p.xyz)<0) return false;
     }
 
     return true;

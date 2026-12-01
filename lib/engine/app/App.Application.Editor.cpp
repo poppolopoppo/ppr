@@ -471,44 +471,7 @@ namespace pP {
         m_msaa_upsampling = enabled;
     }
 
-    std::error_code ApplicationEditor::ensureSceneDepth_(
-        rhi::IDevice &device, const int2 raster_extent, const u32 samples) {
-        // One completion-gated depth target per ring slot. Stage A writes it
-        // and stage B never reads it, but the slot a later frame rotates onto
-        // must not be rewritten before its writer's fence completes.
-        const u32 index = m_scene_depth_selected;
-        SceneDepthSlot &slot = m_scene_depths[index];
-        if (slot.m_depth and
-            slot.m_extent.x == raster_extent.x and
-            slot.m_extent.y == raster_extent.y and
-            slot.m_depth->getDesc().sampleCount == samples) {
-            return {};
-        }
-
-        rhi::TextureDesc depth{};
-        depth.type = samples == 1u ? rhi::TextureType::Texture2D : rhi::TextureType::Texture2DMS;
-        depth.size = {.width = safe_narrowing(raster_extent.x), .height = safe_narrowing(raster_extent.y), .depth = 1u};
-        depth.arrayLength = 1u;
-        depth.mipCount = 1u;
-        depth.format = rhi::Format::D32Float;
-        depth.sampleCount = samples;
-        depth.memoryType = rhi::MemoryType::DeviceLocal;
-        depth.usage = rhi::TextureUsage::DepthStencil;
-        depth.defaultState = rhi::ResourceState::DepthWrite;
-        depth.label = "scene stage depth";
-
-        rhi::ComPtr<rhi::ITexture> depth_texture;
-        rhi::ComPtr<rhi::ITextureView> depth_view;
-        PPR_RETURN_ERROR_ON_FAIL(Editor, device.createTexture(depth, nullptr, depth_texture.writeRef()));
-        PPR_RETURN_ERROR_ON_FAIL(Editor, depth_texture->getDefaultView(depth_view.writeRef()));
-
-        slot.m_depth = std::move(depth_texture);
-        slot.m_view = std::move(depth_view);
-        slot.m_extent = raster_extent;
-        return {};
-    }
-
-    std::error_code ApplicationEditor::resolveStageAttachments_(rhi::IDevice &device, const int2 raster_extent) {
+    std::error_code ApplicationEditor::resolveStageAttachments_() {
         rhi::ITexture &scene_color = m_reconstruction->sceneTexture();
         if (m_scene_color_texture != &scene_color) {
             PPR_RETURN_ERROR_ON_FAIL(Editor, scene_color.getDefaultView(m_scene_color_view.writeRef()));
@@ -521,13 +484,13 @@ namespace pP {
             m_post_output_texture = &post_output;
         }
 
-        return ensureSceneDepth_(device, raster_extent, scene_color.getDesc().sampleCount);
+        return {};
     }
 
     void ApplicationEditor::releaseStageTargets_() noexcept {
-        m_scene_depths = {};
-        m_scene_depth_cursor = 0u;
-        m_scene_depth_selected = 0u;
+        m_active_coverage_world = {};
+        m_active_coverage_revision = 0u;
+
         m_scene_color_view.setNull();
         m_scene_color_texture = nullptr;
         m_post_output_view.setNull();
@@ -1360,7 +1323,7 @@ namespace pP {
         }
     }
 
-    void ApplicationEditor::settleSceneStage_(
+    u64 ApplicationEditor::settleSceneStage_(
         RenderFrameResult &out, const FenceCompletionValue before, const std::error_code error) noexcept {
         RenderStageResult &stage = out.m_stages[kRenderStageScene];
         stage.m_error = error;
@@ -1371,7 +1334,7 @@ namespace pP {
         // returned error and never consult the member fate.
         if (error == std::make_error_code(std::errc::operation_not_permitted)) {
             discardUnsubmittedStages_();
-            return;
+            return 0u;
         }
 
         Renderer &renderer = getRenderer();
@@ -1386,10 +1349,7 @@ namespace pP {
             m_grid_pass->notifyFrameSubmitted(after);
             m_triangle_pass->notifyFrameSubmitted(after);
             m_grid_pass->notifyWorldLightingSubmitted(after);
-            m_reconstruction->notifySceneSubmitted(after);
-            m_scene_depths[m_scene_depth_selected].m_last_use = std::max(
-                m_scene_depths[m_scene_depth_selected].m_last_use, after);
-            return;
+            return m_reconstruction->notifySceneSubmitted(after);
         }
 
         if (fate == FrameSettlement::kSubmitFailed) {
@@ -1397,15 +1357,18 @@ namespace pP {
             // quarantined. No retry, no in-place rollback, no discard.
             stage.m_settlement = FrameSettlement::kSubmitFailed;
             out.m_submit_possibly_executed = true;
-            return;
+            m_reconstruction->stopAdmission();
+            return 0u;
         }
 
         // Definite pre-submit rejection: nothing for this stage is committed.
         discardUnsubmittedStages_();
+        return 0u;
     }
 
     void ApplicationEditor::settleResolveStage_(
-        RenderFrameResult &out, const FenceCompletionValue before, const std::error_code error) noexcept {
+        RenderFrameResult &out, const FenceCompletionValue before, const std::error_code error,
+        PostProcessPass::PictureSource source) noexcept {
         RenderStageResult &stage = out.m_stages[kRenderStageResolve];
         stage.m_error = error;
         stage.m_settlement = FrameSettlement::kRejected;
@@ -1418,7 +1381,7 @@ namespace pP {
         }
 
         if (error == std::make_error_code(std::errc::operation_not_permitted)) {
-            m_reconstruction->discardUnsubmitted();
+            m_reconstruction->discardUnsubmitted(source.m_presentation_serial);
             m_post_process->discardUnsubmitted();
             return;
         }
@@ -1432,26 +1395,27 @@ namespace pP {
             // once. A's commits above remain untouched.
             stage.m_submission = after;
             stage.m_settlement = FrameSettlement::kSubmitted;
-            m_reconstruction->notifySubmitted(after);
-            m_post_process->notifySubmitted(after);
+            m_reconstruction->notifySubmitted(after, source.m_presentation_serial);
             out.m_accepted_upsampling = m_reconstruction->committedUpsampling();
-            if (m_reconstruction) {
-                out.m_reconstruction = m_reconstruction->historyStamp();
-                out.m_reconstruction->m_frame = out.m_frame_id;
-            }
+            out.m_reconstruction = m_reconstruction->historyStamp();
+            out.m_reconstruction->m_frame = out.m_frame_id;
+
+            source.m_history = *out.m_reconstruction;
+            m_post_process->notifySubmitted(after, source);
             return;
         }
 
         if (fate == FrameSettlement::kSubmitFailed) {
             stage.m_settlement = FrameSettlement::kSubmitFailed;
             out.m_submit_possibly_executed = true;
+            m_reconstruction->stopAdmission();
             return;
         }
 
         // Rejected B keeps A's commits and the previous screen-history role,
         // camera, phase and exposure baseline. Only the pending resolution is
-        // discarded (a tentative history pair retires after A's scene readers).
-        m_reconstruction->discardUnsubmitted();
+        // discarded; A's scene fence continues to protect its attachments.
+        m_reconstruction->discardUnsubmitted(source.m_presentation_serial);
         m_post_process->discardUnsubmitted();
     }
 
@@ -1462,6 +1426,7 @@ namespace pP {
         stage.m_settlement = FrameSettlement::kRejected;
 
         if (error == std::make_error_code(std::errc::operation_not_permitted)) {
+            m_post_process->discardUnsubmittedPresentation();
             return;
         }
 
@@ -1484,7 +1449,11 @@ namespace pP {
         if (fate == FrameSettlement::kSubmitFailed) {
             stage.m_settlement = FrameSettlement::kSubmitFailed;
             out.m_submit_possibly_executed = true;
+            m_reconstruction->stopAdmission();
+            return;
         }
+
+        m_post_process->discardUnsubmittedPresentation();
     }
 
     // ------------------------------------------------------------------
@@ -1545,6 +1514,8 @@ namespace pP {
                 request.m_packet = std::make_shared<const FramePacket>(packet);
                 request.m_ui = std::move(detached);
                 request.m_grid_stage = std::move(m_grid_stage);
+                request.m_coverage_revision = std::exchange(m_grid_coverage_revision, std::nullopt);
+                request.m_world_boundary = request.m_grid_stage.m_world_boundary;
                 request.m_triangle_stage = std::move(m_triangle_stage);
             } catch (const std::bad_alloc &) {
                 throw; // The run boundary drains accepted work before fatal propagation.
@@ -1623,6 +1594,8 @@ namespace pP {
             inline_request.m_packet = std::make_shared<const FramePacket>(packet);
             inline_request.m_ui = std::move(detached);
             inline_request.m_grid_stage = std::move(m_grid_stage);
+            inline_request.m_coverage_revision = std::exchange(m_grid_coverage_revision, std::nullopt);
+            inline_request.m_world_boundary = inline_request.m_grid_stage.m_world_boundary;
             inline_request.m_triangle_stage = std::move(m_triangle_stage);
         } catch (const std::bad_alloc &) {
             throw; // The run boundary drains accepted work before fatal propagation.
@@ -1708,6 +1681,15 @@ namespace pP {
                                     (not command.m_final_batch or command.m_stage.m_tiles.empty())
                                 ? std::error_code{}
                                 : std::make_error_code(std::errc::invalid_argument));
+                if (command.m_stage.m_slab) {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        Editor, command.m_final_batch and
+                                        command.m_stage.m_slab->m_initial and
+                                        command.m_stage.m_ack_seed == command.m_world_generation
+                                    ? std::error_code{}
+                                    : std::make_error_code(std::errc::invalid_argument));
+                }
+
                 if (not m_grid_pass->worldCandidateAdmissionReady(completed)) {
                     // The previous world is still retiring; retain the command and retry.
                     return std::make_error_code(std::errc::device_or_resource_busy);
@@ -1759,6 +1741,9 @@ namespace pP {
         const RenderFrameRequest &request, RenderFrameResult &out_result) {
         out_result.m_presented_grid = {};
         out_result.m_presented_particles.reset();
+        out_result.m_presented_reconstruction.reset();
+        out_result.m_world_boundary.reset();
+        out_result.m_grid_slab_revision = 0u;
         out_result.m_particle_census.reset();
         out_result.m_surface_capture_sequence = 0u;
         out_result.m_stages = {};
@@ -1776,8 +1761,6 @@ namespace pP {
             }
         };
         Renderer &renderer = getRenderer();
-        GridWorldIdentity active_identity{};
-
         PPR_DEFER {
             const auto passes = renderer.gpuPassTimings();
             out_result.m_gpu_pass_count = std::min(
@@ -1802,10 +1785,13 @@ namespace pP {
             } else {
                 out_result.m_gpu_timing = renderer.lastGpuFrameTiming();
             }
-            if (request.m_observe_grid and m_grid_pass) {
-                out_result.m_grid_observations = m_grid_pass->observations();
+            if (not request.m_grid_stage.m_scene_boundary_closed and m_grid_pass) {
+                if (request.m_observe_grid) {
+                    out_result.m_grid_observations = m_grid_pass->observations();
+                }
+
+                out_result.m_hrc_gpu_timing = m_grid_pass->lastWorldLightingHrcGpuTiming();
             }
-            out_result.m_hrc_gpu_timing = m_grid_pass ? m_grid_pass->lastWorldLightingHrcGpuTiming() : std::nullopt;
         };
         // Tests-only per-stage submit-failure seam: consumed by exactly this
         // executed frame. If the frame never reaches the armed stage (A was
@@ -1815,7 +1801,6 @@ namespace pP {
         const std::optional<u32> injected_stage = std::exchange(m_test_stage_failure, std::nullopt);
 
         const FramePacket &packet = *request.m_packet;
-        const DetachedUiDrawData &ui = request.m_ui;
         const GridPass::GridStagedFrame &grid_stage = request.m_grid_stage;
         const TrianglePass::TriangleStagedFrame &triangle_stage = request.m_triangle_stage;
         out_result.m_frame_id = packet.m_frame_id;
@@ -1829,15 +1814,6 @@ namespace pP {
         // closed.
         if (not m_post_process or not m_reconstruction) [[unlikely]] {
             PPR_RETURN_ERROR_ON_FAIL(Editor, make_error_code(std::errc::not_connected));
-        }
-
-        // The lane-confined rhi service captured at startup is the only legal
-        // source on this (possibly worker) thread: never read the service store
-        // here — that hidden-singleton lookup would race the main thread's
-        // teardown erase. Fail closed when it is invalid.
-        const safe_ptr<IRhiService> rhi_service = m_lane_rhi_service;
-        if (not rhi_service.isValid()) [[unlikely]] {
-            return make_error_code(std::errc::not_connected);
         }
 
         // Non-rendering outcome for zero-size/minimized surfaces: skip uploads
@@ -1867,8 +1843,26 @@ namespace pP {
             return default_value_v;
         }
 
-        // Post settings are a pass precondition; the presentation grid applies
-        // the retained P1..8 resolution control to the real framebuffer extent.
+        const auto presentation = makePresentationGrid(packet.m_framebuffer_size, request.m_pixel_scale);
+        PPR_RETURN_ERROR_ON_FAIL(Editor, presentation);
+
+        const PresentationGrid grid = *presentation;
+        if (grid_stage.m_scene_boundary_closed) {
+            // The writer owns the live scene. Only the post owner's accepted
+            // output and the detached UI are eligible for this packet.
+            out_result.m_grid_observations.reset();
+            out_result.m_hrc_gpu_timing.reset();
+            return executePresentStage_(request, out_result, grid, std::nullopt, false, injected_stage, clock, cpu);
+        }
+
+        // The owner lane uses the service captured at startup; a live service
+        // store lookup here could race teardown on the main thread.
+        const safe_ptr<IRhiService> rhi_service = m_lane_rhi_service;
+        if (not rhi_service.isValid()) [[unlikely]] {
+            PPR_RETURN_ERROR_ON_FAIL(Editor, std::errc::not_connected);
+        }
+
+        // These settings are preconditions for A/B only.
         PPR_RETURN_ERROR_ON_FAIL(Editor, validatePostProcessSettings(request.m_post));
         PPR_RETURN_ERROR_ON_FAIL(Editor, validateLightingInspectionSettings(request.m_inspection));
         PPR_RETURN_ERROR_ON_FAIL(Editor, validateWorldLightingControls(request.m_lighting));
@@ -1876,10 +1870,6 @@ namespace pP {
             Editor, request.m_sky_hour >= -1 and request.m_sky_hour <= 23
                         ? std::error_code{}
                         : std::make_error_code(std::errc::invalid_argument));
-        const auto presentation = makePresentationGrid(packet.m_framebuffer_size, request.m_pixel_scale);
-        PPR_RETURN_ERROR_ON_FAIL(Editor, presentation ? std::error_code{} : presentation.error());
-        const PresentationGrid grid = *presentation;
-
         // A numerical buffer can become the solver's next candidate after
         // publication; stale draws are rejected below.
         if (not m_grid_pass->gpuParticleFrameCurrent(grid_stage.m_gpu_particles)) {
@@ -1897,13 +1887,23 @@ namespace pP {
         // ------------------------------------------------------------------
         // frame preparation (before stage A arms its owners)
         // ------------------------------------------------------------------
+        GridWorldIdentity active_identity{};
         rhi::IDevice &device = rhi_service->getDevice();
         {
             const hal::ProfileScope scope_frame_prepare{"PPR.Frame.PrepareRender"};
             const CpuObservationScope cpu_staging{clock, cpu.m_staging};
             const u64 active_generation = m_grid_pass->worldGeneration();
-            if (not grid_stage.m_retain_content and
-                (active_generation == 0u or grid_stage.m_ack_seed == active_generation)) {
+            const bool stage_world = not grid_stage.m_retain_content and
+                                     (active_generation == 0u or grid_stage.m_ack_seed == active_generation);
+            if (not stage_world or not grid_stage.m_slab) {
+                m_grid_pass->discardPendingSlabEdit();
+            }
+
+            if (stage_world) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Editor, not grid_stage.m_slab or request.m_world_boundary == grid_stage.m_world_boundary
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::invalid_argument));
                 PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->applyStagedFrame(grid_stage));
                 out_result.m_grid_staging_applied = true;
             }
@@ -1937,10 +1937,26 @@ namespace pP {
             // evaluated. Reconstruction proposes the scene camera and render
             // target; post selects its own resolved output cohort.
             active_identity = m_grid_pass->activeWorldIdentity();
+            if (m_active_coverage_world != active_identity) {
+                m_active_coverage_world = active_identity;
+                m_active_coverage_revision = 0u;
+            }
+
+            // Advance the coverage stamp only when this capture's terrain
+            // finished publishing.
+            if (request.m_coverage_revision and out_result.m_grid_stage_applied) {
+                m_active_coverage_revision = std::max(m_active_coverage_revision, *request.m_coverage_revision);
+            }
+
+            const ReconstructionPass::SceneInputs history_inputs{
+                .m_coverage_revision = m_active_coverage_revision,
+                .m_cell_size_m = request.m_cell_size_m,
+                .m_backdrop_world_z = m_grid_pass->backdropReceiverZ(),
+            };
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_reconstruction->beginFrame(
                             device, packet.m_camera, grid, active_identity, packet.m_render_camera_cut,
-                            renderer.completedFenceValue(), not request.m_msaa_upsampling));
+                            renderer.completedFenceValue(), not request.m_msaa_upsampling, history_inputs));
 
             const std::error_code post_begin = m_post_process->beginFrame(
                 device, grid.m_resolved, active_identity, renderer.completedFenceValue());
@@ -1952,23 +1968,6 @@ namespace pP {
                 }
                 return post_begin;
             }
-
-            // Depth targets are per ring slot: the slot this frame rotates onto
-            // must not be rewritten before its previous writer completed.
-            std::array<FenceCompletionValue, kFrameRingSlots> depth_values{};
-            for (u32 index = 0u; index < kFrameRingSlots; ++index) {
-                depth_values[index] = m_scene_depths[index].m_last_use;
-            }
-
-            const u32 depth_slot = selectRingSlot(renderer.completedFenceValue(), depth_values, m_scene_depth_cursor);
-            if (not slotFenceComplete(renderer.completedFenceValue(), depth_values[depth_slot])) {
-                discardUnsubmittedStages_();
-                out_result.m_dropped = true;
-                return {};
-            }
-
-            m_scene_depth_cursor = depth_slot;
-            m_scene_depth_selected = depth_slot;
 
             // The reconstruction owner supplies the padded/jittered camera to
             // the scene passes; post-processing consumes only the resolved
@@ -1997,8 +1996,7 @@ namespace pP {
                 return grid_update;
             }
 
-            const auto &scene_grid = m_reconstruction->effectiveGrid();
-            const std::error_code attachments = resolveStageAttachments_(device, scene_grid.m_raster);
+            const std::error_code attachments = resolveStageAttachments_();
             if (attachments) {
                 discardUnsubmittedStages_();
                 return attachments;
@@ -2039,7 +2037,7 @@ namespace pP {
                 // Draw switches leave the optical backdrop, projection,
                 // lighting, particle preparation and terrain retirement intact.
                 if (request.m_scene.m_background) {
-                    PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderBackground(context, request.m_scene.m_terrain));
+                    PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderBackground(context));
                 }
 
                 if (request.m_scene.m_particles) {
@@ -2097,16 +2095,10 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_grid_pass->prepareBackgroundInputs(context, scene_camera, scene_viewport, scene_scissor));
 
-            // World lighting is armed only when the admitted world supplies its
-            // publication owners. A world with no published catalog (the
-            // loading presentation before activation, or an unsupported world)
-            // keeps the documented `m_has_resolved_cells == 0` flat fallback
-            // and commits no lighting phase; the first frame whose world
-            // publishes its catalog prepares and commits A's lighting state.
-            //
-            // The cached backdrop follows this prepare in the same submission
-            // so it samples this attempt's fine CH write.
-            if (m_grid_pass->lightingInputsAvailable()) {
+            // Slab uploads above supply the terrain SRV for this attempt.
+            // The slab and the cached perspective backdrop consume the fine CH
+            // written here, in the same stage-A submission.
+            if (m_grid_pass->worldLightingRequired()) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     Editor, m_grid_pass->prepareWorldLighting(
                                 context, WorldLightingFrame{
@@ -2147,14 +2139,18 @@ namespace pP {
         const std::array<rhi::RenderPassColorAttachment, 1> scene_colors{
             rhi::RenderPassColorAttachment{.view = m_scene_color_view, .clearValue = {0.1f, 0.1f, 0.2f, 1.0f}}};
         rhi::RenderPassDepthStencilAttachment scene_depth{};
-        scene_depth.view = m_scene_depths[m_scene_depth_selected].m_view;
+        scene_depth.view = &m_reconstruction->sceneDepthView();
         scene_depth.depthClearValue = 1.0f;
+        // The paired resolve reads the scene's per-sample depth.
+        scene_depth.depthStoreOp = rhi::StoreOp::Store;
+
         rhi::RenderPassDesc scene_pass_desc{};
         scene_pass_desc.colorAttachments = scene_colors.data();
         scene_pass_desc.colorAttachmentCount = 1u;
         scene_pass_desc.depthStencilAttachment = &scene_depth;
 
         std::error_code frame_error{};
+        u64 scene_serial{};
         {
             const hal::ProfileScope scope_frame_execute{"PPR.Frame.Execute"};
             const CpuObservationScope cpu_surface{clock, cpu.m_surface};
@@ -2171,13 +2167,30 @@ namespace pP {
             } catch (...) {
                 frame_error = std::make_error_code(std::errc::state_not_recoverable);
             }
-            settleSceneStage_(out_result, before, frame_error);
+            scene_serial = settleSceneStage_(out_result, before, frame_error);
+        }
+
+        if (grid_stage.m_slab and out_result.m_grid_staging_applied) {
+            out_result.m_grid_stage_applied = out_result.m_grid_stage_applied and
+                                              scene_serial != 0u and
+                                              m_grid_pass->slabRevision() == grid_stage.m_slab->m_revision;
+            if (out_result.m_grid_stage_applied) {
+                out_result.m_grid_slab_revision = grid_stage.m_slab->m_revision;
+            }
         }
 
         // ------------------------------------------------------------------
         // stage B: Hable resolve and independent post-processing
         // ------------------------------------------------------------------
-        if (out_result.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted) {
+        if (scene_serial != 0u) {
+            const bool captured_terrain = grid_stage.m_retain_content or out_result.m_grid_stage_applied;
+            const PostProcessPass::PictureSource source{
+                .m_boundary = captured_terrain ? request.m_world_boundary : std::nullopt,
+                .m_grid = active_identity,
+                .m_particles = m_grid_pass->activeParticlePresentation(),
+                .m_presentation_serial = scene_serial,
+                .m_extent = grid.m_resolved,
+            };
             const auto resolve_prepare = [&](const PreRenderContext &context) -> std::error_code {
                 const hal::ProfileScope scope_prepare{"Post.Prepare"};
                 context.m_encoder.pushDebugGroup("Post.Prepare", {});
@@ -2186,7 +2199,7 @@ namespace pP {
                 };
                 // Prepare the history or direct 1x scene view before post
                 // samples it in the same submission.
-                PPR_RETURN_ERROR_ON_FAIL(Editor, m_reconstruction->prepare(context));
+                PPR_RETURN_ERROR_ON_FAIL(Editor, m_reconstruction->prepare(context, scene_serial));
                 return m_post_process->prepare(
                     context, m_reconstruction->resolved(), request.m_post, packet.m_active_elapsed);
             };
@@ -2211,6 +2224,7 @@ namespace pP {
             if (injected_stage == kRenderStageResolve) {
                 renderer.setInjectedSubmitFailure(true);
             }
+
             const FenceCompletionValue before = renderer.lastSubmittedFenceValue();
             try {
                 frame_error = renderer.renderToTexture(
@@ -2222,40 +2236,55 @@ namespace pP {
             } catch (...) {
                 frame_error = std::make_error_code(std::errc::state_not_recoverable);
             }
-            settleResolveStage_(out_result, before, frame_error);
+            settleResolveStage_(out_result, before, frame_error, source);
         }
 
-        // ------------------------------------------------------------------
-        // stage C: fixed-P presentation and native UI
-        // ------------------------------------------------------------------
-        // Presentation of a new picture requires an accepted stage B. When B
-        // was rejected, a retained picture (the last accepted output for this
-        // world and extent) may still be presented: that extends its reader
-        // fence and commits no lighting/history/exposure state.
-        //
-        // A possibly-executed submit stops admission: C is never attempted
-        // there. Submitting after an ambiguous A/B would be refused anyway, and
-        // selecting a retained picture first would mutate the post pass's
-        // selection outside any submission. The retained-picture selection is
-        // therefore made only when C will actually be submitted.
-        bool present_picture = not out_result.m_submit_possibly_executed and
-                               out_result.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted;
-        const bool fresh_picture = present_picture;
-        if (not present_picture and
-            not out_result.m_submit_possibly_executed and
-            m_post_process->retainedPictureAvailable(grid.m_resolved, active_identity)) {
+        return executePresentStage_(
+            request, out_result, grid, active_identity, lighting_armed, injected_stage, clock, cpu);
+    }
+
+    // ------------------------------------------------------------------
+    // stage C: fixed-P presentation and native UI
+    // ------------------------------------------------------------------
+
+    std::error_code ApplicationEditor::executePresentStage_(
+        const RenderFrameRequest &request, RenderFrameResult &out_result, const PresentationGrid &grid,
+        const std::optional<GridWorldIdentity> scene_world, const bool lighting_armed,
+        const std::optional<u32> injected_stage, const ITimerClock *const clock, RenderCpuObservations &cpu) {
+        Renderer &renderer = getRenderer();
+        const FramePacket &packet = *request.m_packet;
+        const SurfaceIdentity packet_surface{
+            .m_handle = packet.m_surface_identity,
+            .m_generation = packet.m_surface_generation,
+        };
+
+        // A rejected B can reuse a previous output of this scene's world.
+        // When A/B were sealed, the selected output alone supplies the world.
+        // Ambiguous A/B leave all selections alone for teardown.
+        const bool fresh_picture = out_result.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted;
+        const bool may_select = not out_result.m_submit_possibly_executed and
+                                (fresh_picture or
+                                    not scene_world or
+                                    m_post_process->retainedPictureAvailable(grid.m_resolved, *scene_world));
+        PostProcessPass::PictureSource picture_source{};
+        if (may_select) {
             m_post_process->selectRetainedPicture(grid.m_resolved);
-            present_picture = true;
+            picture_source = m_post_process->selectedPictureSource();
+        }
+
+        const bool present_picture = picture_source.m_presentation_serial != 0u;
+        if (not scene_world and not present_picture) {
+            out_result.m_dropped = true;
         }
 
         if (present_picture) {
             const auto present_draw = [&](const DrawContext &context) -> std::error_code {
-                return m_post_process->present(context, scene_grid);
+                return m_post_process->present(context, grid);
             };
             const auto ui_encode = [&](const DrawContext &draw_context) -> std::error_code {
                 const CpuObservationScope cpu_ui{clock, cpu.m_ui_draw};
                 PPR_ASSERT(m_ui_service != nullptr);
-                return m_ui_service->renderDetachedUiFrame(ui, draw_context);
+                return m_ui_service->renderDetachedUiFrame(request.m_ui, draw_context);
             };
             DrawSubmission present_submission{string_literal{std::in_place, "Present.Scene"}, present_draw};
             DrawSubmission ui_draws{string_literal{std::in_place, "Present.UI"}, ui_encode};
@@ -2320,7 +2349,8 @@ namespace pP {
 
             // One-shot capture admission: a duplicate packet queued behind the
             // first attempt carries the same sequence and never attempts twice.
-            const bool capture = request.m_capture_final_frame and
+            const bool capture = fresh_picture and
+                                 request.m_capture_final_frame and
                                  request.m_surface_capture_sequence > m_frame_capture_attempted_sequence;
             bool capture_image_acquired{};
             const u64 previous_capture_sequence = m_frame_capture_attempted_sequence;
@@ -2333,6 +2363,8 @@ namespace pP {
             if (injected_stage == kRenderStagePresent) {
                 renderer.setInjectedSubmitFailure(true);
             }
+
+            std::error_code frame_error{};
             const FenceCompletionValue before = renderer.lastSubmittedFenceValue();
             {
                 const CpuObservationScope cpu_surface{clock, cpu.m_surface};
@@ -2354,11 +2386,19 @@ namespace pP {
             // this C submission completed. A rejected C proves nothing and
             // extends nothing.
             const RenderStageResult &present_stage = out_result.m_stages[kRenderStagePresent];
+            if (out_result.m_presented and present_stage.m_settlement == FrameSettlement::kSubmitted) {
+                const auto source = m_post_process->presentedPictureSource();
+                out_result.m_world_boundary = source.m_boundary;
+                out_result.m_presented_grid = source.m_grid;
+                out_result.m_presented_particles = source.m_particles;
+                out_result.m_presented_reconstruction = source.m_history;
+            }
+
             if (inspection_active and present_stage.m_settlement == FrameSettlement::kSubmitted) {
                 m_grid_pass->notifyWorldLightingReadSubmitted(present_stage.m_submission);
                 out_result.m_inspection = LightingInspectionStamp{
                     .m_settings = request.m_inspection,
-                    .m_world = active_identity,
+                    .m_world = picture_source.m_grid,
                     .m_camera_revision = packet.m_camera.m_revision,
                     .m_submission = present_stage.m_submission,
                 };
@@ -2443,11 +2483,6 @@ namespace pP {
             return default_value_v;
         }
         PPR_RETURN_ERROR_ON_FAIL(Editor, stage_failure);
-
-        if (out_result.m_presented) {
-            out_result.m_presented_grid = m_grid_pass->activeWorldIdentity();
-            out_result.m_presented_particles = m_grid_pass->activeParticlePresentation();
-        }
 
         return default_value_v;
     }

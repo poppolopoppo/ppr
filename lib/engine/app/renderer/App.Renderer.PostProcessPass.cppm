@@ -2,6 +2,7 @@ export module engine.app:renderer.post_process_pass;
 
 import :renderer.frame_fence;
 import :renderer.presentation;
+import :renderer.reconstruction_pass;
 import :renderer.types;
 
 import engine.core;
@@ -121,10 +122,22 @@ export namespace pP {
 
         // Accepted stage-B settlement: pins the output writer through the value
         // and commits the exposure role/active-time baseline.
-        void notifySubmitted(FenceCompletionValue submit_value) noexcept;
+        struct PictureSource {
+            std::optional<WorldBoundary> m_boundary{};
+            GridWorldIdentity m_grid{};
+            std::optional<GridParticlePresentationIdentity> m_particles{};
+            u64 m_presentation_serial{};
+            int2 m_extent{zero_v};
+            ReconstructionHistoryStamp m_history{};
+        };
+
+        void notifySubmitted(FenceCompletionValue submit_value, PictureSource source) noexcept;
+        [[nodiscard]] PictureSource selectedPictureSource() const noexcept;
+        [[nodiscard]] PictureSource presentedPictureSource() const noexcept;
         // Extends the selected output's reader fence through stage C and any
         // retained-picture draw. CPU acknowledgment alone never releases it.
         void notifyPresented(FenceCompletionValue present_value) noexcept;
+        void discardUnsubmittedPresentation() noexcept;
         // Definitely unsubmitted work commits nothing; the retained view and
         // pending exposure are dropped.
         void discardUnsubmitted() noexcept;
@@ -187,10 +200,18 @@ export namespace pP {
             std::array<rhi::ComPtr<rhi::IShaderObject>, 3> m_bloom_roots{};
             rhi::ComPtr<rhi::IShaderObject> m_auto_exposure_root{};
             ResolvedHdrView m_retained_view{};
+            PictureSource m_picture_source{};
+            FenceCompletionValue m_picture_generation{kFenceValueNone};
             FenceCompletionValue m_retained_submission{kFenceValueNone};
             FenceCompletionValue m_last_use{kFenceValueNone};
             int2 m_extent{zero_v};
             u32 m_bloom_levels{};
+        };
+
+        struct PictureReadLease {
+            PictureSource m_source{};
+            FenceCompletionValue m_generation{kFenceValueNone};
+            u32 m_slot{};
         };
 
         // ------------------------------------------------------------------
@@ -246,9 +267,10 @@ export namespace pP {
         std::array<OutputSlot, kFrameRingSlots> m_slots{};
         u32 m_cursor{0u};
         u32 m_selected{0u};
-        u32 m_presented_slot{0u};
         int2 m_resolved_extent{zero_v};
         GridWorldIdentity m_frame_world{};
+        std::optional<PictureReadLease> m_picture_read{};
+        PictureSource m_presented_picture_source{};
 
         // Committed exposure role: the last accepted slot's 1x1 offset and the
         // world/active-time baseline it belongs to. Rejected attempts never

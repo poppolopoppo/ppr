@@ -1937,7 +1937,7 @@ namespace pP::tests::detail {
                     encoder->setTextureState(&output, range, rhi::ResourceState::ShaderResource);
 
                     submit(*encoder);
-                    m_pass.notifySubmitted(m_value);
+                    m_pass.notifySubmitted(m_value, {});
                     m_pass.notifyPresented(m_value);
                     PPR_TEST_ASSERT(not m_pass.collectCompleted(m_value));
 

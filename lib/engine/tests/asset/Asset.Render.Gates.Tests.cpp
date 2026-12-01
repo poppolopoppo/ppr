@@ -1483,7 +1483,7 @@ namespace pP::tests::detail {
             }
 
             PPR_TEST_ASSERT(not error);
-            post.notifySubmitted(renderer->lastSubmittedFenceValue());
+            post.notifySubmitted(renderer->lastSubmittedFenceValue(), {});
             post.notifyPresented(renderer->lastSubmittedFenceValue());
             PPR_TEST_ASSERT(not renderer->waitOnHost());
             PPR_TEST_ASSERT(not renderer->retireCompletedFrames());

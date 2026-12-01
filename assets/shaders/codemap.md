@@ -193,9 +193,7 @@ resulting immutable texture.
   `StructuredBuffer<GridTilePayload> g_tiles` (CPU-mirrored 32 B: rect + material + cell-word base +
   flags + pad); rasterizer culling is off. Payload tables begin at zero; the
   vertex entry has no ordinary-data parameter. GPU draws resolve compact visible
-  IDs, and reference indirect draws use their instance offsets. Removing the
-  former always-zero tile-base parameter avoids a second entry-point push-constant
-  range on Vulkan alongside the fragment sampler handle.
+  IDs; the direct reference draw indexes by instance ID.
 - `grid_tiles.slang` categorical lane: with published resolved cells, each raster sample
   reconstructs its own world-plane position and selects exactly one native packed
   cell (`material` in bits 0-15, FP16 Kelvin in 16-31). Empty samples discard, so
@@ -302,6 +300,9 @@ bloom and metering cohorts are reused only through accepted-submit fences.
 ## Key Files
 
 - `mesh_bindless.slang` - the live bindless static-mesh vertex/fragment program.
+- `grid_slab.slang` - `vertexSlab` and `fragmentSlab` expand the fixed vertex
+  and instance streams, clip the finite world, and shade from packed static
+  cells. The rasterizer writes the slab's front and wall depth.
 - `grid_tiles.slang` - the live debug-grid tile vertex/fragment program
   (`vertexGridMain` + `fragmentGridMain`) and particle lanes: direct gas and the
   non-gas surface field's minimum-presence marker
@@ -402,9 +403,9 @@ j=sigma*S, opaque source-before-stop and zero-source vacuum. No scattering,
 transport refraction, terrain/matter reconstruction or scene GI is enabled here.
 
 
-`grid_contour_math.slang` extracts the existing raster contour primitives, case
-buffer protocol, bounded closest-point scores and saddle/label topology without
-changing their function arithmetic. Grid rendering retains its prior shader
+`grid_contour_math.slang` supplies the tile fallback's raster contour
+primitives, case buffer protocol, closest-point scores and saddle/label topology.
+
 ## Opaque spatial sampling entries
 
 `grid_tiles.slang::fragmentGridSpatial` is a separate opt-in entry beside the
@@ -417,40 +418,21 @@ at each sample. The admitted Vulkan standard table supplies screen offsets.
 The existing smooth 1x/legacy temporal entry remains distinct, with unchanged
 304-byte frame and material-buffer ABIs. No transport shader is changed.
 
-`grid_background.slang::fragmentBackgroundSpatial` evaluates the same layer/sky
-function at sample UVs directly into the MSAA scene. The old background and
-cached-copy entries remain for legacy composition. Both new entries require
-separate standard-location and sample-rate capability admission; the location
-flag alone is insufficient. The retired spatial runtime consumed the unresolved
-scene through `spatial_msaa4.slang`, retaining signed linear HDR until grading.
-The temporal Hable history and ordinary-world spatial integration were completed
-in Tasks 11–14; this entry itself adds no kernel math or history. The
-per-sample/source-route sample-program qualification is complete (Task 4); no
-runtime selector survives Task 2.
+`grid_background.slang` intersects each jittered camera ray with the backdrop
+at `T + 2h`, where `T` is slab thickness and `h` is cell size. One DC
+reconstruction at the hit lights the composited artwork; parallax shifts only
+artwork UVs. The sample-rate entries write defined colour throughout the
+viewport without terrain coverage tests. Optical surfaces read the immutable
+1x artwork bake, which also supplies the legacy copy entry.
 
-The endpoint coefficient now has an explicit binary32 contract: RTE of the exact
-mean of the two authored FP32 values in [0,1], promoted to double by the CPU
-Bezier reference. Authored values are not snapped or replaced. The shared
-`contourMeanRoundness` helper constructs it with uint significands, bounded
+The tile fallback's endpoint coefficient is the binary32 RTE of the exact
+mean of two authored FP32 values in [0,1]. Its `contourMeanRoundness`
+helper constructs it with uint significands, bounded
 shift-jam, guard/round/sticky bits and ties-to-even packing. It requires no
 floating addition, conversion rounding or new device policy. Both signed zeros
-canonicalize to +0. Subnormal encoding is defined; normal-domain transport still
-rejects unpreservable arithmetic. Invalid negative/nonfinite/>1 inputs produce
-an invalid coefficient rather than a clamp; normal production upload/capture
-validation excludes them. Raster outer/shared means and terrain curve/shared
-source-partition means consume this same helper. Multi-corner visual noise
-averaging retains its separate existing behavior.
-
-`qualifyRasterContourRoundness` and `qualifyTerrainContourRoundness` call the
-actual raster outer/shared functions and terrain curve/shared-source functions.
-They use a 16-byte count/reserved constant, uint2 pair IDs (8-byte stride) and
-uint4 output (16-byte stride). Grid input uses the current 128-byte palette;
-terrain input remains 8-byte vertices. These isolated entries do not change
-production draw/trace bindings. The app coefficient leaf initializes only its
-shader/RHI boundary, tests literal independent expected bits on both paths and
-owns separate ordinary/Core+GPUAV registrations. Tests and old-entry interface
-compatibility still require execution; no new geometry or receiver admission is
-claimed from coefficient construction.
+canonicalize to +0. Subnormal encoding is defined. Tile upload validation
+excludes negative, nonfinite or greater-than-one values. Multi-corner visual
+noise averaging is separate.
 
 
 `spd_bloom.slang` supplies three compute entries to `PostProcessPass`:

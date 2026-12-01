@@ -406,30 +406,6 @@ namespace pP {
         return plan;
     }
 
-    // Pure, CPU-only, and unit-tested without a device: one indirect draw per
-    // planned tile in plan order, so the args sequence IS the visible set.
-    // Past the tile-cache budget the lane fails closed (no_buffer_space)
-    // under the same policy as requestUpload, never a partial args buffer.
-    // An empty plan compacts to zero args: zero tiles, zero draws.
-    Expected<Array<rhi::IndirectDrawArguments>> GridPass::compactIndirect(const GridTilePlan &plan) {
-        if (plan.m_tiles.size() > kGridTileCacheCapacity) [[unlikely]] {
-            return std::unexpected{std::make_error_code(std::errc::no_buffer_space)};
-        }
-
-        Array<rhi::IndirectDrawArguments> args{};
-        args.reserve(plan.m_tiles.size());
-        for (std::size_t index = 0u; index < plan.m_tiles.size(); ++index) {
-            args.push_back(
-                rhi::IndirectDrawArguments{
-                    .vertexCountPerInstance = kGridTileVertexCount,
-                    .instanceCount = 1u,
-                    .startVertexLocation = 0u,
-                    .startInstanceLocation = safe_narrowing(index),
-                });
-        }
-        return args;
-    }
-
     // ------------------------------------------------------------------
     // pass lifecycle and submission APIs
     // ------------------------------------------------------------------
@@ -531,6 +507,11 @@ namespace pP {
 
         m_spatial_msaa = spatial_msaa;
         m_visibility_prepared = false;
+        settleSlabDraw_(kFenceValueNone);
+        if (m_world.m_slab) {
+            m_world.m_slab->m_encoded = false;
+        }
+
         m_background_ready = false;
         m_background_inputs_prepared = false;
         // A density lane is admitted by that frame's preparation only: an
@@ -788,30 +769,41 @@ namespace pP {
             clearCache();
         }
         PPR_RETURN_ERROR_ON_FAIL(GridPass, stageDiagnostic_(stage));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, submitTiles(std::span<const GridTileSubmission>{stage.m_tiles}));
-        if (m_device != nullptr) {
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, ensureTerrainCells_(*m_device, stage.m_world_edge, stage.m_reset_caches));
-        }
 
-        for (const GridStagedUpload &upload: stage.m_uploads) {
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, appendDiagnostic_(upload));
-            GridUploadRequest request{};
-            request.m_chunk_id = upload.m_chunk_id;
-            request.m_tile_data_view = std::span<const GridTilePayload>{&upload.m_payload, 1u};
-            request.m_cell_materials = std::span<const u16>{
-                upload.m_cell_materials.data(), upload.m_cell_materials.size()};
-            request.m_cell_words = std::span<const u32>{upload.m_cell_words.data(), upload.m_cell_words.size()};
-            const Expected<u32> uploaded = requestUpload(request);
-            if (not uploaded) [[unlikely]] {
-                clearTiles();
-                clearCache();
-                return uploaded.error();
+        if (stage.m_slab or m_world.m_slab) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, stage.m_tiles.empty() and stage.m_uploads.empty()
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::invalid_argument));
+            if (stage.m_slab) {
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, applySlabPublication_(stage));
             }
-            if (*uploaded != 1u) [[unlikely]] {
-                clearTiles();
-                clearCache();
-                return std::make_error_code(std::errc::state_not_recoverable);
+        } else {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, submitTiles(std::span<const GridTileSubmission>{stage.m_tiles}));
+            if (m_device != nullptr) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, ensureTerrainCells_(*m_device, stage.m_world_edge, stage.m_reset_caches));
+            }
+
+            for (const GridStagedUpload &upload: stage.m_uploads) {
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, appendDiagnostic_(upload));
+                GridUploadRequest request{};
+                request.m_chunk_id = upload.m_chunk_id;
+                request.m_tile_data_view = std::span<const GridTilePayload>{&upload.m_payload, 1u};
+                request.m_cell_materials = std::span<const u16>{
+                    upload.m_cell_materials.data(), upload.m_cell_materials.size()};
+                request.m_cell_words = std::span<const u32>{upload.m_cell_words.data(), upload.m_cell_words.size()};
+                const Expected<u32> uploaded = requestUpload(request);
+                if (not uploaded) [[unlikely]] {
+                    clearTiles();
+                    clearCache();
+                    return uploaded.error();
+                }
+                if (*uploaded != 1u) [[unlikely]] {
+                    clearTiles();
+                    clearCache();
+                    return std::make_error_code(std::errc::state_not_recoverable);
+                }
             }
         }
 
@@ -1405,6 +1397,11 @@ namespace pP {
             GridPass, (m_world.m_world_edge == 0u or m_world.m_world_edge == edge)
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
+
+        if (m_world.m_slab) {
+            return {};
+        }
+
         if (not recreate and m_world.m_terrain_cells and m_world.m_terrain_staging) {
             return {};
         }
@@ -1473,7 +1470,8 @@ namespace pP {
     }
 
     std::error_code GridPass::flushTerrainCells_(const PreRenderContext &context) {
-        if (not m_world.m_terrain_cells or
+        if (m_world.m_slab or
+            not m_world.m_terrain_cells or
             not m_world.m_terrain_staging or
             m_world.m_terrain_staging_mapped == nullptr or
             m_world.m_world_edge == 0u) {
@@ -1603,7 +1601,7 @@ namespace pP {
         PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepared);
         const auto diagnostic = prepareDiagnostic_(device, chunk_budget);
         PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, diagnostic);
-        if (*prepared and m_world.m_resident_table_stale) {
+        if (*prepared and m_world.m_resident_table_stale and not m_world.m_slab) {
             // Retire the old table's pins before accepting another cohort,
             // even if frame admission later rejects the draw. Reader fences
             // continue protecting every retired physical slot.
@@ -1728,6 +1726,9 @@ namespace pP {
     void GridPass::notifyFrameSubmitted(const FenceCompletionValue submit_value) noexcept {
         m_last_submitted_value = submit_value;
         m_world.m_last_reader = submit_value;
+        commitSlabUploads_();
+        settleSlabDraw_(submit_value);
+
         if (m_world.m_terrain_staging_encoded) {
             const u32 slot = m_world.m_terrain_staging_slot;
             if (slot < kTileRingSize) {
@@ -2127,173 +2128,6 @@ namespace pP {
         return default_value_v;
     }
 
-    // Additive MDI lane beside render(): plan -> resolve payloads (cache hit,
-    // or stage cold from the submission) -> upload tile ring plus the
-    // compacted args ring -> one drawIndirect over the args. The CPU-staged
-    // drawInstanced path above is untouched. Empty or fully-culled input
-    // encodes zero draws and returns before any m_pass call.
-    //
-    // Offset discipline: payloads compact in plan order from slot 0 and
-    // each arg carries its tile's
-    // first-payload offset as startInstanceLocation instead. Whether the
-    // shader receives that offset as SV_InstanceID is backend-dependent and
-    // MUST be verified by an MDI GPU readback parity test; do not infer parity
-    // from the CPU-side args alone.
-    std::error_code GridPass::renderIndirect(const DrawContext &draw_context) {
-        m_surface_retained_table = false;
-        m_visibility_prepared = false;
-        if (not m_ready) [[unlikely]] {
-            return std::make_error_code(std::errc::not_connected);
-        }
-        reclaimCompleted_(draw_context.m_completed_fence_value);
-        if (m_world.m_submitted_tiles.empty()) {
-            return default_value_v;
-        }
-
-        Expected<GridTilePlan> plan = planTiles(
-            m_camera_view,
-            std::span<const GridTileSubmission>{m_world.m_submitted_tiles.data(), m_world.m_submitted_tiles.size()},
-            m_world.m_cell_size_m);
-        if (not plan.has_value()) [[unlikely]] {
-            return plan.error();
-        }
-        if (plan->m_tiles.empty()) {
-            return default_value_v;
-        }
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, validateCellDraw_(*plan));
-        const bool has_cells = std::ranges::any_of(plan->m_tiles, [this](const GridPlannedTile &tile) {
-            return m_world.m_cell_cache.find(tile.m_chunk_id) != m_world.m_cell_cache.end();
-        });
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureCellBuffer_(draw_context.m_device, has_cells));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureCellBuffer_(draw_context.m_device, false));
-
-        Expected<Array<rhi::IndirectDrawArguments>> args = compactIndirect(*plan);
-        if (not args.has_value()) [[unlikely]] {
-            return args.error();
-        }
-
-        // Same resolve rule as the CPU path: cache hits serve quiescent
-        // tiles, while a tile with no cache entry yet stages cold straight
-        // from its submission.
-        Array<GridTilePayload> payloads{};
-        payloads.reserve(plan->m_tiles.size());
-        for (const GridPlannedTile &tile: plan->m_tiles) {
-            Expected<GridTilePayload> cached = resolveCached(tile.m_chunk_id);
-            if (cached.has_value()) {
-                applySubmissionBounds_(*cached, tile.m_tile_range);
-                applyCellPayload_(*cached, tile.m_chunk_id);
-                payloads.push_back(*cached);
-                continue;
-            }
-            GridTilePayload staged_payload{};
-            staged_payload.m_rect[0] = static_cast<float>(tile.m_tile_range.m_min_x);
-            staged_payload.m_rect[1] = static_cast<float>(tile.m_tile_range.m_min_y);
-            staged_payload.m_rect[2] = static_cast<float>(tile.m_tile_range.m_max_x);
-            staged_payload.m_rect[3] = static_cast<float>(tile.m_tile_range.m_max_y);
-            staged_payload.m_material = tile.m_material_id;
-            applyCellPayload_(staged_payload, tile.m_chunk_id);
-            payloads.push_back(staged_payload);
-        }
-
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, ensureTilePayloads_(
-                          draw_context.m_device, safe_narrowing(payloads.size()), draw_context.m_completed_fence_value,
-                          draw_context.m_wait_for_fence));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, ensureIndirectArgs_(
-                          draw_context.m_device, safe_narrowing(args->size()), draw_context.m_completed_fence_value,
-                          draw_context.m_wait_for_fence));
-
-        // One rotation per submit, shared with the payload ring and covered
-        // by the single completion array: the draws encoded after this point
-        // read the selected slot in BOTH rings, which no in-flight frame is
-        // still reading. Both slots stay mapped for their whole life, so
-        // there is no per-frame map/unmap pair.
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, selectSlot_(draw_context.m_completed_fence_value, draw_context.m_wait_for_fence));
-        void *const mapped_payloads = m_tile_payload_mapped[m_tile_ring_cursor];
-        void *const mapped_args = m_indirect_args_mapped[m_tile_ring_cursor];
-        if (mapped_payloads == nullptr or mapped_args == nullptr) [[unlikely]] {
-            return make_error_code(std::errc::invalid_argument);
-        }
-        std::memcpy(
-            mapped_payloads, payloads.data(), static_cast<std::size_t>(payloads.size()) * sizeof(GridTilePayload));
-        m_resident_table_uploaded[m_tile_ring_cursor] = false;
-        std::memcpy(
-            mapped_args, args->data(), static_cast<std::size_t>(args->size()) * sizeof(rhi::IndirectDrawArguments));
-
-        draw_context.m_pass.setRenderState({
-            .viewports = {draw_context.m_viewport},
-            .viewportCount = 1u,
-            .scissorRects = {draw_context.m_scissor},
-            .scissorRectCount = 1u,
-            .vertexBuffers = {},
-            .indexBuffer = {},
-        });
-
-        rhi::IBuffer *const payload_buffer = m_tile_payloads[m_tile_ring_cursor].get();
-        if (payload_buffer == nullptr or payload_buffer->getDesc().elementSize != sizeof(GridTilePayload))
-            [[unlikely]] {
-            PPR_LOG(
-                GridPass, error, "tile payload stride mismatch vs shader expectation",
-                {
-                    {"payload_stride", payload_buffer == nullptr ? 0u : payload_buffer->getDesc().elementSize},
-                });
-            return make_error_code(std::errc::invalid_argument);
-        }
-
-        rhi::IBuffer *const args_buffer = m_indirect_args[m_tile_ring_cursor].get();
-        if (args_buffer == nullptr or args_buffer->getDesc().elementSize != sizeof(rhi::IndirectDrawArguments))
-            [[unlikely]] {
-            PPR_LOG(
-                GridPass, error, "indirect args stride mismatch vs drawIndirect expectation",
-                {
-                    {"args_stride", args_buffer == nullptr ? 0u : args_buffer->getDesc().elementSize},
-                });
-            return make_error_code(std::errc::invalid_argument);
-        }
-
-        Expected<GridCachedPipeline *> cached = pipelineFor_(draw_context.m_device, draw_context.m_render_pipeline_key);
-        if (not cached.has_value()) [[unlikely]] {
-            return cached.error();
-        }
-        rhi::IRenderPipeline *const pipeline = (*cached)->m_pipeline.get();
-        rhi::IShaderObject *const root_object = (*cached)->m_slot_roots[m_tile_ring_cursor].get();
-        rhi::ShaderCursor &frame_cursor = (*cached)->m_slot_frame_cursors[m_tile_ring_cursor];
-        if (pipeline == nullptr or root_object == nullptr or not frame_cursor.isValid()) [[unlikely]] {
-            return make_error_code(std::errc::invalid_argument);
-        }
-
-        // Same bindings as the CPU path: this frame's slot root rebound
-        // as-is, the frame constants (per-draw bases ride the
-        // args, see above), and the payload buffer.
-        draw_context.m_pass.bindPipeline(pipeline, root_object);
-        markPipelineUse_(**cached, m_tile_ring_cursor);
-        rhi::ShaderCursor shader_cursor{root_object};
-
-        u32 availability{};
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            bindSurfaceBuffers_(draw_context.m_device, shader_cursor, false, availability, &*m_cached_pipeline));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, uploadFrameConstants_(frame_cursor, availability));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, shader_cursor["g_visible_ids"].setBinding(
-                          rhi::Binding(m_world.m_cell_dummy.get(), makeFullRange(m_world.m_cell_dummy.get()))));
-
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, shader_cursor["g_tiles"].setBinding(rhi::Binding(payload_buffer, makeFullRange(payload_buffer))));
-        rhi::IBuffer *const cell_buffer = has_cells ? m_world.m_cell_atlas.get() : m_world.m_cell_dummy.get();
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            shader_cursor["g_cell_materials"].setBinding(rhi::Binding(cell_buffer, makeFullRange(cell_buffer))));
-        m_cached_pipeline->m_slot_atlases[m_tile_ring_cursor] = cell_buffer == m_world.m_cell_atlas.get() ? cell_buffer
-                                                                                                          : nullptr;
-
-        draw_context.m_pass.drawIndirect(safe_narrowing(args->size()), rhi::BufferOffsetPair{args_buffer});
-
-        return default_value_v;
-    }
-
     std::error_code GridPass::ensureTilePayloads_(
         rhi::IDevice &device, const u32 tile_count, const FenceCompletionValue completed,
         FenceWaitHook &wait_for_fence) {
@@ -2373,76 +2207,6 @@ namespace pP {
         }
         m_tile_payload_capacity = 0u;
         m_tile_ring_cursor = 0u;
-    }
-
-    std::error_code GridPass::ensureIndirectArgs_(
-        rhi::IDevice &device, const u32 arg_count, const FenceCompletionValue completed,
-        FenceWaitHook &wait_for_fence) {
-        if (arg_count == 0u) [[unlikely]] {
-            return std::make_error_code(std::errc::invalid_argument);
-        }
-        const u64 args_bytes = static_cast<u64>(arg_count) * sizeof(rhi::IndirectDrawArguments);
-        if (m_indirect_args[0] != nullptr and m_indirect_args_capacity >= args_bytes) {
-            return default_value_v;
-        }
-
-        // Growth or first use: same whole-ring drop as the payload ring (and
-        // unmap it while a device is still available here). The shared
-        // completion array governs both rings, so the youngest-use wait
-        // below covers the args ring together with the payload ring.
-        {
-            const std::span<const FenceCompletionValue> values{m_tile_slot_values.data(), m_tile_slot_values.size()};
-            const FenceCompletionValue youngest = maxSlotValue(values);
-            if (youngest != kFenceValueNone and youngest > completed) {
-                ++m_growth_wait_count;
-                PPR_RETURN_ERROR_ON_FAIL(GridPass, wait_for_fence(youngest));
-            }
-        }
-        releaseIndirectArgs_(std::addressof(device));
-        m_tile_slot_values.fill(kFenceValueNone);
-
-        rhi::BufferDesc args_desc{};
-        args_desc.size = args_bytes;
-        args_desc.elementSize = sizeof(rhi::IndirectDrawArguments);
-        args_desc.memoryType = rhi::MemoryType::Upload;
-        args_desc.usage = rhi::BufferUsage::IndirectArgument;
-        args_desc.defaultState = rhi::ResourceState::IndirectArgument;
-        args_desc.label = "grid indirect args";
-        for (u32 slot = 0u; slot < kTileRingSize; ++slot) {
-            if (const std::error_code err = make_error_code(
-                    device.createBuffer(args_desc, nullptr, m_indirect_args[slot].writeRef()))) [[unlikely]] {
-                releaseIndirectArgs_(std::addressof(device));
-                return err;
-            }
-            if (const std::error_code err = make_error_code(device.mapBuffer(
-                    m_indirect_args[slot].get(), rhi::CpuAccessMode::Write,
-                    std::addressof(m_indirect_args_mapped[slot])))) [[unlikely]] {
-                releaseIndirectArgs_(std::addressof(device));
-                return err;
-            }
-        }
-
-        m_indirect_args_capacity = args_bytes;
-        return default_value_v;
-    }
-
-    void GridPass::releaseIndirectArgs_(rhi::IDevice *const device) noexcept {
-        for (u32 slot = 0u; slot < kTileRingSize; ++slot) {
-            if (m_indirect_args[slot] == nullptr) {
-                m_indirect_args_mapped[slot] = nullptr;
-                continue;
-            }
-
-            // Same unmap contract as the payload ring: only when a device
-            // survived (growth/replacement); shutdown and device loss release
-            // still-mapped buffers as-is.
-            if (device != nullptr) {
-                std::ignore = device->unmapBuffer(m_indirect_args[slot].get());
-            }
-            m_indirect_args[slot].setNull();
-            m_indirect_args_mapped[slot] = nullptr;
-        }
-        m_indirect_args_capacity = 0u;
     }
 
     Expected<GridPass::GridCachedPipeline *> GridPass::pipelineFor_(
@@ -2978,7 +2742,6 @@ namespace pP {
         m_chunk_slot_buffers = {};
         m_chunk_slot_mapped = {};
         m_chunk_slot_uploaded.fill(false);
-        releaseIndirectArgs_(nullptr);
         releaseTilePayloads_(nullptr);
         return first_err;
     }
@@ -3072,7 +2835,6 @@ namespace pP {
                 it->second.m_full_pending = true;
             }
         }
-        releaseIndirectArgs_(nullptr);
         releaseTilePayloads_(nullptr);
         if (not first_err) {
             m_ready = false;
@@ -3274,16 +3036,93 @@ namespace pP {
         return {};
     }
 
+    // ------------------------------------------------------------------
+    // retained tile-shader contour upload
+    // ------------------------------------------------------------------
+
+    namespace {
+        // grid_contour_math.slang still evaluates the straight containment shape
+        // and applies its own roundness warp. Collapse each canonical chord
+        // path to its crossing pair and fan only the perimeter vertices.
+        struct TileContourCase {
+            u32 m_segment_count{};
+            u32 m_triangle_count{};
+            std::array<std::array<u32, 2u>, 2u> m_segments{};
+            std::array<std::array<u32, 4u>, 3u> m_triangles{};
+        };
+        static_assert(std::is_standard_layout_v<TileContourCase> and std::is_trivially_copyable_v<TileContourCase>);
+        static_assert(sizeof(TileContourCase) == 72u and alignof(TileContourCase) == 4u);
+        static_assert(PPR_OFFSETOF(TileContourCase, m_segment_count) == 0u);
+        static_assert(PPR_OFFSETOF(TileContourCase, m_triangle_count) == 4u);
+        static_assert(PPR_OFFSETOF(TileContourCase, m_segments) == 8u);
+        static_assert(PPR_OFFSETOF(TileContourCase, m_triangles) == 24u);
+
+        [[nodiscard]] TileContourCase tileContourCase(const math::ContourCase shape) {
+            constexpr u32 base_points = 8u;
+            TileContourCase tile{};
+            u32 crossing = 0u;
+            for (const auto chord: math::contourChords(shape)) {
+                if (chord.m_a < base_points) {
+                    crossing = chord.m_a;
+                }
+
+                if (chord.m_b < base_points) {
+                    PPR_ASSERT(tile.m_segment_count < tile.m_segments.size());
+                    tile.m_segments[tile.m_segment_count++] = {crossing, chord.m_b};
+                }
+            }
+
+            u32 seen_corners = 0u;
+            for (const auto triangle: math::contourTriangles(shape)) {
+                const u32 component = triangle.m_component_bits;
+                if ((seen_corners & component) != 0u) {
+                    continue;
+                }
+
+                seen_corners |= component;
+                std::array<u32, base_points> perimeter{};
+                u32 count = 0u;
+                for (u32 corner = 0u; corner < 4u; ++corner) {
+                    const bool solid = (component & (1u << corner)) != 0u;
+                    const bool next_solid = (component & (1u << ((corner + 1u) & 3u))) != 0u;
+                    if (solid) {
+                        perimeter[count++] = corner;
+                    }
+
+                    if (solid != next_solid) {
+                        perimeter[count++] = corner + 4u;
+                    }
+                }
+
+                for (u32 i = 1u; i + 1u < count; ++i) {
+                    PPR_ASSERT(tile.m_triangle_count < tile.m_triangles.size());
+                    tile.m_triangles[tile.m_triangle_count++] = {
+                        perimeter[0], perimeter[i], perimeter[i + 1u], component};
+                }
+            }
+
+            return tile;
+        }
+    }
+
     std::error_code GridPass::ensureSurfaceBuffers_(rhi::IDevice &device) {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureLightingFallback_(device));
         if (m_contour_cases) {
             return {};
         }
-        static_assert(sizeof(math::ContourPoint) == 8u);
-        static_assert(sizeof(math::ContourTriangle) == 16u);
-        static_assert(sizeof(math::ContourCase) == 72u);
-        static_assert(PPR_OFFSETOF(math::ContourCase, m_segments) == 8u);
-        static_assert(PPR_OFFSETOF(math::ContourCase, m_triangles) == 24u);
+
+        std::array<std::array<float, 2u>, 8u> tile_points{};
+        const auto points_view = math::contourPoints();
+        for (u32 id = 0u; id < tile_points.size(); ++id) {
+            const auto point = points_view[id];
+            tile_points[id] = {point.m_x32 / 32.0f, point.m_y32 / 32.0f};
+        }
+
+        std::array<TileContourCase, 16u> tile_cases{};
+        for (u32 mask = 0u; mask < tile_cases.size(); ++mask) {
+            tile_cases[mask] = tileContourCase(math::contourCase(mask));
+        }
+
         rhi::ComPtr<rhi::IBuffer> points;
         rhi::ComPtr<rhi::IBuffer> cases;
         std::array<rhi::ComPtr<rhi::IBuffer>, kTileRingSize> maps{};
@@ -3292,14 +3131,16 @@ namespace pP {
         desc.memoryType = rhi::MemoryType::Upload;
         desc.usage = rhi::BufferUsage::ShaderResource;
         desc.defaultState = rhi::ResourceState::ShaderResource;
-        desc.elementSize = sizeof(math::ContourPoint);
-        desc.size = math::contourPoints().size_bytes();
+        desc.elementSize = sizeof(tile_points.front());
+        desc.size = sizeof(tile_points);
         desc.label = "grid shared contour points";
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createBuffer(desc, math::contourPoints().data(), points.writeRef()));
-        desc.elementSize = sizeof(math::ContourCase);
-        desc.size = math::contourCases().size_bytes();
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createBuffer(desc, tile_points.data(), points.writeRef()));
+
+        desc.elementSize = sizeof(TileContourCase);
+        desc.size = sizeof(tile_cases);
         desc.label = "grid shared contour cases";
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createBuffer(desc, math::contourCases().data(), cases.writeRef()));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createBuffer(desc, tile_cases.data(), cases.writeRef()));
+
         desc.elementSize = sizeof(u32);
         desc.size = sizeof(u32) * kGridTileCacheCapacity;
         desc.label = "grid logical chunk slots";
@@ -4033,12 +3874,17 @@ namespace pP {
         m_visibility_prepared = false;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, m_ready ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+
+        reclaimCompleted_(context.m_completed_fence_value);
+        if (m_world.m_slab) {
+            return prepareSlabDraw_(context);
+        }
+
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, m_world.m_submitted_tiles.size() <= kGridTileCacheCapacity
                           ? std::error_code{}
                           : std::make_error_code(std::errc::no_buffer_space));
 
-        reclaimCompleted_(context.m_completed_fence_value);
         if (m_world.m_resident_table_stale and not m_world.m_cell_publication_deferred) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, rebuildResidentTable_());
         }
@@ -4116,6 +3962,10 @@ namespace pP {
     }
 
     std::error_code GridPass::renderGpuIndirect(const DrawContext &context) {
+        if (m_world.m_slab) {
+            return renderSlab_(context);
+        }
+
         m_surface_retained_table = true;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
@@ -4136,6 +3986,10 @@ namespace pP {
     }
 
     std::error_code GridPass::renderTranslucent(const DrawContext &context) {
+        if (m_world.m_slab) {
+            return {};
+        }
+
         m_surface_retained_table = true;
         // No optical-blend (translucent) material means the second pass draws
         // nothing; skip it entirely so flat-tint and opaque-only worlds keep a
@@ -4338,6 +4192,19 @@ namespace pP {
     }
 
     void GridPass::stageParticles_(const GridStagedFrame &stage) {
+        if (stage.m_particle_batches.empty()) {
+            return;
+        }
+
+        std::bitset<kGridParticleMaterialLimit> transmissive;
+        for (const auto &visual: m_world.m_terrain_visuals) {
+            if (visual.m_material_id < transmissive.size() and
+                (visual.m_surface_flags & kGridSurfaceParticleLiquid) != 0u and
+                (visual.m_surface_flags & (kGridSurfaceOpticalBlend | kGridSurfaceParticleForm)) != 0u) {
+                transmissive.set(visual.m_material_id);
+            }
+        }
+
         // Validation precedes publication; empty immutable batches remove chunks.
         for (const auto &batch: stage.m_particle_batches) {
             auto &chunk = m_world.m_particles[batch.m_chunk_id];
@@ -4347,8 +4214,8 @@ namespace pP {
                 m_world.m_particle_seeds_dirty = true;
 
                 // Current accepted content summary for the bake-elision rule:
-                // bounds and whether any particle resolves to an optical-blend
-                // material. Recomputed only when the immutable batch changes.
+                // bounds and whether any particle is a transmissive liquid.
+                // Recomputed only when the immutable batch changes.
                 chunk.m_bounds_min = float2{0.0f, 0.0f};
                 chunk.m_bounds_max = float2{0.0f, 0.0f};
                 chunk.m_has_optical = false;
@@ -4365,10 +4232,7 @@ namespace pP {
                         m_max_x = std::max(m_max_x, x);
                         m_max_y = std::max(m_max_y, y);
                         const u32 material = particle.m_material_id;
-                        if (material < m_world.m_terrain_visuals.size() and
-                            (m_world.m_terrain_visuals[material].m_surface_flags & kGridSurfaceOpticalBlend) != 0u) {
-                            chunk.m_has_optical = true;
-                        }
+                        chunk.m_has_optical |= material < transmissive.size() and transmissive.test(material);
                     }
                     chunk.m_bounds_min = float2{m_min_x, m_min_y};
                     chunk.m_bounds_max = float2{m_max_x, m_max_y};
@@ -4378,8 +4242,6 @@ namespace pP {
     }
 
     void GridPass::fillOpticalFrame_(GridFrame &frame) const noexcept {
-        // Every frame fill goes through here, so this is the one place the
-        // reconstruction sampling key reaches both display-field readers.
         frame.m_reserved_sampling0 = m_sampling_key;
         frame.m_has_background = m_background_ready ? 1u : 0u;
         frame.m_inverse_view_projection = m_background_camera.m_invert_jittered_view_projection;
@@ -4387,8 +4249,25 @@ namespace pP {
         frame.m_viewport[1] = m_background_viewport.originY;
         frame.m_viewport[2] = m_background_viewport.extentX;
         frame.m_viewport[3] = m_background_viewport.extentY;
+    }
+
+    // ------------------------------------------------------------------
+    // backdrop receiver and immutable artwork
+    // ------------------------------------------------------------------
+
+    float GridPass::backdropReceiverZ() const noexcept {
+        return m_world.m_reference_thickness_m + 2.0f * m_world.m_cell_size_m;
+    }
+
+    void GridPass::fillBackgroundFrame_(BackgroundFrame &frame) const noexcept {
+        frame.m_inverse_view_projection = m_background_camera.m_invert_jittered_view_projection;
         frame.m_camera_origin[0] = m_background_camera.m_origin.x;
         frame.m_camera_origin[1] = m_background_camera.m_origin.y;
+        frame.m_raster_extent[0] = m_background_viewport.extentX;
+        frame.m_raster_extent[1] = m_background_viewport.extentY;
+        frame.m_cell_size_m = m_world.m_cell_size_m;
+        frame.m_receiver_z = backdropReceiverZ();
+        frame.m_sampling = m_sampling_key;
         frame.m_layers = m_world.m_background_layers;
 
         for (auto &layer: frame.m_layers) {
@@ -4398,129 +4277,57 @@ namespace pP {
         }
     }
 
-    void GridPass::fillBackgroundFrame_(GridFrame &frame) const noexcept {
-        frame.m_view_projection = m_background_camera.m_jittered_view_projection;
-        frame.m_cell_size_m = m_world.m_cell_size_m;
-        frame.m_camera_world_x = m_background_camera.m_origin.x;
-        frame.m_camera_world_y = m_background_camera.m_origin.y;
-        frame.m_camera_world_z = m_background_camera.m_origin.z;
-        frame.m_camera_forward_x = m_background_camera.m_forward.x;
-        frame.m_camera_forward_y = m_background_camera.m_forward.y;
-        frame.m_camera_forward_z = m_background_camera.m_forward.z;
-        frame.m_camera_ortho = m_background_camera.m_camera_mode == ECameraProjection::orthographic ? 1u : 0u;
-        fillOpticalFrame_(frame);
-    }
-
     std::error_code GridPass::bindBackgroundFineCH_(
-        rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &has_resolved_cells, const bool terrain_draw_enabled) {
-        // Coverage uses the terrain publication/ownership authority, independently
-        // of the current-FineCH gate below. Bind the same resources on every root
-        // from this module, including the bake whose entry never rejects coverage.
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureLightingFallback_(device));
-        const auto visuals = prepareTerrainVisuals_(device, 0u);
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, visuals);
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, *visuals ? std::error_code{} : std::make_error_code(std::errc::operation_in_progress));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, cursor["g_terrain_visuals"].setBinding(
-                          rhi::Binding(m_world.m_terrain_palette, makeFullRange(m_world.m_terrain_palette))));
+        rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &lighting_flags) {
+        // The DC reconstruction uses clamp-to-edge; authored artwork uses wrap.
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_background_dc_sampler"].setBinding(rhi::Binding(m_brdf_sampler)));
 
-        struct BackgroundCoverage {
-            u32 m_availability{};
-            u32 m_diagnostic{};
-            u32 m_probe_exclusion_available{};
-            u32 m_terrain_disabled{};
-        } coverage{};
-        static_assert(sizeof(BackgroundCoverage) == 16u and alignof(BackgroundCoverage) == 4u);
-        static_assert(PPR_OFFSETOF(BackgroundCoverage, m_diagnostic) == 4u);
-        static_assert(PPR_OFFSETOF(BackgroundCoverage, m_terrain_disabled) == 12u);
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindTerrainLighting_(cursor, coverage.m_availability));
-        coverage.m_diagnostic = static_cast<u32>(m_world.m_diagnostic_mode);
-        coverage.m_terrain_disabled = terrain_draw_enabled ? 0u : 1u;
-
-        if (m_world.m_lighting and
-            m_world.m_lighting->hasPublishedCells() and
-            m_world.m_world_edge == WorldLightingPass::kWorldEdge) {
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindResolvedCells(cursor));
-        } else {
-            auto *const resolved = m_test_resolved and m_test_fine_ch ? m_test_resolved.get()
-                                                                      : m_lighting_fallback.get();
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, cursor["g_resolved_cells"].setBinding(rhi::Binding(resolved, makeFullRange(resolved))));
-        }
-
-        const rhi::ShaderCursor exclusion = cursor["g_hrc_probe_exclusion"];
-        if (exclusion.isValid()) {
-            bool bound = false;
-            if (m_world.m_lighting and m_world.m_world_edge == WorldLightingPass::kWorldEdge) {
-                PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindProbeExclusion(cursor, bound));
-            }
-
-            if (not bound) {
-                PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureProbeMediumFallback_(device));
-                auto *const medium_fallback = m_probe_medium_fallback.get();
-                PPR_RETURN_ERROR_ON_FAIL(
-                    GridPass,
-                    cursor["g_hrc_medium"].setBinding(rhi::Binding(medium_fallback, makeFullRange(medium_fallback))));
-
-                if (not m_probe_exclusion_fallback) {
-                    constexpr u32 stride = WorldLightingPass::kProbeExclusionStride;
-                    const std::array<std::byte, stride> zero{};
-                    rhi::BufferDesc buffer{};
-                    buffer.size = stride;
-                    buffer.elementSize = stride;
-                    buffer.memoryType = rhi::MemoryType::Upload;
-                    buffer.usage = rhi::BufferUsage::ShaderResource;
-                    buffer.defaultState = rhi::ResourceState::ShaderResource;
-                    buffer.label = "background probe exclusion binding fallback";
-                    PPR_RETURN_ERROR_ON_FAIL(
-                        GridPass, device.createBuffer(buffer, zero.data(), m_probe_exclusion_fallback.writeRef()));
-                }
-
-                auto *const fallback = m_probe_exclusion_fallback.get();
-                PPR_RETURN_ERROR_ON_FAIL(
-                    GridPass, exclusion.setBinding(rhi::Binding(fallback, makeFullRange(fallback))));
-            }
-
-            coverage.m_probe_exclusion_available = bound ? 1u : 0u;
-        }
-
-        rhi::ShaderCursor coverage_cursor{};
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_background_coverage"].getDereferenced(coverage_cursor));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, coverage_cursor.setData(&coverage, sizeof(coverage)));
-
-        // The BRDF table and DC reader both require linear clamp-to-edge.
-        // The authored background textures still use the separate wrap sampler.
-        const rhi::ShaderCursor dc_sampler = cursor["g_background_dc_sampler"];
-        if (dc_sampler.isValid()) {
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, dc_sampler.setBinding(rhi::Binding(m_brdf_sampler)));
-        }
-
-        // The narrow binder reads only this attempt's fine CH; the full
-        // world-lighting bind would require material/source/thermal resources
-        // the background root does not carry.
+        lighting_flags = 0u;
         if (m_world.m_lighting and
             m_world.m_world_edge == WorldLightingPass::kWorldEdge and
             m_world.m_lighting->currentFineCHAvailable()) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindFineCH(cursor));
-            has_resolved_cells = 1u;
-            return {};
-        }
+            lighting_flags = BackgroundFrame::kHasFineCH;
 
-        if (m_test_resolved and m_test_fine_ch) {
-            // Tests-only external field follows the same gate and binding.
+            bool bound = false;
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindProbeExclusion(cursor, bound));
+            if (bound) {
+                lighting_flags |= BackgroundFrame::kHasProbeExclusion;
+                return {};
+            }
+        } else if (m_test_resolved and m_test_fine_ch) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, lighting::bindDisplayCH(cursor, m_test_fine_ch_dc, m_test_fine_ch));
-            has_resolved_cells = 1u;
-            return {};
+            lighting_flags = BackgroundFrame::kHasFineCH;
+        } else {
+            // No current field: bind a defined resource and let the authored
+            // unlit artwork pass through without reconstructing the field.
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureLightingFallback_(device));
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, lighting::bindDisplayCH(cursor, m_lighting_fallback_dc, m_lighting_fallback_ac));
         }
 
-        // No current field: keep the authored unlit fallback. The ensure owns
-        // creation so this path is valid even when only a background frame was
-        // prepared; the clear gate means the shader never reads the texture.
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureLightingFallback_(device));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureProbeMediumFallback_(device));
+        auto *const medium = m_probe_medium_fallback.get();
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, lighting::bindDisplayCH(cursor, m_lighting_fallback_dc, m_lighting_fallback_ac));
-        has_resolved_cells = 0u;
+            GridPass, cursor["g_hrc_medium"].setBinding(rhi::Binding(medium, makeFullRange(medium))));
+
+        if (not m_probe_exclusion_fallback) {
+            constexpr u32 stride = WorldLightingPass::kProbeExclusionStride;
+            const std::array<std::byte, stride> zero{};
+            rhi::BufferDesc buffer{};
+            buffer.size = stride;
+            buffer.elementSize = stride;
+            buffer.memoryType = rhi::MemoryType::Upload;
+            buffer.usage = rhi::BufferUsage::ShaderResource;
+            buffer.defaultState = rhi::ResourceState::ShaderResource;
+            buffer.label = "background probe exclusion binding fallback";
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, device.createBuffer(buffer, zero.data(), m_probe_exclusion_fallback.writeRef()));
+        }
+
+        auto *const exclusion = m_probe_exclusion_fallback.get();
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, cursor["g_hrc_probe_exclusion"].setBinding(rhi::Binding(exclusion, makeFullRange(exclusion))));
         return {};
     }
 
@@ -4679,6 +4486,10 @@ namespace pP {
             target.alpha.srcFactor = rhi::BlendFactor::One;
             target.alpha.dstFactor = rhi::BlendFactor::InvSrcAlpha;
             target.alpha.op = rhi::BlendOp::Add;
+            if (state.m_dynamic_alpha and not reactive) {
+                target.alpha.srcFactor = rhi::BlendFactor::Zero;
+                target.alpha.dstFactor = rhi::BlendFactor::Zero;
+            }
 
             if (reactive) {
                 auto &mask = targets[1];
@@ -4700,7 +4511,7 @@ namespace pP {
             // applies when the pass supplies the format the signature names.
             desc.depthStencil.depthTestEnable = state.m_depth_test and signature.m_depth_stencil_format.has_value();
             desc.depthStencil.depthWriteEnable = state.m_depth_write and desc.depthStencil.depthTestEnable;
-            desc.depthStencil.depthFunc = rhi::ComparisonFunc::LessEqual;
+            desc.depthStencil.depthFunc = rhi::ComparisonFunc::Less;
             desc.rasterizer.cullMode = rhi::CullMode::None;
             desc.label = state.m_label;
 
@@ -4734,13 +4545,15 @@ namespace pP {
         auto *const program = m_spatial_msaa ? m_gpu_particle_gas_spatial_program.get()
                                              : m_gpu_particle_gas_program.get();
 
-        // Gas premultiplies only in the sample-rate entry.
+        // Gas premultiplies only in the sample-rate entry and never writes scene
+        // depth. The strict depth test gives the coplanar static slab the tie.
         const GridPipelineState state{
+            .m_label = "grid particle gas pipeline",
             .m_blend = true,
             .m_premultiplied = m_spatial_msaa,
-            .m_depth_test = false,
+            .m_depth_test = true,
             .m_depth_write = false,
-            .m_label = "grid particle gas pipeline"};
+            .m_dynamic_alpha = m_spatial_msaa};
         return opticalPipeline_(
             device, signature, program, m_particle_gas_key, m_particle_gas_pipeline, state,
             std::addressof(m_reactive_particle_gas_program));
@@ -4755,8 +4568,18 @@ namespace pP {
     }
 
     bool GridPass::backdropConsumerVisible_() const {
-        if (m_world.m_submitted_tiles.empty()) {
-            return false;
+        // Slab geometry holds no CPU material bounds. A slab whose palette
+        // permits optical surfaces can sample the bake even without tile draws.
+        if (m_world.m_slab and std::ranges::any_of(m_world.m_terrain_visuals, [](const GridTerrainVisual &visual) {
+                return (visual.m_surface_flags & kGridSurfaceOpticalBlend) != 0u;
+            })) {
+            return true;
+        }
+
+        // A resident publication has no CPU chunk bounds. Its optical liquid
+        // inventory is sufficient to require the immutable artwork bake.
+        if (m_world.m_particle_surface.m_transmissive_liquid and not m_world.m_initial_particle_epoch) {
+            return true;
         }
 
         const std::span<const GridTileSubmission> submissions{
@@ -4830,6 +4653,7 @@ namespace pP {
             GridPass, m_ready ? std::error_code{} : std::make_error_code(std::errc::not_connected));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureLightingFallback_(context.m_device));
         reclaimCompleted_(context.m_completed_fence_value);
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareSlabUploads(context));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, admitParticleSeeds_(context.m_device));
         if (not m_world.m_has_background) {
             return {};
@@ -4874,9 +4698,8 @@ namespace pP {
 
         // The backdrop has a consumer only when the non-spatial copy path is
         // encoded (it samples every bake texel) or the current frame submits an
-        // optical terrain tile or optical particle chunk in view. The world-wide
-        // optical palette is not authority: it marks the bake needed even when
-        // no visible draw can reach backdropColor.
+        // optical slab, terrain tile or particle that can reach the bake.
+        deriveParticleSurfaceLane_();
         const bool copy_encoded = not m_spatial_msaa;
         m_background_needs_backdrop = copy_encoded or backdropConsumerVisible_();
         if (m_spatial_msaa and not m_background_needs_backdrop) {
@@ -4962,13 +4785,11 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, pipeline);
         auto *const root = (*pipeline)->m_slot_roots[selected].get();
         rhi::ShaderCursor cursor{root};
-        GridFrame frame{};
+        BackgroundFrame frame{};
         fillBackgroundFrame_(frame);
-        frame.m_has_background = 1u;
-        frame.m_viewport[0] = 0.0f;
-        frame.m_viewport[1] = 0.0f;
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_has_resolved_cells, true));
+        frame.m_raster_extent[0] = static_cast<float>(width);
+        frame.m_raster_extent[1] = static_cast<float>(height);
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_lighting_flags));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, (*pipeline)->m_slot_frame_cursors[selected].setData(&frame, sizeof(frame)));
         auto *const descriptors = m_world.m_texture_inventory->m_cache->descriptorBuffer();
         PPR_RETURN_ERROR_ON_FAIL(
@@ -5010,7 +4831,7 @@ namespace pP {
         return {};
     }
 
-    std::error_code GridPass::renderBackground(const DrawContext &context, const bool terrain_draw_enabled) {
+    std::error_code GridPass::renderBackground(const DrawContext &context) {
         if (not m_world.m_has_background) {
             return {};
         }
@@ -5047,11 +4868,9 @@ namespace pP {
             const u32 slot = m_background_cursor;
             auto *const root = (*pipeline)->m_slot_roots[slot].get();
             rhi::ShaderCursor cursor{root};
-            GridFrame frame{};
+            BackgroundFrame frame{};
             fillBackgroundFrame_(frame);
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass,
-                bindBackgroundFineCH_(context.m_device, cursor, frame.m_has_resolved_cells, terrain_draw_enabled));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_lighting_flags));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, (*pipeline)->m_slot_frame_cursors[slot].setData(&frame, sizeof(frame)));
             auto *const descriptors = m_world.m_texture_inventory->m_cache->descriptorBuffer();
             PPR_RETURN_ERROR_ON_FAIL(
@@ -5079,10 +4898,9 @@ namespace pP {
         const u32 slot = m_background_cursor;
         auto *const root = (*pipeline)->m_slot_roots[slot].get();
         rhi::ShaderCursor cursor{root};
-        GridFrame frame{};
-        fillOpticalFrame_(frame);
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_has_resolved_cells, true));
+        BackgroundFrame frame{};
+        frame.m_raster_extent[0] = static_cast<float>(m_background_slots[slot].m_width);
+        frame.m_raster_extent[1] = static_cast<float>(m_background_slots[slot].m_height);
         PPR_RETURN_ERROR_ON_FAIL(GridPass, (*pipeline)->m_slot_frame_cursors[slot].setData(&frame, sizeof(frame)));
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_backdrop"].setBinding(rhi::Binding(m_background_slots[slot].m_view)));
@@ -5128,6 +4946,9 @@ namespace pP {
         m_reactive_shader_program.setNull();
         m_reactive_background_program.setNull();
         m_reactive_particle_gas_program.setNull();
+        m_slab_pipeline.setNull();
+        m_slab_signature.reset();
+        m_slab_program.setNull();
         m_shader_service = nullptr;
         m_content_dir.clear();
         m_device = nullptr;
@@ -5193,11 +5014,14 @@ namespace pP {
         m_lighting_fallback.setNull();
         m_lighting_fallback_dc.setNull();
         m_lighting_fallback_ac.setNull();
+        m_probe_medium_fallback.setNull();
+        m_probe_exclusion_fallback.setNull();
         m_test_resolved.setNull();
         m_test_fine_ch.setNull();
         m_test_fine_ch_dc.setNull();
         m_test_best_row.setNull();
         m_world.m_source_materials.setNull();
+        m_world.m_slab.reset();
         m_world.m_terrain_cells.setNull();
         m_world.m_terrain_staging.setNull();
         m_world.m_terrain_staging_mapped = nullptr;

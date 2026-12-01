@@ -56,6 +56,7 @@ target_sources(engine.tests.app
         App.PerformanceWidget.Tests.cpp
         App.ZeroVProbe.Tests.cpp
         App.MatterGpu.Tests.cpp
+        App.MatterOccupancy.Tests.cpp
         App.MatterFork.Tests.cpp
         App.MatterFork.Oracle.h
         App.MatterFork.Upstream.h
@@ -141,6 +142,25 @@ ppr_add_test_entry(TARGET engine.tests.app
     RESOURCE_LOCK gpu
     TIMEOUT 300
     LABELS unit engine app gpu_device matter_fast
+)
+
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME matter_occupancy_gpu
+    FILTER "app/matter_occupancy"
+    LOOPS
+    RESOURCE_LOCK gpu
+    TIMEOUT 300
+    LABELS unit engine app gpu_device matter_fast
+)
+
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME matter_occupancy_gpu_validation
+    FILTER "app/matter_occupancy"
+    LOOPS
+    RESOURCE_LOCK gpu
+    TIMEOUT 300
+    LABELS unit engine app gpu_validation
+    ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
 
 set(ppr_matter_resident_filter "app/matter_gpu/resident_status_and_frozen_snapshot_preserve_full_state_without_feedback,app/matter_gpu/publication_validation_checks_every_scalar_and_matches_upload_admission,app/matter_gpu/resident_append_copies_the_current_prefix_and_uploads_only_new_rows,app/matter_runtime_gpu/resident_completion_keeps_metadata_and_freezes_exact_demand_snapshot,app/matter_gpu/terrain_position_rejection_is_recoverable_and_other_verdicts_stay_fatal")
@@ -392,7 +412,7 @@ ppr_add_test_entry(TARGET engine.tests.app
 # this entry measured 177.55 s and 61.13 s against the 180 s deadline, so its
 # scene/resident-tick leaf no longer shares a deadline with the publication and
 # pending-pause leaves.
-set(ppr_matter_runtime_filter "app/matter_runtime_gpu/terminal_collection_rejection_discards_without_joint_publication,app/matter_runtime_gpu/actual_domain_pending_pause_finishes_only_admitted_slice")
+set(ppr_matter_runtime_filter "app/matter_runtime_gpu/terminal_collection_rejection_discards_without_joint_publication,app/matter_runtime_gpu/actual_domain_pending_pause_finishes_only_admitted_slice,app/matter_runtime_gpu/ambiguous_submit_quarantines_even_after_proven_retirement")
 
 set(ppr_matter_runtime_scene_filter "app/matter_runtime_gpu/selected_map_edges_run_resident_ticks_and_frozen_snapshots")
 

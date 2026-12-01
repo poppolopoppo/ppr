@@ -18,32 +18,27 @@ export namespace pP {
 
     /// Copyable proof of the reconstruction history role committed by one
     /// accepted stage-B submission. `m_reset` is true only when that frame's
-    /// beginFrame chose a fresh history (first frame, world/camera cut or any
-    /// W/P/R/S/B change, or a return from the 1x history bypass); it never
-    /// transfers GPU storage.
+    /// resolve used fresh history (first frame, world/camera cut, extent or
+    /// coverage revision change, or return from 1x); it transfers no GPU storage.
     struct ReconstructionHistoryStamp {
         GridWorldIdentity m_world{};
         u64 m_frame{};
+        u64 m_presentation_serial{};
         PresentationGrid m_grid{};
         u32 m_index{};
         u32 m_phase{};
         bool m_established{};
         bool m_reset{};
     };
-    static_assert(sizeof(ReconstructionHistoryStamp) == 80u and alignof(ReconstructionHistoryStamp) == 8u);
+    static_assert(sizeof(ReconstructionHistoryStamp) == 88u and alignof(ReconstructionHistoryStamp) == 8u);
 
     // ------------------------------------------------------------------
     // always-on temporal Hable reconstruction
     // ------------------------------------------------------------------
-    // Owns the padded 4x scene target and the single-sample resolved history
-    // pair. `beginFrame` proposes the next phase and the resources for one
-    // frame; `prepare` reconstructs into the proposed write history in the
-    // same stage-B command buffer post-processing reads. Only an accepted
-    // stage-B `notifySubmitted` commits the camera, padded grid, camera-cut
-    // generation, history role and phase. Ordinary pan/zoom reprojects;
-    // world replacement, an explicit camera cut or any W/P/R/S/B change
-    // resets. Exposure, bloom and sky-hour live outside this pass and never
-    // reset history.
+    // The owner lane stages A into a fenced color/depth slot, then gives the
+    // accepted scene a serial. B may bind the sole history pair only for the
+    // oldest unresolved serial. Acceptance commits the history role, camera
+    // and phase; decline removes the serial; ambiguous submission stops admission.
 
     class ReconstructionPass final {
     public:
@@ -65,6 +60,12 @@ export namespace pP {
         [[nodiscard]] std::error_code shutdown();
         [[nodiscard]] std::error_code notifyDeviceLost() noexcept;
 
+        struct SceneInputs {
+            u64 m_coverage_revision{};
+            float m_cell_size_m{1.0f};
+            float m_backdrop_world_z{};
+        };
+
         // Chooses the frame extents/resources and proposes the next phase
         // without committing history. `camera` is the unjittered snapshot
         // whose framing describes the window. Zero framebuffer extents are
@@ -72,6 +73,9 @@ export namespace pP {
         [[nodiscard]] std::error_code beginFrame(
             rhi::IDevice &device, const CameraSnapshot &camera, const PresentationGrid &grid, GridWorldIdentity world,
             u64 camera_cut, FenceCompletionValue completed, bool pixel_debug = false);
+        [[nodiscard]] std::error_code beginFrame(
+            rhi::IDevice &device, const CameraSnapshot &camera, const PresentationGrid &grid, GridWorldIdentity world,
+            u64 camera_cut, FenceCompletionValue completed, bool pixel_debug, SceneInputs inputs);
 
         // At 4x the scene camera and raster include the physical guard, while
         // window/resolved/backing stay logical. At 1x only the resolved raster
@@ -80,27 +84,32 @@ export namespace pP {
         [[nodiscard]] float2 materialGradientScale() const noexcept;
         [[nodiscard]] PresentationGrid effectiveGrid() const noexcept;
         [[nodiscard]] rhi::ITexture &sceneTexture() const noexcept;
+        [[nodiscard]] rhi::ITextureView &sceneDepthView() const noexcept;
 
         // Resolves into Hable history at 4x, or exposes the 1x scene as-is.
-        // `resolved()` is readable by post-processing in the same stage B.
-        [[nodiscard]] std::error_code prepare(const PreRenderContext &context);
+        // Only the oldest accepted scene is eligible; a newer scene can retry.
+        // `resolved()` is readable in that same stage B on the graphics queue.
+        [[nodiscard]] std::error_code prepare(const PreRenderContext &context, u64 serial);
         [[nodiscard]] ResolvedHdrView resolved() const;
         // Returns the written history and scene target to their reader/writer
         // states for post-processing and the next stage A.
         [[nodiscard]] std::error_code finalize(const PreRenderContext &context);
 
-        // Pins the stage-A scene writer even when stage B is rejected.
-        void notifySceneSubmitted(FenceCompletionValue submit_value) noexcept;
+        // Pins the stage-A scene writer and returns its distinct producer serial.
+        [[nodiscard]] u64 notifySceneSubmitted(FenceCompletionValue submit_value) noexcept;
         // Accepted stage-B settlement: commits camera, padded grid, camera
         // cut, history role and phase. Definitely unsubmitted work commits
         // nothing.
-        void notifySubmitted(FenceCompletionValue submit_value) noexcept;
+        void notifySubmitted(FenceCompletionValue submit_value, u64 serial) noexcept;
+        // Discard a definitely unsubmitted A, or irrevocably decline B for serial.
         void discardUnsubmitted() noexcept;
+        void discardUnsubmitted(u64 serial) noexcept;
+        void stopAdmission() noexcept;
         [[nodiscard]] std::error_code collectCompleted(FenceCompletionValue completed);
 
         // Read only after stage B has accepted a scene.
         [[nodiscard]] bool committedUpsampling() const noexcept {
-            return not m_committed.m_pixel_debug;
+            return m_history_established;
         }
 
         // ------------------------------------------------------------------
@@ -137,13 +146,14 @@ export namespace pP {
         /// settled the frame; it reads no GPU resource.
         [[nodiscard]] ReconstructionHistoryStamp historyStamp() const noexcept {
             PresentationGrid grid = m_history_grid;
-            if (m_committed.m_pixel_debug) {
+            if (not m_history_established) {
                 grid.m_raster = grid.m_resolved;
                 grid.m_backing = grid.m_resolved;
             }
 
             return ReconstructionHistoryStamp{
                 .m_world = m_history_world,
+                .m_presentation_serial = m_history_serial,
                 .m_grid = grid,
                 .m_index = m_history_index,
                 .m_phase = m_phase,
@@ -169,7 +179,7 @@ export namespace pP {
         // caller must prove GPU completion (renderer/host wait) before reading.
         // The accepted scene target exists even in 1x mode without history.
         [[nodiscard]] rhi::ITexture *sceneTextureForTest() const noexcept {
-            return m_committed.m_scene.get();
+            return m_committed_scene_texture.get();
         }
         [[nodiscard]] rhi::ITexture *historyTextureForTest() const noexcept {
             return m_history_established ? m_committed.m_history[m_history_index].get() : nullptr;
@@ -179,49 +189,55 @@ export namespace pP {
         // ------------------------------------------------------------------
         // frame allocations and pending/committed history
         // ------------------------------------------------------------------
-        struct FrameResources {
-            rhi::ComPtr<rhi::ITexture> m_scene{};
-            rhi::ComPtr<rhi::ITextureView> m_scene_view{};
-            std::array<rhi::ComPtr<rhi::ITexture>, 2> m_history{};
-            std::array<rhi::ComPtr<rhi::ITextureView>, 2> m_history_views{};
-            int2 m_scene_extent{zero_v};
-            int2 m_backing_extent{zero_v};
-            FenceCompletionValue m_scene_use{kFenceValueNone};
-            FenceCompletionValue m_history_use{kFenceValueNone};
+        struct SceneSlot {
+            rhi::ComPtr<rhi::ITexture> m_color{};
+            rhi::ComPtr<rhi::ITextureView> m_color_view{};
+            rhi::ComPtr<rhi::ITexture> m_depth{};
+            rhi::ComPtr<rhi::ITextureView> m_depth_view{};
+            CameraSnapshot m_scene_camera{};
+            CameraSnapshot m_camera{};
+            GridWorldIdentity m_world{};
+            SceneInputs m_inputs{};
+            u64 m_camera_cut{};
+            u64 m_serial{};
+            FenceCompletionValue m_last_use{kFenceValueNone};
+            FenceCompletionValue m_scene_submit{kFenceValueNone};
+            PresentationGrid m_grid{};
+            PresentationGrid m_effective_grid{};
+            u32 m_raster_phase{};
             bool m_pixel_debug{};
         };
 
-        // beginFrame proposes these values; prepare consumes them. Nothing here
-        // changes the committed history until notifySubmitted.
-        struct PendingFrame {
-            CameraSnapshot m_scene_camera{};
-            CameraSnapshot m_camera{};
-            PresentationGrid m_grid{};
-            GridWorldIdentity m_world{};
-            u64 m_camera_cut{};
+        struct HistoryResources {
+            std::array<rhi::ComPtr<rhi::ITexture>, 2> m_history{};
+            std::array<rhi::ComPtr<rhi::ITextureView>, 2> m_history_views{};
+            FenceCompletionValue m_history_use{kFenceValueNone};
+            int2 m_backing_extent{zero_v};
+        };
+
+        // Only the admitted B writer can select history roles and a shader root.
+        struct PendingWriter {
+            u32 m_scene{kFrameRingSlots};
             u32 m_root{};
             u32 m_write_index{};
-            u32 m_previous_index{1u};
             u32 m_phase{};
             bool m_history_valid{};
-            bool m_tentative{};
-            bool m_active{};
             bool m_prepared{};
         };
 
         [[nodiscard]] static CameraSnapshot makeSceneCamera_(
             const CameraSnapshot &camera, const PresentationGrid &grid, float2 jitter, bool pixel_debug) noexcept;
         [[nodiscard]] static float2 phaseJitter_(u32 phase) noexcept;
-        [[nodiscard]] static bool matchesExtents_(
-            const FrameResources &resources, const PresentationGrid &grid, bool pixel_debug) noexcept;
+        [[nodiscard]] bool historyMatches_(const SceneSlot &scene) const noexcept;
+        [[nodiscard]] u32 oldestScene_() const noexcept;
 
         [[nodiscard]] std::error_code createPrograms_(
             IShaderService &shader_service, rhi::IDevice &device, const std::filesystem::path &content_dir);
-        [[nodiscard]] Expected<FrameResources> createResources_(
-            rhi::IDevice &device, const PresentationGrid &grid, bool pixel_debug) const;
-        void deferResources_(FrameResources &&resources) noexcept;
-        [[nodiscard]] FrameResources &pendingResources_() noexcept;
-        [[nodiscard]] const FrameResources &pendingResources_() const noexcept;
+        [[nodiscard]] static std::error_code ensureSceneTextures_(
+            rhi::IDevice &device, SceneSlot &slot, int2 extent, bool pixel_debug);
+        [[nodiscard]] static Expected<HistoryResources> createHistory_(rhi::IDevice &device, int2 extent);
+        void deferHistory_(HistoryResources &&resources) noexcept;
+        [[nodiscard]] const HistoryResources &writerHistory_() const noexcept;
         void releaseGpuResources_() noexcept;
 
         // ------------------------------------------------------------------
@@ -244,8 +260,14 @@ export namespace pP {
         // Accepted committed pair. A pending frame with different extents uses
         // a tentative pair instead; the committed pair is retired only after
         // acceptance, and a definite discard retires only the tentative pair.
-        FrameResources m_committed{};
-        std::optional<FrameResources> m_tentative{};
+        HistoryResources m_committed{};
+        std::optional<HistoryResources> m_tentative{};
+
+        std::array<SceneSlot, kFrameRingSlots> m_scenes{};
+        rhi::ComPtr<rhi::ITexture> m_committed_scene_texture{};
+        u64 m_last_scene_serial{};
+        u32 m_staged_scene{kFrameRingSlots};
+        u32 m_scene_cursor{};
 
         // Committed accepted state. The phase and previous camera only move on
         // an accepted stage-B submission.
@@ -253,8 +275,11 @@ export namespace pP {
         CameraSnapshot m_history_camera{};
         GridWorldIdentity m_history_world{};
         u64 m_history_camera_cut{};
+        u64 m_history_coverage_revision{};
+        u64 m_history_serial{};
         u32 m_history_index{};
         u32 m_phase{};
+        u32 m_history_raster_phase{};
         // Accepted updates only; steps once per committed frame and wraps at
         // kCommittedCycleMask.
         u32 m_cycle{};
@@ -266,7 +291,8 @@ export namespace pP {
         std::array<FenceCompletionValue, kFrameRingSlots> m_root_use{};
         u32 m_root_cursor{};
 
-        PendingFrame m_pending{};
+        PendingWriter m_writer{};
+        bool m_admission_stopped{};
         bool m_ready{};
     };
 } // namespace pP

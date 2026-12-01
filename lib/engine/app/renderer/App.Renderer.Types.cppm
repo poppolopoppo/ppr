@@ -20,6 +20,29 @@ export namespace pP {
     // immutable world and committed particle input identity
     // ------------------------------------------------------------------
 
+    enum class EWorldBoundaryPhase : u8 {
+        unbound,
+        initial,
+        released
+    };
+
+    /// Exact installed or released simulation state from which a scene was captured.
+    struct WorldBoundary {
+        u64 m_device_owner_id{};
+        u64 m_world_incarnation{};
+        u64 m_released_sequence{};
+        EWorldBoundaryPhase m_phase{EWorldBoundaryPhase::unbound};
+
+        [[nodiscard]] bool isBound() const noexcept {
+            return m_device_owner_id != 0u and
+                   m_world_incarnation != 0u and
+                   ((m_phase == EWorldBoundaryPhase::initial and m_released_sequence == 0u) or
+                       (m_phase == EWorldBoundaryPhase::released and m_released_sequence != 0u));
+        }
+
+        [[nodiscard]] bool operator==(const WorldBoundary &) const noexcept = default;
+    };
+
     // Value identity of an activated world bundle. Zero job/generation means
     // no activated world; the owner lane is the only reader of bundle state.
     struct GridWorldIdentity {

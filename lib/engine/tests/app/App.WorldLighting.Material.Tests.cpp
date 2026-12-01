@@ -1425,6 +1425,444 @@ namespace pP::tests::detail::WorldLightingMaterial {
             1.0e-5f));
     };
 
+    // ------------------------------------------------------------------
+    // slab mesh and material readback
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (slab_indirect_draw_writes_faceted_fronts_walls_and_clears_after_shrink) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        Renderer renderer{};
+        PPR_TEST_ASSERT(not renderer.initialize(*fixture.m_rhi));
+        GridPass grid{};
+        PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not renderer.waitOnHost());
+            PPR_TEST_ASSERT(not grid.shutdown());
+            PPR_TEST_ASSERT(not renderer.shutdown());
+        };
+
+        constexpr u32 edge = 64u;
+        const u32 stone = *lighting::packCell(1u, 300.0);
+        const std::array cells{int2{20, 20}, int2{24, 24}, int2{25, 24}, int2{24, 25}, int2{25, 25}};
+        Array<u32> words(edge * edge, 0u);
+        for (const int2 &cell: cells) {
+            words[static_cast<u32>(cell.y) * edge + static_cast<u32>(cell.x)] = stone;
+        }
+
+        auto terrain = SlabTerrain::create(edge, words);
+        PPR_TEST_ASSERT(terrain.has_value());
+        PPR_TEST_ASSERT(not grid.stageSlabInitial(edge, 0u, std::move(words), terrain->initialBlocks()));
+
+        constexpr i32 raster = 512;
+        CameraModel model{};
+        model.m_origin = float3{23.0f, 23.0f, -8.0f};
+        model.m_fov = 50.0f * std::numbers::pi_v<float> / 180.0f;
+        model.m_z_near = 4.0f;
+        model.m_z_far = 24.0f;
+        Camera camera{ECameraProjection::perspective};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
+        const CameraSnapshot snapshot = camera.getSnapshot();
+        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
+
+        rhi::TextureDesc texture{};
+        texture.size = {.width = raster, .height = raster, .depth = 1u};
+        texture.format = rhi::Format::RGBA16Float;
+        texture.usage = rhi::TextureUsage::RenderTarget;
+        texture.defaultState = rhi::ResourceState::RenderTarget;
+        rhi::ComPtr<rhi::ITexture> target{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().createTexture(texture, nullptr, target.writeRef())));
+
+        texture.format = rhi::Format::D32Float;
+        texture.usage = enumCombine(rhi::TextureUsage::DepthStencil, rhi::TextureUsage::CopySource);
+        texture.defaultState = rhi::ResourceState::DepthWrite;
+        rhi::ComPtr<rhi::ITexture> depth{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().createTexture(texture, nullptr, depth.writeRef())));
+
+        const auto color_view = defaultView(target);
+        const auto depth_view = defaultView(depth);
+        const rhi::RenderPassColorAttachment color{.view = color_view.get()};
+        const rhi::RenderPassDepthStencilAttachment depth_attachment{.view = depth_view.get(), .depthClearValue = 1.0f};
+        const rhi::RenderPassDesc pass{
+            .colorAttachments = &color, .colorAttachmentCount = 1u, .depthStencilAttachment = &depth_attachment};
+        const auto draw = [&](const DrawContext &context) { return grid.renderGpuIndirect(context); };
+        const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareSlabUploads(context));
+            return grid.prepareGpuVisibility(context);
+        };
+
+        const auto render_depth = [&] {
+            const auto before = renderer.lastSubmittedFenceValue();
+            const DrawSubmission submission{"slab", DrawCallback{draw}};
+            PPR_TEST_ASSERT(not renderer.render(
+                string_literal{std::in_place, "flat slab depth"}, pass, {submission}, PreRenderCallback{prepare}));
+
+            const auto submitted = renderer.lastSubmittedFenceValue();
+            PPR_TEST_ASSERT(submitted > before);
+            grid.notifyFrameSubmitted(submitted);
+            PPR_TEST_ASSERT(not renderer.waitOnHost());
+            PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+            return readTexture(fixture.device(), *depth);
+        };
+
+        const auto depth_at = [](const TextureReadback &pixels, const int2 pixel) {
+            float value{};
+            const std::size_t offset = static_cast<std::size_t>(pixel.y) * pixels.m_row_pitch +
+                                       static_cast<std::size_t>(pixel.x) * sizeof(float);
+            std::memcpy(&value, pixels.m_bytes.data() + offset, sizeof(value));
+            return value;
+        };
+
+        const auto project = [&](const float3 world) {
+            const float4 clip = float4{world.x, world.y, world.z, 1.0f} * snapshot.m_jittered_view_projection;
+            return float3{
+                (clip.x / clip.w + 1.0f) * raster * 0.5f, (1.0f - clip.y / clip.w) * raster * 0.5f, clip.z / clip.w};
+        };
+
+        const auto pixels = render_depth();
+        const float front = project(float3{20.5f, 20.5f, 0.0f}).z;
+        const float rear = project(float3{20.5f, 20.5f, 1.0f}).z;
+        const auto is_front = [&](const float depth_value) { return std::abs(depth_value - front) < 1.0e-5f; };
+        const auto plane_depth_at = [&](const float2 world) {
+            const float3 screen = project(float3{world.x, world.y, 0.0f});
+            return depth_at(pixels, int2{static_cast<i32>(screen.x), static_cast<i32>(screen.y)});
+        };
+
+        // Literal lobe coordinates in 32nds. Probe both sides of each of the
+        // four front facets in each quadrant of a single isolated solid cell.
+        // Its masks and the separate full quad all have different nonzero
+        // template/instance starts; dropping either base misplaces these probes.
+        const std::array outline{
+            float2{16.0f, 0.0f}, float2{15.0f, 7.0f}, float2{12.0f, 12.0f}, float2{7.0f, 15.0f}, float2{0.0f, 16.0f}};
+        for (const float sx: {-1.0f, 1.0f}) {
+            for (const float sy: {-1.0f, 1.0f}) {
+                for (u32 i = 0u; i + 1u < outline.size(); ++i) {
+                    const float2 a = outline[i];
+                    const float2 b = outline[i + 1u];
+                    const float2 mid = (a + b) / 64.0f;
+                    const float2 outward = normalize(float2{b.y - a.y, a.x - b.x}) * 0.035f;
+                    const float2 inside = float2{20.5f, 20.5f} + (mid - outward) * float2{sx, sy};
+                    const float2 outside = float2{20.5f, 20.5f} + (mid + outward) * float2{sx, sy};
+                    PPR_TEST_ASSERT(is_front(plane_depth_at(inside)));
+                    PPR_TEST_ASSERT(not is_front(plane_depth_at(outside)));
+                }
+            }
+        }
+
+        for (const float x: {24.6f, 25.4f}) {
+            for (const float y: {24.6f, 25.4f}) {
+                PPR_TEST_ASSERT(is_front(plane_depth_at(float2{x, y})));
+            }
+        }
+        PPR_TEST_ASSERT(plane_depth_at(float2{22.0f, 22.0f}) == 1.0f);
+
+        float wall_min = rear;
+        float wall_max = front;
+        for (i32 y = 0; y < raster; ++y) {
+            for (i32 x = 0; x < raster; ++x) {
+                const float value = depth_at(pixels, int2{x, y});
+                if (value == 1.0f or is_front(value)) {
+                    continue;
+                }
+
+                PPR_TEST_ASSERT(value > front and value <= rear + 1.0e-5f);
+                wall_min = (std::min) (wall_min, value);
+                wall_max = (std::max) (wall_max, value);
+            }
+        }
+        PPR_TEST_ASSERT(wall_min < std::lerp(front, rear, 0.1f));
+        PPR_TEST_ASSERT(wall_max > std::lerp(front, rear, 0.9f));
+
+        Array<SlabCellWrite> writes;
+        for (const int2 &cell: cells) {
+            writes.push_back({static_cast<u32>(cell.x | (cell.y << 16)), 1u, 0u, 300.0f, 0.0f});
+        }
+
+        auto removed = terrain->apply(writes);
+        PPR_TEST_ASSERT(removed.has_value());
+        PPR_TEST_ASSERT(not grid.stageSlabEdits(
+            1u, 1u, std::move(removed->m_static_ranges), std::move(removed->m_static_words),
+            std::move(removed->m_blocks)));
+
+        const u64 draws = grid.observations().m_draw_commands;
+        const auto cleared = render_depth();
+        PPR_TEST_ASSERT(grid.observations().m_draw_commands == draws);
+        for (i32 y = 0; y < raster; ++y) {
+            for (i32 x = 0; x < raster; ++x) {
+                PPR_TEST_ASSERT(depth_at(cleared, int2{x, y}) == 1.0f);
+            }
+        }
+    };
+
+    PPR_UNIT_TEST (slab_material_projects_maps_lights_walls_and_composes_artwork_at_depth) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        Renderer renderer{};
+        PPR_TEST_ASSERT(not renderer.initialize(*fixture.m_rhi));
+        GridPass grid{};
+        PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not renderer.waitOnHost());
+            PPR_TEST_ASSERT(not grid.shutdown());
+            PPR_TEST_ASSERT(not renderer.shutdown());
+        };
+
+        // Front samples the red half of this repeating map in world Y; the
+        // visible -X wall at the same Y samples green in world Z.
+        std::array<std::byte, 4u * 4u * 4u> stripes{};
+        for (u32 texel = 0u; texel < 16u; ++texel) {
+            stripes[texel * 4u + (texel < 8u ? 0u : 1u)] = std::byte{255u};
+            stripes[texel * 4u + 3u] = std::byte{255u};
+        }
+
+        const std::array levels{std::span<const std::byte>{stripes}};
+        const auto striped = makeRgbaMipFixture(4u, 4u, image::ENativeImageFormat::rgba8_linear, levels);
+        const auto tangent = makeConstantImage(float4{0.8f, 0.5f, 0.9f, 1.0f});
+        // The bake takes artwork luminance and then applies the layer tint.
+        // Use exact 8-bit gray so the far layer's blue is 0.8 * 0.75 = 0.6.
+        const auto artwork = makeConstantImage(float4{0.8f, 0.8f, 0.8f, 1.0f});
+        const auto zero_ao = makeConstantImage(float4{0.0f, 1.0f, 0.5f, 1.0f});
+
+        constexpr u32 edge = WorldLightingPass::kWorldEdge;
+        GridStagedFrame stage{};
+        stage.m_world_edge = edge;
+        stage.m_has_background = true;
+        stage.m_terrain_images = {striped, tangent, artwork, zero_ao};
+        stage.m_terrain_visuals = {
+            GridTerrainVisual{
+                .m_material_id = 1u,
+                .m_color_rgba = 0xffffffffu,
+                .m_texture_index = 0u,
+                .m_roughness = 1.0f,
+                .m_ior = 1.0f,
+                .m_surface_flags = kGridSurfaceTextureRepeat},
+            GridTerrainVisual{
+                .m_material_id = 2u,
+                .m_color_rgba = 0xff0000ffu,
+                .m_normal_texture_index = 1u,
+                .m_roughness = 1.0f,
+                .m_ior = 1.0f},
+            GridTerrainVisual{.m_material_id = 3u, .m_color_rgba = 0xff0000ffu, .m_roughness = 1.0f, .m_ior = 1.0f},
+            GridTerrainVisual{
+                .m_material_id = 4u,
+                .m_color_rgba = 0x000000ffu,
+                .m_roughness = 1.0f,
+                .m_ior = 1.0f,
+                .m_surface_texture_index = 3u},
+            GridTerrainVisual{
+                .m_material_id = 5u,
+                .m_color_rgba = 0xffffffffu,
+                .m_opacity = 0.0f,
+                .m_ior = 1.0f,
+                .m_surface_flags = kGridSurfaceOpticalBlend}};
+        for (u32 layer = 0u; layer < stage.m_background_layers.size(); ++layer) {
+            stage.m_background_layers[layer] = GridBackgroundLayer{
+                .m_texture_index = 2u,
+                .m_order = layer,
+                .m_color_rgba = layer == 0u ? 0x4080ffffu : 0xffffff00u,
+                .m_repeat_period_m = 8.0f,
+                .m_parallax_factor = 0.0f};
+        }
+        PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
+
+        Array<u32> words(std::size_t{edge} * edge, 0u);
+        const auto put = [&](const u32 x, const u32 y, const u32 material, const float kelvin = 0.0f) {
+            PPR_TEST_ASSERT(material <= std::numeric_limits<u16>::max());
+
+            const auto word = lighting::packCell(static_cast<u16>(material), static_cast<double>(kelvin));
+            PPR_TEST_ASSERT(word.has_value());
+            words[y * edge + x] = *word;
+        };
+        for (u32 y = 18u; y <= 21u; ++y) {
+            put(24u, y, 1u);
+        }
+        for (u32 y = 23u; y <= 25u; ++y) {
+            put(24u, y, 2u);
+        }
+
+        put(24u, 16u, 3u);
+        put(25u, 27u, 3u);
+        put(24u, 28u, 3u);
+        put(25u, 28u, 3u);
+        put(22u, 18u, 4u);
+        put(22u, 19u, 4u, 4096.0f);
+        put(22u, 22u, 5u);
+        const auto terrain = SlabTerrain::create(edge, words);
+        PPR_TEST_ASSERT(terrain.has_value());
+        PPR_TEST_ASSERT(not grid.stageSlabInitial(edge, 1u, std::move(words), terrain->initialBlocks()));
+
+        constexpr i32 raster = 768;
+        CameraModel model{};
+        model.m_origin = float3{21.0f, 22.0f, -16.0f};
+        model.m_fov = 50.0f * std::numbers::pi_v<float> / 180.0f;
+        model.m_z_near = 8.0f;
+        model.m_z_far = 33.0f;
+        Camera camera{ECameraProjection::perspective};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
+        const CameraSnapshot snapshot = camera.getSnapshot();
+        const auto viewport = rhi::Viewport::fromSize(float(raster), float(raster));
+        const auto scissor = rhi::ScissorRect::fromSize(raster, raster);
+
+        rhi::TextureDesc texture{};
+        texture.size = {.width = raster, .height = raster, .depth = 1u};
+        texture.format = rhi::Format::RGBA16Float;
+        texture.usage = enumCombine(rhi::TextureUsage::RenderTarget, rhi::TextureUsage::CopySource);
+        texture.defaultState = rhi::ResourceState::RenderTarget;
+        rhi::ComPtr<rhi::ITexture> target{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().createTexture(texture, nullptr, target.writeRef())));
+
+        texture.format = rhi::Format::D32Float;
+        texture.usage = enumCombine(rhi::TextureUsage::DepthStencil, rhi::TextureUsage::CopySource);
+        texture.defaultState = rhi::ResourceState::DepthWrite;
+        rhi::ComPtr<rhi::ITexture> depth{};
+        PPR_TEST_ASSERT(not make_error_code(fixture.device().createTexture(texture, nullptr, depth.writeRef())));
+
+        const auto color_view = defaultView(target);
+        const auto depth_view = defaultView(depth);
+        const rhi::RenderPassColorAttachment color{.view = color_view.get(), .clearValue = {0.0f, 0.0f, 0.0f, 0.0f}};
+        const rhi::RenderPassDepthStencilAttachment depth_attachment{.view = depth_view.get(), .depthClearValue = 1.0f};
+        const rhi::RenderPassDesc pass{
+            .colorAttachments = &color, .colorAttachmentCount = 1u, .depthStencilAttachment = &depth_attachment};
+        const Array<u32> resolved(std::size_t{edge} * edge, 0u);
+        const auto resolved_buffer = makeBuffer(
+            fixture.device(), resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
+
+        const auto capture = [&](const float sine, const bool background_only,
+                                 const rhi::RenderPassDesc *const spatial_pass = nullptr) {
+            auto ch = uniformCH(float3{1.0f, 1.0f, 1.0f});
+            ch.m_coefficients[2u] = float3{sine, sine, sine} / static_cast<float>(kInvSqrtPi);
+            const auto packed = lighting::packCH(ch);
+            PPR_TEST_ASSERT(packed.has_value());
+            const Array<lighting::PackedCH> records(lighting::kFineCHRecordCount, *packed);
+            PPR_TEST_ASSERT(not DisplayCHTest::set(grid, fixture.device(), resolved_buffer, records));
+            PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, spatial_pass != nullptr));
+
+            const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareBackgroundInputs(context, snapshot, viewport, scissor));
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareBackground(context, snapshot, viewport, scissor));
+                if (not background_only) {
+                    PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuVisibility(context));
+                }
+
+                return {};
+            };
+            const auto draw = [&](const DrawContext &context) {
+                return background_only ? grid.renderBackground(context) : grid.renderGpuIndirect(context);
+            };
+            const DrawSubmission submission{"slab material", DrawCallback{draw}};
+            PPR_TEST_ASSERT(not renderer.render(
+                string_literal{std::in_place, "slab material readback"}, spatial_pass ? *spatial_pass : pass,
+                {submission}, PreRenderCallback{prepare}));
+
+            grid.notifyFrameSubmitted(renderer.lastSubmittedFenceValue());
+            PPR_TEST_ASSERT(not renderer.waitOnHost());
+            PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+            return readTexture(fixture.device(), *target);
+        };
+
+        const auto project = [&](const float3 world) {
+            const float4 clip = float4{world.x, world.y, world.z, 1.0f} * snapshot.m_jittered_view_projection;
+            return float3{
+                (clip.x / clip.w + 1.0f) * raster * 0.5f, (1.0f - clip.y / clip.w) * raster * 0.5f, clip.z / clip.w};
+        };
+        const auto read_projected = [&](const TextureReadback &pixels, const float3 world, auto &value) {
+            const float3 screen = project(world);
+            const std::size_t offset = static_cast<u32>(screen.y) * pixels.m_row_pitch +
+                                       static_cast<u32>(screen.x) * sizeof(value);
+            std::memcpy(&value, pixels.m_bytes.data() + offset, sizeof(value));
+        };
+        const auto rgb = [&](const TextureReadback &pixels, const float3 world) {
+            std::array<u16, 4u> half{};
+            read_projected(pixels, world, half);
+            return float3{halfToFloat(half[0u]), halfToFloat(half[1u]), halfToFloat(half[2u])};
+        };
+        const auto red_diffuse = [&](const TextureReadback &pixels, const float3 world) {
+            const float3 value = rgb(pixels, world);
+            return value.x - value.y;
+        };
+
+        const auto uniform = capture(0.0f, false);
+        const auto written_depth = readTexture(fixture.device(), *depth);
+        const auto front = rgb(uniform, float3{24.5f, 20.25f, 0.0f});
+        const auto wall = rgb(uniform, float3{24.0f, 20.25f, 0.68f});
+        PPR_TEST_ASSERT(front.x > front.y + 0.5f);
+        PPR_TEST_ASSERT(wall.y > wall.x + 0.3f);
+
+        // Positive tangent X on an outward -X wall is -Y, so it must face the
+        // negative sine lobe. The red-minus-green channel cancels gray specular.
+        const auto negative_y = capture(-0.75f, false);
+        const auto positive_y = capture(0.75f, false);
+        const float3 tangent_wall{24.0f, 24.0f, 0.68f};
+        PPR_TEST_ASSERT(red_diffuse(negative_y, tangent_wall) > red_diffuse(positive_y, tangent_wall) + 0.25f);
+
+        const float convex = red_diffuse(uniform, float3{24.078125f, 16.796875f, 0.65f});
+        const float concave = red_diffuse(uniform, float3{24.875f, 27.875f, 0.65f});
+        const float flat = red_diffuse(uniform, float3{24.5f, 16.5f, 0.0f});
+        PPR_TEST_ASSERT(concave > 0.4f and concave < 0.83f * convex);
+        PPR_TEST_ASSERT(flat > 0.94f and flat > convex);
+
+        const float3 cold = rgb(uniform, float3{22.5f, 18.5f, 0.0f});
+        const float3 hot = rgb(uniform, float3{22.5f, 19.5f, 0.0f});
+        PPR_TEST_ASSERT(hot.x - cold.x > 0.1f and hot.x - cold.x > hot.z - cold.z);
+
+        const auto bake = capture(0.0f, true);
+        const auto clear_depth = readTexture(fixture.device(), *depth);
+        const float3 glass{22.5f, 22.5f, 0.0f};
+        const float3 baked_artwork = rgb(bake, glass);
+        PPR_TEST_ASSERT(std::abs(baked_artwork.z - 0.6f) <= 0.003f);
+
+        const float3 transmitted = rgb(uniform, glass);
+        PPR_TEST_ASSERT(transmitted.z > 0.25f and close3(transmitted, baked_artwork, 0.003f));
+
+        float glass_depth{}, background_depth{};
+        read_projected(written_depth, glass, glass_depth);
+        read_projected(clear_depth, glass, background_depth);
+        PPR_TEST_ASSERT(background_depth == 1.0f and std::abs(glass_depth - project(glass).z) <= 1.0e-5f);
+
+        // A spatial slab-only frame cannot rely on the background copy to
+        // request the bake. Resolve its four glass samples against the same
+        // independently read backdrop; the scene attachment starts black.
+        texture.type = rhi::TextureType::Texture2DMS;
+        texture.sampleCount = 4u;
+        texture.usage = rhi::TextureUsage::DepthStencil;
+        rhi::ComPtr<rhi::ITexture> spatial_depth{};
+        PPR_TEST_ASSERT(
+            not make_error_code(fixture.device().createTexture(texture, nullptr, spatial_depth.writeRef())));
+
+        texture.format = rhi::Format::RGBA16Float;
+        texture.usage = rhi::TextureUsage::RenderTarget;
+        texture.defaultState = rhi::ResourceState::RenderTarget;
+        rhi::ComPtr<rhi::ITexture> spatial_color{};
+        PPR_TEST_ASSERT(
+            not make_error_code(fixture.device().createTexture(texture, nullptr, spatial_color.writeRef())));
+
+        const auto spatial_color_view = defaultView(spatial_color);
+        const auto spatial_depth_view = defaultView(spatial_depth);
+        auto spatial_attachment = color;
+        spatial_attachment.view = spatial_color_view.get();
+        spatial_attachment.resolveTarget = color_view.get();
+        auto spatial_depth_attachment = depth_attachment;
+        spatial_depth_attachment.view = spatial_depth_view.get();
+        const rhi::RenderPassDesc spatial_pass{
+            .colorAttachments = &spatial_attachment,
+            .colorAttachmentCount = 1u,
+            .depthStencilAttachment = &spatial_depth_attachment};
+        const auto spatial = capture(0.0f, false, &spatial_pass);
+        PPR_TEST_ASSERT(close3(rgb(spatial, glass), baked_artwork, 0.003f));
+    };
+
+    // ------------------------------------------------------------------
+    // categorical material draws
+    // ------------------------------------------------------------------
+
     PPR_UNIT_TEST (categorical_base_color_normal_bombing_and_period_contracts) {
         Fixture fixture{};
         fixture.initialize();
@@ -1953,7 +2391,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         };
 
         PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 368u);
-        const auto verify_frame = [&](const char *const file, const char *const module_name) {
+        const auto verify_frame = [&](const char *const file, const char *const module_name, const std::size_t size,
+                                      const std::initializer_list<std::pair<const char *, u32>> fields) {
             shader::SharedModule module{};
             PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
                 std::filesystem::current_path() / "shaders" / file, module_name, module.writeRef()));
@@ -1972,22 +2411,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
             _.log(
                 std::format(
                     "WORLD_LIGHTING_MATERIAL {} grid_frame size={} cpu={}", module_name,
-                    frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM), sizeof(GridPass::GridFrame)));
-            for (unsigned index = 0u; index < frame->getFieldCount(); ++index) {
-                auto *const field = frame->getFieldByIndex(index);
-                _.log(
-                    std::format(
-                        "WORLD_LIGHTING_MATERIAL {} grid_frame field[{}] name={} offset={}", module_name, index,
-                        field->getName(), field->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM)));
-            }
+                    frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM), size));
+            PPR_TEST_ASSERT(frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == size);
 
-            PPR_TEST_ASSERT(frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridPass::GridFrame));
-            for (const auto &[name, offset]: std::array<std::pair<const char *, u32>, 14u>{
-                     std::pair{"m_reserved_sampling0", 172u}, {"m_camera_world_x", 304u}, {"m_camera_world_y", 308u},
-                     {"m_camera_world_z", 312u}, {"m_camera_forward_x", 316u}, {"m_camera_forward_y", 320u},
-                     {"m_camera_forward_z", 324u}, {"m_camera_ortho", 328u}, {"m_has_resolved_cells", 332u},
-                     {"m_material_gradient_scale_x", 336u}, {"m_material_gradient_scale_y", 340u},
-                     {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u}, {"m_ambient_irradiance", 352u}}) {
+            for (const auto &[name, offset]: fields) {
                 bool matched = false;
                 for (unsigned index = 0u; index < frame->getFieldCount(); ++index) {
                     auto *const field = frame->getFieldByIndex(index);
@@ -2002,8 +2429,17 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
         };
 
-        verify_frame("grid_tiles.slang", "grid_tiles");
-        verify_frame("grid_background.slang", "grid_background");
+        verify_frame(
+            "grid_tiles.slang", "grid_tiles", sizeof(GridPass::GridFrame),
+            {{"m_reserved_sampling0", 172u}, {"m_camera_world_x", 304u}, {"m_camera_world_y", 308u},
+                {"m_camera_world_z", 312u}, {"m_camera_forward_x", 316u}, {"m_camera_forward_y", 320u},
+                {"m_camera_forward_z", 324u}, {"m_camera_ortho", 328u}, {"m_has_resolved_cells", 332u},
+                {"m_material_gradient_scale_x", 336u}, {"m_material_gradient_scale_y", 340u},
+                {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u}, {"m_ambient_irradiance", 352u}});
+        verify_frame(
+            "grid_background.slang", "grid_background", 224u,
+            {{"m_inverse_view_projection", 0u}, {"m_layers", 64u}, {"m_camera_origin", 192u}, {"m_raster_extent", 200u},
+                {"m_cell_size_m", 208u}, {"m_receiver_z", 212u}, {"m_sampling", 216u}, {"m_lighting_flags", 220u}});
     };
 
     // ------------------------------------------------------------------
@@ -2580,7 +3016,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
             angular_new_stddev, region_drift * 100.0, region_old_stddev, region_new_stddev);
     };
 
-    PPR_UNIT_TEST (background_layers_receive_light_at_bounded_offsets) {
+    // ------------------------------------------------------------------
+    // perspective backdrop and immutable bake
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (background_receives_once_at_the_perspective_rear_hit) {
         Fixture fixture{};
         fixture.initialize();
         PPR_DEFER {
@@ -2608,6 +3048,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         GridStagedFrame stage{};
         stage.m_world_edge = WorldLightingPass::kWorldEdge;
         stage.m_cell_size_m = 1.0f;
+        stage.m_reference_thickness_m = 7.0f;
         stage.m_has_background = true;
         stage.m_terrain_visuals = {visual};
         stage.m_terrain_images.push_back(makeConstantImage(float4{1.0f, 1.0f, 1.0f, 1.0f}));
@@ -2625,37 +3066,29 @@ namespace pP::tests::detail::WorldLightingMaterial {
         Array<u32> resolved(static_cast<std::size_t>(WorldLightingPass::kCellCount), 1u);
         auto resolved_buffer = makeBuffer(
             fixture.device(), resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
-        const auto make_ch = [&](const lighting::CH &ch) {
-            Array<lighting::PackedCH> records(lighting::kFineCHRecordCount);
-            const auto packed = lighting::packCH(ch);
-            PPR_TEST_ASSERT(packed.has_value());
-            for (auto &record: records) {
-                record = *packed;
+        // The fixed-FOV colony camera uses the front-plane height to set its
+        // dolly distance. The same off-axis pixel hits different parts of the
+        // rear receiver at the minimum and maximum square-viewport heights.
+        constexpr u32 kEdge = 64u;
+        constexpr u32 kOffAxisX = 55u;
+        constexpr u32 kMidY = kEdge / 2u;
+        constexpr float kCentre = 512.0f;
+        constexpr float kRearZ = 9.0f;
+        constexpr float kNearHeight = 8.0f;
+        constexpr float kFarHeight = 1024.0f;
+        const auto make_snapshot = [&](const float height, const bool clips_rear = false) {
+            CameraModel model = makePlaneCameraModel(
+                float2{kCentre, kCentre}, height, stage.m_cell_size_m, stage.m_reference_thickness_m);
+            if (clips_rear) {
+                model.m_z_far = -model.m_origin.z + kRearZ - 1.0f;
             }
 
-            return DisplayCHTest::upload(fixture.device(), records);
+            Camera camera{ECameraProjection::perspective};
+            camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, kEdge, kEdge}});
+            return camera.getSnapshot();
         };
-
-        // Eight metres across at 64 pixels. The orthographic origin is the
-        // view's lower-left corner, so this frame covers [1016, 1024) metres:
-        // the right column's unshifted receiver is inside the field and eight
-        // metres from the camera centre.
-        constexpr u32 kEdge = 64u;
-        CameraModel model{};
-        model.m_camera_mode = ECameraProjection::orthographic;
-        model.m_origin = float3{1016.0f, 1016.0f, -0.5f};
-        model.m_ortho_scale = 0.125f;
-        Camera camera{ECameraProjection::orthographic};
-        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, kEdge, kEdge}});
-        const auto snapshot = camera.getSnapshot();
-
-        // Same position and extent through the perspective projection: the
-        // background must keep the authored unlit fallback, never the lit path.
-        CameraModel perspective_model = model;
-        perspective_model.m_camera_mode = ECameraProjection::perspective;
-        Camera perspective_camera{ECameraProjection::perspective};
-        perspective_camera.updateModel(TimeSpan{}, perspective_model, Viewport{PixelRect{0, 0, kEdge, kEdge}});
-        const auto perspective_snapshot = perspective_camera.getSnapshot();
+        const auto near_snapshot = make_snapshot(kNearHeight);
+        const auto far_snapshot = make_snapshot(kFarHeight);
 
         const auto viewport = rhi::Viewport::fromSize(float(kEdge), float(kEdge));
         const auto scissor = rhi::ScissorRect::fromSize(kEdge, kEdge);
@@ -2674,11 +3107,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(
             not make_error_code(fixture.device().createTexture(target_description, nullptr, target.writeRef())));
 
-        const auto capture = [&](const CameraSnapshot &camera_snapshot, const lighting::CH &ch,
-                                 rhi::ITexture *const native_target = nullptr, const bool terrain_draw_enabled = true) {
-            auto field = make_ch(ch);
-            PPR_TEST_ASSERT(
-                not grid.setLightingBuffersForTest(resolved_buffer, std::move(field.m_dc), std::move(field.m_ac)));
+        const auto capture = [&](const CameraSnapshot &camera_snapshot, rhi::ITexture *const native_target = nullptr) {
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera_snapshot, native_target != nullptr));
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
                 PPR_RETURN_ERROR_ON_FAIL(
@@ -2686,7 +3115,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 return grid.prepareBackground(context, camera_snapshot, viewport, scissor);
             };
             const auto draw = [&](const DrawContext &context) -> std::error_code {
-                return grid.renderBackground(context, terrain_draw_enabled);
+                return grid.renderBackground(context);
             };
 
             DrawSubmission submission{"background receiver layers", DrawCallback{draw}};
@@ -2706,7 +3135,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 }
 
                 PPR_TEST_ASSERT(not renderer.render(
-                    string_literal{std::in_place, "background coverage before terrain"},
+                    string_literal{std::in_place, "background without a later terrain writer"},
                     rhi::RenderPassDesc{.colorAttachments = &attachment, .colorAttachmentCount = 1u}, {submission},
                     PreRenderCallback{prepare}));
             } else {
@@ -2728,67 +3157,17 @@ namespace pP::tests::detail::WorldLightingMaterial {
             return value;
         };
 
-        const auto assert_black = [&](const std::array<float, 4u> &value) {
-            PPR_TEST_ASSERT(std::abs(value[0]) <= 0.003f);
-            PPR_TEST_ASSERT(std::abs(value[1]) <= 0.003f);
-            PPR_TEST_ASSERT(std::abs(value[2]) <= 0.003f);
+        constexpr float kBackgroundBaseGain = 0.75f;
+        const auto assert_pixel = [&](const std::array<float, 4u> &value, const float3 incident) {
+            PPR_TEST_ASSERT(std::abs(value[0] - incident.x * kBackgroundBaseGain) <= 0.003f);
+            PPR_TEST_ASSERT(std::abs(value[1] - incident.y * kBackgroundBaseGain) <= 0.003f);
+            PPR_TEST_ASSERT(std::abs(value[2] - incident.z * kBackgroundBaseGain) <= 0.003f);
+            PPR_TEST_ASSERT(value[3] == 1.0f);
         };
 
-        // A nonunit uniform field must appear exactly once: squaring it or
-        // applying it to alpha fails these values. The only opaque layer here is
-        // order 0, so every lit value also carries the farthest layer's aerial
-        // perspective gain from grid_background.slang.
-        constexpr float kBackgroundBaseGain = 0.75f;
-        const auto lit = capture(snapshot, uniformCH(float3{0.5f, 0.25f, 0.125f}));
-        // This fixture never runs the categorical draw, so the fallback buffer
-        // can only have come from the background preparation path.
+        assert_pixel(pixel(capture(near_snapshot), kOffAxisX, kMidY), float3{1.0f, 1.0f, 1.0f});
         PPR_TEST_ASSERT(grid.lightingFallbackForTest() != nullptr);
-        const auto lit_center = pixel(lit, kEdge / 2u, kEdge / 2u);
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_MATERIAL background_receiver lit=({:.4f},{:.4f},{:.4f},{:.4f})", lit_center[0],
-                lit_center[1], lit_center[2], lit_center[3]));
-        PPR_TEST_ASSERT(std::abs(lit_center[0] - 0.5f * kBackgroundBaseGain) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(lit_center[1] - 0.25f * kBackgroundBaseGain) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(lit_center[2] - 0.125f * kBackgroundBaseGain) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(lit_center[3] - 1.0f) <= 0.003f);
 
-        // A perspective camera has no affine z=0 receiving plane, so the same
-        // staged background must use the authored unlit fallback: the nonzero
-        // uniform field leaves the white layer at its fogged base gain instead
-        // of black.
-        const auto unlit = capture(perspective_snapshot, uniformCH(float3{0.5f, 0.25f, 0.125f}));
-        const auto unlit_center = pixel(unlit, kEdge / 2u, kEdge / 2u);
-        _.log(
-            std::format(
-                "WORLD_LIGHTING_MATERIAL background_receiver unlit=({:.4f},{:.4f},{:.4f},{:.4f})", unlit_center[0],
-                unlit_center[1], unlit_center[2], unlit_center[3]));
-        PPR_TEST_ASSERT(std::abs(unlit_center[0] - kBackgroundBaseGain) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(unlit_center[1] - kBackgroundBaseGain) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(unlit_center[2] - kBackgroundBaseGain) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(unlit_center[3] - 1.0f) <= 0.003f);
-
-        // A zero field yields zero reflected HDR while the layer stays opaque.
-        const auto dark = capture(snapshot, lighting::CH{});
-        const auto dark_center = pixel(dark, kEdge / 2u, kEdge / 2u);
-        assert_black(dark_center);
-        PPR_TEST_ASSERT(std::abs(dark_center[3] - 1.0f) <= 0.003f);
-
-        // The right column's unshifted point is inside the map, but the bounded
-        // depth offset pushes its CH position outside the field. A receiver
-        // outside the field clamps to the field's edge instead of reading black,
-        // so the layer standing in for the sky above and beside the world takes
-        // the nearest solved value. With a uniform field the exterior pixel is
-        // therefore identical to the centre, and nothing is emitted as zero.
-        const auto exterior = pixel(lit, kEdge - 1u, kEdge / 2u);
-        PPR_TEST_ASSERT(std::abs(exterior[0] - 0.5f * kBackgroundBaseGain) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(exterior[1] - 0.25f * kBackgroundBaseGain) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(exterior[2] - 0.125f * kBackgroundBaseGain) <= 0.003f);
-        PPR_TEST_ASSERT(std::abs(exterior[3] - 1.0f) <= 0.003f);
-
-        // Capture before terrain can overwrite the background. The interior
-        // and its adjacent edge cell have known uniform colors at all four
-        // native sample positions, so an ordinary resolve exposes any skip.
         rhi::TextureDesc native_description = target_description;
         native_description.type = rhi::TextureType::Texture2DMS;
         native_description.sampleCount = 4u;
@@ -2797,140 +3176,56 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(
             not make_error_code(fixture.device().createTexture(native_description, nullptr, native_target.writeRef())));
 
-        const auto field = uniformCH(float3{0.5f, 0.25f, 0.125f});
-        const auto with_terrain = capture(snapshot, field, native_target.get(), true);
-        const auto without_terrain = capture(snapshot, field, native_target.get(), false);
-        constexpr u32 kInteriorX = 52u;
-        constexpr u32 kEdgeCellX = 60u;
-        constexpr u32 kMidY = kEdge / 2u;
-        PPR_TEST_ASSERT(pixel(with_terrain, kInteriorX, kMidY) == std::array<float, 4u>{});
-        for (const auto &value:
-            {pixel(without_terrain, kInteriorX, kMidY), pixel(with_terrain, kEdgeCellX, kMidY),
-                pixel(without_terrain, kEdgeCellX, kMidY)}) {
-            PPR_TEST_ASSERT(std::abs(value[0] - 0.5f * kBackgroundBaseGain) <= 0.003f);
-            PPR_TEST_ASSERT(std::abs(value[1] - 0.25f * kBackgroundBaseGain) <= 0.003f);
-            PPR_TEST_ASSERT(std::abs(value[2] - 0.125f * kBackgroundBaseGain) <= 0.003f);
-            PPR_TEST_ASSERT(std::abs(value[3] - 1.0f) <= 0.003f);
+        const float3 uniform{0.5f, 0.25f, 0.125f};
+        const auto packed_uniform = lighting::packCH(uniformCH(uniform));
+        PPR_TEST_ASSERT(packed_uniform.has_value());
+        Array<lighting::PackedCH> records(lighting::kFineCHRecordCount, *packed_uniform);
+        PPR_TEST_ASSERT(not DisplayCHTest::set(grid, fixture.device(), resolved_buffer, records));
+
+        // The default path copies the lit bake; the 4x path lights each sample
+        // directly. Nonunit RGB distinguishes one receive from zero or two.
+        const auto bake = capture(near_snapshot);
+        assert_pixel(pixel(bake, kOffAxisX, kMidY), uniform);
+
+        // Transport says every receiver cell is solid, but the draw submission
+        // has no terrain writer. The resolve must contain all four backdrop samples.
+        const auto native = capture(near_snapshot, native_target.get());
+        for (u32 y = 0u; y < kEdge; ++y) {
+            for (u32 x = 0u; x < kEdge; ++x) {
+                assert_pixel(pixel(native, x, y), uniform);
+            }
         }
 
-        // The visual guard reads the production predicate directly. Optical
-        // emission must not turn transport occupancy into opaque draw coverage.
-        std::array<GridTerrainVisual, 6u> palette{};
-        for (u32 index = 0u; index < palette.size(); ++index) {
-            palette[index].m_material_id = index;
-        }
+        const auto clipped = capture(make_snapshot(kNearHeight, true));
+        assert_pixel(pixel(clipped, kOffAxisX, kMidY), float3{0.0f, 0.0f, 0.0f});
 
-        palette[2u].m_surface_flags = kGridSurfaceOpticalBlend;
-        palette[3u].m_material_id = 0u;
-        palette[4u].m_surface_flags = kGridSurfaceOpticalBlend;
-        palette[4u].m_emissive_strength = 1.0f;
-        palette[5u].m_emissive_strength = 1.0f;
-
-        // Separate 3x3 neighbourhoods keep the original centre-cell cases
-        // independent. Every untouched neighbour is valid opaque terrain.
-        constexpr u32 kCoverageProbeCount = 28u;
-        constexpr u32 kWorldEdge = WorldLightingPass::kWorldEdge;
-        std::vector<u32> cells(WorldLightingPass::kCellCount, 1u);
-        std::vector<u32> winners(WorldLightingPass::kCellCount, 0xffffffffu);
-        std::array<std::array<float, 2u>, kCoverageProbeCount> positions{};
-        for (u32 index = 0u; index < positions.size(); ++index) {
-            positions[index] = {static_cast<float>(4u + 4u * index) + 0.5f, 4.5f};
-        }
-
-        const auto probe_cell = [](const u32 probe) { return 4u * kWorldEdge + 4u + 4u * probe; };
-        constexpr std::array<u32, 7u> centre_materials{1u, 2u, 3u, 4u, 0u, 1u, 5u};
-        for (u32 index = 0u; index < centre_materials.size(); ++index) {
-            cells[probe_cell(index)] = centre_materials[index];
-        }
-
-        winners[probe_cell(5u)] = 0u;
-        positions[7u] = {-0.001f, 4.5f};
-        positions[8u] = {1024.0f, 4.5f};
-        positions[9u] = {4.5f, 1024.0f};
-
-        // Reject each of the nine positions independently, including all eight
-        // neighbours of an opaque centre. Diagonal omissions must also draw.
-        for (u32 offset = 0u; offset < 9u; ++offset) {
-            const i32 dx = static_cast<i32>(offset % 3u) - 1;
-            const i32 dy = static_cast<i32>(offset / 3u) - 1;
-            const i32 cell = static_cast<i32>(probe_cell(10u + offset)) + dy * static_cast<i32>(kWorldEdge) + dx;
-            cells[static_cast<u32>(cell)] = 0u;
-        }
-
-        cells[probe_cell(19u) + 1u] = 2u;
-        winners[probe_cell(20u) + kWorldEdge] = 0u;
-        cells[probe_cell(21u) - 1u] = 3u;
-        cells[probe_cell(22u) - kWorldEdge] = 4u;
-        positions[23u] = {0.5f, 100.5f};
-        positions[24u] = {1023.5f, 100.5f};
-        positions[25u] = {100.5f, 0.5f};
-        positions[26u] = {100.5f, 1023.5f};
-        cells[probe_cell(27u) + kWorldEdge + 1u] = 5u;
-
-        auto &device = fixture.device();
-        auto visuals = makeBuffer(device, sizeof(palette), sizeof(GridTerrainVisual), palette.data());
-        auto resolved_cells = makeBuffer(device, cells.size() * sizeof(u32), sizeof(u32), cells.data());
-        auto best_rows = makeBuffer(device, winners.size() * sizeof(u32), sizeof(u32), winners.data());
-        auto points = makeBuffer(device, sizeof(positions), sizeof(positions[0]), positions.data());
-        auto results = makeBuffer(device, kCoverageProbeCount * sizeof(u32), sizeof(u32), nullptr, true);
-
-        auto program = fixture.makeProgram(
-            std::filesystem::current_path() / "shaders" / "tests" / "background_coverage_probe.slang",
-            "probeBackgroundCoverage");
-        rhi::ComPtr<rhi::IComputePipeline> pipeline{};
-        rhi::ComputePipelineDesc description{};
-        description.program = program.get();
-        PPR_TEST_ASSERT(not make_error_code(device.createComputePipeline(description, pipeline.writeRef())));
-        rhi::ComPtr<rhi::IShaderObject> root{};
-        PPR_TEST_ASSERT(not make_error_code(device.createRootShaderObject(program, root.writeRef())));
-
-        rhi::ShaderCursor cursor{root.get()};
-        const auto bind = [&](const char *const name, rhi::IBuffer *const buffer) {
-            const rhi::BufferRange range{.offset = 0u, .size = buffer->getDesc().size};
-            PPR_TEST_ASSERT(not make_error_code(cursor[name].setBinding(rhi::Binding(buffer, range))));
+        // An affine ramp around each independently predicted rear hit separates
+        // that hit from the front plane. A cubic reconstruction reproduces the
+        // ramp's first moment without using the receiver shader as the oracle.
+        const auto expected_x = [](const float height, const u32 pixel_x) {
+            constexpr float kNdcScale = 2.0f / float(kEdge);
+            const float ndc = (float(pixel_x) + 0.5f) * kNdcScale - 1.0f;
+            return kCentre + ndc * (0.5f * height + kRearZ * std::tan(25.0f * std::numbers::pi_v<float> / 180.0f));
         };
+        const float near_x = expected_x(kNearHeight, kOffAxisX);
+        const float far_x = expected_x(kFarHeight, kOffAxisX);
+        constexpr float kSlope = 0.075f;
+        for (u32 x = 0u; x < lighting::kFineCHEdge; ++x) {
+            const float probe_x = static_cast<float>(2u * x + 1u);
+            const bool near_band = probe_x < 0.5f * (near_x + far_x);
+            const float centre = near_band ? near_x : far_x;
+            const float red = std::clamp((near_band ? 0.45f : 0.55f) + kSlope * (probe_x - centre), 0.01f, 1.0f);
+            const auto packed = lighting::packCH(uniformCH(float3{red, 0.25f, 0.125f}));
+            PPR_TEST_ASSERT(packed.has_value());
 
-        bind("g_terrain_visuals", visuals.get());
-        bind("g_resolved_cells", resolved_cells.get());
-        bind("g_best_row", best_rows.get());
-        bind("g_positions", points.get());
-        bind("g_results", results.get());
-
-        rhi::ShaderCursor coverage{};
-        PPR_TEST_ASSERT(not make_error_code(cursor["g_background_coverage"].getDereferenced(coverage)));
-        for (u32 scenario = 0u; scenario < 5u; ++scenario) {
-            // Published ownership; no publication; diagnostic; fixture without
-            // committed ownership; no later terrain writer.
-            const std::array<u32, 4u> parameters{
-                scenario == 1u ? 0u : (scenario == 3u ? 1u : 3u), scenario == 2u ? 1u : 0u, 0u,
-                scenario == 4u ? 1u : 0u};
-            PPR_TEST_ASSERT(not make_error_code(coverage.setData(parameters.data(), sizeof(parameters))));
-
-            rhi::ComPtr<rhi::ICommandEncoder> encoder{};
-            PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
-            encoder->setBufferState(results, rhi::ResourceState::UnorderedAccess);
-            {
-                auto *const pass = encoder->beginComputePass();
-                PPR_TEST_ASSERT(pass != nullptr);
-                PPR_DEFER {
-                    pass->end();
-                };
-                pass->bindPipeline(pipeline, root);
-                pass->dispatchCompute(1u, 1u, 1u);
-            }
-
-            encoder->setBufferState(results, rhi::ResourceState::CopySource);
-            fixture.submit(*encoder);
-            std::array<u32, kCoverageProbeCount> observed{};
-            PPR_TEST_ASSERT(not make_error_code(device.readBuffer(results, 0u, sizeof(observed), observed.data())));
-
-            for (u32 index = 0u; index < observed.size(); ++index) {
-                const bool expected =
-                    (scenario == 0u or scenario == 3u) and
-                    (index == 0u or index == 6u or index == 27u or (scenario == 3u and (index == 5u or index == 20u)));
-                PPR_TEST_ASSERT(observed[index] == static_cast<u32>(expected));
+            for (u32 y = 0u; y < lighting::kFineCHEdge; ++y) {
+                records[y * lighting::kFineCHEdge + x] = *packed;
             }
         }
+
+        PPR_TEST_ASSERT(not DisplayCHTest::set(grid, fixture.device(), resolved_buffer, records));
+        assert_pixel(pixel(capture(near_snapshot), kOffAxisX, kMidY), float3{0.45f, 0.25f, 0.125f});
+        assert_pixel(pixel(capture(far_snapshot), kOffAxisX, kMidY), float3{0.55f, 0.25f, 0.125f});
     };
 
     // ------------------------------------------------------------------
@@ -5413,28 +5708,27 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(gas != nullptr and opaque != nullptr and optical != nullptr);
         PPR_TEST_ASSERT(gas != opaque and opaque != optical and gas != optical);
 
-        // Gas keeps the retained depth-disabled lane. This fixture renders the
-        // x1 entry, whose fragment writes straight alpha, so its source factor
-        // is SrcAlpha; the sample-rate entry premultiplies and uses One.
+        // Gas tests strict Less without writing depth. This x1 entry writes
+        // straight alpha; the sample-rate entry premultiplies and uses One.
         const rhi::RenderPipelineDesc &gas_desc = gas->getDesc();
-        PPR_TEST_ASSERT(not gas_desc.depthStencil.depthTestEnable and not gas_desc.depthStencil.depthWriteEnable);
+        PPR_TEST_ASSERT(gas_desc.depthStencil.depthTestEnable and not gas_desc.depthStencil.depthWriteEnable);
+        PPR_TEST_ASSERT(gas_desc.depthStencil.depthFunc == rhi::ComparisonFunc::Less);
         PPR_TEST_ASSERT(gas_desc.targets[0u].enableBlend);
         PPR_TEST_ASSERT(gas_desc.targets[0u].color.srcFactor == rhi::BlendFactor::SrcAlpha);
         PPR_TEST_ASSERT(gas_desc.targets[0u].color.dstFactor == rhi::BlendFactor::InvSrcAlpha);
 
-        // Opaque: LessEqual, depth writes on, premultiplied blending, so its
-        // analytic edge coverage composites like the terrain pipeline's.
+        // Opaque composite: strict Less, depth writes on, premultiplied blending.
         const rhi::RenderPipelineDesc &opaque_desc = opaque->getDesc();
         PPR_TEST_ASSERT(opaque_desc.depthStencil.depthTestEnable and opaque_desc.depthStencil.depthWriteEnable);
-        PPR_TEST_ASSERT(opaque_desc.depthStencil.depthFunc == rhi::ComparisonFunc::LessEqual);
+        PPR_TEST_ASSERT(opaque_desc.depthStencil.depthFunc == rhi::ComparisonFunc::Less);
         PPR_TEST_ASSERT(opaque_desc.targets[0u].enableBlend);
         PPR_TEST_ASSERT(opaque_desc.targets[0u].color.srcFactor == rhi::BlendFactor::One);
         PPR_TEST_ASSERT(opaque_desc.targets[0u].color.dstFactor == rhi::BlendFactor::InvSrcAlpha);
 
-        // Optical: LessEqual, no depth writes, premultiplied blending.
+        // Optical composite: strict Less, no depth writes, premultiplied blending.
         const rhi::RenderPipelineDesc &optical_desc = optical->getDesc();
         PPR_TEST_ASSERT(optical_desc.depthStencil.depthTestEnable and not optical_desc.depthStencil.depthWriteEnable);
-        PPR_TEST_ASSERT(optical_desc.depthStencil.depthFunc == rhi::ComparisonFunc::LessEqual);
+        PPR_TEST_ASSERT(optical_desc.depthStencil.depthFunc == rhi::ComparisonFunc::Less);
         PPR_TEST_ASSERT(optical_desc.targets[0u].enableBlend);
         PPR_TEST_ASSERT(optical_desc.targets[0u].color.srcFactor == rhi::BlendFactor::One);
         PPR_TEST_ASSERT(optical_desc.targets[0u].color.dstFactor == rhi::BlendFactor::InvSrcAlpha);
@@ -5493,7 +5787,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         constexpr std::array<std::pair<const char *, u32>, 4u> lane_fields{{
             {"m_pixel_world", 0u},
             {"m_composite_class", 4u},
-            {"m_pad0", 8u},
+            {"m_slab_thickness", 8u},
             {"m_pad1", 12u},
         }};
         PPR_TEST_ASSERT(lane_layout->getFieldCount() == static_cast<unsigned>(lane_fields.size()));
@@ -6776,31 +7070,22 @@ namespace pP::tests::detail::WorldLightingMaterial {
         particle_material.m_emissive_rgb[2] = 0.2f;
         particle_material.m_emissive_strength = 4.0f;
 
-        // Opaque terrain, not on the optical-blend path: drawn by the
-        // depth-writing terrain pass and never by the translucent one.
+        // The opaque slab front writes scene depth before the particle composite.
         GridTerrainVisual terrain{};
         terrain.m_material_id = 2u;
         terrain.m_color_rgba = 0x00ff00ffu;
         terrain.m_ior = 1.0f;
         terrain.m_opacity = 1.0f;
-        terrain.m_roundness = 0.0f;
 
-        // A translucent terrain material makes the second terrain pass encode a
-        // real draw (it paints no cell here), so both terrain passes run.
-        GridTerrainVisual translucent{};
-        translucent.m_material_id = 3u;
-        translucent.m_color_rgba = 0x4080ffffu;
-        translucent.m_opacity = 0.5f;
-        translucent.m_surface_flags = kGridSurfaceOpticalBlend;
-
-        // 1/16 m per pixel: the 64 px target spans 4 m from the camera origin,
-        // so both probe stations are on screen and a 0.25 m drawn support covers
-        // a handful of pixels.
+        constexpr float fov = 50.0f * std::numbers::pi_v<float> / 180.0f;
+        const float distance = 4.0f / std::tan(fov * 0.5f);
         CameraModel model{};
-        model.m_camera_mode = ECameraProjection::orthographic;
-        model.m_origin = float3{-0.5f, 0.0f, -0.5f};
-        model.m_ortho_scale = 1.0f / 16.0f;
-        Camera camera{ECameraProjection::orthographic};
+        model.m_camera_mode = ECameraProjection::perspective;
+        model.m_origin = float3{4.0f, 4.0f, -distance};
+        model.m_fov = fov;
+        model.m_z_near = distance * 0.5f;
+        model.m_z_far = distance + 17.0f;
+        Camera camera{ECameraProjection::perspective};
         camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, 64, 64}});
         const auto snapshot = camera.getSnapshot();
 
@@ -6817,56 +7102,69 @@ namespace pP::tests::detail::WorldLightingMaterial {
         rhi::ComPtr<rhi::ITexture> target{};
         PPR_TEST_ASSERT(
             not make_error_code(fixture.device().createTexture(target_description, nullptr, target.writeRef())));
+
+        rhi::TextureDesc depth_description{};
+        depth_description.type = rhi::TextureType::Texture2D;
+        depth_description.size = target_description.size;
+        depth_description.format = rhi::Format::D32Float;
+        depth_description.usage = rhi::TextureUsage::DepthStencil;
+        depth_description.defaultState = rhi::ResourceState::DepthWrite;
+        rhi::ComPtr<rhi::ITexture> depth{};
+        PPR_TEST_ASSERT(
+            not make_error_code(fixture.device().createTexture(depth_description, nullptr, depth.writeRef())));
+
+        const auto color_view = defaultView(target);
+        const auto depth_view = defaultView(depth);
+        const rhi::RenderPassColorAttachment color_attachment{.view = color_view.get()};
+        const rhi::RenderPassDepthStencilAttachment depth_attachment{.view = depth_view.get(), .depthClearValue = 1.0f};
+        const rhi::RenderPassDesc pass{
+            .colorAttachments = &color_attachment,
+            .colorAttachmentCount = 1u,
+            .depthStencilAttachment = &depth_attachment};
+
         const auto viewport = rhi::Viewport::fromSize(64.0f, 64.0f);
         const auto scissor = rhi::ScissorRect::fromSize(64u, 64u);
 
-        // One terrain stage for every capture: cell (1, 2) is an opaque terrain
-        // cell; cell (2, 1) stays excavated vacuum.
-        GridPass::GridStagedUpload upload{};
-        upload.m_payload.m_rect[2] = upload.m_payload.m_rect[3] = 128.0f;
-        upload.m_cell_materials.assign(GridPass::kCellsPerChunk, 0u);
-        upload.m_cell_materials[2u * 128u + 1u] = 2u;
+        constexpr u32 edge = WorldLightingPass::kWorldEdge;
         GridStagedFrame stage{};
-        stage.m_world_edge = WorldLightingPass::kWorldEdge;
+        stage.m_world_edge = edge;
         stage.m_cell_size_m = 1.0f;
-        stage.m_terrain_visuals = {particle_material, terrain, translucent};
-        stage.m_tiles.push_back(
-            GridTileSubmission{.m_dirty_mask = 1u, .m_tile_range = {0, 0, 128, 128}, .m_chunk_id = 0u});
-        stage.m_uploads.push_back(std::move(upload));
+        stage.m_boundary_material_id = 2u;
+        stage.m_terrain_visuals = {particle_material, terrain};
         PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
 
-        // Publish the opaque cell together with its terrain ownership. The
-        // solid field excludes it at quadrature, smoothing and composite.
-        Array<u32> resolved(static_cast<std::size_t>(WorldLightingPass::kCellCount), 0u);
+        // Surround the occupied probe with a full slab front; its sloping edges
+        // must not cross the particle footprint. The other probe is in open air.
+        Array<u32> static_words(WorldLightingPass::kCellCount, 0u);
         const auto terrain_cell = lighting::packCell(2u, 300.0);
         PPR_TEST_ASSERT(terrain_cell.has_value());
-        resolved[2u * static_cast<std::size_t>(WorldLightingPass::kWorldEdge) + 1u] = *terrain_cell;
+        for (u32 y = 3u; y <= 5u; ++y) {
+            for (u32 x = 1u; x <= 3u; ++x) {
+                static_words[std::size_t{y} * edge + x] = *terrain_cell;
+            }
+        }
+
+        const auto slab = SlabTerrain::create(edge, static_words);
+        PPR_TEST_ASSERT(slab.has_value());
+        PPR_TEST_ASSERT(not grid.stageSlabInitial(edge, 1u, std::move(static_words), slab->initialBlocks()));
+
+        const Array<u32> resolved(WorldLightingPass::kCellCount, 0u);
         auto resolved_buffer = makeBuffer(
             fixture.device(), resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
         Array<lighting::PackedCH> fine_ch(lighting::kFineCHRecordCount, lighting::PackedCH{});
         PPR_TEST_ASSERT(not DisplayCHTest::set(grid, fixture.device(), std::move(resolved_buffer), fine_ch));
-        const Array<u32> winners(resolved.size(), 0xffffffffu);
-        auto owners = makeBuffer(fixture.device(), winners.size() * sizeof(u32), sizeof(u32), winners.data());
-        PPR_TEST_ASSERT(not grid.setParticleOwnershipForTest(std::move(owners)));
 
         const auto live = std::make_shared<std::atomic<u64>>(1u);
         u64 publication = 0u;
-        // The particle positions are the only variable: (2.5, 1.5) is an
-        // excavated vacuum cell, (1.5, 2.5) sits under the opaque cell above.
         const auto publish = [&](const std::optional<float2> position) {
             GridParticleGpuView view{};
             std::array<std::array<float, 18u>, 1u> hot{};
             std::array<std::array<float, 7u>, 1u> cold{};
             if (position) {
-                // Hot rows are native cells and the packer subtracts the view's
-                // 3-cell origin, so the authored world metre position lands at
-                // `position + 3` with a 1 m cell.
+                // The packer subtracts the 3-cell origin before converting to metres.
                 hot[0u][0u] = position->x + 3.0f;
                 hot[0u][1u] = position->y + 3.0f;
                 hot[0u][15u] = 1.0f;
-                // r = 0.2 m, so the drawn support (R = 2.0 r = 0.4 m) still fits
-                // inside one 1 m native cell: the per-pixel terrain hard clip
-                // then covers the whole footprint of the occupied probe.
                 cold[0u][1u] = std::numbers::pi_v<float> * 0.04f;
             }
 
@@ -6906,48 +7204,25 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const auto capture = [&]() {
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
-            for (;;) {
-                PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
-                const auto prepared = grid.tryPrepareCellUploads(fixture.device(), renderer.completedFenceValue());
-                PPR_TEST_ASSERT(prepared.has_value());
-                if (*prepared) {
-                    break;
-                }
-
-                PPR_TEST_ASSERT(not renderer.waitOnHost());
-            }
+            PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
 
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
-                // Same order as the Editor: the terrain visibility table first,
-                // then the particle pack over the same ring slot.
-                if (const auto ec = grid.prepareGpuVisibility(context)) {
-                    return ec;
-                }
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareSlabUploads(context));
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuVisibility(context));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
                 return grid.prepareParticleSurface(context, snapshot, viewport, scissor);
             };
-            // Production order (plan §3): particles (opaque then optical) ->
-            // terrain opaque -> gas -> terrain translucent. The vacuum particle
-            // therefore has to survive both terrain passes, and the particle in
-            // the opaque cell can only stay hidden through the per-pixel
-            // opaque-terrain hard clip.
+
             const auto draw = [&](const DrawContext &context) -> std::error_code {
-                if (const auto ec = grid.renderSolidLiquidParticles(context)) {
-                    return ec;
-                }
-                if (const auto ec = grid.renderGpuIndirect(context)) {
-                    return ec;
-                }
-                if (const auto ec = grid.renderGasParticles(context)) {
-                    return ec;
-                }
-                return grid.renderTranslucent(context);
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.renderGpuIndirect(context));
+                return grid.renderSolidLiquidParticles(context);
             };
 
             DrawSubmission submission{"grid vacuum clip", DrawCallback{draw}};
             submission.m_viewport = viewport;
             submission.m_scissor = scissor;
-            PPR_TEST_ASSERT(not renderer.renderToTexture(*target, {submission}, {}, PreRenderCallback{prepare}));
+            PPR_TEST_ASSERT(not renderer.render(
+                string_literal{std::in_place, "grid vacuum clip"}, pass, {submission}, PreRenderCallback{prepare}));
             grid.notifyFrameSubmitted(renderer.lastSubmittedFenceValue());
             PPR_TEST_ASSERT(not renderer.waitOnHost());
             return readTexture(fixture.device(), *target);
@@ -6955,9 +7230,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         publish(std::nullopt);
         const TextureReadback baseline = capture();
-        publish(float2{2.5f, 1.5f});
+        publish(float2{5.5f, 4.5f});
         const TextureReadback vacuum = capture();
-        publish(float2{1.5f, 2.5f});
+        publish(float2{2.5f, 4.5f});
         const TextureReadback occupied = capture();
 
         const auto pixel = [](const TextureReadback &image, const u32 x, const u32 y) {
@@ -7809,7 +8084,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(
             std::bit_cast<u64>(fallback_moving.x) == std::bit_cast<u64>(0.021) and
             std::bit_cast<u64>(fallback_moving.y) == std::bit_cast<u64>(-0.004));
-
     };
 
     PPR_UNIT_TEST (particle_flow_cue_samples_a_per_cell_motion_field) {
@@ -8439,7 +8713,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
             FlowPoint none{};
             PPR_TEST_ASSERT(not gridParticleSurfaceTangent(field, centre, none));
             PPR_TEST_ASSERT(none.x == 0.0 and none.y == 0.0);
-
         };
         expect_no_tangent(flat_empty);
         expect_no_tangent(flat_full);
@@ -9703,6 +9976,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         // Subpixel camera translation in raster pixels (+x right, +y down).
         double m_camera_offset_px{};
+        // Keep the 0.5 m particle layer inside the orthographic [0, 1) view range.
+        float m_camera_z{-0.25f};
         // Submit prepared rows once without the surface passes before the
         // normal measured frames, and require the public draw to reject them.
         bool m_check_missing_surface{};
@@ -9710,7 +9985,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
     struct DensityFrameResult {
         std::vector<float> m_density{}; // Q.a per raster texel
-        std::vector<u32> m_label{}; // L per raster texel
+        std::vector<u32> m_label{}; // Material ID from the low half of L.
         std::vector<std::array<float, 4u>> m_base{}; // Q per raster texel
         std::vector<std::array<float, 4u>> m_normal_alpha{}; // G per raster texel
         // The SMOOTHED field the composite reconstructs, read beside the
@@ -9763,7 +10038,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             for (u32 x = 0u; x < raster; ++x) {
                 const auto *const words = reinterpret_cast<const u32 *>(
                     label.m_bytes.data() + std::size_t{y} * label.m_row_pitch + std::size_t{x} * 4u);
-                result.m_label[std::size_t{y} * raster + x] = *words;
+                result.m_label[std::size_t{y} * raster + x] = *words & 0xffffu;
             }
         }
 
@@ -9795,7 +10070,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             for (u32 x = 0u; x < raster; ++x) {
                 const auto *const words = reinterpret_cast<const u32 *>(
                     filtered_label.m_bytes.data() + std::size_t{y} * filtered_label.m_row_pitch + std::size_t{x} * 4u);
-                result.m_filtered_label[std::size_t{y} * raster + x] = *words;
+                result.m_filtered_label[std::size_t{y} * raster + x] = *words & 0xffffu;
             }
         }
 
@@ -10105,12 +10380,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         CameraModel model{};
         model.m_camera_mode = ECameraProjection::orthographic;
-        model.m_origin = float3{0.0f, 0.0f, -0.5f};
+        model.m_origin = float3{0.0f, 0.0f, spec.m_camera_z};
         model.m_ortho_scale = spec.m_world_extent_m / static_cast<float>(raster);
         Camera camera{ECameraProjection::orthographic};
         camera.updateModel(
             TimeSpan{}, model, Viewport{PixelRect{0, 0, static_cast<int>(raster), static_cast<int>(raster)}});
-        const float3 centre{spec.m_world_extent_m * 0.5f, spec.m_world_extent_m * 0.5f, -0.5f};
+        const float3 centre{spec.m_world_extent_m * 0.5f, spec.m_world_extent_m * 0.5f, spec.m_camera_z};
         model.m_origin = centre -
                          camera.getRight() * (spec.m_world_extent_m * 0.5f) -
                          camera.getUp() * (spec.m_world_extent_m * 0.5f);
@@ -10850,6 +11125,27 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 droplet_mismatches, describeMismatches(droplet_offenders)));
         PPR_TEST_ASSERT(droplet_mismatches == 0u);
 
+        // Move only the clip range: the centre plane is at the far clip, but
+        // the sphere front is still inside it. The conic skirt can no longer
+        // select that plane and must leave no accumulated density behind.
+        isolated_droplet.m_camera_z = -0.5f;
+        const auto clipped_frames = runDensityCohort(fixture, isolated_droplet, 1u);
+        PPR_TEST_ASSERT(clipped_frames.size() == 1u);
+        const auto &clipped = clipped_frames.front();
+        const auto &unclipped = isolated_frames.front();
+        bool clipped_skirt = false;
+        bool visible_front = false;
+        for (std::size_t texel = 0u; texel < clipped.m_label.size(); ++texel) {
+            if (clipped.m_label[texel] == 0u) {
+                PPR_TEST_ASSERT(clipped.m_density[texel] == 0.0f);
+                clipped_skirt = clipped_skirt or unclipped.m_label[texel] != 0u;
+            } else {
+                visible_front = true;
+            }
+        }
+
+        PPR_TEST_ASSERT(clipped_skirt and visible_front);
+
         // Sparse supports do not meet: the midpoint keeps exactly zero density.
         PPR_TEST_ASSERT(density_at(12.75, 4.0) == 0.0f);
         PPR_TEST_ASSERT(integral_in(11.0, 12.8, 3.0, 5.0) > 0.0);
@@ -11096,28 +11392,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
                         PPR_TEST_ASSERT(std::abs(double(frame.m_normal_alpha[index][3u]) / denominator - 1.0) <= 0.02);
                     }
 
-                    // Signed varying normal: the same seeded context and the same
-                    // rasterised local_m sample the element's normal map, decoded
-                    // (value*2-1 with the xy near-zero snap), scaled and normalized,
-                    // and accumulated weighted.
-                    if (measured > 0.05) {
-                        const auto encoded = seededAlbedoCpu(normal_map, seeds[winner], local, period_m);
-                        std::array<double, 3u> decoded{
-                            2.0 * encoded[0u] - 1.0, 2.0 * encoded[1u] - 1.0, 2.0 * encoded[2u] - 1.0};
-                        for (u32 axis = 0u; axis < 2u; ++axis) {
-                            if (std::abs(decoded[axis]) <= 1.0 / 255.0 + 1.0e-6) {
-                                decoded[axis] = 0.0;
-                            }
-                        }
-
-                        const double length = std::sqrt(
-                            decoded[0u] * decoded[0u] + decoded[1u] * decoded[1u] + decoded[2u] * decoded[2u]);
-                        PPR_TEST_ASSERT(length > 1.0e-4 and decoded[2u] > 0.0);
-                        for (u32 axis = 0u; axis < 3u; ++axis) {
-                            const double measured_normal = double(frame.m_normal_alpha[index][axis]) / denominator;
-                            PPR_TEST_ASSERT(std::abs(measured_normal - decoded[axis] / length) <= 0.02);
-                        }
-                    }
+                    // This material has one sphere; with a 1 m slab the
+                    // normalized chord equals its length in metres. The
+                    // authored normal map remains bound but cannot enter G.
+                    const double chord_squared = radius_m * radius_m - local.x * local.x - local.y * local.y;
+                    const double chord = 2.0 * std::sqrt(std::max(0.0, chord_squared));
+                    const auto &geometry = frame.m_normal_alpha[index];
+                    PPR_TEST_ASSERT(std::abs(double(geometry[0u]) - chord) <= 0.01);
+                    PPR_TEST_ASSERT(geometry[1u] == 0.0f and geometry[2u] == 0.0f);
                 }
             }
         }
@@ -13284,6 +13566,8 @@ namespace pP::tests {
             run.recurse({
                 detail::WorldLightingMaterial::brdf_lut_matches_independent_binary64_integration,
                 detail::WorldLightingMaterial::brdf_lut_sampling_clamps_at_both_edges,
+                detail::WorldLightingMaterial::slab_indirect_draw_writes_faceted_fronts_walls_and_clears_after_shrink,
+                detail::WorldLightingMaterial::slab_material_projects_maps_lights_walls_and_composes_artwork_at_depth,
                 detail::WorldLightingMaterial::black_environment_and_no_emission_is_black,
                 detail::WorldLightingMaterial::perspective_and_orthographic_view_vectors_match_the_eye_contract,
                 detail::WorldLightingMaterial::categorical_view_vector_matches_the_literal_grid_frame_path,
@@ -13313,7 +13597,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::terrain_relief_uses_fixed_ortho_tilt_and_bounded_perspective,
                 detail::WorldLightingMaterial::terrain_ao_modulates_the_whole_indirect_response,
                 detail::WorldLightingMaterial::terrain_anisotropy_preserves_dc_bounds_and_specular_bits,
-                detail::WorldLightingMaterial::background_layers_receive_light_at_bounded_offsets,
+                detail::WorldLightingMaterial::background_receives_once_at_the_perspective_rear_hit,
                 detail::WorldLightingMaterial::opaque_thermal_glow_and_receive_only_thermal_exclusion,
                 detail::WorldLightingMaterial::inspection_settings_reject_unknown_or_retired_views,
                 detail::WorldLightingMaterial::inspection_views_decode_published_records_without_mutation,

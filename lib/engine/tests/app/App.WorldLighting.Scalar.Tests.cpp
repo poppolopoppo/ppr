@@ -367,6 +367,9 @@ namespace pP::tests::detail::WorldLightingCascade {
         WorldLightingFrame frame{};
         frame.m_sky_hour = hour;
         frame.m_cell_size_m = cell_size_m;
+        // The transport reference values use unit feedback gain, independent
+        // of the game's authored diffuse boost.
+        frame.m_lighting.m_diffuse_boost = 0.0f;
 
         auto encoder = makeEncoder(fixture);
         PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
