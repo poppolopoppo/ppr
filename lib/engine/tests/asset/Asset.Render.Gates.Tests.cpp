@@ -1265,14 +1265,6 @@ namespace pP::tests::detail {
             return signature;
         }
 
-        [[nodiscard]] RenderPipelineSignature gatePostSignature_() noexcept {
-            RenderPipelineSignature signature{};
-            signature.m_color_formats[0] = rhi::Format::RGBA16Float;
-            signature.m_color_format_count = 1u;
-            signature.m_sample_count = SampleCount::x1;
-            return signature;
-        }
-
         struct PostSceneCapture {
             int2 m_window{128, 128};
             u32 m_pixel_scale{1u};
@@ -1416,75 +1408,33 @@ namespace pP::tests::detail {
                     .m_backing = resolved,
                     .m_valid = resolved,
                 };
-                PPR_RETURN_ERROR_ON_FAIL(GridMaterialGate, post.prepare(context, view, frame.m_settings, TimeSpan{}));
-
-                rhi::ITexture &output = post.outputTexture();
-                const rhi::ComPtr<rhi::ITextureView> output_view = output.getDefaultView();
-                context.m_encoder.setTextureState(&output, range, rhi::ResourceState::RenderTarget);
-                const std::array<rhi::RenderPassColorAttachment, 1> output_colors{
-                    rhi::RenderPassColorAttachment{.view = output_view, .clearValue = {0.0f, 0.0f, 0.0f, 1.0f}}};
-                rhi::RenderPassDesc output_desc{};
-                output_desc.colorAttachments = output_colors.data();
-                output_desc.colorAttachmentCount = 1u;
-                rhi::IRenderPassEncoder *const output_pass = context.m_encoder.beginRenderPass(output_desc);
-                PPR_RETURN_ERROR_ON_FAIL(
-                    GridMaterialGate,
-                    output_pass != nullptr ? std::error_code{} : std::make_error_code(std::errc::io_error));
-
-                const RenderPipelineKey output_key(gatePostSignature_());
-                {
-                    PPR_DEFER {
-                        output_pass->end();
-                    };
-
-                    FenceWaitHook wait{};
-                    if (context.m_wait_for_fence) {
-                        wait = FenceWaitHook{[&context](const FenceCompletionValue value) -> std::error_code {
-                            return context.m_wait_for_fence(value);
-                        }};
-                    }
-                    const DrawContext output_context{
-                        .m_device = context.m_device,
-                        .m_pass = *output_pass,
-                        .m_render_pipeline_key = output_key,
-                        .m_viewport = viewport,
-                        .m_scissor = scissor,
-                        .m_target_extent = resolved,
-                        .m_completed_fence_value = context.m_completed_fence_value,
-                        .m_wait_for_fence = std::move(wait),
-                    };
-                    output_pass->setRenderState({
-                        .viewports = {viewport},
-                        .viewportCount = 1u,
-                        .scissorRects = {scissor},
-                        .scissorRectCount = 1u,
-                        .vertexBuffers = {},
-                        .indexBuffer = {},
-                    });
-                    PPR_RETURN_ERROR_ON_FAIL(GridMaterialGate, post.render(output_context));
-                }
-
-                context.m_encoder.setTextureState(&output, range, rhi::ResourceState::ShaderResource);
-                return post.finalize(context);
+                return post.prepare(context, view, frame.m_settings, TimeSpan{});
             };
+            const auto render_post = [&](const DrawContext &context) { return post.render(context); };
+            const auto finalize = [&](const PreRenderContext &context) { return post.finalize(context); };
+            PPR_TEST_ASSERT(not renderer->renderToTexture(
+                post.outputTexture(), {DrawSubmission{"post.resolve", render_post}}, {}, PreRenderCallback{prepare},
+                PostRenderCallback{finalize}));
+            const auto generation = renderer->lastSubmittedFenceValue();
+            post.notifySubmitted(generation, {.m_key = {.m_grid = *grid}, .m_presentation_serial = 1u});
+            const auto picture = post.latchProducedPicture(generation);
+            PPR_TEST_ASSERT(picture.has_value());
 
             const auto present = [&](const DrawContext &context) -> std::error_code {
-                return post.present(context, *grid);
+                return post.present(context, *picture);
             };
             const DrawSubmission present_submission{"post.present", present};
             const DrawSubmission ui_submission{"post.ui", ui_draw};
 
             std::error_code error{};
             if (frame.m_draw_ui) {
-                error = renderer->renderToTexture(
-                    *target.get(), {present_submission, ui_submission}, {}, PreRenderCallback{prepare});
+                error = renderer->renderToTexture(*target.get(), {present_submission, ui_submission});
             } else {
-                error = renderer->renderToTexture(*target.get(), {present_submission}, {}, PreRenderCallback{prepare});
+                error = renderer->renderToTexture(*target.get(), {present_submission});
             }
 
             PPR_TEST_ASSERT(not error);
-            post.notifySubmitted(renderer->lastSubmittedFenceValue(), {});
-            post.notifyPresented(renderer->lastSubmittedFenceValue());
+            post.settlePictureRead(*picture, renderer->lastSubmittedFenceValue());
             PPR_TEST_ASSERT(not renderer->waitOnHost());
             PPR_TEST_ASSERT(not renderer->retireCompletedFrames());
             const auto pixels = readback_(device, *target.get(), static_cast<u32>(grid->m_window.x));
