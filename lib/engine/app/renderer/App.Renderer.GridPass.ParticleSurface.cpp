@@ -252,7 +252,7 @@ namespace pP {
         m_particle_surface_slots[index] = {};
     }
 
-    std::error_code GridPass::allocateParticleSurfaceTarget_(
+    Expected<EParticleSurfaceUnavailable> GridPass::allocateParticleSurfaceTarget_(
         rhi::IDevice &device, ParticleSurfaceSlot &slot, const u32 width, const u32 height, const u64 image_bytes) {
         PPR_ASSERT(not slot.m_label);
         ++m_particle_surface_allocation_attempts;
@@ -275,7 +275,7 @@ namespace pP {
                     static_cast<u32>(texture_desc.usage) | static_cast<u32>(rhi::TextureUsage::CopySource));
             }
 
-            return make_error_code(device.createTexture(texture_desc, nullptr, out));
+            return rhi::make_error_code(device.createTexture(texture_desc, nullptr, out));
         };
 
         // No root sees the bundle until all textures and views are ready.
@@ -291,7 +291,7 @@ namespace pP {
 
             creation_error = create_texture(desc, texture.writeRef());
             if (not creation_error) {
-                creation_error = make_error_code(texture->getDefaultView(view.writeRef()));
+                creation_error = rhi::make_error_code(texture->getDefaultView(view.writeRef()));
             }
         };
 
@@ -377,17 +377,19 @@ namespace pP {
         create_bundle("grid particle surface smoothing scratch (horizontal)", bundle.m_horizontal);
         create_bundle("grid particle surface smoothing scratch (vertical)", bundle.m_vertical);
 
-        if (creation_error == std::errc::not_enough_memory) {
-            return creation_error;
+        if (creation_error == std::errc::not_enough_memory or
+            creation_error == rhi::make_error_code(rhi::errc::not_available)) {
+            return EParticleSurfaceUnavailable::allocation_failed;
         }
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, creation_error);
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, creation_error);
 
         bundle.m_image_bytes = image_bytes;
         bundle.m_width = width;
         bundle.m_height = height;
         bundle.m_spatial_msaa = m_spatial_msaa;
         slot = std::move(bundle);
-        return {};
+        return EParticleSurfaceUnavailable::none;
     }
 
     float GridPass::particleSurfacePixelWorld_(const CameraSnapshot &camera) const noexcept {
@@ -1147,14 +1149,6 @@ namespace pP {
                           : std::make_error_code(std::errc::invalid_argument));
         const u64 required = pixels * kParticleSurfaceBytesPerPixel;
 
-        // A replacement swapchain can free scene memory at the same extent.
-        // A standalone capture with no generation does not reset rejections.
-        if (context.m_surface_generation != kSurfaceGenerationNone and
-            context.m_surface_generation != pressure.m_surface_generation) {
-            pressure.m_surface_generation = context.m_surface_generation;
-            m_particle_surface_denials.clear();
-        }
-
         const auto skip = [&](const EParticleSurfaceUnavailable reason) -> std::error_code {
             m_particle_surface_unavailable = reason;
             m_particle_surface_preparation = EParticleSurfacePreparation::skipped;
@@ -1260,16 +1254,19 @@ namespace pP {
                                          : deny(EParticleSurfaceUnavailable::budget_exhausted);
             }
 
-            // Re-arm only on a new surface generation or increased owned
-            // headroom. Diagnostic usage never drives admission.
+            // A swapchain generation can advance after this offscreen pass
+            // without changing its extent or available headroom. Keep the
+            // failure latched until this device/extent/mode gets a higher bucket.
             if (failed_allocation and generation <= denial->m_static_headroom_bucket) {
                 return skip(EParticleSurfaceUnavailable::allocation_failed);
             }
 
             selected = empty;
-            const auto target_error = allocateParticleSurfaceTarget_(
+            const auto target = allocateParticleSurfaceTarget_(
                 context.m_device, m_particle_surface_slots[selected], width, height, required);
-            if (target_error == std::errc::not_enough_memory) {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, target);
+
+            if (*target == EParticleSurfaceUnavailable::allocation_failed) {
                 if (not m_particle_surface_test_ceiling and pressure.m_prepares_before_refresh == 0u) {
                     pressure.m_memory = rhi::deviceLocalMemoryBudget(context.m_device);
                     pressure.m_prepares_before_refresh = kParticleSurfaceFailureRefreshInterval;
@@ -1279,7 +1276,6 @@ namespace pP {
                 return deny(EParticleSurfaceUnavailable::allocation_failed);
             }
 
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, target_error);
             if (denial != end) {
                 denial->m_reason = EParticleSurfaceUnavailable::none;
             }

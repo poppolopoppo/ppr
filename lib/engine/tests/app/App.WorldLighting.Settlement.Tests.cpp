@@ -2141,6 +2141,16 @@ namespace pP::tests::detail::WorldLightingSettlement {
         auto *const scene = test_app.getReconstructionPassForTest().sceneTextureForTest();
         PPR_TEST_ASSERT(scene != nullptr);
         const auto failed_extent = scene->getDesc().size;
+
+        // Stage C can reconfigure the swapchain after Stage A denied these
+        // targets. A new presentation generation alone cannot re-arm admission.
+        const auto resized_generation = renderer.surfaceGenerationFor(main_window->m_handle) + 1u;
+        PPR_TEST_ASSERT(not prepare_direct(
+            failed_extent.width, failed_extent.height, renderer.completedFenceValue(), resized_generation));
+        PPR_TEST_ASSERT(grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::allocation_failed);
+        PPR_TEST_ASSERT(
+            grid.particleSurfacePreparationForTest().m_allocation_attempts == degraded.m_allocation_attempts);
+
         for (u32 attempt = 0u; attempt < 64u; ++attempt) {
             PPR_TEST_ASSERT(
                 not prepare_direct(failed_extent.width, failed_extent.height, renderer.completedFenceValue()));
@@ -2209,6 +2219,11 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(prepare_direct(smaller, current.m_height, completed) == std::errc::io_error);
         PPR_TEST_ASSERT(
             grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::unprepared);
+
+        grid.setParticleTargetAllocationFailureForTest(0u, rhi::make_error_code(rhi::errc::not_available));
+        PPR_TEST_ASSERT(not prepare_direct(smaller, current.m_height, completed));
+        PPR_TEST_ASSERT(grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::allocation_failed);
+        PPR_TEST_ASSERT(not grid.activeParticlePresentation().has_value());
 
         main_window.reset();
         windows.reset();
