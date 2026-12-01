@@ -4,6 +4,8 @@ import :renderer.frame_fence;
 import :renderer.presentation;
 import :renderer.reconstruction_pass;
 import :renderer.types;
+import :renderer.world_lighting_pass;
+import :window.viewport;
 
 import engine.core;
 import engine.math;
@@ -104,57 +106,97 @@ export namespace pP {
         // Encodes the single AgX treatment into this pass's own R-sized output
         // attachment (one RGBA16F color attachment, no depth).
         [[nodiscard]] std::error_code render(const DrawContext &context);
-        // Fixed-P nearest enlargement/crop from the display-linear output to the
-        // acquired surface. Samples exact integer resolved pixels; never
-        // UV-stretches. The same pass sharpens the display-linear content on
-        // resolved texels (cross taps one texel apart) so the nearest enlargement
-        // replicates each sharpened texel to its whole pixel-scale block, then
-        // applies the single sRGB transfer.
-        [[nodiscard]] std::error_code present(const DrawContext &context, const PresentationGrid &grid);
-        // A previously accepted stage-B output that a retained-picture stage C
-        // may present without a new stage B: same resolved extent and world.
-        [[nodiscard]] bool retainedPictureAvailable(int2 resolved_extent, GridWorldIdentity world) const noexcept;
-        [[nodiscard]] u64 retainedPictureSerial() const noexcept {
-            return m_exposure_valid ? m_slots[m_exposure_slot].m_picture_source.m_presentation_serial : 0u;
-        }
-        // Selects that accepted output as stage C's source. Commits no lighting,
-        // history or exposure state; acceptance of a later B replaces it.
-        void selectRetainedPicture(int2 resolved_extent) noexcept;
+
         // Status-to-readback seam; the cleanup path exposes no numeric status.
         [[nodiscard]] std::error_code finalize(const PreRenderContext &context);
 
-        // Accepted stage-B settlement: pins the output writer through the value
-        // and commits the exposure role/active-time baseline.
-        struct PictureSource {
+        // ------------------------------------------------------------------
+        // produced pictures and presentation reads
+        // ------------------------------------------------------------------
+
+        struct ReleasedContentIdentity {
             std::optional<WorldBoundary> m_boundary{};
             GridWorldIdentity m_grid{};
+        };
+
+        struct PictureLighting {
+            WorldLightingControls m_controls{};
+            i32 m_sky_hour{-1};
+
+            [[nodiscard]] bool operator==(const PictureLighting &) const noexcept = default;
+        };
+
+        struct AppliedPictureKey {
+            std::array<float, 32u> m_matrices{};
+            Viewport m_viewport{};
+            PresentationGrid m_grid{};
+            u64 m_cut{};
+            PostProcessSettings m_post{};
+            std::optional<PictureLighting> m_lighting{};
+            SceneVisibility m_visibility{};
+            bool m_upsampling{};
+
+            [[nodiscard]] bool operator==(const AppliedPictureKey &) const noexcept = default;
+        };
+
+        struct PictureSource {
+            ReleasedContentIdentity m_content{};
+            AppliedPictureKey m_key{};
             std::optional<GridParticlePresentationIdentity> m_particles{};
-            u64 m_presentation_serial{};
-            int2 m_extent{zero_v};
             ReconstructionHistoryStamp m_history{};
-            u64 m_coverage_revision{}, m_camera_revision{}, m_camera_cut{};
-            bool m_lighting_matches_request{};
+            // Writer of the transport actually used by A. The key compares
+            // the controls/sky; a request cannot predict the transport fence.
+            FenceCompletionValue m_lighting_publication{kFenceValueNone};
+            u64 m_presentation_serial{}, m_coverage_revision{}, m_camera_revision{};
+            PictureLighting m_requested_lighting{};
+            int2 m_extent{zero_v};
         };
 
         [[nodiscard]] u32 outputSlotForTrace() const noexcept {
             return m_selected;
         }
 
-        [[nodiscard]] std::pair<u32, FenceCompletionValue> pictureKeyForTrace() const noexcept {
-            if (m_picture_read) {
-                return {m_picture_read->m_slot, m_picture_read->m_generation};
+        // One owner-lane CPU read pin. The slot cannot be rewritten until
+        // settlement; a confirmed C then extends its GPU reader fence.
+        class PictureReadLease {
+        public:
+            [[nodiscard]] FenceCompletionValue generation() const noexcept {
+                return m_generation;
             }
 
-            return {kFrameRingSlots, kFenceValueNone};
-        }
+            [[nodiscard]] u32 slot() const noexcept {
+                return m_slot;
+            }
 
+            [[nodiscard]] bool operator==(const PictureReadLease &) const noexcept = default;
+
+        private:
+            friend class PostProcessPass;
+
+            PictureReadLease(const PostProcessPass *owner, FenceCompletionValue generation, u32 slot) noexcept
+                : m_owner{owner}, m_generation{generation}, m_slot{slot} {
+            }
+
+            const PostProcessPass *m_owner;
+            FenceCompletionValue m_generation;
+            u32 m_slot;
+        };
+
+        // Accepted B commits the slot, exposure role and active-time baseline.
         void notifySubmitted(FenceCompletionValue submit_value, PictureSource source) noexcept;
-        [[nodiscard]] PictureSource selectedPictureSource() const noexcept;
-        [[nodiscard]] PictureSource presentedPictureSource() const noexcept;
-        // Extends the selected output's reader fence through stage C and any
-        // retained-picture draw. CPU acknowledgment alone never releases it.
-        void notifyPresented(FenceCompletionValue present_value) noexcept;
-        void discardUnsubmittedPresentation() noexcept;
+
+        [[nodiscard]] std::optional<PictureReadLease> latchProducedPicture(FenceCompletionValue generation) noexcept;
+        [[nodiscard]] std::optional<PictureReadLease> latchRetainedPicture(
+            const AppliedPictureKey &requested, std::optional<GridWorldIdentity> world = {}) noexcept;
+        void invalidateRetainedPicture() noexcept;
+
+        [[nodiscard]] const PictureSource &pictureSource(const PictureReadLease &lease) const noexcept;
+        // Fixed-P nearest enlargement/crop using the supplied slot's pixels
+        // and sharpening settings, followed by a single sRGB transfer.
+        [[nodiscard]] std::error_code present(const DrawContext &context, const PictureReadLease &lease);
+        // A rejected C supplies no fence; an ambiguous C keeps the pin.
+        void settlePictureRead(const PictureReadLease &lease, FenceCompletionValue present_value) noexcept;
+
         // Definitely unsubmitted work commits nothing; the retained view and
         // pending exposure are dropped.
         void discardUnsubmitted() noexcept;
@@ -171,7 +213,7 @@ export namespace pP {
         };
         [[nodiscard]] ExposureRoleForTest exposureRoleForTest() const noexcept {
             return ExposureRoleForTest{
-                .m_world = m_exposure_world,
+                .m_world = m_slots[m_exposure_slot].m_picture_source.m_content.m_grid,
                 .m_active_baseline = m_active_baseline,
                 .m_slot = m_exposure_slot,
                 .m_valid = m_exposure_valid,
@@ -223,12 +265,7 @@ export namespace pP {
             FenceCompletionValue m_last_use{kFenceValueNone};
             int2 m_extent{zero_v};
             u32 m_bloom_levels{};
-        };
-
-        struct PictureReadLease {
-            PictureSource m_source{};
-            FenceCompletionValue m_generation{kFenceValueNone};
-            u32 m_slot{};
+            bool m_retainable{};
         };
 
         // ------------------------------------------------------------------
@@ -287,14 +324,12 @@ export namespace pP {
         int2 m_resolved_extent{zero_v};
         GridWorldIdentity m_frame_world{};
         std::optional<PictureReadLease> m_picture_read{};
-        PictureSource m_presented_picture_source{};
 
         // Committed exposure role: the last accepted slot's 1x1 offset and the
         // world/active-time baseline it belongs to. Rejected attempts never
         // replace these.
         u32 m_exposure_slot{0u};
         bool m_exposure_valid{};
-        GridWorldIdentity m_exposure_world{};
         TimeSpan m_active_baseline{};
         bool m_active_baseline_valid{};
 

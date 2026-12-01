@@ -1449,7 +1449,6 @@ namespace pP::tests::detail {
 
                 const GridWorldIdentity world{.m_job_id = 1u, .m_world_generation = 1u, .m_content_fingerprint = 1u};
                 const int2 resolved{96, 48};
-                PPR_TEST_ASSERT(not pass.beginFrame(device, resolved, world, kFenceValueNone));
 
                 rhi::ComPtr<rhi::ICommandQueue> queue;
                 PPR_TEST_ASSERT(not make_error_code(device.getQueue(rhi::QueueType::Graphics, queue.writeRef())));
@@ -1477,11 +1476,22 @@ namespace pP::tests::detail {
                     return target;
                 };
 
-                // One present attempt over an open render pass on `target`, whose
-                // materialized extent is recorded in the draw context. Nothing is
-                // finished or submitted: a rejected present commits nothing.
+                // Model an accepted B slot, then encode C using its lease.
+                // This checks C preflight; the test doesn't submit the encoder.
+                FenceCompletionValue generation{kFenceValueNone};
                 const auto presentOn = [&](rhi::ITexture *const target, const int2 acquired_extent,
-                                           const PresentationGrid &grid) -> std::error_code {
+                                           const int2 output_extent,
+                                           const PresentationGrid &key_grid) -> std::error_code {
+                    PPR_TEST_ASSERT(not pass.beginFrame(device, output_extent, world, generation));
+                    ++generation;
+                    pass.notifySubmitted(
+                        generation, {.m_key = {.m_grid = key_grid}, .m_presentation_serial = generation});
+                    const auto picture = pass.latchProducedPicture(generation);
+                    PPR_TEST_ASSERT(picture.has_value());
+                    PPR_DEFER {
+                        pass.settlePictureRead(*picture, kFenceValueNone);
+                    };
+
                     rhi::ComPtr<rhi::ICommandEncoder> encoder;
                     PPR_TEST_ASSERT(not make_error_code(queue->createCommandEncoder(encoder.writeRef())));
                     encoder->setTextureState(target, range, rhi::ResourceState::RenderTarget);
@@ -1512,7 +1522,7 @@ namespace pP::tests::detail {
                         .m_wait_for_fence = {},
                     };
 
-                    const std::error_code error = pass.present(context, grid);
+                    const std::error_code error = pass.present(context, *picture);
                     pass_encoder->end();
                     return error;
                 };
@@ -1526,34 +1536,32 @@ namespace pP::tests::detail {
                 // never fatal.
                 const rhi::ComPtr<rhi::ITexture> drifted_target = makeSurfaceTarget(int2{100, 50});
                 PPR_TEST_ASSERT(
-                    presentOn(drifted_target.get(), int2{100, 50}, grid) == std::errc::resource_unavailable_try_again);
+                    presentOn(drifted_target.get(), int2{100, 50}, resolved, grid) ==
+                    std::errc::resource_unavailable_try_again);
 
-                // The pass's own bookkeeping stays fatal: a slot created for a
-                // different resolved extent or an out-of-range pixel scale.
+                // A malformed B key is still rejected: either its extent
+                // disagrees with the slot or its pixel scale is out of range.
                 PresentationGrid mismatched_slot = grid;
                 mismatched_slot.m_resolved = int2{95, 47};
                 PPR_TEST_ASSERT(
-                    presentOn(drifted_target.get(), int2{100, 50}, mismatched_slot) == std::errc::invalid_argument);
+                    presentOn(drifted_target.get(), int2{100, 50}, resolved, mismatched_slot) ==
+                    std::errc::invalid_argument);
 
                 PresentationGrid invalid_scale = grid;
                 invalid_scale.m_pixel_scale = 0u;
                 PPR_TEST_ASSERT(
-                    presentOn(drifted_target.get(), int2{100, 50}, invalid_scale) == std::errc::invalid_argument);
+                    presentOn(drifted_target.get(), int2{100, 50}, resolved, invalid_scale) ==
+                    std::errc::invalid_argument);
 
-                // Neither rejection committed the slot: the next frame begins at
-                // the observed extent and presents there.
-                pass.discardUnsubmitted();
+                // A fresh B at the observed extent can be encoded for C.
                 const int2 observed{100, 50};
-                PPR_TEST_ASSERT(not pass.beginFrame(device, observed, world, kFenceValueNone));
+                const auto observed_presentation = makePresentationGrid(observed, 1u);
+                PPR_TEST_ASSERT(observed_presentation.has_value());
+                PPR_TEST_ASSERT(not presentOn(drifted_target.get(), observed, observed, *observed_presentation));
                 PPR_TEST_ASSERT(pass.outputTexture().getDesc().size.width == 100u);
                 PPR_TEST_ASSERT(pass.outputTexture().getDesc().size.height == 50u);
 
-                const auto observed_presentation = makePresentationGrid(observed, 1u);
-                PPR_TEST_ASSERT(observed_presentation.has_value());
-                const rhi::ComPtr<rhi::ITexture> converged_target = makeSurfaceTarget(observed);
-                PPR_TEST_ASSERT(not presentOn(converged_target.get(), observed, *observed_presentation));
-
-                PPR_TEST_ASSERT(not pass.collectCompleted(0u));
+                PPR_TEST_ASSERT(not pass.collectCompleted(generation));
             };
         }
 
@@ -1938,7 +1946,6 @@ namespace pP::tests::detail {
 
                     submit(*encoder);
                     m_pass.notifySubmitted(m_value, {});
-                    m_pass.notifyPresented(m_value);
                     PPR_TEST_ASSERT(not m_pass.collectCompleted(m_value));
 
                     shader::ComPtr<ISlangBlob> blob;
