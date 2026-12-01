@@ -89,11 +89,12 @@ function(ppr_add_test_entry)
     # Symbolize with the LLVM tool next to the compiler so dependency frames are
     # attributable; a full malloc history is what separates engine leaks from
     # third-party ones.
+    # Keep the default frame-pointer unwinder: forcing a full malloc history on
+    # every entry makes allocation-heavy tests an order of magnitude slower.
+    # Use the documented diagnostic replay below when a deeper stack is needed.
     set(ppr_asan_options
       "detect_leaks=1"
       "symbolize=1"
-      "fast_unwind_on_malloc=0"
-      "malloc_context_size=20"
     )
     get_filename_component(ppr_compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     find_program(PPR_LLVM_SYMBOLIZER llvm-symbolizer HINTS "${ppr_compiler_dir}")
