@@ -56,4 +56,8 @@ export namespace pP::colony {
     // A generated session checks catalog terrain and leaves protected material intact.
     [[nodiscard]] Expected<DigResult> digCells(
         sim::ChunkGrid &grid, const DigRect &rect, const ContentCatalog *catalog = nullptr);
+
+    [[nodiscard]] Expected<u32> planDigCells(
+        const sim::ChunkGrid &grid, const DigRect &rect, const ContentCatalog *catalog,
+        std23::function_ref<void(sim::GlobalCellPos, sim::Cell, sim::Cell)> write);
 }

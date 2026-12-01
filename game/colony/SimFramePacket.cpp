@@ -21,6 +21,8 @@ namespace pP::colony {
     // ------------------------------------------------------------------
 
     namespace {
+        thread_local std::size_t g_copied_simulation_cells{};
+
         [[nodiscard]] std::error_code validateBoundaryMaterial_(const SimFramePacket &packet) {
             const u32 id = packet.boundaryMaterial();
             const bool known = std::ranges::find(packet.m_terrain_visuals, id, &GridTerrainVisual::m_material_id) !=
@@ -206,7 +208,8 @@ namespace pP::colony {
 
         std::error_code capturePresentation_(
             SimFramePacket &packet, const ColonyDriver &driver,
-            ParticlePresentationCache *const particle_cache = nullptr) {
+            ParticlePresentationCache *const particle_cache = nullptr,
+            const std::optional<std::span<const GridParticleBatch>> seeds = std::nullopt) {
             const hal::ProfileScope scope{"Game.SimPacket.Presentation"};
 
             const auto boundary = driver.captureBoundary();
@@ -272,9 +275,13 @@ namespace pP::colony {
             } else if (*presentation == EParticlePresentation::seeds) {
                 // Only a pre-runtime CPU owner may provide initial admission
                 // seeds. An attached source must never become a CPU fallback.
-                auto particles = cache.capture(driver);
-                PPR_RETURN_ERROR_ON_FAIL(SimPresentation, particles);
-                packet.m_particle_batches = std::move(*particles);
+                if (seeds) {
+                    packet.m_particle_batches.assign(seeds->begin(), seeds->end());
+                } else {
+                    auto particles = cache.capture(driver);
+                    PPR_RETURN_ERROR_ON_FAIL(SimPresentation, particles);
+                    packet.m_particle_batches = std::move(*particles);
+                }
             }
 
             return {};
@@ -417,6 +424,10 @@ namespace pP::colony {
     // packet assembly
     // ------------------------------------------------------------------
 
+    std::size_t copiedSimulationCells() noexcept {
+        return g_copied_simulation_cells;
+    }
+
     Expected<SimFramePacket> captureCatalogPresentation(
         const ContentPresentation &presentation, const std::string_view profile, const u32 boundary_material,
         const u32 cells_per_metre, const double reference_thickness) {
@@ -467,8 +478,9 @@ namespace pP::colony {
 
     static std::error_code captureFrame_(
         SimFramePacket &packet, const u64 frame_id, const ColonyDriver &driver, const bool full_refresh,
-        ParticlePresentationCache *const particles, const ETerrainPresentation terrain) {
-        PPR_RETURN_ERROR_ON_FAIL(SimPresentation, capturePresentation_(packet, driver, particles));
+        ParticlePresentationCache *const particles, const ETerrainPresentation terrain,
+        const std::optional<std::span<const GridParticleBatch>> seeds = std::nullopt) {
+        PPR_RETURN_ERROR_ON_FAIL(SimPresentation, capturePresentation_(packet, driver, particles, seeds));
 
         packet.m_frame_id = frame_id;
         packet.m_seed = driver.seed();
@@ -525,6 +537,7 @@ namespace pP::colony {
             SimChunkCells payload{};
             payload.m_pos = pos;
             payload.m_cells.assign(cells->begin(), cells->end());
+            g_copied_simulation_cells += cells->size();
             packet.m_chunk_cells.push_back(std::move(payload));
         }
 
@@ -583,6 +596,7 @@ namespace pP::colony {
             if (copy_cells) {
                 SimChunkCells payload{.m_pos = pos};
                 payload.m_cells.assign(cells->begin(), cells->end());
+                g_copied_simulation_cells += cells->size();
                 packet.m_chunk_cells.push_back(std::move(payload));
             }
         }
@@ -938,19 +952,111 @@ namespace pP::colony {
         return buildGridStagedFrame_(packet, stage, nullptr);
     }
 
+    // ------------------------------------------------------------------
+    // bounded live staging
+    // ------------------------------------------------------------------
+
+    struct LiveGridCapacity {
+        std::size_t m_materials{}, m_images{}, m_dirty{}, m_resident{}, m_uploads{};
+    };
+
+    static LiveGridCapacity liveGridCapacity_(
+        const ColonyDriver &driver, const bool full_refresh, const ETerrainPresentation terrain) {
+        LiveGridCapacity capacity{};
+        if (const auto *const world = driver.preparedWorld(); world and world->presentation()) {
+            capacity.m_materials = world->catalog().materials().size();
+            capacity.m_images = world->presentation()->textures().size();
+        }
+
+        capacity.m_dirty = driver.presentEditsCapture().size();
+        if (terrain == ETerrainPresentation::tiles) {
+            capacity.m_resident = driver.grid().residentChunkCount();
+            capacity.m_uploads = full_refresh ? capacity.m_resident : std::min(capacity.m_resident, capacity.m_dirty);
+        }
+
+        return capacity;
+    }
+
+    void provisionLiveGridStage(
+        const ColonyDriver &driver, const bool full_refresh, const ETerrainPresentation terrain,
+        const std::size_t seed_count, SimFramePacket &scratch, GridStagedFrame &stage) {
+        const auto capacity = liveGridCapacity_(driver, full_refresh, terrain);
+        scratch.m_terrain_visuals.reserve(capacity.m_materials);
+        scratch.m_particle_material_ids.reserve(capacity.m_materials);
+        scratch.m_terrain_images.reserve(capacity.m_images);
+        scratch.m_particle_batches.reserve(seed_count);
+        scratch.m_present_chunks.reserve(capacity.m_dirty);
+        scratch.m_present_revisions.reserve(capacity.m_dirty);
+        scratch.m_resident_chunks.reserve(capacity.m_resident);
+
+        stage.m_terrain_visuals.reserve(capacity.m_materials);
+        stage.m_terrain_images.reserve(capacity.m_images);
+        stage.m_particle_batches.reserve(seed_count);
+        stage.m_ack_chunk_ids.reserve(capacity.m_dirty);
+        stage.m_ack_revisions.reserve(capacity.m_dirty);
+        stage.m_tiles.reserve(capacity.m_resident);
+        if (stage.m_uploads.size() < capacity.m_uploads) {
+            stage.m_uploads.resize(capacity.m_uploads);
+        }
+
+        if (terrain == ETerrainPresentation::tiles) {
+            stage.m_live_upload_count = 0u;
+            for (auto &upload: std::span{stage.m_uploads}.first(capacity.m_uploads)) {
+                upload.m_cell_materials.reserve(sim::kCellsPerChunk);
+                upload.m_cell_words.reserve(sim::kCellsPerChunk);
+            }
+        } else {
+            driver.provisionSlabDelta(stage.m_slab_delta);
+        }
+    }
+
     std::error_code captureLiveGridStage(
-        const u64 frame_id, const ColonyDriver &driver, const bool full_refresh, ParticlePresentationCache &particles,
-        const ETerrainPresentation terrain, SimFramePacket &scratch, GridStagedFrame &stage) {
+        const u64 frame_id, const ColonyDriver &driver, const bool full_refresh, const ETerrainPresentation terrain,
+        const std::optional<std::span<const GridParticleBatch>> seeds, SimFramePacket &scratch,
+        GridStagedFrame &stage) {
+        const auto capacity = liveGridCapacity_(driver, full_refresh, terrain);
+        const std::size_t seed_count = seeds ? seeds->size() : 0u;
+        if ((not seeds and driver.contentCatalog() and not driver.matterAttached() and not driver.particleView()) or
+            capacity.m_materials > scratch.m_terrain_visuals.capacity() or
+            capacity.m_materials > scratch.m_particle_material_ids.capacity() or
+            capacity.m_materials > stage.m_terrain_visuals.capacity() or
+            capacity.m_images > scratch.m_terrain_images.capacity() or
+            capacity.m_images > stage.m_terrain_images.capacity() or
+            capacity.m_dirty > scratch.m_present_chunks.capacity() or
+            capacity.m_dirty > scratch.m_present_revisions.capacity() or
+            capacity.m_dirty > stage.m_ack_chunk_ids.capacity() or
+            capacity.m_dirty > stage.m_ack_revisions.capacity() or
+            capacity.m_resident > scratch.m_resident_chunks.capacity() or
+            capacity.m_resident > stage.m_tiles.capacity() or
+            seed_count > scratch.m_particle_batches.capacity() or
+            seed_count > stage.m_particle_batches.capacity() or
+            capacity.m_uploads > stage.m_uploads.size()) {
+            return std::make_error_code(std::errc::no_buffer_space);
+        }
+
+        const auto uploads = std::span{stage.m_uploads}.first(capacity.m_uploads);
+        if (std::ranges::any_of(
+                uploads,
+                [](const GridStagedUpload &upload) {
+                    return upload.m_cell_materials.capacity() < sim::kCellsPerChunk or
+                           upload.m_cell_words.capacity() < sim::kCellsPerChunk;
+                }) or
+            (terrain == ETerrainPresentation::slab and not driver.slabDeltaFits(stage.m_slab_delta))) {
+            return std::make_error_code(std::errc::no_buffer_space);
+        }
+
         scratch.m_terrain_visuals.clear();
         scratch.m_terrain_images.clear();
         scratch.m_particle_material_ids.clear();
         scratch.m_present_chunks.clear();
         scratch.m_present_revisions.clear();
         scratch.m_resident_chunks.clear();
+        scratch.m_particle_batches.clear();
         scratch = SimFramePacket{
             .m_terrain_visuals = std::move(scratch.m_terrain_visuals),
             .m_terrain_images = std::move(scratch.m_terrain_images),
             .m_particle_material_ids = std::move(scratch.m_particle_material_ids),
+            .m_particle_batches = std::move(scratch.m_particle_batches),
             .m_present_chunks = std::move(scratch.m_present_chunks),
             .m_present_revisions = std::move(scratch.m_present_revisions),
             .m_resident_chunks = std::move(scratch.m_resident_chunks),
@@ -961,7 +1067,8 @@ namespace pP::colony {
             scratch.m_terrain_images.clear();
             scratch.m_particle_batches.clear();
         };
-        PPR_RETURN_ERROR_ON_FAIL(SimPresentation, captureFrame_(scratch, frame_id, driver, full_refresh, &particles, terrain));
+        PPR_RETURN_ERROR_ON_FAIL(
+            SimPresentation, captureFrame_(scratch, frame_id, driver, full_refresh, nullptr, terrain, seeds));
         PPR_RETURN_ERROR_ON_FAIL(
             SimPresentation, isSimPacketCoherent(scratch, driver.presentationBoundary())
                                  ? std::error_code{}
@@ -973,5 +1080,4 @@ namespace pP::colony {
         }
         return {};
     }
-
 }

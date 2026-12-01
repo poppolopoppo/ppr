@@ -115,15 +115,17 @@ export namespace pP::colony {
         const matter::GpuParameters &profile, double cell_metres, double thickness_metres, float gravity_y,
         u32 world_edge = sim::kWorldEdge);
 
-    /// Pure candidate preparation: no IDs, grid cells or carried fields publish.
-    /// Expected absence means new contour coverage deferred this whole cohort.
-    /// A released occupancy certificate permits a resident edit without copying
-    /// the numerical prefix to the CPU. In that case the result stores only
-    /// uploaded GPU rows, with all stable records still in numerical row order.
-    [[nodiscard]] Expected<std::optional<MatterState>> prepareMatterTerrainEdit(
-        const MatterState &source, const sim::ChunkGrid &original,
-        std::span<const sim::ChunkGrid::CapturedChunk> candidate, const ContentCatalog &catalog,
-        bool occupancy_checked = false);
+    /// Ordered emissions from the admitted native write list. The retained
+    /// physical and numerical prefixes remain owned by the released state.
+    struct MatterTerrainBirths {
+        Array<sim::MatterParticle> m_records{};
+        Array<matter::GpuParticle> m_particles{};
+        Array<matter::GpuMaterialProperties> m_properties{};
+        Array<u32> m_property_indices{};
+    };
+
+    [[nodiscard]] Expected<MatterTerrainBirths> prepareMatterTerrainBirths(
+        const MatterState &source, std::span<const SlabCellWrite> writes, const ContentCatalog &catalog);
 
     [[nodiscard]] Expected<Array<u32>> makeMatterTerrain(
         const sim::ChunkGrid &grid, std::span<const u16> solid_materials);
@@ -249,7 +251,8 @@ export namespace pP::colony {
             RenderLane *lane, rhi::IDevice &device, rhi::ICommandQueue &queue, IShaderService &shaders,
             std::filesystem::path content_root, const ITimerClock &occupancy_clock,
             const ITimerClock *observation_clock = nullptr);
-        [[nodiscard]] Expected<MatterRequest> beginPrepareResidentWorld(const MatterState &state, Array<u32> terrain);
+        [[nodiscard]] Expected<MatterRequest> beginPrepareResidentWorld(
+            const MatterState &state, Array<u32> terrain, Array<u32> packed_tiles = {});
         [[nodiscard]] Expected<MatterRequest> beginPublishWorld(MatterIdentity identity);
         [[nodiscard]] Expected<MatterRequest> beginCancelWorld();
         [[nodiscard]] Expected<MatterRequest> beginResumeWorld(MatterIdentity identity);
@@ -277,8 +280,8 @@ export namespace pP::colony {
         // Inventory edits share the active solver and retain its current rows.
         [[nodiscard]] Expected<MatterRequest> beginResidentEdit(
             WorldUpdateTicket ticket, MatterIdentity source, const MatterState &candidate, u32 retained_count,
-            Array<u32> terrain, EMatterEditKind kind = EMatterEditKind::terrain_append,
-            std::optional<matter::GpuOccupancyMap> paused_append_map = {});
+            std::shared_ptr<const SlabTerrainEdit> terrain, EMatterEditKind kind,
+            std::optional<matter::GpuOccupancyMap> paused_append_map = {}, const MatterTerrainBirths *births = nullptr);
         [[nodiscard]] Expected<MatterRequest> beginDrain();
         [[nodiscard]] Expected<MatterRequest> beginShutdown();
 

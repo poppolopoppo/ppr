@@ -66,6 +66,8 @@ export namespace pP::matter {
         u64 m_last_particle_copy_bytes{};
         u64 m_last_occupancy_copy_bytes{};
         u64 m_occupancy_dispatches{};
+        u64 m_terrain_patches{};
+        u64 m_full_terrain_uploads{};
         u64 m_epoch{};
         u64 m_dispatches{};
         u32 m_particle_count{};
@@ -233,6 +235,10 @@ export namespace pP::matter {
         /// mirror. Subsequent substeps on this queue observe the patch.
         [[nodiscard]] std::error_code patchTerrain(
             TerrainWordPatch mask_word_ranges, TerrainWordPatch tile_word_ranges, bool has_any_boundary);
+        [[nodiscard]] Expected<bool> pollTerrainPatch();
+        /// Publish a terrain-only boundary after its queue proof, invalidating
+        /// the previously released numerical view without replacing its rows.
+        void publishTerrainEdit() noexcept;
 
         /// One working batch; game calls with eight substeps and the world's saved
         /// schedule (new worlds use kDefaultIterations). The API default stays K2

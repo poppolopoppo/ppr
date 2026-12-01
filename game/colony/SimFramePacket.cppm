@@ -148,12 +148,16 @@ export namespace pP::colony {
     [[nodiscard]] Expected<SimFramePacket> makeSimFramePacket(
         u64 frame_id, const ColonyDriver &driver, bool full_refresh = false,
         ParticlePresentationCache *particles = nullptr, ETerrainPresentation terrain = ETerrainPresentation::slab);
+    [[nodiscard]] std::size_t copiedSimulationCells() noexcept;
 
     // Same-client capture and conversion. Only owned render-format uploads
     // and exact dirty revisions escape to the owner lane.
     [[nodiscard]] std::error_code captureLiveGridStage(
-        u64 frame_id, const ColonyDriver &driver, bool full_refresh, ParticlePresentationCache &particles,
-        ETerrainPresentation terrain, SimFramePacket &scratch, GridStagedFrame &stage);
+        u64 frame_id, const ColonyDriver &driver, bool full_refresh, ETerrainPresentation terrain,
+        std::optional<std::span<const GridParticleBatch>> seeds, SimFramePacket &scratch, GridStagedFrame &stage);
+    void provisionLiveGridStage(
+        const ColonyDriver &driver, bool full_refresh, ETerrainPresentation terrain, std::size_t seed_count,
+        SimFramePacket &scratch, GridStagedFrame &stage);
 
     /// Initial graphics preparation copies at most eight chunks per frame.
     /// Only the prepared prefix is submitted, so uncached terrain is not drawn.

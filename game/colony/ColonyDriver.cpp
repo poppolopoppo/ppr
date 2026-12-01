@@ -730,6 +730,7 @@ namespace pP::colony {
             }
 
             auto publication = std::make_shared<SlabPublication>();
+            provisionSlabDelta(*publication);
             std::ignore = captureSlabDelta(boundary, *publication);
             return publication;
         }
@@ -746,8 +747,53 @@ namespace pP::colony {
         return publication;
     }
 
+    void ColonyDriver::provisionSlabDelta(SlabPublication &publication) const {
+        if (not m_terrain_slab) {
+            return;
+        }
+
+        auto &edits = publication.m_edits;
+        edits.m_static_words.reserve(m_slab_dirty_words.size());
+        edits.m_static_ranges.reserve(m_slab_dirty_words.size());
+        if (edits.m_blocks.size() < m_slab_dirty_blocks.size()) {
+            edits.m_blocks.resize(m_slab_dirty_blocks.size());
+        }
+
+        std::size_t index{};
+        for (const auto &row: m_slab_dirty_blocks) {
+            const auto &block = m_terrain_slab->block(row.first);
+            const auto count = std::ranges::fold_left(block.m_group_counts, u32{0u}, std::plus{});
+            edits.m_blocks[index++].m_records.reserve(count);
+        }
+    }
+
+    bool ColonyDriver::slabDeltaFits(const SlabPublication &publication) const noexcept {
+        if (not m_terrain_slab) {
+            return true;
+        }
+
+        const auto &edits = publication.m_edits;
+        if (m_slab_dirty_words.size() > edits.m_static_words.capacity() or
+            m_slab_dirty_words.size() > edits.m_static_ranges.capacity() or
+            m_slab_dirty_blocks.size() > edits.m_blocks.size()) {
+            return false;
+        }
+
+        std::size_t index{};
+        for (const auto &row: m_slab_dirty_blocks) {
+            const auto &block = m_terrain_slab->block(row.first);
+            const auto count = std::ranges::fold_left(block.m_group_counts, u32{0u}, std::plus{});
+            if (count > edits.m_blocks[index++].m_records.capacity()) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     bool ColonyDriver::captureSlabDelta(const WorldBoundary &boundary, SlabPublication &publication) const {
         PPR_ASSERT(presentationBoundary() == boundary);
+        PPR_ASSERT(slabDeltaFits(publication));
         if (not m_terrain_slab or m_slab_dirty_words.empty()) {
             return false;
         }
@@ -760,10 +806,7 @@ namespace pP::colony {
 
         edits.m_static_words.clear();
         edits.m_static_ranges.clear();
-        edits.m_blocks.clear();
-        edits.m_static_words.reserve(m_slab_dirty_words.size());
-        edits.m_static_ranges.reserve(m_slab_dirty_words.size());
-        edits.m_blocks.reserve(m_slab_dirty_blocks.size());
+        edits.m_live_block_count = m_slab_dirty_blocks.size();
 
         for (const auto &row: m_slab_dirty_words) {
             const u32 word = row.first;
@@ -776,8 +819,14 @@ namespace pP::colony {
             edits.m_static_words.push_back(words[word]);
         }
 
+        std::size_t index{};
         for (const auto &row: m_slab_dirty_blocks) {
-            edits.m_blocks.push_back(m_terrain_slab->captureBlock(row.first));
+            const auto &source = m_terrain_slab->block(row.first);
+            const auto count = std::ranges::fold_left(source.m_group_counts, u32{0u}, std::plus{});
+            auto &block = edits.m_blocks[index++];
+            block.m_block_id = row.first;
+            block.m_group_counts = source.m_group_counts;
+            block.m_records.assign(source.m_records.begin(), source.m_records.begin() + count);
         }
 
         return true;
@@ -1286,7 +1335,7 @@ namespace pP::colony {
     }
 
     void ColonyDriver::refreshAgents() {
-        m_agents = Array<AgentSummary>{};
+        m_next_agents.clear();
 
         for (const auto &[entity, agent]: m_registry.view<Agent>()) {
             const sim::BodyState *pose = m_registry.get<sim::BodyState>(entity);
@@ -1299,12 +1348,21 @@ namespace pP::colony {
             row.m_x = pose->m_x;
             row.m_y = pose->m_y;
             row.m_has_plan = plan != nullptr;
+            if (const auto *const needs = m_registry.get<Needs>(entity)) {
+                row.m_needs = *needs;
+            }
+
             if (plan != nullptr) {
                 row.m_goal = static_cast<u32>(plan->m_goal);
                 row.m_pc = plan->m_pc;
                 row.m_replans = plan->m_replans;
             }
-            m_agents.push_back(row);
+            m_next_agents.push_back(row);
+        }
+
+        if (m_agents != m_next_agents) {
+            std::swap(m_agents, m_next_agents);
+            ++m_agent_summary_revision;
         }
     }
 
