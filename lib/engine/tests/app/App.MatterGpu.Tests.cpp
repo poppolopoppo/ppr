@@ -2,6 +2,7 @@ module;
 
 #include "pP/Macros.h"
 #include "pP/UnitTest.h"
+#include "../../../../assets/shaders/terrain_numeric.h"
 #include <cstdio>
 #include <slang.h>
 
@@ -223,23 +224,8 @@ namespace pP::tests::detail::MatterGpu {
     };
 
     PPR_UNIT_TEST (lossless_terrain_codecs_preserve_tables_tails_and_reject_invalid_input) {
-        const auto packed = packContourTables(math::contourPoints(), math::contourCases());
-        PPR_TEST_ASSERT(packed.has_value());
-
-        for (u32 index = 0u; index < 16u; ++index) {
-            const auto restored = unpackContourCase(packed->m_cases[index]);
-            PPR_TEST_ASSERT(
-                std::bit_cast<std::array<u32, 18u>>(restored) ==
-                std::bit_cast<std::array<u32, 18u>>(math::contourCases()[index]));
-            PPR_TEST_ASSERT((packed->m_cases[index].m_high >> 23u) == 0u);
-        }
-
-        for (u32 index = 0u; index < 8u; ++index) {
-            const auto restored = unpackContourPoint(packed->m_points, index);
-            PPR_TEST_ASSERT(
-                std::bit_cast<std::array<u32, 2u>>(restored) ==
-                std::bit_cast<std::array<u32, 2u>>(math::contourPoints()[index]));
-        }
+        const auto words = math::contourWords();
+        PPR_TEST_ASSERT(words.size() == 202u and words.size_bytes() == 808u);
 
         for (const u32 width: {1u, 7u, 8u, 9u, 31u, 32u, 33u, 257u, 4097u}) {
             constexpr u32 height = 9u;
@@ -247,21 +233,22 @@ namespace pP::tests::detail::MatterGpu {
             for (std::size_t index = 0u; index < masks.size(); ++index)
                 masks[index] = static_cast<u32>(index % 16u);
 
-            const auto terrain = packTerrain({masks, width, height});
-            PPR_TEST_ASSERT(terrain.has_value());
-            PPR_TEST_ASSERT(terrain->m_masks.size() == (masks.size() + 7u) / 8u);
+            Array<u32> mask_words;
+            Array<u32> tile_words;
+            PPR_TEST_ASSERT(not packTerrain({masks, width, height}, mask_words, tile_words));
+            PPR_TEST_ASSERT(mask_words.size() == (masks.size() + 7u) / 8u);
             for (std::size_t index = 0u; index < masks.size(); ++index) {
-                const u32 restored = (terrain->m_masks[index / 8u] >> (4u * (index % 8u))) & 15u;
+                const u32 restored = pprTerrainCaseNibble(mask_words[index / 8u], static_cast<u32>(index));
                 PPR_TEST_ASSERT(restored == masks[index]);
             }
 
             const u32 mask_tail = static_cast<u32>(masks.size() % 8u) * 4u;
             if (mask_tail != 0u)
-                PPR_TEST_ASSERT((terrain->m_masks.back() >> mask_tail) == 0u);
+                PPR_TEST_ASSERT((mask_words.back() >> mask_tail) == 0u);
 
             const u32 columns = (width + 7u) / 8u;
             const u32 tile_count = columns * ((height + 7u) / 8u);
-            PPR_TEST_ASSERT(terrain->m_boundary_tiles.size() == (tile_count + 31u) / 32u);
+            PPR_TEST_ASSERT(tile_words.size() == (tile_count + 31u) / 32u);
             for (u32 tile = 0u; tile < tile_count; ++tile) {
                 bool expected = false;
                 for (u32 y = (tile / columns) * 8u; y < std::min(height, (tile / columns + 1u) * 8u); ++y) {
@@ -271,47 +258,35 @@ namespace pP::tests::detail::MatterGpu {
                     }
                 }
 
-                PPR_TEST_ASSERT(
-                    ((terrain->m_boundary_tiles[tile / 32u] >> (tile % 32u)) & 1u) == static_cast<u32>(expected));
+                PPR_TEST_ASSERT(((tile_words[tile / 32u] >> (tile % 32u)) & 1u) == static_cast<u32>(expected));
             }
 
             if (tile_count % 32u != 0u) {
-                PPR_TEST_ASSERT((terrain->m_boundary_tiles.back() >> (tile_count % 32u)) == 0u);
+                PPR_TEST_ASSERT((tile_words.back() >> (tile_count % 32u)) == 0u);
             }
 
             masks.back() = 16u;
-            const auto invalid = packTerrain({masks, width, height});
-            PPR_TEST_ASSERT(not invalid and invalid.error() == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(packTerrain({masks, width, height}, mask_words, tile_words) == std::errc::invalid_argument);
         }
 
-        const auto empty = packTerrain({});
-        PPR_TEST_ASSERT(empty and empty->m_masks.empty() and empty->m_boundary_tiles.empty());
-        const auto invalid_empty = packTerrain({{}, 1u, 0u});
-        PPR_TEST_ASSERT(not invalid_empty and invalid_empty.error() == std::errc::invalid_argument);
+        Array<u32> mask_words;
+        Array<u32> tile_words;
+        PPR_TEST_ASSERT(not packTerrain({}, mask_words, tile_words));
+        PPR_TEST_ASSERT(mask_words.empty() and tile_words.empty());
+        PPR_TEST_ASSERT(packTerrain({{}, 1u, 0u}, mask_words, tile_words) == std::errc::invalid_argument);
+
         const std::array<u32, 1u> one_mask{1u};
-        const auto invalid_dimensions = packTerrain({one_mask, 2u, 1u});
-        PPR_TEST_ASSERT(not invalid_dimensions and invalid_dimensions.error() == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(packTerrain({one_mask, 2u, 1u}, mask_words, tile_words) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(
+            packTerrain({one_mask, 1u, 1u, 65'536.0f, 0.0f}, mask_words, tile_words) == std::errc::invalid_argument);
 
-        std::array<math::ContourPoint, 8u> points;
-        std::ranges::copy(math::contourPoints(), points.begin());
-        points[0u].m_x = 0.25f;
-        const auto invalid_point = packContourTables(points, math::contourCases());
-        PPR_TEST_ASSERT(not invalid_point and invalid_point.error() == std::errc::invalid_argument);
-
-        for (u32 invalid_field = 0u; invalid_field < 4u; ++invalid_field) {
-            std::array<math::ContourCase, 16u> cases;
-            std::ranges::copy(math::contourCases(), cases.begin());
-            if (invalid_field == 0u)
-                cases[0u].m_segment_count = 3u;
-            if (invalid_field == 1u)
-                cases[0u].m_triangle_count = 4u;
-            if (invalid_field == 2u)
-                cases[0u].m_segments[1u].m_end = 8u;
-            if (invalid_field == 3u)
-                cases[0u].m_triangles[2u].m_solid_corners = 16u;
-
-            const auto invalid = packContourTables(math::contourPoints(), cases);
-            PPR_TEST_ASSERT(not invalid and invalid.error() == std::errc::invalid_argument);
+        for (const u32 edge: {1024u, 2048u, 4096u}) {
+            const u32 dual_edge = edge + 1u;
+            const Array<u32> masks(static_cast<std::size_t>(dual_edge) * dual_edge, 0u);
+            PPR_TEST_ASSERT(not packTerrain({masks, dual_edge, dual_edge, 2.5f, 2.5f}, mask_words, tile_words));
+            const float expected = static_cast<float>(edge) * 0x1p-21f;
+            PPR_TEST_ASSERT(terrainContactEpsilon(2.5f, 2.5f, dual_edge, dual_edge) == expected);
+            PPR_TEST_ASSERT(expected < 1.0f / 32.0f);
         }
     };
 
@@ -406,27 +381,31 @@ namespace pP::tests::detail::MatterGpu {
         const GpuStaticShape empty_shape{};
         const GpuBodyBoundary empty_body{};
         auto grid_buffer = buffer(sizeof(grid), sizeof(i32), grid.data());
-        const Array<i32> zero_node(inspect_bootstrap ? 13u : inspect_codec ? 64u : wave ? 64u * 13u + 12u : 12u, 0);
+        const Array<i32> zero_node(
+            inspect_bootstrap ? 13u
+            : inspect_codec   ? 64u + 202u
+            : wave            ? 64u * 13u + 12u
+                              : 12u,
+            0);
         auto result_buffer = buffer(zero_node.size() * sizeof(i32), sizeof(i32), zero_node.data());
         auto errors_buffer = buffer(sizeof(zero_errors), sizeof(u32), zero_errors.data());
-        const auto packed = packTerrain(terrain);
-        const auto tables = packContourTables(math::contourPoints(), math::contourCases());
-        PPR_TEST_ASSERT(packed and tables);
+        Array<u32> mask_words;
+        Array<u32> tile_words;
+        PPR_TEST_ASSERT(not packTerrain(terrain, mask_words, tile_words));
+
         auto masks_buffer = buffer(
-            std::max<u64>(sizeof(u32), packed->m_masks.size() * sizeof(u32)), sizeof(u32),
-            packed->m_masks.empty() ? &empty_mask : packed->m_masks.data());
+            std::max<u64>(sizeof(u32), mask_words.size() * sizeof(u32)), sizeof(u32),
+            mask_words.empty() ? &empty_mask : mask_words.data());
         auto tiles_buffer = buffer(
-            std::max<u64>(sizeof(u32), packed->m_boundary_tiles.size() * sizeof(u32)), sizeof(u32),
-            packed->m_boundary_tiles.empty() ? &empty_mask : packed->m_boundary_tiles.data());
-        auto points_buffer = buffer(sizeof(u32), sizeof(u32), &tables->m_points);
-        auto cases_buffer = buffer(sizeof(tables->m_cases), sizeof(PackedContourCase), tables->m_cases.data());
+            std::max<u64>(sizeof(u32), tile_words.size() * sizeof(u32)), sizeof(u32),
+            tile_words.empty() ? &empty_mask : tile_words.data());
+        const auto words = math::contourWords();
+        auto contour_buffer = buffer(words.size_bytes(), sizeof(u32), words.data());
+        PPR_TEST_ASSERT(contour_buffer->getDesc().size == 808u and contour_buffer->getDesc().elementSize == 4u);
+
         auto reference_masks = buffer(
             std::max<u64>(sizeof(u32), terrain.m_masks.size_bytes()), sizeof(u32),
             terrain.m_masks.empty() ? &empty_mask : terrain.m_masks.data());
-        auto reference_points = buffer(
-            8u * sizeof(math::ContourPoint), sizeof(math::ContourPoint), math::contourPoints().data());
-        auto reference_cases = buffer(
-            16u * sizeof(math::ContourCase), sizeof(math::ContourCase), math::contourCases().data());
         auto bodies_buffer = buffer(
             std::max<u64>(sizeof(GpuBodyBoundary), bodies.size_bytes()), sizeof(GpuBodyBoundary),
             bodies.empty() ? &empty_body : bodies.data());
@@ -454,16 +433,13 @@ namespace pP::tests::detail::MatterGpu {
         environment.m_terrain_origin_x = terrain.m_origin_x;
         environment.m_terrain_origin_y = terrain.m_origin_y;
         environment.m_body_count = static_cast<u32>(bodies.size());
-        environment.m_reserved = std::ranges::any_of(
-                                     packed->m_boundary_tiles, [](const u32 word) { return word != 0u; })
-                                     ? 1u
-                                     : 0u;
+        environment.m_reserved = std::ranges::any_of(tile_words, [](const u32 word) { return word != 0u; }) ? 1u : 0u;
 
         rhi::ComPtr<rhi::ICommandEncoder> encoder;
         PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
         for (auto *const resource:
-            {masks_buffer.get(), tiles_buffer.get(), points_buffer.get(), cases_buffer.get(), bodies_buffer.get(),
-                shapes_buffer.get(), reference_masks.get(), reference_points.get(), reference_cases.get()}) {
+            {masks_buffer.get(), tiles_buffer.get(), contour_buffer.get(), bodies_buffer.get(), shapes_buffer.get(),
+                reference_masks.get()}) {
             encoder->setBufferState(resource, rhi::ResourceState::ShaderResource);
         }
 
@@ -500,11 +476,8 @@ namespace pP::tests::detail::MatterGpu {
         bind("g_shapes", shapes_buffer);
         bind("g_terrain_masks", masks_buffer);
         bind("g_terrain_boundary_tiles", tiles_buffer);
-        bind("g_contour_points", points_buffer);
-        bind("g_contour_cases", cases_buffer);
+        bind("g_contour_words", contour_buffer);
         bind("g_reference_masks", reference_masks);
-        bind("g_reference_points", reference_points);
-        bind("g_reference_cases", reference_cases);
         bind("g_bodies", bodies_buffer);
         if (wave) {
             bind("g_wave_query_points", wave_points_buffer);
@@ -542,6 +515,10 @@ namespace pP::tests::detail::MatterGpu {
         if (inspect_codec) {
             PPR_TEST_ASSERT(not make_error_code(
                 device.readBuffer(result_buffer, 0u, sizeof(result.m_codec), result.m_codec.data())));
+            std::array<u32, 202u> decoded{};
+            PPR_TEST_ASSERT(not make_error_code(
+                device.readBuffer(result_buffer, sizeof(result.m_codec), sizeof(decoded), decoded.data())));
+            PPR_TEST_ASSERT(std::ranges::equal(decoded, words));
         }
         if (inspect_bootstrap) {
             u32 certified{};
@@ -566,6 +543,62 @@ namespace pP::tests::detail::MatterGpu {
     GridResult repairProbe(Fixture &fixture, const TerrainView terrain, const std::array<float, 2u> point) {
         return contactProbe(
             fixture, terrain, {}, 0.0f, {}, 10'000'000, 0.0f, point, {}, {}, false, false, false, false, false, true);
+    }
+
+    // ------------------------------------------------------------------
+    // independent double-precision filled-triangle and chord oracle
+    // ------------------------------------------------------------------
+
+    struct ContourOracle {
+        double m_squared{std::numeric_limits<double>::infinity()};
+        bool m_closed{};
+    };
+
+    ContourOracle contourOracle(const TerrainView terrain, const std::array<float, 2u> point) {
+        ContourOracle result;
+        const auto points = math::contourPoints();
+        const double2 local{
+            static_cast<double>(point[0]) - static_cast<double>(terrain.m_origin_x),
+            static_cast<double>(point[1]) - static_cast<double>(terrain.m_origin_y)};
+        const auto side = [](const double2 a, const double2 b, const double2 p) {
+            return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        };
+        const auto vertex = [&](const u8 id) {
+            const auto v = points[id];
+            return double2{double(v.m_x32) / 32.0, double(v.m_y32) / 32.0};
+        };
+
+        for (u32 index = 0u; index < terrain.m_masks.size(); ++index) {
+            const double2 p{local.x - index % terrain.m_width, local.y - index / terrain.m_width};
+            const auto shape = math::contourCase(terrain.m_masks[index]);
+            for (const auto chord: math::contourChords(shape)) {
+                const double2 a = vertex(chord.m_a);
+                const double2 b = vertex(chord.m_b);
+                const double2 edge{b.x - a.x, b.y - a.y};
+                const double along = (p.x - a.x) * edge.x + (p.y - a.y) * edge.y;
+                const double t = std::clamp(along / (edge.x * edge.x + edge.y * edge.y), 0.0, 1.0);
+                const double dx = p.x - (a.x + t * edge.x);
+                const double dy = p.y - (a.y + t * edge.y);
+                result.m_squared = std::min(result.m_squared, dx * dx + dy * dy);
+            }
+
+            for (const auto triangle: math::contourTriangles(shape)) {
+                const double2 a = vertex(triangle.m_a);
+                const double2 b = vertex(triangle.m_b);
+                const double2 c = vertex(triangle.m_c);
+                result.m_closed = result.m_closed or
+                                  (side(a, b, p) >= 0.0 and side(b, c, p) >= 0.0 and side(c, a, p) >= 0.0);
+            }
+        }
+
+        return result;
+    }
+
+    bool oracleCertified(const TerrainView terrain, const std::array<float, 2u> point) {
+        const auto oracle = contourOracle(terrain, point);
+        const float eps = terrainContactEpsilon(
+            terrain.m_origin_x, terrain.m_origin_y, terrain.m_width, terrain.m_height);
+        return not oracle.m_closed or oracle.m_squared <= static_cast<double>(eps * eps);
     }
 
     // ------------------------------------------------------------------
@@ -3882,15 +3915,17 @@ namespace pP::tests::detail::MatterGpu {
         near(absent[4u], 0.5f);
         near(absent[5u], -0.25f);
 
-        // Canonical mask1 has x+y=.5 as its exposed 45-degree face. Its
-        // translated midpoint is the same node centre as the flat case.
-        const std::array<u32, 1u> diagonal_mask{1u};
-        const TerrainView diagonal{diagonal_mask, 1u, 1u, 6.25f, 7.25f};
-        const auto slope = probe("diagonal_sliding", diagonal, 0.05f, -0.15f);
-        near(slope[0u], 0.1f);
-        near(slope[1u], -0.1f);
-        near(slope[4u], 0.075f);
-        near(slope[5u], -0.075f);
+        // Put the node on the midpoint of the (15,7) → (12,12) facet.
+        // The input is (3,-5)/128 plus half its perpendicular inward vector.
+        const std::array<u32, 1u> corner_mask{1u};
+        const TerrainView corner{corner_mask, 1u, 1u, 6.078125f, 7.203125f};
+        constexpr float tangent_x = 3.0f / 128.0f;
+        constexpr float tangent_y = -5.0f / 128.0f;
+        const auto slope = probe("facet_sliding", corner, 1.0f / 256.0f, -13.0f / 256.0f);
+        near(slope[0u], tangent_x);
+        near(slope[1u], tangent_y);
+        near(slope[4u], 0.75f * tangent_x);
+        near(slope[5u], 0.75f * tangent_y);
         dissipative(slope);
 
         // Preserve the source body's actual inside-query point semantics. The
@@ -3910,23 +3945,23 @@ namespace pP::tests::detail::MatterGpu {
         near(ordered[4u], 0.375f);
         near(ordered[5u], 0.0f);
 
-        // Both diagonal endpoints lie in the body's left half, at different
+        // Both facet endpoints lie in the body's left half, at different
         // contact heights. The probe uses dt=.125, so omega=.8 gives omega*dt=.1.
-        // Each candidate must query its own rotational normal carry; reusing
-        // the base contact point would incorrectly give sand an x carry of .01.
+        // Each candidate must query its own rotational normal carry.
         GpuBodyBoundary rotating{};
-        rotating.m_shape.m_position_x = 6.11f;
+        rotating.m_shape.m_position_x = 6.05f;
         rotating.m_shape.m_position_y = 7.0f;
-        rotating.m_shape.m_half_size_x = 0.05f;
+        rotating.m_shape.m_half_size_x = 0.04f;
         rotating.m_shape.m_half_size_y = 1.0f;
-        rotating.m_com_x = 6.11f;
+        rotating.m_com_x = 6.05f;
         rotating.m_com_y = 7.0f;
         rotating.m_angular_velocity = 0.8f;
-        const auto rotating_ordered = probe("diagonal_then_rotating_body", diagonal, 0.05f, -0.15f, {&rotating, 1u});
-        near(rotating_ordered[0u], 0.01f);
-        near(rotating_ordered[1u], -0.1f);
-        near(rotating_ordered[4u], 0.0075f);
-        near(rotating_ordered[5u], -0.075f);
+        const auto rotating_ordered = probe(
+            "facet_then_rotating_body", corner, 1.0f / 256.0f, -13.0f / 256.0f, {&rotating, 1u});
+        near(rotating_ordered[0u], -0.1f * tangent_y);
+        near(rotating_ordered[1u], tangent_y);
+        near(rotating_ordered[4u], -0.075f * tangent_y);
+        near(rotating_ordered[5u], 0.75f * tangent_y);
 
         // A wider floor keeps this large inward/tangential endpoint on real
         // terrain before the guardian clips node6-3 below its padding4.
@@ -4040,15 +4075,46 @@ namespace pP::tests::detail::MatterGpu {
         desc.defaultState = rhi::ResourceState::RenderTarget;
         rhi::ComPtr<rhi::ITexture> target;
         PPR_TEST_ASSERT(not make_error_code(device.createTexture(desc, nullptr, target.writeRef())));
+
+        // The red terrain plane competes with the liquid composite at scene
+        // depth. The particle producer's transient selection D32 cannot order it.
+        rhi::TextureDesc depth_desc{};
+        depth_desc.size = desc.size;
+        depth_desc.format = rhi::Format::D32Float;
+        depth_desc.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::DepthStencil) | static_cast<u32>(rhi::TextureUsage::CopySource));
+        depth_desc.defaultState = rhi::ResourceState::DepthWrite;
+        rhi::ComPtr<rhi::ITexture> depth;
+        PPR_TEST_ASSERT(not make_error_code(device.createTexture(depth_desc, nullptr, depth.writeRef())));
+
+        const auto color_view = target->getDefaultView();
+        const auto depth_view = depth->getDefaultView();
+        PPR_TEST_ASSERT(color_view and depth_view);
+        const rhi::RenderPassColorAttachment color_attachment{.view = color_view.get()};
+        const rhi::RenderPassDepthStencilAttachment depth_attachment{
+            .view = depth_view.get(),
+            .depthLoadOp = rhi::LoadOp::Clear,
+            .depthStoreOp = rhi::StoreOp::Store,
+            .depthClearValue = 1.0f};
+        const rhi::RenderPassDesc scene{
+            .colorAttachments = &color_attachment,
+            .colorAttachmentCount = 1u,
+            .depthStencilAttachment = &depth_attachment};
+
         const auto viewport = rhi::Viewport::fromSize(512.0f, 512.0f);
         const auto scissor = rhi::ScissorRect::fromSize(512u, 512u);
+
+        // Orthographic view Z is clipped to [0,1]. Keep the liquid's centre
+        // plane at view Z=0.75 so its conic skirt can win against D32 clear.
+        constexpr float eye_z = -0.25f;
         CameraModel model{};
         model.m_camera_mode = ECameraProjection::orthographic;
         model.m_ortho_scale = 12.0f / 512.0f;
-        model.m_origin = float3{2.0f, 2.0f, -0.5f};
+        model.m_origin = float3{2.0f, 2.0f, eye_z};
         Camera camera{ECameraProjection::orthographic};
         camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, 512, 512}});
-        const float3 centre{8.0f, 8.0f, -0.5f};
+
+        const float3 centre{8.0f, 8.0f, eye_z};
         model.m_origin = centre - camera.getRight() * 6.0f - camera.getUp() * 6.0f;
         camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, 512, 512}});
         auto snapshot = camera.getSnapshot();
@@ -4128,13 +4194,10 @@ namespace pP::tests::detail::MatterGpu {
                 PPR_TEST_ASSERT(output.good());
             }
 
-            // Approved categorical presentation: project the frozen solver rows
-            // into native cells with the same ordered key the production
-            // projection uses (nearest cell centre, stable-ID tie). The same rows
-            // also nominate the committed winner grid, so a winning cell is
-            // particle-owned and retires the categorical base under it, while the
-            // one injected terrain cell keeps no winner: terrain owns it and
-            // excludes the particle density field there.
+            // Project the frozen rows into native cells (nearest cell centre,
+            // stable-ID tie). Particle-owned cells retire the categorical base.
+            // The injected terrain cell retains its base and writes scene depth;
+            // its ownership does not mask the particle field.
             constexpr u32 kPoolEdge = WorldLightingPass::kWorldEdge;
             constexpr u32 kPrecedenceX = 21u;
             constexpr u32 kPrecedenceY = 15u;
@@ -4185,11 +4248,8 @@ namespace pP::tests::detail::MatterGpu {
                 }
             }
 
-            // The committed winner grid is published with the resolved cells: the
-            // nominating row where this model recorded a winner, the no-winner
-            // sentinel everywhere else. The injected terrain cell therefore keeps
-            // the sentinel and stays terrain-owned, which is what excludes the
-            // particle density over it.
+            // Publish the nominating row with each resolved particle cell and
+            // the no-winner sentinel for the injected terrain and empty cells.
             std::vector<u32> ownership(WorldLightingPass::kCellCount, 0xffffffffu);
             for (u32 cell = 0u; cell < ownership.size(); ++cell) {
                 if (best_row[cell] != 0xffffffffu) {
@@ -4315,9 +4375,7 @@ namespace pP::tests::detail::MatterGpu {
                         }
                     }
 
-                    // Terrain material 2 occupies one interior pool cell and the
-                    // fixture's projection nominates no winner there, so terrain
-                    // owns the cell and excludes the particle density field.
+                    // This opaque plane cell writes Z=0 in front of the liquid.
                     GridTerrainVisual terrain{};
                     terrain.m_material_id = 2u;
                     terrain.m_color_rgba = 0xff0000ffu;
@@ -4327,6 +4385,7 @@ namespace pP::tests::detail::MatterGpu {
                     // terrain precedence independently of receiver lighting.
                     terrain.m_emissive_rgb[0u] = 1.0f;
                     terrain.m_emissive_strength = 1.0f;
+                    stage.m_boundary_material_id = terrain.m_material_id;
                     stage.m_terrain_visuals.push_back(terrain);
                     stage.m_terrain_visuals.push_back(water);
                     stage.m_tiles.push_back(
@@ -4382,8 +4441,9 @@ namespace pP::tests::detail::MatterGpu {
                     DrawSubmission submission{"frozen actual solver pool", draw};
                     submission.m_viewport = viewport;
                     submission.m_scissor = scissor;
-                    PPR_TEST_ASSERT(
-                        not renderer.renderToTexture(*target.get(), {submission}, {}, PreRenderCallback{prepare}));
+                    PPR_TEST_ASSERT(not renderer.render(
+                        string_literal{std::in_place, "frozen actual solver pool"}, scene, {submission},
+                        PreRenderCallback{prepare}));
                     const auto submitted = renderer.lastSubmittedFenceValue();
                     grid.notifyFrameSubmitted(submitted);
                     PPR_TEST_ASSERT(not renderer.waitForFenceValue(submitted));
@@ -4394,6 +4454,13 @@ namespace pP::tests::detail::MatterGpu {
                     PPR_TEST_ASSERT(
                         not make_error_code(device.readTexture(target.get(), 0u, 0u, pixels.writeRef(), &layout)));
                     const auto *const bytes = static_cast<const u8 *>(pixels->getBufferPointer());
+
+                    shader::ComPtr<ISlangBlob> depth_pixels;
+                    rhi::SubresourceLayout depth_layout{};
+                    PPR_TEST_ASSERT(not make_error_code(
+                        device.readTexture(depth.get(), 0u, 0u, depth_pixels.writeRef(), &depth_layout)));
+                    const auto *const depth_bytes = static_cast<const std::byte *>(depth_pixels->getBufferPointer());
+
                     const u32 index = state;
                     std::ofstream ppm;
                     if (qa != nullptr and *qa != '\0') {
@@ -4411,6 +4478,14 @@ namespace pP::tests::detail::MatterGpu {
                     for (u32 y = 0u; y < 512u; ++y) {
                         for (u32 x = 0u; x < 512u; ++x) {
                             const auto *const pixel = bytes + y * layout.rowPitch + x * 4u;
+                            float sample_depth{};
+                            std::memcpy(
+                                &sample_depth, depth_bytes + y * depth_layout.rowPitch + x * sizeof(float),
+                                sizeof(sample_depth));
+                            // Opaque water must write depth. Hue distinguishes it
+                            // from the red terrain; brightness varies with normals.
+                            const bool water_covered = sample_depth < 1.0f and pixel[2] > pixel[0];
+
                             const double source_x = (2.0 + (double(x) + 0.5) * 12.0 / 512.0) * 3.0 + 3.0;
                             const double source_y = (14.0 - (double(y) + 0.5) * 12.0 / 512.0) * 3.0 + 3.0;
                             // Inventory is 360 source-cell areas in a 24-cell-wide
@@ -4430,7 +4505,6 @@ namespace pP::tests::detail::MatterGpu {
                                 const u32 cell_x = native_cell(source_x);
                                 const u32 cell_y = native_cell(source_y);
                                 const u32 cell = cell_y * kPoolEdge + cell_x;
-                                const bool blue = pixel[2] >= 200u;
                                 // Two separable label-masked Gaussian passes smooth
                                 // the accumulated label and attribute field, so a
                                 // particle's paint deliberately extends past its own
@@ -4455,20 +4529,20 @@ namespace pP::tests::detail::MatterGpu {
                                     ++water_pixels[index];
                                     // Keep a bounded set of actual failed samples so a
                                     // shading change can be distinguished from clear holes.
-                                    if (not blue and holes[index] < 8u) {
+                                    if (not water_covered and holes[index] < 8u) {
                                         _.log(
                                             std::format(
-                                                "SOLVER-POOL-HOLE epoch={} pixel=[{},{}] cell=[{},{}] row={} cell_interior={} rgba=[{},{},{},{}] blue_threshold=200",
+                                                "SOLVER-POOL-HOLE epoch={} pixel=[{},{}] cell=[{},{}] row={} cell_interior={} rgba=[{},{},{},{}] d32={}",
                                                 epochs[state], x, y, cell_x, cell_y, best_row[cell], cell_interior,
-                                                pixel[0], pixel[1], pixel[2], pixel[3]));
+                                                pixel[0], pixel[1], pixel[2], pixel[3], sample_depth));
                                     }
 
-                                    holes[index] += blue ? 0u : 1u;
+                                    holes[index] += water_covered ? 0u : 1u;
                                 } else if (cell_interior) {
                                     const u32 band = std::clamp(nomination_distance[cell], 1u, kPoolBands);
-                                    outside_band_painted[index][band - 1u] += blue ? 1u : 0u;
+                                    outside_band_painted[index][band - 1u] += water_covered ? 1u : 0u;
                                 } else {
-                                    outside_edge_band_painted[index] += blue ? 1u : 0u;
+                                    outside_edge_band_painted[index] += water_covered ? 1u : 0u;
                                 }
                             }
 
@@ -4477,7 +4551,7 @@ namespace pP::tests::detail::MatterGpu {
                                 source_x < 31.0 and
                                 source_y > 40.0 and
                                 source_y < 43.0) {
-                                far_field_painted[index] += pixel[2] >= 200u ? 1u : 0u;
+                                far_field_painted[index] += water_covered ? 1u : 0u;
                             }
 
                             if (ppm.is_open()) {
@@ -4710,16 +4784,15 @@ namespace pP::tests::detail::MatterGpu {
             return result;
         };
 
-        // One representable step inside the face: the input is uncertified, the
-        // published point is the certified canonical feature point (zero outward
-        // steps, therefore inside the three-step bound).
+        // One representable step inside the face is already certified. It is
+        // preserved exactly, even though closed fill contains the point.
         const float one_ulp_inside = std::nextafter(0.5f, 0.0f);
         PPR_TEST_ASSERT(std::nextafter(one_ulp_inside, std::numeric_limits<float>::infinity()) == 0.5f);
         const auto near_face = probe(0.5f, one_ulp_inside);
-        PPR_TEST_ASSERT(near_face.m_contacts[3u] == 0u);
+        PPR_TEST_ASSERT(near_face.m_contacts[3u] == 1u);
         PPR_TEST_ASSERT(near_face.m_contacts[2u] == 1u);
-        PPR_TEST_ASSERT(near_face.m_contacts[4u] == 0u);
-        PPR_TEST_ASSERT(near_face.m_contacts[0u] == bits(0.5f) and near_face.m_contacts[1u] == bits(0.5f));
+        PPR_TEST_ASSERT(near_face.m_contacts[4u] == 1u);
+        PPR_TEST_ASSERT(near_face.m_contacts[0u] == bits(0.5f) and near_face.m_contacts[1u] == bits(one_ulp_inside));
         PPR_TEST_ASSERT(near_face.m_contacts[5u] == bits(0.5f) and near_face.m_contacts[6u] == bits(0.5f));
         PPR_TEST_ASSERT(near_face.m_contacts[10u] == 1u);
 
@@ -5165,11 +5238,12 @@ namespace pP::tests::detail::MatterGpu {
 
         auto *const body = find("g_bodies");
         auto *const environment = find("g_environment");
-        auto *const contour = find("g_contour_cases");
-        auto *const points = find("g_contour_points");
+        auto *const contour = find("g_contour_words");
+        auto *const masks = find("g_terrain_masks");
         auto *const boundary_tiles = find("g_terrain_boundary_tiles");
-        PPR_TEST_ASSERT(body != nullptr and environment != nullptr and contour != nullptr and points != nullptr);
+        PPR_TEST_ASSERT(body != nullptr and environment != nullptr and contour != nullptr and masks != nullptr);
         PPR_TEST_ASSERT(boundary_tiles != nullptr);
+        PPR_TEST_ASSERT(masks->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(u32));
         PPR_TEST_ASSERT(boundary_tiles->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(u32));
         PPR_TEST_ASSERT(find("g_reactions") == nullptr and find("g_reaction_budget") == nullptr);
         PPR_TEST_ASSERT(body->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GpuBodyBoundary));
@@ -5179,8 +5253,8 @@ namespace pP::tests::detail::MatterGpu {
         PPR_TEST_ASSERT(environment->getFieldByIndex(7u)->getOffset() == PPR_OFFSETOF(GpuEnvironment, m_reserved));
         PPR_TEST_ASSERT(
             environment->getFieldByIndex(4u)->getOffset() == PPR_OFFSETOF(GpuEnvironment, m_terrain_origin_x));
-        PPR_TEST_ASSERT(contour->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(PackedContourCase));
-        PPR_TEST_ASSERT(points->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(u32));
+        PPR_TEST_ASSERT(contour->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(u32));
+        PPR_TEST_ASSERT(find("g_contour_cases") == nullptr and find("g_contour_points") == nullptr);
 
         shader::SharedModule checks;
         PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
@@ -7268,6 +7342,81 @@ namespace pP::tests::detail::MatterGpu {
             fixture.shutdown();
         };
         fixture.initialize(false, 2055u, 2055u, true, nullptr, 0.0f);
+
+        // Test actual FP32 query coordinates against a double oracle on each
+        // facet of the four-chord corner and both lobes of the saddle.
+        const auto points = math::contourPoints();
+        for (const float edge: {1024.0f, 2048.0f, 4096.0f}) {
+            for (const u32 mask: {1u, 5u}) {
+                const std::array<u32, 1u> one_mask{mask};
+                const TerrainView at_edge{one_mask, 1u, 1u, edge - 0.5f, edge - 0.5f};
+                const float eps = terrainContactEpsilon(at_edge.m_origin_x, at_edge.m_origin_y, 1u, 1u);
+                const auto shape = math::contourCase(mask);
+                PPR_TEST_ASSERT(shape.m_edge_count == (mask == 1u ? 4u : 8u));
+
+                const auto check_query = [&](const std::array<float, 2u> point) {
+                    const auto oracle = contourOracle(at_edge, point);
+                    const bool on_boundary = oracle.m_squared <= static_cast<double>(eps * eps);
+                    const bool certified = not oracle.m_closed or on_boundary;
+                    const auto repair = repairProbe(fixture, at_edge, point);
+                    const auto contact = compareTerrainSearch(fixture, at_edge, point);
+                    PPR_TEST_ASSERT(repair.m_errors[0u] == 0u and contact.m_errors[0u] == 0u);
+                    PPR_TEST_ASSERT(repair.m_contacts[2u] == 1u);
+                    PPR_TEST_ASSERT(repair.m_contacts[3u] == static_cast<u32>(certified));
+                    PPR_TEST_ASSERT(repair.m_contacts[4u] == static_cast<u32>(certified));
+                    PPR_TEST_ASSERT(contact.m_contacts[0u] == static_cast<u32>(on_boundary or oracle.m_closed));
+                    const float squared = static_cast<float>(oracle.m_squared);
+                    PPR_TEST_ASSERT(std::abs(std::bit_cast<float>(repair.m_contacts[7u]) - squared) <= 1e-8f);
+
+                    const float depth = std::bit_cast<float>(contact.m_contacts[1u]);
+                    const float expected_depth = certified ? 0.0f : static_cast<float>(std::sqrt(oracle.m_squared));
+                    PPR_TEST_ASSERT(std::abs(depth - expected_depth) < 1e-6f);
+                    const std::array<float, 2u> repaired{
+                        std::bit_cast<float>(repair.m_contacts[0u]), std::bit_cast<float>(repair.m_contacts[1u])};
+                    PPR_TEST_ASSERT(oracleCertified(at_edge, repaired));
+                };
+
+                for (const auto chord: math::contourChords(shape)) {
+                    const auto a = points[chord.m_a];
+                    const auto b = points[chord.m_b];
+                    const float dx = static_cast<float>(b.m_x32) - static_cast<float>(a.m_x32);
+                    const float dy = static_cast<float>(b.m_y32) - static_cast<float>(a.m_y32);
+                    const float length = std::hypot(dx, dy);
+                    const float x = at_edge.m_origin_x + static_cast<float>(a.m_x32 + b.m_x32) / 64.0f;
+                    const float y = at_edge.m_origin_y + static_cast<float>(a.m_y32 + b.m_y32) / 64.0f;
+                    for (const float offset: {-2.0f, -0.5f, 0.0f, 0.5f, 2.0f}) {
+                        check_query({x - dy * offset * eps / length, y + dx * offset * eps / length});
+                    }
+                }
+
+                if (mask == 5u)
+                    check_query({edge, edge});
+
+                // This point is on an internal ear edge in the LL lobe.
+                const std::array<float, 2u> internal{edge - 0.25f, edge - 0.25f};
+                PPR_TEST_ASSERT(not oracleCertified(at_edge, internal));
+                check_query(internal);
+            }
+        }
+
+        // A series of small entering legs starting inside the band must not
+        // move the point inward, even though each proposed endpoint fits there.
+        const std::array<u32, 1u> corner_mask{1u};
+        const TerrainView corner{corner_mask, 1u, 1u, 4095.5f, 4095.5f};
+        constexpr float inward_x = -5.0f / 8192.0f;
+        constexpr float inward_y = -3.0f / 8192.0f;
+        const std::array<float, 2u> start{4095.921875f + inward_x, 4095.796875f + inward_y};
+        PPR_TEST_ASSERT(contourOracle(corner, start).m_closed and oracleCertified(corner, start));
+        auto current = start;
+        for (u32 step = 0u; step < 4u; ++step) {
+            const auto leg = contactProbe(
+                fixture, corner, {}, inward_y * 0.25f, {}, 10'000'000, inward_x * 0.25f, current, {}, {}, false, false,
+                true);
+            PPR_TEST_ASSERT(leg.m_contacts[11u] == 0u and leg.m_errors[0u] == 0u);
+            current = {std::bit_cast<float>(leg.m_contacts[0u]), std::bit_cast<float>(leg.m_contacts[1u])};
+            PPR_TEST_ASSERT(current == start);
+        }
+
         const std::array<u32, 2u> masks{13u, 14u};
         bool exterior_passed = true;
         u32 certified_starts = 0u;
@@ -7306,11 +7455,7 @@ namespace pP::tests::detail::MatterGpu {
                 std::array<float, 2u>{1023.99994f, 7.9999f}, {}, {}, false, false, true);
             const float x = std::bit_cast<float>(probe.m_contacts[0u]);
             const float y = std::bit_cast<float>(probe.m_contacts[1u]);
-            // The two canonical segments form y=8-|x-1024|. Compare exact
-            // published FP32 coordinates in double, without a collision skin.
-            const bool outside = std::isfinite(x) and
-                                 std::isfinite(y) and
-                                 double(y) + std::abs(double(x) - 1024.0) <= 8.0;
+            const bool outside = std::isfinite(x) and std::isfinite(y) and oracleCertified(terrain, {x, y});
             _.log(
                 std::format(
                     "TERRAIN-V-TRANSPORT motion={},{} point={},{} carry={},{} first_hit={} full_flags={} final_flags={} field={} outside={}",
@@ -7357,8 +7502,7 @@ namespace pP::tests::detail::MatterGpu {
                 const auto rows = fixture.snapshot();
                 PPR_TEST_ASSERT(rows.size() == 1u);
                 const auto &particle = rows[0u];
-                const bool outside = double(particle.m_position_y) + std::abs(double(particle.m_position_x) - 1024.0) <=
-                                     8.0;
+                const bool outside = oracleCertified(terrain, {particle.m_position_x, particle.m_position_y});
                 _.log(
                     std::format(
                         "TERRAIN-V-RESIDENT resting={} substep={} epoch={} point={},{} carry={},{} outside={} F=[{},{},{},{}] D=[{},{},{},{}] log_jp={}",
@@ -7506,7 +7650,7 @@ namespace pP::tests::detail::MatterGpu {
             }
         }
 
-        // A point slightly inside the diagonal is recovered geometrically;
+        // A point inside the rounded corner is recovered geometrically;
         // recovery must not turn into retained velocity or constitutive strain.
         const TerrainView corner_floor{floor_masks, 32u, 32u, 11.5f, 3.0f};
         GpuParticle initial = restParticle();
@@ -7515,7 +7659,7 @@ namespace pP::tests::detail::MatterGpu {
         replace(initial, corner_floor);
 
         GpuParticle particle = step(initial);
-        PPR_TEST_ASSERT(particle.m_position_x - particle.m_position_y <= 1.0f + tolerance(12.5f));
+        PPR_TEST_ASSERT(oracleCertified(corner_floor, {particle.m_position_x, particle.m_position_y}));
         PPR_TEST_ASSERT(particle.m_displacement_x == 0.0f and particle.m_displacement_y == 0.0f);
         PPR_TEST_ASSERT(
             std::bit_cast<std::array<float, 4u>>(particle.m_deformation_gradient) ==
@@ -7526,15 +7670,16 @@ namespace pP::tests::detail::MatterGpu {
         PPR_TEST_ASSERT(particle.m_liquid_density == initial.m_liquid_density);
         outside(particle, corner_floor);
 
-        initial.m_position_x = 12.25f;
-        initial.m_position_y = 11.25f;
-        initial.m_displacement_x = 0.125f;
-        initial.m_displacement_y = -0.125f;
+        // Midpoint of the (17,7) → (20,12) top-left facet, in 32nds.
+        initial.m_position_x = 12.078125f;
+        initial.m_position_y = 11.296875f;
+        initial.m_displacement_x = 5.0f / 32.0f;
+        initial.m_displacement_y = -3.0f / 32.0f;
         replace(initial, corner_floor);
 
         particle = step(initial);
-        PPR_TEST_ASSERT(particle.m_position_x - particle.m_position_y <= 1.0f + tolerance(12.5f));
-        PPR_TEST_ASSERT(particle.m_displacement_x - particle.m_displacement_y <= tolerance(12.5f));
+        PPR_TEST_ASSERT(oracleCertified(corner_floor, {particle.m_position_x, particle.m_position_y}));
+        PPR_TEST_ASSERT(5.0f * particle.m_displacement_x - 3.0f * particle.m_displacement_y <= tolerance(12.5f));
         outside(particle, corner_floor);
 
         // The wall is only one sample wide: both endpoints of either free
@@ -7569,17 +7714,14 @@ namespace pP::tests::detail::MatterGpu {
             PPR_TEST_ASSERT(particle.m_position_x > initial.m_position_x);
             PPR_TEST_ASSERT(particle.m_position_y >= initial.m_position_y - tolerance(12.5f));
 
-            if (particle.m_position_x < 12.5f - tolerance(12.5f)) {
-                PPR_TEST_ASSERT(particle.m_displacement_x - particle.m_displacement_y <= tolerance(12.5f));
-            } else {
+            if (particle.m_position_x >= 12.5f - tolerance(12.5f)) {
                 PPR_TEST_ASSERT(particle.m_position_y >= 11.5f - tolerance(11.5f));
                 PPR_TEST_ASSERT(particle.m_displacement_y >= -tolerance(11.5f));
             }
         }
 
-        // A consistent sampled L has mask14 at local cell(16,16). Its notch
-        // vertex joins y=19.5 to x+y=38.5; free motion must satisfy both
-        // half-planes, while escape and tangency must remain possible.
+        // A sampled L has mask14 at local cell(16,16). At the notch's first
+        // vertex the flat face and the adjacent facet constrain the motion.
         const auto concave_masks = sample_masks([](const u32 x, const u32 y) {
             return x > 0u and x < 32u and y > 0u and y < 32u and (x >= 17u or y >= 17u);
         });
@@ -7595,9 +7737,7 @@ namespace pP::tests::detail::MatterGpu {
 
             particle = step(initial);
             PPR_TEST_ASSERT(particle.m_position_y <= 19.5f + tolerance(19.5f));
-            PPR_TEST_ASSERT(particle.m_position_x + particle.m_position_y <= 38.5f + tolerance(38.5f));
-            PPR_TEST_ASSERT(particle.m_displacement_y <= tolerance(19.5f));
-            PPR_TEST_ASSERT(particle.m_displacement_x + particle.m_displacement_y <= tolerance(19.5f));
+            PPR_TEST_ASSERT(oracleCertified(concave, {particle.m_position_x, particle.m_position_y}));
             outside(particle, concave);
 
             if (motion[0u] < 0.0f) {
@@ -7744,16 +7884,16 @@ namespace pP::tests::detail::MatterGpu {
         initial.m_displacement_x = 4.0f;
         rejected_input(initial, {full_cell, 1u, 1u, 11.0f, 11.0f}, 16u | 256u);
 
-        // A represented contour endpoint admits an exactly tangent entry and
-        // an escaping ray. These remain valid despite touching the domain.
+        // A represented contour endpoint admits two rays entering the finite
+        // view on the free side of the first facet.
         const std::array<u32, 1u> endpoint_cell{1u};
-        for (const float downward: {-1.0f, -0.5f}) {
+        for (const float downward: {-0.125f, 0.0f}) {
             const auto endpoint = contactProbe(
                 fixture, {endpoint_cell, 1u, 1u, 11.0f, 11.0f}, {}, downward, {}, 10'000'000, 1.0f,
-                std::array<float, 2u>{10.5f, 12.0f}, {}, {}, false, false, true);
+                std::array<float, 2u>{10.5f, 11.5f - 0.5f * downward}, {}, {}, false, false, true);
             PPR_TEST_ASSERT(endpoint.m_errors[0u] == 0u and endpoint.m_contacts[11u] == 0u);
             PPR_TEST_ASSERT(std::bit_cast<float>(endpoint.m_contacts[0u]) == 11.5f);
-            PPR_TEST_ASSERT(std::bit_cast<float>(endpoint.m_contacts[1u]) >= 11.0f);
+            PPR_TEST_ASSERT(std::bit_cast<float>(endpoint.m_contacts[1u]) == 11.5f + 0.5f * downward);
         }
 
         // A finite admitted gravity can overflow the grid-height product.
@@ -7770,9 +7910,8 @@ namespace pP::tests::detail::MatterGpu {
         rejected_input(initial, floor, 8u);
 
         // At world-scale X, the separately rounded target is not parallel to
-        // the diagonal even though the authored transport is. Test the actual
-        // published FP32 point using local coordinates, avoiding cancellation
-        // in a world-space x+y comparison.
+        // the facet even though the authored transport is. Test the actual
+        // published FP32 point with the double-precision chord oracle.
         PPR_TEST_ASSERT(not fixture.m_solver.shutdown());
         parameters.m_grid_width = 4096u;
         parameters.m_grid_height = 512u;
@@ -7780,19 +7919,20 @@ namespace pP::tests::detail::MatterGpu {
         PPR_TEST_ASSERT(not fixture.m_solver.initialize(
             fixture.m_rhi->getDevice(), *fixture.m_queue, *fixture.m_shaders, std::filesystem::current_path(),
             parameters));
-        const std::array<u32, 1u> diagonal_cell{1u};
-        const TerrainView large_diagonal{diagonal_cell, 1u, 1u, 3175.5f, 430.5f};
+        const std::array<u32, 1u> corner_cell{1u};
+        const TerrainView large_corner{corner_cell, 1u, 1u, 3175.5f, 430.5f};
         initial = restParticle();
-        initial.m_position_x = 3175.75f;
-        initial.m_position_y = std::nextafter(430.75f, std::numeric_limits<float>::infinity());
-        initial.m_displacement_x = 0.0001f;
-        initial.m_displacement_y = -0.0001f;
-        replace(initial, large_diagonal);
+        initial.m_position_x = 3175.921875f;
+        initial.m_position_y = 430.796875f;
+        initial.m_displacement_x = 0.00009f;
+        initial.m_displacement_y = -0.00015f;
+        replace(initial, large_corner);
 
         particle = step(initial);
-        PPR_TEST_ASSERT((particle.m_position_x - 3175.5f) + (particle.m_position_y - 430.5f) >= 0.5f);
-        const auto rounded_contact = compareTerrainSearch(
-            fixture, large_diagonal, {particle.m_position_x, particle.m_position_y});
+        const std::array<float, 2u> published{particle.m_position_x, particle.m_position_y};
+        const auto rounded = contourOracle(large_corner, published);
+        PPR_TEST_ASSERT(not rounded.m_closed or rounded.m_squared == 0.0);
+        const auto rounded_contact = compareTerrainSearch(fixture, large_corner, published);
         PPR_TEST_ASSERT(rounded_contact.m_errors[0u] == 0u);
         PPR_TEST_ASSERT(
             rounded_contact.m_contacts[0u] == 0u or std::bit_cast<float>(rounded_contact.m_contacts[1u]) == 0.0f);
@@ -7859,6 +7999,48 @@ namespace pP::tests::detail::MatterGpu {
             PPR_TEST_ASSERT(result.m_errors[0] == 0u and result.m_node[1] == 1'250'000);
         }
 
+        // A single grown sample at (5.5,7.5) blocks the fringe node at
+        // (6.5,7.5), but the other nodes of the particle at (7.8125,7.5)
+        // clear the terrain. Derive the fringe weight from the quadratic basis.
+        const std::array<u32, 4u> grown_sample{4u, 8u, 2u, 1u};
+        const TerrainView grown{grown_sample, 2u, 2u, 4.5f, 6.5f};
+        constexpr double left_weight = 0.5 * (1.0 - 13.0 / 16.0) * (1.0 - 13.0 / 16.0);
+        constexpr double weight = left_weight * 0.75;
+        static_assert(weight == 27.0 / 2048.0);
+        constexpr i32 fringe_mass = 131'836;
+        constexpr float fringe_momentum = -0.75f * static_cast<float>(fringe_mass) / 10'000'000.0f;
+        const auto pre = gridContact(fixture, {}, {}, 0.0f, {}, fringe_mass, fringe_momentum);
+        const auto post = gridContact(fixture, grown, {}, 0.0f, {}, fringe_mass, fringe_momentum);
+        PPR_TEST_ASSERT(pre.m_errors[0u] == 0u and post.m_errors[0u] == 0u);
+        PPR_TEST_ASSERT(pre.m_node[2u] == fringe_mass and post.m_node[2u] == fringe_mass);
+
+        // The displaced node is on the seam of masks 8 and 1. Its nearest
+        // facet in the positive-side dual is (16,0) → (15,7), in 32nds.
+        // Project onto that tangent; the inward residual is along its normal.
+        const auto oracle = contourOracle(grown, {5.75f, 7.5f});
+        PPR_TEST_ASSERT(oracle.m_closed and std::abs(oracle.m_squared - 49.0 / 800.0) < 1e-12);
+
+        const auto chord = math::contourChords(math::contourCase(1u)).front();
+        const auto points = math::contourPoints();
+        const auto a = points[chord.m_a];
+        const auto b = points[chord.m_b];
+        const double tx = static_cast<double>(b.m_x32) - a.m_x32;
+        const double ty = static_cast<double>(b.m_y32) - a.m_y32;
+        const double length_squared = tx * tx + ty * ty;
+        const double tangent_scale = -0.75 * tx / length_squared;
+
+        const double before = double(pre.m_node[0u]) / 10'000'000.0;
+        const double after_x = double(post.m_node[0u]) / 10'000'000.0;
+        const double after_y = double(post.m_node[1u]) / 10'000'000.0;
+        PPR_TEST_ASSERT(std::abs(before + 0.75) < 1e-5 and pre.m_node[1u] == 0);
+        PPR_TEST_ASSERT(std::abs(after_x - tangent_scale * tx) < 1e-6);
+        PPR_TEST_ASSERT(std::abs(after_y - tangent_scale * ty) < 1e-6);
+
+        const double inward_residual = (-ty * after_x + tx * after_y) / std::sqrt(length_squared);
+        const double weighted_removal = weight * (after_x - before);
+        PPR_TEST_ASSERT(inward_residual <= 1.0 / 4096.0);
+        PPR_TEST_ASSERT(weighted_removal > 0.0 and weighted_removal <= 0.75 * weight + 1.0 / 4096.0);
+
         // An unsupported node must not query a solid mask lacking a boundary.
         // Supported admission of that same incomplete geometry reports flag16.
         const std::array<u32, 1u> solid_mask{15u};
@@ -7887,15 +8069,51 @@ namespace pP::tests::detail::MatterGpu {
         PPR_TEST_ASSERT(candidate.m_position_y <= std::nextafter(20.5f, std::numeric_limits<float>::infinity()));
         PPR_TEST_ASSERT(candidate.m_displacement_x == 0.0f and candidate.m_displacement_y == 0.0f);
 
-        // A replacement with the same dimensions moves its boundary to a new
-        // tile row. Depth four retains the original power-of-two normalization
-        // premise; the old table has no boundary in the new interior tile.
+        // Change only affected words. The next substep must see the new
+        // boundary tile without a host wait, terrain replacement, or epoch bump.
         const auto changed_masks = rectangleMasks(24u, 24u, 13u);
-        PPR_TEST_ASSERT(not fixture.m_solver.prepareReplacement(
-            {&particle, 1u}, {}, fixture.m_solver.accounting().m_epoch, {changed_masks, 24u, 24u, 3.5f, 3.0f}));
-        fixture.m_solver.publishReplacement();
-        fixture.finishOneSubstep();
+        Array<u32> old_masks;
+        Array<u32> old_tiles;
+        Array<u32> new_masks;
+        Array<u32> new_tiles;
+        PPR_TEST_ASSERT(not packTerrain({deep_masks, 24u, 24u, 3.5f, 3.0f}, old_masks, old_tiles));
+        PPR_TEST_ASSERT(not packTerrain({changed_masks, 24u, 24u, 3.5f, 3.0f}, new_masks, new_tiles));
+        const auto changed_ranges = [](const Array<u32> &before, const std::span<const u32> after) {
+            std::pair<std::vector<TerrainWordRange>, std::vector<u32>> patch;
+            auto &[ranges, words] = patch;
+            for (u32 word = 0u; word < after.size(); ++word) {
+                if (before[word] == after[word])
+                    continue;
 
+                if (not ranges.empty() and ranges.back().m_first_word + ranges.back().m_count == word)
+                    ++ranges.back().m_count;
+                else
+                    ranges.push_back({word, 1u});
+
+                words.push_back(after[word]);
+            }
+
+            return patch;
+        };
+        const auto [mask_ranges, mask_payload] = changed_ranges(old_masks, new_masks);
+        const auto [tile_ranges, tile_payload] = changed_ranges(old_tiles, new_tiles);
+        PPR_TEST_ASSERT(not mask_payload.empty() and mask_payload.size() < new_masks.size());
+        PPR_TEST_ASSERT(not tile_ranges.empty());
+
+        PPR_TEST_ASSERT(not fixture.m_solver.prepareReplacement(
+            {&particle, 1u}, {}, fixture.m_solver.accounting().m_epoch, {}, ETerrainUpdate::preserve));
+        fixture.m_solver.publishReplacement();
+
+        const auto installed = fixture.m_solver.accounting();
+        const std::array invalid_ranges{TerrainWordRange{static_cast<u32>(new_masks.size()), 1u}};
+        PPR_TEST_ASSERT(
+            fixture.m_solver.patchTerrain({invalid_ranges, mask_payload}, {}, true) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(
+            not fixture.m_solver.patchTerrain({mask_ranges, mask_payload}, {tile_ranges, tile_payload}, true));
+        PPR_TEST_ASSERT(fixture.m_solver.accounting().m_epoch == installed.m_epoch);
+        PPR_TEST_ASSERT(fixture.m_solver.accounting().m_device_bytes == installed.m_device_bytes);
+
+        fixture.finishOneSubstep();
         const GpuParticle changed = fixture.publishSnapshot(fixture.m_solver.accounting().m_epoch)[0];
         PPR_TEST_ASSERT(changed.m_position_x == 12.5f);
         PPR_TEST_ASSERT(changed.m_position_y >= 16.5f);
@@ -8062,9 +8280,11 @@ namespace pP::tests::detail::MatterGpu {
 
         // Independent allocation arithmetic, including every zero-row dummy.
         // No solver accounting subtotal or sparseCapacity result is the oracle.
-        // Lookup + contour + dummy terrain + body + shape + 76-byte dummy properties.
+        // Lookup + 202 contour words + dummy terrain + body + shape + dummy properties.
+        // The contour buffer is accounted at its descriptor size (no allocation padding).
+        constexpr u64 kContourBytes = 202u * sizeof(u32);
         constexpr u64 kFixedBytes = kLookupBytes +
-                                    sizeof(PackedContourTables) +
+                                    kContourBytes +
                                     sizeof(u32) +
                                     sizeof(GpuBodyBoundary) +
                                     sizeof(GpuStaticShape) +
@@ -8096,8 +8316,8 @@ namespace pP::tests::detail::MatterGpu {
                                                  12u * (256u * 6u * kAdmitted - 1u) +
                                                  16u * (kAdmitted - 1u) +
                                                  4u * (kAdmitted - 1u));
-        static_assert(kEmptyPeak == 15'908'400u);
-        static_assert(kProjectedPeak == 503'544'792u);
+        static_assert(kEmptyPeak == 15'909'752u);
+        static_assert(kProjectedPeak == 503'546'144u);
         static_assert(kExpectedGrowth == 487'636'392u and kProjectedPeak - kEmptyPeak == kExpectedGrowth);
 
         Fixture fixture;

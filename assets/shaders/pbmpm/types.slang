@@ -104,28 +104,18 @@ struct Parameters {
 // contour terrain and predicted-body extension protocol
 // ------------------------------------------------------------------
 
-struct ContourPoint {
-    float x;
-    float y;
-};
-
-struct ContourSegment {
-    uint begin;
-    uint end;
-};
-
-struct ContourTriangle {
-    uint a;
-    uint b;
-    uint c;
-    uint solidCorners;
-};
-
 struct ContourCase {
-    uint segmentCount;
+    uint firstTriangle;
     uint triangleCount;
-    ContourSegment segments[2];
-    ContourTriangle triangles[3];
+    uint firstEdge;
+    uint edgeCount;
+};
+
+struct TerrainFeature {
+    int2 cell;
+    uint edge;
+    float fraction;
+    float2 point;
 };
 
 struct BodyBoundary {
@@ -148,7 +138,7 @@ struct Environment {
     float terrainOriginX;
     float terrainOriginY;
     uint hasTerrain;
-    // Bit 0: validated canonical terrain contains at least one boundary segment.
+    // Bit 0: validated canonical terrain contains at least one boundary chord.
     uint reserved;
 };
 

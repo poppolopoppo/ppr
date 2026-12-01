@@ -1,16 +1,9 @@
-// Production point transport against the unchanged canonical terrain contour.
+// Production point transport against the canonical terrain chords.
 // Included after environment.slang; no additional device resources or ABI.
 
 // ------------------------------------------------------------------
 // directed boundary features and local free-space cones
 // ------------------------------------------------------------------
-
-struct TerrainFeature {
-    int2 cell;
-    uint segment;
-    float fraction;
-    float2 point;
-};
 
 struct TerrainCone {
     float2 incoming;
@@ -20,42 +13,51 @@ struct TerrainCone {
 };
 
 float2 terrainEdgeNormal(float2 edge) {
-    // Canonical edges are axis aligned or 45 degrees. Unnormalized signs
-    // retain exact tangent projections without sqrt/dot residuals.
-    return float2(-sign(edge.y), sign(edge.x));
+    return float2(-edge.y, edge.x);
 }
 
 void terrainFeatureEdge(TerrainFeature feature, out float2 a, out float2 edge) {
     ContourCase shape = terrainCase(feature.cell);
-    ContourSegment segment = shape.segments[feature.segment];
-    a = float2(g_environment.terrainOriginX, g_environment.terrainOriginY) +
-        float2(feature.cell) + contourPoint(segment.begin);
-    edge = contourPoint(segment.end) - contourPoint(segment.begin);
+    contourChord(shape, feature.edge, a, edge);
+    a += terrainOrigin() + float2(feature.cell);
+}
+
+int2 terrainVertex32(int2 cell, uint point) {
+    // Biased cell indices are dual coordinates plus one. The native sample
+    // centre is half a cell from the world origin.
+    return 32 * cell - 16 + contourPoint32(point);
 }
 
 TerrainCone terrainFeatureCone(TerrainFeature feature, uint row) {
+    ContourCase shape = terrainCase(feature.cell);
     float2 a, edge;
-    terrainFeatureEdge(feature, a, edge);
+    contourChord(shape, feature.edge, a, edge);
     TerrainCone cone = {terrainEdgeNormal(edge), float2(0.0), 0.0, false};
     if (feature.fraction > 0.0 && feature.fraction < 1.0) return cone;
 
-    float2 vertex = feature.fraction == 0.0 ? a : a + edge;
-    float2 local = vertex - float2(g_environment.terrainOriginX, g_environment.terrainOriginY);
-    int2 home = int2(floor(local));
+    uint word = contourChordWord(shape, feature.edge);
+    int2 vertex = terrainVertex32(feature.cell, (word >> (feature.fraction == 0.0 ? 0u : 8u)) & 255u);
     float2 incoming = float2(0.0), outgoing = float2(0.0);
     uint incomingCount = 0u, outgoingCount = 0u;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
-            int2 cell = home + int2(x,y);
-            if (!terrainCellValid(cell)) continue;
+            int2 cell = feature.cell + int2(x, y);
+            if (!terrainTileHasBoundary(cell)) continue;
 
-            ContourCase shape = terrainCase(cell);
-            for (uint index = 0u; index < shape.segmentCount; ++index) {
-                ContourSegment segment = shape.segments[index];
-                float2 begin = float2(cell) + contourPoint(segment.begin);
-                float2 end = float2(cell) + contourPoint(segment.end);
-                if (all(end == local)) { incoming = end - begin; ++incomingCount; }
-                if (all(begin == local)) { outgoing = end - begin; ++outgoingCount; }
+            ContourCase other = terrainCase(cell);
+            for (uint index = 0u; index < other.edgeCount; ++index) {
+                uint chord = contourChordWord(other, index);
+                int2 begin = terrainVertex32(cell, chord & 255u);
+                int2 end = terrainVertex32(cell, (chord >> 8u) & 255u);
+                if (all(end == vertex)) {
+                    incoming = float2(end - begin) / 32.0;
+                    ++incomingCount;
+                }
+
+                if (all(begin == vertex)) {
+                    outgoing = float2(end - begin) / 32.0;
+                    ++outgoingCount;
+                }
             }
         }
     }
@@ -69,8 +71,8 @@ TerrainCone terrainFeatureCone(TerrainFeature feature, uint row) {
             recordError(256u, 0xffffffffu, 1u, row);
     } else {
         // An open contour may end only at the finite terrain-domain boundary.
-        bool domainEdge = local.x == 0.0 || local.y == 0.0 ||
-            local.x == float(g_environment.terrainWidth) || local.y == float(g_environment.terrainHeight);
+        int2 upper = 32 * int2(g_environment.terrainWidth, g_environment.terrainHeight) - 16;
+        bool domainEdge = any(vertex == int2(-16)) || any(vertex == upper);
         if (!domainEdge || incomingCount + outgoingCount != 1u)
             recordError(256u, 0xffffffffu, 2u, row);
     }
@@ -78,23 +80,21 @@ TerrainCone terrainFeatureCone(TerrainFeature feature, uint row) {
     return cone;
 }
 
-bool terrainDirectionEnters(TerrainCone cone, float2 direction) {
-    bool first = dot(cone.incoming, direction) > 0.0;
+bool terrainDirectionEnters(TerrainCone cone, float2 direction, bool projected = false) {
+    // Only the feasibility check of an already projected tangent gets an
+    // angular residual. Entry and sweep predicates use the unmodified cone.
+    float residual = projected ? 8.0 * 1.192092896e-7 * length(direction) : 0.0;
+    bool first = dot(cone.incoming, direction) > (projected ? residual * length(cone.incoming) : 0.0);
     if (!cone.paired) return first;
 
-    bool second = dot(cone.outgoing, direction) > 0.0;
+    bool second = dot(cone.outgoing, direction) > (projected ? residual * length(cone.outgoing) : 0.0);
     // Solid is on the left of both directed edges. Convex solid corners have
     // a union of free half-planes; concave solid corners have an intersection.
     return cone.turn > 0.0 ? first && second : first || second;
 }
 
 float2 terrainTangent(float2 direction, float2 normal) {
-    if (normal.x == 0.0) return float2(direction.x, 0.0);
-    if (normal.y == 0.0) return float2(0.0, direction.y);
-
-    bool opposing = normal.x * normal.y < 0.0;
-    float tangent = opposing ? direction.x * 0.5 + direction.y * 0.5 : direction.x * 0.5 - direction.y * 0.5;
-    return float2(tangent, opposing ? tangent : -tangent);
+    return direction - normal * (dot(direction, normal) / dot(normal, normal));
 }
 
 float2 terrainConstrain(TerrainCone cone, float2 direction) {
@@ -107,9 +107,10 @@ float2 terrainConstrain(TerrainCone cone, float2 direction) {
     for (uint index = 0u; index < (cone.paired ? 2u : 1u); ++index) {
         float2 normal = index == 0u ? cone.incoming : cone.outgoing;
         float2 candidate = terrainTangent(direction, normal);
-        float2 change = candidate / magnitude - scaled;
+        float2 candidateScaled = candidate / magnitude;
+        float2 change = candidateScaled - scaled;
         float candidateSquared = dot(change, change);
-        if (!terrainDirectionEnters(cone, candidate) && candidateSquared < distanceSquared) {
+        if (!terrainDirectionEnters(cone, candidateScaled, true) && candidateSquared < distanceSquared) {
             best = candidate;
             distanceSquared = candidateSquared;
         }
@@ -143,30 +144,8 @@ float terrainNextFloat(float value, float direction) {
     return asfloat(increaseBits ? bits + 1u : bits - 1u);
 }
 
-bool terrainOnBoundary(float2 local) {
-    int2 home = int2(floor(local));
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            int2 cell = home + int2(x,y);
-            if (!terrainCellValid(cell)) continue;
-
-            ContourCase shape = terrainCase(cell);
-            for (uint index = 0u; index < shape.segmentCount; ++index) {
-                ContourSegment segment = shape.segments[index];
-                float2 a = float2(cell) + contourPoint(segment.begin);
-                float2 edge = contourPoint(segment.end) - contourPoint(segment.begin);
-                float2 relative = local - a;
-                float along = dot(relative, edge);
-                if (cross2(edge, relative) == 0.0 && along >= 0.0 && along <= dot(edge, edge)) return true;
-            }
-        }
-    }
-
-    return false;
-}
-
 bool terrainCoveredClosed(float2 local) {
-    int2 home = int2(floor(local));
+    int2 home = terrainHome(local);
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             int2 cell = home + int2(x,y);
@@ -182,15 +161,14 @@ bool terrainCoveredClosed(float2 local) {
 }
 
 bool terrainStrictInterior(float2 point) {
-    float2 local = point - float2(g_environment.terrainOriginX, g_environment.terrainOriginY);
-    if (any(local < float2(0.0)) || local.x >= float(g_environment.terrainWidth) ||
-        local.y >= float(g_environment.terrainHeight)) return false;
+    float2 local = point - terrainOrigin();
+    if (g_environment.hasTerrain == 0u || !terrainInDomain(local)) return false;
 
-    int2 home = int2(floor(local));
+    int2 home = terrainHome(local);
     if (!containsTerrain(terrainCase(home), local - float2(home))) return false;
 
-    // Triangle containment is closed; actual contour segments are admissible
-    // zero-depth contact rather than solid interior.
+    // Only real chords contribute to the contact band. Triangle seams remain
+    // closed fill and do not provide exits.
     return !terrainOnBoundary(local);
 }
 
@@ -205,19 +183,22 @@ void terrainValidatePosition(float2 point, uint row) {
         recordError(256u, 0xffffffffu, 6u, row);
 }
 
-float2 terrainExteriorPoint(TerrainFeature feature, TerrainCone cone, float2 preferred, uint row) {
-    // A closed boundary is already admissible. Equal ULP counts are not equal
-    // geometric steps: at a rounded concave vertex, nudging a valid point can
-    // cross the neighboring edge when the coordinate magnitudes differ.
-    if (terrainPositionCertified(feature.point)) return feature.point;
-
+float2 terrainOutward(TerrainCone cone, float2 preferred) {
     float2 outward = -cone.incoming;
-    if (cone.paired && cone.turn <= 0.0) outward -= cone.outgoing;
+    if (cone.paired && cone.turn <= 0.0) outward = -normalize(cone.incoming) - normalize(cone.outgoing);
     else if (cone.paired && dot(cone.incoming, preferred) > 0.0 && dot(cone.outgoing, preferred) <= 0.0)
         outward = -cone.outgoing;
 
+    return outward;
+}
+
+float2 terrainExteriorPoint(TerrainFeature feature, TerrainCone cone, float2 preferred, uint row) {
+    // A certified nearest point is already a legal zero-penetration exit.
+    if (terrainPositionCertified(feature.point)) return feature.point;
+
     // Repair uncertified rounding with representable steps, not a fixed skin.
     // Recovery distance never becomes velocity or constitutive deformation.
+    float2 outward = terrainOutward(cone, preferred);
     float2 point = feature.point;
     for (uint attempt = 0u; attempt < 3u; ++attempt) {
         point = float2(terrainNextFloat(point.x, outward.x), terrainNextFloat(point.y, outward.y));
@@ -229,40 +210,11 @@ float2 terrainExteriorPoint(TerrainFeature feature, TerrainCone cone, float2 pre
 }
 
 TerrainFeature terrainNearestFeature(float2 point, uint row) {
-    float2 origin = float2(g_environment.terrainOriginX, g_environment.terrainOriginY);
-    float2 local = point - origin;
-    int2 home = int2(floor(local));
-    TerrainFeature best = {int2(0), 0u, 0.0, point};
-    float bestSquared = 3.402823466e38;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            int2 cell = home + int2(x,y);
-            if (!terrainCellValid(cell)) continue;
+    TerrainFeature feature;
+    if (terrainIncidentFeature(point - terrainOrigin(), feature) == 3.402823466e38)
+        recordError(256u, 0xffffffffu, 4u, row);
 
-            ContourCase shape = terrainCase(cell);
-            for (uint index = 0u; index < shape.segmentCount; ++index) {
-                ContourSegment segment = shape.segments[index];
-                float2 a = float2(cell) + contourPoint(segment.begin);
-                float2 edge = contourPoint(segment.end) - contourPoint(segment.begin);
-                float fraction = clamp(dot(local - a, edge) / dot(edge, edge), 0.0, 1.0);
-                float2 nearest = a + fraction * edge;
-                float2 difference = nearest - local;
-                float squared = dot(difference, difference);
-                if (squared < bestSquared) {
-                    bestSquared = squared;
-                    best.cell = cell;
-                    best.segment = index;
-                    best.fraction = fraction;
-                    best.point = origin + nearest;
-                }
-            }
-        }
-    }
-
-    // The complete nearest query supplied a boundary point, so its feature is
-    // in this neighborhood even if constructing the world point rounded it.
-    if (bestSquared == 3.402823466e38) recordError(256u, 0xffffffffu, 4u, row);
-    return best;
+    return feature;
 }
 
 // ------------------------------------------------------------------
@@ -284,27 +236,25 @@ void terrainSweepCell(int2 cell, float2 localStart, float2 motion, uint row,
     if (!terrainTileHasBoundary(cell)) return;
 
     ContourCase shape = terrainCase(cell);
-    for (uint index = 0u; index < shape.segmentCount; ++index) {
-        ContourSegment segment = shape.segments[index];
-        float2 pointA = contourPoint(segment.begin);
-        float2 edge = contourPoint(segment.end) - pointA;
+    for (uint index = 0u; index < shape.edgeCount; ++index) {
+        float2 pointA, edge;
+        contourChord(shape, index, pointA, edge);
         if (cross2(edge, motion) <= 0.0) continue;
 
-        float2 relative = (float2(cell) + pointA) - localStart;
+        float2 relative = pointA - (localStart - float2(cell));
         float denominator = cross2(motion, edge);
         float time = cross2(relative, edge) / denominator;
         float fraction = cross2(relative, motion) / denominator;
         if (time < 0.0 || time > 1.0 || fraction < 0.0 || fraction > 1.0) continue;
         if (found && (time > first || (time == first &&
             (cell.y > feature.cell.y || (cell.y == feature.cell.y &&
-                (cell.x > feature.cell.x || (cell.x == feature.cell.x && index >= feature.segment))))))) continue;
+                (cell.x > feature.cell.x || (cell.x == feature.cell.x && index >= feature.edge))))))) continue;
 
         TerrainFeature candidate;
         candidate.cell = cell;
-        candidate.segment = index;
+        candidate.edge = index;
         candidate.fraction = fraction;
-        candidate.point = float2(g_environment.terrainOriginX, g_environment.terrainOriginY) +
-            float2(cell) + pointA + fraction * edge;
+        candidate.point = (terrainOrigin() + float2(cell) + pointA) + fraction * edge;
         TerrainCone cone = terrainFeatureCone(candidate, row);
         if (!terrainDirectionEnters(cone, motion)) continue;
 
@@ -340,9 +290,8 @@ bool terrainCertifyEntry(float2 local, float2 motion, float entry, float exit,
         return false;
     }
 
-    if (terrainOnBoundary(point)) {
-        TerrainFeature feature = terrainNearestFeature(
-            point + float2(g_environment.terrainOriginX, g_environment.terrainOriginY), row);
+    TerrainFeature feature;
+    if (terrainIncidentFeature(point, feature) == 0.0) {
         requiresHit = terrainDirectionEnters(terrainFeatureCone(feature, row), motion);
         return true;
     }
@@ -354,8 +303,8 @@ bool terrainCertifyEntry(float2 local, float2 motion, float entry, float exit,
 
     float2 error = 8.0 * 1.192092896e-7 * (abs(local) + abs(entry * motion) + 1.0);
     float uncertainty = vertical ? error.y : error.x;
-    // Side topology changes on the half grid. An interval no longer than
-    // half a cell cannot hide a complete occupied span between free samples.
+    // A chord can meet a finite rectangle face only at a dual midpoint.
+    // An interval shorter than half a cell cannot hide an occupied span.
     if (!all(isfinite(error)) || uncertainty > 0.25) {
         recordError(256u, 0xffffffffu, 8u, row);
         return false;
@@ -379,17 +328,17 @@ bool terrainSweepComplete(bool found, float first, float entry, bool requiresHit
 bool terrainSweep(float2 start, float2 motion, uint row, out float first, out TerrainFeature feature) {
     first = 1.0;
     feature = {int2(0), 0u, 0.0, start};
-    float2 local = start - float2(g_environment.terrainOriginX, g_environment.terrainOriginY);
+    float2 local = start - terrainOrigin();
+    float2 extent = terrainExtent();
     float entry = 0.0, exit = 1.0;
-    if (!terrainClipAxis(local.x, motion.x, float(g_environment.terrainWidth), entry, exit) ||
-        !terrainClipAxis(local.y, motion.y, float(g_environment.terrainHeight), entry, exit)) return false;
+    if (!terrainClipAxis(local.x, motion.x, extent.x, entry, exit) ||
+        !terrainClipAxis(local.y, motion.y, extent.y, entry, exit)) return false;
 
-    float2 extent = float2(g_environment.terrainWidth, g_environment.terrainHeight);
     bool requiresHit;
     if (!terrainCertifyEntry(local, motion, entry, exit, extent, row, requiresHit)) return false;
 
     float2 clipped = clamp(local + entry * motion, float2(0.0), extent);
-    int2 cell = clamp(int2(floor(clipped)), int2(0), int2(g_environment.terrainWidth, g_environment.terrainHeight) - 1);
+    int2 cell = terrainHome(clipped);
     int2 step = int2(sign(motion));
     bool found = false;
     uint bound = g_environment.terrainWidth + g_environment.terrainHeight + 4u;
@@ -451,9 +400,13 @@ float4 terrainRoundedLeg(float2 start, float2 delta) {
 // returned untouched, so a successful tick is bit-identical.
 float2 terrainRepairPublishedPosition(float2 position, uint row) {
     if (g_environment.hasTerrain != 0u && !terrainPositionCertified(position)) {
-        TerrainFeature feature = terrainNearestFeature(position, row);
-        TerrainCone cone = terrainFeatureCone(feature, row);
-        position = terrainExteriorPoint(feature, cone, position, row);
+        TerrainFeature feature;
+        if (terrainIncidentFeature(position - terrainOrigin(), feature) == 3.402823466e38) {
+            recordError(256u, 0xffffffffu, 4u, row);
+        } else {
+            TerrainCone cone = terrainFeatureCone(feature, row);
+            position = terrainExteriorPoint(feature, cone, float2(0.0), row);
+        }
     }
 
     // An unrepairable neighbourhood already recorded field 3 or field 4, so the
@@ -475,13 +428,19 @@ void terrainTransportLimited<let ContactLimit : uint>(
     }
 
     float2 start = oldPosition;
-    Contact overlap = terrainContact(start, 0xffffffffu, row);
+    TerrainFeature initialFeature;
+    Contact overlap = terrainContact(start, 0xffffffffu, row, initialFeature);
+    TerrainCone startCone = {float2(0.0), float2(0.0), 0.0, false};
+    bool atContact = overlap.collides;
     if (overlap.collides) {
-        TerrainFeature feature = terrainNearestFeature(overlap.point, row);
-        TerrainCone cone = terrainFeatureCone(feature, row);
-        transport = terrainConstrain(cone, transport);
-        float2 projected = terrainConstrain(cone, carry);
-        start = terrainExteriorPoint(feature, cone, any(transport != float2(0.0)) ? transport : projected, row);
+        startCone = terrainFeatureCone(initialFeature, row);
+        transport = terrainConstrain(startCone, transport);
+        float2 projected = terrainConstrain(startCone, carry);
+        if (overlap.penetration > 0.0) {
+            float2 preferred = any(transport != float2(0.0)) ? transport : projected;
+            start = terrainExteriorPoint(initialFeature, startCone, preferred, row);
+        }
+
         carry = terrainCarryFriction(carry, projected, friction);
     }
 
@@ -500,6 +459,18 @@ void terrainTransportLimited<let ContactLimit : uint>(
         }
 
         float2 motion = leg.zw;
+        if (atContact && terrainDirectionEnters(startCone, motion)) {
+            // Rounding a tangent into solid must not accumulate across short
+            // legs in the certification band. Bias only the represented target.
+            float2 outward = terrainOutward(startCone, transport);
+            for (uint attempt = 0u; attempt < 3u && terrainDirectionEnters(startCone, motion); ++attempt) {
+                target = float2(terrainNextFloat(target.x, outward.x), terrainNextFloat(target.y, outward.y));
+                motion = target - start;
+            }
+
+            if (terrainDirectionEnters(startCone, motion)) motion = float2(0.0);
+        }
+
         if (all(motion == float2(0.0))) {
             position = terrainRepairPublishedPosition(start, row);
             return;
@@ -519,10 +490,11 @@ void terrainTransportLimited<let ContactLimit : uint>(
             return;
         }
 
-        TerrainCone cone = terrainFeatureCone(feature, row);
-        transport = terrainConstrain(cone, (1.0 - time) * motion);
-        float2 projected = terrainConstrain(cone, carry);
-        start = terrainExteriorPoint(feature, cone, any(transport != float2(0.0)) ? transport : projected, row);
+        startCone = terrainFeatureCone(feature, row);
+        atContact = true;
+        transport = terrainConstrain(startCone, (1.0 - time) * motion);
+        float2 projected = terrainConstrain(startCone, carry);
+        start = terrainExteriorPoint(feature, startCone, any(transport != float2(0.0)) ? transport : projected, row);
         carry = terrainCarryFriction(carry, projected, friction);
     }
 }

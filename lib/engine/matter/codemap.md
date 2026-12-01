@@ -53,12 +53,12 @@ terrain, Box2D, edit and checkpoint adapters. Drawing never advances this solver
    words/families and inventory, adding C=0, phi=.3; v6 keeps K2 and v7/v8 saved K.
    Unknown policy or identity mismatch
   returns `protocol_not_supported`; malformed rows/IDs return `invalid_argument`.
-- The contour/body extension has separate environment constants (32 bytes),
-  immutable predicted end-pose body rows (64 bytes). `Matter.Gpu.Compact.cpp`
-  losslessly encodes validated semantic terrain masks and canonical math tables;
-  no physics/sim types enter. Eight masks share each u32, each contour case uses
-  two u32 words (55 used bits), and all eight dyadic points share one u32.
-  Geometry, case ordering and FP32 search arithmetic remain unchanged.
+- The contour/body extension has a 32-byte environment constant buffer and
+   64-byte immutable predicted end-pose body rows. The solver uploads the
+   808-byte canonical `engine.math` contour words once. `Matter.Gpu.Compact.cpp`
+   checks install precision and packs eight CPU case masks per u32 and one bit
+   per 8×8 boundary tile. `GpuSolver::patchTerrain` copies changed word ranges
+   into the current buffers on the solve queue and restores shader-resource state.
 - `Matter.Gpu.cppm` / `.cpp` (`:gpu`): sole move-only `GpuSolver` owner. Devices with
   `WaveOps` select `fused0Wave`/`fused1Wave`; other devices retain `fused0`/`fused1`.
   These entries compile through injected `IShaderService` from one generic body

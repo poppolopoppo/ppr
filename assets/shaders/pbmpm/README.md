@@ -211,9 +211,9 @@ the bucket index buffer; particle storage/order and metadata identity stay fixed
 The production device ABI is a64-byte hot row plus a28-byte cold row (the
 no-adapter oracle retains cold24). The saved semantic
 record remains22 fields/88 bytes, packed by field name; no v5 wire-layout change.
-All evolving fields retain FP32 storage. Terrain masks use4 bits per cell,
-boundary tile occupancy uses1 bit per8x8 tile, and the exact contour tables use
-8 bytes per case plus one4-byte word for all8 contour points.
+All evolving fields retain FP32 storage. Terrain case masks use four bits per
+dual, and boundary tiles use one bit per 8×8 duals. A single 808-byte buffer
+holds 16 case headers, 20 XY32 points, 66 fill triangles and 52 directed chords.
 CPU admission retains `enabled==1`;
 the fork's disabled-row branch is unreachable in production. Every saved row
 passes complete semantic validation. Ordinary completion reads only the24-byte
@@ -342,12 +342,16 @@ terrain then applies the final constraint when both adapters are present.
 and retained motion. The existing F/D/J update still occurs once from the gathered
 grid state. Recovery moves the published point to the nearest canonical boundary
 in the same substep, without turning its distance into carry or strain. Particle
-transport sweeps directed canonical segments using a slab-clipped 3x3-supercover
+transport sweeps directed canonical chords using a slab-clipped 3×3-supercover
 DDA, then consumes admissible tangential remainder. Convex and concave vertices
-use their distinct local free-space cones. Physical samples remain points; the
-rendered sprite radius is not a collision radius.
+use their distinct local free-space cones, joined by integer endpoint identity.
+Physical samples remain points; the rendered sprite radius is not a collision radius.
 
-Boundary rounding preserves already-certified representable points exactly.
+Certification treats the closed fill as solid interior only beyond four FP32
+ULPs of every incident clamped chord. Internal triangle edges remain filled.
+A contact in that band constrains the entering displacement before sweeping
+so repeated short legs cannot creep inward. A certified nearest point is
+preserved exactly.
 Equal ULP steps at different coordinate magnitudes can otherwise turn a valid
 concave-corner contact into interior penetration. Uncertified rounding uses at
 most three representable outward steps, not a fixed skin. The two transport exits
@@ -378,10 +382,8 @@ coordinates. Slang 2026.17.1 ignores per-variable `precise` on direct SPIR-V
 No global floating-point mode or constitutive expression changes. Recheck this
 pinned-version workaround when upgrading Slang.
 
-`environment.slang` preserves the complete nearest-contour search and its
-explicit incomplete-boundary errors. Terrain masks, tables, resource bindings,
-and ownership are unchanged. No reciprocal reaction readback or ordinary
-per-particle CPU loop is introduced.
+`environment.slang` preserves the scalar and wave nearest-contour searches with
+boundary-tile skipping and explicit incomplete-boundary errors.
 
 `fork_conformance.slang` retains the explicitly test-only dense storage route and
 full frozen-WGSL stage/grid comparison. It is not a production fallback.
