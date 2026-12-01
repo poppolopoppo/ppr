@@ -133,22 +133,20 @@ export namespace pP::colony {
 
         struct ErrandProgress {
             sim::Entity m_entity{};
-            u32 m_original{};
-            u32 m_candidate{};
+            u32 m_progress{};
         };
 
         struct EditCandidate {
             std::optional<MatterState> m_matter{};
             sim::MatterParticleState m_moving_particles{};
-            Array<sim::ChunkGrid::CapturedChunk> m_chunks{};
-            Array<sim::MatterParticleBatch> m_particles{};
+            MatterTerrainBirths m_births{};
+            std::shared_ptr<const SlabTerrainEdit> m_terrain{};
             Array<sim::ChunkPos> m_touched{};
             Array<DirtyChunk> m_manifest{};
             Array<ErrandProgress> m_errands{};
             Array<SlabCellWrite> m_writes{};
             u32 m_dug{};
             bool m_has_dig{};
-            bool m_inventory_only{};
             bool m_replace_inventory{};
             bool m_coverage_changed{};
             bool m_rows_changed{};
@@ -232,6 +230,8 @@ export namespace pP::colony {
         /// future destroy path must rebuild the map.
         Array<u32> m_body_by_slot{};
         Array<AgentSummary> m_agents{};
+        Array<AgentSummary> m_next_agents{};
+        u64 m_agent_summary_revision{};
 
         // ------------------------------------------------------------------
         // resident authority and exact demand capture
@@ -351,7 +351,7 @@ export namespace pP::colony {
         [[nodiscard]] std::error_code prepareEdit(bool advance_build);
         [[nodiscard]] std::error_code prepareParticleTool();
         [[nodiscard]] std::error_code prepareEditColliders();
-        [[nodiscard]] std::error_code collectNetWrites(EditCandidate &candidate);
+        [[nodiscard]] std::error_code describeTerrainEdit(EditCandidate &edit) const;
         [[nodiscard]] Expected<EGrowth> preflightGrowth(
             std::span<const SlabCellWrite> writes, std::span<const sim::GlobalCellPos> reserved_births = {});
         [[nodiscard]] Expected<EGrowth> ensureOccupancy();
@@ -387,7 +387,7 @@ export namespace pP::colony {
 
         [[nodiscard]] Expected<SlabTerrain> bakeTerrainSlab(const IContext *context = nullptr) const;
         [[nodiscard]] std::error_code refreshBlockColliders(std::span<const u32> changed_duals = {});
-        [[nodiscard]] std::error_code applyTerrainWrites(std::span<const SlabCellWrite> writes);
+        [[nodiscard]] std::error_code applyTerrainWrites(const EditCandidate &edit);
 
         /// Rejects a build footprint whose cells hold a live matter particle.
         /// Uses the CPU inventory's native-cell bins only; no GPU readback.
@@ -432,6 +432,8 @@ export namespace pP::colony {
         [[nodiscard]] std::shared_ptr<const SlabPublication> captureSlab(
             const WorldBoundary &boundary, bool initial) const;
         [[nodiscard]] bool captureSlabDelta(const WorldBoundary &boundary, SlabPublication &publication) const;
+        void provisionSlabDelta(SlabPublication &publication) const;
+        [[nodiscard]] bool slabDeltaFits(const SlabPublication &publication) const noexcept;
         void ackSlabRevision(u64 revision) noexcept;
 
         [[nodiscard]] u64 terrainRevision() const noexcept;
@@ -647,6 +649,9 @@ export namespace pP::colony {
 
         /// Cached per-agent rows from the last committed tick (panel-safe).
         [[nodiscard]] std::span<const AgentSummary> agentSummaries() const noexcept;
+        [[nodiscard]] u64 agentSummaryRevision() const noexcept {
+            return m_agent_summary_revision;
+        }
 
         /// Rebuilds transient bodies from current components in slot order
         /// (after an external registry restore). Colliders rematerialize.

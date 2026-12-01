@@ -614,168 +614,70 @@ namespace pP::colony {
     }
 
     // ------------------------------------------------------------------
-    // transactional terrain inventory and coverage
+    // soil-to-particle emissions
     // ------------------------------------------------------------------
 
-    Expected<std::optional<MatterState>> prepareMatterTerrainEdit(
-        const MatterState &source, const sim::ChunkGrid &original,
-        const std::span<const sim::ChunkGrid::CapturedChunk> candidate, const ContentCatalog &catalog,
-        const bool occupancy_checked) {
-        const bool resident_prefix = occupancy_checked and source.m_particles.empty();
-        if (not std::isfinite(source.m_cell_metres) or
-            source.m_cell_metres <= 0.0 or
-            not std::isfinite(source.m_thickness_metres) or
-            source.m_thickness_metres <= 0.0 or
-            source.m_world_edge != original.edge() or
-            source.m_records.size() != source.m_profile.m_particle_count or
-            (not resident_prefix and source.m_records.size() != source.m_particles.size()) or
-            source.m_records.size() + source.m_gas.size() > sim::kMaxMatterParticles) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::invalid_argument);
-        }
-
-        for (const auto rows:
-            {std::span<const sim::MatterParticle>{source.m_records},
-                std::span<const sim::MatterParticle>{source.m_gas}}) {
-            for (const auto &record: rows) {
-                if (not std::isfinite(record.m_x_m) or
-                    not std::isfinite(record.m_y_m) or
-                    record.m_x_m < 0.0 or
-                    record.m_y_m < 0.0 or
-                    record.m_x_m > source.m_world_edge * source.m_cell_metres or
-                    record.m_y_m > source.m_world_edge * source.m_cell_metres) {
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::invalid_argument);
-                }
-            }
-        }
-
-        if (source.m_identity.m_publication == std::numeric_limits<u64>::max() or
-            source.m_identity.m_terrain_revision == std::numeric_limits<u64>::max()) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::value_too_large);
-        }
-
-        std::bitset<65536u> solids;
-        for (const auto &material: catalog.materials()) {
-            if (material.m_representation == EMaterialRepresentation::terrain and
-                material.m_phase == EMaterialPhase::solid)
-                solids.set(material.m_numeric_id);
-        }
-
-        std::array<const sim::ChunkGrid::CapturedChunk *, sim::kChunkCount> overlays{};
-        for (const auto &chunk: candidate) {
-            const auto position = chunk.position();
-            if (not original.contains(position)) {
-                PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::invalid_argument);
-            }
-
-            auto &overlay = overlays[sim::chunkIndexOf(position)];
-            if (overlay != nullptr) {
-                PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::invalid_argument);
-            }
-
-            overlay = &chunk;
-        }
-
-        const auto cell = [&](const u32 x, const u32 y, const bool edited) {
-            const sim::ChunkPos position{x / sim::kChunkEdge, y / sim::kChunkEdge};
-            const auto *const overlay = overlays[sim::chunkIndexOf(position)];
-            const auto cells = edited and overlay ? overlay->residentCells() : original.residentCells(position);
-            return cells ? (*cells)[(y % sim::kChunkEdge) * sim::kChunkEdge + x % sim::kChunkEdge] : sim::Cell{};
-        };
-
-        const auto extent = static_cast<i32>(original.edge());
-        const auto covered = [&](const sim::MatterParticle &record, const bool edited) {
-            return math::contourContains(
-                record.m_x_m / source.m_cell_metres, record.m_y_m / source.m_cell_metres, extent,
-                [&](const i32 x, const i32 y) {
-                    return x < 0 or
-                           y < 0 or
-                           x >= extent or
-                           y >= extent or
-                           solids.test(cell(static_cast<u32>(x), static_cast<u32>(y), edited).m_element);
-                });
-        };
-
-        Array<sim::GlobalCellPos> removed;
-        for (const auto &chunk: candidate) {
-            const auto position = chunk.position();
-            for (u32 y = position.m_y * sim::kChunkEdge; y < (position.m_y + 1u) * sim::kChunkEdge; ++y) {
-                for (u32 x = position.m_x * sim::kChunkEdge; x < (position.m_x + 1u) * sim::kChunkEdge; ++x) {
-                    if (solids.test(cell(x, y, false).m_element) and not solids.test(cell(x, y, true).m_element))
-                        removed.push_back({x, y});
-                }
-            }
-        }
-
-        std::ranges::sort(
-            removed, [](const auto a, const auto b) { return a.m_y < b.m_y or (a.m_y == b.m_y and a.m_x < b.m_x); });
-
-        if (source.m_next_id == 0u or
-            removed.size() > std::numeric_limits<u64>::max() - source.m_next_id or
-            removed.size() > sim::kMaxMatterParticles - source.m_records.size() - source.m_gas.size()) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::value_too_large);
-        }
-
-        MatterState result = source;
+    Expected<MatterTerrainBirths> prepareMatterTerrainBirths(
+        const MatterState &source, const std::span<const SlabCellWrite> writes, const ContentCatalog &catalog) {
+        MatterTerrainBirths births;
         const double volume = source.m_cell_metres * source.m_cell_metres * source.m_thickness_metres;
-        for (const auto position: removed) {
-            const auto before = cell(position.m_x, position.m_y, false);
-            const auto *const material = catalog.findMaterial(before.m_element);
+        for (const auto &write: writes) {
+            if (write.m_old_id == 0u or write.m_new_id != 0u) {
+                continue;
+            }
+
+            const auto *const material = catalog.findMaterial(write.m_old_id);
+            if (not material or material->m_representation != EMaterialRepresentation::terrain or
+                material->m_phase != EMaterialPhase::solid) {
+                continue;
+            }
+
+            const auto count = births.m_records.size();
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                GameMatter, source.m_next_id != 0u and
+                                    count < std::numeric_limits<u64>::max() - source.m_next_id and
+                                    source.m_records.size() + source.m_gas.size() + count < sim::kMaxMatterParticles
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::value_too_large));
+
             const double density = material->m_reference_density_kg_m3;
             const double mass = density * volume;
-            if (not std::isfinite(mass) or
-                mass <= 0.0 or
-                not std::isfinite(before.m_temperature) or
-                before.m_temperature < 0.0f) {
-                PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::invalid_argument);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                GameMatter, std::isfinite(mass) and mass > 0.0 and std::isfinite(write.m_old_k) and write.m_old_k >= 0.0f
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::invalid_argument));
+
+            if (births.m_records.empty()) {
+                births.m_properties = source.m_properties;
+            }
+            auto property = std::ranges::find(
+                births.m_properties, write.m_old_id, &matter::GpuMaterialProperties::m_substance_id);
+            if (property == births.m_properties.end()) {
+                births.m_properties.push_back(defaultMatterProperties(*material, source.m_profile));
+                property = std::prev(births.m_properties.end());
             }
 
-            sim::MatterParticle record{
-                result.m_next_id++, (position.m_x + 0.5) * source.m_cell_metres,
-                (position.m_y + 0.5) * source.m_cell_metres, volume, mass, static_cast<double>(before.m_temperature),
-                density, before.m_element, sim::EGenerationMatter::solid};
+            const u32 x = write.m_xy & 0xffffu, y = write.m_xy >> 16u;
+            const sim::MatterParticle record{
+                source.m_next_id + count, (x + 0.5) * source.m_cell_metres, (y + 0.5) * source.m_cell_metres,
+                volume, mass, static_cast<double>(write.m_old_k), density, write.m_old_id, sim::EGenerationMatter::solid};
             matter::GpuParticle particle{};
-            particle.m_position_x = static_cast<float>(position.m_x) + 0.5f + kMatterOrigin;
-            particle.m_position_y = static_cast<float>(position.m_y) + 0.5f + kMatterOrigin;
+            particle.m_position_x = static_cast<float>(x) + 0.5f + kMatterOrigin;
+            particle.m_position_y = static_cast<float>(y) + 0.5f + kMatterOrigin;
             particle.m_mass = static_cast<float>(mass / (1000.0 * volume));
-            const auto defaults = defaultMatterProperties(*material, source.m_profile);
+            particle.m_solid_fraction = property->m_solid_fraction0;
+            matter::initializeMaterialState(particle, *property);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                GameMatter, std::isfinite(particle.m_mass) and particle.m_mass > 0.0f
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::result_out_of_range));
 
-            // Reuse saved rows for dug particles, including migrated legacy families.
-            const auto property = std::ranges::find(
-                result.m_properties, record.m_material, &matter::GpuMaterialProperties::m_substance_id);
-            if (property != result.m_properties.end())
-                particle.m_solid_fraction = property->m_solid_fraction0;
-
-            matter::initializeMaterialState(particle, property != result.m_properties.end() ? *property : defaults);
-
-            if (not std::isfinite(particle.m_mass) or particle.m_mass <= 0.0f) {
-                PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::result_out_of_range);
-            }
-
-            result.m_records.push_back(record);
-            result.m_particles.push_back(particle);
+            births.m_property_indices.push_back(static_cast<u32>(property - births.m_properties.begin()));
+            births.m_records.push_back(record);
+            births.m_particles.push_back(particle);
         }
 
-        if (not occupancy_checked) {
-            for (const auto &record: result.m_records) {
-                if (covered(record, true) and not covered(record, false)) {
-                    return std::optional<MatterState>{};
-                }
-            }
-
-            for (const auto &record: result.m_gas) {
-                if (covered(record, true) and not covered(record, false)) {
-                    return std::optional<MatterState>{};
-                }
-            }
-        }
-
-        result.m_profile.m_particle_count = static_cast<u32>(result.m_records.size());
-        ++result.m_identity.m_publication;
-        ++result.m_identity.m_terrain_revision;
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GameMatter, completeMatterProperties(
-                            result, &catalog, false, resident_prefix ? source.m_profile.m_particle_count : 0u));
-        return std::optional{std::move(result)};
+        return births;
     }
 
     // ------------------------------------------------------------------
@@ -876,10 +778,12 @@ namespace pP::colony {
 
     namespace {
         Expected<Array<GridParticleMetadataRow>> presentationMetadata(
-            const MatterState &source, std::shared_ptr<MatterPhysicalLedger> *const physical = nullptr) {
+            const MatterState &source, std::shared_ptr<MatterPhysicalLedger> *const physical = nullptr,
+            const std::span<const sim::MatterParticle> suffix = {}) {
+            const auto count = source.m_records.size() + suffix.size() + source.m_gas.size();
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 GameMatter, source.m_records.size() == source.m_profile.m_particle_count and
-                                    source.m_records.size() + source.m_gas.size() <= sim::kMaxMatterParticles and
+                                    count <= sim::kMaxMatterParticles and
                                     (source.m_cell_metres == 1.0 or source.m_cell_metres == 1.0 / 3.0)
                                 ? std::error_code{}
                                 : std::make_error_code(std::errc::invalid_argument));
@@ -891,11 +795,11 @@ namespace pP::colony {
 
             const auto ledger = physical ? std::make_shared<MatterPhysicalLedger>() : nullptr;
             if (ledger) {
-                ledger->m_rows.reserve(source.m_records.size() + source.m_gas.size());
+                ledger->m_rows.reserve(count);
             }
 
             Array<GridParticleMetadataRow> rows;
-            rows.reserve(source.m_records.size() + source.m_gas.size());
+            rows.reserve(count);
             const auto append = [&](const sim::MatterParticle &record, const u32 source_row) -> std::error_code {
                 PPR_RETURN_ERROR_ON_FAIL(
                     GameMatter, std::isfinite(record.m_volume_m3) and
@@ -947,6 +851,11 @@ namespace pP::colony {
 
             for (u32 index = 0u; index < source.m_records.size(); ++index) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, append(source.m_records[index], index));
+            }
+
+            for (u32 index = 0u; index < suffix.size(); ++index) {
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
+                    GameMatter, append(suffix[index], static_cast<u32>(source.m_records.size()) + index));
             }
 
             for (const auto &record: source.m_gas) {
@@ -1430,7 +1339,8 @@ namespace pP::colony {
         return enqueue([]() -> std::error_code { return {}; });
     }
 
-    Expected<MatterRequest> MatterRuntime::beginPrepareResidentWorld(const MatterState &source, Array<u32> terrain) {
+    Expected<MatterRequest> MatterRuntime::beginPrepareResidentWorld(
+        const MatterState &source, Array<u32> terrain, Array<u32> packed_tiles) {
         if (not m_state) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::not_connected);
         }
@@ -1447,7 +1357,8 @@ namespace pP::colony {
         PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, owner);
 
         const auto state = m_state;
-        return enqueue([state, source, owner = *owner, terrain = std::move(terrain)]() -> std::error_code {
+        return enqueue([state, source, owner = *owner, terrain = std::move(terrain),
+                           packed_tiles = std::move(packed_tiles)]() -> std::error_code {
             if (state->m_prepared or state->m_submitted or state->m_snapshot or state->m_append_prepared) {
                 PPR_RETURN_ERROR_ON_FAIL(GameMatter, std::errc::device_or_resource_busy);
             }
@@ -1462,7 +1373,7 @@ namespace pP::colony {
             PPR_RETURN_ERROR_ON_FAIL(GameMatter, indices);
             const auto prepared = candidate->prepareReplacement(
                 source.m_particles, {}, candidate->accounting().m_epoch,
-                {terrain, source.m_world_edge + 1u, source.m_world_edge + 1u, 2.5f, 2.5f},
+                {terrain, source.m_world_edge + 1u, source.m_world_edge + 1u, 2.5f, 2.5f, packed_tiles},
                 matter::ETerrainUpdate::replace, {source.m_properties, *indices});
             if (prepared) {
                 // Candidate never submitted; release on this same lane.
@@ -1868,12 +1779,13 @@ namespace pP::colony {
 
     Expected<MatterRequest> MatterRuntime::beginResidentEdit(
         const WorldUpdateTicket ticket, const MatterIdentity source, const MatterState &candidate,
-        const u32 retained_count, Array<u32> terrain, const EMatterEditKind kind,
-        std::optional<matter::GpuOccupancyMap> paused_append_map) {
+        const u32 retained_count, std::shared_ptr<const SlabTerrainEdit> terrain, const EMatterEditKind kind,
+        std::optional<matter::GpuOccupancyMap> paused_append_map, const MatterTerrainBirths *const births) {
         enum class Phase : u8 {
             prepared,
             submitted,
-            collected
+            collected,
+            patch_submitted
         };
 
         PPR_RETURN_UNEXPECTED_ON_FAIL(
@@ -1884,45 +1796,82 @@ namespace pP::colony {
         const bool terrain_edit = kind == EMatterEditKind::terrain_append;
         const bool replace = kind == EMatterEditKind::particle_replace;
         const bool known_kind = terrain_edit or replace or kind == EMatterEditKind::particle_append;
-        const u32 resident_prefix = not replace and candidate.m_records.size() != candidate.m_particles.size()
+        const u32 resident_prefix = not terrain_edit and not replace and candidate.m_records.size() != candidate.m_particles.size()
                                         ? retained_count
                                         : 0u;
+        const MatterIdentity target{
+            source.m_world, source.m_publication + 1u, source.m_terrain_revision + (terrain_edit ? 1u : 0u)};
+        const bool valid_rows =
+            terrain_edit ? births and candidate.m_identity == source and retained_count == candidate.m_records.size() and
+                               births->m_records.size() == births->m_particles.size() and
+                               births->m_records.size() == births->m_property_indices.size() and
+                               births->m_records.size() + candidate.m_records.size() + candidate.m_gas.size() <=
+                                   sim::kMaxMatterParticles
+                         : not births and candidate.m_identity == target and
+                               resident_prefix + candidate.m_particles.size() == candidate.m_records.size();
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             GameMatter, m_state and
                                 known_kind and
-                                (terrain_edit or terrain.empty()) and
+                                terrain_edit == static_cast<bool>(terrain) and
                                 sim::isSupportedWorldEdge(candidate.m_world_edge) and
-                                resident_prefix + candidate.m_particles.size() == candidate.m_records.size() and
+                                valid_rows and
                                 candidate.m_records.size() + candidate.m_gas.size() <= sim::kMaxMatterParticles and
                                 (replace or retained_count <= candidate.m_records.size()) and
                                 candidate.m_profile.m_particle_count == candidate.m_records.size() and
                                 source.m_publication != std::numeric_limits<u64>::max() and
-                                (not terrain_edit or source.m_terrain_revision != std::numeric_limits<u64>::max()) and
-                                candidate.m_identity ==
-                                    MatterIdentity{
-                                        source.m_world, source.m_publication + 1u,
-                                        source.m_terrain_revision + (terrain_edit ? 1u : 0u)}
+                                (not terrain_edit or source.m_terrain_revision != std::numeric_limits<u64>::max())
                             ? std::error_code{}
                             : std::make_error_code(std::errc::invalid_argument));
 
-        const auto upload_offset = replace ? 0u : retained_count - resident_prefix;
-        Array<matter::GpuParticle> uploaded(candidate.m_particles.begin() + upload_offset, candidate.m_particles.end());
-        auto all_indices = matterPropertyIndices(candidate, resident_prefix);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, all_indices);
-        Array<u32> indices(all_indices->begin() + upload_offset, all_indices->end());
+        Array<matter::GpuParticle> uploaded;
+        Array<matter::GpuMaterialProperties> properties;
+        Array<u32> indices;
+        if (terrain_edit) {
+            uploaded = births->m_particles;
+            indices = births->m_property_indices;
+            properties = births->m_properties;
+        } else {
+            const auto upload_offset = replace ? 0u : retained_count - resident_prefix;
+            uploaded.assign(candidate.m_particles.begin() + upload_offset, candidate.m_particles.end());
+            auto all_indices = matterPropertyIndices(candidate, resident_prefix);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, all_indices);
+            indices.assign(all_indices->begin() + upload_offset, all_indices->end());
+            properties = candidate.m_properties;
+        }
+
+        const bool inventory_changed = not terrain_edit or not uploaded.empty();
         Array<GridParticleMetadataRow> metadata;
         std::shared_ptr<MatterPhysicalLedger> ledger;
-        auto prepared = presentationMetadata(candidate, m_state->m_observation_clock ? &ledger : nullptr);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, prepared);
-        metadata = std::move(*prepared);
+        if (inventory_changed) {
+            const auto suffix = births ? std::span<const sim::MatterParticle>{births->m_records}
+                                       : std::span<const sim::MatterParticle>{};
+            auto prepared = presentationMetadata(candidate, m_state->m_observation_clock ? &ledger : nullptr, suffix);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, prepared);
+            metadata = std::move(*prepared);
+        }
+
+        const auto gpu_ranges = [](const SlabWordWrites &patch) {
+            Array<matter::TerrainWordRange> result;
+            result.reserve(patch.m_ranges.size());
+            for (const auto range: patch.m_ranges) {
+                result.push_back({range.m_first_word, range.m_count});
+            }
+
+            return result;
+        };
+        auto mask_ranges = terrain ? gpu_ranges(terrain->m_masks) : Array<matter::TerrainWordRange>{};
+        auto tile_ranges = terrain ? gpu_ranges(terrain->m_tiles) : Array<matter::TerrainWordRange>{};
 
         const auto state = m_state;
-        const auto target = candidate.m_identity;
         const double cell = candidate.m_cell_metres;
         const u32 terrain_edge = candidate.m_world_edge + 1u;
-        const auto profile = candidate.m_profile;
+        auto profile = candidate.m_profile;
+        if (births) {
+            profile.m_particle_count += static_cast<u32>(births->m_records.size());
+        }
+
         const u32 iterations = candidate.m_iterations;
-        const u32 moving_count = candidate.m_profile.m_particle_count;
+        const u32 moving_count = profile.m_particle_count;
         const auto result = std::make_shared<std::optional<MatterReadback>>();
         const auto transfer = paused_append_map ? std::make_shared<OccupancyTransfer>() : nullptr;
         if (transfer) {
@@ -1939,21 +1888,53 @@ namespace pP::colony {
         }
 
         return enqueue(
-            [state, source, target, ticket, result, retained_count, cell, terrain_edge, profile, iterations,
-                moving_count, replace, terrain_edit, uploaded = std::move(uploaded), metadata = std::move(metadata),
-                ledger = std::move(ledger), terrain = std::move(terrain), properties = candidate.m_properties,
-                indices = std::move(indices), transfer, phase = Phase::prepared]() mutable -> Expected<bool> {
-                if (phase == Phase::collected) {
+            [state, source, target, ticket, result, retained_count, cell, terrain_edge, profile, iterations, moving_count,
+                replace, inventory_changed, uploaded = std::move(uploaded), metadata = std::move(metadata),
+                ledger = std::move(ledger), terrain = std::move(terrain), properties = std::move(properties),
+                indices = std::move(indices), mask_ranges = std::move(mask_ranges), tile_ranges = std::move(tile_ranges),
+                transfer, phase = Phase::prepared]() mutable -> Expected<bool> {
+                if (phase == Phase::collected and (not mask_ranges.empty() or not tile_ranges.empty())) {
+                    const auto error = state->m_active->patchTerrain(
+                        {mask_ranges, terrain->m_masks.m_words}, {tile_ranges, terrain->m_tiles.m_words},
+                        terrain->m_nonempty_tiles != 0u);
+                    if (error) {
+                        state->m_quarantined = true;
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, error);
+                    }
+
+                    phase = Phase::patch_submitted;
+                    return false;
+                }
+
+                if (phase == Phase::patch_submitted) {
+                    const auto ready = state->m_active->pollTerrainPatch();
+                    if (not ready) {
+                        state->m_quarantined = true;
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, ready);
+                    }
+                    if (not *ready) {
+                        return false;
+                    }
+                }
+
+                if (phase == Phase::collected or phase == Phase::patch_submitted) {
                     const hal::ProfileScope scope{"Matter.Continuation.Edit.Install"};
                     if (transfer) {
                         state->m_active->publishAppendInPlace(*transfer->m_map);
-                    } else {
+                    } else if (inventory_changed) {
                         state->m_active->publishReplacement();
+                    } else {
+                        state->m_active->publishTerrainEdit();
                     }
+
                     state->m_identity = target;
-                    state->m_active_metadata = std::move(state->m_prepared_metadata);
-                    state->m_active_ledger = std::move(state->m_prepared_ledger);
-                    state->m_append_prepared = false;
+                    if (inventory_changed) {
+                        state->m_active_metadata = std::move(state->m_prepared_metadata);
+                        state->m_active_ledger = std::move(state->m_prepared_ledger);
+                        state->m_append_prepared = false;
+                    }
+
+                    result->emplace(MatterReadback{.m_accounting = state->m_active->accounting(), .m_source = source});
                     return true;
                 }
 
@@ -1965,11 +1946,6 @@ namespace pP::colony {
                         return false;
                     }
 
-                    result->emplace(
-                        MatterReadback{
-                            .m_accounting = state->m_active->accounting(),
-                            .m_source = source,
-                        });
                     phase = Phase::collected;
                     return false;
                 }
@@ -1991,8 +1967,6 @@ namespace pP::colony {
                                         state->m_active->profile().m_particle_count == retained_count
                                     ? std::error_code{}
                                     : std::make_error_code(std::errc::invalid_argument));
-                state->m_world_incarnation = ticket.m_source.m_world_incarnation;
-                state->m_tick_sequence = ticket.m_sequence;
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
                     GameMatter, not state->m_prepared and
                                         not state->m_submitted and
@@ -2001,6 +1975,9 @@ namespace pP::colony {
                                     ? std::error_code{}
                                     : std::make_error_code(std::errc::device_or_resource_busy));
 
+                state->m_world_incarnation = ticket.m_source.m_world_incarnation;
+                state->m_tick_sequence = ticket.m_sequence;
+
                 auto expected_profile = state->m_active->profile();
                 expected_profile.m_particle_count = moving_count;
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
@@ -2008,6 +1985,15 @@ namespace pP::colony {
                                         std::bit_cast<std::array<u32, 16u>>(expected_profile)
                                     ? std::error_code{}
                                     : std::make_error_code(std::errc::invalid_argument));
+
+                if (not inventory_changed) {
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(
+                        GameMatter, state->m_active->accounting().m_epoch != std::numeric_limits<u64>::max()
+                                        ? std::error_code{}
+                                        : std::make_error_code(std::errc::value_too_large));
+                    phase = Phase::collected;
+                    return false;
+                }
 
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
                     GameMatter, state->m_metadata_version != std::numeric_limits<u64>::max()
@@ -2022,10 +2008,7 @@ namespace pP::colony {
                     ledger->m_metadata_owner = prepared_metadata;
                 }
 
-                const matter::TerrainView view =
-                    terrain_edit ? matter::TerrainView{terrain, terrain_edge, terrain_edge, 2.5f, 2.5f}
-                                 : matter::TerrainView{};
-                const auto policy = terrain_edit ? matter::ETerrainUpdate::replace : matter::ETerrainUpdate::preserve;
+                constexpr auto policy = matter::ETerrainUpdate::preserve;
                 const auto epoch = state->m_active->accounting().m_epoch;
                 std::error_code prepared_edit;
                 if (transfer) {
@@ -2033,13 +2016,13 @@ namespace pP::colony {
                     PPR_RETURN_UNEXPECTED_ON_FAIL(
                         GameMatter, state->m_active->bindOccupancySource(epoch, prior.m_source));
                     prepared_edit = state->m_active->prepareAppendInPlace(
-                        uploaded, epoch, prior, prior.m_source.m_epoch + 1u, view, policy, {properties, indices});
+                        uploaded, epoch, prior, prior.m_source.m_epoch + 1u, {}, policy, {properties, indices});
                 } else if (replace) {
                     prepared_edit = state->m_active->prepareReplacement(
-                        uploaded, {}, epoch, view, policy, {properties, indices});
+                        uploaded, {}, epoch, {}, policy, {properties, indices});
                 } else {
                     prepared_edit = state->m_active->prepareAppend(
-                        uploaded, epoch, view, policy, {properties, indices});
+                        uploaded, epoch, {}, policy, {properties, indices});
                 }
                 if (prepared_edit) {
                     state->m_quarantined = state->m_active->busy();

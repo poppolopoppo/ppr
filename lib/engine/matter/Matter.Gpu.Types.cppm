@@ -277,15 +277,17 @@ export namespace pP::matter {
     // contour terrain and predicted-body extension protocol
     // ------------------------------------------------------------------
 
-    /// One mask per unit dual cell; its origin is the lower-left sample centre
-    /// in solver cells. The semantic input is validated before lossless packing.
-    /// The caller supplies the complete contour halo, including world edges.
+    /// Origin is the lower-left sample centre in solver cells. The caller
+    /// supplies the complete contour halo, including world edges. With no
+    /// packed tile words, masks are unpacked (one per dual); otherwise masks
+    /// and tiles are the already packed, canonical terrain mirror.
     struct TerrainView {
         std::span<const u32> m_masks{};
         u32 m_width{};
         u32 m_height{};
         float m_origin_x{};
         float m_origin_y{};
+        std::span<const u32> m_packed_tiles{};
     };
 
     // ------------------------------------------------------------------

@@ -32,6 +32,7 @@ namespace pP::matter {
         const float epsilon = terrainContactEpsilon(
             terrain.m_origin_x, terrain.m_origin_y, terrain.m_width, terrain.m_height);
         const bool admitted = dimensions and
+                              terrain.m_packed_tiles.empty() and
                               std::isfinite(terrain.m_origin_x) and
                               std::isfinite(terrain.m_origin_y) and
                               epsilon < 1.0f / 32.0f;

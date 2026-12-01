@@ -53,7 +53,7 @@ namespace pP::colony {
         struct DigTarget {
             u32 m_x{};
             u32 m_y{};
-            float m_temperature{};
+            sim::Cell m_cell{};
         };
     }
 
@@ -61,7 +61,9 @@ namespace pP::colony {
     // dig cells
     // ------------------------------------------------------------------
 
-    Expected<DigResult> digCells(sim::ChunkGrid &grid, const DigRect &rect, const ContentCatalog *const catalog) {
+    Expected<u32> planDigCells(
+        const sim::ChunkGrid &grid, const DigRect &rect, const ContentCatalog *const catalog,
+        const std23::function_ref<void(sim::GlobalCellPos, sim::Cell, sim::Cell)> write) {
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyDig, validateDigRect(rect, grid.edge()));
 
         Array<DigTarget> targets{};
@@ -90,21 +92,32 @@ namespace pP::colony {
                 if (targets.size() >= kMaxDigCells) {
                     PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyDig, std::errc::invalid_argument);
                 }
-                targets.push_back({x, y, current->m_temperature});
+                targets.push_back({x, y, *current});
             }
         }
 
-        DigResult result{};
         for (const DigTarget target: targets) {
-            const std::error_code set_error = grid.setCell(
-                {target.m_x, target.m_y}, sim::Cell{kElementVacuum, target.m_temperature});
+            write({target.m_x, target.m_y}, target.m_cell, {kElementVacuum, target.m_cell.m_temperature});
+        }
+
+        return static_cast<u32>(targets.size());
+    }
+
+    Expected<DigResult> digCells(sim::ChunkGrid &grid, const DigRect &rect, const ContentCatalog *const catalog) {
+        DigResult result{};
+        const auto write = [&](const sim::GlobalCellPos pos, const sim::Cell, const sim::Cell replacement) {
+            const auto set_error = grid.setCell(pos, replacement);
             PPR_ASSERT(not set_error);
-            const sim::ChunkPos chunk = sim::chunkOf({target.m_x, target.m_y});
+
+            const auto chunk = sim::chunkOf(pos);
             if (not chunkListed(result.m_touched, chunk)) {
                 result.m_touched.push_back(chunk);
             }
-            ++result.m_dug;
-        }
+        };
+        const auto dug = planDigCells(grid, rect, catalog, write);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyDig, dug);
+
+        result.m_dug = *dug;
         return result;
     }
 }

@@ -75,27 +75,13 @@ namespace pP::colony {
             m_matter = std::move(*state);
         }
 
-        Array<u16> solids;
-        if (const auto *const catalog = contentCatalog()) {
-            for (const auto &material: catalog->materials()) {
-                if (material.m_representation == EMaterialRepresentation::terrain and
-                    material.m_phase == EMaterialPhase::solid) {
-                    solids.push_back(material.m_numeric_id);
-                }
-            }
-        } else {
-            // The explicit numeric fixture uses the same nonzero-solid contract
-            // as the packed terrain mirror; it has no material catalog or matter seeds.
-            for (u32 id = 1u; id <= std::numeric_limits<u16>::max(); ++id) {
-                solids.push_back(static_cast<u16>(id));
-            }
-        }
-
-        auto terrain = makeMatterTerrain(grid(), solids);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, terrain);
+        PPR_ASSERT(m_terrain_slab.has_value());
+        const auto masks = m_terrain_slab->caseWords();
+        const auto tiles = m_terrain_slab->tileWords();
         m_preparing_runtime = &runtime;
         auto completion = advanceMatterRequest(runtime, EMatterOperation::prepare, [&] {
-            return runtime.beginPrepareResidentWorld(*m_matter, std::move(*terrain));
+            return runtime.beginPrepareResidentWorld(*m_matter, Array<u32>(masks.begin(), masks.end()),
+                                                       Array<u32>(tiles.begin(), tiles.end()));
         });
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, completion);
         if (not *completion) {
