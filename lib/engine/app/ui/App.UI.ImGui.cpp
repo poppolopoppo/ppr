@@ -1275,7 +1275,14 @@ float4 fragmentMain(PsInput input) : SV_Target {
                 if (not m_imgui_context) {
                     return std::make_error_code(std::errc::not_connected);
                 }
-                out = DetachedUiDrawData{};
+                out.m_vertices.clear();
+                out.m_indices.clear();
+                out.m_commands.clear();
+                out.m_font_pixels.clear();
+                out.m_font_version = 0u;
+                out.m_font_extent = zero_v;
+                out.m_has_content = false;
+
                 ImGui::SetCurrentContext(m_imgui_context);
                 ImGui::Render();
 
@@ -1303,8 +1310,21 @@ float4 fragmentMain(PsInput input) : SV_Target {
                 const float4 clip_offset{origin.x, origin.y, origin.x, origin.y};
                 const float4 clip_scale{fb_scale.x, fb_scale.y, fb_scale.x, fb_scale.y};
 
-                out.m_vertices.reserve(checked_cast<std::size_t>(draw_data->TotalVtxCount));
-                out.m_indices.reserve(checked_cast<std::size_t>(draw_data->TotalIdxCount));
+                // This is the client-side capacity boundary for the reserved
+                // frame slot, before writing or publishing any detached data.
+                std::size_t command_count{};
+                for (int list = 0; list < draw_data->CmdListsCount; ++list) {
+                    command_count += checked_cast<std::size_t>(draw_data->CmdLists[list]->CmdBuffer.Size);
+                }
+
+                const auto provision = [](auto &array, const std::size_t required) {
+                    if (required > array.capacity()) {
+                        array.reserve(std::max(required, 2u * array.capacity()));
+                    }
+                };
+                provision(out.m_vertices, checked_cast<std::size_t>(draw_data->TotalVtxCount));
+                provision(out.m_indices, checked_cast<std::size_t>(draw_data->TotalIdxCount));
+                provision(out.m_commands, command_count);
 
                 u32 vtx_base = 0u;
                 u32 idx_base = 0u;
@@ -1392,6 +1412,7 @@ float4 fragmentMain(PsInput input) : SV_Target {
                     const std::size_t pixel_bytes = static_cast<std::size_t>(width) *
                                                     static_cast<std::size_t>(height) *
                                                     4u;
+                    provision(out.m_font_pixels, pixel_bytes);
                     out.m_font_pixels.assign(pixels, pixels + pixel_bytes);
                     out.m_font_extent = int2{width, height};
                     if (font_content_changed) {

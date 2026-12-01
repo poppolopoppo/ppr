@@ -1482,6 +1482,7 @@ namespace pP {
         PPR_ASSERT(m_renderer != nullptr);
         PPR_ASSERT(not renderLaneOwnsRenderer_());
 
+        m_render_result_scratch.reserve(FrameRequestSlots::kCapacity + 2u);
         auto lane = std::make_unique<RenderLane>(observationClock(), frameTrace());
         RenderLane *const lane_view = lane.get();
         lane_view->setSurfaceExecutor([this](const RenderSurfaceRequest &request, RenderSurfaceResult &result) {

@@ -23,6 +23,38 @@ namespace pP {
     PPR_DEFINE_LOG_CATEGORY(GridPass, debug, none)
 
     // ------------------------------------------------------------------
+    // client staging storage
+    // ------------------------------------------------------------------
+
+    void GridStagedFrame::resetForReuse() noexcept {
+        m_terrain_visuals.clear();
+        m_terrain_images.clear();
+        m_particle_batches.clear();
+        m_tiles.clear();
+        if (not m_live_upload_count) {
+            m_uploads.clear();
+        }
+
+        m_diagnostic_palette.clear();
+        m_ack_chunk_ids.clear();
+        m_ack_revisions.clear();
+
+        auto reset = GridStagedFrame{
+            .m_terrain_visuals = std::move(m_terrain_visuals),
+            .m_terrain_images = std::move(m_terrain_images),
+            .m_particle_batches = std::move(m_particle_batches),
+            .m_tiles = std::move(m_tiles),
+            .m_uploads = std::move(m_uploads),
+            .m_slab_delta = std::move(m_slab_delta),
+            .m_live_upload_count = m_live_upload_count ? std::optional<std::size_t>{0u} : std::nullopt,
+            .m_diagnostic_palette = std::move(m_diagnostic_palette),
+            .m_ack_chunk_ids = std::move(m_ack_chunk_ids),
+            .m_ack_revisions = std::move(m_ack_revisions),
+        };
+        *this = std::move(reset);
+    }
+
+    // ------------------------------------------------------------------
     // exact ordered immutable image identity
     // ------------------------------------------------------------------
 
@@ -730,12 +762,12 @@ namespace pP {
         }
         PPR_RETURN_ERROR_ON_FAIL(GridPass, stageDiagnostic_(stage));
 
-        if (stage.m_slab or m_world.m_slab) {
+        if (stage.slabPublication() or m_world.m_slab) {
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, stage.m_tiles.empty() and stage.m_uploads.empty()
+                GridPass, stage.m_tiles.empty() and stage.uploads().empty()
                               ? std::error_code{}
                               : std::make_error_code(std::errc::invalid_argument));
-            if (stage.m_slab) {
+            if (stage.slabPublication()) {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, applySlabPublication_(stage));
             }
         } else {
@@ -745,7 +777,7 @@ namespace pP {
                     GridPass, ensureTerrainCells_(*m_device, stage.m_world_edge, stage.m_reset_caches));
             }
 
-            for (const GridStagedUpload &upload: stage.m_uploads) {
+            for (const GridStagedUpload &upload: stage.uploads()) {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, appendDiagnostic_(upload));
                 GridUploadRequest request{};
                 request.m_chunk_id = upload.m_chunk_id;
@@ -3550,7 +3582,8 @@ namespace pP {
                stage.m_cell_size_m == m_world.m_cell_size_m and
                stage.m_has_catalog == m_world.m_contours_enabled and
                stage.m_boundary_material_id == m_world.m_boundary_material_id and
-               (not stage.m_slab or not stage.m_slab->m_initial or stage.m_ack_seed == m_world.m_slab->m_seed) and
+               (not stage.slabPublication() or not stage.slabPublication()->m_initial or
+                   stage.m_ack_seed == m_world.m_slab->m_seed) and
                std::ranges::all_of(stage.m_particle_batches, [&](const auto &batch) {
                    return batch.m_chunk_id < m_world.m_particles.size() and
                           batch.m_particles == m_world.m_particles[batch.m_chunk_id].m_source;
@@ -3572,7 +3605,7 @@ namespace pP {
             return result;
         }
 
-        if (not apply or not stage.m_slab) {
+        if (not apply or not stage.slabPublication()) {
             discardPendingSlabEdit();
         }
 

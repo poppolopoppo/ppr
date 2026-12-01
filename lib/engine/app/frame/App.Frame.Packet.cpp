@@ -19,7 +19,8 @@ namespace pP {
 
     FramePacket makeFramePacket(
         const u64 frame_id, const TimeSpan delta_time, const TimeSpan total_elapsed, const CameraSnapshot &camera,
-        const Viewport &viewport, const WindowViewport::ViewportRevision viewport_revision, const Window &window) {
+        const Viewport &viewport, const WindowViewport::ViewportRevision viewport_revision, const Window &window,
+        const bool capture_title) {
         FramePacket packet{};
         packet.m_frame_id = frame_id;
         packet.m_delta_time = delta_time;
@@ -27,7 +28,9 @@ namespace pP {
         packet.m_camera = camera;
         packet.m_viewport = viewport;
         packet.m_viewport_revision = viewport_revision;
-        packet.m_window_title = window.m_title;
+        if (capture_title) {
+            packet.m_window_title = window.m_title;
+        }
         packet.m_framebuffer_size = window.m_framebuffer_size;
         // Surface identity is authoritative at capture; the generation is
         // filled by the producer (Editor::update queries the Renderer, or

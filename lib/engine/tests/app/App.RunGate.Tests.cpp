@@ -923,10 +923,8 @@ namespace pP::tests::detail {
                 renderLane()->setExecutor(std::move(execute));
             }
             std::error_code queueFrame(const u64 id) {
-                auto packet = std::make_shared<FramePacket>();
-                packet->m_frame_id = id;
                 RenderFrameRequest request;
-                request.m_packet = std::move(packet);
+                request.m_packet.emplace().m_frame_id = id;
                 return renderLane()->submitFrame(std::move(request));
             }
             std::error_code laneAdmission() {
@@ -2123,7 +2121,7 @@ namespace pP::tests::detail {
                 const u64 frame_id = m_pending_packet.m_frame_id;
                 RenderFrameRequest request{};
                 try {
-                    request.m_packet = std::make_shared<const FramePacket>(m_pending_packet);
+                    request.m_packet = m_pending_packet;
                     request.m_grid_stage = std::move(m_pending_grid);
                     request.m_triangle_stage = std::move(m_pending_tri);
                 } catch (const std::bad_alloc &) {

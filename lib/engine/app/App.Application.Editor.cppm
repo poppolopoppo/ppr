@@ -203,7 +203,7 @@ export namespace pP {
         // or inline): render preparation, translator-adjacent pass GPU
         // work, encode/submit/present. Derived hosts (TurboLarbin) extend
         // executeRenderWork_ for lane-side work instead of moving virtuals.
-        [[nodiscard]] std::error_code submitRenderWork_(const FramePacket &packet);
+        [[nodiscard]] std::error_code submitRenderWork_(FramePacket packet);
 
         // Owned per-frame pass staging payloads, built on main (scene
         // instances by the editor, world tiles by the game's present
@@ -252,6 +252,15 @@ export namespace pP {
             m_grid_stage = std::move(stage);
             m_grid_coverage_revision = coverage_revision;
         }
+        [[nodiscard]] GridPass::GridStagedFrame &beginGridStage() noexcept {
+            m_grid_stage.resetForReuse();
+            return m_grid_stage;
+        }
+
+        [[nodiscard]] TrianglePass::TriangleStagedFrame &beginTriangleStage() noexcept {
+            m_triangle_stage.m_instances.clear();
+            return m_triangle_stage;
+        }
         [[nodiscard]] WorldOffer sealedWorldOffer(const WorldUpdateTicket &writer) noexcept;
         [[nodiscard]] std::error_code submitGridWorld(std::shared_ptr<const GridWorldCommand> command);
         void submitTriangleStage(TrianglePass::TriangleStagedFrame stage) noexcept {
@@ -259,8 +268,7 @@ export namespace pP {
         }
 
     private:
-        [[nodiscard]] Expected<RenderFrameRequest> buildRenderRequest_(
-            const FramePacket &packet, DetachedUiDrawData detached);
+        void buildRenderRequest_(RenderFrameRequest &request, FramePacket packet);
         [[nodiscard]] WorldBoundary editorBoundary_() const noexcept;
         u64 m_frame_capture_sequence{}; // Main-side monotonically reserved identity.
         u64 m_frame_capture_success_sequence{}; // Main-side completed clean result.
@@ -326,6 +334,8 @@ export namespace pP {
 
         // Owned packet staged by update() for render(); cleared on consume.
         std::optional<FramePacket> m_frame_packet{};
+        FrameRequestSlots m_inline_frame_slots{};
+        DetachedUiDrawData m_discarded_ui{};
 
         // Startup-boundary service captures for the lane executor (resolved
         // once at initialize, never mid-frame on the worker).
