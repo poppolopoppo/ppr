@@ -4,11 +4,14 @@ Upstream: https://github.com/shader-slang/slang-rhi
 
 Build route: CPM source build, `cmake/external/SlangRHI.cmake`:
 
-- `GIT_TAG a78e208` — prefix of the reviewed
-  `a78e208be303df9f934a52e5557665b9b3538cb9` (2026-10-29, #949); the patch's
-  hash gate in `PatchSlangRhiSurface.cmake` re-records the reviewed
-  `vk-surface.cpp` at this revision, and `SlangRHI.cmake` records the pin
-  provenance rather than inferring it.
+- `GIT_TAG d47abb1ef901bd6f39297974b7f78541dc3b72fe` (2026-11-30; the
+  project publishes no tags, so the pin is the commit). The patch recipes gate
+  every consumed source on its normalized SHA-256 at this revision.
+- Slang stays at upstream's `2026.22` default in this change. Upstream only
+  supplies archive digests for the version recorded in its own
+  `SLANG_HASH_VERSION`, and `2026.22` is that version, so the download stays
+  hash-verified without a PPR-side digest.
+
 - `SLANG_RHI_ENABLE_CUDA/OPTIX/CPU/D3D11` all `OFF`; Vulkan and D3D12 keep
   their upstream defaults (`ON`). Runtime device creation goes through
   `DeviceType::Default` (slang-rhi's own API resolution) with an
@@ -18,6 +21,19 @@ Build route: CPM source build, `cmake/external/SlangRHI.cmake`:
 - `SLANG_RHI_BUILD_SHARED OFF` static build; `unity build`, `CXX_MODULE_STD
   OFF`, SYSTEM includes; ASan/EnC injects `/D_ANNOTATE_STL` via
   `CMAKE_CXX_FLAGS`.
+
+## Patch scope after the VMA migration
+
+Upstream now allocates ordinary (committed) Vulkan texture memory through
+`vk-memory-allocator.cpp`, which already maps device/host out-of-memory to
+`SLANG_E_OUT_OF_MEMORY`. `PatchSlangRhiTextureOom.cmake` therefore covers only
+the remaining direct calls — placed-image creation and binding to an existing
+heap allocation — plus the two D3D12 committed-resource paths; the removed
+`vkAllocateMemory`/`vkBindImageMemory`-into-texture replacements no longer have
+an anchor to attach to. Shared/exportable texture creation and the generic
+`SLANG_FAIL` probes in the MSAA query and allocation-info paths stay outside the
+recipe (same as before). The surface (`SLANG_E_PENDING` on acquire/present) and
+MSAA capability overlays are unchanged apart from re-recording their gates.
 
 ## License
 
@@ -169,8 +185,8 @@ needs:
 - **NVAPI** R610 (`NVIDIA/nvapi` commit `cd6918f60b3c9a0476fdfe7e89bb32330602049d` archive).
 - **Vulkan-Headers** tag `v1.4.347` — slang-rhi always fetches its own copy
   when `SLANG_RHI_ENABLE_VULKAN` is on (its `FetchPackage(vulkan_headers)`
-  call), so the vcpkg `vulkan-headers` manifest entry is not what this fetch
-  consumes (see [Vulkan-Headers](../Vulkan-Headers/README.md)).
+  call). PPR declares no `vulkan-headers` port of its own: this fetch is the
+  only copy the build consumes.
 - **WinPixEventRuntime** 1.0.240308001 NuGet (same version PPR also declares
   via vcpkg; the DLL staged beside PPR executables is slang-rhi's copy — see
   [WinPixEventRuntime](../WinPixEventRuntime/README.md)).

@@ -1,6 +1,11 @@
 # Preserve native out-of-memory results at the reviewed Slang-RHI allocation
 # boundaries. Included after the MSAA patch so the Vulkan device replacement and
 # this texture replacement compile exactly once each.
+#
+# Since the upstream VMA migration, ordinary (committed) Vulkan texture images are
+# created through `vk-memory-allocator.cpp`, which already maps device/host OOM to
+# SLANG_E_OUT_OF_MEMORY. This recipe therefore covers only the remaining direct
+# calls: placed-image creation and binding to an existing heap allocation.
 include_guard(GLOBAL)
 
 function(_ppr_texture_oom_replace_once variable before after)
@@ -29,30 +34,39 @@ if(SLANG_RHI_ENABLE_VULKAN)
     file(READ "${_oom_original_texture}" _oom_texture)
     string(REPLACE "\r\n" "\n" _oom_texture "${_oom_texture}")
     string(SHA256 _oom_texture_hash "${_oom_texture}")
-    if(NOT _oom_texture_hash STREQUAL "10797bb78d5444f804982e5e7c9f0d92befc28190c19dc6bfa1dc826b3cb6a9d")
+    if(NOT _oom_texture_hash STREQUAL "4bd60509e81bed65bc3a3cc669eeba728441ba7a64a436ceae717313e1094917")
         message(FATAL_ERROR "Slang-RHI texture OOM Vulkan source differs from the reviewed pin")
     endif()
 
-    set(_oom_vk_image_old [=[    SLANG_VK_RETURN_ON_FAIL_REPORT(m_api.vkCreateImage(m_device, &imageInfo, nullptr, &texture->m_image), this);]=])
-    set(_oom_vk_image_new [=[    {
-        const VkResult pprResult = m_api.vkCreateImage(m_device, &imageInfo, nullptr, &texture->m_image);
-        if (pprResult != VK_SUCCESS)
-        {
-            ::rhi::vk::reportVulkanError(pprResult, "vkCreateImage", SLANG_RHI_SOURCE_LOCATION(), this);
-            return pprResult == VK_ERROR_OUT_OF_DEVICE_MEMORY || pprResult == VK_ERROR_OUT_OF_HOST_MEMORY
-                       ? SLANG_E_OUT_OF_MEMORY
-                       : SLANG_FAIL;
-        }
-    }]=])
+    set(_oom_vk_image_old [=[        SLANG_VK_RETURN_ON_FAIL_REPORT(m_api.vkCreateImage(m_device, &imageInfo, nullptr, &texture->m_image), this);]=])
+    set(_oom_vk_image_new [=[        {
+            const VkResult pprResult = m_api.vkCreateImage(m_device, &imageInfo, nullptr, &texture->m_image);
+            if (pprResult != VK_SUCCESS)
+            {
+                ::rhi::vk::reportVulkanError(pprResult, "vkCreateImage", SLANG_RHI_SOURCE_LOCATION(), this);
+                return pprResult == VK_ERROR_OUT_OF_DEVICE_MEMORY || pprResult == VK_ERROR_OUT_OF_HOST_MEMORY
+                           ? SLANG_E_OUT_OF_MEMORY
+                           : SLANG_FAIL;
+            }
+        }]=])
     _ppr_texture_oom_replace_once(_oom_texture "${_oom_vk_image_old}" "${_oom_vk_image_new}")
 
-    set(_oom_vk_bind_old [=[        SLANG_VK_RETURN_ON_FAIL_REPORT(
-            m_api.vkBindImageMemory(m_device, texture->m_image, texture->m_imageMemory, 0),
+    set(_oom_vk_placed_bind_old [=[        SLANG_VK_RETURN_ON_FAIL_REPORT(
+            m_api.vkBindImageMemory(
+                m_device,
+                texture->m_image,
+                heapInfo.deviceMemory,
+                heapInfo.offset + desc.heapOffset
+            ),
             this
         );]=])
-    set(_oom_vk_bind_new [=[        {
-            const VkResult pprResult =
-                m_api.vkBindImageMemory(m_device, texture->m_image, texture->m_imageMemory, 0);
+    set(_oom_vk_placed_bind_new [=[        {
+            const VkResult pprResult = m_api.vkBindImageMemory(
+                m_device,
+                texture->m_image,
+                heapInfo.deviceMemory,
+                heapInfo.offset + desc.heapOffset
+            );
             if (pprResult != VK_SUCCESS)
             {
                 ::rhi::vk::reportVulkanError(pprResult, "vkBindImageMemory", SLANG_RHI_SOURCE_LOCATION(), this);
@@ -61,24 +75,7 @@ if(SLANG_RHI_ENABLE_VULKAN)
                            : SLANG_FAIL;
             }
         }]=])
-    _ppr_texture_oom_replace_once(_oom_texture "${_oom_vk_bind_old}" "${_oom_vk_bind_new}")
-
-    set(_oom_vk_memory_old [=[        SLANG_VK_RETURN_ON_FAIL_REPORT(
-            m_api.vkAllocateMemory(m_device, &allocInfo, nullptr, &texture->m_imageMemory),
-            this
-        );]=])
-    set(_oom_vk_memory_new [=[        {
-            const VkResult pprResult =
-                m_api.vkAllocateMemory(m_device, &allocInfo, nullptr, &texture->m_imageMemory);
-            if (pprResult != VK_SUCCESS)
-            {
-                ::rhi::vk::reportVulkanError(pprResult, "vkAllocateMemory", SLANG_RHI_SOURCE_LOCATION(), this);
-                return pprResult == VK_ERROR_OUT_OF_DEVICE_MEMORY || pprResult == VK_ERROR_OUT_OF_HOST_MEMORY
-                           ? SLANG_E_OUT_OF_MEMORY
-                           : SLANG_FAIL;
-            }
-        }]=])
-    _ppr_texture_oom_replace_once(_oom_texture "${_oom_vk_memory_old}" "${_oom_vk_memory_new}")
+    _ppr_texture_oom_replace_once(_oom_texture "${_oom_vk_placed_bind_old}" "${_oom_vk_placed_bind_new}")
 
     file(WRITE "${_oom_directory}/vk-texture.cpp.in" "${_oom_texture}")
     configure_file("${_oom_directory}/vk-texture.cpp.in" "${_oom_directory}/vk-texture.cpp" COPYONLY)

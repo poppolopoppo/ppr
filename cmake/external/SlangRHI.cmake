@@ -2,11 +2,14 @@
 # Provides a unified graphics API abstraction layer with support for multiple graphics backends
 # NOTE: This package includes Slang transitively via SLANG_RHI_FETCH_SLANG option
 
-# Verified pin: GIT_TAG a78e208 is the prefix of a78e208be303df9f934a52e5557665b9b3538cb9
-# (2026-10-29, #949). The Vulkan vk-surface.cpp at this revision was reviewed
-# and its normalized SHA-256 re-recorded in PatchSlangRhiSurface.cmake.
-# SLANG_RHI_FETCH_SLANG_VERSION stays 2026.17.1: upstream still defaults to it
-# and only supplies URL hashes when the fetched version equals SLANG_HASH_VERSION.
+# Verified pin: d47abb1e is the prefix of d47abb1ef901bd6f39297974b7f78541dc3b72fe
+# (2026-11-30; upstream publishes no tags). The Vulkan and D3D12 sources consumed
+# by the local patch recipes were reviewed at this revision and their normalized
+# SHA-256 re-recorded in the PatchSlangRhi*.cmake files.
+#
+# Slang stays on upstream's hash-verified 2026.22 default: upstream only supplies
+# archive digests for its own SLANG_HASH_VERSION, so moving past it needs a
+# PPR-supplied digest.
 
 set(SLANG_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
 set(SLANG_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -20,12 +23,12 @@ endif ()
 CPMAddPackage(
     NAME slang-rhi
     GITHUB_REPOSITORY shader-slang/slang-rhi
-    GIT_TAG a78e208
+    GIT_TAG d47abb1ef901bd6f39297974b7f78541dc3b72fe
     CMAKE_ARGS
         "-DCMAKE_CXX_FLAGS=${SLANG_ANNOTATE_STL_FLAG}"
     OPTIONS
         "SLANG_RHI_FETCH_SLANG ON"
-        "SLANG_RHI_FETCH_SLANG_VERSION 2026.17.1"
+        "SLANG_RHI_FETCH_SLANG_VERSION 2026.22"
         "SLANG_RHI_BUILD_SHARED OFF"
         "SLANG_RHI_BUILD_EXAMPLES OFF"
         "SLANG_RHI_BUILD_TESTS OFF"

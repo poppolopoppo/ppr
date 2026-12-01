@@ -13,7 +13,7 @@ module bindings for third-party libraries consumed by the engine.
   Mango (upstream `t0rakka/mango` pinned to `3c203ae4` and patched for module linkage by `PatchMangoModuleLinkage.cmake`
   + `MangoModuleLinkage.patch`, vcpkg prefix path + triplet passthrough, AVX/AVX2/SSE2/SSE4, `BUILD_IMPORT3D ON`,
   `BUILD_TESTS OFF` + `BUILD_TOOLS OFF` (Linux bring-up: skip unneeded Mango tests/tools), no examples/OpenGL/Vulkan/shared-libs; ASan adds `/D_ANNOTATE_STL` via `CMAKE_CXX_FLAGS`), rapidhash (interface
-  target), and SlangRHI (pinned `a78e208`, `SLANG_RHI_FETCH_SLANG ON` + `SLANG_RHI_FETCH_SLANG_VERSION 2026.17.1`, unity build, CPU/D3D11/Optix/CUDA off, `CXX_MODULE_STD OFF`).
+  target), and SlangRHI (pinned `d47abb1e`, `SLANG_RHI_FETCH_SLANG ON` + `SLANG_RHI_FETCH_SLANG_VERSION 2026.22`, unity build, CPU/D3D11/Optix/CUDA off, `CXX_MODULE_STD OFF`).
 - **Mango normalization** (`Mango.cmake`): each concrete `mango*` target (`mango`, `mango-core`, `mango-image`,
   `mango-import3d`, `mango-window`, `mango-opengl`, `mango-vulkan`) sets `CXX_MODULE_STD OFF` locally and strips
   `/MP`, `/arch:AVX*`, `/Ox` (genex-wrapped) plus Clang `-m(avx512|avx|sse|bmi|fma|sha|aes|pclmul|popcnt|f16c|lzcnt)`
@@ -81,7 +81,7 @@ module bindings for third-party libraries consumed by the engine.
   the single `resolveView` transition uses `RenderTarget`, matching the existing
   `COLOR_ATTACHMENT_OPTIMAL` resolve layout/stage/access. Explicit resolve/transfer
   state mappings and D3D are unchanged. The clean pinned command source is
-  normalized/hash-checked (`bcc7fbd2…740a24`), its one anchor and one target source
+  normalized/hash-checked (`767b7611…ab741`), its one anchor and one target source
   registration are required, and CPM sources remain untouched. An already/partly
   patched source fails the clean-input guard. Reconfigure regenerates from the
   clean pin via `configure_file(COPYONLY)`; identical generated output preserves
@@ -91,11 +91,13 @@ module bindings for third-party libraries consumed by the engine.
 - `PatchSlangRhiTextureOom.cmake` — hash-checked Vulkan
   `src/vulkan/vk-texture.cpp` and D3D12 `src/d3d12/d3d12-resource.cpp` copies that
   preserve `VK_ERROR_OUT_OF_DEVICE_MEMORY`/`VK_ERROR_OUT_OF_HOST_MEMORY` and
-  `E_OUTOFMEMORY` as `SLANG_E_OUT_OF_MEMORY` at image, memory, allocator-resource
-  and committed-resource creation. Other failures and diagnostics are unchanged.
-  Exactly one registered replacement per enabled backend composes after the MSAA
-  Vulkan device/command overlays; CPM sources remain untouched. Vulkan configure is
-  verified; D3D12 anchor/runtime qualification awaits a Windows host.
+  `E_OUTOFMEMORY` as `SLANG_E_OUT_OF_MEMORY` at placed-image create/bind and at
+  allocator/committed-resource creation. Ordinary committed Vulkan textures now go
+  through upstream's VMA allocator, which already maps those results, so those two
+  replacements were retired with the VMA migration. Other failures and diagnostics
+  are unchanged. Exactly one registered replacement per enabled backend composes
+  after the MSAA Vulkan device/command overlays; CPM sources remain untouched.
+  D3D12 anchor/runtime qualification awaits a Windows host.
 - `GLFW.cmake` / `Mango.cmake` / `rapidhash.cmake` — per-dependency fetch/link settings.
 - `PatchMangoModuleLinkage.cmake` / `MangoModuleLinkage.patch` — hash-keyed, fail-closed linkage patch applied to the
   upstream Mango checkout (replaces the former fork).

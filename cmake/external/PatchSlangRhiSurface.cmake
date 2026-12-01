@@ -7,7 +7,7 @@ set(_surface_original "${slang-rhi_SOURCE_DIR}/src/vulkan/vk-surface.cpp")
 file(READ "${_surface_original}" _surface_source)
 string(REPLACE "\r\n" "\n" _surface_source "${_surface_source}")
 string(SHA256 _surface_hash "${_surface_source}")
-if(NOT _surface_hash STREQUAL "a88d8f44e00da3f4961b823e3d146047b5e1cb4bb4b957d350c83d9dd896ee8d")
+if(NOT _surface_hash STREQUAL "7a05f9b260aa2483906fa31fc4fbbb0c47193c84096ef6a559e2e8cc5711c27b")
     message(FATAL_ERROR "Slang-RHI Vulkan surface differs from the reviewed pin")
 endif()
 
