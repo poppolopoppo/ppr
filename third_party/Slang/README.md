@@ -3,7 +3,7 @@
 Upstream: https://github.com/shader-slang/slang (documentation: https://shader-slang.org/)
 
 Build route: **prebuilt release**, fetched by slang-rhi
-(`SLANG_RHI_FETCH_SLANG ON`, `SLANG_RHI_FETCH_SLANG_VERSION 2026.17.1`) into
+(`SLANG_RHI_FETCH_SLANG ON`, `SLANG_RHI_FETCH_SLANG_VERSION 2026.23`) into
 the build tree; PPR has no direct CMake for it. The fetched tree carries
 `bin/`, `include/`, `lib/`, `LICENSE`, and `LICENSES/`.
 
@@ -45,12 +45,17 @@ executables; keep the applicable notice files with redistributed binaries.
 - Errors surface only as engine error codes (`shader::errc`, the shared Slang
   `Result` mapping); no Slang type crosses a module interface.
 
-## Why 2026.17.1
+## Why 2026.23
 
 The version is pinned by PPR through slang-rhi's documented option and the
-matching prebuilt release; changing it means re-verifying the whole shader
-stack (module compile, reflection/CPU-GPU layouts, DXBC/DXIL targets) as one
-reviewed change — see the Slang-RHI entry for the fetch wiring.
+matching prebuilt release. Upstream slang-rhi only supplies archive digests for
+its own `SLANG_HASH_VERSION` (2026.22), so PPR passes the reviewed
+`SLANG_RHI_SLANG_URL_HASH` for 2026.23 explicitly; see the Slang-RHI entry for
+the per-host digests and the fetch wiring. 2026.23 carries shader-language
+breaking changes (basic-type joins, HLSL declarations as compile conditions),
+so the whole shader stack — module compile, reflection/CPU-GPU layouts,
+DXBC/DXIL targets and runtime-compiled game shaders — is the acceptance check
+for this pin, not just a successful build.
 
 ## Runtime distribution note
 

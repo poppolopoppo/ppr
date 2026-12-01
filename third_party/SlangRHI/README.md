@@ -7,11 +7,15 @@ Build route: CPM source build, `cmake/external/SlangRHI.cmake`:
 - `GIT_TAG d47abb1ef901bd6f39297974b7f78541dc3b72fe` (2026-11-30; the
   project publishes no tags, so the pin is the commit). The patch recipes gate
   every consumed source on its normalized SHA-256 at this revision.
-- Slang stays at upstream's `2026.22` default in this change. Upstream only
-  supplies archive digests for the version recorded in its own
-  `SLANG_HASH_VERSION`, and `2026.22` is that version, so the download stays
-  hash-verified without a PPR-side digest.
-
+- Slang is fetched at `v2026.23` with a PPR-supplied archive digest:
+  upstream only sets `SLANG_RHI_SLANG_URL_HASH` when the requested version
+  equals its own `SLANG_HASH_VERSION` (2026.22), so `SlangRHI.cmake` selects the
+  reviewed SHA-256 for the exact per-host archive and passes it as
+  `SLANG_RHI_SLANG_URL_HASH`. Reviewed digests: Windows x86_64
+  `9fce5e31…`, Windows ARM64 `1305277c…`, Linux x86_64 `04b9bb43…`,
+  Linux ARM64 `a1c0e8ac…`, macOS x86_64 `8b13d3c4…`, macOS ARM64 `caa214ee…`,
+  Emscripten `6fd62142…` (full values in `SlangRHI.cmake`). A missing entry
+  fails the configure instead of downloading unverified.
 - `SLANG_RHI_ENABLE_CUDA/OPTIX/CPU/D3D11` all `OFF`; Vulkan and D3D12 keep
   their upstream defaults (`ON`). Runtime device creation goes through
   `DeviceType::Default` (slang-rhi's own API resolution) with an
