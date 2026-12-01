@@ -360,6 +360,20 @@ namespace pP {
             m_display_controller.pending()->m_resolved.m_value, m_display_controller.committed());
         m_window_operation_transaction = 0u;
         m_pending_window_geometry.reset();
+        if (auto *const trace = frameTrace()) {
+            const auto &pending = *m_display_controller.pending();
+            const auto &settings = pending.m_resolved.m_value;
+            trace->main({
+                .m_event = "request",
+                .m_phase = "display",
+                .m_frame = getFrameIndex(),
+                .m_generation = generation,
+                .m_transaction = pending.m_transaction_id,
+                .m_revision = pending.m_resolved.m_revision,
+                .m_extent = int2{static_cast<i32>(settings.m_width), static_cast<i32>(settings.m_height)},
+            });
+        }
+
         requestFrameAdmissionWake();
         return {};
     }
@@ -636,6 +650,18 @@ namespace pP {
 
         m_lane_surface_handle = result.m_identity.m_handle;
         m_lane_surface_generation = applied.m_generation;
+        if (auto *const trace = frameTrace()) {
+            trace->main({
+                .m_event = "display_ack",
+                .m_phase = was_restoring ? "restore" : "apply",
+                .m_frame = getFrameIndex(),
+                .m_generation = applied.m_generation,
+                .m_transaction = result.m_transaction_id,
+                .m_revision = m_display_controller.resolved().m_revision,
+                .m_extent = applied.m_extent,
+                .m_error = error.value(),
+            });
+        }
 
         if (m_display_controller.transactionState() == EDisplayTransaction::idle) {
             if (not was_restoring) {
@@ -656,6 +682,11 @@ namespace pP {
     // ------------------------------------------------------------------
 
     std::error_code Application::run() {
+        m_frame_trace = FrameTrace::fromEnvironment(ITimerClock::steady());
+        PPR_DEFER {
+            m_frame_trace.reset();
+        };
+
         // Exception safety net only: the fused finishRun_() below owns
         // normal-path cleanup, so this fires solely when an exception
         // escapes the loop body itself (best effort; the exception still
@@ -1451,7 +1482,7 @@ namespace pP {
         PPR_ASSERT(m_renderer != nullptr);
         PPR_ASSERT(not renderLaneOwnsRenderer_());
 
-        auto lane = std::make_unique<RenderLane>(observationClock());
+        auto lane = std::make_unique<RenderLane>(observationClock(), frameTrace());
         RenderLane *const lane_view = lane.get();
         lane_view->setSurfaceExecutor([this](const RenderSurfaceRequest &request, RenderSurfaceResult &result) {
             if (not m_renderer) {
@@ -1599,6 +1630,20 @@ namespace pP {
     }
 
     std::error_code Application::probeFrameAdmissionPreUpdate_(bool &out_skip) {
+        const auto trace_skip = [this](const char *const reason) {
+            if (auto *const trace = frameTrace()) {
+                trace->main({
+                    .m_event = "admission",
+                    .m_phase = "pre_update",
+                    .m_reason = reason,
+                    .m_frame = getFrameIndex(),
+                    .m_generation = m_lane_surface_generation,
+                    .m_revision = m_display_controller.resolved().m_revision,
+                    .m_extent = int2{m_display_controller.applied().m_width, m_display_controller.applied().m_height},
+                });
+            }
+        };
+
         out_skip = false;
         if (not m_domain.m_needs_rendering or not m_renderer) {
             return default_value_v;
@@ -1637,6 +1682,7 @@ namespace pP {
             reconcileSubmittedReservations_();
             if (m_display_controller.admissionSuspended()) {
                 out_skip = true;
+                trace_skip("display_suspended");
                 return default_value_v;
             }
 
@@ -1645,12 +1691,14 @@ namespace pP {
                 // above. Only the settled/retired half leaves — a merely
                 // CPU-consumed record NEVER reopens capacity.
                 out_skip = true;
+                trace_skip("frame_credit");
                 return default_value_v;
             }
 
             if (const std::error_code acquire_err = m_frame_reservations.acquire();
                 acquire_err == std::make_error_code(std::errc::device_or_resource_busy)) {
                 out_skip = true;
+                trace_skip("frame_credit");
                 return default_value_v;
             } else if (acquire_err) [[unlikely]] {
                 return acquire_err;
@@ -1691,6 +1739,7 @@ namespace pP {
         if (const std::error_code probe_err = m_renderer->checkFrameAdmission()) {
             if (probe_err == std::make_error_code(std::errc::device_or_resource_busy)) {
                 out_skip = true;
+                trace_skip("stage_capacity");
                 return default_value_v;
             }
             return probe_err;
@@ -1712,17 +1761,20 @@ namespace pP {
 
         if (m_display_controller.admissionSuspended()) {
             out_skip = true;
+            trace_skip("display_suspended");
             return default_value_v;
         }
 
         if (m_frame_reservations.outstanding() >= kMaxOutstandingFrames) {
             out_skip = true;
+            trace_skip("frame_credit");
             return default_value_v;
         }
 
         if (const std::error_code acquire_err = m_frame_reservations.acquire();
             acquire_err == std::make_error_code(std::errc::device_or_resource_busy)) {
             out_skip = true;
+            trace_skip("frame_credit");
             return default_value_v;
         } else if (acquire_err) [[unlikely]] {
             return acquire_err;

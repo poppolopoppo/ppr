@@ -56,6 +56,30 @@ namespace pP {
             TimePoint m_start;
         };
 
+        // Call only with tracing enabled so disabled frames never construct a record.
+        [[nodiscard]] FrameTraceEvent tracePacket(
+            const RenderFrameRequest &request, const char *event, const char *phase, int2 target = zero_v) noexcept {
+            FrameTraceEvent entry{
+                .m_event = event,
+                .m_phase = phase,
+                .m_mode = request.retainedPictureOnly() ? "retained_C" : "live_AB",
+                .m_boundary = request.m_world_boundary.value_or(WorldBoundary{}),
+                .m_target = target,
+            };
+            entry.stamp(*request.m_packet);
+            return entry;
+        }
+
+        void traceStageSettlement(FrameTraceEvent &event, const RenderStageResult &stage) noexcept {
+            event.m_fence = stage.m_submission;
+            event.m_error = stage.m_error.value();
+            switch (stage.m_settlement) {
+                case FrameSettlement::kRejected: event.m_reason = "rejected"; break;
+                case FrameSettlement::kSubmitted: event.m_reason = "submitted"; break;
+                case FrameSettlement::kSubmitFailed: event.m_reason = "submit_unknown"; break;
+            }
+        }
+
         // Every settlement path — applied, minimized, obsolete, cancelled, drop
         // in transition, or worker error — must carry the same grid-payload
         // manifest the client staged, so the derived host never has to guess
@@ -185,6 +209,43 @@ namespace pP {
 
         m_player->getListener().addInputMapping(
             m_camera_input_mapping, static_cast<int>(EInputMappingPriority::camera));
+        if (auto *const trace = frameTrace()) {
+            m_player->getListener().setRawKeyCallback(
+                [this, trace, grabbing = false](TimeSpan, const InputMessage &message) mutable noexcept {
+                    const char *interaction = nullptr;
+                    if (message.m_key == InputKey::mouse_wheel_axis_y) {
+                        interaction = "wheel";
+                    } else if (message.m_key == InputKey::middle_mouse_button) {
+                        grabbing = not message.isReleased();
+                        interaction = grabbing ? "pan_begin" : "pan_end";
+                    } else if (grabbing and message.m_key == InputKey::mouse_2d) {
+                        interaction = "pan";
+                    }
+
+                    if (interaction and m_main_viewport) {
+                        const Window &window = m_main_viewport->getWindow();
+                        const auto generation = renderLaneOwnsRenderer_()
+                                                    ? laneSurfaceGeneration(window.m_handle)
+                                                    : getRenderer().surfaceGenerationFor(window.m_handle);
+                        const auto &camera = m_camera->getSnapshot();
+                        trace->main({
+                            .m_event = "request",
+                            .m_phase = "input",
+                            .m_reason = interaction,
+                            .m_frame = getFrameIndex(),
+                            .m_generation = generation,
+                            .m_camera = camera.m_revision,
+                            .m_camera_cut = m_camera_cut_generation,
+                            .m_extent = window.m_framebuffer_size,
+                            .m_camera_origin = camera.m_origin,
+                            .m_camera_scale = camera.m_ortho_scale,
+                            .m_camera_fov = camera.m_fov,
+                        });
+                    }
+
+                    return EInputMessageResponse::unhandled;
+                });
+        }
 
         const safe_ptr<IInputService> input_service = getPlatform().getInputService();
 
@@ -1186,6 +1247,11 @@ namespace pP {
                 ++m_camera_cut_generation;
             }
             m_frame_packet->m_render_camera_cut = m_camera_cut_generation;
+            if (auto *const trace = frameTrace()) {
+                FrameTraceEvent event{.m_event = "request", .m_phase = "camera"};
+                event.stamp(*m_frame_packet);
+                trace->main(event);
+            }
         }
 
         // P2 pass-affinity: pass mutations run ON the owner lane (worker
@@ -1279,6 +1345,19 @@ namespace pP {
         }
 
         Application::onLaneFrameConsumed_(result);
+        if (auto *const trace = frameTrace();
+            trace and result.m_presented and not result.m_error and not result.m_dropped) {
+            trace->main({
+                .m_event = "observed",
+                .m_phase = "completion",
+                .m_frame = result.m_frame_id,
+                .m_generation = result.m_surface_generation,
+                .m_revision = displayController().resolved().m_revision,
+                .m_boundary = result.m_world_boundary.value_or(WorldBoundary{}),
+                .m_fence = result.m_stages[kRenderStagePresent].m_submission,
+            });
+        }
+
         if (result.m_drop_reason != ERenderFrameDrop::none) {
             ++m_diagnostics.m_drops[static_cast<std::size_t>(result.m_drop_reason)];
         }
@@ -1646,6 +1725,12 @@ namespace pP {
             return inline_result.m_error;
         }
         std::error_code inline_err{};
+        if (auto *const trace = frameTrace()) {
+            auto event = tracePacket(inline_request, "admission", "inline");
+            event.m_reason = "accepted";
+            trace->main(event);
+        }
+
         const auto started = observationClock().now();
         try {
             inline_err = executeRenderWork_(inline_request, inline_result);
@@ -1790,6 +1875,7 @@ namespace pP {
         };
         Renderer &renderer = getRenderer();
         const FramePacket &packet = *request.m_packet;
+        auto *const trace = frameTrace();
         const GpuStageIdentity scene_identity{packet.m_frame_id, packet.m_surface_generation, kRenderStageScene};
         bool slab_work_armed{};
         PPR_DEFER {
@@ -1853,6 +1939,12 @@ namespace pP {
         // work. No stage is attempted, so no consumption ack: the payload is
         // re-staged next buildable frame.
         if (not hasRenderTarget(packet)) {
+            if (trace) {
+                auto event = tracePacket(request, "admission", "execute");
+                event.m_reason = "no_extent";
+                trace->lane(event);
+            }
+
             return default_value_v;
         }
 
@@ -1867,6 +1959,13 @@ namespace pP {
         if (renderer.isSurfaceWorkObsolete(packet_surface)) {
             out_result.m_dropped = true;
             out_result.m_drop_reason = ERenderFrameDrop::obsolete_surface;
+            if (trace) {
+                auto event = tracePacket(request, "admission", "execute");
+                event.m_reason = "obsolete_generation";
+                event.m_expected_generation = renderer.surfaceGenerationFor(packet.m_surface_identity);
+                trace->lane(event);
+            }
+
             PPR_LOG(
                 Editor, info, "dropping packet for obsolete surface generation",
                 {
@@ -1885,6 +1984,10 @@ namespace pP {
             // output and the detached UI are eligible for this packet.
             out_result.m_grid_observations.reset();
             return executePresentStage_(request, out_result, grid, std::nullopt, false, injected_stage, clock, cpu);
+        }
+
+        if (trace) {
+            trace->lane(tracePacket(request, "stageA", "prepare", grid.m_raster));
         }
 
         // The owner lane uses the service captured at startup; a live service
@@ -1985,10 +2088,17 @@ namespace pP {
                 .m_cell_size_m = request.m_cell_size_m,
                 .m_backdrop_world_z = m_grid_pass->backdropReceiverZ(),
             };
-            PPR_RETURN_ERROR_ON_FAIL(
-                Editor, m_reconstruction->beginFrame(
-                            device, packet.m_camera, grid, active_identity, packet.m_render_camera_cut,
-                            renderer.completedFenceValue(), not request.m_msaa_upsampling, history_inputs));
+            const auto scene_begin = m_reconstruction->beginFrame(
+                device, packet.m_camera, grid, active_identity, packet.m_render_camera_cut,
+                renderer.completedFenceValue(), not request.m_msaa_upsampling, history_inputs);
+            if (trace and scene_begin == std::errc::device_or_resource_busy) {
+                auto event = tracePacket(request, "admission", "scene_output", grid.m_raster);
+                event.m_reason = "stage_capacity";
+                event.m_error = scene_begin.value();
+                trace->lane(event);
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(Editor, scene_begin);
 
             const std::error_code post_begin = m_post_process->beginFrame(
                 device, grid.m_resolved, active_identity, renderer.completedFenceValue());
@@ -1997,6 +2107,13 @@ namespace pP {
                 if (post_begin == std::make_error_code(std::errc::device_or_resource_busy)) {
                     out_result.m_dropped = true;
                     out_result.m_drop_reason = ERenderFrameDrop::stage_capacity;
+                    if (trace) {
+                        auto event = tracePacket(request, "admission", "post_output", grid.m_resolved);
+                        event.m_reason = "stage_capacity";
+                        event.m_error = post_begin.value();
+                        trace->lane(event);
+                    }
+
                     return {};
                 }
                 return post_begin;
@@ -2217,6 +2334,11 @@ namespace pP {
                 frame_error = std::make_error_code(std::errc::state_not_recoverable);
             }
             scene_serial = settleSceneStage_(out_result, before, frame_error);
+            if (trace) {
+                auto event = tracePacket(request, "stageA", "submit", grid.m_raster);
+                traceStageSettlement(event, out_result.m_stages[kRenderStageScene]);
+                trace->lane(event);
+            }
         }
 
         if (grid_stage.m_slab and out_result.m_grid_staging_applied) {
@@ -2240,6 +2362,26 @@ namespace pP {
                 .m_presentation_serial = scene_serial,
                 .m_extent = grid.m_resolved,
             };
+            const auto trace_resolve = [&](const char *const phase, const RenderStageResult *const settled) {
+                auto event = tracePacket(request, "stageB", phase, grid.m_resolved);
+                event.m_picture = {
+                    .m_frame = event.m_frame,
+                    .m_generation = event.m_generation,
+                    .m_camera = event.m_camera,
+                    .m_camera_cut = event.m_camera_cut,
+                    .m_scene_serial = scene_serial,
+                    .m_extent = source.m_extent,
+                    .m_slot = m_post_process->outputSlotForTrace(),
+                };
+                if (settled) {
+                    traceStageSettlement(event, *settled);
+                    event.m_picture.m_fence = settled->m_submission;
+                    trace->rememberPicture(event.m_picture);
+                }
+
+                trace->lane(event);
+            };
+
             const auto resolve_prepare = [&](const PreRenderContext &context) -> std::error_code {
                 const hal::ProfileScope scope_prepare{"Post.Prepare"};
                 context.m_encoder.pushDebugGroup("Post.Prepare", {});
@@ -2275,6 +2417,10 @@ namespace pP {
             }
 
             const FenceCompletionValue before = renderer.lastSubmittedFenceValue();
+            if (trace) {
+                trace_resolve("prepare", nullptr);
+            }
+
             try {
                 frame_error = renderer.renderToTexture(
                     output_texture, {resolve_draws},
@@ -2287,6 +2433,9 @@ namespace pP {
                 frame_error = std::make_error_code(std::errc::state_not_recoverable);
             }
             settleResolveStage_(out_result, before, frame_error, source);
+            if (trace) {
+                trace_resolve("submit", &out_result.m_stages[kRenderStageResolve]);
+            }
         }
 
         return executePresentStage_(
@@ -2303,6 +2452,7 @@ namespace pP {
         const std::optional<u32> injected_stage, const ITimerClock *const clock, RenderCpuObservations &cpu) {
         Renderer &renderer = getRenderer();
         const FramePacket &packet = *request.m_packet;
+        auto *const trace = frameTrace();
         const SurfaceIdentity packet_surface{
             .m_handle = packet.m_surface_identity,
             .m_generation = packet.m_surface_generation,
@@ -2323,6 +2473,26 @@ namespace pP {
         }
 
         const bool present_picture = picture_source.m_presentation_serial != 0u;
+        const FrameTracePicture *stamped_picture = nullptr;
+        const char *trace_picture_mode = nullptr;
+        if (trace) {
+            const auto [slot, fence] = m_post_process->pictureKeyForTrace();
+            stamped_picture = trace->picture(slot, fence);
+            const bool selected_fresh = fence != kFenceValueNone and
+                                        fence == out_result.m_stages[kRenderStageResolve].m_submission;
+            trace_picture_mode = present_picture ? (selected_fresh ? "fresh" : "retained") : "none";
+
+            auto event = tracePacket(request, "presentC", "select", grid.m_resolved);
+            event.m_mode = trace_picture_mode;
+            event.m_reason = present_picture ? "selected" : "no_picture";
+            if (stamped_picture) {
+                event.m_picture = *stamped_picture;
+                event.m_boundary = picture_source.m_boundary.value_or(WorldBoundary{});
+            }
+
+            trace->lane(event);
+        }
+
         if (not scene_world and not present_picture) {
             out_result.m_dropped = true;
         }
@@ -2437,6 +2607,22 @@ namespace pP {
             // this C submission completed. A rejected C proves nothing and
             // extends nothing.
             const RenderStageResult &present_stage = out_result.m_stages[kRenderStagePresent];
+            if (trace) {
+                auto event = tracePacket(request, "presentC", "return", grid.m_window);
+                event.m_mode = trace_picture_mode;
+                event.m_generation = renderer.surfaceGenerationFor(packet.m_surface_identity);
+                traceStageSettlement(event, present_stage);
+                if (out_result.m_presented) {
+                    event.m_reason = "presented";
+                }
+                if (stamped_picture) {
+                    event.m_picture = *stamped_picture;
+                    event.m_boundary = picture_source.m_boundary.value_or(WorldBoundary{});
+                }
+
+                trace->lane(event);
+            }
+
             if (out_result.m_presented and present_stage.m_settlement == FrameSettlement::kSubmitted) {
                 const auto source = m_post_process->presentedPictureSource();
                 out_result.m_world_boundary = source.m_boundary;
@@ -2525,6 +2711,15 @@ namespace pP {
                     break;
                 }
             }
+            if (trace) {
+                constexpr std::array phases{"stageA", "stageB", "presentC"};
+                auto event = tracePacket(
+                    request, "admission", dropped_stage < phases.size() ? phases[dropped_stage] : "execute");
+                event.m_reason = "stage_capacity";
+                event.m_error = stage_failure.value();
+                trace->lane(event);
+            }
+
             PPR_LOG(
                 Editor, info, "dropped frame at stage rejection",
                 {

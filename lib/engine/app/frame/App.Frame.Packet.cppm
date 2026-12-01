@@ -3,6 +3,7 @@ module;
 export module engine.app:frame.packet;
 
 import :renderer.frame_fence;
+import :renderer.types;
 import :scene.camera;
 import :window.handle;
 import :window.viewport;
@@ -74,4 +75,67 @@ export namespace pP {
         u64 frame_id, TimeSpan delta_time, TimeSpan total_elapsed, const CameraSnapshot &camera,
         const Viewport &viewport, WindowViewport::ViewportRevision viewport_revision, const Window &window);
 
+    // ------------------------------------------------------------------
+    // opt-in fresh-picture trace
+    // ------------------------------------------------------------------
+
+    struct FrameTracePicture {
+        u64 m_frame{}, m_generation{}, m_camera{}, m_camera_cut{};
+        FenceCompletionValue m_fence{};
+        u64 m_scene_serial{};
+        int2 m_extent{zero_v};
+        u32 m_slot{std::numeric_limits<u32>::max()};
+    };
+
+    struct FrameTraceEvent {
+        // All text is a stable literal; the record owns only value stamps.
+        const char *m_event{}, *m_phase{}, *m_reason{}, *m_mode{};
+        u64 m_frame{}, m_generation{}, m_camera{}, m_camera_cut{};
+        u64 m_transaction{}, m_revision{};
+        u64 m_baseline_frame{}, m_expected_generation{};
+        WorldBoundary m_boundary{};
+        FrameTracePicture m_picture{};
+        FenceCompletionValue m_fence{};
+        int2 m_extent{zero_v};
+        int2 m_target{zero_v};
+        float3 m_camera_origin{zero_v};
+        float m_camera_scale{}, m_camera_fov{};
+        int m_error{};
+        bool m_writer_sealed{};
+
+        void stamp(const FramePacket &packet) noexcept {
+            m_frame = packet.m_frame_id;
+            m_generation = packet.m_surface_generation;
+            m_camera = packet.m_camera.m_revision;
+            m_camera_cut = packet.m_render_camera_cut;
+            m_extent = packet.m_framebuffer_size;
+            m_camera_origin = packet.m_camera.m_origin;
+            m_camera_scale = packet.m_camera.m_ortho_scale;
+            m_camera_fov = packet.m_camera.m_fov;
+        }
+    };
+
+    class FrameTrace {
+    public:
+        [[nodiscard]] static std::unique_ptr<FrameTrace> fromEnvironment(const ITimerClock &clock);
+        ~FrameTrace() noexcept;
+
+        // Main is the frame producer; the render lane owns claim and encode.
+        // Each stream has one writer. Inline render uses both on main.
+        void main(FrameTraceEvent event) noexcept;
+        void lane(FrameTraceEvent event) noexcept;
+
+        // Lane-only stamps, keyed by the exact accepted B output slot and fence.
+        void rememberPicture(const FrameTracePicture &picture) noexcept;
+        [[nodiscard]] const FrameTracePicture *picture(u32 slot, FenceCompletionValue fence) const noexcept;
+
+    private:
+        struct Stream;
+        explicit FrameTrace(const ITimerClock &clock);
+
+        const ITimerClock &m_clock;
+        TimePoint m_origin;
+        std::unique_ptr<Stream> m_main, m_lane;
+        std::array<FrameTracePicture, kFrameRingSlots> m_pictures{};
+    };
 }

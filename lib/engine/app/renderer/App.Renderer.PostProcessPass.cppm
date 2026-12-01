@@ -131,6 +131,18 @@ export namespace pP {
             ReconstructionHistoryStamp m_history{};
         };
 
+        [[nodiscard]] u32 outputSlotForTrace() const noexcept {
+            return m_selected;
+        }
+
+        [[nodiscard]] std::pair<u32, FenceCompletionValue> pictureKeyForTrace() const noexcept {
+            if (m_picture_read) {
+                return {m_picture_read->m_slot, m_picture_read->m_generation};
+            }
+
+            return {kFrameRingSlots, kFenceValueNone};
+        }
+
         void notifySubmitted(FenceCompletionValue submit_value, PictureSource source) noexcept;
         [[nodiscard]] PictureSource selectedPictureSource() const noexcept;
         [[nodiscard]] PictureSource presentedPictureSource() const noexcept;

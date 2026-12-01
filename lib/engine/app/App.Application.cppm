@@ -4,6 +4,7 @@ export module engine.app:application;
 
 import :display;
 import :display.settings;
+import :frame.packet;
 import :frame.render_lane;
 import :renderer;
 import :renderer.frame_fence;
@@ -479,6 +480,10 @@ export namespace pP {
             return m_render_lane.get();
         }
 
+        [[nodiscard]] FrameTrace *frameTrace() const noexcept {
+            return m_frame_trace.get();
+        }
+
         // P2 surface-generation mirror (hint): the last generation the lane
         // reported for a surface handle. Fresh claims re-verify on the lane.
         [[nodiscard]] SurfaceGeneration laneSurfaceGeneration(WindowHandle handle) const noexcept {
@@ -510,6 +515,7 @@ export namespace pP {
 
     private:
         std::unique_ptr<Renderer> m_renderer{};
+        std::unique_ptr<FrameTrace> m_frame_trace{};
 
         TimerManager m_application_clock{};
         std::optional<TimePoint> m_last_admitted_tick{};

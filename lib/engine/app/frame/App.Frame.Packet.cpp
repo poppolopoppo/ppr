@@ -1,3 +1,8 @@
+module;
+
+#include <cstdio>
+#include <cstdlib>
+
 module engine.app;
 
 import :frame.packet;
@@ -34,5 +39,139 @@ namespace pP {
         packet.m_surface_native = window.m_native;
         packet.m_surface_display = window.m_display;
         return packet;
+    }
+
+    // ------------------------------------------------------------------
+    // opt-in fresh-picture trace
+    // ------------------------------------------------------------------
+
+    struct FrameTrace::Stream {
+        struct Entry {
+            TimePoint m_time{};
+            FrameTraceEvent m_event{};
+        };
+
+        std::array<Entry, 131'072u> m_entries{};
+        std::size_t m_count{}, m_lost{};
+
+        void append(const TimePoint now, const FrameTraceEvent &event) noexcept {
+            if (m_count == m_entries.size()) {
+                ++m_lost;
+                return;
+            }
+
+            m_entries[m_count++] = {now, event};
+        }
+    };
+
+    FrameTrace::FrameTrace(const ITimerClock &clock)
+        : m_clock(clock), m_origin(clock.now()), m_main(std::make_unique<Stream>()),
+          m_lane(std::make_unique<Stream>()) {
+    }
+
+    std::unique_ptr<FrameTrace> FrameTrace::fromEnvironment(const ITimerClock &clock) {
+#if defined(_WIN32)
+        char enabled[2]{};
+        std::size_t length{};
+        if (::getenv_s(&length, enabled, sizeof(enabled), "PPR_FRAME_TRACE") != 0 or
+            length != sizeof(enabled) or
+            enabled[0] != '1') {
+            return {};
+        }
+#else
+        const char *const enabled = std::getenv("PPR_FRAME_TRACE");
+        if (enabled == nullptr or std::string_view{enabled} != "1") {
+            return {};
+        }
+#endif
+
+        return std::unique_ptr<FrameTrace>{new FrameTrace{clock}};
+    }
+
+    void FrameTrace::main(const FrameTraceEvent event) noexcept {
+        m_main->append(m_clock.now(), event);
+    }
+
+    void FrameTrace::lane(const FrameTraceEvent event) noexcept {
+        m_lane->append(m_clock.now(), event);
+    }
+
+    void FrameTrace::rememberPicture(const FrameTracePicture &picture) noexcept {
+        if (picture.m_slot < m_pictures.size() and picture.m_fence != kFenceValueNone) {
+            m_pictures[picture.m_slot] = picture;
+        }
+    }
+
+    const FrameTracePicture *FrameTrace::picture(const u32 slot, const FenceCompletionValue fence) const noexcept {
+        if (slot >= m_pictures.size() or fence == kFenceValueNone or m_pictures[slot].m_fence != fence) {
+            return nullptr;
+        }
+
+        return &m_pictures[slot];
+    }
+
+    FrameTrace::~FrameTrace() noexcept {
+        // The application drains and joins the lane before destroying the trace.
+        const auto nanos = [](const TimeSpan span) {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(span);
+        };
+        char path[80]{};
+        std::snprintf(
+            path, sizeof(path), "ppr-frame-trace-%lld.log",
+            static_cast<long long>(nanos(m_origin.time_since_epoch()).count()));
+        std::FILE *output{};
+#if defined(_WIN32)
+        std::ignore = ::fopen_s(&output, path, "w");
+#else
+        output = std::fopen(path, "w");
+#endif
+        if (not output) {
+            std::fprintf(stderr, "PPR_FRAME_TRACE: could not open %s\n", path);
+            return;
+        }
+
+        std::size_t main_index{}, lane_index{};
+        while (main_index < m_main->m_count or lane_index < m_lane->m_count) {
+            const bool main = lane_index == m_lane->m_count or
+                              (main_index < m_main->m_count and
+                                  m_main->m_entries[main_index].m_time <= m_lane->m_entries[lane_index].m_time);
+            const auto &entry = main ? m_main->m_entries[main_index++] : m_lane->m_entries[lane_index++];
+            const auto &event = entry.m_event;
+            const auto &boundary = event.m_boundary;
+            const auto &picture = event.m_picture;
+            const auto number = [](const auto value) { return static_cast<unsigned long long>(value); };
+            const auto text = [](const char *const value) { return value ? value : "-"; };
+
+            std::fprintf(
+                output,
+                "t_ns=%lld thread=%s event=%s phase=%s reason=%s mode=%s frame=%llu gen=%llu camera=%llu "
+                "cut=%llu origin=%.9g,%.9g,%.9g scale=%.9g fov=%.9g extent=%dx%d target=%dx%d "
+                "tx=%llu revision=%llu baseline_frame=%llu expected_gen=%llu writer_sealed=%d "
+                "boundary_owner=%llu boundary_world=%llu boundary_sequence=%llu boundary_phase=%u "
+                "fence=%llu error=%d picture_frame=%llu picture_gen=%llu picture_camera=%llu picture_cut=%llu "
+                "picture_extent=%dx%d picture_slot=%u picture_serial=%llu picture_fence=%llu\n",
+                static_cast<long long>(nanos(entry.m_time - m_origin).count()), main ? "main" : "lane",
+                text(event.m_event), text(event.m_phase), text(event.m_reason), text(event.m_mode),
+                number(event.m_frame), number(event.m_generation), number(event.m_camera), number(event.m_camera_cut),
+                static_cast<double>(event.m_camera_origin.x), static_cast<double>(event.m_camera_origin.y),
+                static_cast<double>(event.m_camera_origin.z), static_cast<double>(event.m_camera_scale),
+                static_cast<double>(event.m_camera_fov), static_cast<int>(event.m_extent.x),
+                static_cast<int>(event.m_extent.y), static_cast<int>(event.m_target.x),
+                static_cast<int>(event.m_target.y), number(event.m_transaction), number(event.m_revision),
+                number(event.m_baseline_frame), number(event.m_expected_generation),
+                static_cast<int>(event.m_writer_sealed), number(boundary.m_device_owner_id),
+                number(boundary.m_world_incarnation), number(boundary.m_released_sequence),
+                static_cast<unsigned>(boundary.m_phase), number(event.m_fence), event.m_error, number(picture.m_frame),
+                number(picture.m_generation), number(picture.m_camera), number(picture.m_camera_cut),
+                static_cast<int>(picture.m_extent.x), static_cast<int>(picture.m_extent.y),
+                static_cast<unsigned>(picture.m_slot), number(picture.m_scene_serial), number(picture.m_fence));
+        }
+
+        std::fprintf(output, "# dropped_main=%zu dropped_lane=%zu\n", m_main->m_lost, m_lane->m_lost);
+        if (std::fclose(output) != 0) {
+            std::fprintf(stderr, "PPR_FRAME_TRACE: could not flush %s\n", path);
+        } else {
+            std::fprintf(stderr, "PPR_FRAME_TRACE: %s\n", path);
+        }
     }
 }
