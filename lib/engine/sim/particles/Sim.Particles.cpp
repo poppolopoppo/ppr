@@ -28,40 +28,18 @@ namespace pP::sim {
             return std::isfinite(value) and value > 0.0;
         }
 
-        template<typename Read>
-        [[nodiscard]] bool covered(const MatterParticle &particle, const double cell_size, Read &&read) noexcept {
-            const double x = particle.m_x_m / cell_size - 0.5;
-            const double y = particle.m_y_m / cell_size - 0.5;
-            const i32 ix = static_cast<i32>(std::floor(x)), iy = static_cast<i32>(std::floor(y));
-            const double px = x - ix, py = y - iy;
-            constexpr std::array<std::pair<i32, i32>, 4u> offsets{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
-
-            u32 mask{};
-            for (u32 corner = 0u; corner < 4u; ++corner) {
-                if (read(ix + offsets[corner].first, iy + offsets[corner].second)) {
-                    mask |= 1u << corner;
-                }
+        [[nodiscard]] bool solidSample(const ChunkGrid &grid, const i32 x, const i32 y) noexcept {
+            if (x < 0 or y < 0 or x >= static_cast<i32>(grid.edge()) or y >= static_cast<i32>(grid.edge())) {
+                return true;
             }
 
-            const auto &shape = math::contourCases()[mask];
-            const auto points = math::contourPoints();
-            for (u32 triangle = 0u; triangle < shape.m_triangle_count; ++triangle) {
-                const auto indices = shape.m_triangles[triangle];
-
-                const auto a = points[indices.m_a], b = points[indices.m_b], c = points[indices.m_c];
-                const auto cross = [&](const auto from, const auto to) {
-                    return static_cast<double>(to.m_x - from.m_x) * (py - static_cast<double>(from.m_y)) -
-                           static_cast<double>(to.m_y - from.m_y) * (px - static_cast<double>(from.m_x));
-                };
-
-                const double ab = cross(a, b), bc = cross(b, c), ca = cross(c, a);
-                if ((ab >= 0.0 and bc >= 0.0 and ca >= 0.0) or (ab <= 0.0 and bc <= 0.0 and ca <= 0.0)) {
-                    return true;
-                }
-            }
-            return false;
+            const GlobalCellPos cell{static_cast<u32>(x), static_cast<u32>(y)};
+            const auto cells = grid.residentCells(chunkOf(cell));
+            const auto local = localOf(cell);
+            return cells and (*cells)[local.m_y * kChunkEdge + local.m_x].m_element != 0u;
         }
     }
+
     std::span<const MatterParticle> MatterParticleBatch::records() const noexcept {
         return m_particles ? std::span<const MatterParticle>{m_particles->data(), m_particles->size()}
                            : std::span<const MatterParticle>{};
@@ -112,6 +90,8 @@ namespace pP::sim {
             chunks[i].reserve(counts[i]);
         }
 
+        const auto extent = static_cast<i32>(grid.edge());
+        const auto read_solid = [&grid](const i32 x, const i32 y) { return solidSample(grid, x, y); };
         MatterParticleSnapshot result;
         for (const auto &region: matter.m_regions) {
             const auto *const definition = material(recipe.m_materials, region.m_material);
@@ -144,11 +124,18 @@ namespace pP::sim {
                             const double sub_x = static_cast<double>(x) + (static_cast<double>(a) + 0.5) * sub_cell;
                             const double sub_y = static_cast<double>(span.m_y) +
                                                  (static_cast<double>(b) + 0.5) * sub_cell;
+                            const double position_x = sub_x * recipe.m_cell_size_m;
+                            const double position_y = sub_y * recipe.m_cell_size_m;
+                            if (math::contourContains(
+                                    position_x / recipe.m_cell_size_m, position_y / recipe.m_cell_size_m, extent,
+                                    read_solid)) {
+                                PPR_RETURN_UNEXPECTED_ON_FAIL(MatterParticles, std::errc::invalid_argument);
+                            }
+
                             chunk.push_back(
-                                {result.m_next_id++, sub_x * recipe.m_cell_size_m, sub_y * recipe.m_cell_size_m,
-                                    particle_volume, particle_volume * region.m_bulk_density_kg_m3,
-                                    region.m_temperature_k, region.m_bulk_density_kg_m3, region.m_material,
-                                    definition->m_matter});
+                                {result.m_next_id++, position_x, position_y, particle_volume,
+                                    particle_volume * region.m_bulk_density_kg_m3, region.m_temperature_k,
+                                    region.m_bulk_density_kg_m3, region.m_material, definition->m_matter});
                             last = &chunk.back();
                             volume += particle_volume;
                         }
@@ -419,6 +406,7 @@ namespace pP::sim {
             return cells and (*cells)[(cell.m_y % kChunkEdge) * kChunkEdge + cell.m_x % kChunkEdge].m_element != 0u;
         };
 
+        const auto extent = static_cast<i32>(original.edge());
         Array<MatterParticleBatch> result;
         for (u32 index = 0u; index < kChunkCount; ++index) {
             if (not affected.test(index) or not m_chunks[index]) {
@@ -428,10 +416,12 @@ namespace pP::sim {
             Array<MatterParticle> retained;
             bool removed = false;
             for (const auto &particle: *m_chunks[index]) {
-                const bool before = covered(
-                    particle, cell_size, [&](const i32 x, const i32 y) { return read(x, y, false); });
-                const bool after = covered(
-                    particle, cell_size, [&](const i32 x, const i32 y) { return read(x, y, true); });
+                const double x = particle.m_x_m / cell_size;
+                const double y = particle.m_y_m / cell_size;
+                const bool before = math::contourContains(
+                    x, y, extent, [&](const i32 sx, const i32 sy) { return read(sx, sy, false); });
+                const bool after = math::contourContains(
+                    x, y, extent, [&](const i32 sx, const i32 sy) { return read(sx, sy, true); });
                 if (after and not before) {
                     removed = true;
                 } else {

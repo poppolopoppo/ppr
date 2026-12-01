@@ -182,35 +182,32 @@ namespace pP::sim {
                     supports.capacity() * sizeof(Support) + triangles.capacity() * sizeof(Triangle));
             }
         };
+
         const auto points = math::contourPoints();
-        const auto cases = math::contourCases();
-        constexpr std::array<std::pair<i32, i32>, 4u> corners{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
+        const auto solid = [&grid](const i32 x, const i32 y) { return material(grid, x, y) != 0u; };
         for (i32 y = bounds.m_min_y - 1; y < bounds.m_max_y; ++y) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(WorldStart, canceled(context));
             for (i32 x = bounds.m_min_x - 1; x < bounds.m_max_x; ++x) {
-                u32 mask = 0u;
-                for (u32 c = 0u; c < corners.size(); ++c) {
-                    if (material(grid, x + corners[c].first, y + corners[c].second) != 0u) {
-                        mask |= 1u << c;
-                    }
-                }
-                const auto &shape = cases[mask];
+                const auto shape = math::contourCase(math::contourMask(x, y, solid));
                 const auto point = [&](const u32 index) -> Point {
-                    return {x + 0.5 + static_cast<double>(points[index].m_x),
-                        y + 0.5 + static_cast<double>(points[index].m_y)};
+                    const auto local = points[index];
+                    return {x + 0.5 + local.m_x32 / 32.0, y + 0.5 + local.m_y32 / 32.0};
                 };
-                for (u32 s = 0u; s < shape.m_segment_count; ++s) {
-                    const auto a = point(shape.m_segments[s].m_begin), b = point(shape.m_segments[s].m_end);
+
+                for (const auto chord: math::contourChords(shape)) {
+                    const auto a = point(chord.m_a);
+                    const auto b = point(chord.m_b);
                     if (a.m_y == b.m_y and a.m_x > b.m_x and a.m_y <= marker_y) {
                         supports.push_back({a.m_y, b.m_x, a.m_x});
                     }
                 }
-                for (u32 t = 0u; t < shape.m_triangle_count; ++t) {
-                    const auto triangle = shape.m_triangles[t];
+
+                for (const auto triangle: math::contourTriangles(shape)) {
                     triangles.push_back({{point(triangle.m_a), point(triangle.m_b), point(triangle.m_c)}});
                 }
             }
         }
+
         std::ranges::sort(supports, [](const auto &a, const auto &b) {
             return a.m_y != b.m_y ? a.m_y > b.m_y : a.m_left < b.m_left;
         });

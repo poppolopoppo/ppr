@@ -10,7 +10,7 @@ export namespace pP::sim {
     // generation limits
     // ------------------------------------------------------------------
 
-    inline constexpr u32 kGeneratorAlgorithmVersion = 8u;
+    inline constexpr u32 kGeneratorAlgorithmVersion = 9u;
     inline constexpr u32 kMaxGenerationMaterials = 256u;
     inline constexpr u32 kMaxGenerationFields = 256u;
     inline constexpr u32 kMaxGenerationBiomes = 64u;

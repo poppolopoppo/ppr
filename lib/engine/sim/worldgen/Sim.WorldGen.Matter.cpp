@@ -83,6 +83,7 @@ namespace pP::sim {
             const auto cells = grid.residentCells({ux / kChunkEdge, uy / kChunkEdge});
             return cells and (*cells)[(uy % kChunkEdge) * kChunkEdge + ux % kChunkEdge].m_element != 0u;
         }
+
         [[nodiscard]] double emptyArea(
             const ChunkGrid &grid, const GlobalCellPos cell, const double scale,
             const std::optional<double> fill_height) noexcept {
@@ -100,43 +101,48 @@ namespace pP::sim {
                 return 0.0;
             }
 
+            const bool partial = top < 0.5;
             double occupied = 0.0;
+            double occupied_below_fill = 0.0;
             const auto points = math::contourPoints();
-            const auto cases = math::contourCases();
-            constexpr std::array<std::pair<i32, i32>, 4u> offsets{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
+            const auto read_solid = [&grid](const i32 x, const i32 y) { return solid(grid, x, y); };
 
             for (i32 dy = -1; dy <= 0; ++dy) {
                 for (i32 dx = -1; dx <= 0; ++dx) {
-                    u32 mask = 0u;
-                    for (u32 corner = 0u; corner < offsets.size(); ++corner) {
-                        if (solid(
-                                grid, static_cast<i32>(cell.m_x) + dx + offsets[corner].first,
-                                static_cast<i32>(cell.m_y) + dy + offsets[corner].second)) {
-                            mask |= 1u << corner;
-                        }
-                    }
-
-                    const auto &shape = cases[mask];
-                    for (u32 t = 0u; t < shape.m_triangle_count; ++t) {
-                        const auto triangle = shape.m_triangles[t];
-
+                    const u32 mask = math::contourMask(
+                        static_cast<i32>(cell.m_x) + dx, static_cast<i32>(cell.m_y) + dy, read_solid);
+                    for (const auto triangle: math::contourTriangles(math::contourCase(mask))) {
                         Polygon polygon;
                         for (const u32 index: {triangle.m_a, triangle.m_b, triangle.m_c}) {
-                            polygon.m_points[polygon.m_size++] = {
-                                dx + static_cast<double>(points[index].m_x),
-                                dy + static_cast<double>(points[index].m_y)};
+                            const auto point = points[index];
+                            polygon.m_points[polygon.m_size++] = {dx + point.m_x32 / 32.0, dy + point.m_y32 / 32.0};
                         }
 
                         polygon = clip(polygon, false, -0.5, true);
                         polygon = clip(polygon, false, 0.5, false);
                         polygon = clip(polygon, true, -0.5, true);
-                        polygon = clip(polygon, true, top, false);
+                        polygon = clip(polygon, true, 0.5, false);
 
                         occupied += area(polygon);
+                        if (partial) {
+                            occupied_below_fill += area(clip(polygon, true, top, false));
+                        }
                     }
                 }
             }
-            return std::clamp(top + 0.5 - occupied, 0.0, top + 0.5) / scale / scale;
+
+            const double whole_free = std::clamp(1.0 - occupied, 0.0, 1.0);
+            if (not partial) {
+                return whole_free / scale / scale;
+            }
+
+            // A clipped strip cannot contain more free area than the whole cell.
+            // Bound the subtraction by both areas, including when roundoff leaves
+            // a tiny residual in a geometrically filled strip.
+            const double strip_area = top + 0.5;
+            const double free_below_fill = std::clamp(
+                strip_area - occupied_below_fill, 0.0, std::min(strip_area, whole_free));
+            return free_below_fill / scale / scale;
         }
 
         [[nodiscard]] std::error_code canceled(const SharedContext &context) noexcept {
