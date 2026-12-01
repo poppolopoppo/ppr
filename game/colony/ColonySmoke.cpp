@@ -608,20 +608,12 @@ namespace pP::colony {
 
                 m_core = {2048u, 2048u};
                 PPR_RETURN_ERROR_ON_FAIL(ColonySmoke, m_grid.setCell(m_core, {kElementRock, 293.0f}));
-                const auto core = std::optional{m_core};
 
-                // orthoD3D spans [0, width] x [0, height]. Center the actual
-                // rock cell at the center of a 256x256 target with 1/4 unit
-                // per pixel, well away from cell boundaries.
-                CameraModel model{};
-                model.m_camera_mode = ECameraProjection::orthographic;
-                model.m_ortho_scale = 0.25f;
-                model.m_origin = float3{
-                    static_cast<float>(core->m_x) + 0.5f - 32.0f,
-                    static_cast<float>(core->m_y) + 0.5f - 32.0f,
-                    -0.5f,
-                };
-                Camera camera{ECameraProjection::orthographic};
+                // Frame the one-metre fixture cell with the original span at z=0.
+                const float2 centre{static_cast<float>(m_core.m_x) + 0.5f, static_cast<float>(m_core.m_y) + 0.5f};
+                const CameraModel model = makePlaneCameraModel(
+                    centre, kExtent * 0.25f, 1.0f, static_cast<float>(kReferenceThicknessMetres));
+                Camera camera;
                 camera.updateModel(
                     TimeSpan{}, model, Viewport{PixelRect{0, 0, static_cast<int>(kExtent), static_cast<int>(kExtent)}});
                 m_camera_view = camera.getSnapshot();
@@ -695,10 +687,25 @@ namespace pP::colony {
                     return error;
                 }
 
-                if (const std::error_code error = renderer.renderToTexture(
-                        *m_target, {DrawSubmission{m_pass}}, ColorAttachmentOps{})) [[unlikely]] {
-                    return error;
-                }
+                desc.format = rhi::Format::D32Float;
+                desc.usage = rhi::TextureUsage::DepthStencil;
+                desc.defaultState = rhi::ResourceState::DepthWrite;
+                desc.label = "colony smoke depth";
+                PPR_RETURN_ERROR_ON_FAIL(
+                    ColonySmoke, make_error_code(device.createTexture(desc, nullptr, m_depth_target.writeRef())));
+
+                const auto color_view = m_target->getDefaultView();
+                const auto depth_view = m_depth_target->getDefaultView();
+                PPR_RETURN_ERROR_ON_FAIL(
+                    ColonySmoke,
+                    color_view and depth_view ? std::error_code{} : std::make_error_code(std::errc::io_error));
+                const rhi::RenderPassColorAttachment color{
+                    .view = color_view.get(), .clearValue = {0.1f, 0.1f, 0.2f, 1.0f}};
+                const rhi::RenderPassDepthStencilAttachment depth{.view = depth_view.get(), .depthClearValue = 1.0f};
+                const rhi::RenderPassDesc pass{
+                    .colorAttachments = &color, .colorAttachmentCount = 1u, .depthStencilAttachment = &depth};
+                PPR_RETURN_ERROR_ON_FAIL(ColonySmoke, renderer.render("colony smoke", pass, {DrawSubmission{m_pass}}));
+
                 if (const std::error_code error = renderer.waitOnHost()) [[unlikely]] {
                     return error;
                 }
@@ -723,6 +730,7 @@ namespace pP::colony {
                 if (m_base_ready) {
                     PPR_RETAIN_ERROR_ON_FAIL(ColonySmoke, first_error, getRenderer().waitOnHost());
                 }
+                m_depth_target.setNull();
                 m_target.setNull();
                 if (m_pass_started) {
                     PPR_RETAIN_ERROR_ON_FAIL(ColonySmoke, first_error, m_pass.shutdown());
@@ -743,6 +751,7 @@ namespace pP::colony {
             GridPass m_pass{};
             CameraSnapshot m_camera_view{};
             rhi::ComPtr<rhi::ITexture> m_target{};
+            rhi::ComPtr<rhi::ITexture> m_depth_target{};
             sim::GlobalCellPos m_core{};
             std::array<u8, 4u> m_pixel{};
             std::error_code m_shutdown_error{};

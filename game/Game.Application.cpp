@@ -17,6 +17,7 @@ import engine.sim;
 import std;
 
 import game.colony.buildings;
+import game.colony.checkpoint;
 import game.colony.driver;
 import game.colony.matter;
 import game.colony.content;
@@ -236,7 +237,7 @@ namespace demo {
         bool m_acceptance_seam_presented{};
         u64 m_acceptance_initial_texture_entries{};
         u64 m_acceptance_initial_texture_slots{};
-        float m_acceptance_scale{};
+        float m_acceptance_plane_height{};
         float2 m_acceptance_center{zero_v};
         TimePoint m_observation_start{};
         std::optional<TimePoint> m_last_update_observed{}, m_last_presentation_observed{};
@@ -370,6 +371,8 @@ namespace demo {
         std::optional<TimePoint> m_simulation_anchor{};
         game::SessionService m_session_service{};
         std::unique_ptr<colony::WorldJob> m_world_job{};
+        std::shared_ptr<colony::WorldCheckpointSlot> m_checkpoint_slot{};
+        u64 m_checkpoint_job_id{};
         std::unique_ptr<colony::WorldgenWorkshop> m_workshop{};
         colony::WorldgenPanelState m_workshop_ui{};
         game::ui::ChromeBounds m_ui_chrome{};
@@ -402,9 +405,9 @@ namespace demo {
             m_workshop_closing{}, m_workshop_restoring{};
         bool m_workshop_pause{}, m_workshop_focused{}, m_workshop_displayed{}, m_workshop_load_pending{};
         EGridDiagnosticMode m_workshop_displayed_mode{EGridDiagnosticMode::textured};
-        float3 m_workshop_game_eye{zero_v};
-        float m_workshop_game_scale{0.5f};
-        std::optional<float3> m_workshop_game_follow{};
+        std::optional<float2> m_workshop_game_follow{};
+        float2 m_workshop_game_centre{zero_v};
+        float m_workshop_game_plane_height{};
         u64 m_workshop_epoch{1ull << 63u};
         std::string m_workshop_error{};
         std::string m_workshop_loaded_root_text{};
@@ -523,7 +526,6 @@ namespace demo {
             world,
         };
 
-        static constexpr std::size_t kMaxQueuedDragCells = 256u;
         static constexpr std::size_t kMaxDragVisitedCells = 2048u;
 
         struct ToolGesture {
@@ -532,8 +534,6 @@ namespace demo {
             EToolGestureOwner m_owner{EToolGestureOwner::none};
             bool m_held{false};
             float2 m_cursor_client{zero_v};
-            std::optional<sim::GlobalCellPos> m_accepted_click{};
-            Array<sim::GlobalCellPos> m_drag_queue{};
             Array<sim::GlobalCellPos> m_visited{};
             std::optional<sim::GlobalCellPos> m_last_cell{};
             // Slice 5 footprint anchor: the press snapshot for build_wall,
@@ -742,7 +742,6 @@ namespace demo {
         // path: this member holds the state only, and submitDebugInstances_
         // draws the chunk-boundary bands while it stands.
         bool m_show_grid{false};
-        float2 m_viewport_extent{zero_v};
         /// Confirmed regeneration waiting for the next update() head (see
         /// the regenerate case in dispatchIntent_ for why it defers).
         std::optional<EGridDiagnosticMode> m_preview_pending{};
@@ -753,6 +752,7 @@ namespace demo {
         float m_committed_temperature_max_k{400.0f};
         bool m_capture_access{};
         u64 m_capture_generation{};
+        u64 m_capture_slab_revision{};
         std::array<u64, sim::kChunkCount> m_capture_ack_revisions{};
 
         void beginAcceptancePhase_(const AcceptancePhase phase) {
@@ -908,7 +908,7 @@ namespace demo {
                         initial_resources ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
                     m_acceptance_initial_texture_entries = initial_resources->m_texture_entries;
                     m_acceptance_initial_texture_slots = initial_resources->m_texture_slots;
-                    m_acceptance_scale = m_pan_controller->getOrthoScale();
+                    m_acceptance_plane_height = m_pan_controller->getPlaneHeight();
                     m_acceptance_center = float2{
                         static_cast<float>(m_driver->preparedWorld()->generated().m_start.m_spawn_x_m),
                         static_cast<float>(m_driver->preparedWorld()->generated().m_start.m_spawn_y_m)};
@@ -928,8 +928,8 @@ namespace demo {
                     m_pan_controller->focusOn(
                         m_acceptance_center + float2{20.0f * std::sin(t * 3.0f), 10.0f * std::sin(t * 2.0f)});
                     PPR_RETURN_ERROR_ON_FAIL(
-                        Demo,
-                        m_pan_controller->setOrthoScale(m_acceptance_scale * (1.0f + 0.25f * std::sin(t * 4.0f))));
+                        Demo, m_pan_controller->setPlaneHeight(
+                                  m_acceptance_plane_height * (1.0f + 0.25f * std::sin(t * 4.0f))));
 
                     if (window_complete) {
                         PPR_RETURN_ERROR_ON_FAIL(Demo, reportAcceptancePhase_());
@@ -1014,8 +1014,6 @@ namespace demo {
                           : std::make_error_code(std::errc::device_or_resource_busy));
             clearControlInput_();
             cancelToolGesture_();
-            m_tool.m_accepted_click.reset();
-            m_tool.m_drag_queue.clear();
             m_pause_before_job = m_driver->paused();
             m_driver->setPaused(true);
             m_capture_generation = m_driver->worldGeneration();
@@ -1029,6 +1027,7 @@ namespace demo {
             m_world_cancel_requested = false;
             m_capture_access = true;
             m_driver_ready = false;
+            m_capture_slab_revision = 0u;
             m_capture_ack_revisions.fill(0u);
             m_preview_job = true;
             m_world_modal = true;
@@ -1053,37 +1052,135 @@ namespace demo {
             };
         }
 
-        /// Initial authored-lab overview: map center with a 1056-cell vertical
-        /// span and horizontal span following the real framebuffer aspect.
-        /// Ordinary camera bounds retain the union of the world and overview.
-        [[nodiscard]] std::error_code frameRenderedOverview_() {
-            const safe_ptr<const WindowViewport> viewport = getMainViewport();
-            if (not m_pan_controller or not m_driver or not viewport) {
-                return {};
+        // ------------------------------------------------------------------
+        // world checkpoint requests
+        // ------------------------------------------------------------------
+
+        [[nodiscard]] std::error_code ensureCheckpointSlot_() {
+            if (not m_checkpoint_slot) {
+                const auto directory = hal::process::currentExecutablePath().parent_path();
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Demo,
+                    directory.empty() ? std::make_error_code(std::errc::no_such_file_or_directory) : std::error_code{});
+
+                m_checkpoint_slot = std::make_shared<colony::WorldCheckpointSlot>(directory / "world.checkpoint");
             }
 
-            const int2 extent = viewport->getViewport().getClientRect().m_extent;
-            if (extent.x <= 0 or extent.y <= 0) {
-                return {};
-            }
+            return {};
+        }
 
-            const float map_extent = static_cast<float>(m_driver->grid().edge()) /
-                                     static_cast<float>(m_driver->cellsPerMetre());
-            const float vertical_span = colony::kLightingLabOverviewVerticalSpanCells *
-                                        static_cast<float>(colony::kFineCellMetres);
-            const float ortho_scale = vertical_span / static_cast<float>(extent.y);
-            const float half_width = static_cast<float>(extent.x) * ortho_scale * 0.5f;
-            const float half_height = static_cast<float>(extent.y) * ortho_scale * 0.5f;
-            const float centre = colony::kLightingLabOverviewCentreCell * static_cast<float>(colony::kFineCellMetres);
-            m_pan_controller->setViewportSize(float2{static_cast<float>(extent.x), static_cast<float>(extent.y)});
-            PPR_RETURN_ERROR_ON_FAIL(Demo, m_pan_controller->setOrthoScale(ortho_scale));
+        [[nodiscard]] std::error_code requestWorldSave_() {
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo,
-                m_pan_controller->setWorldBounds(
-                    float2{std::min(0.0f, centre - half_width), std::min(0.0f, centre - half_height)},
-                    float2{std::max(map_extent, centre + half_width), std::max(map_extent, centre + half_height)}));
-            m_pan_controller->translate(float3{centre - half_width, centre - half_height, -0.5f}, true);
+                Demo, m_driver and
+                              m_driver->preparedWorld() and
+                              m_world_job and
+                              not m_world_job->busy() and
+                              not m_world_command and
+                              not m_world_result and
+                              not m_capture_access
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::device_or_resource_busy));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, ensureCheckpointSlot_());
+
+            clearControlInput_();
+            cancelToolGesture_();
+            m_pause_before_job = m_driver->paused();
+            m_capture_generation = m_driver->worldGeneration();
+            m_driver->setPaused(true);
+
+            const auto admitted = m_world_job->requestCheckpoint(m_driver, m_checkpoint_slot);
+            if (admitted) {
+                m_driver->setPaused(m_pause_before_job);
+                PPR_RETURN_ERROR_ON_FAIL(Demo, admitted);
+            }
+
+            m_checkpoint_job_id = m_world_job->view().m_id;
+            m_capture_slab_revision = 0u;
+            m_capture_ack_revisions.fill(0u);
+            m_capture_access = true;
+            m_driver_ready = false;
+            m_world_modal = true;
+            return {};
+        }
+
+        [[nodiscard]] std::error_code requestWorldOpen_() {
+            const auto *const prepared = m_driver ? m_driver->preparedWorld() : nullptr;
+            PPR_RETURN_ERROR_ON_FAIL(
+                Demo, prepared ? std::error_code{} : std::make_error_code(std::errc::operation_not_permitted));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, ensureCheckpointSlot_());
+
+            auto recover = [slot = m_checkpoint_slot, catalog = prepared->catalogOwner()](
+                               const colony::ColonyDriverDesc &request, const sim::GenerationExecution &execution,
+                               config::Diagnostics &diagnostics) -> Expected<std::unique_ptr<colony::ColonyDriver>> {
+                auto checkpoint = slot->recover(*catalog, execution.m_context);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, checkpoint);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, colony::admitRenderedWorldCheckpoint(*checkpoint));
+
+                const asset::RequestGeneration generation{request.m_world_generation};
+                auto images = colony::ContentPresentationRequest::start(
+                    catalog, generation, execution.m_context, diagnostics);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, images);
+                auto ready = images->finish(diagnostics);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, ready);
+
+                auto restored = colony::restoreRenderedWorldCheckpoint(
+                    catalog, std::move(*checkpoint), request.m_world_generation, execution, std::move(*ready));
+                PPR_RETURN_UNEXPECTED_ON_FAIL(Demo, restored);
+                return restored;
+            };
+
+            PPR_RETURN_ERROR_ON_FAIL(
+                Demo, requestWorld_(m_driver->seed(), std::move(recover), colony::kRenderedWorldEdge));
+            return {};
+        }
+
+        // ------------------------------------------------------------------
+        // game camera framing
+        // ------------------------------------------------------------------
+
+        [[nodiscard]] std::error_code configureGameCameraWorld_() {
+            const float cell_metres = 1.0f / static_cast<float>(m_driver->cellsPerMetre());
+            return m_pan_controller->setWorldGeometry(
+                static_cast<float>(m_driver->grid().edge()) * cell_metres, cell_metres,
+                static_cast<float>(m_driver->referenceThicknessMetres()));
+        }
+
+        /// Apply the authored lab framing, subject to the live camera bounds.
+        [[nodiscard]] std::error_code frameRenderedOverview_() {
+            const float cell_metres = 1.0f / static_cast<float>(m_driver->cellsPerMetre());
+            PPR_RETURN_ERROR_ON_FAIL(
+                Demo, m_pan_controller->setPlaneHeight(colony::kLightingLabOverviewVerticalSpanCells * cell_metres));
+
+            const float centre = colony::kLightingLabOverviewCentreCell * cell_metres;
+            m_pan_controller->focusOn(float2{centre, centre});
             m_pan_controller->resetInputState();
+            return {};
+        }
+
+        [[nodiscard]] std::error_code frameWorkshopPreview_(const colony::WorldgenPreviewResult &preview) {
+            const auto &recipe = preview.m_plan.recipe();
+            const auto cell_metres = static_cast<float>(recipe.m_cell_size_m);
+            PPR_RETURN_ERROR_ON_FAIL(
+                Demo, m_pan_controller->setWorldGeometry(
+                          static_cast<float>(recipe.m_world_edge) * cell_metres, cell_metres,
+                          static_cast<float>(recipe.m_reference_thickness_m)));
+            if (m_workshop_focused) {
+                return {};
+            }
+
+            const float logical_height = std::max(1.0f, m_pan_controller->getViewport().m_client_size.y);
+            const float preview_height = static_cast<float>(colony::kWorldgenPreviewEdge) * cell_metres;
+            const float plane_height = std::max(
+                0.05f * logical_height, preview_height * logical_height / std::max(200.0f, logical_height * 0.75f));
+            PPR_RETURN_ERROR_ON_FAIL(Demo, m_pan_controller->setPlaneHeight(plane_height));
+
+            const auto &bounds = preview.m_visible;
+            m_pan_controller->focusOn(
+                float2{
+                    static_cast<float>(bounds.m_left + bounds.m_right) * 0.5f * cell_metres,
+                    static_cast<float>(bounds.m_bottom + bounds.m_top) * 0.5f * cell_metres});
+            m_pan_controller->resetInputState();
+            m_workshop_focused = true;
             return {};
         }
 
@@ -1139,8 +1236,6 @@ namespace demo {
             m_world_published = false;
             m_world_frame_presented = false;
             cancelToolGesture_();
-            m_tool.m_accepted_click.reset();
-            m_tool.m_drag_queue.clear();
             clearAgentSelection_();
             m_ui_state.m_pinned.reset();
             return {};
@@ -1187,12 +1282,25 @@ namespace demo {
         }
 
         void submitSessionGridStage_(GridStagedFrame stage) {
+            const auto boundary = m_driver ? m_driver->presentationBoundary() : std::nullopt;
+            const bool live_writer = m_driver and m_driver->matterAttached() and not boundary;
+            const bool capture_draining = not m_driver and
+                                          m_capture_access and
+                                          m_world_job and
+                                          m_world_job->view().m_state == colony::EWorldJobState::queued;
+            if (live_writer or capture_draining) {
+                stage = {};
+                stage.m_scene_boundary_closed = true;
+                super_t::submitGridStage(std::move(stage), std::nullopt);
+                return;
+            }
+
             // An admitted activation may already have changed the bundle before
             // its ACK arrives. Never feed the old world's view into that bundle.
             if (not game::canSelectSessionWorldView(m_world_transition)) {
                 stage = {};
                 stage.m_retain_content = true;
-                super_t::submitGridStage(std::move(stage));
+                super_t::submitGridStage(std::move(stage), std::nullopt);
                 return;
             }
 
@@ -1205,9 +1313,14 @@ namespace demo {
             // would disagree and a later layer could trust the wrong one
             // (finding D11). Both overlays are skipped for `held`.
             const bool particle_held = stage.m_particle_presentation == EParticlePresentation::held;
-            if (not particle_held and
+            if (stage.m_retain_content and
+                not particle_held and
                 m_driver and
                 (not m_workshop_open or m_workshop_game_phase == WorkshopGamePhase::generating or returning)) {
+                if (m_driver->matterAttached()) {
+                    stage.m_world_boundary = boundary;
+                }
+
                 if ((m_world_published and m_candidate_activated) or m_world_view.m_id == 0u) {
                     m_driver->bindParticlePresentation(
                         {m_world_view.m_id, m_candidate_generation, m_candidate_fingerprint});
@@ -1228,7 +1341,17 @@ namespace demo {
                 }
             }
 
-            super_t::submitGridStage(std::move(stage));
+            std::optional<u64> coverage_revision;
+            if (m_driver and
+                not stage.m_retain_content and
+                not stage.m_scene_boundary_closed and
+                stage.m_ack_seed == m_driver->worldGeneration() and
+                stage.m_world_boundary and
+                stage.m_world_boundary == m_driver->releasedBoundary()) {
+                coverage_revision = m_driver->lastCoverageRevision();
+            }
+
+            super_t::submitGridStage(std::move(stage), coverage_revision);
         }
 
         [[nodiscard]] std::optional<GridParticlePresentationIdentity> expectedResidentPresentation_() const noexcept {
@@ -1257,33 +1380,8 @@ namespace demo {
             command->m_content_fingerprint = m_candidate_fingerprint;
             if (kind == EGridWorldCommand::begin) {
                 auto &source = m_workshop_stage ? *m_workshop_stage : m_world_job->presentation();
-                auto &header = command->m_stage;
-                header.m_cell_size_m = source.m_cell_size_m;
-                // The candidate's terrain-word publication and its cell rect
-                // validation are dimensioned by the world edge; the append
-                // batches carry per-chunk words that the owner admits against
-                // it. Omitting it leaves the candidate at 0 and every appended
-                // terrain-word upload is rejected.
-                header.m_world_edge = source.m_world_edge;
-                header.m_has_catalog = source.m_has_catalog;
-                header.m_boundary_material_id = source.m_boundary_material_id;
-                header.m_content_fingerprint = source.m_content_fingerprint;
-                header.m_terrain_visuals = source.m_terrain_visuals;
-                header.m_terrain_images = source.m_terrain_images;
-                header.m_reference_thickness_m = source.m_reference_thickness_m;
-                header.m_has_background = source.m_has_background;
-                header.m_background_layers = source.m_background_layers;
-                header.m_particle_batches = source.m_particle_batches;
-                header.m_gpu_particles = source.m_gpu_particles;
-                if (header.m_gpu_particles) {
-                    header.m_gpu_particles->m_world = {
-                        command->m_job_id, command->m_world_generation, command->m_content_fingerprint};
-                }
-                header.m_tiles = source.m_tiles;
-                header.m_diagnostic_mode = source.m_diagnostic_mode;
-                header.m_diagnostic_revision = source.m_diagnostic_revision;
-                header.m_diagnostic_palette = source.m_diagnostic_palette;
-                header.m_initial_matter_valid = source.m_initial_matter_valid;
+                command->m_stage = colony::makeWorldCandidateHeader(
+                    source, {command->m_job_id, command->m_world_generation, command->m_content_fingerprint});
                 command->m_final_batch = source.m_uploads.empty();
             } else if (kind == EGridWorldCommand::append) {
                 auto &source = m_workshop_stage ? *m_workshop_stage : m_world_job->presentation();
@@ -1343,7 +1441,47 @@ namespace demo {
             return {};
         }
 
+        void resumeCapturedWorld_(const bool retain_presentation) {
+            m_driver = m_world_job->takeCaptured(retain_presentation);
+            m_driver_ready = true;
+            m_capture_access = false;
+            m_resume_matter = not m_driver->matterAttached();
+            m_simulation_anchor.reset();
+
+            Array<colony::ColonyDriver::DirtyChunk> ack{};
+            for (u32 chunk = 0u; chunk < sim::kChunkCount; ++chunk) {
+                if (m_capture_ack_revisions[chunk] != 0u) {
+                    ack.push_back(
+                        {{chunk % sim::kChunksPerEdge, chunk / sim::kChunksPerEdge}, m_capture_ack_revisions[chunk]});
+                }
+            }
+
+            m_driver->ackPresentChunks(ack);
+            m_driver->ackSlabRevision(std::exchange(m_capture_slab_revision, 0u));
+            m_capture_ack_revisions.fill(0u);
+            clearControlInput_();
+        }
+
         [[nodiscard]] std::error_code advanceWorldJob_(const bool allow_preparation = true) {
+            const bool checkpoint_job = m_checkpoint_job_id != 0u and m_world_job->view().m_id == m_checkpoint_job_id;
+            if (checkpoint_job and m_world_job->busy()) {
+                PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->update(true, true, true));
+
+                const auto captured = m_world_job->view();
+                if (m_capture_access && captured.m_state == colony::EWorldJobState::prepared) {
+                    resumeCapturedWorld_(false);
+                    m_driver->setPaused(m_pause_before_job);
+                    m_world_modal = false;
+                    if (captured.m_error) {
+                        postDisplayNotice_("World save was not confirmed.", captured.m_error);
+                    } else {
+                        setStatus_("World saved.");
+                    }
+                }
+
+                return {};
+            }
+
             if (m_world_result) {
                 const auto result = *std::exchange(m_world_result, std::nullopt);
                 m_world_command_waiting = false;
@@ -1419,22 +1557,7 @@ namespace demo {
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_world_job->update(m_loading_presented, not header_retained, true));
 
             if (m_capture_access and m_world_job->view().m_state == colony::EWorldJobState::prepared) {
-                m_driver = m_world_job->takeCaptured(true);
-                m_driver_ready = true;
-                m_capture_access = false;
-                m_resume_matter = true;
-                m_simulation_anchor.reset();
-                Array<colony::ColonyDriver::DirtyChunk> ack{};
-                for (u32 chunk = 0u; chunk < sim::kChunkCount; ++chunk) {
-                    if (m_capture_ack_revisions[chunk] != 0u) {
-                        ack.push_back(
-                            {{chunk % sim::kChunksPerEdge, chunk / sim::kChunksPerEdge},
-                                m_capture_ack_revisions[chunk]});
-                    }
-                }
-                m_driver->ackPresentChunks(ack);
-                m_capture_ack_revisions.fill(0u);
-                clearControlInput_();
+                resumeCapturedWorld_(true);
             }
 
             if (m_preview_job and
@@ -1444,7 +1567,8 @@ namespace demo {
             }
 
             const auto view = m_world_job->view();
-            if (not m_world_transition.m_returning and
+            if (not checkpoint_job and
+                not m_world_transition.m_returning and
                 m_world_transition.m_phase != game::ESessionWorldPhase::restored) {
                 m_world_view = view;
             }
@@ -1481,7 +1605,6 @@ namespace demo {
                     m_world_job->commitPublication();
                     m_retiring_driver = std::move(m_driver);
                     m_driver = m_world_job->publish();
-                    m_driver->requireEditPublication();
                     m_driver->setPaused(true);
                     m_driver_ready = true;
                     m_world_published = true;
@@ -1511,14 +1634,11 @@ namespace demo {
                     auto &presentation = m_world_job->presentation();
 
                     if (const auto *const prepared = m_driver->preparedWorld(); prepared and m_pan_controller) {
+                        PPR_RETURN_ERROR_ON_FAIL(Demo, configureGameCameraWorld_());
+
                         if (colony::isLightingLabWorld(prepared->catalog(), prepared->descriptor().m_profile)) {
                             PPR_RETURN_ERROR_ON_FAIL(Demo, frameRenderedOverview_());
                         } else {
-                            const float extent = static_cast<float>(m_driver->grid().edge()) /
-                                                 static_cast<float>(m_driver->cellsPerMetre());
-                            PPR_RETURN_ERROR_ON_FAIL(
-                                Demo, m_pan_controller->setWorldBounds(float2{0.0f, 0.0f}, float2{extent, extent}));
-
                             const auto &start = prepared->generated().m_start;
                             m_pan_controller->focusOn(
                                 float2{static_cast<float>(start.m_spawn_x_m), static_cast<float>(start.m_spawn_y_m)});
@@ -1605,8 +1725,6 @@ namespace demo {
                 if (m_close_requested.load(std::memory_order_acquire) and not m_workshop_open) {
                     if (m_driver) {
                         cancelToolGesture_();
-                        m_tool.m_accepted_click.reset();
-                        m_tool.m_drag_queue.clear();
                         clearAgentSelection_();
                         m_driver_ready = false;
                         const auto detached = m_driver->advanceDetachMatter();
@@ -1629,7 +1747,8 @@ namespace demo {
                         clearControlInput_();
                         m_preview_job = false;
                     }
-                } else if (m_driver and
+                } else if (not checkpoint_job and
+                           m_driver and
                            view.m_id != m_consumed_terminal_job and
                            (view.m_state == colony::EWorldJobState::failed or
                                view.m_state == colony::EWorldJobState::cancelled) and
@@ -1660,15 +1779,17 @@ namespace demo {
         [[nodiscard]] bool drawWorldModal_() {
             const bool closing = m_close_requested.load(std::memory_order_acquire);
             const bool open = m_world_modal or closing;
+            const auto job = m_world_job and m_capture_access and m_world_job->view().m_id == m_checkpoint_job_id
+                                 ? m_world_job->view()
+                                 : m_world_view;
             const bool terminal = not m_world_command and
                                   not m_world_result and
                                   not m_candidate_cancel_needed and
-                                  (m_world_view.m_state == colony::EWorldJobState::failed or
-                                      m_world_view.m_state == colony::EWorldJobState::cancelled);
+                                  (job.m_state == colony::EWorldJobState::failed or
+                                      job.m_state == colony::EWorldJobState::cancelled);
             const game::ui::WorldProgressView view{
-                .m_job = m_world_view,
-                .m_diagnostic = m_world_view.m_error and m_world_job ? m_world_job->diagnosticText()
-                                                                     : std::string_view{},
+                .m_job = job,
+                .m_diagnostic = job.m_error and m_world_job ? m_world_job->diagnosticText() : std::string_view{},
                 .m_animation_seconds = open ? time::seconds(m_observation_clock->now() - TimePoint{}) : 0.0,
                 .m_staged_chunks = static_cast<u32>(m_candidate_next_chunk),
                 .m_total_chunks = (m_requested_map_size / sim::kChunkEdge) * (m_requested_map_size / sim::kChunkEdge),
@@ -1681,7 +1802,7 @@ namespace demo {
 
             const auto drawn = game::ui::drawWorldProgress(view);
             if (drawn.m_action != game::ui::EWorldAction::none) {
-                postSessionDelivery_(game::SessionWorldAction{m_world_view.m_id, drawn.m_action});
+                postSessionDelivery_(game::SessionWorldAction{job.m_id, drawn.m_action});
             }
 
             return drawn.m_popup_began;
@@ -1763,15 +1884,12 @@ namespace demo {
                 }
 
                 if (m_tool.m_dig_armed) {
-                    // Press immediately queues one accepted click (latest wins if an
-                    // earlier same-poll press has not drained yet); release
-                    // finalizes drag state but never un-queues it.
-                    m_tool.m_accepted_click = pickCell_(m_tool.m_cursor_client);
+                    const auto cell = pickCell_(m_tool.m_cursor_client);
                     m_tool.m_visited.clear();
-                    m_tool.m_last_cell.reset();
-                    if (m_tool.m_accepted_click.has_value()) {
-                        m_tool.m_visited.push_back(*m_tool.m_accepted_click);
-                        m_tool.m_last_cell = m_tool.m_accepted_click;
+                    m_tool.m_last_cell = cell;
+                    if (cell) {
+                        m_tool.m_visited.push_back(*cell);
+                        postSessionDelivery_(game::SessionDigOrder{m_tool.m_world_generation, {*cell, 1u, 1u}});
                     }
                     return;
                 }
@@ -1810,8 +1928,7 @@ namespace demo {
                     return;
                 }
 
-                // Slice 5: footprint drags update the preview rect only; the dig
-                // visited/queue body below stays byte-identical.
+                // Footprint drags update the preview rectangle until release.
                 if (not m_tool.m_dig_armed) {
                     if (m_ui_state.m_tool == colony::EColonyTool::build_wall or
                         m_ui_state.m_tool == colony::EColonyTool::build_lamp or
@@ -1840,12 +1957,7 @@ namespace demo {
                 m_tool.m_visited.push_back(*cell);
                 m_tool.m_last_cell = cell;
 
-                // Bounded drag queue (drop-oldest tail under extreme event
-                // rates); the click slot is never shed.
-                if (m_tool.m_drag_queue.size() >= kMaxQueuedDragCells) {
-                    m_tool.m_drag_queue.erase(m_tool.m_drag_queue.begin());
-                }
-                m_tool.m_drag_queue.push_back(*cell);
+                postSessionDelivery_(game::SessionDigOrder{m_tool.m_world_generation, {*cell, 1u, 1u}});
             } catch (...) {
                 retainInputError_(currentException_());
                 cancelToolGesture_();
@@ -2028,146 +2140,111 @@ namespace demo {
             cancelToolGesture_();
         }
 
-        /// Shared screen mapping for one frame: the camera snapshot plus the
-        /// coordinate rect the pick normalizes through. pickCell runs its
-        /// continuous map through this struct and worldToClient is that
-        /// map's exact inverse on continuous plane coordinates (before
-        /// flooring/clamping) — one formula family, no second hand-derived
-        /// mapping. Pointer and marker cannot diverge after pan/zoom/resize
-        /// /DPI: both directions consume the same snapshot and the same
-        /// rect, so a round trip lands back on the source pixel, and the
-        /// overlay draws with the snapshot the scene rendered with.
+        // ------------------------------------------------------------------
+        // plane picking and overlay projection
+        // ------------------------------------------------------------------
+
+        /// Both input and feedback use the same unjittered picture geometry.
         struct ScreenMap {
             CameraSnapshot m_snapshot{};
-            float2 m_extent{zero_v}; // client px, == ImGui coords (see below)
-            float2 m_picture_extent{zero_v}; // displayed world's native viewport in client px
+            PlaneCameraViewport m_viewport{};
             u32 m_cells_per_metre{1u};
             u32 m_world_edge{sim::kWorldEdge};
             bool m_valid{false};
 
-            /// Continuous pick map, byte-identical to the old pickCell_
-            /// body: client-local input normalizes in client space directly
-            /// (GLFW cursor positions are client-area relative, so dividing
-            /// by the client extent is the whole map; normalized spaces are
-            /// DPI scale-free, so no backend-specific flip applies).
-            [[nodiscard]] std::optional<float2> pickContinuous(const float2 cursor_client) const noexcept {
+            [[nodiscard]] std::optional<sim::GlobalCellPos> pickCell(const float2 cursor_client) const noexcept {
                 if (not m_valid) {
                     return std::nullopt;
                 }
-                // Clip the original floating client position before truncation:
-                // a fractional-DPI letterbox edge is not an integer pixel edge.
-                if (not (
-                        cursor_client.x >= 0.0f and
-                        cursor_client.y >= 0.0f and
-                        cursor_client.x < std::min(m_extent.x, m_picture_extent.x) and
-                        cursor_client.y < std::min(m_extent.y, m_picture_extent.y))) {
+
+                const auto world = pickCameraPlane(m_snapshot, m_viewport, cursor_client);
+                if (not world) {
                     return std::nullopt;
                 }
 
-                const int2 client_px{static_cast<int>(cursor_client.x), static_cast<int>(cursor_client.y)};
-                const float2 uv{
-                    static_cast<float>(client_px.x) / m_picture_extent.x,
-                    static_cast<float>(client_px.y) / m_picture_extent.y};
-                const bool inside_client = uv.x >= 0.0f and uv.x <= 1.0f and uv.y >= 0.0f and uv.y <= 1.0f;
-                if (not inside_client) {
+                const colony::MetrePoint point{static_cast<double>(world->x), static_cast<double>(world->y)};
+                const double edge_metres = static_cast<double>(m_world_edge) / m_cells_per_metre;
+                if (point.m_x < 0.0 or point.m_y < 0.0 or point.m_x >= edge_metres or point.m_y >= edge_metres) {
                     return std::nullopt;
                 }
 
-                // Row-vector contract: clip = world * view_projection, so the camera
-                // invert maps NDC back to world via mul(clip, m_invert_view_projection).
-                const float2 ndc{uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f};
-                const float4 world_h = float4{ndc.x, ndc.y, 0.0f, 1.0f} * m_snapshot.m_invert_view_projection;
-                const bool degenerate = world_h.w > -1e-6f and world_h.w < 1e-6f;
-                if (degenerate) {
-                    return std::nullopt;
-                }
-                return float2{world_h.x / world_h.w, world_h.y / world_h.w};
-            }
-
-            /// Cell pick: the continuous map above, then floor plus the
-            /// active map bounds.
-            [[nodiscard]] std::optional<sim::GlobalCellPos> pickCell(const float2 cursor_client) const noexcept {
-                const std::optional<float2> world = pickContinuous(cursor_client);
-                if (not world.has_value()) {
-                    return std::nullopt;
-                }
-                const bool inside_world = world->x >= 0.0f and
-                                          world->y >= 0.0f and
-                                          world->x < static_cast<float>(m_world_edge) /
-                                                         static_cast<float>(m_cells_per_metre) and
-                                          world->y <
-                                              static_cast<float>(m_world_edge) / static_cast<float>(m_cells_per_metre);
-                if (not inside_world) {
-                    return std::nullopt;
-                }
-                const auto cell = colony::metreToFineCell(
-                    {static_cast<double>(world->x), static_cast<double>(world->y)}, m_cells_per_metre, m_world_edge);
+                const auto cell = colony::metreToFineCell(point, m_cells_per_metre, m_world_edge);
                 return cell ? std::optional{*cell} : std::nullopt;
             }
 
-            /// Exact inverse of pickContinuous on continuous coordinates:
-            /// world through the snapshot's view-projection to NDC, then
-            /// the pick's uv/client steps backwards. Degenerate w and
-            /// behind-camera (NDC depth outside the [0,1] ortho range)
-            /// projections have no meaningful screen position and are
-            /// rejected; off-screen x/y still projects (the overlay clip
-            /// rect trims it). The result is client px, which ARE ImGui
-            /// coords: the ImGui service sets DisplaySize to the client
-            /// extent and delivers mouse positions in client px, so no
-            /// framebuffer scaling leaks in here (see the framebuffer to
-            /// ImGui conversion at the overlay clip).
+            /// Project on z=0. The overlay clip trims off-screen XY.
             [[nodiscard]] std::optional<float2> worldToClient(const float2 world) const noexcept {
                 if (not m_valid) {
                     return std::nullopt;
                 }
+
                 const float4 clip = float4{world.x, world.y, 0.0f, 1.0f} * m_snapshot.m_view_projection;
-                const bool degenerate = clip.w > -1e-6f and clip.w < 1e-6f;
-                if (degenerate) {
+                if (not std::isfinite(clip.w) or clip.w <= 0.0f) {
                     return std::nullopt;
                 }
+
                 const float rcp_w = 1.0f / clip.w;
                 const float ndc_x = clip.x * rcp_w;
                 const float ndc_y = clip.y * rcp_w;
                 const float ndc_z = clip.z * rcp_w;
-                const bool behind = ndc_z < 0.0f or ndc_z > 1.0f;
-                if (behind) {
+                if (not std::isfinite(ndc_x) or not std::isfinite(ndc_y) or not (ndc_z >= 0.0f and ndc_z <= 1.0f)) {
                     return std::nullopt;
                 }
-                const float2 uv{(ndc_x + 1.0f) * 0.5f, (1.0f - ndc_y) * 0.5f};
-                return float2{uv.x * m_picture_extent.x, uv.y * m_picture_extent.y};
+
+                return m_viewport.clientAt(float2{ndc_x, ndc_y});
             }
         };
 
-        /// One mapping per use from the live viewport and camera. Reads no
-        /// ImGui state, so input-event paths (press/drag, possibly before
-        /// the first NewFrame) stay safe; the overlay reads the IO scale
-        /// itself after the panel has run.
+        [[nodiscard]] PlaneCameraViewport cameraViewport_() const noexcept {
+            const safe_ptr<const WindowViewport> viewport = getMainViewport();
+            if (not viewport) {
+                return {};
+            }
+
+            const Window &window = viewport->getWindow();
+            const int2 native = window.m_framebuffer_size;
+            PlaneCameraViewport result{
+                .m_client_size = toFloat<int, 2u>(window.m_window_size),
+                .m_native_size = native,
+                .m_picture_size = native};
+
+            // Reconstruction undoes its raster guard offset and preserves
+            // the native viewport. Direct resolved rendering fills all R
+            // texels; presentation crops its enlarged right/bottom excess.
+            if (not m_ui_state.m_msaa_upsampling and result.isDrawable()) {
+                const auto grid = makePresentationGrid(native, m_ui_state.m_pixel_scale);
+                if (grid) {
+                    const int scale = safe_narrowing{grid->m_pixel_scale};
+                    result.m_picture_size = int2{grid->m_resolved.x * scale, grid->m_resolved.y * scale};
+                }
+            }
+
+            return result;
+        }
+
+        /// Use the mapping that produced the camera snapshot; input can
+        /// arrive before the next snapshot is built after a resize.
         [[nodiscard]] ScreenMap screenMap_() const noexcept {
             ScreenMap map{};
-            const safe_ptr<const WindowViewport> viewport = getMainViewport();
             const safe_ptr<const Camera> camera = getMainCamera();
-            const bool have_view = viewport and camera;
-            if (not have_view) {
+            if (not m_pan_controller or not camera) {
                 return map;
             }
-            const Viewport &view = viewport->getViewport();
-            const int2 extent = view.getClientRect().m_extent;
-            if (extent.x <= 0 or extent.y <= 0) {
-                return map;
-            }
+
             map.m_snapshot = camera->getSnapshot();
-            map.m_extent = map.m_picture_extent = float2{static_cast<float>(extent.x), static_cast<float>(extent.y)};
+            map.m_viewport = m_pan_controller->getViewport();
             map.m_world_edge = m_workshop_open ? m_workshop_ui.m_world_edge
                                                : (m_driver ? m_driver->grid().edge() : m_map_size);
             map.m_cells_per_metre = m_workshop_open ? colony::kFineCellsPerMetre
                                                     : (m_driver ? m_driver->cellsPerMetre() : 1u);
-            map.m_valid = true;
+            map.m_valid = map.m_viewport.isDrawable() and map.m_snapshot.m_viewport_size.y > 0.0f;
             return map;
         }
 
         [[nodiscard]] std::optional<sim::GlobalCellPos> pickCell_(const float2 cursor_client) const noexcept {
             const auto map = screenMap_();
-            if (not m_workshop_open and not game::ui::isWorldPoint(cursor_client, map.m_extent, m_ui_chrome)) {
+            if (not m_workshop_open and
+                not game::ui::isWorldPoint(cursor_client, map.m_viewport.m_client_size, m_ui_chrome)) {
                 return std::nullopt;
             }
 
@@ -2466,6 +2543,18 @@ namespace demo {
             }
 
             switch (intent.m_kind) {
+                case colony::EColonyIntent::save_world:
+                    if (const auto error = requestWorldSave_()) {
+                        postDisplayNotice_("World save could not start.", error);
+                    }
+                    break;
+
+                case colony::EColonyIntent::open_world:
+                    if (const auto error = requestWorldOpen_()) {
+                        postDisplayNotice_("Saved world could not open.", error);
+                    }
+                    break;
+
                 case colony::EColonyIntent::open_workshop:
                     if (allowWorkshopEntry_()) {
                         m_workshop_pending = true;
@@ -3726,7 +3815,8 @@ namespace demo {
             if (not m_pan_controller) {
                 return std::nullopt;
             }
-            const float radius = std::max(kAgentPickPx * m_pan_controller->getOrthoScale(), kAgentPickMinWorld);
+            const float radius = std::max(
+                kAgentPickPx * m_pan_controller->getLogicalMetresPerPixel(), kAgentPickMinWorld);
             std::optional<u64> best{};
             float best_d2 = std::numeric_limits<float>::max();
             for (const colony::AgentSummary &row: m_driver->agentSummaries()) {
@@ -3806,23 +3896,18 @@ namespace demo {
                 return;
             }
 
-            // Inspection zoom keeps the metre-sized actor readable while
-            // retaining the nearby starting route. setOrthoScale
-            // cannot fail inside its own validation range.
-            const float scale = std::clamp(m_pan_controller->getOrthoScale(), 0.01f, 0.05f);
-            (void) m_pan_controller->setOrthoScale(scale);
-            const auto target = agentCameraTarget_(*row);
-            m_pan_controller->focusOn(float2{target.x, target.y});
+            // Convert the inspection scale range to plane heights.
+            const float logical_height = m_pan_controller->getViewport().m_client_size.y;
+            if (logical_height > 0.0f) {
+                const float height = std::clamp(
+                    m_pan_controller->getPlaneHeight(), 0.01f * logical_height, 0.05f * logical_height);
+                std::ignore = m_pan_controller->setPlaneHeight(height);
+            }
+
+            const float2 target{row->m_x, row->m_y};
+            m_pan_controller->focusOn(target);
             m_pan_controller->setFollowTarget(target);
             setAgentStatus_("Following", *row);
-        }
-
-        [[nodiscard]] float3 agentCameraTarget_(const colony::AgentSummary &row) const noexcept {
-            // The orthographic eye is the lower-left view corner. Follow an
-            // offset eye so the actor stays at the viewport centre on resize.
-            const float2 extent = m_pan_controller->getViewportSize();
-            const float half_scale = m_pan_controller->getOrthoScale() * 0.5f;
-            return float3{row.m_x - extent.x * half_scale, row.m_y - extent.y * half_scale, 0.0f};
         }
 
         /// find_next (F and the panel's Find colonist button): cycle the
@@ -3868,7 +3953,7 @@ namespace demo {
                 return;
             }
             if (m_pan_controller and m_pan_controller->getFollowTarget().has_value()) {
-                m_pan_controller->setFollowTarget(agentCameraTarget_(*row));
+                m_pan_controller->setFollowTarget(float2{row->m_x, row->m_y});
             }
         }
 
@@ -3955,31 +4040,6 @@ namespace demo {
                         .m_o2 = needs->m_o2,
                         .m_rest = needs->m_rest,
                     });
-            }
-        }
-
-        /// Slice 2 deviation fix: the camera controller's viewport extent
-        /// must follow the client extent every frame (it drives
-        /// cursor-anchored zoom and world bounds). Explicit no-op while the
-        /// extent is degenerate (minimized/zero-sized window), so the last
-        /// valid extent stays in force instead of a zero push, and no-op
-        /// again once the extent is unchanged.
-        void refreshControllerViewport_() noexcept {
-            const safe_ptr<const WindowViewport> viewport = getMainViewport();
-            if (not viewport) {
-                return;
-            }
-            const int2 extent = viewport->getViewport().getClientRect().m_extent;
-            if (extent.x <= 0 or extent.y <= 0) {
-                return;
-            }
-            const float2 next{static_cast<float>(extent.x), static_cast<float>(extent.y)};
-            if (next.x == m_viewport_extent.x and next.y == m_viewport_extent.y) {
-                return;
-            }
-            m_viewport_extent = next;
-            if (m_pan_controller) {
-                m_pan_controller->setViewportSize(next);
             }
         }
 
@@ -4176,7 +4236,6 @@ namespace demo {
                         .m_cached_tiles = renderDiagnostics().m_grid_cached_tiles,
                         .m_last_edit_chunks = safe_narrowing(edits.size()),
                         .m_dirty_chunks = grid.dirtyChunkCount(),
-                        .m_collider_pending = static_cast<u64>(m_driver->colliderPending()),
                         .m_live_errands = m_driver->errandCount(),
                         .m_dig_issued = m_dig_issued,
                         .m_dig_pending_est = dig_pending_est,
@@ -4873,8 +4932,6 @@ namespace demo {
                           : std::make_error_code(std::errc::device_or_resource_busy));
             clearControlInput_();
             cancelToolGesture_();
-            m_tool.m_accepted_click.reset();
-            m_tool.m_drag_queue.clear();
             m_preview_pending.reset();
             m_workshop_game_facts = currentWorldFacts_();
             m_world_transition = {};
@@ -4887,10 +4944,9 @@ namespace demo {
                           : std::make_error_code(std::errc::state_not_recoverable));
 
             if (m_pan_controller) {
-                m_workshop_game_eye = getMainCamera()->getSnapshot().m_origin;
-                m_workshop_game_scale = m_pan_controller->getOrthoScale();
+                m_workshop_game_centre = m_pan_controller->getCentre();
+                m_workshop_game_plane_height = m_pan_controller->getPlaneHeight();
                 m_workshop_game_follow = m_pan_controller->getFollowTarget();
-                m_pan_controller->setFollowTarget(std::nullopt);
                 m_pan_controller->resetInputState();
             }
             if (m_driver and m_workshop_transition != WorkshopTransition::exit) {
@@ -4929,13 +4985,10 @@ namespace demo {
 
         [[nodiscard]] std::error_code restoreWorkshopCamera_() {
             if (m_pan_controller) {
-                const float extent = static_cast<float>(m_driver->grid().edge()) /
-                                     static_cast<float>(m_driver->cellsPerMetre());
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Demo, m_pan_controller->setWorldBounds(float2{0.0f, 0.0f}, float2{extent, extent}));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, configureGameCameraWorld_());
+                PPR_RETURN_ERROR_ON_FAIL(Demo, m_pan_controller->setPlaneHeight(m_workshop_game_plane_height));
 
-                PPR_RETURN_ERROR_ON_FAIL(Demo, m_pan_controller->setOrthoScale(m_workshop_game_scale));
-                m_pan_controller->translate(m_workshop_game_eye, true);
+                m_pan_controller->focusOn(m_workshop_game_centre);
                 m_pan_controller->resetInputState();
                 m_pan_controller->setFollowTarget(m_workshop_game_follow);
             }
@@ -5242,23 +5295,8 @@ namespace demo {
                 m_candidate_next_chunk = 0u;
                 m_candidate_begun = false;
                 m_candidate_ready = false;
-                if (not m_workshop_focused and
-                    not m_workshop_restoring and
-                    m_pan_controller and
-                    m_workshop_staged_preview) {
-                    const auto &bounds = m_workshop_staged_preview->m_visible;
-                    m_pan_controller->clearWorldBounds();
-                    const float scale = std::max(
-                        0.05f, static_cast<float>(colony::kWorldgenPreviewEdge) /
-                                   (3.0f * std::max(200.0f, m_pan_controller->getViewportSize().y * 0.75f)));
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, m_pan_controller->setOrthoScale(scale));
-                    m_pan_controller->focusOn(
-                        float2{
-                            static_cast<float>(bounds.m_left + bounds.m_right) / 6.0f,
-                            static_cast<float>(bounds.m_bottom + bounds.m_top) / 6.0f} -
-                        m_pan_controller->getViewportSize() * scale * 0.5f);
-                    m_pan_controller->resetInputState();
-                    m_workshop_focused = true;
+                if (not m_workshop_restoring and m_pan_controller and m_workshop_staged_preview) {
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, frameWorkshopPreview_(*m_workshop_staged_preview));
                 }
             }
 
@@ -5372,15 +5410,13 @@ namespace demo {
                     }
                     break;
                 case colony::EWorkshopIntent::export_preview: {
-                    const auto &camera = getMainCamera()->getSnapshot();
-                    const double scale = static_cast<double>(m_pan_controller->getOrthoScale());
+                    const float2 centre = m_pan_controller->getCentre();
                     error = m_workshop->exportPreview(
                         std::filesystem::path{m_workshop_ui.m_export_path.data()},
-                        {static_cast<double>(camera.m_origin.x) +
-                                static_cast<double>(camera.m_viewport_size.x) * scale * 0.5,
-                            static_cast<double>(camera.m_origin.y) +
-                                static_cast<double>(camera.m_viewport_size.y) * scale * 0.5,
-                            scale, static_cast<u32>(m_workshop_ui.m_mode)});
+                        {.m_center_x_m = static_cast<double>(centre.x),
+                            .m_center_y_m = static_cast<double>(centre.y),
+                            .m_zoom = static_cast<double>(m_pan_controller->getPlaneHeight()),
+                            .m_view_mode = static_cast<u32>(m_workshop_ui.m_mode)});
                     break;
                 }
                 case colony::EWorkshopIntent::return_to_game:
@@ -5563,7 +5599,7 @@ namespace demo {
                         .m_max = float2{b->x, a->y},
                         .m_thickness = 2.0f,
                         .m_role = game::ui::EFeedbackRole::preview}};
-                    game::ui::drawFeedback(marks, map.m_extent, {});
+                    game::ui::drawFeedback(marks, map.m_viewport.m_client_size, {});
                 }
 
                 const auto input = game::ui::frontendInput();
@@ -5660,13 +5696,18 @@ namespace demo {
             }
 
             const bool exclusive = m_driver and m_driver->matterServicePending();
-            return not exclusive and (m_session_service.pending() or m_delivery_cursor < m_retained_deliveries.size())
-                       ? std::optional{TimePoint{}}
-                       : m_simulation_deadline;
+            const bool retained_ready = m_delivery_cursor < m_retained_deliveries.size() and
+                                        (not m_driver or (not m_driver->growthTailHeld() and m_driver->captureReady()));
+            return not exclusive and (m_session_service.pending() or retained_ready) ? std::optional{TimePoint{}}
+                                                                                     : m_simulation_deadline;
         }
 
         [[nodiscard]] std::error_code updateDriver_(const TimeSpan elapsed) {
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_driver->update(elapsed));
+            if (const auto rejected = m_driver->takeEditRejection()) {
+                postDisplayNotice_("Terrain edit blocked: matter too close", rejected);
+            }
+
             return {};
         }
 
@@ -5786,17 +5827,47 @@ namespace demo {
                 }
             }
 
+            const auto writes_world = [](const game::SessionDelivery &delivery) {
+                return std::holds_alternative<game::SessionBuildOrder>(delivery) or
+                       std::holds_alternative<game::SessionDigOrder>(delivery) or
+                       std::holds_alternative<game::SessionParticleOrder>(delivery);
+            };
+
             while (m_delivery_cursor < m_retained_deliveries.size()) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Demo, applySessionDelivery_(m_retained_deliveries[m_delivery_cursor], now, edit_rejected));
+                const auto &delivery = m_retained_deliveries[m_delivery_cursor];
+                if (writes_world(delivery) and
+                    m_driver and
+                    (m_driver->growthTailHeld() or not m_driver->captureReady())) {
+                    break;
+                }
+
+                PPR_RETURN_ERROR_ON_FAIL(Demo, applySessionDelivery_(delivery, now, edit_rejected));
                 ++m_delivery_cursor;
                 if (m_matter_runtime.requestPending()) {
                     return {};
                 }
             }
 
-            m_retained_deliveries.clear();
-            m_delivery_cursor = 0u;
+            if (m_delivery_cursor == m_retained_deliveries.size()) {
+                m_retained_deliveries.clear();
+                m_delivery_cursor = 0u;
+            } else {
+                // A write behind the held head stays queued; Pause and Step
+                // still reach the driver and can release a paused slice.
+                auto delivery = m_retained_deliveries.begin() + static_cast<std::ptrdiff_t>(m_delivery_cursor + 1u);
+                while (delivery != m_retained_deliveries.end()) {
+                    if (writes_world(*delivery)) {
+                        ++delivery;
+                        continue;
+                    }
+
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, applySessionDelivery_(*delivery, now, edit_rejected));
+                    delivery = m_retained_deliveries.erase(delivery);
+                    if (m_matter_runtime.requestPending()) {
+                        return {};
+                    }
+                }
+            }
 
             if (not m_workshop_open and
                 not m_workshop_exit_authorized and
@@ -5862,10 +5933,6 @@ namespace demo {
 
                 PPR_RETURN_ERROR_ON_FAIL(Demo, refreshRadialForce_());
                 PPR_RETURN_ERROR_ON_FAIL(Demo, applyControlInput_());
-                if (not m_world_modal) {
-                    PPR_RETURN_ERROR_ON_FAIL(Demo, drainToolRequests_(now));
-                }
-
                 // Frozen profiling capture pauses through the ordinary driver
                 // action at the admission boundary, before the first tick of
                 // the published world and again after any transition restore.
@@ -5881,11 +5948,6 @@ namespace demo {
                 const bool fresh = m_driver->admitsElapsed();
                 const TimeSpan elapsed = fresh ? now - *m_simulation_anchor : TimeSpan{};
                 PPR_RETURN_ERROR_ON_FAIL(Demo, updateDriver_(elapsed));
-
-                if (const auto deferred = m_driver->takeEditRejection()) {
-                    postNotice_(
-                        "Terrain edit deferred while it would cover material", std::errc::device_or_resource_busy);
-                }
 
                 if (fresh) {
                     m_simulation_anchor = now;
@@ -6046,7 +6108,7 @@ namespace demo {
                 Demo, graphics_queue != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
             auto request = m_matter_runtime.beginInitialize(
                 renderLane(), rhi_service->getDevice(), *graphics_queue, *shader_service, getContentDir().path(),
-                m_worldgen_report ? m_observation_clock : nullptr);
+                *m_observation_clock, m_worldgen_report ? m_observation_clock : nullptr);
             PPR_RETURN_ERROR_ON_FAIL(Demo, request);
             m_runtime_request = *request;
             m_simulation_deadline = TimePoint{};
@@ -6088,41 +6150,32 @@ namespace demo {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, requestWorld_(m_requested_seed));
             }
 
-            auto camera_controller = std::make_unique<PanCameraController>();
-            const PixelRect &client = getMainViewport()->getViewport().getClientRect();
-            const int2 initial_extent{std::max(client.m_extent.x, 1), std::max(client.m_extent.y, 1)};
-            const float map_extent = static_cast<float>(static_cast<double>(m_map_size) * colony::kFineCellMetres);
-            // Rendered 1024 worlds open on the authored overview: the map
-            // centre with a 1056-cell vertical span. Horizontal span follows
-            // the real framebuffer aspect; ortho scale is metres per pixel.
-            const bool rendered_overview = m_map_size == colony::kRenderedWorldEdge;
-            const float vertical_span = rendered_overview ? colony::kLightingLabOverviewVerticalSpanCells *
-                                                                static_cast<float>(colony::kFineCellMetres)
-                                                          : static_cast<float>(initial_extent.y) * 0.5f;
-            const float ortho_scale = vertical_span / static_cast<float>(initial_extent.y);
-            PPR_RETURN_ERROR_ON_FAIL(Demo, camera_controller->setOrthoScale(ortho_scale));
-            camera_controller->setParallelPlane(float3{0.0f, 0.0f, -1.0f}, math::axis_y, true);
-            camera_controller->setViewportSize(
-                float2{static_cast<float>(initial_extent.x), static_cast<float>(initial_extent.y)});
+            const PanCameraController::ViewportSource source{std23::nontype<&TurboLarbin::cameraViewport_>, this};
+            auto camera_controller = std::make_unique<PanCameraController>(source);
+            const auto viewport = cameraViewport_();
+            camera_controller->setViewport(viewport);
 
-            // Ortho projects [0, width] x [0, height], not a centered interval.
-            // Put the temperate world center in the middle of the visible pixel extent.
-            const float half_width = static_cast<float>(initial_extent.x) * ortho_scale * 0.5f;
-            const float half_height = static_cast<float>(initial_extent.y) * ortho_scale * 0.5f;
-            const float centre = rendered_overview ? colony::kLightingLabOverviewCentreCell *
-                                                         static_cast<float>(colony::kFineCellMetres)
+            const auto cell_metres = static_cast<float>(colony::kFineCellMetres);
+            const float map_extent = static_cast<float>(m_map_size) * cell_metres;
+            PPR_RETURN_ERROR_ON_FAIL(
+                Demo, camera_controller->setWorldGeometry(
+                          map_extent, cell_metres, static_cast<float>(colony::kReferenceThicknessMetres)));
+
+            // Convert the former default of 0.5 metres per logical pixel at
+            // startup once. Subsequent window resizes retain this height.
+            const bool rendered_overview = m_map_size == colony::kRenderedWorldEdge;
+            const float plane_height = rendered_overview ? colony::kLightingLabOverviewVerticalSpanCells * cell_metres
+                                                         : std::max(viewport.m_client_size.y, 1.0f) * 0.5f;
+            PPR_RETURN_ERROR_ON_FAIL(Demo, camera_controller->setPlaneHeight(plane_height));
+
+            const float centre = rendered_overview ? colony::kLightingLabOverviewCentreCell * cell_metres
                                                    : map_extent * 0.5f;
-            // A wider-than-world overview must remain reachable through the
-            // ordinary camera bounds; other extents keep the world rect.
-            const float2 bounds_min{std::min(0.0f, centre - half_width), std::min(0.0f, centre - half_height)};
-            const float2 bounds_max{
-                std::max(map_extent, centre + half_width), std::max(map_extent, centre + half_height)};
-            PPR_RETURN_ERROR_ON_FAIL(Demo, camera_controller->setWorldBounds(bounds_min, bounds_max));
-            camera_controller->translate(float3{centre - half_width, centre - half_height, -0.5f}, true);
+            camera_controller->focusOn(float2{centre, centre});
+
             // Borrow the controller for selection and follow controls.
             m_pan_controller.reset(camera_controller.get());
             PPR_RETURN_ERROR_ON_FAIL(
-                Demo, replaceMainCameraController(std::move(camera_controller), ECameraProjection::orthographic));
+                Demo, replaceMainCameraController(std::move(camera_controller), ECameraProjection::perspective));
 
             initializeInput_();
             PPR_RETURN_ERROR_ON_FAIL(Demo, uploadDebugDraw_());
@@ -6274,10 +6327,8 @@ namespace demo {
             return ppw;
         }
 
-        /// Project a world rect to ImGui coords. The ortho map is
-        /// axis-aligned, so projecting two opposite corners is the whole
-        /// rect; false when any corner has no screen position (degenerate
-        /// or behind-camera), and the caller skips that shape.
+        /// The fixed-facing camera projects the z=0 rectangle axis-aligned,
+        /// so two opposite corners determine the screen rectangle.
         [[nodiscard]] static bool overlayProjectRect_(
             const ScreenMap &map, const float x0, const float y0, const float x1, const float y1, float2 &min_out,
             float2 &max_out) noexcept {
@@ -6343,7 +6394,7 @@ namespace demo {
             const float w = x1 - x0;
             const float h = y1 - y0;
 
-            const float scale = m_pan_controller ? m_pan_controller->getOrthoScale() : 0.5f;
+            const float scale = m_pan_controller ? m_pan_controller->getLogicalMetresPerPixel() : 0.5f;
             const float band = std::clamp(scale * 1.5f, 0.25f, 0.75f);
             const float gap = std::clamp(scale * 1.0f, 0.10f, 0.50f);
 
@@ -6490,7 +6541,7 @@ namespace demo {
             // uses. The bolder hover band grows inward no further than
             // the body edge (gap >= 0.4 * band at every clamped zoom), so
             // it never covers the marker it outlines.
-            const float scale = m_pan_controller ? m_pan_controller->getOrthoScale() : 0.5f;
+            const float scale = m_pan_controller ? m_pan_controller->getLogicalMetresPerPixel() : 0.5f;
             const float band = std::clamp(scale * 1.5f, 0.25f, 0.75f);
             const float gap = std::clamp(scale * 1.0f, 0.10f, 0.50f);
             const float outer_gap = std::clamp(scale * 3.0f, 0.30f, 1.50f);
@@ -6562,7 +6613,7 @@ namespace demo {
             }
 
             game::ui::drawFeedback(
-                marks, map.m_extent,
+                marks, map.m_viewport.m_client_size,
                 {.m_top = frame.m_chrome_top,
                     .m_bottom = frame.m_chrome_bottom,
                     .m_right = frame.m_chrome_right,
@@ -6598,7 +6649,7 @@ namespace demo {
             // band helper and the shared quad bag/materials are reused -
             // no new GPU handles.
             if (m_show_grid) {
-                const float grid_scale = m_pan_controller ? m_pan_controller->getOrthoScale() : 0.5f;
+                const float grid_scale = m_pan_controller ? m_pan_controller->getLogicalMetresPerPixel() : 0.5f;
                 const float grid_band = std::max(std::clamp(grid_scale * 1.5f, 0.25f, 0.75f) * 0.5f, 0.10f);
                 const float world_half = static_cast<float>(m_driver->grid().edge()) * cell_metres * 0.5f;
                 const float stroke = grid_band * 0.5f;
@@ -7048,6 +7099,7 @@ namespace demo {
             }
             if (not m_driver) {
                 if (m_capture_access and result.m_grid_ack_seed == m_capture_generation) {
+                    m_capture_slab_revision = std::max(m_capture_slab_revision, result.m_grid_slab_revision);
                     if (result.m_grid_stage_applied and not result.m_dropped and not result.m_error) {
                         const auto count = std::min(
                             result.m_grid_ack_chunk_ids.size(), result.m_grid_ack_revisions.size());
@@ -7069,6 +7121,10 @@ namespace demo {
                 return;
             }
             const bool generations_match = result.m_grid_ack_seed == m_driver->worldGeneration();
+            if (generations_match and result.m_grid_slab_revision != 0u) {
+                m_driver->ackSlabRevision(result.m_grid_slab_revision);
+            }
+
             if (result.m_grid_stage_applied and not result.m_dropped and not result.m_error) {
                 // Ack + full-refresh clear ride ONLY the genuine world
                 // generation: a stale result (previous world) can never
@@ -7083,10 +7139,6 @@ namespace demo {
                                 .m_pos = sim::ChunkPos{id % sim::kChunksPerEdge, id / sim::kChunksPerEdge},
                                 .m_revision = result.m_grid_ack_revisions[i],
                             });
-                    }
-                    if (const auto error = m_driver->settleEdit(ack)) {
-                        m_input_error = error;
-                        return;
                     }
                     m_driver->ackPresentChunks(std::span<const colony::ColonyDriver::DirtyChunk>{ack});
                     if (m_worldgen_acceptance and
@@ -7221,21 +7273,6 @@ namespace demo {
             return {};
         }
 
-        [[nodiscard]] std::error_code drainToolRequests_(const TimePoint now) {
-            // Accepted click precedes drag cells, with the press-time world tag.
-            if (m_tool.m_accepted_click) {
-                const auto cell = *std::exchange(m_tool.m_accepted_click, std::nullopt);
-                PPR_RETURN_ERROR_ON_FAIL(Demo, applyDigOrder_({m_tool.m_world_generation, {cell, 1u, 1u}}, now));
-            }
-
-            while (not m_tool.m_drag_queue.empty()) {
-                const auto cell = m_tool.m_drag_queue.front();
-                m_tool.m_drag_queue.erase(m_tool.m_drag_queue.begin());
-                PPR_RETURN_ERROR_ON_FAIL(Demo, applyDigOrder_({m_tool.m_world_generation, {cell, 1u, 1u}}, now));
-            }
-            return {};
-        }
-
         [[nodiscard]] std::error_code update(const TimeSpan dt) override {
             // A deferred graceful exit means one final frame must capture.
             // Arm the existing one-shot request here on main; the settlement
@@ -7274,7 +7311,6 @@ namespace demo {
             };
             if (m_workshop_open) {
                 if (m_workshop_open) {
-                    refreshControllerViewport_();
                     clearControlInput_();
                     PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::update(dt));
                     GridStagedFrame retained{};
@@ -7298,11 +7334,6 @@ namespace demo {
             // timing first, so this frame's Performance section reports the
             // dt this frame is about to run with.
             observeFrame_(dt);
-
-            // Phase: camera viewport. Follow client-extent changes before
-            // input runs (Slice 2 deviation fixed); explicit no-op while the
-            // extent is degenerate or unchanged.
-            refreshControllerViewport_();
 
             // Phase: selection. Validate the agent key and refresh an
             // active follow target from the live position, ahead of the
@@ -7339,6 +7370,17 @@ namespace demo {
                 return {};
             }
 
+            if (not m_driver->presentationBoundary()) {
+                GridStagedFrame frozen{};
+                frozen.m_retain_content = true;
+                frozen.m_ack_seed = m_driver->worldGeneration();
+                frozen.m_particle_presentation = EParticlePresentation::held;
+                submitSessionGridStage_(std::move(frozen));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, pollDisplaySession_(std::chrono::duration<float>(dt).count()));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_({}));
+                return {};
+            }
+
             if (m_initial_presentation) {
                 auto stage = m_initial_graphics.stage(getFrameIndex(), *m_driver);
                 PPR_RETURN_ERROR_ON_FAIL(Demo, stage);
@@ -7349,26 +7391,13 @@ namespace demo {
                 return {};
             }
 
-            // Presentation consumes committed snapshots. Independent service
-            // owns simulation elapsed time and queued tool admission.
-
-            // P0 serial-explicit sim packet: owned copy of tick/epoch/
-            // counters/chunks/chunk-cells captured after the tick, consumed
-            // by the present + overlay phases below on this same thread. A
-            // regeneration or previous present failure makes this a full-refresh packet
-            // carrying every resident chunk's cells.
-            if (m_driver->physicsPending() or (m_driver->editPending() and not m_driver->editReadyForPresentation())) {
-                GridStagedFrame frozen{};
-                frozen.m_retain_content = true;
-                frozen.m_ack_seed = m_driver->worldGeneration();
-                submitSessionGridStage_(std::move(frozen));
-                PPR_RETURN_ERROR_ON_FAIL(Demo, pollDisplaySession_(std::chrono::duration<float>(dt).count()));
-                PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_({}));
-                return {};
-            }
-
+            // Capture the readable initial install or latest release, with its
+            // world generation as the upload acknowledgement seed.
+            const auto terrain = m_committed_preview_mode == EGridDiagnosticMode::textured
+                                     ? colony::ETerrainPresentation::slab
+                                     : colony::ETerrainPresentation::tiles;
             auto captured = colony::makeSimFramePacket(
-                getFrameIndex(), *m_driver, m_present_full_refresh, &m_particle_presentation);
+                getFrameIndex(), *m_driver, m_present_full_refresh, &m_particle_presentation, terrain);
             PPR_RETURN_ERROR_ON_FAIL(Demo, captured);
 
             m_sim_packet = std::move(*captured);
@@ -7382,10 +7411,10 @@ namespace demo {
             // packet is missing or incoherent (tick advanced or world
             // regenerated after capture): never present from unowned or
             // stale state. A present failure forces a full-refresh packet.
-            if (not m_sim_packet or
-                not colony::isSimPacketCoherent(*m_sim_packet, m_driver->tickCount(), m_driver->worldGeneration())) {
-                return std::make_error_code(std::errc::state_not_recoverable);
-            }
+            PPR_RETURN_ERROR_ON_FAIL(
+                Demo, m_sim_packet and colony::isSimPacketCoherent(*m_sim_packet, m_driver->presentationBoundary())
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::state_not_recoverable));
             GridStagedFrame frame_stage{};
             // Reset intent and revision acknowledgments belong only to
             // actual terrain captures, never the retained static stage.

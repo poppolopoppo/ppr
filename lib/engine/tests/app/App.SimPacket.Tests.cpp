@@ -28,7 +28,8 @@ namespace pP::tests::detail {
     namespace SimPacket {
         colony::SimFramePacket captureFixturePacket(
             const u64 frame, const colony::ColonyDriver &driver, const bool full_refresh = false) {
-            auto result = colony::makeSimFramePacket(frame, driver, full_refresh);
+            auto result = colony::makeSimFramePacket(
+                frame, driver, full_refresh, nullptr, colony::ETerrainPresentation::tiles);
             PPR_TEST_ASSERT(result.has_value());
 
             return std::move(*result);
@@ -134,7 +135,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(packet.m_resident_chunks.empty());
             PPR_TEST_ASSERT(packet.m_chunk_cells.empty());
             PPR_TEST_ASSERT(not packet.m_full_refresh);
-            PPR_TEST_ASSERT(colony::isSimPacketCoherent(packet, driver.tickCount(), driver.worldGeneration()));
+            PPR_TEST_ASSERT(not packet.m_world_boundary);
+            PPR_TEST_ASSERT(not colony::isSimPacketCoherent(packet, driver.releasedBoundary()));
         };
 
         PPR_UNIT_TEST (initial_presentation_batches_bound_copies_and_preserve_prefix) {
@@ -185,6 +187,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not dirty_before.empty());
             const auto captured = colony::captureWorldPresentation(driver);
             PPR_TEST_ASSERT(captured and captured->m_tiles.size() == 3u and captured->m_uploads.size() == 3u);
+            PPR_TEST_ASSERT(not captured->m_world_boundary);
             PPR_TEST_ASSERT(captured->m_full_refresh and not captured->m_reset_caches);
             PPR_TEST_ASSERT(captured->m_ack_seed == driver.worldGeneration());
             PPR_TEST_ASSERT(captured->m_uploads[2u].m_chunk_id == 1023u);
@@ -323,7 +326,7 @@ namespace pP::tests::detail {
             const auto before = driver.presentEditsCapture();
             pending.assign(before.begin(), before.end());
             PPR_TEST_ASSERT(not pending.empty());
-            const auto full = colony::captureWorldPresentation(driver);
+            const auto full = colony::captureWorldPresentation(driver, nullptr, colony::ETerrainPresentation::tiles);
             PPR_TEST_ASSERT(full and full->m_uploads.size() == driver.grid().residentChunkCount());
             PPR_TEST_ASSERT(full->m_ack_revisions.size() == pending.size());
             const auto after = driver.presentEditsCapture();
@@ -347,7 +350,7 @@ namespace pP::tests::detail {
             // and uploads only the packet-dirty chunk. Tick/seed never moved,
             // so the packet stays coherent across the mutation.
             GridPass::GridStagedFrame stage{};
-            PPR_TEST_ASSERT(colony::isSimPacketCoherent(packet, driver.tickCount(), driver.worldGeneration()));
+            PPR_TEST_ASSERT(colony::isSimPacketCoherent(packet, driver.releasedBoundary()));
             PPR_TEST_ASSERT(not colony::buildGridStagedFrame(packet, stage));
             GridPass pass{};
             PPR_TEST_ASSERT(not pass.applyStagedFrame(stage));
@@ -356,7 +359,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(pass.stagedTileCount() == driver.grid().residentChunkCount());
             PPR_TEST_ASSERT(pass.stagedTileCount() == packet.m_resident_chunks.size());
             PPR_TEST_ASSERT(pass.uploadCount() == 1u);
-            PPR_TEST_ASSERT(colony::isSimPacketCoherent(packet, driver.tickCount(), driver.worldGeneration()));
+            PPR_TEST_ASSERT(colony::isSimPacketCoherent(packet, driver.releasedBoundary()));
         };
 
         // Gate 0 multi-edit accumulation: two digs applied by two paused
@@ -480,10 +483,50 @@ namespace pP::tests::detail {
             packet.m_tick = 5u;
             packet.m_seed = 11u;
             packet.m_world_generation = 11u;
+            packet.m_world_boundary = WorldBoundary{17u, 21u, 5u, EWorldBoundaryPhase::released};
 
-            PPR_TEST_ASSERT(colony::isSimPacketCoherent(packet, 5u, 11u));
-            PPR_TEST_ASSERT(not colony::isSimPacketCoherent(packet, 6u, 11u));
-            PPR_TEST_ASSERT(not colony::isSimPacketCoherent(packet, 5u, 12u));
+            PPR_TEST_ASSERT(
+                colony::isSimPacketCoherent(packet, WorldBoundary{17u, 21u, 5u, EWorldBoundaryPhase::released}));
+            PPR_TEST_ASSERT(
+                not colony::isSimPacketCoherent(packet, WorldBoundary{17u, 21u, 6u, EWorldBoundaryPhase::released}));
+            PPR_TEST_ASSERT(
+                not colony::isSimPacketCoherent(packet, WorldBoundary{17u, 22u, 5u, EWorldBoundaryPhase::released}));
+            PPR_TEST_ASSERT(not colony::isSimPacketCoherent(packet, std::nullopt));
+        };
+
+        PPR_UNIT_TEST (installed_initial_presentation_carries_its_boundary) {
+            colony::test_fixture::AuthoredFixture authored;
+            colony::ColonyDriver driver{};
+            PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 11u}));
+            PPR_DEFER {
+                std::ignore = driver.shutdown();
+            };
+
+            const auto initial = colony::makeInitialPresentationBatch(1u, driver, 0u, 8u);
+            PPR_TEST_ASSERT(initial and initial->m_world_boundary);
+            const auto boundary = *initial->m_world_boundary;
+            PPR_TEST_ASSERT(boundary.m_phase == EWorldBoundaryPhase::initial);
+            PPR_TEST_ASSERT(boundary.m_device_owner_id != 0u and boundary.m_world_incarnation != 0u);
+            PPR_TEST_ASSERT(boundary.m_released_sequence == 0u);
+            PPR_TEST_ASSERT(not driver.releasedBoundary());
+            const auto capture = driver.captureBoundary();
+            PPR_TEST_ASSERT(capture and *capture == boundary);
+            PPR_TEST_ASSERT(colony::isSimPacketCoherent(*initial, *capture));
+            PPR_TEST_ASSERT(not colony::isSimPacketCoherent(*initial, driver.releasedBoundary()));
+
+            GridPass::GridStagedFrame stage{};
+            PPR_TEST_ASSERT(not colony::buildGridStagedFrame(*initial, stage));
+            PPR_TEST_ASSERT(stage.m_world_boundary == boundary);
+            PPR_TEST_ASSERT(stage.m_ack_seed == driver.worldGeneration());
+
+            driver.setPaused(true);
+            PPR_TEST_ASSERT(not driver.stepOne());
+
+            const auto released = driver.releasedBoundary();
+            PPR_TEST_ASSERT(released and released->m_phase == EWorldBoundaryPhase::released);
+            PPR_TEST_ASSERT(released->m_released_sequence > boundary.m_released_sequence);
+            PPR_TEST_ASSERT(not colony::isSimPacketCoherent(*initial, released));
+            PPR_TEST_ASSERT(colony::isSimPacketCoherent(captureFixturePacket(2u, driver), released));
         };
 
         PPR_UNIT_TEST (mark_chunk_validates_positions) {
@@ -614,7 +657,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 77u, .m_agent_count = 1u}));
             PPR_TEST_ASSERT(driver.worldGeneration() > generation_before);
             PPR_TEST_ASSERT(stage.m_ack_seed != driver.worldGeneration());
-            PPR_TEST_ASSERT(not colony::isSimPacketCoherent(packet, driver.tickCount(), driver.worldGeneration()));
+            PPR_TEST_ASSERT(not colony::isSimPacketCoherent(packet, driver.presentationBoundary()));
         };
 
         // Regeneration changes the world epoch; a captured packet is then
@@ -638,7 +681,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(driver.presentEditsCapture().size() == 1u);
 
             PPR_TEST_ASSERT(not authored.initialize(driver, {.m_seed = 99u, .m_agent_count = 1u}));
-            PPR_TEST_ASSERT(not colony::isSimPacketCoherent(stale, driver.tickCount(), driver.worldGeneration()));
+            PPR_TEST_ASSERT(not colony::isSimPacketCoherent(stale, driver.presentationBoundary()));
             PPR_TEST_ASSERT(driver.presentEditsCapture().empty());
 
             const Array<colony::ColonyDriver::DirtyChunk> stale_ack = packetAckSet(stale);
@@ -966,6 +1009,7 @@ namespace pP::tests {
             detail::SimPacket::full_refresh_captures_all_resident_cells,
             detail::SimPacket::consume_rejects_dirty_chunk_without_cells,
             detail::SimPacket::coherence_rejects_stale_tick_and_regenerated_world,
+            detail::SimPacket::installed_initial_presentation_carries_its_boundary,
             detail::SimPacket::mark_chunk_validates_positions,
             detail::SimPacket::empty_present_drain_succeeds,
             detail::SimPacket::same_chunk_reedit_stale_ack_keeps_newer_revision,

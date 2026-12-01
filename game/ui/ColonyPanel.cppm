@@ -92,6 +92,8 @@ export namespace pP::colony {
         cancel_service_door,
         toggle_service_lamp,
         move_service_lamp,
+        save_world,
+        open_world,
     };
 
     /// One typed intent; trivially copyable so keyboard callbacks, buttons,
@@ -291,11 +293,9 @@ export namespace pP::colony {
         u32 m_cached_tiles{};
         u32 m_last_edit_chunks{};
         u32 m_dirty_chunks{};
-        /// Slice 6 work queue: deferred collider chunks (backlog), live
-        /// errands, game-side dig issued count, and the issued-minus-applied
-        /// pending estimate (an upper bound: the driver FIFO sheds under
-        /// overflow; both sides reset on regen).
-        u64 m_collider_pending{};
+        /// Work queue: live errands, game-side dig issued count, and the
+        /// issued-minus-applied estimate (an upper bound because the driver
+        /// FIFO sheds under overflow; both sides reset on regen).
         u32 m_live_errands{};
         u64 m_dig_issued{};
         u64 m_dig_pending_est{};

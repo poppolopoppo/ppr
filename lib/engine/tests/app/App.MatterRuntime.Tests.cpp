@@ -53,12 +53,24 @@ namespace pP::tests::detail::MatterAdapter {
     colony::MatterCompletion completeInline(colony::MatterRuntime &runtime, Expected<colony::MatterRequest> request) {
         assertRequestAdmitted(request);
 
-        auto completion = runtime.advance(*request);
-        PPR_TEST_ASSERT(completion and completion->has_value());
-        PPR_TEST_ASSERT((**completion).m_execution.m_ran);
-        PPR_TEST_ASSERT(not (**completion).m_execution.m_transport_error);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+        for (;;) {
+            auto completion = runtime.advance(*request);
+            PPR_TEST_ASSERT(completion.has_value());
+            if (*completion) {
+                PPR_TEST_ASSERT((**completion).m_execution.m_ran);
+                PPR_TEST_ASSERT(not (**completion).m_execution.m_transport_error);
+                return std::move(**completion);
+            }
 
-        return std::move(**completion);
+            PPR_TEST_ASSERT(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::yield();
+        }
+    }
+
+    WorldUpdateTicket fixtureTicket(
+        const colony::MatterRuntime &runtime, const colony::MatterIdentity source, const u64 sequence) {
+        return {{runtime.deviceOwnerId(), source.m_world, source.m_publication}, sequence};
     }
 
     rhi::ComPtr<rhi::ICommandQueue> acquireGraphicsQueue(rhi::IDevice &device) {
@@ -91,6 +103,24 @@ namespace pP::tests::detail::MatterAdapter {
         result.m_chunks.push_back({{0u, 0u}, std::make_shared<const Array<sim::MatterParticle>>(std::move(rows))});
         return result;
     }
+
+    PPR_UNIT_TEST (occupancy_status_rejects_stale_owner_and_epoch) {
+        const colony::NumericalOccupancyKey key{{22u, 13u, 40u, 1024u}, 31u, colony::EOccupancyProvenance::fresh_gpu};
+        const colony::OccupancyStatus status{31u, 22u, 13u, 8u, 40u, 1024u, 0u, 0u};
+        PPR_TEST_ASSERT(not colony::validateOccupancyStatus(status, key, 8u));
+
+        auto stale = status;
+        ++stale.m_owner_id;
+        PPR_TEST_ASSERT(colony::validateOccupancyStatus(stale, key, 8u) == std::errc::invalid_argument);
+
+        stale = status;
+        --stale.m_epoch;
+        PPR_TEST_ASSERT(colony::validateOccupancyStatus(stale, key, 8u) == std::errc::invalid_argument);
+
+        stale = status;
+        stale.m_error_bits = 1u;
+        PPR_TEST_ASSERT(colony::validateOccupancyStatus(stale, key, 8u) == std::errc::state_not_recoverable);
+    };
 
     PPR_UNIT_TEST (source_units_defaults_materials_and_unsimulated_gas_preserve_inventory) {
         std::fprintf(
@@ -528,7 +558,7 @@ namespace pP::tests::detail::MatterAdapter {
 
         queue = acquireGraphicsQueue(rhi_service->getDevice());
         std::ignore = success(runtime.beginInitialize(
-            &lane, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path()));
+            &lane, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path(), ITimerClock::steady()));
 
         // A retained admission-busy request owns one input and can be cancelled
         // before acquiring the shared slot. Wrong and consumed tickets reject.
@@ -663,31 +693,23 @@ namespace pP::tests::detail::MatterAdapter {
 
         for (u32 tick = 0u; tick < 2u; ++tick) {
             const auto start = std::chrono::steady_clock::now();
-            const auto submitted = success(runtime.beginSubmitResident(state->m_identity, {}, 0u));
-            PPR_TEST_ASSERT(not submitted.m_readback);
-            const auto acknowledged_at = std::chrono::steady_clock::now();
-            std::optional<colony::MatterReadback> readback;
-            while (not readback) {
-                auto collected = success(runtime.beginPoll(state->m_identity));
-                readback = std::move(collected.m_readback);
-                if (not readback) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds{1});
-                }
-            }
+            const auto ticket = fixtureTicket(runtime, state->m_identity, tick + 1u);
+            const auto installed = success(runtime.beginResidentTick(ticket, state->m_identity, {}, 0u));
+            const auto &readback = installed.m_readback;
+            PPR_TEST_ASSERT(installed.m_update_ticket == ticket and readback.has_value());
 
             PPR_TEST_ASSERT(readback->m_source == state->m_identity);
             PPR_TEST_ASSERT(readback->m_accounting.m_substeps == matter::kGameSubsteps);
             PPR_TEST_ASSERT(readback->m_particles.empty());
             std::fprintf(
-                stderr,
-                "[matter-dedicated] tick=%u G=4103 substeps=%u ack_ms=%.9g collect_ms=%.9g epoch=%llu bytes=%llu\n",
-                tick, readback->m_accounting.m_substeps,
-                std::chrono::duration<double, std::milli>(acknowledged_at - start).count(),
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acknowledged_at).count(),
+                stderr, "[matter-dedicated] tick=%u G=4103 substeps=%u settle_ms=%.9g epoch=%llu bytes=%llu\n", tick,
+                readback->m_accounting.m_substeps,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
                 static_cast<unsigned long long>(readback->m_accounting.m_epoch),
                 static_cast<unsigned long long>(readback->m_accounting.m_device_bytes));
 
-            std::ignore = success(runtime.beginPublish(state->m_identity));
+            PPR_TEST_ASSERT(
+                installed.m_view and installed.m_view->m_publication == state->m_identity.m_publication + 1u);
             ++state->m_identity.m_publication;
         }
 
@@ -745,7 +767,8 @@ namespace pP::tests::detail::MatterAdapter {
 
         queue = acquireGraphicsQueue(rhi_service->getDevice());
         std::ignore = success(runtime.beginInitialize(
-            nullptr, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path()));
+            nullptr, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path(),
+            ITimerClock::steady()));
         std::optional<float> first_displacement;
 
         for (const u32 edge: {1024u, 2048u, 4096u}) {
@@ -772,9 +795,8 @@ namespace pP::tests::detail::MatterAdapter {
             PPR_TEST_ASSERT(attached.m_view->m_metadata->m_count == 2u);
             PPR_TEST_ASSERT(attached.m_view->m_metadata->m_moving_count == 2u);
 
-            std::ignore = success(runtime.beginSubmitResident(source->m_identity, {}, 0u));
-            std::ignore = success(runtime.beginDrain());
-            auto collected = success(runtime.beginPoll(source->m_identity));
+            const auto ticket = fixtureTicket(runtime, source->m_identity, 1u);
+            auto collected = success(runtime.beginResidentTick(ticket, source->m_identity, {}, 0u));
             if (not collected.m_readback) {
                 // An empty terrain cannot reject a finite falling row as strict
                 // solid interior, so this leaf must always publish. If the
@@ -802,7 +824,7 @@ namespace pP::tests::detail::MatterAdapter {
             PPR_TEST_ASSERT(collected.m_readback->m_accounting.m_last_readback_bytes == 24u);
             PPR_TEST_ASSERT(collected.m_readback->m_accounting.m_last_particle_upload_bytes == 0u);
 
-            auto published = success(runtime.beginPublish(source->m_identity));
+            auto published = std::move(collected);
             ++source->m_identity.m_publication;
             PPR_TEST_ASSERT(published.m_view and published.m_view->current());
             PPR_TEST_ASSERT(not attached.m_view->current());
@@ -896,13 +918,7 @@ namespace pP::tests::detail::MatterAdapter {
         };
 
         const auto execute = [&](Expected<colony::MatterRequest> request) {
-            assertRequestAdmitted(request);
-
-            auto completion = runtime.advance(*request);
-            PPR_TEST_ASSERT(completion and completion->has_value());
-            PPR_TEST_ASSERT((**completion).m_execution.m_ran);
-            PPR_TEST_ASSERT(not (**completion).m_execution.m_transport_error);
-            return std::move(**completion);
+            return completeInline(runtime, std::move(request));
         };
 
         const auto success = [&](Expected<colony::MatterRequest> request) {
@@ -913,7 +929,8 @@ namespace pP::tests::detail::MatterAdapter {
 
         queue = acquireGraphicsQueue(rhi_service->getDevice());
         std::ignore = success(runtime.beginInitialize(
-            nullptr, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path()));
+            nullptr, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path(),
+            ITimerClock::steady()));
         auto source = colony::makeMatterState(records(), 1.0, 1.0, colony::kMatterGravityY, 94u);
         PPR_TEST_ASSERT(source.has_value());
         source->m_identity.m_terrain_revision = 1u;
@@ -926,7 +943,9 @@ namespace pP::tests::detail::MatterAdapter {
         PPR_TEST_ASSERT(metadata->m_count == 3u and metadata->m_moving_count == 2u);
 
         std::ignore = success(runtime.beginSnapshot(source->m_identity));
-        const auto frozen = execute(runtime.beginSubmitResident(source->m_identity, {}, 0u));
+        u64 sequence = 0u;
+        const auto nextTicket = [&] { return fixtureTicket(runtime, source->m_identity, ++sequence); };
+        const auto frozen = execute(runtime.beginResidentTick(nextTicket(), source->m_identity, {}, 0u));
         PPR_TEST_ASSERT(frozen.m_execution.m_operation_error == std::errc::device_or_resource_busy);
         std::ignore = success(runtime.beginDrain());
         auto initial = success(runtime.beginPollSnapshot(source->m_identity));
@@ -937,19 +956,21 @@ namespace pP::tests::detail::MatterAdapter {
                 initial.m_readback->m_particles.data(), source->m_particles.data(),
                 source->m_particles.size() * sizeof(matter::GpuParticle)) == 0);
 
-        const auto copied_but_frozen = execute(runtime.beginSubmitResident(source->m_identity, {}, 0u));
+        const auto copied_but_frozen = execute(runtime.beginResidentTick(nextTicket(), source->m_identity, {}, 0u));
         PPR_TEST_ASSERT(copied_but_frozen.m_execution.m_operation_error == std::errc::device_or_resource_busy);
         std::ignore = success(runtime.beginEndSnapshot(source->m_identity));
 
-        std::ignore = success(runtime.beginSubmitResident(source->m_identity, {}, 0u));
-        std::ignore = success(runtime.beginDrain());
-        auto collected = success(runtime.beginPoll(source->m_identity));
+        const auto ticket = nextTicket();
+        auto collected = success(runtime.beginResidentTick(ticket, source->m_identity, {}, 0u));
         PPR_TEST_ASSERT(collected.m_readback.has_value());
         PPR_TEST_ASSERT(collected.m_readback->m_particles.empty());
         PPR_TEST_ASSERT(collected.m_readback->m_accounting.m_last_readback_bytes == 24u);
         PPR_TEST_ASSERT(collected.m_readback->m_accounting.m_last_particle_upload_bytes == 0u);
 
-        auto published = success(runtime.beginPublish(source->m_identity));
+        const auto duplicate = execute(runtime.beginResidentTick(ticket, source->m_identity, {}, 0u));
+        PPR_TEST_ASSERT(duplicate.m_execution.m_operation_error == std::errc::invalid_argument);
+
+        auto published = std::move(collected);
         ++source->m_identity.m_publication;
         PPR_TEST_ASSERT(published.m_view and published.m_view->m_metadata == metadata);
         PPR_TEST_ASSERT(published.m_view->m_publication == source->m_identity.m_publication);
@@ -979,16 +1000,10 @@ namespace pP::tests::detail::MatterAdapter {
         candidate.m_records[0u].m_temperature_k = 900.0;
         candidate.m_gas[0u].m_temperature_k = 400.0;
         candidate.m_identity.m_publication = source->m_identity.m_publication + 1u;
-        std::ignore = success(runtime.beginPrepareEdit(
-            source->m_identity, candidate, static_cast<u32>(source->m_particles.size()), {},
+        auto replaced = success(runtime.beginResidentEdit(
+            nextTicket(), source->m_identity, candidate, static_cast<u32>(source->m_particles.size()), {},
             colony::EMatterEditKind::particle_replace));
-
-        // Poll request completion is not readiness: the poll must observe the GPU fence.
-        std::ignore = success(runtime.beginDrain());
-        const auto candidate_ready = success(runtime.beginPollEdit(candidate.m_identity));
-        PPR_TEST_ASSERT(candidate_ready.m_readback and candidate_ready.m_readback->m_source == candidate.m_identity);
-
-        auto replaced = success(runtime.beginPublishEdit(candidate.m_identity));
+        PPR_TEST_ASSERT(replaced.m_readback and replaced.m_readback->m_source == source->m_identity);
         PPR_TEST_ASSERT(replaced.m_view and replaced.m_view->m_metadata);
         PPR_TEST_ASSERT(replaced.m_view->m_metadata != published.m_view->m_metadata);
         PPR_TEST_ASSERT(replaced.m_view->m_metadata->m_version > old_version);
@@ -1033,16 +1048,10 @@ namespace pP::tests::detail::MatterAdapter {
         // before admission resolves each particle's material-property index.
         PPR_TEST_ASSERT(not colony::completeMatterProperties(appended));
 
-        std::ignore = success(runtime.beginPrepareEdit(
-            source->m_identity, appended, static_cast<u32>(source->m_particles.size()), {},
+        auto appended_view = success(runtime.beginResidentEdit(
+            nextTicket(), source->m_identity, appended, static_cast<u32>(source->m_particles.size()), {},
             colony::EMatterEditKind::particle_append));
-
-        // Poll request completion is not readiness: the poll must observe the GPU fence.
-        std::ignore = success(runtime.beginDrain());
-        const auto appended_ready = success(runtime.beginPollEdit(appended.m_identity));
-        PPR_TEST_ASSERT(appended_ready.m_readback and appended_ready.m_readback->m_source == appended.m_identity);
-
-        auto appended_view = success(runtime.beginPublishEdit(appended.m_identity));
+        PPR_TEST_ASSERT(appended_view.m_readback and appended_view.m_readback->m_source == source->m_identity);
         PPR_TEST_ASSERT(appended_view.m_view and appended_view.m_view->m_metadata);
         PPR_TEST_ASSERT(appended_view.m_view->m_metadata->m_version > replaced.m_view->m_metadata->m_version);
         PPR_TEST_ASSERT(not replaced.m_view->current());
@@ -1064,16 +1073,10 @@ namespace pP::tests::detail::MatterAdapter {
         std::swap(reordered.m_records[0u], reordered.m_records[1u]);
         std::swap(reordered.m_particles[0u], reordered.m_particles[1u]);
         reordered.m_identity.m_publication = source->m_identity.m_publication + 1u;
-        std::ignore = success(runtime.beginPrepareEdit(
-            source->m_identity, reordered, static_cast<u32>(source->m_particles.size()), {},
+        auto reordered_view = success(runtime.beginResidentEdit(
+            nextTicket(), source->m_identity, reordered, static_cast<u32>(source->m_particles.size()), {},
             colony::EMatterEditKind::particle_replace));
-
-        // Poll request completion is not readiness: the poll must observe the GPU fence.
-        std::ignore = success(runtime.beginDrain());
-        const auto reordered_ready = success(runtime.beginPollEdit(reordered.m_identity));
-        PPR_TEST_ASSERT(reordered_ready.m_readback and reordered_ready.m_readback->m_source == reordered.m_identity);
-
-        auto reordered_view = success(runtime.beginPublishEdit(reordered.m_identity));
+        PPR_TEST_ASSERT(reordered_view.m_readback and reordered_view.m_readback->m_source == source->m_identity);
         PPR_TEST_ASSERT(reordered_view.m_view and reordered_view.m_view->m_metadata);
         PPR_TEST_ASSERT(not appended_view.m_view->current());
         const Array<GridParticleMetadataRow> reordered_rows = readMetadata(
@@ -1103,8 +1106,8 @@ namespace pP::tests::detail::MatterAdapter {
             auto invalid = *source;
             invalid.m_identity.m_publication = source->m_identity.m_publication + 1u;
             invalid.m_records[0u].m_temperature_k = kelvin;
-            auto request = runtime.beginPrepareEdit(
-                source->m_identity, invalid, 0u, {}, colony::EMatterEditKind::particle_replace);
+            auto request = runtime.beginResidentEdit(
+                nextTicket(), source->m_identity, invalid, 0u, {}, colony::EMatterEditKind::particle_replace);
             PPR_TEST_ASSERT(not request);
             return request.error();
         };
@@ -1154,12 +1157,14 @@ namespace pP::tests::detail::MatterAdapter {
         queue = acquireGraphicsQueue(rhi_service->getDevice());
         PPR_TEST_ASSERT(not completeInline(
             runtime, runtime.beginInitialize(
-                         nullptr, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path()))
+                         nullptr, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path(),
+                         ITimerClock::steady()))
                 .m_execution.m_operation_error);
         PPR_TEST_ASSERT(not authored.initialize(driver, {.m_world_generation = 95u}));
         PPR_TEST_ASSERT(not driver.prepareMatter(runtime));
         PPR_TEST_ASSERT(not driver.attachMatter(runtime));
-        const auto identity = driver.matterState()->m_identity;
+        const auto initial_boundary = driver.captureBoundary();
+        PPR_TEST_ASSERT(initial_boundary and *initial_boundary and not driver.releasedBoundary());
         const auto before = runtime.accounting();
         PPR_TEST_ASSERT(before.has_value());
 
@@ -1169,7 +1174,7 @@ namespace pP::tests::detail::MatterAdapter {
         const TimeSpan period = TimeSpan{std::chrono::seconds{1}} / 60;
         PPR_TEST_ASSERT(not driver.update(period));
         PPR_TEST_ASSERT(driver.physicsPending() and driver.matterDeviceOwned());
-        PPR_TEST_ASSERT(not completeInline(runtime, runtime.beginDrain()).m_execution.m_operation_error);
+        PPR_TEST_ASSERT(not make_error_code(queue->waitOnHost()));
         PPR_TEST_ASSERT(driver.update(TimeSpan{}) == injected);
         PPR_TEST_ASSERT(driver.physicsPending() and driver.tickCount() == 0u);
         const auto failed = runtime.failure();
@@ -1181,7 +1186,7 @@ namespace pP::tests::detail::MatterAdapter {
         PPR_TEST_ASSERT(first == injected);
         PPR_TEST_ASSERT(not driver.matterDeviceOwned() and not driver.matterServicePending());
         PPR_TEST_ASSERT(not driver.physicsPending() and driver.tickCount() == 0u);
-        PPR_TEST_ASSERT(driver.matterState()->m_identity == identity);
+        PPR_TEST_ASSERT(not driver.releasedBoundary());
         PPR_TEST_ASSERT(not driver.particleView() and not driver.captureReady());
         PPR_TEST_ASSERT(driver.update(period) == std::errc::operation_not_permitted);
         const auto after = runtime.accounting();
@@ -1191,6 +1196,57 @@ namespace pP::tests::detail::MatterAdapter {
         PPR_TEST_ASSERT(not driver.advanceResumeMatter(runtime));
         PPR_TEST_ASSERT(not driver.advanceMatterSnapshot());
         PPR_TEST_ASSERT(not driver.captureMatterState());
+    };
+
+    PPR_UNIT_TEST (ambiguous_submit_quarantines_even_after_proven_retirement) {
+        auto shaders = IShaderService::get();
+        auto rhi_service = IRhiService::get();
+        colony::MatterRuntime runtime;
+        PPR_TEST_ASSERT(not shaders->initialize());
+        PPR_TEST_ASSERT(not rhi_service->initialize(kFixtureBackend, *shaders));
+        auto queue = acquireGraphicsQueue(rhi_service->getDevice());
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not completeInline(runtime, runtime.beginShutdown()).m_execution.m_operation_error);
+            queue.setNull();
+            PPR_TEST_ASSERT(not rhi_service->shutdown());
+            PPR_TEST_ASSERT(not shaders->shutdown());
+        };
+
+        const auto initialized = completeInline(
+            runtime, runtime.beginInitialize(
+                         nullptr, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path(),
+                         ITimerClock::steady()));
+        PPR_TEST_ASSERT(not initialized.m_execution.m_operation_error);
+        auto state = colony::makeMatterState({}, 1.0, 1.0, colony::kMatterGravityY, 1u, 1024u);
+        PPR_TEST_ASSERT(state.has_value());
+        state->m_identity.m_terrain_revision = 1u;
+        auto terrain = colony::makeMatterTerrain(sim::ChunkGrid{1024u}, {});
+        PPR_TEST_ASSERT(terrain.has_value());
+        const auto prepared = completeInline(runtime, runtime.beginPrepareResidentWorld(*state, std::move(*terrain)));
+        PPR_TEST_ASSERT(not prepared.m_execution.m_operation_error);
+        const auto attached = completeInline(runtime, runtime.beginPublishWorld(state->m_identity));
+        PPR_TEST_ASSERT(not attached.m_execution.m_operation_error and attached.m_view);
+
+        const auto rejected = completeInline(
+            runtime,
+            runtime.beginResidentTick(fixtureTicket(runtime, state->m_identity, 1u), state->m_identity, {}, 1u));
+        PPR_TEST_ASSERT(rejected.m_execution.m_operation_error == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(not rejected.m_quarantined and not runtime.quarantined());
+
+        const auto injected = std::make_error_code(std::errc::io_error);
+        const auto set = completeInline(runtime, runtime.beginInjectAmbiguousSubmitForTest(injected));
+        PPR_TEST_ASSERT(not set.m_execution.m_operation_error);
+        const auto ticket = fixtureTicket(runtime, state->m_identity, 2u);
+        const auto ambiguous = completeInline(runtime, runtime.beginResidentTick(ticket, state->m_identity, {}, 0u));
+        PPR_TEST_ASSERT(ambiguous.m_update_ticket == ticket and ambiguous.m_execution.m_operation_error == injected);
+        PPR_TEST_ASSERT(ambiguous.m_quarantined and runtime.quarantined() and not ambiguous.m_view);
+        PPR_TEST_ASSERT(not runtime.beginResumeWorld(state->m_identity));
+
+        const auto discarded = completeInline(runtime, runtime.beginDiscard());
+        PPR_TEST_ASSERT(not discarded.m_execution.m_operation_error and runtime.quarantined());
+        PPR_TEST_ASSERT(
+            not runtime.beginResidentTick(fixtureTicket(runtime, state->m_identity, 3u), state->m_identity, {}, 0u));
+        PPR_TEST_ASSERT(runtime.accounting()->m_epoch == attached.m_view->m_device_epoch);
     };
 
     PPR_UNIT_TEST (actual_domain_pending_pause_finishes_only_admitted_slice) {
@@ -1232,14 +1288,16 @@ namespace pP::tests::detail::MatterAdapter {
 
         queue = acquireGraphicsQueue(rhi_service->getDevice());
         const auto unavailable = runtime.beginInitialize(
-            &stopped_lane, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path());
+            &stopped_lane, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path(),
+            ITimerClock::steady());
         PPR_TEST_ASSERT(not unavailable and unavailable.error() == std::errc::not_connected);
 
         PPR_TEST_ASSERT(not completeInline(runtime, runtime.beginShutdown()).m_execution.m_operation_error);
 
         PPR_TEST_ASSERT(not completeInline(
             runtime, runtime.beginInitialize(
-                         nullptr, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path()))
+                         nullptr, rhi_service->getDevice(), *queue, *shaders, std::filesystem::current_path(),
+                         ITimerClock::steady()))
                 .m_execution.m_operation_error);
 
         PPR_TEST_ASSERT(not authored.initialize(driver, {.m_world_generation = 81u}));
@@ -1251,43 +1309,29 @@ namespace pP::tests::detail::MatterAdapter {
         const TimeSpan period = TimeSpan{std::chrono::seconds{1}} / 60;
         const auto prepared_at = std::chrono::steady_clock::now();
 
-        // A pre-dispatch rejection still freezes the attempted batch and keeps
-        // its original cause visible until an explicit completion/discard.
         const auto identity = driver.matterState()->m_identity;
-        auto rejected_submit = runtime.beginSubmitResident(identity, {}, 1u);
-        PPR_TEST_ASSERT(rejected_submit.has_value());
-        auto rejected_ack = runtime.advance(*rejected_submit);
-        PPR_TEST_ASSERT(rejected_ack and *rejected_ack);
-        PPR_TEST_ASSERT((**rejected_ack).m_execution.m_operation_error == std::errc::invalid_argument);
-
-        const auto rejected = completeInline(runtime, runtime.beginPoll(identity));
-        PPR_TEST_ASSERT(rejected.m_execution.m_operation_error == std::errc::invalid_argument);
-
-        const auto cause = runtime.failure();
-        PPR_TEST_ASSERT(cause and cause->m_cause == std::errc::invalid_argument);
-
-        PPR_TEST_ASSERT(
-            completeInline(runtime, runtime.beginResumeWorld(identity)).m_execution.m_operation_error ==
-            std::errc::operation_not_permitted);
-
-        PPR_TEST_ASSERT(not completeInline(runtime, runtime.beginDiscard()).m_execution.m_operation_error);
-
-        PPR_TEST_ASSERT(not completeInline(runtime, runtime.beginResumeWorld(identity)).m_execution.m_operation_error);
+        const auto source = driver.captureBoundary();
+        PPR_TEST_ASSERT(source and *source and not driver.releasedBoundary());
+        const auto source_boundary = **source;
 
         const auto tick_started = std::chrono::steady_clock::now();
         PPR_TEST_ASSERT(not driver.update(2 * period));
         const auto submitted_at = std::chrono::steady_clock::now();
         PPR_TEST_ASSERT(driver.physicsPending() and driver.tickCount() == 0u);
+        PPR_TEST_ASSERT(not driver.releasedBoundary());
+        PPR_TEST_ASSERT(not driver.presentationBoundary());
+        const auto sealed_capture = driver.captureBoundary();
+        PPR_TEST_ASSERT(not sealed_capture and sealed_capture.error() == std::errc::device_or_resource_busy);
         driver.setPaused(true);
 
-        PPR_TEST_ASSERT(not completeInline(runtime, runtime.beginDrain()).m_execution.m_operation_error);
+        PPR_TEST_ASSERT(not make_error_code(queue->waitOnHost()));
         const auto completed_at = std::chrono::steady_clock::now();
-        const auto completed = completeInline(runtime, runtime.beginPoll(identity));
-        PPR_TEST_ASSERT(not completed.m_execution.m_operation_error);
-        PPR_TEST_ASSERT(completed.m_readback.has_value());
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
+        PPR_TEST_ASSERT(driver.physicsPending() and driver.tickCount() == 0u);
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
         const auto collected_at = std::chrono::steady_clock::now();
-        const auto accounting = completed.m_readback->m_accounting;
-        PPR_TEST_ASSERT(accounting.m_epoch == 1u and identity.m_publication == 0u);
+        const auto accounting = *runtime.accounting();
+        PPR_TEST_ASSERT(accounting.m_epoch == 2u and identity.m_publication == 0u);
         std::fprintf(
             stderr,
             "[matter-domain] G=4103 substeps=%u device_bytes=%llu readback_capacity=%llu readback_bytes=%llu prepare_ms=%.9g update_submit_ms=%.9g completion_wait_ms=%.9g collection_ms=%.9g batch_cpu_ms=%.9g initial_uploads_may_share_queue=true\n",
@@ -1301,12 +1345,15 @@ namespace pP::tests::detail::MatterAdapter {
             std::chrono::duration<double, std::milli>(collected_at - completed_at).count(),
             std::chrono::duration<double, std::milli>(collected_at - tick_started).count());
 
-        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
         PPR_TEST_ASSERT(driver.tickCount() == 1u and not driver.physicsPending());
         PPR_TEST_ASSERT(not driver.captureReady() and not driver.admitsElapsed());
         PPR_TEST_ASSERT(driver.matterState()->m_identity.m_publication == 1u);
+        const auto first_boundary = driver.releasedBoundary();
+        PPR_TEST_ASSERT(
+            first_boundary and first_boundary->m_released_sequence == source_boundary.m_released_sequence + 1u);
         PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
         PPR_TEST_ASSERT(driver.tickCount() == 1u and not driver.physicsPending());
+        PPR_TEST_ASSERT(driver.releasedBoundary() == first_boundary);
         PPR_TEST_ASSERT(driver.particleCount() == 0u);
 
         // Resume the preserved slice without admitting elapsed time or replacing
@@ -1318,18 +1365,15 @@ namespace pP::tests::detail::MatterAdapter {
         PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
         const auto reused_submitted_at = std::chrono::steady_clock::now();
         PPR_TEST_ASSERT(driver.tickCount() == 1u and driver.physicsPending());
-        PPR_TEST_ASSERT(driver.matterState()->m_identity == reused_identity);
+        PPR_TEST_ASSERT(not driver.releasedBoundary());
         PPR_TEST_ASSERT(not driver.captureReady() and not driver.admitsElapsed());
 
-        PPR_TEST_ASSERT(not completeInline(runtime, runtime.beginDrain()).m_execution.m_operation_error);
+        PPR_TEST_ASSERT(not make_error_code(queue->waitOnHost()));
         const auto reused_completed_at = std::chrono::steady_clock::now();
-        const auto reused_completed = completeInline(runtime, runtime.beginPoll(reused_identity));
-        PPR_TEST_ASSERT(not reused_completed.m_execution.m_operation_error);
-        PPR_TEST_ASSERT(reused_completed.m_readback.has_value());
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
         const auto reused_collected_at = std::chrono::steady_clock::now();
-        const auto reused_accounting = reused_completed.m_readback->m_accounting;
-        PPR_TEST_ASSERT(reused_completed.m_readback->m_source == reused_identity);
-        PPR_TEST_ASSERT(reused_completed.m_readback->m_particles.empty());
+        const auto reused_accounting = *runtime.accounting();
         PPR_TEST_ASSERT(reused_accounting.m_epoch == accounting.m_epoch + 1u);
         PPR_TEST_ASSERT(reused_accounting.m_substeps == accounting.m_substeps);
         PPR_TEST_ASSERT(reused_accounting.m_device_bytes == accounting.m_device_bytes);
@@ -1349,7 +1393,6 @@ namespace pP::tests::detail::MatterAdapter {
             std::chrono::duration<double, std::milli>(reused_collected_at - reused_completed_at).count(),
             std::chrono::duration<double, std::milli>(reused_collected_at - reused_started).count());
 
-        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
         PPR_TEST_ASSERT(driver.tickCount() == 2u and not driver.physicsPending());
         PPR_TEST_ASSERT(driver.captureReady() and driver.admitsElapsed());
         PPR_TEST_ASSERT(driver.matterState()->m_identity.m_publication == reused_identity.m_publication + 1u);
@@ -1358,6 +1401,12 @@ namespace pP::tests::detail::MatterAdapter {
         PPR_TEST_ASSERT(driver.matterState()->m_gas.empty() and driver.particleCount() == 0u);
 
         const auto settled_identity = driver.matterState()->m_identity;
+        const auto settled_boundary = driver.releasedBoundary();
+        PPR_TEST_ASSERT(settled_boundary.has_value());
+        const WorldUpdateTicket stale{*first_boundary, settled_boundary->m_released_sequence + 1u};
+        const auto late = runtime.beginResidentTick(stale, settled_identity, {}, 0u);
+        PPR_TEST_ASSERT(not late and late.error() == std::errc::invalid_argument);
+
         for (u32 repeat = 0u; repeat < 2u; ++repeat) {
             PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
             PPR_TEST_ASSERT(driver.tickCount() == 2u and not driver.physicsPending());
@@ -1388,10 +1437,6 @@ namespace pP::tests::detail::MatterAdapter {
             static_cast<unsigned long long>(with_replacement->m_device_bytes),
             static_cast<unsigned long long>(with_replacement->m_readback_capacity_bytes));
 
-        PPR_TEST_ASSERT(
-            completeInline(runtime, runtime.beginSubmitResident(current_identity, {}, 0u))
-                .m_execution.m_operation_error == std::errc::device_or_resource_busy);
-
         PPR_TEST_ASSERT(not completeInline(runtime, runtime.beginCancelWorld()).m_execution.m_operation_error);
 
         PPR_TEST_ASSERT(
@@ -1416,6 +1461,7 @@ namespace pP::tests {
     const UnitTest matter_adapter = UnitTest::Named("matter_adapter") / [](UnitTest::IRun &_) {
         _.recurse({
             detail::MatterAdapter::source_units_defaults_materials_and_unsimulated_gas_preserve_inventory,
+            detail::MatterAdapter::occupancy_status_rejects_stale_owner_and_epoch,
             detail::MatterAdapter::selected_map_edges_preserve_units_and_close_particle_bounds,
             detail::MatterAdapter::moving_records_allow_overlap_detached_solids_and_exact_upper_endpoint,
             detail::MatterAdapter::moving_validation_preserves_static_cell_and_global_identity_guards,
@@ -1428,6 +1474,7 @@ namespace pP::tests {
         _.recurse(
             {detail::MatterAdapter::selected_map_edges_run_resident_ticks_and_frozen_snapshots,
                 detail::MatterAdapter::terminal_collection_rejection_discards_without_joint_publication,
+                detail::MatterAdapter::ambiguous_submit_quarantines_even_after_proven_retirement,
                 detail::MatterAdapter::actual_domain_pending_pause_finishes_only_admitted_slice,
                 detail::MatterAdapter::resident_completion_keeps_metadata_and_freezes_exact_demand_snapshot,
                 detail::MatterAdapter::dedicated_actual_domain_cold_reused_acknowledgment_and_completion_are_distinct});

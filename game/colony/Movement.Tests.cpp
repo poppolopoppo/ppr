@@ -61,72 +61,42 @@ namespace pP::game::tests::detail::movement {
         PPR_TEST_ASSERT(not driver.restoreBodies());
         PPR_TEST_ASSERT(not driver.assignControl(actor));
 
-        driver.requireEditPublication();
         const auto before = *driver.registry().get<sim::BodyState>(actor);
-        PPR_TEST_ASSERT(not driver.requestDig({127u, 40u}, 2u, 1u));
-        const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
-        PPR_TEST_ASSERT(not driver.update(period * 3u));
-        PPR_TEST_ASSERT(driver.editPending());
-        for (u32 batch = 0u; batch < 32u and not driver.editReadyForPresentation(); ++batch) {
-            PPR_TEST_ASSERT(not driver.update(period * 5u));
-        }
-
-        PPR_TEST_ASSERT(driver.editReadyForPresentation());
-
+        const auto terrain_revision = driver.terrainRevision();
+        const auto coverage_revision = driver.lastCoverageRevision();
         driver.setPaused(true);
-        PPR_TEST_ASSERT(driver.restoreBodies() == std::errc::device_or_resource_busy);
-        PPR_TEST_ASSERT(driver.tickCount() == 0u and driver.digTotal() == 0u);
-        PPR_TEST_ASSERT(driver.initialMatterBaselineValid());
-        PPR_TEST_ASSERT(driver.grid().getCell({127u, 40u})->m_element == 1u);
+        PPR_TEST_ASSERT(not driver.requestDig({127u, 40u}, 2u, 1u));
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
+        PPR_TEST_ASSERT(not driver.editPending());
+        PPR_TEST_ASSERT(driver.tickCount() == 0u and driver.digTotal() == 2u);
+        PPR_TEST_ASSERT(driver.grid().getCell({127u, 40u})->m_element == 0u);
+        PPR_TEST_ASSERT(driver.grid().getCell({128u, 40u})->m_element == 0u);
+        PPR_TEST_ASSERT(driver.terrainRevision() == terrain_revision + 1u);
+        PPR_TEST_ASSERT(driver.lastCoverageRevision() > coverage_revision);
         const auto held = *driver.registry().get<sim::BodyState>(actor);
         PPR_TEST_ASSERT(held.m_x == before.m_x and held.m_y == before.m_y);
 
-        Array<ColonyDriver::DirtyChunk> manifest(driver.editManifest().begin(), driver.editManifest().end());
-        PPR_TEST_ASSERT(manifest.size() == 2u);
-        PPR_TEST_ASSERT(not driver.settleEdit(std::span<const ColonyDriver::DirtyChunk>{manifest.data(), 1u}));
-        PPR_TEST_ASSERT(driver.editPending());
-        auto stale = manifest;
-        --stale[0].m_revision;
-        PPR_TEST_ASSERT(not driver.settleEdit(stale));
-        PPR_TEST_ASSERT(driver.editPending());
-        PPR_TEST_ASSERT(not driver.settleEdit(manifest));
-        PPR_TEST_ASSERT(not driver.editPending());
-        PPR_TEST_ASSERT(driver.tickCount() == 0u and driver.digTotal() == 2u);
-        PPR_TEST_ASSERT(not driver.initialMatterBaselineValid());
-        PPR_TEST_ASSERT(driver.grid().getCell({127u, 40u})->m_element == 0u);
-        PPR_TEST_ASSERT(driver.grid().getCell({128u, 40u})->m_element == 0u);
-
+        const auto released = driver.releasedBoundary();
+        PPR_TEST_ASSERT(released.has_value());
+        const auto last_coverage = driver.lastCoverageRevision();
+        const auto particle_epoch = driver.particleEpoch();
+        PPR_TEST_ASSERT(not driver.requestDig({127u, 40u}, 2u, 1u));
         PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-        PPR_TEST_ASSERT(driver.tickCount() == 0u);
-        PPR_TEST_ASSERT(not driver.requestDig({129u, 40u}, 1u, 1u));
-        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-        PPR_TEST_ASSERT(driver.editPending());
-        for (u32 batch = 0u; batch < 32u and not driver.editReadyForPresentation(); ++batch) {
-            PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-        }
-
-        PPR_TEST_ASSERT(driver.editReadyForPresentation());
-        manifest.assign(driver.editManifest().begin(), driver.editManifest().end());
-        PPR_TEST_ASSERT(not driver.settleEdit(manifest));
-        PPR_TEST_ASSERT(driver.tickCount() == 0u and driver.digTotal() == 3u);
+        PPR_TEST_ASSERT(driver.releasedBoundary() == released);
+        PPR_TEST_ASSERT(driver.terrainRevision() == terrain_revision + 1u);
+        PPR_TEST_ASSERT(driver.lastCoverageRevision() == last_coverage and driver.particleEpoch() == particle_epoch);
+        PPR_TEST_ASSERT(driver.digTotal() == 2u);
 
         PPR_TEST_ASSERT(not driver.stepOne());
         PPR_TEST_ASSERT(driver.tickCount() == 1u);
-        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-        PPR_TEST_ASSERT(driver.tickCount() == 1u);
 
         driver.setPaused(false);
-        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-        PPR_TEST_ASSERT(driver.tickCount() == 3u);
+        const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
+        PPR_TEST_ASSERT(not driver.update(period * 2u));
         PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
         PPR_TEST_ASSERT(driver.tickCount() == 3u);
 
-        driver.setPaused(true);
-        PPR_TEST_ASSERT(not driver.requestDig({130u, 40u}, 1u, 1u));
-        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-        PPR_TEST_ASSERT(driver.editPending());
         PPR_TEST_ASSERT(not driver.shutdown());
-        PPR_TEST_ASSERT(not driver.editPending());
     };
 
     PPR_UNIT_TEST (queued_steps_survive_edit_publication_and_each_complete_one_held_slice) {
@@ -144,33 +114,13 @@ namespace pP::game::tests::detail::movement {
         driver.grid() = sim::ChunkGrid{};
         PPR_TEST_ASSERT(not driver.grid().setCell({127u, 40u}, {1u, 293.0f}));
         PPR_TEST_ASSERT(not driver.restoreBodies());
-        driver.requireEditPublication();
         PPR_TEST_ASSERT(not driver.requestDig({127u, 40u}, 1u, 1u));
 
-        const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
-        PPR_TEST_ASSERT(not driver.update(period * 3u));
-        PPR_TEST_ASSERT(driver.editPending() and driver.tickCount() == 0u);
-
         driver.setPaused(true);
-        for (u32 request = 0u; request < 3u; ++request) {
-            PPR_TEST_ASSERT(not driver.stepOne());
-        }
-
-        PPR_TEST_ASSERT(not driver.captureReady() and not driver.admitsElapsed());
-        PPR_TEST_ASSERT(driver.tickCount() == 0u and driver.worldGeneration() == 81u);
-
-        for (u32 batch = 0u; batch < 32u and not driver.editReadyForPresentation(); ++batch) {
-            PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-        }
-
-        PPR_TEST_ASSERT(driver.editReadyForPresentation());
-        Array<ColonyDriver::DirtyChunk> manifest(driver.editManifest().begin(), driver.editManifest().end());
-        PPR_TEST_ASSERT(not driver.settleEdit(manifest));
-
         for (u64 tick = 1u; tick <= 3u; ++tick) {
+            PPR_TEST_ASSERT(not driver.stepOne());
             PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
             PPR_TEST_ASSERT(driver.tickCount() == tick and driver.paused());
-            PPR_TEST_ASSERT(driver.captureReady() == (tick == 3u));
         }
 
         PPR_TEST_ASSERT(driver.digTotal() == 1u and driver.grid().getCell({127u, 40u})->m_element == 0u);
@@ -191,28 +141,15 @@ namespace pP::game::tests::detail::movement {
 
         PPR_TEST_ASSERT(not driver.restoreBodies());
         driver.setPaused(true);
-        driver.requireEditPublication();
-
         PPR_TEST_ASSERT(not driver.requestDig({100u, 40u}, 1u, 1u));
         PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-        PPR_TEST_ASSERT(driver.editPending());
+        PPR_TEST_ASSERT(driver.digTotal() == 1u and not driver.editPending());
         PPR_TEST_ASSERT(not driver.requestDig({101u, 40u}, 1u, 1u));
         for (u32 request = 0u; request < 255u; ++request) {
             PPR_TEST_ASSERT(not driver.requestDig({102u, 40u}, 1u, 1u));
         }
 
-        for (u32 edit = 0u; edit < 2u; ++edit) {
-            for (u32 batch = 0u; batch < 32u and not driver.editReadyForPresentation(); ++batch) {
-                PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-            }
-            PPR_TEST_ASSERT(driver.editReadyForPresentation());
-            Array<ColonyDriver::DirtyChunk> manifest(driver.editManifest().begin(), driver.editManifest().end());
-            PPR_TEST_ASSERT(not driver.settleEdit(manifest));
-            if (edit == 0u) {
-                PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
-            }
-        }
-
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
         PPR_TEST_ASSERT(driver.digTotal() == 2u and driver.tickCount() == 0u);
         PPR_TEST_ASSERT(driver.grid().getCell({101u, 40u})->m_element == 0u);
         PPR_TEST_ASSERT(driver.grid().getCell({102u, 40u})->m_element == 1u);

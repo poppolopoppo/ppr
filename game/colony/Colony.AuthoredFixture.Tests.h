@@ -18,7 +18,7 @@ namespace pP::colony::test_fixture {
             std::string m_namespace, m_world_key, m_manifest;
             std::shared_ptr<const ContentCatalog> m_catalog;
 
-            explicit AuthoredFixture(const bool with_lamp = false)
+            explicit AuthoredFixture(const bool with_lamp = false, const u32 world_edge = sim::kWorldEdge)
                 : m_namespace{"resident_fixture"}, m_world_key{"frontier"},
                   m_manifest{"schema_version = 1\npack_id = '" + m_namespace + "'\n"} {
                 static std::atomic<u32> ordinal{};
@@ -196,7 +196,7 @@ namespace pP::colony::test_fixture {
                 const auto id = resolveContentWorld(*definitions, m_namespace + ":" + m_world_key, diagnostics);
                 PPR_TEST_ASSERT(id.has_value());
 
-                auto selected = selectWorldCatalog(definitions, *id, kWorldCompileParameters, diagnostics);
+                auto selected = selectWorldCatalog(definitions, *id, worldCompileParameters(world_edge), diagnostics);
                 PPR_TEST_ASSERT(selected.has_value());
 
                 m_catalog = std::make_shared<const ContentCatalog>(std::move(*selected));

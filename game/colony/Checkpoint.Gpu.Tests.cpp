@@ -306,7 +306,8 @@ namespace pP::game::tests::detail::checkpoint {
                 not make_error_code(m_rhi->getDevice().getQueue(rhi::QueueType::Graphics, m_queue.writeRef())));
 
             PPR_TEST_ASSERT(not completeOwned(m_runtime.beginInitialize(
-                lane, m_rhi->getDevice(), *m_queue, *m_shaders, std::filesystem::current_path())));
+                lane, m_rhi->getDevice(), *m_queue, *m_shaders, std::filesystem::current_path(),
+                ITimerClock::steady())));
         }
 
         void admitPrepared(PreparedWorld prepared, const sim::GenerationExecution &execution) {
@@ -642,24 +643,10 @@ namespace pP::game::tests::detail::checkpoint {
             const auto revision = lamp ? driver.requestServiceLamp(enabled, driver.lightingRevision())
                                        : driver.requestServiceDoor(true, driver.lightingRevision());
             PPR_TEST_ASSERT(revision.has_value());
-            for (;;) {
-                const auto ready = driver.advanceServiceDoor(*revision);
-                PPR_TEST_ASSERT(ready.has_value());
-                if (*ready) {
-                    break;
-                }
-
-                std::this_thread::yield();
-            }
-
             return *revision;
         };
 
         const auto attempt_a = prepare();
-        const auto binding_a = *driver.serviceDoorPublication();
-        PPR_TEST_ASSERT(binding_a.m_matter and (*binding_a.m_matter)[0u] == source);
-        PPR_TEST_ASSERT((*binding_a.m_matter)[1u].m_publication == source.m_publication + 1u);
-        PPR_TEST_ASSERT((*binding_a.m_matter)[1u].m_terrain_revision == source.m_terrain_revision + 1u);
         PPR_TEST_ASSERT(driver.matterState()->m_identity == source and old_view->current());
 
         for (;;) {
@@ -676,46 +663,48 @@ namespace pP::game::tests::detail::checkpoint {
         PPR_TEST_ASSERT(driver.grid().getCell({36u, 7u})->m_element == 0u);
 
         const auto attempt_b = prepare();
-        const auto binding_b = *driver.serviceDoorPublication();
-        PPR_TEST_ASSERT(attempt_b > attempt_a and binding_b.m_matter == binding_a.m_matter);
-        PPR_TEST_ASSERT(driver.acknowledgeServiceDoorActivation(attempt_a, true) == std::errc::operation_not_permitted);
-        PPR_TEST_ASSERT(
-            driver.serviceDoorPublication()->m_revision == attempt_b and
-            not driver.serviceDoorPublication()->m_activated);
+        PPR_TEST_ASSERT(attempt_b > attempt_a);
+        const auto stale_door = driver.advanceServiceDoor(attempt_a);
+        PPR_TEST_ASSERT(not stale_door and stale_door.error() == std::errc::operation_not_permitted);
         PPR_TEST_ASSERT(driver.matterState()->m_identity == source and old_view->current());
 
-        Array<ColonyDriver::DirtyChunk> manifest{driver.editManifest().begin(), driver.editManifest().end()};
-        PPR_TEST_ASSERT(not driver.markServiceDoorActivationSent(attempt_b));
-        const auto cannot_cancel = driver.cancelServiceDoor(attempt_b);
-        PPR_TEST_ASSERT(not cannot_cancel and cannot_cancel.error() == std::errc::operation_not_permitted);
-        PPR_TEST_ASSERT(not driver.acknowledgeServiceDoorActivation(attempt_b, true));
+        const auto settle = [&](const u64 revision) {
+            for (;;) {
+                const auto committed = driver.advanceServiceDoor(revision);
+                PPR_TEST_ASSERT(committed.has_value());
+                if (*committed) {
+                    break;
+                }
 
-        for (;;) {
-            const auto committed = driver.commitServiceDoor(attempt_b);
-            PPR_TEST_ASSERT(committed.has_value());
-            if (*committed) {
-                break;
+                std::this_thread::yield();
             }
 
-            std::this_thread::yield();
-        }
-
-        PPR_TEST_ASSERT(driver.matterState()->m_identity == (*binding_b.m_matter)[1u]);
+            const auto boundary = driver.releasedBoundary();
+            const auto duplicate = driver.advanceServiceDoor(revision);
+            PPR_TEST_ASSERT(duplicate and *duplicate and driver.releasedBoundary() == boundary);
+            PPR_TEST_ASSERT(not driver.finishServiceDoor(revision));
+            return boundary;
+        };
+        const auto door_boundary = settle(attempt_b);
+        PPR_TEST_ASSERT(door_boundary.has_value());
+        PPR_TEST_ASSERT(driver.matterState()->m_identity.m_terrain_revision == source.m_terrain_revision + 1u);
         PPR_TEST_ASSERT(driver.lightingRevision() == attempt_b and driver.serviceDoorClosed());
         PPR_TEST_ASSERT(not old_view->current() and driver.particleView()->current());
-        PPR_TEST_ASSERT(driver.particleView()->m_publication == (*binding_b.m_matter)[1u].m_publication);
-        PPR_TEST_ASSERT(driver.particleView()->m_terrain_revision == (*binding_b.m_matter)[1u].m_terrain_revision);
         PPR_TEST_ASSERT(
             driver.grid().getCell({36u, 7u})->m_element ==
             driver.contentCatalog()->findMaterial("showcase_housing")->m_numeric_id);
-        driver.ackPresentChunks(manifest);
-        PPR_TEST_ASSERT(not driver.finishServiceDoor(attempt_b));
 
-        // Same runtime/device/driver: canceled lamp A cannot authorize B even
-        // when Matter reuses its internal strict source+1 target.
+        // The payload is unchanged by switching the lamp. Only the released
+        // sequence and the separate lighting state distinguish the outcomes.
         const auto lamp_source = driver.matterState()->m_identity;
         const auto lamp_old_view = driver.particleView();
         const auto lamp_cell = *driver.grid().getCell({30u, 16u});
+        const auto stamps = [&] {
+            return std::array{
+                driver.tickCount(), driver.terrainRevision(), driver.lastCoverageRevision(), driver.particleEpoch()};
+        };
+        const auto original_stamps = stamps();
+        driver.setPaused(true);
         const auto lamp_a = prepare(true);
         const auto lamp_binding_a = *driver.serviceDoorPublication();
         PPR_TEST_ASSERT(
@@ -735,50 +724,19 @@ namespace pP::game::tests::detail::checkpoint {
         PPR_TEST_ASSERT(lamp_old_view->current());
 
         const auto lamp_b = prepare(true);
-        const auto lamp_binding_b = *driver.serviceDoorPublication();
-        PPR_TEST_ASSERT(lamp_b > lamp_a and lamp_binding_b.m_matter == lamp_binding_a.m_matter);
-        PPR_TEST_ASSERT(driver.acknowledgeServiceDoorActivation(lamp_a, true) == std::errc::operation_not_permitted);
-        PPR_TEST_ASSERT(
-            driver.serviceDoorPublication()->m_revision == lamp_b and not driver.serviceDoorPublication()->m_activated);
+        PPR_TEST_ASSERT(lamp_b > lamp_a);
+        const auto stale_lamp = driver.advanceServiceDoor(lamp_a);
+        PPR_TEST_ASSERT(not stale_lamp and stale_lamp.error() == std::errc::operation_not_permitted);
+        const auto lamp_off_boundary = settle(lamp_b);
+        PPR_TEST_ASSERT(lamp_off_boundary and not driver.serviceLampEnabled() and stamps() == original_stamps);
+        PPR_TEST_ASSERT(lamp_off_boundary->m_released_sequence > door_boundary->m_released_sequence + 1u);
 
-        const auto commit_lamp = [&](const u64 revision, const bool enabled) {
-            const auto expected_matter = *driver.serviceDoorPublication()->m_matter;
-            Array<ColonyDriver::DirtyChunk> dirty{driver.editManifest().begin(), driver.editManifest().end()};
-            PPR_TEST_ASSERT(driver.settleEdit(dirty) == std::errc::operation_not_permitted);
-            PPR_TEST_ASSERT(not driver.markServiceDoorActivationSent(revision));
-            PPR_TEST_ASSERT(not driver.acknowledgeServiceDoorActivation(revision, true));
+        const auto lamp_on_boundary = settle(prepare(true, true));
+        PPR_TEST_ASSERT(lamp_on_boundary and driver.serviceLampEnabled() and stamps() == original_stamps);
+        PPR_TEST_ASSERT(lamp_on_boundary->m_released_sequence == lamp_off_boundary->m_released_sequence + 1u);
+        PPR_TEST_ASSERT(driver.matterState()->m_identity == lamp_source and lamp_old_view->current());
+        PPR_TEST_ASSERT(*driver.grid().getCell({30u, 16u}) == lamp_cell);
 
-            for (;;) {
-                const auto committed = driver.commitServiceDoor(revision);
-                PPR_TEST_ASSERT(committed.has_value());
-                if (*committed) {
-                    break;
-                }
-
-                std::this_thread::yield();
-            }
-
-            PPR_TEST_ASSERT(driver.matterState()->m_identity == expected_matter[1u]);
-            PPR_TEST_ASSERT(driver.lightingRevision() == revision and driver.serviceLampEnabled() == enabled);
-            PPR_TEST_ASSERT(driver.serviceDoorClosed() and driver.particleView()->current());
-
-            const auto current_cell = *driver.grid().getCell({30u, 16u});
-            PPR_TEST_ASSERT(
-                current_cell.m_element == lamp_cell.m_element and
-                current_cell.m_temperature == lamp_cell.m_temperature);
-
-            driver.ackPresentChunks(dirty);
-            PPR_TEST_ASSERT(not driver.finishServiceDoor(revision));
-        };
-
-        commit_lamp(lamp_b, false);
-        PPR_TEST_ASSERT(not lamp_old_view->current());
-
-        const auto lamp_on = prepare(true, true);
-
-        commit_lamp(lamp_on, true);
-
-        // The same attached transaction binds position to the exact outer ACK.
         using LampPosition = ColonyDriver::EServiceLampPosition;
         const auto prepare_move = [&] {
             for (;;) {
@@ -793,21 +751,10 @@ namespace pP::game::tests::detail::checkpoint {
 
             const auto revision = driver.requestServiceLampPosition(LampPosition::alternate, driver.lightingRevision());
             PPR_TEST_ASSERT(revision.has_value());
-            for (;;) {
-                const auto ready = driver.advanceServiceDoor(*revision);
-                PPR_TEST_ASSERT(ready.has_value());
-                if (*ready) {
-                    break;
-                }
-
-                std::this_thread::yield();
-            }
-
             return *revision;
         };
 
         const auto move_a = prepare_move();
-        const auto move_binding_a = *driver.serviceDoorPublication();
         for (;;) {
             const auto canceled = driver.cancelServiceDoor(move_a);
             PPR_TEST_ASSERT(canceled.has_value());
@@ -820,29 +767,17 @@ namespace pP::game::tests::detail::checkpoint {
 
         PPR_TEST_ASSERT(driver.serviceLampPosition() == LampPosition::original);
         const auto move_b = prepare_move();
-        PPR_TEST_ASSERT(move_b > move_a and driver.serviceDoorPublication()->m_matter == move_binding_a.m_matter);
-        PPR_TEST_ASSERT(driver.acknowledgeServiceDoorActivation(move_a, true) == std::errc::operation_not_permitted);
+        PPR_TEST_ASSERT(move_b > move_a);
+        const auto stale_move = driver.advanceServiceDoor(move_a);
+        PPR_TEST_ASSERT(not stale_move and stale_move.error() == std::errc::operation_not_permitted);
         PPR_TEST_ASSERT(driver.serviceLampPosition() == LampPosition::original);
-        Array<ColonyDriver::DirtyChunk> move_dirty{driver.editManifest().begin(), driver.editManifest().end()};
-        PPR_TEST_ASSERT(not driver.markServiceDoorActivationSent(move_b));
-        PPR_TEST_ASSERT(not driver.acknowledgeServiceDoorActivation(move_b, true));
-        for (;;) {
-            const auto committed = driver.commitServiceDoor(move_b);
-            PPR_TEST_ASSERT(committed.has_value());
-            if (*committed) {
-                break;
-            }
-
-            std::this_thread::yield();
-        }
+        PPR_TEST_ASSERT(settle(move_b).has_value());
 
         PPR_TEST_ASSERT(driver.serviceLampPosition() == LampPosition::alternate and driver.serviceLampEnabled());
         PPR_TEST_ASSERT(driver.grid().getCell({30u, 16u})->m_element == 0u);
         const auto relocated_cell = driver.grid().getCell({37u, 16u});
         PPR_TEST_ASSERT(relocated_cell and relocated_cell->m_element == lamp_cell.m_element);
         PPR_TEST_ASSERT(relocated_cell->m_temperature == lamp_cell.m_temperature);
-        driver.ackPresentChunks(move_dirty);
-        PPR_TEST_ASSERT(not driver.finishServiceDoor(move_b));
     };
 
     PPR_UNIT_TEST (shipped_liquids_have_distinct_loaded_gpu_responses) {
@@ -1140,137 +1075,47 @@ namespace pP::game::tests::detail::checkpoint {
         constexpr std::array<u32, 6u> verdict{256u, 1u, 0xffff'ffffu, 6u, 4455u, 0xffff'ffffu};
         const TimeSpan period = TimeSpan{std::chrono::seconds{1}} / owner.m_driver->tickHz();
 
-        // One admitted slice submits the working batch; the poll decodes the
-        // injected verdict and discards the candidate. These are the exact
-        // application-level calls (Game.Application.cpp: updateDriver_(elapsed),
-        // then updateDriver_({}) for the poll), and both must succeed.
-        const auto stall = [&] {
-            PPR_TEST_ASSERT(not owner.completeOwned(owner.m_runtime.beginInjectTickVerdictForTest(verdict)));
-            const bool fresh = owner.m_driver->admitsElapsed();
-            PPR_TEST_ASSERT(fresh);
-            PPR_TEST_ASSERT(not owner.m_driver->update(fresh ? period : TimeSpan{}));
-            PPR_TEST_ASSERT(owner.m_driver->physicsPending());
-            owner.drain();
-            PPR_TEST_ASSERT(not owner.m_driver->update(TimeSpan{}));
-            PPR_TEST_ASSERT(not owner.m_driver->physicsPending());
-        };
-
         const u64 epoch = owner.m_runtime.accounting()->m_epoch;
         const u64 tick = owner.m_driver->tickCount();
-        const MatterIdentity identity = owner.m_driver->matterState()->m_identity;
         const auto committed_view = owner.m_driver->particleView();
         PPR_TEST_ASSERT(committed_view and committed_view->current());
+        PPR_TEST_ASSERT(not owner.completeOwned(owner.m_runtime.beginInjectTickVerdictForTest(verdict)));
 
-        stall();
+        PPR_TEST_ASSERT(not owner.m_driver->update(period));
+        PPR_TEST_ASSERT(owner.m_driver->physicsPending());
+        std::error_code outcome;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+        while (not outcome and std::chrono::steady_clock::now() < deadline) {
+            outcome = owner.m_driver->update(TimeSpan{});
+            std::this_thread::yield();
+        }
+
+        PPR_TEST_ASSERT(outcome == std::errc::result_out_of_range);
         PPR_TEST_ASSERT(owner.m_driver->matterStalled());
         PPR_TEST_ASSERT(owner.m_driver->matterStallCount() == 1u);
         PPR_TEST_ASSERT(owner.m_runtime.stalled() and owner.m_runtime.stallCount() == 1u);
         PPR_TEST_ASSERT(not owner.m_driver->admitsElapsed());
         PPR_TEST_ASSERT(owner.m_driver->tickCount() == tick);
-        PPR_TEST_ASSERT(owner.m_driver->matterState()->m_identity == identity);
+        PPR_TEST_ASSERT(not owner.m_driver->releasedBoundary() and not owner.m_driver->matterState());
         PPR_TEST_ASSERT(owner.m_runtime.accounting()->m_epoch == epoch);
         PPR_TEST_ASSERT(committed_view->current());
         PPR_TEST_ASSERT(owner.m_runtime.failure()->m_flags == 256u);
         PPR_TEST_ASSERT(owner.m_runtime.failure()->m_field == 6u);
         PPR_TEST_ASSERT(owner.m_runtime.failure()->m_particle == 4455u);
 
-        // No spin: the application's gate passes zero elapsed while frozen, so
-        // nothing is resubmitted, the interval counter does not grow, and every
-        // application-level update still succeeds. The submission proxy is
-        // physicsPending() (no batch admitted), the unchanged tick count/device
-        // epoch (no publication) and the unchanged stall counter (no re-poll):
-        // no existing counter exposes a raw submission count through the facade,
-        // and m_dispatches only refreshes on a completion that cannot occur here.
-        for (u32 frame = 0u; frame < 4u; ++frame) {
-            const bool fresh = owner.m_driver->admitsElapsed();
-            PPR_TEST_ASSERT(not fresh);
-            PPR_TEST_ASSERT(not owner.m_driver->update(fresh ? period : TimeSpan{}));
-        }
-
-        PPR_TEST_ASSERT(owner.m_driver->matterStallCount() == 1u);
-        PPR_TEST_ASSERT(owner.m_driver->tickCount() == tick);
-        PPR_TEST_ASSERT(not owner.m_driver->physicsPending());
-
-        // A single-step retry is admitted while the stall is still armed (stepOne
-        // sets one held slice without clearing the verdict). That retry must not
-        // strand its own in-flight poll: while a batch is in flight the poll is
-        // transport-pending, and dropping the slice there would leave
-        // physicsPending() true forever with no held slice left to poll it. The
-        // bounded loop replays the poll and must resolve to a counted re-stall.
         owner.m_driver->setPaused(true);
-        PPR_TEST_ASSERT(not owner.m_driver->stepOne());
-        for (u32 frame = 0u; frame < 500u and owner.m_driver->physicsPending(); ++frame) {
-            PPR_TEST_ASSERT(not owner.m_driver->update(TimeSpan{}));
-            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        PPR_TEST_ASSERT(owner.m_driver->stepOne() == std::errc::operation_not_permitted);
+        PPR_TEST_ASSERT(owner.m_driver->update(TimeSpan{}) == std::errc::operation_not_permitted);
+        PPR_TEST_ASSERT(not owner.m_driver->captureReady() and owner.m_driver->tickCount() == tick);
+
+        std::error_code first;
+        auto detached = owner.m_driver->advanceTerminalDetachMatter(first);
+        while (detached and not *detached and std::chrono::steady_clock::now() < deadline) {
+            detached = owner.m_driver->advanceTerminalDetachMatter(first);
+            std::this_thread::yield();
         }
 
-        owner.m_driver->setPaused(false);
-        PPR_TEST_ASSERT(not owner.m_driver->physicsPending());
-        PPR_TEST_ASSERT(owner.m_driver->matterStalled());
-        PPR_TEST_ASSERT(owner.m_driver->matterStallCount() == 2u);
-        PPR_TEST_ASSERT(owner.m_driver->tickCount() == tick);
-
-        // A non-mutating retry reproduces the verdict: counted, not looped.
-        owner.update(period);
-        owner.drain();
-        for (u32 frame = 0u; frame < 500u and owner.m_driver->physicsPending(); ++frame)
-            PPR_TEST_ASSERT(not owner.m_driver->update(TimeSpan{}));
-
-        PPR_TEST_ASSERT(not owner.m_driver->physicsPending());
-        PPR_TEST_ASSERT(owner.m_driver->matterStallCount() == 3u);
-        PPR_TEST_ASSERT(owner.m_driver->matterStalled());
-        PPR_TEST_ASSERT(owner.m_driver->tickCount() == tick);
-
-        // Only published ticks exist: a save while stalled holds the last
-        // committed epoch, rows and identity.
-        const auto stalled_capture = captureWorldCheckpoint(
-            *owner.m_driver, owner.m_driver->preparedWorld()->generated());
-        PPR_TEST_ASSERT(stalled_capture.has_value());
-        PPR_TEST_ASSERT(stalled_capture->m_tick == tick);
-        PPR_TEST_ASSERT(stalled_capture->m_current_matter.m_identity == identity);
-        PPR_TEST_ASSERT(not validateWorldCheckpoint(*stalled_capture, *fixture.m_catalog));
-
-        // The stall is a runtime verdict, not saved state: the restored driver is
-        // not stalled and continues from the last committed epoch.
-        owner.restore(fixture.m_catalog, *stalled_capture, 5u);
-        PPR_TEST_ASSERT(not owner.m_driver->matterStalled());
-        PPR_TEST_ASSERT(owner.m_driver->matterStallCount() == 0u);
-        PPR_TEST_ASSERT(not owner.m_runtime.stalled() and owner.m_runtime.stallCount() == 0u);
-        PPR_TEST_ASSERT(owner.m_driver->matterState()->m_identity == identity);
-        PPR_TEST_ASSERT(owner.m_driver->tickCount() == tick);
-
-        // Determinism: the same committed rows and verdict stall at the same
-        // committed epoch with the same decoded row and field.
-        const u64 restored_epoch = owner.m_runtime.accounting()->m_epoch;
-        stall();
-        PPR_TEST_ASSERT(owner.m_driver->matterStalled());
-        PPR_TEST_ASSERT(owner.m_runtime.failure()->m_particle == 4455u);
-        PPR_TEST_ASSERT(owner.m_runtime.failure()->m_field == 6u);
-        PPR_TEST_ASSERT(owner.m_runtime.accounting()->m_epoch == restored_epoch);
-        PPR_TEST_ASSERT(owner.m_driver->tickCount() == tick);
-
-        // A committed terrain edit is a state mutation: the freeze ends and the
-        // counter resets. The queued dig is prepared and settled through the
-        // existing edit path, so this exercises the commit site rather than the
-        // explicit tool action.
-        PPR_TEST_ASSERT(not owner.completeOwned(owner.m_runtime.beginInjectTickVerdictForTest(std::nullopt)));
-        PPR_TEST_ASSERT(not owner.m_driver->requestDig({127u, 40u}, 2u, 1u));
-        for (u32 attempt = 0u; attempt < 8u and owner.m_driver->digTotal() == 0u; ++attempt) {
-            const auto error = owner.m_driver->update(attempt == 0u ? period : TimeSpan{});
-            PPR_TEST_ASSERT(not error or error == std::errc::device_or_resource_busy);
-            (void) owner.m_driver->takeEditRejection();
-            if (owner.m_driver->physicsPending()) {
-                owner.drain();
-                owner.update(TimeSpan{});
-            }
-        }
-
-        PPR_TEST_ASSERT(owner.m_driver->digTotal() != 0u);
-        PPR_TEST_ASSERT(not owner.m_driver->matterStalled());
-        PPR_TEST_ASSERT(owner.m_driver->matterStallCount() == 0u);
-        PPR_TEST_ASSERT(not owner.m_runtime.stalled());
-        PPR_TEST_ASSERT(owner.m_driver->tickCount() > tick);
-        PPR_TEST_ASSERT(owner.m_runtime.accounting()->m_epoch > restored_epoch);
+        PPR_TEST_ASSERT(detached and *detached and first == outcome);
     };
 
     PPR_UNIT_TEST (attached_dig_preparation_retry_publishes_inventory_once_without_render_ack) {
@@ -1335,7 +1180,7 @@ namespace pP::game::tests::detail::checkpoint {
             rejected = driver.update(TimeSpan{});
 
         PPR_TEST_ASSERT(rejected == std::errc::device_or_resource_busy);
-        PPR_TEST_ASSERT(driver.editPending() and not driver.editReadyForPresentation());
+        PPR_TEST_ASSERT(driver.editPending() and not driver.releasedBoundary());
         PPR_TEST_ASSERT(driver.matterState()->m_identity == original.m_identity);
         PPR_TEST_ASSERT(driver.matterState()->m_next_id == original.m_next_id);
         PPR_TEST_ASSERT(driver.grid().getCell({127u, 40u})->m_element != 0u);
@@ -1428,7 +1273,6 @@ namespace pP::game::tests::detail::checkpoint {
         owner.restore(fixture.m_catalog, checkpoint, 3u);
         auto &driver = *owner.m_driver;
         driver.setPaused(true);
-        driver.requireEditPublication();
         const auto original = *driver.matterState();
 
         const auto rejected = driver.buildWall(wall);
@@ -1506,41 +1350,13 @@ namespace pP::game::tests::detail::checkpoint {
             PPR_TEST_ASSERT(driver.matterState()->m_iterations == matter::kDefaultIterations);
         }
 
-        for (const u32 version: {6u, 7u, 8u, 9u}) {
-            // v6 has no schedule and must migrate to K2 even when the source
-            // had K5. v7 carries K5, v8 carries K10, and v9 retains non-default K10.
-            const u32 saved_iterations = version < 8u ? 5u : 10u;
-            const u32 iterations = version == 6u ? 2u : saved_iterations;
+        for (const u32 iterations: {2u, 10u}) {
             auto checkpoint = editedCheckpoint(catalog);
-            checkpoint.m_current_matter.m_iterations = saved_iterations;
+            checkpoint.m_current_matter.m_iterations = iterations;
             const auto encoded = encodeWorldCheckpoint(checkpoint, catalog);
-            const auto raw = sim::save(checkpoint.m_snapshot);
-            PPR_TEST_ASSERT(encoded and raw);
+            PPR_TEST_ASSERT(encoded.has_value());
 
-            // Shared with the CPU mirror: derive offsets from L/S/M/N, rebuild
-            // the v8 policy=1 ten-word identity/table, trim particle tails in
-            // reverse order, and assert the sum-of-parts size before decoding.
-            const auto bytes = historicalCheckpointBytes(*encoded, raw->size(), checkpoint.m_current_matter, version);
-            if (version == 8u) {
-                // Independently spell the v8 section sum at this consumer;
-                // the shared reconstruction also guards every version's sum.
-                const auto offsets = checkpointWireOffsets(encoded->size(), raw->size(), checkpoint.m_current_matter);
-                PPR_TEST_ASSERT(
-                    bytes.size() == offsets.m_schedule +
-                                        4u +
-                                        64u +
-                                        4u +
-                                        88u * checkpoint.m_current_matter.m_particles.size() +
-                                        16u +
-                                        40u * checkpoint.m_current_matter.m_properties.size() +
-                                        8u +
-                                        raw->size());
-            }
-
-            if (version == 9u)
-                PPR_TEST_ASSERT(saved_iterations != matter::kDefaultIterations);
-
-            const auto saved = decodeWorldCheckpoint(bytes, catalog);
+            const auto saved = decodeWorldCheckpoint(*encoded, catalog);
             PPR_TEST_ASSERT(saved and saved->m_current_matter.m_iterations == iterations);
             PPR_TEST_ASSERT(saved->m_current_matter.m_records == checkpoint.m_current_matter.m_records);
             PPR_TEST_ASSERT(
@@ -1551,33 +1367,15 @@ namespace pP::game::tests::detail::checkpoint {
                     std::bit_cast<std::array<u32, 24u>>(checkpoint.m_current_matter.m_particles[row]));
             }
 
-            // This fixture carries water; all versions must expose the complete
-            // legacy-valued row, including defaults for the nine v9-only words.
-            const auto *const material = catalog.findMaterial(checkpoint.m_current_matter.m_records[0u].m_material);
-            PPR_TEST_ASSERT(material != nullptr);
-            const matter::GpuMaterialProperties legacy_row{
-                .m_substance_id = material->m_numeric_id,
-                .m_family = matter::ESourceMaterial::liquid,
-                .m_elasticity_ratio = 1.0f,
-                .m_elastic_relaxation = 1.5f,
-                .m_liquid_relaxation = 1.0f,
-                .m_liquid_viscosity = 0.01f,
-                .m_friction_angle = 30.0f,
-                .m_plasticity = 0.0f,
-                .m_reference_density = static_cast<float>(material->m_reference_density_kg_m3 / 1000.0),
-                .m_sand_yield_ratio = 1.0f};
-            PPR_TEST_ASSERT(saved->m_current_matter.m_properties.size() == 1u);
-            PPR_TEST_ASSERT(
-                std::bit_cast<std::array<u32, 19u>>(saved->m_current_matter.m_properties[0u]) ==
-                std::bit_cast<std::array<u32, 19u>>(legacy_row));
-
-            const auto upgraded = encodeWorldCheckpoint(*saved, catalog);
-            PPR_TEST_ASSERT(upgraded and (*upgraded)[8u] == 9u);
-
             GpuOwner owner;
             owner.initialize();
             owner.restore(fixture.m_catalog, *saved, 30u);
             auto &driver = *owner.m_driver;
+            const auto actor = *driver.controlledEntity();
+            PPR_TEST_ASSERT(not driver.assignControl(std::nullopt));
+            PPR_TEST_ASSERT(driver.registry().get<Plan>(actor) == nullptr);
+            PPR_TEST_ASSERT(driver.registry().get<PathReq>(actor) == nullptr);
+            PPR_TEST_ASSERT(driver.registry().get<PathComp>(actor) == nullptr);
 
             const auto tick = [&] {
                 PPR_TEST_ASSERT(driver.matterState()->m_iterations == iterations);
@@ -1599,6 +1397,12 @@ namespace pP::game::tests::detail::checkpoint {
             };
 
             tick();
+            PPR_TEST_ASSERT(driver.registry().get<Plan>(actor) != nullptr);
+            PPR_TEST_ASSERT(driver.registry().get<PathReq>(actor) != nullptr);
+            PPR_TEST_ASSERT(driver.registry().get<PathComp>(actor) == nullptr);
+
+            tick();
+            PPR_TEST_ASSERT(driver.registry().get<PathComp>(actor) != nullptr);
 
             const auto original_id = driver.matterState()->m_records.front().m_id;
             const auto water = catalog.findMaterial("water")->m_numeric_id;
@@ -1752,6 +1556,7 @@ namespace pP::game::tests::detail::checkpoint {
                 presented.m_reservation_epoch = 77u;
                 presented.m_presented_grid = requested;
                 presented.m_presented_particles = transition.m_expected;
+                presented.m_world_boundary = transition.m_expected_boundary;
                 PPR_TEST_ASSERT(advance_transition({.m_frame = &presented}) == game::ESessionWorldStep::finish);
                 PPR_TEST_ASSERT(advance_transition({.m_frame = &presented}) == game::ESessionWorldStep::wait);
                 old_view.reset();
@@ -1940,6 +1745,7 @@ namespace pP::game::tests::detail::checkpoint {
             returned.m_presented = true;
             returned.m_presented_grid = restored;
             returned.m_presented_particles = transition.m_expected;
+            returned.m_world_boundary = transition.m_expected_boundary;
             returned.m_dropped = true;
             PPR_TEST_ASSERT(advance_transition({.m_frame = &returned}) == game::ESessionWorldStep::wait);
             PPR_TEST_ASSERT(driver.paused() and driver.tickCount() == checkpoint.m_tick + 1u);

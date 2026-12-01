@@ -34,7 +34,9 @@ namespace pP::colony {
                               ? std::error_code{}
                               : std::make_error_code(std::errc::invalid_argument));
 
-        auto stage = captureWorldPresentation(driver, &context);
+        const auto terrain = mode == EGridDiagnosticMode::textured ? ETerrainPresentation::slab
+                                                                   : ETerrainPresentation::tiles;
+        auto stage = captureWorldPresentation(driver, &context, terrain);
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreview, stage);
 
         stage->m_diagnostic_mode = mode;
@@ -134,4 +136,3 @@ namespace pP::colony {
         return stage;
     }
 }
-

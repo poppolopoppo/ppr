@@ -16,13 +16,76 @@ namespace pP::colony {
 
     bool ColonyDriver::captureReady() const noexcept {
         return not m_matter_terminal and
+               not m_update and
                not m_matter_request and
                m_snapshot_phase == ESnapshotPhase::idle and
                not m_edit and
+               not m_service_door and
                not m_pending_particle_tool and
+               m_pending_digs.empty() and
                not m_matter_pending and
                m_held_slices == 0u and
                m_pending_single_steps == 0u;
+    }
+
+    Expected<bool> ColonyDriver::advanceCheckpointBoundary() {
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            ColonyCheckpoint, m_timestep and not m_matter_terminal and not m_door_quiescing and not m_service_door
+                                  ? std::error_code{}
+                                  : std::make_error_code(std::errc::operation_not_permitted));
+
+        // The coordinator owns the driver exclusively during this drain. Only
+        // an already-admitted simulation tick may advance time.
+        clearPlayerCommand();
+        if (m_matter_pending) {
+            const auto finished = finishMatterPhysics();
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, finished);
+            if (not *finished) {
+                return false;
+            }
+        }
+
+        m_held_slices = 0u;
+        m_pending_single_steps = 0u;
+        m_resume_edit_tick = false;
+
+        if (m_snapshot_phase != ESnapshotPhase::idle) {
+            const auto finished = advanceMatterSnapshot();
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, finished);
+            if (not *finished) {
+                return false;
+            }
+        }
+
+        if (m_edit) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, prepareEditColliders());
+        } else if (m_pending_particle_tool or not m_pending_digs.empty()) {
+            const auto pending_digs = m_pending_digs.size();
+            const bool pending_tool = m_pending_particle_tool.has_value();
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, prepareEdit(false));
+            const bool progressed = m_edit or
+                                    m_snapshot_phase != ESnapshotPhase::idle or
+                                    m_pending_digs.size() != pending_digs or
+                                    m_pending_particle_tool.has_value() != pending_tool;
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                ColonyCheckpoint,
+                progressed ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+        }
+
+        return captureReady();
+    }
+
+    std::optional<ColonyDriver::ServiceCheckpointState> ColonyDriver::captureServiceCheckpoint() const noexcept {
+        if (not preparedWorld() or not preparedWorld()->lightingShowcase()) {
+            return std::nullopt;
+        }
+
+        return ServiceCheckpointState{
+            .m_service_revision = m_door_revision_highwater,
+            .m_lighting_revision = m_lighting_revision,
+            .m_lamp_position = m_service_lamp_position,
+            .m_door_closed = m_service_door_closed,
+            .m_lamp_enabled = m_service_lamp_enabled};
     }
 
     Expected<sim::Snapshot> ColonyDriver::captureFullWithBodies(const IContext *const context) const {
@@ -62,7 +125,7 @@ namespace pP::colony {
         const ColonyDriverDesc &desc, PreparedWorld world, const sim::Snapshot &snapshot,
         const sim::MatterParticleSnapshot &particles, MatterState matter, const u64 tick,
         const bool initial_matter_valid, const std::optional<sim::Entity> controlled,
-        const sim::GenerationExecution *const execution) {
+        const sim::GenerationExecution *const execution, const std::optional<ServiceCheckpointState> &service) {
         PPR_RETURN_ERROR_ON_FAIL(
             ColonyCheckpoint, not m_timestep and
                                       desc.m_tick_hz != 0u and
@@ -71,7 +134,8 @@ namespace pP::colony {
                                       desc.m_world_edge == world.grid().edge() and
                                       world.descriptor().m_world_edge == world.grid().edge() and
                                       snapshot.m_world_edge == world.grid().edge() and
-                                      matter.m_world_edge == world.grid().edge()
+                                      matter.m_world_edge == world.grid().edge() and
+                                      service.has_value() == world.lightingShowcase()
                                   ? std::error_code{}
                                   : std::make_error_code(std::errc::invalid_argument));
 
@@ -98,6 +162,16 @@ namespace pP::colony {
         };
 
         PPR_RETURN_ERROR_ON_FAIL(ColonyCheckpoint, initializeRuntime(desc, period, execution, &snapshot));
+
+        if (service) {
+            m_door_revision_highwater = service->m_service_revision;
+            m_lighting_revision = service->m_lighting_revision;
+            m_service_lamp_position = service->m_lamp_position;
+            m_service_door_closed = service->m_door_closed;
+            m_service_lamp_enabled = service->m_lamp_enabled;
+        }
+
+        m_finder = Pathfinder{};
         PPR_RETURN_ERROR_ON_FAIL(ColonyCheckpoint, assignControl(controlled));
 
         m_tick_count = tick;

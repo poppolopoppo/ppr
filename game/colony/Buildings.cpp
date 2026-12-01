@@ -198,7 +198,8 @@ namespace pP::colony {
     std::error_code advanceErrands(
         sim::ChunkGrid &grid, sim::Registry &registry, Pathfinder &finder, Array<sim::ChunkPos> &touched,
         const u32 cell_budget, const ContentCatalog *const catalog,
-        const std::optional<std23::function_ref<std::error_code(sim::ChunkPos)>> before_write) {
+        const std::optional<std23::function_ref<std::error_code(sim::ChunkPos)>> before_write,
+        const std::optional<std23::function_ref<Expected<bool>(sim::GlobalCellPos, sim::Cell, sim::Cell)>> admit_cell) {
         Array<sim::Entity> live{};
 
         for (const auto &[entity, errand]: registry.view<BuildErrand>()) {
@@ -239,6 +240,7 @@ namespace pP::colony {
 
         u32 left = cell_budget;
         bool wrote = false;
+        bool held = false;
 
         for (const sim::Entity entity: live) {
             BuildErrand *errand = registry.get<BuildErrand>(entity);
@@ -273,10 +275,20 @@ namespace pP::colony {
                         continue;
                     }
                 }
+                const sim::Cell replacement{element, current->m_temperature};
+                if (admit_cell) {
+                    const auto admitted = (*admit_cell)({x, y}, *current, replacement);
+                    PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, admitted);
+                    if (not *admitted) {
+                        held = true;
+                        break;
+                    }
+                }
+
                 if (before_write) {
                     PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, (*before_write)(sim::chunkOf({x, y})));
                 }
-                const std::error_code set_error = grid.setCell({x, y}, sim::Cell{element, current->m_temperature});
+                const std::error_code set_error = grid.setCell({x, y}, replacement);
                 PPR_ASSERT(not set_error);
                 const sim::ChunkPos chunk{x / sim::kChunkEdge, y / sim::kChunkEdge};
                 grid.markDirty(chunk);
@@ -287,7 +299,7 @@ namespace pP::colony {
                 --left;
                 wrote = true;
             }
-            if (left == 0u) {
+            if (held or left == 0u) {
                 break;
             }
         }

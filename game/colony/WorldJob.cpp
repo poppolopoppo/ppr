@@ -27,9 +27,13 @@ namespace pP::colony {
         std::unique_ptr<ColonyDriver> m_retired{};
         std::unique_ptr<GridStagedFrame> m_presentation{};
         std::optional<WorldCheckpoint> m_checkpoint{};
+        std::optional<WorldBoundary> m_capture_boundary{};
         Capture m_capture{};
         Prepare m_prepare{};
         bool m_is_capture{}; // Immutable after admission; cleanup may release the callback concurrently.
+        bool m_checkpoint_capture{};
+        bool m_capture_boundary_ready{};
+        bool m_capture_snapshot_ready{};
     };
 
     WorldJob::WorldJob(ParallelScheduler &chunks, Prepare prepare)
@@ -78,6 +82,11 @@ namespace pP::colony {
     }
 
     std::error_code WorldJob::requestCapture(std::unique_ptr<ColonyDriver> &frozen, Capture capture) {
+        return queueCapture_(frozen, std::move(capture), false);
+    }
+
+    std::error_code WorldJob::queueCapture_(
+        std::unique_ptr<ColonyDriver> &frozen, Capture capture, const bool checkpoint) {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldJobs, busy() ? std::make_error_code(std::errc::device_or_resource_busy) : std::error_code{});
         PPR_RETURN_ERROR_ON_FAIL(
@@ -85,14 +94,18 @@ namespace pP::colony {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldJobs, m_next_id != 0u ? std::error_code{} : std::make_error_code(std::errc::value_too_large));
 
+        const bool available = checkpoint ? frozen->preparedWorld() and
+                                                not frozen->serviceDoorPublication() and
+                                                not frozen->matterAttachmentPending()
+                                          : frozen->captureReady();
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldJobs,
-            frozen->captureReady() ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+            WorldJobs, available ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
 
         auto state = std::make_shared<State>();
         std::tie(state->m_context, state->m_cancel) = context::withCancelClause(context::background());
         state->m_capture = std::move(capture);
         state->m_is_capture = true;
+        state->m_checkpoint_capture = checkpoint;
         state->m_candidate = std::move(frozen);
         m_job = std::move(state);
         m_view = WorldJobView{
@@ -103,20 +116,63 @@ namespace pP::colony {
         return {};
     }
 
+    Expected<bool> WorldJob::advanceCaptureBoundary_() {
+        // The queued owner remains main-lane exclusive through the exact
+        // snapshot and detach, including during cancellation and shutdown.
+        auto &driver = *m_job->m_candidate;
+        if (m_job->m_checkpoint_capture and not m_job->m_capture_boundary_ready) {
+            const auto ready = driver.advanceCheckpointBoundary();
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, ready);
+            if (not *ready) {
+                return false;
+            }
+
+            m_job->m_capture_boundary_ready = true;
+        }
+
+        const auto capture = driver.captureBoundary();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, capture);
+
+        const auto &boundary = *capture;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            WorldJobs, boundary or not driver.preparedWorld()
+                           ? std::error_code{}
+                           : std::make_error_code(std::errc::device_or_resource_busy));
+        if (not m_job->m_capture_boundary) {
+            m_job->m_capture_boundary = boundary;
+        }
+
+        const auto changed = std::make_error_code(std::errc::state_not_recoverable);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, m_job->m_capture_boundary == boundary ? std::error_code{} : changed);
+
+        if (not m_job->m_capture_snapshot_ready) {
+            const auto captured = driver.advanceMatterSnapshot(&m_chunks);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, captured);
+            if (not *captured) {
+                return false;
+            }
+
+            m_job->m_capture_snapshot_ready = true;
+        }
+
+        const auto detached = driver.advanceDetachMatter();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldJobs, detached);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            WorldJobs, driver.presentationBoundary() == boundary ? std::error_code{} : changed);
+        return *detached;
+    }
+
     std::error_code WorldJob::updateCapture_(const bool loading_presented) {
         if (m_view.m_state == EWorldJobState::queued) {
-            // The queued owner remains main-lane exclusive until the exact GPU
-            // copy and existing-worker reconstruction settle. Cancellation also
-            // drains this prefix before any capture/disposal worker can own it.
-            const auto captured = m_job->m_candidate->advanceMatterSnapshot(&m_chunks);
-            PPR_RETURN_ERROR_ON_FAIL(WorldJobs, captured);
-            if (not *captured) {
+            const auto ready = advanceCaptureBoundary_();
+            if (not ready and m_job->m_checkpoint_capture and ready.error() == std::errc::device_or_resource_busy) {
+                m_view.m_error = ready.error();
+                m_view.m_state = EWorldJobState::prepared;
                 return {};
             }
 
-            const auto detached = m_job->m_candidate->advanceDetachMatter();
-            PPR_RETURN_ERROR_ON_FAIL(WorldJobs, detached);
-            if (not *detached) {
+            PPR_RETURN_ERROR_ON_FAIL(WorldJobs, ready);
+            if (not *ready) {
                 return {};
             }
 
@@ -181,20 +237,27 @@ namespace pP::colony {
         return {};
     }
 
-    std::error_code WorldJob::requestCheckpoint(std::unique_ptr<ColonyDriver> &frozen) {
-        PPR_RETURN_ERROR_ON_FAIL(WorldJobs, requestCapture(frozen, [](const ColonyDriver &, const IContext &) {
-            return std::error_code{};
-        }));
+    std::error_code WorldJob::requestCheckpoint(
+        std::unique_ptr<ColonyDriver> &frozen, std::shared_ptr<WorldCheckpointSlot> slot) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldJobs,
+            queueCapture_(frozen, [](const ColonyDriver &, const IContext &) { return std::error_code{}; }, true));
 
         State *const state = m_job.get();
 
-        state->m_capture = [state](const ColonyDriver &driver, const IContext &context) {
+        state->m_capture = [state, slot = std::move(slot)](const ColonyDriver &driver, const IContext &context) {
             const auto *const prepared = driver.preparedWorld();
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldJobs, prepared ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
             auto checkpoint = captureWorldCheckpoint(driver, prepared->generated(), &context);
             PPR_RETURN_ERROR_ON_FAIL(WorldJobs, checkpoint);
-            state->m_checkpoint.emplace(std::move(*checkpoint));
+
+            if (slot) {
+                PPR_RETURN_ERROR_ON_FAIL(WorldJobs, slot->publish(*checkpoint, prepared->catalog(), state->m_context));
+            } else {
+                state->m_checkpoint.emplace(std::move(*checkpoint));
+            }
+
             return std::error_code{};
         };
         return {};
@@ -490,22 +553,14 @@ namespace pP::colony {
             // the numerical readback/reconstruction owners settle before release.
             const hal::ProfileScope wait{"World.Capture.Drain", hal::profile_blocking_category};
             for (;;) {
-                const auto captured = m_job->m_candidate->advanceMatterSnapshot(&m_chunks);
-                if (not captured) {
-                    PPR_RETAIN_ERROR_ON_FAIL(WorldJobs, error, captured.error());
+                const auto ready = advanceCaptureBoundary_();
+                if (not ready) {
+                    PPR_RETAIN_ERROR_ON_FAIL(WorldJobs, error, ready.error());
                     break;
                 }
 
-                if (*captured) {
-                    const auto detached = m_job->m_candidate->advanceDetachMatter();
-                    if (not detached) {
-                        PPR_RETAIN_ERROR_ON_FAIL(WorldJobs, error, detached.error());
-                        break;
-                    }
-
-                    if (*detached) {
-                        break;
-                    }
+                if (*ready) {
+                    break;
                 }
 
                 std::this_thread::yield();
@@ -513,6 +568,11 @@ namespace pP::colony {
         }
 
         if (m_job) {
+            if ((m_job->m_candidate and m_job->m_candidate->matterDeviceOwned()) or
+                (m_job->m_retired and m_job->m_retired->matterDeviceOwned())) {
+                hal::fatalExit("world-job-retirement-unproven");
+            }
+
             m_view.m_state = EWorldJobState::retiring;
             m_cleanup_pending = true;
             PPR_RETAIN_ERROR_ON_FAIL(WorldJobs, error, admitCleanup_());
@@ -525,4 +585,3 @@ namespace pP::colony {
         return error;
     }
 }
-

@@ -522,8 +522,8 @@ namespace pP::game::tests::detail::checkpoint {
         const auto valid = decodeWorldCheckpoint(*encoded, catalog);
         PPR_TEST_ASSERT(valid.has_value());
 
-        // v8 tail: 64-byte profile, count, one 88-byte particle, material table,
-        // snapshot length and snapshot. The table has a 16-byte header and 40-byte rows.
+        // The 64-byte profile precedes a count, one 96-byte particle, the
+        // material table, then the snapshot length and snapshot.
         const std::size_t table_bytes = 16u + checkpoint.m_current_matter.m_properties.size() * 76u;
         const std::size_t profile_offset = encoded->size() - snapshot->size() - 8u - table_bytes - 96u - 4u - 64u;
         const std::size_t relaxation_offset = profile_offset + 7u * 4u;
@@ -567,8 +567,8 @@ namespace pP::game::tests::detail::checkpoint {
         const auto repeated = encodeWorldCheckpoint(checkpoint, catalog);
         PPR_TEST_ASSERT(repeated.has_value() and *repeated == *encoded);
 
-        // v8 places policy/identity/count (16 bytes) and ten words per material
-        // after the 22-word particle payload and before the snapshot length.
+        // The policy/identity/count header (16 bytes) and nineteen words per
+        // material follow the 24-word particle payload before the snapshot length.
         const auto snapshot_bytes = sim::save(checkpoint.m_snapshot);
         PPR_TEST_ASSERT(snapshot_bytes.has_value());
         const std::size_t table_bytes = 16u + checkpoint.m_current_matter.m_properties.size() * 76u;
@@ -613,14 +613,14 @@ namespace pP::game::tests::detail::checkpoint {
                 std::span{encoded->data() + table_offset + table_bytes + 8u, snapshot_bytes->size()}, *snapshot_bytes));
     };
 
-    PPR_UNIT_TEST (generator_seven_checkpoint_is_incompatible_before_material_id_restore) {
+    PPR_UNIT_TEST (generator_eight_checkpoint_is_incompatible_before_material_id_restore) {
         Fixture fixture;
         const auto &catalog = *fixture.m_catalog;
         auto checkpoint = editedCheckpoint(catalog);
-        PPR_TEST_ASSERT(sim::kGeneratorAlgorithmVersion == 8u);
+        PPR_TEST_ASSERT(sim::kGeneratorAlgorithmVersion == 9u);
         PPR_TEST_ASSERT(not validateWorldCheckpoint(checkpoint, catalog));
 
-        checkpoint.m_descriptor.m_generator_version = 7u;
+        checkpoint.m_descriptor.m_generator_version = 8u;
         PPR_TEST_ASSERT(validateWorldCheckpoint(checkpoint, catalog) == std::errc::protocol_not_supported);
         // Even an unknown saved cell ID cannot pass the identity boundary.
         checkpoint.m_snapshot.m_deltas.front().m_cells.front().m_element = 60000u;
@@ -728,6 +728,8 @@ namespace pP::game::tests::detail::checkpoint {
         PPR_TEST_ASSERT(driver.registry().get<Plan>(actor) == nullptr);
 
         driver.registry().emplace<Plan>(actor, {});
+        driver.registry().emplace<PathReq>(actor, {});
+        driver.registry().emplace<PathComp>(actor, {});
         driver.grid().clearAllDirty();
         PPR_TEST_ASSERT(not driver.grid().setCell({128u, 41u}, {catalog.findMaterial("basalt")->m_numeric_id, 310.0f}));
         const auto before = sim::capture(driver.grid(), 42u);
@@ -758,10 +760,18 @@ namespace pP::game::tests::detail::checkpoint {
         PPR_TEST_ASSERT(owner.get() == address);
         PPR_TEST_ASSERT(sim::capture(owner->grid(), 42u) == before);
         PPR_TEST_ASSERT(captured.m_snapshot.m_deltas.size() == 2u);
+
+        const auto captured_bytes = encodeWorldCheckpoint(captured, catalog);
+        PPR_TEST_ASSERT(captured_bytes.has_value());
+        const auto recoded = decodeWorldCheckpoint(*captured_bytes, catalog);
+        PPR_TEST_ASSERT(recoded.has_value());
+
         sim::Registry scratch;
         PPR_TEST_ASSERT(not registerColonyComponents(scratch));
-        PPR_TEST_ASSERT(not sim::restore(scratch, captured.m_snapshot));
+        PPR_TEST_ASSERT(not sim::restore(scratch, recoded->m_snapshot));
         PPR_TEST_ASSERT(scratch.get<Plan>(actor) == nullptr);
+        PPR_TEST_ASSERT(scratch.get<PathReq>(actor) == nullptr);
+        PPR_TEST_ASSERT(scratch.get<PathComp>(actor) == nullptr);
         PPR_TEST_ASSERT(not validateWorldCheckpoint(captured, catalog));
 
         while (job.busy()) {
@@ -794,6 +804,75 @@ namespace pP::game::tests::detail::checkpoint {
 
         PPR_TEST_ASSERT(not job.shutdown());
         PPR_TEST_ASSERT(not owner->shutdown());
+    };
+
+    PPR_UNIT_TEST (checkpoint_drains_queued_digs_without_advancing_ticks_or_errand_progress) {
+        Fixture fixture;
+        const auto checkpoint = editedCheckpoint(*fixture.m_catalog);
+        const auto &descriptor = checkpoint.m_descriptor;
+        auto plan = compileWorldPlan(*fixture.m_catalog, descriptor.m_profile, descriptor.m_seed);
+        PPR_TEST_ASSERT(plan.has_value());
+        auto layout = sim::restoreBiomeLayout(*plan, checkpoint.m_sites);
+        PPR_TEST_ASSERT(layout.has_value());
+
+        sim::ChunkGrid grid{descriptor.m_world_edge};
+        PPR_TEST_ASSERT(not sim::apply(grid, checkpoint.m_snapshot));
+        sim::GeneratedWorld generated{
+            std::move(*plan), std::move(*layout), checkpoint.m_geometry, std::move(grid), {}, checkpoint.m_start, {}};
+        auto prepared = restorePreparedWorld(fixture.m_catalog, descriptor, std::move(generated));
+        PPR_TEST_ASSERT(prepared.has_value());
+
+        auto driver = std::make_unique<ColonyDriver>();
+        PPR_TEST_ASSERT(
+            not driver->initPrepared({.m_seed = descriptor.m_seed, .m_agent_count = 1u}, std::move(*prepared)));
+        const auto errand = driver->demolish({132u, 50u}, 16u, 16u);
+        PPR_TEST_ASSERT(errand.has_value());
+        driver->registry().get<BuildErrand>(*errand)->m_progress = 3u;
+
+        PPR_TEST_ASSERT(driver->grid().getCell({127u, 40u})->m_element != 0u);
+        PPR_TEST_ASSERT(driver->grid().getCell({128u, 40u})->m_element != 0u);
+        PPR_TEST_ASSERT(not driver->requestDig({127u, 40u}, 1u, 1u));
+        PPR_TEST_ASSERT(not driver->requestDig({128u, 40u}, 1u, 1u));
+        PPR_TEST_ASSERT(not driver->captureReady());
+        const u64 tick = driver->tickCount();
+
+        ParallelScheduler chunks{"Checkpoint edit drain", 1u, static_cast<std::size_t>(hal::page_granularity)};
+        WorldJob job{
+            chunks,
+            [](const ColonyDriverDesc &, const sim::GenerationExecution &,
+                config::Diagnostics &) -> Expected<std::unique_ptr<ColonyDriver>> {
+                return std::unexpected{std::make_error_code(std::errc::operation_not_permitted)};
+            }};
+        PPR_TEST_ASSERT(not job.requestCheckpoint(driver));
+        while (job.view().m_state != EWorldJobState::prepared) {
+            PPR_TEST_ASSERT(not job.update(true));
+            std::this_thread::yield();
+        }
+
+        PPR_TEST_ASSERT(not job.view().m_error);
+        const auto captured = job.takeCheckpoint();
+        driver = job.takeCaptured();
+        PPR_TEST_ASSERT(captured.m_tick == tick and driver->tickCount() == tick);
+        PPR_TEST_ASSERT(driver->grid().getCell({127u, 40u})->m_element == 0u);
+        PPR_TEST_ASSERT(driver->grid().getCell({128u, 40u})->m_element == 0u);
+
+        const auto encoded = encodeWorldCheckpoint(captured, *fixture.m_catalog);
+        PPR_TEST_ASSERT(encoded.has_value());
+        const auto decoded = decodeWorldCheckpoint(*encoded, *fixture.m_catalog);
+        PPR_TEST_ASSERT(decoded.has_value());
+
+        sim::Registry registry;
+        PPR_TEST_ASSERT(not registerColonyComponents(registry));
+        PPR_TEST_ASSERT(not sim::restore(registry, decoded->m_snapshot));
+        const auto *const progress = registry.get<BuildErrand>(*errand);
+        PPR_TEST_ASSERT(progress and progress->m_progress == 3u and progress->m_total == 256u);
+
+        while (job.busy()) {
+            PPR_TEST_ASSERT(not job.update(true));
+            std::this_thread::yield();
+        }
+        PPR_TEST_ASSERT(not job.shutdown());
+        PPR_TEST_ASSERT(not driver->shutdown());
     };
 
     PPR_UNIT_TEST (diagnostic_export_rejects_cancellation_and_unwritable_directory) {
@@ -1058,19 +1137,19 @@ namespace pP::game::tests::detail::checkpoint {
     // named pack envelope and qualified profile wire contract
     // ------------------------------------------------------------------
 
-    PPR_UNIT_TEST (envelope_seven_manifest_one_and_raw_snapshot_five_have_distinct_headers) {
+    PPR_UNIT_TEST (envelope_ten_manifest_one_and_raw_snapshot_five_have_distinct_headers) {
         Fixture fixture;
         const auto &catalog = *fixture.m_catalog;
         const auto checkpoint = editedCheckpoint(catalog);
-        PPR_TEST_ASSERT(kWorldCheckpointVersion == 9u and asset::Manifest::schema_version == 1u);
+        PPR_TEST_ASSERT(kWorldCheckpointVersion == 10u and asset::Manifest::schema_version == 1u);
         PPR_TEST_ASSERT(sim::kSnapshotVersion == 5u and checkpoint.m_descriptor.m_pack_schema_version == 1u);
 
         const auto encoded = encodeWorldCheckpoint(checkpoint, catalog);
         PPR_TEST_ASSERT(encoded.has_value());
 
         constexpr std::array<u8, 25u> header{
-            0x50u, 0x50u, 0x52u, 0x57u, 0x47u, 0x45u, 0x4eu, 0x31u, 0x09u, 0x00u, 0x00u, 0x00u, 0x01u, 0x01u, 0x00u,
-            0x00u, 0x00u, 0x08u, 0x00u, 0x00u, 0x00u, 0x13u, 0x00u, 0x00u, 0x00u};
+            0x50u, 0x50u, 0x52u, 0x57u, 0x47u, 0x45u, 0x4eu, 0x31u, 0x0au, 0x00u, 0x00u, 0x00u, 0x01u, 0x01u, 0x00u,
+            0x00u, 0x00u, 0x09u, 0x00u, 0x00u, 0x00u, 0x13u, 0x00u, 0x00u, 0x00u};
         PPR_TEST_ASSERT(encoded->size() > header.size());
         PPR_TEST_ASSERT(std::ranges::equal(std::span{encoded->data(), header.size()}, header));
         constexpr std::string_view profile = "checkpoint:frontier";
@@ -1081,10 +1160,9 @@ namespace pP::game::tests::detail::checkpoint {
         constexpr std::array<u8, 4u> raw_header{5u, 0u, 0u, 0u};
         PPR_TEST_ASSERT(std::ranges::equal(std::span{raw->data(), raw_header.size()}, raw_header));
 
-        for (const u32 old_version: {0u, 1u, 2u, 3u, 4u, 5u}) {
+        for (const u32 old_version: {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u}) {
             auto earlier = *encoded;
             earlier[8u] = static_cast<u8>(old_version);
-            earlier.resize(12u);
             const auto rejected = decodeWorldCheckpoint(earlier, catalog);
             PPR_TEST_ASSERT(not rejected and rejected.error() == std::errc::protocol_not_supported);
         }
@@ -1099,105 +1177,215 @@ namespace pP::game::tests::detail::checkpoint {
         PPR_TEST_ASSERT(not unknown and unknown.error() == std::errc::protocol_not_supported);
     };
 
-    PPR_UNIT_TEST (saved_schedule_migrates_v6_and_rejects_invalid_counts_without_mutating_live_world) {
+    // ------------------------------------------------------------------
+    // durable two-generation publication
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (checkpoint_slot_pins_last_durable_generation_until_exact_final_name_is_proven) {
+        Fixture fixture;
+        const auto &catalog = *fixture.m_catalog;
+        auto checkpoint = editedCheckpoint(catalog);
+        const auto path = fixture.m_root / "world";
+        const auto first = fixture.m_root / "world.0";
+        const auto second = fixture.m_root / "world.1";
+        const auto read_bytes = [](const std::filesystem::path &file) {
+            std::ifstream stream{file, std::ios::binary};
+            PPR_TEST_ASSERT(stream.is_open());
+            return std::string(std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{});
+        };
+        const auto set_tick = [&](const u64 tick) {
+            checkpoint.m_tick = tick;
+            checkpoint.m_snapshot.m_bodies.m_replay_ticks = tick;
+        };
+
+        WorldCheckpointSlot slot{path};
+        PPR_TEST_ASSERT(not slot.publish(checkpoint, catalog));
+        const auto original = read_bytes(first);
+        PPR_TEST_ASSERT(original.size() > 48u and original[0] == 1);
+        PPR_TEST_ASSERT(not std::filesystem::exists(second));
+
+        Fixture incompatible{"other_checkpoint"};
+        const auto other = editedCheckpoint(*incompatible.m_catalog);
+        PPR_TEST_ASSERT(slot.publish(other, *incompatible.m_catalog) == std::errc::protocol_not_supported);
+        PPR_TEST_ASSERT(read_bytes(first) == original and not std::filesystem::exists(second));
+
+        set_tick(20u);
+        auto invalid = checkpoint;
+        invalid.m_snapshot.m_bodies.m_replay_ticks = 0u;
+        PPR_TEST_ASSERT(slot.publish(invalid, catalog) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(read_bytes(first) == original and not std::filesystem::exists(second));
+
+        for (const auto fault:
+            {ECheckpointWriteFault::validation, ECheckpointWriteFault::partial_write, ECheckpointWriteFault::file_flush,
+                ECheckpointWriteFault::replace}) {
+            PPR_TEST_ASSERT(slot.publish(checkpoint, catalog, {}, fault) == std::errc::io_error);
+            PPR_TEST_ASSERT(read_bytes(first) == original and not std::filesystem::exists(second));
+            PPR_TEST_ASSERT(not std::filesystem::exists(fixture.m_root / "world.tmp"));
+            const auto loaded = slot.recover(catalog);
+            PPR_TEST_ASSERT(loaded and loaded->m_tick == 19u);
+        }
+
+        PPR_TEST_ASSERT(
+            slot.publish(checkpoint, catalog, {}, ECheckpointWriteFault::publication_barrier) == std::errc::io_error);
+        const auto renamed = read_bytes(second);
+        PPR_TEST_ASSERT(renamed.size() > 48u and renamed[0] == 2);
+        PPR_TEST_ASSERT(read_bytes(first) == original);
+        const auto readable = slot.recover(catalog);
+        PPR_TEST_ASSERT(readable and readable->m_tick == 20u);
+
+        set_tick(21u);
+        PPR_TEST_ASSERT(
+            slot.publish(checkpoint, catalog, {}, ECheckpointWriteFault::publication_barrier) == std::errc::io_error);
+        PPR_TEST_ASSERT(read_bytes(first) == original and read_bytes(second) == renamed);
+        PPR_TEST_ASSERT(not std::filesystem::exists(fixture.m_root / "world.tmp"));
+
+        // A failed revalidation cannot rotate the slot even when fsync itself is available again.
+        auto changed = renamed;
+        changed.back() ^= 1;
+        fixture.write("world.1", changed);
+        PPR_TEST_ASSERT(slot.publish(checkpoint, catalog) == std::errc::state_not_recoverable);
+        PPR_TEST_ASSERT(read_bytes(first) == original and read_bytes(second) == changed);
+        fixture.write("world.1", renamed);
+
+        WorldCheckpointSlot reopened{path};
+        PPR_TEST_ASSERT(
+            reopened.publish(checkpoint, catalog, {}, ECheckpointWriteFault::publication_barrier) ==
+            std::errc::io_error);
+        PPR_TEST_ASSERT(read_bytes(first) == original and read_bytes(second) == renamed);
+        PPR_TEST_ASSERT(not std::filesystem::exists(fixture.m_root / "world.tmp"));
+
+        // Prove generation 2 durable without writing generation 3; only then can its slot supersede A.
+        PPR_TEST_ASSERT(
+            reopened.publish(checkpoint, catalog, {}, ECheckpointWriteFault::partial_write) == std::errc::io_error);
+        PPR_TEST_ASSERT(read_bytes(first) == original and read_bytes(second) == renamed);
+        PPR_TEST_ASSERT(not reopened.publish(checkpoint, catalog));
+        PPR_TEST_ASSERT(read_bytes(first)[0] == 3 and read_bytes(second) == renamed);
+
+        set_tick(22u);
+        PPR_TEST_ASSERT(
+            reopened.publish(checkpoint, catalog, {}, ECheckpointWriteFault::post_replace_ack) == std::errc::io_error);
+        PPR_TEST_ASSERT(read_bytes(first)[0] == 3 and read_bytes(second)[0] == 4);
+
+        // The newest final is truncated and the complete copy has only a temporary name.
+        const auto complete = read_bytes(second);
+        fixture.write("world.tmp", complete);
+        fixture.write("world.1", std::string_view{complete}.substr(0u, 49u));
+        const auto fallback = reopened.recover(catalog);
+        PPR_TEST_ASSERT(fallback and fallback->m_tick == 21u);
+
+        auto damaged = complete;
+        damaged.back() ^= 1;
+        fixture.write("world.1", damaged);
+        const auto checksum_fallback = reopened.recover(catalog);
+        PPR_TEST_ASSERT(checksum_fallback and checksum_fallback->m_tick == 21u);
+    };
+
+    // ------------------------------------------------------------------
+    // service bay checkpoint
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (service_bay_restores_explicit_source_state_and_rejects_mismatched_cells) {
+        const std::array roots{hal::process::currentExecutablePath().parent_path() / "worldgen/default"};
+        config::Diagnostics diagnostics;
+        auto world = prepareLightingShowcase(roots, 42u, ITimerClock::steady(), diagnostics);
+        PPR_TEST_ASSERT(world.has_value());
+        const auto catalog = world->catalogOwner();
+        const auto housing = catalog->findMaterial("showcase_housing")->m_numeric_id;
+        const auto lamp = catalog->findMaterial("showcase_amber_lamp")->m_numeric_id;
+
+        ColonyDriver driver;
+        PPR_TEST_ASSERT(not driver.initPrepared({.m_seed = 42u, .m_agent_count = 1u}, std::move(*world)));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not driver.shutdown());
+        };
+
+        for (u32 y = 7u; y < 14u; ++y) {
+            PPR_TEST_ASSERT(not driver.grid().setCell({36u, y}, {housing, 293.15f}));
+        }
+
+        for (u32 y = 16u; y < 18u; ++y) {
+            for (u32 x = 0u; x < 2u; ++x) {
+                PPR_TEST_ASSERT(not driver.grid().setCell({30u + x, y}, {0u, 293.15f}));
+                PPR_TEST_ASSERT(not driver.grid().setCell({37u + x, y}, {lamp, 293.15f}));
+            }
+        }
+
+        auto checkpoint = captureWorldCheckpoint(driver, driver.preparedWorld()->generated());
+        PPR_TEST_ASSERT(checkpoint and checkpoint->m_service.has_value());
+        const ColonyDriver::ServiceCheckpointState expected{
+            .m_service_revision = 0x0102u,
+            .m_lighting_revision = 0x0100u,
+            .m_lamp_position = ColonyDriver::EServiceLampPosition::alternate,
+            .m_door_closed = true,
+            .m_lamp_enabled = false};
+        checkpoint->m_service = expected;
+
+        const auto encoded = encodeWorldCheckpoint(*checkpoint, *catalog);
+        PPR_TEST_ASSERT(encoded.has_value());
+        auto decoded = decodeWorldCheckpoint(*encoded, *catalog);
+        PPR_TEST_ASSERT(decoded and decoded->m_service.has_value());
+        const auto check_service = [&](const ColonyDriver::ServiceCheckpointState &service) {
+            PPR_TEST_ASSERT(service.m_service_revision == expected.m_service_revision);
+            PPR_TEST_ASSERT(service.m_lighting_revision == expected.m_lighting_revision);
+            PPR_TEST_ASSERT(service.m_lamp_position == expected.m_lamp_position);
+            PPR_TEST_ASSERT(service.m_door_closed == expected.m_door_closed);
+            PPR_TEST_ASSERT(service.m_lamp_enabled == expected.m_lamp_enabled);
+        };
+        check_service(*decoded->m_service);
+
+        // Header, profile, remaining descriptor, material manifest, then current tick.
+        std::size_t offset = 25u + checkpoint->m_descriptor.m_profile.size() + 36u + 4u + 8u;
+        for (const auto &material: checkpoint->m_materials) {
+            offset += 6u + material.m_key.size();
+        }
+        constexpr std::array<u8, 20u> service_bytes{
+            1u, 1u, 1u, 0u, 2u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u};
+        PPR_TEST_ASSERT(std::ranges::equal(std::span{*encoded}.subspan(offset, service_bytes.size()), service_bytes));
+        for (std::size_t field = 0u; field < 4u; ++field) {
+            auto malformed = *encoded;
+            malformed[offset + field] = 2u;
+            PPR_TEST_ASSERT(not decodeWorldCheckpoint(malformed, *catalog));
+        }
+
+        for (u32 scenario = 0u; scenario < 4u; ++scenario) {
+            auto malformed = *decoded;
+            switch (scenario) {
+                case 0u: malformed.m_service.reset(); break;
+                case 1u: malformed.m_service->m_door_closed = false; break;
+                case 2u: malformed.m_service->m_lamp_position = ColonyDriver::EServiceLampPosition::original; break;
+                case 3u: malformed.m_service->m_service_revision = 1u; break;
+            }
+            PPR_TEST_ASSERT(validateWorldCheckpoint(malformed, *catalog) == std::errc::invalid_argument);
+        }
+
+        const auto restored = restoreWorldCheckpoint(catalog, std::move(*decoded), 2u);
+        PPR_TEST_ASSERT(restored.has_value());
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not (*restored)->shutdown());
+        };
+
+        PPR_TEST_ASSERT((*restored)->preparedWorld()->lightingShowcase());
+        PPR_TEST_ASSERT((*restored)->serviceDoorClosed() and not (*restored)->serviceLampEnabled());
+        PPR_TEST_ASSERT((*restored)->serviceLampPosition() == ColonyDriver::EServiceLampPosition::alternate);
+        PPR_TEST_ASSERT((*restored)->lightingRevision() == expected.m_lighting_revision);
+        const auto recaptured = (*restored)->captureServiceCheckpoint();
+        PPR_TEST_ASSERT(recaptured.has_value());
+        check_service(*recaptured);
+    };
+
+    PPR_UNIT_TEST (saved_schedule_and_table_reject_invalid_values_without_mutating_live_world) {
         Fixture fixture;
         const auto &catalog = *fixture.m_catalog;
         auto checkpoint = editedCheckpoint(catalog);
         checkpoint.m_current_matter.m_iterations = 5u;
 
-        // Independent FNV-1a fixture: little-endian policy=1, count=2, then
-        // <II8f> rows (11/12, liquid, 1, 1.5, 1, .125/.5, 30, 0, 1, 1).
-        // Computed from those explicit wire bytes, not the production identity helper.
-        std::array<matter::GpuMaterialProperties, 2u> identity_rows{
-            {{11u, matter::ESourceMaterial::liquid, 1.0f, 1.5f, 1.0f, 0.125f, 30.0f, 0.0f, 1.0f, 1.0f},
-                {12u, matter::ESourceMaterial::liquid, 1.0f, 1.5f, 1.0f, 0.5f, 30.0f, 0.0f, 1.0f, 1.0f}}};
-        constexpr u64 expected_identity = 0xd505ee7f0438172eull;
-        PPR_TEST_ASSERT(matterMaterialTableIdentity(identity_rows, 1u) == expected_identity);
-        const auto current_identity = matterMaterialTableIdentity(identity_rows);
-        std::swap(identity_rows[0u], identity_rows[1u]);
-        PPR_TEST_ASSERT(matterMaterialTableIdentity(identity_rows, 1u) == expected_identity);
-        PPR_TEST_ASSERT(matterMaterialTableIdentity(identity_rows) == current_identity);
-
         const auto encoded = encodeWorldCheckpoint(checkpoint, catalog);
         const auto raw = sim::save(checkpoint.m_snapshot);
         PPR_TEST_ASSERT(encoded and raw);
 
-        // CPU and GPU fixtures share the suffix-derived offsets and historical
-        // policy/identity/record reconstruction, including pre-decode size guards.
-        const std::size_t table_bytes = 16u + checkpoint.m_current_matter.m_properties.size() * 76u;
         const auto offsets = checkpointWireOffsets(encoded->size(), raw->size(), checkpoint.m_current_matter);
         const std::size_t table_offset = offsets.m_properties;
         const std::size_t schedule_offset = offsets.m_schedule;
-        const auto v8 = historicalCheckpointBytes(*encoded, raw->size(), checkpoint.m_current_matter, 8u);
-        const auto migrated_v8 = decodeWorldCheckpoint(v8, catalog);
-        PPR_TEST_ASSERT(migrated_v8 and migrated_v8->m_current_matter.m_iterations == 5u);
-
-        const auto v7 = historicalCheckpointBytes(*encoded, raw->size(), checkpoint.m_current_matter, 7u);
-        const auto migrated_v7 = decodeWorldCheckpoint(v7, catalog);
-        PPR_TEST_ASSERT(migrated_v7 and migrated_v7->m_current_matter.m_iterations == 5u);
-
-        auto current = checkpoint;
-        current.m_current_matter.m_iterations = 10u;
-        PPR_TEST_ASSERT(current.m_current_matter.m_iterations != matter::kDefaultIterations);
-        const auto v9 = encodeWorldCheckpoint(current, catalog);
-        PPR_TEST_ASSERT(v9.has_value());
-        const auto migrated_v9 = decodeWorldCheckpoint(*v9, catalog);
-        PPR_TEST_ASSERT(migrated_v9 and migrated_v9->m_current_matter.m_iterations == 10u);
-
-        const auto legacy = historicalCheckpointBytes(*encoded, raw->size(), checkpoint.m_current_matter, 6u);
-        const auto migrated = decodeWorldCheckpoint(legacy, catalog);
-        PPR_TEST_ASSERT(migrated.has_value());
-        PPR_TEST_ASSERT(migrated->m_current_matter.m_iterations == 2u);
-        const auto *const material = catalog.findMaterial(checkpoint.m_current_matter.m_records[0u].m_material);
-        PPR_TEST_ASSERT(material != nullptr);
-
-        // editedCheckpoint carries water (liquid), with the fixture's 1 kg/m^3
-        // inventory density. Coefficients are the legacy GpuParameters defaults;
-        // the pre-B1 sand yield law used elasticity_ratio, also 1.0.
-        const matter::GpuMaterialProperties legacy_row{
-            .m_substance_id = material->m_numeric_id,
-            .m_family = matter::ESourceMaterial::liquid,
-            .m_elasticity_ratio = 1.0f,
-            .m_elastic_relaxation = 1.5f,
-            .m_liquid_relaxation = 1.0f,
-            .m_liquid_viscosity = 0.01f,
-            .m_friction_angle = 30.0f,
-            .m_plasticity = 0.0f,
-            .m_reference_density = static_cast<float>(material->m_reference_density_kg_m3 / 1000.0),
-            .m_sand_yield_ratio = 1.0f};
-
-        for (const auto *const migrated_state:
-            {&migrated->m_current_matter, &migrated_v7->m_current_matter, &migrated_v8->m_current_matter,
-                &migrated_v9->m_current_matter}) {
-            PPR_TEST_ASSERT(migrated_state->m_properties.size() == 1u);
-            // Word 1 is the solver family, not the table-level policy or identity.
-            PPR_TEST_ASSERT(migrated_state->m_properties[0u].m_family == matter::ESourceMaterial::liquid);
-            PPR_TEST_ASSERT(
-                std::bit_cast<std::array<u32, 19u>>(migrated_state->m_properties[0u]) ==
-                std::bit_cast<std::array<u32, 19u>>(legacy_row));
-            PPR_TEST_ASSERT(migrated_state->m_records == checkpoint.m_current_matter.m_records);
-            PPR_TEST_ASSERT(migrated_state->m_particles.size() == checkpoint.m_current_matter.m_particles.size());
-            PPR_TEST_ASSERT(
-                std::bit_cast<std::array<u32, 24u>>(migrated_state->m_particles[0u]) ==
-                std::bit_cast<std::array<u32, 24u>>(checkpoint.m_current_matter.m_particles[0u]));
-        }
-
-        for (const auto *const migrated_checkpoint: {&*migrated, &*migrated_v7, &*migrated_v8, &*migrated_v9}) {
-            const auto recoded = encodeWorldCheckpoint(*migrated_checkpoint, catalog);
-            PPR_TEST_ASSERT(recoded and (*recoded)[8u] == 9u);
-        }
-
-        PPR_TEST_ASSERT(migrated->m_current_matter.m_records == checkpoint.m_current_matter.m_records);
-        PPR_TEST_ASSERT(
-            std::bit_cast<std::array<u32, 24u>>(migrated->m_current_matter.m_particles[0u]) ==
-            std::bit_cast<std::array<u32, 24u>>(checkpoint.m_current_matter.m_particles[0u]));
-
-        const auto upgraded = encodeWorldCheckpoint(*migrated, catalog);
-        PPR_TEST_ASSERT(
-            upgraded and
-            upgraded->size() == legacy.size() + 4u + table_bytes + checkpoint.m_current_matter.m_particles.size() * 8u);
-        const auto upgraded_state = decodeWorldCheckpoint(*upgraded, catalog);
-        PPR_TEST_ASSERT(upgraded_state and upgraded_state->m_current_matter.m_iterations == 2u);
 
         auto live = restoreWorldCheckpoint(fixture.m_catalog, checkpoint, 93u);
         PPR_TEST_ASSERT(live.has_value());
@@ -1218,7 +1406,7 @@ namespace pP::game::tests::detail::checkpoint {
         }
 
         auto roundtrip = decodeWorldCheckpoint(*encoded, catalog);
-        PPR_TEST_ASSERT(roundtrip.has_value());
+        PPR_TEST_ASSERT(roundtrip and roundtrip->m_current_matter.m_iterations == 5u);
         PPR_TEST_ASSERT(
             matterMaterialTableIdentity(roundtrip->m_current_matter.m_properties) ==
             matterMaterialTableIdentity(checkpoint.m_current_matter.m_properties));
@@ -1547,10 +1735,11 @@ namespace pP::game::tests {
 
         _.recurse(
             {terrain_masks_match_independent_scatter_for_residency_materials_seams_and_borders,
-                generator_seven_checkpoint_is_incompatible_before_material_id_restore,
+                generator_eight_checkpoint_is_incompatible_before_material_id_restore,
                 diagnostic_export_rejects_cancellation_and_unwritable_directory,
                 ui_model_preserves_authored_metadata_and_nearest_agent_for_unresident_cells,
                 round_trip_restores_edited_cells_actor_identity_and_frozen_full_capture,
+                checkpoint_drains_queued_digs_without_advancing_ticks_or_errand_progress,
                 restored_current_matter_is_frozen_until_attached_and_keeps_physical_inventory,
                 dig_candidate_preserves_carried_columns_and_emits_original_seam_inventory_once,
                 dug_and_seeded_material_families_initialize_from_properties,
@@ -1561,8 +1750,10 @@ namespace pP::game::tests {
                 current_wire_rejects_unsupported_liquid_relaxation,
                 malformed_identity_metric_counts_and_payload_are_rejected_before_restore,
                 checkpoint_blob_references_ranges_and_wire_counts_are_checked,
-                envelope_seven_manifest_one_and_raw_snapshot_five_have_distinct_headers,
-                saved_schedule_migrates_v6_and_rejects_invalid_counts_without_mutating_live_world,
+                envelope_ten_manifest_one_and_raw_snapshot_five_have_distinct_headers,
+                checkpoint_slot_pins_last_durable_generation_until_exact_final_name_is_proven,
+                service_bay_restores_explicit_source_state_and_rejects_mismatched_cells,
+                saved_schedule_and_table_reject_invalid_values_without_mutating_live_world,
                 qualified_world_profiles_round_trip_at_the_authoritative_name_limit,
                 selected_world_checkpoint_preserves_extent_and_rejects_mismatched_owners,
                 direct_restored_driver_rejects_matter_and_snapshot_extent_mismatch_before_publication,

@@ -43,7 +43,10 @@ export namespace pP::colony {
         /// Transfers ownership only on success. Until takeCaptured(), all live
         /// inspection, ticks, tools and render acknowledgments must be deferred.
         [[nodiscard]] std::error_code requestCapture(std::unique_ptr<ColonyDriver> &frozen, Capture capture);
-        [[nodiscard]] std::error_code requestCheckpoint(std::unique_ptr<ColonyDriver> &frozen);
+        /// Takes exclusive ownership, finishes the admitted update and drains
+        /// accepted tools before taking the demand snapshot.
+        [[nodiscard]] std::error_code requestCheckpoint(
+            std::unique_ptr<ColonyDriver> &frozen, std::shared_ptr<WorldCheckpointSlot> slot = {});
         /// Move the owned result before releasing capture access. Encoding/I/O
         /// must continue off-main using this value, never the live session.
         [[nodiscard]] WorldCheckpoint takeCheckpoint();
@@ -114,6 +117,10 @@ export namespace pP::colony {
         bool m_cancelled{};
         bool m_publication_committed{};
         bool m_device_owner_held{};
+
+        [[nodiscard]] std::error_code queueCapture_(
+            std::unique_ptr<ColonyDriver> &frozen, Capture capture, bool checkpoint);
+        [[nodiscard]] Expected<bool> advanceCaptureBoundary_();
         [[nodiscard]] std::error_code admitCleanup_();
         [[nodiscard]] std::error_code updateCapture_(bool loading_presented);
     };

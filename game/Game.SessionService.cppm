@@ -75,6 +75,7 @@ export namespace pP::game {
     struct SessionWorldTransition {
         SessionWorldFacts m_previous{};
         std::optional<GridParticlePresentationIdentity> m_expected{};
+        std::optional<WorldBoundary> m_expected_boundary{};
         u64 m_reservation_epoch{};
         std::error_code m_error{};
         ESessionWorldPhase m_phase{};

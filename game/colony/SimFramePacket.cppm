@@ -66,6 +66,11 @@ export namespace pP::colony {
         return matter_attached ? std::nullopt : std::optional{EParticlePresentation::seeds};
     }
 
+    enum class ETerrainPresentation : u8 {
+        slab,
+        tiles
+    };
+
     struct SimFramePacket {
         float m_cell_size_m{1.0f};
         u32 m_world_edge{sim::kWorldEdge};
@@ -93,6 +98,10 @@ export namespace pP::colony {
         u64 m_seed{};
         u64 m_world_generation{};
         u64 m_tick{};
+        // Empty for an unbound capture; bound captures carry their exact phase and identity.
+        std::optional<WorldBoundary> m_world_boundary{};
+        std::shared_ptr<const SlabPublication> m_slab{};
+        ETerrainPresentation m_terrain_presentation{ETerrainPresentation::tiles};
 
         // Panel-safe cached counters (owned copies, not live reads).
         u32 m_dig_total{};
@@ -126,6 +135,11 @@ export namespace pP::colony {
         // True when m_chunk_cells covers every resident chunk (see above).
         // Set by the caller that reset the translator this frame.
         bool m_full_refresh{false};
+
+        // queries:
+        [[nodiscard]] u32 boundaryMaterial() const noexcept {
+            return m_boundary_material_id;
+        }
     };
 
     // Captures tick/epoch/counters plus the render payload: resident coords
@@ -133,7 +147,7 @@ export namespace pP::colony {
     // chunk when full_refresh). Never touches translator/pass state.
     [[nodiscard]] Expected<SimFramePacket> makeSimFramePacket(
         u64 frame_id, const ColonyDriver &driver, bool full_refresh = false,
-        ParticlePresentationCache *particles = nullptr);
+        ParticlePresentationCache *particles = nullptr, ETerrainPresentation terrain = ETerrainPresentation::slab);
 
     /// Initial graphics preparation copies at most eight chunks per frame.
     /// Only the prepared prefix is submitted, so uncached terrain is not drawn.
@@ -146,12 +160,13 @@ export namespace pP::colony {
     /// Converts resident cells directly to owned u16 uploads, with no full sim
     /// snapshot or live-session borrow crossing into the rendering lane.
     [[nodiscard]] Expected<GridStagedFrame> captureWorldPresentation(
-        const ColonyDriver &driver, const IContext *context = nullptr);
+        const ColonyDriver &driver, const IContext *context = nullptr,
+        ETerrainPresentation terrain = ETerrainPresentation::slab);
 
-    /// Same catalog/crop capture from the Driver-owned prepared mechanical edit.
-    /// The never-reused outer revision identifies its exact candidate chunks.
-    [[nodiscard]] Expected<GridStagedFrame> captureServiceDoorPresentation(
-        const ColonyDriver &driver, u64 revision, const IContext *context = nullptr);
+    /// Begin-command header. Diagnostic tile uploads still travel in append
+    /// batches; a slab carries its complete immutable install payload here.
+    [[nodiscard]] GridStagedFrame makeWorldCandidateHeader(
+        const GridStagedFrame &source, const GridWorldIdentity &identity);
 
     /// Shared catalog appearance conversion for complete worlds and sparse samples.
     [[nodiscard]] Expected<SimFramePacket> captureCatalogPresentation(
@@ -171,6 +186,7 @@ export namespace pP::colony {
         ParticlePresentationCache m_particle_cache{};
         u32 m_next_chunk{};
         u32 m_chunk_count{sim::kChunkCount};
+        u32 m_inflight_chunks{};
         bool m_reset_applied{};
         std::optional<u64> m_frame{};
         Array<GridTileSubmission> m_visible{};
@@ -183,10 +199,11 @@ export namespace pP::colony {
         [[nodiscard]] bool consume(const RenderFrameResult &result, u64 world_generation);
     };
 
-    // Fail-closed coherence: the packet authorizes presentation only while
-    // the live tick AND world epoch still match capture time. A regeneration
-    // (seed change) or a tick advance after capture invalidates the payload.
-    [[nodiscard]] bool isSimPacketCoherent(const SimFramePacket &packet, u64 live_tick, u64 live_seed) noexcept;
+    // Fail-closed coherence: only an exact live boundary authorizes a bound
+    // presentation, including its initial/released phase. Unbound captures
+    // can be staged but cannot authorize a bound offer.
+    [[nodiscard]] bool isSimPacketCoherent(
+        const SimFramePacket &packet, std::optional<WorldBoundary> live_boundary) noexcept;
 
     // Builds the owned GridStagedFrame from the owned packet only (never the
     // live grid); the lane replays it via GridPass::applyStagedFrame on the

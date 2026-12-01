@@ -13,9 +13,7 @@ export namespace pP::colony {
     // world checkpoint
     // ------------------------------------------------------------------
 
-    // Version 7 adds the world-owned iteration schedule. Version 6 migrates to
-    // K=2 explicitly; all earlier envelopes remain unsupported.
-    inline constexpr u32 kWorldCheckpointVersion = 9u;
+    inline constexpr u32 kWorldCheckpointVersion = 10u;
     inline constexpr u64 kMaxWorldCheckpointBytes = 256u * 1024u * 1024u;
 
     // ------------------------------------------------------------------
@@ -40,6 +38,7 @@ export namespace pP::colony {
         sim::GenerationStart m_start{};
         sim::GenerationReport m_report{};
         sim::Snapshot m_snapshot{};
+        std::optional<ColonyDriver::ServiceCheckpointState> m_service{};
         std::optional<sim::Entity> m_controlled{};
         u64 m_tick{};
         u32 m_tick_hz{60u};
@@ -58,7 +57,7 @@ export namespace pP::colony {
         const WorldCheckpoint &checkpoint, const ContentCatalog &catalog, const SharedContext &context = {});
     [[nodiscard]] Expected<Array<u8>> encodeWorldCheckpoint(
         const WorldCheckpoint &checkpoint, const ContentCatalog &catalog, const SharedContext &context = {});
-    /// Invalid schedules return invalid_argument; v6 explicitly restores K=2.
+    /// Only the current envelope version is accepted.
     [[nodiscard]] Expected<WorldCheckpoint> decodeWorldCheckpoint(
         std::span<const u8> bytes, const ContentCatalog &catalog, const SharedContext &context = {});
     /// Builds a fresh unpublished owner from saved cells; no terrain regeneration.
@@ -78,4 +77,60 @@ export namespace pP::colony {
     [[nodiscard]] Expected<std::unique_ptr<ColonyDriver>> restoreRenderedWorldCheckpoint(
         std::shared_ptr<const ContentCatalog> catalog, WorldCheckpoint checkpoint, u64 world_generation,
         const sim::GenerationExecution &execution = {}, std::shared_ptr<const ContentPresentation> presentation = {});
+
+    // ------------------------------------------------------------------
+    // durable checkpoint slot
+    // ------------------------------------------------------------------
+
+    /// Deterministic failure injection at the native publication boundaries.
+    enum class ECheckpointWriteFault : u8 {
+        none,
+        validation,
+        partial_write,
+        file_flush,
+        replace,
+        post_replace_ack,
+        publication_barrier
+    };
+
+    /// Owns the logical slot. Publication is serialized across owners and
+    /// processes; it may block and belongs on a storage worker.
+    class WorldCheckpointSlot final {
+        struct Generation {
+            u64 m_number{};
+            u64 m_length{};
+            std::array<u8, 32u> m_digest{};
+            u32 m_index{};
+
+            [[nodiscard]] bool operator==(const Generation &) const noexcept = default;
+        };
+
+        struct Candidate {
+            WorldCheckpoint m_checkpoint;
+            Generation m_generation;
+        };
+
+        std::filesystem::path m_path;
+        std::mutex m_mutex;
+        std::optional<Generation> m_durable{};
+        std::optional<Generation> m_pending{};
+
+        [[nodiscard]] static Expected<Candidate> readCandidate(
+            const std::filesystem::path &slot, u32 index, const ContentCatalog &catalog, const SharedContext &context);
+        [[nodiscard]] static Expected<std::optional<Candidate>> findLatest(
+            const std::filesystem::path &slot, const ContentCatalog &catalog, const SharedContext &context,
+            bool publishing);
+
+    public:
+        explicit WorldCheckpointSlot(std::filesystem::path logical_path);
+
+        [[nodiscard]] std::error_code publish(
+            const WorldCheckpoint &checkpoint, const ContentCatalog &catalog, const SharedContext &context = {},
+            ECheckpointWriteFault fault = ECheckpointWriteFault::none);
+
+        /// Recovery is read-only. The next publication must independently
+        /// prove durability before it may reuse an older generation's name.
+        [[nodiscard]] Expected<WorldCheckpoint> recover(
+            const ContentCatalog &catalog, const SharedContext &context = {}) const;
+    };
 }

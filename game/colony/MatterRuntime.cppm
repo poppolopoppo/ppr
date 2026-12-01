@@ -31,6 +31,41 @@ export namespace pP::colony {
         [[nodiscard]] bool operator==(const MatterIdentity &) const noexcept = default;
     };
 
+    /// Assigned identities survive neither solver replacement nor world restore.
+    [[nodiscard]] Expected<u64> allocateWorldLifetimeId() noexcept;
+
+    // ------------------------------------------------------------------
+    // occupancy source and device status
+    // ------------------------------------------------------------------
+
+    struct NumericalOccupancySource {
+        u64 m_world{}, m_epoch{};
+        u32 m_count{}, m_edge{};
+
+        [[nodiscard]] bool operator==(const NumericalOccupancySource &) const noexcept = default;
+    };
+
+    enum class EOccupancyProvenance : u8 {
+        fresh_gpu,
+        validated_cpu,
+        paused_union
+    };
+
+    struct NumericalOccupancyKey {
+        NumericalOccupancySource m_source{};
+        u64 m_owner_id{};
+        EOccupancyProvenance m_provenance{};
+    };
+
+    struct OccupancyStatus {
+        u64 m_owner_id{}, m_world{}, m_epoch{}, m_query_sequence{};
+        u32 m_count{}, m_edge{}, m_error_bits{}, m_reserved_zero{};
+    };
+
+    /// Validate the copied status against the retained query before reading bits.
+    [[nodiscard]] std::error_code validateOccupancyStatus(
+        const OccupancyStatus &status, const NumericalOccupancyKey &expected, u64 query_sequence) noexcept;
+
     /// Owned admission or exact demand-snapshot state. Ordinary resident ticks
     /// keep only immutable physical/ID/gas metadata in the driver; CPU coordinate
     /// queries are unavailable until an explicitly reconstructed current snapshot.
@@ -62,16 +97,17 @@ export namespace pP::colony {
         const MaterialDefinition &material, const matter::GpuParameters &profile);
     [[nodiscard]] u64 matterMaterialTableIdentity(
         std::span<const matter::GpuMaterialProperties> rows, u32 policy = kMatterMaterialTablePolicy);
-    [[nodiscard]] Expected<Array<u32>> matterPropertyIndices(const MatterState &state);
+    [[nodiscard]] Expected<Array<u32>> matterPropertyIndices(const MatterState &state, u32 retained_prefix = 0u);
 
     /// Candidate-only default construction/migration. Existing rows are retained;
     /// missing substances use catalog density (or explicit fixture inventory).
     [[nodiscard]] std::error_code completeMatterProperties(
-        MatterState &state, const ContentCatalog *catalog = nullptr, bool legacy = false);
+        MatterState &state, const ContentCatalog *catalog = nullptr, bool legacy = false, u32 retained_prefix = 0u);
     /// Validate before changing the candidate; live runtime publication remains a
     /// separate prepared transaction. Family/history conversion is not supported.
     [[nodiscard]] std::error_code setMatterProperties(
-        MatterState &state, std::span<const matter::GpuMaterialProperties> rows, const ContentCatalog &catalog);
+        MatterState &state, std::span<const matter::GpuMaterialProperties> rows, const ContentCatalog &catalog,
+        u32 retained_prefix = 0u);
     [[nodiscard]] Expected<sim::MatterParticleSnapshot> captureMovingMatter(
         const MatterState &state, std::span<const matter::GpuParticle> particles);
 
@@ -84,9 +120,13 @@ export namespace pP::colony {
 
     /// Pure candidate preparation: no IDs, grid cells or carried fields publish.
     /// Expected absence means new contour coverage deferred this whole cohort.
+    /// A released occupancy certificate permits a resident edit without copying
+    /// the numerical prefix to the CPU. In that case the result stores only
+    /// uploaded GPU rows, with all stable records still in numerical row order.
     [[nodiscard]] Expected<std::optional<MatterState>> prepareMatterTerrainEdit(
         const MatterState &source, const sim::ChunkGrid &original,
-        std::span<const sim::ChunkGrid::CapturedChunk> candidate, const ContentCatalog &catalog);
+        std::span<const sim::ChunkGrid::CapturedChunk> candidate, const ContentCatalog &catalog,
+        bool occupancy_checked = false);
 
     [[nodiscard]] Expected<Array<u32>> makeMatterTerrain(
         const sim::ChunkGrid &grid, std::span<const u16> solid_materials);
@@ -146,11 +186,16 @@ export namespace pP::colony {
     struct MatterCompletion {
         std::optional<MatterReadback> m_readback{};
         std::optional<GridParticleGpuView> m_view{};
+        std::optional<matter::GpuOccupancyMap> m_occupancy{};
         std::shared_ptr<const MatterPhysicalLedger> m_physical_ledger{};
         /// Decoded recoverable verdict: the polled candidate was discarded, so no
         /// readback exists and the committed epoch stays published.
         std::optional<matter::GpuFailure> m_stall{};
+        std::optional<WorldUpdateTicket> m_update_ticket{};
+        TimeSpan m_occupancy_transport_time{}, m_occupancy_fence_time{};
+        u64 m_device_owner_id{};
         RenderLaneOperationCompletion m_execution{};
+        bool m_quarantined{};
     };
 
     enum class EMatterEditKind : u8 {
@@ -166,21 +211,30 @@ export namespace pP::colony {
     class MatterRuntime {
         struct State;
         struct Pending;
+        struct OccupancyTransfer;
         std::shared_ptr<State> m_state{};
         std::shared_ptr<const u8> m_instance{};
         std::unique_ptr<Pending> m_pending{};
+        std::optional<WorldBoundary> m_world_boundary{};
+        std::optional<WorldUpdateTicket> m_world_writer{};
         RenderLane *m_lane{};
         u64 m_generation{};
+        u64 m_device_owner_id{};
         matter::GpuAccounting m_last_accounting{};
         matter::GpuFailure m_last_failure{};
         /// Recoverable verdict that froze matter at the last committed epoch.
         /// A runtime verdict, never checkpointed state.
         std::optional<matter::GpuFailure> m_last_stall{};
         u32 m_stall_count{};
+        bool m_quarantined{};
 
         [[nodiscard]] Expected<MatterRequest> enqueue(
             RenderLaneOperation operation, std::shared_ptr<std::optional<MatterReadback>> readback = {},
             bool shutdown = false, bool discard = false, std::shared_ptr<std::optional<matter::GpuFailure>> stall = {});
+        [[nodiscard]] Expected<MatterRequest> enqueue(
+            RenderLaneContinuation continuation, std::shared_ptr<std::optional<MatterReadback>> readback, bool shutdown,
+            bool discard, std::shared_ptr<std::optional<matter::GpuFailure>> stall,
+            std::optional<WorldUpdateTicket> update, std::shared_ptr<OccupancyTransfer> occupancy = {});
 
         /// One entry diagnostic per armed stall, with all six decoded words.
         void reportStall_(const matter::GpuFailure &verdict);
@@ -196,20 +250,23 @@ export namespace pP::colony {
         // existing lane slot; absence is transport pending, never GPU readiness.
         [[nodiscard]] Expected<MatterRequest> beginInitialize(
             RenderLane *lane, rhi::IDevice &device, rhi::ICommandQueue &queue, IShaderService &shaders,
-            std::filesystem::path content_root, const ITimerClock *observation_clock = nullptr);
+            std::filesystem::path content_root, const ITimerClock &occupancy_clock,
+            const ITimerClock *observation_clock = nullptr);
         [[nodiscard]] Expected<MatterRequest> beginPrepareResidentWorld(const MatterState &state, Array<u32> terrain);
         [[nodiscard]] Expected<MatterRequest> beginPublishWorld(MatterIdentity identity);
         [[nodiscard]] Expected<MatterRequest> beginCancelWorld();
         [[nodiscard]] Expected<MatterRequest> beginResumeWorld(MatterIdentity identity);
-        [[nodiscard]] Expected<MatterRequest> beginSubmitResident(
-            MatterIdentity source, Array<matter::GpuBodyBoundary> predicted_bodies, u32 body_count,
-            matter::GpuRadialForce force = {});
-        [[nodiscard]] Expected<MatterRequest> beginPoll(MatterIdentity source);
-        [[nodiscard]] Expected<MatterRequest> beginPublish(MatterIdentity source);
+        [[nodiscard]] Expected<MatterRequest> beginResidentTick(
+            WorldUpdateTicket ticket, MatterIdentity source, Array<matter::GpuBodyBoundary> predicted_bodies,
+            u32 body_count, matter::GpuRadialForce force = {});
         [[nodiscard]] Expected<MatterRequest> beginDiscard();
+
+        [[nodiscard]] Expected<MatterRequest> beginOccupancyQuery(
+            WorldUpdateTicket update, MatterIdentity source, matter::GpuOccupancyTicket query);
 
         /// Routes the solver's existing post-completion failure seam through its owner.
         [[nodiscard]] Expected<MatterRequest> beginInjectCollectionFailureForTest(std::error_code cause);
+        [[nodiscard]] Expected<MatterRequest> beginInjectAmbiguousSubmitForTest(std::error_code cause);
 
         /// Routes the solver's verdict seam so a synthetic rejection is classified
         /// by the production rule. std::nullopt restores real device verdicts.
@@ -221,11 +278,10 @@ export namespace pP::colony {
         [[nodiscard]] Expected<MatterRequest> beginEndSnapshot(MatterIdentity source);
 
         // Inventory edits share the active solver and retain its current rows.
-        [[nodiscard]] Expected<MatterRequest> beginPrepareEdit(
-            MatterIdentity source, const MatterState &candidate, u32 retained_count, Array<u32> terrain,
-            EMatterEditKind kind = EMatterEditKind::terrain_append);
-        [[nodiscard]] Expected<MatterRequest> beginPollEdit(MatterIdentity target);
-        [[nodiscard]] Expected<MatterRequest> beginPublishEdit(MatterIdentity target);
+        [[nodiscard]] Expected<MatterRequest> beginResidentEdit(
+            WorldUpdateTicket ticket, MatterIdentity source, const MatterState &candidate, u32 retained_count,
+            Array<u32> terrain, EMatterEditKind kind = EMatterEditKind::terrain_append,
+            std::optional<matter::GpuOccupancyMap> paused_append_map = {});
         [[nodiscard]] Expected<MatterRequest> beginDrain();
         [[nodiscard]] Expected<MatterRequest> beginShutdown();
 
@@ -233,6 +289,12 @@ export namespace pP::colony {
         [[nodiscard]] std::error_code cancel(const MatterRequest &request);
         [[nodiscard]] bool serviceReady() const noexcept;
         [[nodiscard]] bool requestPending() const noexcept;
+        [[nodiscard]] u64 deviceOwnerId() const noexcept;
+        [[nodiscard]] bool quarantined() const noexcept;
+        [[nodiscard]] std::error_code bindWorldBoundary(WorldBoundary boundary);
+        [[nodiscard]] std::error_code sealWorldBoundary(const WorldUpdateTicket &ticket);
+        [[nodiscard]] std::error_code releaseWorldBoundary(const WorldUpdateTicket &ticket);
+        void retireWorldBoundary(WorldBoundary boundary) noexcept;
 
         /// Copies of last acknowledged device state, including during pending work.
         [[nodiscard]] Expected<matter::GpuAccounting> accounting();

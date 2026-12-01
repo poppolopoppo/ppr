@@ -232,6 +232,24 @@ namespace pP::colony {
         return found == m_materials.end() ? nullptr : std::addressof(*found);
     }
 
+    u8 ContentCatalog::staticCoverage(const u16 id) const noexcept {
+        if (id == 0u) {
+            return 0u;
+        }
+
+        const auto *const material = findMaterial(id);
+        if (material == nullptr) {
+            return 0u;
+        }
+
+        switch (material->m_alpha_mode) {
+            case EMaterialAlphaMode::opaque: return 1u;
+            case EMaterialAlphaMode::blend: return 2u;
+        }
+
+        return 0u;
+    }
+
     Expected<ContentCatalog> projectContentCatalog(
         PackDefinition definition, const Document &document, Diagnostics &diagnostics) {
         // Programmatic callers validate the typed tree's declared domains.

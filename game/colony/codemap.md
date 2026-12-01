@@ -86,9 +86,9 @@ at admission and explicit current snapshots, including unsimulated gas. Their
 publication epoch is independent of a live solver's resource epoch.
 `ColonyDriver.Matter.cpp` owns preparation/attachment and the pending final physics
 phase; an admitted prefix runs once, completion jointly commits GPU/Box2D, and
-paused catch-up slices remain held. Joint terrain
-edits prepare carried particle resources and the collider cohort before either
-publishes; rendering consumes the resulting dirty revisions independently.
+paused catch-up slices remain held. Terrain edits refresh the interested
+collider blocks before the writer publishes the new boundary; rendering
+consumes the resulting dirty revisions independently.
 WorldJob transfers only detached exact CPU owners. Live native presentation and
 paired production performance remain separate executable acceptance gates.
 
@@ -219,11 +219,10 @@ driver owner; takeCaptured returns it for every recoverable outcome before
 worker payload cleanup. Callers must defer all live reads/writes/acks during the
 lease and restore prior pause state with neutral input.
 
-`ColonyDriver.Edits.cpp` owns per-chunk rollback candidates, suspended tick prefixes
-and bounded collider preparation. Attached matter commits only after both solver
-resources and the collider cohort are prepared; no render acknowledgment is
-required. Removed catalog solids emit one source-sand sample per cell using the
-original material ID, catalog density, actual cell temperature and nominal
+`ColonyDriver.Edits.cpp` owns terrain edit admission and publication. The writer
+refreshes materialised collider blocks from the current terrain cases; no render
+acknowledgment is required. Removed catalog solids emit one source-sand sample per
+cell using the original material ID, catalog density, actual cell temperature and nominal
 cell-area times reference thickness. Existing full carried columns and gas are
 preserved. Added solid contours defer the entire uncommitted cohort only where
 they newly cover a live moving/gas/emitted point; the exact shared triangle
@@ -237,19 +236,17 @@ the committed revision manifest.
 
 
 `Checkpoint.cppm` / `Checkpoint.cpp` / `Checkpoint.Codec.cpp` /
-`Checkpoint.Validation.cpp` own mandatory current-state game envelope v8. It
+`Checkpoint.Validation.cpp` own mandatory current-state game envelope v10. It
 stores every scalar particle column (p/d/D/F/J/lambda/logJp/color/enabled), the
 fixed profile, physical ledger/gas/next ID, metric and durable publication/terrain
 epochs and the world-owned iteration schedule K∈{2,5,10}. The schedule is a
-little-endian u32 before the unchanged sixteen-word profile (120 fixed matter
-bytes instead of 116). B1 adds a table-policy/identity/count header (16 bytes)
-and 40-byte substance rows before the raw sim snapshot. Device row indices are
-reconstructed from physical stable IDs, never serialized. v6/v7 synthesize
-current legacy-valued defaults; v6 explicitly migrates to K2 and v7 retains K.
-Unknown table policy or identity/value mismatch and versions before v6 fail with
-`protocol_not_supported`. Invalid schedules fail with `invalid_argument`, never
-clamping. Runtime admission retains K through world publication, append and
-replacement; every resident tick submits the saved schedule. Decode never seeds
+little-endian u32 before the sixteen-word profile. A table-policy/identity/count
+header and 76-byte material property rows precede the raw sim snapshot. Device
+row indices are reconstructed from physical stable IDs. The decoder accepts only
+v10 and rejects an unknown table policy or mismatched encoded table identity.
+Invalid schedules fail with `invalid_argument`. Runtime admission retains K
+through world publication, append and replacement; every resident tick submits
+the saved schedule. Decode never seeds
 missing columns. Capture copies existing state, or explicitly initializes source
 defaults from the current physical ledger only for a never-materialized owner.
 This does not retroactively identify earlier CPU-only ticks as PB-MPM. Restore
@@ -306,9 +303,9 @@ preserves the selected routed cave backbone. Every new control enters canonical
 identity. The original weighted geological competition and weak solid-only finish
 remain intact. A separate final `erosion_passes` stage uses the prototype's
 unweighted eight-neighbor histogram including vacuum at 50% adoption, initially
-eight passes in shipped recipes. Generator version 8 conservatively rejects older identities at
-`validateWorldCheckpoint` before material-ID restoration, while retaining
-the mandatory v7 checkpoint envelope. See [worldgen authoring](../../docs/worldgen-content.md).
+eight passes in shipped recipes. `validateWorldCheckpoint` requires the current
+generator version before material-ID restoration. See
+[worldgen authoring](../../docs/worldgen-content.md).
 
 The presentation cache also captures the immutable open-surface profile once
 per world generation, evaluating the shared generation height helper at every
@@ -320,14 +317,14 @@ Frozen worldgen capture and smoke prepare grid cells through the same bounded
 boundaries may wait for GPU progress, then refresh completed fences before retry;
 they preserve captured content and do not add waits to ordinary game frames.
 
-Checkpoint v7 (and migrated v6) accepts only the current validated matter profile. Unsupported
+Checkpoint v10 accepts only the current validated matter profile. Unsupported
 liquid-relaxation values are rejected without rewriting carried solver state.
 
 Runtime maps carry an explicit edge (1024/2048/4096) through `ChunkGrid`,
 `GenerationRecipe`, `WorldDescriptor` and `MatterState`. Grid directories,
 chunk IDs, search packing and the fixed surface-profile ABI retain maximum
 strides; active traversal, admission, solver/terrain dimensions and physical
-bounds use the owning world. Checkpoint6 validates descriptor, numeric recipe,
+bounds use the owning world. Checkpoint validation checks the descriptor, numeric recipe,
 raw snapshot5 and carried matter dimensions before restoring an owner.
 
 Particle tools reuse the driver's exact demand snapshot and asynchronous edit
@@ -408,36 +405,20 @@ optical revision and owns seven stored housing cells at native x36,y7..13. The
 initial bay is open, with a fixed lintel y14..17 to its existing ledge. Closure
 rejects overlap with actual actor body boxes and creates no dig particles.
 
-The outer revision binds exact candidate chunks/manifest and, when attached,
-exact Matter source/target identities. Matter's independent strict source+1
-counters are unchanged: cancellation can reuse an internal target only after
-all old operations and the original graphics cancellation have acknowledged.
-An old outer activation cannot authorize a newer attempt at the same target.
-`advanceServiceDoor` prepares inactive colliders/Matter without the ordinary
-attached-edit auto-settle. Confirmed matching graphics activation alone allows
-`commitServiceDoor`; `finishServiceDoor` releases the hold after actual matching
-presentation (or after explicit visibility abandonment during teardown).
-
-`captureServiceDoorPresentation` overlays the owned candidate chunk onto one
-complete immutable Grid upload and captures its native optical source from those
-very same labels/palette/metric. Live committed cells stay unchanged until joint
-commit. Open/cancel/failure preserve the prior source; no global edit semantics,
-source strengths or the underlying `lightingSceneLabels` geometry are changed.
-The existing prepared-showcase CPU leaf checks real walking/blocking/closure
-overlap and closed-open-closed state. `game.tests.service_door_gpu` uses one
-existing GPU owner for submitted-tick quiescence, cancellation/internal-target
-reuse, stale outer ACK rejection and the exact subsequent joint commit.
+The outer revision identifies the service edit. `advanceServiceDoor` preflights
+growth, including the released occupancy query when needed, then advances the
+ordinary sealed edit through collider work and, when attached, the matching
+Matter request. Cancellation is available during preflight. Joint commit
+advances the service and lighting revisions; `finishServiceDoor` clears the
+matching committed binding and releases the hold.
 
 ## Mounted lamp publication
 
 `ColonyDriver::requestServiceLamp` extends the existing service-door publication
 owner with an explicit amber-lamp target. Door requests still use their existing
-wrapper and behavior. The common frozen snapshot, exact Matter source/target
-binding, inactive collider cohort, graphics activation ACK, commit and matching
-presentation release are retained. The lamp candidate conservatively copies the
-same chunk and prepares the same cohort; its committed native IDs/temperatures
-and collider silhouette do not change. Cancellation retains committed lamp state
-and old leases; old outer revisions cannot authorize a newer attempt.
+wrapper and behavior. Door and lamp operations share the frozen snapshot,
+revision-qualified edit, and commit path. Emission-only changes preserve the
+collider silhouette.
 
 Driver owns the lamp-enabled state. SimFramePacket projects it into a copied
 `showcase_amber_lamp` visual row, altering only emission strength, and requires

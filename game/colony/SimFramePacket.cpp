@@ -21,6 +21,20 @@ namespace pP::colony {
     // ------------------------------------------------------------------
 
     namespace {
+        [[nodiscard]] std::error_code validateBoundaryMaterial_(const SimFramePacket &packet) {
+            const u32 id = packet.boundaryMaterial();
+            const bool known = std::ranges::find(packet.m_terrain_visuals, id, &GridTerrainVisual::m_material_id) !=
+                               packet.m_terrain_visuals.end();
+            const bool particle_only = std::ranges::find(packet.m_particle_material_ids, id) !=
+                                       packet.m_particle_material_ids.end();
+
+            if (not known or particle_only) {
+                PPR_RETURN_ERROR_ON_FAIL(SimPresentation, std::errc::invalid_argument);
+            }
+
+            return {};
+        }
+
         std::error_code captureCatalogPresentation_(
             SimFramePacket &packet, const ContentPresentation &presentation, const std::string_view profile_key,
             const u32 boundary_material, const u32 cells_per_metre, const double reference_thickness) {
@@ -58,9 +72,16 @@ namespace pP::colony {
                 if (material.m_numeric_id == 0u) {
                     continue;
                 }
+
+                const u8 coverage = content.staticCoverage(material.m_numeric_id);
+                if (coverage != 1u and coverage != 2u) {
+                    PPR_RETURN_ERROR_ON_FAIL(SimPresentation, std::errc::invalid_argument);
+                }
+
                 if (material.m_representation == EMaterialRepresentation::particle) {
                     packet.m_particle_material_ids.push_back(material.m_numeric_id);
                 }
+
                 GridTerrainVisual visual{};
                 visual.m_material_id = material.m_numeric_id;
                 visual.m_color_rgba = material.m_color_rgba;
@@ -96,9 +117,11 @@ namespace pP::colony {
                 visual.m_ior = static_cast<float>(material.m_ior);
                 visual.m_normal_scale = static_cast<float>(material.m_normal_scale);
                 visual.m_refraction_depth_m = static_cast<float>(material.m_refraction_depth_m);
-                visual.m_surface_flags =
-                    (material.m_alpha_mode == EMaterialAlphaMode::blend ? kGridSurfaceOpticalBlend : 0u) |
-                    (material.m_texture_sampling == EMaterialTextureSampling::repeat ? kGridSurfaceTextureRepeat : 0u);
+                const bool optical = coverage == 2u;
+                visual.m_surface_flags = (optical ? kGridSurfaceOpticalBlend : 0u) |
+                                         (material.m_texture_sampling == EMaterialTextureSampling::repeat
+                                                 ? kGridSurfaceTextureRepeat
+                                                 : 0u);
                 // Terrain can become particles after digging while retaining its
                 // element ID. Presentation follows physical phase, not storage role.
                 if (material.m_phase == EMaterialPhase::solid) {
@@ -142,10 +165,17 @@ namespace pP::colony {
                 }
                 visual.m_height_scale_m = static_cast<float>(material.m_height_scale_m);
 
+                const bool palette_optical = (visual.m_surface_flags & kGridSurfaceOpticalBlend) != 0u;
+                if (visual.m_material_id != material.m_numeric_id or palette_optical != optical) {
+                    PPR_RETURN_ERROR_ON_FAIL(SimPresentation, std::errc::invalid_argument);
+                }
+
                 PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateGridMaterialOptics(visual));
                 PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateGridMaterialSurface(visual, packet.m_terrain_images));
                 packet.m_terrain_visuals.push_back(visual);
             }
+
+            PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateBoundaryMaterial_(packet));
 
             packet.m_reference_thickness_m = static_cast<float>(reference_thickness);
             const auto *const profile = content.findWorld(profile_key);
@@ -178,6 +208,10 @@ namespace pP::colony {
             SimFramePacket &packet, const ColonyDriver &driver,
             ParticlePresentationCache *const particle_cache = nullptr) {
             const hal::ProfileScope scope{"Game.SimPacket.Presentation"};
+
+            const auto boundary = driver.captureBoundary();
+            PPR_RETURN_ERROR_ON_FAIL(SimPresentation, boundary);
+            packet.m_world_boundary = *boundary;
 
             packet.m_initial_matter_valid = driver.initialMatterBaselineValid();
             packet.m_cell_size_m = 1.0f / static_cast<float>(driver.cellsPerMetre());
@@ -315,13 +349,7 @@ namespace pP::colony {
                 }
             }
 
-            const bool boundary_known = std::ranges::any_of(
-                packet.m_terrain_visuals, [&packet](const GridTerrainVisual &visual) {
-                    return visual.m_material_id == packet.m_boundary_material_id;
-                });
-            PPR_RETURN_ERROR_ON_FAIL(
-                SimPresentation,
-                boundary_known ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+            PPR_RETURN_ERROR_ON_FAIL(SimPresentation, validateBoundaryMaterial_(packet));
             return {};
         }
         [[nodiscard]] GridTileRange tileRange(const sim::ChunkPos pos) noexcept {
@@ -413,10 +441,6 @@ namespace pP::colony {
             sources[sim::chunkIndexOf(batch.m_position)] = batch.m_particles;
         }
 
-        for (const auto &batch: driver.editParticles()) {
-            sources[sim::chunkIndexOf(batch.m_position)] = batch.m_particles;
-        }
-
         Array<GridParticleBatch> result;
 
         for (u32 index = 0u; index < sim::kChunkCount; ++index) {
@@ -443,7 +467,7 @@ namespace pP::colony {
 
     Expected<SimFramePacket> makeSimFramePacket(
         const u64 frame_id, const ColonyDriver &driver, const bool full_refresh,
-        ParticlePresentationCache *const particles) {
+        ParticlePresentationCache *const particles, const ETerrainPresentation terrain) {
         SimFramePacket packet{};
         PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, capturePresentation_(packet, driver, particles));
 
@@ -461,6 +485,12 @@ namespace pP::colony {
         for (const ColonyDriver::DirtyChunk &row: driver.presentEditsCapture()) {
             packet.m_present_chunks.push_back(row.m_pos);
             packet.m_present_revisions.push_back(row.m_revision);
+        }
+
+        if (terrain == ETerrainPresentation::slab and packet.m_world_boundary) {
+            packet.m_terrain_presentation = terrain;
+            packet.m_slab = driver.captureSlab(*packet.m_world_boundary, false);
+            return packet;
         }
 
         const sim::ChunkGrid &grid = driver.grid();
@@ -485,39 +515,11 @@ namespace pP::colony {
             }
         }
 
-        if (driver.editReadyForPresentation()) {
-            packet.m_initial_matter_valid = false;
-            for (const auto &row: driver.editManifest()) {
-                const auto found = std::ranges::find(packet.m_present_chunks, row.m_pos);
-                if (found == packet.m_present_chunks.end()) {
-                    packet.m_present_chunks.push_back(row.m_pos);
-                    packet.m_present_revisions.push_back(row.m_revision);
-                } else {
-                    packet.m_present_revisions[static_cast<std::size_t>(found - packet.m_present_chunks.begin())] =
-                        row.m_revision;
-                }
-            }
-            for (const auto &chunk: driver.editChunks()) {
-                const auto cells = chunk.residentCells();
-                PPR_ASSERT(cells.has_value());
-                if (not containsChunk(packet.m_resident_chunks, chunk.position())) {
-                    packet.m_resident_chunks.push_back(chunk.position());
-                }
-                std::erase_if(packet.m_chunk_cells, [&](const SimChunkCells &payload) {
-                    return payload.m_pos == chunk.position();
-                });
-                SimChunkCells payload{};
-                payload.m_pos = chunk.position();
-                payload.m_cells.assign(cells->begin(), cells->end());
-                packet.m_chunk_cells.push_back(std::move(payload));
-            }
-        }
         return packet;
     }
 
-    bool isSimPacketCoherent(
-        const SimFramePacket &packet, const u64 live_tick, const u64 live_world_generation) noexcept {
-        return packet.m_tick == live_tick and packet.m_world_generation == live_world_generation;
+    bool isSimPacketCoherent(const SimFramePacket &packet, const std::optional<WorldBoundary> live_boundary) noexcept {
+        return live_boundary and live_boundary->isBound() and packet.m_world_boundary == live_boundary;
     }
 
     Expected<SimFramePacket> makeInitialPresentationBatch(
@@ -572,32 +574,37 @@ namespace pP::colony {
         return packet;
     }
 
-    Expected<GridStagedFrame> captureWorldPresentation_(
-        const ColonyDriver &driver, const IContext *const context, const u64 door_revision) {
-        if (door_revision != 0u) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                SimPresentation, driver.serviceDoorPublication() and
-                                         driver.serviceDoorPublication()->m_revision == door_revision and
-                                         driver.editReadyForPresentation()
-                                     ? std::error_code{}
-                                     : std::make_error_code(std::errc::operation_not_permitted));
-        }
-
+    Expected<GridStagedFrame> captureWorldPresentation(
+        const ColonyDriver &driver, const IContext *const context, const ETerrainPresentation terrain) {
         SimFramePacket presentation{};
         PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, capturePresentation_(presentation, driver));
         PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, validatePresentation_(presentation));
 
-        const auto dirty = door_revision != 0u ? driver.editManifest() : driver.presentEditsCapture();
-        const auto candidate = door_revision != 0u ? driver.editChunks()
-                                                   : std::span<const sim::ChunkGrid::CapturedChunk>{};
+        const auto dirty = driver.presentEditsCapture();
         const auto &grid = driver.grid();
 
         GridStagedFrame stage{};
         stage.m_ack_seed = driver.worldGeneration();
         stage.m_full_refresh = true;
         stage.m_world_edge = grid.edge();
+        stage.m_world_boundary = presentation.m_world_boundary;
 
-        for (u32 index = 0u; index < sim::kChunkCount; ++index) {
+        if (terrain == ETerrainPresentation::slab and stage.m_world_boundary) {
+            if (context != nullptr) {
+                PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, context->error());
+            }
+
+            stage.m_slab = driver.captureSlab(*stage.m_world_boundary, true);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                SimPresentation,
+                stage.m_slab ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+            for (const auto &row: dirty) {
+                stage.m_ack_chunk_ids.push_back(sim::chunkIndexOf(row.m_pos));
+                stage.m_ack_revisions.push_back(row.m_revision);
+            }
+        }
+
+        for (u32 index = 0u; not stage.m_slab and index < sim::kChunkCount; ++index) {
             if (context != nullptr) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, context->error());
             }
@@ -606,9 +613,7 @@ namespace pP::colony {
                 continue;
             }
 
-            const auto overlay = std::ranges::find_if(
-                candidate, [pos](const auto &chunk) { return chunk.position() == pos; });
-            const auto cells = overlay != candidate.end() ? overlay->residentCells() : grid.residentCells(pos);
+            const auto cells = grid.residentCells(pos);
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 SimPresentation, cells and cells->size() == sim::kCellsPerChunk
                                      ? std::error_code{}
@@ -640,7 +645,7 @@ namespace pP::colony {
         stage.m_cell_size_m = presentation.m_cell_size_m;
         stage.m_has_catalog = presentation.m_has_catalog;
         stage.m_initial_matter_valid = presentation.m_initial_matter_valid;
-        stage.m_boundary_material_id = presentation.m_boundary_material_id;
+        stage.m_boundary_material_id = presentation.boundaryMaterial();
         stage.m_content_fingerprint = presentation.m_content_fingerprint;
         stage.m_terrain_visuals = std::move(presentation.m_terrain_visuals);
         stage.m_terrain_images = std::move(presentation.m_terrain_images);
@@ -651,42 +656,37 @@ namespace pP::colony {
         stage.m_gpu_particles = presentation.m_gpu_particles;
         stage.m_particle_presentation = presentation.m_particle_presentation;
 
-
         return stage;
     }
 
-    Expected<GridStagedFrame> captureWorldPresentation(const ColonyDriver &driver, const IContext *const context) {
-        auto stage = captureWorldPresentation_(driver, context, 0u);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, stage);
-        return std::move(*stage);
-    }
+    GridStagedFrame makeWorldCandidateHeader(const GridStagedFrame &source, const GridWorldIdentity &identity) {
+        GridStagedFrame header{};
+        header.m_cell_size_m = source.m_cell_size_m;
+        header.m_world_edge = source.m_world_edge;
+        header.m_has_catalog = source.m_has_catalog;
+        header.m_boundary_material_id = source.m_boundary_material_id;
+        header.m_content_fingerprint = source.m_content_fingerprint;
+        header.m_terrain_visuals = source.m_terrain_visuals;
+        header.m_terrain_images = source.m_terrain_images;
+        header.m_reference_thickness_m = source.m_reference_thickness_m;
+        header.m_has_background = source.m_has_background;
+        header.m_background_layers = source.m_background_layers;
 
-    Expected<GridStagedFrame> captureServiceDoorPresentation(
-        const ColonyDriver &driver, const u64 revision, const IContext *const context) {
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            SimPresentation, revision != 0u ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+        header.m_particle_batches = source.m_particle_batches;
+        header.m_gpu_particles = source.m_gpu_particles;
+        if (header.m_gpu_particles) {
+            header.m_gpu_particles->m_world = identity;
+        }
 
-        auto stage = captureWorldPresentation_(driver, context, revision);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, stage);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            SimPresentation,
-            driver.particleCount() == 0u and
-                    stage->m_particle_batches.empty() and
-                    (not driver.matterState() or (driver.matterState()->m_records.empty() and
-                                                     driver.matterState()->m_gas.empty() and
-                                                     driver.matterState()->m_profile.m_particle_count == 0u))
-                ? std::error_code{}
-                : std::make_error_code(std::errc::not_supported));
-
-        // The candidate header is never a committed particle presentation. Its
-        // admitted empty inventory satisfies the existing native attachment
-        // domain; Driver retains the old lease until joint commit, and the first
-        // committed frame binds the real new view through submitSessionGridStage_.
-        stage->m_gpu_particles.reset();
-        // `seeds` is the candidate's own truthful state (no committed view), not a
-        // hold: it must never freeze the active world's retained rows.
-        stage->m_particle_presentation = EParticlePresentation::seeds;
-        return std::move(*stage);
+        header.m_tiles = source.m_tiles;
+        header.m_slab = source.m_slab;
+        header.m_ack_seed = source.m_ack_seed;
+        header.m_world_boundary = source.m_world_boundary;
+        header.m_diagnostic_mode = source.m_diagnostic_mode;
+        header.m_diagnostic_revision = source.m_diagnostic_revision;
+        header.m_diagnostic_palette = source.m_diagnostic_palette;
+        header.m_initial_matter_valid = source.m_initial_matter_valid;
+        return header;
     }
 
     // ------------------------------------------------------------------
@@ -711,11 +711,26 @@ namespace pP::colony {
         PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, capturePresentation_(presentation, driver, &m_particle_cache));
         presentation.m_world_edge = driver.grid().edge();
 
+        if (presentation.m_world_boundary) {
+            if (m_frame or m_next_chunk == m_chunk_count) {
+                stage.m_world_boundary = presentation.m_world_boundary;
+                stage.m_retain_content = true;
+                return stage;
+            }
+
+            auto initial = captureWorldPresentation(driver);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, initial);
+            m_frame = frame_id;
+            m_inflight_chunks = m_chunk_count;
+            return initial;
+        }
+
         stage.m_cell_size_m = presentation.m_cell_size_m;
         stage.m_world_edge = presentation.m_world_edge;
+        stage.m_world_boundary = presentation.m_world_boundary;
         stage.m_has_catalog = presentation.m_has_catalog;
         stage.m_initial_matter_valid = presentation.m_initial_matter_valid;
-        stage.m_boundary_material_id = presentation.m_boundary_material_id;
+        stage.m_boundary_material_id = presentation.boundaryMaterial();
         stage.m_content_fingerprint = presentation.m_content_fingerprint;
         stage.m_terrain_visuals = std::move(presentation.m_terrain_visuals);
         stage.m_terrain_images = std::move(presentation.m_terrain_images);
@@ -742,6 +757,7 @@ namespace pP::colony {
             tile.m_dirty_mask = 0u;
         }
         m_frame = frame_id;
+        m_inflight_chunks = count;
         return stage;
     }
 
@@ -757,7 +773,7 @@ namespace pP::colony {
             return false;
         }
         m_visible = std::move(m_pending);
-        m_next_chunk = std::min(m_next_chunk + kInitialPresentationBatchChunks, m_chunk_count);
+        m_next_chunk = std::min(m_next_chunk + m_inflight_chunks, m_chunk_count);
         return m_next_chunk == m_chunk_count;
     }
 
@@ -773,9 +789,10 @@ namespace pP::colony {
 
         stage.m_cell_size_m = packet.m_cell_size_m;
         stage.m_world_edge = packet.m_world_edge;
+        stage.m_world_boundary = packet.m_world_boundary;
         stage.m_has_catalog = packet.m_has_catalog;
         stage.m_initial_matter_valid = packet.m_initial_matter_valid;
-        stage.m_boundary_material_id = packet.m_boundary_material_id;
+        stage.m_boundary_material_id = packet.boundaryMaterial();
         stage.m_content_fingerprint = packet.m_content_fingerprint;
         stage.m_terrain_visuals = packet.m_terrain_visuals;
         stage.m_terrain_images = packet.m_terrain_images;
@@ -809,10 +826,16 @@ namespace pP::colony {
             stage.m_ack_revisions.push_back(packet.m_present_revisions[i]);
         }
 
+        stage.m_slab = packet.m_slab;
+        stage.m_tiles.clear();
+        stage.m_uploads.clear();
+        if (packet.m_terrain_presentation == ETerrainPresentation::slab) {
+            return {};
+        }
+
         // Stage exactly the capture-time residency. Dirty marks come from
         // the packet (or the full-refresh flag), never from translator or
         // live state, so post-capture mutation cannot alter the frame.
-        stage.m_tiles.clear();
         stage.m_tiles.reserve(packet.m_resident_chunks.size());
         for (const sim::ChunkPos pos: packet.m_resident_chunks) {
             const bool dirty = packet.m_full_refresh or containsChunk(packet.m_present_chunks, pos);
@@ -829,7 +852,6 @@ namespace pP::colony {
         // fails closed on the client (never as a half-applied pass). The
         // converted u16 words and the one-element tile payload travel as
         // owned copies, ready for applyStagedFrame's requestUpload call.
-        stage.m_uploads.clear();
         stage.m_uploads.reserve(packet.m_present_chunks.size() + packet.m_chunk_cells.size());
         for (const GridTileSubmission &tile: stage.m_tiles) {
             if (tile.m_dirty_mask == 0u) {

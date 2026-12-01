@@ -29,14 +29,10 @@ namespace pP::colony {
 
     namespace {
         constexpr u32 kMaxSlices = 5u;
-        constexpr std::string_view kToolStep = "tool";
-        constexpr std::string_view kBuildStep = "build";
         constexpr std::string_view kPathfindStep = "pathfind";
         constexpr std::string_view kAiPlanStep = "aiplan";
         constexpr std::string_view kMoveStep = "movestep";
         constexpr std::string_view kPhysicsStep = "physics";
-        constexpr u32 kColliderBudget = 2u;
-        constexpr u32 kSpawnColliderBudget = 64u;
 
         [[nodiscard]] Expected<sim::Entity> recordErrand(sim::Registry &registry, const Footprint &print) {
             const sim::Entity entity = registry.create();
@@ -207,11 +203,6 @@ namespace pP::colony {
                         : m_colony.particles().count();
     }
 
-    std::span<const sim::MatterParticleBatch> ColonyDriver::editParticles() const noexcept {
-        return editReadyForPresentation() ? std::span<const sim::MatterParticleBatch>{m_edit->m_particles}
-                                          : std::span<const sim::MatterParticleBatch>{};
-    }
-
     bool ColonyDriver::initialMatterBaselineValid() const noexcept {
         return m_initial_matter_baseline_valid;
     }
@@ -274,12 +265,20 @@ namespace pP::colony {
         const ColonyDriverDesc &desc, const TimeSpan period, const sim::GenerationExecution *const execution,
         const sim::Snapshot *const restored) {
         PPR_RETURN_ERROR_ON_FAIL(
-            ColonyPreparation,
-            not m_matter_terminal ? std::error_code{} : std::make_error_code(std::errc::operation_not_permitted));
+            ColonyPreparation, not m_matter_terminal and not m_stopping
+                                   ? std::error_code{}
+                                   : std::make_error_code(std::errc::operation_not_permitted));
 
         PPR_RETURN_ERROR_ON_FAIL(
             ColonyPreparation,
             desc.m_world_edge == grid().edge() ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyPreparation, desc.m_world_generation != 0u or m_world_generation != std::numeric_limits<u64>::max()
+                                   ? std::error_code{}
+                                   : std::make_error_code(std::errc::value_too_large));
+        const auto lifetime = allocateWorldLifetimeId();
+        PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, lifetime);
 
         m_timestep.emplace(period, kMaxSlices, sim::EOverrunPolicy::clamp);
         if (const std::error_code error = registerColonyComponents(m_registry)) [[unlikely]] {
@@ -289,21 +288,8 @@ namespace pP::colony {
         }
 
         if (not m_steps_bound) {
-            // Declaration order is execution order: tool edits, build
-            // errands, search, plan, move, then physics integration and
-            // state mirror.
-            const Expected<u32> tool = m_steps.declare(kToolStep);
-            if (not tool) [[unlikely]] {
-                (void) m_colony.shutdown();
-                m_timestep.reset();
-                return tool.error();
-            }
-            const Expected<u32> build = m_steps.declare(kBuildStep);
-            if (not build) [[unlikely]] {
-                (void) m_colony.shutdown();
-                m_timestep.reset();
-                return build.error();
-            }
+            // Edits settle between ticks. Inside a tick, search, plan and
+            // movement precede coupling and physics integration.
             const Expected<u32> declared = m_steps.declare(kPathfindStep);
             if (not declared) [[unlikely]] {
                 (void) m_colony.shutdown();
@@ -327,47 +313,6 @@ namespace pP::colony {
                 (void) m_colony.shutdown();
                 m_timestep.reset();
                 return physics.error();
-            }
-            const Expected<void> bound_tool = m_steps.addSystem(*tool, [this](sim::Registry &) {
-                m_step_stage = "tool";
-                if (m_resume_edit_tick or m_edit or m_step_error) {
-                    return;
-                }
-                if (m_matter_runtime != nullptr or m_require_edit_publication or preparedWorld() != nullptr) {
-                    PPR_RETAIN_ERROR_ON_FAIL(ColonyPreparation, m_step_error, prepareEdit(true));
-                } else {
-                    applyToolEdits();
-                }
-            });
-            if (not bound_tool) [[unlikely]] {
-                (void) m_colony.shutdown();
-                m_timestep.reset();
-                return bound_tool.error();
-            }
-            const Expected<void> bound_build = m_steps.addSystem(*build, [this](sim::Registry &registry) {
-                if (m_step_error or
-                    m_matter_runtime != nullptr or
-                    m_require_edit_publication or
-                    preparedWorld() != nullptr) {
-                    return;
-                }
-                const hal::ProfileScope scope_build{"Colony.Build"};
-                if (not m_step_error) {
-                    m_step_stage = "build";
-                }
-                Array<sim::ChunkPos> touched{};
-                const auto *const prepared = preparedWorld();
-                PPR_RETAIN_ERROR_ON_FAIL(
-                    ColonyPreparation, m_step_error,
-                    advanceErrands(
-                        m_colony.grid(), registry, m_finder, touched, kErrandCellsPerTick,
-                        prepared ? &prepared->catalog() : nullptr));
-                fanOutEditChunks(touched);
-            });
-            if (not bound_build) [[unlikely]] {
-                (void) m_colony.shutdown();
-                m_timestep.reset();
-                return bound_build.error();
             }
             const Expected<void> bound = m_steps.addSystem(*declared, [this](sim::Registry &registry) {
                 if (m_edit or m_step_error or m_snapshot_phase != ESnapshotPhase::idle) {
@@ -435,7 +380,7 @@ namespace pP::colony {
             PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, context->error());
         }
 
-        if (const std::error_code error = initPhysics()) [[unlikely]] {
+        if (const std::error_code error = initPhysics(context)) [[unlikely]] {
             (void) shutdown();
             return error;
         }
@@ -460,6 +405,7 @@ namespace pP::colony {
         }
         m_seed = desc.m_seed;
         m_world_generation = desc.m_world_generation != 0u ? desc.m_world_generation : m_world_generation + 1u;
+        m_released_boundary = {*lifetime, *lifetime, 0u, EWorldBoundaryPhase::initial};
         m_snapshot_workers = execution ? execution->m_scheduler : nullptr;
         return {};
     }
@@ -482,6 +428,21 @@ namespace pP::colony {
         m_held_slices = 0u;
         m_resume_edit_tick = false;
         m_pending_single_steps = 0u;
+        m_released_boundary = {};
+        m_update.reset();
+        m_update_sequence = 0u;
+        m_terrain_revision = 1u;
+        m_last_coverage_revision = 1u;
+        m_particle_epoch = 0u;
+        m_numerical_occupancy.reset();
+        m_occupancy_query.reset();
+        m_running_occupancy_grant.reset();
+        m_occupancy_deferral_tick.reset();
+        m_occupancy_stats = {};
+        m_held_errand_tail = false;
+        m_gas_occupancy = {};
+        m_gas_token = 0u;
+        m_cpu_occupancy_eligible = true;
         shutdownPhysics();
         m_edit.reset();
         m_service_door.reset();
@@ -491,7 +452,6 @@ namespace pP::colony {
         m_service_door_closed = false;
         m_service_lamp_position = EServiceLampPosition::original;
         m_service_lamp_enabled = true;
-        m_require_edit_publication = false;
         m_registry.clear();
         m_finder = Pathfinder{};
         clearToolState();
@@ -516,8 +476,9 @@ namespace pP::colony {
 
     std::error_code ColonyDriver::update(const TimeSpan elapsed) {
         PPR_RETURN_ERROR_ON_FAIL(
-            ColonyPreparation,
-            not m_matter_terminal ? std::error_code{} : std::make_error_code(std::errc::operation_not_permitted));
+            ColonyPreparation, not m_matter_terminal and not m_stopping
+                                   ? std::error_code{}
+                                   : std::make_error_code(std::errc::operation_not_permitted));
 
         if (m_door_quiescing) {
             // Door coordination services its prepared candidate explicitly. No
@@ -528,6 +489,24 @@ namespace pP::colony {
         if (m_snapshot_phase != ESnapshotPhase::idle) {
             const auto ready = advanceMatterSnapshot();
             PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, ready);
+            return {};
+        }
+
+        if (m_occupancy_query) {
+            const auto ready = advanceOccupancyQuery();
+            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, ready);
+            if (not *ready) {
+                return {};
+            }
+        }
+
+        if (m_update and m_update->m_phase == EUpdatePhase::preflight and not m_edit) {
+            const bool running = m_update->m_running_edit;
+            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, prepareEdit(running));
+            if (running and not m_occupancy_query and m_snapshot_phase == ESnapshotPhase::idle) {
+                m_resume_edit_tick = true;
+            }
+
             return {};
         }
 
@@ -548,7 +527,7 @@ namespace pP::colony {
             return {};
         }
 
-        if (m_pending_particle_tool) {
+        if (m_pending_particle_tool and not m_held_errand_tail) {
             PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, prepareParticleTool());
             return {};
         }
@@ -567,17 +546,7 @@ namespace pP::colony {
         }
 
         if (m_paused) {
-            if (m_matter_runtime != nullptr or m_require_edit_publication or preparedWorld() != nullptr) {
-                PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, prepareEdit(false));
-                return {};
-            }
-            // Paused ticks apply the pending tool intent only: no systems,
-            // no physics, no plan advance, and no clock movement.
-            applyToolEdits();
-            if (m_step_error) {
-                return m_step_error;
-            }
-            return {};
+            return prepareEdit(false);
         }
 
         const hal::ProfileScope scope_update{"Colony.Update"};
@@ -614,7 +583,7 @@ namespace pP::colony {
     }
 
     std::error_code ColonyDriver::assignControl(const std::optional<sim::Entity> entity) {
-        if (not m_timestep) {
+        if (not m_timestep or m_update or m_matter_terminal) {
             PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
         }
 
@@ -664,6 +633,10 @@ namespace pP::colony {
         PPR_RETURN_ERROR_ON_FAIL(
             ColonyPreparation,
             not m_door_quiescing ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyPreparation, not m_stopping and not m_matter_terminal
+                                   ? std::error_code{}
+                                   : std::make_error_code(std::errc::operation_not_permitted));
 
         if (m_matter and m_matter_runtime == nullptr) {
             PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
@@ -723,6 +696,95 @@ namespace pP::colony {
         return m_world_generation;
     }
 
+    std::optional<WorldBoundary> ColonyDriver::releasedBoundary() const noexcept {
+        return m_released_boundary.m_phase == EWorldBoundaryPhase::released ? presentationBoundary() : std::nullopt;
+    }
+
+    std::optional<WorldBoundary> ColonyDriver::presentationBoundary() const noexcept {
+        if ((m_update and m_update->m_phase != EUpdatePhase::preflight) or
+            m_matter_terminal or
+            not m_timestep or
+            not m_released_boundary.isBound()) {
+            return {};
+        }
+
+        return m_released_boundary;
+    }
+
+    Expected<std::optional<WorldBoundary>> ColonyDriver::captureBoundary() const {
+        const auto boundary = presentationBoundary();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            ColonyPreparation, boundary or (not m_timestep and not m_matter_terminal)
+                                   ? std::error_code{}
+                                   : std::make_error_code(std::errc::device_or_resource_busy));
+        return boundary;
+    }
+
+    std::shared_ptr<const SlabPublication> ColonyDriver::captureSlab(
+        const WorldBoundary &boundary, const bool initial) const {
+        PPR_ASSERT(presentationBoundary() == boundary);
+        if (not m_terrain_slab or (not initial and m_slab_dirty_words.empty())) {
+            return {};
+        }
+
+        auto publication = std::make_shared<SlabPublication>();
+        publication->m_initial = initial;
+        publication->m_revision = m_terrain_revision;
+        publication->m_ticket = initial ? 0u : boundary.m_released_sequence;
+        auto &edits = publication->m_edits;
+        const auto words = m_terrain_slab->staticWords();
+        if (initial) {
+            edits.m_static_words.assign(words.begin(), words.end());
+            edits.m_blocks = m_terrain_slab->initialBlocks();
+            return publication;
+        }
+
+        edits.m_static_words.reserve(m_slab_dirty_words.size());
+        for (const auto &row: m_slab_dirty_words) {
+            const u32 word = row.first;
+            if (edits.m_static_ranges.empty() or
+                edits.m_static_ranges.back().m_first_word + edits.m_static_ranges.back().m_count != word) {
+                edits.m_static_ranges.push_back({word, 0u});
+            }
+
+            ++edits.m_static_ranges.back().m_count;
+            edits.m_static_words.push_back(words[word]);
+        }
+
+        edits.m_blocks.reserve(m_slab_dirty_blocks.size());
+        for (const auto &row: m_slab_dirty_blocks) {
+            edits.m_blocks.push_back(m_terrain_slab->captureBlock(row.first));
+        }
+
+        return publication;
+    }
+
+    void ColonyDriver::ackSlabRevision(const u64 revision) noexcept {
+        const auto acknowledged = [revision](const auto &row) { return row.second <= revision; };
+        std::erase_if(m_slab_dirty_words, acknowledged);
+        std::erase_if(m_slab_dirty_blocks, acknowledged);
+    }
+
+    u64 ColonyDriver::terrainRevision() const noexcept {
+        return m_terrain_revision;
+    }
+
+    u64 ColonyDriver::lastCoverageRevision() const noexcept {
+        return m_last_coverage_revision;
+    }
+
+    u64 ColonyDriver::particleEpoch() const noexcept {
+        return m_particle_epoch;
+    }
+
+    const OccupancyStats &ColonyDriver::occupancyStats() const noexcept {
+        return m_occupancy_stats;
+    }
+
+    bool ColonyDriver::growthTailHeld() const noexcept {
+        return m_held_errand_tail;
+    }
+
     u64 ColonyDriver::tickCount() const noexcept {
         return m_tick_count;
     }
@@ -765,6 +827,12 @@ namespace pP::colony {
     // ------------------------------------------------------------------
 
     std::error_code ColonyDriver::validateMatterClearance(const Footprint &print) const {
+        if (m_matter_runtime and not m_cpu_occupancy_eligible) {
+            // Resident positions will be checked against the exact released
+            // source before this errand writes its first cell.
+            return {};
+        }
+
         const sim::MatterParticleState &particles = m_colony.particles();
         if (particles.count() == 0u) {
             return {};
@@ -805,8 +873,8 @@ namespace pP::colony {
     }
 
     Expected<sim::Entity> ColonyDriver::buildWall(const Footprint &print) {
-        if (not m_timestep) {
-            return std::unexpected{std::make_error_code(std::errc::operation_not_permitted)};
+        if (not m_timestep or m_update or m_matter_terminal) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
         }
 
         Footprint resolved = print;
@@ -832,8 +900,8 @@ namespace pP::colony {
     }
 
     Expected<sim::Entity> ColonyDriver::buildLamp(const Footprint &print) {
-        if (not m_timestep) {
-            return std::unexpected{std::make_error_code(std::errc::operation_not_permitted)};
+        if (not m_timestep or m_update or m_matter_terminal) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
         }
 
         // A lamp is content-resolved, not a fixed numeric element: both shipped
@@ -863,8 +931,8 @@ namespace pP::colony {
     }
 
     Expected<sim::Entity> ColonyDriver::demolish(const sim::GlobalCellPos min, const u32 width, const u32 height) {
-        if (not m_timestep) {
-            return std::unexpected{std::make_error_code(std::errc::operation_not_permitted)};
+        if (not m_timestep or m_update or m_matter_terminal) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
         }
 
         // Demolition writes vacuum explicitly (never rely on the default).
@@ -885,8 +953,8 @@ namespace pP::colony {
     }
 
     std::error_code ColonyDriver::requestDig(const sim::GlobalCellPos min, const u32 width, const u32 height) {
-        if (not m_timestep) {
-            return std::make_error_code(std::errc::operation_not_permitted);
+        if (not m_timestep or m_matter_terminal) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
         }
         if (width == 0u or height == 0u or width > kMaxDigEdge or height > kMaxDigEdge) {
             return std::make_error_code(std::errc::invalid_argument);
@@ -898,6 +966,10 @@ namespace pP::colony {
         }
 
         if (m_pending_digs.size() >= kMaxPendingDigs) {
+            if (m_held_errand_tail or m_occupancy_query) {
+                PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, std::errc::no_buffer_space);
+            }
+
             m_pending_digs.erase(m_pending_digs.begin());
         }
         m_pending_digs.push_back(PendingDig{.m_min = min, .m_width = width, .m_height = height});
@@ -984,42 +1056,6 @@ namespace pP::colony {
     // tool application
     // ------------------------------------------------------------------
 
-    void ColonyDriver::applyToolEdits() noexcept {
-        const hal::ProfileScope scope_tool{"Colony.Tool"};
-        if (m_pending_digs.empty()) {
-            return;
-        }
-
-        const PendingDig pending = m_pending_digs.front();
-        m_pending_digs.erase(m_pending_digs.begin());
-
-        if (const std::error_code error = applyDig(pending)) {
-            if (not m_step_error) {
-                m_step_error = error;
-            }
-        }
-    }
-
-    std::error_code ColonyDriver::applyDig(const PendingDig &pending) {
-        const DigRect rect{.m_min = pending.m_min, .m_width = pending.m_width, .m_height = pending.m_height};
-
-        const auto *const prepared = preparedWorld();
-        const Expected<DigResult> result = digCells(m_colony.grid(), rect, prepared ? &prepared->catalog() : nullptr);
-        if (not result) {
-            return result.error();
-        }
-
-        const bool changed = result->m_dug > 0u;
-        if (not changed) {
-            return {};
-        }
-
-        fanOutEditChunks(result->m_touched);
-        m_finder = Pathfinder{};
-        m_dig_stats.m_dug_total += result->m_dug;
-        return wakeBodiesNearEdit(result->m_touched);
-    }
-
     std::error_code ColonyDriver::wakeBodiesNearEdit(const std::span<const sim::ChunkPos> touched) noexcept {
         if (touched.empty()) {
             return {};
@@ -1061,87 +1097,37 @@ namespace pP::colony {
         return first_error;
     }
 
-    void ColonyDriver::fanOutEditChunks(const std::span<const sim::ChunkPos> touched) {
-        for (const sim::ChunkPos pos: touched) {
-            DirtyChunk *existing = nullptr;
-            for (DirtyChunk &row: m_present_dirty) {
-                if (row.m_pos == pos) {
-                    existing = &row;
-                    break;
-                }
-            }
-            DirtyChunk *history = nullptr;
-            for (DirtyChunk &row: m_present_revision_history) {
-                if (row.m_pos == pos) {
-                    history = &row;
-                    break;
-                }
-            }
-            if (existing != nullptr) {
-                existing->m_revision += 1u;
-            } else {
-                // A row that was acked away restarts from its LAST revision
-                // (never 1): revision is chunk identity across removals, so
-                // a stale ack for revision N can never match the new N.
-                const u64 base = history != nullptr ? history->m_revision : 0u;
-                m_present_dirty.push_back(DirtyChunk{.m_pos = pos, .m_revision = base + 1u});
-                existing = &m_present_dirty.back();
-            }
-            if (history != nullptr) {
-                history->m_revision = existing->m_revision;
-            } else {
-                m_present_revision_history.push_back(DirtyChunk{.m_pos = pos, .m_revision = existing->m_revision});
-            }
-            if (not chunkListedU32(m_collider_dirty, pos)) {
-                m_collider_dirty.push_back(pos);
-            }
-        }
-
-        if (touched.empty()) {
-            return;
-        }
-        // Initial matter describes the generated geometry, never a live solver.
-        m_initial_matter_baseline_valid = false;
-        // New dirt means grid cells changed, so any cached views are stale.
-        invalidateColliderCache();
-        m_dig_stats.m_last_chunks = Array<sim::ChunkPos>{};
-        for (const sim::ChunkPos pos: touched) {
-            m_dig_stats.m_last_chunks.push_back(pos);
-        }
-    }
-
     void ColonyDriver::clearToolState() noexcept {
         m_present_dirty = Array<DirtyChunk>{};
         m_present_revision_history = Array<DirtyChunk>{};
-        m_collider_dirty = Array<sim::ChunkPos>{};
         m_pending_digs.clear();
         m_pending_particle_tool.reset();
         m_radial_force = {};
         m_dig_stats.m_dug_total = 0u;
         m_dig_stats.m_last_chunks = Array<sim::ChunkPos>{};
-        invalidateColliderCache();
-    }
-
-    void ColonyDriver::invalidateColliderCache() noexcept {
-        // H3a Slice 6: KEPT bump — every caller is real content change
-        // (non-empty absorb in fanOutEditChunks; restore/reinit clears).
-        ++m_cover_gen;
-        m_cache_valid = false;
+        m_slab_dirty_words.clear();
+        m_slab_dirty_blocks.clear();
     }
 
     // ------------------------------------------------------------------
     // physics lifecycle
     // ------------------------------------------------------------------
 
-    std::error_code ColonyDriver::initPhysics() {
+    std::error_code ColonyDriver::initPhysics(const IContext *const context) {
         if (m_physics_ready) {
             return {};
         }
 
-        if (preparedWorld()) {
-            m_colliders = physics::ChunkColliders{
-                {static_cast<float>(kFineCellMetres), 0.0f, 0.0f, grid().edge(), grid().edge()}};
+        auto terrain = bakeTerrainSlab(context);
+        PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, terrain);
+        if (context) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, context->error());
         }
+
+        auto colliders = physics::ChunkColliders::install(
+            {1.0f / static_cast<float>(cellsPerMetre()), 0.0f, 0.0f, grid().edge(), grid().edge()});
+        PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, colliders);
+
         constexpr physics::Scene::Desc desc{
             .m_gravity_x = 0.0f,
             .m_gravity_y = kGravityY,
@@ -1151,6 +1137,9 @@ namespace pP::colony {
         if (const std::error_code error = m_scene.initialize(desc)) {
             return error;
         }
+
+        m_colliders = std::move(*colliders);
+        m_terrain_slab.emplace(std::move(*terrain));
         m_physics_ready = true;
         return {};
     }
@@ -1159,22 +1148,13 @@ namespace pP::colony {
         if (not m_physics_ready) {
             return;
         }
-        // The cohort borrows the Scene and must finish before its runtime dies.
-        if (m_edit and m_edit->m_colliders_started) {
-            PPR_LOG_WARNING_ON_FAIL(ColonyPreparation, m_colliders.cancelCohort(m_scene));
-            m_edit->m_colliders_started = false;
-        }
         m_bodies = Array<AgentBody>{};
         (void) m_scene.clear();
         (void) m_scene.shutdown();
         (void) m_scene.dispose();
         m_colliders = physics::ChunkColliders{};
-        m_collider_covered = Array<sim::ChunkPos>{};
-        m_cached_views = Array<physics::ColliderChunkView>{};
-        m_cached_pool = Array<Array<u16>>{};
-        m_cached_listed = Array<sim::ChunkPos>{};
-        m_cached_needed = Array<sim::ChunkPos>{};
-        invalidateColliderCache();
+        m_collider_interest.clear();
+        m_terrain_slab.reset();
         m_physics_ready = false;
     }
 
@@ -1269,10 +1249,11 @@ namespace pP::colony {
             m_body_by_slot[m_bodies[index].m_entity.m_index] = index;
         }
 
-        Array<sim::ChunkPos> coverage{};
-        agentNeighbourhood(m_registry, coverage, cellsPerMetre(), grid());
+        if (context) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, context->error());
+        }
 
-        return rebuildChunks(coverage, coverage, kSpawnColliderBudget, context);
+        return refreshBlockColliders();
     }
 
     void ColonyDriver::refreshAgents() {
@@ -1366,22 +1347,15 @@ namespace pP::colony {
         if (not m_physics_ready or m_step_error) {
             return;
         }
-        Array<sim::ChunkPos> needed{};
-        agentNeighbourhood(m_registry, needed, cellsPerMetre(), grid());
-
         if (not m_step_error) {
             m_step_stage = "colliders";
         }
-        if (const std::error_code error = rebuildChunks(m_collider_dirty, needed, kColliderBudget)) {
+        if (const std::error_code error = refreshBlockColliders()) {
             if (not m_step_error) {
                 m_step_error = error;
             }
             return;
         }
-
-        // Split ownership: m_collider_dirty drains here on success only, so a
-        // failed rebuild retains it for retry; presentEdits never touches it.
-        m_collider_dirty = Array<sim::ChunkPos>{};
 
         if (m_matter_runtime != nullptr) {
             m_step_stage = "matter-submit";
@@ -1411,6 +1385,7 @@ namespace pP::colony {
             if (m_step_error) {
                 return;
             }
+            m_coupling_open = true;
 
             matter::GpuRadialForce force{};
             if (m_radial_force.m_acceleration_m_s2 != 0.0) {
@@ -1421,19 +1396,24 @@ namespace pP::colony {
                 force.m_acceleration = static_cast<float>(m_radial_force.m_acceleration_m_s2 / cell);
             }
 
-            m_matter_pending = true;
-            auto completion = advanceMatterRequest(*m_matter_runtime, EMatterOperation::submit, [&] {
-                return m_matter_runtime->beginSubmitResident(
-                    m_matter->m_identity, std::move(*predicted), static_cast<u32>(m_matter_bodies.size()), force);
-            });
-            if (not completion) {
-                PPR_RETAIN_ERROR_ON_FAIL(ColonyPreparation, m_step_error, completion.error());
+            PPR_ASSERT(
+                m_update and m_update->m_mode == EUpdateMode::tick and m_update->m_phase == EUpdatePhase::writer);
+            auto request = m_matter_runtime->beginResidentTick(
+                m_update->m_ticket, m_update->m_numerical_source, std::move(*predicted),
+                static_cast<u32>(m_matter_bodies.size()), force);
+            if (not request) {
+                PPR_RETAIN_ERROR_ON_FAIL(ColonyPreparation, m_step_error, request.error());
                 return;
             }
 
-            if (*completion) {
-                PPR_RETAIN_ERROR_ON_FAIL(ColonyPreparation, m_step_error, (**completion).m_execution.m_operation_error);
-                PPR_RETAIN_ERROR_ON_FAIL(ColonyPreparation, m_step_error, (**completion).m_execution.m_transport_error);
+            m_matter_request = *request;
+            m_matter_operation = EMatterOperation::tick;
+            m_update->m_phase = EUpdatePhase::pending;
+            m_matter_pending = true;
+
+            const auto admitted = finishMatterPhysics();
+            if (not admitted) {
+                PPR_RETAIN_ERROR_ON_FAIL(ColonyPreparation, m_step_error, admitted.error());
             }
 
             return;
@@ -1462,414 +1442,87 @@ namespace pP::colony {
     }
 
     // ------------------------------------------------------------------
-    // collider preparation
+    // packed terrain and block collider preparation
     // ------------------------------------------------------------------
 
-    std::error_code ColonyDriver::copyColliderChunk(const sim::ChunkPos position, Array<u16> &occupancy) const {
-        PPR_RETURN_ERROR_ON_FAIL(
-            ColonyPreparation,
-            grid().contains(position) ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
-
-        occupancy.assign(sim::kCellsPerChunk, u16{});
-        const auto cells = grid().residentCells(position);
-        if (not cells) {
-            return {};
-        }
-        const auto *const prepared = preparedWorld();
-
-        for (u32 index = 0u; index < sim::kCellsPerChunk; ++index) {
-            const auto id = (*cells)[index].m_element;
-            if (id == 0u) {
-                continue;
-            }
-            if (prepared) {
-                const auto *const material = prepared->catalog().findMaterial(id);
-                if (not material or
-                    material->m_representation != EMaterialRepresentation::terrain or
-                    material->m_phase != EMaterialPhase::solid) {
-                    PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, std::errc::invalid_argument);
-                }
-            }
-            occupancy[index] = 1u;
-        }
-        return {};
-    }
-
-    Expected<bool> ColonyDriver::buildColliderViewsDelta(
-        std::span<const sim::ChunkPos> sorted_needed, std::span<const sim::ChunkPos> dirty,
-        Array<sim::ChunkPos> &listed_out, Array<Array<u16>> &pool_out, Array<physics::ColliderChunkView> &views_out) {
-        // Fallback: no reusable history. Init/shutdown/reinit clear the pool
-        // (shutdownPhysics) and invalidate, so the canonical full preparation
-        // below runs for every restore/reinit. A dirt invalidation never clears
-        // the pool, so small-delta MISSes always reach the delta path.
-        if (m_cached_pool.empty()) {
-            return false;
-        }
-        if (m_cached_pool.size() != m_cached_listed.size() or m_cached_views.size() != m_cached_listed.size()) {
-            return false;
-        }
-        for (const Array<u16> &buffer: m_cached_pool) {
-            if (buffer.size() != sim::kCellsPerChunk) {
-                return false;
-            }
-        }
-
-        // Indexed sets over the fixed 32x32 chunk grid: every membership probe
-        // below is O(1), so a handful-sized delta never rescans the ~347 cached
-        // entries. `slot` maps a cached listed key to its pool/views ordinal.
-        std::bitset<sim::kChunkCount> need{};
-        std::bitset<sim::kChunkCount> prev_need{};
-        std::bitset<sim::kChunkCount> kept{};
-        std::bitset<sim::kChunkCount> dirt{};
-        std::bitset<sim::kChunkCount> grown{};
-        std::bitset<sim::kChunkCount> fresh_bits{};
-        std::array<i32, sim::kChunkCount> slot{};
-        slot.fill(-1);
-
-        for (const sim::ChunkPos pos: sorted_needed) {
-            if (not grid().contains(pos)) {
-                return false;
-            }
-            need.set(sim::chunkIndexOf(pos));
-        }
-        for (const sim::ChunkPos pos: m_cached_needed) {
-            if (not grid().contains(pos)) {
-                return false;
-            }
-            prev_need.set(sim::chunkIndexOf(pos));
-        }
-        for (std::size_t index = 0u; index < m_cached_listed.size(); ++index) {
-            const sim::ChunkPos pos = m_cached_listed[index];
-            if (not grid().contains(pos)) {
-                return false;
-            }
-            const u32 key = sim::chunkIndexOf(pos);
-            if (slot[key] >= 0) {
-                return false;
-            }
-            slot[key] = static_cast<i32>(index);
-            kept.set(key);
-        }
-        for (const sim::ChunkPos pos: dirty) {
-            if (not grid().contains(pos)) {
-                return false;
-            }
-            dirt.set(sim::chunkIndexOf(pos));
-        }
-
-        // Coverage merge constrained to the seed: every stored listed set is
-        // ring-closed, so kept chunks already carry their ring and only
-        // dirty/added/covered-new chunks can grow the closure. The result is
-        // the exact set the full path computes (seed ∪ one 3x3 ring per seed
-        // entry), and key-ascending iteration matches its sort order, so no
-        // O(n^2) include scan and no sort are needed here.
-        const auto grow = [&grown, this](const sim::ChunkPos pos) {
-            for (i32 dy = -1; dy <= 1; ++dy) {
-                for (i32 dx = -1; dx <= 1; ++dx) {
-                    const i32 nx = static_cast<i32>(pos.m_x) + dx;
-                    const i32 ny = static_cast<i32>(pos.m_y) + dy;
-                    if (nx < 0 or
-                        ny < 0 or
-                        static_cast<u32>(nx) >= grid().chunksPerEdge() or
-                        static_cast<u32>(ny) >= grid().chunksPerEdge()) {
-                        continue;
-                    }
-                    grown.set(sim::chunkIndexOf(sim::ChunkPos{static_cast<u32>(nx), static_cast<u32>(ny)}));
-                }
-            }
-        };
-        for (const sim::ChunkPos pos: dirty) {
-            grow(pos);
-        }
-        for (const sim::ChunkPos pos: sorted_needed) {
-            grow(pos);
-        }
-        for (const sim::ChunkPos pos: m_collider_covered) {
-            if (not grid().contains(pos)) {
-                return false;
-            }
-            grow(pos);
-        }
-
-        // Sorted-merge diff: both the cached and the new listed sets are in
-        // key order, so one ascending sweep yields the recopy set
-        // (added ∪ dirty ∪ coverage-growth) and the grown size up front.
-        Array<u32> fresh_keys{};
-        u32 grown_count = 0u;
-        for (u32 key = 0u; key < sim::kChunkCount; ++key) {
-            if (not grown.test(key)) {
-                continue;
-            }
-            ++grown_count;
-            if (dirt.test(key) or (need.test(key) and not prev_need.test(key)) or not kept.test(key)) {
-                fresh_keys.push_back(key);
-                fresh_bits.set(key);
-            }
-        }
-
-        // Fresh copies first (verbatim mirror of the full-path cell copy): the
-        // cache is untouched until assembly, so an allocation failure here
-        // propagates exactly as it would on the full path.
-        Array<Array<u16>> fresh{};
-        fresh.reserve(fresh_keys.size());
-        for (const u32 key: fresh_keys) {
-            const sim::ChunkPos pos{key % sim::kChunksPerEdge, key / sim::kChunksPerEdge};
-            Array<u16> elements{};
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, copyColliderChunk(pos, elements));
-            fresh.push_back(std::move(elements));
-        }
-
-        // Assembly moves kept buffers verbatim into key order and splices the
-        // fresh copies at their keys. Outputs are reserved up front, so no
-        // reallocation can occur mid-assembly. Dropped (removed-and-uncovered)
-        // buffers stay in `m_cached_pool` until the shared tail overwrites it.
-        //
-        // Determinism invariant: reusing a kept buffer yields bit-identical
-        // views to recopying whenever the chunk is not in dirty/added/growth.
-        // Proof by set: a kept buffer is a verbatim cell copy from an earlier
-        // prepare, and every grid-cell write since then fanned out into the
-        // collider-dirty set, which clears only after a successful prepare
-        // that recopies its whole dirty set — so a chunk absent from the
-        // current dirty set has no un-recopied write since its copy. Added and
-        // growth chunks hold no reusable buffer and are copied fresh above; a
-        // `m_needed` flip on a reused buffer is flag-only over identical
-        // content, matching what a recopy would produce.
-        listed_out.reserve(grown_count);
-        pool_out.reserve(grown_count);
-        views_out.reserve(grown_count);
-        std::size_t cursor = 0u;
-        for (u32 key = 0u; key < sim::kChunkCount; ++key) {
-            if (not grown.test(key)) {
-                continue;
-            }
-            const sim::ChunkPos pos{key % sim::kChunksPerEdge, key / sim::kChunksPerEdge};
-            if (fresh_bits.test(key)) {
-                pool_out.push_back(std::move(fresh[cursor]));
-                ++cursor;
-            } else {
-                pool_out.push_back(std::move(m_cached_pool[static_cast<std::size_t>(slot[key])]));
-            }
-            listed_out.push_back(pos);
-            const Array<u16> &stored = pool_out[pool_out.size() - 1u];
-            views_out.push_back(
-                physics::ColliderChunkView{
-                    .m_pos = physics::ColliderChunkPos{static_cast<i32>(pos.m_x), static_cast<i32>(pos.m_y)},
-                    .m_elements = std::span<const u16>{stored.data(), stored.size()},
-                    .m_needed = need.test(key)});
-        }
-        return true;
-    }
-
-    std::error_code ColonyDriver::rebuildChunks(
-        std::span<const sim::ChunkPos> dirty, std::span<const sim::ChunkPos> needed, const u32 max,
-        const IContext *const context) {
-        const hal::ProfileScope scope_prepare{"Colony.Colliders.Prepare"};
-
-        // Determinism invariant: every grid-cell write path fans out dirt
-        // (advanceErrands `touched`, dig intents) and bumps `m_cover_gen`,
-        // or goes through a restore re-init that invalidates the cache. The
-        // neighbourhood walk below performs no cell copies, so an intact key
-        // (valid flag, unchanged generation, element-wise equal sorted
-        // `needed`, empty new dirt) implies a fresh preparation would produce
-        // bit-identical views. The cache holds DERIVED state only: it is
-        // never snapshotted and never compared for determinism.
-        Array<sim::ChunkPos> sorted_needed{};
-        for (const sim::ChunkPos pos: needed) {
-            sorted_needed.push_back(pos);
-        }
-        std::ranges::sort(
-            sorted_needed, {}, [](const sim::ChunkPos pos) { return pos.m_y * sim::kChunksPerEdge + pos.m_x; });
-
-        // Interest transitions are geometry work even without terrain edits:
-        // gained owners need chains and lost owners must release theirs.
-        Array<sim::ChunkPos> work_dirty{};
-        for (const auto position: dirty) {
-            if (not chunkListedU32(work_dirty, position)) {
-                work_dirty.push_back(position);
-            }
-        }
-        if (sorted_needed != m_cached_needed) {
-            for (const auto position: sorted_needed) {
-                if (not chunkListedU32(m_cached_needed, position) and not chunkListedU32(work_dirty, position)) {
-                    work_dirty.push_back(position);
-                }
-            }
-            for (const auto position: m_cached_needed) {
-                if (not chunkListedU32(sorted_needed, position) and not chunkListedU32(work_dirty, position)) {
-                    work_dirty.push_back(position);
+    Expected<SlabTerrain> ColonyDriver::bakeTerrainSlab(const IContext *const context) const {
+        const hal::ProfileScope scope{"Colony.Terrain.BakeSlab"};
+        const u32 edge = grid().edge();
+        Array<u32> words(static_cast<std::size_t>(edge) * edge, 0u);
+        const auto *const catalog = contentCatalog();
+        std::bitset<65536u> solids;
+        if (catalog) {
+            for (const auto &material: catalog->materials()) {
+                if (material.m_representation == EMaterialRepresentation::terrain and
+                    material.m_phase == EMaterialPhase::solid) {
+                    solids.set(material.m_numeric_id);
                 }
             }
         }
 
-        dirty = {work_dirty.data(), work_dirty.size()};
-        const bool hit = m_cache_valid and
-                         m_cover_gen == m_cached_gen and
-                         dirty.empty() and
-                         std::ranges::equal(m_cached_needed, sorted_needed);
-        if (hit) {
-            // Cache HIT: skip the coverage merge, sort, and per-chunk cell
-            // copies entirely. The cached views already span every chunk the
-            // drain can touch: empty dirt enqueues nothing, and the pending
-            // remainder only shrinks, so each pending entry was validated
-            // against these exact views when it was enqueued.
-            if (dirty.empty() and m_colliders.pendingCount() == 0u) {
-                // Proven no-op: empty dirt enqueues nothing, an empty pending
-                // queue drains nothing, and identical views build nothing, so
-                // the rebuild call would touch neither the scene nor the
-                // pending set. Skipping it preserves state bit-identically.
-                return {};
-            }
-            Array<physics::ColliderChunkPos> dirty_i32{};
-            u32 processed = 0u;
-            std::error_code rebuilt{};
-            {
-                const hal::ProfileScope scope_rebuild{"Colony.Colliders.Rebuild"};
-                rebuilt = m_colliders.rebuildDirtyChunks(
-                    m_scene, std::span<const physics::ColliderChunkView>{m_cached_views.data(), m_cached_views.size()},
-                    std::span<const physics::ColliderChunkPos>{dirty_i32.data(), dirty_i32.size()}, sim::kChunkEdge,
-                    max, processed);
-            }
-            if (m_colliders.pendingCount() == 0u and not m_collider_covered.empty()) {
-                // H3a Slice 6: REMOVED gen bump — clearing removes views, and cached
-                // views stay a SUPERSET of what drain needs (pending==0 needs nothing).
-                m_collider_covered = Array<sim::ChunkPos>{};
-            }
-            // Otherwise the covered set is retained as-is: the cached views
-            // already span the whole pending remainder, so regrowing the ring
-            // here would only add fringe, never drain work.
-            return rebuilt;
-        }
-
-        Array<sim::ChunkPos> listed{};
-        Array<Array<u16>> pool{};
-        Array<physics::ColliderChunkView> views{};
-        // H4a Slice 6: a delta prepare still counts one Miss; the recopy set
-        // is (added ∪ dirty ∪ coverage-growth) while kept buffers move over
-        // verbatim. The full preparation inside the branch is the unchanged
-        // fallback (same set, same order, same copies, same flags).
-        bool delta_ready = false;
-        if (not context) {
-            const auto delta = buildColliderViewsDelta(sorted_needed, dirty, listed, pool, views);
-            PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, delta);
-            delta_ready = *delta;
-        }
-
-        if (not delta_ready) {
-            const auto include = [&listed](const sim::ChunkPos pos) {
-                if (not chunkListedU32(listed, pos)) {
-                    listed.push_back(pos);
+        for (u32 cy = 0u; cy < grid().chunksPerEdge(); ++cy) {
+            for (u32 cx = 0u; cx < grid().chunksPerEdge(); ++cx) {
+                if (context) {
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, context->error());
                 }
-            };
-            for (const sim::ChunkPos pos: dirty) {
-                include(pos);
-            }
-            for (const sim::ChunkPos pos: sorted_needed) {
-                include(pos);
-            }
-            // The collider queue persists across calls: covered views are
-            // maintained by rebuildChunks only (cleared when nothing pends), and
-            // m_collider_dirty drains in stepPhysics only — never in presentEdits.
-            for (const sim::ChunkPos pos: m_collider_covered) {
-                include(pos);
-            }
-            const u32 listed_count = static_cast<u32>(listed.size());
-            for (u32 index = 0u; index < listed_count; ++index) {
-                const sim::ChunkPos pos = listed[index];
-                for (i32 dy = -1; dy <= 1; ++dy) {
-                    for (i32 dx = -1; dx <= 1; ++dx) {
-                        const i32 nx = static_cast<i32>(pos.m_x) + dx;
-                        const i32 ny = static_cast<i32>(pos.m_y) + dy;
-                        if (nx < 0 or
-                            ny < 0 or
-                            static_cast<u32>(nx) >= grid().chunksPerEdge() or
-                            static_cast<u32>(ny) >= grid().chunksPerEdge()) {
+
+                const auto cells = grid().residentCells({cx, cy});
+                if (not cells) {
+                    continue;
+                }
+
+                for (u32 y = 0u; y < sim::kChunkEdge; ++y) {
+                    u32 *const row = words.data() + (cy * sim::kChunkEdge + y) * edge + cx * sim::kChunkEdge;
+                    for (u32 x = 0u; x < sim::kChunkEdge; ++x) {
+                        const auto cell = (*cells)[y * sim::kChunkEdge + x];
+                        if (cell.m_element == 0u) {
                             continue;
                         }
-                        include(sim::ChunkPos{static_cast<u32>(nx), static_cast<u32>(ny)});
+
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(
+                            ColonyPreparation, cell.m_element < 0xffffu and (not catalog or solids.test(cell.m_element))
+                                                   ? std::error_code{}
+                                                   : std::make_error_code(std::errc::invalid_argument));
+
+                        const auto word = lighting::packCell(cell.m_element, static_cast<double>(cell.m_temperature));
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, word);
+                        row[x] = *word;
                     }
                 }
             }
-            std::ranges::sort(
-                listed, {}, [](const sim::ChunkPos pos) { return pos.m_y * sim::kChunksPerEdge + pos.m_x; });
-            for (const sim::ChunkPos pos: listed) {
-                if (context) {
-                    PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, context->error());
-                }
-                Array<u16> elements{};
-                PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, copyColliderChunk(pos, elements));
-                const bool wanted = chunkListedU32(sorted_needed, pos);
-                pool.push_back(std::move(elements));
-                const Array<u16> &stored = pool[pool.size() - 1u];
-                views.push_back(
-                    physics::ColliderChunkView{
-                        .m_pos = physics::ColliderChunkPos{static_cast<i32>(pos.m_x), static_cast<i32>(pos.m_y)},
-                        .m_elements = std::span<const u16>{stored.data(), stored.size()},
-                        .m_needed = wanted});
-            }
         }
 
-        Array<physics::ColliderChunkPos> dirty_i32{};
-        for (const sim::ChunkPos pos: dirty) {
-            dirty_i32.push_back(physics::ColliderChunkPos{static_cast<i32>(pos.m_x), static_cast<i32>(pos.m_y)});
-        }
-        u32 processed = 0u;
-        std::error_code rebuilt{};
+        return SlabTerrain::create(edge, std::move(words));
+    }
 
-        {
-            const hal::ProfileScope scope_rebuild{"Colony.Colliders.Rebuild"};
-            if (context) {
-                // Candidate preparation drains one collider chunk at a time so
-                // cancellation cannot be hidden behind the entire spawn batch.
-                for (u32 index = 0u; index < max; ++index) {
-                    PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, context->error());
-                    PPR_RETURN_ERROR_ON_FAIL(
-                        ColonyPreparation,
-                        m_colliders.rebuildDirtyChunks(
-                            m_scene, std::span<const physics::ColliderChunkView>{views.data(), views.size()},
-                            index == 0u ? std::span<const physics::ColliderChunkPos>{dirty_i32.data(), dirty_i32.size()}
-                                        : std::span<const physics::ColliderChunkPos>{},
-                            sim::kChunkEdge, 1u, processed));
-                    if (m_colliders.pendingCount() == 0u) {
-                        break;
-                    }
-                }
-            } else {
-                rebuilt = m_colliders.rebuildDirtyChunks(
-                    m_scene, std::span<const physics::ColliderChunkView>{views.data(), views.size()},
-                    std::span<const physics::ColliderChunkPos>{dirty_i32.data(), dirty_i32.size()}, sim::kChunkEdge,
-                    max, processed);
-            }
-        }
-        // Store the prepared views for steady-state reuse; the stored
-        // generation is the pre-drain value, so covered growth below forces
-        // the next tick to re-prepare, while a gen-preserving clear keeps the
-        // key intact for a HIT (SUPERSET invariant: pending==0 needs nothing).
-        m_cached_needed = std::move(sorted_needed);
-        m_cached_listed = listed;
-        m_cached_pool = std::move(pool);
-        m_cached_views = std::move(views);
-        for (std::size_t index = 0u; index < m_cached_views.size(); ++index) {
-            m_cached_views[index].m_elements = std::span<const u16>{
-                m_cached_pool[index].data(), m_cached_pool[index].size()};
-        }
-        m_cached_gen = m_cover_gen;
-        m_cache_valid = true;
+    std::error_code ColonyDriver::refreshBlockColliders(const std::span<const u32> changed_duals) {
+        PPR_ASSERT(m_terrain_slab.has_value());
+        const auto &terrain = *m_terrain_slab;
 
-        if (m_colliders.pendingCount() == 0u) {
-            if (not m_collider_covered.empty()) {
-                // H3a Slice 6: REMOVED gen bump — same SUPERSET invariant as the hit
-                // path above; keep the clear itself for memory hygiene.
-                m_collider_covered = Array<sim::ChunkPos>{};
-            }
-        } else {
-            // H3a Slice 6: KEPT bump — covered growth to `listed` is real content
-            // change; the next tick must re-prepare over the expanded ring.
-            if (m_collider_covered != listed) {
-                ++m_cover_gen;
-            }
-            m_collider_covered = std::move(listed);
+        Array<sim::ChunkPos> needed;
+        collectColliderInterest(needed);
+        if (changed_duals.empty() and needed == m_collider_interest) {
+            return {};
         }
-        return rebuilt;
+
+        Array<physics::ColliderChunkPos> interest;
+        interest.reserve(needed.size());
+        for (const auto pos: needed) {
+            interest.push_back({static_cast<i32>(pos.m_x), static_cast<i32>(pos.m_y)});
+        }
+
+        const u32 dual_edge = grid().edge() + 1u;
+        Array<physics::ColliderDualChange> changes;
+        changes.reserve(changed_duals.size());
+        for (const u32 index: changed_duals) {
+            changes.push_back({static_cast<i32>(index % dual_edge) - 1, static_cast<i32>(index / dual_edge) - 1});
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyPreparation,
+            m_colliders.refreshBlocks(m_scene, terrain.caseWords(), changes, interest, sim::kChunkEdge));
+        m_collider_interest = std::move(needed);
+        return {};
     }
 
     // ------------------------------------------------------------------
@@ -1922,27 +1575,31 @@ namespace pP::colony {
             not m_edit ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
         clearToolState();
 
-        Array<sim::ChunkPos> dirty{};
-        for (const sim::ChunkDelta &delta: snapshot.m_deltas) {
-            const sim::ChunkPos pos{delta.m_chunk % sim::kChunksPerEdge, delta.m_chunk / sim::kChunksPerEdge};
-            if (not chunkListedU32(dirty, pos)) {
-                dirty.push_back(pos);
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyPreparation, m_terrain_slab and not matterAttached()
+                                   ? std::error_code{}
+                                   : std::make_error_code(std::errc::operation_not_permitted));
+        auto current = bakeTerrainSlab();
+        PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, current);
+
+        const auto before = m_terrain_slab->caseWords();
+        const auto after = current->caseWords();
+        Array<u32> dirty;
+        for (u32 index = 0u; index < after.size(); ++index) {
+            const u32 difference = before[index] ^ after[index];
+            if (difference == 0u) {
+                continue;
+            }
+
+            for (u32 nibble = 0u; nibble < 8u; ++nibble) {
+                if (((difference >> (nibble * 4u)) & 15u) != 0u) {
+                    dirty.push_back(index * 8u + nibble);
+                }
             }
         }
 
-        Array<sim::ChunkPos> needed{};
-        agentNeighbourhood(m_registry, needed, cellsPerMetre(), grid());
-
-        // Listed below can add a 3x3 ring per entry; budget past it so the
-        // call always completes fully (or reports) with no remainder.
-        const u64 listed_max = (dirty.size() + needed.size()) * 9u + 1u;
-        if (const std::error_code error = rebuildChunks(dirty, needed, safe_narrowing(listed_max))) {
-            return error;
-        }
-        if (m_colliders.pendingCount() != 0u) {
-            return std::make_error_code(std::errc::state_not_recoverable);
-        }
-        return {};
+        m_terrain_slab.emplace(std::move(*current));
+        return refreshBlockColliders(dirty);
     }
 
     sim::Snapshot ColonyDriver::snapshotWithBodies() {
@@ -1967,10 +1624,19 @@ namespace pP::colony {
     }
 
     std::size_t ColonyDriver::chainCount(const sim::ChunkPos pos) const noexcept {
-        return m_colliders.chainCount(physics::ColliderChunkPos{static_cast<i32>(pos.m_x), static_cast<i32>(pos.m_y)});
-    }
+        if (not grid().contains(pos)) {
+            return 0u;
+        }
 
-    std::size_t ColonyDriver::colliderPending() const noexcept {
-        return m_colliders.pendingCount();
+        constexpr u32 blocks_per_chunk = sim::kChunkEdge / kSlabBlockEdge;
+        const u32 first_x = pos.m_x * blocks_per_chunk, first_y = pos.m_y * blocks_per_chunk;
+        std::size_t count = 0u;
+        for (u32 y = first_y; y < first_y + blocks_per_chunk; ++y) {
+            for (u32 x = first_x; x < first_x + blocks_per_chunk; ++x) {
+                count += m_colliders.chainCount({static_cast<i32>(x), static_cast<i32>(y)});
+            }
+        }
+
+        return count;
     }
 }

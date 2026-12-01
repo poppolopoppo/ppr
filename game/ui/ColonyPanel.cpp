@@ -743,7 +743,9 @@ namespace pP::colony {
                         std::pair{"Display", EColonyIntent::toggle_display},
                         std::pair{"Performance", EColonyIntent::toggle_performance},
                         std::pair{"Worldgen Workshop", EColonyIntent::open_workshop},
-                        std::pair{"Help", EColonyIntent::help}, std::pair{"New game", EColonyIntent::regenerate}}) {
+                        std::pair{"Help", EColonyIntent::help}, std::pair{"New game", EColonyIntent::regenerate},
+                        std::pair{"Save world", EColonyIntent::save_world},
+                        std::pair{"Open saved world", EColonyIntent::open_world}}) {
                     if (ImGui::MenuItem(item.first)) {
                         intent = ColonyIntent{.m_kind = item.second};
                     }
@@ -1288,9 +1290,6 @@ namespace pP::colony {
             sectionHeader(
                 "Work queue", "Backlog now, counters this world. Pending is issued minus applied - an upper bound.");
             if (beginLabelTable("##perf_work", label_width)) {
-                std::snprintf(
-                    value, sizeof(value), "%llu waiting", static_cast<unsigned long long>(perf.m_collider_pending));
-                textRow("Colliders", value);
                 std::snprintf(value, sizeof(value), "%u live", perf.m_live_errands);
                 textRow("Errands", value);
                 std::snprintf(value, sizeof(value), "%llu", static_cast<unsigned long long>(perf.m_dig_issued));

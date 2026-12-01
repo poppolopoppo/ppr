@@ -36,6 +36,12 @@ export namespace pP::colony {
         Array<sim::ChunkPos> m_last_chunks{};
     };
 
+    struct OccupancyStats {
+        std::optional<u64> m_last_grant_tick{};
+        u64 m_grants{}, m_credit_deferrals{}, m_refusals{};
+        TimeSpan m_transport_time{}, m_fence_time{};
+    };
+
     // ------------------------------------------------------------------
     // driver description
     // ------------------------------------------------------------------
@@ -92,19 +98,19 @@ export namespace pP::colony {
             amber_lamp_position
         };
 
-        /// Outer optical/request revision is never reused, including cancellation.
-        /// Matter's strict source+1 target is a separate internal counter: this
-        /// binding survives until every operation of the attempt is settled.
-        /// Natural host layout only; no GPU/channel byte ABI is imposed.
-        /// One publication owner serves the explicitly supported bay changes.
+        struct ServiceCheckpointState {
+            u64 m_service_revision{}, m_lighting_revision{};
+            EServiceLampPosition m_lamp_position{EServiceLampPosition::original};
+            bool m_door_closed{}, m_lamp_enabled{true};
+        };
+
+        /// A service request carries its input and result independently of rendering.
         struct ServiceDoorPublication {
-            std::optional<std::array<MatterIdentity, 2u>> m_matter{}; // exact source, target
             u64 m_revision{};
-            std::error_code m_cancel_error{};
             EServiceBayTarget m_target{EServiceBayTarget::door};
             EServiceLampPosition m_lamp_position{EServiceLampPosition::original};
             bool m_closed{}, m_lamp_enabled{true};
-            bool m_activation_sent{}, m_activated{}, m_committed{}, m_cancelling{}, m_matter_cancelled{};
+            bool m_committed{};
         };
 
     private:
@@ -130,6 +136,7 @@ export namespace pP::colony {
             u32 m_original{};
             u32 m_candidate{};
         };
+
         struct EditCandidate {
             std::optional<MatterState> m_matter{};
             sim::MatterParticleState m_moving_particles{};
@@ -138,22 +145,44 @@ export namespace pP::colony {
             Array<sim::ChunkPos> m_touched{};
             Array<DirtyChunk> m_manifest{};
             Array<ErrandProgress> m_errands{};
+            Array<SlabCellWrite> m_writes{};
             u32 m_dug{};
             bool m_has_dig{};
             bool m_inventory_only{};
             bool m_replace_inventory{};
-            bool m_colliders_started{};
-            bool m_colliders_ready{};
-            bool m_matter_prepared{};
-            bool m_matter_copied{};
+            bool m_coverage_changed{};
+            bool m_rows_changed{};
+            bool m_gas_changed{};
         };
+
+        enum class EGrowth : u8 {
+            clear,
+            occupied,
+            deferred,
+            pending
+        };
+
+        struct GasOccupancy {
+            Array<u32> m_words{};
+            u64 m_world{}, m_token{};
+            u32 m_edge{};
+        };
+
+        std::optional<matter::GpuOccupancyMap> m_numerical_occupancy{};
+        std::optional<matter::GpuOccupancyTicket> m_occupancy_query{};
+        OccupancyStats m_occupancy_stats{};
+        std::optional<u64> m_running_occupancy_grant{};
+        std::optional<u64> m_occupancy_deferral_tick{};
+        GasOccupancy m_gas_occupancy{};
+        u64 m_gas_token{};
+        bool m_cpu_occupancy_eligible{true};
+        bool m_held_errand_tail{};
         std::optional<EditCandidate> m_edit{};
         std::optional<ParticleToolCommand> m_pending_particle_tool{};
         RadialForce m_radial_force{};
         u32 m_held_slices{};
         // Accepted single steps belong to this world's driver and survive waits.
         u32 m_pending_single_steps{};
-        bool m_require_edit_publication{};
         bool m_resume_edit_tick{};
 
         Colony m_colony{};
@@ -178,34 +207,18 @@ export namespace pP::colony {
         // instead of restarting at 1, so a stale in-flight ack can never
         // clear the new edit (revision ABA). Cleared only on worldgen.
         Array<DirtyChunk> m_present_revision_history{};
-        Array<sim::ChunkPos> m_collider_dirty{};
         DigStats m_dig_stats{};
         // Bounded FIFO of accepted dig rects (drop-oldest past
         // kMaxPendingDigs); drained one rect per tool-system tick in
         // accept order. Transient intent only — never snapshotted.
         static constexpr std::size_t kMaxPendingDigs = 256u;
         Array<PendingDig> m_pending_digs{};
-        Array<sim::ChunkPos> m_collider_covered{};
-        /// Collider view cache (H1 Slice 6: split expensive preparation from
-        /// the cheap per-tick drain). Key = sorted `needed` array +
-        /// `m_cover_gen` + validity; values = prepared listed/pool/views.
-        /// H3a Slice 6 invariant: cached views are always a SUPERSET of what
-        /// drain needs — clearing (or retaining) `m_collider_covered` removes
-        /// views rather than changing content, so it must NOT bump
-        /// `m_cover_gen`; only real content change bumps (non-empty absorb in
-        /// fanOutEditChunks, covered growth, restore/reinit invalidations).
-        /// When pending==0 the drain contract (pending ⊆ views) holds
-        /// trivially regardless of covered; new dirt bumps gen via the absorb
-        /// path → guaranteed MISS → views rebuilt including the new chunks.
-        /// DERIVED state only: never snapshotted, never compared. The views
-        /// borrow the pool, so the pool member precedes the views member.
-        u64 m_cover_gen{};
-        u64 m_cached_gen{};
-        bool m_cache_valid{false};
-        Array<sim::ChunkPos> m_cached_needed{};
-        Array<sim::ChunkPos> m_cached_listed{};
-        Array<Array<u16>> m_cached_pool{};
-        Array<physics::ColliderChunkView> m_cached_views{};
+        std::optional<SlabTerrain> m_terrain_slab{};
+        // Latest unacknowledged revision per native word/block. Repeated edits
+        // coalesce at the mirror; a late receipt cannot erase a newer value.
+        std::map<u32, u64> m_slab_dirty_words{}, m_slab_dirty_blocks{};
+        Array<sim::ChunkPos> m_collider_interest{};
+
         PathCounts m_counts{};
         u32 m_errands{};
         physics::Scene m_scene{};
@@ -229,23 +242,55 @@ export namespace pP::colony {
             prepare,
             attach,
             resume,
-            submit,
-            poll,
-            publish,
+            tick,
+            occupancy,
             cancel,
-            edit_prepare,
-            edit_poll,
+            edit,
             snapshot_begin,
             snapshot_poll,
             snapshot_end,
-            edit_publish,
-            edit_cancel,
             terminal_discard
         };
 
-        struct MatterPublication {
-            MatterReadback m_candidate{};
+        enum class EUpdatePhase : u8 {
+            preflight,
+            writer,
+            pending,
+            installed,
+            terminal
         };
+
+        enum class EUpdateMode : u8 {
+            tick,
+            edit_only
+        };
+
+        enum class EDeviceWork : u8 {
+            solve,
+            upload_only,
+            append_in_place,
+            no_gpu_work
+        };
+
+        struct WorldUpdateRecord {
+            WorldUpdateTicket m_ticket{};
+            MatterIdentity m_numerical_source{};
+            u64 m_source_tick{};
+            EUpdatePhase m_phase{EUpdatePhase::preflight};
+            EUpdateMode m_mode{EUpdateMode::tick};
+            EDeviceWork m_device_work{EDeviceWork::no_gpu_work};
+            bool m_single_step{};
+            bool m_paused_edit{};
+            bool m_running_edit{};
+            bool m_dig_in_prefix{};
+        };
+
+        WorldBoundary m_released_boundary{};
+        u64 m_update_sequence{};
+        u64 m_terrain_revision{1u};
+        u64 m_last_coverage_revision{1u};
+        u64 m_particle_epoch{};
+        std::optional<WorldUpdateRecord> m_update{};
 
         struct DemandSnapshot {
             MatterState m_matter{};
@@ -267,7 +312,6 @@ export namespace pP::colony {
         std::future<Expected<DemandSnapshot>> m_snapshot_task{};
         std::optional<DemandSnapshot> m_snapshot_ready{};
         Array<std::pair<sim::Entity, bool>> m_capture_awake{};
-        std::optional<MatterPublication> m_matter_publication{};
         std::optional<MatterRequest> m_matter_request{};
         Array<physics::BodyBoundarySnapshot> m_matter_bodies{};
         MatterRuntime *m_matter_runtime{};
@@ -283,6 +327,7 @@ export namespace pP::colony {
         bool m_steps_bound{false};
         bool m_physics_ready{false};
         bool m_matter_pending{};
+        bool m_coupling_open{};
         // Recoverable terrain-position verdict: matter is frozen at the last
         // committed epoch until a state mutation can change it.
         bool m_matter_stalled{};
@@ -290,11 +335,12 @@ export namespace pP::colony {
         bool m_capture_awake_valid{};
         // Irreversible admission latch; grouped with the existing byte-aligned state.
         bool m_matter_terminal{};
+        bool m_stopping{};
         ESnapshotPhase m_snapshot_phase{ESnapshotPhase::idle};
         EMatterOperation m_matter_operation{EMatterOperation::idle};
 
     private:
-        std::error_code initPhysics();
+        std::error_code initPhysics(const IContext *context = nullptr);
 
         [[nodiscard]] std::error_code initializeRuntime(
             const ColonyDriverDesc &desc, TimeSpan period, const sim::GenerationExecution *execution,
@@ -305,10 +351,21 @@ export namespace pP::colony {
         [[nodiscard]] std::error_code prepareEdit(bool advance_build);
         [[nodiscard]] std::error_code prepareParticleTool();
         [[nodiscard]] std::error_code prepareEditColliders();
+        [[nodiscard]] std::error_code collectNetWrites(EditCandidate &candidate);
+        [[nodiscard]] Expected<EGrowth> preflightGrowth(
+            std::span<const SlabCellWrite> writes, std::span<const sim::GlobalCellPos> reserved_births = {});
+        [[nodiscard]] Expected<EGrowth> ensureOccupancy();
+        [[nodiscard]] Expected<bool> advanceOccupancyQuery(bool cancel = false);
+        [[nodiscard]] matter::GpuOccupancySource occupancySource() const noexcept;
+        void commitEditRevisions(const EditCandidate &candidate) noexcept;
 
-        [[nodiscard]] std::error_code settleEdit_(std::span<const DirtyChunk> manifest, u64 door_revision);
         void commitDoorBinding_() noexcept;
         [[nodiscard]] std::error_code runHeldTicks();
+        [[nodiscard]] std::error_code admitUpdate(EUpdateMode mode);
+        [[nodiscard]] std::error_code sealUpdate();
+        [[nodiscard]] std::error_code releaseUpdate();
+        [[nodiscard]] std::error_code failUpdate(std::error_code error);
+        [[nodiscard]] std::error_code finishTick();
 
 
         std::error_code spawnColonyAgents(const IContext *context = nullptr);
@@ -328,13 +385,9 @@ export namespace pP::colony {
 
         void mirrorBodyStates() noexcept;
 
-        std::error_code rebuildChunks(
-            std::span<const sim::ChunkPos> dirty, std::span<const sim::ChunkPos> needed, u32 max,
-            const IContext *context = nullptr);
-
-        void applyToolEdits() noexcept;
-
-        [[nodiscard]] std::error_code applyDig(const PendingDig &pending);
+        [[nodiscard]] Expected<SlabTerrain> bakeTerrainSlab(const IContext *context = nullptr) const;
+        [[nodiscard]] std::error_code refreshBlockColliders(std::span<const u32> changed_duals = {});
+        [[nodiscard]] std::error_code applyTerrainWrites(std::span<const SlabCellWrite> writes);
 
         /// Rejects a build footprint whose cells hold a live matter particle.
         /// Uses the CPU inventory's native-cell bins only; no GPU readback.
@@ -342,28 +395,10 @@ export namespace pP::colony {
 
         [[nodiscard]] std::error_code wakeBodiesNearEdit(std::span<const sim::ChunkPos> touched) noexcept;
 
-        void fanOutEditChunks(std::span<const sim::ChunkPos> touched);
-
         void clearToolState() noexcept;
 
         /// Releases the recoverable stall after an admitted state mutation.
         void clearMatterStall();
-
-        void invalidateColliderCache() noexcept;
-
-        /// H4a Slice 6: incremental view maintenance for a cache MISS. Diffs
-        /// `sorted_needed` against `m_cached_needed`, closes the new listed
-        /// set with an indexed (bitset) coverage merge, copies ONLY the recopy
-        /// set (added ∪ dirty ∪ coverage-growth) fresh, and moves kept buffers
-        /// verbatim. Returns false when the full preparation must run instead
-        /// (empty history, inconsistent sizes, or out-of-range input); outputs
-        /// are untouched on false. Reuse proof lives on the definition.
-        [[nodiscard]] Expected<bool> buildColliderViewsDelta(
-            std::span<const sim::ChunkPos> sorted_needed, std::span<const sim::ChunkPos> dirty,
-            Array<sim::ChunkPos> &listed_out, Array<Array<u16>> &pool_out,
-            Array<physics::ColliderChunkView> &views_out);
-
-        [[nodiscard]] std::error_code copyColliderChunk(sim::ChunkPos position, Array<u16> &occupancy) const;
 
     public:
         [[nodiscard]] Expected<bool> advancePrepareMatter(MatterRuntime &runtime);
@@ -387,6 +422,24 @@ export namespace pP::colony {
         [[nodiscard]] bool matterAttached() const noexcept;
         [[nodiscard]] bool physicsPending() const noexcept;
         [[nodiscard]] bool admitsElapsed() const noexcept;
+
+        /// Readable committed release. The initial install is not a release.
+        [[nodiscard]] std::optional<WorldBoundary> releasedBoundary() const noexcept;
+        /// Probe the readable initial or released offer identity without reporting busy.
+        [[nodiscard]] std::optional<WorldBoundary> presentationBoundary() const noexcept;
+        /// An uninstalled driver has no boundary; an unreadable installed world is busy.
+        [[nodiscard]] Expected<std::optional<WorldBoundary>> captureBoundary() const;
+        [[nodiscard]] std::shared_ptr<const SlabPublication> captureSlab(
+            const WorldBoundary &boundary, bool initial) const;
+        void ackSlabRevision(u64 revision) noexcept;
+
+        [[nodiscard]] u64 terrainRevision() const noexcept;
+        [[nodiscard]] u64 lastCoverageRevision() const noexcept;
+        [[nodiscard]] u64 particleEpoch() const noexcept;
+        [[nodiscard]] const OccupancyStats &occupancyStats() const noexcept;
+        /// A construction tail is waiting for its ordered admission. The host
+        /// retains new edit deliveries without starting their retry budgets.
+        [[nodiscard]] bool growthTailHeld() const noexcept;
 
         /// A rejected terrain-position certificate froze matter at the last
         /// committed epoch. Only a committed edit, regeneration, restore or an
@@ -422,8 +475,11 @@ export namespace pP::colony {
         [[nodiscard]] std::error_code initRestored(
             const ColonyDriverDesc &desc, PreparedWorld world, const sim::Snapshot &snapshot,
             const sim::MatterParticleSnapshot &particles, MatterState matter, u64 tick, bool initial_matter_valid,
-            std::optional<sim::Entity> controlled, const sim::GenerationExecution *execution = nullptr);
+            std::optional<sim::Entity> controlled, const sim::GenerationExecution *execution = nullptr,
+            const std::optional<ServiceCheckpointState> &service = {});
         [[nodiscard]] Expected<sim::Snapshot> captureFullWithBodies(const IContext *context = nullptr) const;
+        [[nodiscard]] Expected<bool> advanceCheckpointBoundary();
+        [[nodiscard]] std::optional<ServiceCheckpointState> captureServiceCheckpoint() const noexcept;
         [[nodiscard]] u32 tickHz() const noexcept;
         [[nodiscard]] bool captureReady() const noexcept;
         [[nodiscard]] const PreparedWorld *preparedWorld() const noexcept;
@@ -431,7 +487,6 @@ export namespace pP::colony {
         [[nodiscard]] Expected<sim::MatterParticleSnapshot> captureParticles() const;
         [[nodiscard]] Expected<std::span<const sim::MatterParticle>> particleChunk(sim::ChunkPos position) const;
         [[nodiscard]] u32 particleCount() const noexcept;
-        [[nodiscard]] std::span<const sim::MatterParticleBatch> editParticles() const noexcept;
         // Borrowed immutable catalog; absent for explicit numeric fixtures.
         [[nodiscard]] const ContentCatalog *contentCatalog() const noexcept;
         [[nodiscard]] u16 boundaryMaterial() const noexcept;
@@ -442,16 +497,7 @@ export namespace pP::colony {
         [[nodiscard]] double referenceThicknessMetres() const noexcept;
         [[nodiscard]] std::string_view profileKey() const noexcept;
 
-        /// Numeric fixture edits wait for a matching presentation manifest. Attached
-        /// matter instead commits acknowledged solver/collider preparation;
-        /// presentation catches up independently through its dirty manifest.
-        void requireEditPublication() noexcept;
         [[nodiscard]] bool editPending() const noexcept;
-        [[nodiscard]] bool editReadyForPresentation() const noexcept;
-        [[nodiscard]] std::span<const sim::ChunkGrid::CapturedChunk> editChunks() const noexcept;
-        [[nodiscard]] std::span<const DirtyChunk> editManifest() const noexcept;
-        /// Matching complete manifest commits a jointly prepared candidate.
-        [[nodiscard]] std::error_code settleEdit(std::span<const DirtyChunk> manifest);
 
         // bounded service-bay publication (door wrappers preserve their existing semantics):
         [[nodiscard]] Expected<bool> prepareServiceDoorSnapshot();
@@ -460,9 +506,6 @@ export namespace pP::colony {
         [[nodiscard]] Expected<u64> requestServiceLamp(bool enabled, u64 expected_revision);
         [[nodiscard]] Expected<u64> requestServiceLampPosition(EServiceLampPosition position, u64 expected_revision);
         [[nodiscard]] Expected<bool> advanceServiceDoor(u64 revision);
-        [[nodiscard]] std::error_code markServiceDoorActivationSent(u64 revision);
-        [[nodiscard]] std::error_code acknowledgeServiceDoorActivation(u64 revision, bool applied);
-        [[nodiscard]] Expected<bool> commitServiceDoor(u64 revision);
         [[nodiscard]] Expected<bool> cancelServiceDoor(u64 revision);
         [[nodiscard]] std::error_code finishServiceDoor(u64 revision);
 
@@ -618,8 +661,5 @@ export namespace pP::colony {
 
         /// Collider chains over a chunk (smoke evidence).
         [[nodiscard]] std::size_t chainCount(sim::ChunkPos pos) const noexcept;
-
-        /// Deferred collider chunks awaiting budget (smoke evidence).
-        [[nodiscard]] std::size_t colliderPending() const noexcept;
     };
 }
