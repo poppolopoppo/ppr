@@ -616,6 +616,7 @@ namespace pP {
         attempt.m_submission = value;
         attempt.m_world_generation = m_resources->m_world.m_world_generation;
         attempt.m_accepted_frame = ++m_resources->m_accepted_attempts;
+        m_resources->m_accepted_publication = value;
         m_resources->m_accepted_active_elapsed = attempt.m_active_elapsed;
         m_resources->m_armed = false;
         m_resources->m_held = false;

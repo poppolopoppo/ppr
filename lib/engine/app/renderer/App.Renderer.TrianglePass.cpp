@@ -585,16 +585,50 @@ namespace pP {
         m_submitted_instances.clear();
     }
 
-    void TrianglePass::beginInstanceUpdate() noexcept {
-        std::swap(m_previous_instances, m_submitted_instances);
-    }
-
-    void TrianglePass::settleInstanceUpdate(const bool submitted) noexcept {
-        if (not submitted) {
-            std::swap(m_previous_instances, m_submitted_instances);
+    std::error_code TrianglePass::stageSceneActors(
+        const TriangleStagedFrame &stage, const bool replace, const FenceCompletionValue completed) {
+        PPR_ASSERT(not m_candidate_actors);
+        if (not replace and acceptedActors() != kFenceValueNone) {
+            return {};
         }
 
-        m_previous_instances.clear();
+        if (replace and not stage.m_instances.empty()) {
+            bool spare = false;
+            for (u32 slot = 0u; slot < kPayloadRingSize; ++slot) {
+                if (m_accepted_actors.m_slot != slot and slotFenceComplete(completed, m_payload_slot_values[slot])) {
+                    spare = true;
+                    break;
+                }
+            }
+
+            if (not spare) {
+                return std::make_error_code(std::errc::device_or_resource_busy);
+            }
+        }
+
+        m_candidate_actors.emplace();
+        std::swap(m_previous_instances, m_submitted_instances);
+        m_submitted_instances.clear();
+        if (replace) {
+            PPR_RETURN_ERROR_ON_FAIL(TrianglePass, applyStagedFrame(stage));
+        }
+
+        return {};
+    }
+
+    void TrianglePass::discardSceneActors() noexcept {
+        if (m_candidate_actors) {
+            std::swap(m_previous_instances, m_submitted_instances);
+            m_previous_instances.clear();
+            m_candidate_actors.reset();
+        }
+
+        m_accepted_actors_read = false;
+        m_root_slot_used = false;
+    }
+
+    void TrianglePass::invalidateSceneActors() noexcept {
+        m_accepted_actors.m_generation = kFenceValueNone;
     }
 
     std::error_code TrianglePass::applyStagedFrame(const TriangleStagedFrame &stage) {
@@ -941,6 +975,49 @@ namespace pP {
                               draw_context.m_device, *resolved_instances, *active_plan,
                               draw_context.m_completed_fence_value, draw_context.m_wait_for_fence));
 
+        return encodePlan_(draw_context, *active_plan, m_direct_payloads[m_payload_ring_cursor].get());
+    }
+
+    std::error_code TrianglePass::renderSceneActors(
+        const DrawContext &context, const std::optional<ActorGeneration> released) {
+        reclaimCompleted_(context.m_completed_fence_value);
+        if (m_candidate_actors and not released) {
+            const auto resolved = resolveInstances_();
+            PPR_RETURN_ERROR_ON_FAIL(TrianglePass, resolved);
+            if (resolved->empty()) {
+                return {};
+            }
+
+            auto plan = buildPlan_(*resolved);
+            PPR_RETURN_ERROR_ON_FAIL(TrianglePass, plan);
+            PPR_RETURN_ERROR_ON_FAIL(
+                TrianglePass,
+                uploadPayloads_(
+                    context.m_device, *resolved, *plan, context.m_completed_fence_value, context.m_wait_for_fence));
+
+            auto &candidate = *m_candidate_actors;
+            candidate.m_payload = m_direct_payloads[m_payload_ring_cursor];
+            candidate.m_plan = std::move(*plan);
+            candidate.m_slot = m_payload_ring_cursor;
+            return encodePlan_(context, candidate.m_plan, candidate.m_payload.get());
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            TrianglePass, acceptedActors() != kFenceValueNone and (not released or *released == acceptedActors())
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::operation_not_permitted));
+        if (m_accepted_actors.m_plan.m_groups.empty()) {
+            return {};
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(TrianglePass, selectSlot_(context.m_completed_fence_value, context.m_wait_for_fence));
+        m_accepted_actors_read = true;
+        return encodePlan_(context, m_accepted_actors.m_plan, m_accepted_actors.m_payload.get());
+    }
+
+    std::error_code TrianglePass::encodePlan_(
+        const DrawContext &draw_context, const DrawPlan &plan, rhi::IBuffer *const payload) {
+        m_root_slot_used = true;
         // Per-frame state, identical for every group: uploaded and applied
         // once, not re-done per draw.
         draw_context.m_pass.setRenderState({
@@ -952,8 +1029,8 @@ namespace pP {
             .indexBuffer = {},
         });
 
-        for (const DrawGroup &group: active_plan->m_groups) {
-            PPR_RETURN_ERROR_ON_FAIL(TrianglePass, encodeGroup_(draw_context, *resolved_instances, group));
+        for (const DrawGroup &group: plan.m_groups) {
+            PPR_RETURN_ERROR_ON_FAIL(TrianglePass, encodeGroup_(draw_context, group, payload));
         }
         return default_value_v;
     }
@@ -1055,16 +1132,55 @@ namespace pP {
 
     void TrianglePass::notifyFrameSubmitted(const FenceCompletionValue submit_value) noexcept {
         m_last_submitted_value = submit_value;
-        m_payload_slot_values[m_last_used_slot] = submit_value;
+        if (m_root_slot_used) {
+            m_payload_slot_values[m_last_used_slot] = submit_value;
+            m_root_slot_used = false;
+        }
+
+        if (m_accepted_actors_read) {
+            m_accepted_actors.m_last_reader = submit_value;
+            if (m_accepted_actors.m_slot) {
+                m_payload_slot_values[*m_accepted_actors.m_slot] = submit_value;
+            }
+
+            m_accepted_actors_read = false;
+        }
+
+        if (m_candidate_actors) {
+            if (m_accepted_actors.m_payload and not m_accepted_actors.m_slot) {
+                m_deferred_releases.defer(
+                    m_accepted_actors.m_last_reader,
+                    [buffer = std::move(m_accepted_actors.m_payload)]() mutable { buffer.setNull(); });
+            }
+
+            m_accepted_actors = std::move(*m_candidate_actors);
+            m_accepted_actors.m_generation = submit_value;
+            m_accepted_actors.m_last_reader = submit_value;
+            m_candidate_actors.reset();
+            m_previous_instances.clear();
+        }
     }
 
     void TrianglePass::reclaimCompleted_(const FenceCompletionValue completed) noexcept {
         std::ignore = m_deferred_releases.reclaim(completed);
     }
 
-    std::error_code TrianglePass::selectSlot_(const FenceCompletionValue completed, FenceWaitHook &wait_for_fence) {
+    std::error_code TrianglePass::selectSlot_(
+        const FenceCompletionValue completed, FenceWaitHook &wait_for_fence, const bool write_payload) {
         const std::span<const FenceCompletionValue> values{m_payload_slot_values.data(), m_payload_slot_values.size()};
-        const u32 slot = selectRingSlot(completed, values, m_payload_ring_cursor);
+        u32 slot = selectRingSlot(completed, values, m_payload_ring_cursor);
+        if (write_payload and m_accepted_actors.m_slot) {
+            const auto writable = [&](const u32 index) {
+                return m_accepted_actors.m_slot != index and slotFenceComplete(completed, values[index]);
+            };
+            const auto slots = std::views::iota(0u, kPayloadRingSize);
+            const auto available = std::ranges::find_if(slots, writable);
+            if (available == slots.end()) {
+                return std::make_error_code(std::errc::device_or_resource_busy);
+            }
+
+            slot = *available;
+        }
         if (not slotFenceComplete(completed, m_payload_slot_values[slot])) [[unlikely]] {
             // Backstop only: 3 slots vs at most 2 outstanding submissions.
             // Never overwrite early.
@@ -1090,7 +1206,7 @@ namespace pP {
         // (backpressured by acquireNextImage); a second per-frame render
         // (e.g. a future TSR velocity/depth prepass) must revisit this —
         // move rotation to the frame boundary or grow the ring.
-        PPR_RETURN_ERROR_ON_FAIL(TrianglePass, selectSlot_(completed, wait_for_fence));
+        PPR_RETURN_ERROR_ON_FAIL(TrianglePass, selectSlot_(completed, wait_for_fence, true));
         void *const mapped_payloads = m_direct_payload_mapped[m_payload_ring_cursor];
         if (mapped_payloads == nullptr) [[unlikely]] {
             return make_error_code(std::errc::invalid_argument);
@@ -1145,6 +1261,7 @@ namespace pP {
         // available here) before rebuilding it at the new size. The wait
         // above drained every tracked submission, so the completion array
         // restarts empty alongside the fresh buffers.
+        m_accepted_actors.m_slot.reset();
         releaseDirectPayloads_(std::addressof(device));
         m_payload_slot_values.fill(kFenceValueNone);
 
@@ -1195,23 +1312,16 @@ namespace pP {
     }
 
     std::error_code TrianglePass::encodeGroup_(
-        const DrawContext &draw_context, const Array<ResolvedInstance> &resolved_instances, const DrawGroup &group) {
+        const DrawContext &draw_context, const DrawGroup &group, rhi::IBuffer *const payload_buffer) {
         if (group.m_instance_count == 0u or
             group.m_source_indices.empty() or
             group.m_source_indices.size() != group.m_instance_count) [[unlikely]] {
             return make_error_code(std::errc::invalid_argument);
         }
-        for (const u32 source_index: group.m_source_indices) {
-            if (source_index >= resolved_instances.size()) [[unlikely]] {
-                return make_error_code(std::errc::invalid_argument);
-            }
-        }
-
         rhi::IBuffer *const vertex_buffer = group.m_vertex_buffer;
         rhi::IBuffer *const index_buffer = group.m_index_buffer;
         rhi::IBuffer *const material_buffer = m_material_cache.materialBuffer();
         rhi::IBuffer *const texture_buffer = m_texture_cache.descriptorBuffer();
-        rhi::IBuffer *const payload_buffer = m_direct_payloads[m_payload_ring_cursor].get();
         if (vertex_buffer == nullptr or
             index_buffer == nullptr or
             material_buffer == nullptr or
@@ -1392,6 +1502,8 @@ namespace pP {
         // either way. Slot values reset alongside the fence epoch they
         // named. Retain-first-error, best-effort.
         std::error_code first_err{};
+        discardSceneActors();
+        m_accepted_actors = {};
         m_submitted_instances.clear();
         invalidatePlanCache_();
         m_live_scenes.clear();
@@ -1427,6 +1539,8 @@ namespace pP {
         // CPU records; only GPU-touching calls park. Programs survive device
         // loss, cached pipelines do not.
         std::error_code first_err{};
+        discardSceneActors();
+        m_accepted_actors = {};
         m_submitted_instances.clear();
         invalidatePlanCache_();
         // Discarded outright like the Renderer and GridPass: the GPU objects

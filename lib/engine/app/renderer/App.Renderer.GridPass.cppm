@@ -672,6 +672,7 @@ export namespace pP {
     struct SlabWorkCounts {
         u64 m_upload_bytes{};
         u64 m_upload_ranges{};
+        u64 m_content_upload_bytes{}; // excludes view-dependent indirect arguments
         u64 m_visible_blocks{};
         u64 m_visible_groups{};
         u64 m_indirect_records{};
@@ -680,6 +681,7 @@ export namespace pP {
         SlabWorkCounts &operator+=(const SlabWorkCounts &rhs) noexcept {
             m_upload_bytes += rhs.m_upload_bytes;
             m_upload_ranges += rhs.m_upload_ranges;
+            m_content_upload_bytes += rhs.m_content_upload_bytes;
             m_visible_blocks += rhs.m_visible_blocks;
             m_visible_groups += rhs.m_visible_groups;
             m_indirect_records += rhs.m_indirect_records;
@@ -746,6 +748,7 @@ export namespace pP {
     struct GridStagedUpload;
 
     struct GridStagedFrame;
+    struct GpuSceneRange;
 
     class GridPass {
     public:
@@ -1120,9 +1123,37 @@ export namespace pP {
 
         [[nodiscard]] std::error_code prepareWorldLighting(
             const PreRenderContext &context, const WorldLightingFrame &frame);
-        [[nodiscard]] bool holdReleasedLighting() noexcept;
-        [[nodiscard]] bool releasedSceneReady() const noexcept;
-        [[nodiscard]] bool preservesReleasedScene(const GridStagedFrame &stage) const noexcept;
+
+        struct SceneStaging {
+            bool m_applied{};
+            bool m_uploaded{};
+            bool m_ready{};
+        };
+
+        struct ReleasedSceneFacts {
+            ReleasedSceneStamp m_stamp{};
+            GridWorldIdentity m_world{};
+            u64 m_coverage_revision{};
+            FenceCompletionValue m_actors{kFenceValueNone};
+            WorldLightingFrame m_lighting{};
+        };
+
+        [[nodiscard]] Expected<SceneStaging> stageLiveScene(
+            const GridStagedFrame &stage, rhi::IDevice &device, FenceCompletionValue completed);
+        void discardLiveScene() noexcept;
+        [[nodiscard]] std::error_code prepareScene(
+            const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
+            const rhi::ScissorRect &scissor, const WorldLightingFrame &lighting, const GpuSceneRange &lighting_timing,
+            const GpuSceneRange &particle_timing, const GridStagedFrame *live, SceneStaging staging,
+            const ReleasedSceneStamp *released, bool &lighting_armed);
+        void installReleasedScene(
+            const GridStagedFrame &stage, const WorldBoundary &boundary, SceneStaging staging,
+            const WorldLightingFrame &lighting, u64 coverage, FenceCompletionValue actors,
+            FenceCompletionValue submission) noexcept;
+        [[nodiscard]] std::optional<ReleasedSceneFacts> releasedScene(ReleasedSceneStamp expected) const noexcept;
+        [[nodiscard]] std::optional<ReleasedSceneStamp> releasedSceneStamp() const noexcept;
+        void invalidateReleasedScene() noexcept;
+
         [[nodiscard]] std::optional<GridParticlePresentationIdentity> releasedParticleIdentity() const noexcept;
         [[nodiscard]] std::optional<WorldLightingPass::HrcGpuTiming> lastWorldLightingHrcGpuTiming() const noexcept;
         [[nodiscard]] bool worldLightingHeld() const noexcept {
@@ -1745,8 +1776,8 @@ export namespace pP {
         // and viewport, into a completion-safe prepared slot. It advances no cue
         // slew, writes no orientation history and reads no solver buffer. The
         // caller has already proved the retained publication is drawable.
-        [[nodiscard]] std::error_code recullGpuParticles_(const PreRenderContext &context);
-        [[nodiscard]] std::error_code preparePackedParticleHold_(const PreRenderContext &context);
+        [[nodiscard]] std::error_code recullGpuParticles_(const PreRenderContext &context, bool released);
+        [[nodiscard]] std::error_code preparePackedParticleHold_(const PreRenderContext &context, bool released);
         // The compaction inputs of the current camera and retained rows.
         [[nodiscard]] ParticleCullKey particleCullKey_(u32 count) const noexcept;
         [[nodiscard]] std::error_code createGpuParticlePrograms_(
@@ -2329,6 +2360,38 @@ export namespace pP {
             bool m_reuse_checked{};
         };
 
+        struct SceneCatalogBacking {
+            Array<GridTerrainVisual> m_terrain_visuals{};
+            std::shared_ptr<TerrainTextureInventory> m_texture_inventory{};
+            rhi::ComPtr<rhi::IBuffer> m_terrain_palette{}, m_source_materials{};
+            std::array<GridBackgroundLayer, 4u> m_background_layers{};
+            bool m_has_background{};
+            bool m_upload_submission_pending{};
+        };
+
+        [[nodiscard]] std::error_code applyStagedFrame_(const GridStagedFrame &stage, bool live_attempt);
+        [[nodiscard]] std::error_code stageSceneCatalog_(const GridStagedFrame &stage, bool live_attempt);
+        void swapSceneCatalog_(SceneCatalogBacking &backing) noexcept;
+        void commitSceneCatalog_(FenceCompletionValue submission) noexcept;
+
+        struct ReleasedSceneRecord {
+            ReleasedSceneFacts m_facts{};
+            const TerrainTextureInventory *m_backdrop{};
+            rhi::IBuffer *m_terrain{}, *m_instances{}, *m_palette{}, *m_source_materials{};
+            rhi::IBuffer *m_packed{}, *m_orientation{};
+            const GridParticleMetadataResource *m_metadata{};
+            std::optional<GridParticlePresentationIdentity> m_particles{};
+            FenceCompletionValue m_lighting{kFenceValueNone};
+            u64 m_slab_revision{};
+        };
+
+        [[nodiscard]] bool compatibleSlabStage_(const GridStagedFrame &stage) const noexcept;
+        [[nodiscard]] bool hasReleasedBacking_(const ReleasedSceneRecord &record) const noexcept;
+        [[nodiscard]] bool capturesScene_(
+            const GridStagedFrame &stage, const WorldBoundary &boundary, SceneStaging staging) const noexcept;
+        [[nodiscard]] bool matchesSceneParticles_(const GridStagedFrame &stage, bool preparing) const noexcept;
+        [[nodiscard]] bool releasedSceneReady_() const noexcept;
+
         // ------------------------------------------------------------------
         // independently published world resources
         // ------------------------------------------------------------------
@@ -2385,6 +2448,10 @@ export namespace pP {
         // ------------------------------------------------------------------
 
         struct WorldResources {
+            std::optional<ReleasedSceneRecord> m_released{};
+            // While an attempt binds the candidate, this holds displaced
+            // accepted backing. Otherwise it holds a private partial upload.
+            std::optional<SceneCatalogBacking> m_live_catalog{};
             std::unique_ptr<GpuParticleStorage> m_gpu_particles{};
             std::unique_ptr<GpuParticleStorage> m_displaced_gpu_particles{};
             std::shared_ptr<std::atomic<u64>> m_initial_particle_epoch{};
@@ -2425,6 +2492,7 @@ export namespace pP {
             bool m_candidate_uploads_complete{true};
             bool m_upload_submission_pending{false};
             bool m_visuals_set{false};
+            bool m_catalog_candidate_active{};
             Array<GridTerrainVisual> m_terrain_visuals{};
             std::shared_ptr<TerrainTextureInventory> m_texture_inventory{};
 

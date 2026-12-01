@@ -20,6 +20,7 @@ import game.colony.sim_packet;
 import game.colony.worldgen;
 
 #include "Colony.AuthoredFixture.Tests.h"
+#include "pP/TestImageMipFixture.h"
 
 namespace pP::tests::detail::WorldLightingSettlement {
     // ReSharper disable once CppUseInternalLinkage
@@ -1944,9 +1945,23 @@ namespace pP::tests::detail::WorldLightingSettlement {
         };
         driver.setPaused(true);
 
-        const auto install = colony::captureWorldPresentation(driver);
+        auto install = colony::captureWorldPresentation(driver);
         PPR_TEST_ASSERT(install and install->m_slab and install->m_slab->m_initial);
         PPR_TEST_ASSERT(install->m_tiles.empty() and install->m_uploads.empty());
+        const u32 first_test_image = safe_narrowing(install->m_terrain_images.size());
+        const auto image_at = [](const u8 value) {
+            return makeConstantRgbaMipFixture(
+                4u, 4u, {std::byte{value}, std::byte{0}, std::byte{0}, std::byte{255}}, 3u);
+        };
+        const std::array old_images{image_at(40u), image_at(80u)};
+        const auto append_images = [&](GridStagedFrame &stage) {
+            PPR_TEST_ASSERT(stage.m_terrain_images.size() == first_test_image);
+            for (const auto &image: old_images) {
+                stage.m_terrain_images.push_back(image);
+            }
+        };
+        append_images(*install);
+
         const auto &initial = install->m_slab->m_edits;
         PPR_TEST_ASSERT(initial.m_static_words.size() == edge * edge);
         PPR_TEST_ASSERT(
@@ -1980,15 +1995,16 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not app.replaceMainCameraController(std::move(camera), ECameraProjection::perspective));
 
         u64 sequence = 0u;
-        const auto submit_world = [&](const EGridWorldCommand kind) {
+        const auto submit_world = [&](const EGridWorldCommand kind, const GridWorldIdentity &world_id) {
             auto command = std::make_shared<GridWorldCommand>();
             command->m_kind = kind;
             command->m_sequence = ++sequence;
-            command->m_job_id = identity.m_job_id;
-            command->m_world_generation = identity.m_world_generation;
-            command->m_content_fingerprint = identity.m_content_fingerprint;
+            command->m_job_id = world_id.m_job_id;
+            command->m_world_generation = world_id.m_world_generation;
+            command->m_content_fingerprint = world_id.m_content_fingerprint;
             if (kind == EGridWorldCommand::begin) {
-                command->m_stage = colony::makeWorldCandidateHeader(*install, identity);
+                command->m_stage = colony::makeWorldCandidateHeader(*install, world_id);
+                command->m_stage.m_ack_seed = world_id.m_world_generation;
                 command->m_final_batch = true;
             }
 
@@ -1999,13 +2015,13 @@ namespace pP::tests::detail::WorldLightingSettlement {
             return *app.m_last_world_result;
         };
 
-        PPR_TEST_ASSERT(submit_world(EGridWorldCommand::begin).m_applied);
+        PPR_TEST_ASSERT(submit_world(EGridWorldCommand::begin, identity).m_applied);
         bool ready = false;
         for (u32 attempt = 0u; attempt < 64u and not ready; ++attempt) {
-            ready = submit_world(EGridWorldCommand::advance).m_ready;
+            ready = submit_world(EGridWorldCommand::advance, identity).m_ready;
         }
 
-        PPR_TEST_ASSERT(ready and submit_world(EGridWorldCommand::activate).m_applied);
+        PPR_TEST_ASSERT(ready and submit_world(EGridWorldCommand::activate, identity).m_applied);
         const auto initial_boundary = driver.presentationBoundary();
         PPR_TEST_ASSERT(initial_boundary.has_value());
         PPR_TEST_ASSERT(not app.lane().bindWorldBoundary(*initial_boundary));
@@ -2063,6 +2079,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
             GridStagedFrame stage{};
             PPR_TEST_ASSERT(not colony::buildGridStagedFrame(*packet, stage));
             PPR_TEST_ASSERT(stage.m_tiles.empty() and stage.m_uploads.empty());
+            append_images(stage);
             stage.m_gpu_particles = particle;
             stage.m_particle_presentation = EParticlePresentation::current;
             return stage;
@@ -2070,6 +2087,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         const auto original = draw(stage_packet(1u));
         PPR_TEST_ASSERT(original.m_presented and original.m_world_boundary == initial_boundary);
+        const auto published = app.getGridPass().releasedSceneStamp();
+        PPR_TEST_ASSERT(published and published->m_content == initial_boundary);
         PPR_TEST_ASSERT(original.m_presented_particles and original.m_presented_lighting_matches_request);
         PPR_TEST_ASSERT(original.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted);
         const u64 packs = app.getGridPass().particlePackEncodesForTest();
@@ -2105,6 +2124,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(moved.m_grid_slab_revision == 0u and not moved.m_particle_census);
         PPR_TEST_ASSERT(app.getGridPass().particlePackEncodesForTest() == packs);
         PPR_TEST_ASSERT(app.getGridPass().particleHoldAttemptsForTest() == holds);
+        PPR_TEST_ASSERT(app.getGridPass().releasedSceneStamp() == published);
+        PPR_TEST_ASSERT(moved.m_slab_attempt and moved.m_slab_attempt->m_work.m_content_upload_bytes == 0u);
         PPR_TEST_ASSERT(app.lane().releasedRedrawPermit(writer).has_value());
 
         const auto unchanged = draw(sealed_stage());
@@ -2199,7 +2220,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         particle.m_device_epoch = 2u;
         particle.m_publication = 2u;
         particle.m_terrain_revision = 2u;
-        const auto edit = stage_packet(2u);
+        auto edit = stage_packet(2u);
         PPR_TEST_ASSERT(edit.m_slab and not edit.m_slab->m_initial);
         const auto &delta = edit.m_slab->m_edits;
         PPR_TEST_ASSERT(delta.m_static_ranges.size() == 1u);
@@ -2209,11 +2230,67 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(delta.m_blocks.size() == 1u and delta.m_blocks.front().m_block_id == block);
         PPR_TEST_ASSERT(delta.m_blocks.front().m_records.empty());
 
+        const auto visual = std::ranges::find(
+            edit.m_terrain_visuals, basalt->m_numeric_id, &GridTerrainVisual::m_material_id);
+        PPR_TEST_ASSERT(visual != edit.m_terrain_visuals.end());
+        const auto old_color = visual->m_color_rgba;
+        const auto new_color = old_color ^ 0xff00'0000u;
+        visual->m_color_rgba = new_color;
+        edit.m_terrain_images[first_test_image] = image_at(120u);
+        edit.m_terrain_images[first_test_image + 1u] = image_at(160u);
+
+        const auto read_palette_color = [&] {
+            GridTerrainVisual entry{};
+            app.onRenderOwner([&] {
+                return make_error_code(device.readBuffer(
+                    grid.terrainPaletteForTest(), basalt->m_numeric_id * sizeof(entry), sizeof(entry), &entry));
+            });
+            return entry.m_color_rgba;
+        };
+
+        // The live budget uploads one image at a time. While the replacement
+        // is private, even a same-sized palette still binds the old bytes.
+        const auto partial = draw(edit);
+        PPR_TEST_ASSERT(not partial.m_presented and not partial.m_grid_stage_applied);
+        PPR_TEST_ASSERT(stageValue(partial, kRenderStageScene) == kFenceValueNone);
+        PPR_TEST_ASSERT(grid.releasedSceneStamp() == published and read_palette_color() == old_color);
+
+        const auto image_count = static_cast<u32>(edit.m_terrain_images.size());
+        for (u32 image = 2u; image < image_count; ++image) {
+            const auto still_uploading = draw(edit);
+            PPR_TEST_ASSERT(not still_uploading.m_grid_stage_applied and grid.releasedSceneStamp() == published);
+        }
+
+        app.onRenderOwner([&] {
+            app.rejectPreparedSceneForTest();
+            return std::error_code{};
+        });
+        const auto rejected = draw(edit);
+        PPR_TEST_ASSERT(rejected.m_stages[kRenderStageScene].m_error == std::errc::resource_unavailable_try_again);
+        PPR_TEST_ASSERT(not rejected.m_presented and not rejected.m_grid_stage_applied);
+        PPR_TEST_ASSERT(grid.releasedSceneStamp() == published and read_palette_color() == old_color);
+        read();
+        PPR_TEST_ASSERT(uploaded_words == std::array<u32, 2u>{static_word, static_word});
+
+        auto redraw = edit;
+        redraw.m_gpu_particles.reset();
+        redraw.m_particle_presentation = EParticlePresentation::held;
+        const auto packs_before_redraw = grid.particlePackEncodesForTest();
+        const auto after_rejection = draw(std::move(redraw));
+        PPR_TEST_ASSERT(
+            after_rejection.m_presented and after_rejection.m_scene_source == EFrameSceneSource::released_ab);
+        PPR_TEST_ASSERT(
+            after_rejection.m_world_boundary == initial_boundary and not after_rejection.m_grid_stage_applied);
+        PPR_TEST_ASSERT(
+            after_rejection.m_slab_attempt and after_rejection.m_slab_attempt->m_work.m_content_upload_bytes == 0u);
+        PPR_TEST_ASSERT(grid.particlePackEncodesForTest() == packs_before_redraw and read_palette_color() == old_color);
+
         const auto receipt = draw(edit);
         PPR_TEST_ASSERT(receipt.m_presented and receipt.m_world_boundary == driver.presentationBoundary());
         PPR_TEST_ASSERT(receipt.m_presented_lighting_matches_request);
         PPR_TEST_ASSERT(receipt.m_grid_stage_applied and receipt.m_grid_slab_revision == edit.m_slab->m_revision);
         PPR_TEST_ASSERT(grid.slabEditCountForTest() == 1u);
+        PPR_TEST_ASSERT(grid.releasedSceneStamp() != published and read_palette_color() == new_color);
         read();
         PPR_TEST_ASSERT(uploaded_words == std::array<u32, 2u>{0u, 0u});
         PPR_TEST_ASSERT(std::ranges::all_of(records, [](const SlabInstance &row) { return row == SlabInstance{}; }));
@@ -2222,6 +2299,24 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(grid.slabEditCountForTest() == 1u);
         driver.ackSlabRevision(receipt.m_grid_slab_revision);
         PPR_TEST_ASSERT(not stage_packet(3u).m_slab);
+
+        const auto accepted_boundary = driver.presentationBoundary();
+        PPR_TEST_ASSERT(accepted_boundary.has_value());
+        const WorldUpdateTicket retiring_writer{*accepted_boundary, accepted_boundary->m_released_sequence + 1u};
+        PPR_TEST_ASSERT(not app.lane().sealWorldBoundary(retiring_writer));
+        const auto retiring_scene = app.lane().releasedRedrawPermit(retiring_writer);
+        PPR_TEST_ASSERT(retiring_scene and retiring_scene->m_scene.m_content == accepted_boundary);
+
+        const GridWorldIdentity replacement{job + 1u, generation + 1u, install->m_content_fingerprint};
+        ready = submit_world(EGridWorldCommand::begin, replacement).m_ready;
+        for (u32 attempt = 0u; attempt < 64u and not ready; ++attempt) {
+            PPR_TEST_ASSERT(app.lane().releasedRedrawPermit(retiring_writer) == retiring_scene);
+            ready = submit_world(EGridWorldCommand::advance, replacement).m_ready;
+        }
+
+        PPR_TEST_ASSERT(ready and submit_world(EGridWorldCommand::activate, replacement).m_applied);
+        PPR_TEST_ASSERT(not grid.releasedSceneStamp());
+        PPR_TEST_ASSERT(not app.lane().releasedRedrawPermit(retiring_writer));
     };
 
     PPR_UNIT_TEST (editor_reports_the_accepted_upsampling_state_across_switches) {

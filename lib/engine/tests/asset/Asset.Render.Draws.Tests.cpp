@@ -242,6 +242,96 @@ namespace pP::tests::detail {
         // tests
         // ------------------------------------------------------------------
 
+        PPR_UNIT_TEST (released_actors_keep_accepted_payload_after_rejection) {
+            const auto rhi = SharedGpu::rhiService();
+            const auto shader = SharedGpu::shaderService();
+            auto *const renderer = SharedGpu::renderer();
+            PPR_TEST_ASSERT(rhi.isValid() and shader.isValid() and renderer);
+            auto &device = rhi->getDevice();
+
+            TrianglePass pass{};
+            PPR_TEST_ASSERT(not pass.initialize(*rhi, *shader, std::filesystem::current_path()));
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not renderer->waitOnHost());
+                PPR_TEST_ASSERT(not pass.shutdown());
+            };
+
+            const auto vertices = drawsQuad_(0.4f);
+            const auto indices = drawsQuadIndices_();
+            const auto bag = pass.uploadMesh(vertices, indices);
+            const auto green = drawsColorMaterial_(pass, float4{0.0f, 1.0f, 0.0f, 1.0f});
+            const auto red = drawsColorMaterial_(pass, float4{1.0f, 0.0f, 0.0f, 1.0f});
+            PPR_TEST_ASSERT(bag and green and red);
+
+            rhi::ComPtr<rhi::ITexture> target{};
+            PPR_TEST_ASSERT(not drawsTarget_(device, "released actors", target));
+            const auto camera = drawsCamera_(
+                float3{0.0f, 0.0f, 3.0f}, float3{0.0f, 0.0f, 0.0f}, float2{256.0f, 256.0f});
+            PPR_TEST_ASSERT(not pass.update({}, camera));
+
+            const auto draw = [&](std::optional<TrianglePass::ActorGeneration> actors, bool reject) {
+                const auto encode = [&](const DrawContext &context) { return pass.renderSceneActors(context, actors); };
+                const auto finish = [&](const PreRenderContext &) {
+                    return reject ? std::make_error_code(std::errc::resource_unavailable_try_again) : std::error_code{};
+                };
+                const auto outcome = renderer->renderToTexture(
+                    *target, {DrawSubmission{"released actor test", encode}}, {}, {}, PostRenderCallback{finish});
+                if (reject) {
+                    PPR_TEST_ASSERT(outcome == std::errc::resource_unavailable_try_again);
+                    pass.discardSceneActors();
+                } else {
+                    PPR_TEST_ASSERT(not outcome);
+                    pass.notifyFrameSubmitted(renderer->lastSubmittedFenceValue());
+                }
+            };
+            const auto center = [&] {
+                PPR_TEST_ASSERT(not renderer->waitOnHost());
+                const auto pixels = drawsReadback_(device, *target);
+                PPR_TEST_ASSERT(pixels.has_value());
+                return drawsWindow_(*pixels, 128u, 128u, 4u);
+            };
+
+            const auto stage = [&](const MaterialHandle material) {
+                TrianglePass::TriangleStagedFrame result{};
+                result.m_instances.push_back({.m_bag = *bag, .m_material = material});
+                return result;
+            };
+            PPR_TEST_ASSERT(not pass.stageSceneActors(stage(*green), true, renderer->completedFenceValue()));
+            draw({}, false);
+            const auto accepted = pass.acceptedActors();
+            PPR_TEST_ASSERT(accepted != kFenceValueNone);
+            const auto old_pixel = center();
+            PPR_TEST_ASSERT(old_pixel[1] > old_pixel[0] + 20u);
+
+            const auto red_stage = stage(*red);
+            PPR_TEST_ASSERT(not pass.stageSceneActors(red_stage, true, renderer->completedFenceValue()));
+            draw({}, true);
+            PPR_TEST_ASSERT(pass.acceptedActors() == accepted);
+            draw(accepted, false);
+            PPR_TEST_ASSERT(center() == old_pixel);
+
+            // Charge the remaining root slot too. Against the older
+            // completion frontier neither writable payload slot is free.
+            draw(accepted, false);
+            draw(accepted, false);
+            PPR_TEST_ASSERT(
+                pass.stageSceneActors(red_stage, true, kFenceValueNone) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(pass.acceptedActors() == accepted);
+            PPR_TEST_ASSERT(not renderer->waitOnHost());
+
+            PPR_TEST_ASSERT(not pass.stageSceneActors(red_stage, true, renderer->completedFenceValue()));
+            draw({}, false);
+            PPR_TEST_ASSERT(pass.acceptedActors() != accepted);
+            const auto new_pixel = center();
+            PPR_TEST_ASSERT(new_pixel[0] > new_pixel[1] + 20u);
+
+            PPR_TEST_ASSERT(not pass.stageSceneActors({}, true, renderer->completedFenceValue()));
+            draw({}, false);
+            const auto empty = pass.acceptedActors();
+            PPR_TEST_ASSERT(empty != kFenceValueNone);
+            draw(empty, false);
+        };
+
         PPR_UNIT_TEST (resident_material_visit_preserves_values_and_lifetime) {
             const auto rhi = SharedGpu::rhiService();
             PPR_TEST_ASSERT(rhi.isValid());
@@ -933,6 +1023,7 @@ namespace pP::tests {
 
     const UnitTest draws = UnitTest::Named("draws") / [](UnitTest::IRun &_) -> void {
         _.recurse({
+            detail::Draws::released_actors_keep_accepted_payload_after_rejection,
             detail::Draws::resident_material_visit_preserves_values_and_lifetime,
             detail::Draws::prepare_admitted_materials_without_instances_preserves_rendering,
             detail::Draws::group_binds_its_own_payload_base,

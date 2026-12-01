@@ -133,6 +133,10 @@ export namespace pP {
             m_test_stage_failure = stage;
         }
 
+        void rejectPreparedSceneForTest() noexcept {
+            m_test_reject_prepared_scene = true;
+        }
+
     protected:
         // Explicit diagnostic sequence extension. Only a clean, completed owned
         // pixel result can rearm; ordinary requestFrameCapture remains one-shot.
@@ -289,16 +293,15 @@ export namespace pP {
             const ITimerClock *m_clock;
             RenderCpuObservations &m_cpu;
             std::optional<u32> m_injected_stage;
+            bool m_reject_prepared_scene{};
         };
-
-        struct ReleasedScene;
 
         [[nodiscard]] OwnerAvailability pictureAvailability_(
             const ClaimedOffer &claim, const RenderFrameRequest &request);
         [[nodiscard]] std::error_code executeAB_(
             RenderAttempt &attempt, const CameraSnapshot &camera, const PresentationGrid &grid,
             const PostProcessPass::AppliedPictureKey &requested_key, const LiveInputPermit *live,
-            const ReleasedScene *released, bool &slab_work_armed);
+            const GridPass::ReleasedSceneFacts *released, bool &slab_work_armed);
         void presentPicture(PictureReadLease picture, RenderAttempt &attempt, bool lighting_armed);
         void presentNoWorld(NoWorldScreen screen, RenderAttempt &attempt);
         void submitPresentPasses_(RenderAttempt &attempt, std::span<SurfaceRenderPass> passes, bool capture);
@@ -335,21 +338,10 @@ export namespace pP {
         u64 m_editor_device_owner{};
         std::atomic<u64> m_editor_world_incarnation{};
 
-        // The lane's accepted render mirrors are selectable only through
-        // this stamp. GPU reads and replacement writes use the same queue.
-        struct ReleasedScene {
-            ReleasedSceneStamp m_stamp{};
-            GridWorldIdentity m_world{};
-            u64 m_coverage_revision{};
-            WorldLightingControls m_lighting{};
-            i32 m_sky_hour{-1};
-            float m_cell_size_m{};
-        };
-
         [[nodiscard]] static PostProcessPass::AppliedPictureKey pictureKey_(
             const RenderFrameRequest &request, const PresentationGrid &grid) noexcept;
-        void publishReleasedScene_(std::optional<ReleasedScene> scene) noexcept;
-        std::optional<ReleasedScene> m_released_scene{};
+        void mirrorReleasedScene_() noexcept;
+        void invalidateReleasedScene_() noexcept;
 
         std::optional<mesh::SceneAsset> m_scene{};
         Array<image::ImageAsset> m_images{};
@@ -394,6 +386,7 @@ export namespace pP {
         // one stage (kRenderStage*) of the next executed frame. Production
         // never sets it; see setInjectedStageSubmitFailureForTest.
         std::optional<u32> m_test_stage_failure{};
+        bool m_test_reject_prepared_scene{};
 
         // Background-drag actuator @ detector priority; registrar == owner.
         // Routing-owned latch; actuator borrows it (detach-before-destroy).

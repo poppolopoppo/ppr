@@ -249,8 +249,18 @@ export namespace pP {
             TriangleBagHandle bag, MaterialHandle material, const float4x4 &model);
 
         void clearInstances() noexcept;
-        void beginInstanceUpdate() noexcept;
-        void settleInstanceUpdate(bool submitted) noexcept;
+        using ActorGeneration = FenceCompletionValue;
+
+        [[nodiscard]] std::error_code stageSceneActors(
+            const TriangleStagedFrame &stage, bool replace, FenceCompletionValue completed);
+        [[nodiscard]] std::error_code renderSceneActors(
+            const DrawContext &context, std::optional<ActorGeneration> released);
+        [[nodiscard]] ActorGeneration acceptedActors() const noexcept {
+            return m_accepted_actors.m_generation;
+        }
+
+        void discardSceneActors() noexcept;
+        void invalidateSceneActors() noexcept;
 
         // Applies one owned staging payload on the pass's owner lane:
         // clear then replay the staged instances in order (same validation
@@ -359,7 +369,9 @@ export namespace pP {
             FenceCompletionValue completed, FenceWaitHook &wait_for_fence);
 
         [[nodiscard]] std::error_code encodeGroup_(
-            const DrawContext &draw_context, const Array<ResolvedInstance> &resolved_instances, const DrawGroup &group);
+            const DrawContext &draw_context, const DrawGroup &group, rhi::IBuffer *payload);
+        [[nodiscard]] std::error_code encodePlan_(
+            const DrawContext &context, const DrawPlan &plan, rhi::IBuffer *payload);
 
         [[nodiscard]] std::error_code ensureDirectPayloads_(
             rhi::IDevice &device, u32 payload_count, FenceCompletionValue completed, FenceWaitHook &wait_for_fence);
@@ -369,7 +381,8 @@ export namespace pP {
 
         // Rotates onto a completion-selected slot and waits it out when
         // stale. Records m_last_used_slot for notifyFrameSubmitted.
-        [[nodiscard]] std::error_code selectSlot_(FenceCompletionValue completed, FenceWaitHook &wait_for_fence);
+        [[nodiscard]] std::error_code selectSlot_(
+            FenceCompletionValue completed, FenceWaitHook &wait_for_fence, bool write_payload = false);
 
         // Drops the whole payload ring without touching a device: unmap only
         // runs when one is supplied (the growth/replacement path), while
@@ -440,6 +453,21 @@ export namespace pP {
 
         Array<SubmittedInstance> m_submitted_instances{};
         Array<SubmittedInstance> m_previous_instances{};
+
+        struct ActorBacking {
+            DrawPlan m_plan{};
+            rhi::ComPtr<rhi::IBuffer> m_payload{};
+            ActorGeneration m_generation{kFenceValueNone};
+            FenceCompletionValue m_last_reader{kFenceValueNone};
+            std::optional<u32> m_slot{};
+        };
+
+        // A selectable payload stays reserved even after its reader fence.
+        // Growth can detach the accepted buffer from the writable ring.
+        ActorBacking m_accepted_actors{};
+        std::optional<ActorBacking> m_candidate_actors{};
+        bool m_accepted_actors_read{};
+        bool m_root_slot_used{};
 
         // Revision-stamped plan cache (see planCacheHit_): retained content
         // keys plus the built plan. N x ~80 B is trivial; exact retained

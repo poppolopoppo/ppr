@@ -4,6 +4,7 @@ module;
 #include <slang-com-ptr.h>
 module engine.app;
 
+import :renderer;
 import :renderer.grid_pass;
 import :renderer.frame_fence;
 import :renderer.types;
@@ -599,6 +600,14 @@ namespace pP {
 
     std::error_code GridPass::applyStagedFrame(const GridStagedFrame &stage) {
         PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, not m_world.m_released or compatibleSlabStage_(stage)
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::device_or_resource_busy));
+        return applyStagedFrame_(stage, false);
+    }
+
+    std::error_code GridPass::applyStagedFrame_(const GridStagedFrame &stage, const bool live_attempt) {
+        PPR_RETURN_ERROR_ON_FAIL(
             GridPass, std::isfinite(stage.m_reference_thickness_m) and stage.m_reference_thickness_m > 0.0f
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
@@ -705,60 +714,7 @@ namespace pP {
                                            m_world.m_contours_enabled != stage.m_has_catalog or
                                            m_world.m_boundary_material_id != stage.m_boundary_material_id;
 
-        if (m_world.m_visuals_set) {
-            const bool same = m_world.m_content_fingerprint == stage.m_content_fingerprint and
-                              m_world.m_cell_size_m == stage.m_cell_size_m and
-                              m_world.m_reference_thickness_m == stage.m_reference_thickness_m and
-                              m_world.m_has_background == stage.m_has_background and
-                              std::ranges::equal(
-                                  m_world.m_background_layers, stage.m_background_layers,
-                                  [](const GridBackgroundLayer &a, const GridBackgroundLayer &b) {
-                                      return a.m_texture_index == b.m_texture_index and
-                                             a.m_order == b.m_order and
-                                             a.m_color_rgba == b.m_color_rgba and
-                                             a.m_repeat_period_m == b.m_repeat_period_m and
-                                             a.m_parallax_factor == b.m_parallax_factor;
-                                  }) and
-                              sameTerrainImages_(m_world.m_texture_inventory->m_images, stage.m_terrain_images) and
-                              std::ranges::equal(
-                                  m_world.m_terrain_visuals, stage.m_terrain_visuals,
-                                  [](const GridTerrainVisual &a, const GridTerrainVisual &b) {
-                                      return a.m_material_id == b.m_material_id and
-                                             a.m_color_rgba == b.m_color_rgba and
-                                             a.m_texture_index == b.m_texture_index and
-                                             a.m_texture_period_m == b.m_texture_period_m and
-                                             a.m_roundness == b.m_roundness and
-                                             a.m_normal_texture_index == b.m_normal_texture_index and
-                                             a.m_metallic == b.m_metallic and
-                                             a.m_roughness == b.m_roughness and
-                                             a.m_opacity == b.m_opacity and
-                                             std::ranges::equal(a.m_emissive_rgb, b.m_emissive_rgb) and
-                                             a.m_emissive_strength == b.m_emissive_strength and
-                                             a.m_ior == b.m_ior and
-                                             a.m_normal_scale == b.m_normal_scale and
-                                             a.m_refraction_depth_m == b.m_refraction_depth_m and
-                                             a.m_surface_flags == b.m_surface_flags and
-                                             a.m_transport_model == b.m_transport_model and
-                                             std::ranges::equal(a.m_sigma_per_m, b.m_sigma_per_m) and
-                                             a.m_particle_opacity == b.m_particle_opacity and
-                                             std::ranges::equal(a.m_particle_sigma_per_m, b.m_particle_sigma_per_m) and
-                                             a.m_surface_texture_index == b.m_surface_texture_index and
-                                             a.m_height_scale_m == b.m_height_scale_m;
-                                  });
-            // Catalog changes require an independently prepared world bundle.
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, same ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
-        } else if (not stage.m_terrain_visuals.empty()) {
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, m_world.m_terrain_palette == nullptr
-                              ? std::error_code{}
-                              : std::make_error_code(std::errc::operation_not_permitted));
-            m_world.m_terrain_visuals = stage.m_terrain_visuals;
-            m_world.m_texture_inventory = std::make_shared<TerrainTextureInventory>();
-            m_world.m_texture_inventory->m_images = stage.m_terrain_images;
-            m_world.m_content_fingerprint = stage.m_content_fingerprint;
-            m_world.m_visuals_set = true;
-        }
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, stageSceneCatalog_(stage, live_attempt));
         if (optical_policy_change) {
             m_world.m_resident_table_stale = true;
         }
@@ -818,6 +774,124 @@ namespace pP {
         // prepareGpuParticles, never trusted from this field (finding D10).
         m_world.m_particle_presentation = stage.m_particle_presentation;
         return default_value_v;
+    }
+
+    // ------------------------------------------------------------------
+    // accepted and private scene catalogs
+    // ------------------------------------------------------------------
+
+    std::error_code GridPass::stageSceneCatalog_(const GridStagedFrame &stage, const bool live_attempt) {
+        if (m_world.m_visuals_set) {
+            const auto matches = [&](const auto &catalog) {
+                return catalog.m_has_background == stage.m_has_background and
+                       std::ranges::equal(
+                           catalog.m_background_layers, stage.m_background_layers,
+                           [](const GridBackgroundLayer &a, const GridBackgroundLayer &b) {
+                               return a.m_texture_index == b.m_texture_index and
+                                      a.m_order == b.m_order and
+                                      a.m_color_rgba == b.m_color_rgba and
+                                      a.m_repeat_period_m == b.m_repeat_period_m and
+                                      a.m_parallax_factor == b.m_parallax_factor;
+                           }) and
+                       sameTerrainImages_(catalog.m_texture_inventory->m_images, stage.m_terrain_images) and
+                       std::ranges::equal(
+                           catalog.m_terrain_visuals, stage.m_terrain_visuals,
+                           [](const GridTerrainVisual &a, const GridTerrainVisual &b) {
+                               return a.m_material_id == b.m_material_id and
+                                      a.m_color_rgba == b.m_color_rgba and
+                                      a.m_texture_index == b.m_texture_index and
+                                      a.m_texture_period_m == b.m_texture_period_m and
+                                      a.m_roundness == b.m_roundness and
+                                      a.m_normal_texture_index == b.m_normal_texture_index and
+                                      a.m_metallic == b.m_metallic and
+                                      a.m_roughness == b.m_roughness and
+                                      a.m_opacity == b.m_opacity and
+                                      std::ranges::equal(a.m_emissive_rgb, b.m_emissive_rgb) and
+                                      a.m_emissive_strength == b.m_emissive_strength and
+                                      a.m_ior == b.m_ior and
+                                      a.m_normal_scale == b.m_normal_scale and
+                                      a.m_refraction_depth_m == b.m_refraction_depth_m and
+                                      a.m_surface_flags == b.m_surface_flags and
+                                      a.m_transport_model == b.m_transport_model and
+                                      std::ranges::equal(a.m_sigma_per_m, b.m_sigma_per_m) and
+                                      a.m_particle_opacity == b.m_particle_opacity and
+                                      std::ranges::equal(a.m_particle_sigma_per_m, b.m_particle_sigma_per_m) and
+                                      a.m_surface_texture_index == b.m_surface_texture_index and
+                                      a.m_height_scale_m == b.m_height_scale_m;
+                           });
+            };
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, m_world.m_content_fingerprint == stage.m_content_fingerprint and
+                                  m_world.m_cell_size_m == stage.m_cell_size_m and
+                                  m_world.m_reference_thickness_m == stage.m_reference_thickness_m
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::invalid_argument));
+            if (matches(m_world)) {
+                return {};
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, live_attempt and m_world.m_slab and compatibleSlabStage_(stage)
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::invalid_argument));
+            auto &candidate = m_world.m_live_catalog;
+            if (not candidate or not matches(*candidate)) {
+                SceneCatalogBacking next{};
+                next.m_terrain_visuals = stage.m_terrain_visuals;
+                next.m_background_layers = stage.m_background_layers;
+                next.m_has_background = stage.m_has_background;
+
+                const auto &active = m_world.m_texture_inventory;
+                if (active->m_sealed and sameTerrainImages_(active->m_images, stage.m_terrain_images)) {
+                    next.m_texture_inventory = active;
+                } else {
+                    next.m_texture_inventory = std::make_shared<TerrainTextureInventory>();
+                    next.m_texture_inventory->m_images = stage.m_terrain_images;
+                }
+
+                candidate = std::move(next);
+            }
+
+            swapSceneCatalog_(*candidate);
+            m_world.m_catalog_candidate_active = true;
+        } else if (not stage.m_terrain_visuals.empty()) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, m_world.m_terrain_palette == nullptr
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::operation_not_permitted));
+            m_world.m_terrain_visuals = stage.m_terrain_visuals;
+            m_world.m_texture_inventory = std::make_shared<TerrainTextureInventory>();
+            m_world.m_texture_inventory->m_images = stage.m_terrain_images;
+            m_world.m_content_fingerprint = stage.m_content_fingerprint;
+            m_world.m_visuals_set = true;
+        }
+
+        return {};
+    }
+
+    void GridPass::swapSceneCatalog_(SceneCatalogBacking &backing) noexcept {
+        std::swap(m_world.m_terrain_visuals, backing.m_terrain_visuals);
+        std::swap(m_world.m_texture_inventory, backing.m_texture_inventory);
+        std::swap(m_world.m_terrain_palette, backing.m_terrain_palette);
+        std::swap(m_world.m_source_materials, backing.m_source_materials);
+        std::swap(m_world.m_background_layers, backing.m_background_layers);
+        std::swap(m_world.m_has_background, backing.m_has_background);
+        std::swap(m_world.m_upload_submission_pending, backing.m_upload_submission_pending);
+    }
+
+    void GridPass::discardLiveScene() noexcept {
+        if (m_world.m_catalog_candidate_active) {
+            swapSceneCatalog_(*m_world.m_live_catalog);
+            m_world.m_catalog_candidate_active = false;
+        }
+    }
+
+    void GridPass::commitSceneCatalog_(const FenceCompletionValue last_reader) noexcept {
+        if (m_world.m_catalog_candidate_active) {
+            auto displaced = std::exchange(m_world.m_live_catalog, std::nullopt);
+            m_world.m_catalog_candidate_active = false;
+            m_deferred_releases.defer(last_reader, [held = std::move(displaced)]() mutable { held.reset(); });
+        }
     }
 
     std::error_code GridPass::stageWorldCandidate(
@@ -1097,6 +1171,7 @@ namespace pP {
                           ? std::error_code{}
                           : std::make_error_code(std::errc::operation_not_permitted));
         PPR_ASSERT(not m_retiring_world);
+        invalidateReleasedScene();
         std::swap(m_world, *m_candidate_world);
         m_background_ready = false;
         m_retiring_world = std::move(m_candidate_world);
@@ -1729,11 +1804,12 @@ namespace pP {
 
     void GridPass::notifyFrameSubmitted(const FenceCompletionValue submit_value, const bool released_scene) noexcept {
         m_last_submitted_value = submit_value;
-        m_world.m_last_reader = submit_value;
         if (not released_scene) {
+            commitSceneCatalog_(m_world.m_last_reader);
             commitSlabUploads_();
         }
 
+        m_world.m_last_reader = submit_value;
         settleSlabDraw_(submit_value);
 
         if (not released_scene and m_world.m_terrain_staging_encoded) {
@@ -1826,9 +1902,11 @@ namespace pP {
             // Fence both sets of roots, even if no particle draw was requested.
             auto &particles = *m_world.m_gpu_particles;
             m_tile_slot_values[particles.m_selected_slot] = submit_value;
-            auto &census = particles.m_slots[particles.m_selected_slot].m_census;
-            if (census and census->m_encoded) {
-                census->m_submission = submit_value;
+            if (not released_scene) {
+                auto &census = particles.m_slots[particles.m_selected_slot].m_census;
+                if (census and census->m_encoded) {
+                    census->m_submission = submit_value;
+                }
             }
 
             // The compaction encoded into this slot is now the retained one. The
@@ -3445,7 +3523,7 @@ namespace pP {
     // world-lighting owner
     // ------------------------------------------------------------------
 
-    bool GridPass::releasedSceneReady() const noexcept {
+    bool GridPass::releasedSceneReady_() const noexcept {
         const auto *const particles = m_world.m_gpu_particles.get();
         return m_world.m_slab and
                m_world.m_slab->m_instances and
@@ -3462,22 +3540,214 @@ namespace pP {
                           : not m_world.m_particle_seeds_dirty);
     }
 
-    bool GridPass::preservesReleasedScene(const GridStagedFrame &stage) const noexcept {
-        // A live slab update may stage copy commands and candidate rows.
-        // Changes to the catalog, diagnostic backing, or seed inventory have
-        // their own lifecycle and can replace resources before an A submission.
-        return m_world.m_slab and
-               not stage.m_reset_caches and
+    bool GridPass::compatibleSlabStage_(const GridStagedFrame &stage) const noexcept {
+        // A selectable slab admits only same-bundle, submission-local writes.
+        // Catalog changes use private palette/inventory backing. Seed-set
+        // and diagnostic replacements require the private world candidate.
+        return not stage.m_reset_caches and
                stage.m_diagnostic_mode == EGridDiagnosticMode::textured and
-               stage.m_particle_batches.empty() and
+               stage.m_diagnostic_revision == 0u and
                stage.m_cell_size_m == m_world.m_cell_size_m and
                stage.m_has_catalog == m_world.m_contours_enabled and
                stage.m_boundary_material_id == m_world.m_boundary_material_id and
-               (not stage.m_slab or not stage.m_slab->m_initial or stage.m_ack_seed == m_world.m_slab->m_seed);
+               (not stage.m_slab or not stage.m_slab->m_initial or stage.m_ack_seed == m_world.m_slab->m_seed) and
+               std::ranges::all_of(stage.m_particle_batches, [&](const auto &batch) {
+                   return batch.m_chunk_id < m_world.m_particles.size() and
+                          batch.m_particles == m_world.m_particles[batch.m_chunk_id].m_source;
+               });
     }
 
-    bool GridPass::holdReleasedLighting() noexcept {
-        return m_world.m_lighting and m_world.m_lighting->holdAcceptedAttempt();
+    Expected<GridPass::SceneStaging> GridPass::stageLiveScene(
+        const GridStagedFrame &stage, rhi::IDevice &device, const FenceCompletionValue completed) {
+        SceneStaging result{};
+        PPR_DEFER {
+            if (not result.m_ready) {
+                discardLiveScene();
+            }
+        };
+
+        const bool apply = not stage.m_retain_content and
+                           (m_world.m_world_generation == 0u or stage.m_ack_seed == m_world.m_world_generation);
+        if (apply and m_world.m_released and not compatibleSlabStage_(stage)) {
+            return result;
+        }
+
+        if (not apply or not stage.m_slab) {
+            discardPendingSlabEdit();
+        }
+
+        if (apply) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, applyStagedFrame_(stage, true));
+            result.m_applied = true;
+        }
+
+        if (stage.m_gpu_particles) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, applyGpuParticleView(*stage.m_gpu_particles));
+        }
+
+        const auto uploaded = tryPrepareCellUploads(device, completed);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, uploaded);
+        result.m_uploaded = *uploaded;
+        result.m_ready = *uploaded or (not m_world.m_slab and not stage.m_gpu_particles);
+        return result;
+    }
+
+    bool GridPass::capturesScene_(
+        const GridStagedFrame &stage, const WorldBoundary &boundary, const SceneStaging staging) const noexcept {
+        return (staging.m_applied and staging.m_uploaded) or
+               (stage.m_retain_content and
+                   m_world.m_released and
+                   m_world.m_released->m_facts.m_stamp.m_content == boundary);
+    }
+
+    bool GridPass::matchesSceneParticles_(const GridStagedFrame &stage, const bool preparing) const noexcept {
+        if (not stage.m_gpu_particles) {
+            const auto *const storage = m_world.m_gpu_particles.get();
+            return not m_world.m_particle_seeds_dirty and
+                   (not preparing or not m_world.m_catalog_candidate_active or not storage or storage->m_pending_pack);
+        }
+
+        const auto &view = *stage.m_gpu_particles;
+        const auto *const storage = m_world.m_gpu_particles.get();
+        if (preparing) {
+            return storage and
+                   storage->m_prepared and
+                   m_world.m_particle_presentation == EParticlePresentation::current and
+                   storage->m_view.m_publication == view.m_publication and
+                   storage->m_view.m_device_epoch == view.m_device_epoch;
+        }
+
+        return releasedParticleIdentity() ==
+               GridParticlePresentationIdentity{
+                   view.m_world, view.m_publication, view.m_terrain_revision, view.m_joint_tick};
+    }
+
+    std::error_code GridPass::prepareScene(
+        const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
+        const rhi::ScissorRect &scissor, const WorldLightingFrame &lighting, const GpuSceneRange &lighting_timing,
+        const GpuSceneRange &particle_timing, const GridStagedFrame *const live, const SceneStaging staging,
+        const ReleasedSceneStamp *const released, bool &lighting_armed) {
+        PPR_ASSERT((live != nullptr) != (released != nullptr));
+        if (released) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, releasedScene(*released) ? std::error_code{}
+                                                   : std::make_error_code(std::errc::operation_not_permitted));
+
+            // The backdrop policy also consumes the accepted optical lane.
+            deriveParticleSurfaceLane_(true);
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, prepareBackgroundInputs(context, camera, viewport, scissor, released != nullptr));
+        if (worldLightingRequired()) {
+            if (released) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, m_world.m_lighting and m_world.m_lighting->holdAcceptedAttempt()
+                                  ? std::error_code{}
+                                  : std::make_error_code(std::errc::state_not_recoverable));
+            } else {
+                lighting_timing.begin(context.m_encoder);
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareWorldLighting(context, lighting));
+                lighting_timing.end(context.m_encoder, not worldLightingHeld());
+            }
+
+            lighting_armed = true;
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareBackground(context, camera, viewport, scissor));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareGpuVisibility(context, released != nullptr));
+
+        const u64 before = encodedCommandCount();
+        particle_timing.begin(context.m_encoder);
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, released ? prepareReleasedParticles(context) : prepareGpuParticles(context));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareParticleSurface(context, camera, viewport, scissor));
+        particle_timing.end(context.m_encoder, encodedCommandCount() != before);
+
+        // Slab and packed-row deltas target the same queue-owned backing.
+        // No command list may replace those bytes unless this attempt can
+        // install a complete replacement for the currently selectable scene.
+        if (live and (m_world.m_released or m_world.m_catalog_candidate_active)) {
+            const auto *const permit = liveInput(live->m_offer);
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, permit and
+                                  capturesScene_(*live, permit->m_boundary, staging) and
+                                  matchesSceneParticles_(*live, true) and
+                                  not worldLightingHeld()
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::resource_unavailable_try_again));
+        }
+
+        return {};
+    }
+
+    void GridPass::installReleasedScene(
+        const GridStagedFrame &stage, const WorldBoundary &boundary, const SceneStaging staging,
+        const WorldLightingFrame &lighting, const u64 coverage, const FenceCompletionValue actors,
+        const FenceCompletionValue submission) noexcept {
+        if (actors == kFenceValueNone or
+            not capturesScene_(stage, boundary, staging) or
+            not matchesSceneParticles_(stage, false) or
+            worldLightingHeld() or
+            not releasedSceneReady_()) {
+            invalidateReleasedScene();
+            return;
+        }
+
+        const auto *const particles = m_world.m_gpu_particles.get();
+        m_world.m_released = ReleasedSceneRecord{
+            .m_facts = {{boundary, submission}, activeWorldIdentity(), coverage, actors, lighting},
+            .m_backdrop = m_world.m_texture_inventory.get(),
+            .m_terrain = m_world.m_terrain_cells.get(),
+            .m_instances = m_world.m_slab->m_instances.get(),
+            .m_palette = m_world.m_terrain_palette.get(),
+            .m_source_materials = m_world.m_source_materials.get(),
+            .m_packed = particles ? particles->m_packed.get() : nullptr,
+            .m_orientation = particles ? particles->m_orientation_history.get() : nullptr,
+            .m_metadata = particles ? particles->m_packed_metadata_owner.get() : nullptr,
+            .m_particles = releasedParticleIdentity(),
+            .m_lighting = m_world.m_lighting ? m_world.m_lighting->acceptedPublication() : kFenceValueNone,
+            .m_slab_revision = slabRevision(),
+        };
+    }
+
+    bool GridPass::hasReleasedBacking_(const ReleasedSceneRecord &record) const noexcept {
+        if (record.m_facts.m_world != activeWorldIdentity() or
+            not m_world.m_slab or
+            record.m_slab_revision != slabRevision() or
+            record.m_backdrop != m_world.m_texture_inventory.get() or
+            record.m_terrain != m_world.m_terrain_cells.get() or
+            record.m_instances != m_world.m_slab->m_instances.get() or
+            record.m_palette != m_world.m_terrain_palette.get() or
+            record.m_source_materials != m_world.m_source_materials.get()) {
+            return false;
+        }
+
+        const auto lighting = m_world.m_lighting ? m_world.m_lighting->acceptedPublication() : kFenceValueNone;
+        if (lighting != record.m_lighting or record.m_particles != releasedParticleIdentity()) {
+            return false;
+        }
+
+        const auto *const particles = m_world.m_gpu_particles.get();
+        return not record.m_particles or (particles and
+                                             record.m_packed == particles->m_packed.get() and
+                                             record.m_orientation == particles->m_orientation_history.get() and
+                                             record.m_metadata == particles->m_packed_metadata_owner.get());
+    }
+
+    std::optional<GridPass::ReleasedSceneFacts> GridPass::releasedScene(
+        const ReleasedSceneStamp expected) const noexcept {
+        const auto &record = m_world.m_released;
+        return record and record->m_facts.m_stamp == expected and hasReleasedBacking_(*record)
+                   ? std::optional{record->m_facts}
+                   : std::nullopt;
+    }
+
+    std::optional<ReleasedSceneStamp> GridPass::releasedSceneStamp() const noexcept {
+        return m_world.m_released ? std::optional{m_world.m_released->m_facts.m_stamp} : std::nullopt;
+    }
+
+    void GridPass::invalidateReleasedScene() noexcept {
+        m_world.m_released.reset();
     }
 
     std::optional<GridParticlePresentationIdentity> GridPass::releasedParticleIdentity() const noexcept {
@@ -5016,6 +5286,9 @@ namespace pP {
     }
 
     void GridPass::clearOpticalResources_() noexcept {
+        invalidateReleasedScene();
+        m_world.m_live_catalog.reset();
+        m_world.m_catalog_candidate_active = false;
         m_background_ready = false;
         m_background_inputs_prepared = false;
         m_background_needs_backdrop = false;
