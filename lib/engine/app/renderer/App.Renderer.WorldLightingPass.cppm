@@ -304,6 +304,10 @@ export namespace pP {
                    acceptedFineCH_() != nullptr;
         }
 
+        [[nodiscard]] FenceCompletionValue acceptedPublication() const noexcept {
+            return m_resources ? m_resources->m_accepted_publication : kFenceValueNone;
+        }
+
         // True when this attempt's fine CH reconstruction is armed for readers
         // in the current submission. Background receivers use it to decide
         // whether to sample the field or keep the authored unlit fallback. A held
@@ -532,6 +536,7 @@ export namespace pP {
             std::array<ProjectionStatusSlot, kStatusRingSize> m_status{};
             GridWorldIdentity m_world{};
             u64 m_accepted_attempts{};
+            FenceCompletionValue m_accepted_publication{kFenceValueNone};
             // Cumulative active presentation time committed by the last accepted
             // submission. Rejected/unsubmitted work advances neither this
             // baseline nor m_accepted_attempts.

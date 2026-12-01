@@ -530,6 +530,13 @@ export namespace pP {
         [[nodiscard]] std::error_code submitFrame(
             RenderFrameRequest request, ERenderFrameDrop *drop_reason = nullptr) noexcept;
 
+        // An owner-lane operation cannot overlap an executing frame. With the
+        // client suspended at the handoff, this also proves no queued frame
+        // can still resolve the scene handles being detached.
+        [[nodiscard]] bool hasQueuedFrames() const noexcept {
+            return m_queued_frames.load(std::memory_order_acquire) != 0u;
+        }
+
         // Nonblocking hint post (wake/exit/config only; surface requests must
         // use requestSurfaceReconfigure). Never blocks, never fails on capacity:
         // kExit additionally latches the exit atomic, so signalling exit

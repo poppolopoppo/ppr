@@ -677,6 +677,7 @@ namespace pP {
 
             m_slab_work.m_upload_bytes += bytes;
             ++m_slab_work.m_upload_ranges;
+            m_slab_work.m_content_upload_bytes += bytes;
             return {};
         };
 

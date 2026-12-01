@@ -712,9 +712,7 @@ namespace pP {
         }
     }
 
-    std::error_code GridPass::preparePackedParticleHold_(const PreRenderContext &context) {
-        m_world.m_particle_presentation = EParticlePresentation::held;
-
+    std::error_code GridPass::preparePackedParticleHold_(const PreRenderContext &context, const bool released) {
         // Only a completed pack may be presented. Before the first pack there is
         // nothing to retain, so a never-packed hold presents no particles: the
         // degenerate case after attach, not an error.
@@ -727,10 +725,12 @@ namespace pP {
             // it rewrites the ids or arguments. A capture-only census of the
             // superseded epoch is withdrawn rather than read back torn.
             particles.m_slot_encoded = particles.m_prepared;
-            auto &slot = particles.m_slots[particles.m_selected_slot];
-            if (slot.m_census) {
-                slot.m_census->m_encoded = false;
-                slot.m_census->m_submission = kFenceValueNone;
+            if (not released) {
+                auto &slot = particles.m_slots[particles.m_selected_slot];
+                if (slot.m_census) {
+                    slot.m_census->m_encoded = false;
+                    slot.m_census->m_submission = kFenceValueNone;
+                }
             }
 
             // A held frame draws the retained rows against the current camera, so
@@ -747,7 +747,7 @@ namespace pP {
                                       particles.m_cull_slot == particles.m_selected_slot and
                                       particles.m_cull == key;
                 if (not retained) {
-                    PPR_RETURN_ERROR_ON_FAIL(GridPass, recullGpuParticles_(context));
+                    PPR_RETURN_ERROR_ON_FAIL(GridPass, recullGpuParticles_(context, released));
                 }
             }
         }
@@ -756,8 +756,9 @@ namespace pP {
     }
 
     std::error_code GridPass::holdGpuParticles_(const PreRenderContext &context) {
+        m_world.m_particle_presentation = EParticlePresentation::held;
         ++m_world.m_particle_hold_attempts;
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, preparePackedParticleHold_(context));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, preparePackedParticleHold_(context, false));
 
         // While the solver runs, the committed publication is normally one epoch
         // behind the capture, so a short hold is the ordinary liveness lag, not an
@@ -788,7 +789,7 @@ namespace pP {
     // held-view recull
     // ------------------------------------------------------------------
 
-    std::error_code GridPass::recullGpuParticles_(const PreRenderContext &context) {
+    std::error_code GridPass::recullGpuParticles_(const PreRenderContext &context, const bool released) {
         auto &particles = *m_world.m_gpu_particles;
         const u32 count = particles.m_packed_count;
         // The retained rows' own metadata: a rejected attempt may have left a
@@ -831,10 +832,12 @@ namespace pP {
         particles.m_selected_slot = m_tile_ring_cursor;
         auto &slot = particles.m_slots[particles.m_selected_slot];
         // This slot carries no capture of a superseded epoch.
-        slot.m_reader.reset();
-        if (slot.m_census) {
-            slot.m_census->m_encoded = false;
-            slot.m_census->m_submission = kFenceValueNone;
+        if (not released) {
+            slot.m_reader.reset();
+            if (slot.m_census) {
+                slot.m_census->m_encoded = false;
+                slot.m_census->m_submission = kFenceValueNone;
+            }
         }
 
         const ParticleCullKey key = particleCullKey_(count);
@@ -1230,8 +1233,13 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureSpatialPrograms_(context.m_device));
         }
 
-        deriveParticleSurfaceLane_(true);
-        return preparePackedParticleHold_(context);
+        if (m_world.m_gpu_particles and not m_world.m_gpu_particles->m_packed_owner) {
+            // A rejected first live view may have created storage while the
+            // published scene still owns a valid empty particle generation.
+            m_world.m_particle_presentation = EParticlePresentation::held;
+        }
+
+        return preparePackedParticleHold_(context, true);
     }
 
     std::error_code GridPass::prepareGpuParticles(const PreRenderContext &context, const u32 census_world_edge) {
@@ -1358,7 +1366,8 @@ namespace pP {
             view.m_world, view.m_publication, view.m_terrain_revision, view.m_joint_tick};
         const bool pack = storage.m_packed_owner != view.m_live_epoch or
                           storage.m_packed_epoch != view.m_device_epoch or
-                          storage.m_packed_metadata != metadata.m_version;
+                          storage.m_packed_metadata != metadata.m_version or
+                          m_world.m_catalog_candidate_active;
         const bool owner_changed = storage.m_orientation_valid and
                                    storage.m_orientation_metadata.get() != view.m_metadata.get();
         // World replacement, a checkpoint restore (a metadata owner whose version
@@ -1371,7 +1380,8 @@ namespace pP {
         const bool remap = owner_changed and not lineage_reset;
         const bool orientation_update = lineage_reset or
                                         owner_changed or
-                                        storage.m_orientation_identity != presentation;
+                                        storage.m_orientation_identity != presentation or
+                                        m_world.m_catalog_candidate_active;
         const u32 previous_count = storage.m_orientation_valid and not lineage_reset ? storage.m_orientation_count : 0u;
         const u32 orientation_write_role = storage.m_orientation_accepted_role ^ 1u;
 
