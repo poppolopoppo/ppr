@@ -41,7 +41,7 @@ endif()
 # `generated/imgui.cppm` re-exports every public imgui.h symbol via `using` declarations, so
 # consumers write `import imgui;` instead of textually including <imgui.h>. `imgui_internal.cppm`
 # (implicitly exporting `imgui`) provides the full `ImGuiContext` definition the engine needs to
-# access `ImGuiContext::ErrorCallback`. Both are the "Combined Module" form (v1.93.0), supporting
+# access `ImGuiContext::ErrorCallback`. Both are the "Combined Module" form (v1.93.1), supporting
 # the master and docking branches (docking-only symbols are guarded by IMGUI_HAS_DOCK, which the
 # docking-pinned `imgui.base` static library above defines). We download only the generated module
 # files (NOT configuring the third-party CMake, which would pull in example backends) and build
@@ -54,13 +54,25 @@ endif()
 set(_imgui_module_dir "${CMAKE_BINARY_DIR}/../imgui_module_bindings")
 file(MAKE_DIRECTORY "${_imgui_module_dir}")
 set(_imgui_module_files imgui.cppm imgui_internal.cppm)
+set(_imgui_module_sha256_imgui.cppm 159aa7bbc20fe239abb825c1271c2ad2972e71c60c1f7a443f4cc103c5a8ed7d)
+set(_imgui_module_sha256_imgui_internal.cppm 47d8e8994199c6a8a09404f91aa68ee892b0bf42b246bc9a539ab0ed47afd1c3)
 foreach(_imgui_module_file ${_imgui_module_files})
     set(_imgui_module_src "${_imgui_module_dir}/${_imgui_module_file}")
+    # The bindings directory is shared across presets and survives version bumps,
+    # so validate cached bytes against the pinned hash instead of trusting existence.
+    if(EXISTS "${_imgui_module_src}")
+        file(SHA256 "${_imgui_module_src}" _imgui_module_cached_hash)
+        if(NOT _imgui_module_cached_hash STREQUAL "${_imgui_module_sha256_${_imgui_module_file}}")
+            file(REMOVE "${_imgui_module_src}")
+        endif()
+        unset(_imgui_module_cached_hash)
+    endif()
     if(NOT EXISTS "${_imgui_module_src}")
         file(DOWNLOAD
-            https://raw.githubusercontent.com/stripe2933/imgui-module/v1.93.0/generated/${_imgui_module_file}
+            https://raw.githubusercontent.com/stripe2933/imgui-module/v1.93.1/generated/${_imgui_module_file}
             "${_imgui_module_src}"
             TLS_VERIFY ON
+            EXPECTED_HASH SHA256=${_imgui_module_sha256_${_imgui_module_file}}
             STATUS _imgui_module_dl_status
             LOG _imgui_module_dl_log)
         list(GET _imgui_module_dl_status 0 _imgui_module_dl_code)
