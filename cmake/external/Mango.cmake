@@ -27,6 +27,14 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_mango_module_
 file(SHA256 "${_mango_module_patch}" _mango_module_patch_hash)
 string(SHA256 _mango_source_cache_key "${PPR_TEXTURE_FORGE_MANGO_REVISION};${_mango_module_patch_hash}")
 
+# vcpkg's zlib 1.4 config package names its static target ZLIB::ZLIBSTATIC
+# (shared exports ZLIB::ZLIB), while Mango links ZLIB::ZLIB unconditionally.
+# Resolve the config package and alias the static target before Mango is added.
+find_package(ZLIB REQUIRED)
+if(TARGET ZLIB::ZLIBSTATIC AND NOT TARGET ZLIB::ZLIB)
+    add_library(ZLIB::ZLIB ALIAS ZLIB::ZLIBSTATIC)
+endif()
+
 CPMAddPackage(
     NAME mango
     GITHUB_REPOSITORY t0rakka/mango
