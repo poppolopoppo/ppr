@@ -2975,6 +2975,74 @@ thickness_fine = 1
             PPR_TEST_ASSERT(not seedMatterParticles(matter, grid, recipe));
         };
 
+        PPR_UNIT_TEST (particle_seeding_keeps_subcell_centres_inside_the_free_pocket) {
+            auto recipe = numericRecipe();
+            recipe.m_cell_size_m = 0.5;
+            recipe.m_reference_thickness_m = 2.0;
+            recipe.m_materials.push_back({99u, false, false, EGenerationMatter::liquid, 1000.0});
+
+            constexpr GlobalCellPos cell{127u, 127u};
+            ChunkGrid grid;
+            for (u32 y = cell.m_y - 1u; y <= cell.m_y + 1u; ++y) {
+                for (u32 x = cell.m_x - 1u; x <= cell.m_x + 1u; ++x) {
+                    if (x != cell.m_x or y != cell.m_y) {
+                        PPR_TEST_ASSERT(not grid.setCell({x, y}, {17u, 293.0f}));
+                    }
+                }
+            }
+
+            // The lone void sample contains four reflected lobes, one per surrounding dual.
+            constexpr double volume = (4.0 * 13.0 / 64.0) * 0.5 * 0.5 * 2.0;
+            InitialMatter matter;
+            matter.m_regions.push_back({
+                .m_identity = 1u,
+                .m_material = 99u,
+                .m_temperature_k = 293.0,
+                .m_bulk_density_kg_m3 = 1000.0,
+                .m_volume_m3 = volume,
+                .m_mass_kg = 1000.0 * volume,
+                .m_spans = {{cell.m_y, cell.m_x, cell.m_x + 1u}},
+            });
+
+            constexpr std::array<std::array<double, 2>, 6> lobe{
+                {{0.0, 0.0}, {16.0, 0.0}, {15.0, 7.0}, {12.0, 12.0}, {7.0, 15.0}, {0.0, 16.0}}};
+            for (const u32 subdivision: {1u, 2u}) {
+                matter.m_regions.front().m_subdivision = subdivision;
+                const auto seeded = seedMatterParticles(matter, grid, recipe);
+                PPR_TEST_ASSERT(seeded and seeded->m_chunks.size() == 1u);
+
+                const auto records = seeded->m_chunks.front().records();
+                PPR_TEST_ASSERT(records.size() == subdivision * subdivision);
+                double seeded_volume = 0.0;
+                for (const auto &record: records) {
+                    const double x = std::abs(record.m_x_m / recipe.m_cell_size_m - (cell.m_x + 0.5)) * 32.0;
+                    const double y = std::abs(record.m_y_m / recipe.m_cell_size_m - (cell.m_y + 0.5)) * 32.0;
+                    for (std::size_t edge = 1u; edge + 1u < lobe.size(); ++edge) {
+                        const auto a = lobe[edge];
+                        const auto b = lobe[edge + 1u];
+                        PPR_TEST_ASSERT((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) > 0.0);
+                    }
+
+                    seeded_volume += record.m_volume_m3;
+                }
+
+                PPR_TEST_ASSERT(std::abs(seeded_volume - volume) < 1.0e-12);
+            }
+
+            // An isolated solid sample has nonzero free area in its native cell,
+            // but each of the prescribed seed positions is still inside the solid.
+            ChunkGrid isolated_solid;
+            PPR_TEST_ASSERT(not isolated_solid.setCell(cell, {17u, 293.0f}));
+            auto &region = matter.m_regions.front();
+            region.m_volume_m3 = (3.0 / 16.0) * 0.5 * 0.5 * 2.0;
+            region.m_mass_kg = region.m_volume_m3 * region.m_bulk_density_kg_m3;
+            for (const u32 subdivision: {1u, 2u}) {
+                region.m_subdivision = subdivision;
+                const auto rejected = seedMatterParticles(matter, isolated_solid, recipe);
+                PPR_TEST_ASSERT(not rejected and rejected.error() == std::errc::invalid_argument);
+            }
+        };
+
         PPR_UNIT_TEST (particle_edits_are_local_atomic_and_pure_digs_preserve_frozen_records) {
             auto recipe = numericRecipe();
             recipe.m_materials.push_back({99u, false, false, EGenerationMatter::gas, 1.0});
@@ -3888,9 +3956,9 @@ thickness_fine = 1
                 }
             }
             auto isolated = generationEmptyArea(grid, cell, h);
-            PPR_TEST_ASSERT(isolated and *isolated == 0.5 * h * h);
+            PPR_TEST_ASSERT(isolated and std::abs(*isolated - (13.0 / 16.0) * h * h) < 1.0e-12);
             auto clipped = generationEmptyArea(grid, cell, h, 64.5 / 3.0);
-            PPR_TEST_ASSERT(clipped and *clipped == 0.25 * h * h);
+            PPR_TEST_ASSERT(clipped and std::abs(*clipped - (13.0 / 32.0) * h * h) < 1.0e-12);
             PPR_TEST_ASSERT(not grid.setCell(cell, {17u, 293.0f}));
             auto solid = generationEmptyArea(grid, cell, h);
             PPR_TEST_ASSERT(solid and *solid == 0.0);
@@ -3907,6 +3975,42 @@ thickness_fine = 1
                 PPR_TEST_ASSERT(whole and lower);
                 PPR_TEST_ASSERT(*whole >= 0.0 and *whole <= 1.0 / 9.0);
                 PPR_TEST_ASSERT(*lower >= 0.0 and *lower <= *whole);
+            }
+        };
+
+        PPR_UNIT_TEST (matter_volume_integrates_single_corner_edge_saddle_and_concave_cases) {
+            struct Case {
+                u32 mask;
+                double empty_fraction;
+            };
+            constexpr std::array<Case, 4> cases{{{1u, 51.0 / 64.0}, {3u, 0.5}, {5u, 19.0 / 32.0}, {7u, 13.0 / 64.0}}};
+            constexpr std::array<std::array<u32, 2>, 2> bits{{{0u, 1u}, {3u, 2u}}};
+            constexpr double h = 0.5;
+            constexpr double thickness = 2.0;
+
+            for (const auto [mask, empty_fraction]: cases) {
+                ChunkGrid grid;
+                // Repeat the 2x2 samples across the chunk corner. Each of the
+                // four central native cells sees four copies of its dual quadrant.
+                for (u32 y = 126u; y <= 129u; ++y) {
+                    for (u32 x = 126u; x <= 129u; ++x) {
+                        const u32 bit = bits[(y + 1u) % 2u][(x + 1u) % 2u];
+                        if ((mask & (1u << bit)) != 0u) {
+                            PPR_TEST_ASSERT(not grid.setCell({x, y}, {17u, 293.0f}));
+                        }
+                    }
+                }
+
+                double volume = 0.0;
+                for (u32 y = 127u; y <= 128u; ++y) {
+                    for (u32 x = 127u; x <= 128u; ++x) {
+                        const auto area = generationEmptyArea(grid, {x, y}, h);
+                        PPR_TEST_ASSERT(area.has_value());
+                        volume += *area * thickness;
+                    }
+                }
+
+                PPR_TEST_ASSERT(std::abs(volume / 4.0 - empty_fraction * h * h * thickness) < 1.0e-12);
             }
         };
 
@@ -4193,9 +4297,9 @@ thickness_fine = 1
                 }
                 volume += region.m_volume_m3;
             }
-            // Four corner void cells lose1/8 cell each to their diagonal solid
-            // neighbour. Whole-cell counting would incorrectly give49/9 m3.
-            PPR_TEST_ASSERT(std::abs(volume - 48.5 / 9.0) < 1.0e-12);
+            // Each interior corner loses its quarter-dual minus the 13/64 empty lobe.
+            constexpr double corner_intrusion = 1.0 / 4.0 - 13.0 / 64.0;
+            PPR_TEST_ASSERT(std::abs(volume - (49.0 - 4.0 * corner_intrusion) / 9.0) < 1.0e-12);
             PPR_TEST_ASSERT(first->m_regions[0u].m_fill_height_m == std::optional<double>{64.0 / 3.0});
             const auto [context, cancel] = context::withCancel(context::background());
             cancel();
@@ -4725,6 +4829,7 @@ namespace pP::tests {
             detail::WorldGen::biome_lining_stops_threshold_caves_and_replays_across_chunks,
             detail::WorldGen::biome_sample_forces_selected_context_without_start_or_foreign_geometry,
             detail::WorldGen::particle_seeding_replays_large_regions_with_coherent_positive_mass,
+            detail::WorldGen::particle_seeding_keeps_subcell_centres_inside_the_free_pocket,
             detail::WorldGen::particle_edits_are_local_atomic_and_pure_digs_preserve_frozen_records,
             detail::WorldGen::macro_layout_replays_spacing_and_spatial_nearest_matches_oracle,
             detail::WorldGen::macro_layout_reports_infeasible_constraints_and_cancellation,
@@ -4741,6 +4846,7 @@ namespace pP::tests {
             detail::WorldGen::chunk_raster_protects_template_reservations_from_cave_fields,
             detail::WorldGen::compiled_noise_algorithms_replay_and_support_concurrent_sampling,
             detail::WorldGen::matter_area_clips_shared_contours_and_horizontal_height,
+            detail::WorldGen::matter_volume_integrates_single_corner_edge_saddle_and_concave_cases,
             detail::WorldGen::vacuum_palette_preserves_unstamped_sealed_reservation_substrate,
             detail::WorldGen::open_surface_and_continuous_bedrock_override_every_terrain_phase,
             detail::WorldGen::warped_beds_and_clustered_pores_replay_through_split_filters,

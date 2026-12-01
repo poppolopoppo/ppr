@@ -42,6 +42,8 @@ export namespace pP::sim {
     // seeding + validation
     // ------------------------------------------------------------------
 
+    /// Seed the prescribed cell or subcell centres. A centre covered by static
+    /// terrain invalidates the region rather than dropping part of its volume.
     [[nodiscard]] Expected<MatterParticleSnapshot> seedMatterParticles(
         const InitialMatter &matter, const ChunkGrid &grid, const GenerationRecipe &recipe,
         const SharedContext &context = nullptr);
