@@ -266,6 +266,12 @@ export namespace pP {
         // instead.
         [[nodiscard]] std::error_code retireCompletedFrames();
 
+        // Owner-side capacity service for the editor's ordered submissions.
+        // Encoders are one-shot in Slang-RHI; unused encoders stay provisioned.
+        [[nodiscard]] std::error_code provisionFrameCommands(u64 frame_id, u32 count);
+        void finishFrameCommands() noexcept;
+        [[nodiscard]] std::error_code provisionFrameSurface(const SurfaceWindowSnapshot &window);
+
         // Non-acquiring admission probe shared by producers: sweeps
         // completions, then reports the frame's fate WITHOUT taking a
         // credit. Success means the producer may build; capacity-busy
@@ -425,6 +431,8 @@ export namespace pP {
             const SurfaceWindowSnapshot &window, SurfaceRecord **out_record);
 
         [[nodiscard]] std::error_code resizeWindowSurface_(SurfaceRecord &record, const int2 &new_extent);
+        [[nodiscard]] std::error_code takeFrameEncoder_(
+            std::optional<GpuStageIdentity> timing, rhi::ComPtr<rhi::ICommandEncoder> &encoder);
 
         [[nodiscard]] std::error_code updateWindowSurface_(SurfaceRecord &record, const int2 &new_extent, bool vsync);
         [[nodiscard]] rhi::SurfaceConfig buildSurfaceConfig_(const int2 &extent, bool vsync) const;
@@ -529,6 +537,8 @@ export namespace pP {
         std::array<bool, 2u> m_gpu_query_surface_frames{};
         bool m_gpu_timing_enabled{};
         rhi::ComPtr<rhi::ICommandQueue> m_graphics_queue{};
+        std::array<rhi::ComPtr<rhi::ICommandEncoder>, 3u> m_frame_encoders{};
+        std::optional<u64> m_provisioned_frame{};
         // The one app-owned monotonic fence: one signalled value per frame
         // SUBMIT, never an internal queue ID.
         FrameFence m_frame_fence{};

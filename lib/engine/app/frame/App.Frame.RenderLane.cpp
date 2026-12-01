@@ -145,13 +145,15 @@ namespace pP {
     }
 
     std::span<const u32> FrameReceipt::chunkIds() const noexcept {
-        return m_storage ? std::span<const u32>{m_storage->m_slots[m_slot.m_index].m_request.m_grid_stage.m_ack_chunk_ids}
-                         : std::span<const u32>{};
+        return m_storage
+                   ? std::span<const u32>{m_storage->m_slots[m_slot.m_index].m_request.m_grid_stage.m_ack_chunk_ids}
+                   : std::span<const u32>{};
     }
 
     std::span<const u64> FrameReceipt::revisions() const noexcept {
-        return m_storage ? std::span<const u64>{m_storage->m_slots[m_slot.m_index].m_request.m_grid_stage.m_ack_revisions}
-                         : std::span<const u64>{};
+        return m_storage
+                   ? std::span<const u64>{m_storage->m_slots[m_slot.m_index].m_request.m_grid_stage.m_ack_revisions}
+                   : std::span<const u64>{};
     }
 
     FrameRequestHandle::FrameRequestHandle(FrameReceipt receipt) noexcept : m_lease{std::move(receipt)} {
@@ -200,7 +202,23 @@ namespace pP {
     FrameRequestSlots::FrameRequestSlots() : m_storage{std::make_shared<FrameReceipt::Storage>()} {
     }
 
-    std::optional<FrameRequestHandle> FrameRequestSlots::reserve() noexcept {
+    bool FrameRequestSlots::provisionUi(const DetachedUiCapacity &capacity) {
+        bool complete = true;
+        for (auto &slot: m_storage->m_slots) {
+            if (slot.m_readers.load(std::memory_order_acquire) != 0u) {
+                complete = false;
+                continue;
+            }
+
+            slot.m_request.m_ui.provision(capacity);
+        }
+
+        m_pending_ui_capacity = complete ? std::nullopt : std::optional{capacity};
+        return complete;
+    }
+
+    std::optional<FrameRequestHandle> FrameRequestSlots::reserve(ERenderFrameDrop *const drop_reason) noexcept {
+        ERenderFrameDrop rejected = ERenderFrameDrop::queue_full;
         for (u32 index = 0u; index < kCapacity; ++index) {
             auto &slot = m_storage->m_slots[index];
             u32 free = 0u;
@@ -213,16 +231,35 @@ namespace pP {
                 continue;
             }
 
+            // A receipt can release this slot after the control pass skipped
+            // it. Leave it free for the next provisioning pass.
+            if (m_pending_ui_capacity) {
+                const auto &required = *m_pending_ui_capacity;
+                const auto &ui = slot.m_request.m_ui;
+                if (not ui.m_bounded or
+                    ui.m_vertices.capacity() < required.m_vertices or
+                    ui.m_indices.capacity() < required.m_indices or
+                    ui.m_commands.capacity() < required.m_commands or
+                    ui.m_font_pixels.capacity() < required.m_font_bytes) {
+                    rejected = ERenderFrameDrop::client_capacity;
+                    slot.m_readers.store(0u, std::memory_order_release);
+                    continue;
+                }
+            }
+
             slot.m_request.m_grid_stage.resetForReuse();
             return FrameRequestHandle{FrameReceipt{m_storage, {++slot.m_generation, index}}};
+        }
+
+        if (drop_reason) {
+            *drop_reason = rejected;
         }
 
         return std::nullopt;
     }
 
     FrameRequestHandle FrameRequestSlots::claim_(const FrameSlotId slot) noexcept {
-        PPR_ASSERT(
-            slot.m_index < kCapacity and m_storage->m_slots[slot.m_index].m_generation == slot.m_generation);
+        PPR_ASSERT(slot.m_index < kCapacity and m_storage->m_slots[slot.m_index].m_generation == slot.m_generation);
         return FrameRequestHandle{FrameReceipt{m_storage, slot}};
     }
 
@@ -367,9 +404,10 @@ namespace pP {
     // main-side submission
     // ------------------------------------------------------------------
 
-    void RenderLane::setExecutor(RenderFrameExecutor executor) {
+    void RenderLane::setExecutor(RenderFrameExecutor executor, RenderFrameExecutor provision) {
         const std::lock_guard guard{m_callback_mutex};
         m_executor = std::move(executor);
+        m_provision = std::move(provision);
     }
 
     void RenderLane::setSurfaceExecutor(RenderSurfaceExecutor executor) {
@@ -459,6 +497,14 @@ namespace pP {
     }
 
     ERenderFrameDrop RenderLane::frameAdmission_(const RenderFrameRequest &request) const noexcept {
+        if (request.m_packet and
+            request.m_packet->m_surface_identity == m_scene_surface.m_handle and
+            isSurfaceWorkObsolete(
+                m_scene_surface.m_generation != kSurfaceGenerationNone, request.m_packet->m_surface_generation,
+                m_scene_surface.m_generation)) {
+            return ERenderFrameDrop::obsolete_surface;
+        }
+
         const auto *const world = std::get_if<WorldOffer>(&request.offer());
         if (not world) {
             return ERenderFrameDrop::none;
@@ -486,14 +532,6 @@ namespace pP {
         }
 
         if (const auto *const redraw = std::get_if<ReleasedRedrawPermit>(&world->m_access)) {
-            if (request.m_packet and
-                request.m_packet->m_surface_identity == m_scene_surface.m_handle and
-                isSurfaceWorkObsolete(
-                    m_scene_surface.m_generation != kSurfaceGenerationNone, request.m_packet->m_surface_generation,
-                    m_scene_surface.m_generation)) {
-                return ERenderFrameDrop::obsolete_surface;
-            }
-
             return releasedRedrawPermitLocked_(redraw->m_writer) == *redraw ? ERenderFrameDrop::none
                                                                             : ERenderFrameDrop::stale_boundary;
         }
@@ -526,8 +564,12 @@ namespace pP {
         }
     }
 
-    std::optional<FrameRequestHandle> RenderLane::reserveFrame() noexcept {
-        return m_frame_slots.reserve();
+    std::optional<FrameRequestHandle> RenderLane::reserveFrame(ERenderFrameDrop *const drop_reason) noexcept {
+        return m_frame_slots.reserve(drop_reason);
+    }
+
+    bool RenderLane::provisionFrameUi(const DetachedUiCapacity &capacity) {
+        return m_frame_slots.provisionUi(capacity);
     }
 
     std::error_code RenderLane::submitFrame(RenderFrameRequest request) noexcept {
@@ -547,8 +589,9 @@ namespace pP {
         }
 
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldControls, handle.m_lease.m_storage == m_frame_slots.m_storage ? std::error_code{}
-                                                                              : std::make_error_code(std::errc::invalid_argument));
+            WorldControls, handle.m_lease.m_storage == m_frame_slots.m_storage
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::invalid_argument));
 
         auto &request = handle.request();
         if (m_stop_initiated.load(std::memory_order_acquire) or not m_running.load(std::memory_order_acquire))
@@ -1229,6 +1272,7 @@ namespace pP {
                 {
                     const std::lock_guard guard{m_callback_mutex};
                     m_executor = RenderFrameExecutor{};
+                    m_provision = RenderFrameExecutor{};
                     m_world_executor = GridWorldExecutor{};
                 }
                 u64 drained = 0u;
@@ -1484,6 +1528,7 @@ namespace pP {
         result.m_reservation_frame_id = holder->m_reservation_frame_id;
         stampFrameGridIntent(*holder, result);
         RenderFrameExecutor *executor = nullptr;
+        RenderFrameExecutor *provision = nullptr;
         ERenderFrameDrop rejected{};
         bool writer_sealed{};
         {
@@ -1498,6 +1543,7 @@ namespace pP {
         {
             const std::lock_guard guard{m_callback_mutex};
             executor = m_executor ? &m_executor : nullptr;
+            provision = m_provision ? &m_provision : nullptr;
         }
         if (m_frame_trace) {
             const char *reason = executor ? "accepted" : "no_executor";
@@ -1519,23 +1565,30 @@ namespace pP {
             // setExecutor) never races a running executor — the contract
             // binds it before the first submit.
             if (executor != nullptr and rejected == ERenderFrameDrop::none) {
-                const hal::ProfileScope scope_lane_execute{"PPR.Frame.LaneExecute"};
-                const auto started = m_execution_clock.now();
                 try {
-                    result.m_error = (*executor)(*holder, result);
+                    if (provision != nullptr) {
+                        result.m_error = (*provision)(*holder, result);
+                    }
+
+                    if (not result.m_error and not result.m_dropped) {
+                        const hal::ProfileScope scope_lane_execute{"PPR.Frame.LaneExecute"};
+                        const auto started = m_execution_clock.now();
+                        PPR_DEFER {
+                            result.m_execution_sample.emplace(
+                                RenderExecutionSample{
+                                    result.m_frame_id, started - holder->m_queued_at,
+                                    m_execution_clock.now() - started});
+                        };
+                        result.m_error = (*executor)(*holder, result);
+                    }
                 } catch (const std::bad_alloc &) {
                     hal::fatalExit("allocation-failure");
                 } catch (...) {
                     result.m_error = std::make_error_code(std::errc::state_not_recoverable);
                 }
-
-                const auto elapsed = m_execution_clock.now() - started;
-                result.m_execution_sample.emplace(
-                    RenderExecutionSample{result.m_frame_id, started - holder->m_queued_at, elapsed});
             } else {
-                result.m_error = rejected == ERenderFrameDrop::none
-                                     ? std::make_error_code(std::errc::not_connected)
-                                     : std::error_code{};
+                result.m_error = rejected == ERenderFrameDrop::none ? std::make_error_code(std::errc::not_connected)
+                                                                    : std::error_code{};
                 result.m_dropped = true;
                 result.m_drop_reason = rejected;
             }

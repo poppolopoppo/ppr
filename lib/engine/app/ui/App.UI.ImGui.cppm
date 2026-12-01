@@ -299,6 +299,15 @@ export namespace pP {
         bool m_reset_render_state{false};
     };
 
+    struct DetachedUiCapacity {
+        std::size_t m_vertices{};
+        std::size_t m_indices{};
+        std::size_t m_commands{};
+        std::size_t m_font_bytes{};
+
+        void include(const DetachedUiCapacity &other) noexcept;
+    };
+
     struct DetachedUiDrawData {
         u64 m_frame_id{0u};
         float2 m_display_size{};
@@ -315,6 +324,10 @@ export namespace pP {
         int2 m_font_extent{zero_v};
         Array<u8> m_font_pixels{};
         bool m_has_content{false};
+        bool m_bounded{};
+        DetachedUiCapacity m_required{};
+
+        void provision(const DetachedUiCapacity &capacity);
     };
 
     // Fence-awareness seam for UI backends behind IUIService: the frame

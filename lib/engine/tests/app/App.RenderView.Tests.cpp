@@ -231,7 +231,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(plan->m_groups[0].m_first_payload == 0u);
             PPR_TEST_ASSERT(plan->m_groups[0].m_instance_count == 2u);
             PPR_TEST_ASSERT(plan->m_groups[0].m_count == 36u);
-            PPR_TEST_ASSERT(plan->m_groups[0].m_source_indices.size() == 2u);
+            PPR_TEST_ASSERT(plan->sourceIndices(plan->m_groups[0]).size() == 2u);
             // Vertex count, pipeline variant, and index start each split the group.
             PPR_TEST_ASSERT(plan->m_groups[1].m_first_payload == 2u);
             PPR_TEST_ASSERT(plan->m_groups[1].m_instance_count == 1u);
@@ -267,8 +267,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(interleaved->m_groups.size() == 2u);
             PPR_TEST_ASSERT(interleaved->m_groups[0].m_first_payload == 0u);
             PPR_TEST_ASSERT(interleaved->m_groups[0].m_instance_count == 2u);
-            PPR_TEST_ASSERT(interleaved->m_groups[0].m_source_indices[0] == 0u);
-            PPR_TEST_ASSERT(interleaved->m_groups[0].m_source_indices[1] == 2u);
+            PPR_TEST_ASSERT(interleaved->sourceIndices(interleaved->m_groups[0])[0] == 0u);
+            PPR_TEST_ASSERT(interleaved->sourceIndices(interleaved->m_groups[0])[1] == 2u);
             PPR_TEST_ASSERT(interleaved->m_groups[1].m_first_payload == 2u);
 
             // Regression (interleaved A/B/A/B/A): a group's payload base is a
@@ -314,10 +314,10 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(ab->m_groups[0].m_vertex_buffer == kBucketAVertices);
                 PPR_TEST_ASSERT(ab->m_groups[0].m_index_buffer == kBucketAIndices);
                 PPR_TEST_ASSERT(ab->m_groups[0].m_ib_start == 0u);
-                PPR_TEST_ASSERT(ab->m_groups[0].m_source_indices.size() == 3u);
-                PPR_TEST_ASSERT(ab->m_groups[0].m_source_indices[0] == 0u);
-                PPR_TEST_ASSERT(ab->m_groups[0].m_source_indices[1] == 2u);
-                PPR_TEST_ASSERT(ab->m_groups[0].m_source_indices[2] == 4u);
+                PPR_TEST_ASSERT(ab->sourceIndices(ab->m_groups[0]).size() == 3u);
+                PPR_TEST_ASSERT(ab->sourceIndices(ab->m_groups[0])[0] == 0u);
+                PPR_TEST_ASSERT(ab->sourceIndices(ab->m_groups[0])[1] == 2u);
+                PPR_TEST_ASSERT(ab->sourceIndices(ab->m_groups[0])[2] == 4u);
 
                 // Non-zero payload base: the staged draw at that payload index
                 // is an A draw, so this asserts the group did NOT read it.
@@ -326,9 +326,9 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(ab->m_groups[1].m_vertex_buffer == kBucketBVertices);
                 PPR_TEST_ASSERT(ab->m_groups[1].m_index_buffer == kBucketBIndices);
                 PPR_TEST_ASSERT(ab->m_groups[1].m_ib_start == 6u);
-                PPR_TEST_ASSERT(ab->m_groups[1].m_source_indices.size() == 2u);
-                PPR_TEST_ASSERT(ab->m_groups[1].m_source_indices[0] == 1u);
-                PPR_TEST_ASSERT(ab->m_groups[1].m_source_indices[1] == 3u);
+                PPR_TEST_ASSERT(ab->sourceIndices(ab->m_groups[1]).size() == 2u);
+                PPR_TEST_ASSERT(ab->sourceIndices(ab->m_groups[1])[0] == 1u);
+                PPR_TEST_ASSERT(ab->sourceIndices(ab->m_groups[1])[1] == 3u);
             }
 
             // Degenerate inputs stay valid: an empty span plans no groups, and a

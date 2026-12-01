@@ -32,6 +32,32 @@ import engine.shader;
 namespace pP {
     PPR_DEFINE_LOG_CATEGORY(RHI, info, none)
 
+    // ------------------------------------------------------------------
+    // frame-work telemetry
+    // ------------------------------------------------------------------
+
+    namespace {
+        thread_local rhi::FrameGpuActivity g_frame_gpu_activity{};
+    }
+
+    rhi::FrameGpuActivity rhi::frameGpuActivity() noexcept {
+        return g_frame_gpu_activity;
+    }
+
+    ::slang_rhi::Result rhi::countFrameResource(const ::slang_rhi::Result result) noexcept {
+        g_frame_gpu_activity.m_resource_creations += SLANG_SUCCEEDED(result);
+        return result;
+    }
+
+    ::slang_rhi::Result rhi::countFrameCommandEncoder(const ::slang_rhi::Result result) noexcept {
+        g_frame_gpu_activity.m_command_encoder_creations += SLANG_SUCCEEDED(result);
+        return result;
+    }
+
+    void rhi::countFrameCompletionWait() noexcept {
+        ++g_frame_gpu_activity.m_completion_waits;
+    }
+
     namespace {
         // ------------------------------------------------------------------
         // slang-rhi error codes

@@ -14,8 +14,8 @@ namespace pP {
     // ------------------------------------------------------------------
 
     PictureDecision selectPictureSource(
-        const ClaimedOffer &claim, const DesiredPicture &desired, const OwnerAvailability &available) noexcept {
-        if (const auto *const screen = std::get_if<NoWorldScreen>(&claim.m_offer)) {
+        const FrameOffer &offer, const DesiredPicture &desired, const OwnerAvailability &available) noexcept {
+        if (const auto *const screen = std::get_if<NoWorldScreen>(&offer)) {
             switch (screen->m_reason) {
                 case ENoWorldReason::loading: return std::unexpected(PictureAbsence::Loading);
                 case ENoWorldReason::unbound: return std::unexpected(PictureAbsence::NoWorld);
@@ -24,7 +24,7 @@ namespace pP {
             std::unreachable();
         }
 
-        const auto &world = std::get<WorldOffer>(claim.m_offer);
+        const auto &world = std::get<WorldOffer>(offer);
         const auto *const live = std::get_if<LiveInputPermit>(&world.m_access);
         const auto *const redraw = std::get_if<ReleasedRedrawPermit>(&world.m_access);
         if (live and available.m_live_ready) {

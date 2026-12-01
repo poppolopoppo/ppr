@@ -121,12 +121,16 @@ export namespace pP {
             i32 m_base_vertex = 0;
             u32 m_first_payload = 0u;
             u32 m_instance_count = 0u;
-            Array<u32> m_source_indices{};
         };
 
         struct DrawPlan {
             Array<DrawGroup> m_groups{};
+            Array<u32> m_source_indices{};
             u32 m_payload_count = 0u;
+
+            [[nodiscard]] std::span<const u32> sourceIndices(const DrawGroup &group) const noexcept {
+                return std::span<const u32>{m_source_indices}.subspan(group.m_first_payload, group.m_instance_count);
+            }
         };
 
         // One submitted instance with its bag and material handles resolved to
@@ -253,6 +257,8 @@ export namespace pP {
 
         [[nodiscard]] std::error_code stageSceneActors(
             const TriangleStagedFrame &stage, bool replace, FenceCompletionValue completed);
+        [[nodiscard]] std::error_code provisionSceneActors(
+            rhi::IDevice &device, u32 count, FenceCompletionValue completed);
         [[nodiscard]] std::error_code renderSceneActors(
             const DrawContext &context, std::optional<ActorGeneration> released);
         [[nodiscard]] ActorGeneration acceptedActors() const noexcept {
@@ -342,7 +348,9 @@ export namespace pP {
         // Fail-closed resolve of every submitted instance, all-or-nothing: one
         // stale handle or stride mismatch fails the whole frame before any
         // encode. Zero-count bags resolve but are dropped by the caller.
-        [[nodiscard]] Expected<Array<ResolvedInstance>> resolveInstances_() const;
+        [[nodiscard]] std::error_code resolveInstances_(Array<ResolvedInstance> &out) const;
+        static void planDrawsInto_(
+            std::span<const ResolvedInstance> instances, DrawPlan &plan, Array<u32> &groups_by_source);
 
         [[nodiscard]] Expected<ResolvedInstance> resolveOne_(const SubmittedInstance &instance) const;
 
@@ -466,6 +474,9 @@ export namespace pP {
         // Growth can detach the accepted buffer from the writable ring.
         ActorBacking m_accepted_actors{};
         std::optional<ActorBacking> m_candidate_actors{};
+        DrawPlan m_actor_plan_spare{};
+        Array<ResolvedInstance> m_resolved_scratch{};
+        Array<u32> m_actor_group_scratch{};
         bool m_accepted_actors_read{};
         bool m_root_slot_used{};
 

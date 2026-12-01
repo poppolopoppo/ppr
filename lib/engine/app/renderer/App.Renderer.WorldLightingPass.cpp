@@ -48,7 +48,8 @@ namespace pP {
                 static_cast<u32>(rhi::BufferUsage::CopyDestination));
             desc.defaultState = rhi::ResourceState::UnorderedAccess;
             desc.label = label;
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, device.createBuffer(desc, initial, result.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, rhi::countFrameResource(device.createBuffer(desc, initial, result.writeRef())));
             return {};
         }
 
@@ -65,7 +66,8 @@ namespace pP {
             desc.usage = rhi::BufferUsage::CopyDestination;
             desc.defaultState = rhi::ResourceState::CopyDestination;
             desc.label = label;
-            PPR_RETURN_ERROR_ON_FAIL(WorldLighting, device.createBuffer(desc, nullptr, result.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldLighting, rhi::countFrameResource(device.createBuffer(desc, nullptr, result.writeRef())));
             return {};
         }
 

@@ -228,6 +228,7 @@ namespace pP {
         }
         rhi::IFence *fences[] = {m_fence.get()};
         const u64 values[] = {value};
+        rhi::countFrameCompletionWait();
         if (const std::error_code wait_err = make_error_code(
                 m_device->waitForFences(1u, fences, values, true, timeout_ns))) [[unlikely]] {
             // UNKNOWN completion, never confirmed loss: the high-water mark

@@ -14,24 +14,18 @@ export namespace pP {
     // owner-lane picture selection
     // ------------------------------------------------------------------
 
-    // Borrows the immutable offer after admission. The owner executes the
-    // decision synchronously within this claim and its request lifetime.
-    struct ClaimedOffer {
-        const FrameOffer &m_offer;
-    };
-
     struct DesiredPicture {
         const CameraSnapshot &m_camera;
         PostProcessPass::AppliedPictureKey m_key;
     };
 
-    struct ClaimedLiveInputs {
+    struct SelectedLiveInputs {
         LiveInputPermit m_permit;
     };
 
-    // The backing stays with the current owner. The lease names the exact
-    // publication to draw with the current request's view.
-    struct ReleasedSceneReadLease {
+    // A selection names the publication; the owner still checks the stamp
+    // against its backing before drawing.
+    struct ReleasedSceneSelection {
         ReleasedSceneStamp m_stamp;
         const CameraSnapshot &m_camera;
         PresentationGrid m_grid;
@@ -47,11 +41,11 @@ export namespace pP {
     };
 
     struct LiveAB {
-        ClaimedLiveInputs inputs;
+        SelectedLiveInputs inputs;
     };
 
     struct ReleasedAB {
-        ReleasedSceneReadLease scene;
+        ReleasedSceneSelection scene;
     };
 
     struct RetainedB {
@@ -70,5 +64,5 @@ export namespace pP {
     using PictureDecision = std::expected<SelectedPictureSource, PictureAbsence>;
 
     [[nodiscard]] PictureDecision selectPictureSource(
-        const ClaimedOffer &claim, const DesiredPicture &desired, const OwnerAvailability &available) noexcept;
+        const FrameOffer &offer, const DesiredPicture &desired, const OwnerAvailability &available) noexcept;
 }

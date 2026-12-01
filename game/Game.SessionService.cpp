@@ -410,7 +410,9 @@ namespace pP::game {
         }
 
         SessionServiceBatch batch{};
-        batch.m_deliveries.swap(m_pending);
+        if (not m_pending.empty()) {
+            batch.m_deliveries.swap(m_pending);
+        }
 
         // A retry that exhausted its opaque budget is retired here instead of
         // injected: it is the only place the service stops retrying.
@@ -451,18 +453,25 @@ namespace pP::game {
 
     Array<SessionDelivery> SessionService::takeAcknowledgments() {
         Array<SessionDelivery> results;
+        takeAcknowledgments(results);
+        return results;
+    }
+
+    void SessionService::takeAcknowledgments(Array<SessionDelivery> &out) {
         auto current = m_pending.begin();
         while (current != m_pending.end()) {
             if (std::holds_alternative<RenderFrameResult>(*current) or
                 std::holds_alternative<GridWorldResult>(*current)) {
-                results.push_back(std::move(*current));
+                out.push_back(std::move(*current));
                 current = m_pending.erase(current);
             } else {
                 ++current;
             }
         }
+    }
 
-        return results;
+    void SessionService::provisionInbox(const std::size_t count) {
+        m_pending.reserve(count);
     }
 
     void SessionService::endService() noexcept {

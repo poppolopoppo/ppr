@@ -195,11 +195,11 @@ namespace pP::colony {
     // errand advancement
     // ------------------------------------------------------------------
 
-    std::error_code advanceErrands(
-        sim::ChunkGrid &grid, sim::Registry &registry, Pathfinder &finder, Array<sim::ChunkPos> &touched,
-        const u32 cell_budget, const ContentCatalog *const catalog,
-        const std::optional<std23::function_ref<std::error_code(sim::ChunkPos)>> before_write,
-        const std::optional<std23::function_ref<Expected<bool>(sim::GlobalCellPos, sim::Cell, sim::Cell)>> admit_cell) {
+    std::error_code planErrands(
+        sim::Registry &registry, const u32 edge, const u32 cell_budget, const ContentCatalog *const catalog,
+        const std23::function_ref<Expected<sim::Cell>(sim::GlobalCellPos)> read,
+        const std23::function_ref<Expected<bool>(sim::GlobalCellPos, sim::Cell, sim::Cell)> write,
+        const std23::function_ref<void(sim::Entity, u32)> save_progress) {
         Array<sim::Entity> live{};
 
         for (const auto &[entity, errand]: registry.view<BuildErrand>()) {
@@ -208,12 +208,12 @@ namespace pP::colony {
                 PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, std::errc::invalid_argument);
             }
             if (errand.m_progress < errand.m_total) {
-                PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, validateFootprint(errand.m_print, catalog, grid.edge()));
+                PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, validateFootprint(errand.m_print, catalog, edge));
                 if (catalog != nullptr) {
                     // Validate every remaining ID before this tick performs any writes.
                     for (u32 step = errand.m_progress; step < errand.m_total; ++step) {
                         const auto &print = errand.m_print;
-                        const auto cell = grid.getCell(
+                        const auto cell = read(
                             {print.m_min.m_x + step % print.m_width, print.m_min.m_y + step / print.m_width});
                         PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, cell);
                         if (cell->m_element != kElementVacuum) {
@@ -239,28 +239,31 @@ namespace pP::colony {
         }
 
         u32 left = cell_budget;
-        bool wrote = false;
         bool held = false;
 
         for (const sim::Entity entity: live) {
-            BuildErrand *errand = registry.get<BuildErrand>(entity);
+            const auto *const errand = registry.get<BuildErrand>(entity);
             if (errand == nullptr) {
                 continue;
             }
-            while (left > 0u and errand->m_progress < errand->m_total) {
-                const u32 step = errand->m_progress;
-                const u32 x = errand->m_print.m_min.m_x + step % errand->m_print.m_width;
-                const u32 y = errand->m_print.m_min.m_y + step / errand->m_print.m_width;
-                const auto current = grid.getCell({x, y});
-                PPR_ASSERT(current.has_value());
+
+            u32 step = errand->m_progress;
+            while (left > 0u and step < errand->m_total) {
+                const sim::GlobalCellPos pos{
+                    errand->m_print.m_min.m_x + step % errand->m_print.m_width,
+                    errand->m_print.m_min.m_y + step / errand->m_print.m_width};
+                const auto current = read(pos);
+                PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, current);
+
                 const u16 element = errand->m_print.m_solid ? errand->m_print.m_element : kElementVacuum;
                 if (current->m_element == element) {
                     // Already the target: count progress without a write so
                     // markDirty's changed-content contract is never violated.
                     // Skips cost no budget and invalidate nothing.
-                    ++errand->m_progress;
+                    ++step;
                     continue;
                 }
+
                 if (catalog != nullptr and current->m_element != kElementVacuum) {
                     const auto *const material = catalog->findMaterial(current->m_element);
                     if (material == nullptr or
@@ -271,38 +274,55 @@ namespace pP::colony {
                     // Recheck live cells: a pending build cannot overwrite terrain,
                     // and demolition cannot remove protected material.
                     if (errand->m_print.m_solid or not material->m_diggable.value_or(false)) {
-                        ++errand->m_progress;
+                        ++step;
                         continue;
                     }
                 }
+
                 const sim::Cell replacement{element, current->m_temperature};
-                if (admit_cell) {
-                    const auto admitted = (*admit_cell)({x, y}, *current, replacement);
-                    PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, admitted);
-                    if (not *admitted) {
-                        held = true;
-                        break;
-                    }
+                const auto admitted = write(pos, *current, replacement);
+                PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, admitted);
+                if (not *admitted) {
+                    held = true;
+                    break;
                 }
 
-                if (before_write) {
-                    PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, (*before_write)(sim::chunkOf({x, y})));
-                }
-                const std::error_code set_error = grid.setCell({x, y}, replacement);
-                PPR_ASSERT(not set_error);
-                const sim::ChunkPos chunk{x / sim::kChunkEdge, y / sim::kChunkEdge};
-                grid.markDirty(chunk);
-                if (not chunkListed(touched, chunk)) {
-                    touched.push_back(chunk);
-                }
-                ++errand->m_progress;
+                ++step;
                 --left;
-                wrote = true;
             }
+
+            if (step != errand->m_progress) {
+                save_progress(entity, step);
+            }
+
             if (held or left == 0u) {
                 break;
             }
         }
+
+        return {};
+    }
+
+    std::error_code advanceErrands(
+        sim::ChunkGrid &grid, sim::Registry &registry, Pathfinder &finder, Array<sim::ChunkPos> &touched,
+        const u32 cell_budget, const ContentCatalog *const catalog) {
+        bool wrote = false;
+        const auto read = [&](const sim::GlobalCellPos pos) { return grid.getCell(pos); };
+        const auto write = [&](const sim::GlobalCellPos pos, const sim::Cell, const sim::Cell cell) -> Expected<bool> {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyBuilding, grid.setCell(pos, cell));
+            const auto chunk = sim::chunkOf(pos);
+            grid.markDirty(chunk);
+            if (not chunkListed(touched, chunk)) {
+                touched.push_back(chunk);
+            }
+
+            wrote = true;
+            return true;
+        };
+        const auto save = [&](const sim::Entity entity, const u32 progress) {
+            registry.get<BuildErrand>(entity)->m_progress = progress;
+        };
+        PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, planErrands(registry, grid.edge(), cell_budget, catalog, read, write, save));
 
         if (wrote) {
             finder = Pathfinder{};

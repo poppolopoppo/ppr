@@ -29,10 +29,10 @@ executor per frame, sweeps fence completion on the lane, and settles queued work
   post-capture producer mutation cannot alter render preparation. `render()` consumes the staged packet single-use
   (fail closed when absent) and submits it (worker) or executes it (inline reference) the same frame.
 - `RenderLane` — one fixed worker + `Channel`-free `RawChannel` triple (depths 2/4/8: frames/results/control).
-  Forward `RenderFrameRequest`s carry `shared_ptr<const FramePacket>`, `DetachedUiDrawData`, owned `GridStagedFrame`/`TriangleStagedFrame`,
-  the value-only `PostProcessSettings` plus P1..8 `m_pixel_scale`, the retained `LightingInspectionSettings` and sky hour, and
-  reservation epoch/frame identity with `drop_if_full` (full maps to
-  capacity-busy: drop the frame, never fail the app); results carry submit value/error/drop/font-ack/surface
+  The forward channel carries an index and generation for a bounded request slot. The slot owns the
+  `FramePacket`, `DetachedUiDrawData`, `GridStagedFrame`/`TriangleStagedFrame`, render settings and
+  reservation epoch/frame identity. Transport uses `drop_if_full` (full drops the frame as capacity-busy).
+  Immutable acknowledgement receipts pin their slot until released. Results carry submit value/error/drop/font-ack/surface
   generation; control carries wake/exit/config (exit additionally latches an atomic, so a full queue never blocks
   exit signalling). Exactly one logical consumer per channel; the signalling path never uses
   `wait_if_full`/`flush`/`close`. The lane multiplexes both inbound queues with `select()` (wakeable), runs an
@@ -40,6 +40,11 @@ executor per frame, sweeps fence completion on the lane, and settles queued work
   and settles on exit (discards unsubmitted as dropped results, final sweep). Destructor stops + joins before the
   channels die. Thread rule: the lane runs only injected callbacks; its sole cross-thread signal is the wake hint
   (`PulseEvent` + `postEmptyEvent`).
+- Optional frame-work observations report client production (editor update through request construction),
+  owner provisioning, encoding/settlement, and their sum. Counts cover successful `mem::GPA` allocations
+  and instrumented engine RHI calls, with command encoders separated from other resources. Direct standard
+  heap allocations, ImGui and backend internals, control servicing, and post-frame retirement are outside
+  this measurement.
 - Grid results distinguish successful CPU staging (`m_grid_staging_applied`)
   from complete atlas publication (`m_grid_stage_applied`). A staged reset is
   not repeated while bounded uploads defer; edit acknowledgments still require
