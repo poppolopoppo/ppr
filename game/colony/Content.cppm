@@ -895,6 +895,9 @@ export namespace pP::colony {
         [[nodiscard]] std::span<const MaterialDefinition> materials() const noexcept;
         [[nodiscard]] const MaterialDefinition *findMaterial(u16 numeric_id) const noexcept;
         [[nodiscard]] const MaterialDefinition *findMaterial(std::string_view key) const noexcept;
+        /// Coverage when used as static terrain: 0 absent, 1 opaque, 2 optical.
+        /// A nonzero ID with no coverage is invalid at palette installation.
+        [[nodiscard]] u8 staticCoverage(u16 id) const noexcept;
         /// Resolves a nonzero runtime ID through this selected World's palette.
         [[nodiscard]] Expected<asset::QualifiedName> materialAssetName(
             u16 numeric_id, config::Diagnostics &diagnostics) const;

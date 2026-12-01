@@ -550,21 +550,32 @@ namespace pP::game::tests::detail::pack {
         sim::ChunkGrid grid;
         PPR_TEST_ASSERT(not grid.setCell({1u, 1u}, *generated));
         physics::Scene scene;
-        physics::ChunkColliders colliders{{1.0f / 3.0f}};
         PPR_TEST_ASSERT(not scene.initialize({}));
-        std::array<u16, 16u> occupancy{};
-        occupancy[5u] = material->m_numeric_id;
-        const std::array chunks{physics::ColliderChunkView{{0, 0}, occupancy, true}};
-        const std::array dirty{physics::ColliderChunkPos{0, 0}};
-        u32 processed{};
-        PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 4u, 1u, processed));
-        PPR_TEST_ASSERT(colliders.chainCount({0, 0}) == 1u);
+        auto colliders = physics::ChunkColliders::install({1.0f / 3.0f, 0.0f, 0.0f, 4u, 4u});
+        PPR_TEST_ASSERT(colliders.has_value());
+
+        const auto packed = lighting::packCell(generated->m_element, static_cast<double>(generated->m_temperature));
+        PPR_TEST_ASSERT(packed.has_value());
+        Array<u32> words(16u, 0u);
+        words[5u] = *packed;
+        auto terrain = SlabTerrain::create(4u, std::move(words));
+        PPR_TEST_ASSERT(terrain.has_value());
+        const std::array interest{physics::ColliderChunkPos{0, 0}};
+        PPR_TEST_ASSERT(not colliders->refreshBlocks(scene, terrain->caseWords(), {}, interest, 4u));
+        PPR_TEST_ASSERT(colliders->chainCount({0, 0}) == 2u); // Protected rim and generated solid.
 
         const auto dug = digCells(grid, DigRect{{1u, 1u}, 1u, 1u}, &catalog);
         PPR_TEST_ASSERT(dug.has_value() and dug->m_dug == 1u);
-        occupancy[5u] = grid.getCell({1u, 1u})->m_element;
-        PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 4u, 1u, processed));
-        PPR_TEST_ASSERT(colliders.chainCount({0, 0}) == 0u);
+        const auto empty = grid.getCell({1u, 1u});
+        PPR_TEST_ASSERT(empty.has_value() and empty->m_element == 0u);
+        const std::array writes{SlabCellWrite{
+            1u | (1u << 16u), generated->m_element, empty->m_element, generated->m_temperature, empty->m_temperature}};
+        PPR_TEST_ASSERT(terrain->apply(writes).has_value());
+        const std::array dirty{
+            physics::ColliderDualChange{0, 0}, physics::ColliderDualChange{1, 0}, physics::ColliderDualChange{0, 1},
+            physics::ColliderDualChange{1, 1}};
+        PPR_TEST_ASSERT(not colliders->refreshBlocks(scene, terrain->caseWords(), dirty, interest, 4u));
+        PPR_TEST_ASSERT(colliders->chainCount({0, 0}) == 1u);
         PPR_TEST_ASSERT(not scene.shutdown());
     };
 
@@ -736,6 +747,94 @@ namespace pP::game::tests::detail::pack {
             unchanged->presentationDescriptorFingerprint() == baseline->presentationDescriptorFingerprint());
         const auto different_images = present(unchanged, diagnostics);
         PPR_TEST_ASSERT(different_images->fingerprint() != baseline_images->fingerprint());
+    };
+
+    // ------------------------------------------------------------------
+    // static coverage and palette validation
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (static_coverage_tracks_alpha_mode_and_drives_the_palette) {
+        Fixture fixture;
+        useSmallIdentityImages(fixture);
+        config::Diagnostics diagnostics;
+
+        auto glass = asset::importDescriptor<MaterialAssetDescriptor>(
+            {"sandstone.toml", fixture.read("sandstone.toml")}, diagnostics);
+        PPR_TEST_ASSERT(glass.has_value());
+        glass->m_value.m_appearance.m_alpha_mode = EMaterialAlphaMode::blend;
+        glass->m_value.m_appearance.m_color_rgba = "80b0d080";
+        fixture.write("sandstone.toml", glass->m_value);
+
+        auto lamp = asset::importDescriptor<MaterialAssetDescriptor>(
+            {"masonry.toml", fixture.read("masonry.toml")}, diagnostics);
+        PPR_TEST_ASSERT(lamp.has_value());
+        lamp->m_value.m_appearance.m_emissive_r = 1.0;
+        fixture.write("masonry.toml", lamp->m_value);
+
+        auto selected = fixture.load(diagnostics);
+        PPR_TEST_ASSERT(selected.has_value() and not diagnostics.hasErrors());
+        auto catalog = std::make_shared<const ContentCatalog>(std::move(*selected));
+        const auto *const stone = catalog->findMaterial("basalt");
+        const auto *const transparent_solid = catalog->findMaterial("sandstone");
+        const auto *const opaque_emissive = catalog->findMaterial("masonry");
+        PPR_TEST_ASSERT(stone != nullptr and transparent_solid != nullptr and opaque_emissive != nullptr);
+        PPR_TEST_ASSERT(transparent_solid->m_phase == EMaterialPhase::solid);
+        PPR_TEST_ASSERT(opaque_emissive->m_emissive_rgb[0u] > 0.0);
+
+        constexpr u16 vacuum_id = 0u;
+        const u16 stone_id = stone->m_numeric_id;
+        const u16 glass_id = transparent_solid->m_numeric_id;
+        const u16 lamp_id = opaque_emissive->m_numeric_id;
+        PPR_TEST_ASSERT(catalog->staticCoverage(vacuum_id) == 0u);
+        PPR_TEST_ASSERT(catalog->staticCoverage(stone_id) == 1u);
+        PPR_TEST_ASSERT(catalog->staticCoverage(glass_id) == 2u);
+        PPR_TEST_ASSERT(catalog->staticCoverage(lamp_id) == 1u);
+
+        const std::tuple<u16, u16, bool> transitions[] = {
+            {stone_id, glass_id, true},
+            {stone_id, lamp_id, false},
+            {glass_id, glass_id, false},
+            {vacuum_id, stone_id, true},
+            {stone_id, vacuum_id, true},
+        };
+        for (const auto &[before, after, changed]: transitions) {
+            PPR_TEST_ASSERT((catalog->staticCoverage(before) != catalog->staticCoverage(after)) == changed);
+        }
+
+        const auto prepared = present(catalog, diagnostics);
+        const auto packet = captureCatalogPresentation(*prepared, kWorld, stone_id, 3u, 1.0);
+        PPR_TEST_ASSERT(packet.has_value() and packet->boundaryMaterial() == stone_id);
+
+        GridStagedFrame stage{};
+        PPR_TEST_ASSERT(not buildGridStagedFrame(*packet, stage));
+        PPR_TEST_ASSERT(
+            std::ranges::find(stage.m_terrain_visuals, glass_id, &GridTerrainVisual::m_material_id) !=
+            stage.m_terrain_visuals.end());
+
+        for (const auto &visual: stage.m_terrain_visuals) {
+            const bool optical = (visual.m_surface_flags & kGridSurfaceOpticalBlend) != 0u;
+            PPR_TEST_ASSERT(optical == (visual.m_material_id == glass_id));
+        }
+    };
+
+    PPR_UNIT_TEST (catalog_palette_install_rejects_invalid_boundary_ids) {
+        Fixture fixture;
+        useSmallIdentityImages(fixture);
+        config::Diagnostics diagnostics;
+        auto selected = fixture.load(diagnostics);
+        PPR_TEST_ASSERT(selected.has_value());
+
+        auto catalog = std::make_shared<const ContentCatalog>(std::move(*selected));
+        const auto prepared = present(catalog, diagnostics);
+        const auto *const water = catalog->findMaterial("water");
+        PPR_TEST_ASSERT(water != nullptr and water->m_representation == EMaterialRepresentation::particle);
+
+        constexpr u16 unknown_id = 5u;
+        PPR_TEST_ASSERT(catalog->findMaterial(unknown_id) == nullptr);
+        for (const u32 id: {0u, u32{unknown_id}, u32{water->m_numeric_id}, 0x10001u}) {
+            const auto packet = captureCatalogPresentation(*prepared, kWorld, id, 3u, 1.0);
+            PPR_TEST_ASSERT(not packet and packet.error() == std::errc::invalid_argument);
+        }
     };
 
     // ------------------------------------------------------------------
@@ -2134,6 +2233,8 @@ namespace pP::game::tests {
             detail::pack::prepared_world_rejects_invalid_inputs_and_cancellation_before_generation,
             detail::pack::numeric_streams_ignore_manifest_order_comments_and_unused_assets,
             detail::pack::identity_separates_numeric_appearance_descriptor_and_binary_changes,
+            detail::pack::static_coverage_tracks_alpha_mode_and_drives_the_palette,
+            detail::pack::catalog_palette_install_rejects_invalid_boundary_ids,
             detail::pack::material_transport_changes_only_presentation_and_captures_selected_ids,
             detail::pack::surface_maps_extend_only_presentation_and_share_prepared_rows,
             detail::pack::explicit_presentation_owns_distinct_usages_and_survives_source_removal,

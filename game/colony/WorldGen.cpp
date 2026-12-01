@@ -401,8 +401,7 @@ namespace pP::colony {
         const double half_width = kWorldCompileParameters.m_actor_half_width_m / kFineCellMetres;
         const double body_height = 2.0 * kWorldCompileParameters.m_actor_half_height_m / kFineCellMetres;
         const double left = spawn_x - half_width, right = spawn_x + half_width;
-        const auto points = math::contourPoints();
-        const auto cases = math::contourCases();
+
         using Point = std::array<double, 2>;
         std::vector<std::array<Point, 3>> triangles;
         std::vector<std::array<double, 3>> supports;
@@ -414,32 +413,31 @@ namespace pP::colony {
             }
         };
 
-        for (u32 y = 0u; y + 1u < kLightingSceneHeight; ++y) {
-            for (u32 x = 0u; x + 1u < kLightingSceneWidth; ++x) {
-                constexpr std::array<std::array<u32, 2>, 4> corners{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
-                u32 mask{};
-                for (u32 corner = 0u; corner < corners.size(); ++corner) {
-                    const auto cell = grid.getCell({x + corners[corner][0], y + corners[corner][1]});
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(WorldPreparation, cell);
-                    if (cell->m_element != 0u) {
-                        mask |= 1u << corner;
-                    }
-                }
+        const auto points = math::contourPoints();
+        const auto solid = [&grid](const i32 x, const i32 y) {
+            // The authored rectangle fits every supported world edge.
+            const auto cell = grid.getCell({static_cast<u32>(x), static_cast<u32>(y)});
+            PPR_ASSERT(cell.has_value());
+            return cell->m_element != 0u;
+        };
 
+        for (i32 y = 0; y + 1 < static_cast<i32>(kLightingSceneHeight); ++y) {
+            for (i32 x = 0; x + 1 < static_cast<i32>(kLightingSceneWidth); ++x) {
+                const auto shape = math::contourCase(math::contourMask(x, y, solid));
                 const auto point = [&](const u32 index) -> Point {
-                    return {double(x) + 0.5 + double(points[index].m_x), double(y) + 0.5 + double(points[index].m_y)};
+                    const auto local = points[index];
+                    return {x + 0.5 + local.m_x32 / 32.0, y + 0.5 + local.m_y32 / 32.0};
                 };
-                const auto &shape = cases[mask];
-                for (u32 index = 0u; index < shape.m_segment_count; ++index) {
-                    const auto a = point(shape.m_segments[index].m_begin);
-                    const auto b = point(shape.m_segments[index].m_end);
+
+                for (const auto chord: math::contourChords(shape)) {
+                    const auto a = point(chord.m_a);
+                    const auto b = point(chord.m_b);
                     if (a[1] == b[1] and a[0] > b[0] and a[1] <= marker_y) {
                         supports.push_back({a[1], b[0], a[0]});
                     }
                 }
 
-                for (u32 index = 0u; index < shape.m_triangle_count; ++index) {
-                    const auto &triangle = shape.m_triangles[index];
+                for (const auto triangle: math::contourTriangles(shape)) {
                     triangles.push_back({point(triangle.m_a), point(triangle.m_b), point(triangle.m_c)});
                 }
             }
@@ -651,6 +649,8 @@ namespace pP::colony {
                                       descriptor.m_world_edge == world.m_plan.recipe().m_world_edge
                                   ? std::error_code{}
                                   : std::make_error_code(std::errc::protocol_not_supported));
-        return PreparedWorldConstruction::make(std::move(catalog), std::move(descriptor), std::move(world));
+        const bool lighting_showcase = isLightingShowcaseProfile(descriptor.m_profile);
+        return PreparedWorldConstruction::make(
+            std::move(catalog), std::move(descriptor), std::move(world), lighting_showcase);
     }
 }

@@ -83,6 +83,13 @@ namespace pP::game {
         using Phase = ESessionWorldPhase;
         using Step = ESessionWorldStep;
 
+        // A quarantined numerical owner is transferable only to terminal
+        // teardown. Resuming the old world or installing its replacement here
+        // would reuse device storage whose execution is still uncertain.
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            SessionDeliveryLog,
+            not runtime.quarantined() ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+
         if (transition.m_phase == Phase::detaching) {
             if (current and current->matterAttached()) {
                 current->setPaused(true);
@@ -157,11 +164,14 @@ namespace pP::game {
 
             candidate->bindParticlePresentation(input.m_world);
             const auto view = candidate->particleView();
+            const auto boundary = candidate->presentationBoundary();
             PPR_RETURN_UNEXPECTED_ON_FAIL(
-                SessionDeliveryLog, view ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+                SessionDeliveryLog,
+                view and boundary ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
 
             transition.m_expected = GridParticlePresentationIdentity{
                 input.m_world, view->m_publication, view->m_terrain_revision, view->m_joint_tick};
+            transition.m_expected_boundary = boundary;
             transition.m_phase = Phase::awaiting_presentation;
             return Step::publish;
         }
@@ -225,11 +235,14 @@ namespace pP::game {
             current->clearPlayerCommand();
             current->bindParticlePresentation(input.m_world);
             const auto view = current->particleView();
+            const auto boundary = current->presentationBoundary();
             PPR_RETURN_UNEXPECTED_ON_FAIL(
-                SessionDeliveryLog, view ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+                SessionDeliveryLog,
+                view and boundary ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
 
             transition.m_expected = GridParticlePresentationIdentity{
                 input.m_world, view->m_publication, view->m_terrain_revision, view->m_joint_tick};
+            transition.m_expected_boundary = boundary;
             transition.m_phase = Phase::awaiting_presentation;
             return Step::render_return;
         }
@@ -237,6 +250,8 @@ namespace pP::game {
         if (transition.m_phase == Phase::awaiting_presentation and
             input.m_frame and
             transition.m_expected and
+            transition.m_expected_boundary and
+            input.m_frame->m_world_boundary == transition.m_expected_boundary and
             hasSessionWorldPresentation(
                 *input.m_frame, transition.m_reservation_epoch, transition.m_expected->m_world, true, true,
                 transition.m_expected)) {

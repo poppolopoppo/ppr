@@ -136,10 +136,11 @@ namespace pP::colony {
         return hash;
     }
 
-    Expected<Array<u32>> matterPropertyIndices(const MatterState &state) {
+    Expected<Array<u32>> matterPropertyIndices(const MatterState &state, const u32 retained_prefix) {
         PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, matter::validateMaterialTable(state.m_properties));
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GameMatter, state.m_records.size() == state.m_particles.size()
+            GameMatter, retained_prefix <= state.m_records.size() and
+                                state.m_records.size() - retained_prefix == state.m_particles.size()
                             ? std::error_code{}
                             : std::make_error_code(std::errc::invalid_argument));
         std::unordered_map<u32, u32> indices;
@@ -148,9 +149,9 @@ namespace pP::colony {
         }
 
         Array<u32> result;
-        result.reserve(state.m_records.size());
-        for (std::size_t index = 0u; index < state.m_records.size(); ++index) {
-            const auto found = indices.find(state.m_records[index].m_material);
+        result.reserve(state.m_particles.size());
+        for (std::size_t index = 0u; index < state.m_particles.size(); ++index) {
+            const auto found = indices.find(state.m_records[retained_prefix + index].m_material);
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 GameMatter,
                 found != indices.end() and
@@ -166,7 +167,8 @@ namespace pP::colony {
     }
 
     std::error_code setMatterProperties(
-        MatterState &state, const std::span<const matter::GpuMaterialProperties> rows, const ContentCatalog &catalog) {
+        MatterState &state, const std::span<const matter::GpuMaterialProperties> rows, const ContentCatalog &catalog,
+        const u32 retained_prefix) {
         PPR_RETURN_ERROR_ON_FAIL(GameMatter, matter::validateMaterialTable(rows));
         for (const auto &row: rows) {
             PPR_RETURN_ERROR_ON_FAIL(
@@ -177,15 +179,16 @@ namespace pP::colony {
         }
 
         PPR_RETURN_ERROR_ON_FAIL(
-            GameMatter, state.m_records.size() == state.m_particles.size()
+            GameMatter, retained_prefix <= state.m_records.size() and
+                                state.m_records.size() - retained_prefix == state.m_particles.size()
                             ? std::error_code{}
                             : std::make_error_code(std::errc::invalid_argument));
         std::unordered_map<u32, const matter::GpuMaterialProperties *> families;
         for (const auto &row: rows)
             families.emplace(row.m_substance_id, &row);
 
-        for (std::size_t index = 0u; index < state.m_records.size(); ++index) {
-            const auto found = families.find(state.m_records[index].m_material);
+        for (std::size_t index = 0u; index < state.m_particles.size(); ++index) {
+            const auto found = families.find(state.m_records[retained_prefix + index].m_material);
             PPR_RETURN_ERROR_ON_FAIL(
                 GameMatter, found != families.end() and
                                     state.m_particles[index].m_material == static_cast<float>(found->second->m_family)
@@ -204,7 +207,7 @@ namespace pP::colony {
     }
 
     std::error_code completeMatterProperties(
-        MatterState &state, const ContentCatalog *const catalog, const bool legacy) {
+        MatterState &state, const ContentCatalog *const catalog, const bool legacy, const u32 retained_prefix) {
         auto rows = state.m_properties;
         PPR_RETURN_ERROR_ON_FAIL(GameMatter, matter::validateMaterialTable(rows));
         std::unordered_set<u32> ids;
@@ -254,7 +257,7 @@ namespace pP::colony {
 
         PPR_RETURN_ERROR_ON_FAIL(GameMatter, matter::validateMaterialTable(rows));
         if (catalog) {
-            PPR_RETURN_ERROR_ON_FAIL(GameMatter, setMatterProperties(state, rows, *catalog));
+            PPR_RETURN_ERROR_ON_FAIL(GameMatter, setMatterProperties(state, rows, *catalog, retained_prefix));
             return {};
         }
 
@@ -615,13 +618,16 @@ namespace pP::colony {
 
     Expected<std::optional<MatterState>> prepareMatterTerrainEdit(
         const MatterState &source, const sim::ChunkGrid &original,
-        const std::span<const sim::ChunkGrid::CapturedChunk> candidate, const ContentCatalog &catalog) {
+        const std::span<const sim::ChunkGrid::CapturedChunk> candidate, const ContentCatalog &catalog,
+        const bool occupancy_checked) {
+        const bool resident_prefix = occupancy_checked and source.m_particles.empty();
         if (not std::isfinite(source.m_cell_metres) or
             source.m_cell_metres <= 0.0 or
             not std::isfinite(source.m_thickness_metres) or
             source.m_thickness_metres <= 0.0 or
             source.m_world_edge != original.edge() or
-            source.m_records.size() != source.m_particles.size() or
+            source.m_records.size() != source.m_profile.m_particle_count or
+            (not resident_prefix and source.m_records.size() != source.m_particles.size()) or
             source.m_records.size() + source.m_gas.size() > sim::kMaxMatterParticles) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::invalid_argument);
         }
@@ -675,38 +681,17 @@ namespace pP::colony {
             return cells ? (*cells)[(y % sim::kChunkEdge) * sim::kChunkEdge + x % sim::kChunkEdge] : sim::Cell{};
         };
 
+        const auto extent = static_cast<i32>(original.edge());
         const auto covered = [&](const sim::MatterParticle &record, const bool edited) {
-            const double x = record.m_x_m / source.m_cell_metres - 0.5;
-            const double y = record.m_y_m / source.m_cell_metres - 0.5;
-            const i32 ix = static_cast<i32>(std::floor(x)), iy = static_cast<i32>(std::floor(y));
-            const double px = x - ix, py = y - iy;
-            constexpr std::array<std::pair<i32, i32>, 4u> offsets{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
-            u32 mask{};
-            for (u32 corner = 0u; corner < 4u; ++corner) {
-                const i32 sx = ix + offsets[corner].first, sy = iy + offsets[corner].second;
-                if (sx < 0 or
-                    sy < 0 or
-                    sx >= static_cast<i32>(original.edge()) or
-                    sy >= static_cast<i32>(original.edge()) or
-                    solids.test(cell(static_cast<u32>(sx), static_cast<u32>(sy), edited).m_element))
-                    mask |= 1u << corner;
-            }
-
-            const auto &shape = math::contourCases()[mask];
-            const auto points = math::contourPoints();
-            for (u32 triangle = 0u; triangle < shape.m_triangle_count; ++triangle) {
-                const auto indices = shape.m_triangles[triangle];
-                const auto cross = [&](const auto from, const auto to) {
-                    return static_cast<double>(to.m_x - from.m_x) * (py - static_cast<double>(from.m_y)) -
-                           static_cast<double>(to.m_y - from.m_y) * (px - static_cast<double>(from.m_x));
-                };
-
-                const auto a = points[indices.m_a], b = points[indices.m_b], c = points[indices.m_c];
-                const double ab = cross(a, b), bc = cross(b, c), ca = cross(c, a);
-                if ((ab >= 0.0 and bc >= 0.0 and ca >= 0.0) or (ab <= 0.0 and bc <= 0.0 and ca <= 0.0))
-                    return true;
-            }
-            return false;
+            return math::contourContains(
+                record.m_x_m / source.m_cell_metres, record.m_y_m / source.m_cell_metres, extent,
+                [&](const i32 x, const i32 y) {
+                    return x < 0 or
+                           y < 0 or
+                           x >= extent or
+                           y >= extent or
+                           solids.test(cell(static_cast<u32>(x), static_cast<u32>(y), edited).m_element);
+                });
         };
 
         Array<sim::GlobalCellPos> removed;
@@ -769,22 +754,26 @@ namespace pP::colony {
             result.m_particles.push_back(particle);
         }
 
-        for (const auto &record: result.m_records) {
-            if (covered(record, true) and not covered(record, false)) {
-                return std::optional<MatterState>{};
+        if (not occupancy_checked) {
+            for (const auto &record: result.m_records) {
+                if (covered(record, true) and not covered(record, false)) {
+                    return std::optional<MatterState>{};
+                }
+            }
+
+            for (const auto &record: result.m_gas) {
+                if (covered(record, true) and not covered(record, false)) {
+                    return std::optional<MatterState>{};
+                }
             }
         }
 
-        for (const auto &record: result.m_gas) {
-            if (covered(record, true) and not covered(record, false)) {
-                return std::optional<MatterState>{};
-            }
-        }
-
-        result.m_profile.m_particle_count = static_cast<u32>(result.m_particles.size());
+        result.m_profile.m_particle_count = static_cast<u32>(result.m_records.size());
         ++result.m_identity.m_publication;
         ++result.m_identity.m_terrain_revision;
-        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, completeMatterProperties(result, &catalog));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            GameMatter, completeMatterProperties(
+                            result, &catalog, false, resident_prefix ? source.m_profile.m_particle_count : 0u));
         return std::optional{std::move(result)};
     }
 
@@ -980,6 +969,68 @@ namespace pP::colony {
     // device-lane handoffs
     // ------------------------------------------------------------------
 
+    Expected<u64> allocateWorldLifetimeId() noexcept {
+        static std::atomic<u64> highwater{};
+        u64 prior = highwater.load(std::memory_order_relaxed);
+        do {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                GameMatter, prior != std::numeric_limits<u64>::max()
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::value_too_large));
+        } while (not highwater.compare_exchange_weak(prior, prior + 1u, std::memory_order_relaxed));
+
+        return prior + 1u;
+    }
+
+    // ------------------------------------------------------------------
+    // tagged occupancy status
+    // ------------------------------------------------------------------
+
+    static_assert(std::is_standard_layout_v<NumericalOccupancySource>);
+    static_assert(std::is_trivially_copyable_v<NumericalOccupancySource>);
+    static_assert(sizeof(NumericalOccupancySource) == 24u and alignof(NumericalOccupancySource) == 8u);
+    static_assert(PPR_OFFSETOF(NumericalOccupancySource, m_world) == 0u);
+    static_assert(PPR_OFFSETOF(NumericalOccupancySource, m_epoch) == 8u);
+    static_assert(PPR_OFFSETOF(NumericalOccupancySource, m_count) == 16u);
+    static_assert(PPR_OFFSETOF(NumericalOccupancySource, m_edge) == 20u);
+
+    static_assert(std::is_standard_layout_v<OccupancyStatus>);
+    static_assert(std::is_trivially_copyable_v<OccupancyStatus>);
+    static_assert(sizeof(OccupancyStatus) == 48u and alignof(OccupancyStatus) == 8u);
+    static_assert(PPR_OFFSETOF(OccupancyStatus, m_owner_id) == 0u);
+    static_assert(PPR_OFFSETOF(OccupancyStatus, m_world) == 8u);
+    static_assert(PPR_OFFSETOF(OccupancyStatus, m_epoch) == 16u);
+    static_assert(PPR_OFFSETOF(OccupancyStatus, m_query_sequence) == 24u);
+    static_assert(PPR_OFFSETOF(OccupancyStatus, m_count) == 32u);
+    static_assert(PPR_OFFSETOF(OccupancyStatus, m_edge) == 36u);
+    static_assert(PPR_OFFSETOF(OccupancyStatus, m_error_bits) == 40u);
+    static_assert(PPR_OFFSETOF(OccupancyStatus, m_reserved_zero) == 44u);
+
+    std::error_code validateOccupancyStatus(
+        const OccupancyStatus &status, const NumericalOccupancyKey &expected, const u64 sequence) noexcept {
+        PPR_RETURN_ERROR_ON_FAIL(
+            GameMatter, sequence != 0u and
+                                expected.m_provenance == EOccupancyProvenance::fresh_gpu and
+                                status.m_owner_id == expected.m_owner_id and
+                                status.m_world == expected.m_source.m_world and
+                                status.m_epoch == expected.m_source.m_epoch and
+                                status.m_query_sequence == sequence and
+                                status.m_count == expected.m_source.m_count and
+                                status.m_edge == expected.m_source.m_edge
+                            ? std::error_code{}
+                            : std::make_error_code(std::errc::invalid_argument));
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            GameMatter, status.m_error_bits == 0u and status.m_reserved_zero == 0u
+                            ? std::error_code{}
+                            : std::make_error_code(std::errc::state_not_recoverable));
+        return {};
+    }
+
+    // ------------------------------------------------------------------
+    // retained device requests
+    // ------------------------------------------------------------------
+
     struct MatterRuntime::State {
         std::unique_ptr<matter::GpuSolver> m_active{};
         std::unique_ptr<matter::GpuSolver> m_prepared{};
@@ -990,29 +1041,44 @@ namespace pP::colony {
         rhi::ICommandQueue *m_queue{};
         IShaderService *m_shaders{};
         const ITimerClock *m_observation_clock{};
+        const ITimerClock *m_occupancy_clock{};
         u64 m_metadata_version{};
+        u64 m_device_owner_id{}, m_prepared_owner_id{};
+        u64 m_world_incarnation{}, m_tick_sequence{};
         MatterIdentity m_identity{};
         MatterIdentity m_prepared_identity{};
         std::error_code m_submit_error{};
+        std::error_code m_injected_ambiguous_submit{};
         u32 m_iterations{matter::kDefaultIterations}, m_prepared_iterations{matter::kDefaultIterations};
         bool m_submitted{};
-        bool m_ready{};
-        bool m_append_prepared{}, m_append_ready{};
+        bool m_quarantined{};
+        bool m_append_prepared{};
         bool m_snapshot{}, m_snapshot_copied{};
     };
 
+    struct MatterRuntime::OccupancyTransfer {
+        std::optional<matter::GpuOccupancyMap> m_map{};
+        TimeSpan m_transport_time{}, m_fence_time{};
+        std::atomic<bool> m_cancelled{};
+        bool m_query{};
+    };
+
     struct MatterRuntime::Pending {
-        std::unique_ptr<RenderLaneOperation> m_operation{};
+        std::unique_ptr<RenderLaneContinuation> m_operation{};
         std::shared_ptr<std::optional<MatterReadback>> m_readback{};
+        std::shared_ptr<OccupancyTransfer> m_occupancy{};
         std::optional<GridParticleGpuView> m_view{};
         std::shared_ptr<const MatterPhysicalLedger> m_physical_ledger{};
         std::optional<RenderLaneOperationTicket> m_ticket{};
         matter::GpuAccounting m_accounting{};
         matter::GpuFailure m_failure{};
         std::optional<matter::GpuFailure> m_stall{};
+        std::optional<WorldUpdateTicket> m_update_ticket{};
+        u64 m_device_owner_id{};
         u64 m_generation{};
         bool m_shutdown{};
         bool m_cancelled{};
+        bool m_quarantined{};
     };
 
     MatterRuntime::MatterRuntime() : m_instance(std::make_shared<const u8>(u8{})) {
@@ -1051,8 +1117,24 @@ namespace pP::colony {
     Expected<MatterRequest> MatterRuntime::enqueue(
         RenderLaneOperation operation, std::shared_ptr<std::optional<MatterReadback>> readback, const bool shutdown,
         const bool discard, std::shared_ptr<std::optional<matter::GpuFailure>> stall) {
+        return enqueue(
+            RenderLaneContinuation{[operation = std::move(operation)] mutable -> Expected<bool> {
+                PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, operation());
+                return true;
+            }},
+            std::move(readback), shutdown, discard, std::move(stall), {});
+    }
+
+    Expected<MatterRequest> MatterRuntime::enqueue(
+        RenderLaneContinuation operation, std::shared_ptr<std::optional<MatterReadback>> readback, const bool shutdown,
+        const bool discard, std::shared_ptr<std::optional<matter::GpuFailure>> stall,
+        const std::optional<WorldUpdateTicket> update, std::shared_ptr<OccupancyTransfer> occupancy) {
         if (m_pending) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::device_or_resource_busy);
+        }
+
+        if (m_quarantined and not shutdown and not discard) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::state_not_recoverable);
         }
 
         if (m_generation == std::numeric_limits<u64>::max()) {
@@ -1062,13 +1144,22 @@ namespace pP::colony {
         auto pending = std::make_unique<Pending>();
         auto *const result = pending.get();
         const auto state = m_state;
-        pending->m_operation = std::make_unique<RenderLaneOperation>(
-            [state, result, discard, stall, operation = std::move(operation)]() mutable -> std::error_code {
-                const auto error = operation();
+        pending->m_operation = std::make_unique<RenderLaneContinuation>(
+            [state, result, discard, stall, operation = std::move(operation)]() mutable -> Expected<bool> {
+                const auto advanced = operation();
+                if (advanced and not *advanced) {
+                    return false;
+                }
+
                 // A lane operation cannot see its own Pending record, so a decoded
                 // recoverable verdict travels through the caller's sink.
                 if (stall) {
                     result->m_stall = std::move(*stall);
+                }
+
+                if (state) {
+                    result->m_device_owner_id = state->m_device_owner_id;
+                    result->m_quarantined = state->m_quarantined;
                 }
 
                 if (state and state->m_active) {
@@ -1078,9 +1169,9 @@ namespace pP::colony {
 
                     // Discard acknowledges cleanup, even when the solver retains
                     // a numeric failure that deliberately forbids a committed view.
-                    if (not error and not discard and state->m_active_metadata) {
+                    if (advanced and not discard and state->m_active_metadata) {
                         auto view = state->m_active->committedView();
-                        PPR_RETURN_ERROR_ON_FAIL(GameMatter, view);
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, view);
 
                         GridParticleGpuView selected{};
                         selected.m_numerical = view->m_hot;
@@ -1102,9 +1193,11 @@ namespace pP::colony {
                     result->m_accounting.m_readback_capacity_bytes += staged.m_readback_capacity_bytes;
                 }
 
-                return error;
+                return advanced;
             });
         pending->m_readback = std::move(readback);
+        pending->m_occupancy = std::move(occupancy);
+        pending->m_update_ticket = update;
         pending->m_generation = ++m_generation;
         pending->m_shutdown = shutdown;
         m_pending = std::move(pending);
@@ -1128,7 +1221,7 @@ namespace pP::colony {
                 if (m_pending->m_cancelled) {
                     execution.m_cancel_requested = true;
                 } else {
-                    auto ticket = m_lane->tryBeginOperation(m_pending->m_operation);
+                    auto ticket = m_lane->tryBeginContinuation(m_pending->m_operation);
                     if (not ticket and ticket.error() == std::errc::device_or_resource_busy) {
                         return std::optional<MatterCompletion>{};
                     }
@@ -1149,7 +1242,14 @@ namespace pP::colony {
             }
         } else if (not m_pending->m_cancelled) {
             execution.m_ran = true;
-            execution.m_operation_error = (*m_pending->m_operation)();
+            const auto advanced = (*m_pending->m_operation)();
+            if (advanced and not *advanced) {
+                return std::optional<MatterCompletion>{};
+            }
+
+            if (not advanced) {
+                execution.m_operation_error = advanced.error();
+            }
         } else {
             execution.m_cancel_requested = true;
         }
@@ -1161,11 +1261,23 @@ namespace pP::colony {
         if (execution.m_ran) {
             m_last_accounting = m_pending->m_accounting;
             m_last_failure = m_pending->m_failure;
+            m_quarantined = m_pending->m_quarantined;
+            m_device_owner_id = m_pending->m_device_owner_id;
+            result.m_quarantined = m_quarantined;
+            result.m_device_owner_id = m_device_owner_id;
+            result.m_update_ticket = m_pending->m_update_ticket;
             result.m_view = std::move(m_pending->m_view);
             result.m_physical_ledger = std::move(m_pending->m_physical_ledger);
             result.m_stall = std::move(m_pending->m_stall);
             if (m_pending->m_readback) {
                 result.m_readback = std::move(*m_pending->m_readback);
+            }
+
+            if (m_pending->m_occupancy) {
+                auto &transfer = *m_pending->m_occupancy;
+                result.m_occupancy = std::move(transfer.m_map);
+                result.m_occupancy_transport_time = transfer.m_transport_time;
+                result.m_occupancy_fence_time = transfer.m_fence_time;
             }
         }
 
@@ -1173,7 +1285,11 @@ namespace pP::colony {
         m_pending.reset();
         if (shut_down) {
             m_state.reset();
+            m_world_boundary.reset();
+            m_world_writer.reset();
             m_lane = nullptr;
+            m_device_owner_id = 0u;
+            m_quarantined = false;
         }
 
         if (result.m_stall) {
@@ -1188,6 +1304,15 @@ namespace pP::colony {
             not m_pending or
             request.m_generation != m_pending->m_generation) {
             PPR_RETURN_ERROR_ON_FAIL(GameMatter, std::errc::invalid_argument);
+        }
+
+        if (m_pending->m_occupancy and m_pending->m_occupancy->m_query) {
+            m_pending->m_occupancy->m_cancelled.store(true, std::memory_order_release);
+            return {};
+        }
+
+        if (m_pending->m_update_ticket) {
+            PPR_RETURN_ERROR_ON_FAIL(GameMatter, std::errc::operation_not_permitted);
         }
 
         if (m_pending->m_ticket) {
@@ -1205,6 +1330,76 @@ namespace pP::colony {
         return m_pending != nullptr;
     }
 
+    u64 MatterRuntime::deviceOwnerId() const noexcept {
+        return m_device_owner_id;
+    }
+
+    bool MatterRuntime::quarantined() const noexcept {
+        return m_quarantined;
+    }
+
+    std::error_code MatterRuntime::bindWorldBoundary(const WorldBoundary boundary) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            GameMatter, not m_world_writer and
+                                not m_quarantined and
+                                boundary.m_device_owner_id == m_device_owner_id and
+                                boundary.isBound()
+                            ? std::error_code{}
+                            : std::make_error_code(std::errc::invalid_argument));
+
+        if (m_lane) {
+            PPR_RETURN_ERROR_ON_FAIL(GameMatter, m_lane->bindWorldBoundary(boundary));
+        }
+
+        m_world_boundary = boundary;
+        return {};
+    }
+
+    std::error_code MatterRuntime::sealWorldBoundary(const WorldUpdateTicket &ticket) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            GameMatter, not m_world_writer and
+                                m_world_boundary == ticket.m_source and
+                                ticket.m_sequence > ticket.m_source.m_released_sequence
+                            ? std::error_code{}
+                            : std::make_error_code(std::errc::invalid_argument));
+
+        if (m_lane) {
+            PPR_RETURN_ERROR_ON_FAIL(GameMatter, m_lane->sealWorldBoundary(ticket));
+        }
+
+        m_world_writer = ticket;
+        return {};
+    }
+
+    std::error_code MatterRuntime::releaseWorldBoundary(const WorldUpdateTicket &ticket) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            GameMatter, m_world_writer == ticket and m_world_boundary == ticket.m_source
+                            ? std::error_code{}
+                            : std::make_error_code(std::errc::invalid_argument));
+
+        if (m_lane) {
+            PPR_RETURN_ERROR_ON_FAIL(GameMatter, m_lane->releaseWorldBoundary(ticket));
+        }
+
+        m_world_boundary->m_released_sequence = ticket.m_sequence;
+        m_world_boundary->m_phase = EWorldBoundaryPhase::released;
+        m_world_writer.reset();
+        return {};
+    }
+
+    void MatterRuntime::retireWorldBoundary(const WorldBoundary boundary) noexcept {
+        if (m_world_boundary != boundary) {
+            return;
+        }
+
+        if (m_lane) {
+            m_lane->retireWorldBoundary(boundary);
+        }
+
+        m_world_boundary.reset();
+        m_world_writer.reset();
+    }
+
     bool MatterRuntime::serviceReady() const noexcept {
         if (not m_pending or not m_lane or m_pending->m_cancelled) {
             return true;
@@ -1220,7 +1415,8 @@ namespace pP::colony {
 
     Expected<MatterRequest> MatterRuntime::beginInitialize(
         RenderLane *const lane, rhi::IDevice &device, rhi::ICommandQueue &queue, IShaderService &shaders,
-        std::filesystem::path content_root, const ITimerClock *const observation_clock) {
+        std::filesystem::path content_root, const ITimerClock &occupancy_clock,
+        const ITimerClock *const observation_clock) {
         if (m_state) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::already_connected);
         }
@@ -1237,6 +1433,7 @@ namespace pP::colony {
         state->m_shaders = &shaders;
         state->m_content_root = std::move(content_root);
         state->m_observation_clock = observation_clock;
+        state->m_occupancy_clock = &occupancy_clock;
         m_lane = lane;
         m_state = state;
 
@@ -1256,8 +1453,11 @@ namespace pP::colony {
                             ? std::error_code{}
                             : std::make_error_code(std::errc::invalid_argument));
 
+        const auto owner = allocateWorldLifetimeId();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, owner);
+
         const auto state = m_state;
-        return enqueue([state, source, terrain = std::move(terrain)]() -> std::error_code {
+        return enqueue([state, source, owner = *owner, terrain = std::move(terrain)]() -> std::error_code {
             if (state->m_prepared or state->m_submitted or state->m_snapshot or state->m_append_prepared) {
                 PPR_RETURN_ERROR_ON_FAIL(GameMatter, std::errc::device_or_resource_busy);
             }
@@ -1302,6 +1502,7 @@ namespace pP::colony {
             state->m_prepared_metadata = std::move(*prepared_metadata);
             state->m_prepared_ledger = std::move(ledger);
             state->m_prepared_identity = source.m_identity;
+            state->m_prepared_owner_id = owner;
             state->m_prepared_iterations = source.m_iterations;
             return {};
         });
@@ -1326,6 +1527,9 @@ namespace pP::colony {
             state->m_active_metadata = std::move(state->m_prepared_metadata);
             state->m_active_ledger = std::move(state->m_prepared_ledger);
             state->m_identity = identity;
+            state->m_device_owner_id = state->m_prepared_owner_id;
+            state->m_world_incarnation = 0u;
+            state->m_tick_sequence = 0u;
             state->m_iterations = state->m_prepared_iterations;
             return {};
         });
@@ -1337,7 +1541,6 @@ namespace pP::colony {
             if (state and state->m_append_prepared) {
                 PPR_RETURN_ERROR_ON_FAIL(GameMatter, state->m_active->cancelPreparedReplacement());
                 state->m_append_prepared = false;
-                state->m_append_ready = false;
             }
 
             if (state and state->m_prepared) {
@@ -1367,105 +1570,109 @@ namespace pP::colony {
         });
     }
 
-    Expected<MatterRequest> MatterRuntime::beginSubmitResident(
-        const MatterIdentity source, Array<matter::GpuBodyBoundary> bodies, const u32 body_count,
-        const matter::GpuRadialForce force) {
-        const auto state = m_state;
-        return enqueue([state, source, bodies = std::move(bodies), body_count, force]() -> std::error_code {
-            if (not state or not state->m_active or state->m_identity != source or state->m_submitted) {
-                PPR_RETURN_ERROR_ON_FAIL(GameMatter, std::errc::invalid_argument);
-            }
+    Expected<MatterRequest> MatterRuntime::beginResidentTick(
+        const WorldUpdateTicket ticket, const MatterIdentity source, Array<matter::GpuBodyBoundary> bodies,
+        const u32 body_count, const matter::GpuRadialForce force) {
+        enum class Phase : u8 {
+            prepared,
+            submitted,
+            collected
+        };
 
-            if (state->m_prepared or state->m_snapshot or state->m_append_prepared) {
-                PPR_RETURN_ERROR_ON_FAIL(GameMatter, std::errc::device_or_resource_busy);
-            }
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            GameMatter, not m_world_boundary or m_world_writer == ticket
+                            ? std::error_code{}
+                            : std::make_error_code(std::errc::invalid_argument));
 
-            // The device counter belongs only to this live solver instance.
-            state->m_submitted = true;
-            state->m_ready = false;
-            state->m_submit_error = state->m_active->submitResidentTick(
-                state->m_active->accounting().m_epoch, matter::kGameSubsteps, state->m_iterations, bodies, body_count,
-                force);
-            // An unsuccessful queue submit may still execute. Keep the
-            // attempted batch frozen until explicit completion/discard.
-            PPR_RETURN_ERROR_ON_FAIL(GameMatter, state->m_submit_error);
-            return {};
-        });
-    }
-
-    Expected<MatterRequest> MatterRuntime::beginPoll(const MatterIdentity source) {
         const auto state = m_state;
         const auto result = std::make_shared<std::optional<MatterReadback>>();
         const auto stall = std::make_shared<std::optional<matter::GpuFailure>>();
         return enqueue(
-            [state, source, result, stall]() -> std::error_code {
-                if (not state or not state->m_active or state->m_identity != source or not state->m_submitted) {
-                    PPR_RETURN_ERROR_ON_FAIL(GameMatter, std::errc::invalid_argument);
+            [state, source, ticket, bodies = std::move(bodies), body_count, force, result, stall,
+                phase = Phase::prepared]() mutable -> Expected<bool> {
+                if (phase == Phase::prepared) {
+                    if (not state or
+                        not state->m_active or
+                        state->m_identity != source or
+                        state->m_submitted or
+                        state->m_device_owner_id != ticket.m_source.m_device_owner_id or
+                        ticket.m_source.m_world_incarnation == 0u or
+                        (state->m_world_incarnation != 0u and
+                            state->m_world_incarnation != ticket.m_source.m_world_incarnation) or
+                        ticket.m_sequence <= state->m_tick_sequence or
+                        ticket.m_sequence <= ticket.m_source.m_released_sequence or
+                        source.m_publication == std::numeric_limits<u64>::max()) {
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::invalid_argument);
+                    }
+
+                    state->m_world_incarnation = ticket.m_source.m_world_incarnation;
+                    state->m_tick_sequence = ticket.m_sequence;
+                    if (state->m_prepared or state->m_snapshot or state->m_append_prepared) {
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, std::errc::device_or_resource_busy);
+                    }
+
+                    state->m_submit_error = state->m_active->submitResidentTick(
+                        state->m_active->accounting().m_epoch, matter::kGameSubsteps, state->m_iterations, bodies,
+                        body_count, force);
+                    if (not state->m_submit_error) {
+                        state->m_submit_error = std::exchange(state->m_injected_ambiguous_submit, std::error_code{});
+                    }
+
+                    if (state->m_submit_error) {
+                        // The solver retains its exact fence/command and sparse
+                        // state on an uncertain submit. Never publish or reuse it.
+                        state->m_quarantined = state->m_active->busy();
+                        state->m_submitted = state->m_quarantined;
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, state->m_submit_error);
+                    }
+
+                    state->m_submitted = true;
+                    phase = Phase::submitted;
+                    return false;
                 }
 
-                PPR_RETURN_ERROR_ON_FAIL(GameMatter, state->m_submit_error);
+                if (phase == Phase::collected) {
+                    state->m_active->publishTick();
+                    ++state->m_identity.m_publication;
+                    state->m_submitted = false;
+                    return true;
+                }
 
                 const auto outcome = state->m_active->pollTick();
-                PPR_RETURN_ERROR_ON_FAIL(GameMatter, outcome);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, outcome);
                 if (outcome->pending()) {
-                    return {};
+                    return false;
                 }
 
                 if (outcome->rejectedTerrainPosition()) {
-                    // The rejected working batch is dropped by the same ordered
-                    // cleanup beginDiscard performs (no snapshot is open, so the
-                    // tick is not in flight), inlined because a lane operation
-                    // cannot enqueue. The committed pair is untouched, the epoch
-                    // and publication identity cannot move, and the caller sees
-                    // the not-ready shape plus the decoded verdict instead of an
-                    // error.
-                    PPR_RETURN_ERROR_ON_FAIL(GameMatter, state->m_active->discardTick());
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, state->m_active->discardTick());
                     state->m_submitted = false;
-                    state->m_ready = false;
-                    state->m_submit_error = {};
                     *stall = state->m_active->failure();
-                    return {};
+                    return true;
                 }
 
-                MatterReadback candidate{};
-                candidate.m_accounting = state->m_active->accounting();
-                candidate.m_source = source;
-
-                *result = std::move(candidate);
-                state->m_ready = true;
-                return {};
+                result->emplace(
+                    MatterReadback{
+                        .m_accounting = state->m_active->accounting(),
+                        .m_source = source,
+                    });
+                phase = Phase::collected;
+                return false;
             },
-            result, false, false, stall);
-    }
-
-    Expected<MatterRequest> MatterRuntime::beginPublish(const MatterIdentity source) {
-        const auto state = m_state;
-        return enqueue([state, source]() -> std::error_code {
-            if (not state or
-                not state->m_active or
-                state->m_identity != source or
-                not state->m_submitted or
-                not state->m_ready or
-                source.m_publication == std::numeric_limits<u64>::max()) {
-                PPR_RETURN_ERROR_ON_FAIL(GameMatter, std::errc::invalid_argument);
-            }
-
-            state->m_active->publishTick();
-            ++state->m_identity.m_publication;
-            state->m_submitted = false;
-            state->m_ready = false;
-            return {};
-        });
+            result, false, false, stall, ticket);
     }
 
     Expected<MatterRequest> MatterRuntime::beginDiscard() {
         const auto state = m_state;
         return enqueue(
             [state]() -> std::error_code {
+                if (state and state->m_active and state->m_quarantined) {
+                    PPR_RETURN_ERROR_ON_FAIL(GameMatter, state->m_active->drain());
+                }
+
                 if (state and state->m_append_prepared) {
                     PPR_RETURN_ERROR_ON_FAIL(GameMatter, state->m_active->cancelPreparedReplacement());
                     state->m_append_prepared = false;
-                    state->m_append_ready = false;
                     state->m_prepared_metadata.reset();
                     state->m_prepared_ledger.reset();
                 }
@@ -1474,7 +1681,6 @@ namespace pP::colony {
                     PPR_RETURN_ERROR_ON_FAIL(GameMatter, state->m_active->drain());
                     PPR_RETURN_ERROR_ON_FAIL(GameMatter, state->m_active->discardTick());
                     state->m_submitted = false;
-                    state->m_ready = false;
                     state->m_submit_error = {};
                 }
                 return {};
@@ -1490,6 +1696,18 @@ namespace pP::colony {
                 state and state->m_active ? std::error_code{} : std::make_error_code(std::errc::not_connected));
 
             state->m_active->injectCollectionFailureForTest(cause);
+            return {};
+        });
+    }
+
+    Expected<MatterRequest> MatterRuntime::beginInjectAmbiguousSubmitForTest(const std::error_code cause) {
+        const auto state = m_state;
+        return enqueue([state, cause]() -> std::error_code {
+            PPR_RETURN_ERROR_ON_FAIL(
+                GameMatter,
+                state and state->m_active ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+
+            state->m_injected_ambiguous_submit = cause;
             return {};
         });
     }
@@ -1566,20 +1784,125 @@ namespace pP::colony {
         });
     }
 
-    Expected<MatterRequest> MatterRuntime::beginPrepareEdit(
-        const MatterIdentity source, const MatterState &candidate, const u32 retained_count, Array<u32> terrain,
-        const EMatterEditKind kind) {
+    // ------------------------------------------------------------------
+    // retained occupancy preflight
+    // ------------------------------------------------------------------
+
+    Expected<MatterRequest> MatterRuntime::beginOccupancyQuery(
+        const WorldUpdateTicket update, const MatterIdentity source, const matter::GpuOccupancyTicket query) {
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            GameMatter, m_state and
+                                m_world_boundary == update.m_source and
+                                not m_world_writer and
+                                update.m_sequence > update.m_source.m_released_sequence and
+                                query.m_sequence == update.m_sequence and
+                                query.m_source.m_owner_id == update.m_source.m_device_owner_id and
+                                query.m_source.m_world == update.m_source.m_world_incarnation and
+                                query.m_source.m_count != 0u
+                            ? std::error_code{}
+                            : std::make_error_code(std::errc::invalid_argument));
+
+        const auto state = m_state;
+        const auto granted = state->m_occupancy_clock->now();
+        const auto transfer = std::make_shared<OccupancyTransfer>();
+        transfer->m_query = true;
+        return enqueue(
+            [state, source, query, granted, transfer,
+                submitted = std::optional<TimePoint>{}]() mutable -> Expected<bool> {
+                const bool cancelled = transfer->m_cancelled.load(std::memory_order_acquire);
+                if (not submitted) {
+                    if (cancelled) {
+                        return true;
+                    }
+
+                    const auto now = state->m_occupancy_clock->now();
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(
+                        GameMatter, state->m_active and
+                                            state->m_identity == source and
+                                            state->m_device_owner_id == query.m_source.m_owner_id and
+                                            (state->m_world_incarnation == 0u or
+                                                state->m_world_incarnation == query.m_source.m_world) and
+                                            not state->m_prepared and
+                                            not state->m_submitted and
+                                            not state->m_snapshot and
+                                            not state->m_append_prepared
+                                        ? std::error_code{}
+                                        : std::make_error_code(std::errc::invalid_argument));
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(
+                        GameMatter,
+                        state->m_active->bindOccupancySource(state->m_active->accounting().m_epoch, query.m_source));
+
+                    const auto attempted = state->m_active->beginOccupancy(query);
+                    if (attempted) {
+                        state->m_quarantined = state->m_active->busy();
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, attempted);
+                    }
+
+                    submitted = state->m_occupancy_clock->now();
+                    transfer->m_transport_time = now - granted;
+                    return false;
+                }
+
+                auto result = state->m_active->pollOccupancy(cancelled ? std::nullopt : std::optional{query});
+                if (not result) {
+                    state->m_quarantined = state->m_active->busy();
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, result);
+                }
+                if (result->m_verdict == matter::EGpuOccupancyVerdict::pending) {
+                    return false;
+                }
+
+                transfer->m_fence_time = state->m_occupancy_clock->now() - *submitted;
+                if (not cancelled) {
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(
+                        GameMatter, result->m_verdict == matter::EGpuOccupancyVerdict::ready and
+                                            result->m_map.m_source == query.m_source and
+                                            result->m_map.m_query_sequence == query.m_sequence and
+                                            result->m_map.m_provenance == matter::EGpuOccupancyProvenance::fresh_gpu
+                                        ? std::error_code{}
+                                        : std::make_error_code(std::errc::invalid_argument));
+                    transfer->m_map = std::move(result->m_map);
+                }
+
+                return true;
+            },
+            {}, false, true, {}, update, transfer);
+    }
+
+    // ------------------------------------------------------------------
+    // retained resident edits
+    // ------------------------------------------------------------------
+
+    Expected<MatterRequest> MatterRuntime::beginResidentEdit(
+        const WorldUpdateTicket ticket, const MatterIdentity source, const MatterState &candidate,
+        const u32 retained_count, Array<u32> terrain, const EMatterEditKind kind,
+        std::optional<matter::GpuOccupancyMap> paused_append_map) {
+        enum class Phase : u8 {
+            prepared,
+            submitted,
+            collected
+        };
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            GameMatter, not m_world_boundary or m_world_writer == ticket
+                            ? std::error_code{}
+                            : std::make_error_code(std::errc::invalid_argument));
+
         const bool terrain_edit = kind == EMatterEditKind::terrain_append;
         const bool replace = kind == EMatterEditKind::particle_replace;
         const bool known_kind = terrain_edit or replace or kind == EMatterEditKind::particle_append;
+        const u32 resident_prefix = not replace and candidate.m_records.size() != candidate.m_particles.size()
+                                        ? retained_count
+                                        : 0u;
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GameMatter, known_kind and
+            GameMatter, m_state and
+                                known_kind and
                                 (terrain_edit or terrain.empty()) and
                                 sim::isSupportedWorldEdge(candidate.m_world_edge) and
-                                candidate.m_records.size() == candidate.m_particles.size() and
-                                candidate.m_particles.size() + candidate.m_gas.size() <= sim::kMaxMatterParticles and
-                                (replace or retained_count <= candidate.m_particles.size()) and
-                                candidate.m_profile.m_particle_count == candidate.m_particles.size() and
+                                resident_prefix + candidate.m_particles.size() == candidate.m_records.size() and
+                                candidate.m_records.size() + candidate.m_gas.size() <= sim::kMaxMatterParticles and
+                                (replace or retained_count <= candidate.m_records.size()) and
+                                candidate.m_profile.m_particle_count == candidate.m_records.size() and
                                 source.m_publication != std::numeric_limits<u64>::max() and
                                 (not terrain_edit or source.m_terrain_revision != std::numeric_limits<u64>::max()) and
                                 candidate.m_identity ==
@@ -1589,11 +1912,11 @@ namespace pP::colony {
                             ? std::error_code{}
                             : std::make_error_code(std::errc::invalid_argument));
 
-        Array<matter::GpuParticle> uploaded(
-            candidate.m_particles.begin() + (replace ? 0u : retained_count), candidate.m_particles.end());
-        auto all_indices = matterPropertyIndices(candidate);
+        const auto upload_offset = replace ? 0u : retained_count - resident_prefix;
+        Array<matter::GpuParticle> uploaded(candidate.m_particles.begin() + upload_offset, candidate.m_particles.end());
+        auto all_indices = matterPropertyIndices(candidate, resident_prefix);
         PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, all_indices);
-        Array<u32> indices(all_indices->begin() + (replace ? 0u : retained_count), all_indices->end());
+        Array<u32> indices(all_indices->begin() + upload_offset, all_indices->end());
         Array<GridParticleMetadataRow> metadata;
         std::shared_ptr<MatterPhysicalLedger> ledger;
         auto prepared = presentationMetadata(candidate, m_state->m_observation_clock ? &ledger : nullptr);
@@ -1606,23 +1929,75 @@ namespace pP::colony {
         const u32 terrain_edge = candidate.m_world_edge + 1u;
         const auto profile = candidate.m_profile;
         const u32 iterations = candidate.m_iterations;
-        const u32 moving_count = static_cast<u32>(candidate.m_particles.size());
+        const u32 moving_count = candidate.m_profile.m_particle_count;
+        const auto result = std::make_shared<std::optional<MatterReadback>>();
+        const auto transfer = paused_append_map ? std::make_shared<OccupancyTransfer>() : nullptr;
+        if (transfer) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                GameMatter, not replace and
+                                    not uploaded.empty() and
+                                    paused_append_map->m_source.m_owner_id == ticket.m_source.m_device_owner_id and
+                                    paused_append_map->m_source.m_world == ticket.m_source.m_world_incarnation and
+                                    paused_append_map->m_source.m_count == retained_count and
+                                    paused_append_map->m_source.m_epoch != std::numeric_limits<u64>::max()
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::invalid_argument));
+            transfer->m_map = std::move(paused_append_map);
+        }
+
         return enqueue(
-            [state, source, target, retained_count, cell, terrain_edge, profile, iterations, moving_count, replace,
-                terrain_edit, uploaded = std::move(uploaded), metadata = std::move(metadata),
+            [state, source, target, ticket, result, retained_count, cell, terrain_edge, profile, iterations,
+                moving_count, replace, terrain_edit, uploaded = std::move(uploaded), metadata = std::move(metadata),
                 ledger = std::move(ledger), terrain = std::move(terrain), properties = candidate.m_properties,
-                indices = std::move(indices)]() -> std::error_code {
-                PPR_RETURN_ERROR_ON_FAIL(
+                indices = std::move(indices), transfer, phase = Phase::prepared]() mutable -> Expected<bool> {
+                if (phase == Phase::collected) {
+                    if (transfer) {
+                        state->m_active->publishAppendInPlace(*transfer->m_map);
+                    } else {
+                        state->m_active->publishReplacement();
+                    }
+                    state->m_identity = target;
+                    state->m_active_metadata = std::move(state->m_prepared_metadata);
+                    state->m_active_ledger = std::move(state->m_prepared_ledger);
+                    state->m_append_prepared = false;
+                    return true;
+                }
+
+                if (phase == Phase::submitted) {
+                    auto ready = state->m_active->pollReplacement();
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, ready);
+                    if (not *ready) {
+                        return false;
+                    }
+
+                    result->emplace(
+                        MatterReadback{
+                            .m_accounting = state->m_active->accounting(),
+                            .m_source = source,
+                        });
+                    phase = Phase::collected;
+                    return false;
+                }
+
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
                     GameMatter, state and
                                         state->m_active and
                                         state->m_identity == source and
+                                        state->m_device_owner_id == ticket.m_source.m_device_owner_id and
+                                        ticket.m_source.m_world_incarnation != 0u and
+                                        (state->m_world_incarnation == 0u or
+                                            state->m_world_incarnation == ticket.m_source.m_world_incarnation) and
+                                        ticket.m_sequence > state->m_tick_sequence and
+                                        ticket.m_sequence > ticket.m_source.m_released_sequence and
                                         state->m_iterations == iterations and
                                         state->m_active->profile().m_grid_width == terrain_edge + 6u and
                                         state->m_active->profile().m_grid_height == terrain_edge + 6u and
                                         state->m_active->profile().m_particle_count == retained_count
                                     ? std::error_code{}
                                     : std::make_error_code(std::errc::invalid_argument));
-                PPR_RETURN_ERROR_ON_FAIL(
+                state->m_world_incarnation = ticket.m_source.m_world_incarnation;
+                state->m_tick_sequence = ticket.m_sequence;
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
                     GameMatter, not state->m_prepared and
                                         not state->m_submitted and
                                         not state->m_snapshot and
@@ -1632,92 +2007,57 @@ namespace pP::colony {
 
                 auto expected_profile = state->m_active->profile();
                 expected_profile.m_particle_count = moving_count;
-                PPR_RETURN_ERROR_ON_FAIL(
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
                     GameMatter, std::bit_cast<std::array<u32, 16u>>(profile) ==
                                         std::bit_cast<std::array<u32, 16u>>(expected_profile)
                                     ? std::error_code{}
                                     : std::make_error_code(std::errc::invalid_argument));
 
-                PPR_RETURN_ERROR_ON_FAIL(
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
                     GameMatter, state->m_metadata_version != std::numeric_limits<u64>::max()
                                     ? std::error_code{}
                                     : std::make_error_code(std::errc::value_too_large));
                 const u64 metadata_version = ++state->m_metadata_version;
                 auto resource = prepareGridParticleMetadata(
                     *state->m_device, metadata, moving_count, cell, metadata_version);
-                PPR_RETURN_ERROR_ON_FAIL(GameMatter, resource);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, resource);
                 auto prepared_metadata = std::move(*resource);
                 if (ledger) {
                     ledger->m_metadata_owner = prepared_metadata;
                 }
 
-                state->m_append_prepared = true;
-                state->m_append_ready = false;
-                state->m_prepared_identity = target;
-                state->m_prepared_metadata = std::move(prepared_metadata);
-                state->m_prepared_ledger = std::move(ledger);
                 const matter::TerrainView view =
                     terrain_edit ? matter::TerrainView{terrain, terrain_edge, terrain_edge, 2.5f, 2.5f}
                                  : matter::TerrainView{};
                 const auto policy = terrain_edit ? matter::ETerrainUpdate::replace : matter::ETerrainUpdate::preserve;
-                const auto prepared = replace ? state->m_active->prepareReplacement(
-                                                    uploaded, {}, state->m_active->accounting().m_epoch, view, policy,
-                                                    {properties, indices})
-                                              : state->m_active->prepareAppend(
-                                                    uploaded, state->m_active->accounting().m_epoch, view, policy,
-                                                    {properties, indices});
-                PPR_RETURN_ERROR_ON_FAIL(GameMatter, prepared);
-                return {};
-            });
-    }
-
-    Expected<MatterRequest> MatterRuntime::beginPollEdit(const MatterIdentity target) {
-        const auto state = m_state;
-        const auto result = std::make_shared<std::optional<MatterReadback>>();
-        return enqueue(
-            [state, target, result]() -> std::error_code {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    GameMatter,
-                    state and state->m_active and state->m_append_prepared and state->m_prepared_identity == target
-                        ? std::error_code{}
-                        : std::make_error_code(std::errc::invalid_argument));
-
-                auto ready = state->m_active->pollReplacement();
-                PPR_RETURN_ERROR_ON_FAIL(GameMatter, ready);
-                if (not *ready) {
-                    return {};
+                const auto epoch = state->m_active->accounting().m_epoch;
+                std::error_code prepared_edit;
+                if (transfer) {
+                    const auto &prior = *transfer->m_map;
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(
+                        GameMatter, state->m_active->bindOccupancySource(epoch, prior.m_source));
+                    prepared_edit = state->m_active->prepareAppendInPlace(
+                        uploaded, epoch, prior, prior.m_source.m_epoch + 1u, view, policy, {properties, indices});
+                } else if (replace) {
+                    prepared_edit = state->m_active->prepareReplacement(
+                        uploaded, {}, epoch, view, policy, {properties, indices});
+                } else {
+                    prepared_edit = state->m_active->prepareAppend(
+                        uploaded, epoch, view, policy, {properties, indices});
+                }
+                if (prepared_edit) {
+                    state->m_quarantined = state->m_active->busy();
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, prepared_edit);
                 }
 
-                MatterReadback status{};
-                status.m_source = target;
-                status.m_accounting = state->m_active->accounting();
-                *result = std::move(status);
-                state->m_append_ready = true;
-                return {};
+                state->m_append_prepared = true;
+                state->m_prepared_identity = target;
+                state->m_prepared_metadata = std::move(prepared_metadata);
+                state->m_prepared_ledger = std::move(ledger);
+                phase = Phase::submitted;
+                return false;
             },
-            result);
-    }
-
-    Expected<MatterRequest> MatterRuntime::beginPublishEdit(const MatterIdentity target) {
-        const auto state = m_state;
-        return enqueue([state, target]() -> std::error_code {
-            PPR_RETURN_ERROR_ON_FAIL(
-                GameMatter, state and
-                                    state->m_active and
-                                    state->m_append_prepared and
-                                    state->m_append_ready and
-                                    state->m_prepared_identity == target
-                                ? std::error_code{}
-                                : std::make_error_code(std::errc::invalid_argument));
-
-            state->m_active->publishReplacement();
-            state->m_identity = target;
-            state->m_active_metadata = std::move(state->m_prepared_metadata);
-            state->m_active_ledger = std::move(state->m_prepared_ledger);
-            state->m_append_prepared = false;
-            state->m_append_ready = false;
-            return {};
-        });
+            result, false, false, {}, ticket, transfer);
     }
 
     Expected<MatterRequest> MatterRuntime::beginShutdown() {

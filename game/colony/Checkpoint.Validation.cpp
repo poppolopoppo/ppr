@@ -172,6 +172,59 @@ namespace pP::colony {
             }
             return {};
         }
+
+        // ------------------------------------------------------------------
+        // service bay and its authored source
+        // ------------------------------------------------------------------
+
+        std::error_code validateService(
+            const ColonyDriver::ServiceCheckpointState &service, const ContentCatalog &catalog,
+            const sim::ChunkDelta *const bay, const u32 lamp_count) {
+            using LampPosition = ColonyDriver::EServiceLampPosition;
+            const bool original = service.m_lamp_position == LampPosition::original;
+            PPR_RETURN_ERROR_ON_FAIL(
+                CheckpointValidation, (original or service.m_lamp_position == LampPosition::alternate) and
+                                              service.m_lighting_revision != 0u and
+                                              service.m_service_revision >= service.m_lighting_revision and
+                                              (service.m_lighting_revision != 1u or
+                                                  (original and not service.m_door_closed and service.m_lamp_enabled))
+                                          ? std::error_code{}
+                                          : invalid);
+
+            const auto *const housing = catalog.findMaterial("showcase_housing");
+            const auto *const lamp = catalog.findMaterial("showcase_amber_lamp");
+            PPR_RETURN_ERROR_ON_FAIL(
+                CheckpointValidation, bay and
+                                              housing and
+                                              lamp and
+                                              housing->m_representation == EMaterialRepresentation::terrain and
+                                              lamp->m_representation == EMaterialRepresentation::terrain and
+                                              std::isfinite(lamp->m_emissive_strength) and
+                                              lamp->m_emissive_strength > 0.0 and
+                                              lamp_count == 4u
+                                          ? std::error_code{}
+                                          : invalid);
+
+            const u16 door_id = service.m_door_closed ? housing->m_numeric_id : 0u;
+            for (u32 y = 7u; y < 14u; ++y) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    CheckpointValidation,
+                    bay->m_cells[y * sim::kChunkEdge + 36u].m_element == door_id ? std::error_code{} : invalid);
+            }
+
+            // Switching the authored source changes its emission, not its material.
+            const u32 source_x = original ? 30u : 37u;
+            for (u32 y = 16u; y < 18u; ++y) {
+                for (u32 dx = 0u; dx < 2u; ++dx) {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        CheckpointValidation,
+                        bay->m_cells[y * sim::kChunkEdge + source_x + dx].m_element == lamp->m_numeric_id
+                            ? std::error_code{}
+                            : invalid);
+                }
+            }
+            return {};
+        }
     }
 
     // ------------------------------------------------------------------
@@ -235,6 +288,9 @@ namespace pP::colony {
         const auto &recipe = plan->recipe();
         PPR_RETURN_ERROR_ON_FAIL(
             CheckpointValidation, recipe.m_world_edge == world_edge ? std::error_code{} : incompatible);
+        const bool has_service_bay = isLightingShowcaseProfile(descriptor.m_profile);
+        PPR_RETURN_ERROR_ON_FAIL(
+            CheckpointValidation, checkpoint.m_service.has_value() == has_service_bay ? std::error_code{} : invalid);
         PPR_RETURN_ERROR_ON_FAIL(CheckpointValidation, validateRuntimeWorldParameters(recipe));
         PPR_RETURN_ERROR_ON_FAIL(
             CheckpointValidation, sim::validateMovingMatterParticles(
@@ -364,6 +420,9 @@ namespace pP::colony {
             }
         }
         std::array<const sim::ChunkDelta *, sim::kChunkCount> chunks{};
+        const auto *const lamp = has_service_bay ? catalog.findMaterial("showcase_amber_lamp") : nullptr;
+        const u32 chunks_per_edge = world_edge / sim::kChunkEdge;
+        u32 lamp_count{};
 
         for (const auto &chunk: checkpoint.m_snapshot.m_deltas) {
             PPR_RETURN_ERROR_ON_FAIL(CheckpointValidation, context ? context->error() : std::error_code{});
@@ -371,15 +430,28 @@ namespace pP::colony {
                 CheckpointValidation, chunk.m_x == 0u and
                                               chunk.m_y == 0u and
                                               chunk.m_width == sim::kChunkEdge and
-                                              chunk.m_height == sim::kChunkEdge
+                                              chunk.m_height == sim::kChunkEdge and
+                                              chunk.m_cells.size() == sim::kCellsPerChunk and
+                                              chunk.m_chunk / sim::kChunksPerEdge < chunks_per_edge and
+                                              chunk.m_chunk % sim::kChunksPerEdge < chunks_per_edge and
+                                              not chunks[chunk.m_chunk]
                                           ? std::error_code{}
                                           : invalid);
+
             chunks[chunk.m_chunk] = &chunk;
             for (const auto &cell: chunk.m_cells) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     CheckpointValidation, terrain_ids.test(cell.m_element) ? std::error_code{} : invalid);
+
+                lamp_count += lamp and cell.m_element == lamp->m_numeric_id;
             }
         }
+
+        if (checkpoint.m_service) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                CheckpointValidation, validateService(*checkpoint.m_service, catalog, chunks[0u], lamp_count));
+        }
+
         PPR_RETURN_ERROR_ON_FAIL(
             CheckpointValidation, checkpoint.m_matter.m_regions.size() <= sim::kMaxInitialMatterRegions and
                                           checkpoint.m_matter.m_span_count <= sim::kMaxInitialMatterSpans and

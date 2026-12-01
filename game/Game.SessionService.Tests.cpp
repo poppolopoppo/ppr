@@ -220,8 +220,10 @@ namespace pP::game::tests::detail {
 
         // Exercise the production pending-return state, not a parallel matcher.
         colony::MatterRuntime runtime;
+        const WorldBoundary boundary{11u, 32u, 4u, EWorldBoundaryPhase::released};
         SessionWorldTransition returning{};
         returning.m_expected = resident;
+        returning.m_expected_boundary = boundary;
         returning.m_reservation_epoch = epoch;
         returning.m_phase = ESessionWorldPhase::awaiting_presentation;
         returning.m_returning = true;
@@ -233,10 +235,15 @@ namespace pP::game::tests::detail {
         };
 
         resident_frame.m_presented = true;
+        resident_frame.m_world_boundary = boundary;
         const auto pending = [&](const RenderFrameResult &frame) {
             PPR_TEST_ASSERT(observe(frame) == ESessionWorldStep::wait);
             PPR_TEST_ASSERT(returning.m_phase == ESessionWorldPhase::awaiting_presentation);
         };
+
+        stale = resident_frame;
+        --stale.m_world_boundary->m_released_sequence;
+        pending(stale);
 
         stale = resident_frame;
         --stale.m_reservation_epoch;

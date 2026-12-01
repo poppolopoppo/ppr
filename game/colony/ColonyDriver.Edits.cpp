@@ -8,29 +8,11 @@ namespace pP::colony {
     PPR_DEFINE_LOG_CATEGORY(ColonyEdits, info, none)
 
     // ------------------------------------------------------------------
-    // edit publication
+    // pending edit work
     // ------------------------------------------------------------------
 
-    void ColonyDriver::requireEditPublication() noexcept {
-        m_require_edit_publication = true;
-    }
-
     bool ColonyDriver::editPending() const noexcept {
-        return m_edit.has_value() or m_pending_particle_tool.has_value();
-    }
-
-    bool ColonyDriver::editReadyForPresentation() const noexcept {
-        return m_edit and m_edit->m_colliders_ready and (not m_edit->m_matter or m_edit->m_matter_copied);
-    }
-
-    std::span<const sim::ChunkGrid::CapturedChunk> ColonyDriver::editChunks() const noexcept {
-        return editReadyForPresentation() ? std::span<const sim::ChunkGrid::CapturedChunk>{m_edit->m_chunks}
-                                          : std::span<const sim::ChunkGrid::CapturedChunk>{};
-    }
-
-    std::span<const ColonyDriver::DirtyChunk> ColonyDriver::editManifest() const noexcept {
-        return editReadyForPresentation() ? std::span<const DirtyChunk>{m_edit->m_manifest}
-                                          : std::span<const DirtyChunk>{};
+        return m_edit.has_value() or (m_pending_particle_tool and not m_held_errand_tail);
     }
 
     // ------------------------------------------------------------------
@@ -43,6 +25,8 @@ namespace pP::colony {
                                  preparedWorld()->lightingShowcase() and
                                  not m_service_door and
                                  not m_edit and
+                                 not m_held_errand_tail and
+                                 not m_occupancy_query and
                                  not m_pending_particle_tool and
                                  not m_matter_terminal
                              ? std::error_code{}
@@ -60,16 +44,6 @@ namespace pP::colony {
                 if (not *finished) {
                     return false;
                 }
-
-                PPR_ASSERT(m_held_slices != 0u);
-                --m_held_slices;
-                ++m_tick_count;
-                m_resume_edit_tick = false;
-                if (m_pending_single_steps != 0u) {
-                    --m_pending_single_steps;
-                }
-
-                refreshAgents();
             }
 
             m_door_backlog = std::array{std::exchange(m_held_slices, 0u), std::exchange(m_pending_single_steps, 0u)};
@@ -144,31 +118,21 @@ namespace pP::colony {
                              ? std::error_code{}
                              : std::make_error_code(std::errc::operation_not_permitted));
 
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, admitUpdate(EUpdateMode::edit_only));
+        PPR_DEFER {
+            if (not m_edit) {
+                m_update.reset();
+            }
+        };
+
         const auto *const material = contentCatalog()->findMaterial("showcase_housing");
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             ColonyEdits, material and material->m_representation == EMaterialRepresentation::terrain
                              ? std::error_code{}
                              : std::make_error_code(std::errc::invalid_argument));
 
-        const float cell = 1.0f / static_cast<float>(cellsPerMetre());
         const bool moving = target == EServiceBayTarget::amber_lamp_position;
         const u32 destination_x = value ? 37u : 30u;
-        if ((target == EServiceBayTarget::door and value) or moving) {
-            for (const auto &[entity, pose]: m_registry.view<sim::BodyState>()) {
-                const auto *const body = m_registry.get<sim::BodyDefinition>(entity);
-                if (not body) {
-                    continue;
-                }
-
-                const bool overlap = pose.m_x + body->m_half_width > float(moving ? destination_x : 36u) * cell and
-                                     pose.m_x - body->m_half_width < float(moving ? destination_x + 2u : 37u) * cell and
-                                     pose.m_y + body->m_half_height > float(moving ? 16u : 7u) * cell and
-                                     pose.m_y - body->m_half_height < float(moving ? 18u : 14u) * cell;
-                PPR_RETURN_UNEXPECTED_ON_FAIL(
-                    ColonyEdits,
-                    not overlap ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
-            }
-        }
 
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             ColonyEdits, m_door_revision_highwater != std::numeric_limits<u64>::max()
@@ -266,8 +230,7 @@ namespace pP::colony {
         grid().exchangeChunk(*chunk);
         restore = false;
         candidate.m_chunks.push_back(std::move(*chunk));
-        candidate.m_touched.push_back({0u, 0u});
-
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, collectNetWrites(candidate));
         u64 chunk_revision = 1u;
         for (const auto &row: m_present_revision_history) {
             if (row.m_pos == sim::ChunkPos{0u, 0u}) {
@@ -280,11 +243,13 @@ namespace pP::colony {
             }
         }
 
-        candidate.m_manifest.push_back({{0u, 0u}, chunk_revision});
-        if (m_matter_runtime) {
+        if (not candidate.m_writes.empty()) {
+            candidate.m_manifest.push_back({{0u, 0u}, chunk_revision});
+        }
+
+        if (m_matter_runtime and not candidate.m_writes.empty()) {
             // Supported bay changes belong to the opaque/vacuum showcase.
-            // The lamp retains the same conservative chunk/collider cohort;
-            // these edits create no particles and discard no moving inventory.
+            // These edits create no particles and discard no moving inventory.
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 ColonyEdits, m_matter and
                                      m_cpu_particles_current and
@@ -304,7 +269,6 @@ namespace pP::colony {
             candidate.m_matter = *m_matter;
             ++candidate.m_matter->m_identity.m_publication;
             ++candidate.m_matter->m_identity.m_terrain_revision;
-            binding.m_matter = std::array{source, candidate.m_matter->m_identity};
         }
 
         if (not m_door_backlog) {
@@ -315,71 +279,41 @@ namespace pP::colony {
         m_edit.emplace(std::move(candidate));
         m_service_door.emplace(std::move(binding));
         clearPlayerCommand();
-        invalidateColliderCache();
         return m_service_door->m_revision;
     }
 
     Expected<bool> ColonyDriver::advanceServiceDoor(const u64 revision) {
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            ColonyEdits, m_service_door and
-                                 m_service_door->m_revision == revision and
-                                 not m_service_door->m_cancelling and
-                                 not m_service_door->m_activation_sent and
-                                 m_edit
+            ColonyEdits, m_service_door and m_service_door->m_revision == revision and not m_matter_terminal
                              ? std::error_code{}
                              : std::make_error_code(std::errc::operation_not_permitted));
 
-        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, prepareEditColliders());
-        return editReadyForPresentation();
-    }
+        if (m_edit) {
+            if (m_update->m_phase == EUpdatePhase::preflight) {
+                if (m_occupancy_query) {
+                    const auto settled = advanceOccupancyQuery();
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, settled);
+                    if (not *settled) {
+                        return false;
+                    }
+                }
 
-    std::error_code ColonyDriver::markServiceDoorActivationSent(const u64 revision) {
-        PPR_RETURN_ERROR_ON_FAIL(
-            ColonyEdits, m_service_door and
-                                 m_service_door->m_revision == revision and
-                                 not m_service_door->m_cancelling and
-                                 not m_service_door->m_activation_sent and
-                                 editReadyForPresentation()
-                             ? std::error_code{}
-                             : std::make_error_code(std::errc::operation_not_permitted));
+                const auto clear = preflightGrowth(m_edit->m_writes);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, clear);
+                if (*clear == EGrowth::pending) {
+                    return false;
+                }
+                if (*clear == EGrowth::occupied) {
+                    ++m_occupancy_stats.m_refusals;
+                    const auto rejected = cancelServiceDoor(revision);
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, rejected);
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, std::errc::device_or_resource_busy);
+                }
+            }
 
-        m_service_door->m_activation_sent = true;
-        return {};
-    }
-
-    std::error_code ColonyDriver::acknowledgeServiceDoorActivation(const u64 revision, const bool applied) {
-        PPR_RETURN_ERROR_ON_FAIL(
-            ColonyEdits, m_service_door and
-                                 m_service_door->m_revision == revision and
-                                 m_service_door->m_activation_sent and
-                                 not m_service_door->m_activated
-                             ? std::error_code{}
-                             : std::make_error_code(std::errc::operation_not_permitted));
-
-        m_service_door->m_activation_sent = applied;
-        m_service_door->m_activated = applied;
-        return {};
-    }
-
-    Expected<bool> ColonyDriver::commitServiceDoor(const u64 revision) {
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            ColonyEdits, m_service_door and m_service_door->m_revision == revision and m_service_door->m_activated
-                             ? std::error_code{}
-                             : std::make_error_code(std::errc::operation_not_permitted));
-        if (m_service_door->m_committed) {
-            return true;
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, prepareEditColliders());
         }
 
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            ColonyEdits, m_edit and (not m_service_door->m_matter or
-                                        (m_matter and
-                                            m_edit->m_matter and
-                                            m_matter->m_identity == (*m_service_door->m_matter)[0u] and
-                                            m_edit->m_matter->m_identity == (*m_service_door->m_matter)[1u]))
-                             ? std::error_code{}
-                             : std::make_error_code(std::errc::state_not_recoverable));
-
-        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, settleEdit_(m_edit->m_manifest, revision));
         return m_service_door->m_committed;
     }
 
@@ -387,56 +321,24 @@ namespace pP::colony {
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             ColonyEdits, m_service_door and
                                  m_service_door->m_revision == revision and
-                                 not m_service_door->m_activation_sent and
-                                 not m_service_door->m_activated
+                                 not m_service_door->m_committed and
+                                 m_update and
+                                 m_update->m_phase == EUpdatePhase::preflight
                              ? std::error_code{}
                              : std::make_error_code(std::errc::operation_not_permitted));
 
-        auto &binding = *m_service_door;
-        binding.m_cancelling = true;
-
-        if (m_matter_request and m_matter_operation != EMatterOperation::edit_cancel) {
-            // Never reuse an internal target until the old operation actually
-            // settled, even if the outer attempt is already logically canceled.
-            auto completed = m_matter_runtime->advance(*m_matter_request);
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, completed);
-            if (not *completed) {
+        if (m_occupancy_query) {
+            const auto settled = advanceOccupancyQuery(true);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, settled);
+            if (not *settled) {
                 return false;
             }
-
-            PPR_RETAIN_ERROR_ON_FAIL(
-                ColonyEdits, binding.m_cancel_error,
-                (**completed).m_execution.m_ran ? (**completed).m_execution.m_operation_error
-                                                : std::make_error_code(std::errc::operation_canceled));
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, (**completed).m_execution.m_transport_error);
-            m_matter_request.reset();
-            m_matter_operation = EMatterOperation::idle;
         }
 
-        if (m_matter_runtime and not binding.m_matter_cancelled) {
-            auto completed = advanceMatterRequest(
-                *m_matter_runtime, EMatterOperation::edit_cancel, [&] { return m_matter_runtime->beginDiscard(); });
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, completed);
-            if (not *completed) {
-                return false;
-            }
-
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, (**completed).m_execution.m_operation_error);
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, (**completed).m_execution.m_transport_error);
-            binding.m_matter_cancelled = true;
-        }
-
-        if (m_edit->m_colliders_started) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, m_colliders.cancelCohort(m_scene));
-            m_edit->m_colliders_started = false;
-        }
-
-        const auto error = binding.m_cancel_error;
         m_edit.reset();
+        m_update.reset();
         m_service_door.reset();
-        invalidateColliderCache();
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, releaseServiceDoorSnapshot());
-        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, error);
         return true;
     }
 
@@ -555,7 +457,28 @@ namespace pP::colony {
 
     std::error_code ColonyDriver::prepareParticleTool() {
         PPR_ASSERT(m_pending_particle_tool and m_matter_runtime and m_matter and preparedWorld());
-        if (not m_cpu_particles_current) {
+        if (not m_update) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, admitUpdate(EUpdateMode::edit_only));
+        }
+        PPR_DEFER {
+            if (not m_edit and
+                not m_occupancy_query and
+                m_snapshot_phase == ESnapshotPhase::idle and
+                m_update and
+                m_update->m_phase == EUpdatePhase::preflight) {
+                m_update.reset();
+            }
+        };
+
+        const auto command = *m_pending_particle_tool;
+        const bool paused_spawn = m_update->m_paused_edit and command.m_kind == EParticleToolKind::spawn;
+        if (paused_spawn) {
+            const auto prior = ensureOccupancy();
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, prior);
+            if (*prior == EGrowth::pending) {
+                return {};
+            }
+        } else if (not m_cpu_particles_current) {
             const auto captured = advanceMatterSnapshot();
             PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, captured);
             if (not *captured) {
@@ -564,7 +487,6 @@ namespace pP::colony {
         }
 
         const hal::ProfileScope scope{"Colony.Tools.PrepareInventory"};
-        const auto command = *m_pending_particle_tool;
         MatterState working = *m_matter;
         const double radius_squared = command.m_radius_m * command.m_radius_m;
         const auto inside = [&](const double x, const double y) {
@@ -613,11 +535,22 @@ namespace pP::colony {
             const u32 width = end_x - first_x, height = end_y - first_y;
             Array<u8> occupied(static_cast<std::size_t>(width) * height, u8{});
 
-            for (const auto &record: working.m_records) {
-                const auto x = std::min(static_cast<u32>(record.m_x_m / cell), grid().edge() - 1u);
-                const auto y = std::min(static_cast<u32>(record.m_y_m / cell), grid().edge() - 1u);
-                if (x >= first_x and y >= first_y and x < end_x and y < end_y) {
-                    occupied[static_cast<std::size_t>(y - first_y) * width + x - first_x] = 1u;
+            if (paused_spawn) {
+                const auto &words = m_numerical_occupancy->m_words;
+                for (u32 y = first_y; y < end_y; ++y) {
+                    for (u32 x = first_x; x < end_x; ++x) {
+                        const u32 bit = y * grid().edge() + x;
+                        occupied[static_cast<std::size_t>(y - first_y) * width + x - first_x] = static_cast<u8>(
+                            (words[bit / 32u] >> (bit % 32u)) & 1u);
+                    }
+                }
+            } else {
+                for (const auto &record: working.m_records) {
+                    const auto x = std::min(static_cast<u32>(record.m_x_m / cell), grid().edge() - 1u);
+                    const auto y = std::min(static_cast<u32>(record.m_y_m / cell), grid().edge() - 1u);
+                    if (x >= first_x and y >= first_y and x < end_x and y < end_y) {
+                        occupied[static_cast<std::size_t>(y - first_y) * width + x - first_x] = 1u;
+                    }
                 }
             }
 
@@ -683,24 +616,32 @@ namespace pP::colony {
         }
 
         ++working.m_identity.m_publication;
-        working.m_profile.m_particle_count = static_cast<u32>(working.m_particles.size());
-        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, completeMatterProperties(working, contentCatalog()));
+        working.m_profile.m_particle_count = static_cast<u32>(working.m_records.size());
+        const u32 retained_prefix = m_cpu_particles_current ? 0u : m_matter->m_profile.m_particle_count;
         PPR_RETURN_ERROR_ON_FAIL(
-            ColonyEdits, validateMatterState(
-                             working, preparedWorld()->generated().m_plan.recipe().m_materials, working.m_cell_metres,
-                             working.m_thickness_metres, kGravityY));
+            ColonyEdits, completeMatterProperties(working, contentCatalog(), false, retained_prefix));
 
-        auto snapshot = captureMovingMatter(working, working.m_particles);
-        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, snapshot);
         EditCandidate candidate{};
-        PPR_RETURN_ERROR_ON_FAIL(
-            ColonyEdits, candidate.m_moving_particles.restoreMoving(
-                             *snapshot, preparedWorld()->generated().m_plan.recipe().m_materials, working.m_cell_metres,
-                             working.m_thickness_metres, working.m_world_edge));
+        if (m_cpu_particles_current) {
+            const auto materials = preparedWorld()->generated().m_plan.recipe().m_materials;
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyEdits,
+                validateMatterState(working, materials, working.m_cell_metres, working.m_thickness_metres, kGravityY));
+
+            auto snapshot = captureMovingMatter(working, working.m_particles);
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, snapshot);
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyEdits,
+                candidate.m_moving_particles.restoreMoving(
+                    *snapshot, materials, working.m_cell_metres, working.m_thickness_metres, working.m_world_edge));
+        }
+
         candidate.m_matter = std::move(working);
         candidate.m_inventory_only = true;
         candidate.m_replace_inventory = command.m_kind == EParticleToolKind::destroy;
-        candidate.m_colliders_ready = true;
+        candidate.m_rows_changed = candidate.m_matter->m_profile.m_particle_count !=
+                                   m_matter->m_profile.m_particle_count;
+        candidate.m_gas_changed = candidate.m_matter->m_gas.size() != m_matter->m_gas.size();
 
         m_edit.emplace(std::move(candidate));
         m_pending_particle_tool.reset();
@@ -714,61 +655,46 @@ namespace pP::colony {
 
     std::error_code ColonyDriver::runHeldTicks() {
         while (m_held_slices != 0u) {
+            const bool single_step = m_update ? m_update->m_single_step : m_pending_single_steps != 0u;
             if (m_matter_pending) {
                 const auto finished = finishMatterPhysics();
                 PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, finished);
                 if (not *finished) {
-                    // Only a *just-observed* rejection ends this slice without a
-                    // publication: finishMatterPhysics clears m_matter_pending on
-                    // that path, while a transport-pending poll or an unacknowledged
-                    // publication keeps it set. The sticky stall flag alone must not
-                    // drop the slice, or a retry admitted while frozen would strand
-                    // its in-flight poll (no held slice left to poll it, so
-                    // physicsPending() and the frozen admission would never clear).
-                    if (m_matter_stalled and not m_matter_pending) {
-                        // The frozen state owns the joint tick identity, so the
-                        // slice and every queued catch-up slice are dropped instead
-                        // of replaying an identical tick. An explicit single-step
-                        // request was attempted once and is consumed, so it cannot
-                        // retry every frame.
-                        m_held_slices = 0u;
-                        if (m_pending_single_steps != 0u) {
-                            --m_pending_single_steps;
-                        }
-                    }
-
                     return {};
                 }
             } else {
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, m_steps.runSystems(m_registry));
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, m_step_error);
-                if (m_matter_pending or m_snapshot_phase != ESnapshotPhase::idle) {
+                if (not m_resume_edit_tick) {
+                    m_step_stage = "tool";
+                    PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, prepareEdit(true));
+                    if (m_snapshot_phase != ESnapshotPhase::idle or m_occupancy_query) {
+                        return {};
+                    }
+
+                    m_resume_edit_tick = true;
+                    if (m_edit) {
+                        return {};
+                    }
+                }
+
+                PPR_RETURN_ERROR_ON_FAIL(
+                    ColonyEdits, m_tick_count != std::numeric_limits<u64>::max() and
+                                         m_particle_epoch != std::numeric_limits<u64>::max()
+                                     ? std::error_code{}
+                                     : std::make_error_code(std::errc::value_too_large));
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, admitUpdate(EUpdateMode::tick));
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(sealUpdate()));
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(m_steps.runSystems(m_registry)));
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(m_step_error));
+                if (m_matter_pending) {
                     return {};
+                }
+
+                if (m_update) {
+                    PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, finishTick());
                 }
             }
 
-            if (m_edit) {
-                m_resume_edit_tick = true;
-                // Prefix stopped before search/planning/movement. Retain this
-                // slice and every already-admitted catch-up slice exactly once.
-                return {};
-            }
-
-            m_resume_edit_tick = false;
-            --m_held_slices;
-            ++m_tick_count;
-            m_counts = pP::colony::pathCounts(m_registry);
-            m_errands = liveErrandCount(m_registry);
-            refreshAgents();
-
-            if (m_pending_single_steps != 0u) {
-                --m_pending_single_steps;
-                return {};
-            }
-
-            if (m_paused) {
-                // Finish the already-admitted in-flight slice, then retain all
-                // later catch-up slices until an explicit resume/single-step.
+            if (m_paused or single_step) {
                 return {};
             }
         }
@@ -779,27 +705,331 @@ namespace pP::colony {
     // edit preparation
     // ------------------------------------------------------------------
 
-    std::error_code ColonyDriver::prepareEdit(const bool advance_build) {
-        if (m_pending_particle_tool) {
-            return prepareParticleTool();
-        }
+    std::error_code ColonyDriver::collectNetWrites(EditCandidate &candidate) {
+        candidate.m_touched.clear();
+        const auto *const catalog = contentCatalog();
+        for (const auto &chunk: candidate.m_chunks) {
+            const auto position = chunk.position();
+            const auto before = grid().residentCells(position);
+            const auto after = chunk.residentCells();
+            const auto first = candidate.m_writes.size();
+            for (u32 index = 0u; index < sim::kCellsPerChunk; ++index) {
+                const auto old_cell = before ? (*before)[index] : sim::Cell{};
+                const auto new_cell = after ? (*after)[index] : sim::Cell{};
+                if (old_cell == new_cell) {
+                    continue;
+                }
 
-        if (m_matter_runtime != nullptr and
-            not m_cpu_particles_current and
-            (not m_pending_digs.empty() or (advance_build and liveErrandCount(m_registry) != 0u))) {
-            const auto captured = advanceMatterSnapshot();
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, captured);
-            if (not *captured) {
-                return {};
+                const u32 x = position.m_x * sim::kChunkEdge + index % sim::kChunkEdge;
+                const u32 y = position.m_y * sim::kChunkEdge + index / sim::kChunkEdge;
+                candidate.m_writes.push_back(
+                    {(y << 16u) | x, old_cell.m_element, new_cell.m_element, old_cell.m_temperature,
+                        new_cell.m_temperature});
+                const bool changed = catalog ? catalog->staticCoverage(old_cell.m_element) !=
+                                                   catalog->staticCoverage(new_cell.m_element)
+                                             : (old_cell.m_element == 0u) != (new_cell.m_element == 0u);
+                candidate.m_coverage_changed = candidate.m_coverage_changed or changed;
+            }
+
+            if (candidate.m_writes.size() != first) {
+                candidate.m_touched.push_back(position);
             }
         }
 
-        if (m_matter_runtime != nullptr and
-            contentCatalog() == nullptr and
-            (not m_pending_digs.empty() or (advance_build and liveErrandCount(m_registry) != 0u))) {
+        std::ranges::sort(candidate.m_writes, {}, &SlabCellWrite::m_xy);
+        std::erase_if(candidate.m_chunks, [&](const auto &chunk) {
+            return std::ranges::find(candidate.m_touched, chunk.position()) == candidate.m_touched.end();
+        });
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyEdits, candidate.m_writes.empty() or m_terrain_revision != std::numeric_limits<u64>::max()
+                             ? std::error_code{}
+                             : std::make_error_code(std::errc::value_too_large));
+        return {};
+    }
+
+    void ColonyDriver::commitEditRevisions(const EditCandidate &candidate) noexcept {
+        if (not candidate.m_writes.empty()) {
+            ++m_terrain_revision;
+            if (candidate.m_coverage_changed) {
+                m_last_coverage_revision = m_terrain_revision;
+            }
+        }
+
+        if (candidate.m_rows_changed) {
+            ++m_particle_epoch;
+            if (m_update->m_device_work != EDeviceWork::append_in_place) {
+                m_numerical_occupancy.reset();
+            }
+        }
+
+        if (candidate.m_gas_changed) {
+            ++m_gas_token;
+            m_gas_occupancy = {};
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // released-source occupancy
+    // ------------------------------------------------------------------
+
+    matter::GpuOccupancySource ColonyDriver::occupancySource() const noexcept {
+        return {
+            m_released_boundary.m_device_owner_id,
+            m_released_boundary.m_world_incarnation,
+            m_particle_epoch,
+            m_matter_runtime ? m_matter->m_profile.m_particle_count : 0u,
+            grid().edge(),
+            kMatterOrigin,
+            kMatterOrigin,
+        };
+    }
+
+    Expected<ColonyDriver::EGrowth> ColonyDriver::ensureOccupancy() {
+        const u32 edge = grid().edge();
+        auto source = occupancySource();
+        const auto world = source.m_world;
+        const u32 moving = source.m_count;
+        if (not m_matter_runtime and m_numerical_occupancy) {
+            source.m_count = m_numerical_occupancy->m_source.m_count;
+        }
+
+        const bool rebuild_numerical = not m_numerical_occupancy or m_numerical_occupancy->m_source != source;
+        const bool rebuild_gas = m_gas_occupancy.m_world != world or
+                                 m_gas_occupancy.m_token != m_gas_token or
+                                 m_gas_occupancy.m_edge != edge;
+        if (rebuild_numerical and m_matter_runtime and moving != 0u and not m_cpu_occupancy_eligible) {
+            PPR_ASSERT(m_update and m_update->m_phase == EUpdatePhase::preflight);
+            if (m_occupancy_query) {
+                return EGrowth::pending;
+            }
+
+            const u64 source_tick = m_update->m_source_tick;
+            if (m_update->m_running_edit and (source_tick % 8u != 0u or m_running_occupancy_grant == source_tick)) {
+                if (m_occupancy_deferral_tick != source_tick) {
+                    ++m_occupancy_stats.m_credit_deferrals;
+                    m_occupancy_deferral_tick = source_tick;
+                }
+
+                return EGrowth::deferred;
+            }
+
+            const matter::GpuOccupancyTicket query{source, m_update->m_ticket.m_sequence};
+            const auto request = m_matter_runtime->beginOccupancyQuery(
+                m_update->m_ticket, m_update->m_numerical_source, query);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, request);
+
+            m_occupancy_query = query;
+            m_matter_request = *request;
+            m_matter_operation = EMatterOperation::occupancy;
+            ++m_occupancy_stats.m_grants;
+            m_occupancy_stats.m_last_grant_tick = source_tick;
+            if (m_update->m_running_edit) {
+                m_running_occupancy_grant = source_tick;
+            }
+
+            return EGrowth::pending;
+        }
+
+        if (rebuild_numerical or rebuild_gas) {
+            const auto words = (static_cast<std::size_t>(edge) * edge + 31u) / 32u;
+            Array<u32> numerical(rebuild_numerical ? words : 0u, 0u);
+            Array<u32> gas(rebuild_gas ? words : 0u, 0u);
+            const auto bin = [&](const double x, const double y, Array<u32> &map) -> std::error_code {
+                if (map.empty()) {
+                    return {};
+                }
+
+                PPR_RETURN_ERROR_ON_FAIL(
+                    ColonyEdits,
+                    std::isfinite(x) and std::isfinite(y) and x >= 0.0 and y >= 0.0 and x <= edge and y <= edge
+                        ? std::error_code{}
+                        : std::make_error_code(std::errc::invalid_argument));
+
+                const auto bit = std::min(static_cast<u32>(y), edge - 1u) * edge +
+                                 std::min(static_cast<u32>(x), edge - 1u);
+                map[bit / 32u] |= u32{1} << (bit % 32u);
+                return {};
+            };
+
+            u32 count{};
+            if (m_matter_runtime) {
+                if (rebuild_numerical) {
+                    for (const auto &row: m_matter->m_particles) {
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(
+                            ColonyEdits, bin(static_cast<double>(row.m_position_x - source.m_origin_x),
+                                             static_cast<double>(row.m_position_y - source.m_origin_y), numerical));
+                        ++count;
+                    }
+
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(
+                        ColonyEdits,
+                        count == moving ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+                }
+
+                if (rebuild_gas) {
+                    for (const auto &row: m_matter->m_gas) {
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(
+                            ColonyEdits, bin(row.m_x_m * cellsPerMetre(), row.m_y_m * cellsPerMetre(), gas));
+                    }
+                }
+            } else {
+                u32 total{};
+                for (u32 cy = 0u; cy < grid().chunksPerEdge(); ++cy) {
+                    for (u32 cx = 0u; cx < grid().chunksPerEdge(); ++cx) {
+                        for (const auto &row: m_colony.particles().chunk({cx, cy})) {
+                            const bool is_gas = row.m_phase == sim::EGenerationMatter::gas;
+                            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                                ColonyEdits, bin(row.m_x_m * cellsPerMetre(), row.m_y_m * cellsPerMetre(),
+                                                 is_gas ? gas : numerical));
+                            count += not is_gas;
+                            ++total;
+                        }
+                    }
+                }
+
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
+                    ColonyEdits, total == m_colony.particles().count()
+                                     ? std::error_code{}
+                                     : std::make_error_code(std::errc::invalid_argument));
+            }
+
+            if (rebuild_numerical) {
+                source.m_count = count;
+                m_numerical_occupancy.emplace(
+                    matter::GpuOccupancyMap{
+                        std::move(numerical), source, 0u, matter::EGpuOccupancyProvenance::validated_cpu});
+            }
+
+            if (rebuild_gas) {
+                m_gas_occupancy = {std::move(gas), world, m_gas_token, edge};
+            }
+        }
+
+        return EGrowth::clear;
+    }
+
+    Expected<ColonyDriver::EGrowth> ColonyDriver::preflightGrowth(
+        const std::span<const SlabCellWrite> writes, const std::span<const sim::GlobalCellPos> reserved_births) {
+        const auto *const catalog = contentCatalog();
+        const auto solid = [catalog](const u16 id) {
+            const auto *const material = catalog ? catalog->findMaterial(id) : nullptr;
+            return catalog ? material and
+                                 material->m_representation == EMaterialRepresentation::terrain and
+                                 material->m_phase == EMaterialPhase::solid
+                           : id != 0u;
+        };
+        const auto grows = [&](const SlabCellWrite &write) {
+            return not solid(write.m_old_id) and solid(write.m_new_id);
+        };
+        if (not std::ranges::any_of(writes, grows)) {
+            return EGrowth::clear;
+        }
+
+        const auto ready = ensureOccupancy();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, ready);
+        if (*ready != EGrowth::clear) {
+            return *ready;
+        }
+
+        const u32 edge = grid().edge();
+        struct BodyBounds {
+            float m_min_x{}, m_max_x{}, m_min_y{}, m_max_y{};
+        };
+        Array<BodyBounds> body_bounds;
+        const float cell = 1.0f / static_cast<float>(cellsPerMetre());
+        for (const auto &body: m_bodies) {
+            const auto pose = m_scene.state(body.m_handle);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, pose);
+            const auto *const shape = m_registry.get<sim::BodyDefinition>(body.m_entity);
+            PPR_ASSERT(shape != nullptr);
+
+            const float cosine = std::abs(std::cos(pose->m_angle));
+            const float sine = std::abs(std::sin(pose->m_angle));
+            const float half_x = cosine * shape->m_half_width + sine * shape->m_half_height;
+            const float half_y = sine * shape->m_half_width + cosine * shape->m_half_height;
+            body_bounds.push_back({pose->m_x - half_x, pose->m_x + half_x, pose->m_y - half_y, pose->m_y + half_y});
+        }
+
+        for (const auto &write: writes) {
+            if (not grows(write)) {
+                continue;
+            }
+
+            const u32 x = write.m_xy & 0xffffu, y = write.m_xy >> 16u;
+            const u32 lo_x = x == 0u ? 0u : x - 1u, hi_x = std::min(x + 1u, edge - 1u);
+            const u32 lo_y = y == 0u ? 0u : y - 1u, hi_y = std::min(y + 1u, edge - 1u);
+            if (std::ranges::any_of(reserved_births, [&](const sim::GlobalCellPos birth) {
+                    return birth.m_x >= lo_x and birth.m_x <= hi_x and birth.m_y >= lo_y and birth.m_y <= hi_y;
+                })) {
+                return EGrowth::occupied;
+            }
+
+            const float cell_x = static_cast<float>(x), cell_y = static_cast<float>(y);
+            const float min_x = (cell_x - 0.5f) * cell, max_x = (cell_x + 1.5f) * cell;
+            const float min_y = (cell_y - 0.5f) * cell, max_y = (cell_y + 1.5f) * cell;
+            if (std::ranges::any_of(body_bounds, [&](const BodyBounds &body) {
+                    return body.m_max_x >= min_x and
+                           body.m_min_x <= max_x and
+                           body.m_max_y >= min_y and
+                           body.m_min_y <= max_y;
+                })) {
+                return EGrowth::occupied;
+            }
+
+            for (u32 sy = lo_y; sy <= hi_y; ++sy) {
+                for (u32 sx = lo_x; sx <= hi_x; ++sx) {
+                    const u32 bit = sy * edge + sx;
+                    const u32 occupancy = m_numerical_occupancy->m_words[bit / 32u] |
+                                          m_gas_occupancy.m_words[bit / 32u];
+                    if ((occupancy & (u32{1} << (bit % 32u))) != 0u) {
+                        return EGrowth::occupied;
+                    }
+                }
+            }
+        }
+
+        return EGrowth::clear;
+    }
+
+    std::error_code ColonyDriver::prepareEdit(const bool advance_build) {
+        if (m_held_errand_tail and liveErrandCount(m_registry) == 0u) {
+            m_held_errand_tail = false;
+        }
+
+        if (m_pending_particle_tool and not m_held_errand_tail) {
+            return prepareParticleTool();
+        }
+
+        if (m_held_errand_tail and not advance_build) {
+            return {};
+        }
+
+        const bool has_build = advance_build and liveErrandCount(m_registry) != 0u;
+        if (not has_build and m_pending_digs.empty()) {
+            m_held_errand_tail = false;
+            return {};
+        }
+
+        if (m_matter_runtime != nullptr and contentCatalog() == nullptr) {
             // Numeric fixtures have no authoritative emission density.
             PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, std::errc::not_supported);
         }
+
+        if (not m_update) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, admitUpdate(EUpdateMode::edit_only));
+            m_update->m_running_edit = advance_build;
+            m_update->m_dig_in_prefix = not m_held_errand_tail and not m_pending_digs.empty();
+        }
+        PPR_DEFER {
+            if (not m_edit and
+                not m_occupancy_query and
+                m_snapshot_phase == ESnapshotPhase::idle and
+                m_update and
+                m_update->m_phase == EUpdatePhase::preflight) {
+                m_update.reset();
+            }
+        };
 
         EditCandidate candidate{};
         auto capture = [&](const sim::ChunkPos pos) -> std::error_code {
@@ -812,7 +1042,7 @@ namespace pP::colony {
             return {};
         };
 
-        if (advance_build) {
+        if (has_build) {
             for (const auto &[entity, errand]: m_registry.view<BuildErrand>()) {
                 if (errand.m_progress < errand.m_total) {
                     candidate.m_errands.push_back({entity, errand.m_progress, errand.m_progress});
@@ -834,7 +1064,8 @@ namespace pP::colony {
             }
         };
 
-        if (not m_pending_digs.empty()) {
+        Array<sim::GlobalCellPos> reserved_births;
+        if (m_update->m_dig_in_prefix) {
             const auto &dig = m_pending_digs.front();
             candidate.m_has_dig = true;
             for (u32 y = dig.m_min.m_y / sim::kChunkEdge; y <= (dig.m_min.m_y + dig.m_height - 1u) / sim::kChunkEdge;
@@ -848,16 +1079,55 @@ namespace pP::colony {
             PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, dug);
             candidate.m_dug = dug->m_dug;
             candidate.m_touched = dug->m_touched;
+
+            if (m_matter_runtime and has_build and dug->m_dug != 0u) {
+                reserved_births.reserve(dug->m_dug);
+                for (u32 y = dig.m_min.m_y; y < dig.m_min.m_y + dig.m_height; ++y) {
+                    for (u32 x = dig.m_min.m_x; x < dig.m_min.m_x + dig.m_width; ++x) {
+                        const auto position = sim::chunkOf({x, y});
+                        const auto original = std::ranges::find(
+                            candidate.m_chunks, position, &sim::ChunkGrid::CapturedChunk::position);
+                        const auto before = original->residentCells();
+                        const auto after = grid().getCell({x, y});
+                        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, after);
+
+                        if (before and
+                            (*before)[(y % sim::kChunkEdge) * sim::kChunkEdge + x % sim::kChunkEdge].m_element != 0u and
+                            after->m_element == 0u) {
+                            reserved_births.push_back({x, y});
+                        }
+                    }
+                }
+            }
         }
 
-        if (advance_build) {
+        EGrowth growth = EGrowth::clear;
+        if (has_build) {
             Pathfinder scratch{};
+            const auto admit = [&](const sim::GlobalCellPos pos, const sim::Cell old_cell,
+                                   const sim::Cell new_cell) -> Expected<bool> {
+                const SlabCellWrite write{
+                    (pos.m_y << 16u) | pos.m_x, old_cell.m_element, new_cell.m_element, old_cell.m_temperature,
+                    new_cell.m_temperature};
+                const auto check = preflightGrowth(std::span{&write, 1u}, reserved_births);
+                PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, check);
+                growth = *check;
+                if (growth == EGrowth::clear and m_matter_runtime and new_cell.m_element == 0u) {
+                    reserved_births.push_back(pos);
+                }
+
+                return growth == EGrowth::clear;
+            };
             // Capture only chunks actually written, bounded by this tick's
             // 64-cell budget, regardless of the number of queued errands.
             PPR_RETURN_ERROR_ON_FAIL(
                 ColonyEdits, advanceErrands(
                                  grid(), m_registry, scratch, candidate.m_touched, kErrandCellsPerTick,
-                                 contentCatalog(), std23::function_ref<std::error_code(sim::ChunkPos)>{capture}));
+                                 contentCatalog(), std23::function_ref<std::error_code(sim::ChunkPos)>{capture},
+                                 std23::function_ref<Expected<bool>(sim::GlobalCellPos, sim::Cell, sim::Cell)>{admit}));
+            if (growth == EGrowth::pending) {
+                return {};
+            }
         }
 
         for (auto &row: candidate.m_errands) {
@@ -870,66 +1140,78 @@ namespace pP::colony {
         }
 
         restore = false;
-        if (candidate.m_touched.empty()) {
-            for (const auto &row: candidate.m_errands) {
-                m_registry.get<BuildErrand>(row.m_entity)->m_progress = row.m_candidate;
+        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, collectNetWrites(candidate));
+        const bool progress_changed = std::ranges::any_of(
+            candidate.m_errands, [](const ErrandProgress &row) { return row.m_original != row.m_candidate; });
+        if (candidate.m_writes.empty() and not progress_changed and candidate.m_dug == 0u) {
+            m_held_errand_tail = growth == EGrowth::deferred or (m_held_errand_tail and growth != EGrowth::occupied);
+            if (growth == EGrowth::occupied) {
+                ++m_occupancy_stats.m_refusals;
+                m_edit_rejection = std::make_error_code(std::errc::device_or_resource_busy);
             }
+
             if (candidate.m_has_dig) {
                 m_pending_digs.erase(m_pending_digs.begin());
             }
+
             return {};
         }
 
-        std::erase_if(candidate.m_chunks, [&](const auto &chunk) {
-            return std::ranges::find(candidate.m_touched, chunk.position()) == candidate.m_touched.end();
-        });
-
-        if (m_matter_runtime != nullptr) {
-            auto matter = prepareMatterTerrainEdit(*m_matter, grid(), candidate.m_chunks, *contentCatalog());
+        if (m_matter_runtime != nullptr and not candidate.m_writes.empty()) {
+            auto matter = prepareMatterTerrainEdit(*m_matter, grid(), candidate.m_chunks, *contentCatalog(), true);
             PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, matter);
-            if (not matter->has_value()) {
-                // Expected coverage deferral retains the whole tool cohort.
-                // Continue physics on committed terrain; retry on a later tick.
-                m_edit_rejection = std::make_error_code(std::errc::device_or_resource_busy);
-                return {};
-            }
+            PPR_ASSERT(matter->has_value());
 
             auto &working = **matter;
-            // An edit does not integrate position. Preserve the current physical
-            // ledger exactly instead of reconstructing it through FP32 readback.
-            std::array<Array<sim::MatterParticle>, sim::kChunkCount> rows{};
-            for (const auto records:
-                {std::span<const sim::MatterParticle>{working.m_records},
-                    std::span<const sim::MatterParticle>{working.m_gas}}) {
-                for (const auto &record: records) {
-                    const sim::GlobalCellPos position{
-                        std::min(static_cast<u32>(record.m_x_m / working.m_cell_metres), working.m_world_edge - 1u),
-                        std::min(static_cast<u32>(record.m_y_m / working.m_cell_metres), working.m_world_edge - 1u)};
-                    rows[sim::chunkIndexOf(sim::chunkOf(position))].push_back(record);
+            candidate.m_rows_changed = working.m_next_id != m_matter->m_next_id;
+            if (candidate.m_rows_changed and m_update->m_paused_edit and not m_update->m_running_edit) {
+                const auto prior = ensureOccupancy();
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, prior);
+                if (*prior == EGrowth::pending) {
+                    return {};
                 }
             }
 
-            sim::MatterParticleSnapshot snapshot{.m_next_id = working.m_next_id};
-            for (u32 index = 0u; index < sim::kChunkCount; ++index) {
-                if (rows[index].empty())
-                    continue;
+            // Resident-only edits retain the stale CPU mirror and upload only
+            // their suffix. A current mirror can also install the exact births.
+            if (m_cpu_particles_current and candidate.m_rows_changed) {
+                std::array<Array<sim::MatterParticle>, sim::kChunkCount> rows{};
+                for (const auto records:
+                    {std::span<const sim::MatterParticle>{working.m_records},
+                        std::span<const sim::MatterParticle>{working.m_gas}}) {
+                    for (const auto &record: records) {
+                        const sim::GlobalCellPos position{
+                            std::min(static_cast<u32>(record.m_x_m / working.m_cell_metres), working.m_world_edge - 1u),
+                            std::min(
+                                static_cast<u32>(record.m_y_m / working.m_cell_metres), working.m_world_edge - 1u)};
+                        rows[sim::chunkIndexOf(sim::chunkOf(position))].push_back(record);
+                    }
+                }
 
-                std::ranges::sort(rows[index], {}, &sim::MatterParticle::m_id);
-                snapshot.m_chunks.push_back(
-                    {{index % sim::kChunksPerEdge, index / sim::kChunksPerEdge},
-                        std::make_shared<const Array<sim::MatterParticle>>(std::move(rows[index]))});
+                sim::MatterParticleSnapshot snapshot{.m_next_id = working.m_next_id};
+                for (u32 index = 0u; index < sim::kChunkCount; ++index) {
+                    if (rows[index].empty()) {
+                        continue;
+                    }
+
+                    std::ranges::sort(rows[index], {}, &sim::MatterParticle::m_id);
+                    snapshot.m_chunks.push_back(
+                        {{index % sim::kChunksPerEdge, index / sim::kChunksPerEdge},
+                            std::make_shared<const Array<sim::MatterParticle>>(std::move(rows[index]))});
+                }
+
+                PPR_RETURN_ERROR_ON_FAIL(
+                    ColonyEdits, candidate.m_moving_particles.restoreMoving(
+                                     snapshot, preparedWorld()->generated().m_plan.recipe().m_materials,
+                                     working.m_cell_metres, working.m_thickness_metres, working.m_world_edge));
             }
 
-            PPR_RETURN_ERROR_ON_FAIL(
-                ColonyEdits, candidate.m_moving_particles.restoreMoving(
-                                 snapshot, preparedWorld()->generated().m_plan.recipe().m_materials,
-                                 working.m_cell_metres, working.m_thickness_metres, working.m_world_edge));
-
             candidate.m_matter = std::move(working);
-        } else {
+        } else if (not candidate.m_chunks.empty()) {
             auto particles = m_colony.particles().prepareTerrainEdit(grid(), candidate.m_chunks, 1.0 / cellsPerMetre());
             PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, particles);
             candidate.m_particles = std::move(*particles);
+            candidate.m_rows_changed = not candidate.m_particles.empty();
         }
 
         for (const auto pos: candidate.m_touched) {
@@ -945,6 +1227,12 @@ namespace pP::colony {
             candidate.m_manifest.push_back({pos, revision});
         }
 
+        m_held_errand_tail = growth == EGrowth::deferred or (m_held_errand_tail and growth != EGrowth::occupied);
+        if (growth == EGrowth::occupied) {
+            ++m_occupancy_stats.m_refusals;
+            m_edit_rejection = std::make_error_code(std::errc::device_or_resource_busy);
+        }
+
         m_edit.emplace(std::move(candidate));
         // The admitted command belongs to the candidate, so later bounded
         // FIFO overflow cannot evict it or make settlement pop another dig.
@@ -952,22 +1240,14 @@ namespace pP::colony {
             m_pending_digs.erase(m_pending_digs.begin());
         }
 
-        invalidateColliderCache();
         PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, prepareEditColliders());
 
-        if (not m_edit)
-            return {}; // Attached simulation settlement has no render prerequisite.
-
-        if (not m_require_edit_publication) {
-            // Headless authored sessions publish the same prepared transaction
-            // synchronously, without depending on a render acknowledgement.
-            while (m_edit and not editReadyForPresentation()) {
+        if (not m_matter_runtime) {
+            while (m_edit) {
                 PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, prepareEditColliders());
             }
-
-            if (m_edit)
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, settleEdit(m_edit->m_manifest));
         }
+
         return {};
     }
 
@@ -975,259 +1255,202 @@ namespace pP::colony {
     // edit colliders
     // ------------------------------------------------------------------
 
+    std::error_code ColonyDriver::applyTerrainWrites(const std::span<const SlabCellWrite> writes) {
+        PPR_ASSERT(m_terrain_slab and m_update and m_update->m_phase == EUpdatePhase::writer);
+        Array<u32> changed_duals;
+        const auto edits = m_terrain_slab->applyFromMirror(writes, changed_duals);
+        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, edits);
+        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, refreshBlockColliders(changed_duals));
+
+        const u64 revision = m_terrain_revision + 1u;
+        for (const auto range: edits->m_static_ranges) {
+            for (u32 word = range.m_first_word; word < range.m_first_word + range.m_count; ++word) {
+                m_slab_dirty_words.insert_or_assign(word, revision);
+            }
+        }
+
+        for (const auto &block: edits->m_blocks) {
+            m_slab_dirty_blocks.insert_or_assign(block.m_block_id, revision);
+        }
+
+        return {};
+    }
+
     std::error_code ColonyDriver::prepareEditColliders() {
         PPR_ASSERT(m_edit.has_value());
-        if (m_edit->m_colliders_ready and not m_edit->m_matter) {
-            return {};
-        }
+        auto &edit = *m_edit;
+        PPR_ASSERT(m_update and m_update->m_mode == EUpdateMode::edit_only);
+        if (m_update->m_phase == EUpdatePhase::preflight) {
+            const bool revision_available = (not edit.m_rows_changed or
+                                                m_particle_epoch != std::numeric_limits<u64>::max()) and
+                                            (not edit.m_gas_changed or m_gas_token != std::numeric_limits<u64>::max());
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyEdits,
+                failUpdate(revision_available ? std::error_code{} : std::make_error_code(std::errc::value_too_large)));
+            const bool paused_append = m_update->m_paused_edit and
+                                       not m_update->m_running_edit and
+                                       edit.m_rows_changed and
+                                       not edit.m_replace_inventory;
+            m_update->m_device_work = not edit.m_matter ? EDeviceWork::no_gpu_work
+                                      : paused_append   ? EDeviceWork::append_in_place
+                                                        : EDeviceWork::upload_only;
 
-        if (not m_edit->m_colliders_ready) {
-            Array<sim::ChunkPos> needed{};
-            collectColliderInterest(needed);
+            m_present_dirty.reserve(m_present_dirty.size() + edit.m_manifest.size());
+            m_present_revision_history.reserve(m_present_revision_history.size() + edit.m_manifest.size());
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(sealUpdate()));
 
-            if (not m_edit->m_colliders_started) {
-                if (m_colliders.pendingCount() != 0u) {
-                    PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, rebuildChunks({}, needed, 2u));
-                    if (m_colliders.pendingCount() != 0u) {
-                        return {};
-                    }
-                }
-
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, m_colliders.beginCohort(m_scene));
-                m_edit->m_colliders_started = true;
-
-                // Candidate cells are exposed only inside this main-thread call;
-                // cached collider views own their numeric copies. UI and rendering
-                // keep the original grid throughout every inter-frame wait.
-                for (auto &chunk: m_edit->m_chunks) {
-                    grid().exchangeChunk(chunk);
-                }
-                PPR_DEFER {
-                    for (auto &chunk: m_edit->m_chunks) {
-                        grid().exchangeChunk(chunk);
-                    }
-                };
-
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, rebuildChunks(m_edit->m_touched, needed, 2u));
-            } else {
-                // The frozen candidate cache already owns the complete neighbor closure.
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, rebuildChunks({}, needed, 2u));
-            }
-
-            m_edit->m_colliders_ready = m_colliders.pendingCount() == 0u;
-        }
-
-        if (m_edit->m_colliders_ready and m_edit->m_matter) {
-            // Reserve all bookkeeping before the first irreversible publication.
-            m_present_dirty.reserve(m_present_dirty.size() + m_edit->m_manifest.size());
-            m_present_revision_history.reserve(m_present_revision_history.size() + m_edit->m_manifest.size());
-
-            if (m_edit->m_matter_prepared) {
-                if (not m_edit->m_matter_copied) {
-                    auto completion = advanceMatterRequest(*m_matter_runtime, EMatterOperation::edit_poll, [&] {
-                        return m_matter_runtime->beginPollEdit(m_edit->m_matter->m_identity);
-                    });
-                    PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, completion);
-                    if (not *completion) {
-                        return {};
-                    }
-
-                    PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, (**completion).m_execution.m_operation_error);
-                    PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, (**completion).m_execution.m_transport_error);
-                    if (not (**completion).m_readback) {
-                        return {};
-                    }
-
-                    m_edit->m_matter_copied = true;
-                }
-
-                return m_service_door ? std::error_code{} : settleEdit(m_edit->m_manifest);
-            }
-
-            auto completion = advanceMatterRequest(
-                *m_matter_runtime, EMatterOperation::edit_prepare, [&]() -> Expected<MatterRequest> {
-                    if (m_edit->m_inventory_only) {
-                        return m_matter_runtime->beginPrepareEdit(
-                            m_matter->m_identity, *m_edit->m_matter, m_matter->m_profile.m_particle_count, {},
-                            m_edit->m_replace_inventory ? EMatterEditKind::particle_replace
-                                                        : EMatterEditKind::particle_append);
-                    }
-
-                    Array<u16> solids;
-                    for (const auto &material: contentCatalog()->materials()) {
-                        if (material.m_representation == EMaterialRepresentation::terrain and
-                            material.m_phase == EMaterialPhase::solid) {
-                            solids.push_back(material.m_numeric_id);
-                        }
-                    }
-
-                    for (auto &chunk: m_edit->m_chunks) {
-                        grid().exchangeChunk(chunk);
-                    }
-
-                    auto terrain = [&] {
-                        PPR_DEFER {
-                            for (auto &chunk: m_edit->m_chunks) {
-                                grid().exchangeChunk(chunk);
-                            }
-                        };
-
-                        return makeMatterTerrain(grid(), solids);
-                    }();
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, terrain);
-                    return m_matter_runtime->beginPrepareEdit(
-                        m_matter->m_identity, *m_edit->m_matter, m_matter->m_profile.m_particle_count,
-                        std::move(*terrain),
-                        m_edit->m_inventory_only ? (m_edit->m_replace_inventory ? EMatterEditKind::particle_replace
-                                                                                : EMatterEditKind::particle_append)
-                                                 : EMatterEditKind::terrain_append);
-                });
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, completion);
-            if (not *completion) {
-                return {};
-            }
-
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, (**completion).m_execution.m_operation_error);
-            m_edit->m_matter_prepared = true;
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, (**completion).m_execution.m_transport_error);
-
-            // Acknowledged upload submission is distinct from its copy fence.
-            // The next poll alone can admit joint publication.
-        }
-        return {};
-    }
-
-    // ------------------------------------------------------------------
-    // edit settlement
-    // ------------------------------------------------------------------
-
-    std::error_code ColonyDriver::settleEdit(const std::span<const DirtyChunk> manifest) {
-        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, settleEdit_(manifest, 0u));
-        return {};
-    }
-
-    std::error_code ColonyDriver::settleEdit_(const std::span<const DirtyChunk> manifest, const u64 door_revision) {
-        PPR_RETURN_ERROR_ON_FAIL(
-            ColonyEdits,
-            not m_service_door or (m_service_door->m_revision == door_revision and m_service_door->m_activated)
-                ? std::error_code{}
-                : std::make_error_code(std::errc::operation_not_permitted));
-        if (not editReadyForPresentation()) {
-            return {};
-        }
-        const bool matches = std::ranges::all_of(m_edit->m_manifest, [&](const DirtyChunk &expected) {
-            return std::ranges::any_of(manifest, [&](const DirtyChunk &row) {
-                return row.m_pos == expected.m_pos and row.m_revision == expected.m_revision;
-            });
-        });
-        if (not matches) {
-            return {};
-        }
-
-        if (m_edit->m_matter) {
-            PPR_ASSERT(m_matter_runtime != nullptr and m_edit->m_matter_prepared);
-            // Prepared CPU/GPU state and collider cohort are frozen together.
-            // Either publication may be irreversible even on an unexpected error.
-            auto completion = advanceMatterRequest(*m_matter_runtime, EMatterOperation::edit_publish, [&] {
-                return m_matter_runtime->beginPublishEdit(m_edit->m_matter->m_identity);
-            });
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, completion);
-            if (not *completion) {
-                return {};
-            }
-
-            if ((**completion).m_execution.m_operation_error or
-                (not m_edit->m_inventory_only and m_colliders.commitCohort(m_scene))) {
-                hal::fatalExit("matter-terrain-joint-publication-failure");
-            }
-
-            m_edit->m_colliders_started = false;
-            m_edit->m_matter_prepared = false;
-
-            for (auto &chunk: m_edit->m_chunks)
+            for (auto &chunk: edit.m_chunks) {
                 grid().exchangeChunk(chunk);
+            }
 
-            m_matter = std::move(m_edit->m_matter);
-            m_colony.particles() = std::move(m_edit->m_moving_particles);
+            for (const auto &row: edit.m_errands) {
+                m_registry.get<BuildErrand>(row.m_entity)->m_progress = row.m_candidate;
+            }
+
+            if (not edit.m_writes.empty()) {
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(applyTerrainWrites(edit.m_writes)));
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(wakeBodiesNearEdit(edit.m_touched)));
+            }
+        }
+
+        if (m_update->m_phase == EUpdatePhase::writer and edit.m_matter) {
+            Array<u32> words;
+            EMatterEditKind kind = edit.m_replace_inventory ? EMatterEditKind::particle_replace
+                                                            : EMatterEditKind::particle_append;
+            if (not edit.m_inventory_only) {
+                Array<u16> solids;
+                for (const auto &material: contentCatalog()->materials()) {
+                    if (material.m_representation == EMaterialRepresentation::terrain and
+                        material.m_phase == EMaterialPhase::solid) {
+                        solids.push_back(material.m_numeric_id);
+                    }
+                }
+
+                auto terrain = makeMatterTerrain(grid(), solids);
+                if (not terrain) {
+                    PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(terrain.error()));
+                }
+
+                words = std::move(*terrain);
+                kind = EMatterEditKind::terrain_append;
+            }
+
+            std::optional<matter::GpuOccupancyMap> prior;
+            if (m_update->m_device_work == EDeviceWork::append_in_place) {
+                PPR_ASSERT(m_numerical_occupancy and m_numerical_occupancy->m_source == occupancySource());
+                prior = std::exchange(m_numerical_occupancy, std::nullopt);
+            }
+
+            auto request = m_matter_runtime->beginResidentEdit(
+                m_update->m_ticket, m_update->m_numerical_source, *edit.m_matter, m_matter->m_profile.m_particle_count,
+                std::move(words), kind, std::move(prior));
+            if (not request) {
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(request.error()));
+            }
+
+            m_matter_request = *request;
+            m_matter_operation = EMatterOperation::edit;
+            m_update->m_phase = EUpdatePhase::pending;
+        }
+
+        if (m_update->m_phase == EUpdatePhase::pending) {
+            auto completion = m_matter_runtime->advance(*m_matter_request);
+            if (not completion) {
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(completion.error()));
+            }
+            if (not *completion) {
+                return {};
+            }
+
+            m_matter_request.reset();
+            m_matter_operation = EMatterOperation::idle;
+            auto &installed = **completion;
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(installed.m_execution.m_operation_error));
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(installed.m_execution.m_transport_error));
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyEdits, failUpdate(
+                                 installed.m_execution.m_ran and
+                                         installed.m_update_ticket == m_update->m_ticket and
+                                         installed.m_readback and
+                                         installed.m_readback->m_source == m_update->m_numerical_source and
+                                         installed.m_view
+                                     ? std::error_code{}
+                                     : std::make_error_code(std::errc::state_not_recoverable)));
+
+            if (m_update->m_device_work == EDeviceWork::append_in_place) {
+                auto successor = occupancySource();
+                ++successor.m_epoch;
+                successor.m_count = edit.m_matter->m_profile.m_particle_count;
+                PPR_RETURN_ERROR_ON_FAIL(
+                    ColonyEdits,
+                    failUpdate(
+                        installed.m_occupancy and
+                                installed.m_occupancy->m_source == successor and
+                                installed.m_occupancy->m_query_sequence == 0u and
+                                installed.m_occupancy->m_provenance == matter::EGpuOccupancyProvenance::paused_union
+                            ? std::error_code{}
+                            : std::make_error_code(std::errc::state_not_recoverable)));
+                m_numerical_occupancy = std::move(installed.m_occupancy);
+            }
+
             const auto presentation_world = m_particle_view->m_world;
-            m_particle_view = (**completion).m_view;
-            PPR_ASSERT(m_particle_view.has_value());
+            m_particle_view = std::move(installed.m_view);
             m_particle_view->m_world = presentation_world;
             m_particle_view->m_joint_tick = m_tick_count;
-            m_cpu_particles_current = true;
-            m_snapshot_tick = m_tick_count;
-            m_capture_awake_valid = false;
+            m_particle_ledger = std::move(installed.m_physical_ledger);
+            m_matter = std::move(edit.m_matter);
+            if (m_cpu_particles_current) {
+                if (edit.m_rows_changed or edit.m_gas_changed) {
+                    m_colony.particles() = std::move(edit.m_moving_particles);
+                }
+
+                m_snapshot_tick = m_tick_count;
+            } else {
+                m_matter->m_particles.clear();
+            }
             m_initial_matter_baseline_valid = false;
+            if (edit.m_replace_inventory) {
+                m_cpu_occupancy_eligible = true;
+            }
+        } else {
+            // An edit with no GPU work installs an empty receipt; no device
+            // fence or frame acknowledgement can authorize this transition.
+            m_colony.particles().commitTerrainEdit(edit.m_particles);
+        }
 
-            if (m_edit->m_inventory_only) {
-                m_edit.reset();
-                // A committed inventory mutation can change the frozen verdict.
-                clearMatterStall();
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, (**completion).m_execution.m_transport_error);
-                return {};
+        for (const auto &row: edit.m_manifest) {
+            auto present = std::ranges::find(m_present_dirty, row.m_pos, &DirtyChunk::m_pos);
+            if (present == m_present_dirty.end()) {
+                m_present_dirty.push_back(row);
+            } else {
+                *present = row;
             }
 
-            for (const auto &row: m_edit->m_errands)
-                m_registry.get<BuildErrand>(row.m_entity)->m_progress = row.m_candidate;
-
-            for (const auto &row: m_edit->m_manifest) {
-                auto present = std::ranges::find(m_present_dirty, row.m_pos, &DirtyChunk::m_pos);
-                if (present == m_present_dirty.end())
-                    m_present_dirty.push_back(row);
-                else
-                    *present = row;
-
-                auto history = std::ranges::find(m_present_revision_history, row.m_pos, &DirtyChunk::m_pos);
-                if (history == m_present_revision_history.end())
-                    m_present_revision_history.push_back(row);
-                else
-                    *history = row;
+            auto history = std::ranges::find(m_present_revision_history, row.m_pos, &DirtyChunk::m_pos);
+            if (history == m_present_revision_history.end()) {
+                m_present_revision_history.push_back(row);
+            } else {
+                *history = row;
             }
+        }
 
-            m_collider_dirty.clear();
+        if (not edit.m_touched.empty()) {
             m_finder = Pathfinder{};
-            m_dig_stats.m_dug_total += m_edit->m_dug;
+            m_dig_stats.m_last_chunks = std::move(edit.m_touched);
+        }
+
+        m_dig_stats.m_dug_total += edit.m_dug;
+        if (not edit.m_writes.empty() or edit.m_rows_changed) {
             m_initial_matter_baseline_valid = false;
-            invalidateColliderCache();
-
-            if (wakeBodiesNearEdit(m_edit->m_touched))
-                hal::fatalExit("matter-terrain-postcommit-wake-failure");
-
-            m_dig_stats.m_last_chunks = std::move(m_edit->m_touched);
-            commitDoorBinding_();
-            m_edit.reset();
-            // The committed terrain edit changes both rows and coverage, so the
-            // freeze ends and the next tick evaluates a new verdict.
-            clearMatterStall();
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, (**completion).m_execution.m_transport_error);
-            return {};
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, m_colliders.commitCohort(m_scene));
-        m_edit->m_colliders_started = false;
-
-        for (auto &chunk: m_edit->m_chunks) {
-            grid().exchangeChunk(chunk);
-        }
-
-        m_colony.particles().commitTerrainEdit(m_edit->m_particles);
-
-        for (const auto &row: m_edit->m_errands) {
-            m_registry.get<BuildErrand>(row.m_entity)->m_progress = row.m_candidate;
-        }
-
-        fanOutEditChunks(m_edit->m_touched);
-        m_collider_dirty.clear(); // Already prepared and committed as one cohort.
-        m_finder = Pathfinder{};
-        m_dig_stats.m_dug_total += m_edit->m_dug;
-
-        const auto wake_error = wakeBodiesNearEdit(m_edit->m_touched);
-        // The transaction is committed even if the postcommit physics wake fails.
+        m_capture_awake_valid = false;
+        commitEditRevisions(edit);
         commitDoorBinding_();
         m_edit.reset();
-        // A committed terrain edit can change the frozen verdict.
         clearMatterStall();
-        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, wake_error);
-        return {};
+
+        m_update->m_phase = EUpdatePhase::installed;
+        return releaseUpdate();
     }
 }

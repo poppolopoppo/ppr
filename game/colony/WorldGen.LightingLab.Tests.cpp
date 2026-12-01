@@ -920,18 +920,11 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(driver->initialMatterBaselineValid());
 
         // The dig coupon exercises the ordinary edit without breaching a permanent room seal.
-        driver->requireEditPublication();
         constexpr sim::GlobalCellPos coupon_min{724u, 40u};
         PPR_TEST_ASSERT(driver->grid().getCell(coupon_min)->m_element == wall);
         PPR_TEST_ASSERT(not driver->requestDig(coupon_min, 2u, 16u));
         const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
         PPR_TEST_ASSERT(not driver->update(period * 3u));
-        for (u32 batch = 0u; batch < 256u and not driver->editReadyForPresentation(); ++batch) {
-            PPR_TEST_ASSERT(not driver->update(period * 5u));
-        }
-        PPR_TEST_ASSERT(driver->editReadyForPresentation());
-        Array<ColonyDriver::DirtyChunk> manifest(driver->editManifest().begin(), driver->editManifest().end());
-        PPR_TEST_ASSERT(not driver->settleEdit(manifest));
         for (u32 slice = 0u; slice < 64u and not driver->captureReady(); ++slice) {
             PPR_TEST_ASSERT(not driver->update(period));
         }

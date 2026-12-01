@@ -46,6 +46,10 @@ export namespace pP::colony {
         [[nodiscard]] bool operator==(const WorldDescriptor &) const noexcept = default;
     };
 
+    [[nodiscard]] constexpr bool isLightingShowcaseProfile(const std::string_view profile) noexcept {
+        return profile.ends_with(":lighting_showcase");
+    }
+
     // One session's immutable authoring inputs and owned numeric baseline.
     // Declaration order keeps the catalog alive until the result is destroyed.
     class PreparedWorld {

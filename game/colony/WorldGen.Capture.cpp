@@ -94,6 +94,7 @@ namespace pP::colony {
             std::unique_ptr<ColonyDriver> m_driver;
             GridPass m_pass{};
             rhi::ComPtr<rhi::ITexture> m_target{};
+            rhi::ComPtr<rhi::ITexture> m_depth_target{};
             std::array<CaptureView, 4u> m_views{};
             std::error_code m_shutdown_error{};
             bool m_base_started{}, m_base_ready{}, m_pass_started{}, m_complete{};
@@ -201,19 +202,37 @@ namespace pP::colony {
                 PPR_RETURN_ERROR_ON_FAIL(
                     WorldCapture, make_error_code(device.createTexture(desc, nullptr, m_target.writeRef())));
 
+                desc.format = rhi::Format::D32Float;
+                desc.usage = rhi::TextureUsage::DepthStencil;
+                desc.defaultState = rhi::ResourceState::DepthWrite;
+                desc.label = "worldgen closeup depth";
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldCapture, make_error_code(device.createTexture(desc, nullptr, m_depth_target.writeRef())));
+
+                const auto color_view = m_target->getDefaultView();
+                const auto depth_view = m_depth_target->getDefaultView();
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldCapture,
+                    color_view and depth_view ? std::error_code{} : std::make_error_code(std::errc::io_error));
+                const rhi::RenderPassColorAttachment color{
+                    .view = color_view.get(), .clearValue = {0.1f, 0.1f, 0.2f, 1.0f}};
+                const rhi::RenderPassDepthStencilAttachment depth{.view = depth_view.get(), .depthClearValue = 1.0f};
+                const rhi::RenderPassDesc pass{
+                    .colorAttachments = &color, .colorAttachmentCount = 1u, .depthStencilAttachment = &depth};
+
                 std::ofstream manifest{m_directory / "gpu-cameras.txt", std::ios::trunc};
                 PPR_RETURN_ERROR_ON_FAIL(
                     WorldCapture, manifest ? std::error_code{} : std::make_error_code(std::errc::io_error));
                 manifest << m_identity;
                 const auto &capture_clock = ITimerClock::steady();
+                const float cell_metres = 1.0f / static_cast<float>(m_driver->cellsPerMetre());
+                const auto thickness = static_cast<float>(m_driver->referenceThicknessMetres());
 
                 for (const auto &view: m_views) {
                     const auto submission_begin = capture_clock.now();
-                    CameraModel model{};
-                    model.m_camera_mode = ECameraProjection::orthographic;
-                    model.m_ortho_scale = view.m_width / kCaptureEdge;
-                    model.m_origin = float3{view.m_x - view.m_width * 0.5f, view.m_y - view.m_width * 0.5f, -0.5f};
-                    Camera camera{ECameraProjection::orthographic};
+                    const CameraModel model = makePlaneCameraModel(
+                        float2{view.m_x, view.m_y}, view.m_width, cell_metres, thickness);
+                    Camera camera;
                     camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, kCaptureEdge, kCaptureEdge}});
                     PPR_RETURN_ERROR_ON_FAIL(WorldCapture, m_pass.update(TimeSpan{}, camera.getSnapshot()));
                     const auto snapshot = camera.getSnapshot();
@@ -224,17 +243,18 @@ namespace pP::colony {
                             WorldCapture, m_pass.prepareBackgroundInputs(context, snapshot, viewport, scissor));
                         PPR_RETURN_ERROR_ON_FAIL(
                             WorldCapture, m_pass.prepareBackground(context, snapshot, viewport, scissor));
+                        PPR_RETURN_ERROR_ON_FAIL(WorldCapture, m_pass.prepareGpuVisibility(context));
                         PPR_RETURN_ERROR_ON_FAIL(WorldCapture, m_pass.prepareGpuParticles(context));
                         return m_pass.prepareParticleSurface(context, snapshot, viewport, scissor);
                     };
                     const auto draw = [&](const DrawContext &context) -> std::error_code {
                         PPR_RETURN_ERROR_ON_FAIL(WorldCapture, m_pass.renderBackground(context));
-                        PPR_RETURN_ERROR_ON_FAIL(WorldCapture, m_pass.render(context));
+                        PPR_RETURN_ERROR_ON_FAIL(WorldCapture, m_pass.renderGpuIndirect(context));
                         return m_pass.renderParticles(context);
                     };
                     PPR_RETURN_ERROR_ON_FAIL(
-                        WorldCapture, renderer.renderToTexture(
-                                          *m_target, {DrawSubmission{"worldgen.optical", draw}}, ColorAttachmentOps{},
+                        WorldCapture, renderer.render(
+                                          "worldgen closeup", pass, {DrawSubmission{"worldgen.optical", draw}},
                                           PreRenderCallback{prepare}));
                     const auto submission_end = capture_clock.now();
                     const auto submitted = renderer.lastSubmittedFenceValue();
@@ -247,8 +267,8 @@ namespace pP::colony {
                         WorldCapture,
                         writeCaptureReadback(device, *m_target, m_directory / (std::string{view.m_name} + ".ppm")));
                     manifest << std::format(
-                        "{} center_m=({}, {}) width_m={} pixels={}\n", view.m_name, view.m_x, view.m_y, view.m_width,
-                        kCaptureEdge);
+                        "{} center_m=({}, {}) plane_height_m={} pixels={}\n", view.m_name, view.m_x, view.m_y,
+                        view.m_width, kCaptureEdge);
                     manifest << std::format(
                         "cpu_submission_ms={:.6f} host_completion_wait_ms={:.6f}\n",
                         time::seconds(submission_end - submission_begin) * 1000.0,
@@ -305,6 +325,7 @@ namespace pP::colony {
                 if (m_pass_started and gpuTeardownDisposition() == GpuQuiescence::kRemovalConfirmed) {
                     PPR_RETAIN_ERROR_ON_FAIL(WorldCapture, first, m_pass.notifyDeviceLost());
                 }
+                m_depth_target.setNull();
                 m_target.setNull();
                 if (m_pass_started) {
                     PPR_RETAIN_ERROR_ON_FAIL(WorldCapture, first, m_pass.shutdown());

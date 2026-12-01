@@ -32,10 +32,6 @@ namespace pP::colony {
         if (*result) {
             m_matter_request.reset();
             m_matter_operation = EMatterOperation::idle;
-            if ((**result).m_view) {
-                m_particle_ledger = (**result).m_physical_ledger;
-            }
-
             if (not (**result).m_execution.m_ran) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, std::errc::operation_canceled);
             }
@@ -75,7 +71,7 @@ namespace pP::colony {
                 *particles, 1.0 / cellsPerMetre(), referenceThicknessMetres(), kGravityY, worldGeneration(),
                 grid().edge(), contentCatalog());
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, state);
-            state->m_identity.m_terrain_revision = 1u;
+            state->m_identity.m_terrain_revision = m_terrain_revision;
             m_matter = std::move(*state);
         }
 
@@ -89,7 +85,7 @@ namespace pP::colony {
             }
         } else {
             // The explicit numeric fixture uses the same nonzero-solid contract
-            // as copyColliderChunk; it has no material catalog or matter seeds.
+            // as the packed terrain mirror; it has no material catalog or matter seeds.
             for (u32 id = 1u; id <= std::numeric_limits<u16>::max(); ++id) {
                 solids.push_back(static_cast<u16>(id));
             }
@@ -145,6 +141,12 @@ namespace pP::colony {
 
         PPR_ASSERT(m_particle_view.has_value());
         m_particle_view->m_joint_tick = m_tick_count;
+        m_particle_ledger = (**completion).m_physical_ledger;
+        m_released_boundary.m_device_owner_id = (**completion).m_device_owner_id;
+        m_numerical_occupancy.reset();
+        m_terrain_revision = m_matter->m_identity.m_terrain_revision;
+        m_last_coverage_revision = m_terrain_revision;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, runtime.bindWorldBoundary(m_released_boundary));
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, (**completion).m_execution.m_transport_error);
         return true;
     }
@@ -154,7 +156,11 @@ namespace pP::colony {
             ColonyMatter,
             not m_matter_terminal ? std::error_code{} : std::make_error_code(std::errc::operation_not_permitted));
 
-        if (not m_matter or m_matter_runtime != nullptr or (not m_matter_request and not captureReady())) {
+        const bool released = m_cpu_particles_current and
+                              not m_update and
+                              not m_edit and
+                              m_snapshot_phase == ESnapshotPhase::idle;
+        if (not m_matter or m_matter_runtime != nullptr or (not m_matter_request and not released)) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, std::errc::operation_not_permitted);
         }
 
@@ -180,6 +186,9 @@ namespace pP::colony {
 
         PPR_ASSERT(m_particle_view.has_value());
         m_particle_view->m_joint_tick = m_tick_count;
+        m_particle_ledger = (**completion).m_physical_ledger;
+        m_released_boundary.m_device_owner_id = (**completion).m_device_owner_id;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, runtime.bindWorldBoundary(m_released_boundary));
         // A resumed owner re-evaluates its verdict from the committed rows.
         clearMatterStall();
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, (**completion).m_execution.m_transport_error);
@@ -195,6 +204,14 @@ namespace pP::colony {
             return true;
         }
 
+        if (m_occupancy_query and not m_service_door) {
+            const auto settled = advanceOccupancyQuery(true);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, settled);
+            if (not *settled) {
+                return false;
+            }
+        }
+
         // Complete the already-mutated prefix. No newly admitted tick or tool
         // work may cross this state-preserving ownership boundary.
         if (m_matter_pending) {
@@ -204,22 +221,12 @@ namespace pP::colony {
                 return false;
             }
 
-            --m_held_slices;
-            ++m_tick_count;
-            m_resume_edit_tick = false;
-            if (m_pending_single_steps != 0u) {
-                --m_pending_single_steps;
-            }
-
-            refreshAgents();
         }
 
         if (m_service_door) {
-            if (m_service_door->m_activated) {
-                // A confirmed graphics ACK already authorizes exactly this
-                // candidate. Detachment may abandon visibility, not joint state.
+            if ((m_update and m_update->m_phase != EUpdatePhase::preflight) or m_service_door->m_committed) {
                 const u64 revision = m_service_door->m_revision;
-                const auto committed = commitServiceDoor(revision);
+                const auto committed = advanceServiceDoor(revision);
                 PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, committed);
                 if (not *committed) {
                     return false;
@@ -227,12 +234,6 @@ namespace pP::colony {
 
                 PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, finishServiceDoor(revision));
             } else {
-                // Unknown graphics activation must be resolved by its owner.
-                PPR_RETURN_UNEXPECTED_ON_FAIL(
-                    ColonyMatter, not m_service_door->m_activation_sent
-                                      ? std::error_code{}
-                                      : std::make_error_code(std::errc::operation_in_progress));
-
                 auto canceled = cancelServiceDoor(m_service_door->m_revision);
                 PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, canceled);
                 if (not *canceled) {
@@ -241,7 +242,7 @@ namespace pP::colony {
             }
         }
 
-        if (m_edit and m_matter_runtime) {
+        if (m_edit) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, prepareEditColliders());
             if (m_edit) {
                 return false;
@@ -298,6 +299,7 @@ namespace pP::colony {
         m_matter_stalled = false;
         if (m_matter_runtime != nullptr) {
             m_matter_runtime->clearStall();
+            m_matter_runtime->retireWorldBoundary(m_released_boundary);
         }
 
         m_matter_runtime = nullptr;
@@ -305,11 +307,42 @@ namespace pP::colony {
     }
 
     Expected<bool> ColonyDriver::advanceTerminalDetachMatter(std::error_code &first_error) {
-        m_matter_terminal = true;
+        m_stopping = true;
         m_radial_force = {};
         m_pending_particle_tool.reset();
 
+        // Stop closes admission first. A healthy writer that already changed
+        // the world owns its numerical installation and rigid continuation.
+        if (m_occupancy_query and m_matter_request) {
+            PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, first_error, m_matter_runtime->cancel(*m_matter_request));
+        }
+
+        if (not m_matter_terminal and m_matter_pending) {
+            const auto finished = finishMatterPhysics();
+            if (not finished) {
+                PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, first_error, finished.error());
+            } else if (not *finished) {
+                return false;
+            }
+        }
+
+        if (not m_matter_terminal and m_edit and m_update and m_update->m_phase != EUpdatePhase::preflight) {
+            PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, first_error, prepareEditColliders());
+            if (m_edit and not m_matter_terminal) {
+                return false;
+            }
+        }
+
+        m_matter_terminal = true;
         PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, first_error, m_step_error);
+
+        if (m_coupling_open) {
+            const physics::ParticleCouplingEpoch epoch{
+                m_world_generation, m_tick_count, m_update->m_numerical_source.m_terrain_revision};
+            const auto cancelled = m_scene.cancelParticleCoupling(epoch);
+            PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, first_error, cancelled);
+            m_coupling_open = false;
+        }
 
         // A retained request must settle on its exact original owner, including
         // publication callbacks already admitted before terminal admission stopped.
@@ -323,6 +356,8 @@ namespace pP::colony {
                 ColonyMatter, not m_matter_request and not m_matter_pending
                                   ? std::error_code{}
                                   : std::make_error_code(std::errc::state_not_recoverable));
+            m_edit.reset();
+            m_update.reset();
             return true;
         }
 
@@ -368,13 +403,12 @@ namespace pP::colony {
 
         // Only successful drain/discard plus its matching acknowledgement release
         // readers and publication state. The abandoned Scene never commits/steps.
-        if (m_edit and m_edit->m_inventory_only) {
-            m_edit.reset();
-        }
-
+        m_edit.reset();
         m_matter_request.reset();
         m_matter_operation = EMatterOperation::idle;
-        m_matter_publication.reset();
+        m_occupancy_query.reset();
+        runtime->retireWorldBoundary(m_released_boundary);
+        m_update.reset();
         m_matter_bodies.clear();
         m_particle_view.reset();
         m_particle_ledger.reset();
@@ -392,8 +426,9 @@ namespace pP::colony {
 
     bool ColonyDriver::matterServicePending() const noexcept {
         return m_matter_request.has_value() or
+               (m_update and m_update->m_phase == EUpdatePhase::preflight and not m_service_door) or
                m_matter_pending or
-               m_pending_particle_tool.has_value() or
+               (m_pending_particle_tool and not m_held_errand_tail) or
                m_snapshot_phase != ESnapshotPhase::idle;
     }
 
@@ -455,10 +490,12 @@ namespace pP::colony {
 
     bool ColonyDriver::admitsElapsed() const noexcept {
         return not m_matter_terminal and
+               not m_stopping and
+               not m_update and
                m_timestep.has_value() and
                not m_paused and
                not m_edit and
-               not m_pending_particle_tool and
+               (not m_pending_particle_tool or m_held_errand_tail) and
                not m_matter_pending and
                // A frozen verdict leaves the committed rows unchanged, so the
                // identical tick would reproduce it. Only a state mutation may
@@ -489,19 +526,19 @@ namespace pP::colony {
     }
 
     const MatterState *ColonyDriver::matterState() const noexcept {
-        return m_matter and m_cpu_particles_current ? &*m_matter : nullptr;
+        return presentationBoundary() and m_matter and m_cpu_particles_current ? &*m_matter : nullptr;
     }
 
     std::optional<GridParticleGpuView> ColonyDriver::particleView() const noexcept {
-        return m_particle_view;
+        return presentationBoundary() ? m_particle_view : std::nullopt;
     }
 
     std::shared_ptr<const MatterPhysicalLedger> ColonyDriver::particlePhysicalLedger() const noexcept {
-        return m_particle_view ? m_particle_ledger : nullptr;
+        return presentationBoundary() and m_particle_view ? m_particle_ledger : nullptr;
     }
 
     void ColonyDriver::bindParticlePresentation(const GridWorldIdentity world) noexcept {
-        if (m_particle_view) {
+        if (presentationBoundary() and m_particle_view) {
             m_particle_view->m_world = world;
         }
     }
@@ -533,7 +570,7 @@ namespace pP::colony {
             *particles, 1.0 / cellsPerMetre(), referenceThicknessMetres(), kGravityY, worldGeneration(), grid().edge(),
             contentCatalog());
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, initialized);
-        initialized->m_identity.m_terrain_revision = 1u;
+        initialized->m_identity.m_terrain_revision = m_terrain_revision;
         return initialized;
     }
 
@@ -706,106 +743,207 @@ namespace pP::colony {
     }
 
     // ------------------------------------------------------------------
-    // pending final physics phase
+    // world operation admission and settlement
     // ------------------------------------------------------------------
 
-    Expected<bool> ColonyDriver::finishMatterPhysics() {
-        const hal::ProfileScope scope{"Colony.Matter.Complete"};
-        if (m_matter_operation == EMatterOperation::submit) {
-            auto completion = advanceMatterRequest(
-                *m_matter_runtime, EMatterOperation::submit, [&] { return m_matter_runtime->beginDiscard(); });
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, completion);
-            if (not *completion) {
-                return false;
-            }
-
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, (**completion).m_execution.m_operation_error);
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, (**completion).m_execution.m_transport_error);
+    Expected<bool> ColonyDriver::advanceOccupancyQuery(const bool cancel) {
+        PPR_ASSERT(m_update and m_occupancy_query and m_matter_request and m_matter_runtime);
+        auto &runtime = *m_matter_runtime;
+        if (cancel) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, runtime.cancel(*m_matter_request));
         }
 
-        if (not m_matter_publication) {
-            auto completion = advanceMatterRequest(*m_matter_runtime, EMatterOperation::poll, [&] {
-                return m_matter_runtime->beginPoll(m_matter->m_identity);
-            });
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, completion);
-            if (not *completion) {
-                return false;
-            }
-
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, (**completion).m_execution.m_operation_error);
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, (**completion).m_execution.m_transport_error);
-            if (not (**completion).m_readback) {
-                if ((**completion).m_stall) {
-                    // A rejected terrain-position certificate is a bounded verdict,
-                    // not an error: the runtime already discarded the candidate, so
-                    // nothing is published, the committed epoch and publication
-                    // identity are intact, and the same tick must not be submitted
-                    // again from this unchanged state.
-                    m_matter_stalled = true;
-                    m_matter_pending = false;
-                    m_matter_bodies.clear();
-
-                    // The candidate never published, so its joint frontier is
-                    // abandoned rather than committed or stepped. Without this the
-                    // next tick could not begin a coupling at the same epoch.
-                    const physics::ParticleCouplingEpoch coupling{
-                        m_world_generation, m_tick_count, m_matter->m_identity.m_terrain_revision};
-                    PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, m_scene.cancelParticleCoupling(coupling));
-                }
-
-                // An acknowledged query may still observe an unsignalled GPU fence.
-                return false;
-            }
-
-            auto &candidate = (**completion).m_readback.value();
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                ColonyMatter, candidate.m_source == m_matter->m_identity and candidate.m_particles.empty()
-                                  ? std::error_code{}
-                                  : std::make_error_code(std::errc::state_not_recoverable));
-
-            const physics::ParticleCouplingEpoch epoch{
-                m_world_generation, m_tick_count, m_matter->m_identity.m_terrain_revision};
-            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, m_scene.validateParticleImpulses(epoch, {}));
-
-            // The one-way route still rejects a body mutation across the owner
-            // lane wait, independently of the coupling frontier and terrain tag.
-            for (const auto &body: m_matter_bodies) {
-                const auto current = m_scene.state(body.m_handle);
-                PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, current);
-                PPR_RETURN_UNEXPECTED_ON_FAIL(
-                    ColonyMatter, *current == body.m_state ? std::error_code{}
-                                                           : std::make_error_code(std::errc::state_not_recoverable));
-            }
-
-            MatterPublication publication{};
-            publication.m_candidate = std::move(candidate);
-            m_matter_publication = std::move(publication);
+        auto completion = runtime.advance(*m_matter_request);
+        if (not completion) {
+            m_update->m_phase = EUpdatePhase::terminal;
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(completion.error()));
         }
-
-        auto completion = advanceMatterRequest(*m_matter_runtime, EMatterOperation::publish, [&] {
-            return m_matter_runtime->beginPublish(m_matter->m_identity);
-        });
-        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, completion);
         if (not *completion) {
             return false;
         }
 
-        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, (**completion).m_execution.m_operation_error);
+        const auto query = *m_occupancy_query;
+        m_occupancy_query.reset();
+        m_matter_request.reset();
+        m_matter_operation = EMatterOperation::idle;
 
-        const physics::ParticleCouplingEpoch epoch{
-            m_world_generation, m_tick_count, m_matter->m_identity.m_terrain_revision};
-        // Main owns this pending tick exclusively across the lane wait. Any
-        // pumped controls/results are deferred by the application's service guard.
-        // A post-publication rejection cannot become an ordinary retry.
-        if (m_scene.commitParticleCoupling(epoch) or m_scene.step()) {
-            hal::fatalExit("matter-dependent-physics-commit-failure");
+        auto &result = **completion;
+        m_occupancy_stats.m_transport_time += result.m_occupancy_transport_time;
+        m_occupancy_stats.m_fence_time += result.m_occupancy_fence_time;
+        std::error_code error = result.m_execution.m_operation_error;
+        PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, error, result.m_execution.m_transport_error);
+        if (not error and (not result.m_execution.m_ran or result.m_update_ticket != m_update->m_ticket)) {
+            error = std::make_error_code(std::errc::state_not_recoverable);
         }
 
+        if (not cancel and
+            not error and
+            (not result.m_occupancy or
+                result.m_occupancy->m_source != query.m_source or
+                result.m_occupancy->m_query_sequence != query.m_sequence or
+                query.m_source != occupancySource())) {
+            error = std::make_error_code(std::errc::invalid_argument);
+        }
+
+        if (error and result.m_quarantined) {
+            m_update->m_phase = EUpdatePhase::terminal;
+        }
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(error));
+
+        if (cancel) {
+            m_update.reset();
+            return true;
+        }
+
+        m_numerical_occupancy = std::move(result.m_occupancy);
+        return true;
+    }
+
+    std::error_code ColonyDriver::admitUpdate(const EUpdateMode mode) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyMatter, not m_update and not m_matter_terminal and not m_stopping
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::operation_not_permitted));
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyMatter, m_update_sequence != std::numeric_limits<u64>::max()
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::value_too_large));
+
+        m_update.emplace(
+            WorldUpdateRecord{
+                .m_ticket = {m_released_boundary, ++m_update_sequence},
+                .m_numerical_source = m_matter ? m_matter->m_identity : MatterIdentity{},
+                .m_source_tick = m_tick_count,
+                .m_mode = mode,
+                .m_device_work = mode == EUpdateMode::tick and m_matter_runtime ? EDeviceWork::solve
+                                                                                : EDeviceWork::no_gpu_work,
+                .m_single_step = mode == EUpdateMode::tick and m_pending_single_steps != 0u,
+                .m_paused_edit = mode == EUpdateMode::edit_only and m_paused,
+            });
+        return {};
+    }
+
+    std::error_code ColonyDriver::sealUpdate() {
+        PPR_ASSERT(m_update and m_update->m_phase == EUpdatePhase::preflight);
+        if (m_matter_runtime) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyMatter, m_matter_runtime->sealWorldBoundary(m_update->m_ticket));
+        }
+
+        m_update->m_phase = EUpdatePhase::writer;
+        return {};
+    }
+
+    std::error_code ColonyDriver::releaseUpdate() {
+        PPR_ASSERT(m_update and m_update->m_phase == EUpdatePhase::installed);
+        const auto ticket = m_update->m_ticket;
+        if (m_matter_runtime) {
+            const auto released = m_matter_runtime->releaseWorldBoundary(ticket);
+            PPR_RETURN_ERROR_ON_FAIL(ColonyMatter, failUpdate(released));
+        }
+
+        m_released_boundary.m_released_sequence = ticket.m_sequence;
+        m_released_boundary.m_phase = EWorldBoundaryPhase::released;
+        m_update.reset();
+        return {};
+    }
+
+    std::error_code ColonyDriver::failUpdate(const std::error_code error) {
+        if (error and m_update) {
+            if (m_update->m_phase == EUpdatePhase::preflight) {
+                m_edit.reset();
+                m_update.reset();
+            } else {
+                m_update->m_phase = EUpdatePhase::terminal;
+                m_matter_terminal = true;
+                PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, m_step_error, error);
+            }
+        }
+
+        return error;
+    }
+
+    std::error_code ColonyDriver::finishTick() {
+        PPR_ASSERT(m_update and m_update->m_mode == EUpdateMode::tick and m_held_slices != 0u);
+
+        m_resume_edit_tick = false;
+        --m_held_slices;
+        ++m_tick_count;
+        if (m_update->m_single_step) {
+            PPR_ASSERT(m_pending_single_steps != 0u);
+            --m_pending_single_steps;
+        }
+
+        m_counts = pP::colony::pathCounts(m_registry);
+        m_errands = liveErrandCount(m_registry);
+        refreshAgents();
+
+        m_update->m_phase = EUpdatePhase::installed;
+        return releaseUpdate();
+    }
+
+    Expected<bool> ColonyDriver::finishMatterPhysics() {
+        const hal::ProfileScope scope{"Colony.Matter.Complete"};
+        PPR_ASSERT(m_update and m_update->m_mode == EUpdateMode::tick and m_update->m_phase == EUpdatePhase::pending);
+        PPR_ASSERT(m_matter_request and m_matter_operation == EMatterOperation::tick);
+
+        auto completion = m_matter_runtime->advance(*m_matter_request);
+        if (not completion) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(completion.error()));
+        }
+
+        if (not *completion) {
+            return false;
+        }
+
+        m_matter_request.reset();
+        m_matter_operation = EMatterOperation::idle;
+        const auto &installed = **completion;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(installed.m_execution.m_operation_error));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(installed.m_execution.m_transport_error));
+        if (installed.m_stall) {
+            m_matter_stalled = true;
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                ColonyMatter, failUpdate(std::make_error_code(std::errc::result_out_of_range)));
+        }
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            ColonyMatter, failUpdate(
+                              installed.m_execution.m_ran and
+                                      installed.m_update_ticket == m_update->m_ticket and
+                                      installed.m_readback and
+                                      installed.m_readback->m_source == m_update->m_numerical_source and
+                                      installed.m_view
+                                  ? std::error_code{}
+                                  : std::make_error_code(std::errc::state_not_recoverable)));
+
+        m_update->m_phase = EUpdatePhase::installed;
+        for (const auto &body: m_matter_bodies) {
+            const auto current = m_scene.state(body.m_handle);
+            if (not current or *current != body.m_state) {
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
+                    ColonyMatter, failUpdate(std::make_error_code(std::errc::state_not_recoverable)));
+            }
+        }
+
+        const physics::ParticleCouplingEpoch epoch{
+            m_world_generation, m_tick_count, m_update->m_numerical_source.m_terrain_revision};
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(m_scene.validateParticleImpulses(epoch, {})));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(m_scene.commitParticleCoupling(epoch)));
+        m_coupling_open = false;
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(m_scene.step()));
         mirrorBodyStates();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, failUpdate(m_step_error));
 
         ++m_matter->m_identity.m_publication;
+        if (m_matter->m_profile.m_particle_count != 0u) {
+            ++m_particle_epoch;
+            m_numerical_occupancy.reset();
+            m_cpu_occupancy_eligible = false;
+        }
         const auto presentation_world = m_particle_view ? std::optional{m_particle_view->m_world} : std::nullopt;
-        m_particle_view = (**completion).m_view;
+        m_particle_view = installed.m_view;
+        m_particle_ledger = installed.m_physical_ledger;
         if (m_particle_view and presentation_world) {
             m_particle_view->m_world = *presentation_world;
         }
@@ -822,13 +960,12 @@ namespace pP::colony {
         // Release the old demand snapshot once. Ordinary resident ticks retain
         // immutable inventory metadata and perform no particle traversal.
         m_matter->m_particles = {};
-        m_matter_publication.reset();
         m_matter_pending = false;
         m_matter_bodies.clear();
         m_initial_matter_baseline_valid = false;
         // A published tick proves the verdict changed, so any freeze ends here.
         clearMatterStall();
-        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, (**completion).m_execution.m_transport_error);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, finishTick());
         return true;
     }
 }
