@@ -146,6 +146,8 @@ export namespace pP::physics {
     // chunk chains
     // ------------------------------------------------------------------
 
+    inline constexpr double kChainMinSegmentMetres = 0.01;
+
     struct ChainPoint {
         float m_x{};
         float m_y{};
@@ -205,8 +207,7 @@ export namespace pP::physics {
 
         [[nodiscard]] std::error_code step();
 
-        /// A collider cohort may temporarily own old and replacement chains.
-        /// No physics step is admitted until it commits or cancels.
+        /// No physics step is admitted during a chain update.
         [[nodiscard]] Expected<u64> beginChunkChainUpdate();
         [[nodiscard]] std::error_code finishChunkChainUpdate(u64 token);
 
@@ -246,8 +247,8 @@ export namespace pP::physics {
 
         [[nodiscard]] Expected<BodyBoundarySnapshot> boundarySnapshot(BodyHandle handle) const;
 
-        /// Arms one world/tick/terrain identity. Physics stepping and terrain
-        /// cohort admission pause until its impulse publication or cancellation.
+        /// Arms one world/tick/terrain identity. Physics stepping and chain updates
+        /// pause until its impulse publication or cancellation.
         [[nodiscard]] std::error_code beginParticleCoupling(ParticleCouplingEpoch epoch);
         [[nodiscard]] std::error_code validateParticleImpulses(
             ParticleCouplingEpoch epoch, std::span<const ParticleImpulse> impulses) const;

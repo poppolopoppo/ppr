@@ -116,75 +116,252 @@ namespace pP::tests::detail {
         // shared contour topology and body behavior
         // ------------------------------------------------------------------
 
+        template<i32 Extent = 32>
+        struct ContourFixture {
+            static constexpr i32 kExtent = Extent;
+            static constexpr u32 kChunkEdge = 16u;
+            static constexpr i32 kStride = kExtent + 1;
+            static constexpr std::size_t kWordCount = (kStride * kStride + 7) / 8;
+
+            std::array<u32, kWordCount> words{};
+            std::array<bool, kExtent * kExtent> cells{};
+
+            [[nodiscard]] static physics::ColliderGridGeometry geometry(
+                const float cell_size = 1.0f, const float origin_x = 0.0f, const float origin_y = 0.0f) {
+                return {cell_size, origin_x, origin_y, kExtent, kExtent};
+            }
+
+            void solid(const i32 x, const i32 y, const bool value) {
+                cells[static_cast<std::size_t>(y * kExtent + x)] = value;
+            }
+
+            [[nodiscard]] std::vector<physics::ColliderDualChange> update() {
+                const auto solidAt = [&](const i32 x, const i32 y) {
+                    if (x < 0 or y < 0 or x >= kExtent or y >= kExtent) {
+                        return true;
+                    }
+                    return cells[static_cast<std::size_t>(y * kExtent + x)];
+                };
+
+                std::vector<physics::ColliderDualChange> dirty;
+                for (i32 y = -1; y < kExtent; ++y) {
+                    for (i32 x = -1; x < kExtent; ++x) {
+                        const u32 mask = static_cast<u32>(solidAt(x, y)) |
+                                         (static_cast<u32>(solidAt(x + 1, y)) << 1u) |
+                                         (static_cast<u32>(solidAt(x + 1, y + 1)) << 2u) |
+                                         (static_cast<u32>(solidAt(x, y + 1)) << 3u);
+                        const u32 index = static_cast<u32>((y + 1) * kStride + x + 1);
+                        const u32 shift = 4u * (index % 8u);
+                        u32 &word = words[index / 8u];
+                        const u32 previous = (word >> shift) & 15u;
+                        if (previous != mask) {
+                            dirty.push_back({x, y});
+                            word = (word & ~(15u << shift)) | (mask << shift);
+                        }
+                    }
+                }
+                return dirty;
+            }
+
+            [[nodiscard]] std::error_code refresh(
+                physics::Scene &scene, physics::ChunkColliders &colliders,
+                const std::span<const physics::ColliderChunkPos> interest) {
+                const auto dirty = update();
+                return colliders.refreshBlocks(scene, words, dirty, interest, kChunkEdge);
+            }
+        };
+
+        [[nodiscard]] bool samePoint(const physics::ChainPoint a, const physics::ChainPoint b) {
+            return a.m_x == b.m_x and a.m_y == b.m_y;
+        }
+
+        [[nodiscard]] std::optional<physics::ChainDefinition> closedChain(
+            const physics::ChunkColliders &colliders, std::size_t ordinal) {
+            for (std::size_t index = 0u; auto chain = colliders.blockChain({0, 0}, index); ++index) {
+                if (chain->m_loop) {
+                    if (ordinal == 0u) {
+                        return chain;
+                    }
+                    --ordinal;
+                }
+            }
+            return std::nullopt;
+        }
+
+        PPR_UNIT_TEST (block_chains_preserve_directed_facets_and_disjoint_saddles) {
+            physics::Scene scene;
+            PPR_TEST_ASSERT(not scene.initialize({}));
+            auto colliders = physics::ChunkColliders::install({1.0f, 0.0f, 0.0f, 32u, 32u});
+            PPR_TEST_ASSERT(colliders.has_value());
+
+            ContourFixture<> fixture;
+            const std::array needed{physics::ColliderChunkPos{0, 0}};
+            const auto update = [&] { return fixture.refresh(scene, *colliders, needed); };
+            const auto follows = [](std::span<const physics::ChainPoint> line, physics::ChainPoint from,
+                                     physics::ChainPoint to) {
+                const auto start = std::ranges::find_if(line, [&](const auto point) { return samePoint(point, from); });
+                return start != line.end() and samePoint(start + 1 == line.end() ? line.front() : *(start + 1), to);
+            };
+
+            fixture.solid(6, 6, true);
+            PPR_TEST_ASSERT(not update());
+            const auto corner = closedChain(*colliders, 0u);
+            PPR_TEST_ASSERT(corner and corner->m_points.size() == 16u and not closedChain(*colliders, 1u));
+            const std::array<physics::ChainPoint, 5u> arc{{
+                {7.0f, 6.5f},
+                {6.5f + 15.0f / 32.0f, 6.5f + 7.0f / 32.0f},
+                {6.5f + 12.0f / 32.0f, 6.5f + 12.0f / 32.0f},
+                {6.5f + 7.0f / 32.0f, 6.5f + 15.0f / 32.0f},
+                {6.5f, 7.0f},
+            }};
+            for (std::size_t i = 1u; i < arc.size(); ++i) {
+                PPR_TEST_ASSERT(follows(corner->m_points, arc[i - 1u], arc[i]));
+            }
+
+            fixture.solid(7, 6, true);
+            PPR_TEST_ASSERT(not update());
+            const auto adjacent = closedChain(*colliders, 0u);
+            PPR_TEST_ASSERT(adjacent and adjacent->m_points.size() == 18u and not closedChain(*colliders, 1u));
+            PPR_TEST_ASSERT(follows(adjacent->m_points, {7.5f, 7.0f}, {6.5f, 7.0f}));
+
+            fixture.solid(7, 6, false);
+            fixture.solid(7, 7, true);
+            PPR_TEST_ASSERT(not update());
+            const auto first = closedChain(*colliders, 0u);
+            const auto second = closedChain(*colliders, 1u);
+            PPR_TEST_ASSERT(first and second and not closedChain(*colliders, 2u));
+            PPR_TEST_ASSERT(first->m_points.size() == 16u and second->m_points.size() == 16u);
+            for (const auto point: first->m_points) {
+                PPR_TEST_ASSERT(
+                    std::ranges::none_of(second->m_points, [&](const auto other) { return samePoint(point, other); }));
+            }
+
+            PPR_TEST_ASSERT(not scene.shutdown());
+        };
+
+        PPR_UNIT_TEST (block_ghosts_follow_incident_chords_across_interest_and_edits) {
+            physics::Scene scene;
+            PPR_TEST_ASSERT(not scene.initialize({}));
+            auto colliders = physics::ChunkColliders::install({1.0f, 0.0f, 0.0f, 32u, 32u});
+            PPR_TEST_ASSERT(colliders.has_value());
+            ContourFixture<> fixture;
+            const std::array needed{physics::ColliderChunkPos{1, 0}, physics::ColliderChunkPos{0, 0}};
+            const auto update = [&](const std::size_t interest) {
+                return fixture.refresh(scene, *colliders, std::span{needed}.first(interest));
+            };
+            const auto seamLine =
+                [&](const physics::ColliderBlockPos block) -> std::optional<physics::ChainDefinition> {
+                for (std::size_t i = 0u; auto line = colliders->blockChain(block, i); ++i) {
+                    if (samePoint(line->m_points.front(), {15.5f, 6.0f}) or
+                        samePoint(line->m_points.front(), {15.5f, 7.0f})) {
+                        return line;
+                    }
+                }
+                return std::nullopt;
+            };
+
+            fixture.solid(15, 6, true);
+            PPR_TEST_ASSERT(not update(1u));
+            PPR_TEST_ASSERT(not colliders->blockChain({0, 0}, 0u));
+            const auto solo = seamLine({1, 0});
+            PPR_TEST_ASSERT(solo and not solo->m_loop);
+            const auto original_ghost = solo->m_ghost_after;
+
+            PPR_TEST_ASSERT(not update(2u));
+            const auto left = seamLine({0, 0});
+            const auto right = seamLine({1, 0});
+            PPR_TEST_ASSERT(left and right and not left->m_loop and not right->m_loop);
+            PPR_TEST_ASSERT(samePoint(left->m_points.back(), right->m_points.front()));
+            PPR_TEST_ASSERT(samePoint(right->m_points.back(), left->m_points.front()));
+            PPR_TEST_ASSERT(samePoint(left->m_ghost_after, right->m_points[1u]));
+            PPR_TEST_ASSERT(samePoint(right->m_ghost_after, left->m_points[1u]));
+            PPR_TEST_ASSERT(samePoint(left->m_ghost_before, right->m_points[right->m_points.size() - 2u]));
+            PPR_TEST_ASSERT(samePoint(right->m_ghost_before, left->m_points[left->m_points.size() - 2u]));
+            PPR_TEST_ASSERT(samePoint(right->m_ghost_after, original_ghost));
+
+            fixture.solid(14, 6, true);
+            PPR_TEST_ASSERT(not update(1u));
+            PPR_TEST_ASSERT(not colliders->blockChain({0, 0}, 0u));
+            const auto edited = seamLine({1, 0});
+            PPR_TEST_ASSERT(edited and samePoint(edited->m_points.back(), {15.5f, 7.0f}));
+            PPR_TEST_ASSERT(samePoint(edited->m_ghost_after, {14.5f, 7.0f}));
+
+            PPR_TEST_ASSERT(not scene.step());
+            PPR_TEST_ASSERT(not scene.shutdown());
+        };
+
+        PPR_UNIT_TEST (collider_install_rejects_cells_shorter_than_the_minimum_chord) {
+            const auto too_small = physics::ChunkColliders::install({0.0548f, 0.0f, 0.0f, 32u, 32u});
+            const auto supported = physics::ChunkColliders::install({0.055f, 0.0f, 0.0f, 32u, 32u});
+
+            PPR_TEST_ASSERT(not too_small and too_small.error() == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(supported.has_value());
+        };
+
         PPR_UNIT_TEST (shared_contours_preserve_all_binary_topologies) {
             for (u32 bits = 0u; bits < 16u; ++bits) {
                 physics::Scene scene;
-                physics::ChunkColliders colliders;
                 PPR_TEST_ASSERT(not scene.initialize({}));
-                std::array<u16, 16u> cells{};
-                cells[5u] = (bits & 1u) != 0u ? 1u : 0u;
-                cells[6u] = (bits & 2u) != 0u ? 1u : 0u;
-                cells[10u] = (bits & 4u) != 0u ? 1u : 0u;
-                cells[9u] = (bits & 8u) != 0u ? 1u : 0u;
-                const std::array chunks{physics::ColliderChunkView{{0, 0}, cells, true}};
-                const std::array dirty{physics::ColliderChunkPos{0, 0}};
-                u32 processed{};
-                PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 4u, 1u, processed));
+                ContourFixture<> fixture;
+                auto colliders = physics::ChunkColliders::install(fixture.geometry());
+                PPR_TEST_ASSERT(colliders.has_value());
+
+                fixture.solid(5, 5, (bits & 1u) != 0u);
+                fixture.solid(6, 5, (bits & 2u) != 0u);
+                fixture.solid(6, 6, (bits & 4u) != 0u);
+                fixture.solid(5, 6, (bits & 8u) != 0u);
+                const std::array interest{physics::ColliderChunkPos{0, 0}};
+                PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+
                 const std::size_t expected = bits == 0u ? 0u : (bits == 5u or bits == 10u ? 2u : 1u);
-                PPR_TEST_ASSERT(colliders.chainCount({0, 0}) == expected);
+                PPR_TEST_ASSERT(expected == 0u or closedChain(*colliders, expected - 1u));
+                PPR_TEST_ASSERT(not closedChain(*colliders, expected));
                 PPR_TEST_ASSERT(not scene.shutdown());
             }
         };
 
-        PPR_UNIT_TEST (four_chunk_corner_edits_rebuild_every_contour_owner_with_budget) {
+        PPR_UNIT_TEST (four_block_corner_edits_refresh_every_contour_owner) {
             physics::Scene scene;
-            physics::ChunkColliders colliders;
             PPR_TEST_ASSERT(not scene.initialize({}));
-            std::array<std::array<u16, 4u>, 4u> cells{};
-            const std::array chunks{
-                physics::ColliderChunkView{{0, 0}, cells[0u], false},
-                physics::ColliderChunkView{{1, 0}, cells[1u], false},
-                physics::ColliderChunkView{{0, 1}, cells[2u], false},
-                physics::ColliderChunkView{{1, 1}, cells[3u], true}};
-            cells[3u][0u] = 1u;
-            const std::array dirty{physics::ColliderChunkPos{1, 1}};
-            u32 processed{};
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 2u, 1u, processed));
-            PPR_TEST_ASSERT(processed == 1u and colliders.pendingCount() == 3u);
-            for (u32 remaining = 3u; remaining > 0u; --remaining) {
-                PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, {}, 2u, 1u, processed));
-                PPR_TEST_ASSERT(processed == 1u and colliders.pendingCount() == remaining - 1u);
+            ContourFixture<64> fixture;
+            auto colliders = physics::ChunkColliders::install(fixture.geometry());
+            PPR_TEST_ASSERT(colliders.has_value());
+            const std::array interest{physics::ColliderChunkPos{1, 1}, physics::ColliderChunkPos{1, 1}};
+            const std::array owners{
+                physics::ColliderBlockPos{1, 1}, physics::ColliderBlockPos{2, 1}, physics::ColliderBlockPos{1, 2},
+                physics::ColliderBlockPos{2, 2}};
+
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+            for (const auto block: owners) {
+                PPR_TEST_ASSERT(colliders->chainCount(block) == 0u);
             }
-            for (const auto &chunk: chunks) {
-                PPR_TEST_ASSERT(colliders.chainCount(chunk.m_pos) == 1u);
+
+            fixture.solid(31, 31, true);
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+            for (const auto block: owners) {
+                PPR_TEST_ASSERT(colliders->chainCount(block) == 1u);
             }
-            physics::ChunkColliders queried;
-            auto inactive = chunks;
-            for (auto &chunk: inactive) {
-                chunk.m_needed = false;
+            PPR_TEST_ASSERT(not scene.step());
+
+            fixture.solid(31, 31, false);
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+            for (const auto block: owners) {
+                PPR_TEST_ASSERT(colliders->chainCount(block) == 0u);
             }
-            PPR_TEST_ASSERT(not queried.materializeForQuery(scene, inactive, {1, 1}, 2u));
-            for (const auto &chunk: chunks) {
-                PPR_TEST_ASSERT(queried.chainCount(chunk.m_pos) == 1u);
-            }
-            cells[3u][0u] = 0u;
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 2u, 4u, processed));
-            PPR_TEST_ASSERT(processed == 4u);
-            for (const auto &chunk: chunks) {
-                PPR_TEST_ASSERT(colliders.chainCount(chunk.m_pos) == 0u);
-            }
+            PPR_TEST_ASSERT(not scene.step());
             PPR_TEST_ASSERT(not scene.shutdown());
         };
 
         PPR_UNIT_TEST (contour_metric_transform_and_protected_exterior_match_physics) {
             physics::Scene scene;
-            physics::ChunkColliders colliders{{1.0f / 3.0f, 10.0f, -2.0f, 8u, 8u}};
             PPR_TEST_ASSERT(not scene.initialize({}));
-            std::array<u16, 64u> cells{};
-            const std::array chunks{physics::ColliderChunkView{{0, 0}, cells, true}};
-            const std::array dirty{physics::ColliderChunkPos{0, 0}};
-            u32 processed{};
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 1u, processed));
+            ContourFixture<8> fixture;
+            const auto geometry = fixture.geometry(1.0f / 3.0f, 10.0f, -2.0f);
+            auto colliders = physics::ChunkColliders::install(geometry);
+            PPR_TEST_ASSERT(colliders.has_value());
+            const std::array interest{physics::ColliderChunkPos{0, 0}};
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+
             const std::array<u64, 1u> keys{1u};
             std::array<physics::BodyDefinition, 1u> definitions{};
             definitions[0u].m_motion = physics::EMotion::dynamic;
@@ -199,10 +376,8 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(not scene.step());
             }
             PPR_TEST_ASSERT(std::abs(scene.state(handles[0u])->m_y - (-1.9f)) < 0.03f);
-            physics::ChunkColliders invalid{{0.0f}};
-            PPR_TEST_ASSERT(
-                invalid.rebuildDirtyChunks(scene, chunks, dirty, 8u, 1u, processed) == std::errc::invalid_argument);
-            PPR_TEST_ASSERT(processed == 0u);
+            const auto invalid = physics::ChunkColliders::install(fixture.geometry(0.0f));
+            PPR_TEST_ASSERT(not invalid and invalid.error() == std::errc::invalid_argument);
             PPR_TEST_ASSERT(not scene.shutdown());
         };
 
@@ -344,18 +519,17 @@ namespace pP::tests::detail {
 
         PPR_UNIT_TEST (dig_and_build_replace_chunk_boundaries) {
             physics::Scene scene;
-            physics::ChunkColliders colliders;
             PPR_TEST_ASSERT(not scene.initialize({}));
-            constexpr physics::ColliderChunkPos pos{0, 0};
-            std::array<u16, 64> elements{};
-            for (int x = 0; x < 8; ++x) {
-                elements[safe_narrowing{x}] = 1u;
+            ContourFixture<> fixture;
+            auto colliders = physics::ChunkColliders::install(fixture.geometry(1.0f, 0.0f, -8.0f));
+            PPR_TEST_ASSERT(colliders.has_value());
+            const std::array interest{physics::ColliderChunkPos{0, 0}};
+            for (i32 x = 1; x < 9; ++x) {
+                fixture.solid(x, 8, true);
             }
-            const std::array chunks{physics::ColliderChunkView{pos, elements, true}};
-            const std::array dirty{pos};
-            u32 processed{};
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 1u, processed));
-            PPR_TEST_ASSERT(processed == 1u and colliders.chainCount(pos) != 0u);
+
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+            PPR_TEST_ASSERT(closedChain(*colliders, 0u).has_value());
 
             const std::array<u64, 1> entities{101u};
             std::array<physics::BodyDefinition, 1> bodies{};
@@ -371,99 +545,104 @@ namespace pP::tests::detail {
             }
             PPR_TEST_ASSERT(scene.state(handles[0])->m_y > 1.2f);
 
-            elements[3] = 0u;
-            elements[4] = 0u;
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 1u, processed));
-            PPR_TEST_ASSERT(processed == 1u);
+            fixture.solid(3, 8, false);
+            fixture.solid(4, 8, false);
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+            PPR_TEST_ASSERT(closedChain(*colliders, 1u).has_value());
             PPR_TEST_ASSERT(not scene.setAwake(handles[0], true));
             for (int i = 0; i < 120; ++i) {
                 PPR_TEST_ASSERT(not scene.step());
             }
             PPR_TEST_ASSERT(scene.state(handles[0])->m_y < 0.0f);
 
-            elements[3] = 1u;
-            elements[4] = 1u;
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 1u, processed));
-            PPR_TEST_ASSERT(processed == 1u and colliders.chainCount(pos) != 0u);
+            fixture.solid(3, 8, true);
+            fixture.solid(4, 8, true);
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+            PPR_TEST_ASSERT(closedChain(*colliders, 0u) and not closedChain(*colliders, 1u));
             PPR_TEST_ASSERT(not scene.shutdown());
         };
 
-        PPR_UNIT_TEST (collider_cohort_blocks_steps_and_cancels_partial_replacement) {
+        PPR_UNIT_TEST (collider_refresh_publishes_current_cells_and_keeps_unchanged_handles) {
             physics::Scene scene;
             PPR_TEST_ASSERT(not scene.initialize({}));
-            physics::ChunkColliders colliders;
-            std::array<std::array<u16, 64u>, 2u> cells{};
-            for (auto &chunk: cells) {
-                std::fill_n(chunk.begin(), 8u, u16{1u});
-            }
-            const std::array chunks{
-                physics::ColliderChunkView{{0, 0}, cells[0], true}, physics::ColliderChunkView{{1, 0}, cells[1], true}};
-            const std::array dirty{physics::ColliderChunkPos{0, 0}, physics::ColliderChunkPos{1, 0}};
-            u32 processed{};
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 2u, processed));
-            const auto original_left = colliders.chainCount({0, 0});
-            const auto original_right = colliders.chainCount({1, 0});
-            PPR_TEST_ASSERT(original_left != 0u and original_right != 0u);
-            for (auto &chunk: cells) {
-                chunk.fill(0u);
-            }
+            ContourFixture<48> fixture;
+            auto colliders = physics::ChunkColliders::install(fixture.geometry());
+            PPR_TEST_ASSERT(colliders.has_value());
+            constexpr physics::ColliderBlockPos left{1, 1};
+            constexpr physics::ColliderBlockPos right{2, 1};
+            const std::array interest{physics::ColliderChunkPos{1, 1}, physics::ColliderChunkPos{2, 1}};
+            fixture.solid(22, 20, true);
+            fixture.solid(38, 20, true);
 
-            PPR_TEST_ASSERT(not colliders.beginCohort(scene));
-            PPR_TEST_ASSERT(colliders.beginCohort(scene) == std::errc::device_or_resource_busy);
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 1u, processed));
-            PPR_TEST_ASSERT(processed == 1u and colliders.pendingCount() == 1u);
-            PPR_TEST_ASSERT(scene.step() == std::errc::device_or_resource_busy);
-            PPR_TEST_ASSERT(colliders.commitCohort(scene) == std::errc::operation_not_permitted);
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+            PPR_TEST_ASSERT(colliders->chainCount(left) == 1u);
+            PPR_TEST_ASSERT(colliders->chainCount(right) == 1u);
+            const auto original_left = colliders->blockChainHandle(left, 0u);
+            const auto original_right = colliders->blockChainHandle(right, 0u);
+            PPR_TEST_ASSERT(original_left and original_right);
+            PPR_TEST_ASSERT(colliders->blockChain(left, 0u)->m_loop);
+            PPR_TEST_ASSERT(colliders->blockChain(right, 0u)->m_loop);
+
+            fixture.solid(22, 20, false);
+            const auto dirty = fixture.update();
+            const auto token = scene.beginChunkChainUpdate();
+            PPR_TEST_ASSERT(token.has_value());
             PPR_TEST_ASSERT(
-                colliders.materializeForQuery(scene, chunks, {0, 0}, 8u) == std::errc::device_or_resource_busy);
-            PPR_TEST_ASSERT(not colliders.cancelCohort(scene));
-            PPR_TEST_ASSERT(not colliders.cohortPending());
-            PPR_TEST_ASSERT(colliders.chainCount({0, 0}) == original_left);
-            PPR_TEST_ASSERT(colliders.chainCount({1, 0}) == original_right);
-            PPR_TEST_ASSERT(not scene.step());
-
-            PPR_TEST_ASSERT(not colliders.beginCohort(scene));
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 1u, processed));
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, {}, 8u, 1u, processed));
+                colliders->refreshBlocks(scene, fixture.words, dirty, interest, decltype(fixture)::kChunkEdge) ==
+                std::errc::device_or_resource_busy);
             PPR_TEST_ASSERT(scene.step() == std::errc::device_or_resource_busy);
-            PPR_TEST_ASSERT(not colliders.commitCohort(scene));
-            PPR_TEST_ASSERT(colliders.chainCount({0, 0}) == 0u and colliders.chainCount({1, 0}) == 0u);
+            PPR_TEST_ASSERT(colliders->blockChainHandle(left, 0u) == original_left);
+            PPR_TEST_ASSERT(colliders->blockChainHandle(right, 0u) == original_right);
+            PPR_TEST_ASSERT(not scene.finishChunkChainUpdate(*token));
+
+            PPR_TEST_ASSERT(
+                not colliders->refreshBlocks(scene, fixture.words, dirty, interest, decltype(fixture)::kChunkEdge));
+            PPR_TEST_ASSERT(colliders->chainCount(left) == 0u);
+            PPR_TEST_ASSERT(not colliders->blockChain(left, 0u));
+            PPR_TEST_ASSERT(scene.destroyChunkChain(*original_left) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(colliders->chainCount(right) == 1u);
+            PPR_TEST_ASSERT(colliders->blockChainHandle(right, 0u) == original_right);
             PPR_TEST_ASSERT(not scene.step());
 
-            cells[0][0] = 1u;
-            PPR_TEST_ASSERT(not colliders.beginCohort(scene));
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 1u, processed));
-            {
-                physics::ChunkColliders moved{std::move(colliders)};
-                PPR_TEST_ASSERT(not colliders.cohortPending() and moved.cohortPending());
-                PPR_TEST_ASSERT(scene.step() == std::errc::device_or_resource_busy);
-            }
+            fixture.solid(22, 20, true);
+            physics::ChunkColliders moved{std::move(*colliders)};
+            PPR_TEST_ASSERT(not fixture.refresh(scene, moved, interest));
+            const auto new_left = moved.blockChainHandle(left, 0u);
+            PPR_TEST_ASSERT(new_left.has_value() and new_left != original_left);
+            PPR_TEST_ASSERT(moved.blockChainHandle(right, 0u) == original_right);
+            PPR_TEST_ASSERT(moved.blockChain(left, 0u)->m_points.size() == 16u);
             PPR_TEST_ASSERT(not scene.step());
             PPR_TEST_ASSERT(not scene.shutdown());
         };
 
-        PPR_UNIT_TEST (collider_cohort_replacement_retires_destination_geometry) {
+        PPR_UNIT_TEST (collider_interest_exit_retires_geometry_and_releases_handles) {
             physics::Scene scene;
             PPR_TEST_ASSERT(not scene.initialize({}));
-            physics::ChunkColliders colliders;
-            std::array<u16, 64u> cells{};
-            std::fill_n(cells.begin(), 8u, u16{1u});
-            const std::array chunks{physics::ColliderChunkView{{0, 0}, cells, true}};
-            const std::array dirty{physics::ColliderChunkPos{0, 0}};
-            u32 processed{};
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 1u, processed));
-            PPR_TEST_ASSERT(colliders.chainCount({0, 0}) != 0u);
-            PPR_TEST_ASSERT(not colliders.beginCohort(scene));
-            cells.fill(0u);
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 1u, processed));
-            colliders = physics::ChunkColliders{};
+            ContourFixture<> fixture;
+            auto colliders = physics::ChunkColliders::install(fixture.geometry());
+            PPR_TEST_ASSERT(colliders.has_value());
+            for (i32 x = 18; x < 28; ++x) {
+                fixture.solid(x, 20, true);
+            }
+
+            const std::array interest{physics::ColliderChunkPos{1, 1}};
+            constexpr physics::ColliderBlockPos floor{1, 1};
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+            PPR_TEST_ASSERT(colliders->chainCount(floor) == 1u);
+            const auto original = colliders->blockChainHandle(floor, 0u);
+            PPR_TEST_ASSERT(original.has_value());
+
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, {}));
+            PPR_TEST_ASSERT(colliders->chainCount(floor) == 0u);
+            PPR_TEST_ASSERT(not colliders->blockChain(floor, 0u));
+            PPR_TEST_ASSERT(scene.destroyChunkChain(*original) == std::errc::invalid_argument);
             PPR_TEST_ASSERT(not scene.step());
 
             const std::array<u64, 1u> entities{101u};
             std::array<physics::BodyDefinition, 1u> bodies{};
             bodies[0].m_motion = physics::EMotion::dynamic;
-            bodies[0].m_x = 3.5f;
-            bodies[0].m_y = 4.0f;
+            bodies[0].m_x = 22.5f;
+            bodies[0].m_y = 24.0f;
             bodies[0].m_half_width = 0.3f;
             bodies[0].m_half_height = 0.3f;
             std::array<physics::BodyHandle, 1u> handles{};
@@ -471,7 +650,11 @@ namespace pP::tests::detail {
             for (u32 tick = 0u; tick < 120u; ++tick) {
                 PPR_TEST_ASSERT(not scene.step());
             }
-            PPR_TEST_ASSERT(scene.state(handles[0])->m_y < 0.0f);
+            PPR_TEST_ASSERT(scene.state(handles[0])->m_y < 20.0f);
+
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+            const auto reentered = colliders->blockChainHandle(floor, 0u);
+            PPR_TEST_ASSERT(reentered.has_value() and reentered != original);
             PPR_TEST_ASSERT(not scene.shutdown());
         };
 
@@ -493,28 +676,25 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not scene.shutdown());
         };
 
-        PPR_UNIT_TEST (cross_chunk_seam_slide_uses_ghost_vertices) {
+        PPR_UNIT_TEST (cross_block_seam_slide_uses_ghost_vertices) {
             physics::Scene scene;
-            physics::ChunkColliders colliders;
             PPR_TEST_ASSERT(not scene.initialize({}));
-            std::array<u16, 64> left{};
-            std::array<u16, 64> right{};
-            for (int x = 0; x < 8; ++x) {
-                left[safe_narrowing{x}] = 1u;
-                right[safe_narrowing{x}] = 1u;
+            ContourFixture<> fixture;
+            auto colliders = physics::ChunkColliders::install(fixture.geometry());
+            PPR_TEST_ASSERT(colliders.has_value());
+            for (i32 x = 0; x < fixture.kExtent; ++x) {
+                fixture.solid(x, 0, true);
             }
-            const std::array chunks{
-                physics::ColliderChunkView{{0, 0}, left, true}, physics::ColliderChunkView{{1, 0}, right, true}};
-            const std::array dirty{physics::ColliderChunkPos{0, 0}};
-            u32 processed{};
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 2u, processed));
-            PPR_TEST_ASSERT(processed == 2u and colliders.chainCount({1, 0}) != 0u);
+
+            const std::array interest{physics::ColliderChunkPos{0, 0}, physics::ColliderChunkPos{1, 0}};
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, interest));
+            PPR_TEST_ASSERT(colliders->chainCount({1, 0}) != 0u);
 
             const std::array<u64, 1> entities{102u};
             std::array<physics::BodyDefinition, 1> bodies{};
             bodies[0].m_motion = physics::EMotion::dynamic;
-            bodies[0].m_x = 6.0f;
-            bodies[0].m_y = 2.0f;
+            bodies[0].m_x = 14.0f;
+            bodies[0].m_y = 1.4f;
             bodies[0].m_velocity_x = 5.0f;
             bodies[0].m_half_width = 0.3f;
             bodies[0].m_half_height = 0.3f;
@@ -524,37 +704,40 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(not scene.step());
             }
             const auto state = scene.state(handles[0]);
-            PPR_TEST_ASSERT(state.has_value() and state->m_x > 8.0f and state->m_y > 1.1f);
+            PPR_TEST_ASSERT(state.has_value() and state->m_x > 15.5f and state->m_y > 1.1f);
             PPR_TEST_ASSERT(not scene.shutdown());
         };
 
-        PPR_UNIT_TEST (lazy_activation_and_bounded_dirty_slices) {
+        PPR_UNIT_TEST (inactive_blocks_materialize_latest_cells_on_interest_entry) {
             physics::Scene scene;
-            physics::ChunkColliders colliders;
             PPR_TEST_ASSERT(not scene.initialize({}));
-            std::array<std::array<u16, 64>, 5> cells{};
-            for (auto &chunk: cells) {
-                chunk[0] = 1u;
-            }
-            std::array<physics::ColliderChunkView, 5> chunks{};
-            std::array<physics::ColliderChunkPos, 5> dirty{};
-            for (int i = 0; i < 5; ++i) {
-                dirty[safe_narrowing{i}] = {i, 0};
-                chunks[safe_narrowing{i}] = {dirty[safe_narrowing{i}], cells[safe_narrowing{i}], false};
-            }
-            u32 processed{};
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, dirty, 8u, 2u, processed));
-            PPR_TEST_ASSERT(processed == 2u and colliders.pendingCount() == 3u);
-            PPR_TEST_ASSERT(colliders.chainCount({0, 0}) == 0u);
-            PPR_TEST_ASSERT(not colliders.materializeForQuery(scene, chunks, {0, 0}, 8u));
-            PPR_TEST_ASSERT(colliders.chainCount({0, 0}) != 0u);
-            chunks[3].m_needed = true;
-            chunks[4].m_needed = true;
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, {}, 8u, 2u, processed));
-            PPR_TEST_ASSERT(processed == 2u and colliders.pendingCount() == 1u);
-            PPR_TEST_ASSERT(not colliders.rebuildDirtyChunks(scene, chunks, {}, 8u, 2u, processed));
-            PPR_TEST_ASSERT(processed == 1u and colliders.pendingCount() == 0u);
-            PPR_TEST_ASSERT(colliders.chainCount({3, 0}) != 0u and colliders.chainCount({4, 0}) != 0u);
+            ContourFixture<64> fixture;
+            auto colliders = physics::ChunkColliders::install(fixture.geometry());
+            PPR_TEST_ASSERT(colliders.has_value());
+            constexpr physics::ColliderBlockPos near_block{1, 1};
+            constexpr physics::ColliderBlockPos far_block{3, 1};
+            const std::array near_interest{physics::ColliderChunkPos{1, 1}};
+            const std::array far_interest{physics::ColliderChunkPos{3, 1}};
+
+            fixture.solid(22, 20, true);
+            fixture.solid(54, 20, true);
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, {}));
+            PPR_TEST_ASSERT(colliders->chainCount(near_block) == 0u);
+            PPR_TEST_ASSERT(colliders->chainCount(far_block) == 0u);
+
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, near_interest));
+            PPR_TEST_ASSERT(colliders->chainCount(near_block) == 1u);
+            PPR_TEST_ASSERT(colliders->chainCount(far_block) == 0u);
+
+            fixture.solid(55, 20, true);
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, near_interest));
+            PPR_TEST_ASSERT(colliders->chainCount(far_block) == 0u);
+
+            PPR_TEST_ASSERT(not fixture.refresh(scene, *colliders, far_interest));
+            PPR_TEST_ASSERT(colliders->chainCount(near_block) == 0u);
+            const auto joined = colliders->blockChain(far_block, 0u);
+            PPR_TEST_ASSERT(joined and joined->m_loop and joined->m_points.size() == 18u);
+            PPR_TEST_ASSERT(not scene.step());
             PPR_TEST_ASSERT(not scene.shutdown());
         };
 
@@ -795,20 +978,15 @@ namespace pP::tests::detail {
         };
 
         PPR_UNIT_TEST (kept_chains_match_fresh_rebuild) {
-            constexpr physics::ColliderChunkPos left{0, 0};
-            constexpr physics::ColliderChunkPos right{1, 0};
+            constexpr physics::ColliderBlockPos left{0, 0};
+            constexpr physics::ColliderBlockPos right{1, 0};
             constexpr u64 rider{201u};
 
-            std::array<u16, 64> left_cells{};
-            std::array<u16, 64> right_cells{};
-            for (int x = 0; x < 8; ++x) {
-                left_cells[safe_narrowing{x}] = 1u;
-                right_cells[safe_narrowing{x}] = 1u;
+            ContourFixture<> fixture;
+            for (i32 x = 0; x < fixture.kExtent; ++x) {
+                fixture.solid(x, 0, true);
             }
-            const std::array views{
-                physics::ColliderChunkView{left, left_cells, true},
-                physics::ColliderChunkView{right, right_cells, true}};
-            const std::array both{left, right};
+            const std::array both{physics::ColliderChunkPos{0, 0}, physics::ColliderChunkPos{1, 0}};
 
             const auto noteContacts = [&](physics::Scene &target, bool &began, bool &ended) {
                 std::array<physics::ContactEvent, 64> events{};
@@ -822,14 +1000,16 @@ namespace pP::tests::detail {
             };
 
             physics::Scene kept;
-            physics::ChunkColliders kept_colliders;
             PPR_TEST_ASSERT(not kept.initialize({}));
-            u32 processed{};
-            PPR_TEST_ASSERT(not kept_colliders.rebuildDirtyChunks(kept, views, both, 8u, 8u, processed));
-            PPR_TEST_ASSERT(processed == 2u);
-            const std::size_t left_chains = kept_colliders.chainCount(left);
-            const std::size_t right_chains = kept_colliders.chainCount(right);
+            auto kept_colliders = physics::ChunkColliders::install(fixture.geometry());
+            PPR_TEST_ASSERT(kept_colliders.has_value());
+            PPR_TEST_ASSERT(not fixture.refresh(kept, *kept_colliders, both));
+            const std::size_t left_chains = kept_colliders->chainCount(left);
+            const std::size_t right_chains = kept_colliders->chainCount(right);
             PPR_TEST_ASSERT(left_chains != 0u and right_chains != 0u);
+            const auto left_handle = kept_colliders->blockChainHandle(left, 0u);
+            const auto right_handle = kept_colliders->blockChainHandle(right, 0u);
+            PPR_TEST_ASSERT(left_handle and right_handle);
 
             const std::array<u64, 1> entities{rider};
             std::array<physics::BodyDefinition, 1> definitions{};
@@ -851,12 +1031,16 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(kept_pose.has_value() and kept_pose->m_y > 1.2f);
             PPR_TEST_ASSERT(kept_began and not kept_ended);
 
-            PPR_TEST_ASSERT(not kept_colliders.rebuildDirtyChunks(kept, views, both, 8u, 8u, processed));
-            PPR_TEST_ASSERT(processed == 2u);
-            PPR_TEST_ASSERT(not kept_colliders.rebuildDirtyChunks(kept, views, both, 8u, 8u, processed));
-            const bool chains_stable = kept_colliders.chainCount(left) == left_chains and
-                                       kept_colliders.chainCount(right) == right_chains;
-            PPR_TEST_ASSERT(processed == 2u and chains_stable);
+            // Conservatively request both owners again, but supply identical geometry.
+            const std::array unchanged{physics::ColliderDualChange{3, 0}, physics::ColliderDualChange{19, 0}};
+            PPR_TEST_ASSERT(
+                not kept_colliders->refreshBlocks(kept, fixture.words, unchanged, both, decltype(fixture)::kChunkEdge));
+            PPR_TEST_ASSERT(kept_colliders->blockChainHandle(left, 0u) == left_handle);
+            PPR_TEST_ASSERT(
+                not kept_colliders->refreshBlocks(kept, fixture.words, unchanged, both, decltype(fixture)::kChunkEdge));
+            PPR_TEST_ASSERT(kept_colliders->blockChainHandle(right, 0u) == right_handle);
+            PPR_TEST_ASSERT(kept_colliders->chainCount(left) == left_chains);
+            PPR_TEST_ASSERT(kept_colliders->chainCount(right) == right_chains);
 
             bool kept_after_began{false};
             bool kept_after_ended{false};
@@ -869,12 +1053,12 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(kept_resting.has_value() and kept_resting->m_y > 1.2f);
 
             physics::Scene fresh;
-            physics::ChunkColliders fresh_colliders;
             PPR_TEST_ASSERT(not fresh.initialize({}));
-            PPR_TEST_ASSERT(not fresh_colliders.rebuildDirtyChunks(fresh, views, both, 8u, 8u, processed));
-            const bool fresh_matches = fresh_colliders.chainCount(left) == left_chains and
-                                       fresh_colliders.chainCount(right) == right_chains;
-            PPR_TEST_ASSERT(processed == 2u and fresh_matches);
+            auto fresh_colliders = physics::ChunkColliders::install(fixture.geometry());
+            PPR_TEST_ASSERT(fresh_colliders.has_value());
+            PPR_TEST_ASSERT(not fixture.refresh(fresh, *fresh_colliders, both));
+            PPR_TEST_ASSERT(fresh_colliders->chainCount(left) == left_chains);
+            PPR_TEST_ASSERT(fresh_colliders->chainCount(right) == right_chains);
             std::array<physics::BodyHandle, 1> fresh_handle{};
             PPR_TEST_ASSERT(not fresh.createBodies(entities, definitions, fresh_handle));
             bool fresh_began{false};
@@ -888,11 +1072,12 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(fresh_began and not fresh_ended);
             PPR_TEST_ASSERT(kept_began == fresh_began and kept_ended == fresh_ended);
 
-            right_cells[3] = 0u;
-            right_cells[4] = 0u;
-            const std::array edit{right};
-            PPR_TEST_ASSERT(not kept_colliders.rebuildDirtyChunks(kept, views, edit, 8u, 8u, processed));
-            PPR_TEST_ASSERT(processed == 2u and kept_colliders.chainCount(left) == left_chains);
+            fixture.solid(19, 0, false);
+            fixture.solid(20, 0, false);
+            PPR_TEST_ASSERT(not fixture.refresh(kept, *kept_colliders, both));
+            PPR_TEST_ASSERT(kept_colliders->chainCount(left) == left_chains);
+            PPR_TEST_ASSERT(kept_colliders->blockChainHandle(left, 0u) == left_handle);
+            PPR_TEST_ASSERT(kept_colliders->blockChainHandle(right, 0u) != right_handle);
             bool edit_began{false};
             bool edit_ended{false};
             for (int i = 0; i < 60; ++i) {
@@ -912,19 +1097,22 @@ namespace pP::tests {
     const UnitTest physics = UnitTest::Named("physics") / [](UnitTest::IRun &_) -> void {
         _.recurse(
             {detail::PhysicsSuite::particle_impulse_batch_rejects_atomically_and_retries_once,
+                detail::PhysicsSuite::block_chains_preserve_directed_facets_and_disjoint_saddles,
+                detail::PhysicsSuite::block_ghosts_follow_incident_chords_across_interest_and_edits,
+                detail::PhysicsSuite::collider_install_rejects_cells_shorter_than_the_minimum_chord,
                 detail::PhysicsSuite::shared_contours_preserve_all_binary_topologies,
-                detail::PhysicsSuite::four_chunk_corner_edits_rebuild_every_contour_owner_with_budget,
+                detail::PhysicsSuite::four_block_corner_edits_refresh_every_contour_owner,
                 detail::PhysicsSuite::contour_metric_transform_and_protected_exterior_match_physics,
                 detail::PhysicsSuite::fixed_replay_produces_identical_body_states,
                 detail::PhysicsSuite::checked_locomotion_preserves_body_identity_and_controls_gravity,
                 detail::PhysicsSuite::quiescent_dynamic_body_sleeps_and_explicitly_wakes,
                 detail::PhysicsSuite::destroy_and_reset_invalidate_handles_without_aliasing,
                 detail::PhysicsSuite::dig_and_build_replace_chunk_boundaries,
-                detail::PhysicsSuite::collider_cohort_blocks_steps_and_cancels_partial_replacement,
-                detail::PhysicsSuite::collider_cohort_replacement_retires_destination_geometry,
+                detail::PhysicsSuite::collider_refresh_publishes_current_cells_and_keeps_unchanged_handles,
+                detail::PhysicsSuite::collider_interest_exit_retires_geometry_and_releases_handles,
                 detail::PhysicsSuite::chunk_chain_update_tokens_reject_stale_completion,
-                detail::PhysicsSuite::cross_chunk_seam_slide_uses_ghost_vertices,
-                detail::PhysicsSuite::lazy_activation_and_bounded_dirty_slices,
+                detail::PhysicsSuite::cross_block_seam_slide_uses_ghost_vertices,
+                detail::PhysicsSuite::inactive_blocks_materialize_latest_cells_on_interest_entry,
                 detail::PhysicsSuite::ladder_door_vent_sensor_begin_end_are_published,
                 detail::PhysicsSuite::v3_active_contact_continues_by_deterministic_replay,
                 detail::PhysicsSuite::kept_chains_match_fresh_rebuild});

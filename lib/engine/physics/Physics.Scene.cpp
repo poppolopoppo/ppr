@@ -408,7 +408,8 @@ namespace pP::physics {
             const auto separate = [](const b2Vec2 a, const b2Vec2 b) {
                 const float dx = a.x - b.x;
                 const float dy = a.y - b.y;
-                return dx * dx + dy * dy >= 0.0001f;
+                constexpr float minimum_squared = static_cast<float>(kChainMinSegmentMetres * kChainMinSegmentMetres);
+                return dx * dx + dy * dy >= minimum_squared;
             };
 
             std::vector<b2Vec2> points;
