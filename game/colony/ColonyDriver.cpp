@@ -724,23 +724,47 @@ namespace pP::colony {
     std::shared_ptr<const SlabPublication> ColonyDriver::captureSlab(
         const WorldBoundary &boundary, const bool initial) const {
         PPR_ASSERT(presentationBoundary() == boundary);
-        if (not m_terrain_slab or (not initial and m_slab_dirty_words.empty())) {
-            return {};
-        }
+        if (not initial) {
+            if (not m_terrain_slab or m_slab_dirty_words.empty()) {
+                return {};
+            }
 
-        auto publication = std::make_shared<SlabPublication>();
-        publication->m_initial = initial;
-        publication->m_revision = m_terrain_revision;
-        publication->m_ticket = initial ? 0u : boundary.m_released_sequence;
-        auto &edits = publication->m_edits;
-        const auto words = m_terrain_slab->staticWords();
-        if (initial) {
-            edits.m_static_words.assign(words.begin(), words.end());
-            edits.m_blocks = m_terrain_slab->initialBlocks();
+            auto publication = std::make_shared<SlabPublication>();
+            std::ignore = captureSlabDelta(boundary, *publication);
             return publication;
         }
 
+        if (not m_terrain_slab) {
+            return {};
+        }
+        auto publication = std::make_shared<SlabPublication>();
+        publication->m_initial = true;
+        publication->m_revision = m_terrain_revision;
+        const auto words = m_terrain_slab->staticWords();
+        publication->m_edits.m_static_words.assign(words.begin(), words.end());
+        publication->m_edits.m_blocks = m_terrain_slab->initialBlocks();
+        return publication;
+    }
+
+    bool ColonyDriver::captureSlabDelta(const WorldBoundary &boundary, SlabPublication &publication) const {
+        PPR_ASSERT(presentationBoundary() == boundary);
+        if (not m_terrain_slab or m_slab_dirty_words.empty()) {
+            return false;
+        }
+
+        publication.m_initial = false;
+        publication.m_revision = m_terrain_revision;
+        publication.m_ticket = boundary.m_released_sequence;
+        auto &edits = publication->m_edits;
+        const auto words = m_terrain_slab->staticWords();
+
+        edits.m_static_words.clear();
+        edits.m_static_ranges.clear();
+        edits.m_blocks.clear();
         edits.m_static_words.reserve(m_slab_dirty_words.size());
+        edits.m_static_ranges.reserve(m_slab_dirty_words.size());
+        edits.m_blocks.reserve(m_slab_dirty_blocks.size());
+
         for (const auto &row: m_slab_dirty_words) {
             const u32 word = row.first;
             if (edits.m_static_ranges.empty() or
@@ -752,12 +776,11 @@ namespace pP::colony {
             edits.m_static_words.push_back(words[word]);
         }
 
-        edits.m_blocks.reserve(m_slab_dirty_blocks.size());
         for (const auto &row: m_slab_dirty_blocks) {
             edits.m_blocks.push_back(m_terrain_slab->captureBlock(row.first));
         }
 
-        return publication;
+        return true;
     }
 
     void ColonyDriver::ackSlabRevision(const u64 revision) noexcept {
@@ -1034,23 +1057,28 @@ namespace pP::colony {
             return;
         }
 
-        Array<DirtyChunk> kept{};
-        kept.reserve(m_present_dirty.size());
+        std::erase_if(m_present_dirty, [acked](const DirtyChunk &pending) {
+            return std::ranges::any_of(acked, [&](const DirtyChunk &done) {
+                return done.m_pos == pending.m_pos and done.m_revision == pending.m_revision;
+            });
+        });
+    }
 
-        for (const DirtyChunk &pending: m_present_dirty) {
-            bool acknowledged = false;
-            for (const DirtyChunk &done: acked) {
-                if (done.m_pos == pending.m_pos and done.m_revision == pending.m_revision) {
-                    acknowledged = true;
-                    break;
-                }
-            }
-            if (not acknowledged) {
-                kept.push_back(pending);
-            }
+    void ColonyDriver::ackPresentChunks(const std::span<const u32> ids, const std::span<const u64> revisions) noexcept {
+        if (m_edit or ids.empty() or ids.size() != revisions.size()) {
+            return;
         }
 
-        m_present_dirty = std::move(kept);
+        std::erase_if(m_present_dirty, [ids, revisions](const DirtyChunk &pending) {
+            const u32 pending_id = sim::chunkIndexOf(pending.m_pos);
+            for (std::size_t row = 0u; row < ids.size(); ++row) {
+                if (ids[row] == pending_id and revisions[row] == pending.m_revision) {
+                    return true;
+                }
+            }
+
+            return false;
+        });
     }
 
     // ------------------------------------------------------------------

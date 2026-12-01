@@ -34,7 +34,7 @@ namespace pP {
             sizeof(RenderFrameResult) <= std::numeric_limits<std::size_t>::max() - (alignof(RenderFrameResult) - 1u));
         constexpr std::size_t kResultPayloadBytes{sizeof(RenderFrameResult) + alignof(RenderFrameResult) - 1u};
         static_assert(alignof(RenderControl) <= alignof(u64));
-        static_assert(alignof(std::shared_ptr<const RenderFrameRequest>) <= alignof(u64));
+        static_assert(alignof(FrameSlotId) <= alignof(u64));
 
         [[nodiscard]] RenderFrameResult *resultRecord_(const RawChannel::Record &record) noexcept {
             void *storage = record.data();
@@ -96,11 +96,149 @@ namespace pP {
     RenderLaneOperationTicket::RenderLaneOperationTicket() noexcept = default;
 
     // ------------------------------------------------------------------
+    // request slots and immutable result receipts
+    // ------------------------------------------------------------------
+
+    struct FrameReceipt::Storage {
+        struct Slot {
+            RenderFrameRequest m_request{};
+            u64 m_generation{};
+            std::atomic<u32> m_readers{};
+        };
+
+        std::array<Slot, FrameRequestSlots::kCapacity> m_slots{};
+    };
+
+    FrameReceipt::FrameReceipt(const std::shared_ptr<Storage> &storage, const FrameSlotId slot) noexcept
+        : m_storage{storage}, m_slot{slot} {
+    }
+
+    FrameReceipt::FrameReceipt(const FrameReceipt &other) noexcept : FrameReceipt{other.m_storage, other.m_slot} {
+        if (m_storage) {
+            m_storage->m_slots[m_slot.m_index].m_readers.fetch_add(1u, std::memory_order_relaxed);
+        }
+    }
+
+    FrameReceipt &FrameReceipt::operator=(const FrameReceipt &other) noexcept {
+        return *this = FrameReceipt{other};
+    }
+
+    FrameReceipt &FrameReceipt::operator=(FrameReceipt &&other) noexcept {
+        if (this != &other) {
+            release_();
+            m_storage = std::move(other.m_storage);
+            m_slot = other.m_slot;
+        }
+
+        return *this;
+    }
+
+    FrameReceipt::~FrameReceipt() noexcept {
+        release_();
+    }
+
+    void FrameReceipt::release_() noexcept {
+        if (m_storage) {
+            m_storage->m_slots[m_slot.m_index].m_readers.fetch_sub(1u, std::memory_order_acq_rel);
+            m_storage.reset();
+        }
+    }
+
+    std::span<const u32> FrameReceipt::chunkIds() const noexcept {
+        return m_storage ? std::span<const u32>{m_storage->m_slots[m_slot.m_index].m_request.m_grid_stage.m_ack_chunk_ids}
+                         : std::span<const u32>{};
+    }
+
+    std::span<const u64> FrameReceipt::revisions() const noexcept {
+        return m_storage ? std::span<const u64>{m_storage->m_slots[m_slot.m_index].m_request.m_grid_stage.m_ack_revisions}
+                         : std::span<const u64>{};
+    }
+
+    FrameRequestHandle::FrameRequestHandle(FrameReceipt receipt) noexcept : m_lease{std::move(receipt)} {
+    }
+
+    FrameRequestHandle::~FrameRequestHandle() noexcept {
+        if (m_lease.m_storage) {
+            clearPayload_();
+        }
+    }
+
+    RenderFrameRequest &FrameRequestHandle::request() const noexcept {
+        PPR_ASSERT(m_lease.m_storage != nullptr);
+        return m_lease.m_storage->m_slots[m_lease.m_slot.m_index].m_request;
+    }
+
+    void FrameRequestHandle::clearPayload_() noexcept {
+        // A result may outlive the renderer. Only the CPU receipt's ranges
+        // remain live; release all device-backed inputs before publication.
+        auto &frame = request();
+        frame.m_packet.reset();
+        frame.m_triangle_stage.m_instances.clear();
+
+        auto &grid = frame.m_grid_stage;
+        grid.m_terrain_visuals.clear();
+        grid.m_terrain_images.clear();
+        grid.m_particle_batches.clear();
+        grid.m_tiles.clear();
+        grid.m_diagnostic_palette.clear();
+        grid.m_gpu_particles.reset();
+        grid.m_slab.reset();
+    }
+
+    FrameReceipt FrameRequestHandle::finish() && noexcept {
+        clearPayload_();
+        return std::move(m_lease);
+    }
+
+    FrameSlotId FrameRequestHandle::publish_() && noexcept {
+        // Transfer the slot reference to the channel's value token. The lane
+        // owns the pool until every queued token is claimed or discarded.
+        m_lease.m_storage.reset();
+        return m_lease.m_slot;
+    }
+
+    FrameRequestSlots::FrameRequestSlots() : m_storage{std::make_shared<FrameReceipt::Storage>()} {
+    }
+
+    std::optional<FrameRequestHandle> FrameRequestSlots::reserve() noexcept {
+        for (u32 index = 0u; index < kCapacity; ++index) {
+            auto &slot = m_storage->m_slots[index];
+            u32 free = 0u;
+            if (not slot.m_readers.compare_exchange_strong(free, 1u, std::memory_order_acquire)) {
+                continue;
+            }
+
+            if (slot.m_generation == std::numeric_limits<u64>::max()) {
+                slot.m_readers.store(0u, std::memory_order_release);
+                continue;
+            }
+
+            slot.m_request.m_grid_stage.resetForReuse();
+            return FrameRequestHandle{FrameReceipt{m_storage, {++slot.m_generation, index}}};
+        }
+
+        return std::nullopt;
+    }
+
+    FrameRequestHandle FrameRequestSlots::claim_(const FrameSlotId slot) noexcept {
+        PPR_ASSERT(
+            slot.m_index < kCapacity and m_storage->m_slots[slot.m_index].m_generation == slot.m_generation);
+        return FrameRequestHandle{FrameReceipt{m_storage, slot}};
+    }
+
+    void stampFrameGridIntent(const RenderFrameRequest &request, RenderFrameResult &result) noexcept {
+        const auto &stage = request.m_grid_stage;
+        result.m_grid_reset_caches = stage.m_reset_caches;
+        result.m_grid_full_refresh = stage.m_full_refresh;
+        result.m_grid_ack_seed = stage.m_ack_seed;
+    }
+
+    // ------------------------------------------------------------------
     // render lane
     // ------------------------------------------------------------------
 
     RenderLane::RenderLane(const ITimerClock &clock, FrameTrace *const trace)
-        : m_frames(std::make_shared<RawChannel>(kFrameDepth, sizeof(std::shared_ptr<const RenderFrameRequest>))),
+        : m_frames(std::make_shared<RawChannel>(kFrameDepth, sizeof(FrameSlotId))),
           m_results(std::make_shared<RawChannel>(kResultDepth, kResultPayloadBytes)),
           m_controls(std::make_shared<RawChannel>(kControlDepth, sizeof(RenderControl))), m_execution_clock{clock},
           m_frame_trace{trace} {
@@ -388,11 +526,31 @@ namespace pP {
         }
     }
 
-    std::error_code RenderLane::submitFrame(RenderFrameRequest request, ERenderFrameDrop *const drop_reason) noexcept {
+    std::optional<FrameRequestHandle> RenderLane::reserveFrame() noexcept {
+        return m_frame_slots.reserve();
+    }
+
+    std::error_code RenderLane::submitFrame(RenderFrameRequest request) noexcept {
+        auto handle = reserveFrame();
+        if (not handle) {
+            m_dropped_count.fetch_add(1u, std::memory_order_acq_rel);
+            return std::make_error_code(std::errc::device_or_resource_busy);
+        }
+
+        handle->request() = std::move(request);
+        return submitFrame(*handle);
+    }
+
+    std::error_code RenderLane::submitFrame(FrameRequestHandle &handle, ERenderFrameDrop *const drop_reason) noexcept {
         if (drop_reason) {
             *drop_reason = ERenderFrameDrop::none;
         }
 
+        PPR_RETURN_ERROR_ON_FAIL(
+            WorldControls, handle.m_lease.m_storage == m_frame_slots.m_storage ? std::error_code{}
+                                                                              : std::make_error_code(std::errc::invalid_argument));
+
+        auto &request = handle.request();
         if (m_stop_initiated.load(std::memory_order_acquire) or not m_running.load(std::memory_order_acquire))
             [[unlikely]] {
             const std::error_code closed{std::make_error_code(std::errc::operation_canceled)};
@@ -432,8 +590,7 @@ namespace pP {
             return std::make_error_code(std::errc::device_or_resource_busy);
         }
 
-        auto reserved = m_frames->producerReserve(
-            sizeof(std::shared_ptr<const RenderFrameRequest>), RawChannel::drop_if_full);
+        auto reserved = m_frames->producerReserve(sizeof(FrameSlotId), RawChannel::drop_if_full);
         if (not reserved.has_value()) [[unlikely]] {
             if (reserved.error() == RawChannel::error_full) {
                 m_dropped_count.fetch_add(1u, std::memory_order_acq_rel);
@@ -457,23 +614,11 @@ namespace pP {
         // newer worker outstanding value.
         m_queued_frames.fetch_add(1u, std::memory_order_acq_rel);
         request.m_queued_at = m_execution_clock.now();
-        try {
-            new (reserved->data()) std::shared_ptr<const RenderFrameRequest>(
-                std::make_shared<const RenderFrameRequest>(std::move(request)));
-        } catch (const std::bad_alloc &) {
-            hal::fatalExit("allocation-failure");
-        } catch (...) {
-            m_frames->producerDiscard(*reserved);
-            m_queued_frames.fetch_sub(1u, std::memory_order_acq_rel);
-            const std::error_code error{std::make_error_code(std::errc::state_not_recoverable)};
-
-            return error;
-        }
         if (m_frame_trace) {
-            const auto &queued = *static_cast<const std::shared_ptr<const RenderFrameRequest> *>(reserved->data());
-            traceFrameAdmission_(*queued, "enqueue", "accepted", writer_sealed, false, true);
+            traceFrameAdmission_(request, "enqueue", "accepted", writer_sealed, false, true);
         }
 
+        new (reserved->data()) FrameSlotId(std::move(handle).publish_());
         m_frames->producerSubmit(*reserved);
         m_submitted_count.fetch_add(1u, std::memory_order_acq_rel);
 
@@ -920,8 +1065,7 @@ namespace pP {
             if (not acquired.has_value()) {
                 break;
             }
-            std::destroy_at(static_cast<std::shared_ptr<const RenderFrameRequest> *>(acquired->data()));
-            m_frames->consumerRelease(*acquired);
+            std::ignore = takeFrame_(*acquired);
         }
         for (;;) {
             auto acquired = m_results->consumerAcquire(RawChannel::peek_without_blocking);
@@ -1094,48 +1238,8 @@ namespace pP {
                     if (not acquired.has_value()) {
                         break;
                     }
-                    std::shared_ptr<const RenderFrameRequest> request = std::move(
-                        *static_cast<std::shared_ptr<const RenderFrameRequest> *>(acquired->data()));
-                    std::destroy_at(static_cast<std::shared_ptr<const RenderFrameRequest> *>(acquired->data()));
-                    m_frames->consumerRelease(*acquired);
                     ++drained;
-                    m_dropped_count.fetch_add(1u, std::memory_order_acq_rel);
-                    if (request and request->m_packet) {
-                        try {
-                            RenderFrameResult dropped{
-                                .m_frame_id = request->m_packet->m_frame_id,
-                                .m_error = std::make_error_code(std::errc::operation_canceled),
-                                .m_dropped = true,
-                                .m_reservation_epoch = request->m_reservation_epoch,
-                                .m_reservation_frame_id = request->m_reservation_frame_id,
-                                .m_grid_reset_caches = request->m_grid_stage.m_reset_caches,
-                                .m_grid_full_refresh = request->m_grid_stage.m_full_refresh,
-                                .m_grid_ack_seed = request->m_grid_stage.m_ack_seed,
-                                .m_grid_ack_chunk_ids = request->m_grid_stage.m_ack_chunk_ids,
-                                .m_grid_ack_revisions = request->m_grid_stage.m_ack_revisions,
-                            };
-                            postResult_(std::move(dropped));
-                        } catch (const std::bad_alloc &) {
-                            hal::fatalExit("allocation-failure");
-                        } catch (...) {
-                            // Unexpected manifest-copy failure: still settle the
-                            // slot (never shed a credit), but durably stop
-                            // admission — the owner must not ack what it
-                            // cannot verify.
-                            const std::error_code error{std::make_error_code(std::errc::state_not_recoverable)};
-                            noteFirstError_(error);
-                            setTerminal_(error);
-                            static_assert(std::is_nothrow_default_constructible_v<RenderFrameResult>);
-                            postResult_(
-                                RenderFrameResult{
-                                    .m_frame_id = request->m_packet->m_frame_id,
-                                    .m_error = std::make_error_code(std::errc::operation_canceled),
-                                    .m_dropped = true,
-                                    .m_reservation_epoch = request->m_reservation_epoch,
-                                    .m_reservation_frame_id = request->m_reservation_frame_id,
-                                });
-                        }
-                    }
+                    dropFrame_(takeFrame_(*acquired));
                 }
                 m_queued_frames.store(0u, std::memory_order_release);
                 refreshEstimate_();
@@ -1327,19 +1431,39 @@ namespace pP {
         return false;
     }
 
+    FrameRequestHandle RenderLane::takeFrame_(const RawChannel::Record &record) noexcept {
+        const auto token = *static_cast<const FrameSlotId *>(record.data());
+        m_frames->consumerRelease(record);
+        return m_frame_slots.claim_(token);
+    }
+
+    void RenderLane::dropFrame_(FrameRequestHandle handle) noexcept {
+        m_dropped_count.fetch_add(1u, std::memory_order_acq_rel);
+        const auto &request = handle.request();
+        if (not request.m_packet) {
+            return;
+        }
+
+        RenderFrameResult result{
+            .m_frame_id = request.m_packet->m_frame_id,
+            .m_error = std::make_error_code(std::errc::operation_canceled),
+            .m_dropped = true,
+            .m_reservation_epoch = request.m_reservation_epoch,
+            .m_reservation_frame_id = request.m_reservation_frame_id,
+        };
+        stampFrameGridIntent(request, result);
+        result.m_receipt = std::move(handle).finish();
+        postResult_(std::move(result));
+    }
+
     void RenderLane::handleFrameEvent_() noexcept {
         auto acquired = m_frames->consumerAcquire(RawChannel::peek_without_blocking);
         if (not acquired.has_value()) {
             return;
         }
-        // Move only the shared ownership out (noexcept): the request body
-        // itself is never moved across the transport, only borrowed through
-        // the holder for the synchronous execute below.
-        std::shared_ptr<const RenderFrameRequest> holder = std::move(
-            *static_cast<std::shared_ptr<const RenderFrameRequest> *>(acquired->data()));
-        std::destroy_at(static_cast<std::shared_ptr<const RenderFrameRequest> *>(acquired->data()));
-        m_frames->consumerRelease(*acquired);
-        if (not holder or not holder->m_packet) [[unlikely]] {
+        auto handle = takeFrame_(*acquired);
+        const auto *const holder = &handle.request();
+        if (not holder->m_packet) [[unlikely]] {
 
             m_queued_frames.fetch_sub(1u, std::memory_order_acq_rel);
             refreshEstimate_();
@@ -1358,6 +1482,7 @@ namespace pP {
         // never touches a different epoch's accounting.
         result.m_reservation_epoch = holder->m_reservation_epoch;
         result.m_reservation_frame_id = holder->m_reservation_frame_id;
+        stampFrameGridIntent(*holder, result);
         RenderFrameExecutor *executor = nullptr;
         ERenderFrameDrop rejected{};
         bool writer_sealed{};
@@ -1413,17 +1538,6 @@ namespace pP {
                                      : std::error_code{};
                 result.m_dropped = true;
                 result.m_drop_reason = rejected;
-                try {
-                    result.m_grid_reset_caches = holder->m_grid_stage.m_reset_caches;
-                    result.m_grid_full_refresh = holder->m_grid_stage.m_full_refresh;
-                    result.m_grid_ack_seed = holder->m_grid_stage.m_ack_seed;
-                    result.m_grid_ack_chunk_ids = holder->m_grid_stage.m_ack_chunk_ids;
-                    result.m_grid_ack_revisions = holder->m_grid_stage.m_ack_revisions;
-                } catch (const std::bad_alloc &) {
-                    hal::fatalExit("allocation-failure");
-                } catch (...) {
-                    result.m_error = std::make_error_code(std::errc::state_not_recoverable);
-                }
             }
         }
         if (result.m_error) {
@@ -1474,6 +1588,7 @@ namespace pP {
             setTerminal_(sweep_err);
         }
 
+        result.m_receipt = std::move(handle).finish();
         postResult_(std::move(result));
 
         wakeMain_();
@@ -1811,46 +1926,8 @@ namespace pP {
             if (not acquired.has_value()) {
                 break;
             }
-            std::shared_ptr<const RenderFrameRequest> request = std::move(
-                *static_cast<std::shared_ptr<const RenderFrameRequest> *>(acquired->data()));
-            std::destroy_at(static_cast<std::shared_ptr<const RenderFrameRequest> *>(acquired->data()));
-            m_frames->consumerRelease(*acquired);
             ++settled;
-            m_dropped_count.fetch_add(1u, std::memory_order_acq_rel);
-            if (request and request->m_packet) {
-                try {
-                    RenderFrameResult dropped{
-                        .m_frame_id = request->m_packet->m_frame_id,
-                        .m_error = std::make_error_code(std::errc::operation_canceled),
-                        .m_dropped = true,
-                        .m_reservation_epoch = request->m_reservation_epoch,
-                        .m_reservation_frame_id = request->m_reservation_frame_id,
-                        .m_grid_reset_caches = request->m_grid_stage.m_reset_caches,
-                        .m_grid_full_refresh = request->m_grid_stage.m_full_refresh,
-                        .m_grid_ack_seed = request->m_grid_stage.m_ack_seed,
-                        .m_grid_ack_chunk_ids = request->m_grid_stage.m_ack_chunk_ids,
-                        .m_grid_ack_revisions = request->m_grid_stage.m_ack_revisions,
-                    };
-                    postResult_(std::move(dropped));
-                } catch (const std::bad_alloc &) {
-                    hal::fatalExit("allocation-failure");
-                } catch (...) {
-                    // Unexpected manifest-copy failure: still settle the slot
-                    // (never shed a credit), but durably stop admission.
-                    const std::error_code error{std::make_error_code(std::errc::state_not_recoverable)};
-                    noteFirstError_(error);
-                    setTerminal_(error);
-                    static_assert(std::is_nothrow_default_constructible_v<RenderFrameResult>);
-                    postResult_(
-                        RenderFrameResult{
-                            .m_frame_id = request->m_packet->m_frame_id,
-                            .m_error = std::make_error_code(std::errc::operation_canceled),
-                            .m_dropped = true,
-                            .m_reservation_epoch = request->m_reservation_epoch,
-                            .m_reservation_frame_id = request->m_reservation_frame_id,
-                        });
-                }
-            }
+            dropFrame_(takeFrame_(*acquired));
         }
         m_queued_frames.fetch_sub(settled, std::memory_order_acq_rel);
         refreshEstimate_();

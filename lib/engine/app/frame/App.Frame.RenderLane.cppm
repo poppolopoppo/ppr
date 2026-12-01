@@ -133,7 +133,7 @@ export namespace pP {
         SceneVisibility m_scene{};
         bool m_msaa_upsampling{true};
 
-        std::shared_ptr<const FramePacket> m_packet{};
+        std::optional<FramePacket> m_packet{};
         DetachedUiDrawData m_ui{};
         GridPass::GridStagedFrame m_grid_stage{.m_offer = NoWorldScreen{}};
         TrianglePass::TriangleStagedFrame m_triangle_stage{};
@@ -154,6 +154,84 @@ export namespace pP {
     };
 
     using FrameRequest = RenderFrameRequest;
+
+    // ------------------------------------------------------------------
+    // request slots and immutable result receipts
+    // ------------------------------------------------------------------
+
+    struct FrameSlotId {
+        u64 m_generation{};
+        u32 m_index{};
+
+        constexpr bool operator==(const FrameSlotId &) const noexcept = default;
+    };
+
+    class FrameRequestHandle;
+    class FrameRequestSlots;
+
+    class FrameReceipt {
+    public:
+        FrameReceipt() = default;
+        FrameReceipt(const FrameReceipt &other) noexcept;
+        FrameReceipt &operator=(const FrameReceipt &other) noexcept;
+        FrameReceipt(FrameReceipt &&other) noexcept = default;
+        FrameReceipt &operator=(FrameReceipt &&other) noexcept;
+        ~FrameReceipt() noexcept;
+
+        [[nodiscard]] FrameSlotId id() const noexcept { return m_slot; }
+        [[nodiscard]] std::span<const u32> chunkIds() const noexcept;
+        [[nodiscard]] std::span<const u64> revisions() const noexcept;
+
+    private:
+        friend class FrameRequestHandle;
+        friend class FrameRequestSlots;
+        friend class RenderLane;
+        struct Storage;
+
+        FrameReceipt(const std::shared_ptr<Storage> &storage, FrameSlotId slot) noexcept;
+        void release_() noexcept;
+
+        std::shared_ptr<Storage> m_storage{};
+        FrameSlotId m_slot{};
+    };
+
+    class FrameRequestHandle {
+    public:
+        FrameRequestHandle(FrameRequestHandle &&) noexcept = default;
+        FrameRequestHandle &operator=(FrameRequestHandle &&) = delete;
+        FrameRequestHandle(const FrameRequestHandle &) = delete;
+        FrameRequestHandle &operator=(const FrameRequestHandle &) = delete;
+        ~FrameRequestHandle() noexcept;
+
+        [[nodiscard]] RenderFrameRequest &request() const noexcept;
+        [[nodiscard]] FrameReceipt finish() && noexcept;
+
+    private:
+        friend class RenderLane;
+        friend class FrameRequestSlots;
+
+        explicit FrameRequestHandle(FrameReceipt receipt) noexcept;
+        [[nodiscard]] FrameSlotId publish_() && noexcept;
+        void clearPayload_() noexcept;
+
+        FrameReceipt m_lease;
+    };
+
+    class FrameRequestSlots {
+    public:
+        // Includes producer construction, queue, execution and delivered
+        // results whose readers have not released the immutable receipt.
+        static constexpr u32 kCapacity{8u};
+
+        FrameRequestSlots();
+        [[nodiscard]] std::optional<FrameRequestHandle> reserve() noexcept;
+
+    private:
+        friend class RenderLane;
+        [[nodiscard]] FrameRequestHandle claim_(FrameSlotId slot) noexcept;
+
+        std::shared_ptr<FrameReceipt::Storage> m_storage;
+    };
 
     struct RenderSurfaceRequest {
         u64 m_transaction_id{0u};
@@ -372,10 +450,16 @@ export namespace pP {
         bool m_grid_full_refresh{false};
         u64 m_grid_slab_revision{}; // confirmed stage-A acceptance; zero has no receipt
         u64 m_grid_ack_seed{0u};
-        Array<u32> m_grid_ack_chunk_ids{};
-        Array<u64> m_grid_ack_revisions{};
+        FrameReceipt m_receipt{};
         std::optional<WorldBoundary> m_world_boundary{};
+
+        [[nodiscard]] std::span<const u32> gridAckChunkIds() const noexcept { return m_receipt.chunkIds(); }
+        [[nodiscard]] std::span<const u64> gridAckRevisions() const noexcept { return m_receipt.revisions(); }
     };
+
+    // Seed and intent are echoed before execution; the range becomes immutable
+    // when the slot handle settles into a receipt.
+    void stampFrameGridIntent(const RenderFrameRequest &request, RenderFrameResult &result) noexcept;
 
     // Independent control/wake path. Hints never wait; transactions explicitly
     // report full. Exit is additionally latched so it survives a full queue.
@@ -528,7 +612,12 @@ export namespace pP {
         // Nonblocking submit. Full -> device_or_resource_busy (drop the
         // frame, never fail the app); closed -> operation_canceled.
         [[nodiscard]] std::error_code submitFrame(
-            RenderFrameRequest request, ERenderFrameDrop *drop_reason = nullptr) noexcept;
+            FrameRequestHandle &handle, ERenderFrameDrop *drop_reason = nullptr) noexcept;
+
+        [[nodiscard]] std::optional<FrameRequestHandle> reserveFrame() noexcept;
+
+        // Convenience for producers with an already-built request.
+        [[nodiscard]] std::error_code submitFrame(RenderFrameRequest request) noexcept;
 
         // An owner-lane operation cannot overlap an executing frame. With the
         // client suspended at the handoff, this also proves no queued frame
@@ -674,6 +763,8 @@ export namespace pP {
         void runLane_() noexcept;
 
         void handleFrameEvent_() noexcept;
+        [[nodiscard]] FrameRequestHandle takeFrame_(const RawChannel::Record &record) noexcept;
+        void dropFrame_(FrameRequestHandle handle) noexcept;
 
         // Returns true when any control message was serviced.
         bool handleControlEvent_() noexcept;
@@ -736,6 +827,7 @@ export namespace pP {
         SharedRawChannelPtr m_frames{};
         SharedRawChannelPtr m_results{};
         SharedRawChannelPtr m_controls{};
+        FrameRequestSlots m_frame_slots{};
 
         std::atomic<bool> m_running{false};
         // A lane instance is single-use: queued frames and results survive

@@ -2645,6 +2645,11 @@ export namespace pP {
         Array<GridTileSubmission> m_tiles{};
         Array<GridStagedUpload> m_uploads{};
         std::shared_ptr<const SlabPublication> m_slab{};
+        // The live producer writes compact deltas directly into its stage.
+        // Full installs still share a separately prepared publication.
+        SlabPublication m_slab_delta{};
+        std::optional<std::size_t> m_live_upload_count{};
+        bool m_has_slab_delta{};
         EGridDiagnosticMode m_diagnostic_mode{EGridDiagnosticMode::textured};
         u64 m_diagnostic_revision{};
         Array<GridDiagnosticColor> m_diagnostic_palette{};
@@ -2667,5 +2672,15 @@ export namespace pP {
         u64 m_ack_seed{};
         Array<u32> m_ack_chunk_ids{};
         Array<u64> m_ack_revisions{};
+
+        [[nodiscard]] const SlabPublication *slabPublication() const noexcept {
+            return m_has_slab_delta ? &m_slab_delta : m_slab.get();
+        }
+
+        [[nodiscard]] std::span<const GridStagedUpload> uploads() const noexcept {
+            return std::span<const GridStagedUpload>{m_uploads}.first(m_live_upload_count.value_or(m_uploads.size()));
+        }
+
+        void resetForReuse() noexcept;
     };
 }

@@ -149,6 +149,12 @@ export namespace pP::colony {
         u64 frame_id, const ColonyDriver &driver, bool full_refresh = false,
         ParticlePresentationCache *particles = nullptr, ETerrainPresentation terrain = ETerrainPresentation::slab);
 
+    // Same-client capture and conversion. Only owned render-format uploads
+    // and exact dirty revisions escape to the owner lane.
+    [[nodiscard]] std::error_code captureLiveGridStage(
+        u64 frame_id, const ColonyDriver &driver, bool full_refresh, ParticlePresentationCache &particles,
+        ETerrainPresentation terrain, SimFramePacket &scratch, GridStagedFrame &stage);
+
     /// Initial graphics preparation copies at most eight chunks per frame.
     /// Only the prepared prefix is submitted, so uncached terrain is not drawn.
     inline constexpr u32 kInitialPresentationBatchChunks = 8u;

@@ -759,7 +759,7 @@ namespace demo {
         // P0 serial-explicit owned sim packet (same-thread build/consume;
         // engine.app must not link sim, so the sim-carrying packet lives
         // here). Single-use per frame; cleared after the overlay phase.
-        std::optional<colony::SimFramePacket> m_sim_packet{};
+        colony::SimFramePacket m_sim_presentation_scratch{};
         colony::ParticlePresentationCache m_particle_presentation{};
         // A present failure or world regeneration invalidates the pass cache, so
         // the next frame's packet must carry every resident chunk's cells.
@@ -6723,16 +6723,15 @@ namespace demo {
                     .m_left = frame.m_chrome_left});
         }
 
-        [[nodiscard]] std::error_code submitDebugInstances_() {
+        [[nodiscard]] std::error_code submitDebugInstances_(const std::span<const sim::ChunkPos> present_chunks) {
             // P2 pass-affinity: build the staged payload (owned snapshot of
             // {bag, material, model}); the lane's triangle-pass replay
             // CLEARS and re-submits all instances from it. This replaces the
             // old pass.clearInstances()/submitInstance() loop that ran on
             // main and raced the render lane's reads of the same pass state.
-            TrianglePass::TriangleStagedFrame stage{};
+            auto &stage = beginTriangleStage();
             const float cell_metres = 1.0f / static_cast<float>(m_driver->cellsPerMetre());
             if (not m_debug_draw_ready) {
-                submitTriangleStage(std::move(stage));
                 return {};
             }
 
@@ -6822,13 +6821,9 @@ namespace demo {
             // quad bag and both materials are reused (no new GPU handles); the
             // world-space instances encode with the same camera snapshot as the
             // agent/path instances above in render(). Chunks come from the
-            // owned sim packet (fail closed when absent), never the live
-            // driver, so post-capture edits cannot alter this frame's overlay.
+            // same capture as the terrain upload and edit receipt.
             if (m_show_highlight) {
-                if (not m_sim_packet) {
-                    return std::make_error_code(std::errc::state_not_recoverable);
-                }
-                for (const sim::ChunkPos chunk: m_sim_packet->m_present_chunks) {
+                for (const sim::ChunkPos chunk: present_chunks) {
                     if (const std::error_code error = submitChunkBorder_(stage, chunk, 0u, m_path_material)) {
                         return error;
                     }
@@ -6842,7 +6837,6 @@ namespace demo {
             // Pointer preview (dig/pinned outlines, footprint preview) now
             // draws in the screen-space feedback overlay; the pass keeps the
             // edit/wake outlines above.
-            submitTriangleStage(std::move(stage));
             return {};
         }
 
@@ -7182,13 +7176,14 @@ namespace demo {
                 if (m_capture_access and result.m_grid_ack_seed == m_capture_generation) {
                     m_capture_slab_revision = std::max(m_capture_slab_revision, result.m_grid_slab_revision);
                     if (result.m_grid_stage_applied and not result.m_dropped and not result.m_error) {
-                        const auto count = std::min(
-                            result.m_grid_ack_chunk_ids.size(), result.m_grid_ack_revisions.size());
+                        const auto ids = result.gridAckChunkIds();
+                        const auto revisions = result.gridAckRevisions();
+                        const auto count = std::min(ids.size(), revisions.size());
                         for (std::size_t row = 0u; row < count; ++row) {
-                            const u32 chunk = result.m_grid_ack_chunk_ids[row];
+                            const u32 chunk = ids[row];
                             if (chunk < sim::kChunkCount) {
                                 m_capture_ack_revisions[chunk] = std::max(
-                                    m_capture_ack_revisions[chunk], result.m_grid_ack_revisions[row]);
+                                    m_capture_ack_revisions[chunk], revisions[row]);
                             }
                         }
                         if (result.m_grid_full_refresh) {
@@ -7211,17 +7206,7 @@ namespace demo {
                 // generation: a stale result (previous world) can never
                 // clear or ack current state.
                 if (generations_match) {
-                    Array<colony::ColonyDriver::DirtyChunk> ack{};
-                    ack.reserve(result.m_grid_ack_chunk_ids.size());
-                    for (u64 i = 0u; i < result.m_grid_ack_chunk_ids.size(); ++i) {
-                        const u32 id = result.m_grid_ack_chunk_ids[i];
-                        ack.push_back(
-                            colony::ColonyDriver::DirtyChunk{
-                                .m_pos = sim::ChunkPos{id % sim::kChunksPerEdge, id / sim::kChunksPerEdge},
-                                .m_revision = result.m_grid_ack_revisions[i],
-                            });
-                    }
-                    m_driver->ackPresentChunks(std::span<const colony::ColonyDriver::DirtyChunk>{ack});
+                    m_driver->ackPresentChunks(result.gridAckChunkIds(), result.gridAckRevisions());
                     if (m_worldgen_acceptance and
                         m_acceptance_phase == AcceptancePhase::seam and
                         result.m_presented and
@@ -7520,35 +7505,18 @@ namespace demo {
             const auto terrain = m_committed_preview_mode == EGridDiagnosticMode::textured
                                      ? colony::ETerrainPresentation::slab
                                      : colony::ETerrainPresentation::tiles;
-            auto captured = colony::makeSimFramePacket(
-                getFrameIndex(), *m_driver, m_present_full_refresh, &m_particle_presentation, terrain);
-            PPR_RETURN_ERROR_ON_FAIL(Demo, captured);
-
-            m_sim_packet = std::move(*captured);
-
-            // Phase: present. Consume the owned packet on this same thread:
-            // selectively ack exactly the captured present set (post-capture
-            // dirt stays pending for the next frame), stage exactly the
-            // capture-time residency, and upload the captured chunk cells — never the
-            // live grid, so post-capture driver mutation cannot alter what
-            // the frame presents or reports. Fail closed when the owned
-            // packet is missing or incoherent (tick advanced or world
-            // regenerated after capture): never present from unowned or
-            // stale state. A present failure forces a full-refresh packet.
-            PPR_RETURN_ERROR_ON_FAIL(
-                Demo, m_sim_packet and colony::isSimPacketCoherent(*m_sim_packet, m_driver->presentationBoundary())
-                          ? std::error_code{}
-                          : std::make_error_code(std::errc::state_not_recoverable));
-            GridStagedFrame frame_stage{};
+            auto &frame_stage = beginGridStage();
             // Reset intent and revision acknowledgments belong only to
             // actual terrain captures, never the retained static stage.
-            frame_stage.m_reset_caches = std::exchange(m_grid_reset_pending, false);
-            if (const std::error_code error = colony::buildGridStagedFrame(*m_sim_packet, frame_stage)) {
-                m_grid_reset_pending = frame_stage.m_reset_caches;
+            if (const std::error_code error = colony::captureLiveGridStage(
+                    getFrameIndex(), *m_driver, m_present_full_refresh, m_particle_presentation, terrain,
+                    m_sim_presentation_scratch, frame_stage)) {
                 m_present_full_refresh = true;
-                return error;
+                PPR_RETURN_ERROR_ON_FAIL(Demo, error);
             }
+            frame_stage.m_reset_caches = std::exchange(m_grid_reset_pending, false);
             submitSessionGridStage_(std::move(frame_stage));
+            const std::span<const sim::ChunkPos> present_chunks{m_sim_presentation_scratch.m_present_chunks};
 
             // Phase: overlay + panel. Hover resolves first so the preview
             // outline, status line, and Inspector all describe the cell a
@@ -7562,18 +7530,12 @@ namespace demo {
                 refreshHover_();
             }
             PPR_RETURN_ERROR_ON_FAIL(Demo, pollDisplaySession_(std::chrono::duration<float>(dt).count()));
-            PPR_RETURN_ERROR_ON_FAIL(Demo, submitDebugInstances_());
+            PPR_RETURN_ERROR_ON_FAIL(Demo, submitDebugInstances_(present_chunks));
             std::ignore = drawWorldModal_();
 
             if (not m_world_modal) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Demo, drawPanel_(
-                              std::span<const sim::ChunkPos>{
-                                  m_sim_packet->m_present_chunks.data(), m_sim_packet->m_present_chunks.size()}));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_(present_chunks));
             }
-
-            // Single-use packet retired on this thread; next frame rebuilds.
-            m_sim_packet.reset();
 
             return {};
         }
@@ -7728,7 +7690,7 @@ namespace demo {
             m_world_result.reset();
             // A failed update can skip the normal frame-final packet reset.
             // Release its GPU-view headers only after the proof/drain above.
-            m_sim_packet.reset();
+            m_sim_presentation_scratch = {};
 
             if (m_workshop) {
                 PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_workshop->shutdown());

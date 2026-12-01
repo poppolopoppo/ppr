@@ -37,6 +37,16 @@ namespace pP::game::tests::detail {
     /// instead of reading a clock, so expiry is deterministic.
     constexpr TimePoint kToolServiceTime{};
 
+    FrameReceipt makeReceipt(const u32 chunk, const u64 revision) {
+        FrameRequestSlots slots;
+        auto handle = slots.reserve();
+        PPR_TEST_ASSERT(handle.has_value());
+        auto &stage = handle->request().m_grid_stage;
+        stage.m_ack_chunk_ids.push_back(chunk);
+        stage.m_ack_revisions.push_back(revision);
+        return std::move(*handle).finish();
+    }
+
     std::error_code finishOwnedOperation(
         RenderLane &lane, std::unique_ptr<RenderLaneOperation> operation, bool *const out_ran) {
         PPR_TEST_ASSERT(out_ran != nullptr);
@@ -127,8 +137,7 @@ namespace pP::game::tests::detail {
         retained.m_grid_reset_caches = true;
         retained.m_grid_full_refresh = true;
         retained.m_grid_ack_seed = 7u;
-        retained.m_grid_ack_chunk_ids.push_back(31u);
-        retained.m_grid_ack_revisions.push_back(103u);
+        retained.m_receipt = makeReceipt(31u, 103u);
 
         SessionService service;
         PPR_TEST_ASSERT(not service.post(retained));
@@ -145,8 +154,8 @@ namespace pP::game::tests::detail {
         PPR_TEST_ASSERT(not delivered.m_grid_stage_applied and not delivered.m_grid_staging_applied);
         PPR_TEST_ASSERT(delivered.m_grid_full_refresh and delivered.m_grid_reset_caches);
         PPR_TEST_ASSERT(delivered.m_grid_ack_seed == 7u);
-        PPR_TEST_ASSERT(delivered.m_grid_ack_chunk_ids.size() == 1u and delivered.m_grid_ack_chunk_ids[0u] == 31u);
-        PPR_TEST_ASSERT(delivered.m_grid_ack_revisions.size() == 1u and delivered.m_grid_ack_revisions[0u] == 103u);
+        PPR_TEST_ASSERT(delivered.gridAckChunkIds().size() == 1u and delivered.gridAckChunkIds()[0u] == 31u);
+        PPR_TEST_ASSERT(delivered.gridAckRevisions().size() == 1u and delivered.gridAckRevisions()[0u] == 103u);
 
         const auto rejects = [&](const RenderFrameResult &result) {
             PPR_TEST_ASSERT(not hasSessionWorldPresentation(result, epoch, requested, true, true));
@@ -428,10 +437,9 @@ namespace pP::game::tests::detail {
                 };
                 RenderFrameResult result{};
                 result.m_grid_ack_seed = 7u;
-                result.m_grid_ack_chunk_ids.push_back(31u);
-                result.m_grid_ack_revisions.push_back(101u);
+                result.m_receipt = makeReceipt(31u, 101u);
                 PPR_TEST_ASSERT(not service.post(result));
-                result.m_grid_ack_chunk_ids[0u] = 99u;
+                result.m_receipt = makeReceipt(99u, 101u);
 
                 PPR_TEST_ASSERT(not service.post(SessionWorldAction{9u, ui::EWorldAction::cancel}));
                 PPR_TEST_ASSERT(
@@ -466,8 +474,8 @@ namespace pP::game::tests::detail {
             };
             PPR_TEST_ASSERT(batch->m_close and batch->m_deliveries.size() == 7u);
             const auto &ack = std::get<RenderFrameResult>(batch->m_deliveries[0u]);
-            PPR_TEST_ASSERT(ack.m_grid_ack_seed == 7u and ack.m_grid_ack_chunk_ids[0u] == 31u);
-            PPR_TEST_ASSERT(ack.m_grid_ack_revisions[0u] == 101u);
+            PPR_TEST_ASSERT(ack.m_grid_ack_seed == 7u and ack.gridAckChunkIds()[0u] == 31u);
+            PPR_TEST_ASSERT(ack.gridAckRevisions()[0u] == 101u);
             PPR_TEST_ASSERT(std::get<SessionWorldAction>(batch->m_deliveries[1u]).m_action == ui::EWorldAction::cancel);
             PPR_TEST_ASSERT(
                 std::get<SessionColonyIntent>(batch->m_deliveries[2u]).m_intent.m_kind ==
@@ -529,8 +537,7 @@ namespace pP::game::tests::detail {
                 released = true;
             };
             RenderFrameResult arrival{};
-            arrival.m_grid_ack_chunk_ids.push_back(42u);
-            arrival.m_grid_ack_revisions.push_back(117u);
+            arrival.m_receipt = makeReceipt(42u, 117u);
             PPR_TEST_ASSERT(not service.post(arrival));
             service.requestClose();
             PPR_TEST_ASSERT(not service.beginService(kToolServiceTime));
@@ -562,7 +569,7 @@ namespace pP::game::tests::detail {
         };
         PPR_TEST_ASSERT(batch->m_close and batch->m_deliveries.size() == 1u);
         const auto &arrival = std::get<RenderFrameResult>(batch->m_deliveries[0u]);
-        PPR_TEST_ASSERT(arrival.m_grid_ack_chunk_ids[0u] == 42u and arrival.m_grid_ack_revisions[0u] == 117u);
+        PPR_TEST_ASSERT(arrival.gridAckChunkIds()[0u] == 42u and arrival.gridAckRevisions()[0u] == 117u);
     };
 
     PPR_UNIT_TEST (blocked_tool_retries_do_not_make_fresh_service_immediately_due) {
@@ -612,7 +619,7 @@ namespace pP::game::tests::detail {
         SessionService service;
         PPR_TEST_ASSERT(not service.post(SessionColonyIntent{7u, {.m_kind = colony::EColonyIntent::step}}));
         RenderFrameResult result{};
-        result.m_grid_ack_chunk_ids.push_back(13u);
+        result.m_receipt = makeReceipt(13u, 0u);
         PPR_TEST_ASSERT(not service.post(result));
 
         service.stopControls();
@@ -627,7 +634,7 @@ namespace pP::game::tests::detail {
                 service.endService();
             };
             PPR_TEST_ASSERT(batch->m_deliveries.size() == 2u and not batch->m_close);
-            PPR_TEST_ASSERT(std::get<RenderFrameResult>(batch->m_deliveries[0u]).m_grid_ack_chunk_ids[0u] == 13u);
+            PPR_TEST_ASSERT(std::get<RenderFrameResult>(batch->m_deliveries[0u]).gridAckChunkIds()[0u] == 13u);
             PPR_TEST_ASSERT(std::holds_alternative<GridWorldResult>(batch->m_deliveries[1u]));
         }
 

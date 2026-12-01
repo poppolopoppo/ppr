@@ -555,7 +555,7 @@ namespace pP {
     }
 
     std::error_code GridPass::applySlabPublication_(const GridStagedFrame &stage) {
-        const auto &publication = *stage.m_slab;
+        const auto &publication = *stage.slabPublication();
         const auto &edits = publication.m_edits;
         const auto *const live = liveInput(stage.m_offer);
         PPR_RETURN_ERROR_ON_FAIL(

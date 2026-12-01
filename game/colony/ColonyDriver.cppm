@@ -431,6 +431,7 @@ export namespace pP::colony {
         [[nodiscard]] Expected<std::optional<WorldBoundary>> captureBoundary() const;
         [[nodiscard]] std::shared_ptr<const SlabPublication> captureSlab(
             const WorldBoundary &boundary, bool initial) const;
+        [[nodiscard]] bool captureSlabDelta(const WorldBoundary &boundary, SlabPublication &publication) const;
         void ackSlabRevision(u64 revision) noexcept;
 
         [[nodiscard]] u64 terrainRevision() const noexcept;
@@ -642,6 +643,7 @@ export namespace pP::colony {
         /// dirt that arrived after capture stays pending for the next
         /// frame.
         void ackPresentChunks(std::span<const DirtyChunk> acked) noexcept;
+        void ackPresentChunks(std::span<const u32> ids, std::span<const u64> revisions) noexcept;
 
         /// Cached per-agent rows from the last committed tick (panel-safe).
         [[nodiscard]] std::span<const AgentSummary> agentSummaries() const noexcept;

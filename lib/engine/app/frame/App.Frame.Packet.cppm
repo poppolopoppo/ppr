@@ -73,7 +73,8 @@ export namespace pP {
 
     [[nodiscard]] FramePacket makeFramePacket(
         u64 frame_id, TimeSpan delta_time, TimeSpan total_elapsed, const CameraSnapshot &camera,
-        const Viewport &viewport, WindowViewport::ViewportRevision viewport_revision, const Window &window);
+        const Viewport &viewport, WindowViewport::ViewportRevision viewport_revision, const Window &window,
+        bool capture_title = true);
 
     // ------------------------------------------------------------------
     // opt-in fresh-picture trace

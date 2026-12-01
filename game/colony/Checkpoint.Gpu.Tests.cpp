@@ -1578,12 +1578,11 @@ namespace pP::game::tests::detail::checkpoint {
                     }
                 };
 
-                auto packet = std::make_shared<FramePacket>();
-                packet->m_frame_id = 10u + replay;
-                packet->m_framebuffer_size = int2{64, 64};
                 RenderFrameRequest frame{};
-                frame.m_reservation_frame_id = packet->m_frame_id;
-                frame.m_packet = std::move(packet);
+                auto &packet = frame.m_packet.emplace();
+                packet.m_frame_id = 10u + replay;
+                packet.m_framebuffer_size = int2{64, 64};
+                frame.m_reservation_frame_id = packet.m_frame_id;
                 frame.m_grid_stage.m_offer = WorldOffer::live(*readable, {0u, frame.m_reservation_frame_id});
                 PPR_TEST_ASSERT(not lane.submitFrame(std::move(frame)));
                 PPR_TEST_ASSERT(frame_entered.try_acquire_for(std::chrono::seconds{30}));
@@ -1655,11 +1654,10 @@ namespace pP::game::tests::detail::checkpoint {
                     }
                 };
 
-                auto packet = std::make_shared<FramePacket>();
-                packet->m_frame_id = 1u;
-                packet->m_framebuffer_size = int2{64, 64};
                 RenderFrameRequest frame_request{};
-                frame_request.m_packet = std::move(packet);
+                auto &packet = frame_request.m_packet.emplace();
+                packet.m_frame_id = 1u;
+                packet.m_framebuffer_size = int2{64, 64};
 
                 PPR_TEST_ASSERT(not lane.submitFrame(std::move(frame_request)));
                 PPR_TEST_ASSERT(frame_entered.try_acquire_for(std::chrono::seconds{30}));

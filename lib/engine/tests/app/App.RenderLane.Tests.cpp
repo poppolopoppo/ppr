@@ -181,10 +181,9 @@ namespace pP::tests::detail {
 
         [[nodiscard]] RenderFrameRequest makeRequest(const u64 frame_id) {
             RenderFrameRequest request{};
-            auto packet = std::make_shared<FramePacket>();
-            packet->m_frame_id = frame_id;
-            packet->m_framebuffer_size = int2{64, 64};
-            request.m_packet = std::move(packet);
+            auto &packet = request.m_packet.emplace();
+            packet.m_frame_id = frame_id;
+            packet.m_framebuffer_size = int2{64, 64};
             request.m_reservation_frame_id = frame_id;
             return request;
         }
@@ -390,7 +389,6 @@ namespace pP::tests::detail {
                     }
                     result.m_submit_value = request.m_packet->m_frame_id;
                     result.m_grid_ack_seed = request.m_grid_stage.m_ack_seed;
-                    result.m_grid_ack_chunk_ids = request.m_grid_stage.m_ack_chunk_ids;
                     result.m_presented = true;
                     result.m_presented_grid = {37u, 20u, 103u};
                     result.m_grid_observations = GridPassObservations{};
@@ -424,8 +422,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(results.size() == 3u);
             PPR_TEST_ASSERT(results[0].m_submit_value == 1u and results[1].m_submit_value == 2u);
             PPR_TEST_ASSERT(results[0].m_grid_ack_seed == 19u and results[1].m_grid_ack_seed == 20u);
-            PPR_TEST_ASSERT(results[0].m_grid_ack_chunk_ids[0] == 3u);
-            PPR_TEST_ASSERT(results[1].m_grid_ack_chunk_ids[0] == 4u);
+            PPR_TEST_ASSERT(results[0].gridAckChunkIds()[0] == 3u);
+            PPR_TEST_ASSERT(results[1].gridAckChunkIds()[0] == 4u);
             for (u32 index = 0u; index < 2u; ++index) {
                 PPR_TEST_ASSERT(results[index].m_presented and not results[index].m_grid_stage_applied);
                 PPR_TEST_ASSERT(results[index].m_presented_grid.m_job_id == 37u);
@@ -451,7 +449,7 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(awaitResult(lane, frame_id, results));
                 PPR_TEST_ASSERT(results.size() == 1u and results[0u].m_grid_observations.has_value());
                 PPR_TEST_ASSERT(results[0u].m_grid_observations->m_draw_commands == frame_id);
-                PPR_TEST_ASSERT(results[0u].m_grid_ack_chunk_ids.empty());
+                PPR_TEST_ASSERT(results[0u].gridAckChunkIds().empty());
 
                 results.clear();
                 outstanding.store(0u);

@@ -2146,7 +2146,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
                 .m_ack_revisions = {2u}});
         PPR_TEST_ASSERT(not loading.m_scene_source and loading.m_presented);
         PPR_TEST_ASSERT(not loading.m_world_boundary and not loading.m_presented_reconstruction);
-        PPR_TEST_ASSERT(loading.m_grid_ack_chunk_ids.empty() and loading.m_grid_ack_seed == 0u);
+        PPR_TEST_ASSERT(loading.gridAckChunkIds().empty() and loading.m_grid_ack_seed == 0u);
         PPR_TEST_ASSERT(stageValue(loading, kRenderStageScene) == kFenceValueNone);
 
         resize(int2{640, 481});
@@ -2166,7 +2166,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(
             app.getGridPass().particleSurfaceUnavailable() == EParticleSurfaceUnavailable::allocation_failed);
         PPR_TEST_ASSERT(not resized.m_grid_stage_applied and resized.m_grid_slab_revision == 0u);
-        PPR_TEST_ASSERT(resized.m_grid_ack_chunk_ids.empty() and resized.m_grid_ack_revisions.empty());
+        PPR_TEST_ASSERT(resized.gridAckChunkIds().empty() and resized.gridAckRevisions().empty());
         PPR_TEST_ASSERT(not resized.m_particle_census);
         PPR_TEST_ASSERT(app.getGridPass().particlePackEncodesForTest() == packs);
         PPR_TEST_ASSERT(app.lane().releasedRedrawPermit(writer).has_value());
@@ -3524,8 +3524,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // The consumption ack rides the non-applied slot: the payload stays
         // pending for a fresh coherent packet.
         PPR_TEST_ASSERT(stale.m_grid_ack_seed == 7u);
-        PPR_TEST_ASSERT(stale.m_grid_ack_chunk_ids.size() == 1u and stale.m_grid_ack_chunk_ids[0] == 3u);
-        PPR_TEST_ASSERT(stale.m_grid_ack_revisions.size() == 1u and stale.m_grid_ack_revisions[0] == 11u);
+        PPR_TEST_ASSERT(stale.gridAckChunkIds().size() == 1u and stale.gridAckChunkIds()[0] == 3u);
+        PPR_TEST_ASSERT(stale.gridAckRevisions().size() == 1u and stale.gridAckRevisions()[0] == 11u);
 
         // A held publication never quarantines the editor.
         PPR_TEST_ASSERT(renderer.checkFrameAdmission() == std::error_code{});
