@@ -6,8 +6,8 @@
 three partitions (re-exported by the `Physics.cppm` umbrella, which holds no API
 of its own): `:scene` owns the disposable world, the entity-keyed body/sensor
 runtime, and the opaque serial-keyed static-body chain API that terrain
-colliders build on; `:chunk_colliders` turns caller-owned row-major element-ID
-spans into Box2D chain colliders with indexed, diffed, budget-bounded rebuilds;
+colliders build on; `:chunk_colliders` turns packed dual cases into Box2D
+chains with synchronous, interest-scoped block refreshes;
 `:coupling` publishes sorted sensor and contact events, body states, and
 observed awake transitions through caller-owned buffers, and reserves two
 explicitly unsupported force/velocity seams. `engine.physics` and `engine.sim`
@@ -79,7 +79,7 @@ whole-batch checks and delegates only its bookkeeping tail to this commit.
     the pose plus linear/angular velocity snapshot.
   - Particle coupling uses plain numeric `BodyBoundarySnapshot` records and
     `ParticleImpulse` batches. `beginParticleCoupling` excludes stepping and
-    contour-cohort admission until apply/cancel. Apply validates the complete
+    chain updates until apply/cancel. Apply validates the complete
     sorted identity/serial/source-pose/finite batch before Box2D impulse calls,
     waking only bodies receiving a nonzero impulse. A successfully published
     tick advances a monotonic frontier bound to one world; failed/cancelled
@@ -88,84 +88,23 @@ whole-batch checks and delegates only its bookkeeping tail to this commit.
     The ledger records submitted impulses. Static/kinematic/fixed-rotation bodies
     and Box2D's existing velocity guard need not realize that full momentum gain;
     this adapter adds no cap and does not overwrite resulting velocities.
-- `:chunk_colliders` (`Physics.ChunkColliders.cppm` /
-  `Physics.ChunkColliders.cpp`) — accepts caller-owned row-major element-ID
-  spans (nonzero means solid, missing chunks mean empty), dirty-position
-  deltas, and active interest; rebuilds bounded row-major slices.
-  - Vocabulary: `ColliderChunkPos` (`i32` pair, three-way comparable, so it
-    keys `std::map`/`std::set`); `ColliderChunkView` (position, `m_elements`
-    span of `edge * edge` occupancy samples, `m_needed` flag marking active-body,
-    query, or swept-motion interest). Interest also activates neighbouring contour owners;
-    quiescent chunks have no chains, and the caller must retain element spans
-    for the duration of each call.
-  - Solid convention: a cell is solid exactly when its element id `!= 0u`
-    (`solid()` in `Physics.ChunkColliders.cpp`), i.e. id 0 is vacuum /
-    non-solid. This is the on-disk confirmation cited by
-    `game/colony/Colony.Elements.h` (`kElementVacuum = 0u`); a non-resident
-    (absent-view) chunk reads as all-empty the same way `sim::ChunkGrid`
-    reads a non-resident chunk as `Cell{}`.
-  - Extraction: `cellEdges` uses the shared `engine.math` 16-case binary
-    contour table over sample centres, with disconnected saddle cases and solid
-    on the left. Dual cells have one row-major existing sample-chunk owner.
-    `ColliderGridGeometry` supplies cell size/origin and optional protected-solid
-    exterior bounds. `extract` traces those edges into `Polyline`s through a
-    sorted endpoint index (outgoing half sorted by `from`, incoming half by
-    `to`, ordinal tiebreak preserving legacy scan order), dropping tracing
-    from O(E^2) to sorts plus O(degree) per step with bit-identical output.
-    Open polylines close over neighbouring chunks: `exteriorEdge` picks the
-    sharpest exterior continuation owned by another chunk via `turnRank`,
-    falling back to a mirrored reflection ghost. Neighbouring chains thus
-    provide ghost vertices at seams and Box2D gets smooth cross-chunk contact
-    normals.
-  - Indexing (the "index" in the latest rebuild work): `ChunkIndex` is a
-    fixed-capacity open-addressing map from chunk position to views-span
-    ordinal, built once per `rebuildDirtyChunks` call and threaded through
-    `findChunk`/`solid`/`cellEdges`/`exteriorEdge`/validation. `kSlots` is
-    2048 (twice `sim::kChunkCount`'s 1024, power of two for index masking),
-    held as one 8 KiB stack `i32` array — no heap allocation for the index
-    itself — with multiplicative hashing
-    (`x * 0x9E3779B1 ^ y * 0x85EBCA6Bu`). Per-cell probes (up to 16,384 cells
-    times 5 `solid()` calls) and the duplicate-validation scan drop from
-    O(views) to O(1) average. A span beyond capacity sets `m_overflow` and
-    every lookup falls back to the legacy linear scan with identical results.
-    The table is lookup-only and never iterated for output, so drain order,
-    budget, neighbour fanout, and chain tracing are untouched.
-  - Dirty fanout and budget: each dirty position must itself be present in the
-    views span (else `invalid_argument`); it enqueues the existing 3 by 3
-    neighbourhood into the `m_pending`
-    ordered set. The drain loop takes the smallest pending chunk first and
-    stops after `max_chunks`, reporting the per-call count through
-    `processed`. The caller resubmits a dirty position only on a new edit —
-    the pending set persists across calls, so an under-budget drain resumes
-    where it stopped. Chunks grown purely for ring closure that were never
-    dirtied are covered because neighbours fan out onto them, not because the
-    caller lists them.
-  - Diffing (the "diff" in the latest rebuild work): `m_shapes` shadows
-    `m_chains` with the previous drain's per-chunk payloads (`StoredChain`:
-    points plus both ghosts plus loop flag), because `Scene` exposes no
-    chain-content query. Each drain extracts the desired polylines — a pure
-    function of (views, edge) — and compares per positional slot with exact
-    float equality (`sameGeometry`: loop flag, both ghosts, point count, every
-    point). A fully identical chunk skips all `Scene` calls yet still counts
-    as processed and leaves pending. Otherwise the splice runs in three
-    phases: create-only (added plus changed slots, increasing line order),
-    destroy-only (removed plus replaced slots, increasing index order), then a
-    non-allocating noexcept splice that keeps held handles in their slots and
-    fills the rest with created handles, committing the payload snapshot only
-    on success. Any `Scene` failure destroys just the chains created in phase
-    1 (plus erasing a pre-inserted shape node) and returns the error, leaving
-    the previous chunk collider — both maps and the world — exactly as
-    before. Chains are therefore staged before old handles are removed, and a
-    failed build retains the previous chunk collider.
-  - Validation: `edge == 0`, `edge > 1024`, or `max_chunks == 0` fail fast;
-    out-of-range positions, wrong-sized element spans, and duplicate views
-    fail closed before any `Scene` call. Allocation failure is fatal and
-    propagates after rolling back newly acquired chains/bodies.
-  - `materializeForQuery` explicitly activates one chunk even without
-    active-body interest: it forces `m_needed` on a copied view set, stashes
-    the pending queue aside, rebuilds all affected owners with budget 9, then merges the stashed
-    queue back. `chainCount(pos)` / `pendingCount()` are the observable
-    inspectors (chain counts back the smoke-test coverage accounting).
+- `:chunk_colliders` (`Physics.ChunkColliders.cppm` / `Physics.ChunkColliders.cpp`)
+  — `install` validates finite world geometry and the minimum cell size for
+  Box2D's 0.01 m chain segments. `refreshBlocks` takes the current packed dual
+  case words (including the protected rim), changed dual coordinates, and
+  interested native chunks. It deduplicates the intersecting 16×16 dual blocks,
+  builds entering blocks, refreshes dirty blocks and affected ghost neighbours,
+  and retires exiting chains before the next step.
+  - Extraction uses the directed `engine.math` chords, with solid on the left
+    and disconnected saddles. A sorted endpoint walk joins signed 1/32-cell
+    keys, then converts the points to metres. Open chains read their exterior
+    chords from the packed cases even when the neighbour is not materialised.
+  - The ordered payload diff retains unchanged handles by comparing points,
+    loop flag, and both ghosts. A block creates its replacement chains before
+    retiring old ones. Scene's short update token excludes stepping during
+    refresh; a failure after mutation starts prevents publication and stepping
+    by the caller. `chainCount`, `blockChain`, and `blockChainHandle` inspect
+    materialised blocks.
 - `:coupling` (`Physics.Coupling.cppm` / `Physics.Coupling.cpp`) —
   "coupling" here means the per-tick publish of physics state into
   caller-owned simulation buffers; it owns no bodies, no chains, and no
@@ -220,9 +159,9 @@ truncation (`static_cast<u32>(pose->m_x) / sim::kChunkEdge` in
 per-tick collider budgets are `kColliderBudget` 2 (`kSpawnColliderBudget` 64
 at spawn). (The eye z = -0.5 seen in `game/main.cpp` is a camera placement,
 not a physics conversion — physics is 2-D and has no z.) The driver prepares
-views over the agent-neighbourhood seed plus one 3x3 ring-closure per entry,
-caches and delta-reuses the element copies across ticks, and drains
-`m_collider_dirty` only after a successful prepare; it calls
+views over the agent-neighbourhood seed plus one 3x3 ring-closure per entry
+and caches and delta-reuses the element copies across ticks. Sealed edits
+supply their touched chunks directly to the collider rebuild; it calls
 `Scene::clear()` (bodies go, chains stay) on shutdown before disposing the
 scene.
 
