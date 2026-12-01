@@ -1,4 +1,5 @@
 module;
+#include "../../../../assets/shaders/terrain_numeric.h"
 #include "pP/UnitTest.h"
 
 module engine.tests.core;
@@ -13,100 +14,408 @@ namespace pP::tests::detail {
     // ------------------------------------------------------------------
 
     namespace Math {
-        double contourCross(const math::ContourPoint a, const math::ContourPoint b, const math::ContourPoint p) {
-            return static_cast<double>(
-                (b.m_x - a.m_x) * (p.m_y - a.m_y) - (b.m_y - a.m_y) * (p.m_x - a.m_x));
+        // ------------------------------------------------------------------
+        // canonical terrain contour oracle
+        // ------------------------------------------------------------------
+
+        struct ContourXY {
+            i32 x;
+            i32 y;
+
+            auto operator<=>(const ContourXY &) const = default;
+        };
+
+        struct DirectedEdge {
+            ContourXY a;
+            ContourXY b;
+            u32 component;
+
+            auto operator<=>(const DirectedEdge &) const = default;
+        };
+
+        using Boundary = std::set<DirectedEdge>;
+        using TriangleXY = std::array<ContourXY, 3>;
+
+        constexpr std::array<ContourXY, 4> corners{{{0, 0}, {32, 0}, {32, 32}, {0, 32}}};
+        constexpr std::array<ContourXY, 6> lower_left_lobe{{{0, 0}, {16, 0}, {15, 7}, {12, 12}, {7, 15}, {0, 16}}};
+
+        ContourXY contourXY(const u32 index) {
+            const auto points = math::contourPoints();
+            PPR_TEST_ASSERT(index < points.size());
+
+            const auto point = points[index];
+            return {point.m_x32, point.m_y32};
         }
 
-        bool contourContains(const math::ContourCase &shape, const math::ContourPoint point) {
-            const auto vertices = math::contourPoints();
-            for (u32 i = 0u; i < shape.m_triangle_count; ++i) {
-                const auto triangle = shape.m_triangles[i];
-                if (contourCross(vertices[triangle.m_a], vertices[triangle.m_b], point) >= 0.0 and
-                    contourCross(vertices[triangle.m_b], vertices[triangle.m_c], point) >= 0.0 and
-                    contourCross(vertices[triangle.m_c], vertices[triangle.m_a], point) >= 0.0) {
+        TriangleXY triangleXY(const math::ContourTriangle triangle) {
+            return {contourXY(triangle.m_a), contourXY(triangle.m_b), contourXY(triangle.m_c)};
+        }
+
+        constexpr i32 sideOf(const ContourXY a, const ContourXY b, const ContourXY p) {
+            return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        }
+
+        bool contourContains(const math::ContourCase shape, const ContourXY p, const i32 scale = 1) {
+            for (const auto triangle: math::contourTriangles(shape)) {
+                auto vertices = triangleXY(triangle);
+                for (auto &vertex: vertices) {
+                    vertex = {vertex.x * scale, vertex.y * scale};
+                }
+
+                if (sideOf(vertices[0], vertices[1], p) >= 0 and
+                    sideOf(vertices[1], vertices[2], p) >= 0 and
+                    sideOf(vertices[2], vertices[0], p) >= 0) {
                     return true;
                 }
             }
+
             return false;
         }
 
-        PPR_UNIT_TEST (contour_all_cases_have_exact_area_and_oriented_boundaries) {
-            constexpr std::array<double, 16> expected_areas{
-                0.0, 0.125, 0.125, 0.5, 0.125, 0.25, 0.5, 0.875, 0.125, 0.5, 0.25, 0.875, 0.5, 0.875, 0.875, 1.0};
-            const auto vertices = math::contourPoints();
-            const auto cases = math::contourCases();
-            static_assert(std::is_trivially_copyable_v<math::ContourCase>);
-            static_assert(std::is_standard_layout_v<math::ContourCase>);
-            static_assert(sizeof(math::ContourPoint) == 8u);
-            static_assert(sizeof(math::ContourSegment) == 8u);
-            static_assert(sizeof(math::ContourTriangle) == 16u);
-            static_assert(sizeof(math::ContourCase) == 72u);
-
-            for (u32 bits = 0u; bits < 16u; ++bits) {
-                const auto &shape = cases[bits];
-                PPR_TEST_ASSERT(shape.m_segment_count <= 2u and shape.m_triangle_count <= 3u);
-                double area = 0.0;
-                for (u32 i = 0u; i < shape.m_triangle_count; ++i) {
-                    const auto triangle = shape.m_triangles[i];
-                    PPR_TEST_ASSERT(triangle.m_a < 8u and triangle.m_b < 8u and triangle.m_c < 8u);
-                    PPR_TEST_ASSERT(triangle.m_solid_corners != 0u and (triangle.m_solid_corners & ~bits) == 0u);
-                    const double twice_area = contourCross(
-                        vertices[triangle.m_a], vertices[triangle.m_b], vertices[triangle.m_c]);
-                    PPR_TEST_ASSERT(twice_area > 0.0);
-                    area += twice_area * 0.5;
-                }
-                PPR_TEST_ASSERT(area == expected_areas[bits]);
-                for (u32 corner = 0u; corner < 4u; ++corner) {
-                    PPR_TEST_ASSERT(contourContains(shape, vertices[corner]) == ((bits & (1u << corner)) != 0u));
-                }
-                for (u32 i = 0u; i < shape.m_segment_count; ++i) {
-                    const auto segment = shape.m_segments[i];
-                    PPR_TEST_ASSERT(segment.m_begin >= 4u and segment.m_begin < 8u);
-                    PPR_TEST_ASSERT(segment.m_end >= 4u and segment.m_end < 8u);
-                    const auto a = vertices[segment.m_begin];
-                    const auto b = vertices[segment.m_end];
-                    const float mid_x = (a.m_x + b.m_x) * 0.5f;
-                    const float mid_y = (a.m_y + b.m_y) * 0.5f;
-                    constexpr float step = 1.0f / 1024.0f;
-                    const math::ContourPoint left{mid_x - (b.m_y - a.m_y) * step, mid_y + (b.m_x - a.m_x) * step};
-                    const math::ContourPoint right{mid_x + (b.m_y - a.m_y) * step, mid_y - (b.m_x - a.m_x) * step};
-                    PPR_TEST_ASSERT(contourContains(shape, left));
-                    PPR_TEST_ASSERT(not contourContains(shape, right));
+        Boundary fillBoundary(const math::ContourCase shape) {
+            Boundary boundary;
+            for (const auto triangle: math::contourTriangles(shape)) {
+                const auto points = triangleXY(triangle);
+                for (std::size_t i = 0; i < points.size(); ++i) {
+                    const auto a = points[i];
+                    const auto b = points[(i + 1u) % points.size()];
+                    if (boundary.erase({b, a, triangle.m_component_bits}) == 0) {
+                        PPR_TEST_ASSERT(boundary.insert({a, b, triangle.m_component_bits}).second);
+                    }
                 }
             }
+
+            return boundary;
+        }
+
+        ContourXY transformContourXY(ContourXY point, const u32 turns, const bool reflect) {
+            if (reflect) {
+                point.x = 32 - point.x;
+            }
+
+            for (u32 i = 0; i < turns; ++i) {
+                point = {32 - point.y, point.x};
+            }
+
+            return point;
+        }
+
+        u32 transformCornerBits(const u32 bits, const u32 turns, const bool reflect) {
+            u32 result = 0;
+            for (u32 i = 0; i < corners.size(); ++i) {
+                if ((bits & (1u << i)) != 0) {
+                    const auto point = transformContourXY(corners[i], turns, reflect);
+                    const auto target = std::ranges::find(corners, point) - corners.begin();
+                    result |= 1u << target;
+                }
+            }
+
+            return result;
+        }
+
+        bool separatedByTriangleEdge(const TriangleXY &a, const TriangleXY &b) {
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                const auto from = a[i];
+                const auto to = a[(i + 1u) % a.size()];
+                const auto project = [&](const ContourXY point) { return sideOf(from, to, point); };
+                const auto [low_a, high_a] = std::ranges::minmax(a | std::views::transform(project));
+                const auto [low_b, high_b] = std::ranges::minmax(b | std::views::transform(project));
+                if (high_b <= low_a or high_a <= low_b) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        PPR_UNIT_TEST (contour_canonical_words_and_vertex_ranges) {
+            const auto words = math::contourWords();
+            PPR_TEST_ASSERT(words.size() == 202u and words.size_bytes() == 808u);
+            PPR_TEST_ASSERT(math::contourPoints().size() == 20u);
+
+            // Literal ABI words, with the ears clipped starting at LL (or the next vertex after its removal).
+            constexpr std::array<u32, 4> lower_left_case{0, 4, 0, 4};
+            constexpr std::array<u32, 11> lower_left_points{
+                0x0000, 0x0020, 0x2020, 0x2000, 0x0010, 0x1020, 0x2010, 0x1000, 0x070f, 0x0c0c, 0x0f07};
+            constexpr std::array<u32, 4> lower_left_triangles{0x01040007, 0x01080407, 0x01090807, 0x01070a09};
+            constexpr std::array<u32, 4> lower_left_chords{0x00010804, 0x00010908, 0x00010a09, 0x0001070a};
+            constexpr std::array<u32, 4> full_case{64, 2, 52, 0};
+            constexpr std::array<u32, 2> full_triangles{0x0f010003, 0x0f030201};
+
+            PPR_TEST_ASSERT(std::ranges::equal(words.subspan(4, 4), lower_left_case));
+            PPR_TEST_ASSERT(std::ranges::equal(words.subspan(64, 11), lower_left_points));
+            PPR_TEST_ASSERT(std::ranges::equal(words.subspan(84, 4), lower_left_triangles));
+            PPR_TEST_ASSERT(std::ranges::equal(words.subspan(150, 4), lower_left_chords));
+            PPR_TEST_ASSERT(std::ranges::equal(words.subspan(60, 4), full_case));
+            PPR_TEST_ASSERT(std::ranges::equal(words.subspan(148, 2), full_triangles));
+
+            constexpr std::array<u32, 16> triangle_counts{0, 4, 4, 2, 4, 8, 2, 6, 4, 2, 8, 6, 2, 6, 6, 2};
+            constexpr std::array<u32, 16> chord_counts{0, 4, 4, 1, 4, 8, 1, 4, 4, 1, 8, 4, 1, 4, 4, 0};
+            u32 triangles = 0;
+            u32 chords = 0;
+            u32 vertices = 0;
+            for (u32 mask = 0; mask < 16u; ++mask) {
+                const auto shape = math::contourCase(mask);
+                const u32 count = 3u * (triangle_counts[mask] + 2u * chord_counts[mask]);
+                PPR_TEST_ASSERT(shape.m_first_triangle == triangles and shape.m_first_edge == chords);
+                PPR_TEST_ASSERT(math::contourTriangles(shape).size() == triangle_counts[mask]);
+                PPR_TEST_ASSERT(math::contourChords(shape).size() == chord_counts[mask]);
+                PPR_TEST_ASSERT(shape.startVertex() == vertices and shape.vertexCount() == count);
+
+                triangles += triangle_counts[mask];
+                chords += chord_counts[mask];
+                vertices += count;
+            }
+
+            PPR_TEST_ASSERT(triangles == 66u and chords == 52u);
+            PPR_TEST_ASSERT(vertices == 510u and vertices * 16u == 8160u);
         };
 
-        PPR_UNIT_TEST (contour_saddles_are_disconnected_and_neighbour_edges_agree) {
-            const auto cases = math::contourCases();
-            for (const u32 bits: {5u, 10u}) {
-                const auto &shape = cases[bits];
-                PPR_TEST_ASSERT(shape.m_segment_count == 2u and shape.m_triangle_count == 2u);
-                PPR_TEST_ASSERT(not contourContains(shape, {0.5f, 0.5f}));
-                const auto a = shape.m_triangles[0u].m_solid_corners;
-                const auto b = shape.m_triangles[1u].m_solid_corners;
-                PPR_TEST_ASSERT(std::has_single_bit(a) and std::has_single_bit(b));
-                PPR_TEST_ASSERT((a | b) == bits and (a & b) == 0u);
+        PPR_UNIT_TEST (contour_all_cases_have_exact_area_and_oriented_boundaries) {
+            i32 lobe_area2 = 0;
+            for (std::size_t i = 0; i < lower_left_lobe.size(); ++i) {
+                lobe_area2 += sideOf({0, 0}, lower_left_lobe[i], lower_left_lobe[(i + 1u) % lower_left_lobe.size()]);
             }
-            for (u32 a = 0u; a < 16u; ++a) {
-                for (u32 b = 0u; b < 16u; ++b) {
-                    const bool right_matches_left = ((a >> 1u) & 1u) == (b & 1u) and
-                                                    ((a >> 2u) & 1u) == ((b >> 3u) & 1u);
-                    const bool top_matches_bottom = ((a >> 3u) & 1u) == (b & 1u) and
-                                                    ((a >> 2u) & 1u) == ((b >> 1u) & 1u);
-                    for (const float t: {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
-                        if (right_matches_left) {
-                            PPR_TEST_ASSERT(
-                                contourContains(cases[a], {1.0f, t}) == contourContains(cases[b], {0.0f, t}));
+
+            constexpr i32 full_area2 = 2 * 32 * 32;
+            PPR_TEST_ASSERT(lobe_area2 * 64 == 13 * full_area2);
+
+            for (u32 mask = 0; mask < 16u; ++mask) {
+                const bool saddle = mask == 5u or mask == 10u;
+                const auto shape = math::contourCase(mask);
+                i32 area2 = 0;
+                for (const auto triangle: math::contourTriangles(shape)) {
+                    const auto points = triangleXY(triangle);
+                    const i32 triangle_area2 = sideOf(points[0], points[1], points[2]);
+                    PPR_TEST_ASSERT(triangle_area2 > 0);
+                    PPR_TEST_ASSERT(
+                        saddle ? std::has_single_bit(triangle.m_component_bits) : triangle.m_component_bits == mask);
+                    PPR_TEST_ASSERT((triangle.m_component_bits & ~mask) == 0);
+
+                    for (const u32 id: {triangle.m_a, triangle.m_b, triangle.m_c}) {
+                        PPR_TEST_ASSERT(id >= 4u or (triangle.m_component_bits & (1u << id)) != 0);
+                    }
+
+                    area2 += triangle_area2;
+                }
+
+                const std::array<i32, 5> areas{0, lobe_area2, full_area2 / 2, full_area2 - lobe_area2, full_area2};
+                const auto occupied = static_cast<std::size_t>(std::popcount(mask));
+                PPR_TEST_ASSERT(area2 == (saddle ? 2 * lobe_area2 : areas[occupied]));
+                if (saddle) {
+                    PPR_TEST_ASSERT(not contourContains(shape, {16, 16}));
+                }
+
+                Boundary expected;
+                for (const auto chord: math::contourChords(shape)) {
+                    const auto a = contourXY(chord.m_a);
+                    const auto b = contourXY(chord.m_b);
+                    PPR_TEST_ASSERT(expected.insert({a, b, chord.m_component_bits}).second);
+                    PPR_TEST_ASSERT(chord.m_reserved == 0);
+
+                    // Offset from the midpoint to either side by one scaled edge normal.
+                    const ContourXY mid{64 * (a.x + b.x), 64 * (a.y + b.y)};
+                    const ContourXY left{a.y - b.y, b.x - a.x};
+                    PPR_TEST_ASSERT(contourContains(shape, {mid.x + left.x, mid.y + left.y}, 128));
+                    PPR_TEST_ASSERT(not contourContains(shape, {mid.x - left.x, mid.y - left.y}, 128));
+                }
+
+                for (u32 corner = 0; corner < corners.size(); ++corner) {
+                    const u32 next = (corner + 1u) % 4u;
+                    const u32 from_bit = mask & (1u << corner);
+                    const u32 to_bit = mask & (1u << next);
+                    const auto a = corners[corner];
+                    const auto b = corners[next];
+                    const ContourXY mid{(a.x + b.x) / 2, (a.y + b.y) / 2};
+
+                    PPR_TEST_ASSERT(contourContains(shape, a) == (from_bit != 0));
+                    if (from_bit != 0 or to_bit != 0) {
+                        expected.insert(
+                            {from_bit != 0 ? a : mid, to_bit != 0 ? b : mid, saddle ? from_bit | to_bit : mask});
+                    }
+                }
+
+                PPR_TEST_ASSERT(fillBoundary(shape) == expected);
+            }
+
+            // The x+y supports of the two lobes in case 5 are 24 and 40, attained
+            // at (12,12) and (20,20). The separation is 16 / (32 sqrt(2)) cells.
+            i32 ll_support = 0;
+            i32 ur_support = 64;
+            for (const auto edge: fillBoundary(math::contourCase(5u))) {
+                const i32 projection = edge.a.x + edge.a.y;
+                if (edge.component == 1u) {
+                    ll_support = std::max(ll_support, projection);
+                } else {
+                    ur_support = std::min(ur_support, projection);
+                }
+            }
+
+            PPR_TEST_ASSERT(ll_support == 24 and ur_support == 40);
+        };
+
+        PPR_UNIT_TEST (contour_symmetry_and_monotone_coverage) {
+            std::array<Boundary, 16> boundaries;
+            for (u32 mask = 0; mask < boundaries.size(); ++mask) {
+                boundaries[mask] = fillBoundary(math::contourCase(mask));
+            }
+
+            for (u32 mask = 0; mask < boundaries.size(); ++mask) {
+                if (mask != 5u and mask != 10u) {
+                    const auto shape = math::contourCase(mask);
+                    const auto opposite = math::contourChords(math::contourCase(mask ^ 15u));
+                    PPR_TEST_ASSERT(math::contourChords(shape).size() == opposite.size());
+                    for (const auto chord: math::contourChords(shape)) {
+                        PPR_TEST_ASSERT(std::ranges::any_of(opposite, [&](const auto other) {
+                            return chord.m_a == other.m_b and chord.m_b == other.m_a;
+                        }));
+                    }
+                }
+
+                for (const bool reflect: {false, true}) {
+                    for (u32 turns = 0; turns < 4u; ++turns) {
+                        Boundary transformed;
+                        for (const auto edge: boundaries[mask]) {
+                            const auto a = transformContourXY(edge.a, turns, reflect);
+                            const auto b = transformContourXY(edge.b, turns, reflect);
+                            transformed.insert(
+                                {reflect ? b : a, reflect ? a : b,
+                                    transformCornerBits(edge.component, turns, reflect)});
                         }
-                        if (top_matches_bottom) {
-                            PPR_TEST_ASSERT(
-                                contourContains(cases[a], {t, 1.0f}) == contourContains(cases[b], {t, 0.0f}));
+
+                        PPR_TEST_ASSERT(transformed == boundaries[transformCornerBits(mask, turns, reflect)]);
+                    }
+                }
+
+                for (u32 bit = 1; bit < 16u; bit <<= 1u) {
+                    if ((mask & bit) != 0 or mask == 0) {
+                        continue;
+                    }
+
+                    const u32 more = mask | bit;
+                    if (more == 5u or more == 10u) {
+                        // Adding a diagonal corner leaves the original component's boundary intact.
+                        Boundary retained;
+                        for (const auto edge: boundaries[more]) {
+                            if (edge.component == mask) {
+                                retained.insert(edge);
+                            }
+                        }
+
+                        PPR_TEST_ASSERT(retained == boundaries[mask]);
+                        continue;
+                    }
+
+                    // For a nonsaddle the bitwise complement tiles exactly the space outside the fill.
+                    // Triangle-separating axes check the entire area, including sub-32nd slivers.
+                    const auto removed = math::contourTriangles(math::contourCase(more ^ 15u));
+                    for (const auto triangle: math::contourTriangles(math::contourCase(mask))) {
+                        const auto a = triangleXY(triangle);
+                        for (const auto outside: removed) {
+                            const auto b = triangleXY(outside);
+                            PPR_TEST_ASSERT(separatedByTriangleEdge(a, b) or separatedByTriangleEdge(b, a));
                         }
                     }
                 }
             }
         };
+
+        struct SeamEnd {
+            ContourXY point;
+            i32 direction;
+        };
+
+        std::optional<SeamEnd> seamEnd(const u32 mask, const u32 axis, const i32 side) {
+            const auto axis_value = [axis](const ContourXY p) { return axis == 0u ? p.x : p.y; };
+            std::optional<SeamEnd> end;
+            for (const auto chord: math::contourChords(math::contourCase(mask))) {
+                const auto a = contourXY(chord.m_a);
+                const auto b = contourXY(chord.m_b);
+                const bool starts = axis_value(a) == side;
+                const bool finishes = axis_value(b) == side;
+                if (starts or finishes) {
+                    PPR_TEST_ASSERT(starts != finishes and not end);
+                    end = starts ? SeamEnd{a, 1} : SeamEnd{b, -1};
+                }
+            }
+
+            return end;
+        }
+
+        PPR_UNIT_TEST (contour_saddles_are_disconnected_and_neighbour_edges_agree) {
+            constexpr std::array<ContourXY, 4> dual_origins{{{-1, -1}, {14, 14}, {126, 126}, {127, 127}}};
+            for (u32 axis = 0; axis < 2u; ++axis) {
+                for (u32 a = 0; a < 16u; ++a) {
+                    const u32 side_a = axis == 0u ? (a >> 1u) & 3u : ((a >> 3u) & 1u) | ((a >> 1u) & 2u);
+                    const auto end_a = seamEnd(a, axis, 32);
+                    PPR_TEST_ASSERT(end_a.has_value() == std::has_single_bit(side_a));
+
+                    for (u32 b = 0; b < 16u; ++b) {
+                        const u32 side_b = axis == 0u ? (b & 1u) | ((b >> 2u) & 2u) : b & 3u;
+                        if (side_a != side_b) {
+                            continue;
+                        }
+
+                        const auto end_b = seamEnd(b, axis, 0);
+                        PPR_TEST_ASSERT(end_b.has_value() == end_a.has_value());
+                        if (not end_a) {
+                            continue;
+                        }
+
+                        PPR_TEST_ASSERT(end_a->direction == -end_b->direction);
+                        for (const auto dual: dual_origins) {
+                            const ContourXY next{dual.x + (axis == 0u), dual.y + (axis == 1u)};
+                            const ContourXY key_a{32 * dual.x + 16 + end_a->point.x, 32 * dual.y + 16 + end_a->point.y};
+                            const ContourXY key_b{32 * next.x + 16 + end_b->point.x, 32 * next.y + 16 + end_b->point.y};
+                            const ContourXY expected{
+                                32 * (dual.x + 1) + (axis == 0u ? 16 : 0), 32 * (dual.y + 1) + (axis == 1u ? 16 : 0)};
+                            PPR_TEST_ASSERT(key_a == key_b);
+                            PPR_TEST_ASSERT(key_a == expected);
+                        }
+                    }
+                }
+            }
+        };
+
+        PPR_UNIT_TEST (terrain_signed_address_and_finite_rim) {
+            constexpr auto h = 0.25f;
+            constexpr int extent = 2;
+            PPR_TEST_ASSERT(pprTerrainDualAddress(-100.0f, h, extent) == -1);
+            PPR_TEST_ASSERT(pprTerrainDualAddress(0.0f, h, extent) == -1);
+            PPR_TEST_ASSERT(pprTerrainDualAddress(std::nextafter(0.125f, 0.0f), h, extent) == -1);
+            PPR_TEST_ASSERT(pprTerrainDualAddress(0.125f, h, extent) == 0);
+            PPR_TEST_ASSERT(pprTerrainDualAddress(0.375f, h, extent) == 1);
+            PPR_TEST_ASSERT(pprTerrainDualAddress(0.5f, h, extent) == 1);
+            PPR_TEST_ASSERT(pprTerrainDualAddress(100.0f, h, extent) == 1);
+
+            // All four real samples are empty. In row-major dual order, the protected virtual
+            // samples give masks 11,3,7 / 9,0,6 / 13,12,14 (including the word-7/8 seam).
+            constexpr std::array<u32, 2> words{0xcd60973bu, 0xeu};
+            constexpr std::array<u32, 9> masks{11, 3, 7, 9, 0, 6, 13, 12, 14};
+            for (u32 k = 0; k < masks.size(); ++k) {
+                PPR_TEST_ASSERT(pprTerrainCaseNibble(words[k >> 3u], k) == masks[k]);
+            }
+
+            const auto solid_at = [&](const ContourXY fine32) {
+                const i32 dx = pprTerrainDualAddress(static_cast<float>(fine32.x) / 32.0f, 1.0f, extent);
+                const i32 dy = pprTerrainDualAddress(static_cast<float>(fine32.y) / 32.0f, 1.0f, extent);
+                const auto k = static_cast<u32>((dy + 1) * 3 + dx + 1);
+                const u32 mask = pprTerrainCaseNibble(words[k >> 3u], k);
+                return contourContains(math::contourCase(mask), {fine32.x - 32 * dx - 16, fine32.y - 32 * dy - 16});
+            };
+
+            PPR_TEST_ASSERT(solid_at({0, 0}) and solid_at({64, 64}));
+            PPR_TEST_ASSERT(solid_at({-16, 32}) and solid_at({80, 32}));
+            PPR_TEST_ASSERT(solid_at({32, -16}) and solid_at({32, 80}));
+            PPR_TEST_ASSERT(not solid_at({-17, 32}) and not solid_at({81, 32}));
+            PPR_TEST_ASSERT(not solid_at({32, -17}) and not solid_at({32, 81}));
+            PPR_TEST_ASSERT(not solid_at({1, 32}) and not solid_at({32, 63}));
+            PPR_TEST_ASSERT(not solid_at({32, 32}));
+        };
+
+        // ------------------------------------------------------------------
+        // rounding and conversion
+        // ------------------------------------------------------------------
 
         PPR_UNIT_TEST (scalar_rounding_to_int) {
             static_assert(std::same_as<decltype(ceilToInt(1.0f)), i32>);
@@ -302,8 +611,11 @@ namespace pP::tests {
             detail::Math::double_rounding_fallbacks,
             detail::Math::to_float_from_integral_vectors,
             detail::Math::generic_vector_rounding_fallback,
+            detail::Math::contour_canonical_words_and_vertex_ranges,
             detail::Math::contour_all_cases_have_exact_area_and_oriented_boundaries,
+            detail::Math::contour_symmetry_and_monotone_coverage,
             detail::Math::contour_saddles_are_disconnected_and_neighbour_edges_agree,
+            detail::Math::terrain_signed_address_and_finite_rim,
         });
     };
 
