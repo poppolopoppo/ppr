@@ -202,7 +202,9 @@ namespace demo {
             TimeSpan m_max_update_gap{}, m_max_update_work{}, m_max_presentation_gap{};
             TimeSpan m_gap_previous_update_work{};
             u32 m_gap_previous_phase{};
-            u64 m_gap_last_lane_execute_us{}, m_max_sampled_lane_execute_us{};
+            std::optional<RenderExecutionSample> m_gap_last_execution{};
+            TimeSpan m_max_lane_execution{}, m_max_queue_delay{};
+            u64 m_executions{};
             FrameAdmissionInterval m_gap_admission{};
             std::optional<RenderCpuObservations> m_max_cpu_frame{};
             TimePoint m_gap_start{}, m_gap_end{};
@@ -261,18 +263,13 @@ namespace demo {
             }
             auto &sample = m_worldgen_observations[phase];
             ++sample.m_updates;
-            // This is the last completed executor sample, not the whole lane
-            // interval or a GPU timestamp. Sampling may miss intermediate frames.
-            const auto *lane = renderLane();
-            const u64 last_lane_execute_us = lane ? lane->lastExecuteUs() : 0u;
-            sample.m_max_sampled_lane_execute_us = std::max(sample.m_max_sampled_lane_execute_us, last_lane_execute_us);
             if (m_last_update_observed) {
                 const auto gap = now - *m_last_update_observed;
                 if (gap > sample.m_max_update_gap) {
                     sample.m_max_update_gap = gap;
                     sample.m_gap_previous_phase = m_last_update_phase;
                     sample.m_gap_previous_update_work = m_last_update_work;
-                    sample.m_gap_last_lane_execute_us = last_lane_execute_us;
+                    sample.m_gap_last_execution = m_last_execution;
                     sample.m_gap_admission = frameAdmissionObservations().m_last_interval;
                     sample.m_gap_start = *m_last_update_observed;
                     sample.m_gap_end = now;
@@ -298,6 +295,25 @@ namespace demo {
                     time::seconds(*m_first_loading_observed - m_observation_start) * 1000.0);
             }
             const auto &admission = frameAdmissionObservations();
+            const auto diagnostics = renderDiagnostics();
+            const auto drops = [&](const ERenderFrameDrop reason) {
+                return diagnostics.m_drops[static_cast<std::size_t>(reason)];
+            };
+            const auto print_slab = [](const char *milestone, const u64 samples, const SlabWorkCounts &work) {
+                std::println(
+                    "[slab-work] milestone={} samples={} upload_bytes={} upload_ranges={} visible_blocks={} visible_groups={} indirect_records={} triangles={}",
+                    milestone, samples, work.m_upload_bytes, work.m_upload_ranges, work.m_visible_blocks,
+                    work.m_visible_groups, work.m_indirect_records, work.m_triangles);
+            };
+            std::println(
+                "[render-drops] writer_sealed={} stale_boundary={} obsolete_surface={} queue_full={} stage_capacity={}",
+                drops(ERenderFrameDrop::writer_sealed), drops(ERenderFrameDrop::stale_boundary),
+                drops(ERenderFrameDrop::obsolete_surface), drops(ERenderFrameDrop::queue_full),
+                drops(ERenderFrameDrop::stage_capacity));
+            print_slab("attempted", diagnostics.m_slab_attempts, diagnostics.m_attempted_slab_work);
+            print_slab("submitted", diagnostics.m_slab_submits, diagnostics.m_submitted_slab_work);
+            print_slab("retired", diagnostics.m_slab_retirements, diagnostics.m_retired_slab_work);
+
             std::println(
                 "[worldgen-observation] max_render_build_ms={:.6f}", time::seconds(m_max_render_work) * 1000.0);
             std::println(
@@ -337,10 +353,11 @@ namespace demo {
                     time::seconds(sample.m_max_presentation_gap) * 1000.0);
                 if (sample.m_max_update_gap > TimeSpan{}) {
                     std::println(
-                        "[worldgen-gap-context] phase={} previous_phase={} previous_update_work_ms={:.6f} last_completed_lane_execute_us={} max_sampled_lane_execute_us={}",
+                        "[worldgen-gap-context] phase={} previous_phase={} previous_update_work_ms={:.6f} last_execution_frame={} last_execution_ms={:.6f}",
                         names[phase], names[sample.m_gap_previous_phase],
-                        time::seconds(sample.m_gap_previous_update_work) * 1000.0, sample.m_gap_last_lane_execute_us,
-                        sample.m_max_sampled_lane_execute_us);
+                        time::seconds(sample.m_gap_previous_update_work) * 1000.0,
+                        sample.m_gap_last_execution.value_or(RenderExecutionSample{}).m_frame_id,
+                        time::seconds(sample.m_gap_last_execution.value_or(RenderExecutionSample{}).m_execution) * 1000.0);
                     const auto &interval = sample.m_gap_admission;
                     std::println(
                         "[worldgen-gap-admission] phase={} skipped={} suspended_skips={} credit_skips={} other_skips={} sampled_peak_outstanding={} admission_ms={:.6f} busy_wait_ms={:.6f} busy_service_ms={:.6f}",
@@ -349,13 +366,17 @@ namespace demo {
                         time::seconds(interval.m_admission) * 1000.0, time::seconds(interval.m_busy_wait) * 1000.0,
                         time::seconds(interval.m_busy_service) * 1000.0);
                 }
+                std::println(
+                    "[worldgen-lane-cpu] phase={} executions={} max_queue_ms={:.6f} max_execute_ms={:.6f}",
+                    names[phase], sample.m_executions, time::seconds(sample.m_max_queue_delay) * 1000.0,
+                    time::seconds(sample.m_max_lane_execution) * 1000.0);
             }
             std::println(
                 "[worldgen-observation] Observations aggregate all jobs in this application run; startup milestones describe the first world. Presentation times are CPU acknowledgment observations, not GPU timestamps or native input latency; background outstanding includes running work, not queue depth.");
             std::println(
                 "[worldgen-frame-cpu] Phase is observed at completion delivery. Each phase maximum CPU frame and maximum update gap are selected independently; endpoints permit overlap checks. Surface time includes grid preparation and draw callbacks, so nested durations must not be added to surface time. All durations are CPU wall time, including blocking/descheduling, rather than GPU timestamps.");
             std::println(
-                "[worldgen-gap-context] Gaps span successive update starts and can cross phases; context describes the maximum gap's preceding update and the last completed lane-executor gauge sampled at its endpoint. The gauge excludes pre-execution waiting and completion delivery, includes CPU blocking inside the executor, and is not GPU timing or a causal attribution.");
+                "[worldgen-gap-context] Gaps span successive update starts and can cross phases. The last execution describes the latest result delivered at the gap endpoint; queue delay and lane execution are recorded separately.");
         }
 
         std::unique_ptr<colony::ColonyDriver> m_driver{};
@@ -704,18 +725,14 @@ namespace demo {
         u64 m_frame_count{0u};
         float m_main_ms_last{0.0f};
 
-        // Single source of truth for every render-lane readout (the
-        // overlay below and the Performance tab): the worker-published
-        // last-execute gauge, relaxed load, ms. Zero until the first lane
-        // frame completes (or when no lane owns the renderer). Non-const:
-        // renderLane() is the existing protected accessor, no new
-        // plumbing. noexcept, no allocation.
-        [[nodiscard]] float laneExecuteMs_() noexcept {
-            const RenderLane *lane = renderLane();
-            if (lane == nullptr) {
-                return 0.0f;
-            }
-            return static_cast<float>(lane->lastExecuteUs()) / 1000.0f;
+        std::optional<RenderExecutionSample> m_last_execution{};
+        std::array<std::optional<GpuFrameTiming>, kRenderStageCount> m_display_gpu_stages{};
+        u64 m_display_gpu_frame{};
+        SurfaceGeneration m_display_gpu_generation{};
+
+        [[nodiscard]] float laneExecuteMs_() const noexcept {
+            return m_last_execution ? std::chrono::duration<float, std::milli>(m_last_execution->m_execution).count()
+                                    : 0.0f;
         }
 
         ui::PerformanceWidget m_performance_widget{};
@@ -4065,7 +4082,7 @@ namespace demo {
                 m_frame_max = frame_ms;
             }
 
-            m_performance_widget.observe(frame_ms, laneExecuteMs_());
+            m_performance_widget.observeFrameInterval(frame_ms);
         }
 
         [[nodiscard]] std::error_code drawPanel_(const std::span<const sim::ChunkPos> edits) {
@@ -4212,8 +4229,7 @@ namespace demo {
                         .m_avg_frame_ms = m_frame_avg,
                         .m_max_frame_ms = m_frame_max,
                         .m_frames = m_frame_count,
-                        // Lane split: main update-body wall plus the shared
-                        // worker gauge (same atomic the overlay reads).
+                        // The latest independently delivered execution sample.
                         .m_main_ms = m_main_ms_last,
                         .m_render_ms = laneExecuteMs_(),
                         .m_p50_ms = frame_statistics.m_p50,
@@ -6986,51 +7002,18 @@ namespace demo {
             }
             settleScreenshot_(result);
             settleCaptureFrame_(result);
-            {
-                std::array<ui::GpuPassSample, 16u> passes{};
-                const u32 pass_count = std::min(result.m_gpu_pass_count, 8u);
-                float total = 0.0f;
-                for (u32 index = 0u; index < pass_count; ++index) {
-                    passes[index].m_label = result.m_gpu_pass_timings[index].m_label;
-                    passes[index].m_milliseconds = result.m_gpu_pass_timings[index].m_milliseconds;
-                    total += result.m_gpu_pass_timings[index].m_milliseconds;
-                }
-
-                // The HRC pass encodes into the scene submission, so its ranges are
-                // a breakdown of the scene entry rather than additional frame work.
-                // They are listed without contributing to the frame total, and only
-                // when they belong to this scene submission (a held frame reuses the
-                // previous solve and must not relabel it as current).
-                const bool hrc_matches_scene = result.m_hrc_gpu_timing.has_value() and
-                                               result.m_hrc_gpu_timing->m_submission ==
-                                                   result.m_stages[kRenderStageScene].m_submission;
-                u32 listed = pass_count;
-                if (hrc_matches_scene) {
-                    static constexpr std::array<const char *, WorldLightingPass::kHrcStageGroupCount> kStageLabels{
-                        "HRC.Source", "HRC.Trace", "HRC.Upsweep", "HRC.Sky", "HRC.Down", "HRC.Draw", "HRC.Bridge"};
-                    for (u32 stage = 0u; stage < result.m_hrc_gpu_timing->m_stages.size() and listed < passes.size();
-                        ++stage) {
-                        passes[listed].m_label = kStageLabels[stage];
-                        passes[listed].m_milliseconds = result.m_hrc_gpu_timing->m_stages[stage];
-                        ++listed;
-                    }
-                }
-
-                if (result.m_gpu_timing) {
-                    const float reported = pass_count > 0u ? total : result.m_gpu_timing->m_milliseconds;
-                    m_performance_widget.observeGpu(result.m_gpu_timing->m_submission, reported);
-                    if (listed > 0u) {
-                        m_performance_widget.observeGpuPasses(
-                            result.m_gpu_timing->m_submission, std::span{passes}.first(listed));
-                    }
-                } else if (hrc_matches_scene) {
-                    // No whole-frame timing: show the HRC breakdown under its own
-                    // fence, never as the frame observation (it excludes projection
-                    // and exposure flood).
-                    m_performance_widget.observeGpuPasses(
-                        result.m_hrc_gpu_timing->m_submission, std::span{passes}.first(listed));
+            if (result.m_execution_sample) {
+                m_last_execution = result.m_execution_sample;
+                m_performance_widget.observeRenderExecution(laneExecuteMs_());
+                if (m_worldgen_report) {
+                    auto &phase = m_worldgen_observations[observationPhase_()];
+                    ++phase.m_executions;
+                    phase.m_max_queue_delay = std::max(phase.m_max_queue_delay, m_last_execution->m_queue_delay);
+                    phase.m_max_lane_execution = std::max(phase.m_max_lane_execution, m_last_execution->m_execution);
                 }
             }
+
+            observeRetiredGpu_(result.m_gpu_timings);
             if (m_worldgen_acceptance and result.m_presented and not result.m_error and not result.m_dropped) {
                 ++m_acceptance_presentations;
             }
@@ -7164,6 +7147,53 @@ namespace demo {
                 if (result.m_grid_full_refresh) {
                     m_present_full_refresh = true;
                 }
+            }
+        }
+
+        void observeRetiredGpu_(const RetiredGpuTimings &batch) {
+            bool changed = false;
+            for (const auto &timing: std::span{batch.m_samples}.first(batch.m_count)) {
+                const auto &identity = *timing.m_stage;
+                if (identity.m_stage == kRenderStagePresent) {
+                    m_performance_widget.observeGpu(timing.m_submission, timing.m_milliseconds);
+                }
+
+                if (identity.m_frame_id < m_display_gpu_frame) {
+                    continue;
+                }
+
+                if (identity.m_frame_id > m_display_gpu_frame or
+                    identity.m_surface_generation != m_display_gpu_generation) {
+                    m_display_gpu_stages = {};
+                    m_display_gpu_frame = identity.m_frame_id;
+                    m_display_gpu_generation = identity.m_surface_generation;
+                }
+
+                m_display_gpu_stages[identity.m_stage] = timing;
+                changed = true;
+            }
+
+            if (changed) {
+                constexpr std::array labels{"A / Scene", "B / Resolve", "C / Present"};
+                constexpr std::array child_labels{
+                    "  Lighting (projection and HRC)", "  Particle prepare", "  Solid/liquid particles", "  Gas"};
+                std::array<ui::GpuPassSample, kRenderStageCount + kGpuSceneRangeCount> passes{};
+                u32 written{};
+                for (u32 stage = 0u; stage < kRenderStageCount; ++stage) {
+                    if (const auto &timing = m_display_gpu_stages[stage]) {
+                        passes[written++] = {
+                            std::format("{} (frame {}, gen {}, fence {})", labels[stage], m_display_gpu_frame,
+                                        m_display_gpu_generation, timing->m_submission),
+                            timing->m_milliseconds};
+                        for (u32 child = 0u; child < timing->m_scene_ranges.size(); ++child) {
+                            if (const auto milliseconds = timing->m_scene_ranges[child]) {
+                                passes[written++] = {child_labels[child], *milliseconds};
+                            }
+                        }
+                    }
+                }
+
+                m_performance_widget.setGpuPasses(std::span{passes}.first(written));
             }
         }
 
