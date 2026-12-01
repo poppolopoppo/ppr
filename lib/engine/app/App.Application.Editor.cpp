@@ -1983,21 +1983,18 @@ namespace pP {
 
         const auto *const live = std::get_if<LiveInputPermit>(&world->m_access);
         if (live) {
-            const auto &stage = request.m_grid_stage;
-            available.m_live_ready =
-                live->m_boundary.isBound() and
-                live->m_boundary.scope() == world->m_scope and
-                live->m_slot == StagingSlotLease{request.m_reservation_epoch, request.m_reservation_frame_id} and
-                m_grid_pass->gpuParticleFrameCurrent(stage.m_gpu_particles) and
-                stage.m_particle_presentation != EParticlePresentation::held and
-                (stage.m_particle_presentation != EParticlePresentation::current or stage.m_gpu_particles) and
-                (not stage.m_gpu_particles or stage.m_gpu_particles->current());
+            available.m_live_ready = live->m_boundary.isBound() and
+                                     live->m_boundary.scope() == world->m_scope and
+                                     live->m_slot ==
+                                         StagingSlotLease{
+                                             request.m_reservation_epoch, request.m_reservation_frame_id} and
+                                     m_grid_pass->liveSceneReady_(request.m_grid_stage, live->m_boundary);
         }
 
         available.m_overlay_compatible = request.m_inspection.m_diagnostic == ELightingDiagnostic::off;
         available.m_accepted = m_post_process->acceptedPicture();
         const auto scene = m_grid_pass->releasedSceneStamp();
-        if (not scene) {
+        if (not scene or not m_grid_pass->releasedScene(*scene)) {
             return available;
         }
 
@@ -2637,7 +2634,8 @@ namespace pP {
         scene_draws.m_scissor = scene_scissor;
 
         bool lighting_armed{};
-        const auto scene_prepare = [&](const PreRenderContext &context) -> std::error_code {
+        auto scene_preparation = ERenderPreparation::ready;
+        const auto scene_prepare = [&](const PreRenderContext &context) -> PreRenderResult {
             const CpuObservationScope cpu_prepare{clock, cpu.m_grid_prepare};
             const hal::ProfileScope scope_prepare{"Scene.Prepare"};
             context.m_encoder.pushDebugGroup("Scene.Prepare", {});
@@ -2645,11 +2643,17 @@ namespace pP {
                 context.m_encoder.popDebugGroup();
             };
 
-            return m_grid_pass->prepareScene(
+            const auto prepared = m_grid_pass->prepareScene(
                 context, scene_camera, scene_viewport, scene_scissor, live_lighting,
                 renderer.sceneGpuRange(EGpuSceneRange::lighting),
                 renderer.sceneGpuRange(EGpuSceneRange::particle_prepare), live ? &grid_stage : nullptr, staging,
                 released ? &released->m_stamp : nullptr, lighting_armed);
+            if (not prepared) {
+                return prepared.error();
+            }
+
+            scene_preparation = *prepared;
+            return scene_preparation;
         };
 
         // Submission-local numeric status copies observe this attempt's draws;
@@ -2704,9 +2708,17 @@ namespace pP {
                 frame_error = std::make_error_code(std::errc::state_not_recoverable);
             }
             scene_serial = settleSceneStage_(out_result, before, frame_error);
+            if (scene_preparation == ERenderPreparation::deferred) {
+                out_result.m_dropped = true;
+                out_result.m_grid_stage_applied = false;
+            }
+
             if (trace) {
                 auto event = scene_trace("stageA", "submit", grid.m_raster);
                 traceStageSettlement(event, out_result.m_stages[kRenderStageScene]);
+                if (scene_preparation == ERenderPreparation::deferred) {
+                    event.m_reason = "live_inputs_deferred";
+                }
                 trace->lane(event);
             }
         }
@@ -2740,9 +2752,6 @@ namespace pP {
             if (released) {
                 applied_key.m_lighting = PostProcessPass::PictureLighting{
                     released->m_lighting.m_lighting, released->m_lighting.m_sky_hour};
-            } else if (m_grid_pass->worldLightingHeld()) {
-                // Legacy live holds can mix held transport with requested raster controls.
-                applied_key.m_lighting.reset();
             }
 
             const auto lighting_publication = released ? released->m_stamp.m_publication

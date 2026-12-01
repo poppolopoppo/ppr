@@ -232,6 +232,19 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
         PPR_TEST_ASSERT(renderer.outstandingFrameCount() == 0u);
         PPR_TEST_ASSERT(renderer.completedFenceValue() >= stages[kRenderStagePresent].m_submission);
+
+        const auto defer_prepare = [](const PreRenderContext &) { return ERenderPreparation::deferred; };
+        const auto unexpected_draw = [](const DrawContext &) {
+            return std::make_error_code(std::errc::state_not_recoverable);
+        };
+        const auto unexpected_finalize = [](const PreRenderContext &) {
+            return std::make_error_code(std::errc::state_not_recoverable);
+        };
+        PPR_TEST_ASSERT(not renderer.renderToTexture(
+            *target, {DrawSubmission{"deferred draw", unexpected_draw}}, {}, PreRenderCallback{defer_prepare},
+            PostRenderCallback{unexpected_finalize}));
+        PPR_TEST_ASSERT(renderer.lastSubmitSettlement() == FrameSettlement::kRejected);
+        PPR_TEST_ASSERT(renderer.lastSubmittedFenceValue() == before and renderer.outstandingFrameCount() == 0u);
     };
 
     PPR_UNIT_TEST (capacity_busy_later_stage_keeps_the_earlier_accepted_value) {
@@ -2429,9 +2442,28 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(fallback.m_world_boundary == initial_boundary and not fallback.m_grid_stage_applied);
         PPR_TEST_ASSERT(not fallback.m_presented_lighting_matches_request);
 
+        // A seed-labelled offer without a view would reuse the pass's revoked
+        // particle publication. Select the released scene before staging it.
+        auto no_view = stage_packet(2u);
+        no_view.m_gpu_particles.reset();
+        no_view.m_particle_presentation = EParticlePresentation::seeds;
+        const auto no_view_fallback = draw(std::move(no_view));
+        PPR_TEST_ASSERT(
+            no_view_fallback.m_presented and no_view_fallback.m_scene_source == EFrameSceneSource::released_ab);
+        PPR_TEST_ASSERT(not no_view_fallback.m_grid_staging_applied and grid.releasedSceneStamp() == published);
+
         particle.m_device_epoch = 2u;
         particle.m_publication = 2u;
         particle.m_terrain_revision = 2u;
+
+        auto retain_old_terrain = stage_packet(2u);
+        retain_old_terrain.m_retain_content = true;
+        const auto boundary_fallback = draw(std::move(retain_old_terrain));
+        PPR_TEST_ASSERT(
+            boundary_fallback.m_presented and boundary_fallback.m_scene_source == EFrameSceneSource::released_ab);
+        PPR_TEST_ASSERT(
+            boundary_fallback.m_world_boundary == initial_boundary and grid.releasedSceneStamp() == published);
+
         auto edit = stage_packet(2u);
         PPR_TEST_ASSERT(edit.m_has_slab_delta and not edit.m_slab_delta.m_initial);
         app.onRenderOwner([&] {

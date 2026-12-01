@@ -218,8 +218,8 @@ namespace pP {
         // debug group, the draw submissions, then pop/end on every exit path.
         // The pass is closed even when a submission fails, so the caller may
         // hand the same encoder to the next pass or abandon it without
-        // finish(). Failures are already logged at their innermost site.
-        [[nodiscard]] std::error_code encodeRenderPass_(
+        // finish(). A deferred prepare leaves the render pass unopened.
+        [[nodiscard]] Expected<ERenderPreparation> encodeRenderPass_(
             rhi::ICommandEncoder &encoder, string_literal description, const rhi::RenderPassDesc &render_pass,
             const RenderPipelineSignature &pipeline_signature, const int2 &target_extent,
             const std::span<const DrawSubmission> draws, rhi::IDevice &device,
@@ -227,14 +227,18 @@ namespace pP {
             const std23::function_ref<std::error_code(FenceCompletionValue)> wait_for_fence,
             const std::optional<PreRenderCallback> prepare, const SurfaceGeneration surface_generation) {
             if (prepare) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Renderer, (*prepare)(PreRenderContext{
-                                  .m_device = device,
-                                  .m_encoder = encoder,
-                                  .m_completed_fence_value = completed_fence_value,
-                                  .m_wait_for_fence = wait_for_fence,
-                                  .m_surface_generation = surface_generation,
-                              }));
+                const auto prepared = (*prepare)(PreRenderContext{
+                    .m_device = device,
+                    .m_encoder = encoder,
+                    .m_completed_fence_value = completed_fence_value,
+                    .m_wait_for_fence = wait_for_fence,
+                    .m_surface_generation = surface_generation,
+                });
+                if (const auto *const error = std::get_if<std::error_code>(&prepared)) {
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(Renderer, *error);
+                } else if (std::get<ERenderPreparation>(prepared) == ERenderPreparation::deferred) {
+                    return ERenderPreparation::deferred;
+                }
             }
 
             rhi::IRenderPassEncoder *const pass = encoder.beginRenderPass(render_pass);
@@ -244,7 +248,7 @@ namespace pP {
                     {
                         {"description", description.data()},
                     });
-                return std::make_error_code(std::errc::io_error);
+                return std::unexpected{std::make_error_code(std::errc::io_error)};
             }
 
             pass->pushDebugGroup(description.data(), rhi::MarkerColor{.r = 0.6f, .g = 0.3f, .b = 0.9f});
@@ -284,7 +288,7 @@ namespace pP {
                     state.scissorRectCount = 1u;
                     pass->setRenderState(state);
 
-                    PPR_RETURN_ERROR_ON_FAIL(
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(
                         Renderer, submission.m_encode_draws(
                                       DrawContext{
                                           .m_device = device,
@@ -298,7 +302,8 @@ namespace pP {
                                       }));
                 }
             }
-            return default_value_v;
+
+            return ERenderPreparation::ready;
         }
     }
 
@@ -1027,10 +1032,14 @@ namespace pP {
             return m_frame_fence.waitFor(value);
         };
         const auto surface_generation = timing ? timing->m_surface_generation : kSurfaceGenerationNone;
-        if (const std::error_code encode_err = encodeRenderPass_(
-                *encoder, description, render_pass, pipeline_signature, target_extent, draws,
-                m_rhi_service->getDevice(), completed, wait_for_fence, prepare, surface_generation)) [[unlikely]] {
-            return encode_err;
+        const auto encoded = encodeRenderPass_(
+            *encoder, description, render_pass, pipeline_signature, target_extent, draws, m_rhi_service->getDevice(),
+            completed, wait_for_fence, prepare, surface_generation);
+        if (not encoded) {
+            return encoded.error();
+        }
+        if (*encoded == ERenderPreparation::deferred) {
+            return {};
         }
 
         // Command tail: same encoder, after the pass encoder has ended and
@@ -1679,16 +1688,25 @@ namespace pP {
 
                 const auto timing_slot = not first_err ? beginGpuTiming_(*encoder, true, description, timing)
                                                        : std::nullopt;
+                bool deferred = false;
                 for (const BuiltSurfacePass &built: built_passes) {
                     if (first_err) {
                         break;
                     }
-                    first_err = encodeRenderPass_(
+                    const auto encoded = encodeRenderPass_(
                         *encoder, description, built.m_desc, built.m_signature, built.m_extent, built.m_draws,
                         m_rhi_service->getDevice(), completed, wait_for_fence, built.m_prepare, record->m_generation);
+                    if (not encoded) {
+                        first_err = encoded.error();
+                        break;
+                    }
+                    if (*encoded == ERenderPreparation::deferred) {
+                        deferred = true;
+                        break;
+                    }
                 }
 
-                if (not first_err and readback != nullptr) {
+                if (not first_err and not deferred and readback != nullptr) {
                     const auto error = prepareSurfaceReadback_(*image);
                     if (error and readback_error != nullptr) {
                         *readback_error = error;
@@ -1706,7 +1724,7 @@ namespace pP {
                     }
                 }
 
-                if (not first_err) {
+                if (not first_err and not deferred) {
                     if (timing_slot) {
                         encoder->writeTimestamp(m_gpu_queries, *timing_slot * 2u * (1u + kGpuSceneRangeCount) + 1u);
                     }

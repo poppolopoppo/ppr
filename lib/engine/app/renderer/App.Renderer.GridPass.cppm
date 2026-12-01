@@ -1158,7 +1158,7 @@ export namespace pP {
         };
 
         void discardLiveScene() noexcept;
-        [[nodiscard]] std::error_code prepareScene(
+        [[nodiscard]] Expected<ERenderPreparation> prepareScene(
             const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
             const rhi::ScissorRect &scissor, const WorldLightingFrame &lighting, const GpuSceneRange &lighting_timing,
             const GpuSceneRange &particle_timing, const GridStagedFrame *live, SceneStaging staging,
@@ -1789,6 +1789,7 @@ export namespace pP {
         [[nodiscard]] std::error_code admitParticleSeeds_(rhi::IDevice &device);
         // Liveness of the retained committed view and the world it belongs to.
         [[nodiscard]] bool retainedGpuParticleCurrent_() const noexcept;
+        [[nodiscard]] bool liveSceneParticlesReady_(const GridStagedFrame &stage) const noexcept;
         // Counts this frame's liveness outcome in the hold window and reports the
         // two transitions the window can prove: saturation, and recovery from it.
         // Neither the ordinary alternating lag nor its end prints a line.
@@ -2413,6 +2414,8 @@ export namespace pP {
         };
 
         [[nodiscard]] bool compatibleSlabStage_(const GridStagedFrame &stage) const noexcept;
+        [[nodiscard]] bool appliesLiveTerrain_(const GridStagedFrame &stage) const noexcept;
+        [[nodiscard]] bool liveSceneReady_(const GridStagedFrame &stage, const WorldBoundary &boundary) const noexcept;
         [[nodiscard]] bool hasReleasedBacking_(const ReleasedSceneRecord &record) const noexcept;
         [[nodiscard]] bool capturesScene_(
             const GridStagedFrame &stage, const WorldBoundary &boundary, SceneStaging staging) const noexcept;

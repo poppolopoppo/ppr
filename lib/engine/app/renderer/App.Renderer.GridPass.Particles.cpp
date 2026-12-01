@@ -634,6 +634,22 @@ namespace pP {
                view.m_world.m_content_fingerprint == m_world.m_content_fingerprint;
     }
 
+    bool GridPass::liveSceneParticlesReady_(const GridStagedFrame &stage) const noexcept {
+        if (stage.m_particle_presentation == EParticlePresentation::held) {
+            return false;
+        }
+
+        if (stage.m_gpu_particles) {
+            return gpuParticleFrameCurrent(stage.m_gpu_particles) and stage.m_gpu_particles->current();
+        }
+
+        // Without a replacement, a stale view would make lighting hold its
+        // accepted attempt. The previous attempt's held flag does not predict
+        // this: an offered current view can replace that publication.
+        return stage.m_particle_presentation != EParticlePresentation::current and
+               (not m_world.m_gpu_particles or retainedGpuParticleCurrent_());
+    }
+
     auto GridPass::particleCullKey_(const u32 count) const noexcept -> ParticleCullKey {
         // The one definition of "what the compaction was encoded against": the
         // six clip planes, the surface guard and centre layer, and the row
