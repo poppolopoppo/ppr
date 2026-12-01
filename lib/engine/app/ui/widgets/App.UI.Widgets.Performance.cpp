@@ -130,14 +130,33 @@ namespace pP::ui {
     // ------------------------------------------------------------------
 
     void PerformanceWidget::observe(const float frame_ms, const float render_ms) noexcept {
-        PPR_ASSERT(std::isfinite(frame_ms) and frame_ms >= 0.0f and std::isfinite(render_ms) and render_ms >= 0.0f);
+        observeFrameInterval(frame_ms);
+        observeRenderExecution(render_ms);
+    }
+
+    void PerformanceWidget::observeFrameInterval(const float milliseconds) noexcept {
+        m_frame.observe(milliseconds);
+    }
+
+    void PerformanceWidget::observeRenderExecution(const float milliseconds) noexcept {
+        m_render.observe(milliseconds);
+    }
+
+    void PerformanceWidget::CpuHistory::observe(const float milliseconds) noexcept {
+        PPR_ASSERT(std::isfinite(milliseconds) and milliseconds >= 0.0f);
         if (m_samples.isFull()) {
             std::ignore = m_samples.popFrontAssumeNotEmpty();
         }
-        m_samples.pushBackAssumeNotFull(Sample{frame_ms, render_ms});
+
+        m_samples.pushBackAssumeNotFull(milliseconds);
 
         if (m_until_refresh == 0u) {
-            refresh_();
+            std::array<float, kWindow> values{};
+            for (std::size_t index = 0u; index < m_samples.size(); ++index) {
+                values[index] = m_samples[index];
+            }
+
+            m_statistics = summarize(std::span{values}.first(m_samples.size()));
             m_until_refresh = 14u;
         } else {
             --m_until_refresh;
@@ -169,7 +188,10 @@ namespace pP::ui {
             return;
         }
         m_gpu_pass_submission = submission;
+        setGpuPasses(passes);
+    }
 
+    void PerformanceWidget::setGpuPasses(const std::span<const GpuPassSample> passes) noexcept {
         m_gpu_pass_count = 0u;
         for (const GpuPassSample &pass: passes) {
             if (m_gpu_pass_count == m_gpu_passes.size()) {
@@ -186,28 +208,14 @@ namespace pP::ui {
         return m_gpu;
     }
 
-    void PerformanceWidget::refresh_() noexcept {
-        std::array<float, kWindow> frames{};
-        std::array<float, kWindow> renders{};
-        const std::size_t count = m_samples.size();
-        PPR_ASSERT(count > 0u);
-        for (std::size_t index = 0; index < count; ++index) {
-            frames[index] = m_samples[index].m_frame;
-            renders[index] = m_samples[index].m_render;
-        }
-
-        m_frame = summarize(std::span{frames}.first(count));
-        m_render = summarize(std::span{renders}.first(count));
-    }
-
     std::size_t PerformanceWidget::sampleCount() const noexcept {
-        return m_samples.size();
+        return m_frame.m_samples.size();
     }
     const TimingStatistics &PerformanceWidget::frameStatistics() const noexcept {
-        return m_frame;
+        return m_frame.m_statistics;
     }
     const TimingStatistics &PerformanceWidget::renderStatistics() const noexcept {
-        return m_render;
+        return m_render.m_statistics;
     }
 
     // ------------------------------------------------------------------
@@ -249,32 +257,25 @@ namespace pP::ui {
         // widening the window spreads the same samples across a longer plot
         // rather than adding samples to it.
         const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-        const int count = checked_cast<int>(m_samples.size());
-        // ImGui's getter API borrows mutable void*, but the callback only reads.
-        auto *const samples = const_cast<RingBuffer<Sample, kWindow> *>(&m_samples);
+        const auto read_sample = [](void *data, const int index) {
+            return (*static_cast<const RingBuffer<float, kWindow> *>(data))[static_cast<std::size_t>(index)];
+        };
+        const auto plot_cpu = [&](const char *label, const char *description, const CpuHistory &history) {
+            // ImGui borrows mutable void*, but the callback only reads.
+            drawGraph(
+                label, description, read_sample, const_cast<RingBuffer<float, kWindow> *>(&history.m_samples),
+                checked_cast<int>(history.m_samples.size()), history.m_statistics, width);
+        };
 
-        drawGraph(
-            "Frame cadence", "Main-loop interval between frames, ms.",
-            [](void *data, const int index) {
-                return (*static_cast<const RingBuffer<Sample, kWindow> *>(data))[static_cast<std::size_t>(index)]
-                    .m_frame;
-            },
-            samples, count, m_frame, width);
-
-        drawGraph(
-            "Render CPU", "Submit work per frame, last completed, ms.",
-            [](void *data, const int index) {
-                return (*static_cast<const RingBuffer<Sample, kWindow> *>(data))[static_cast<std::size_t>(index)]
-                    .m_render;
-            },
-            samples, count, m_render, width);
+        plot_cpu("Frame cadence", "Main-loop interval between updates, ms.", m_frame);
+        plot_cpu("Render CPU", "Lane execution per executed frame, ms.", m_render);
 
         if (m_gpu_samples.isEmpty()) {
-            ImGui::TextDisabled("GPU frame: waiting for timestamp samples / unavailable");
+            ImGui::TextDisabled("GPU present: waiting for timestamp samples / unavailable");
             ImGui::Dummy(ImVec2{width, 44.0f});
         } else {
             drawGraph(
-                "GPU frame", "Completed command work, ms.",
+                "GPU present", "Completed stage-C command work, ms.",
                 [](void *data, const int index) {
                     return (*static_cast<const RingBuffer<float, kWindow> *>(data))[static_cast<std::size_t>(index)];
                 },

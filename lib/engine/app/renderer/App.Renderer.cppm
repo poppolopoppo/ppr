@@ -74,6 +74,45 @@ export namespace pP {
         std::error_code m_restoration_error{};
     };
 
+    struct GpuStageIdentity {
+        u64 m_frame_id{};
+        SurfaceGeneration m_surface_generation{};
+        u32 m_stage{};
+
+        [[nodiscard]] bool operator==(const GpuStageIdentity &) const noexcept = default;
+    };
+
+    enum class EGpuSceneRange : u32 {
+        lighting,
+        particle_prepare,
+        solid_liquid,
+        gas,
+        count
+    };
+
+    inline constexpr u32 kGpuSceneRangeCount{static_cast<u32>(EGpuSceneRange::count)};
+
+    // Borrowed only inside a synchronous scene encode callback. A canceled or
+    // empty range has no duration, even if its begin timestamp was recorded.
+    struct GpuSceneRange {
+        rhi::IQueryPool *m_pool{};
+        bool *m_written{};
+        u32 m_first{};
+
+        template <typename Encoder> void begin(Encoder &encoder) const {
+            if (m_pool) {
+                encoder.writeTimestamp(m_pool, m_first);
+            }
+        }
+
+        template <typename Encoder> void end(Encoder &encoder, const bool ran) const {
+            if (m_pool and ran) {
+                encoder.writeTimestamp(m_pool, m_first + 1u);
+                *m_written = true;
+            }
+        }
+    };
+
     struct GpuFrameTiming {
         // Identity belongs to the completed submission, not the CPU result
         // carrying this delayed observation back to the client.
@@ -82,6 +121,15 @@ export namespace pP {
         // Surface command buffer includes its preparation/draws, not standalone producer submits.
         bool m_surface_frame{};
         std::string m_label{};
+        std::optional<GpuStageIdentity> m_stage{};
+        std::array<std::optional<float>, kGpuSceneRangeCount> m_scene_ranges{};
+    };
+
+    // At most two previous submissions plus A/B/C can resolve between
+    // Editor drains. Unstamped submissions never enter this stream.
+    struct RetiredGpuTimings {
+        std::array<GpuFrameTiming, 5u> m_samples{};
+        u32 m_count{};
     };
 
     // Owned final surface bytes, after every content/UI pass. Already encoded
@@ -136,12 +184,14 @@ export namespace pP {
         [[nodiscard]] std::error_code render(
             string_literal description, const rhi::RenderPassDesc &render_pass,
             std::initializer_list<DrawSubmission> draws, std::optional<PreRenderCallback> prepare = {},
-            std::optional<PostRenderCallback> finalize = std::nullopt);
+            std::optional<PostRenderCallback> finalize = std::nullopt,
+            std::optional<GpuStageIdentity> timing = std::nullopt);
 
         [[nodiscard]] std::error_code renderToTexture(
             rhi::ITexture &render_target, std::initializer_list<DrawSubmission> draws,
             const ColorAttachmentOps &options = {}, std::optional<PreRenderCallback> prepare = {},
-            std::optional<PostRenderCallback> finalize = std::nullopt);
+            std::optional<PostRenderCallback> finalize = std::nullopt,
+            std::optional<GpuStageIdentity> timing = std::nullopt);
 
         [[nodiscard]] std::error_code renderAndPresent(
             const Window &window, std::initializer_list<SurfaceRenderPass> passes);
@@ -167,7 +217,8 @@ export namespace pP {
         [[nodiscard]] std::error_code renderAndPresent(
             const SurfaceWindowSnapshot &window, std::span<const SurfaceRenderPass> passes, SurfaceIdentity identity,
             bool *presented = nullptr, std::shared_ptr<const SurfaceFramePixels> *readback = nullptr,
-            bool *image_acquired = nullptr, std::error_code *readback_error = nullptr);
+            bool *image_acquired = nullptr, std::error_code *readback_error = nullptr,
+            std::optional<GpuStageIdentity> timing = std::nullopt);
 
         [[nodiscard]] std::error_code waitOnHost();
 
@@ -269,6 +320,8 @@ export namespace pP {
         [[nodiscard]] std::optional<GpuFrameTiming> lastSurfaceGpuFrameTiming() const noexcept;
         // Most recent completed timing for each distinct submission label.
         [[nodiscard]] std::span<const GpuFrameTiming> gpuPassTimings() const noexcept;
+        [[nodiscard]] RetiredGpuTimings takeRetiredGpuTimings() noexcept;
+        [[nodiscard]] GpuSceneRange sceneGpuRange(EGpuSceneRange range) noexcept;
 
 
         // Current surface generation for a window handle, or
@@ -382,7 +435,7 @@ export namespace pP {
         [[nodiscard]] std::error_code renderDraws_(
             string_literal description, const rhi::RenderPassDesc &render_pass,
             const std::span<const DrawSubmission> draws, std::optional<PreRenderCallback> prepare,
-            std::optional<PostRenderCallback> finalize);
+            std::optional<PostRenderCallback> finalize, std::optional<GpuStageIdentity> timing);
 
         // One SUBMIT through the app-owned fence: signals nextValue() after
         // execute on the graphics queue and commits only on success. A failed
@@ -420,7 +473,8 @@ export namespace pP {
         [[nodiscard]] std::error_code renderAndPresentImpl_(
             const SurfaceWindowSnapshot &window, std::span<const SurfaceRenderPass> passes, SurfaceIdentity identity,
             bool *presented = nullptr, std::shared_ptr<const SurfaceFramePixels> *readback = nullptr,
-            bool *image_acquired = nullptr, std::error_code *readback_error = nullptr);
+            bool *image_acquired = nullptr, std::error_code *readback_error = nullptr,
+            std::optional<GpuStageIdentity> timing = std::nullopt);
 
         [[nodiscard]] std::error_code prepareSurfaceReadback_(rhi::ITexture &image);
         [[nodiscard]] Expected<std::shared_ptr<const SurfaceFramePixels>> completeSurfaceReadback_();
@@ -456,11 +510,16 @@ export namespace pP {
         // reset except by process restart.
         SurfaceGeneration m_surface_epoch{kSurfaceGenerationNone};
         [[nodiscard]] std::optional<u32> beginGpuTiming_(
-            rhi::ICommandEncoder &encoder, bool surface_frame, string_literal label) noexcept;
+            rhi::ICommandEncoder &encoder, bool surface_frame, string_literal label,
+            std::optional<GpuStageIdentity> timing) noexcept;
         void collectGpuTimings_(FenceCompletionValue completed) noexcept;
         rhi::ComPtr<rhi::IQueryPool> m_gpu_queries{};
         std::array<FenceCompletionValue, 2u> m_gpu_query_fences{};
+        std::array<std::optional<GpuStageIdentity>, 2u> m_gpu_query_stages{};
+        std::array<std::array<bool, kGpuSceneRangeCount>, 2u> m_gpu_query_ranges{};
+        std::optional<u32> m_encoding_gpu_timing{};
         std::array<std::string, 2u> m_gpu_query_labels{};
+        RetiredGpuTimings m_retired_gpu_timings{};
         std::array<GpuFrameTiming, 8u> m_gpu_pass_timings{};
         u32 m_gpu_pass_count{};
         std::optional<GpuFrameTiming> m_last_gpu_timing{}, m_last_surface_gpu_timing{};

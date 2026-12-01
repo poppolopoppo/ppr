@@ -142,8 +142,8 @@ namespace pP {
         // Emission eligibility is the emitted radiance, not the strength alone: a
         // blend cell with a nonzero strength and a black emissive colour emits
         // nothing and stays receive-only.
-        const float peak_emission =
-            std::max({visual.m_emissive_rgb[0], visual.m_emissive_rgb[1], visual.m_emissive_rgb[2]});
+        const float peak_emission = std::max(
+            {visual.m_emissive_rgb[0], visual.m_emissive_rgb[1], visual.m_emissive_rgb[2]});
         const bool emits = peak_emission > 0.0f and visual.m_emissive_strength > 0.0f;
         const bool receive_only = (visual.m_surface_flags & kGridSurfaceOpticalBlend) != 0u and not emits;
 
@@ -464,6 +464,10 @@ namespace pP {
         m_spatial_supported = device.hasFeature("standard-sample-locations-4") and
                               device.hasFeature("sample-rate-shading");
 
+        // Every layout on this device shares its startup budget. A new
+        // surface generation changes the bundles, not the native sample.
+        m_particle_surface_startup_budget = rhi_service.initialDeviceLocalMemoryBudget().transform(
+            [](const rhi::DeviceLocalMemoryBudget &memory) { return memory.m_budget; });
         m_ready = true;
         initialization_complete = true;
 
@@ -2484,6 +2488,16 @@ namespace pP {
             .m_candidate_advances = m_candidate_advances,
             .m_retained_atlases = retainedAtlasCountForTest(),
         };
+
+        out.m_particle_surface_unavailable = particleSurfaceUnavailable();
+        if (out.m_particle_surface_unavailable == EParticleSurfaceUnavailable::allocation_failed and
+            not m_particle_surface_test_ceiling) {
+            out.m_particle_surface_failure_memory = m_particle_surface_pressure.m_memory;
+        }
+
+        for (const auto &slot: m_particle_surface_slots) {
+            out.m_particle_surface_image_bytes += slot.m_image_bytes;
+        }
 
         std::array<const TerrainTextureInventory *, 3u> counted{};
         u32 counted_count = 0u;
@@ -4991,6 +5005,13 @@ namespace pP {
         m_particle_surface_filter_halo = 0u;
         m_particle_surface_encoded = false;
         m_particle_surface_preparation = EParticleSurfacePreparation::unprepared;
+        m_particle_surface_unavailable = EParticleSurfaceUnavailable::none;
+        m_particle_surface_denials.clear();
+        m_particle_surface_pressure = {};
+        m_particle_surface_startup_budget.reset();
+        m_particle_surface_allocation_attempts = 0u;
+        m_particle_surface_budget_samples = 0u;
+        m_particle_surface_test_ceiling.reset();
         m_world.m_particle_surface = {};
         m_background_pipeline.reset();
         m_background_copy_pipeline.reset();

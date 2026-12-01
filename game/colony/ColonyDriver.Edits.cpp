@@ -1281,6 +1281,7 @@ namespace pP::colony {
         auto &edit = *m_edit;
         PPR_ASSERT(m_update and m_update->m_mode == EUpdateMode::edit_only);
         if (m_update->m_phase == EUpdatePhase::preflight) {
+            const hal::ProfileScope scope{"Colony.Edits.ApplyBatch"};
             const bool revision_available = (not edit.m_rows_changed or
                                                 m_particle_epoch != std::numeric_limits<u64>::max()) and
                                             (not edit.m_gas_changed or m_gas_token != std::numeric_limits<u64>::max());

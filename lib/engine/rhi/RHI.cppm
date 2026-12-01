@@ -45,6 +45,7 @@ export namespace pP::rhi {
     using slang_rhi::IComputePassEncoder;
     using slang_rhi::IDebugCallback;
     using slang_rhi::IDevice;
+
     using slang_rhi::IFence;
     using slang_rhi::IQueryPool;
     using slang_rhi::QueryPoolDesc;
@@ -77,6 +78,20 @@ export namespace pP::rhi {
     using slang_rhi::DeviceInfo;
     using slang_rhi::DeviceLimits;
     using slang_rhi::DeviceType;
+
+    // ------------------------------------------------------------------
+    // device-local memory budget
+    // ------------------------------------------------------------------
+
+    struct DeviceLocalMemoryBudget {
+        u64 m_budget{};
+        u64 m_usage{};
+    };
+
+    // Live, process-relative native budget. Use at device creation or for
+    // explicit diagnostics; the driver query can block. An absent value means
+    // the backend cannot report usage.
+    [[nodiscard]] std::optional<DeviceLocalMemoryBudget> deviceLocalMemoryBudget(IDevice &device);
 
     // ------------------------------------------------------------------
     // projection free functions
@@ -215,6 +230,10 @@ export namespace pP {
         [[nodiscard]] virtual rhi::IRHI &getInstance() const noexcept = 0;
 
         [[nodiscard]] virtual rhi::IDevice &getDevice() const noexcept = 0;
+
+        // The native sample taken during this device's initialization.
+        [[nodiscard]] virtual std::optional<rhi::DeviceLocalMemoryBudget>
+        initialDeviceLocalMemoryBudget() const noexcept = 0;
 
         [[nodiscard]] virtual rhi::Result createRenderPipeline(
             const rhi::RenderPipelineDesc &desc, rhi::IRenderPipeline **outPipeline) = 0;

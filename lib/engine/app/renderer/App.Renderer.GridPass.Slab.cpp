@@ -671,6 +671,14 @@ namespace pP {
         // uploadBufferData copies into encoder-owned staging; the command buffer
         // retains it through the same submission fence as its copy commands.
         auto &encoder = context.m_encoder;
+        const auto upload = [&](rhi::IBuffer *buffer, u64 offset, u64 bytes, const void *data) -> std::error_code {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, encoder.uploadBufferData(buffer, offset, bytes, data));
+
+            m_slab_work.m_upload_bytes += bytes;
+            ++m_slab_work.m_upload_ranges;
+            return {};
+        };
+
         if (not pending.m_initial_instances.empty()) {
             const auto vertices = makeSlabVertices();
             if (not template_vertices) {
@@ -687,7 +695,7 @@ namespace pP {
 
             encoder.setBufferState(template_vertices, rhi::ResourceState::CopyDestination);
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, encoder.uploadBufferData(template_vertices, 0u, sizeof(vertices), vertices.data()));
+                GridPass, upload(template_vertices, 0u, sizeof(vertices), vertices.data()));
             encoder.setBufferState(template_vertices, rhi::ResourceState::VertexBuffer);
         }
 
@@ -696,7 +704,7 @@ namespace pP {
             std::size_t source = 0u;
             for (const SlabWordRange range: edits.m_static_ranges) {
                 PPR_RETURN_ERROR_ON_FAIL(
-                    GridPass, encoder.uploadBufferData(
+                    GridPass, upload(
                                   terrain, range.m_first_word * sizeof(u32), range.m_count * sizeof(u32),
                                   edits.m_static_words.data() + source));
                 source += range.m_count;
@@ -708,7 +716,7 @@ namespace pP {
         if (not pending.m_initial_instances.empty()) {
             encoder.setBufferState(instances, rhi::ResourceState::CopyDestination);
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, encoder.uploadBufferData(
+                GridPass, upload(
                               instances, 0u, pending.m_initial_instances.size() * sizeof(SlabInstance),
                               pending.m_initial_instances.data()));
             encoder.setBufferState(instances, rhi::ResourceState::VertexBuffer);
@@ -722,11 +730,11 @@ namespace pP {
                     std::ranges::copy(block.m_records, padded.begin());
                     PPR_RETURN_ERROR_ON_FAIL(
                         GridPass,
-                        encoder.uploadBufferData(instances, offset, old_length * sizeof(SlabInstance), padded.data()));
+                        upload(instances, offset, old_length * sizeof(SlabInstance), padded.data()));
                 } else if (not block.m_records.empty()) {
                     PPR_RETURN_ERROR_ON_FAIL(
                         GridPass,
-                        encoder.uploadBufferData(
+                        upload(
                             instances, offset, block.m_records.size() * sizeof(SlabInstance), block.m_records.data()));
                 }
             }
@@ -907,6 +915,7 @@ namespace pP {
                     continue;
                 }
 
+                ++m_slab_work.m_visible_blocks;
                 u32 start_instance = block * kSlabBlockCapacity;
                 for (u32 mask = 1u; mask < counts->size(); ++mask) {
                     const u32 count = (*counts)[mask];
@@ -919,6 +928,7 @@ namespace pP {
             }
         }
 
+        m_slab_work.m_visible_groups = args.size();
         if (args.empty()) {
             slab.m_draw_prepared = true;
             return {};
@@ -966,6 +976,9 @@ namespace pP {
         encoder.setBufferState(buffer, rhi::ResourceState::CopyDestination);
         PPR_RETURN_ERROR_ON_FAIL(GridPass, encoder.uploadBufferData(buffer, 0u, bytes, args.data()));
         encoder.setBufferState(buffer, rhi::ResourceState::IndirectArgument);
+
+        m_slab_work.m_upload_bytes += bytes;
+        ++m_slab_work.m_upload_ranges;
 
         slot.m_buffer = std::move(buffer);
         slot.m_args.swap(args);
@@ -1292,6 +1305,11 @@ namespace pP {
                 .vertexBufferCount = 2u,
                 .indexBuffer = {}});
         context.m_pass.drawIndirect(safe_narrowing(slot.m_args.size()), rhi::BufferOffsetPair{slot.m_buffer});
+        m_slab_work.m_indirect_records = slot.m_args.size();
+        for (const auto &record: slot.m_args) {
+            m_slab_work.m_triangles += static_cast<u64>(record.vertexCountPerInstance) * record.instanceCount / 3u;
+        }
+
         slab.m_args_read = true;
         ++m_draw_commands;
         return {};

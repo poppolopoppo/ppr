@@ -225,7 +225,7 @@ namespace pP {
             const std::span<const DrawSubmission> draws, rhi::IDevice &device,
             const FenceCompletionValue completed_fence_value,
             const std23::function_ref<std::error_code(FenceCompletionValue)> wait_for_fence,
-            const std::optional<PreRenderCallback> prepare) {
+            const std::optional<PreRenderCallback> prepare, const SurfaceGeneration surface_generation) {
             if (prepare) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     Renderer, (*prepare)(PreRenderContext{
@@ -233,6 +233,7 @@ namespace pP {
                                   .m_encoder = encoder,
                                   .m_completed_fence_value = completed_fence_value,
                                   .m_wait_for_fence = wait_for_fence,
+                                  .m_surface_generation = surface_generation,
                               }));
             }
 
@@ -334,6 +335,7 @@ namespace pP {
         m_gpu_query_fences = {};
         m_gpu_query_surface_frames = {};
         m_gpu_query_labels = {};
+        m_retired_gpu_timings = {};
         m_gpu_pass_timings = {};
         m_gpu_pass_count = 0u;
         m_last_gpu_timing.reset();
@@ -341,7 +343,7 @@ namespace pP {
         if (m_gpu_timestamp_frequency > 0.0) {
             rhi::QueryPoolDesc queries{};
             queries.type = rhi::QueryType::Timestamp;
-            queries.count = 4u;
+            queries.count = static_cast<u32>(m_gpu_query_fences.size()) * 2u * (1u + kGpuSceneRangeCount);
             queries.label = "GPU frame timings";
             const auto timing_error = make_error_code(device.createQueryPool(queries, m_gpu_queries.writeRef()));
             PPR_LOG_WARNING_ON_FAIL(Renderer, timing_error);
@@ -543,8 +545,25 @@ namespace pP {
         return std::span{m_gpu_pass_timings}.first(m_gpu_pass_count);
     }
 
+    RetiredGpuTimings Renderer::takeRetiredGpuTimings() noexcept {
+        sweepCompleted_();
+        return std::exchange(m_retired_gpu_timings, RetiredGpuTimings{});
+    }
+
+    GpuSceneRange Renderer::sceneGpuRange(const EGpuSceneRange range) noexcept {
+        if (not m_encoding_gpu_timing) {
+            return {};
+        }
+
+        const u32 slot = *m_encoding_gpu_timing;
+        const u32 child = static_cast<u32>(range);
+        const u32 first = 2u * (slot * (1u + kGpuSceneRangeCount) + child + 1u);
+        return {m_gpu_queries.get(), &m_gpu_query_ranges[slot][child], first};
+    }
+
     std::optional<u32> Renderer::beginGpuTiming_(
-        rhi::ICommandEncoder &encoder, const bool surface_frame, const string_literal label) noexcept {
+        rhi::ICommandEncoder &encoder, const bool surface_frame, const string_literal label,
+        const std::optional<GpuStageIdentity> timing) noexcept {
         if (not m_gpu_timing_enabled) {
             return {};
         }
@@ -552,7 +571,8 @@ namespace pP {
             if (m_gpu_query_fences[slot] != kFenceValueNone) {
                 continue;
             }
-            const auto error = make_error_code(m_gpu_queries->reset(slot * 2u, 2u));
+            constexpr u32 stride = 2u * (1u + kGpuSceneRangeCount);
+            const auto error = make_error_code(m_gpu_queries->reset(slot * stride, stride));
             if (error) {
                 // Timing is optional, but a failed query must never be reused.
                 PPR_LOG_WARNING_ON_FAIL(Renderer, error);
@@ -563,7 +583,9 @@ namespace pP {
             }
             m_gpu_query_surface_frames[slot] = surface_frame;
             m_gpu_query_labels[slot] = std::string(label.view());
-            encoder.writeTimestamp(m_gpu_queries, slot * 2u);
+            m_gpu_query_stages[slot] = timing;
+            m_gpu_query_ranges[slot] = {};
+            encoder.writeTimestamp(m_gpu_queries, slot * stride);
             return slot;
         }
         return {}; // All pairs pending: omit telemetry without stalling admission.
@@ -578,17 +600,35 @@ namespace pP {
             if (fence == kFenceValueNone or fence > completed) {
                 continue;
             }
-            rhi::QueryResultState state{};
-            auto error = make_error_code(m_gpu_queries->getResultState(slot * 2u, 2u, &state));
-            if (not error and state != rhi::QueryResultState::Resolved) {
-                continue;
+            const u32 first = slot * 2u * (1u + kGpuSceneRangeCount);
+            std::error_code error{};
+            bool pending = false;
+            const auto read_pair = [&](const u32 query) -> std::optional<float> {
+                rhi::QueryResultState state{};
+                error = make_error_code(m_gpu_queries->getResultState(query, 2u, &state));
+                if (error or state != rhi::QueryResultState::Resolved) {
+                    pending = not error;
+                    return {};
+                }
+
+                std::array<u64, 2u> ticks{};
+                error = make_error_code(m_gpu_queries->getResult(query, 2u, ticks.data()));
+                if (error or ticks[1] < ticks[0]) {
+                    return {};
+                }
+
+                return static_cast<float>(
+                    static_cast<double>(ticks[1] - ticks[0]) * 1000.0 / m_gpu_timestamp_frequency);
+            };
+
+            const auto duration = read_pair(first);
+            std::array<std::optional<float>, kGpuSceneRangeCount> children{};
+            for (u32 child = 0u; child < children.size() and not pending and not error; ++child) {
+                if (m_gpu_query_ranges[slot][child]) {
+                    children[child] = read_pair(first + 2u * (child + 1u));
+                }
             }
-            std::array<u64, 2u> ticks{};
-            if (not error) {
-                // Resolved is explicitly nonblocking; the app fence additionally
-                // proves the command buffer that owns these writes is complete.
-                error = make_error_code(m_gpu_queries->getResult(slot * 2u, 2u, ticks.data()));
-            }
+
             if (error) {
                 PPR_LOG_WARNING_ON_FAIL(Renderer, error);
                 m_gpu_timing_enabled = false;
@@ -596,13 +636,19 @@ namespace pP {
                 m_last_surface_gpu_timing.reset();
                 return;
             }
-            if (ticks[1] >= ticks[0]) {
-                const double milliseconds = static_cast<double>(ticks[1] - ticks[0]) *
-                                            1000.0 /
-                                            m_gpu_timestamp_frequency;
+            if (pending) {
+                continue;
+            }
+
+            if (duration) {
                 const GpuFrameTiming timing{
-                    fence, static_cast<float>(milliseconds), m_gpu_query_surface_frames[slot],
-                    m_gpu_query_labels[slot]};
+                    fence, *duration, m_gpu_query_surface_frames[slot], m_gpu_query_labels[slot],
+                    m_gpu_query_stages[slot], children};
+                if (timing.m_stage) {
+                    PPR_ASSERT(m_retired_gpu_timings.m_count < m_retired_gpu_timings.m_samples.size());
+                    m_retired_gpu_timings.m_samples[m_retired_gpu_timings.m_count++] = timing;
+                }
+
                 if (not m_last_gpu_timing or fence > m_last_gpu_timing->m_submission)
                     m_last_gpu_timing = timing;
 
@@ -617,7 +663,8 @@ namespace pP {
                         break;
                     }
                 }
-                if (pass_slot < m_gpu_pass_timings.size()) {
+                if (pass_slot < m_gpu_pass_timings.size() and
+                    (pass_slot == m_gpu_pass_count or fence > m_gpu_pass_timings[pass_slot].m_submission)) {
                     m_gpu_pass_timings[pass_slot] = timing;
                     if (pass_slot == m_gpu_pass_count) {
                         ++m_gpu_pass_count;
@@ -869,7 +916,7 @@ namespace pP {
     std::error_code Renderer::render(
         string_literal description, const rhi::RenderPassDesc &render_pass,
         const std::initializer_list<DrawSubmission> draws, const std::optional<PreRenderCallback> prepare,
-        const std::optional<PostRenderCallback> finalize) {
+        const std::optional<PostRenderCallback> finalize, const std::optional<GpuStageIdentity> timing) {
         const hal::ProfileScope scope{"App.Renderer.Render"};
         // Off-thread (affinity) rejection: definitely unsubmitted, no credit
         // taken — and owner-confined state untouched. The settlement member
@@ -880,12 +927,14 @@ namespace pP {
             return std::make_error_code(std::errc::operation_not_permitted);
         }
 
-        return renderDraws_(description, render_pass, std::span{draws.begin(), draws.size()}, prepare, finalize);
+        return renderDraws_(
+            description, render_pass, std::span{draws.begin(), draws.size()}, prepare, finalize, timing);
     }
 
     std::error_code Renderer::renderDraws_(
         string_literal description, const rhi::RenderPassDesc &render_pass, const std::span<const DrawSubmission> draws,
-        const std::optional<PreRenderCallback> prepare, const std::optional<PostRenderCallback> finalize) {
+        const std::optional<PreRenderCallback> prepare, const std::optional<PostRenderCallback> finalize,
+        const std::optional<GpuStageIdentity> timing) {
         const hal::ProfileScope scope_profile{"App.Renderer.Draws"};
         // Pre-guard rejections (F1 stale fate): definitely unsubmitted, no
         // credit taken — stamp kRejected so this call never inherits the
@@ -926,14 +975,19 @@ namespace pP {
         rhi::ComPtr<rhi::ICommandEncoder> encoder;
         PPR_RETURN_ERROR_ON_FAIL(Renderer, m_graphics_queue->createCommandEncoder(encoder.writeRef()));
 
-        const auto timing_slot = beginGpuTiming_(*encoder, false, description);
+        const auto timing_slot = beginGpuTiming_(*encoder, false, description, timing);
+        m_encoding_gpu_timing = timing ? timing_slot : std::nullopt;
+        PPR_DEFER {
+            m_encoding_gpu_timing.reset();
+        };
         const FenceCompletionValue completed = m_frame_fence.completed();
         const auto wait_for_fence = [this](const FenceCompletionValue value) -> std::error_code {
             return m_frame_fence.waitFor(value);
         };
+        const auto surface_generation = timing ? timing->m_surface_generation : kSurfaceGenerationNone;
         if (const std::error_code encode_err = encodeRenderPass_(
                 *encoder, description, render_pass, pipeline_signature, target_extent, draws,
-                m_rhi_service->getDevice(), completed, wait_for_fence, prepare)) [[unlikely]] {
+                m_rhi_service->getDevice(), completed, wait_for_fence, prepare, surface_generation)) [[unlikely]] {
             return encode_err;
         }
 
@@ -948,11 +1002,12 @@ namespace pP {
                               .m_encoder = *encoder,
                               .m_completed_fence_value = completed,
                               .m_wait_for_fence = wait_for_fence,
+                              .m_surface_generation = surface_generation,
                           }));
         }
 
         if (timing_slot) {
-            encoder->writeTimestamp(m_gpu_queries, *timing_slot * 2u + 1u);
+            encoder->writeTimestamp(m_gpu_queries, *timing_slot * 2u * (1u + kGpuSceneRangeCount) + 1u);
         }
         rhi::ComPtr<rhi::ICommandBuffer> command_buffer;
         PPR_RETURN_ERROR_ON_FAIL(Renderer, encoder->finish(command_buffer.writeRef()));
@@ -975,7 +1030,7 @@ namespace pP {
     std::error_code Renderer::renderToTexture(
         rhi::ITexture &render_target, const std::initializer_list<DrawSubmission> draws,
         const ColorAttachmentOps &options, const std::optional<PreRenderCallback> prepare,
-        const std::optional<PostRenderCallback> finalize) {
+        const std::optional<PostRenderCallback> finalize, const std::optional<GpuStageIdentity> timing) {
         if (m_rhi_service.isValid() and not onRenderThread_()) [[unlikely]] {
             return std::make_error_code(std::errc::operation_not_permitted);
         }
@@ -998,7 +1053,7 @@ namespace pP {
                 .colorAttachments = &color_attachment,
                 .colorAttachmentCount = 1u,
             },
-            draws, prepare, finalize);
+            draws, prepare, finalize, timing);
     }
 
     // ------------------------------------------------------------------
@@ -1223,14 +1278,16 @@ namespace pP {
         const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
         const SurfaceIdentity identity, bool *const presented,
         std::shared_ptr<const SurfaceFramePixels> *const readback, bool *const image_acquired,
-        std::error_code *const readback_error) {
-        return renderAndPresentImpl_(window, passes, identity, presented, readback, image_acquired, readback_error);
+        std::error_code *const readback_error, const std::optional<GpuStageIdentity> timing) {
+        return renderAndPresentImpl_(
+            window, passes, identity, presented, readback, image_acquired, readback_error, timing);
     }
 
     std::error_code Renderer::renderAndPresentImpl_(
         const SurfaceWindowSnapshot &window, const std::span<const SurfaceRenderPass> passes,
         const SurfaceIdentity identity, bool *const presented, std::shared_ptr<const SurfaceFramePixels> *readback,
-        bool *const image_acquired, std::error_code *const readback_error) {
+        bool *const image_acquired, std::error_code *const readback_error,
+        const std::optional<GpuStageIdentity> timing) {
         if (presented != nullptr) {
             *presented = false;
         }
@@ -1565,14 +1622,15 @@ namespace pP {
                 PPR_RETAIN_ERROR_ON_FAIL(
                     Renderer, first_err, m_graphics_queue->createCommandEncoder(encoder.writeRef()));
 
-                const auto timing_slot = not first_err ? beginGpuTiming_(*encoder, true, description) : std::nullopt;
+                const auto timing_slot = not first_err ? beginGpuTiming_(*encoder, true, description, timing)
+                                                       : std::nullopt;
                 for (const BuiltSurfacePass &built: built_passes) {
                     if (first_err) {
                         break;
                     }
                     first_err = encodeRenderPass_(
                         *encoder, description, built.m_desc, built.m_signature, built.m_extent, built.m_draws,
-                        m_rhi_service->getDevice(), completed, wait_for_fence, built.m_prepare);
+                        m_rhi_service->getDevice(), completed, wait_for_fence, built.m_prepare, record->m_generation);
                 }
 
                 if (not first_err and readback != nullptr) {
@@ -1595,7 +1653,7 @@ namespace pP {
 
                 if (not first_err) {
                     if (timing_slot) {
-                        encoder->writeTimestamp(m_gpu_queries, *timing_slot * 2u + 1u);
+                        encoder->writeTimestamp(m_gpu_queries, *timing_slot * 2u * (1u + kGpuSceneRangeCount) + 1u);
                     }
                     rhi::ComPtr<rhi::ICommandBuffer> command_buffer;
                     PPR_RETAIN_ERROR_ON_FAIL(Renderer, first_err, encoder->finish(command_buffer.writeRef()));

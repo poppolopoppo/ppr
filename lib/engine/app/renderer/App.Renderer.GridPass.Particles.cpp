@@ -579,7 +579,9 @@ namespace pP {
     // ------------------------------------------------------------------
 
     std::optional<GridParticlePresentationIdentity> GridPass::activeParticlePresentation() const noexcept {
-        if (not m_world.m_gpu_particles) {
+        // The Stage A picture source must not advertise this publication when
+        // its non-gas field was unavailable, even if gas could still draw.
+        if (particleSurfaceUnavailable() != EParticleSurfaceUnavailable::none or not m_world.m_gpu_particles) {
             return std::nullopt;
         }
 
@@ -1811,8 +1813,8 @@ namespace pP {
             return {};
         }
 
-        // A skipped lane is an intentional absence: the frame succeeds with no
-        // solid/liquid composite, so no retained slot is sampled or fenced.
+        // A degraded frame still draws gas directly; no retained surface slot
+        // is sampled or fenced by this draw.
         if (m_particle_surface_preparation == EParticleSurfacePreparation::skipped) {
             return {};
         }

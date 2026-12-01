@@ -61,8 +61,11 @@ export namespace pP::ui {
         static constexpr float kBudgetMs = 1000.0f / 60.0f;
 
         void observe(float frame_ms, float render_ms) noexcept;
+        void observeFrameInterval(float milliseconds) noexcept;
+        void observeRenderExecution(float milliseconds) noexcept;
         void observeGpu(u64 submission, float milliseconds) noexcept;
         void observeGpuPasses(u64 submission, std::span<const GpuPassSample> passes) noexcept;
+        void setGpuPasses(std::span<const GpuPassSample> passes) noexcept;
         void draw(float bottom_inset) const;
 
         [[nodiscard]] std::span<const GpuPassSample> gpuPasses() const noexcept {
@@ -79,20 +82,19 @@ export namespace pP::ui {
         [[nodiscard]] const TimingStatistics &renderStatistics() const noexcept;
 
     private:
-        struct Sample {
-            float m_frame;
-            float m_render;
+        struct CpuHistory {
+            RingBuffer<float, kWindow> m_samples{};
+            TimingStatistics m_statistics{};
+            u32 m_until_refresh{};
+
+            void observe(float milliseconds) noexcept;
         };
-        RingBuffer<Sample, kWindow> m_samples{};
+        CpuHistory m_frame{}, m_render{};
         RingBuffer<float, kWindow> m_gpu_samples{};
         TimingStatistics m_gpu{};
         u64 m_gpu_submission{};
         std::array<GpuPassSample, kGpuPassCapacity> m_gpu_passes{};
         u32 m_gpu_pass_count{};
         u64 m_gpu_pass_submission{};
-        TimingStatistics m_frame{};
-        TimingStatistics m_render{};
-        u32 m_until_refresh{};
-        void refresh_() noexcept;
     };
 }

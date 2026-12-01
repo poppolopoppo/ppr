@@ -215,6 +215,9 @@ export namespace pP {
         // The derived client reads this mirror — never the live pass
         // counters once the lane owns them.
         struct RenderDiagnostics {
+            std::array<u64, static_cast<std::size_t>(ERenderFrameDrop::count)> m_drops{};
+            SlabWorkCounts m_attempted_slab_work{}, m_submitted_slab_work{}, m_retired_slab_work{};
+            u64 m_slab_attempts{}, m_slab_submits{}, m_slab_retirements{};
             std::optional<GridPassObservations> m_grid_observations{};
             u32 m_grid_staged_tiles{0u};
             u32 m_grid_cached_tiles{0u};
@@ -340,6 +343,7 @@ export namespace pP {
         WorldLightingControls m_lighting{};
         rhi::ComPtr<rhi::ITextureView> m_scene_color_view{};
         rhi::ComPtr<rhi::ITextureView> m_post_output_view{};
+        std::array<std::optional<SlabWorkSample>, kSlabRetirementCapacity> m_pending_slab_work{};
         const rhi::ITexture *m_scene_color_texture{};
         const rhi::ITexture *m_post_output_texture{};
         // Main-boundary active-presentation clock (suspension excluded) and the

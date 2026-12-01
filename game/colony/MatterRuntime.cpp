@@ -1591,6 +1591,7 @@ namespace pP::colony {
             [state, source, ticket, bodies = std::move(bodies), body_count, force, result, stall,
                 phase = Phase::prepared]() mutable -> Expected<bool> {
                 if (phase == Phase::prepared) {
+                    const hal::ProfileScope scope{"Matter.Continuation.Tick.Submit"};
                     if (not state or
                         not state->m_active or
                         state->m_identity != source or
@@ -1632,12 +1633,14 @@ namespace pP::colony {
                 }
 
                 if (phase == Phase::collected) {
+                    const hal::ProfileScope scope{"Matter.Continuation.Tick.Install"};
                     state->m_active->publishTick();
                     ++state->m_identity.m_publication;
                     state->m_submitted = false;
                     return true;
                 }
 
+                const hal::ProfileScope scope{"Matter.Continuation.Tick.PollCollect"};
                 const auto outcome = state->m_active->pollTick();
                 PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, outcome);
                 if (outcome->pending()) {
@@ -1951,6 +1954,7 @@ namespace pP::colony {
                 ledger = std::move(ledger), terrain = std::move(terrain), properties = candidate.m_properties,
                 indices = std::move(indices), transfer, phase = Phase::prepared]() mutable -> Expected<bool> {
                 if (phase == Phase::collected) {
+                    const hal::ProfileScope scope{"Matter.Continuation.Edit.Install"};
                     if (transfer) {
                         state->m_active->publishAppendInPlace(*transfer->m_map);
                     } else {
@@ -1964,6 +1968,7 @@ namespace pP::colony {
                 }
 
                 if (phase == Phase::submitted) {
+                    const hal::ProfileScope scope{"Matter.Continuation.Edit.PollCollect"};
                     auto ready = state->m_active->pollReplacement();
                     PPR_RETURN_UNEXPECTED_ON_FAIL(GameMatter, ready);
                     if (not *ready) {
@@ -1979,6 +1984,7 @@ namespace pP::colony {
                     return false;
                 }
 
+                const hal::ProfileScope scope{"Matter.Continuation.Edit.Submit"};
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
                     GameMatter, state and
                                         state->m_active and
