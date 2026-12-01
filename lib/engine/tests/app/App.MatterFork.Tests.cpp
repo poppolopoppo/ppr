@@ -1495,9 +1495,7 @@ namespace pP::tests::detail::MatterFork {
         }
 
         const matter::TerrainView terrain{masks, 31u, 31u};
-        const auto packed = matter::packTerrain(terrain);
-        PPR_TEST_ASSERT(packed.has_value());
-        const u64 terrain_bytes = (packed->m_masks.size() + packed->m_boundary_tiles.size()) * sizeof(u32);
+        constexpr u64 terrain_bytes = ((31u * 31u + 7u) / 8u + 1u) * sizeof(u32);
         PPR_TEST_ASSERT(terrain_bytes != 0u);
         PPR_TEST_ASSERT(not solver.prepareReplacement(original, {}, solver.accounting().m_epoch, terrain));
         solver.publishReplacement();

@@ -64,6 +64,8 @@ export namespace pP::matter {
         u64 m_last_readback_bytes{};
         u64 m_last_particle_upload_bytes{};
         u64 m_last_particle_copy_bytes{};
+        u64 m_last_occupancy_copy_bytes{};
+        u64 m_occupancy_dispatches{};
         u64 m_epoch{};
         u64 m_dispatches{};
         u32 m_particle_count{};
@@ -87,6 +89,59 @@ export namespace pP::matter {
         std::shared_ptr<const std::atomic<u64>> m_live_epoch{};
         u64 m_epoch{};
         u32 m_count{};
+    };
+
+    // ------------------------------------------------------------------
+    // exact numerical occupancy adapter
+    // ------------------------------------------------------------------
+
+    /// Logical identity of the committed numerical source, independent of the
+    /// solver's internal storage epoch. Origin is in solver-cell coordinates.
+    struct GpuOccupancySource {
+        u64 m_owner_id{}, m_world{}, m_epoch{};
+        u32 m_count{}, m_edge{};
+        float m_origin_x{}, m_origin_y{};
+
+        [[nodiscard]] bool operator==(const GpuOccupancySource &) const noexcept = default;
+    };
+
+    struct GpuOccupancyTicket {
+        GpuOccupancySource m_source{};
+        u64 m_sequence{};
+
+        [[nodiscard]] bool operator==(const GpuOccupancyTicket &) const noexcept = default;
+    };
+
+    /// Wire record copied by the device in the same submission as the bitset.
+    struct GpuOccupancyStatus {
+        u64 m_owner_id{}, m_world{}, m_epoch{}, m_query_sequence{};
+        u32 m_count{}, m_edge{}, m_error_bits{}, m_reserved_zero{};
+    };
+
+    enum class EGpuOccupancyProvenance : u8 {
+        fresh_gpu,
+        validated_cpu,
+        paused_union,
+    };
+
+    /// The caller owns the sole reusable exact map. Only a fresh nonempty GPU
+    /// result carries a device-returned query sequence.
+    struct GpuOccupancyMap {
+        Array<u32> m_words;
+        GpuOccupancySource m_source{};
+        u64 m_query_sequence{};
+        EGpuOccupancyProvenance m_provenance{};
+    };
+
+    enum class EGpuOccupancyVerdict : u8 {
+        pending,
+        stale,
+        ready,
+    };
+
+    struct GpuOccupancyPoll {
+        GpuOccupancyMap m_map{};
+        EGpuOccupancyVerdict m_verdict{};
     };
 
     // ------------------------------------------------------------------
@@ -115,9 +170,16 @@ export namespace pP::matter {
         struct State;
         std::unique_ptr<State> m_state;
 
+        enum class EStorageEdit : u8 {
+            replace,
+            copy_append,
+            resident_append,
+        };
+
         [[nodiscard]] std::error_code prepareReplacement_(
             std::span<const GpuParticle> particles, std::span<const GpuStaticShape> shapes, u64 expected_epoch,
-            TerrainView terrain, bool append, ETerrainUpdate terrain_update, GpuMaterialTableView properties);
+            TerrainView terrain, EStorageEdit edit, ETerrainUpdate terrain_update, GpuMaterialTableView properties);
+        void publishReplacement_() noexcept;
 
     public:
         GpuSolver() noexcept;
@@ -149,13 +211,28 @@ export namespace pP::matter {
         [[nodiscard]] std::error_code prepareAppend(
             std::span<const GpuParticle> appended, u64 expected_epoch, TerrainView terrain = {},
             ETerrainUpdate terrain_update = ETerrainUpdate::replace, GpuMaterialTableView properties = {});
+
+        /// Paused append: append only the admitted suffix; copy the live prefix
+        /// only when growing row storage. Retain the same caller-owned map
+        /// unchanged until pollReplacement succeeds and publication settles it.
+        [[nodiscard]] std::error_code prepareAppendInPlace(
+            std::span<const GpuParticle> appended, u64 expected_epoch, const GpuOccupancyMap &previous,
+            u64 successor_particle_epoch, TerrainView terrain = {},
+            ETerrainUpdate terrain_update = ETerrainUpdate::preserve, GpuMaterialTableView properties = {});
         [[nodiscard]] Expected<bool> pollReplacement();
         [[nodiscard]] std::error_code cancelPreparedReplacement();
 
         /// Single-owner commit after external settlement, with no allocations or
         /// GPU calls. Requires a successfully prepared, still-frozen replacement.
         void publishReplacement() noexcept;
+        void publishAppendInPlace(GpuOccupancyMap &previous) noexcept;
         void cancelReplacement() noexcept;
+
+        /// Queue word updates to the installed terrain. The caller owns the
+        /// closed boundary and supplies ordered, disjoint ranges from its CPU
+        /// mirror. Subsequent substeps on this queue observe the patch.
+        [[nodiscard]] std::error_code patchTerrain(
+            TerrainWordPatch mask_word_ranges, TerrainWordPatch tile_word_ranges, bool has_any_boundary);
 
         /// One working batch; game calls with eight substeps and the world's saved
         /// schedule (new worlds use kDefaultIterations). The API default stays K2
@@ -173,6 +250,17 @@ export namespace pP::matter {
         [[nodiscard]] std::error_code beginSnapshot(u64 expected_epoch);
         [[nodiscard]] Expected<std::optional<GpuSnapshot>> pollSnapshot();
         [[nodiscard]] std::error_code cancelSnapshot();
+
+        /// The owner lane binds the logical key at the joint committed boundary.
+        /// Only an identical binding may be repeated within a storage epoch.
+        [[nodiscard]] std::error_code bindOccupancySource(u64 expected_epoch, const GpuOccupancySource &source);
+
+        /// One lease freezes publication on this solver until it is collected.
+        [[nodiscard]] std::error_code beginOccupancy(const GpuOccupancyTicket &ticket);
+
+        /// Pass the currently live ticket; null or a different ticket drains
+        /// the pending lease without exposing any bits once its fence completes.
+        [[nodiscard]] Expected<GpuOccupancyPoll> pollOccupancy(std::optional<GpuOccupancyTicket> live_ticket);
 
         /// Pending means the fence has not completed. A complete candidate is
         /// publishable. A terrain-position certificate rejection is a bounded
@@ -196,6 +284,7 @@ export namespace pP::matter {
         /// Focused verdict seam: replace the collected six error words so a
         /// synthetic rejection can be classified without undocumented state.
         void injectTickVerdictForTest(std::optional<std::array<u32, 6u>> words) noexcept;
+        void injectOccupancyStatusForTest(const GpuOccupancyStatus &status) noexcept;
         [[nodiscard]] GpuTimingInspection inspectTimingForTest() const noexcept;
 
         /// Freeze/capture and teardown use this explicit completion boundary.

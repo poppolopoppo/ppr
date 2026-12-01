@@ -169,6 +169,175 @@ namespace pP::matter {
     }
 
     // ------------------------------------------------------------------
+    // occupancy wire protocol and device pass
+    // ------------------------------------------------------------------
+
+    namespace {
+        static_assert(std::is_standard_layout_v<GpuOccupancyStatus>);
+        static_assert(std::is_trivially_copyable_v<GpuOccupancyStatus>);
+        static_assert(std::endian::native == std::endian::little);
+        static_assert(sizeof(GpuOccupancyStatus) == 48u and alignof(GpuOccupancyStatus) == 8u);
+        static_assert(PPR_OFFSETOF(GpuOccupancyStatus, m_owner_id) == 0u);
+        static_assert(PPR_OFFSETOF(GpuOccupancyStatus, m_world) == 8u);
+        static_assert(PPR_OFFSETOF(GpuOccupancyStatus, m_epoch) == 16u);
+        static_assert(PPR_OFFSETOF(GpuOccupancyStatus, m_query_sequence) == 24u);
+        static_assert(PPR_OFFSETOF(GpuOccupancyStatus, m_count) == 32u);
+        static_assert(PPR_OFFSETOF(GpuOccupancyStatus, m_edge) == 36u);
+        static_assert(PPR_OFFSETOF(GpuOccupancyStatus, m_error_bits) == 40u);
+        static_assert(PPR_OFFSETOF(GpuOccupancyStatus, m_reserved_zero) == 44u);
+
+        static_assert(sizeof(ParticleWrite) == 72u);
+        static_assert(PPR_OFFSETOF(ParticleWrite, m_position_x) == 0u);
+        static_assert(PPR_OFFSETOF(ParticleWrite, m_position_y) == 4u);
+        static_assert(PPR_OFFSETOF(ParticleWrite, m_enabled) == 60u);
+
+        struct OccupancyConstants {
+            std::array<u32, 8u> m_identity;
+            u32 m_count, m_edge;
+            float m_origin_x, m_origin_y;
+        };
+
+        static_assert(sizeof(OccupancyConstants) == 48u and alignof(OccupancyConstants) == 4u);
+        static_assert(PPR_OFFSETOF(OccupancyConstants, m_count) == 32u);
+        static_assert(PPR_OFFSETOF(OccupancyConstants, m_origin_x) == 40u);
+
+        constexpr u32 kOccupancyGroup = 256u;
+        constexpr string_literal kOccupancyShader = R"slang(
+struct OccupancyHotRow {
+    float positionX;
+    float positionY;
+    float unused[13];
+    float enabled;
+    float unusedTail[2];
+};
+
+struct OccupancyConstants {
+    uint4 ownerWorld;
+    uint4 epochSequence;
+    uint2 countEdge;
+    float2 origin;
+};
+
+ConstantBuffer<OccupancyConstants> g_occupancy;
+StructuredBuffer<OccupancyHotRow> g_hot;
+RWStructuredBuffer<uint> g_result;
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
+    uint index = dispatchID.x;
+    uint count = g_occupancy.countEdge.x;
+    uint edge = g_occupancy.countEdge.y;
+    if (index == 0) {
+        for (uint word = 0; word < 4; ++word) {
+            g_result[word] = g_occupancy.ownerWorld[word];
+            g_result[4 + word] = g_occupancy.epochSequence[word];
+        }
+        g_result[8] = count;
+        g_result[9] = edge;
+        // Words 10 (row errors) and 11 (reserved) were cleared before dispatch.
+    }
+
+    if (index >= count)
+        return;
+    if (g_hot[index].enabled == 0.0f)
+        return;
+
+    precise float2 local = float2(g_hot[index].positionX, g_hot[index].positionY) - g_occupancy.origin;
+    bool finite = all((asuint(local) & 0x7f800000u) != 0x7f800000u);
+    uint ignored;
+    if (!finite || any(local < 0.0f) || any(local > float(edge))) {
+        InterlockedOr(g_result[10], 1u, ignored);
+        return;
+    }
+
+    uint2 bin = min(uint2(floor(local)), uint2(edge - 1, edge - 1));
+    uint bit = bin.y * edge + bin.x;
+    InterlockedOr(g_result[12 + (bit >> 5)], 1u << (bit & 31u), ignored);
+}
+)slang";
+
+        struct OccupancyStorage {
+            Kernel m_kernel;
+            rhi::ComPtr<rhi::IBuffer> m_result;
+            rhi::ComPtr<rhi::IBuffer> m_readback;
+            rhi::ComPtr<rhi::IShaderObject> m_root;
+            std::optional<GpuOccupancySource> m_source;
+            std::optional<GpuOccupancyTicket> m_lease;
+            std::optional<GpuOccupancyStatus> m_injected_status;
+            u64 m_signal{};
+            bool m_readback_mapped{};
+        };
+
+        struct PausedOccupancyUnion {
+            Array<u32> m_birth_bins;
+            u64 m_particle_epoch{};
+        };
+
+        std::size_t occupancyWords(const u32 edge) noexcept {
+            return static_cast<std::size_t>((static_cast<u64>(edge) * edge + 31u) / 32u);
+        }
+
+        bool occupancyPaddingZero(const std::span<const u32> words, const u32 edge) noexcept {
+            const u32 used_bits = (edge * edge) & 31u;
+            return used_bits == 0u or (words.back() >> used_bits) == 0u;
+        }
+
+        std::error_code createOccupancyKernel(rhi::IDevice &device, IShaderService &shaders, Kernel &kernel) {
+            shader::SharedModule module;
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, shaders.loadModuleFromSource(
+                               "matter_occupancy", "matter_occupancy.slang", kOccupancyShader, module.writeRef()));
+            shader::ComPtr<slang::IEntryPoint> entry;
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, module->findEntryPointByName("buildOccupancy", entry.writeRef()));
+
+            slang::IComponentType *entries[]{entry.get()};
+            rhi::ShaderProgramDesc desc{};
+            desc.linkingStyle = rhi::LinkingStyle::SingleProgram;
+            desc.slangGlobalScope = module.get();
+            desc.slangEntryPoints = entries;
+            desc.slangEntryPointCount = 1u;
+            shader::Diagnose diagnostics;
+            Kernel prepared;
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, device.createShaderProgram(desc, prepared.m_program.writeRef(), diagnostics.writeRef()));
+
+            rhi::ComputePipelineDesc pipeline{};
+            pipeline.program = prepared.m_program;
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, device.createComputePipeline(pipeline, prepared.m_pipeline.writeRef()));
+
+            kernel = std::move(prepared);
+            return {};
+        }
+
+        std::error_code ensureOccupancyBuffers(rhi::IDevice &device, OccupancyStorage &storage, const u64 live_bytes) {
+            if (storage.m_result and storage.m_result->getDesc().size >= live_bytes) {
+                return {};
+            }
+
+            rhi::BufferDesc desc{};
+            desc.size = live_bytes;
+            desc.elementSize = sizeof(u32);
+            desc.usage = static_cast<rhi::BufferUsage>(
+                static_cast<u32>(rhi::BufferUsage::CopySource) |
+                static_cast<u32>(rhi::BufferUsage::CopyDestination) |
+                static_cast<u32>(rhi::BufferUsage::UnorderedAccess));
+            desc.defaultState = rhi::ResourceState::CopySource;
+            desc.label = "Matter occupancy words and status";
+            rhi::ComPtr<rhi::IBuffer> result;
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, device.createBuffer(desc, nullptr, result.writeRef()));
+
+            rhi::ComPtr<rhi::IBuffer> readback;
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, createBuffer(device, live_bytes, 0u, nullptr, "Matter occupancy readback", readback, true));
+
+            storage.m_result = std::move(result);
+            storage.m_readback = std::move(readback);
+            return {};
+        }
+    }
+
+    // ------------------------------------------------------------------
     // material admission
     // ------------------------------------------------------------------
 
@@ -539,10 +708,12 @@ namespace pP::matter {
         std::array<Kernel, 2u> m_kernels;
         ParticleStorage m_particles;
         std::optional<ParticleStorage> m_replacement;
+        std::optional<PausedOccupancyUnion> m_paused_union;
+        OccupancyStorage m_occupancy;
         BoundaryStorage m_boundaries;
-        rhi::ComPtr<rhi::IBuffer> m_contour_points;
-        rhi::ComPtr<rhi::IBuffer> m_contour_cases;
+        rhi::ComPtr<rhi::IBuffer> m_contour_words;
         rhi::ComPtr<rhi::IBuffer> m_empty_terrain;
+        rhi::ComPtr<rhi::ICommandBuffer> m_terrain_patch_commands;
         // Retained with the command buffer through completion/discard. No root
         // is rewritten after its dispatch has been encoded.
         Array<rhi::ComPtr<rhi::IShaderObject>> m_dispatch_roots;
@@ -565,6 +736,7 @@ namespace pP::matter {
         u64 m_pending_signal{};
         u64 m_snapshot_signal{};
         u64 m_replacement_signal{};
+        u64 m_terrain_patch_signal{};
         u32 m_substep{};
         u32 m_iterations{};
         bool m_inflight{};
@@ -572,6 +744,14 @@ namespace pP::matter {
         bool m_valid{};
         bool m_readback_mapped{};
         bool m_sparse_encoding_open{};
+        bool m_terrain_patch_failed{};
+
+        void retireTerrainPatch(const u64 completed) noexcept {
+            if (m_terrain_patch_signal != 0u and completed >= m_terrain_patch_signal) {
+                m_terrain_patch_commands.setNull();
+                m_terrain_patch_signal = 0u;
+            }
+        }
 
         std::error_code ensureBoundaries(const u32 rows) {
             if (m_boundaries.m_row_capacity >= std::max(1u, rows))
@@ -650,8 +830,7 @@ namespace pP::matter {
                                                                ? m_particles.m_terrain_boundary_tiles.get()
                                                                : m_empty_terrain.get()));
 
-            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, bind("g_contour_points", m_contour_points));
-            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, bind("g_contour_cases", m_contour_cases));
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, bind("g_contour_words", m_contour_words));
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, bind("g_bodies", m_boundaries.m_bodies));
 
             rhi::IComputePassEncoder *const pass = encoder.beginComputePass();
@@ -756,23 +935,20 @@ namespace pP::matter {
         rhi::FenceDesc fence{};
         fence.label = "PBMPM completion";
         PPR_RETURN_ERROR_ON_FAIL(MatterGpu, device.createFence(fence, state->m_fence.writeRef()));
-        const auto tables = packContourTables(math::contourPoints(), math::contourCases());
-        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, tables);
 
+        const auto words = math::contourWords();
         PPR_RETURN_ERROR_ON_FAIL(
             MatterGpu, createBuffer(
-                           device, sizeof(u32), sizeof(u32), &tables->m_points, "PBMPM compact contour points",
-                           state->m_contour_points));
-        PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu, createBuffer(
-                           device, sizeof(tables->m_cases), sizeof(PackedContourCase), tables->m_cases.data(),
-                           "PBMPM compact contour cases", state->m_contour_cases));
+                           device, words.size_bytes(), sizeof(u32), words.data(), "PBMPM canonical contour words",
+                           state->m_contour_words));
+        PPR_ASSERT(state->m_contour_words->getDesc().elementSize == sizeof(u32));
+
         const u32 empty_mask{};
         PPR_RETURN_ERROR_ON_FAIL(
             MatterGpu,
             createBuffer(
                 device, sizeof(u32), sizeof(u32), &empty_mask, "PBMPM absent terrain binding", state->m_empty_terrain));
-        state->m_accounting.m_device_bytes += sizeof(PackedContourTables) + sizeof(u32);
+        state->m_accounting.m_device_bytes += words.size_bytes() + sizeof(u32);
         PPR_RETURN_ERROR_ON_FAIL(MatterGpu, state->ensureBoundaries(0u));
 
         m_state = std::move(state);
@@ -816,19 +992,76 @@ namespace pP::matter {
         const std::span<const GpuParticle> particles, const std::span<const GpuStaticShape> shapes,
         const u64 expected_epoch, const TerrainView terrain, const ETerrainUpdate terrain_update,
         const GpuMaterialTableView properties) {
-        return prepareReplacement_(particles, shapes, expected_epoch, terrain, false, terrain_update, properties);
+        return prepareReplacement_(
+            particles, shapes, expected_epoch, terrain, EStorageEdit::replace, terrain_update, properties);
     }
 
     std::error_code GpuSolver::prepareAppend(
         const std::span<const GpuParticle> appended, const u64 expected_epoch, const TerrainView terrain,
         const ETerrainUpdate terrain_update, const GpuMaterialTableView properties) {
-        return prepareReplacement_(appended, {}, expected_epoch, terrain, true, terrain_update, properties);
+        return prepareReplacement_(
+            appended, {}, expected_epoch, terrain, EStorageEdit::copy_append, terrain_update, properties);
+    }
+
+    std::error_code GpuSolver::prepareAppendInPlace(
+        const std::span<const GpuParticle> appended, const u64 expected_epoch, const GpuOccupancyMap &previous,
+        const u64 successor_particle_epoch, const TerrainView terrain, const ETerrainUpdate terrain_update,
+        const GpuMaterialTableView properties) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu,
+            m_state and not busy() ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+        const auto &source = previous.m_source;
+        const auto &bound = m_state->m_occupancy.m_source;
+        const bool has_provenance = previous.m_provenance == EGpuOccupancyProvenance::fresh_gpu
+                                        ? previous.m_query_sequence != 0u
+                                        : previous.m_query_sequence == 0u and
+                                              (previous.m_provenance == EGpuOccupancyProvenance::validated_cpu or
+                                                  previous.m_provenance == EGpuOccupancyProvenance::paused_union);
+        const bool valid = bound and
+                           *bound == source and
+                           expected_epoch == m_state->m_accounting.m_epoch and
+                           has_provenance and
+                           source.m_epoch != std::numeric_limits<u64>::max() and
+                           successor_particle_epoch == source.m_epoch + 1u and
+                           previous.m_words.size() == occupancyWords(source.m_edge) and
+                           occupancyPaddingZero(previous.m_words, source.m_edge);
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu, valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu, appended.size() <= std::numeric_limits<u32>::max() - source.m_count
+                           ? std::error_code{}
+                           : std::make_error_code(std::errc::value_too_large));
+
+        const float edge = static_cast<float>(source.m_edge);
+        PausedOccupancyUnion prepared;
+        prepared.m_particle_epoch = successor_particle_epoch;
+        prepared.m_birth_bins.reserve(appended.size());
+
+        for (const auto &birth: appended) {
+            const float x = birth.m_position_x - source.m_origin_x;
+            const float y = birth.m_position_y - source.m_origin_y;
+            const bool inside =
+                std::isfinite(x) and std::isfinite(y) and x >= 0.0f and y >= 0.0f and x <= edge and y <= edge;
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, inside ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+
+            const u32 bin_x = std::min(source.m_edge - 1u, static_cast<u32>(std::floor(x)));
+            const u32 bin_y = std::min(source.m_edge - 1u, static_cast<u32>(std::floor(y)));
+            prepared.m_birth_bins.push_back(bin_y * source.m_edge + bin_x);
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu,
+            prepareReplacement_(
+                appended, {}, expected_epoch, terrain, EStorageEdit::resident_append, terrain_update, properties));
+        m_state->m_paused_union = std::move(prepared);
+        return {};
     }
 
     std::error_code GpuSolver::prepareReplacement_(
         const std::span<const GpuParticle> particles, const std::span<const GpuStaticShape> shapes,
-        const u64 expected_epoch, const TerrainView terrain, const bool append, const ETerrainUpdate terrain_update,
-        const GpuMaterialTableView properties) {
+        const u64 expected_epoch, const TerrainView terrain, const EStorageEdit edit,
+        const ETerrainUpdate terrain_update, const GpuMaterialTableView properties) {
         PPR_RETURN_ERROR_ON_FAIL(
             MatterGpu,
             m_state and not busy() ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
@@ -856,6 +1089,8 @@ namespace pP::matter {
                            ? std::error_code{}
                            : std::make_error_code(std::errc::invalid_argument));
 
+        const bool append = edit != EStorageEdit::replace;
+        const bool resident_append = edit == EStorageEdit::resident_append;
         const u32 old_count = append ? state.m_profile.m_particle_count : 0u;
         PPR_RETURN_ERROR_ON_FAIL(
             MatterGpu, particles.size() <= std::numeric_limits<u32>::max() - old_count
@@ -920,53 +1155,57 @@ namespace pP::matter {
                 MatterGpu, valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
         }
 
-        const u64 terrain_cells = static_cast<u64>(terrain.m_width) * terrain.m_height;
         const bool terrain_present = not terrain.m_masks.empty();
-        const bool terrain_dimensions = terrain_present ? terrain.m_width != 0u and
-                                                              terrain.m_height != 0u and
-                                                              terrain_cells == terrain.m_masks.size() and
-                                                              terrain.m_width <= (1u << 22u) and
-                                                              terrain.m_height <= (1u << 22u) and
-                                                              terrain_cells <= std::numeric_limits<u32>::max()
-                                                        : terrain.m_width == 0u and terrain.m_height == 0u;
-        const bool terrain_origin = std::isfinite(terrain.m_origin_x) and
-                                    std::isfinite(terrain.m_origin_y) and
-                                    terrain.m_origin_x >= 0.0f and
-                                    terrain.m_origin_y >= 0.0f and
-                                    static_cast<double>(terrain.m_origin_x) + terrain.m_width <= (1u << 22u) and
-                                    static_cast<double>(terrain.m_origin_y) + terrain.m_height <= (1u << 22u) and
-                                    std::floor(terrain.m_origin_x * 2.0f) == terrain.m_origin_x * 2.0f and
-                                    std::floor(terrain.m_origin_y * 2.0f) == terrain.m_origin_y * 2.0f;
-        PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu, terrain_dimensions and terrain_origin ? std::error_code{}
-                                                             : std::make_error_code(std::errc::invalid_argument));
-
         const hal::ProfileScope scope{"Matter.Gpu.PrepareReplacement"};
-        PackedTerrain packed_terrain;
+        Array<u32> mask_words;
+        Array<u32> tile_words;
         if (not preserve_terrain) {
-            auto packed = packTerrain(terrain);
-            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, packed);
-
-            packed_terrain = std::move(*packed);
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, packTerrain(terrain, mask_words, tile_words));
         }
 
+        const ParticleStorage &current = state.m_particles;
         ParticleStorage replacement;
         replacement.m_property_rows.assign(properties.m_rows.begin(), properties.m_rows.end());
-        const GpuMaterialProperties empty_properties{};
-        PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu,
-            createBuffer(
-                *state.m_device, std::max<std::size_t>(1u, properties.m_rows.size()) * sizeof(GpuMaterialProperties),
-                sizeof(GpuMaterialProperties), properties.m_rows.empty() ? &empty_properties : properties.m_rows.data(),
-                "PBMPM immutable substance properties", replacement.m_properties));
+        if (resident_append and current.m_property_rows.size() == properties.m_rows.size()) {
+            replacement.m_properties = current.m_properties;
+        } else {
+            const GpuMaterialProperties empty_properties{};
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, createBuffer(
+                               *state.m_device,
+                               std::max<std::size_t>(1u, properties.m_rows.size()) * sizeof(GpuMaterialProperties),
+                               sizeof(GpuMaterialProperties),
+                               properties.m_rows.empty() ? &empty_properties : properties.m_rows.data(),
+                               "PBMPM immutable substance properties", replacement.m_properties));
+        }
 
         replacement.m_particle_count = old_count + static_cast<u32>(particles.size());
-        replacement.m_hot_bytes = std::max<u64>(1u, replacement.m_particle_count) * sizeof(ParticleWrite);
-        replacement.m_cold_bytes = std::max<u64>(1u, replacement.m_particle_count) * sizeof(ParticleReadonly);
+        const u64 old_row_capacity = current.m_hot_bytes / sizeof(ParticleWrite);
+        const bool reuse_rows = resident_append and replacement.m_particle_count <= old_row_capacity;
+        const bool reuse_sparse = resident_append and current.m_sparse.canAdmit(replacement.m_particle_count);
+        u64 row_capacity = std::max<u64>(1u, replacement.m_particle_count);
+
+        if (reuse_rows) {
+            row_capacity = old_row_capacity;
+        } else if (resident_append) {
+            const auto &limits = state.m_device->getInfo().limits;
+            const u64 max_row_capacity = (limits.maxBufferSize - kErrorBytes) /
+                                         (sizeof(ParticleWrite) + sizeof(ParticleReadonly));
+            const u64 growth = std::min(
+                {old_row_capacity + old_row_capacity / 2u + 1u, max_row_capacity,
+                    static_cast<u64>(std::numeric_limits<u32>::max() - 63u)});
+            if (growth > row_capacity and
+                sparseCapacity(
+                    static_cast<u32>(growth), state.m_profile.m_grid_width, state.m_profile.m_grid_height, limits)) {
+                row_capacity = growth;
+            }
+        }
+
+        replacement.m_hot_bytes = row_capacity * sizeof(ParticleWrite);
+        replacement.m_cold_bytes = row_capacity * sizeof(ParticleReadonly);
 
         // Only initialize's wholly default owner is cold. A published empty
         // generation has dummy row buffers and a complete sparse program donor.
-        const ParticleStorage &current = state.m_particles;
         const GpuEnvironment &environment = current.m_environment;
         const bool bootstrap = not current.m_sparse.m_state and
                                not current.m_committed_hot and
@@ -1004,9 +1243,13 @@ namespace pP::matter {
 
         const ITimerClock *const preparation_clock = state.m_timing ? state.m_timing->m_clock : nullptr;
         [[maybe_unused]] const TimePoint sparse_begin = preparation_clock ? preparation_clock->now() : TimePoint{};
-        const auto sparse_error = replacement.m_sparse.initialize_(
-            *state.m_device, *state.m_shaders, state.m_content_root, replacement.m_particle_count,
-            state.m_profile.m_grid_width, state.m_profile.m_grid_height, bootstrap ? nullptr : &current.m_sparse);
+        const u32 sparse_rows = resident_append ? static_cast<u32>(row_capacity) : replacement.m_particle_count;
+        const auto sparse_error = reuse_sparse
+                                      ? std::error_code{}
+                                      : replacement.m_sparse.initialize_(
+                                            *state.m_device, *state.m_shaders, state.m_content_root, sparse_rows,
+                                            state.m_profile.m_grid_width, state.m_profile.m_grid_height,
+                                            bootstrap ? nullptr : &current.m_sparse);
         [[maybe_unused]] const TimePoint sparse_end = preparation_clock ? preparation_clock->now() : TimePoint{};
 
         PPR_LOG(
@@ -1037,22 +1280,19 @@ namespace pP::matter {
             replacement.m_environment.m_has_terrain = terrain_present ? 1u : 0u;
             // Canonical masks and this existence witness publish/cancel together.
             replacement.m_environment.m_reserved = std::ranges::any_of(
-                                                       packed_terrain.m_boundary_tiles,
-                                                       [](const u32 word) { return word != 0u; })
+                                                       tile_words, [](const u32 word) { return word != 0u; })
                                                        ? 1u
                                                        : 0u;
 
             if (terrain_present) {
                 PPR_RETURN_ERROR_ON_FAIL(
-                    MatterGpu,
-                    createBuffer(
-                        *state.m_device, packed_terrain.m_masks.size() * sizeof(u32), sizeof(u32),
-                        packed_terrain.m_masks.data(), "PBMPM contour cell bins", replacement.m_terrain_masks));
+                    MatterGpu, createBuffer(
+                                   *state.m_device, mask_words.size() * sizeof(u32), sizeof(u32), mask_words.data(),
+                                   "PBMPM contour case words", replacement.m_terrain_masks));
                 PPR_RETURN_ERROR_ON_FAIL(
                     MatterGpu, createBuffer(
-                                   *state.m_device, packed_terrain.m_boundary_tiles.size() * sizeof(u32), sizeof(u32),
-                                   packed_terrain.m_boundary_tiles.data(), "PBMPM contour boundary tiles",
-                                   replacement.m_terrain_boundary_tiles));
+                                   *state.m_device, tile_words.size() * sizeof(u32), sizeof(u32), tile_words.data(),
+                                   "PBMPM contour boundary tiles", replacement.m_terrain_boundary_tiles));
             }
         }
 
@@ -1072,35 +1312,54 @@ namespace pP::matter {
             }
         }
 
-        const ParticleWrite empty_hot{};
-        const ParticleReadonly empty_cold{};
-        const GpuStaticShape empty_shape{};
-        PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu, createBuffer(
-                           *state.m_device, replacement.m_hot_bytes, sizeof(ParticleWrite),
-                           append             ? nullptr
-                           : hot_rows.empty() ? &empty_hot
-                                              : hot_rows.data(),
-                           "PBMPM committed hot rows", replacement.m_committed_hot));
-        PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu, createBuffer(
-                           *state.m_device, replacement.m_cold_bytes, sizeof(ParticleReadonly),
-                           append              ? nullptr
-                           : cold_rows.empty() ? &empty_cold
-                                               : cold_rows.data(),
-                           "PBMPM committed cold rows", replacement.m_committed_cold));
-        PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu, createBuffer(
-                           *state.m_device, replacement.m_hot_bytes, sizeof(ParticleWrite), nullptr,
-                           "PBMPM working hot rows", replacement.m_working_hot));
-        PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu, createBuffer(
-                           *state.m_device, replacement.m_cold_bytes, sizeof(ParticleReadonly), nullptr,
-                           "PBMPM working cold rows", replacement.m_working_cold));
+        if (reuse_rows) {
+            replacement.m_committed_hot = current.m_committed_hot;
+            replacement.m_committed_cold = current.m_committed_cold;
+            replacement.m_working_hot = current.m_working_hot;
+            replacement.m_working_cold = current.m_working_cold;
+        } else {
+            const ParticleWrite empty_hot{};
+            const ParticleReadonly empty_cold{};
+            const auto *const initial_hot = hot_rows.empty() ? &empty_hot : hot_rows.data();
+            const auto *const initial_cold = cold_rows.empty() ? &empty_cold : cold_rows.data();
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu,
+                createBuffer(
+                    *state.m_device, replacement.m_hot_bytes, sizeof(ParticleWrite), append ? nullptr : initial_hot,
+                    "PBMPM committed hot rows", replacement.m_committed_hot));
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu,
+                createBuffer(
+                    *state.m_device, replacement.m_cold_bytes, sizeof(ParticleReadonly),
+                    append ? nullptr : initial_cold, "PBMPM committed cold rows", replacement.m_committed_cold));
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, createBuffer(
+                               *state.m_device, replacement.m_hot_bytes, sizeof(ParticleWrite), nullptr,
+                               "PBMPM working hot rows", replacement.m_working_hot));
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, createBuffer(
+                               *state.m_device, replacement.m_cold_bytes, sizeof(ParticleReadonly), nullptr,
+                               "PBMPM working cold rows", replacement.m_working_cold));
+        }
+
+        const auto &sparse = reuse_sparse ? current.m_sparse : replacement.m_sparse;
+        const u64 readback_bytes = replacement.m_hot_bytes +
+                                   replacement.m_cold_bytes +
+                                   sparse.buffers().m_errors->getDesc().size;
+        if (reuse_rows and current.m_readback->getDesc().size >= readback_bytes) {
+            replacement.m_readback = current.m_readback;
+        } else {
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu,
+                createBuffer(
+                    *state.m_device, readback_bytes, 0u, nullptr, "PBMPM tick readback", replacement.m_readback, true));
+        }
+
         if (append) {
             replacement.m_shapes = state.m_particles.m_shapes;
             replacement.m_shape_count = state.m_particles.m_shape_count;
         } else {
+            const GpuStaticShape empty_shape{};
             PPR_RETURN_ERROR_ON_FAIL(
                 MatterGpu,
                 createBuffer(
@@ -1108,18 +1367,10 @@ namespace pP::matter {
                     shapes.empty() ? &empty_shape : shapes.data(), "PBMPM static shapes", replacement.m_shapes));
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu, createBuffer(
-                           *state.m_device,
-                           replacement.m_hot_bytes +
-                               replacement.m_cold_bytes +
-                               replacement.m_sparse.buffers().m_errors->getDesc().size,
-                           0u, nullptr, "PBMPM tick readback", replacement.m_readback, true));
-
         const u64 row_bytes = sizeof(ParticleWrite) + sizeof(ParticleReadonly);
         state.m_accounting.m_last_particle_upload_bytes = particles.size() * row_bytes;
-        state.m_accounting.m_last_particle_copy_bytes = static_cast<u64>(old_count) * row_bytes;
-        if (not append) {
+        state.m_accounting.m_last_particle_copy_bytes = reuse_rows ? 0u : static_cast<u64>(old_count) * row_bytes;
+        if (not append or (resident_append and particles.empty())) {
             state.m_replacement = std::move(replacement);
             return {};
         }
@@ -1148,7 +1399,7 @@ namespace pP::matter {
         encoder->setBufferState(cold_destination, rhi::ResourceState::CopyDestination);
         const u64 old_hot_bytes = static_cast<u64>(old_count) * sizeof(ParticleWrite);
         const u64 old_cold_bytes = static_cast<u64>(old_count) * sizeof(ParticleReadonly);
-        if (old_hot_bytes != 0u) {
+        if (not reuse_rows and old_hot_bytes != 0u) {
             encoder->setBufferState(state.m_particles.m_committed_hot, rhi::ResourceState::CopySource);
             encoder->setBufferState(state.m_particles.m_committed_cold, rhi::ResourceState::CopySource);
             encoder->copyBuffer(hot_destination, 0u, state.m_particles.m_committed_hot, 0u, old_hot_bytes);
@@ -1223,9 +1474,13 @@ namespace pP::matter {
 
     std::error_code GpuSolver::cancelPreparedReplacement() {
         PPR_RETURN_ERROR_ON_FAIL(
-            MatterGpu, not m_state or (m_state->m_pending_signal == 0u and m_state->m_snapshot_signal == 0u)
+            MatterGpu, not m_state or (m_state->m_pending_signal == 0u and
+                                          m_state->m_snapshot_signal == 0u and
+                                          not m_state->m_occupancy.m_lease)
                            ? std::error_code{}
                            : std::make_error_code(std::errc::device_or_resource_busy));
+        if (m_state and m_state->m_terrain_patch_failed)
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, m_state->m_failure.m_cause);
 
         PPR_RETURN_ERROR_ON_FAIL(MatterGpu, drain());
         if (m_state) {
@@ -1234,6 +1489,7 @@ namespace pP::matter {
             m_state->m_append_upload_cold.setNull();
             m_state->m_commands.setNull();
             m_state->m_replacement.reset();
+            m_state->m_paused_union.reset();
             m_state->m_failure = {};
         }
 
@@ -1241,25 +1497,176 @@ namespace pP::matter {
     }
 
     void GpuSolver::publishReplacement() noexcept {
+        PPR_ASSERT(m_state and not m_state->m_paused_union);
+        publishReplacement_();
+    }
+
+    void GpuSolver::publishAppendInPlace(GpuOccupancyMap &previous) noexcept {
+        PPR_ASSERT(
+            m_state and
+            m_state->m_paused_union and
+            m_state->m_occupancy.m_source == previous.m_source and
+            previous.m_words.size() == occupancyWords(previous.m_source.m_edge));
+        State &state = *m_state;
+        const auto &prepared = *state.m_paused_union;
+
+        publishReplacement_();
+        for (const u32 bin: prepared.m_birth_bins) {
+            previous.m_words[bin >> 5u] |= 1u << (bin & 31u);
+        }
+
+        previous.m_source.m_count = state.m_particles.m_particle_count;
+        previous.m_source.m_epoch = prepared.m_particle_epoch;
+        previous.m_query_sequence = 0u;
+        previous.m_provenance = EGpuOccupancyProvenance::paused_union;
+        state.m_occupancy.m_source = previous.m_source;
+        state.m_paused_union.reset();
+    }
+
+    void GpuSolver::publishReplacement_() noexcept {
         PPR_ASSERT(
             m_state and
             m_state->m_replacement.has_value() and
             not m_state->m_inflight and
             m_state->m_replacement_signal == 0u);
         State &state = *m_state;
+        if (not state.m_replacement->m_sparse.m_state) {
+            state.m_replacement->m_sparse = std::move(state.m_particles.m_sparse);
+        }
+
         state.m_particles = std::move(*state.m_replacement);
         state.m_replacement.reset();
         state.m_profile.m_particle_count = state.m_particles.m_particle_count;
         state.m_profile.m_shape_count = state.m_particles.m_shape_count;
         state.m_boundaries.m_body_count = 0u;
+        state.m_occupancy.m_source.reset();
         ++state.m_accounting.m_epoch;
         state.m_live_epoch->store(state.m_accounting.m_epoch, std::memory_order_release);
     }
 
     void GpuSolver::cancelReplacement() noexcept {
         PPR_ASSERT(not m_state or m_state->m_replacement_signal == 0u);
-        if (m_state)
+        if (m_state) {
             m_state->m_replacement.reset();
+            m_state->m_paused_union.reset();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // queue-ordered patches to installed terrain
+    // ------------------------------------------------------------------
+
+    std::error_code GpuSolver::patchTerrain(
+        const TerrainWordPatch mask_word_ranges, const TerrainWordPatch tile_word_ranges, const bool has_any_boundary) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu, m_state ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+        State &state = *m_state;
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, state.m_failure.m_cause);
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu, not busy() ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+
+        GpuEnvironment &environment = state.m_particles.m_environment;
+        const u32 boundary_flag = has_any_boundary ? 1u : 0u;
+        if (mask_word_ranges.m_ranges.empty() and tile_word_ranges.m_ranges.empty()) {
+            const bool valid = mask_word_ranges.m_words.empty() and
+                               tile_word_ranges.m_words.empty() and
+                               boundary_flag == environment.m_reserved;
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+            return {};
+        }
+
+        if (state.m_terrain_patch_signal != 0u) {
+            u64 completed{};
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, state.m_fence->getCurrentValue(&completed));
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, completed != std::numeric_limits<u64>::max()
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::no_such_device_or_address));
+
+            state.retireTerrainPatch(completed);
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, state.m_terrain_patch_signal == 0u ? std::error_code{}
+                                                              : std::make_error_code(std::errc::operation_in_progress));
+        }
+
+        const auto valid_ranges = [](const TerrainWordPatch patch, const u64 bits) {
+            const u64 words = (bits + 31u) / 32u;
+            u64 previous_end = 0u;
+            std::size_t offset = 0u;
+            for (const auto &range: patch.m_ranges) {
+                const u64 first = range.m_first_word;
+                if (range.m_count == 0u or
+                    first < previous_end or
+                    first >= words or
+                    range.m_count > words - first or
+                    range.m_count > patch.m_words.size() - offset)
+                    return false;
+
+                offset += range.m_count;
+                previous_end = first + range.m_count;
+                if (previous_end == words and (bits & 31u) != 0u and (patch.m_words[offset - 1u] >> (bits & 31u)) != 0u)
+                    return false;
+            }
+
+            return offset == patch.m_words.size();
+        };
+
+        const u64 cells = static_cast<u64>(environment.m_terrain_width) * environment.m_terrain_height;
+        const u64 tiles = static_cast<u64>((environment.m_terrain_width + 7u) / 8u) *
+                          ((environment.m_terrain_height + 7u) / 8u);
+        const bool valid = environment.m_has_terrain != 0u and
+                           state.m_next_signal != std::numeric_limits<u64>::max() and
+                           valid_ranges(mask_word_ranges, cells * 4u) and
+                           valid_ranges(tile_word_ranges, tiles) and
+                           (boundary_flag == environment.m_reserved or not tile_word_ranges.m_ranges.empty());
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu, valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+
+        const hal::ProfileScope scope{"Matter.Gpu.PatchTerrain"};
+        rhi::ComPtr<rhi::ICommandEncoder> encoder;
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, state.m_queue->createCommandEncoder(encoder.writeRef()));
+        const auto encode = [&](rhi::IBuffer *const buffer, const TerrainWordPatch patch) -> std::error_code {
+            if (patch.m_ranges.empty())
+                return {};
+
+            std::size_t offset = 0u;
+            encoder->setBufferState(buffer, rhi::ResourceState::CopyDestination);
+            for (const auto &range: patch.m_ranges) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    MatterGpu, encoder->uploadBufferData(
+                                   buffer, static_cast<u64>(range.m_first_word) * sizeof(u32),
+                                   static_cast<u64>(range.m_count) * sizeof(u32), patch.m_words.data() + offset));
+                offset += range.m_count;
+            }
+
+            encoder->setBufferState(buffer, rhi::ResourceState::ShaderResource);
+            return {};
+        };
+
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, encode(state.m_particles.m_terrain_masks, mask_word_ranges));
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, encode(state.m_particles.m_terrain_boundary_tiles, tile_word_ranges));
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, encoder->finish(state.m_terrain_patch_commands.writeRef()));
+
+        // The command keeps its upload staging alive until the same queue's
+        // fence proves execution. No terrain role or particle epoch changes.
+        state.m_terrain_patch_signal = state.m_next_signal++;
+        rhi::ICommandBuffer *commands[]{state.m_terrain_patch_commands};
+        rhi::IFence *fences[]{state.m_fence};
+        rhi::SubmitDesc submit{};
+        submit.commandBuffers = commands;
+        submit.commandBufferCount = 1u;
+        submit.signalFences = fences;
+        submit.signalFenceValues = &state.m_terrain_patch_signal;
+        submit.signalFenceCount = 1u;
+        if (const auto error = make_error_code(state.m_queue->submit(submit))) {
+            state.m_terrain_patch_failed = true;
+            state.m_failure.m_cause = error;
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, error);
+        }
+
+        environment.m_reserved = boundary_flag;
+        return {};
     }
 
     // ------------------------------------------------------------------
@@ -1399,19 +1806,22 @@ namespace pP::matter {
                     timing->begin(*encoder, expected_epoch, substeps, iterations, state.m_profile.m_particle_count);
                 }
 
-                encoder->setBufferState(state.m_particles.m_committed_hot, rhi::ResourceState::CopySource);
-                encoder->setBufferState(state.m_particles.m_committed_cold, rhi::ResourceState::CopySource);
-                encoder->setBufferState(state.m_particles.m_working_hot, rhi::ResourceState::CopyDestination);
-                encoder->setBufferState(state.m_particles.m_working_cold, rhi::ResourceState::CopyDestination);
-                encoder->copyBuffer(
-                    state.m_particles.m_working_hot, 0u, state.m_particles.m_committed_hot, 0u,
-                    state.m_particles.m_hot_bytes);
-                encoder->copyBuffer(
-                    state.m_particles.m_working_cold, 0u, state.m_particles.m_committed_cold, 0u,
-                    state.m_particles.m_cold_bytes);
+                const u64 live_hot_bytes = static_cast<u64>(state.m_profile.m_particle_count) * sizeof(ParticleWrite);
+                const u64 live_cold_bytes = static_cast<u64>(state.m_profile.m_particle_count) *
+                                            sizeof(ParticleReadonly);
+                if (live_hot_bytes != 0u) {
+                    encoder->setBufferState(state.m_particles.m_committed_hot, rhi::ResourceState::CopySource);
+                    encoder->setBufferState(state.m_particles.m_committed_cold, rhi::ResourceState::CopySource);
+                    encoder->setBufferState(state.m_particles.m_working_hot, rhi::ResourceState::CopyDestination);
+                    encoder->setBufferState(state.m_particles.m_working_cold, rhi::ResourceState::CopyDestination);
+                    encoder->copyBuffer(
+                        state.m_particles.m_working_hot, 0u, state.m_particles.m_committed_hot, 0u, live_hot_bytes);
+                    encoder->copyBuffer(
+                        state.m_particles.m_working_cold, 0u, state.m_particles.m_committed_cold, 0u, live_cold_bytes);
+                }
+
                 state.m_accounting.m_last_particle_upload_bytes = 0u;
-                state.m_accounting.m_last_particle_copy_bytes = static_cast<u64>(state.m_profile.m_particle_count) *
-                                                                (sizeof(ParticleWrite) + sizeof(ParticleReadonly));
+                state.m_accounting.m_last_particle_copy_bytes = live_hot_bytes + live_cold_bytes;
                 if (timing)
                     timing->mark(*encoder);
 
@@ -1427,8 +1837,7 @@ namespace pP::matter {
                         state.m_particles.m_terrain_boundary_tiles, rhi::ResourceState::ShaderResource);
                 }
 
-                encoder->setBufferState(state.m_contour_points, rhi::ResourceState::ShaderResource);
-                encoder->setBufferState(state.m_contour_cases, rhi::ResourceState::ShaderResource);
+                encoder->setBufferState(state.m_contour_words, rhi::ResourceState::ShaderResource);
                 encoder->setBufferState(state.m_empty_terrain, rhi::ResourceState::ShaderResource);
                 if (not predicted_boundaries.empty()) {
                     encoder->setBufferState(state.m_boundaries.m_bodies, rhi::ResourceState::CopyDestination);
@@ -1622,6 +2031,7 @@ namespace pP::matter {
             timing->collect(completed);
         }
 
+        state.retireTerrainPatch(completed);
         if (completed < state.m_pending_signal)
             return GpuTickOutcome{EGpuTickVerdict::pending};
 
@@ -1748,6 +2158,7 @@ namespace pP::matter {
         State &state = *m_state;
         std::swap(state.m_particles.m_committed_hot, state.m_particles.m_working_hot);
         std::swap(state.m_particles.m_committed_cold, state.m_particles.m_working_cold);
+        state.m_occupancy.m_source.reset();
         ++state.m_accounting.m_epoch;
         state.m_live_epoch->store(state.m_accounting.m_epoch, std::memory_order_release);
 
@@ -1779,6 +2190,231 @@ namespace pP::matter {
     }
 
     // ------------------------------------------------------------------
+    // exact committed occupancy and query lease
+    // ------------------------------------------------------------------
+
+    std::error_code GpuSolver::bindOccupancySource(const u64 expected_epoch, const GpuOccupancySource &source) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu,
+            m_state and not busy() ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+        State &state = *m_state;
+        const auto &bound = state.m_occupancy.m_source;
+        const u64 cells = static_cast<u64>(source.m_edge) * source.m_edge;
+        const bool valid = expected_epoch == state.m_accounting.m_epoch and
+                           source.m_count == state.m_particles.m_particle_count and
+                           source.m_owner_id != 0u and
+                           source.m_world != 0u and
+                           cells != 0u and
+                           cells <= std::numeric_limits<u32>::max() and
+                           std::isfinite(source.m_origin_x) and
+                           std::isfinite(source.m_origin_y) and
+                           (not bound or *bound == source);
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu, valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+
+        state.m_occupancy.m_source = source;
+        return {};
+    }
+
+    std::error_code GpuSolver::beginOccupancy(const GpuOccupancyTicket &ticket) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu,
+            m_state and not busy() ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+        State &state = *m_state;
+        auto &occupancy = state.m_occupancy;
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu, occupancy.m_source and *occupancy.m_source == ticket.m_source and ticket.m_sequence != 0u
+                           ? std::error_code{}
+                           : std::make_error_code(std::errc::invalid_argument));
+
+        const auto &source = *occupancy.m_source;
+        if (source.m_count == 0u) {
+            occupancy.m_lease = ticket;
+            state.m_accounting.m_last_occupancy_copy_bytes = 0u;
+            return {};
+        }
+
+        const u64 live_bytes = sizeof(GpuOccupancyStatus) + occupancyWords(source.m_edge) * sizeof(u32);
+        const u32 groups = (source.m_count - 1u) / kOccupancyGroup + 1u;
+        const auto &limits = state.m_device->getInfo().limits;
+        const bool supported = live_bytes <= limits.maxBufferSize and
+                               kOccupancyGroup <= limits.maxComputeThreadsPerGroup and
+                               kOccupancyGroup <= limits.maxComputeThreadGroupSize[0] and
+                               groups <= limits.maxComputeDispatchThreadGroups[0] and
+                               state.m_next_signal != std::numeric_limits<u64>::max();
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu, supported ? std::error_code{} : std::make_error_code(std::errc::value_too_large));
+
+        const hal::ProfileScope scope{"Matter.Gpu.OccupancySubmit"};
+        if (not occupancy.m_kernel.m_pipeline) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                MatterGpu, createOccupancyKernel(*state.m_device, *state.m_shaders, occupancy.m_kernel));
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, ensureOccupancyBuffers(*state.m_device, occupancy, live_bytes));
+
+        rhi::ComPtr<rhi::IShaderObject> root;
+        PPR_RETURN_ERROR_ON_FAIL(
+            MatterGpu, state.m_device->createRootShaderObject(occupancy.m_kernel.m_program, root.writeRef()));
+        const rhi::ShaderCursor cursor{root};
+        const std::array ids{source.m_owner_id, source.m_world, source.m_epoch, ticket.m_sequence};
+        OccupancyConstants constants{{}, source.m_count, source.m_edge, source.m_origin_x, source.m_origin_y};
+        for (u32 index = 0u; index < ids.size(); ++index) {
+            constants.m_identity[index * 2u] = static_cast<u32>(ids[index]);
+            constants.m_identity[index * 2u + 1u] = static_cast<u32>(ids[index] >> 32u);
+        }
+
+        rhi::ShaderCursor parameters{};
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, cursor["g_occupancy"].getDereferenced(parameters));
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, parameters.setData(&constants, sizeof(constants)));
+
+        auto *const hot = state.m_particles.m_committed_hot.get();
+        auto *const result = occupancy.m_result.get();
+        const rhi::BufferRange live_rows{0u, static_cast<u64>(source.m_count) * sizeof(ParticleWrite)};
+        const rhi::BufferRange live_result{0u, live_bytes};
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, cursor["g_hot"].setBinding(rhi::Binding(hot, live_rows)));
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, cursor["g_result"].setBinding(rhi::Binding(result, live_result)));
+
+        rhi::ComPtr<rhi::ICommandEncoder> encoder;
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, state.m_queue->createCommandEncoder(encoder.writeRef()));
+        encoder->setBufferState(hot, rhi::ResourceState::ShaderResource);
+        encoder->setBufferState(result, rhi::ResourceState::UnorderedAccess);
+        encoder->clearBuffer(result, fullRange(result));
+        // Vulkan uses a transfer fill for clearBuffer. Restore UAV state and
+        // order the clear on both transfer-fill and native-UAV-clear backends.
+        encoder->setBufferState(result, rhi::ResourceState::UnorderedAccess);
+        encoder->globalBarrier();
+
+        auto *const pass = encoder->beginComputePass();
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, pass ? std::error_code{} : std::make_error_code(std::errc::io_error));
+        pass->bindPipeline(occupancy.m_kernel.m_pipeline, root);
+        pass->dispatchCompute(groups, 1u, 1u);
+        pass->end();
+
+        encoder->setBufferState(result, rhi::ResourceState::CopySource);
+        encoder->setBufferState(occupancy.m_readback, rhi::ResourceState::CopyDestination);
+        encoder->copyBuffer(occupancy.m_readback, 0u, result, 0u, live_bytes);
+        PPR_RETURN_ERROR_ON_FAIL(MatterGpu, encoder->finish(state.m_commands.writeRef()));
+
+        occupancy.m_root = std::move(root);
+        occupancy.m_lease = ticket;
+        occupancy.m_signal = state.m_next_signal++;
+        state.m_failure = {};
+        state.m_inflight = true;
+
+        rhi::ICommandBuffer *commands[]{state.m_commands};
+        rhi::IFence *fences[]{state.m_fence};
+        rhi::SubmitDesc submit{};
+        submit.commandBuffers = commands;
+        submit.commandBufferCount = 1u;
+        submit.signalFences = fences;
+        submit.signalFenceValues = &occupancy.m_signal;
+        submit.signalFenceCount = 1u;
+        if (const auto error = make_error_code(state.m_queue->submit(submit))) {
+            state.m_failure.m_cause = error;
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, error);
+        }
+
+        ++state.m_accounting.m_occupancy_dispatches;
+        state.m_accounting.m_last_occupancy_copy_bytes = live_bytes;
+        return {};
+    }
+
+    Expected<GpuOccupancyPoll> GpuSolver::pollOccupancy(const std::optional<GpuOccupancyTicket> live_ticket) {
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            MatterGpu, m_state and m_state->m_occupancy.m_lease
+                           ? std::error_code{}
+                           : std::make_error_code(std::errc::operation_not_permitted));
+        State &state = *m_state;
+        auto &occupancy = state.m_occupancy;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(MatterGpu, state.m_failure.m_cause);
+        if (occupancy.m_signal != 0u) {
+            u64 completed{};
+            PPR_RETURN_UNEXPECTED_ON_FAIL(MatterGpu, state.m_fence->getCurrentValue(&completed));
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                MatterGpu, completed != std::numeric_limits<u64>::max()
+                               ? std::error_code{}
+                               : std::make_error_code(std::errc::no_such_device_or_address));
+            if (completed < occupancy.m_signal) {
+                return GpuOccupancyPoll{};
+            }
+
+            state.m_inflight = false;
+        }
+
+        const auto unmap = [&]() -> std::error_code {
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, state.m_device->unmapBuffer(occupancy.m_readback));
+            occupancy.m_readback_mapped = false;
+            return {};
+        };
+        if (occupancy.m_readback_mapped) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(MatterGpu, unmap());
+        }
+
+        const auto retire = [&]() {
+            occupancy.m_lease.reset();
+            occupancy.m_injected_status.reset();
+            occupancy.m_signal = 0u;
+            occupancy.m_root.setNull();
+            state.m_commands.setNull();
+        };
+        if (live_ticket != occupancy.m_lease) {
+            retire();
+            return GpuOccupancyPoll{.m_verdict = EGpuOccupancyVerdict::stale};
+        }
+
+        const auto &expected = live_ticket->m_source;
+        GpuOccupancyMap map;
+        map.m_words.resize(occupancyWords(expected.m_edge), 0u);
+        if (expected.m_count == 0u) {
+            map.m_source = expected;
+            map.m_provenance = EGpuOccupancyProvenance::validated_cpu;
+            retire();
+            return GpuOccupancyPoll{std::move(map), EGpuOccupancyVerdict::ready};
+        }
+
+        const hal::ProfileScope scope{"Matter.Gpu.OccupancyCollect"};
+        void *mapped{};
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            MatterGpu, state.m_device->mapBuffer(occupancy.m_readback, rhi::CpuAccessMode::Read, &mapped));
+        occupancy.m_readback_mapped = true;
+
+        GpuOccupancyStatus status{};
+        std::memcpy(&status, mapped, sizeof(status));
+        if (occupancy.m_injected_status) {
+            status = *occupancy.m_injected_status;
+        }
+
+        const bool matches = status.m_owner_id == expected.m_owner_id and
+                             status.m_world == expected.m_world and
+                             status.m_epoch == expected.m_epoch and
+                             status.m_query_sequence == live_ticket->m_sequence and
+                             status.m_count == expected.m_count and
+                             status.m_edge == expected.m_edge;
+        const bool valid = status.m_error_bits == 0u and status.m_reserved_zero == 0u;
+        if (matches and valid) {
+            const auto *const bits = static_cast<const std::byte *>(mapped) + sizeof(status);
+            std::memcpy(map.m_words.data(), bits, map.m_words.size() * sizeof(u32));
+        }
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(MatterGpu, unmap());
+        retire();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            MatterGpu, matches ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            MatterGpu, valid and occupancyPaddingZero(map.m_words, status.m_edge)
+                           ? std::error_code{}
+                           : std::make_error_code(std::errc::state_not_recoverable));
+
+        map.m_source = {
+            status.m_owner_id, status.m_world, status.m_epoch, status.m_count, status.m_edge, expected.m_origin_x,
+            expected.m_origin_y};
+        map.m_query_sequence = status.m_query_sequence;
+        map.m_provenance = EGpuOccupancyProvenance::fresh_gpu;
+        return GpuOccupancyPoll{std::move(map), EGpuOccupancyVerdict::ready};
+    }
+
+    // ------------------------------------------------------------------
     // committed inspection and safe teardown
     // ------------------------------------------------------------------
 
@@ -1800,14 +2436,18 @@ namespace pP::matter {
         const hal::ProfileScope scope{"Matter.Gpu.SnapshotSubmit"};
         rhi::ComPtr<rhi::ICommandEncoder> encoder;
         PPR_RETURN_ERROR_ON_FAIL(MatterGpu, state.m_queue->createCommandEncoder(encoder.writeRef()));
-        encoder->setBufferState(state.m_particles.m_committed_hot, rhi::ResourceState::CopySource);
-        encoder->setBufferState(state.m_particles.m_committed_cold, rhi::ResourceState::CopySource);
-        encoder->setBufferState(state.m_particles.m_readback, rhi::ResourceState::CopyDestination);
-        encoder->copyBuffer(
-            state.m_particles.m_readback, 0u, state.m_particles.m_committed_hot, 0u, state.m_particles.m_hot_bytes);
-        encoder->copyBuffer(
-            state.m_particles.m_readback, state.m_particles.m_hot_bytes, state.m_particles.m_committed_cold, 0u,
-            state.m_particles.m_cold_bytes);
+        const u64 live_hot_bytes = static_cast<u64>(state.m_profile.m_particle_count) * sizeof(ParticleWrite);
+        const u64 live_cold_bytes = static_cast<u64>(state.m_profile.m_particle_count) * sizeof(ParticleReadonly);
+        if (live_hot_bytes != 0u) {
+            encoder->setBufferState(state.m_particles.m_committed_hot, rhi::ResourceState::CopySource);
+            encoder->setBufferState(state.m_particles.m_committed_cold, rhi::ResourceState::CopySource);
+            encoder->setBufferState(state.m_particles.m_readback, rhi::ResourceState::CopyDestination);
+            encoder->copyBuffer(
+                state.m_particles.m_readback, 0u, state.m_particles.m_committed_hot, 0u, live_hot_bytes);
+            encoder->copyBuffer(
+                state.m_particles.m_readback, live_hot_bytes, state.m_particles.m_committed_cold, 0u, live_cold_bytes);
+        }
+
         PPR_RETURN_ERROR_ON_FAIL(MatterGpu, encoder->finish(state.m_commands.writeRef()));
 
         rhi::ICommandBuffer *commands[]{state.m_commands};
@@ -1929,17 +2569,35 @@ namespace pP::matter {
         if (particles.m_terrain_boundary_tiles)
             result.m_device_bytes += particles.m_terrain_boundary_tiles->getDesc().size;
 
+        const auto &occupancy = m_state->m_occupancy;
+        if (occupancy.m_result) {
+            result.m_device_bytes += occupancy.m_result->getDesc().size;
+            result.m_readback_capacity_bytes += occupancy.m_readback->getDesc().size;
+        }
+
         if (m_state->m_replacement) {
             const ParticleStorage &replacement = *m_state->m_replacement;
-            result.m_device_bytes += 2u * (replacement.m_hot_bytes + replacement.m_cold_bytes);
-            result.m_device_bytes += replacement.m_properties ? replacement.m_properties->getDesc().size : 0u;
-            result.m_device_bytes += replacement.m_sparse.capacity().m_lookup_bytes +
-                                     replacement.m_sparse.capacity().m_dynamic_bytes;
+            if (replacement.m_committed_hot != particles.m_committed_hot) {
+                result.m_device_bytes += 2u * (replacement.m_hot_bytes + replacement.m_cold_bytes);
+            }
+
+            if (replacement.m_readback != particles.m_readback) {
+                result.m_readback_capacity_bytes += replacement.m_readback->getDesc().size;
+            }
+
+            if (replacement.m_properties != particles.m_properties) {
+                result.m_device_bytes += replacement.m_properties->getDesc().size;
+            }
+
+            if (replacement.m_sparse.m_state) {
+                result.m_device_bytes += replacement.m_sparse.capacity().m_lookup_bytes +
+                                         replacement.m_sparse.capacity().m_dynamic_bytes;
+            }
+
             if (replacement.m_shapes != particles.m_shapes) {
                 result.m_device_bytes += replacement.m_shapes->getDesc().size;
             }
 
-            result.m_readback_capacity_bytes += replacement.m_readback->getDesc().size;
             if (replacement.m_terrain_masks and replacement.m_terrain_masks != particles.m_terrain_masks)
                 result.m_device_bytes += replacement.m_terrain_masks->getDesc().size;
 
@@ -1974,7 +2632,9 @@ namespace pP::matter {
         return m_state and (m_state->m_pending_signal != 0u or
                                m_state->m_snapshot_signal != 0u or
                                m_state->m_replacement.has_value() or
-                               m_state->m_sparse_encoding_open);
+                               m_state->m_occupancy.m_lease.has_value() or
+                               m_state->m_sparse_encoding_open or
+                               m_state->m_terrain_patch_failed);
     }
 
     void GpuSolver::injectCollectionFailureForTest(const std::error_code cause) noexcept {
@@ -1985,6 +2645,11 @@ namespace pP::matter {
     void GpuSolver::injectTickVerdictForTest(std::optional<std::array<u32, 6u>> words) noexcept {
         PPR_ASSERT(m_state != nullptr);
         m_state->m_injected_verdict = words;
+    }
+
+    void GpuSolver::injectOccupancyStatusForTest(const GpuOccupancyStatus &status) noexcept {
+        PPR_ASSERT(m_state and m_state->m_occupancy.m_signal != 0u);
+        m_state->m_occupancy.m_injected_status = status;
     }
 
     GpuTimingInspection GpuSolver::inspectTimingForTest() const noexcept {
@@ -2006,23 +2671,28 @@ namespace pP::matter {
         if (not m_state)
             return {};
 
-        if (m_state->m_inflight) {
+        if (m_state->m_inflight or m_state->m_terrain_patch_signal != 0u) {
             const hal::ProfileScope scope{"Matter.Gpu.Drain", hal::profile_blocking_category};
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, m_state->m_queue->waitOnHost());
             // Queue idleness alone cannot classify an ambiguous failed submit.
             // Sparse generations become reusable only after this tick's fence.
-            if (m_state->m_sparse_encoding_open) {
+            const u64 occupancy_signal = m_state->m_occupancy.m_signal;
+            if (m_state->m_sparse_encoding_open or m_state->m_terrain_patch_signal != 0u or occupancy_signal != 0u) {
                 u64 completed{};
                 PPR_RETURN_ERROR_ON_FAIL(MatterGpu, m_state->m_fence->getCurrentValue(&completed));
+                const u64 required = std::max(
+                    {m_state->m_pending_signal, m_state->m_terrain_patch_signal, occupancy_signal});
                 PPR_RETURN_ERROR_ON_FAIL(
-                    MatterGpu, completed != std::numeric_limits<u64>::max() and
-                                       m_state->m_pending_signal != 0u and
-                                       completed >= m_state->m_pending_signal
+                    MatterGpu, completed != std::numeric_limits<u64>::max() and required != 0u and completed >= required
                                    ? std::error_code{}
                                    : std::make_error_code(std::errc::state_not_recoverable));
-                PPR_RETURN_ERROR_ON_FAIL(
-                    MatterGpu, m_state->m_particles.m_sparse.settleEncoding(SparseEncodingDisposition::executed));
-                m_state->m_sparse_encoding_open = false;
+
+                m_state->retireTerrainPatch(completed);
+                if (m_state->m_sparse_encoding_open) {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        MatterGpu, m_state->m_particles.m_sparse.settleEncoding(SparseEncodingDisposition::executed));
+                    m_state->m_sparse_encoding_open = false;
+                }
             }
 
             m_state->m_inflight = false;
@@ -2072,6 +2742,12 @@ namespace pP::matter {
         if (m_state->m_readback_mapped) {
             PPR_RETURN_ERROR_ON_FAIL(MatterGpu, m_state->m_device->unmapBuffer(m_state->m_particles.m_readback));
             m_state->m_readback_mapped = false;
+        }
+
+        auto &occupancy = m_state->m_occupancy;
+        if (occupancy.m_readback_mapped) {
+            PPR_RETURN_ERROR_ON_FAIL(MatterGpu, m_state->m_device->unmapBuffer(occupancy.m_readback));
+            occupancy.m_readback_mapped = false;
         }
 
         if (m_state->m_timing) {

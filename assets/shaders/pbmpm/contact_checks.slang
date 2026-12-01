@@ -7,7 +7,7 @@ RWStructuredBuffer<int> g_contact_result;
 StructuredBuffer<int> g_gridSrc;
 
 // ------------------------------------------------------------------
-// lossless compact terrain decode against independent wide resources
+// canonical terrain word readback and case nibbles against the CPU mirror
 // ------------------------------------------------------------------
 
 [shader("compute")]
@@ -15,25 +15,30 @@ StructuredBuffer<int> g_gridSrc;
 void inspectCompactTerrain(uint lane : SV_GroupIndex) {
     uint failed = 0u;
     if (lane < 16u) {
-        ContourCase actual = contourCase(lane);
-        ContourCase expected = g_reference_cases[lane];
-        if (actual.segmentCount != expected.segmentCount || actual.triangleCount != expected.triangleCount) failed |= 1u;
-        for (uint index = 0u; index < 2u; ++index) {
-            if (actual.segments[index].begin != expected.segments[index].begin ||
-                actual.segments[index].end != expected.segments[index].end) failed |= 2u;
+        ContourCase shape = contourCase(lane);
+        uint first = 64u + lane * 4u;
+        g_contact_result[first] = int(shape.firstTriangle);
+        g_contact_result[first + 1u] = int(shape.triangleCount);
+        g_contact_result[first + 2u] = int(shape.firstEdge);
+        g_contact_result[first + 3u] = int(shape.edgeCount);
+
+        for (uint index = 0u; index < shape.triangleCount; ++index) {
+            g_contact_result[64u + 84u + shape.firstTriangle + index] = asint(contourTriangleWord(shape, index));
         }
 
-        for (uint index = 0u; index < 3u; ++index) {
-            ContourTriangle a = actual.triangles[index], b = expected.triangles[index];
-            if (a.a != b.a || a.b != b.b || a.c != b.c || a.solidCorners != b.solidCorners) failed |= 4u;
+        for (uint index = 0u; index < shape.edgeCount; ++index) {
+            g_contact_result[64u + 150u + shape.firstEdge + index] = asint(contourChordWord(shape, index));
         }
     }
 
-    if (lane < 8u && any(asuint(contourPoint(lane)) != asuint(referenceContourPoint(lane)))) failed |= 8u;
+    if (lane < 20u) {
+        int2 point = contourPoint32(lane);
+        g_contact_result[64u + 64u + lane] = point.x | (point.y << 8);
+    }
 
     uint cells = g_environment.terrainWidth * g_environment.terrainHeight;
     for (uint index = lane; index < cells; index += 64u) {
-        uint actual = (g_terrain_masks[index >> 3u] >> (4u * (index & 7u))) & 15u;
+        uint actual = terrainMask(index);
         if (actual != g_reference_masks[index]) failed |= 16u;
     }
 
@@ -51,7 +56,7 @@ void inspectCompactTerrain(uint lane : SV_GroupIndex) {
         for (int y = 0; y < 8; ++y) {
             for (int x = 0; x < 8; ++x) {
                 int2 at = cell + int2(x,y);
-                if (terrainCellValid(at)) expected = expected || referenceTerrainCase(at).segmentCount != 0u;
+                if (terrainCellValid(at)) expected = expected || referenceTerrainCase(at).edgeCount != 0u;
             }
         }
 
@@ -206,7 +211,8 @@ void inspectTerrainExteriorEndpoint(uniform float2 g_contact_query) {
 [numthreads(1,1,1)]
 void inspectTerrainPositionRepair(uniform float2 g_contact_query) {
     float2 repaired = terrainRepairPublishedPosition(g_contact_query, 0u);
-    TerrainFeature feature = terrainNearestFeature(g_contact_query, 0u);
+    TerrainFeature feature;
+    float squared = terrainIncidentFeature(g_contact_query - terrainOrigin(), feature);
 
     g_contact_result[0] = asint(repaired.x);
     g_contact_result[1] = asint(repaired.y);
@@ -215,7 +221,7 @@ void inspectTerrainPositionRepair(uniform float2 g_contact_query) {
     g_contact_result[4] = all(repaired == g_contact_query) ? 1 : 0;
     g_contact_result[5] = asint(feature.point.x);
     g_contact_result[6] = asint(feature.point.y);
-    g_contact_result[7] = asint(feature.fraction);
+    g_contact_result[7] = asint(squared);
     g_contact_result[8] = asint(g_contact_query.x);
     g_contact_result[9] = asint(g_contact_query.y);
     g_contact_result[10] = terrainPositionCertified(feature.point) ? 1 : 0;

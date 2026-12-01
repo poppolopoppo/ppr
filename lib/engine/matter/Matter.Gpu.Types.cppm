@@ -292,37 +292,27 @@ export namespace pP::matter {
     // lossless device terrain protocol
     // ------------------------------------------------------------------
 
-    struct PackedContourCase {
-        u32 m_low{};
-        u32 m_high{};
+    struct TerrainWordRange {
+        u32 m_first_word{};
+        u32 m_count{};
     };
 
-    struct PackedContourTables {
-        std::array<PackedContourCase, 16u> m_cases{};
-        u32 m_points{};
+    static_assert(std::is_standard_layout_v<TerrainWordRange> and std::is_trivially_copyable_v<TerrainWordRange>);
+    static_assert(sizeof(TerrainWordRange) == 8u and alignof(TerrainWordRange) == 4u);
+    static_assert(PPR_OFFSETOF(TerrainWordRange, m_first_word) == 0u);
+    static_assert(PPR_OFFSETOF(TerrainWordRange, m_count) == 4u);
+
+    /// Word payload for each range follows the previous range's payload.
+    struct TerrainWordPatch {
+        std::span<const TerrainWordRange> m_ranges{};
+        std::span<const u32> m_words{};
     };
 
-    struct PackedTerrain {
-        Array<u32> m_masks;
-        Array<u32> m_boundary_tiles;
-    };
-
-    /// Two count pairs, four 3-bit endpoint IDs and three 13-bit triangles;
-    /// the top nine bits are zero. All eight dyadic points share one u32.
-    [[nodiscard]] Expected<PackedContourTables> packContourTables(
-        std::span<const math::ContourPoint, 8u> points, std::span<const math::ContourCase, 16u> cases);
-    [[nodiscard]] math::ContourCase unpackContourCase(PackedContourCase packed) noexcept;
-    [[nodiscard]] math::ContourPoint unpackContourPoint(u32 packed, u32 index) noexcept;
+    [[nodiscard]] float terrainContactEpsilon(float origin_x, float origin_y, u32 width, u32 height) noexcept;
 
     /// Eight validated row-major masks per word and 32 boundary-tile bits per
-    /// word. Empty inputs retain empty arrays for the existing dummy binding.
-    [[nodiscard]] Expected<PackedTerrain> packTerrain(TerrainView terrain);
-
-    static_assert(sizeof(PackedContourCase) == 8u and alignof(PackedContourCase) == 4u);
-    static_assert(PPR_OFFSETOF(PackedContourCase, m_low) == 0u);
-    static_assert(PPR_OFFSETOF(PackedContourCase, m_high) == 4u);
-    static_assert(sizeof(PackedContourTables) == 132u and alignof(PackedContourTables) == 4u);
-    static_assert(PPR_OFFSETOF(PackedContourTables, m_points) == 128u);
+    /// word. Writes new output arrays only after validating the whole install.
+    [[nodiscard]] std::error_code packTerrain(TerrainView terrain, Array<u32> &mask_words, Array<u32> &tile_words);
 
     // ------------------------------------------------------------------
     // predicted boundaries and environment constants
@@ -352,7 +342,7 @@ export namespace pP::matter {
         float m_terrain_origin_x{};
         float m_terrain_origin_y{};
         u32 m_has_terrain{};
-        // Bit 0: validated canonical terrain contains at least one boundary segment.
+        // Bit 0: validated canonical terrain contains at least one boundary chord.
         u32 m_reserved{};
     };
 
@@ -418,5 +408,11 @@ export namespace pP::matter {
     static_assert(PPR_OFFSETOF(GpuEnvironment, m_reserved) == 28u);
     static_assert(std::is_standard_layout_v<GpuEnvironment> and std::is_trivially_copyable_v<GpuEnvironment>);
     static_assert(sizeof(GpuEnvironment) == 32u and alignof(GpuEnvironment) == 4u);
+    static_assert(PPR_OFFSETOF(GpuEnvironment, m_terrain_width) == 0u);
+    static_assert(PPR_OFFSETOF(GpuEnvironment, m_terrain_height) == 4u);
+    static_assert(PPR_OFFSETOF(GpuEnvironment, m_body_count) == 8u);
+    static_assert(PPR_OFFSETOF(GpuEnvironment, m_body_base) == 12u);
     static_assert(PPR_OFFSETOF(GpuEnvironment, m_terrain_origin_x) == 16u);
+    static_assert(PPR_OFFSETOF(GpuEnvironment, m_terrain_origin_y) == 20u);
+    static_assert(PPR_OFFSETOF(GpuEnvironment, m_has_terrain) == 24u);
 }

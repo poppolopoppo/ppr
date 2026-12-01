@@ -313,13 +313,18 @@ float4 projectGridContacts<let Cooperative : bool, let SandFriction : bool>(
     float2 sand = d;
     if (valid && mass > 0) {
         if (terrain.collides) {
-            // Explicit contour adaptation: the response point is the queried
-            // endpoint, matching the source unrotated box's interior semantics.
-            // The geometric closest point is retained separately by the query.
-            float gap = min(0.0, dot(terrain.normal, terrainEndpoint - terrainNode));
-            float penetration = dot(terrain.normal, d) - gap;
             float2 incoming = d;
-            d -= max(penetration, 0.0) * terrain.normal;
+            if (terrain.penetration == 0.0) {
+                TerrainFeature feature = terrainNearestFeature(terrainEndpoint, 0xffffffffu);
+                d = terrainConstrain(terrainFeatureCone(feature, 0xffffffffu), d);
+            } else {
+                // Preserve the interior grid response at the queried endpoint;
+                // the geometric nearest point is used by particle transport.
+                float gap = min(0.0, dot(terrain.normal, terrainEndpoint - terrainNode));
+                float penetration = dot(terrain.normal, d) - gap;
+                d -= max(penetration, 0.0) * terrain.normal;
+            }
+
             sand = d;
             if (SandFriction) sand = terrainCarryFriction(incoming, d, kSandTerrainFriction);
         }
@@ -516,8 +521,8 @@ bool bootstrapGridCertified() {
     }
 
     // Integer payload / positive multiplier and the 1e-5 mass cutoff bound d
-    // below 2^48. Canonical terrain has extent <=2^22 and nonzero half-grid
-    // segments; its finite normal/response and one bounded box keep arithmetic
+    // below 2^48. Terrain admission bounds the FP32 coordinate spacing, and
+    // canonical chords have nonzero length; its response and one bounded box keep arithmetic
     // below 2^64, and scaled node checks below 2^96. Thus conversion cannot
     // reject here. Only terrain coverage can fail; arbitrary colliders and
     // uncertified constants retain the complete original checks below.
