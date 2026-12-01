@@ -579,8 +579,8 @@ namespace pP {
     // ------------------------------------------------------------------
 
     std::optional<GridParticlePresentationIdentity> GridPass::activeParticlePresentation() const noexcept {
-        // The Stage A picture source must not advertise this publication when
-        // its non-gas field was unavailable, even if gas could still draw.
+        // A degraded non-gas field cannot certify a complete publication,
+        // even if gas could still draw.
         if (particleSurfaceUnavailable() != EParticleSurfaceUnavailable::none or not m_world.m_gpu_particles) {
             return std::nullopt;
         }
@@ -592,6 +592,19 @@ namespace pP {
 
         return GridParticlePresentationIdentity{
             view.m_world, view.m_publication, view.m_terrain_revision, view.m_joint_tick};
+    }
+
+    std::optional<GridParticlePresentationIdentity> GridPass::drawnParticleIdentity(
+        const bool released_scene) const noexcept {
+        const auto *const particles = m_world.m_gpu_particles.get();
+        if (not particles or
+            not particles->m_prepared or
+            particleSurfaceUnavailable() != EParticleSurfaceUnavailable::none or
+            (not released_scene and m_world.m_particle_presentation != EParticlePresentation::current)) {
+            return std::nullopt;
+        }
+
+        return releasedParticleIdentity();
     }
 
     bool GridPass::gpuParticleFrameCurrent(const std::optional<GridParticleGpuView> &view) const noexcept {
@@ -699,8 +712,7 @@ namespace pP {
         }
     }
 
-    std::error_code GridPass::holdGpuParticles_(const PreRenderContext &context) {
-        ++m_world.m_particle_hold_attempts;
+    std::error_code GridPass::preparePackedParticleHold_(const PreRenderContext &context) {
         m_world.m_particle_presentation = EParticlePresentation::held;
 
         // Only a completed pack may be presented. Before the first pack there is
@@ -739,6 +751,13 @@ namespace pP {
                 }
             }
         }
+
+        return {};
+    }
+
+    std::error_code GridPass::holdGpuParticles_(const PreRenderContext &context) {
+        ++m_world.m_particle_hold_attempts;
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, preparePackedParticleHold_(context));
 
         // While the solver runs, the committed publication is normally one epoch
         // behind the capture, so a short hold is the ordinary liveness lag, not an
@@ -828,7 +847,7 @@ namespace pP {
         }
 
         frame.m_cell_metres = static_cast<float>(metadata.m_cell_metres);
-        frame.m_origin = static_cast<float>(particles.m_view.m_origin);
+        frame.m_origin = static_cast<float>(particles.m_packed_origin);
         frame.m_count = count;
         // Only the capture census reads this; the recull never encodes it.
         frame.m_moving_count = metadata.m_moving_count;
@@ -1100,10 +1119,11 @@ namespace pP {
             replacement->m_orientation_draw = replacement->m_orientation[replacement->m_orientation_accepted_role];
         }
 
-        // The callable fallback requires a copyable owner through the reader fence.
-        std::shared_ptr<GpuParticleStorage> retired{std::move(m_world.m_gpu_particles)};
+        // Keep the accepted packed allocation selectable until the new storage's
+        // writes are submitted. A rejected encoder restores it without copying.
+        PPR_ASSERT(not m_world.m_displaced_gpu_particles);
+        m_world.m_displaced_gpu_particles = std::move(m_world.m_gpu_particles);
         m_world.m_gpu_particles = std::move(replacement);
-        m_deferred_releases.defer(m_world.m_last_reader, [held = std::move(retired)]() mutable { held.reset(); });
         return {};
     }
 
@@ -1157,6 +1177,10 @@ namespace pP {
         // so it clears even before the first publication.
         m_particle_surface_encoded = false;
         m_particle_surface_preparation = EParticleSurfacePreparation::unprepared;
+        if (m_world.m_displaced_gpu_particles) {
+            m_world.m_gpu_particles = std::move(m_world.m_displaced_gpu_particles);
+        }
+
         if (not m_world.m_gpu_particles) {
             return;
         }
@@ -1198,6 +1222,17 @@ namespace pP {
     // ------------------------------------------------------------------
     // GPU circle packing and stable visible row IDs
     // ------------------------------------------------------------------
+
+    std::error_code GridPass::prepareReleasedParticles(const PreRenderContext &context) {
+        settleParticleAttempt_();
+        if (m_spatial_msaa) {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, validateSpatialContent());
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureSpatialPrograms_(context.m_device));
+        }
+
+        deriveParticleSurfaceLane_(true);
+        return preparePackedParticleHold_(context);
+    }
 
     std::error_code GridPass::prepareGpuParticles(const PreRenderContext &context, const u32 census_world_edge) {
         // A previous frame that prepared particles but was definitely not submitted

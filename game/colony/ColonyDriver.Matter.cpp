@@ -196,6 +196,10 @@ namespace pP::colony {
     }
 
     Expected<bool> ColonyDriver::advanceDetachMatter() {
+        if (m_matter_runtime and m_update) {
+            m_matter_runtime->revokeReleasedScene(m_update->m_ticket);
+        }
+
         if (m_matter_terminal) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 ColonyMatter, not matterDeviceOwned() and not m_matter_request and not m_matter_pending
@@ -310,6 +314,9 @@ namespace pP::colony {
         m_stopping = true;
         m_radial_force = {};
         m_pending_particle_tool.reset();
+        if (m_matter_runtime and m_update) {
+            m_matter_runtime->revokeReleasedScene(m_update->m_ticket);
+        }
 
         // Stop closes admission first. A healthy writer that already changed
         // the world owns its numerical installation and rigid continuation.
@@ -855,6 +862,10 @@ namespace pP::colony {
             } else {
                 m_update->m_phase = EUpdatePhase::terminal;
                 m_matter_terminal = true;
+                if (m_matter_runtime) {
+                    m_matter_runtime->revokeReleasedScene(m_update->m_ticket);
+                }
+
                 PPR_RETAIN_ERROR_ON_FAIL(ColonyMatter, m_step_error, error);
             }
         }

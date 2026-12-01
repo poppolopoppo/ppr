@@ -1727,13 +1727,16 @@ namespace pP {
         return found->second.m_payload;
     }
 
-    void GridPass::notifyFrameSubmitted(const FenceCompletionValue submit_value) noexcept {
+    void GridPass::notifyFrameSubmitted(const FenceCompletionValue submit_value, const bool released_scene) noexcept {
         m_last_submitted_value = submit_value;
         m_world.m_last_reader = submit_value;
-        commitSlabUploads_();
+        if (not released_scene) {
+            commitSlabUploads_();
+        }
+
         settleSlabDraw_(submit_value);
 
-        if (m_world.m_terrain_staging_encoded) {
+        if (not released_scene and m_world.m_terrain_staging_encoded) {
             const u32 slot = m_world.m_terrain_staging_slot;
             if (slot < kTileRingSize) {
                 m_world.m_terrain_staging_values[slot] = submit_value;
@@ -1756,11 +1759,24 @@ namespace pP {
             particles.m_packed_metadata = particles.m_pending_metadata;
             particles.m_packed_terrain = particles.m_pending_terrain;
             particles.m_packed_count = particles.m_pending_count;
+            particles.m_packed_origin = particles.m_view.m_origin;
             particles.m_packed_metadata_owner = std::move(particles.m_pending_packed_metadata_owner);
             particles.m_pending_pack = false;
         }
         if (m_world.m_gpu_particles) {
             auto &particles = *m_world.m_gpu_particles;
+            if (not released_scene and
+                m_world.m_particle_presentation == EParticlePresentation::current and
+                particles.m_prepared and
+                particles.m_packed_owner) {
+                particles.m_packed_identity = {
+                    particles.m_view.m_world,
+                    particles.m_view.m_publication,
+                    particles.m_view.m_terrain_revision,
+                    particles.m_view.m_joint_tick,
+                };
+            }
+
             // The orientation candidate becomes accepted with this submission and
             // only this submission. A rejected encoding never reaches here, so it
             // cannot mutate the accepted history; a failure after scene A does not
@@ -1790,11 +1806,18 @@ namespace pP {
                                                : particles.m_orientation_history;
         }
 
-        m_world.m_upload_submission_pending = false;
-        for (WorldResources *const world: {m_candidate_world.get(), m_retiring_world.get()}) {
-            if (world != nullptr and world->m_upload_submission_pending) {
-                world->m_last_reader = submit_value;
-                world->m_upload_submission_pending = false;
+        if (not released_scene) {
+            if (m_world.m_displaced_gpu_particles) {
+                std::shared_ptr<GpuParticleStorage> retired{std::move(m_world.m_displaced_gpu_particles)};
+                m_deferred_releases.defer(submit_value, [held = std::move(retired)]() mutable { held.reset(); });
+            }
+
+            m_world.m_upload_submission_pending = false;
+            for (WorldResources *const world: {m_candidate_world.get(), m_retiring_world.get()}) {
+                if (world != nullptr and world->m_upload_submission_pending) {
+                    world->m_last_reader = submit_value;
+                    world->m_upload_submission_pending = false;
+                }
             }
         }
         m_tile_slot_values[m_last_used_slot] = submit_value;
@@ -3422,6 +3445,47 @@ namespace pP {
     // world-lighting owner
     // ------------------------------------------------------------------
 
+    bool GridPass::releasedSceneReady() const noexcept {
+        const auto *const particles = m_world.m_gpu_particles.get();
+        return m_world.m_slab and
+               m_world.m_slab->m_instances and
+               m_world.m_slab->m_template_vertices and
+               m_world.m_terrain_cells and
+               m_world.m_terrain_palette and
+               m_world.m_source_materials and
+               m_world.m_diagnostic_mode == EGridDiagnosticMode::textured and
+               (not worldLightingRequired() or (m_world.m_lighting and m_world.m_lighting->hasPublishedCells())) and
+               (particles ? (particles->m_packed_owner and
+                                particles->m_packed_metadata_owner and
+                                particles->m_packed and
+                                particles->m_orientation_draw)
+                          : not m_world.m_particle_seeds_dirty);
+    }
+
+    bool GridPass::preservesReleasedScene(const GridStagedFrame &stage) const noexcept {
+        // A live slab update may stage copy commands and candidate rows.
+        // Changes to the catalog, diagnostic backing, or seed inventory have
+        // their own lifecycle and can replace resources before an A submission.
+        return m_world.m_slab and
+               not stage.m_reset_caches and
+               stage.m_diagnostic_mode == EGridDiagnosticMode::textured and
+               stage.m_particle_batches.empty() and
+               stage.m_cell_size_m == m_world.m_cell_size_m and
+               stage.m_has_catalog == m_world.m_contours_enabled and
+               stage.m_boundary_material_id == m_world.m_boundary_material_id and
+               (not stage.m_slab or not stage.m_slab->m_initial or stage.m_ack_seed == m_world.m_slab->m_seed);
+    }
+
+    bool GridPass::holdReleasedLighting() noexcept {
+        return m_world.m_lighting and m_world.m_lighting->holdAcceptedAttempt();
+    }
+
+    std::optional<GridParticlePresentationIdentity> GridPass::releasedParticleIdentity() const noexcept {
+        return m_world.m_gpu_particles and m_world.m_gpu_particles->m_packed_owner
+                   ? std::optional{m_world.m_gpu_particles->m_packed_identity}
+                   : std::nullopt;
+    }
+
     std::error_code GridPass::prepareWorldLighting(const PreRenderContext &context, const WorldLightingFrame &frame) {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, m_ready and m_shader_service.isValid() and not m_content_dir.empty()
@@ -3884,14 +3948,14 @@ namespace pP {
         return {};
     }
 
-    std::error_code GridPass::prepareGpuVisibility(const PreRenderContext &context) {
+    std::error_code GridPass::prepareGpuVisibility(const PreRenderContext &context, const bool released_scene) {
         m_visibility_prepared = false;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, m_ready ? std::error_code{} : std::make_error_code(std::errc::not_connected));
 
         reclaimCompleted_(context.m_completed_fence_value);
         if (m_world.m_slab) {
-            return prepareSlabDraw_(context);
+            return prepareSlabDraw_(context, released_scene);
         }
 
         PPR_RETURN_ERROR_ON_FAIL(
@@ -4649,7 +4713,7 @@ namespace pP {
 
     std::error_code GridPass::prepareBackgroundInputs(
         const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
-        const rhi::ScissorRect &scissor) {
+        const rhi::ScissorRect &scissor, const bool released_scene) {
         if (m_spatial_msaa) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, validateSpatialContent());
         }
@@ -4667,8 +4731,11 @@ namespace pP {
             GridPass, m_ready ? std::error_code{} : std::make_error_code(std::errc::not_connected));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureLightingFallback_(context.m_device));
         reclaimCompleted_(context.m_completed_fence_value);
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareSlabUploads(context));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, admitParticleSeeds_(context.m_device));
+        if (not released_scene) {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareSlabUploads(context));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, admitParticleSeeds_(context.m_device));
+        }
+
         if (not m_world.m_has_background) {
             return {};
         }
@@ -4713,7 +4780,7 @@ namespace pP {
         // The backdrop has a consumer only when the non-spatial copy path is
         // encoded (it samples every bake texel) or the current frame submits an
         // optical slab, terrain tile or particle that can reach the bake.
-        deriveParticleSurfaceLane_();
+        deriveParticleSurfaceLane_(released_scene);
         const bool copy_encoded = not m_spatial_msaa;
         m_background_needs_backdrop = copy_encoded or backdropConsumerVisible_();
         if (m_spatial_msaa and not m_background_needs_backdrop) {

@@ -1565,11 +1565,47 @@ namespace pP::game::tests::detail::checkpoint {
             auto &driver = *owner.m_driver;
             PPR_TEST_ASSERT(driver.matterState()->m_identity == MatterIdentity{30u + replay, 8u, 4u});
 
-            owner.update(TimeSpan{std::chrono::seconds{1}} / 60u);
+            // Hold the real owner lane across admission, so pause cannot race
+            // ahead of the admitted writer or behind a fast GPU completion.
+            const auto readable = driver.presentationBoundary();
+            PPR_TEST_ASSERT(readable and not driver.editPending() and not driver.paused());
+            {
+                bool resumed = false;
+                PPR_DEFER {
+                    if (not resumed) {
+                        release_frame.release();
+                    }
+                };
+
+                auto packet = std::make_shared<FramePacket>();
+                packet->m_frame_id = 10u + replay;
+                packet->m_framebuffer_size = int2{64, 64};
+                RenderFrameRequest frame{};
+                frame.m_packet = std::move(packet);
+                frame.m_world_boundary = readable;
+                PPR_TEST_ASSERT(not lane.submitFrame(std::move(frame)));
+                PPR_TEST_ASSERT(frame_entered.try_acquire_for(std::chrono::seconds{30}));
+
+                owner.update(TimeSpan{std::chrono::seconds{1}} / driver.tickHz());
+                const auto writer = owner.m_runtime.worldWriterTicket();
+                PPR_TEST_ASSERT(writer and driver.physicsPending() and not driver.editPending());
+                driver.setPaused(true);
+                PPR_TEST_ASSERT(driver.paused() and not driver.presentationBoundary());
+                PPR_TEST_ASSERT(owner.m_runtime.worldWriterTicket() == writer);
+
+                release_frame.release();
+                resumed = true;
+            }
+
             owner.drain();
             owner.update(TimeSpan{});
-            PPR_TEST_ASSERT(not driver.physicsPending() and not driver.particleSnapshotCurrent());
+            const auto drained = driver.releasedBoundary();
+            PPR_TEST_ASSERT(drained and drained->m_released_sequence > readable->m_released_sequence);
+            PPR_TEST_ASSERT(driver.paused() and not driver.physicsPending() and not driver.editPending());
+            PPR_TEST_ASSERT(not owner.m_runtime.worldWriterTicket() and not driver.particleSnapshotCurrent());
+            PPR_TEST_ASSERT(driver.tickCount() == checkpoint.m_tick + 1u);
             PPR_TEST_ASSERT(driver.matterState() == nullptr);
+            driver.setPaused(false);
 
             if (replay == 0u) {
                 const GridWorldIdentity previous{501u, 30u, saved->m_descriptor.m_content_fingerprint};

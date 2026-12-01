@@ -61,6 +61,8 @@ export namespace pP {
         float m_sharpen_strength{0.5f};
         bool m_auto_exposure{true}, m_bloom_enabled{true};
         bool m_sharpen_enabled{true};
+
+        [[nodiscard]] bool operator==(const PostProcessSettings &) const noexcept = default;
     };
 
     /// Finite fields, a positive adaptation time constant, an ordered EV clamp,

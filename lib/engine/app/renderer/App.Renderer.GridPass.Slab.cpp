@@ -849,13 +849,21 @@ namespace pP {
         slab->m_args_read = false;
     }
 
-    std::error_code GridPass::prepareSlabDraw_(const PreRenderContext &context) {
+    void GridPass::discardUnsubmittedSlab() noexcept {
+        if (m_world.m_slab) {
+            m_world.m_slab->m_encoded = false;
+            settleSlabDraw_(kFenceValueNone);
+        }
+    }
+
+    std::error_code GridPass::prepareSlabDraw_(const PreRenderContext &context, const bool released_scene) {
         const hal::ProfileScope scope{"GridPass.SlabVisibility"};
         settleSlabDraw_(kFenceValueNone);
         auto &slab = *m_world.m_slab;
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, not slab.m_pending or slab.m_encoded ? std::error_code{}
-                                                           : std::make_error_code(std::errc::operation_not_permitted));
+            GridPass, released_scene or not slab.m_pending or slab.m_encoded
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::operation_not_permitted));
 
         const u32 edge = m_world.m_world_edge;
         const u32 axis = slabAxisCount(edge + 1u, kSlabBlockEdge);
@@ -892,8 +900,8 @@ namespace pP {
         auto &args = slab.m_args_scratch;
         args.clear();
         const std::span<const SlabBlockUpload> edits =
-            slab.m_pending ? std::span<const SlabBlockUpload>{slab.m_pending->m_edits.m_blocks}
-                           : std::span<const SlabBlockUpload>{};
+            not released_scene and slab.m_pending ? std::span<const SlabBlockUpload>{slab.m_pending->m_edits.m_blocks}
+                                                  : std::span<const SlabBlockUpload>{};
         for (u32 y = first_y; y <= last_y; ++y) {
             const auto [low_y, high_y] = bounds(y);
             auto edit = std::ranges::lower_bound(edits, y * axis + first_x, {}, &SlabBlockUpload::m_block_id);

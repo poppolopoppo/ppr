@@ -964,6 +964,88 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not lane.releaseWorldBoundary(second));
         };
 
+        PPR_UNIT_TEST (released_scene_offer_cannot_cross_the_writer_release) {
+            std::binary_semaphore entered{0}, resume{0};
+            std::counting_semaphore<> wake{0};
+            RenderLane lane{};
+            bool resumed{};
+            PPR_DEFER {
+                if (not resumed) {
+                    resume.release();
+                }
+
+                lane.requestStop();
+                std::ignore = lane.join();
+            };
+            const auto definitely_rejected = std::make_error_code(std::errc::io_error);
+            PPR_TEST_ASSERT(not lane.start(
+                {},
+                [&](const RenderFrameRequest &request, RenderFrameResult &) {
+                    if (request.m_packet->m_frame_id == 1u) {
+                        entered.release();
+                        resume.acquire();
+                    }
+
+                    return request.m_packet->m_frame_id == 3u ? definitely_rejected : std::error_code{};
+                },
+                {}, [&] { wake.release(); }));
+
+            const WorldBoundary content{31u, 32u, 6u, EWorldBoundaryPhase::released};
+            const WorldBoundary source{31u, 32u, 8u, EWorldBoundaryPhase::released};
+            PPR_TEST_ASSERT(not lane.bindWorldBoundary(source));
+            lane.publishReleasedScene(ReleasedSceneStamp{content, 17u});
+
+            auto preceding = makeRequest(1u);
+            preceding.m_world_boundary = source;
+            PPR_TEST_ASSERT(not lane.submitFrame(std::move(preceding)));
+            PPR_TEST_ASSERT(entered.try_acquire_for(std::chrono::seconds{30}));
+
+            const WorldUpdateTicket writer{source, 9u};
+            PPR_TEST_ASSERT(not lane.sealWorldBoundary(writer));
+            const auto lease = lane.leaseReleasedScene();
+            PPR_TEST_ASSERT(lease and lease->m_content == content and lease->m_writer_sequence == writer.m_sequence);
+
+            auto redraw = makeRequest(2u);
+            redraw.m_grid_stage.m_scene_boundary_closed = true;
+            redraw.m_grid_stage.m_offer_released_scene = true;
+            redraw.m_released_scene = lease;
+            PPR_TEST_ASSERT(not lane.submitFrame(redraw));
+
+            PPR_TEST_ASSERT(not lane.releaseWorldBoundary(writer));
+            PPR_TEST_ASSERT(lane.submitFrame(redraw) == std::errc::device_or_resource_busy);
+
+            const WorldBoundary successor_boundary{31u, 32u, 9u, EWorldBoundaryPhase::released};
+            auto successor = makeRequest(3u);
+            successor.m_world_boundary = successor_boundary;
+            PPR_TEST_ASSERT(not lane.submitFrame(std::move(successor)));
+            resume.release();
+            resumed = true;
+
+            Array<RenderFrameResult> results{};
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+            while (results.size() < 3u and std::chrono::steady_clock::now() < deadline) {
+                const auto error = lane.drainResults(results);
+                PPR_TEST_ASSERT(not error or error == definitely_rejected);
+                if (results.size() < 3u) {
+                    std::ignore = wake.try_acquire_until(deadline);
+                }
+            }
+
+            PPR_TEST_ASSERT(results.size() == 3u);
+            PPR_TEST_ASSERT(results[1u].m_frame_id == 2u and results[1u].m_dropped);
+            PPR_TEST_ASSERT(not results[1u].m_execution_sample);
+            PPR_TEST_ASSERT(results[2u].m_frame_id == 3u and not results[2u].m_dropped);
+            PPR_TEST_ASSERT(
+                results[2u].m_scene_source == EFrameSceneSource::live_ab and results[2u].m_execution_sample);
+            PPR_TEST_ASSERT(results[2u].m_error == definitely_rejected and not lane.terminalError());
+
+            const WorldUpdateTicket next_writer{successor_boundary, 10u};
+            PPR_TEST_ASSERT(not lane.sealWorldBoundary(next_writer));
+            const auto still_selectable = lane.leaseReleasedScene();
+            PPR_TEST_ASSERT(still_selectable and still_selectable->m_content == content);
+            PPR_TEST_ASSERT(not lane.releaseWorldBoundary(next_writer));
+        };
+
         PPR_UNIT_TEST (retained_operation_survives_duplicate_wakes_and_stop) {
             std::binary_semaphore submitted{0};
             std::atomic<bool> fence_ready{};
@@ -2201,6 +2283,7 @@ namespace pP::tests {
             detail::RenderLaneGate::throwing_wait_pump_keeps_installed_replacement,
             detail::RenderLaneGate::owned_operation_wakes_without_frames_and_holds_completed_slot,
             detail::RenderLaneGate::world_reader_requires_the_exact_released_sequence,
+            detail::RenderLaneGate::released_scene_offer_cannot_cross_the_writer_release,
             detail::RenderLaneGate::retained_operation_survives_duplicate_wakes_and_stop,
             detail::RenderLaneGate::queued_operation_cancel_destroys_captures_before_acknowledgement,
             detail::RenderLaneGate::small_callable_reentry_never_runs_under_slot_lock,

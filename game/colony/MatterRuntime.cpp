@@ -1387,6 +1387,12 @@ namespace pP::colony {
         return {};
     }
 
+    void MatterRuntime::revokeReleasedScene(const WorldUpdateTicket &ticket) noexcept {
+        if (m_world_writer == ticket and m_lane) {
+            m_lane->revokeReleasedScene(ticket);
+        }
+    }
+
     void MatterRuntime::retireWorldBoundary(const WorldBoundary boundary) noexcept {
         if (m_world_boundary != boundary) {
             return;

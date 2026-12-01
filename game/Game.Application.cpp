@@ -605,6 +605,20 @@ namespace demo {
         // camera controller (Slice 2 resize-deviation fix).
         colony::ColonyUiState m_ui_state{};
         colony::ColonyPresentation m_ui_presentation{};
+        Array<colony::AgentSummary> m_panel_agents{};
+        std::shared_ptr<const colony::ContentCatalog> m_panel_catalog{};
+        std::string m_panel_profile{};
+
+        struct PanelWorldSnapshot {
+            u64 m_generation{}, m_tick{};
+            double m_sim_ms{};
+            colony::PathCounts m_paths{};
+            u32 m_edge{}, m_visible{}, m_total_chunks{}, m_dirty_chunks{}, m_errands{}, m_dug{};
+            u32 m_cells_per_metre{1u};
+            u32 m_speed{1u};
+            bool m_paused{};
+        };
+        PanelWorldSnapshot m_panel_world{};
         Array<game::ui::FeedbackRect> m_ui_feedback{};
         Array<colony::ToolMaterialChoice> m_ui_tool_materials{};
         colony::ColonyHover m_hover{};
@@ -1308,7 +1322,11 @@ namespace demo {
             if (live_writer or capture_draining) {
                 stage = {};
                 stage.m_scene_boundary_closed = true;
-                super_t::submitGridStage(std::move(stage), std::nullopt);
+                stage.m_offer_released_scene = live_writer and
+                                               not m_driver->matterStalled() and
+                                               game::canSelectSessionWorldView(m_world_transition);
+                stage.m_allow_no_scene = capture_draining or not m_world_frame_presented;
+                super_t::submitGridStage(std::move(stage), std::nullopt, m_matter_runtime.worldWriterTicket());
                 return;
             }
 
@@ -2250,10 +2268,20 @@ namespace demo {
 
             map.m_snapshot = camera->getSnapshot();
             map.m_viewport = m_pan_controller->getViewport();
-            map.m_world_edge = m_workshop_open ? m_workshop_ui.m_world_edge
-                                               : (m_driver ? m_driver->grid().edge() : m_map_size);
-            map.m_cells_per_metre = m_workshop_open ? colony::kFineCellsPerMetre
-                                                    : (m_driver ? m_driver->cellsPerMetre() : 1u);
+            if (m_workshop_open) {
+                map.m_world_edge = m_workshop_ui.m_world_edge;
+                map.m_cells_per_metre = colony::kFineCellsPerMetre;
+            } else if (m_driver and m_driver->presentationBoundary()) {
+                map.m_world_edge = m_driver->grid().edge();
+                map.m_cells_per_metre = m_driver->cellsPerMetre();
+            } else if (m_driver and m_panel_world.m_generation == m_driver->worldGeneration()) {
+                map.m_world_edge = m_panel_world.m_edge;
+                map.m_cells_per_metre = m_panel_world.m_cells_per_metre;
+            } else {
+                map.m_world_edge = m_map_size;
+                map.m_cells_per_metre = 1u;
+            }
+
             map.m_valid = map.m_viewport.isDrawable() and map.m_snapshot.m_viewport_size.y > 0.0f;
             return map;
         }
@@ -3797,14 +3825,23 @@ namespace demo {
             }
         }
 
-        /// Stable-key agent lookup over the live summaries; nullopt when the
-        /// agent is gone (deletion/regeneration). Copies the row: summaries
-        /// rebuild every tick, so never hold the reference.
-        [[nodiscard]] std::optional<colony::AgentSummary> findAgent_(const u64 key) const noexcept {
+        [[nodiscard]] std::span<const colony::AgentSummary> panelAgents_() const noexcept {
             if (not m_driver) {
-                return std::nullopt;
+                return {};
             }
-            for (const colony::AgentSummary &row: m_driver->agentSummaries()) {
+
+            if (m_driver->presentationBoundary()) {
+                return m_driver->agentSummaries();
+            }
+
+            return m_panel_world.m_generation == m_driver->worldGeneration()
+                       ? std::span<const colony::AgentSummary>{m_panel_agents}
+                       : std::span<const colony::AgentSummary>{};
+        }
+
+        /// Copy the matching row: even the readable summaries rebuild every tick.
+        [[nodiscard]] std::optional<colony::AgentSummary> findAgent_(const u64 key) const noexcept {
+            for (const colony::AgentSummary &row: panelAgents_()) {
                 if (row.m_key == key) {
                     return row;
                 }
@@ -3837,7 +3874,7 @@ namespace demo {
                 kAgentPickPx * m_pan_controller->getLogicalMetresPerPixel(), kAgentPickMinWorld);
             std::optional<u64> best{};
             float best_d2 = std::numeric_limits<float>::max();
-            for (const colony::AgentSummary &row: m_driver->agentSummaries()) {
+            for (const colony::AgentSummary &row: panelAgents_()) {
                 const float dx = world_xy.x - row.m_x;
                 const float dy = world_xy.y - row.m_y;
                 const bool inside = std::abs(dx) <= 0.4f + radius and std::abs(dy) <= 0.9f + radius;
@@ -3933,7 +3970,7 @@ namespace demo {
         /// name the result through the same selectAgent_ path a world click
         /// uses. Selection only - it never arms a follow.
         void selectNextAgent_() noexcept {
-            const std::span<const colony::AgentSummary> rows = m_driver->agentSummaries();
+            const std::span<const colony::AgentSummary> rows = panelAgents_();
             if (rows.empty()) {
                 postNotice_("No colonists to select", std::errc::invalid_argument);
                 return;
@@ -4086,48 +4123,112 @@ namespace demo {
             m_performance_widget.observeFrameInterval(frame_ms);
         }
 
-        [[nodiscard]] std::error_code drawPanel_(const std::span<const sim::ChunkPos> edits) {
-            // Determine visible chunk tiles from the current camera snapshot.
-            Array<GridTileSubmission> submissions{};
-            const sim::ChunkGrid &grid = m_driver->grid();
-            submissions.reserve(grid.chunkCount());
-            for (u32 y = 0u; y < grid.chunksPerEdge(); ++y) {
-                for (u32 x = 0u; x < grid.chunksPerEdge(); ++x) {
-                    const sim::ChunkPos pos{x, y};
-                    if (not grid.isResident(pos)) {
-                        continue;
-                    }
-                    const i32 min_x = static_cast<i32>(x * sim::kChunkEdge);
-                    const i32 min_y = static_cast<i32>(y * sim::kChunkEdge);
-                    submissions.push_back(
-                        GridTileSubmission{
-                            .m_tile_range =
-                                {min_x, min_y, min_x + static_cast<i32>(sim::kChunkEdge),
-                                    min_y + static_cast<i32>(sim::kChunkEdge)},
-                            .m_chunk_id = sim::chunkIndexOf(pos),
-                        });
-                }
-            }
-
+        [[nodiscard]] std::error_code drawPanel_(
+            const std::span<const sim::ChunkPos> edits, const bool readable = true) {
             const CameraSnapshot &camera = getMainCamera()->getSnapshot();
-            const u32 cells_per_metre = m_driver->cellsPerMetre();
-            Expected<GridTilePlan> plan = GridPass::planTiles(
-                camera, submissions, 1.0f / static_cast<float>(cells_per_metre));
-            if (not plan) [[unlikely]] {
-                return plan.error();
-            }
-            // Slice 1 uses exactly one tile per chunk, so these counts coincide.
-            const u32 visible = safe_narrowing(plan->m_tiles.size());
-            const colony::PathCounts paths = m_driver->pathCounts();
-            // The caller supplies the owned publication summary. While an edit
-            // prepares, no candidate chunks have published and this view is empty;
-            // the remaining panel reads describe the still-committed session.
+            if (readable) {
+                // Determine visible chunk tiles from the current camera snapshot.
+                Array<GridTileSubmission> submissions{};
+                const sim::ChunkGrid &grid = m_driver->grid();
+                submissions.reserve(grid.chunkCount());
+                for (u32 y = 0u; y < grid.chunksPerEdge(); ++y) {
+                    for (u32 x = 0u; x < grid.chunksPerEdge(); ++x) {
+                        const sim::ChunkPos pos{x, y};
+                        if (not grid.isResident(pos)) {
+                            continue;
+                        }
+                        const i32 min_x = static_cast<i32>(x * sim::kChunkEdge);
+                        const i32 min_y = static_cast<i32>(y * sim::kChunkEdge);
+                        submissions.push_back(
+                            GridTileSubmission{
+                                .m_tile_range =
+                                    {min_x, min_y, min_x + static_cast<i32>(sim::kChunkEdge),
+                                        min_y + static_cast<i32>(sim::kChunkEdge)},
+                                .m_chunk_id = sim::chunkIndexOf(pos),
+                            });
+                    }
+                }
 
-            // Slice 4 read-outs gathered for the panel: live needs keyed by
-            // stable agent key, and the follow flag taken from the one
-            // source of truth (the controller's follow target), so the Stop
-            // following control only exists while a follow is actually armed.
-            refreshAgentNeeds_();
+                const u32 cells_per_metre = m_driver->cellsPerMetre();
+                Expected<GridTilePlan> plan = GridPass::planTiles(
+                    camera, submissions, 1.0f / static_cast<float>(cells_per_metre));
+                if (not plan) [[unlikely]] {
+                    return plan.error();
+                }
+                // Slice 1 uses exactly one tile per chunk, so these counts coincide.
+                const u64 generation = m_driver->worldGeneration();
+                const u64 tick = m_driver->tickCount();
+                const bool new_agent_rows = m_panel_world.m_generation != generation or
+                                            m_panel_world.m_tick != tick or
+                                            m_panel_world.m_edge == 0u;
+                m_panel_world = {
+                    .m_generation = generation,
+                    .m_tick = tick,
+                    .m_sim_ms = m_driver->simMs(),
+                    .m_paths = m_driver->pathCounts(),
+                    .m_edge = grid.edge(),
+                    .m_visible = safe_narrowing(plan->m_tiles.size()),
+                    .m_total_chunks = safe_narrowing(grid.chunkCount()),
+                    .m_dirty_chunks = safe_narrowing(grid.dirtyChunkCount()),
+                    .m_errands = m_driver->errandCount(),
+                    .m_dug = m_driver->digTotal(),
+                    .m_cells_per_metre = cells_per_metre,
+                    .m_speed = m_driver->speed(),
+                    .m_paused = m_driver->paused(),
+                };
+                // The caller supplies the owned publication summary. While an edit
+                // prepares, no candidate chunks have published and this view is empty;
+                // the remaining panel reads describe the still-committed session.
+
+                // Slice 4 read-outs gathered for the panel: live needs keyed by
+                // stable agent key, and the follow flag taken from the one
+                // source of truth (the controller's follow target), so the Stop
+                // following control only exists while a follow is actually armed.
+                refreshAgentNeeds_();
+                const std::optional<sim::GlobalCellPos> hovered_cell =
+                    m_hover.m_world ? std::optional<sim::GlobalCellPos>{m_hover.m_target} : std::nullopt;
+                std::optional<sim::GlobalCellPos> inspected_cell = m_ui_state.m_pinned;
+                if (not inspected_cell and not m_selected_agent and m_ui_state.m_tool == colony::EColonyTool::inspect) {
+                    inspected_cell = hovered_cell;
+                }
+
+                game::ui::captureColonyPresentation(m_ui_presentation, *m_driver, hovered_cell, inspected_cell);
+                if (new_agent_rows) {
+                    m_panel_agents.assign(m_ui_presentation.m_agents.begin(), m_ui_presentation.m_agents.end());
+                }
+
+                m_ui_presentation.m_agents = m_panel_agents;
+                if (m_panel_profile != m_ui_presentation.m_world.m_profile) {
+                    m_panel_profile = m_ui_presentation.m_world.m_profile;
+                }
+
+                m_ui_presentation.m_world.m_profile = m_panel_profile;
+
+                // Keep the cell names and tool choices backed across the seal.
+                const auto *const prepared = m_driver->preparedWorld();
+                if ((prepared ? &prepared->catalog() : nullptr) != m_panel_catalog.get()) {
+                    m_ui_tool_materials.clear();
+                    m_panel_catalog = prepared ? prepared->catalogOwner() : nullptr;
+                    if (m_panel_catalog) {
+                        for (const auto &material: m_panel_catalog->materials()) {
+                            if (material.m_representation == colony::EMaterialRepresentation::particle and
+                                material.m_phase != colony::EMaterialPhase::gas) {
+                                m_ui_tool_materials.push_back({material.m_key, material.m_key});
+                            }
+                        }
+                    }
+                }
+            } else if (m_panel_world.m_generation != m_driver->worldGeneration()) {
+                m_panel_world = {};
+                m_ui_presentation = {};
+                m_ui_tool_materials.clear();
+                m_agent_needs_rows.clear();
+                m_panel_agents.clear();
+                m_panel_profile.clear();
+                m_panel_catalog.reset();
+            }
+
+            const auto &world = m_panel_world;
             const bool following = m_pan_controller and m_pan_controller->getFollowTarget().has_value();
 
             // Slice 5 preview read-out for the tool strip: only a rect that
@@ -4143,24 +4244,13 @@ namespace demo {
             // SIMULATED time (tick * period), never CPU. The dig pending
             // estimate is issued-minus-applied clamped at zero (an upper
             // bound - the driver FIFO sheds under overflow).
-            const u64 tick_count = m_driver->tickCount();
-            const double sim_ms = m_driver->simMs();
+            const u64 tick_count = world.m_tick;
+            const double sim_ms = world.m_sim_ms;
             const double tick_hz = tick_count > 0u and sim_ms > 0.0 ? 1000.0 * static_cast<double>(tick_count) / sim_ms
                                                                     : 0.0;
             const auto &frame_statistics = m_performance_widget.frameStatistics();
-            const u64 dig_applied = static_cast<u64>(m_driver->digTotal());
+            const u64 dig_applied = world.m_dug;
             const u64 dig_pending_est = m_dig_issued >= dig_applied ? m_dig_issued - dig_applied : 0u;
-
-            // One read-only view assembled from live state; the panel never
-            // touches simulation state and returns at most one intent.
-            const std::optional<sim::GlobalCellPos> hovered_cell =
-                m_hover.m_world ? std::optional<sim::GlobalCellPos>{m_hover.m_target} : std::nullopt;
-            std::optional<sim::GlobalCellPos> inspected_cell = m_ui_state.m_pinned;
-            if (not inspected_cell and not m_selected_agent and m_ui_state.m_tool == colony::EColonyTool::inspect) {
-                inspected_cell = hovered_cell;
-            }
-
-            game::ui::captureColonyPresentation(m_ui_presentation, *m_driver, hovered_cell, inspected_cell);
 
             // Screen anchor for the pinned Inspector: the same camera snapshot
             // the world rendered with, so the read-out sits on the pinned cell
@@ -4169,7 +4259,7 @@ namespace demo {
             // preview maps to fine cells), so the anchor matches the marker
             // ring drawn for that same cell.
             const auto pinned_screen = [&]() -> std::optional<colony::ColonyScreenPoint> {
-                if (not m_ui_state.m_pinned) {
+                if (not readable or not m_ui_state.m_pinned) {
                     return std::nullopt;
                 }
 
@@ -4186,22 +4276,12 @@ namespace demo {
                 return colony::ColonyScreenPoint{.m_x = client->x, .m_y = client->y};
             }();
 
-            m_ui_tool_materials.clear();
-            if (const auto *const prepared = m_driver->preparedWorld()) {
-                for (const auto &material: prepared->catalog().materials()) {
-                    if (material.m_representation == colony::EMaterialRepresentation::particle and
-                        material.m_phase != colony::EMaterialPhase::gas) {
-                        m_ui_tool_materials.push_back({material.m_key, material.m_key});
-                    }
-                }
-            }
-
             const ui::ReproductionInfo reproduction{
                 .m_world = m_ui_presentation.m_world.m_profile,
                 .m_seed = m_ui_presentation.m_seed,
                 .m_camera = &camera,
-                .m_edge_cells = grid.edge(),
-                .m_cells_per_metre = cells_per_metre,
+                .m_edge_cells = world.m_edge,
+                .m_cells_per_metre = world.m_cells_per_metre,
             };
             const std::string reproduction_text = ui::formatReproduction(reproduction);
 
@@ -4211,13 +4291,13 @@ namespace demo {
                 .m_performance = &m_performance_widget,
                 .m_counts =
                     colony::ColonyPanelCounts{
-                        .m_visible_chunks = visible,
-                        .m_visible_tiles = visible,
-                        .m_paths = paths.m_paths,
-                        .m_partials = paths.m_partials,
-                        .m_blocked = paths.m_blocked,
-                        .m_errands = m_driver->errandCount(),
-                        .m_dug_total = m_driver->digTotal(),
+                        .m_visible_chunks = world.m_visible,
+                        .m_visible_tiles = world.m_visible,
+                        .m_paths = world.m_paths.m_paths,
+                        .m_partials = world.m_paths.m_partials,
+                        .m_blocked = world.m_paths.m_blocked,
+                        .m_errands = world.m_errands,
+                        .m_dug_total = world.m_dug,
                         .m_wake_radius = colony::kDigWakeCells,
                         .m_affected_chunks = safe_narrowing(edits.size()),
                         .m_dig_mode = m_tool.m_dig_armed,
@@ -4244,16 +4324,16 @@ namespace demo {
                         .m_tick_hz = tick_hz,
                         .m_tick_count = tick_count,
                         .m_sim_ms = sim_ms,
-                        .m_paused = m_driver->paused(),
-                        .m_speed = m_driver->speed(),
+                        .m_paused = world.m_paused,
+                        .m_speed = world.m_speed,
                         // Read render-owned counts from completed lane results.
                         .m_submitted_chunks = renderDiagnostics().m_grid_staged_tiles,
-                        .m_total_chunks = grid.chunkCount(),
+                        .m_total_chunks = world.m_total_chunks,
                         .m_staged_tiles = renderDiagnostics().m_grid_staged_tiles,
                         .m_cached_tiles = renderDiagnostics().m_grid_cached_tiles,
                         .m_last_edit_chunks = safe_narrowing(edits.size()),
-                        .m_dirty_chunks = grid.dirtyChunkCount(),
-                        .m_live_errands = m_driver->errandCount(),
+                        .m_dirty_chunks = world.m_dirty_chunks,
+                        .m_live_errands = world.m_errands,
                         .m_dig_issued = m_dig_issued,
                         .m_dig_pending_est = dig_pending_est,
                         .m_gpu_validation = IRhiService::get()->isGpuAssistedValidationEnabled(),
@@ -4340,7 +4420,10 @@ namespace demo {
             // Screen-space feedback (rings/outlines/preview) draws on the
             // non-consuming background list behind chrome, clipped to the
             // world region; opaque native overlays cover it.
-            drawFeedbackOverlay_(frame);
+            if (readable) {
+                drawFeedbackOverlay_(frame);
+            }
+
             return {};
         }
 
@@ -6972,6 +7055,8 @@ namespace demo {
         }
 
         void settleGameFrame_(const RenderFrameResult &result) {
+            const bool surface_presented = result.m_presented and not result.m_error and not result.m_dropped;
+            const auto &picture = result.m_presented_reconstruction;
             if (m_profile_capture) {
                 settleProfileCaptureFrame_(result);
             }
@@ -6985,18 +7070,20 @@ namespace demo {
                         m_exercise_history_last_reset = *result.m_reconstruction;
                     }
                 }
-                if (result.m_presented and not result.m_error and not result.m_dropped) {
-                    m_exercise_presented_frame = result.m_frame_id;
+                if (surface_presented and picture and result.m_presented_grid.m_world_generation != 0u) {
+                    m_exercise_presented_frame = picture->m_frame;
                     m_exercise_presented_generation = result.m_surface_generation;
                     m_exercise_presented_world = result.m_presented_grid;
                     m_exercise_presented_inspection = result.m_inspection.has_value();
                     if (result.m_inspection) {
                         m_exercise_presented_inspection_settings = result.m_inspection->m_settings;
                     }
-                    for (const auto &[frame, revision]: m_exercise_frame_revisions) {
-                        if (frame == result.m_frame_id) {
-                            m_exercise_presented_live_revision = revision;
-                            break;
+                    if (result.m_presented_lighting_matches_request) {
+                        for (const auto &[frame, revision]: m_exercise_frame_revisions) {
+                            if (frame == picture->m_frame) {
+                                m_exercise_presented_live_revision = revision;
+                                break;
+                            }
                         }
                     }
                 }
@@ -7015,7 +7102,7 @@ namespace demo {
             }
 
             observeRetiredGpu_(result.m_gpu_timings);
-            if (m_worldgen_acceptance and result.m_presented and not result.m_error and not result.m_dropped) {
+            if (m_worldgen_acceptance and surface_presented and picture) {
                 ++m_acceptance_presentations;
             }
             if (m_worldgen_report and result.m_cpu_observations) {
@@ -7032,7 +7119,7 @@ namespace demo {
                 m_acceptance_peak_textures = std::max(
                     m_acceptance_peak_textures, result.m_grid_observations->m_texture_entries);
             }
-            if (m_worldgen_report and result.m_presented and not result.m_error and not result.m_dropped) {
+            if (m_worldgen_report and surface_presented) {
                 const auto now = m_observation_clock->now();
                 auto &sample = m_worldgen_observations[observationPhase_()];
                 ++sample.m_presentations;
@@ -7045,7 +7132,8 @@ namespace demo {
                     m_first_loading_observed = now;
                 }
             }
-            if (m_driver and
+            if (result.m_scene_source == EFrameSceneSource::live_ab and
+                m_driver and
                 m_initial_presentation and
                 m_initial_graphics.consume(result, m_driver->worldGeneration())) {
                 m_initial_presentation = false;
@@ -7053,13 +7141,19 @@ namespace demo {
                 m_present_full_refresh = false;
                 m_grid_reset_pending = false;
             }
-            if (result.m_presented and not result.m_error and not result.m_dropped) {
+            if (surface_presented) {
                 // Arm the loading latch once a frame was presented with the progress
                 // modal up. A workshop -> game request keeps a live (paused) driver, so
                 // a driverless-only predicate would leave the queued job gated forever.
                 if (not m_driver or m_world_modal) {
                     m_loading_presented = true;
                 }
+            }
+
+            if (surface_presented and
+                picture and
+                result.m_scene_source == EFrameSceneSource::live_ab and
+                result.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted) {
                 if (m_world_transition.m_phase == game::ESessionWorldPhase::awaiting_presentation) {
                     const auto step = game::advanceSessionWorldTransition(
                         m_world_transition, m_driver.get(), nullptr, m_matter_runtime, {.m_frame = &result});
@@ -7369,7 +7463,9 @@ namespace demo {
             // Phase: selection. Validate the agent key and refresh an
             // active follow target from the live position, ahead of the
             // controller update in super so this frame already tracks.
-            refreshSelection_();
+            if (not m_driver or m_driver->presentationBoundary()) {
+                refreshSelection_();
+            }
 
             // Input poll, camera, pass updates, and UI run in super; pass encode
             // and present run in render(), after this body, so the submits below
@@ -7408,7 +7504,7 @@ namespace demo {
                 frozen.m_particle_presentation = EParticlePresentation::held;
                 submitSessionGridStage_(std::move(frozen));
                 PPR_RETURN_ERROR_ON_FAIL(Demo, pollDisplaySession_(std::chrono::duration<float>(dt).count()));
-                PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_({}));
+                PPR_RETURN_ERROR_ON_FAIL(Demo, drawPanel_({}, false));
                 return {};
             }
 

@@ -585,6 +585,18 @@ namespace pP {
         m_submitted_instances.clear();
     }
 
+    void TrianglePass::beginInstanceUpdate() noexcept {
+        std::swap(m_previous_instances, m_submitted_instances);
+    }
+
+    void TrianglePass::settleInstanceUpdate(const bool submitted) noexcept {
+        if (not submitted) {
+            std::swap(m_previous_instances, m_submitted_instances);
+        }
+
+        m_previous_instances.clear();
+    }
+
     std::error_code TrianglePass::applyStagedFrame(const TriangleStagedFrame &stage) {
         clearInstances();
         for (const SubmittedInstance &instance: stage.m_instances) {

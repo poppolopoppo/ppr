@@ -98,11 +98,41 @@ export namespace pP {
         [[nodiscard]] bool operator==(const WorldUpdateTicket &) const noexcept = default;
     };
 
+    // Admission identity for the owner lane's selectable render resources.
+    struct ReleasedSceneStamp {
+        WorldBoundary m_content{};
+        FenceCompletionValue m_publication{};
+
+        [[nodiscard]] bool matches(const WorldBoundary &boundary) const noexcept {
+            return m_content.m_device_owner_id == boundary.m_device_owner_id and
+                   m_content.m_world_incarnation == boundary.m_world_incarnation and
+                   m_content.m_released_sequence <= boundary.m_released_sequence;
+        }
+
+        [[nodiscard]] bool operator==(const ReleasedSceneStamp &) const noexcept = default;
+    };
+
+    // The content stamp is not a world-read ticket. Sequence zero authorizes
+    // owner-lane fallback within an already admitted live frame.
+    struct ReleasedSceneLease : ReleasedSceneStamp {
+        u64 m_writer_sequence{};
+
+        [[nodiscard]] bool operator==(const ReleasedSceneLease &) const noexcept = default;
+    };
+
+    enum class EFrameSceneSource : u8 {
+        live_ab,
+        released_ab,
+        retained_c
+    };
+
     // Scene draws only; preparation and transport are independent.
     struct SceneVisibility {
         bool m_background{true};
         bool m_terrain{true};
         bool m_particles{true};
+
+        [[nodiscard]] bool operator==(const SceneVisibility &) const noexcept = default;
     };
 
     enum class ERenderFrameDrop : u8 {
@@ -146,10 +176,19 @@ export namespace pP {
         u64 m_surface_capture_sequence{}; // Snapshot of the main-side diagnostic request.
         std::optional<u64> m_coverage_revision{};
         std::optional<WorldBoundary> m_world_boundary{};
+        std::optional<ReleasedSceneLease> m_released_scene{};
         TimePoint m_queued_at{};
 
         [[nodiscard]] bool retainedPictureOnly() const noexcept {
-            return m_grid_stage.m_scene_boundary_closed;
+            return m_grid_stage.m_scene_boundary_closed and not m_released_scene;
+        }
+
+        [[nodiscard]] EFrameSceneSource sceneSource() const noexcept {
+            if (m_released_scene) {
+                return EFrameSceneSource::released_ab;
+            }
+
+            return retainedPictureOnly() ? EFrameSceneSource::retained_c : EFrameSceneSource::live_ab;
         }
     };
 
@@ -292,6 +331,7 @@ export namespace pP {
         // Producer of the pixels presented by C. Retained C carries the
         // original accepted B stamp, including its serial and resolved extent.
         std::optional<ReconstructionHistoryStamp> m_presented_reconstruction{};
+        u64 m_presented_camera_revision{}, m_presented_camera_cut{}, m_presented_coverage_revision{};
         // Present only when stage B accepts the mode carried by the request.
         std::optional<bool> m_accepted_upsampling{};
 
@@ -318,10 +358,13 @@ export namespace pP {
         std::error_code m_surface_capture_error{};
         bool m_dropped{false};
         ERenderFrameDrop m_drop_reason{ERenderFrameDrop::none};
+        std::optional<EFrameSceneSource> m_scene_source{};
         bool m_surface_capture_attempted{};
-        // True only when this frame was submitted and its surface present
-        // succeeded. CPU staging and queue acceptance alone do not set it.
+        // Surface disposition, including loading UI. A selected B picture
+        // has its own proof in m_presented_reconstruction.
         bool m_presented{false};
+        // The selected B used the lighting settings of its producer request.
+        bool m_presented_lighting_matches_request{};
         // Echoed from the request's reservation identity so the owner can
         // match/reserve exactly once; stale results never release another
         // run's credit (owner validates against its live epoch).
@@ -546,6 +589,10 @@ export namespace pP {
         [[nodiscard]] std::error_code bindWorldBoundary(WorldBoundary boundary);
         [[nodiscard]] std::error_code sealWorldBoundary(const WorldUpdateTicket &ticket);
         [[nodiscard]] std::error_code releaseWorldBoundary(const WorldUpdateTicket &ticket);
+        [[nodiscard]] std::optional<ReleasedSceneLease> leaseReleasedScene(
+            std::optional<WorldBoundary> live = {}) noexcept;
+        void publishReleasedScene(std::optional<ReleasedSceneStamp> scene) noexcept;
+        void revokeReleasedScene(const WorldUpdateTicket &ticket) noexcept;
         void retireWorldBoundary(WorldBoundary boundary) noexcept;
 
         // Expected absence means only this exact accepted ticket is pending.
@@ -747,6 +794,11 @@ export namespace pP {
         std::shared_ptr<RenderLaneOperationTicket::Record> m_operation_record{};
         std::optional<WorldBoundary> m_world_boundary{};
         std::optional<WorldUpdateTicket> m_world_writer{};
+        std::optional<ReleasedSceneStamp> m_released_scene_admission{};
+        SurfaceIdentity m_scene_surface{};
+        bool m_released_scene_revoked{};
+        [[nodiscard]] std::optional<ReleasedSceneLease> leaseReleasedSceneLocked_(
+            std::optional<WorldBoundary> live = {}) const noexcept;
         [[nodiscard]] ERenderFrameDrop frameAdmission_(const RenderFrameRequest &request) const noexcept;
         void traceFrameAdmission_(
             const RenderFrameRequest &request, const char *phase, const char *reason, bool writer_sealed, bool worker,
