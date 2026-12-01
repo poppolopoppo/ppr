@@ -131,8 +131,11 @@ export namespace pP {
         [[nodiscard]] const FrameTracePicture *picture(u32 slot, FenceCompletionValue fence) const noexcept;
 
     private:
+        friend class RenderLane;
+
         struct Stream;
         explicit FrameTrace(const ITimerClock &clock);
+        void mainAt(TimePoint timestamp, FrameTraceEvent event) noexcept;
 
         const ITimerClock &m_clock;
         TimePoint m_origin;

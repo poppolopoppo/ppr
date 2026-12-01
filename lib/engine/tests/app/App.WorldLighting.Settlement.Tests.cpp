@@ -1468,32 +1468,38 @@ namespace pP::tests::detail::WorldLightingSettlement {
         [[nodiscard]] std::error_code draw() {
             return ApplicationEditor::render();
         }
-        void presentInitialFrame() {
+        void drawAfterClientProvisioning(const auto &stage) {
             constexpr auto frame_delta = std::chrono::milliseconds{16};
 
             for (u32 attempt = 0u; attempt < 4u; ++attempt) {
-                // Direct tick/draw skips the run loop's client provisioning
-                // boundary. A detached UI capacity miss is retried there.
-                PPR_TEST_ASSERT(not serviceControls_());
+                // Direct tick/draw skips the run loop's client control boundary.
+                // Release the receipt before provisioning and restage on retry.
                 m_last_result.reset();
+                PPR_TEST_ASSERT(not serviceControls_());
                 PPR_TEST_ASSERT(not tick(frame_delta));
+                stage();
                 PPR_TEST_ASSERT(not draw());
-                PPR_TEST_ASSERT(m_last_result.has_value());
-                const auto &result = *m_last_result;
-                PPR_TEST_ASSERT(not result.m_error and not result.m_submit_possibly_executed);
+                awaitResult([&] { return m_last_result.has_value(); });
 
-                if (result.m_presented) {
-                    PPR_TEST_ASSERT(std::ranges::all_of(result.m_stages, [](const auto &stage) {
-                        return stage.m_settlement == FrameSettlement::kSubmitted;
-                    }));
+                const auto &result = *m_last_result;
+                if (result.m_drop_reason != ERenderFrameDrop::client_capacity) {
                     return;
                 }
 
-                PPR_TEST_ASSERT(result.m_dropped and result.m_drop_reason == ERenderFrameDrop::client_capacity);
-                PPR_TEST_ASSERT(result.m_submit_value == kFenceValueNone);
+                PPR_TEST_ASSERT(result.m_dropped and not result.m_presented and not result.m_error);
+                PPR_TEST_ASSERT(result.m_submit_value == kFenceValueNone and not result.m_submit_possibly_executed);
             }
 
-            PPR_TEST_ASSERT(m_last_result.has_value() and m_last_result->m_presented);
+            PPR_TEST_ASSERT(m_last_result->m_drop_reason != ERenderFrameDrop::client_capacity);
+        }
+
+        void presentInitialFrame() {
+            drawAfterClientProvisioning([] {});
+            PPR_TEST_ASSERT(not m_last_result->m_error and not m_last_result->m_submit_possibly_executed);
+            PPR_TEST_ASSERT(m_last_result->m_presented);
+            PPR_TEST_ASSERT(std::ranges::all_of(m_last_result->m_stages, [](const auto &stage) {
+                return stage.m_settlement == FrameSettlement::kSubmitted;
+            }));
         }
 
         [[nodiscard]] RenderLane &lane() noexcept {
@@ -1570,12 +1576,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
             }
 
             const auto frame = [&](const FrameOffer &offer, const u64 expected_seed) {
-                app.m_last_result.reset();
                 app.m_offer.reset();
-                PPR_TEST_ASSERT(not app.tick(std::chrono::milliseconds{16}));
-                app.submitGridStage(GridStagedFrame{.m_offer = offer, .m_ack_seed = 47u});
-                PPR_TEST_ASSERT(not app.draw());
-                app.awaitResult([&] { return app.m_last_result.has_value(); });
+                app.drawAfterClientProvisioning(
+                    [&] { app.submitGridStage(GridStagedFrame{.m_offer = offer, .m_ack_seed = 47u}); });
+                PPR_TEST_ASSERT(not app.m_last_result->m_dropped);
                 PPR_TEST_ASSERT(app.m_offer and app.m_staged_seed == expected_seed);
                 return *app.m_offer;
             };
@@ -1632,6 +1636,20 @@ namespace pP::tests::detail::WorldLightingSettlement {
         app.submitGridStage(std::move(retained));
     }
 
+    void resizeEditorWindow(IWindowService &windows, const Window &window, const int2 extent) {
+        const auto resized = windows.configureDisplayWindow(window, nullptr, window.m_window_position, extent, {});
+        PPR_TEST_ASSERT(resized.has_value());
+
+        // The native resize may arrive after configureDisplayWindow returns.
+        // No post-resize frame or fault injection should use the old extent.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+        while (window.m_framebuffer_size.x != extent.x or window.m_framebuffer_size.y != extent.y) {
+            PPR_TEST_ASSERT(std::chrono::steady_clock::now() < deadline);
+            PPR_TEST_ASSERT(not windows.pollEvents());
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+        }
+    }
+
     void submitEditorWorld(SettlementEditorApp &app, const EGridWorldCommand kind, const bool final_batch) {
         auto command = std::make_shared<GridWorldCommand>();
         command->m_kind = kind;
@@ -1678,9 +1696,12 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(app.getGridPass().activeWorldIdentity().m_job_id == 1u);
     }
 
-    // Fill the submission ledger, leaving exactly `free` credits.
+    // Retire prior work, then fill the ledger to leave exactly `free` credits.
     void holdCreditsLeaving(
         Renderer &renderer, rhi::IDevice &device, const u32 free, rhi::ComPtr<rhi::ITexture> &filler) {
+        PPR_TEST_ASSERT(not renderer.waitForFenceValue(renderer.lastSubmittedFenceValue()));
+        PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+
         renderer.setTestHoldSweep(true);
         filler = makeOffscreenTarget(device);
         PPR_TEST_ASSERT(filler);
@@ -2016,11 +2037,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         app.enableFrameWorkObservations(true);
         auto windows = app.getServices().get<IWindowService>();
         auto window = windows->getMainWindow();
-        const auto resize = [&](const int2 size) {
-            const auto resized = windows->configureDisplayWindow(*window, nullptr, window->m_window_position, size, {});
-            PPR_TEST_ASSERT(resized.has_value());
-        };
-        resize(int2{1921, 1081});
+        resizeEditorWindow(*windows, *window, int2{1921, 1081});
 
         auto camera = std::make_unique<FreeCameraController>();
         auto *const dolly = camera.get();
@@ -2335,7 +2352,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(last_world_observation and delayed.m_grid_observations);
         PPR_TEST_ASSERT(last_world_observation->m_draw_commands == delayed.m_grid_observations->m_draw_commands);
 
-        resize(int2{640, 481});
+        resizeEditorWindow(*windows, *window, int2{640, 481});
         app.onRenderOwner([&] {
             app.getGridPass().setParticleTargetAllocationFailureForTest(
                 9u, rhi::make_error_code(rhi::errc::out_of_memory));
@@ -2574,8 +2591,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
             PPR_TEST_ASSERT(scene->getDesc().sampleCount == count);
         };
 
-        stageEditorChunk(test_app);
-        const RenderFrameResult first = draw_frame();
+        test_app.drawAfterClientProvisioning([&] { stageEditorChunk(test_app); });
+        const RenderFrameResult first = *test_app.m_last_result;
         PPR_TEST_ASSERT(first.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
         PPR_TEST_ASSERT(first.m_accepted_upsampling == true);
         PPR_TEST_ASSERT(test_app.msaaUpsamplingEffective());
@@ -2744,11 +2761,9 @@ namespace pP::tests::detail::WorldLightingSettlement {
             return result;
         };
 
-        stageEditorChunk(test_app);
         // The first frame consumes the staged chunk and establishes the active
         // world identity; retaining before it would supersede the pending stage.
-        PPR_TEST_ASSERT(not test_app.tick(frame_delta));
-        PPR_TEST_ASSERT(not test_app.draw());
+        test_app.drawAfterClientProvisioning([&] { stageEditorChunk(test_app); });
         PPR_TEST_ASSERT(test_app.m_last_result.has_value());
         PPR_TEST_ASSERT(not test_app.m_last_result->m_error);
         PPR_TEST_ASSERT(test_app.m_last_result->m_presented);
@@ -2813,9 +2828,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         // Six raw images and H's label/base/normal succeed before horizontal
         // thermal fails. Stage A still submits without an old or partial field.
-        const auto resized = windows->configureDisplayWindow(
-            *main_window, nullptr, main_window->m_window_position, int2{1281, 721}, std::nullopt);
-        PPR_TEST_ASSERT(resized.has_value());
+        resizeEditorWindow(*windows, *main_window, int2{1281, 721});
         // The native boundary preserves this exact identity and the engine RHI
         // category maps it to the condition the seam injects below.
         PPR_TEST_ASSERT(
@@ -2923,10 +2936,12 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(reused.m_allocation_attempts == degraded.m_allocation_attempts + 1u);
         PPR_TEST_ASSERT(reused.m_budget_samples == recovered_samples);
         PPR_TEST_ASSERT(not renderer.waitOnHost());
+        PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
 
         const auto current = grid.particleSurfaceSlotForTest(reused.m_slot);
         const u32 smaller = current.m_width - 1u;
         const auto completed = renderer.completedFenceValue();
+        PPR_TEST_ASSERT(completed >= current.m_last_use);
         grid.setParticleTargetAllocationFailureForTest(0u, std::make_error_code(std::errc::io_error));
         PPR_TEST_ASSERT(not prepare_direct(smaller, current.m_height, completed));
         PPR_TEST_ASSERT(grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::budget_exhausted);
@@ -2981,30 +2996,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // background and the opaque categorical terrain at the 4x sample-rate
         // signature, so the alignment/admission path is exercised rather than
         // an empty scene.
-        GridPass::GridStagedFrame staged{};
-        staged.m_world_edge = WorldLightingPass::kWorldEdge;
-        staged.m_cell_size_m = 1.0f;
-        staged.m_terrain_visuals.push_back(GridTerrainVisual{.m_material_id = 1u, .m_color_rgba = 0xffff'ffffu});
-        staged.m_tiles.push_back(
-            GridTileSubmission{
-                .m_dirty_mask = 1u,
-                .m_tile_range = GridTileRange{0, 0, 128, 128},
-                .m_chunk_id = 0u,
-            });
-        GridPass::GridStagedUpload upload{};
-        upload.m_chunk_id = 0u;
-        upload.m_payload.m_rect[0] = 0.0f;
-        upload.m_payload.m_rect[1] = 0.0f;
-        upload.m_payload.m_rect[2] = 128.0f;
-        upload.m_payload.m_rect[3] = 128.0f;
-        upload.m_cell_materials.assign(GridPass::kCellsPerChunk, 1u);
-        upload.m_cell_words.assign(GridPass::kCellsPerChunk, 0u);
-        staged.m_uploads.push_back(std::move(upload));
-        test_app.submitGridStage(std::move(staged));
-
         // One clean frame establishes the screen history and the present path.
-        PPR_TEST_ASSERT(not test_app.tick(frame_delta));
-        PPR_TEST_ASSERT(not test_app.draw());
+        test_app.drawAfterClientProvisioning([&] { stageEditorChunk(test_app); });
         PPR_TEST_ASSERT(test_app.m_last_result.has_value());
         const RenderFrameResult first = *test_app.m_last_result;
         PPR_TEST_ASSERT(not first.m_error);
@@ -3048,13 +3041,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // in place and A's acceptance stands, even with a compatible B at P=3.
         safe_ptr<IRhiService> rhi = test_app.getServices().get<IRhiService>();
         PPR_TEST_ASSERT(rhi.isValid());
-        renderer.setTestHoldSweep(true);
-        rhi::ComPtr<rhi::ITexture> filler = makeOffscreenTarget(rhi->getDevice());
-        const u32 held = renderer.outstandingFrameCount();
-        PPR_TEST_ASSERT(FrameCreditLedger::capacity() > held);
-        while (renderer.outstandingFrameCount() + 1u < FrameCreditLedger::capacity()) {
-            PPR_TEST_ASSERT(not renderer.renderToTexture(*filler, {}));
-        }
+        rhi::ComPtr<rhi::ITexture> filler{};
+        holdCreditsLeaving(renderer, rhi->getDevice(), 1u, filler);
 
         retainTerrain();
         PPR_TEST_ASSERT(not test_app.tick(frame_delta));
@@ -3078,11 +3066,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         // Release the held credits: the next frame presents again, so the
         // retained history still works after a rejected resolve.
-        renderer.setTestHoldSweep(false);
-        PPR_TEST_ASSERT(not renderer.waitForFenceValue(renderer.lastSubmittedFenceValue()));
-        PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
-        PPR_TEST_ASSERT(renderer.outstandingFrameCount() == 0u);
-        filler.setNull();
+        releaseCredits(renderer, filler);
 
         retainTerrain();
         PPR_TEST_ASSERT(not test_app.tick(frame_delta));
@@ -3169,13 +3153,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         submitWorld(EGridWorldCommand::activate, false);
         PPR_TEST_ASSERT(test_app.getGridPass().activeWorldIdentity().m_job_id == 1u);
 
-        safe_ptr<IRhiService> replacement_rhi = test_app.getServices().get<IRhiService>();
-        PPR_TEST_ASSERT(replacement_rhi.isValid());
-        renderer.setTestHoldSweep(true);
-        rhi::ComPtr<rhi::ITexture> replacement_filler = makeOffscreenTarget(replacement_rhi->getDevice());
-        while (renderer.outstandingFrameCount() + 1u < FrameCreditLedger::capacity()) {
-            PPR_TEST_ASSERT(not renderer.renderToTexture(*replacement_filler, {}));
-        }
+        holdCreditsLeaving(renderer, rhi->getDevice(), 1u, filler);
         retainTerrain();
         PPR_TEST_ASSERT(not test_app.tick(frame_delta));
         PPR_TEST_ASSERT(not test_app.draw());
@@ -3190,11 +3168,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // Releasing the credits lets the replacement world present through a
         // fresh accepted resolve; the reported presented identity is the new
         // world, never the old one.
-        renderer.setTestHoldSweep(false);
-        PPR_TEST_ASSERT(not renderer.waitForFenceValue(renderer.lastSubmittedFenceValue()));
-        PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
-        PPR_TEST_ASSERT(renderer.outstandingFrameCount() == 0u);
-        replacement_filler.setNull();
+        releaseCredits(renderer, filler);
 
         retainTerrain();
         PPR_TEST_ASSERT(not test_app.tick(frame_delta));
@@ -3209,7 +3183,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // Service/window borrows never outlive the run's teardown.
         main_window.reset();
         windows.reset();
-        replacement_rhi.reset();
         rhi.reset();
 
         PPR_TEST_ASSERT(not test_app.teardown());
@@ -3228,18 +3201,16 @@ namespace pP::tests::detail::WorldLightingSettlement {
             }
         };
 
-        stageEditorChunk(test_app);
         constexpr auto frame_delta = std::chrono::milliseconds{16};
 
         test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy}, 12);
-        PPR_TEST_ASSERT(not test_app.tick(frame_delta));
         std::size_t captured_camera_revision{};
-        {
+        test_app.drawAfterClientProvisioning([&] {
+            stageEditorChunk(test_app);
             const safe_ptr<const Camera> camera = test_app.getMainCamera();
             PPR_TEST_ASSERT(camera.isValid());
             captured_camera_revision = camera->getRevision();
-        }
-        PPR_TEST_ASSERT(not test_app.draw());
+        });
         PPR_TEST_ASSERT(test_app.m_last_result.has_value());
         const RenderFrameResult inspected = *test_app.m_last_result;
         PPR_TEST_ASSERT(not inspected.m_error);
@@ -3367,7 +3338,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
             }
         };
 
-        stageEditorChunk(test_app);
         const PostProcessSettings post_baseline{};
         PostProcessSettings post_edited{};
         post_edited.m_auto_exposure = false;
@@ -3377,13 +3347,14 @@ namespace pP::tests::detail::WorldLightingSettlement {
         test_app.setPostProcessSettings(post_baseline, 1u);
         test_app.setLightingInspectionSettings({ELightingDiagnostic::off}, -1);
 
-        constexpr auto frame_delta = std::chrono::milliseconds{16};
         const auto run_frame = [&](const bool retain) {
-            if (retain) {
-                retainEditorTerrain(test_app);
-            }
-            PPR_TEST_ASSERT(not test_app.tick(frame_delta));
-            PPR_TEST_ASSERT(not test_app.draw());
+            test_app.drawAfterClientProvisioning([&] {
+                if (retain) {
+                    retainEditorTerrain(test_app);
+                } else {
+                    stageEditorChunk(test_app);
+                }
+            });
             PPR_TEST_ASSERT(test_app.m_last_result.has_value());
             PPR_TEST_ASSERT(not test_app.m_last_result->m_error);
             PPR_TEST_ASSERT(test_app.m_last_result->m_presented);
@@ -3802,10 +3773,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // One retained frame counts the held preparation; nothing is packed. The
         // renderer's presentation cache is invalidated mid-frame (between update
         // and the particle preparation) to prove the hold does not depend on it.
-        retainEditorTerrain(test_app);
-        PPR_TEST_ASSERT(not test_app.tick(frame_delta));
-        grid.clearCache();
-        PPR_TEST_ASSERT(not test_app.draw());
+        test_app.drawAfterClientProvisioning([&] {
+            retainEditorTerrain(test_app);
+            grid.clearCache();
+        });
         PPR_TEST_ASSERT(test_app.m_last_result.has_value());
         PPR_TEST_ASSERT(not test_app.m_last_result->m_error and not test_app.m_last_result->m_dropped);
         PPR_TEST_ASSERT(grid.particleHoldAttemptsForTest() == 1u);
@@ -3854,9 +3825,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         safe_ptr<IRhiService> rhi = test_app.getServices().get<IRhiService>();
         PPR_TEST_ASSERT(rhi.isValid());
 
-        PPR_TEST_ASSERT(not test_app.tick(frame_delta));
-        PPR_TEST_ASSERT(not test_app.draw());
-        PPR_TEST_ASSERT(test_app.m_last_result.has_value() and test_app.m_last_result->m_presented);
+        test_app.presentInitialFrame();
 
         // No credit is free: A is definitely rejected and the armed B
         // injection is never reached.
@@ -3917,9 +3886,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         test_app.setPostProcessSettings(PostProcessSettings{}, 1u);
 
         // Frame 1: an accepted, presented screen role for the initial world.
-        stageEditorChunk(test_app);
-        PPR_TEST_ASSERT(not test_app.tick(frame_delta));
-        PPR_TEST_ASSERT(not test_app.draw());
+        test_app.drawAfterClientProvisioning([&] { stageEditorChunk(test_app); });
         PPR_TEST_ASSERT(test_app.m_last_result.has_value() and test_app.m_last_result->m_presented);
         const GridWorldIdentity old_world = test_app.getGridPass().activeWorldIdentity();
         const auto old_exposure = test_app.getPostProcessPassForTest().exposureRoleForTest();
@@ -3930,14 +3897,21 @@ namespace pP::tests::detail::WorldLightingSettlement {
         SharedWindow main_window = windows->getMainWindow();
         PPR_TEST_ASSERT(main_window.isValid());
 
-        // Resize and replace the world while earlier accepted work is still
-        // unretired: the following frame gets A admitted but B refused.
+        // Validate the resized surface before reserving credits. The held
+        // credits must reject B, not the pre-stage surface rebuild.
+        PPR_TEST_ASSERT(not renderer.waitForFenceValue(renderer.lastSubmittedFenceValue()));
+        PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+        resizeEditorWindow(*windows, *main_window, int2{1281, 721});
+        PPR_TEST_ASSERT(not renderer.provisionFrameSurface({
+            .m_handle = main_window->m_handle,
+            .m_native = main_window->m_native,
+            .m_display = main_window->m_display,
+            .m_framebuffer_size = main_window->m_framebuffer_size,
+            .m_title = main_window->m_title,
+        }));
+
         rhi::ComPtr<rhi::ITexture> filler{};
         holdCreditsLeaving(renderer, rhi->getDevice(), 1u, filler);
-        PPR_TEST_ASSERT(renderer.outstandingFrameCount() > 0u);
-        const auto resized = windows->configureDisplayWindow(
-            *main_window, nullptr, main_window->m_window_position, int2{1281, 721}, std::nullopt);
-        PPR_TEST_ASSERT(resized.has_value());
         replaceEditorWorld(test_app);
         PPR_TEST_ASSERT(renderer.outstandingFrameCount() > 0u);
 

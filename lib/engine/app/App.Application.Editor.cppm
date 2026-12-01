@@ -291,7 +291,7 @@ export namespace pP {
             const RenderFrameRequest &request, const PresentationGrid &grid, const PictureDecision &decision);
         [[nodiscard]] std::error_code runPreparedRenderWork_(
             const RenderFrameRequest &request, RenderFrameResult &out_result, const DesiredPicture &desired,
-            const PictureDecision &decision);
+            const PictureDecision &decision, std::optional<u32> injected_stage, bool reject_prepared_scene);
         [[nodiscard]] SurfaceWindowSnapshot windowSnapshot_(const FramePacket &packet) const noexcept;
         [[nodiscard]] WorldBoundary editorBoundary_() const noexcept;
         u64 m_frame_capture_sequence{}; // Main-side monotonically reserved identity.

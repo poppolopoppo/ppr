@@ -2085,6 +2085,11 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             Editor, request.m_packet ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
 
+        // Fault injection belongs to this owner attempt, even if admission
+        // or provisioning rejects it before any stage can be encoded.
+        const auto injected_stage = std::exchange(m_test_stage_failure, std::nullopt);
+        const bool reject_prepared_scene = std::exchange(m_test_reject_prepared_scene, false);
+
         const FramePacket &packet = *request.m_packet;
         if (not hasRenderTarget(packet)) {
             return {};
@@ -2178,7 +2183,8 @@ namespace pP {
         }
 
         const auto before_encode = request.m_observe_work ? frameWorkCounts() : FrameWorkCounts{};
-        const auto encoded = runPreparedRenderWork_(request, result, prepared->m_desired, prepared->m_decision);
+        const auto encoded = runPreparedRenderWork_(
+            request, result, prepared->m_desired, prepared->m_decision, injected_stage, reject_prepared_scene);
         if (result.m_execution_work) {
             result.m_execution_work->m_encode = frameWorkCounts() - before_encode;
         }
@@ -2193,7 +2199,7 @@ namespace pP {
 
     std::error_code ApplicationEditor::runPreparedRenderWork_(
         const RenderFrameRequest &request, RenderFrameResult &out_result, const DesiredPicture &desired,
-        const PictureDecision &decision) {
+        const PictureDecision &decision, const std::optional<u32> injected_stage, const bool reject_prepared_scene) {
         Renderer &renderer = getRenderer();
         out_result.m_presented_grid = {};
         out_result.m_presented_particles.reset();
@@ -2261,14 +2267,6 @@ namespace pP {
                 out_result.m_grid_observations = m_grid_pass->observations();
             }
         };
-        // Tests-only per-stage submit-failure seam: consumed by exactly this
-        // executed frame. If the frame never reaches the armed stage (A was
-        // rejected, ambiguity stopped admission, the packet dropped), the
-        // injection is discarded with the frame and cannot leak into a later
-        // one. Production never arms it.
-        const std::optional<u32> injected_stage = std::exchange(m_test_stage_failure, std::nullopt);
-        const bool reject_prepared_scene = std::exchange(m_test_reject_prepared_scene, false);
-
         out_result.m_frame_id = packet.m_frame_id;
         out_result.m_reservation_epoch = request.m_reservation_epoch;
         out_result.m_reservation_frame_id = request.m_reservation_frame_id;

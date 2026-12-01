@@ -162,14 +162,8 @@ namespace pP::tests::detail {
         struct CountingExecutor {
             std::atomic<u64> m_executed{0u};
             std::atomic<u64> m_last_frame{0u};
-            // When set, the executor parks until released (saturation rig).
-            std::binary_semaphore m_gate{0};
-            bool m_block{false};
 
             std::error_code operator()(const RenderFrameRequest &request, RenderFrameResult &result) {
-                if (m_block) {
-                    m_gate.acquire();
-                }
                 if (request.m_packet) {
                     m_last_frame.store(request.m_packet->m_frame_id, std::memory_order_release);
                 }
@@ -193,13 +187,14 @@ namespace pP::tests::detail {
                 boundary, {request.m_reservation_epoch, request.m_reservation_frame_id});
         }
 
-        // Drains until `frame_id` completes or the bound expires.
-        [[nodiscard]] bool awaitResult(RenderLane &lane, const u64 frame_id, Array<RenderFrameResult> &scratch) {
+        // Drains until the requested outcome arrives or the bound expires.
+        [[nodiscard]] bool awaitResult(
+            RenderLane &lane, const u64 frame_id, Array<RenderFrameResult> &scratch, const bool dropped = false) {
             for (int spin = 0; spin < 500; ++spin) {
                 scratch.clear();
                 std::ignore = lane.drainResults(scratch);
                 for (const RenderFrameResult &result: scratch) {
-                    if (result.m_frame_id == frame_id and not result.m_dropped) {
+                    if (result.m_frame_id == frame_id and result.m_dropped == dropped) {
                         return true;
                     }
                 }
@@ -1085,9 +1080,10 @@ namespace pP::tests::detail {
             resumed = true;
 
             results.clear();
-            PPR_TEST_ASSERT(awaitResult(lane, 5u, results));
+            PPR_TEST_ASSERT(awaitResult(lane, 5u, results, true));
             const auto dropped = std::ranges::find(results, 5u, &RenderFrameResult::m_frame_id);
-            PPR_TEST_ASSERT(dropped != results.end() and dropped->m_drop_reason == ERenderFrameDrop::stale_boundary);
+            PPR_TEST_ASSERT(dropped != results.end() and dropped->m_dropped);
+            PPR_TEST_ASSERT(dropped->m_drop_reason == ERenderFrameDrop::stale_boundary);
             PPR_TEST_ASSERT(not dropped->m_execution_sample);
         };
 
@@ -1681,30 +1677,36 @@ namespace pP::tests::detail {
                 lane.requestStop();
                 std::ignore = lane.join();
             };
-            // Deliberately leave results unread across far more records than the bounded channel holds.
+            // Fill the receipt window before each drain. A busy submit must
+            // produce no result, and consuming the receipts must reopen admission.
             constexpr u64 count = 256u;
-            for (u64 frame = 1u; frame <= count; ++frame) {
-                RenderFrameRequest request = makeRequest(frame);
-                request.m_reservation_epoch = 9u;
-                request.m_reservation_frame_id = frame;
-                PPR_TEST_ASSERT(not lane.submitFrame(std::move(request)));
-                PPR_TEST_ASSERT(wake.try_acquire_for(std::chrono::seconds{30}));
+            constexpr u64 window = FrameRequestSlots::kCapacity;
+            static_assert(count % window == 0u);
+            Array<RenderFrameResult> results{};
+            for (u64 first = 1u; first <= count; first += window) {
+                for (u64 frame = first; frame < first + window; ++frame) {
+                    auto request = makeRequest(frame);
+                    request.m_reservation_epoch = 9u;
+                    PPR_TEST_ASSERT(not lane.submitFrame(std::move(request)));
+                    PPR_TEST_ASSERT(wake.try_acquire_for(std::chrono::seconds{30}));
+                }
+
+                PPR_TEST_ASSERT(lane.submitFrame(makeRequest(count + 1u)) == std::errc::device_or_resource_busy);
+                PPR_TEST_ASSERT(not lane.drainResults(results));
+                PPR_TEST_ASSERT(results.size() == window);
+                for (u64 index = 0u; index < window; ++index) {
+                    PPR_TEST_ASSERT(results[index].m_frame_id == first + index);
+                    PPR_TEST_ASSERT(results[index].m_reservation_epoch == 9u);
+                    PPR_TEST_ASSERT(results[index].m_reservation_frame_id == first + index);
+                    PPR_TEST_ASSERT(not results[index].m_dropped and not results[index].m_error);
+                }
+
+                results.clear();
+                PPR_TEST_ASSERT(not lane.drainResults(results) and results.empty());
             }
+
             lane.requestStop();
             PPR_TEST_ASSERT(not lane.join());
-            Array<RenderFrameResult> results{};
-            PPR_TEST_ASSERT(not lane.drainResults(results));
-            PPR_TEST_ASSERT(results.size() == count);
-            for (u64 index = 0u; index < count; ++index) {
-                PPR_TEST_ASSERT(results[index].m_frame_id == index + 1u);
-                PPR_TEST_ASSERT(results[index].m_reservation_epoch == 9u);
-                PPR_TEST_ASSERT(results[index].m_reservation_frame_id == index + 1u);
-                PPR_TEST_ASSERT(not results[index].m_dropped);
-                PPR_TEST_ASSERT(not results[index].m_error);
-            }
-            results.clear();
-            PPR_TEST_ASSERT(not lane.drainResults(results));
-            PPR_TEST_ASSERT(results.empty());
             PPR_TEST_ASSERT(not lane.terminalError());
         };
 
@@ -1873,81 +1875,94 @@ namespace pP::tests::detail {
         };
 
         PPR_UNIT_TEST (lane_full_queue_exit_never_blocks) {
-            // 2.B full-queue exit: with the executor parked and the frame
-            // transport saturated, the third submit fails closed with
-            // capacity-busy (drop the frame, never block), and signalling
-            // exit still returns immediately — the close/wait/flush hole
-            // (which would strand the producer behind a full queue) is
-            // never used on this path.
+            // Hold one frame in execution so the receipt-bearing frame is
+            // definitely queued when exit closes admission.
+            std::binary_semaphore entered{0}, resume{0};
             RenderLane lane{};
-            CountingExecutor executor{};
-            executor.m_block = true;
             PPR_TEST_ASSERT(not lane.start(
-                RenderLaneOperation{[]() -> std::error_code { return default_value_v; }},
-                RenderFrameExecutor{[&](const RenderFrameRequest &request, RenderFrameResult &result) {
-                    return executor(request, result);
-                }},
-                RenderLaneSweep{[](u32 &out_outstanding) -> std::error_code {
-                    out_outstanding = 0u;
-                    return default_value_v;
-                }},
-                RenderLaneWake{[]() noexcept {}}));
+                {},
+                [&](const RenderFrameRequest &request, RenderFrameResult &) -> std::error_code {
+                    if (request.m_packet->m_frame_id == 20u) {
+                        entered.release();
+                        resume.acquire();
+                    }
 
-            bool executor_released = false;
+                    return {};
+                },
+                {}, {}));
+
+            bool resumed = false;
             PPR_DEFER {
-                // Best-effort unpark: an early assert must not strand the
-                // worker in the executor gate (~RenderLane joins it and
-                // would hang forever with no output).
-                if (not executor_released) {
-                    executor.m_block = false;
-                    executor.m_gate.release();
-                    executor_released = true;
+                if (not resumed) {
+                    lane.requestStop();
+                    resume.release();
                 }
             };
+
+            PPR_TEST_ASSERT(not lane.submitFrame(makeRequest(20u)));
+            PPR_TEST_ASSERT(entered.try_acquire_for(std::chrono::seconds{30}));
 
             auto counted = makeRequest(21u);
             counted.m_grid_stage.m_ack_seed = 7u;
             counted.m_grid_stage.m_ack_chunk_ids.push_back(13u);
             counted.m_grid_stage.m_ack_revisions.push_back(41u);
             PPR_TEST_ASSERT(not lane.submitFrame(std::move(counted)));
-            PPR_TEST_ASSERT(not lane.submitFrame(makeRequest(22u)));
-            // Transport capacity is page-rounded well above the requested
-            // depth, so fill until the first busy: deterministic (the parked
-            // worker drains nothing, reserves never block) and bounded by
-            // construction. Saturation is transient backpressure with the
-            // busy code (never an app failure, never a block).
-            std::error_code busy{};
-            for (u32 frame = 23u; frame < 23u + 65536u; ++frame) {
-                busy = lane.submitFrame(makeRequest(frame));
-                if (busy == std::make_error_code(std::errc::device_or_resource_busy)) {
-                    break;
-                }
-                PPR_TEST_ASSERT(not busy);
+            constexpr u64 first_busy = 20u + FrameRequestSlots::kCapacity;
+            for (u64 frame = 22u; frame < first_busy; ++frame) {
+                PPR_TEST_ASSERT(not lane.submitFrame(makeRequest(frame)));
             }
-            PPR_TEST_ASSERT(busy == std::make_error_code(std::errc::device_or_resource_busy));
+            PPR_TEST_ASSERT(lane.submitFrame(makeRequest(first_busy)) == std::errc::device_or_resource_busy);
 
-            // Exit signalling is nonblocking even behind the full queue...
+            // Exit and closed admission both return while the worker is parked.
             lane.requestStop();
-            // ...so the test can release the rig and join deterministically:
-            // parked frames finish, queued work either runs or settles as
-            // dropped on the way out.
-            executor.m_block = false;
-            executor.m_gate.release();
-            executor.m_gate.release();
-            executor_released = true;
-            lane.join();
+            PPR_TEST_ASSERT(lane.submitFrame(makeRequest(first_busy)) == std::errc::operation_canceled);
+            resume.release();
+            resumed = true;
+            PPR_TEST_ASSERT(not lane.join());
             PPR_TEST_ASSERT(not lane.isRunning());
-            // The busy submit above counted as a transport drop.
             PPR_TEST_ASSERT(lane.droppedCount() >= 1u);
 
             Array<RenderFrameResult> results{};
-            std::ignore = lane.drainResults(results);
-            const auto settlement = std::ranges::find(results, 21u, &RenderFrameResult::m_frame_id);
-            PPR_TEST_ASSERT(settlement != results.end() and settlement->m_dropped);
-            PPR_TEST_ASSERT(settlement->m_error == std::errc::operation_canceled);
-            PPR_TEST_ASSERT(settlement->m_grid_ack_seed == 7u);
-            PPR_TEST_ASSERT(settlement->gridAckChunkIds().size() == 1u and settlement->gridAckChunkIds()[0u] == 13u);
-            PPR_TEST_ASSERT(settlement->gridAckRevisions().size() == 1u and settlement->gridAckRevisions()[0u] == 41u);
+            PPR_TEST_ASSERT(lane.drainResults(results) == std::errc::operation_canceled);
+            PPR_TEST_ASSERT(results.size() == FrameRequestSlots::kCapacity);
+            PPR_TEST_ASSERT(results.front().m_frame_id == 20u and not results.front().m_dropped);
+            for (u64 index = 1u; index < results.size(); ++index) {
+                const auto &result = results[index];
+                PPR_TEST_ASSERT(result.m_frame_id == 20u + index and result.m_dropped);
+                PPR_TEST_ASSERT(result.m_error == std::errc::operation_canceled);
+            }
+
+            const auto &settlement = results[1u];
+            PPR_TEST_ASSERT(settlement.m_grid_ack_seed == 7u);
+            PPR_TEST_ASSERT(settlement.gridAckChunkIds().size() == 1u and settlement.gridAckChunkIds()[0u] == 13u);
+            PPR_TEST_ASSERT(settlement.gridAckRevisions().size() == 1u and settlement.gridAckRevisions()[0u] == 41u);
+        };
+
+        PPR_UNIT_TEST (stop_before_publication_rejects_the_frame) {
+            struct StopOnTimestamp final : ITimerClock {
+                RenderLane *m_lane{};
+                mutable bool m_invoked{};
+                mutable std::error_code m_join_error{};
+
+                [[nodiscard]] TimePoint now() const noexcept override {
+                    if (m_lane and not std::exchange(m_invoked, true)) {
+                        m_lane->requestStop();
+                        m_join_error = m_lane->join();
+                    }
+
+                    return {};
+                }
+            } clock;
+
+            RenderLane lane{clock};
+            PPR_TEST_ASSERT(not lane.start({}, {}, {}, {}));
+            clock.m_lane = &lane;
+
+            PPR_TEST_ASSERT(lane.submitFrame(makeRequest(1u)) == std::errc::operation_canceled);
+            PPR_TEST_ASSERT(clock.m_invoked and not clock.m_join_error);
+
+            Array<RenderFrameResult> results{};
+            PPR_TEST_ASSERT(not lane.drainResults(results) and results.empty());
         };
 
         PPR_UNIT_TEST (ui_growth_skips_slots_released_after_the_control_pass) {
@@ -2427,6 +2442,7 @@ namespace pP::tests {
             detail::RenderLaneGate::surface_control_full_is_visible_nonblocking_retry,
             detail::RenderLaneGate::surface_failed_rollback_ack_reports_unavailable_and_terminal,
             detail::RenderLaneGate::lane_full_queue_exit_never_blocks,
+            detail::RenderLaneGate::stop_before_publication_rejects_the_frame,
             detail::RenderLaneGate::lane_exit_wake_covers_idle_and_inflight_parks,
             detail::RenderLaneGate::ui_growth_skips_slots_released_after_the_control_pass,
             detail::RenderLaneGate::delivered_receipt_keeps_its_generation_under_slot_pressure,
