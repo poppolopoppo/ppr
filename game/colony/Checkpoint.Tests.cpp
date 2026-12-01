@@ -2,11 +2,13 @@ module;
 #include "pP/Macros.h"
 #include "pP/UnitTest.h"
 #include <cstdio>
+#include <cstdlib>
 
 module game.tests;
 
 import engine.asset;
 import engine.core;
+import engine.math;
 import engine.sim;
 import engine.app;
 import engine.image;
@@ -37,6 +39,82 @@ namespace pP::game::tests::detail::checkpoint {
     // ------------------------------------------------------------------
     // checkpoint restore, frozen capture and edit publication
     // ------------------------------------------------------------------
+
+    // Fixture-only contour oracle for the old/new coverage checks. Live edits
+    // use released occupancy and feed only their net writes to birth planning.
+    static Expected<std::optional<MatterState>> prepareTerrainFixture(
+        const MatterState &source, const sim::ChunkGrid &grid,
+        const std::span<const sim::ChunkGrid::CapturedChunk> chunks, const ContentCatalog &catalog) {
+        std::map<u32, SlabCellWrite> ordered;
+        const auto solid = [&](const u16 id) {
+            const auto *const material = catalog.findMaterial(id);
+            return material and material->m_representation == EMaterialRepresentation::terrain and
+                   material->m_phase == EMaterialPhase::solid;
+        };
+        for (const auto &chunk: chunks) {
+            const auto after = chunk.residentCells();
+            const auto position = chunk.position();
+            for (u32 index = 0u; index < sim::kCellsPerChunk; ++index) {
+                const u32 x = position.m_x * sim::kChunkEdge + index % sim::kChunkEdge;
+                const u32 y = position.m_y * sim::kChunkEdge + index / sim::kChunkEdge;
+                const auto before = *grid.getCell({x, y});
+                const auto next = after ? (*after)[index] : sim::Cell{};
+                if (before != next) {
+                    const u32 key = (y << 16u) | x;
+                    ordered.emplace(key, SlabCellWrite{
+                                             key, before.m_element, next.m_element,
+                                             before.m_temperature, next.m_temperature});
+                }
+            }
+        }
+
+        Array<SlabCellWrite> writes;
+        for (const auto &entry: ordered) {
+            writes.push_back(entry.second);
+        }
+
+        auto state = source;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointTests, completeMatterProperties(state, &catalog));
+        auto births = prepareMatterTerrainBirths(state, writes, catalog);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointTests, births);
+        if (not births->m_records.empty()) {
+            state.m_records.insert(state.m_records.end(), births->m_records.begin(), births->m_records.end());
+            state.m_particles.insert(state.m_particles.end(), births->m_particles.begin(), births->m_particles.end());
+            state.m_properties = std::move(births->m_properties);
+        }
+
+        const auto covered = [&](const sim::MatterParticle &record, const bool edited) {
+            const auto edge = static_cast<i32>(grid.edge());
+            return math::contourContains(
+                record.m_x_m / state.m_cell_metres, record.m_y_m / state.m_cell_metres, edge,
+                [&](const i32 x, const i32 y) {
+                    if (x < 0 or y < 0 or x >= edge or y >= edge) {
+                        return true;
+                    }
+
+                    const auto found = ordered.find((static_cast<u32>(y) << 16u) | static_cast<u32>(x));
+                    if (edited and found != ordered.end()) {
+                        return solid(found->second.m_new_id);
+                    }
+
+                    return solid(grid.getCell({static_cast<u32>(x), static_cast<u32>(y)})->m_element);
+                });
+        };
+        for (const auto records:
+            {std::span<const sim::MatterParticle>{state.m_records}, std::span<const sim::MatterParticle>{state.m_gas}}) {
+            for (const auto &record: records) {
+                if (covered(record, true) and not covered(record, false)) {
+                    return std::optional<MatterState>{};
+                }
+            }
+        }
+
+        state.m_next_id += births->m_records.size();
+        state.m_profile.m_particle_count = static_cast<u32>(state.m_records.size());
+        ++state.m_identity.m_publication;
+        ++state.m_identity.m_terrain_revision;
+        return std::optional{std::move(state)};
+    }
 
     PPR_UNIT_TEST (terrain_masks_match_independent_scatter_for_residency_materials_seams_and_borders) {
         constexpr u32 edge = 1024u;
@@ -117,6 +195,44 @@ namespace pP::game::tests::detail::checkpoint {
         }
     };
 
+    PPR_UNIT_TEST (incremental_pb_words_match_the_independent_terrain_builder) {
+        constexpr u32 edge = 1024u;
+        constexpr u32 stride = edge + 1u;
+        auto slab = SlabTerrain::create(edge, Array<u32>(edge * edge, 0u));
+        auto incremental = SlabTerrain::create(edge, Array<u32>(edge * edge, 0u));
+        PPR_TEST_ASSERT(slab and incremental);
+
+        const SlabCellWrite first{(127u << 16u) | 127u, 0u, 1u, 0.0f, 300.0f};
+        const SlabCellWrite second{(128u << 16u) | 128u, 0u, 1u, 0.0f, 300.0f};
+        const std::array writes{first, second};
+        const auto staged = slab->prepareFromMirror(writes);
+        PPR_TEST_ASSERT(staged and staged->m_changed_duals.size() == 7u);
+        PPR_TEST_ASSERT(not staged->m_masks.m_ranges.empty() and not staged->m_tiles.m_ranges.empty());
+
+        const auto a = incremental->prepareFromMirror(std::span{&second, 1u});
+        PPR_TEST_ASSERT(a and a->m_changed_duals.size() == 4u);
+        incremental->applyPrepared(*a);
+        const auto b = incremental->prepareFromMirror(std::span{&first, 1u});
+        PPR_TEST_ASSERT(b and b->m_changed_duals.size() == 4u);
+        incremental->applyPrepared(*b);
+
+        sim::ChunkGrid grid{edge};
+        PPR_TEST_ASSERT(not grid.setCell({127u, 127u}, {1u, 300.0f}));
+        PPR_TEST_ASSERT(not grid.setCell({128u, 128u}, {1u, 300.0f}));
+        const std::array<u16, 1u> solids{1u};
+        const auto oracle = makeMatterTerrain(grid, solids);
+        PPR_TEST_ASSERT(oracle.has_value());
+
+        Array<u32> masks, tiles;
+        PPR_TEST_ASSERT(not matter::packTerrain({*oracle, stride, stride, 2.5f, 2.5f}, masks, tiles));
+        PPR_TEST_ASSERT(not std::ranges::equal(slab->caseWords(), masks));
+        slab->applyPrepared(*staged);
+        PPR_TEST_ASSERT(std::ranges::equal(slab->caseWords(), masks));
+        PPR_TEST_ASSERT(std::ranges::equal(slab->tileWords(), tiles));
+        PPR_TEST_ASSERT(std::ranges::equal(incremental->caseWords(), masks));
+        PPR_TEST_ASSERT(std::ranges::equal(incremental->tileWords(), tiles));
+    };
+
     PPR_UNIT_TEST (destroyed_solids_use_calibrated_families_and_initial_history) {
         Fixture fixture{"destroyed_families", "frontier", 1024u, true, true};
         const auto source = editedCheckpoint(*fixture.m_catalog).m_current_matter;
@@ -138,7 +254,7 @@ namespace pP::game::tests::detail::checkpoint {
 
         grid.exchangeChunk(*candidate);
         const std::array edits{std::move(*candidate)};
-        const auto prepared = prepareMatterTerrainEdit(source, grid, edits, *fixture.m_catalog);
+        const auto prepared = prepareTerrainFixture(source, grid, edits, *fixture.m_catalog);
         PPR_TEST_ASSERT(prepared and prepared->has_value());
         const auto &state = **prepared;
         PPR_TEST_ASSERT(state.m_particles.size() == source.m_particles.size() + std::size(cases));
@@ -221,7 +337,7 @@ namespace pP::game::tests::detail::checkpoint {
                 }
             }
 
-            auto prepared = prepareMatterTerrainEdit(source, grid, edits, *fixture.m_catalog);
+            auto prepared = prepareTerrainFixture(source, grid, edits, *fixture.m_catalog);
             PPR_TEST_ASSERT(prepared and prepared->has_value());
             auto &state = **prepared;
             PPR_TEST_ASSERT(not completeMatterProperties(state, fixture.m_catalog.get()));
@@ -287,7 +403,7 @@ namespace pP::game::tests::detail::checkpoint {
             edits.push_back(std::move(*captured));
         }
 
-        const auto prepared = prepareMatterTerrainEdit(source, grid, edits, *fixture.m_catalog);
+        const auto prepared = prepareTerrainFixture(source, grid, edits, *fixture.m_catalog);
         PPR_TEST_ASSERT(prepared and prepared->has_value());
         const auto *const candidate = &**prepared;
         PPR_TEST_ASSERT(candidate->m_next_id == 14u and candidate->m_records.size() == 3u);
@@ -313,7 +429,7 @@ namespace pP::game::tests::detail::checkpoint {
             PPR_TEST_ASSERT(candidate->m_particles[i + 1u].m_displacement_x == 0.0f);
         }
 
-        const auto retry = prepareMatterTerrainEdit(source, grid, edits, *fixture.m_catalog);
+        const auto retry = prepareTerrainFixture(source, grid, edits, *fixture.m_catalog);
         PPR_TEST_ASSERT(retry and retry->has_value());
         PPR_TEST_ASSERT((**retry).m_next_id == candidate->m_next_id);
         PPR_TEST_ASSERT((**retry).m_records == candidate->m_records);
@@ -358,7 +474,7 @@ namespace pP::game::tests::detail::checkpoint {
             Array<sim::ChunkGrid::CapturedChunk> edits;
             edits.push_back(std::move(*chunk));
 
-            const auto rejected = prepareMatterTerrainEdit(source, grid, edits, *fixture.m_catalog);
+            const auto rejected = prepareTerrainFixture(source, grid, edits, *fixture.m_catalog);
             PPR_TEST_ASSERT(rejected and not rejected->has_value());
             PPR_TEST_ASSERT(source.m_next_id == 12u and source.m_identity.m_publication == 0u);
             PPR_TEST_ASSERT(grid.getCell({128u, 40u})->m_element == 0u);
@@ -374,7 +490,7 @@ namespace pP::game::tests::detail::checkpoint {
         Array<sim::ChunkGrid::CapturedChunk> edits;
         edits.push_back(std::move(*chunk));
 
-        const auto unrelated = prepareMatterTerrainEdit(source, grid, edits, *fixture.m_catalog);
+        const auto unrelated = prepareTerrainFixture(source, grid, edits, *fixture.m_catalog);
         PPR_TEST_ASSERT(unrelated and unrelated->has_value());
         PPR_TEST_ASSERT((**unrelated).m_records == source.m_records);
         PPR_TEST_ASSERT((**unrelated).m_particles.size() == source.m_particles.size());
@@ -388,7 +504,7 @@ namespace pP::game::tests::detail::checkpoint {
         Array<sim::ChunkGrid::CapturedChunk> non_solid_edits;
         non_solid_edits.push_back(std::move(*non_solid_chunk));
 
-        const auto ignored = prepareMatterTerrainEdit(source, nonsolid, non_solid_edits, *fixture.m_catalog);
+        const auto ignored = prepareTerrainFixture(source, nonsolid, non_solid_edits, *fixture.m_catalog);
         PPR_TEST_ASSERT(ignored and ignored->has_value());
         PPR_TEST_ASSERT((**ignored).m_records == source.m_records);
 
@@ -407,7 +523,7 @@ namespace pP::game::tests::detail::checkpoint {
         cohort_edits.push_back(std::move(*removed));
         cohort_edits.push_back(std::move(*added));
 
-        const auto deferred = prepareMatterTerrainEdit(source, cohort, cohort_edits, *fixture.m_catalog);
+        const auto deferred = prepareTerrainFixture(source, cohort, cohort_edits, *fixture.m_catalog);
         PPR_TEST_ASSERT(deferred and not deferred->has_value());
         PPR_TEST_ASSERT(source.m_next_id == checkpoint.m_current_matter.m_next_id);
         PPR_TEST_ASSERT(source.m_identity == checkpoint.m_current_matter.m_identity);
@@ -1182,9 +1298,31 @@ namespace pP::game::tests::detail::checkpoint {
     // ------------------------------------------------------------------
 
     PPR_UNIT_TEST (checkpoint_slot_pins_last_durable_generation_until_exact_final_name_is_proven) {
+        constexpr const char *child_slot = "PPR_TEST_CHECKPOINT_SLOT_REOPEN";
+        const auto executable = hal::process::currentExecutablePath();
         Fixture fixture;
         const auto &catalog = *fixture.m_catalog;
         auto checkpoint = editedCheckpoint(catalog);
+
+        if (const char *const inherited = std::getenv(child_slot); inherited and *inherited) {
+            WorldCheckpointSlot fresh{executable.parent_path() / inherited / "world"};
+            const auto before_retry = fresh.recover(catalog);
+            PPR_TEST_ASSERT(before_retry and before_retry->m_tick == 19u);
+
+            checkpoint.m_tick = 21u;
+            checkpoint.m_snapshot.m_bodies.m_replay_ticks = 21u;
+            PPR_TEST_ASSERT(
+                fresh.publish(checkpoint, catalog, {}, ECheckpointWriteFault::publication_barrier) ==
+                std::errc::io_error);
+            const auto after_retry = fresh.recover(catalog);
+            PPR_TEST_ASSERT(after_retry and after_retry->m_tick == 19u);
+
+            std::ofstream witness{executable.parent_path() / inherited / "reopened-by-child", std::ios::binary};
+            witness.close();
+            PPR_TEST_ASSERT(not witness.fail());
+            return;
+        }
+
         const auto path = fixture.m_root / "world";
         const auto first = fixture.m_root / "world.0";
         const auto second = fixture.m_root / "world.1";
@@ -1230,12 +1368,35 @@ namespace pP::game::tests::detail::checkpoint {
         const auto renamed = read_bytes(second);
         PPR_TEST_ASSERT(renamed.size() > 48u and renamed[0] == 2);
         PPR_TEST_ASSERT(read_bytes(first) == original);
-        const auto readable = slot.recover(catalog);
-        PPR_TEST_ASSERT(readable and readable->m_tick == 20u);
+        const auto last_proven = slot.recover(catalog);
+        PPR_TEST_ASSERT(last_proven and last_proven->m_tick == 19u);
 
         set_tick(21u);
         PPR_TEST_ASSERT(
             slot.publish(checkpoint, catalog, {}, ECheckpointWriteFault::publication_barrier) == std::errc::io_error);
+        PPR_TEST_ASSERT(read_bytes(first) == original and read_bytes(second) == renamed);
+        PPR_TEST_ASSERT(not std::filesystem::exists(fixture.m_root / "world.tmp"));
+
+        {
+            const auto set_child_slot = [&](const char *const value) {
+#if defined(_WIN32)
+                PPR_TEST_ASSERT(::_putenv_s(child_slot, value) == 0);
+#else
+                PPR_TEST_ASSERT(*value ? ::setenv(child_slot, value, 1) == 0 : ::unsetenv(child_slot) == 0);
+#endif
+            };
+            const auto fixture_name = fixture.m_root.filename().string();
+            set_child_slot(fixture_name.c_str());
+            PPR_DEFER {
+                set_child_slot("");
+            };
+
+            const std::array<std::string, 5u> args{
+                "--child-run", "--loop", "1", "--run-test",
+                "game/checkpoint/checkpoint_slot_pins_last_durable_generation_until_exact_final_name_is_proven"};
+            PPR_TEST_ASSERT(hal::process::spawnAndWait(executable, args) == 0);
+        }
+        PPR_TEST_ASSERT(std::filesystem::exists(fixture.m_root / "reopened-by-child"));
         PPR_TEST_ASSERT(read_bytes(first) == original and read_bytes(second) == renamed);
         PPR_TEST_ASSERT(not std::filesystem::exists(fixture.m_root / "world.tmp"));
 
@@ -1258,6 +1419,8 @@ namespace pP::game::tests::detail::checkpoint {
         PPR_TEST_ASSERT(
             reopened.publish(checkpoint, catalog, {}, ECheckpointWriteFault::partial_write) == std::errc::io_error);
         PPR_TEST_ASSERT(read_bytes(first) == original and read_bytes(second) == renamed);
+        const auto promoted = slot.recover(catalog);
+        PPR_TEST_ASSERT(promoted and promoted->m_tick == 20u);
         PPR_TEST_ASSERT(not reopened.publish(checkpoint, catalog));
         PPR_TEST_ASSERT(read_bytes(first)[0] == 3 and read_bytes(second) == renamed);
 
@@ -1265,8 +1428,14 @@ namespace pP::game::tests::detail::checkpoint {
         PPR_TEST_ASSERT(
             reopened.publish(checkpoint, catalog, {}, ECheckpointWriteFault::post_replace_ack) == std::errc::io_error);
         PPR_TEST_ASSERT(read_bytes(first)[0] == 3 and read_bytes(second)[0] == 4);
+        const auto unacknowledged = reopened.recover(catalog);
+        PPR_TEST_ASSERT(unacknowledged and unacknowledged->m_tick == 21u);
 
         // The newest final is truncated and the complete copy has only a temporary name.
+        PPR_TEST_ASSERT(
+            reopened.publish(checkpoint, catalog, {}, ECheckpointWriteFault::partial_write) == std::errc::io_error);
+        const auto acknowledged = reopened.recover(catalog);
+        PPR_TEST_ASSERT(acknowledged and acknowledged->m_tick == 22u);
         const auto complete = read_bytes(second);
         fixture.write("world.tmp", complete);
         fixture.write("world.1", std::string_view{complete}.substr(0u, 49u));
@@ -1741,6 +1910,7 @@ namespace pP::game::tests {
                 round_trip_restores_edited_cells_actor_identity_and_frozen_full_capture,
                 checkpoint_drains_queued_digs_without_advancing_ticks_or_errand_progress,
                 restored_current_matter_is_frozen_until_attached_and_keeps_physical_inventory,
+                incremental_pb_words_match_the_independent_terrain_builder,
                 dig_candidate_preserves_carried_columns_and_emits_original_seam_inventory_once,
                 dug_and_seeded_material_families_initialize_from_properties,
                 destroyed_solids_use_calibrated_families_and_initial_history,

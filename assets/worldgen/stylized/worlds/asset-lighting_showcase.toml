@@ -26,19 +26,8 @@ clearance_m = 3.0
 route_width_m = 1.0
 depth_m = 65.0
 
+# The authored showcase has no procedural landing resource guarantees.
 [profile.resources]
-
-[profile.resources.stone]
-marker = "stone"
-material = "sandstone"
-minimum_fine_cells = 27
-max_distance_m = 20.0
-
-[profile.resources.ore]
-marker = "ore"
-material = "copper"
-minimum_fine_cells = 27
-max_distance_m = 20.0
 
 [profile.biomes]
 
