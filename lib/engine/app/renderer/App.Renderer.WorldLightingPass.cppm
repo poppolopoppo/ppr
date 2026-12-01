@@ -29,6 +29,8 @@ export namespace pP {
         u32 m_ambient_color{kDefaultAmbientColor}; // Packed RRGGBB, linear RGB.
         float m_ambient_intensity{0.05f};
         float m_diffuse_boost{0.25f};
+
+        [[nodiscard]] bool operator==(const WorldLightingControls &) const noexcept = default;
     };
 
     [[nodiscard]] inline float3 unpackLightingColor(const u32 rgb) noexcept {

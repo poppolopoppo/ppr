@@ -249,6 +249,8 @@ export namespace pP {
             TriangleBagHandle bag, MaterialHandle material, const float4x4 &model);
 
         void clearInstances() noexcept;
+        void beginInstanceUpdate() noexcept;
+        void settleInstanceUpdate(bool submitted) noexcept;
 
         // Applies one owned staging payload on the pass's owner lane:
         // clear then replay the staged instances in order (same validation
@@ -437,6 +439,7 @@ export namespace pP {
         bool m_caches_ready = false;
 
         Array<SubmittedInstance> m_submitted_instances{};
+        Array<SubmittedInstance> m_previous_instances{};
 
         // Revision-stamped plan cache (see planCacheHit_): retained content
         // keys plus the built plan. N x ~80 B is trivial; exact retained

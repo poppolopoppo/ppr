@@ -294,6 +294,11 @@ export namespace pP::colony {
         [[nodiscard]] std::error_code bindWorldBoundary(WorldBoundary boundary);
         [[nodiscard]] std::error_code sealWorldBoundary(const WorldUpdateTicket &ticket);
         [[nodiscard]] std::error_code releaseWorldBoundary(const WorldUpdateTicket &ticket);
+        [[nodiscard]] std::optional<WorldUpdateTicket> worldWriterTicket() const noexcept {
+            return m_world_writer;
+        }
+
+        void revokeReleasedScene(const WorldUpdateTicket &ticket) noexcept;
         void retireWorldBoundary(WorldBoundary boundary) noexcept;
 
         /// Copies of last acknowledged device state, including during pending work.

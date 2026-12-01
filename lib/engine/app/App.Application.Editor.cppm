@@ -243,9 +243,12 @@ export namespace pP {
         // staged payloads for this frame. The game's present/submit phases
         // must run between super_t::update()/render() to structurally
         // minimize the lifetime of the editor's private staging buffer.
-        void submitGridStage(GridPass::GridStagedFrame stage, std::optional<u64> coverage_revision = {}) noexcept {
+        void submitGridStage(
+            GridPass::GridStagedFrame stage, std::optional<u64> coverage_revision = {},
+            std::optional<WorldUpdateTicket> writer = {}) noexcept {
             m_grid_stage = std::move(stage);
             m_grid_coverage_revision = coverage_revision;
+            m_grid_writer = writer;
         }
         [[nodiscard]] std::error_code submitGridWorld(std::shared_ptr<const GridWorldCommand> command);
         void submitTriangleStage(TrianglePass::TriangleStagedFrame stage) noexcept {
@@ -278,12 +281,12 @@ export namespace pP {
         // presentation and stage settlement
         // ------------------------------------------------------------------
 
-        // A sealed scene passes no world identity: C selects the post owner's
-        // retained output by extent and reads its producer stamps.
+        // A compatible sealed view may select the accepted post output.
+        // A sealed view with no eligible picture presents only the detached UI.
         [[nodiscard]] std::error_code executePresentStage_(
             const RenderFrameRequest &request, RenderFrameResult &out_result, const PresentationGrid &grid,
             std::optional<GridWorldIdentity> scene_world, bool lighting_armed, std::optional<u32> injected_stage,
-            const ITimerClock *clock, RenderCpuObservations &cpu);
+            const ITimerClock *clock, RenderCpuObservations &cpu, bool ui_only = false);
 
         // Submission acceptance is independent of present: every participant
         // stamps off the accepted SUBMIT value (lastSubmitted advancement),
@@ -313,6 +316,40 @@ export namespace pP {
         u64 m_active_coverage_revision{};
         GridWorldIdentity m_active_coverage_world{};
         std::optional<u64> m_grid_coverage_revision{};
+        std::optional<WorldUpdateTicket> m_grid_writer{};
+
+        // The lane's accepted render mirrors are selectable only through
+        // this stamp. GPU reads and replacement writes use the same queue.
+        struct ReleasedScene {
+            ReleasedSceneStamp m_stamp{};
+            GridWorldIdentity m_world{};
+            u64 m_coverage_revision{};
+            WorldLightingControls m_lighting{};
+            i32 m_sky_hour{-1};
+            float m_cell_size_m{};
+        };
+
+        struct LogicalPictureView {
+            std::array<float, 32u> m_matrices{};
+            Viewport m_viewport{};
+            PresentationGrid m_grid{};
+            PostProcessSettings m_post{};
+            WorldLightingControls m_lighting{};
+            u64 m_cut{};
+            i32 m_sky_hour{};
+            SceneVisibility m_visibility{};
+            ELightingDiagnostic m_inspection{};
+            bool m_upsampling{};
+
+            [[nodiscard]] bool operator==(const LogicalPictureView &) const noexcept = default;
+        };
+
+        [[nodiscard]] static LogicalPictureView pictureView_(
+            const RenderFrameRequest &request, const PresentationGrid &grid) noexcept;
+        void publishReleasedScene_(std::optional<ReleasedScene> scene) noexcept;
+        std::optional<ReleasedScene> m_released_scene{};
+        std::optional<LogicalPictureView> m_picture_view{};
+        u64 m_picture_view_serial{};
 
         std::optional<mesh::SceneAsset> m_scene{};
         Array<image::ImageAsset> m_images{};

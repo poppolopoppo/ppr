@@ -141,7 +141,7 @@ namespace pP {
     // admission and target lifetime
     // ------------------------------------------------------------------
 
-    void GridPass::deriveParticleSurfaceLane_() noexcept {
+    void GridPass::deriveParticleSurfaceLane_(const bool released_scene) noexcept {
         const ParticleSurfaceLane previous = m_world.m_particle_surface;
         m_world.m_particle_surface = {};
         if (m_world.m_diagnostic_mode != EGridDiagnosticMode::textured or not m_world.m_gpu_particles) {
@@ -155,7 +155,9 @@ namespace pP {
         // rows are still the previous publication's, which is why the owner is
         // committed with the pack instead of inferred from the latest view.
         const auto &retained = m_world.m_gpu_particles->m_packed_metadata_owner;
-        const auto &metadata = retainedGpuParticleCurrent_() ? m_world.m_gpu_particles->m_view.m_metadata : retained;
+        const auto &metadata = not released_scene and retainedGpuParticleCurrent_()
+                                   ? m_world.m_gpu_particles->m_view.m_metadata
+                                   : retained;
         if (not metadata or metadata->m_moving_count == 0u) {
             return;
         }

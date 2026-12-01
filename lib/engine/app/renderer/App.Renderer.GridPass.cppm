@@ -877,7 +877,7 @@ export namespace pP {
         // fine CH; legacy callers invoke both halves in order.
         [[nodiscard]] std::error_code prepareBackgroundInputs(
             const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
-            const rhi::ScissorRect &scissor);
+            const rhi::ScissorRect &scissor, bool released_scene = false);
         [[nodiscard]] std::error_code prepareBackground(
             const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
             const rhi::ScissorRect &scissor);
@@ -1048,6 +1048,8 @@ export namespace pP {
         // view to the hold skip instead of failing (findings D10-D12).
         [[nodiscard]] bool gpuParticleFrameCurrent(const std::optional<GridParticleGpuView> &view) const noexcept;
         [[nodiscard]] std::optional<GridParticlePresentationIdentity> activeParticlePresentation() const noexcept;
+        [[nodiscard]] std::optional<GridParticlePresentationIdentity> drawnParticleIdentity(
+            bool released_scene) const noexcept;
         [[nodiscard]] std::error_code applyGpuParticleView(const GridParticleGpuView &view);
         [[nodiscard]] std::error_code prepareGpuParticles(const PreRenderContext &context, u32 census_world_edge = 0u);
         [[nodiscard]] Expected<GridParticleCensus> readParticleCensus(
@@ -1091,6 +1093,7 @@ export namespace pP {
         /// The activated world's initial upload remains pending.
         void discardPendingSlabEdit() noexcept;
         [[nodiscard]] std::error_code prepareSlabUploads(const PreRenderContext &context);
+        void discardUnsubmittedSlab() noexcept;
         [[nodiscard]] bool slabActive() const noexcept {
             return m_world.m_slab != nullptr;
         }
@@ -1117,6 +1120,10 @@ export namespace pP {
 
         [[nodiscard]] std::error_code prepareWorldLighting(
             const PreRenderContext &context, const WorldLightingFrame &frame);
+        [[nodiscard]] bool holdReleasedLighting() noexcept;
+        [[nodiscard]] bool releasedSceneReady() const noexcept;
+        [[nodiscard]] bool preservesReleasedScene(const GridStagedFrame &stage) const noexcept;
+        [[nodiscard]] std::optional<GridParticlePresentationIdentity> releasedParticleIdentity() const noexcept;
         [[nodiscard]] std::optional<WorldLightingPass::HrcGpuTiming> lastWorldLightingHrcGpuTiming() const noexcept;
         [[nodiscard]] bool worldLightingHeld() const noexcept {
             return m_world.m_lighting and m_world.m_lighting->heldAttempt();
@@ -1192,7 +1199,9 @@ export namespace pP {
 
         // Production lane: prepare the installed slab's indirect list, or reset
         // and cull the debug tiles on the GPU. Draws consume the prepared list.
-        [[nodiscard]] std::error_code prepareGpuVisibility(const PreRenderContext &context);
+        [[nodiscard]] std::error_code prepareGpuVisibility(
+            const PreRenderContext &context, bool released_scene = false);
+        [[nodiscard]] std::error_code prepareReleasedParticles(const PreRenderContext &context);
         [[nodiscard]] std::error_code renderGpuIndirect(const DrawContext &context);
 
         // Translucent terrain second pass (Task 9). Draws the same chunk quad
@@ -1462,7 +1471,7 @@ export namespace pP {
         // the submit failed (the slot keeps its older value, which is
         // conservative and safe: unwritten-or-stale contents are always
         // overwritten before any later use).
-        void notifyFrameSubmitted(FenceCompletionValue submit_value) noexcept;
+        void notifyFrameSubmitted(FenceCompletionValue submit_value, bool released_scene = false) noexcept;
 
         // The retired queue-idle preparation path leaves zero serializations.
         // Keep that historical telemetry query alongside actual writes/growth waits.
@@ -1693,6 +1702,8 @@ export namespace pP {
             // exactly these retained rows; it never derives a count from the
             // incoming view, which a hold does not install.
             u32 m_packed_count{}, m_pending_count{};
+            double m_packed_origin{};
+            GridParticlePresentationIdentity m_packed_identity{};
             u32 m_capacity{}, m_selected_slot{};
             // The compaction inputs the selected slot's ids/arguments/conic were
             // encoded from. The key is committed with the submission, never when
@@ -1735,6 +1746,7 @@ export namespace pP {
         // slew, writes no orientation history and reads no solver buffer. The
         // caller has already proved the retained publication is drawable.
         [[nodiscard]] std::error_code recullGpuParticles_(const PreRenderContext &context);
+        [[nodiscard]] std::error_code preparePackedParticleHold_(const PreRenderContext &context);
         // The compaction inputs of the current camera and retained rows.
         [[nodiscard]] ParticleCullKey particleCullKey_(u32 count) const noexcept;
         [[nodiscard]] std::error_code createGpuParticlePrograms_(
@@ -2075,7 +2087,7 @@ export namespace pP {
         // metadata. Called once per particle preparation, before any hold early
         // return, so a held frame's direct draws exclude the same phases the
         // surface passes reconstruct.
-        void deriveParticleSurfaceLane_() noexcept;
+        void deriveParticleSurfaceLane_(bool released_scene = false) noexcept;
         void retireParticleSurfaceSlot_(u32 index) noexcept;
         [[nodiscard]] Expected<EParticleSurfaceUnavailable> allocateParticleSurfaceTarget_(
             rhi::IDevice &device, ParticleSurfaceSlot &slot, u32 width, u32 height, u64 image_bytes);
@@ -2354,7 +2366,7 @@ export namespace pP {
             bool m_draw_prepared{}, m_args_uploaded{}, m_args_read{};
         };
 
-        [[nodiscard]] std::error_code prepareSlabDraw_(const PreRenderContext &context);
+        [[nodiscard]] std::error_code prepareSlabDraw_(const PreRenderContext &context, bool released_scene);
         [[nodiscard]] std::error_code applySlabPublication_(const GridStagedFrame &stage);
         [[nodiscard]] std::error_code renderSlab_(const DrawContext &context);
         [[nodiscard]] std::error_code ensureSlabPipeline_(
@@ -2374,6 +2386,7 @@ export namespace pP {
 
         struct WorldResources {
             std::unique_ptr<GpuParticleStorage> m_gpu_particles{};
+            std::unique_ptr<GpuParticleStorage> m_displaced_gpu_particles{};
             std::shared_ptr<std::atomic<u64>> m_initial_particle_epoch{};
             u64 m_particle_seed_version{};
             // Publication state the last applied stage reported (plan §3). It is
@@ -2535,9 +2548,11 @@ export namespace pP {
     struct GridStagedFrame {
         // Render the retained grid and actors while the client session is frozen.
         bool m_retain_content{false};
-        // A live writer has sealed the scene. The inline editor must decline
-        // it as the worker's admission gate would.
+        // A sealed request carries no live-world input. An active writer may
+        // offer an owner-lane lease; capture draining can only run C.
         bool m_scene_boundary_closed{};
+        bool m_offer_released_scene{};
+        bool m_allow_no_scene{}; // Explicit loading/capture-drain UI.
         // Static terrain can retain its checked cohort while the ordinary game
         // actor overlay advances; frozen-session callers keep the default false.
         bool m_update_actors_on_retained_terrain{};

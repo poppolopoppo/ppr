@@ -114,6 +114,9 @@ export namespace pP {
         // A previously accepted stage-B output that a retained-picture stage C
         // may present without a new stage B: same resolved extent and world.
         [[nodiscard]] bool retainedPictureAvailable(int2 resolved_extent, GridWorldIdentity world) const noexcept;
+        [[nodiscard]] u64 retainedPictureSerial() const noexcept {
+            return m_exposure_valid ? m_slots[m_exposure_slot].m_picture_source.m_presentation_serial : 0u;
+        }
         // Selects that accepted output as stage C's source. Commits no lighting,
         // history or exposure state; acceptance of a later B replaces it.
         void selectRetainedPicture(int2 resolved_extent) noexcept;
@@ -129,6 +132,8 @@ export namespace pP {
             u64 m_presentation_serial{};
             int2 m_extent{zero_v};
             ReconstructionHistoryStamp m_history{};
+            u64 m_coverage_revision{}, m_camera_revision{}, m_camera_cut{};
+            bool m_lighting_matches_request{};
         };
 
         [[nodiscard]] u32 outputSlotForTrace() const noexcept {

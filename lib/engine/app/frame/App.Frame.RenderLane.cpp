@@ -303,6 +303,23 @@ namespace pP {
     }
 
     ERenderFrameDrop RenderLane::frameAdmission_(const RenderFrameRequest &request) const noexcept {
+        if (request.m_released_scene) {
+            if (request.m_packet and
+                request.m_packet->m_surface_identity == m_scene_surface.m_handle and
+                isSurfaceWorkObsolete(
+                    m_scene_surface.m_generation != kSurfaceGenerationNone, request.m_packet->m_surface_generation,
+                    m_scene_surface.m_generation)) {
+                return ERenderFrameDrop::obsolete_surface;
+            }
+
+            return request.m_grid_stage.m_scene_boundary_closed and
+                           request.m_grid_stage.m_offer_released_scene and
+                           not request.m_world_boundary and
+                           request.m_released_scene == leaseReleasedSceneLocked_()
+                       ? ERenderFrameDrop::none
+                       : ERenderFrameDrop::stale_boundary;
+        }
+
         if (request.retainedPictureOnly()) {
             return request.m_world_boundary ? ERenderFrameDrop::stale_boundary : ERenderFrameDrop::none;
         }
@@ -321,8 +338,10 @@ namespace pP {
             .m_event = "admission",
             .m_phase = phase,
             .m_reason = reason,
-            .m_mode = request.retainedPictureOnly() ? "retained_C" : "live_AB",
-            .m_boundary = request.m_world_boundary.value_or(WorldBoundary{}),
+            .m_mode = request.m_released_scene ? "released_AB"
+                                               : (request.retainedPictureOnly() ? "retained_C" : "live_AB"),
+            .m_boundary = request.m_released_scene ? request.m_released_scene->m_content
+                                                   : request.m_world_boundary.value_or(WorldBoundary{}),
             .m_writer_sealed = writer_sealed,
         };
         if (request.m_packet) {
@@ -355,6 +374,10 @@ namespace pP {
             return closed;
         }
 
+        if (const auto terminal = terminalError()) {
+            return terminal;
+        }
+
         ERenderFrameDrop rejected{};
         bool writer_sealed{};
         {
@@ -371,9 +394,11 @@ namespace pP {
             }
 
             if (m_frame_trace) {
-                const char *const reason = rejected == ERenderFrameDrop::writer_sealed ? "writer_sealed"
-                                           : not request.m_world_boundary              ? "no_boundary"
-                                                                                       : "stale_boundary";
+                const char *const reason = rejected == ERenderFrameDrop::writer_sealed      ? "writer_sealed"
+                                           : rejected == ERenderFrameDrop::obsolete_surface ? "obsolete_generation"
+                                           : (not request.m_released_scene and not request.m_world_boundary)
+                                               ? "no_boundary"
+                                               : "stale_boundary";
                 traceFrameAdmission_(request, "enqueue", reason, writer_sealed, false);
             }
 
@@ -437,6 +462,8 @@ namespace pP {
 
         m_world_boundary = boundary;
         m_world_writer.reset();
+        m_released_scene_admission.reset();
+        m_released_scene_revoked = false;
         return {};
     }
 
@@ -470,6 +497,50 @@ namespace pP {
         const std::lock_guard guard{m_sync_mutex};
         if (m_world_boundary == boundary) {
             m_world_boundary.reset();
+            m_released_scene_admission.reset();
+        }
+    }
+
+    std::optional<ReleasedSceneLease> RenderLane::leaseReleasedSceneLocked_(
+        const std::optional<WorldBoundary> live) const noexcept {
+        if (not m_released_scene_admission or
+            terminalError() or
+            m_stop_initiated.load(std::memory_order_acquire) or
+            (live and live != m_world_boundary)) {
+            return {};
+        }
+
+        if (m_world_writer and m_world_boundary == m_world_writer->m_source) {
+            return ReleasedSceneLease{*m_released_scene_admission, m_world_writer->m_sequence};
+        }
+
+        return live and not m_world_writer ? std::optional{ReleasedSceneLease{*m_released_scene_admission, 0u}}
+                                           : std::nullopt;
+    }
+
+    std::optional<ReleasedSceneLease> RenderLane::leaseReleasedScene(const std::optional<WorldBoundary> live) noexcept {
+        const std::lock_guard guard{m_sync_mutex};
+        return leaseReleasedSceneLocked_(live);
+    }
+
+    void RenderLane::publishReleasedScene(std::optional<ReleasedSceneStamp> scene) noexcept {
+        const std::lock_guard guard{m_sync_mutex};
+        if (scene and (m_released_scene_revoked or
+                          not m_world_boundary or
+                          not scene->m_content.isBound() or
+                          scene->m_publication == kFenceValueNone or
+                          not scene->matches(*m_world_boundary))) {
+            scene.reset();
+        }
+
+        m_released_scene_admission = scene;
+    }
+
+    void RenderLane::revokeReleasedScene(const WorldUpdateTicket &ticket) noexcept {
+        const std::lock_guard guard{m_sync_mutex};
+        if (m_world_writer == ticket) {
+            m_released_scene_admission.reset();
+            m_released_scene_revoked = true;
         }
     }
 
@@ -1243,6 +1314,7 @@ namespace pP {
 
         RenderFrameResult result{};
         result.m_frame_id = holder->m_packet->m_frame_id;
+        result.m_scene_source = holder->sceneSource();
         // Echo the reservation identity so the owner can pair the result
         // with exactly one construction record — every outcome below
         // (success, drop, cancel, error) carries it, and a stale result
@@ -1269,8 +1341,10 @@ namespace pP {
             const char *reason = executor ? "accepted" : "no_executor";
             if (rejected == ERenderFrameDrop::writer_sealed) {
                 reason = "writer_sealed";
+            } else if (rejected == ERenderFrameDrop::obsolete_surface) {
+                reason = "obsolete_generation";
             } else if (rejected == ERenderFrameDrop::stale_boundary) {
-                reason = holder->m_world_boundary ? "stale_boundary" : "no_boundary";
+                reason = holder->m_released_scene or holder->m_world_boundary ? "stale_boundary" : "no_boundary";
             }
 
             traceFrameAdmission_(*holder, "claim", reason, writer_sealed, true);
@@ -1318,6 +1392,17 @@ namespace pP {
         if (result.m_error) {
             noteFirstError_(result.m_error);
         }
+        if (result.m_submit_possibly_executed) {
+            setTerminal_(result.m_error ? result.m_error : std::make_error_code(std::errc::state_not_recoverable));
+        }
+
+        {
+            const std::lock_guard guard{m_sync_mutex};
+            if (result.m_surface_handle and result.m_surface_generation != kSurfaceGenerationNone) {
+                m_scene_surface = {result.m_surface_handle, result.m_surface_generation};
+            }
+        }
+
         m_executing_frames.fetch_sub(1u, std::memory_order_acq_rel);
 
         // Sweep fence work on the lane (affinity-safe: the Renderer is lane
@@ -1464,6 +1549,11 @@ namespace pP {
                     noteFirstError_(result.m_error);
                     setTerminal_(std::make_error_code(std::errc::state_not_recoverable));
                 }
+                if (result.m_applied.m_generation != kSurfaceGenerationNone) {
+                    const std::lock_guard guard{m_sync_mutex};
+                    m_scene_surface = {result.m_identity.m_handle, result.m_applied.m_generation};
+                }
+
                 postResult_(std::move(completion));
                 wakeMain_();
             }
