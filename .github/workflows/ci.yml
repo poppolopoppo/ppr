@@ -5,6 +5,8 @@ on:
     branches:
       - main
   pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -21,8 +23,13 @@ jobs:
     # VS 18 Insiders installation, which GitHub-hosted runners do not provide.
     # Hidden gcc-* presets are excluded because they do not build C++ modules,
     # and msvc-live is a local-only Edit & Continue preset.
+    #
+    # Scope is deliberately cost-bound: the tree is compiled in full (compile
+    # regressions surface here), but only the core and simulation suites run.
+    # The app/asset/game suites and GPU validation stay local; see the
+    # validation skill for that surface.
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     env:
       VCPKG_ROOT: ${{ github.workspace }}/_vcpkg
       VCPKG_DISABLE_METRICS: "1"
@@ -40,8 +47,7 @@ jobs:
             clang-22 libc++-22-dev libc++abi-22-dev clang-tools-22 \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
             libgl-dev \
-            xvfb xauth \
-            libvulkan1 mesa-vulkan-drivers
+            libvulkan1
           # The clang presets name the unversioned tools, so expose toolchain 22.
           sudo ln -sf /usr/bin/clang-22 /usr/local/bin/clang
           sudo ln -sf /usr/bin/clang++-22 /usr/local/bin/clang++
@@ -75,7 +81,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/out/cpm_cache
-          key: cpm-${{ runner.os }}-${{ hashFiles('cmake/CPM.cmake', 'cmake/external/*.cmake') }}
+          key: cpm-${{ runner.os }}-${{ hashFiles('cmake/CPM.cmake', 'cmake/external/*.cmake', 'cmake/external/*.patch') }}
           restore-keys: |
             cpm-${{ runner.os }}-
 
@@ -89,14 +95,7 @@ jobs:
       - name: Build
         run: cmake --build out/build/clang-dev --parallel
 
-      - name: Test
-        shell: bash
+      - name: Test core and simulation suites
         run: |
-          xvfb-run --auto-servernum -- \
-            ctest --test-dir out/build/clang-dev --parallel --output-on-failure -LE gpu_validation
-
-      - name: GPU validation
-        shell: bash
-        run: |
-          xvfb-run --auto-servernum -- \
-            ctest --test-dir out/build/clang-dev -L gpu_validation --output-on-failure
+          ctest --test-dir out/build/clang-dev --parallel --output-on-failure \
+            -R '^engine[.]tests[.](core|sim)$'
