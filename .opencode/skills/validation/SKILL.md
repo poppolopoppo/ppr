@@ -89,10 +89,11 @@ rather than after individual edits.
   alone does not trigger it. Define completion at a coherent behavior boundary,
   not at every tool call, file edit, or conversational turn.
 - **Pre-merge CI:** the hosted workflow is deliberately cost-bound — it compiles
-  the full tree and runs only the core and simulation suites. Everything else
-  (app, asset, game, GPU validation, the platform/build matrix) runs locally on
-  the host before merge; a green hosted run is compile coverage plus a smoke
-  signal, not the full matrix.
+  the full tree and runs only the core suite (~6 s). The simulation suite alone
+  exceeds its 300 s ceiling on a 4-vCPU hosted runner, so everything else
+  (simulation, app, asset, game, GPU validation, the platform/build matrix)
+  runs locally on the host before merge; a green hosted run is compile coverage
+  plus a smoke signal, not the full matrix.
 - **Nightly stress:** run the full ASan matrix with three same-process
   shuffled loops (`-DPPR_TEST_LOOPS=3`).
 - **High-risk merge:** run three-loop affected suites for concurrency,

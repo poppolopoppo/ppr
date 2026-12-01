@@ -25,9 +25,10 @@ jobs:
     # and msvc-live is a local-only Edit & Continue preset.
     #
     # Scope is deliberately cost-bound: the tree is compiled in full (compile
-    # regressions surface here), but only the core and simulation suites run.
-    # The app/asset/game suites and GPU validation stay local; see the
-    # validation skill for that surface.
+    # regressions surface here) and only the core suite runs — ~6 s against the
+    # 9-minute build. The simulation suite alone exceeds its 300 s ceiling on a
+    # 4-vCPU hosted runner, so simulation, app, asset, game and GPU validation
+    # stay local; see the validation skill for that surface.
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -95,7 +96,7 @@ jobs:
       - name: Build
         run: cmake --build out/build/clang-dev --parallel
 
-      - name: Test core and simulation suites
+      - name: Test core suite
         run: |
           ctest --test-dir out/build/clang-dev --parallel --output-on-failure \
-            -R '^engine[.]tests[.](core|sim)$'
+            -R '^engine[.]tests[.]core$'
