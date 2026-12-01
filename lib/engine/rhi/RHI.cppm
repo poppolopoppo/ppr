@@ -21,7 +21,25 @@ namespace slang_rhi {
 
 export namespace pP::rhi {
     // ------------------------------------------------------------------
-    // error codes
+    // frame-work telemetry
+    // ------------------------------------------------------------------
+
+    // Thread-local measurement of instrumented engine RHI calls. Native
+    // backend internals (swap-chain acquisition, descriptors, upload heaps)
+    // are outside this boundary.
+    struct FrameGpuActivity {
+        std::size_t m_resource_creations{};
+        std::size_t m_command_encoder_creations{};
+        std::size_t m_completion_waits{};
+    };
+
+    [[nodiscard]] FrameGpuActivity frameGpuActivity() noexcept;
+    [[nodiscard]] ::slang_rhi::Result countFrameResource(::slang_rhi::Result result) noexcept;
+    [[nodiscard]] ::slang_rhi::Result countFrameCommandEncoder(::slang_rhi::Result result) noexcept;
+    void countFrameCompletionWait() noexcept;
+
+    // ------------------------------------------------------------------
+    // error codes and RHI types
     // ------------------------------------------------------------------
 
     using errc = shader::errc;

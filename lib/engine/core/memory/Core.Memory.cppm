@@ -19,6 +19,9 @@ export namespace pP::mem {
             std::size_t bytes, std::align_val_t alignment) noexcept;
 
         static void deallocateRaw(void *ptr, std::size_t bytes, std::align_val_t alignment) noexcept;
+        // Successful GPA allocations on the calling thread, including Array
+        // growth. Direct system/third-party allocations are outside this count.
+        [[nodiscard]] static std::size_t allocationCount() noexcept;
     };
 
     static_assert(details::use_inplace_v<GPA>);

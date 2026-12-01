@@ -24,6 +24,25 @@ import engine.shader;
 import std;
 
 namespace pP {
+    // ------------------------------------------------------------------
+    // detached UI storage
+    // ------------------------------------------------------------------
+
+    void DetachedUiCapacity::include(const DetachedUiCapacity &other) noexcept {
+        m_vertices = std::max(m_vertices, other.m_vertices);
+        m_indices = std::max(m_indices, other.m_indices);
+        m_commands = std::max(m_commands, other.m_commands);
+        m_font_bytes = std::max(m_font_bytes, other.m_font_bytes);
+    }
+
+    void DetachedUiDrawData::provision(const DetachedUiCapacity &capacity) {
+        m_vertices.reserve(capacity.m_vertices);
+        m_indices.reserve(capacity.m_indices);
+        m_commands.reserve(capacity.m_commands);
+        m_font_pixels.reserve(capacity.m_font_bytes);
+        m_bounded = true;
+    }
+
 
     // ------------------------------------------------------------------
     // ui
@@ -699,6 +718,7 @@ float4 fragmentMain(PsInput input) : SV_Target {
             std::array<FenceCompletionValue, kUiFrameSlots> m_slot_values{};
             u32 m_resource_cursor{0u};
             u32 m_last_used_slot{0u};
+            u32 m_provisioned_slot{};
             std::size_t m_frame_revision{};
 
             // Per-slot ROOT shader objects carrying the font texture/sampler
@@ -782,6 +802,10 @@ float4 fragmentMain(PsInput input) : SV_Target {
             std::error_code uploadDetachedDrawData_(
                 rhi::IDevice &device, const DetachedUiDrawData &detached, FrameResources &resources,
                 FenceCompletionValue completed, FenceWaitHook &wait_for_fence);
+
+            std::error_code ensureUiBuffers_(
+                rhi::IDevice &device, u32 vertices, u32 indices, FrameResources &resources,
+                const std23::function_ref<std::error_code()> ensure_growth_safe);
 
             std::error_code encodeDetachedUiFrame_(const DetachedUiDrawData &detached, const DrawContext &draw_context);
 
@@ -1282,6 +1306,7 @@ float4 fragmentMain(PsInput input) : SV_Target {
                 out.m_font_version = 0u;
                 out.m_font_extent = int2{0, 0};
                 out.m_has_content = false;
+                out.m_required = {};
 
                 ImGui::SetCurrentContext(m_imgui_context);
                 ImGui::Render();
@@ -1310,21 +1335,43 @@ float4 fragmentMain(PsInput input) : SV_Target {
                 const float4 clip_offset{origin.x, origin.y, origin.x, origin.y};
                 const float4 clip_scale{fb_scale.x, fb_scale.y, fb_scale.x, fb_scale.y};
 
-                // This is the client-side capacity boundary for the reserved
-                // frame slot, before writing or publishing any detached data.
                 std::size_t command_count{};
                 for (int list = 0; list < draw_data->CmdListsCount; ++list) {
                     command_count += checked_cast<std::size_t>(draw_data->CmdLists[list]->CmdBuffer.Size);
                 }
 
-                const auto provision = [](auto &array, const std::size_t required) {
-                    if (required > array.capacity()) {
-                        array.reserve(std::max(required, 2u * array.capacity()));
+                const bool font_content_changed = m_font_content_revision != m_font_published_revision;
+                const bool font_unacknowledged = m_font_staged_version !=
+                                                 m_font_installed_version.load(std::memory_order_acquire);
+                u8 *pixels = nullptr;
+                int width = 0, height = 0, bpp = 0;
+                if (font_content_changed or font_unacknowledged) {
+                    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height, &bpp);
+                    if (pixels == nullptr or width <= 0 or height <= 0) [[unlikely]] {
+                        return std::make_error_code(std::errc::invalid_argument);
                     }
+                }
+
+                out.m_required = {
+                    checked_cast<std::size_t>(draw_data->TotalVtxCount),
+                    checked_cast<std::size_t>(draw_data->TotalIdxCount),
+                    command_count,
+                    static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u,
                 };
-                provision(out.m_vertices, checked_cast<std::size_t>(draw_data->TotalVtxCount));
-                provision(out.m_indices, checked_cast<std::size_t>(draw_data->TotalIdxCount));
-                provision(out.m_commands, command_count);
+                const auto &required = out.m_required;
+                if (out.m_bounded and (required.m_vertices > out.m_vertices.capacity() or
+                                          required.m_indices > out.m_indices.capacity() or
+                                          required.m_commands > out.m_commands.capacity() or
+                                          required.m_font_bytes > out.m_font_pixels.capacity())) {
+                    return std::make_error_code(std::errc::no_buffer_space);
+                }
+
+                if (not out.m_bounded) {
+                    out.m_vertices.reserve(required.m_vertices);
+                    out.m_indices.reserve(required.m_indices);
+                    out.m_commands.reserve(required.m_commands);
+                    out.m_font_pixels.reserve(required.m_font_bytes);
+                }
 
                 u32 vtx_base = 0u;
                 u32 idx_base = 0u;
@@ -1399,21 +1446,8 @@ float4 fragmentMain(PsInput input) : SV_Target {
                 // an unchanged scale); an unacknowledged pending generation
                 // retransmits the SAME version until the consumer installs
                 // it. Empty pixels mean "keep the installed atlas".
-                const bool font_content_changed = (m_font_content_revision != m_font_published_revision);
-                const bool font_unacknowledged =
-                    (m_font_staged_version != m_font_installed_version.load(std::memory_order_acquire));
-                if (font_content_changed or font_unacknowledged) {
-                    u8 *pixels = nullptr;
-                    int width = 0, height = 0, bpp = 0;
-                    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height, &bpp);
-                    if (pixels == nullptr or width <= 0 or height <= 0) [[unlikely]] {
-                        return std::make_error_code(std::errc::invalid_argument);
-                    }
-                    const std::size_t pixel_bytes = static_cast<std::size_t>(width) *
-                                                    static_cast<std::size_t>(height) *
-                                                    4u;
-                    provision(out.m_font_pixels, pixel_bytes);
-                    out.m_font_pixels.assign(pixels, pixels + pixel_bytes);
+                if (pixels) {
+                    out.m_font_pixels.assign(pixels, pixels + required.m_font_bytes);
                     out.m_font_extent = int2{width, height};
                     if (font_content_changed) {
                         // New atlas content (scale or same-scale change):
@@ -1428,6 +1462,33 @@ float4 fragmentMain(PsInput input) : SV_Target {
                     }
                 }
                 return default_value_v;
+            }
+
+            [[nodiscard]] std::error_code provisionDetachedUiFrame(
+                const DetachedUiDrawData &detached, rhi::IDevice &device, const FenceCompletionValue completed,
+                const FenceCompletionValue submitted) override {
+                const AffinityScope affinity{*this, true};
+                if (detached.m_font_version != 0u and
+                    detached.m_font_version != m_font_installed_version.load(std::memory_order_acquire)) {
+                    if (completed < submitted) {
+                        return std::make_error_code(std::errc::device_or_resource_busy);
+                    }
+
+                    rhi::ComPtr<rhi::ICommandQueue> queue{};
+                    PPR_RETURN_ERROR_ON_FAIL(UI, device.getQueue(rhi::QueueType::Graphics, queue.writeRef()));
+                    PPR_RETURN_ERROR_ON_FAIL(UI, installDetachedFontAtlas_(device, *queue, detached));
+                }
+
+                const u32 slot = selectRingSlot(completed, m_slot_values, m_resource_cursor);
+                if (not slotFenceComplete(completed, m_slot_values[slot])) {
+                    return std::make_error_code(std::errc::device_or_resource_busy);
+                }
+
+                m_provisioned_slot = slot;
+                const auto fence_already_complete = [] { return std::error_code{}; };
+                return ensureUiBuffers_(
+                    device, checked_cast<u32>(detached.m_vertices.size()), checked_cast<u32>(detached.m_indices.size()),
+                    m_frame_resources[slot], fence_already_complete);
             }
 
             [[nodiscard]] std::error_code renderDetachedUiFrame(
@@ -1471,8 +1532,14 @@ float4 fragmentMain(PsInput input) : SV_Target {
             // credits). A stale slot waits instead of overwriting early.
             {
                 const std::span<const FenceCompletionValue> values{m_slot_values.data(), m_slot_values.size()};
-                const u32 slot = selectRingSlot(draw_context.m_completed_fence_value, values, m_resource_cursor);
+                const u32 slot = detached.m_bounded
+                                     ? m_provisioned_slot
+                                     : selectRingSlot(draw_context.m_completed_fence_value, values, m_resource_cursor);
                 if (not slotFenceComplete(draw_context.m_completed_fence_value, m_slot_values[slot])) [[unlikely]] {
+                    if (detached.m_bounded) {
+                        return std::make_error_code(std::errc::device_or_resource_busy);
+                    }
+
                     // An unbound hook here is a Renderer contract
                     // violation: fail closed rather than overwrite early
                     // or invoke an empty callable.
@@ -1578,7 +1645,8 @@ float4 fragmentMain(PsInput input) : SV_Target {
             texture_desc.label = "imgui_font_atlas";
 
             rhi::ComPtr<rhi::ITexture> texture;
-            PPR_RETURN_ERROR_ON_FAIL(UI, device.createTexture(texture_desc, nullptr, texture.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                UI, rhi::countFrameResource(device.createTexture(texture_desc, nullptr, texture.writeRef())));
 
             rhi::BufferDesc staging_desc{};
             staging_desc.size = pixel_bytes;
@@ -1589,10 +1657,12 @@ float4 fragmentMain(PsInput input) : SV_Target {
 
             rhi::ComPtr<rhi::IBuffer> staging_buffer;
             PPR_RETURN_ERROR_ON_FAIL(
-                UI, device.createBuffer(staging_desc, detached.m_font_pixels.data(), staging_buffer.writeRef()));
+                UI, rhi::countFrameResource(
+                        device.createBuffer(staging_desc, detached.m_font_pixels.data(), staging_buffer.writeRef())));
 
             rhi::ComPtr<rhi::ICommandEncoder> encoder;
-            PPR_RETURN_ERROR_ON_FAIL(UI, device_queue.createCommandEncoder(encoder.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                UI, rhi::countFrameCommandEncoder(device_queue.createCommandEncoder(encoder.writeRef())));
 
             const u32 row_pitch = static_cast<u32>(pixel_bytes / static_cast<std::size_t>(extent.y));
             rhi::Offset3D dst_offset{0, 0, 0};
@@ -1607,6 +1677,7 @@ float4 fragmentMain(PsInput input) : SV_Target {
             rhi::ComPtr<rhi::ICommandBuffer> cmd_buffer;
             PPR_RETURN_ERROR_ON_FAIL(UI, encoder->finish(cmd_buffer.writeRef()));
             PPR_RETURN_ERROR_ON_FAIL(UI, device_queue.submit(cmd_buffer.get()));
+            rhi::countFrameCompletionWait();
             PPR_RETURN_ERROR_ON_FAIL(UI, device_queue.waitOnHost());
 
             staging_buffer.setNull();
@@ -1638,33 +1709,16 @@ float4 fragmentMain(PsInput input) : SV_Target {
             return default_value_v;
         }
 
-        std::error_code ImGuiService::uploadDetachedDrawData_(
-            rhi::IDevice &device, const DetachedUiDrawData &detached, FrameResources &resources,
-            const FenceCompletionValue completed, FenceWaitHook &wait_for_fence) {
-            const hal::ProfileScope scope{"App.UI.Upload"};
-            const u32 total_vtx_count = checked_cast<u32>(detached.m_vertices.size());
-            const u32 total_idx_count = checked_cast<u32>(detached.m_indices.size());
+        std::error_code ImGuiService::ensureUiBuffers_(
+            rhi::IDevice &device, const u32 total_vtx_count, const u32 total_idx_count, FrameResources &resources,
+            const std23::function_ref<std::error_code()> ensure_growth_safe) {
             if (total_vtx_count == 0 || total_idx_count == 0) {
                 return default_value_v;
             }
 
-            // Growth replaces the whole buffer, so the youngest submission
-            // that may still read it must complete first (R6). The slot was
-            // selected by completion above; growth additionally gates on the
-            // YOUNGEST tracked use across both slots.
-            auto wait_for_youngest = [&]() -> std::error_code {
-                const std::span<const FenceCompletionValue> values{m_slot_values.data(), m_slot_values.size()};
-                const FenceCompletionValue youngest = maxSlotValue(values);
-                if (youngest != kFenceValueNone and youngest > completed) {
-                    ++m_growth_wait_count;
-                    PPR_RETURN_ERROR_ON_FAIL(UI, wait_for_fence(youngest));
-                }
-                return default_value_v;
-            };
-
             if (not resources.m_vertex_buffer or
                 resources.m_vertex_buffer->getDesc().size < static_cast<u64>(total_vtx_count) * sizeof(ImDrawVert)) {
-                PPR_RETURN_ERROR_ON_FAIL(UI, wait_for_youngest());
+                PPR_RETURN_ERROR_ON_FAIL(UI, ensure_growth_safe());
                 const u32 new_capacity = alignForward(total_vtx_count, 8192_u32);
                 const u64 size_bytes = static_cast<u64>(new_capacity) * sizeof(ImDrawVert);
 
@@ -1676,12 +1730,13 @@ float4 fragmentMain(PsInput input) : SV_Target {
                 vb_desc.label = "imgui_vertex_buffer";
 
                 PPR_RETURN_ERROR_ON_FAIL(
-                    UI, device.createBuffer(vb_desc, nullptr, resources.m_vertex_buffer.writeRef()));
+                    UI, rhi::countFrameResource(
+                            device.createBuffer(vb_desc, nullptr, resources.m_vertex_buffer.writeRef())));
             }
 
             if (not resources.m_index_buffer or
                 resources.m_index_buffer->getDesc().size < static_cast<u64>(total_idx_count) * sizeof(ImDrawIdx)) {
-                PPR_RETURN_ERROR_ON_FAIL(UI, wait_for_youngest());
+                PPR_RETURN_ERROR_ON_FAIL(UI, ensure_growth_safe());
                 const u32 new_capacity = alignForward(total_idx_count, 16384_u32);
                 const u64 size_bytes = static_cast<u64>(new_capacity) * sizeof(ImDrawIdx);
 
@@ -1693,7 +1748,35 @@ float4 fragmentMain(PsInput input) : SV_Target {
                 ib_desc.label = "imgui_index_buffer";
 
                 PPR_RETURN_ERROR_ON_FAIL(
-                    UI, device.createBuffer(ib_desc, nullptr, resources.m_index_buffer.writeRef()));
+                    UI, rhi::countFrameResource(
+                            device.createBuffer(ib_desc, nullptr, resources.m_index_buffer.writeRef())));
+            }
+
+            return {};
+        }
+
+        std::error_code ImGuiService::uploadDetachedDrawData_(
+            rhi::IDevice &device, const DetachedUiDrawData &detached, FrameResources &resources,
+            const FenceCompletionValue completed, FenceWaitHook &wait_for_fence) {
+            const hal::ProfileScope scope{"App.UI.Upload"};
+            const u32 total_vtx_count = checked_cast<u32>(detached.m_vertices.size());
+            const u32 total_idx_count = checked_cast<u32>(detached.m_indices.size());
+            if (total_vtx_count == 0u or total_idx_count == 0u) {
+                return {};
+            }
+
+            if (not detached.m_bounded) {
+                const auto wait_for_youngest = [&]() -> std::error_code {
+                    const FenceCompletionValue youngest = maxSlotValue(m_slot_values);
+                    if (youngest != kFenceValueNone and youngest > completed) {
+                        ++m_growth_wait_count;
+                        PPR_RETURN_ERROR_ON_FAIL(UI, wait_for_fence(youngest));
+                    }
+
+                    return {};
+                };
+                PPR_RETURN_ERROR_ON_FAIL(
+                    UI, ensureUiBuffers_(device, total_vtx_count, total_idx_count, resources, wait_for_youngest));
             }
 
             void *mapped_vtx = nullptr;
@@ -2010,7 +2093,8 @@ float4 fragmentMain(PsInput input) : SV_Target {
             pipeline_desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
 
             rhi::ComPtr<rhi::IRenderPipeline> pipeline{};
-            PPR_RETURN_ERROR_ON_FAIL(UI, device.createRenderPipeline(pipeline_desc, pipeline.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                UI, rhi::countFrameResource(device.createRenderPipeline(pipeline_desc, pipeline.writeRef())));
 
             // Per-slot roots, each carrying the font bindings plus its own
             // scale/offset cursor. Creation-time bindings are safe: no
@@ -2022,7 +2106,8 @@ float4 fragmentMain(PsInput input) : SV_Target {
             for (u32 slot = 0u; slot < kUiFrameSlots; ++slot) {
                 rhi::ComPtr<rhi::IShaderObject> root{};
                 PPR_RETURN_ERROR_ON_FAIL(
-                    UI, make_error_code(device.createRootShaderObject(pipeline->getProgram(), root.writeRef())));
+                    UI,
+                    rhi::countFrameResource(device.createRootShaderObject(pipeline->getProgram(), root.writeRef())));
                 rhi::ShaderCursor cursor{root.get()};
                 PPR_RETURN_ERROR_ON_FAIL(UI, cursor["g_fontSampler"].setBinding(m_font_sampler));
                 PPR_RETURN_ERROR_ON_FAIL(UI, cursor["g_fontTexture"].setBinding(m_font_texture_view));

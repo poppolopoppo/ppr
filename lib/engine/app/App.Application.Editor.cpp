@@ -80,6 +80,13 @@ namespace pP {
             }
         }
 
+        [[nodiscard]] FrameWorkCounts frameWorkCounts() noexcept {
+            const auto gpu = rhi::frameGpuActivity();
+            return {
+                mem::GPA::allocationCount(), gpu.m_resource_creations, gpu.m_command_encoder_creations,
+                gpu.m_completion_waits};
+        }
+
         // Stage B (resolve/post) renders into the post pass's own R-sized
         // RGBA16F output; the Renderer derives that one-color, no-depth,
         // single-sample signature from the attachment it is handed, and stage C
@@ -483,14 +490,43 @@ namespace pP {
             });
             renderLane()->setExecutor(
                 [this](const RenderFrameRequest &request, RenderFrameResult &result) -> std::error_code {
-                    if (not request.m_packet) [[unlikely]] {
-                        result.m_dropped = true;
-                        return std::make_error_code(std::errc::invalid_argument);
-                    }
                     return executeRenderWork_(request, result);
                 });
         }
+
+        m_discarded_ui.provision({});
+        PPR_RETURN_ERROR_ON_FAIL(Editor, ApplicationEditor::serviceControls_());
         return default_value_v;
+    }
+
+    std::error_code ApplicationEditor::serviceControls_() {
+        if (m_ui_capacity_pending) {
+            const bool ready = renderLaneOwnsRenderer_() ? renderLane()->provisionFrameUi(m_ui_capacity)
+                                                         : m_inline_frame_slots.provisionUi(m_ui_capacity);
+            m_ui_capacity_pending = not ready;
+        }
+
+        if (m_scene) {
+            std::size_t instances{};
+            for (const auto &instance: m_scene->m_instances) {
+                if (instance.m_mesh < m_scene->m_meshes.size()) {
+                    instances += m_scene->m_meshes[instance.m_mesh].m_primitives.size();
+                }
+            }
+
+            provisionTriangleStage(instances);
+        }
+
+        return Application::serviceControls_();
+    }
+
+    void ApplicationEditor::provisionTriangleStage(const std::size_t count) {
+        m_triangle_stage.m_instances.reserve(count);
+    }
+
+    void ApplicationEditor::deferClientFrame() noexcept {
+        m_client_frame_deferred = true;
+        requestFrameAdmissionWake();
     }
 
     void ApplicationEditor::setPostProcessSettings(
@@ -727,6 +763,11 @@ namespace pP {
                     scene, m_uploaded_scene, instance, prim_slot);
                 if (not joined.has_value()) [[unlikely]] {
                     return joined.error();
+                }
+
+                if (m_triangle_stage.m_instances.size() == m_triangle_stage.m_instances.capacity()) {
+                    deferClientFrame();
+                    return {};
                 }
 
                 m_triangle_stage.m_instances.push_back(
@@ -1209,6 +1250,10 @@ namespace pP {
 
     std::error_code ApplicationEditor::update(TimeSpan dt) {
         const hal::ProfileScope scope{"App.Editor.Update"};
+        if (m_observe_work) {
+            m_client_work_start = frameWorkCounts();
+        }
+
         if (not m_main_viewport) [[unlikely]] {
             return make_error_code(std::errc::not_connected);
         }
@@ -1423,7 +1468,10 @@ namespace pP {
             }
         }
 
-        m_diagnostics.m_grid_observations = result.m_grid_observations;
+        if (result.m_grid_observations) {
+            m_diagnostics.m_grid_observations = result.m_grid_observations;
+        }
+
         m_diagnostics.m_grid_staged_tiles = result.m_grid_staged_tiles;
         m_diagnostics.m_grid_cached_tiles = result.m_grid_cached_tiles;
         m_diagnostics.m_last_sweep_error = result.m_sweep_error;
@@ -1622,6 +1670,7 @@ namespace pP {
         }
 
         request.m_observe_grid = m_observe_grid;
+        request.m_observe_work = m_observe_work;
         request.m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible;
         request.m_post = m_post_settings;
         request.m_pixel_scale = m_pixel_scale;
@@ -1649,11 +1698,22 @@ namespace pP {
         // Complete the frontend frame even when minimization or a display
         // transition leaves no render target. The next update starts a new
         // ImGui frame regardless of whether this packet can reach the GPU.
+        const auto client_start = std::exchange(m_client_work_start, std::nullopt);
         const bool worker = renderLaneOwnsRenderer_();
-        auto handle = worker ? renderLane()->reserveFrame() : m_inline_frame_slots.reserve();
+        ERenderFrameDrop slot_drop{};
+        auto handle = worker ? renderLane()->reserveFrame(&slot_drop) : m_inline_frame_slots.reserve(&slot_drop);
         auto &detached = handle ? handle->request().m_ui : m_discarded_ui;
         detached.m_frame_id = packet.m_frame_id;
-        PPR_RETURN_ERROR_ON_FAIL(Editor, m_ui_service->buildDetachedUiFrame(detached));
+        const auto ui_error = m_ui_service->buildDetachedUiFrame(detached);
+        const bool ui_deferred = ui_error == std::errc::no_buffer_space;
+        const bool client_deferred = std::exchange(m_client_frame_deferred, false);
+        if (ui_deferred and handle) {
+            m_ui_capacity.include(detached.m_required);
+            m_ui_capacity_pending = true;
+            requestFrameAdmissionWake();
+        } else if (not ui_deferred) {
+            PPR_RETURN_ERROR_ON_FAIL(Editor, ui_error);
+        }
 
         RenderFrameResult result{};
         const u64 frame_id = packet.m_frame_id;
@@ -1668,7 +1728,7 @@ namespace pP {
             }
 
             result.m_dropped = true;
-            result.m_drop_reason = ERenderFrameDrop::queue_full;
+            result.m_drop_reason = slot_drop;
             onLaneFrameConsumed_(result);
             return {};
         }
@@ -1677,10 +1737,16 @@ namespace pP {
         const auto offered = m_grid_stage.m_offer;
         auto &request = handle->request();
         buildRenderRequest_(request, std::move(packet));
+        request.m_client_work = client_start ? frameWorkCounts() - *client_start : FrameWorkCounts{};
+
         stampFrameGridIntent(request, result);
 
-        if (not has_target) {
+        if (not has_target or ui_deferred or client_deferred) {
             result.m_dropped = true;
+            if (ui_deferred or client_deferred) {
+                result.m_drop_reason = ERenderFrameDrop::client_capacity;
+            }
+
             result.m_receipt = std::move(*handle).finish();
             onLaneFrameConsumed_(result);
             return {};
@@ -1720,7 +1786,7 @@ namespace pP {
                 result.m_error = submit_err;
                 result.m_receipt = std::move(*handle).finish();
                 onLaneFrameConsumed_(result);
-                return submit_err;
+                PPR_RETURN_ERROR_ON_FAIL(Editor, submit_err);
             }
             // Successful transport handoff: the record's queued half owns
             // the frame until its GPU submission settles. Definitely
@@ -1736,8 +1802,12 @@ namespace pP {
             trace->main(event);
         }
 
-        const auto started = observationClock().now();
         try {
+            const auto started = observationClock().now();
+            PPR_DEFER {
+                result.m_execution_sample.emplace(
+                    RenderExecutionSample{frame_id, {}, observationClock().now() - started});
+            };
             inline_err = executeRenderWork_(request, result);
         } catch (const std::bad_alloc &) {
             throw; // The run boundary drains accepted work before fatal propagation.
@@ -1745,8 +1815,6 @@ namespace pP {
             inline_err = std::make_error_code(std::errc::state_not_recoverable);
         }
 
-        result.m_execution_sample.emplace(
-            RenderExecutionSample{frame_id, {}, observationClock().now() - started});
         result.m_error = inline_err;
         // The inline route settles the same owned result the lane would post:
         // its aggregate value and per-stage outcomes are already final in
@@ -1759,7 +1827,8 @@ namespace pP {
         m_diagnostics.m_last_submit_value = result.m_submit_value;
         result.m_receipt = std::move(*handle).finish();
         onLaneFrameConsumed_(result);
-        return inline_err;
+        PPR_RETURN_ERROR_ON_FAIL(Editor, inline_err);
+        return {};
     }
 
     std::error_code ApplicationEditor::submitGridWorld(std::shared_ptr<const GridWorldCommand> command) {
@@ -1881,10 +1950,10 @@ namespace pP {
     // ------------------------------------------------------------------
 
     PostProcessPass::AppliedPictureKey ApplicationEditor::pictureKey_(
-        const RenderFrameRequest &request, const PresentationGrid &grid) noexcept {
+        const RenderFrameRequest &request, const PresentationGrid &grid, const SurfaceIdentity surface) noexcept {
         const auto &packet = *request.m_packet;
         PostProcessPass::AppliedPictureKey view{
-            .m_surface = {packet.m_surface_identity, packet.m_surface_generation},
+            .m_surface = surface,
             .m_viewport = packet.m_viewport,
             .m_grid = grid,
             .m_cut = packet.m_render_camera_cut,
@@ -1893,6 +1962,7 @@ namespace pP {
             .m_visibility = request.m_scene,
             .m_upsampling = request.m_msaa_upsampling,
         };
+
         for (u32 row = 0u; row < 4u; ++row) {
             for (u32 column = 0u; column < 4u; ++column) {
                 const u32 index = 4u * row + column;
@@ -1904,10 +1974,9 @@ namespace pP {
         return view;
     }
 
-    OwnerAvailability ApplicationEditor::pictureAvailability_(
-        const ClaimedOffer &claim, const RenderFrameRequest &request) {
+    OwnerAvailability ApplicationEditor::pictureAvailability_(const RenderFrameRequest &request) {
         OwnerAvailability available{};
-        const auto *const world = std::get_if<WorldOffer>(&claim.m_offer);
+        const auto *const world = std::get_if<WorldOffer>(&request.offer());
         if (not world) {
             return available;
         }
@@ -1966,19 +2035,166 @@ namespace pP {
     }
 
     // ------------------------------------------------------------------
-    // scene and resolve execution
+    // owner-side frame capacity
     // ------------------------------------------------------------------
 
-    std::error_code ApplicationEditor::executeRenderWork_(
-        const RenderFrameRequest &request, RenderFrameResult &out_result) {
+    SurfaceWindowSnapshot ApplicationEditor::windowSnapshot_(const FramePacket &packet) const noexcept {
+        return {
+            .m_handle = packet.m_surface_identity,
+            .m_native = packet.m_surface_native,
+            .m_display = packet.m_surface_display,
+            .m_framebuffer_size = packet.m_framebuffer_size,
+            .m_title = getName(),
+        };
+    }
+
+    std::error_code ApplicationEditor::provisionRenderWork_(
+        const RenderFrameRequest &request, const PresentationGrid &grid, const PictureDecision &decision) {
+        if (not decision and decision.error() == PictureAbsence::WorldPictureUnavailable) {
+            return {};
+        }
+
         Renderer &renderer = getRenderer();
+        auto &device = m_lane_rhi_service->getDevice();
+        const auto completed = renderer.completedFenceValue();
+        const bool live = decision and std::holds_alternative<LiveAB>(*decision);
+        const bool draw_scene = live or (decision and std::holds_alternative<ReleasedAB>(*decision));
+        if (draw_scene) {
+            const auto ab_completed = m_test_ab_provision_frontier.value_or(completed);
+            PPR_RETURN_ERROR_ON_FAIL(
+                Editor, m_reconstruction->provisionFrame(device, grid, ab_completed, not request.m_msaa_upsampling));
+            PPR_RETURN_ERROR_ON_FAIL(Editor, m_post_process->provisionFrame(device, grid.m_resolved, ab_completed));
+
+            if (live) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Editor, m_triangle_pass->provisionSceneActors(
+                                device, checked_cast<u32>(request.m_triangle_stage.m_instances.size()), completed));
+            }
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            Editor, m_ui_service->provisionDetachedUiFrame(
+                        request.m_ui, device, completed, renderer.lastSubmittedFenceValue()));
+        PPR_RETURN_ERROR_ON_FAIL(
+            Editor, renderer.provisionFrameCommands(request.m_packet->m_frame_id, draw_scene ? kRenderStageCount : 1u));
+        return {};
+    }
+
+    std::error_code ApplicationEditor::executeRenderWork_(
+        const RenderFrameRequest &request, RenderFrameResult &result) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            Editor, request.m_packet ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+
+        const FramePacket &packet = *request.m_packet;
+        if (not hasRenderTarget(packet)) {
+            return {};
+        }
+
+        Renderer &renderer = getRenderer();
+        if (renderer.isSurfaceWorkObsolete({packet.m_surface_identity, packet.m_surface_generation})) {
+            result.m_dropped = true;
+            result.m_drop_reason = ERenderFrameDrop::obsolete_surface;
+
+            if (auto *const trace = frameTrace()) {
+                auto event = tracePacket(request, "admission", "execute");
+                event.m_reason = "obsolete_generation";
+                event.m_expected_generation = renderer.surfaceGenerationFor(packet.m_surface_identity);
+                trace->lane(event);
+            }
+
+            return {};
+        }
+
         if (const auto *const lane = renderLane()) {
             PPR_RETURN_ERROR_ON_FAIL(Editor, lane->terminalError());
         }
-        if (renderer.lastSubmitSettlement() == FrameSettlement::kSubmitFailed) {
-            PPR_RETURN_ERROR_ON_FAIL(Editor, renderer.checkFrameAdmission());
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            Editor, m_post_process and m_reconstruction and m_lane_rhi_service.isValid()
+                        ? std::error_code{}
+                        : std::make_error_code(std::errc::not_connected));
+
+        const auto grid = makePresentationGrid(packet.m_framebuffer_size, request.m_pixel_scale);
+        PPR_RETURN_ERROR_ON_FAIL(Editor, grid);
+
+        struct PreparedPicture {
+            DesiredPicture m_desired;
+            PictureDecision m_decision;
+        };
+
+        std::optional<PreparedPicture> prepared;
+        const auto before_provision = request.m_observe_work ? frameWorkCounts() : FrameWorkCounts{};
+        PPR_DEFER {
+            renderer.finishFrameCommands();
+        };
+
+        const auto provision = [&]() -> std::error_code {
+            const hal::ProfileScope scope{"PPR.Frame.Provision"};
+            const auto admitted = renderer.checkFrameAdmission();
+            if (admitted == std::errc::device_or_resource_busy) {
+                result.m_dropped = true;
+                result.m_drop_reason = ERenderFrameDrop::stage_capacity;
+                return {};
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(Editor, admitted);
+            PPR_RETURN_ERROR_ON_FAIL(Editor, std::exchange(m_test_provision_failure, std::error_code{}));
+
+            // Surface rebuild can advance the generation; select against the
+            // validated target C will actually use.
+            const auto surface = renderer.provisionFrameSurface(windowSnapshot_(packet));
+            result.m_surface_handle = packet.m_surface_identity;
+            result.m_surface_generation = renderer.surfaceGenerationFor(packet.m_surface_identity);
+            if (surface == std::errc::device_or_resource_busy) {
+                return surface; // Busy may be resolved by a pending fence.
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(Editor, surface);
+
+            const SurfaceIdentity target{result.m_surface_handle, result.m_surface_generation};
+            const DesiredPicture desired{packet.m_camera, pictureKey_(request, *grid, target)};
+            prepared.emplace(
+                PreparedPicture{desired, selectPictureSource(request.offer(), desired, pictureAvailability_(request))});
+            return provisionRenderWork_(request, *grid, prepared->m_decision);
+        };
+        const auto capacity = provision();
+        if (request.m_observe_work) {
+            result.m_execution_work = RenderFrameResult::ExecutionWork{
+                .m_client = request.m_client_work,
+                .m_provision = frameWorkCounts() - before_provision,
+            };
         }
 
+        if (capacity == std::errc::device_or_resource_busy and
+            renderer.completedFenceValue() < renderer.lastSubmittedFenceValue()) {
+            result.m_dropped = true;
+            result.m_drop_reason = ERenderFrameDrop::stage_capacity;
+            return {};
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(Editor, capacity);
+        if (result.m_dropped) {
+            return {};
+        }
+
+        const auto before_encode = request.m_observe_work ? frameWorkCounts() : FrameWorkCounts{};
+        const auto encoded = runPreparedRenderWork_(request, result, prepared->m_desired, prepared->m_decision);
+        if (result.m_execution_work) {
+            result.m_execution_work->m_encode = frameWorkCounts() - before_encode;
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(Editor, encoded);
+        return {};
+    }
+
+    // ------------------------------------------------------------------
+    // scene and resolve execution
+    // ------------------------------------------------------------------
+
+    std::error_code ApplicationEditor::runPreparedRenderWork_(
+        const RenderFrameRequest &request, RenderFrameResult &out_result, const DesiredPicture &desired,
+        const PictureDecision &decision) {
+        Renderer &renderer = getRenderer();
         out_result.m_presented_grid = {};
         out_result.m_presented_particles.reset();
         out_result.m_presented_reconstruction.reset();
@@ -2004,7 +2220,7 @@ namespace pP {
         };
         const FramePacket &packet = *request.m_packet;
         auto *const trace = frameTrace();
-        const GpuStageIdentity scene_identity{packet.m_frame_id, packet.m_surface_generation, kRenderStageScene};
+        const GpuStageIdentity scene_identity{packet.m_frame_id, out_result.m_surface_generation, kRenderStageScene};
         bool slab_work_armed{};
         PPR_DEFER {
             if (out_result.m_submit_possibly_executed) {
@@ -2039,7 +2255,9 @@ namespace pP {
                 }
             }
 
-            if (out_result.m_scene_source == EFrameSceneSource::live_ab and request.m_observe_grid and m_grid_pass) {
+            // A retained picture can outlive the draw that produced it
+            // while pass resources continue to retire.
+            if (request.m_observe_grid and out_result.m_scene_source and m_grid_pass) {
                 out_result.m_grid_observations = m_grid_pass->observations();
             }
         };
@@ -2055,70 +2273,23 @@ namespace pP {
         out_result.m_reservation_epoch = request.m_reservation_epoch;
         out_result.m_reservation_frame_id = request.m_reservation_frame_id;
         out_result.m_active_elapsed = packet.m_active_elapsed;
-        // The independent resolve and post owners are lane-owned: a request
-        // without a live pass (initialization failed or teardown raced) fails
-        // closed.
-        if (not m_post_process or not m_reconstruction) [[unlikely]] {
-            PPR_RETURN_ERROR_ON_FAIL(Editor, make_error_code(std::errc::not_connected));
-        }
 
-        // Non-rendering outcome for zero-size/minimized surfaces: skip uploads
-        // and submission, report success. This is also the empty-packet
-        // fail-closed: a packet with no render target performs zero backend
-        // work. No stage is attempted, so no consumption ack: the payload is
-        // re-staged next buildable frame.
-        if (not hasRenderTarget(packet)) {
-            if (trace) {
-                auto event = tracePacket(request, "admission", "execute");
-                event.m_reason = "no_extent";
-                trace->lane(event);
-            }
-
-            return default_value_v;
-        }
-
-        // Generational rejection before ANY backend work (uploads fence the
-        // queue, so they must not run for a stale packet): a packet built for
-        // an older surface shape retires here as an explicit non-rendering
-        // outcome.
-        const SurfaceIdentity packet_surface{
-            .m_handle = packet.m_surface_identity,
-            .m_generation = packet.m_surface_generation,
-        };
-        if (renderer.isSurfaceWorkObsolete(packet_surface)) {
-            out_result.m_dropped = true;
-            out_result.m_drop_reason = ERenderFrameDrop::obsolete_surface;
-            if (trace) {
-                auto event = tracePacket(request, "admission", "execute");
-                event.m_reason = "obsolete_generation";
-                event.m_expected_generation = renderer.surfaceGenerationFor(packet.m_surface_identity);
-                trace->lane(event);
-            }
-
-            PPR_LOG(
-                Editor, info, "dropping packet for obsolete surface generation",
-                {
-                    {"frame", packet.m_frame_id},
-                    {"packet_generation", packet.m_surface_generation},
-                });
-            return default_value_v;
-        }
-
-        const auto presentation = makePresentationGrid(packet.m_framebuffer_size, request.m_pixel_scale);
-        PPR_RETURN_ERROR_ON_FAIL(Editor, presentation);
-
-        const ClaimedOffer claim{request.offer()};
-        const DesiredPicture desired{packet.m_camera, pictureKey_(request, *presentation)};
-        const auto decision = selectPictureSource(claim, desired, pictureAvailability_(claim, request));
         RenderAttempt attempt{request, out_result, clock, cpu, injected_stage, reject_prepared_scene};
+
+        // Scene preparation normally drains the grid's completed resources.
+        // Keep that drain progressing when the frame uses only the surface.
+        if (m_grid_pass and (not decision or std::holds_alternative<RetainedB>(*decision))) {
+            m_grid_pass->reclaimCompleted_(renderer.completedFenceValue());
+        }
 
         const auto trace_selection = [&](const char *mode, const char *reason, const WorldBoundary &boundary = {},
                                          const PictureReadLease *picture = nullptr) {
             if (trace) {
-                auto event = tracePacket(request, "picture", "select", presentation->m_resolved);
+                auto event = tracePacket(request, "picture", "select", desired.m_key.m_grid.m_resolved);
                 event.m_mode = mode;
                 event.m_reason = reason;
                 event.m_boundary = boundary;
+
                 if (picture) {
                     event.m_picture.m_slot = picture->slot();
                     event.m_picture.m_fence = picture->generation();
@@ -2127,6 +2298,7 @@ namespace pP {
                 trace->lane(event);
             }
         };
+
         if (not decision) {
             switch (decision.error()) {
                 case PictureAbsence::Loading: trace_selection("no_world", "loading"); break;
@@ -2138,8 +2310,9 @@ namespace pP {
                     return {};
             }
 
-            presentNoWorld(std::get<NoWorldScreen>(claim.m_offer), attempt);
-            return finishRenderAttempt_(attempt);
+            presentNoWorld(std::get<NoWorldScreen>(request.offer()), attempt);
+            PPR_RETURN_ERROR_ON_FAIL(Editor, finishRenderAttempt_(attempt));
+            return {};
         }
 
         const auto error = std::visit(
@@ -2178,7 +2351,8 @@ namespace pP {
             *decision);
         PPR_RETURN_ERROR_ON_FAIL(Editor, error);
 
-        return finishRenderAttempt_(attempt);
+        PPR_RETURN_ERROR_ON_FAIL(Editor, finishRenderAttempt_(attempt));
+        return {};
     }
 
     std::error_code ApplicationEditor::executeAB_(
@@ -2193,12 +2367,13 @@ namespace pP {
         const auto &grid_stage = request.m_grid_stage;
         const auto &triangle_stage = request.m_triangle_stage;
         const auto live_boundary = live ? std::optional{live->m_boundary} : std::nullopt;
-        const GpuStageIdentity scene_identity{packet.m_frame_id, packet.m_surface_generation, kRenderStageScene};
+        const GpuStageIdentity scene_identity{packet.m_frame_id, out_result.m_surface_generation, kRenderStageScene};
         Renderer &renderer = getRenderer();
         auto *const trace = frameTrace();
 
         const auto scene_trace = [&](const char *const stage, const char *const phase, const int2 extent) {
             auto event = tracePacket(request, stage, phase, extent);
+            event.m_generation = out_result.m_surface_generation;
             event.m_mode = released ? "released_AB" : "live_AB";
             event.m_boundary = released ? released->m_stamp.m_content : live->m_boundary;
             return event;
@@ -2253,6 +2428,8 @@ namespace pP {
                 m_triangle_pass->discardSceneActors();
                 m_grid_pass->discardLiveScene();
             }
+
+            m_grid_pass->releaseLiveSceneInputs();
         };
 
         {
@@ -2305,7 +2482,7 @@ namespace pP {
             };
             const auto scene_begin = m_reconstruction->beginFrame(
                 device, camera, grid, active_identity, packet.m_render_camera_cut, renderer.completedFenceValue(),
-                not request.m_msaa_upsampling, history_inputs);
+                not request.m_msaa_upsampling, history_inputs, true);
             if (scene_begin == std::errc::device_or_resource_busy) {
                 if (trace) {
                     auto event = scene_trace("admission", "scene_output", grid.m_raster);
@@ -2322,7 +2499,7 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(Editor, scene_begin);
 
             const std::error_code post_begin = m_post_process->beginFrame(
-                device, grid.m_resolved, active_identity, renderer.completedFenceValue());
+                device, grid.m_resolved, active_identity, renderer.completedFenceValue(), true);
             if (post_begin) {
                 m_reconstruction->discardUnsubmitted();
                 if (post_begin == std::make_error_code(std::errc::device_or_resource_busy)) {
@@ -2538,11 +2715,11 @@ namespace pP {
 
         if (out_result.m_grid_staging_applied and m_grid_pass->slabActive()) {
             out_result.m_grid_stage_applied = out_result.m_grid_stage_applied and scene_serial != 0u;
-            if (grid_stage.m_slab) {
+            if (const auto *const publication = grid_stage.slabPublication()) {
                 out_result.m_grid_stage_applied = out_result.m_grid_stage_applied and
-                                                  m_grid_pass->slabRevision() == grid_stage.m_slab->m_revision;
+                                                  m_grid_pass->slabRevision() == publication->m_revision;
                 if (out_result.m_grid_stage_applied) {
-                    out_result.m_grid_slab_revision = grid_stage.m_slab->m_revision;
+                    out_result.m_grid_slab_revision = publication->m_revision;
                 }
             }
         }
@@ -2587,7 +2764,6 @@ namespace pP {
                 .m_presentation_serial = scene_serial,
                 .m_coverage_revision = scene_coverage,
                 .m_camera_revision = camera.m_revision,
-                .m_requested_lighting = *requested_key.m_lighting,
                 .m_released_scene = m_grid_pass->releasedSceneStamp(),
             };
             const auto trace_resolve = [&](const char *const phase, const RenderStageResult *const settled) {
@@ -2654,7 +2830,7 @@ namespace pP {
                     output_texture, {resolve_draws},
                     ColorAttachmentOps{.m_clear_color = float4{0.0f, 0.0f, 0.0f, 1.0f}},
                     PreRenderCallback{resolve_prepare}, PostRenderCallback{resolve_finalize},
-                    GpuStageIdentity{packet.m_frame_id, packet.m_surface_generation, kRenderStageResolve});
+                    GpuStageIdentity{packet.m_frame_id, out_result.m_surface_generation, kRenderStageResolve});
             } catch (const std::bad_alloc &) {
                 throw; // The run boundary drains accepted work before fatal propagation.
             } catch (...) {
@@ -2758,7 +2934,9 @@ namespace pP {
             out_result.m_presented_camera_revision = source.m_camera_revision;
             out_result.m_presented_camera_cut = source.m_key.m_cut;
             out_result.m_presented_coverage_revision = source.m_coverage_revision;
-            out_result.m_presented_lighting_matches_request = source.m_key.m_lighting == source.m_requested_lighting;
+            out_result.m_presented_lighting_matches_request = source.m_key.m_lighting ==
+                                                              PostProcessPass::PictureLighting{
+                                                                  request.m_lighting, request.m_sky_hour};
         }
 
         if (inspection_active and present_stage.m_settlement == FrameSettlement::kSubmitted) {
@@ -2796,14 +2974,8 @@ namespace pP {
         auto &out_result = attempt.m_result;
         const FramePacket &packet = *request.m_packet;
         Renderer &renderer = getRenderer();
-        const SurfaceIdentity packet_surface{packet.m_surface_identity, packet.m_surface_generation};
-        const SurfaceWindowSnapshot window_snapshot{
-            .m_handle = packet.m_surface_identity,
-            .m_native = packet.m_surface_native,
-            .m_display = packet.m_surface_display,
-            .m_framebuffer_size = packet.m_framebuffer_size,
-            .m_title = getName(),
-        };
+        const SurfaceIdentity packet_surface{packet.m_surface_identity, out_result.m_surface_generation};
+        const auto window_snapshot = windowSnapshot_(packet);
 
         const auto ui_encode = [&](const DrawContext &context) {
             const CpuObservationScope cpu_ui{attempt.m_clock, attempt.m_cpu.m_ui_draw};
@@ -2837,7 +3009,7 @@ namespace pP {
                     window_snapshot, passes, packet_surface, &out_result.m_presented,
                     capture ? &out_result.m_surface_pixels : nullptr, nullptr,
                     capture ? &out_result.m_surface_capture_error : nullptr,
-                    GpuStageIdentity{packet.m_frame_id, packet.m_surface_generation, kRenderStagePresent});
+                    GpuStageIdentity{packet.m_frame_id, out_result.m_surface_generation, kRenderStagePresent});
             } catch (const std::bad_alloc &) {
                 throw; // The run boundary drains accepted work before fatal propagation.
             } catch (...) {

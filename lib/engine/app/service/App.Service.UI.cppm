@@ -2,6 +2,8 @@ module;
 #include "pP/Macros.h"
 export module engine.app:service.ui;
 
+import :renderer.frame_fence;
+
 import engine.core;
 import engine.rhi;
 import engine.shader;
@@ -111,6 +113,10 @@ export namespace pP {
         // client stages owned pixels + a version, the lane installs them
         // and reports the applied version for acknowledgement.
         [[nodiscard]] virtual std::error_code buildDetachedUiFrame(DetachedUiDrawData &out) = 0;
+
+        [[nodiscard]] virtual std::error_code provisionDetachedUiFrame(
+            const DetachedUiDrawData &detached, rhi::IDevice &device, FenceCompletionValue completed,
+            FenceCompletionValue submitted) = 0;
 
         [[nodiscard]] virtual std::error_code renderDetachedUiFrame(
             const DetachedUiDrawData &detached, const DrawContext &draw_context) = 0;

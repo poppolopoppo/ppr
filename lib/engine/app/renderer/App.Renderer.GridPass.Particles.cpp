@@ -38,7 +38,8 @@ namespace pP {
                 (indirect ? static_cast<u32>(rhi::BufferUsage::IndirectArgument) : 0u));
             desc.defaultState = rhi::ResourceState::UnorderedAccess;
             desc.label = "GridPass bounded resident particle storage";
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createBuffer(desc, initial, result.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, rhi::countFrameResource(device.createBuffer(desc, initial, result.writeRef())));
             return {};
         }
 
@@ -556,7 +557,8 @@ namespace pP {
         rhi::ComPtr<rhi::ITexture> texture;
         rhi::ComPtr<rhi::ITextureView> view;
         rhi::ComPtr<rhi::ISampler> sampler;
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createTexture(desc, levels.data(), texture.writeRef()));
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, rhi::countFrameResource(device.createTexture(desc, levels.data(), texture.writeRef())));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, texture->getDefaultView(view.writeRef()));
 
         rhi::SamplerDesc sampling{};

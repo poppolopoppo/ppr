@@ -277,7 +277,7 @@ namespace pP {
                     static_cast<u32>(texture_desc.usage) | static_cast<u32>(rhi::TextureUsage::CopySource));
             }
 
-            return rhi::make_error_code(device.createTexture(texture_desc, nullptr, out));
+            return rhi::make_error_code(rhi::countFrameResource(device.createTexture(texture_desc, nullptr, out)));
         };
 
         // No root sees the bundle until all textures and views are ready.
@@ -661,7 +661,7 @@ namespace pP {
             desc.label = label;
 
             GridCachedPipeline value;
-            const auto result = device.createRenderPipeline(desc, value.m_pipeline.writeRef());
+            const auto result = rhi::countFrameResource(device.createRenderPipeline(desc, value.m_pipeline.writeRef()));
             const auto pipeline_error = rhi::make_error_code(result);
             if (pipeline_error) {
                 const auto message = std::format(
@@ -1054,7 +1054,8 @@ namespace pP {
         auto &slot_root = program.m_roots[slot_index];
         if (not slot_root) {
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, context.m_device.createRootShaderObject(program.m_program, slot_root.writeRef()));
+                GridPass, rhi::countFrameResource(
+                              context.m_device.createRootShaderObject(program.m_program, slot_root.writeRef())));
         }
 
         auto *const root = slot_root.get();

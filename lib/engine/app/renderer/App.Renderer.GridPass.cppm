@@ -19,6 +19,8 @@ import std;
 export namespace pP {
     PPR_DECLARE_LOG_CATEGORY(GridPass)
 
+    class ApplicationEditor;
+
     // ------------------------------------------------------------------
     // grid pass: chunk-sized tile quads over the cell world
     // ------------------------------------------------------------------
@@ -609,12 +611,28 @@ export namespace pP {
         Array<SlabWordRange> m_static_ranges{};
         Array<u32> m_static_words{};
         Array<SlabBlockUpload> m_blocks{};
+        std::optional<std::size_t> m_live_block_count{};
+
+        [[nodiscard]] std::span<const SlabBlockUpload> blockUploads() const noexcept {
+            return std::span<const SlabBlockUpload>{m_blocks}.first(m_live_block_count.value_or(m_blocks.size()));
+        }
     };
 
     struct SlabPublication {
         SlabEdits m_edits{};
         u64 m_revision{}, m_ticket{};
         bool m_initial{};
+    };
+
+    struct SlabWordWrites {
+        Array<SlabWordRange> m_ranges{};
+        Array<u32> m_words{};
+    };
+
+    struct SlabTerrainEdit {
+        SlabWordWrites m_static{}, m_masks{}, m_tiles{};
+        Array<u32> m_changed_duals{}, m_blocks{};
+        u32 m_nonempty_tiles{};
     };
 
     class SlabTerrain {
@@ -626,10 +644,11 @@ export namespace pP {
         // Writes are coalesced and strictly increasing in packed (y,x) order.
         // Reject malformed or stale inputs before mutating any of the mirrors.
         [[nodiscard]] Expected<SlabEdits> apply(std::span<const SlabCellWrite> writes);
-        /// Publish the final values of native writes against the owned mirror.
-        /// Returns the changed biased dual indices for the physics handoff.
-        [[nodiscard]] Expected<SlabEdits> applyFromMirror(
-            std::span<const SlabCellWrite> writes, Array<u32> &changed_duals);
+        /// Stage against the packed mirror (initial vacuum temperatures need
+        /// not match the native grid). The owner keeps the mirror sealed until
+        /// it installs these writes or abandons them.
+        [[nodiscard]] Expected<SlabTerrainEdit> prepareFromMirror(std::span<const SlabCellWrite> writes) const;
+        void applyPrepared(const SlabTerrainEdit &edit) noexcept;
 
         [[nodiscard]] std::span<const u32> staticWords() const noexcept {
             return m_static_words;
@@ -652,7 +671,7 @@ export namespace pP {
     private:
         SlabTerrain() = default;
 
-        [[nodiscard]] Expected<SlabEdits> apply_(std::span<const SlabCellWrite> writes, Array<u32> *changed_duals);
+        [[nodiscard]] Expected<SlabTerrainEdit> prepare_(std::span<const SlabCellWrite> writes, bool check_old) const;
         [[nodiscard]] u32 caseAt_(u32 x, u32 y) const noexcept;
         void refreshDual_(u32 index) noexcept;
         void refreshTile_(u32 tile) noexcept;
@@ -711,7 +730,7 @@ export namespace pP {
         u64 m_texture_uploads{};
         u64 m_texture_uploaded_bytes{};
         u64 m_candidate_advances{};
-        u32 m_retained_atlases{};
+        u32 m_retained_atlases{}; // Unique cell atlases and slab terrain backings.
         u64 m_particle_uploads{};
         u64 m_particle_uploaded_bytes{};
         u64 m_particle_instances{};
@@ -1138,8 +1157,6 @@ export namespace pP {
             WorldLightingFrame m_lighting{};
         };
 
-        [[nodiscard]] Expected<SceneStaging> stageLiveScene(
-            const GridStagedFrame &stage, rhi::IDevice &device, FenceCompletionValue completed);
         void discardLiveScene() noexcept;
         [[nodiscard]] std::error_code prepareScene(
             const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
@@ -1209,6 +1226,8 @@ export namespace pP {
         // nothing, so it is unit-testable without a device.
         [[nodiscard]] static Expected<GridTilePlan> planTiles(
             const CameraSnapshot &snapshot, std::span<const GridTileSubmission> submissions, float cell_size_m = 1.0f);
+        [[nodiscard]] static bool tileVisible(
+            const CameraSnapshot &snapshot, const GridTileRange &range, float cell_size_m) noexcept;
 
         [[nodiscard]] std::error_code initialize(
             IRhiService &rhi_service, IShaderService &shader_service, const std::filesystem::path &content_dir);
@@ -1541,6 +1560,14 @@ export namespace pP {
         }
 
     private:
+        friend class ApplicationEditor;
+
+        // The editor's synchronous owner execution holds the request slot
+        // until stage A settles and releases any embedded slab borrow.
+        [[nodiscard]] Expected<SceneStaging> stageLiveScene(
+            const GridStagedFrame &stage, rhi::IDevice &device, FenceCompletionValue completed);
+        void releaseLiveSceneInputs() noexcept;
+
         // ------------------------------------------------------------------
         // validation and planning
         // ------------------------------------------------------------------
@@ -2407,6 +2434,11 @@ export namespace pP {
             SlabEdits m_edits{};
             Array<SlabInstance> m_initial_instances{};
             u64 m_ticket{}, m_revision{};
+            const SlabEdits *m_live_edits{};
+
+            [[nodiscard]] const SlabEdits &edits() const noexcept {
+                return m_live_edits ? *m_live_edits : m_edits;
+            }
         };
 
         struct SlabArgsSlot {

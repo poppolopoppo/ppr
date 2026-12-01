@@ -425,7 +425,7 @@ namespace pP {
             if (const std::error_code err = validateSubmission_(submission)) [[unlikely]] {
                 return std::unexpected{err};
             }
-            if (not snapshot.m_frustum.isVisible(tileBox_(submission.m_tile_range, cell_size_m))) {
+            if (not tileVisible(snapshot, submission.m_tile_range, cell_size_m)) {
                 continue;
             }
             plan.m_tiles.push_back(
@@ -437,6 +437,11 @@ namespace pP {
                 });
         }
         return plan;
+    }
+
+    bool GridPass::tileVisible(
+        const CameraSnapshot &snapshot, const GridTileRange &range, const float cell_size_m) noexcept {
+        return snapshot.m_frustum.isVisible(tileBox_(range, cell_size_m));
     }
 
     // ------------------------------------------------------------------
@@ -631,6 +636,8 @@ namespace pP {
 
 
     std::error_code GridPass::applyStagedFrame(const GridStagedFrame &stage) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, stage.m_has_slab_delta ? std::make_error_code(std::errc::invalid_argument) : std::error_code{});
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, not m_world.m_released or compatibleSlabStage_(stage)
                           ? std::error_code{}
@@ -1489,6 +1496,7 @@ namespace pP {
         rhi::ComPtr<rhi::ICommandBuffer> commands;
         PPR_RETURN_ERROR_ON_FAIL(GridPass, make_error_code(encoder->finish(commands.writeRef())));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, make_error_code(queue->submit(commands)));
+        rhi::countFrameCompletionWait();
         PPR_RETURN_ERROR_ON_FAIL(GridPass, make_error_code(queue->waitOnHost()));
 
         m_brdf_lut = std::move(texture);
@@ -2457,7 +2465,8 @@ namespace pP {
         pipeline_desc.label = "grid tiles pipeline";
 
         rhi::ComPtr<rhi::IRenderPipeline> pipeline{};
-        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, device.createRenderPipeline(pipeline_desc, pipeline.writeRef()));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            GridPass, rhi::countFrameResource(device.createRenderPipeline(pipeline_desc, pipeline.writeRef())));
 
         m_render_pipeline_key.emplace(signature);
         m_cached_spatial_msaa = m_spatial_msaa;
@@ -2571,7 +2580,8 @@ namespace pP {
         pipeline_desc.label = "grid translucent tiles pipeline";
 
         rhi::ComPtr<rhi::IRenderPipeline> pipeline{};
-        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, device.createRenderPipeline(pipeline_desc, pipeline.writeRef()));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            GridPass, rhi::countFrameResource(device.createRenderPipeline(pipeline_desc, pipeline.writeRef())));
 
         m_translucent_pipeline_key.emplace(signature);
         m_translucent_pipeline.emplace();
@@ -2588,7 +2598,8 @@ namespace pP {
             }
             rhi::ComPtr<rhi::IShaderObject> root;
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, device.createRootShaderObject(pipeline.m_pipeline->getProgram(), root.writeRef()));
+                GridPass, rhi::countFrameResource(
+                              device.createRootShaderObject(pipeline.m_pipeline->getProgram(), root.writeRef())));
             const rhi::ShaderCursor cursor{root.get()};
             const rhi::ShaderCursor field = cursor["g_grid_frame"];
             PPR_RETURN_ERROR_ON_FAIL(
@@ -2749,7 +2760,10 @@ namespace pP {
     }
 
     u32 GridPass::retainedAtlasCountForTest() const noexcept {
-        std::array<const rhi::IBuffer *, 6u> atlases{};
+        const std::array<const WorldResources *, 3u> worlds{&m_world, m_candidate_world.get(), m_retiring_world.get()};
+        // Each world can own a cell atlas and a slab backing. Tile roots can
+        // also retain atlases whose world no longer names them.
+        std::array<const rhi::IBuffer *, 2u * worlds.size() + kTileRingSize> atlases{};
         u32 count = 0u;
         const auto append = [&](const rhi::IBuffer *const atlas) {
             if (atlas != nullptr and
@@ -2757,14 +2771,20 @@ namespace pP {
                 atlases[count++] = atlas;
             }
         };
-        append(m_world.m_cell_atlas.get());
-        append(m_candidate_world ? m_candidate_world->m_cell_atlas.get() : nullptr);
-        append(m_retiring_world ? m_retiring_world->m_cell_atlas.get() : nullptr);
+
+        for (const auto *const world: worlds) {
+            if (world) {
+                append(world->m_cell_atlas.get());
+                append(world->m_slab ? world->m_slab->m_instances.get() : nullptr);
+            }
+        }
+
         if (m_cached_pipeline) {
             for (const auto *const atlas: m_cached_pipeline->m_slot_atlases) {
                 append(atlas);
             }
         }
+
         return count;
     }
 
@@ -3503,7 +3523,8 @@ namespace pP {
                           : std::make_error_code(std::errc::no_buffer_space));
         rhi::ComPtr<rhi::IBuffer> source_buffer;
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GridPass, device.createBuffer(source_desc, source_materials.data(), source_buffer.writeRef()));
+            GridPass, rhi::countFrameResource(
+                          device.createBuffer(source_desc, source_materials.data(), source_buffer.writeRef())));
 
         rhi::BufferDesc desc{};
         desc.size = palette.size() * sizeof(GridTerrainVisual);
@@ -3518,7 +3539,8 @@ namespace pP {
         desc.defaultState = rhi::ResourceState::ShaderResource;
         desc.label = "terrain material palette";
         rhi::ComPtr<rhi::IBuffer> visual_buffer;
-        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, device.createBuffer(desc, palette.data(), visual_buffer.writeRef()));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            GridPass, rhi::countFrameResource(device.createBuffer(desc, palette.data(), visual_buffer.writeRef())));
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             GridPass, visual_buffer->getDesc().size == desc.size and
                               visual_buffer->getDesc().elementSize == sizeof(GridTerrainVisual)
@@ -3582,7 +3604,8 @@ namespace pP {
                stage.m_cell_size_m == m_world.m_cell_size_m and
                stage.m_has_catalog == m_world.m_contours_enabled and
                stage.m_boundary_material_id == m_world.m_boundary_material_id and
-               (not stage.slabPublication() or not stage.slabPublication()->m_initial or
+               (not stage.slabPublication() or
+                   not stage.slabPublication()->m_initial or
                    stage.m_ack_seed == m_world.m_slab->m_seed) and
                std::ranges::all_of(stage.m_particle_batches, [&](const auto &batch) {
                    return batch.m_chunk_id < m_world.m_particles.size() and
@@ -4897,7 +4920,7 @@ namespace pP {
             desc.label = state.m_label;
 
             GridCachedPipeline value;
-            const auto result = device.createRenderPipeline(desc, value.m_pipeline.writeRef());
+            const auto result = rhi::countFrameResource(device.createRenderPipeline(desc, value.m_pipeline.writeRef()));
             const auto pipeline_error = rhi::make_error_code(result);
             if (pipeline_error) {
                 const auto message = std::format(
@@ -5153,7 +5176,8 @@ namespace pP {
             desc.label = "immutable grid backdrop";
             rhi::ComPtr<rhi::ITexture> texture;
             rhi::ComPtr<rhi::ITextureView> view;
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, context.m_device.createTexture(desc, nullptr, texture.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, rhi::countFrameResource(context.m_device.createTexture(desc, nullptr, texture.writeRef())));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, texture->getDefaultView(view.writeRef()));
             slot.m_texture = std::move(texture);
             slot.m_view = std::move(view);

@@ -75,7 +75,11 @@ export namespace pP {
             u64 camera_cut, FenceCompletionValue completed, bool pixel_debug = false);
         [[nodiscard]] std::error_code beginFrame(
             rhi::IDevice &device, const CameraSnapshot &camera, const PresentationGrid &grid, GridWorldIdentity world,
-            u64 camera_cut, FenceCompletionValue completed, bool pixel_debug, SceneInputs inputs);
+            u64 camera_cut, FenceCompletionValue completed, bool pixel_debug, SceneInputs inputs,
+            bool provisioned = false);
+
+        [[nodiscard]] std::error_code provisionFrame(
+            rhi::IDevice &device, const PresentationGrid &grid, FenceCompletionValue completed, bool pixel_debug);
 
         // At 4x the scene camera and raster include the physical guard, while
         // window/resolved/backing stay logical. At 1x only the resolved raster
@@ -206,6 +210,7 @@ export namespace pP {
             PresentationGrid m_effective_grid{};
             u32 m_raster_phase{};
             bool m_pixel_debug{};
+            bool m_provisioned{};
         };
 
         struct HistoryResources {
@@ -233,6 +238,9 @@ export namespace pP {
 
         [[nodiscard]] std::error_code createPrograms_(
             IShaderService &shader_service, rhi::IDevice &device, const std::filesystem::path &content_dir);
+        [[nodiscard]] static Expected<PresentationGrid> effectiveGrid_(
+            rhi::IDevice &device, const PresentationGrid &grid, bool pixel_debug);
+        [[nodiscard]] static bool sceneTexturesMatch_(const SceneSlot &slot, int2 extent, bool pixel_debug) noexcept;
         [[nodiscard]] static std::error_code ensureSceneTextures_(
             rhi::IDevice &device, SceneSlot &slot, int2 extent, bool pixel_debug);
         [[nodiscard]] static Expected<HistoryResources> createHistory_(rhi::IDevice &device, int2 extent);
@@ -261,6 +269,7 @@ export namespace pP {
         // a tentative pair instead; the committed pair is retired only after
         // acceptance, and a definite discard retires only the tentative pair.
         HistoryResources m_committed{};
+        std::optional<HistoryResources> m_provisioned_history{};
         std::optional<HistoryResources> m_tentative{};
 
         std::array<SceneSlot, kFrameRingSlots> m_scenes{};

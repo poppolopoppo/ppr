@@ -585,6 +585,31 @@ namespace pP {
         m_submitted_instances.clear();
     }
 
+    std::error_code TrianglePass::provisionSceneActors(
+        rhi::IDevice &device, const u32 count, const FenceCompletionValue completed) {
+        PPR_ASSERT(not m_candidate_actors);
+        if (count == 0u) {
+            return {};
+        }
+
+        const auto defer = [](FenceCompletionValue) {
+            return std::make_error_code(std::errc::device_or_resource_busy);
+        };
+        FenceWaitHook no_wait{defer};
+        const auto buffers = ensureDirectPayloads_(device, count, completed, no_wait);
+        if (buffers) {
+            return buffers;
+        }
+
+        m_submitted_instances.reserve(count);
+        m_previous_instances.reserve(count);
+        m_resolved_scratch.reserve(count);
+        m_actor_group_scratch.reserve(count);
+        m_actor_plan_spare.m_groups.reserve(count);
+        m_actor_plan_spare.m_source_indices.reserve(count);
+        return {};
+    }
+
     std::error_code TrianglePass::stageSceneActors(
         const TriangleStagedFrame &stage, const bool replace, const FenceCompletionValue completed) {
         PPR_ASSERT(not m_candidate_actors);
@@ -607,6 +632,10 @@ namespace pP {
         }
 
         m_candidate_actors.emplace();
+        m_candidate_actors->m_plan = std::move(m_actor_plan_spare);
+        m_candidate_actors->m_plan.m_groups.clear();
+        m_candidate_actors->m_plan.m_source_indices.clear();
+        m_candidate_actors->m_plan.m_payload_count = 0u;
         std::swap(m_previous_instances, m_submitted_instances);
         m_submitted_instances.clear();
         if (replace) {
@@ -620,6 +649,7 @@ namespace pP {
         if (m_candidate_actors) {
             std::swap(m_previous_instances, m_submitted_instances);
             m_previous_instances.clear();
+            m_actor_plan_spare = std::move(m_candidate_actors->m_plan);
             m_candidate_actors.reset();
         }
 
@@ -646,9 +676,21 @@ namespace pP {
     // payload interval.
     Expected<TrianglePass::DrawPlan> TrianglePass::planDraws(const std::span<const ResolvedInstance> instances) {
         DrawPlan plan{};
+        Array<u32> groups_by_source{};
+        planDrawsInto_(instances, plan, groups_by_source);
+        return plan;
+    }
+
+    void TrianglePass::planDrawsInto_(
+        const std::span<const ResolvedInstance> instances, DrawPlan &plan, Array<u32> &groups_by_source) {
+        plan.m_groups.clear();
+        plan.m_payload_count = 0u;
+        groups_by_source.clear();
+
         for (std::size_t index = 0u; index < instances.size(); ++index) {
             const ResolvedInstance &instance = instances[index];
             if (instance.m_count == 0u) {
+                groups_by_source.push_back(std::numeric_limits<u32>::max());
                 continue;
             }
 
@@ -681,16 +723,24 @@ namespace pP {
                 group = &plan.m_groups.back();
             }
 
-            group->m_source_indices.push_back(static_cast<u32>(index));
+            groups_by_source.push_back(static_cast<u32>(group - plan.m_groups.data()));
             ++group->m_instance_count;
         }
 
         for (DrawGroup &group: plan.m_groups) {
             group.m_first_payload = plan.m_payload_count;
             plan.m_payload_count += group.m_instance_count;
+            group.m_instance_count = 0u;
         }
 
-        return plan;
+        plan.m_source_indices.resize(plan.m_payload_count);
+        for (u32 index = 0u; index < groups_by_source.size(); ++index) {
+            const u32 group_index = groups_by_source[index];
+            if (group_index != std::numeric_limits<u32>::max()) {
+                auto &group = plan.m_groups[group_index];
+                plan.m_source_indices[group.m_first_payload + group.m_instance_count++] = index;
+            }
+        }
     }
 
     // Target signature + twosided cull + opaque/mask alpha. Blend is rejected
@@ -803,7 +853,8 @@ namespace pP {
         pipeline_desc.label = "mesh bindless pipeline";
 
         rhi::ComPtr<rhi::IRenderPipeline> pipeline{};
-        PPR_RETURN_UNEXPECTED_ON_FAIL(TrianglePass, device.createRenderPipeline(pipeline_desc, pipeline.writeRef()));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            TrianglePass, rhi::countFrameResource(device.createRenderPipeline(pipeline_desc, pipeline.writeRef())));
 
         // ONE persistent ROOT shader object PER RING SLOT, built from the
         // same program as the pipeline: the 2-arg bindPipeline overload
@@ -831,7 +882,8 @@ namespace pP {
             // encodeGroup_.
             rhi::ComPtr<rhi::IShaderObject> root_object{};
             PPR_RETURN_UNEXPECTED_ON_FAIL(
-                TrianglePass, device.createRootShaderObject(pipeline->getProgram(), root_object.writeRef()));
+                TrianglePass,
+                rhi::countFrameResource(device.createRootShaderObject(pipeline->getProgram(), root_object.writeRef())));
 
             const rhi::ShaderCursor invariant_cursor{root_object.get()};
             const rhi::ShaderCursor material_cursor = invariant_cursor["g_materials"];
@@ -947,11 +999,9 @@ namespace pP {
         // Retire replaced variant pipelines/roots even on frames that encode
         // nothing: deferred objects must not outlive their completion.
         reclaimCompleted_(draw_context.m_completed_fence_value);
-        Expected<Array<ResolvedInstance>> resolved_instances = resolveInstances_();
-        if (not resolved_instances.has_value()) [[unlikely]] {
-            return resolved_instances.error();
-        }
-        if (resolved_instances->empty()) {
+        auto &resolved_instances = m_resolved_scratch;
+        PPR_RETURN_ERROR_ON_FAIL(TrianglePass, resolveInstances_(resolved_instances));
+        if (resolved_instances.empty()) {
             return default_value_v;
         }
 
@@ -960,19 +1010,19 @@ namespace pP {
         // while the submitted sequence and its resolved inputs are unchanged.
         // The plan is camera-independent, so camera motion never invalidates.
         const DrawPlan *active_plan = nullptr;
-        if (planCacheHit_(*resolved_instances)) {
+        if (planCacheHit_(resolved_instances)) {
             active_plan = &m_cached_plan;
         } else {
-            Expected<DrawPlan> plan = buildPlan_(*resolved_instances);
+            Expected<DrawPlan> plan = buildPlan_(resolved_instances);
             if (not plan.has_value()) [[unlikely]] {
                 return plan.error();
             }
-            updatePlanCache_(*resolved_instances, *plan);
+            updatePlanCache_(resolved_instances, *plan);
             active_plan = &m_cached_plan;
         }
         PPR_RETURN_ERROR_ON_FAIL(
             TrianglePass, uploadPayloads_(
-                              draw_context.m_device, *resolved_instances, *active_plan,
+                              draw_context.m_device, resolved_instances, *active_plan,
                               draw_context.m_completed_fence_value, draw_context.m_wait_for_fence));
 
         return encodePlan_(draw_context, *active_plan, m_direct_payloads[m_payload_ring_cursor].get());
@@ -982,22 +1032,20 @@ namespace pP {
         const DrawContext &context, const std::optional<ActorGeneration> released) {
         reclaimCompleted_(context.m_completed_fence_value);
         if (m_candidate_actors and not released) {
-            const auto resolved = resolveInstances_();
-            PPR_RETURN_ERROR_ON_FAIL(TrianglePass, resolved);
-            if (resolved->empty()) {
+            auto &resolved = m_resolved_scratch;
+            PPR_RETURN_ERROR_ON_FAIL(TrianglePass, resolveInstances_(resolved));
+            if (resolved.empty()) {
                 return {};
             }
 
-            auto plan = buildPlan_(*resolved);
-            PPR_RETURN_ERROR_ON_FAIL(TrianglePass, plan);
-            PPR_RETURN_ERROR_ON_FAIL(
-                TrianglePass,
-                uploadPayloads_(
-                    context.m_device, *resolved, *plan, context.m_completed_fence_value, context.m_wait_for_fence));
-
             auto &candidate = *m_candidate_actors;
+            planDrawsInto_(resolved, candidate.m_plan, m_actor_group_scratch);
+            PPR_RETURN_ERROR_ON_FAIL(
+                TrianglePass, uploadPayloads_(
+                                  context.m_device, resolved, candidate.m_plan, context.m_completed_fence_value,
+                                  context.m_wait_for_fence));
+
             candidate.m_payload = m_direct_payloads[m_payload_ring_cursor];
-            candidate.m_plan = std::move(*plan);
             candidate.m_slot = m_payload_ring_cursor;
             return encodePlan_(context, candidate.m_plan, candidate.m_payload.get());
         }
@@ -1153,6 +1201,7 @@ namespace pP {
                     [buffer = std::move(m_accepted_actors.m_payload)]() mutable { buffer.setNull(); });
             }
 
+            m_actor_plan_spare = std::move(m_accepted_actors.m_plan);
             m_accepted_actors = std::move(*m_candidate_actors);
             m_accepted_actors.m_generation = submit_value;
             m_accepted_actors.m_last_reader = submit_value;
@@ -1218,7 +1267,7 @@ namespace pP {
         // after a failed upload, so the half-written slot is never read.
         for (const DrawGroup &group: plan.m_groups) {
             for (u32 offset = 0u; offset < group.m_instance_count; ++offset) {
-                const u32 source_index = group.m_source_indices[offset];
+                const u32 source_index = plan.m_source_indices[group.m_first_payload + offset];
                 if (source_index >= resolved_instances.size()) [[unlikely]] {
                     return make_error_code(std::errc::invalid_argument);
                 }
@@ -1274,7 +1323,8 @@ namespace pP {
         payload_desc.label = "direct instance payloads";
         for (u32 slot = 0u; slot < kPayloadRingSize; ++slot) {
             if (const std::error_code err = make_error_code(
-                    device.createBuffer(payload_desc, nullptr, m_direct_payloads[slot].writeRef()))) [[unlikely]] {
+                    rhi::countFrameResource(
+                        device.createBuffer(payload_desc, nullptr, m_direct_payloads[slot].writeRef())))) [[unlikely]] {
                 releaseDirectPayloads_(std::addressof(device));
                 return err;
             }
@@ -1313,9 +1363,7 @@ namespace pP {
 
     std::error_code TrianglePass::encodeGroup_(
         const DrawContext &draw_context, const DrawGroup &group, rhi::IBuffer *const payload_buffer) {
-        if (group.m_instance_count == 0u or
-            group.m_source_indices.empty() or
-            group.m_source_indices.size() != group.m_instance_count) [[unlikely]] {
+        if (group.m_instance_count == 0u) [[unlikely]] {
             return make_error_code(std::errc::invalid_argument);
         }
         rhi::IBuffer *const vertex_buffer = group.m_vertex_buffer;
@@ -1417,20 +1465,20 @@ namespace pP {
     // exactly where the arena scope would have restored. Per-frame heap churn
     // is accepted over incorrectness; no hard cap (dropping instances would
     // change rendered output).
-    Expected<Array<TrianglePass::ResolvedInstance>> TrianglePass::resolveInstances_() const {
-        Array<ResolvedInstance> resolved{};
+    std::error_code TrianglePass::resolveInstances_(Array<ResolvedInstance> &resolved) const {
+        resolved.clear();
 
         for (const SubmittedInstance &instance: m_submitted_instances) {
             Expected<ResolvedInstance> resolved_instance = resolveOne_(instance);
             if (not resolved_instance.has_value()) [[unlikely]] {
-                return std::unexpected{resolved_instance.error()};
+                PPR_RETURN_ERROR_ON_FAIL(TrianglePass, resolved_instance.error());
             }
             if (resolved_instance->m_count == 0u) {
                 continue;
             }
             resolved.push_back(*resolved_instance);
         }
-        return resolved;
+        return {};
     }
 
     Expected<TrianglePass::ResolvedInstance> TrianglePass::resolveOne_(const SubmittedInstance &instance) const {

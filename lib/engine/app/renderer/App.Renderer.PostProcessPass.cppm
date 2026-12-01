@@ -95,7 +95,10 @@ export namespace pP {
         // Pending output-slot exhaustion reports transient capacity without a
         // steady-state CPU wait.
         [[nodiscard]] std::error_code beginFrame(
-            rhi::IDevice &device, int2 resolved_extent, GridWorldIdentity world, FenceCompletionValue completed);
+            rhi::IDevice &device, int2 resolved_extent, GridWorldIdentity world, FenceCompletionValue completed,
+            bool provisioned = false);
+        [[nodiscard]] std::error_code provisionFrame(
+            rhi::IDevice &device, int2 resolved_extent, FenceCompletionValue completed);
 
         // Validates the resolved binding against the selected output, retains it
         // through B completion, and encodes metering/adaptation/bloom. The view
@@ -152,7 +155,6 @@ export namespace pP {
             // the controls/sky; a request cannot predict the transport fence.
             FenceCompletionValue m_lighting_publication{kFenceValueNone};
             u64 m_presentation_serial{}, m_coverage_revision{}, m_camera_revision{};
-            PictureLighting m_requested_lighting{};
             int2 m_extent{zero_v};
             std::optional<ReleasedSceneStamp> m_released_scene{};
         };
@@ -288,6 +290,8 @@ export namespace pP {
         [[nodiscard]] std::error_code createSlot_(
             rhi::IDevice &device, OutputSlot &slot, int2 resolved_extent, bool create_cohort);
         [[nodiscard]] std::error_code createExposure_(rhi::IDevice &device, OutputSlot &slot);
+        [[nodiscard]] bool outputWritable_(u32 index, FenceCompletionValue completed) const noexcept;
+        [[nodiscard]] static bool outputMatches_(const OutputSlot &slot, int2 extent) noexcept;
         [[nodiscard]] std::error_code ensurePresentPipeline_(
             rhi::IDevice &device, const RenderPipelineKey &surface_key);
 

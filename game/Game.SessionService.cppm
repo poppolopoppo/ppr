@@ -208,6 +208,8 @@ export namespace pP::game {
         [[nodiscard]] bool takeClose() noexcept;
         [[nodiscard]] bool acknowledgmentsPending() const noexcept;
         [[nodiscard]] Array<SessionDelivery> takeAcknowledgments();
+        void takeAcknowledgments(Array<SessionDelivery> &out);
+        void provisionInbox(std::size_t count);
 
         /// Empty batches still acquire exclusivity. Reentry consumes nothing.
         /// Retries past the budget are dropped here, not injected.

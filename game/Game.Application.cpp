@@ -384,6 +384,7 @@ namespace demo {
         colony::MatterRuntime m_matter_runtime{};
         std::optional<colony::MatterRequest> m_runtime_request{};
         Array<game::SessionDelivery> m_retained_deliveries{};
+        Array<game::SessionDelivery> m_frame_acknowledgments{};
         std::size_t m_delivery_cursor{};
         game::SessionWorldTransition m_world_transition{};
         game::SessionWorldFacts m_workshop_game_facts{};
@@ -606,6 +607,7 @@ namespace demo {
         colony::ColonyUiState m_ui_state{};
         colony::ColonyPresentation m_ui_presentation{};
         Array<colony::AgentSummary> m_panel_agents{};
+        u64 m_panel_agent_world{}, m_panel_agent_revision{};
         std::shared_ptr<const colony::ContentCatalog> m_panel_catalog{};
         std::string m_panel_profile{};
 
@@ -760,6 +762,8 @@ namespace demo {
         // engine.app must not link sim, so the sim-carrying packet lives
         // here). Single-use per frame; cleared after the overlay phase.
         colony::SimFramePacket m_sim_presentation_scratch{};
+        Array<GridParticleBatch> m_live_seeds{};
+        std::optional<WorldBoundary> m_live_seed_boundary{};
         colony::ParticlePresentationCache m_particle_presentation{};
         // A present failure or world regeneration invalidates the pass cache, so
         // the next frame's packet must carry every resident chunk's cells.
@@ -4078,26 +4082,49 @@ namespace demo {
             }
         }
 
-        /// Slice 4 needs read: live O2/rest for the colonist rows, keyed by
-        /// the same stable agent key the summaries and the selection use
-        /// (never a row index). Rebuilt every frame from the registry so the
-        /// values are as fresh as the rows; the panel borrows them for one
-        /// frame only. Read-only: no simulation state is written, so the
-        /// snapshot stays pure.
-        void refreshAgentNeeds_() {
-            m_agent_needs_rows.clear();
-            sim::Registry &registry = m_driver->registry();
-            for (const auto &[entity, agent]: registry.view<colony::Agent>()) {
-                const colony::Needs *needs = registry.get<colony::Needs>(entity);
-                if (needs == nullptr) {
-                    continue;
+        // Publish display rows at their producer's revision, before building
+        // a frame. The cached values remain readable while the world is sealed.
+        void publishPanelRows_() {
+            const u64 world = m_driver->worldGeneration();
+            const u64 revision = m_driver->agentSummaryRevision();
+            if (m_panel_agent_world != world or m_panel_agent_revision != revision) {
+                const auto rows = m_driver->agentSummaries();
+                m_panel_agents.assign(rows.begin(), rows.end());
+                // At most two rings per agent and 48 circle segments.
+                m_ui_feedback.reserve(2u * rows.size() + 48u);
+                m_agent_needs_rows.clear();
+                m_agent_needs_rows.reserve(rows.size());
+                for (const auto &row: rows) {
+                    if (row.m_needs) {
+                        m_agent_needs_rows.push_back({row.m_key, row.m_needs->m_o2, row.m_needs->m_rest});
+                    }
                 }
-                m_agent_needs_rows.push_back(
-                    colony::AgentNeedsRow{
-                        .m_key = agent.m_key,
-                        .m_o2 = needs->m_o2,
-                        .m_rest = needs->m_rest,
-                    });
+
+                m_panel_agent_world = world;
+                m_panel_agent_revision = revision;
+            }
+
+            const auto *const prepared = m_driver->preparedWorld();
+            if (prepared) {
+                m_ui_presentation.m_inspected.m_features.reserve(prepared->generated().m_geometry.m_instances.size());
+            }
+
+            if (m_panel_profile != m_driver->profileKey()) {
+                m_panel_profile = m_driver->profileKey();
+            }
+
+            if ((prepared ? &prepared->catalog() : nullptr) != m_panel_catalog.get()) {
+                m_ui_tool_materials.clear();
+                m_panel_catalog = prepared ? prepared->catalogOwner() : nullptr;
+                if (m_panel_catalog) {
+                    m_ui_tool_materials.reserve(m_panel_catalog->materials().size());
+                    for (const auto &material: m_panel_catalog->materials()) {
+                        if (material.m_representation == colony::EMaterialRepresentation::particle and
+                            material.m_phase != colony::EMaterialPhase::gas) {
+                            m_ui_tool_materials.push_back({material.m_key, material.m_key});
+                        }
+                    }
+                }
             }
         }
 
@@ -4131,9 +4158,10 @@ namespace demo {
             const CameraSnapshot &camera = getMainCamera()->getSnapshot();
             if (readable) {
                 // Determine visible chunk tiles from the current camera snapshot.
-                Array<GridTileSubmission> submissions{};
                 const sim::ChunkGrid &grid = m_driver->grid();
-                submissions.reserve(grid.chunkCount());
+                const u32 cells_per_metre = m_driver->cellsPerMetre();
+                const float cell_size = 1.0f / static_cast<float>(cells_per_metre);
+                u32 visible{};
                 for (u32 y = 0u; y < grid.chunksPerEdge(); ++y) {
                     for (u32 x = 0u; x < grid.chunksPerEdge(); ++x) {
                         const sim::ChunkPos pos{x, y};
@@ -4142,35 +4170,23 @@ namespace demo {
                         }
                         const i32 min_x = static_cast<i32>(x * sim::kChunkEdge);
                         const i32 min_y = static_cast<i32>(y * sim::kChunkEdge);
-                        submissions.push_back(
-                            GridTileSubmission{
-                                .m_tile_range =
-                                    {min_x, min_y, min_x + static_cast<i32>(sim::kChunkEdge),
-                                        min_y + static_cast<i32>(sim::kChunkEdge)},
-                                .m_chunk_id = sim::chunkIndexOf(pos),
-                            });
+                        const auto edge = static_cast<i32>(sim::kChunkEdge);
+                        visible += GridPass::tileVisible(camera, {min_x, min_y, min_x + edge, min_y + edge}, cell_size)
+                                       ? 1u
+                                       : 0u;
                     }
                 }
 
-                const u32 cells_per_metre = m_driver->cellsPerMetre();
-                Expected<GridTilePlan> plan = GridPass::planTiles(
-                    camera, submissions, 1.0f / static_cast<float>(cells_per_metre));
-                if (not plan) [[unlikely]] {
-                    return plan.error();
-                }
                 // Slice 1 uses exactly one tile per chunk, so these counts coincide.
                 const u64 generation = m_driver->worldGeneration();
                 const u64 tick = m_driver->tickCount();
-                const bool new_agent_rows = m_panel_world.m_generation != generation or
-                                            m_panel_world.m_tick != tick or
-                                            m_panel_world.m_edge == 0u;
                 m_panel_world = {
                     .m_generation = generation,
                     .m_tick = tick,
                     .m_sim_ms = m_driver->simMs(),
                     .m_paths = m_driver->pathCounts(),
                     .m_edge = grid.edge(),
-                    .m_visible = safe_narrowing(plan->m_tiles.size()),
+                    .m_visible = visible,
                     .m_total_chunks = safe_narrowing(grid.chunkCount()),
                     .m_dirty_chunks = safe_narrowing(grid.dirtyChunkCount()),
                     .m_errands = m_driver->errandCount(),
@@ -4183,11 +4199,6 @@ namespace demo {
                 // prepares, no candidate chunks have published and this view is empty;
                 // the remaining panel reads describe the still-committed session.
 
-                // Slice 4 read-outs gathered for the panel: live needs keyed by
-                // stable agent key, and the follow flag taken from the one
-                // source of truth (the controller's follow target), so the Stop
-                // following control only exists while a follow is actually armed.
-                refreshAgentNeeds_();
                 const std::optional<sim::GlobalCellPos> hovered_cell =
                     m_hover.m_world ? std::optional<sim::GlobalCellPos>{m_hover.m_target} : std::nullopt;
                 std::optional<sim::GlobalCellPos> inspected_cell = m_ui_state.m_pinned;
@@ -4196,37 +4207,19 @@ namespace demo {
                 }
 
                 game::ui::captureColonyPresentation(m_ui_presentation, *m_driver, hovered_cell, inspected_cell);
-                if (new_agent_rows) {
-                    m_panel_agents.assign(m_ui_presentation.m_agents.begin(), m_ui_presentation.m_agents.end());
-                }
-
                 m_ui_presentation.m_agents = m_panel_agents;
-                if (m_panel_profile != m_ui_presentation.m_world.m_profile) {
-                    m_panel_profile = m_ui_presentation.m_world.m_profile;
-                }
-
                 m_ui_presentation.m_world.m_profile = m_panel_profile;
-
-                // Keep the cell names and tool choices backed across the seal.
-                const auto *const prepared = m_driver->preparedWorld();
-                if ((prepared ? &prepared->catalog() : nullptr) != m_panel_catalog.get()) {
-                    m_ui_tool_materials.clear();
-                    m_panel_catalog = prepared ? prepared->catalogOwner() : nullptr;
-                    if (m_panel_catalog) {
-                        for (const auto &material: m_panel_catalog->materials()) {
-                            if (material.m_representation == colony::EMaterialRepresentation::particle and
-                                material.m_phase != colony::EMaterialPhase::gas) {
-                                m_ui_tool_materials.push_back({material.m_key, material.m_key});
-                            }
-                        }
-                    }
-                }
             } else if (m_panel_world.m_generation != m_driver->worldGeneration()) {
                 m_panel_world = {};
+                auto features = std::move(m_ui_presentation.m_inspected.m_features);
+                features.clear();
                 m_ui_presentation = {};
+                m_ui_presentation.m_inspected.m_features.swap(features);
                 m_ui_tool_materials.clear();
                 m_agent_needs_rows.clear();
                 m_panel_agents.clear();
+                m_panel_agent_world = 0u;
+                m_panel_agent_revision = 0u;
                 m_panel_profile.clear();
                 m_panel_catalog.reset();
             }
@@ -5766,6 +5759,11 @@ namespace demo {
 
             return super_t::render();
         }
+        [[nodiscard]] colony::ETerrainPresentation liveTerrainMode_() const noexcept {
+            return m_committed_preview_mode == EGridDiagnosticMode::textured ? colony::ETerrainPresentation::slab
+                                                                             : colony::ETerrainPresentation::tiles;
+        }
+
         [[nodiscard]] std::error_code serviceControls_() override {
             const auto begin = m_worldgen_report ? m_observation_clock->now() : TimePoint{};
             if (m_worldgen_report) {
@@ -5782,6 +5780,36 @@ namespace demo {
             };
             // Pumped control slices observe/latch only. World/driver mutation
             // belongs to serviceSimulation, outside render admission and waits.
+            PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::serviceControls_());
+            const auto boundary = m_driver ? m_driver->presentationBoundary() : std::nullopt;
+            if (boundary) {
+                publishPanelRows_();
+            }
+
+            if (not boundary or m_initial_presentation or m_world_modal or m_workshop_open) {
+                return {};
+            }
+
+            if (m_driver->contentCatalog() and not m_driver->matterAttached() and not m_driver->particleView()) {
+                if (m_live_seed_boundary != boundary) {
+                    auto seeds = m_particle_presentation.capture(*m_driver);
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, seeds);
+                    m_live_seeds = std::move(*seeds);
+                    m_live_seed_boundary = boundary;
+                }
+            } else {
+                m_live_seeds.clear();
+                m_live_seed_boundary.reset();
+            }
+
+            colony::provisionLiveGridStage(
+                *m_driver, m_present_full_refresh, liveTerrainMode_(), m_live_seeds.size(), m_sim_presentation_scratch,
+                gridStageForProvisioning());
+            const auto agents = m_driver->agentSummaries().size();
+            provisionTriangleStage(
+                agents * (1u + colony::kMaxPathPts) +
+                2u * (m_driver->grid().chunksPerEdge() + 1u) +
+                8u * sim::kChunkCount);
             return {};
         }
 
@@ -5820,20 +5848,26 @@ namespace demo {
             }
 
             bool edit_rejected = false;
-            auto acknowledgments = m_session_service.takeAcknowledgments();
-            auto current = m_retained_deliveries.begin() + static_cast<std::ptrdiff_t>(m_delivery_cursor);
-            while (current != m_retained_deliveries.end()) {
-                if (std::holds_alternative<RenderFrameResult>(*current) or
-                    std::holds_alternative<GridWorldResult>(*current)) {
-                    acknowledgments.push_back(std::move(*current));
-                    current = m_retained_deliveries.erase(current);
-                } else {
-                    ++current;
+            {
+                auto &acknowledgments = m_frame_acknowledgments;
+                PPR_DEFER {
+                    acknowledgments.clear();
+                };
+                m_session_service.takeAcknowledgments(acknowledgments);
+                auto current = m_retained_deliveries.begin() + static_cast<std::ptrdiff_t>(m_delivery_cursor);
+                while (current != m_retained_deliveries.end()) {
+                    if (std::holds_alternative<RenderFrameResult>(*current) or
+                        std::holds_alternative<GridWorldResult>(*current)) {
+                        acknowledgments.push_back(std::move(*current));
+                        current = m_retained_deliveries.erase(current);
+                    } else {
+                        ++current;
+                    }
                 }
-            }
 
-            for (const auto &acknowledgment: acknowledgments) {
-                PPR_RETURN_ERROR_ON_FAIL(Demo, applySessionDelivery_(acknowledgment, now, edit_rejected));
+                for (const auto &acknowledgment: acknowledgments) {
+                    PPR_RETURN_ERROR_ON_FAIL(Demo, applySessionDelivery_(acknowledgment, now, edit_rejected));
+                }
             }
 
             if (m_session_service.takeClose()) {
@@ -6199,6 +6233,10 @@ namespace demo {
         [[nodiscard]] std::error_code initialize() override {
             PPR_RETURN_ERROR_ON_FAIL(Demo, enableSurfaceReadbackAtStartup());
             PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::initialize());
+            m_frame_acknowledgments.reserve(FrameRequestSlots::kCapacity + 2u);
+            m_session_service.provisionInbox(FrameRequestSlots::kCapacity + 2u);
+            m_tool.m_visited.reserve(kMaxDragVisitedCells);
+            m_ui_feedback.reserve(48u);
             m_owned_device_settled = false;
             auto rhi_service = getServices().get<IRhiService>();
             auto shader_service = getServices().get<IShaderService>();
@@ -6385,6 +6423,10 @@ namespace demo {
                 debugModel_(min_x + edge - cell_metres * 0.5f, min_y + edge * 0.5f, 0.0f, cell_metres, edge),
             };
 
+            if (stage.m_instances.capacity() - stage.m_instances.size() < std::size(edges)) {
+                return std::make_error_code(std::errc::no_buffer_space);
+            }
+
             for (const float4x4 &model: edges) {
                 stage.m_instances.push_back(
                     TrianglePass::SubmittedInstance{.m_bag = m_quad_bag, .m_material = material, .m_model = model});
@@ -6398,6 +6440,10 @@ namespace demo {
         [[nodiscard]] std::error_code submitBand_(
             TrianglePass::TriangleStagedFrame &stage, const float cx, const float cy, const float sx, const float sy,
             const MaterialHandle material) {
+            if (stage.m_instances.size() == stage.m_instances.capacity()) {
+                return std::make_error_code(std::errc::no_buffer_space);
+            }
+
             stage.m_instances.push_back(
                 TrianglePass::SubmittedInstance{
                     .m_bag = m_quad_bag, .m_material = material, .m_model = debugModel_(cx, cy, 0.0f, sx, sy)});
@@ -6632,6 +6678,12 @@ namespace demo {
                 return;
             }
             const hal::ProfileScope scope{"Game.UI.ProjectFeedback"};
+            const auto agents = m_driver->agentSummaries();
+            if (m_ui_feedback.capacity() < 2u * agents.size() + 48u) {
+                deferClientFrame();
+                return;
+            }
+
             m_ui_feedback.clear();
             auto &marks = m_ui_feedback;
 
@@ -6648,7 +6700,7 @@ namespace demo {
             const float band = std::clamp(scale * 1.5f, 0.25f, 0.75f);
             const float gap = std::clamp(scale * 1.0f, 0.10f, 0.50f);
             const float outer_gap = std::clamp(scale * 3.0f, 0.30f, 1.50f);
-            for (const colony::AgentSummary &agent: m_driver->agentSummaries()) {
+            for (const colony::AgentSummary &agent: agents) {
                 // Ring centre sits one gap outside the body, plus half a band.
                 const float ring_x = 0.4f + gap + band * 0.5f;
                 const float ring_y = 0.9f + gap + band * 0.5f;
@@ -6772,6 +6824,10 @@ namespace demo {
             }
 
             for (const colony::AgentSummary &agent: m_driver->agentSummaries()) {
+                if (stage.m_instances.size() == stage.m_instances.capacity()) {
+                    return std::make_error_code(std::errc::no_buffer_space);
+                }
+
                 stage.m_instances.push_back(
                     TrianglePass::SubmittedInstance{
                         .m_bag = m_quad_bag,
@@ -6805,6 +6861,10 @@ namespace demo {
                     const float dy = qy - py;
                     const float length = std::sqrt(dx * dx + dy * dy);
                     if (length > 0.01f) {
+                        if (stage.m_instances.size() == stage.m_instances.capacity()) {
+                            return std::make_error_code(std::errc::no_buffer_space);
+                        }
+
                         stage.m_instances.push_back(
                             TrianglePass::SubmittedInstance{
                                 .m_bag = m_quad_bag,
@@ -7502,15 +7562,20 @@ namespace demo {
 
             // Capture the readable initial install or latest release, with its
             // world generation as the upload acknowledgement seed.
-            const auto terrain = m_committed_preview_mode == EGridDiagnosticMode::textured
-                                     ? colony::ETerrainPresentation::slab
-                                     : colony::ETerrainPresentation::tiles;
             auto &frame_stage = beginGridStage();
+            const auto seeds = m_live_seed_boundary and m_live_seed_boundary == m_driver->presentationBoundary()
+                                   ? std::optional{std::span<const GridParticleBatch>{m_live_seeds}}
+                                   : std::nullopt;
             // Reset intent and revision acknowledgments belong only to
             // actual terrain captures, never the retained static stage.
             if (const std::error_code error = colony::captureLiveGridStage(
-                    getFrameIndex(), *m_driver, m_present_full_refresh, m_particle_presentation, terrain,
+                    getFrameIndex(), *m_driver, m_present_full_refresh, liveTerrainMode_(), seeds,
                     m_sim_presentation_scratch, frame_stage)) {
+                if (error == std::errc::no_buffer_space) {
+                    deferClientFrame();
+                    return {};
+                }
+
                 m_present_full_refresh = true;
                 PPR_RETURN_ERROR_ON_FAIL(Demo, error);
             }
@@ -7530,7 +7595,13 @@ namespace demo {
                 refreshHover_();
             }
             PPR_RETURN_ERROR_ON_FAIL(Demo, pollDisplaySession_(std::chrono::duration<float>(dt).count()));
-            PPR_RETURN_ERROR_ON_FAIL(Demo, submitDebugInstances_(present_chunks));
+            const auto debug_staged = submitDebugInstances_(present_chunks);
+            if (debug_staged == std::errc::no_buffer_space) {
+                deferClientFrame();
+                return {};
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(Demo, debug_staged);
             std::ignore = drawWorldModal_();
 
             if (not m_world_modal) {
@@ -7691,6 +7762,8 @@ namespace demo {
             // A failed update can skip the normal frame-final packet reset.
             // Release its GPU-view headers only after the proof/drain above.
             m_sim_presentation_scratch = {};
+            m_live_seeds = {};
+            m_live_seed_boundary.reset();
 
             if (m_workshop) {
                 PPR_RETAIN_ERROR_ON_FAIL(Demo, first_error, m_workshop->shutdown());

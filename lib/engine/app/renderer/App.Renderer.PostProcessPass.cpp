@@ -584,7 +584,9 @@ namespace pP {
             static_cast<u32>(rhi::TextureUsage::ShaderResource) | static_cast<u32>(rhi::TextureUsage::UnorderedAccess));
         description.defaultState = rhi::ResourceState::ShaderResource;
         description.label = "post adapted exposure offset";
-        PPR_RETURN_ERROR_ON_FAIL(PostProcess, device.createTexture(description, &initial, slot.m_exposure.writeRef()));
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess,
+            rhi::countFrameResource(device.createTexture(description, &initial, slot.m_exposure.writeRef())));
         PPR_RETURN_ERROR_ON_FAIL(PostProcess, slot.m_exposure->getDefaultView(slot.m_exposure_view.writeRef()));
         return {};
     }
@@ -637,18 +639,23 @@ namespace pP {
                 static_cast<u32>(rhi::TextureUsage::UnorderedAccess));
             description.defaultState = rhi::ResourceState::UnorderedAccess;
             description.label = "post bloom level";
-            PPR_RETURN_ERROR_ON_FAIL(PostProcess, device.createTexture(description, nullptr, bloom[level].writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess,
+                rhi::countFrameResource(device.createTexture(description, nullptr, bloom[level].writeRef())));
             PPR_RETURN_ERROR_ON_FAIL(PostProcess, bloom[level]->getDefaultView(bloom_views[level].writeRef()));
         }
 
         rhi::ComPtr<rhi::ITexture> output_texture;
         rhi::ComPtr<rhi::ITextureView> output_view;
-        PPR_RETURN_ERROR_ON_FAIL(PostProcess, device.createTexture(output, nullptr, output_texture.writeRef()));
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess, rhi::countFrameResource(device.createTexture(output, nullptr, output_texture.writeRef())));
         PPR_RETURN_ERROR_ON_FAIL(PostProcess, output_texture->getDefaultView(output_view.writeRef()));
 
         rhi::ComPtr<rhi::ITexture> luminance_texture;
         rhi::ComPtr<rhi::ITextureView> luminance_view;
-        PPR_RETURN_ERROR_ON_FAIL(PostProcess, device.createTexture(luminance, nullptr, luminance_texture.writeRef()));
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess,
+            rhi::countFrameResource(device.createTexture(luminance, nullptr, luminance_texture.writeRef())));
         PPR_RETURN_ERROR_ON_FAIL(PostProcess, luminance_texture->getDefaultView(luminance_view.writeRef()));
 
         const auto deviceBuffer = [&](const u64 bytes, const char *const label,
@@ -662,7 +669,8 @@ namespace pP {
                 static_cast<u32>(rhi::BufferUsage::UnorderedAccess));
             description.defaultState = rhi::ResourceState::UnorderedAccess;
             description.label = label;
-            PPR_RETURN_ERROR_ON_FAIL(PostProcess, device.createBuffer(description, nullptr, out.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess, rhi::countFrameResource(device.createBuffer(description, nullptr, out.writeRef())));
             return {};
         };
         rhi::ComPtr<rhi::IBuffer> histogram;
@@ -768,9 +776,36 @@ namespace pP {
     // frame entry and resolved binding
     // ------------------------------------------------------------------
 
+    bool PostProcessPass::outputWritable_(const u32 index, const FenceCompletionValue completed) const noexcept {
+        return (not m_exposure_valid or index != m_exposure_slot) and
+               (not m_picture_read or index != m_picture_read->m_slot) and
+               slotFenceComplete(completed, m_slots[index].m_last_use);
+    }
+
+    bool PostProcessPass::outputMatches_(const OutputSlot &slot, const int2 extent) noexcept {
+        return slot.m_output and slot.m_extent.x == extent.x and slot.m_extent.y == extent.y;
+    }
+
+    std::error_code PostProcessPass::provisionFrame(
+        rhi::IDevice &device, const int2 resolved_extent, const FenceCompletionValue completed) {
+        bool writable{};
+        for (u32 index = 0u; index < kFrameRingSlots; ++index) {
+            if (not outputWritable_(index, completed)) {
+                continue;
+            }
+
+            auto &slot = m_slots[index];
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess, createSlot_(device, slot, resolved_extent, not outputMatches_(slot, resolved_extent)));
+            writable = true;
+        }
+
+        return writable ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy);
+    }
+
     std::error_code PostProcessPass::beginFrame(
         rhi::IDevice &device, const int2 resolved_extent, const GridWorldIdentity world,
-        const FenceCompletionValue completed) {
+        const FenceCompletionValue completed, const bool provisioned) {
         PPR_RETURN_ERROR_ON_FAIL(
             PostProcess, m_ready ? std::error_code{} : std::make_error_code(std::errc::not_connected));
         PPR_RETURN_ERROR_ON_FAIL(
@@ -783,9 +818,8 @@ namespace pP {
         u32 selected = kFrameRingSlots;
         for (u32 offset = 0u; offset < kFrameRingSlots; ++offset) {
             const u32 index = (m_cursor + offset) % kFrameRingSlots;
-            if ((not m_exposure_valid or index != m_exposure_slot) and
-                (not m_picture_read or index != m_picture_read->m_slot) and
-                slotFenceComplete(completed, m_slots[index].m_last_use)) {
+            if (outputWritable_(index, completed) and
+                (not provisioned or outputMatches_(m_slots[index], resolved_extent))) {
                 selected = index;
                 break;
             }
@@ -797,11 +831,11 @@ namespace pP {
             return std::make_error_code(std::errc::device_or_resource_busy);
         }
 
-        OutputSlot &slot = m_slots[selected];
-        const bool recreate = not slot.m_output or
-                              slot.m_extent.x != resolved_extent.x or
-                              slot.m_extent.y != resolved_extent.y;
-        PPR_RETURN_ERROR_ON_FAIL(PostProcess, createSlot_(device, slot, resolved_extent, recreate));
+        if (not provisioned) {
+            auto &slot = m_slots[selected];
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess, createSlot_(device, slot, resolved_extent, not outputMatches_(slot, resolved_extent)));
+        }
 
         m_cursor = (selected + 1u) % kFrameRingSlots;
         m_selected = selected;
@@ -1236,7 +1270,8 @@ namespace pP {
             description.rasterizer.cullMode = rhi::CullMode::None;
             description.label = "post present pipeline";
             PPR_RETURN_ERROR_ON_FAIL(
-                PostProcess, device.createRenderPipeline(description, m_present_pipeline.writeRef()));
+                PostProcess,
+                rhi::countFrameResource(device.createRenderPipeline(description, m_present_pipeline.writeRef())));
             m_present_key.emplace(signature);
         }
 

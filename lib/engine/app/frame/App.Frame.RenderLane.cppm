@@ -49,13 +49,6 @@ export namespace pP {
     // NOT transfer scene ownership into Renderer.
     // ------------------------------------------------------------------
 
-    // Owned immutable render inputs for one frame: the packet (values only,
-    // shared ownership so the channel move stays noexcept) plus the
-    // detached UI draw data published by the client. Immutable after
-    // publication; the lane never touches live cameras, windows, or the
-    // live ImGui context/IO. The staged pass frames carry everything the
-    // lane adopts for the frame — the lane never reads live main-side
-    // pass/translator state below.
     enum class EGridWorldCommand : u8 {
         begin,
         append,
@@ -104,9 +97,42 @@ export namespace pP {
         obsolete_surface,
         queue_full,
         stage_capacity,
+        client_capacity,
         count
     };
 
+    // ------------------------------------------------------------------
+    // frame-work telemetry
+    // ------------------------------------------------------------------
+
+    // Successful GPA allocations and explicitly instrumented RHI calls on the
+    // sampled thread. Standard heap, ImGui and backend internals are excluded.
+    struct FrameWorkCounts {
+        std::size_t m_gpa_allocations{};
+        std::size_t m_rhi_resources{};
+        std::size_t m_command_encoders{};
+        std::size_t m_completion_waits{};
+
+        [[nodiscard]] constexpr FrameWorkCounts operator+(const FrameWorkCounts &other) const noexcept {
+            return {
+                m_gpa_allocations + other.m_gpa_allocations, m_rhi_resources + other.m_rhi_resources,
+                m_command_encoders + other.m_command_encoders, m_completion_waits + other.m_completion_waits};
+        }
+
+        [[nodiscard]] constexpr FrameWorkCounts operator-(const FrameWorkCounts &before) const noexcept {
+            return {
+                m_gpa_allocations - before.m_gpa_allocations, m_rhi_resources - before.m_rhi_resources,
+                m_command_encoders - before.m_command_encoders, m_completion_waits - before.m_completion_waits};
+        }
+    };
+
+    // ------------------------------------------------------------------
+    // frame request storage
+    // ------------------------------------------------------------------
+
+    // Slot-owned render inputs, immutable after publication. The owner uses
+    // the packet, detached UI and staged pass inputs without reading live
+    // client state.
     struct RenderFrameRequest {
         RenderFrameRequest() = default;
         RenderFrameRequest(RenderFrameRequest &&) = default;
@@ -117,6 +143,7 @@ export namespace pP {
 
         bool m_observe_grid{false};
         bool m_capture_final_frame{false};
+        bool m_observe_work{};
 
         // Independent post-processing settings for this frame: value-only,
         // clamped by the client before publication. Pixelization is the
@@ -144,6 +171,7 @@ export namespace pP {
         u64 m_reservation_frame_id{0u};
         u64 m_surface_capture_sequence{}; // Snapshot of the main-side diagnostic request.
         std::optional<u64> m_coverage_revision{};
+        FrameWorkCounts m_client_work{};
         TimePoint m_queued_at{};
 
         [[nodiscard]] const FrameOffer &offer() const noexcept {
@@ -178,7 +206,9 @@ export namespace pP {
         FrameReceipt &operator=(FrameReceipt &&other) noexcept;
         ~FrameReceipt() noexcept;
 
-        [[nodiscard]] FrameSlotId id() const noexcept { return m_slot; }
+        [[nodiscard]] FrameSlotId id() const noexcept {
+            return m_slot;
+        }
         [[nodiscard]] std::span<const u32> chunkIds() const noexcept;
         [[nodiscard]] std::span<const u64> revisions() const noexcept;
 
@@ -224,13 +254,18 @@ export namespace pP {
         static constexpr u32 kCapacity{8u};
 
         FrameRequestSlots();
-        [[nodiscard]] std::optional<FrameRequestHandle> reserve() noexcept;
+        // Reports client capacity if a free slot still needs UI provisioning.
+        [[nodiscard]] std::optional<FrameRequestHandle> reserve(ERenderFrameDrop *drop_reason = nullptr) noexcept;
+        // Client-only configuration boundary. Busy slots keep their backing;
+        // provision the remaining slots once their owners release them.
+        [[nodiscard]] bool provisionUi(const DetachedUiCapacity &capacity);
 
     private:
         friend class RenderLane;
         [[nodiscard]] FrameRequestHandle claim_(FrameSlotId slot) noexcept;
 
         std::shared_ptr<FrameReceipt::Storage> m_storage;
+        std::optional<DetachedUiCapacity> m_pending_ui_capacity{};
     };
 
     struct RenderSurfaceRequest {
@@ -342,6 +377,16 @@ export namespace pP {
     // independent of present (a submitted value travels with the fence
     // until completion; a dropped frame carries m_dropped and no value).
     struct RenderFrameResult {
+        struct ExecutionWork {
+            FrameWorkCounts m_client{};
+            FrameWorkCounts m_provision{};
+            FrameWorkCounts m_encode{};
+
+            [[nodiscard]] constexpr FrameWorkCounts total() const noexcept {
+                return m_client + m_provision + m_encode;
+            }
+        };
+
         // CPU-only immutable pixels, published after clean present and actual
         // submission completion. No device object crosses this result boundary.
         std::shared_ptr<const SurfaceFramePixels> m_surface_pixels{};
@@ -349,6 +394,7 @@ export namespace pP {
 
         std::optional<RenderCpuObservations> m_cpu_observations{};
         std::optional<RenderExecutionSample> m_execution_sample{};
+        std::optional<ExecutionWork> m_execution_work{};
         RetiredGpuTimings m_gpu_timings{};
         std::optional<SlabWorkSample> m_slab_attempt{};
         std::array<SlabWorkSample, kSlabRetirementCapacity> m_retired_slabs{};
@@ -453,8 +499,12 @@ export namespace pP {
         FrameReceipt m_receipt{};
         std::optional<WorldBoundary> m_world_boundary{};
 
-        [[nodiscard]] std::span<const u32> gridAckChunkIds() const noexcept { return m_receipt.chunkIds(); }
-        [[nodiscard]] std::span<const u64> gridAckRevisions() const noexcept { return m_receipt.revisions(); }
+        [[nodiscard]] std::span<const u32> gridAckChunkIds() const noexcept {
+            return m_receipt.chunkIds();
+        }
+        [[nodiscard]] std::span<const u64> gridAckRevisions() const noexcept {
+            return m_receipt.revisions();
+        }
     };
 
     // Seed and intent are echoed before execution; the range becomes immutable
@@ -597,7 +647,7 @@ export namespace pP {
         // Late executor bind for owners constructed after start (derived
         // passes exist only after the base initialize). Must precede the
         // first submit; safe under the lane mutex.
-        void setExecutor(RenderFrameExecutor executor);
+        void setExecutor(RenderFrameExecutor executor, RenderFrameExecutor provision = {});
 
         void setSurfaceExecutor(RenderSurfaceExecutor executor);
         void setWorldExecutor(GridWorldExecutor executor);
@@ -614,7 +664,8 @@ export namespace pP {
         [[nodiscard]] std::error_code submitFrame(
             FrameRequestHandle &handle, ERenderFrameDrop *drop_reason = nullptr) noexcept;
 
-        [[nodiscard]] std::optional<FrameRequestHandle> reserveFrame() noexcept;
+        [[nodiscard]] std::optional<FrameRequestHandle> reserveFrame(ERenderFrameDrop *drop_reason = nullptr) noexcept;
+        [[nodiscard]] bool provisionFrameUi(const DetachedUiCapacity &capacity);
 
         // Convenience for producers with an already-built request.
         [[nodiscard]] std::error_code submitFrame(RenderFrameRequest request) noexcept;
@@ -843,6 +894,7 @@ export namespace pP {
 
         std::mutex m_callback_mutex{};
         RenderFrameExecutor m_executor{};
+        RenderFrameExecutor m_provision{};
         RenderSurfaceExecutor m_surface_executor{};
         GridWorldExecutor m_world_executor{};
         bool m_world_command_pending{false};

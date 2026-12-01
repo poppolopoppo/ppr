@@ -1905,7 +1905,11 @@ namespace pP::tests::detail {
                 }
             };
 
-            PPR_TEST_ASSERT(not lane.submitFrame(makeRequest(21u)));
+            auto counted = makeRequest(21u);
+            counted.m_grid_stage.m_ack_seed = 7u;
+            counted.m_grid_stage.m_ack_chunk_ids.push_back(13u);
+            counted.m_grid_stage.m_ack_revisions.push_back(41u);
+            PPR_TEST_ASSERT(not lane.submitFrame(std::move(counted)));
             PPR_TEST_ASSERT(not lane.submitFrame(makeRequest(22u)));
             // Transport capacity is page-rounded well above the requested
             // depth, so fill until the first busy: deterministic (the parked
@@ -1935,6 +1939,78 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not lane.isRunning());
             // The busy submit above counted as a transport drop.
             PPR_TEST_ASSERT(lane.droppedCount() >= 1u);
+
+            Array<RenderFrameResult> results{};
+            std::ignore = lane.drainResults(results);
+            const auto settlement = std::ranges::find(results, 21u, &RenderFrameResult::m_frame_id);
+            PPR_TEST_ASSERT(settlement != results.end() and settlement->m_dropped);
+            PPR_TEST_ASSERT(settlement->m_error == std::errc::operation_canceled);
+            PPR_TEST_ASSERT(settlement->m_grid_ack_seed == 7u);
+            PPR_TEST_ASSERT(settlement->gridAckChunkIds().size() == 1u and settlement->gridAckChunkIds()[0u] == 13u);
+            PPR_TEST_ASSERT(settlement->gridAckRevisions().size() == 1u and settlement->gridAckRevisions()[0u] == 41u);
+        };
+
+        PPR_UNIT_TEST (ui_growth_skips_slots_released_after_the_control_pass) {
+            FrameRequestSlots slots;
+            std::array<FrameReceipt, FrameRequestSlots::kCapacity> receipts{};
+            for (auto &receipt: receipts) {
+                auto handle = slots.reserve();
+                PPR_TEST_ASSERT(handle.has_value());
+                receipt = std::move(*handle).finish();
+            }
+
+            constexpr DetachedUiCapacity capacity{.m_font_bytes = 64u};
+            receipts.back() = {};
+            PPR_TEST_ASSERT(not slots.provisionUi(capacity));
+            receipts.front() = {};
+
+            auto ready = slots.reserve();
+            PPR_TEST_ASSERT(ready and ready->request().m_ui.m_font_pixels.capacity() >= capacity.m_font_bytes);
+
+            ERenderFrameDrop reason{};
+            PPR_TEST_ASSERT(not slots.reserve(&reason) and reason == ERenderFrameDrop::client_capacity);
+
+            PPR_TEST_ASSERT(not slots.provisionUi(capacity));
+            auto recovered = slots.reserve();
+            PPR_TEST_ASSERT(recovered and recovered->request().m_ui.m_font_pixels.capacity() >= capacity.m_font_bytes);
+        };
+
+        PPR_UNIT_TEST (delivered_receipt_keeps_its_generation_under_slot_pressure) {
+            RenderLane lane;
+            PPR_TEST_ASSERT(not lane.start(
+                {}, [](const RenderFrameRequest &, RenderFrameResult &) { return std::error_code{}; }, {}, {}));
+            PPR_DEFER {
+                lane.requestStop();
+                lane.join();
+            };
+
+            auto request = makeRequest(1u);
+            request.m_grid_stage.m_ack_chunk_ids.push_back(17u);
+            request.m_grid_stage.m_ack_revisions.push_back(25u);
+            PPR_TEST_ASSERT(not lane.submitFrame(std::move(request)));
+
+            Array<RenderFrameResult> results{};
+            PPR_TEST_ASSERT(awaitResult(lane, 1u, results));
+            PPR_TEST_ASSERT(results.size() == 1u);
+            const auto prior = results.front().m_receipt.id();
+            PPR_TEST_ASSERT(prior.m_generation != 0u);
+
+            std::array<std::optional<FrameRequestHandle>, FrameRequestSlots::kCapacity - 1u> building{};
+            for (auto &entry: building) {
+                auto handle = lane.reserveFrame();
+                PPR_TEST_ASSERT(handle.has_value());
+                entry.emplace(std::move(*handle));
+            }
+
+            PPR_TEST_ASSERT(not lane.reserveFrame());
+            PPR_TEST_ASSERT(results.front().gridAckChunkIds()[0u] == 17u);
+            PPR_TEST_ASSERT(results.front().gridAckRevisions()[0u] == 25u);
+            results.clear();
+
+            auto recycled = lane.reserveFrame();
+            PPR_TEST_ASSERT(recycled.has_value());
+            const auto next = std::move(*recycled).finish().id();
+            PPR_TEST_ASSERT(next.m_index == prior.m_index and next.m_generation == prior.m_generation + 1u);
         };
 
         // G2-3 wake boundary incl. exit: with work outstanding (lane parked
@@ -2352,6 +2428,8 @@ namespace pP::tests {
             detail::RenderLaneGate::surface_failed_rollback_ack_reports_unavailable_and_terminal,
             detail::RenderLaneGate::lane_full_queue_exit_never_blocks,
             detail::RenderLaneGate::lane_exit_wake_covers_idle_and_inflight_parks,
+            detail::RenderLaneGate::ui_growth_skips_slots_released_after_the_control_pass,
+            detail::RenderLaneGate::delivered_receipt_keeps_its_generation_under_slot_pressure,
             detail::RenderLaneGate::destruction_with_live_work_joins_before_members_die,
             detail::RenderLaneGate::third_construction_waits_for_lane_retirement,
             detail::RenderLaneGate::channel_control_independent_of_frame_capacity,

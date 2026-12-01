@@ -88,13 +88,11 @@ export namespace pP {
             return *m_grid_pass;
         }
 
-        // TESTS ONLY: read-only views of the independent resolve/post owners.
-        // They expose committed-state observations only; production code never
-        // reaches into another owner's pass through these.
-        [[nodiscard]] const ReconstructionPass &getReconstructionPassForTest() const noexcept {
+        // TESTS ONLY: owner-thread probes of the independent resolve/post owners.
+        [[nodiscard]] ReconstructionPass &getReconstructionPassForTest() noexcept {
             return *m_reconstruction;
         }
-        [[nodiscard]] const PostProcessPass &getPostProcessPassForTest() const noexcept {
+        [[nodiscard]] PostProcessPass &getPostProcessPassForTest() noexcept {
             return *m_post_process;
         }
 
@@ -176,6 +174,7 @@ export namespace pP {
         [[nodiscard]] std::error_code render() override;
 
         [[nodiscard]] std::error_code shutdown() override;
+        [[nodiscard]] std::error_code serviceControls_() override;
 
         // Durable slot outcome settlement: the diagnostics mirror that
         // clients (Game HUD) read is stamped here and shared by both
@@ -240,6 +239,18 @@ export namespace pP {
             m_observe_grid = enabled;
         }
 
+        void enableFrameWorkObservations(const bool enabled) noexcept {
+            m_observe_work = enabled;
+        }
+
+        void failOwnerProvisionForTest(const std::error_code error) noexcept {
+            m_test_provision_failure = error;
+        }
+
+        void setABProvisionFrontierForTest(const std::optional<FenceCompletionValue> completed) noexcept {
+            m_test_ab_provision_frontier = completed;
+        }
+
         [[nodiscard]] RenderDiagnostics renderDiagnostics() const noexcept {
             return m_diagnostics;
         }
@@ -257,6 +268,13 @@ export namespace pP {
             return m_grid_stage;
         }
 
+        [[nodiscard]] GridPass::GridStagedFrame &gridStageForProvisioning() noexcept {
+            return m_grid_stage;
+        }
+
+        void provisionTriangleStage(std::size_t count);
+        void deferClientFrame() noexcept;
+
         [[nodiscard]] TrianglePass::TriangleStagedFrame &beginTriangleStage() noexcept {
             m_triangle_stage.m_instances.clear();
             return m_triangle_stage;
@@ -269,11 +287,21 @@ export namespace pP {
 
     private:
         void buildRenderRequest_(RenderFrameRequest &request, FramePacket packet);
+        [[nodiscard]] std::error_code provisionRenderWork_(
+            const RenderFrameRequest &request, const PresentationGrid &grid, const PictureDecision &decision);
+        [[nodiscard]] std::error_code runPreparedRenderWork_(
+            const RenderFrameRequest &request, RenderFrameResult &out_result, const DesiredPicture &desired,
+            const PictureDecision &decision);
+        [[nodiscard]] SurfaceWindowSnapshot windowSnapshot_(const FramePacket &packet) const noexcept;
         [[nodiscard]] WorldBoundary editorBoundary_() const noexcept;
         u64 m_frame_capture_sequence{}; // Main-side monotonically reserved identity.
         u64 m_frame_capture_success_sequence{}; // Main-side completed clean result.
         u64 m_frame_capture_attempted_sequence{}; // Worker-side duplicate suppression.
         bool m_observe_grid{false};
+        bool m_observe_work{};
+        std::error_code m_test_provision_failure{};
+        std::optional<FenceCompletionValue> m_test_ab_provision_frontier{};
+        std::optional<FrameWorkCounts> m_client_work_start{};
         bool m_frame_capture_requested{}; // Main-side request transport.
         bool m_frame_capture_eligible{true}; // Main-side current-frame UI readiness.
         bool m_frame_capture_armed{}; // Main-side once-per-owner admission.
@@ -304,8 +332,7 @@ export namespace pP {
             bool m_reject_prepared_scene{};
         };
 
-        [[nodiscard]] OwnerAvailability pictureAvailability_(
-            const ClaimedOffer &claim, const RenderFrameRequest &request);
+        [[nodiscard]] OwnerAvailability pictureAvailability_(const RenderFrameRequest &request);
         [[nodiscard]] std::error_code executeAB_(
             RenderAttempt &attempt, const CameraSnapshot &camera, const PresentationGrid &grid,
             const PostProcessPass::AppliedPictureKey &requested_key, const LiveInputPermit *live,
@@ -336,6 +363,9 @@ export namespace pP {
         std::optional<FramePacket> m_frame_packet{};
         FrameRequestSlots m_inline_frame_slots{};
         DetachedUiDrawData m_discarded_ui{};
+        DetachedUiCapacity m_ui_capacity{16'384u, 32'768u, 512u, 0u};
+        bool m_ui_capacity_pending{true};
+        bool m_client_frame_deferred{};
 
         // Startup-boundary service captures for the lane executor (resolved
         // once at initialize, never mid-frame on the worker).
@@ -349,7 +379,7 @@ export namespace pP {
         std::atomic<u64> m_editor_world_incarnation{};
 
         [[nodiscard]] static PostProcessPass::AppliedPictureKey pictureKey_(
-            const RenderFrameRequest &request, const PresentationGrid &grid) noexcept;
+            const RenderFrameRequest &request, const PresentationGrid &grid, SurfaceIdentity surface) noexcept;
         void mirrorReleasedScene_() noexcept;
         void invalidateReleasedScene_() noexcept;
 

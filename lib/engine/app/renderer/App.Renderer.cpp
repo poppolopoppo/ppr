@@ -454,6 +454,8 @@ namespace pP {
         m_last_gpu_timing.reset();
         m_last_surface_gpu_timing.reset();
         m_gpu_timing_enabled = false;
+        m_frame_encoders = {};
+        m_provisioned_frame.reset();
         m_graphics_queue.setNull();
         m_rhi_service.reset();
         m_owner = std::thread::id{};
@@ -500,6 +502,8 @@ namespace pP {
         m_last_gpu_timing.reset();
         m_last_surface_gpu_timing.reset();
         m_gpu_timing_enabled = false;
+        m_frame_encoders = {};
+        m_provisioned_frame.reset();
         m_graphics_queue.setNull();
     }
 
@@ -837,6 +841,43 @@ namespace pP {
         return default_value_v;
     }
 
+    std::error_code Renderer::provisionFrameCommands(const u64 frame_id, const u32 count) {
+        PPR_ASSERT(onRenderThread_() and not m_provisioned_frame and count <= m_frame_encoders.size());
+        for (auto &encoder: std::span{m_frame_encoders}.first(count)) {
+            if (not encoder) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Renderer,
+                    rhi::countFrameCommandEncoder(m_graphics_queue->createCommandEncoder(encoder.writeRef())));
+            }
+        }
+
+        m_provisioned_frame = frame_id;
+        return {};
+    }
+
+    void Renderer::finishFrameCommands() noexcept {
+        m_frame_encoders = {};
+        m_provisioned_frame.reset();
+    }
+
+    std::error_code Renderer::takeFrameEncoder_(
+        const std::optional<GpuStageIdentity> timing, rhi::ComPtr<rhi::ICommandEncoder> &encoder) {
+        if (timing and m_provisioned_frame == timing->m_frame_id) {
+            for (auto &available: m_frame_encoders) {
+                if (available) {
+                    encoder = std::move(available);
+                    return {};
+                }
+            }
+
+            return std::make_error_code(std::errc::device_or_resource_busy);
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            Renderer, rhi::countFrameCommandEncoder(m_graphics_queue->createCommandEncoder(encoder.writeRef())));
+        return {};
+    }
+
     FenceCompletionValue Renderer::lastSubmittedFenceValue() const noexcept {
         return m_frame_fence.lastSubmitted();
     }
@@ -872,6 +913,7 @@ namespace pP {
         }
 
         if (m_graphics_queue) {
+            rhi::countFrameCompletionWait();
             PPR_RETURN_ERROR_ON_FAIL(Renderer, m_graphics_queue->waitOnHost());
         }
         return default_value_v;
@@ -973,7 +1015,7 @@ namespace pP {
         }
 
         rhi::ComPtr<rhi::ICommandEncoder> encoder;
-        PPR_RETURN_ERROR_ON_FAIL(Renderer, m_graphics_queue->createCommandEncoder(encoder.writeRef()));
+        PPR_RETURN_ERROR_ON_FAIL(Renderer, takeFrameEncoder_(timing, encoder));
 
         const auto timing_slot = beginGpuTiming_(*encoder, false, description, timing);
         m_encoding_gpu_timing = timing ? timing_slot : std::nullopt;
@@ -1384,8 +1426,13 @@ namespace pP {
         // swapchain to the live window, not to the request). That remembered
         // drift forces the same reconfigure, so a settled drag is never left
         // presenting a shape the record has not reconciled with.
+        const bool provisioned = timing and m_provisioned_frame == timing->m_frame_id;
         SurfaceRecord *record = nullptr;
         if (const auto it = m_surfaces.find(window.m_handle); it == m_surfaces.end()) [[unlikely]] {
+            if (provisioned) {
+                return std::make_error_code(std::errc::resource_unavailable_try_again);
+            }
+
             PPR_RETURN_ERROR_ON_FAIL(Renderer, createWindowSurface_(window, &record));
         } else {
             SurfaceRecord &existing = it->second;
@@ -1394,6 +1441,10 @@ namespace pP {
             const bool materialized_drift = existing.m_observed_extent.x != existing.m_extent.x or
                                             existing.m_observed_extent.y != existing.m_extent.y;
             if (requested_extent_changed or materialized_drift) [[unlikely]] {
+                if (provisioned) {
+                    return std::make_error_code(std::errc::resource_unavailable_try_again);
+                }
+
                 PPR_RETURN_ERROR_ON_FAIL(Renderer, resizeWindowSurface_(existing, window.m_framebuffer_size));
             }
             record = std::addressof(existing);
@@ -1426,6 +1477,11 @@ namespace pP {
             const auto acquire_error = make_error_code(record->m_surface->acquireNextImage(image.writeRef()));
             if (acquire_error == make_error_code(rhi::errc::pending)) {
                 // No image was acquired. Refresh the outdated swapchain and retry next frame.
+                if (provisioned) {
+                    record->m_observed_extent = int2{0, 0};
+                    return {};
+                }
+
                 PPR_RETURN_ERROR_ON_FAIL(Renderer, resizeWindowSurface_(*record, window.m_framebuffer_size));
                 return {};
             }
@@ -1619,8 +1675,7 @@ namespace pP {
             // submit, but the acquired image still meets its obligation.
             if (not first_err) {
                 rhi::ComPtr<rhi::ICommandEncoder> encoder;
-                PPR_RETAIN_ERROR_ON_FAIL(
-                    Renderer, first_err, m_graphics_queue->createCommandEncoder(encoder.writeRef()));
+                PPR_RETAIN_ERROR_ON_FAIL(Renderer, first_err, takeFrameEncoder_(timing, encoder));
 
                 const auto timing_slot = not first_err ? beginGpuTiming_(*encoder, true, description, timing)
                                                        : std::nullopt;
@@ -1714,6 +1769,11 @@ namespace pP {
                 if (readback != nullptr and not first_err) {
                     first_err = std::make_error_code(std::errc::resource_unavailable_try_again);
                 }
+                if (provisioned) {
+                    record->m_observed_extent = int2{0, 0};
+                    return first_err;
+                }
+
                 PPR_RETAIN_ERROR_ON_FAIL(Renderer, first_err, resizeWindowSurface_(*record, window.m_framebuffer_size));
                 return first_err;
             }
@@ -1779,11 +1839,12 @@ namespace pP {
         const void *const native_pointer = window.m_native;
         const auto xwindow = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(native_pointer));
         PPR_RETURN_ERROR_ON_FAIL(
-            Renderer,
-            device.createSurface(rhi::WindowHandle::fromXlibWindow(window.m_display, xwindow), surface.writeRef()));
+            Renderer, rhi::countFrameResource(device.createSurface(
+                          rhi::WindowHandle::fromXlibWindow(window.m_display, xwindow), surface.writeRef())));
 #else
         PPR_RETURN_ERROR_ON_FAIL(
-            Renderer, device.createSurface(rhi::WindowHandle::fromHwnd(window.m_native), surface.writeRef()));
+            Renderer, rhi::countFrameResource(
+                          device.createSurface(rhi::WindowHandle::fromHwnd(window.m_native), surface.writeRef())));
 #endif
 
         SurfaceRecord record{};
@@ -1809,6 +1870,31 @@ namespace pP {
 
     std::error_code Renderer::resizeWindowSurface_(SurfaceRecord &record, const int2 &new_extent) {
         return updateWindowSurface_(record, new_extent, record.m_vsync);
+    }
+
+    std::error_code Renderer::provisionFrameSurface(const SurfaceWindowSnapshot &window) {
+        const auto found = m_surfaces.find(window.m_handle);
+        if (found == m_surfaces.end()) {
+            SurfaceRecord *created{};
+            PPR_RETURN_ERROR_ON_FAIL(Renderer, createWindowSurface_(window, &created));
+            return {};
+        }
+
+        auto &record = found->second;
+        if (record.m_configured and
+            record.m_extent.x == window.m_framebuffer_size.x and
+            record.m_extent.y == window.m_framebuffer_size.y and
+            record.m_observed_extent.x == record.m_extent.x and
+            record.m_observed_extent.y == record.m_extent.y) {
+            return {};
+        }
+
+        if (record.m_configured and completedFenceValue() < lastSubmittedFenceValue()) {
+            return std::make_error_code(std::errc::device_or_resource_busy);
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(Renderer, resizeWindowSurface_(record, window.m_framebuffer_size));
+        return {};
     }
 
     rhi::SurfaceConfig Renderer::buildSurfaceConfig_(const int2 &extent, const bool vsync) const {
@@ -2032,7 +2118,8 @@ namespace pP {
         depth_desc.label = "window surface depth";
 
         PPR_RETURN_ERROR_ON_FAIL(
-            Renderer, m_rhi_service->getDevice().createTexture(depth_desc, nullptr, out_texture.writeRef()));
+            Renderer, rhi::countFrameResource(
+                          m_rhi_service->getDevice().createTexture(depth_desc, nullptr, out_texture.writeRef())));
         out_view = out_texture->getDefaultView();
         if (not out_view) [[unlikely]] {
             out_texture.setNull();

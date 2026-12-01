@@ -12,6 +12,10 @@ import std;
 namespace pP::mem {
     PPR_DEFINE_LOG_CATEGORY(Memory, debug, none)
 
+    namespace {
+        thread_local std::size_t g_gpa_allocations{};
+    }
+
     [[noreturn]] void throwBadAlloc() {
         PPR_THROW(Memory, std::bad_alloc{});
     }
@@ -28,7 +32,12 @@ namespace pP {
             (alignment > max_align_v ? operator new(bytes, alignment, std::nothrow)
                                      : operator new(bytes, std::nothrow));
         PPR_ASSERT(!ptr || alignForward(ptr, alignment) == ptr);
+        g_gpa_allocations += ptr != nullptr;
         return {ptr, ptr ? bytes : 0u};
+    }
+
+    std::size_t mem::GPA::allocationCount() noexcept {
+        return mem::g_gpa_allocations;
     }
 
     void mem::GPA::deallocateRaw(void *const ptr, const std::size_t bytes, const std::align_val_t alignment) noexcept {

@@ -110,6 +110,21 @@ export namespace pP::colony {
         u32 m_pc{};
         u32 m_replans{};
         bool m_has_plan{false};
+        std::optional<Needs> m_needs{};
+
+        [[nodiscard]] bool operator==(const AgentSummary &other) const noexcept {
+            return m_key == other.m_key and
+                   m_x == other.m_x and
+                   m_y == other.m_y and
+                   m_goal == other.m_goal and
+                   m_pc == other.m_pc and
+                   m_replans == other.m_replans and
+                   m_has_plan == other.m_has_plan and
+                   (m_needs ? other.m_needs and
+                                  m_needs->m_o2 == other.m_needs->m_o2 and
+                                  m_needs->m_rest == other.m_needs->m_rest
+                            : not other.m_needs);
+        }
     };
 
     static_assert(std::is_standard_layout_v<Agent> and std::is_trivially_copyable_v<Agent>);

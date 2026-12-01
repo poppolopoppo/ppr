@@ -49,6 +49,23 @@ namespace pP {
                 .m_group_counts = block.m_group_counts,
                 .m_block_id = id};
         }
+
+        void appendWord(SlabWordWrites &patch, const u32 index, const u32 value) {
+            if (patch.m_ranges.empty() or patch.m_ranges.back().m_first_word + patch.m_ranges.back().m_count != index) {
+                patch.m_ranges.push_back({index, 0u});
+            }
+
+            ++patch.m_ranges.back().m_count;
+            patch.m_words.push_back(value);
+        }
+
+        void installWords(const SlabWordWrites &patch, const std::span<u32> destination) noexcept {
+            std::size_t offset = 0u;
+            for (const auto range: patch.m_ranges) {
+                std::copy_n(patch.m_words.data() + offset, range.m_count, destination.data() + range.m_first_word);
+                offset += range.m_count;
+            }
+        }
     }
 
     Expected<SlabTerrain> SlabTerrain::create(const u32 edge, Array<u32> static_words) {
@@ -214,18 +231,35 @@ namespace pP {
     // ------------------------------------------------------------------
 
     Expected<SlabEdits> SlabTerrain::apply(const std::span<const SlabCellWrite> writes) {
-        return apply_(writes, nullptr);
-    }
+        auto prepared = prepare_(writes, true);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepared);
 
-    Expected<SlabEdits> SlabTerrain::applyFromMirror(
-        const std::span<const SlabCellWrite> writes, Array<u32> &changed_duals) {
-        return apply_(writes, &changed_duals);
-    }
-
-    Expected<SlabEdits> SlabTerrain::apply_(
-        const std::span<const SlabCellWrite> writes, Array<u32> *const changed_duals) {
+        applyPrepared(*prepared);
         SlabEdits edits;
-        Array<u32> duals;
+        edits.m_static_ranges = std::move(prepared->m_static.m_ranges);
+        edits.m_static_words = std::move(prepared->m_static.m_words);
+        for (const u32 block: prepared->m_blocks) {
+            edits.m_blocks.push_back(captureBlock(block));
+        }
+
+        return edits;
+    }
+
+    Expected<SlabTerrainEdit> SlabTerrain::prepareFromMirror(const std::span<const SlabCellWrite> writes) const {
+        return prepare_(writes, false);
+    }
+
+    Expected<SlabTerrainEdit> SlabTerrain::prepare_(
+        const std::span<const SlabCellWrite> writes, const bool check_old) const {
+        SlabTerrainEdit edit;
+        std::map<u32, u32> masks;
+        const auto flip = [&](const u32 index, const u32 corner) {
+            auto [word, inserted] = masks.try_emplace(index / 8u, m_case_words[index / 8u]);
+            (void) inserted;
+            word->second ^= corner << (4u * (index % 8u));
+            edit.m_changed_duals.push_back(index);
+        };
+
         std::optional<u32> previous;
         for (const SlabCellWrite &write: writes) {
             const u32 x = write.m_xy & 0xffffu;
@@ -238,7 +272,7 @@ namespace pP {
 
             const u32 native = y * m_edge + x;
             const u32 old_word = m_static_words[native];
-            if (not changed_duals) {
+            if (check_old) {
                 const auto expected = lighting::packCell(write.m_old_id, static_cast<double>(write.m_old_k));
                 PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, expected);
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
@@ -253,63 +287,87 @@ namespace pP {
                 continue;
             }
 
-            if (edits.m_static_ranges.empty() or
-                edits.m_static_ranges.back().m_first_word + edits.m_static_ranges.back().m_count != native) {
-                edits.m_static_ranges.push_back({native, 0u});
-            }
-
-            ++edits.m_static_ranges.back().m_count;
-            edits.m_static_words.push_back(*word);
+            appendWord(edit.m_static, native, *word);
 
             if (slabSolid(old_word) != slabSolid(*word)) {
-                // Native (x,y) touches biased duals (x,y) through (x+1,y+1).
+                // The four affected duals are p - {0,1}², then biased by (+1,+1).
                 const u32 k = y * m_dual_edge + x;
-                duals.insert(duals.end(), {k, k + 1u, k + m_dual_edge, k + m_dual_edge + 1u});
+                flip(k, 4u);
+                flip(k + 1u, 8u);
+                flip(k + m_dual_edge, 2u);
+                flip(k + m_dual_edge + 1u, 1u);
             }
+        }
+
+        for (const auto [index, word]: masks) {
+            appendWord(edit.m_masks, index, word);
         }
 
         Array<u32> tiles;
-        Array<u32> blocks;
+        auto &duals = edit.m_changed_duals;
         std::ranges::sort(duals);
-        const auto unique_duals = std::ranges::unique(duals);
-        for (auto it = duals.begin(); it != unique_duals.begin(); ++it) {
-            const u32 x = *it % m_dual_edge;
-            const u32 y = *it / m_dual_edge;
+        duals.erase(std::ranges::unique(duals).begin(), duals.end());
+        for (const u32 index: duals) {
+            const u32 x = index % m_dual_edge;
+            const u32 y = index / m_dual_edge;
             tiles.push_back((y / kBoundaryTileEdge) * m_tile_edge + x / kBoundaryTileEdge);
-            blocks.push_back((y / kSlabBlockEdge) * m_block_edge + x / kSlabBlockEdge);
+            edit.m_blocks.push_back((y / kSlabBlockEdge) * m_block_edge + x / kSlabBlockEdge);
         }
 
         std::ranges::sort(tiles);
-        std::ranges::sort(blocks);
-        const auto unique_tiles = std::ranges::unique(tiles);
-        const auto unique_blocks = std::ranges::unique(blocks);
+        tiles.erase(std::ranges::unique(tiles).begin(), tiles.end());
+        std::ranges::sort(edit.m_blocks);
+        edit.m_blocks.erase(std::ranges::unique(edit.m_blocks).begin(), edit.m_blocks.end());
 
-        std::size_t source = 0u;
-        for (const SlabWordRange range: edits.m_static_ranges) {
-            std::copy_n(
-                edits.m_static_words.data() + source, range.m_count, m_static_words.data() + range.m_first_word);
-            source += range.m_count;
+        edit.m_nonempty_tiles = m_nonempty_tiles;
+        std::map<u32, u32> tile_words;
+        for (const u32 tile: tiles) {
+            const u32 min_x = (tile % m_tile_edge) * kBoundaryTileEdge;
+            const u32 min_y = (tile / m_tile_edge) * kBoundaryTileEdge;
+            const u32 end_x = (std::min) (m_dual_edge, min_x + kBoundaryTileEdge);
+            const u32 end_y = (std::min) (m_dual_edge, min_y + kBoundaryTileEdge);
+
+            bool mixed = false;
+            for (u32 y = min_y; y < end_y and not mixed; ++y) {
+                for (u32 x = min_x; x < end_x; ++x) {
+                    const u32 index = y * m_dual_edge + x;
+                    const auto word = masks.find(index / 8u);
+                    const u32 packed = word == masks.end() ? m_case_words[index / 8u] : word->second;
+                    const u32 mask = pprTerrainCaseNibble(packed, index);
+                    if (mask != 0u and mask != 15u) {
+                        mixed = true;
+                        break;
+                    }
+                }
+            }
+
+            const u32 word = tile / 32u;
+            const u32 bit = 1u << (tile % 32u);
+            const bool was_mixed = (m_tile_words[word] & bit) != 0u;
+            if (mixed != was_mixed) {
+                auto [changed, inserted] = tile_words.try_emplace(word, m_tile_words[word]);
+                (void) inserted;
+                changed->second ^= bit;
+                edit.m_nonempty_tiles = mixed ? edit.m_nonempty_tiles + 1u : edit.m_nonempty_tiles - 1u;
+            }
         }
 
-        for (auto it = duals.begin(); it != unique_duals.begin(); ++it) {
-            refreshDual_(*it);
+        for (const auto [index, word]: tile_words) {
+            appendWord(edit.m_tiles, index, word);
         }
 
-        for (auto it = tiles.begin(); it != unique_tiles.begin(); ++it) {
-            refreshTile_(*it);
-        }
+        return edit;
+    }
 
-        for (auto it = blocks.begin(); it != unique_blocks.begin(); ++it) {
-            refreshBlock_(*it);
-            edits.m_blocks.push_back(captureBlock(*it));
-        }
+    void SlabTerrain::applyPrepared(const SlabTerrainEdit &edit) noexcept {
+        installWords(edit.m_static, m_static_words);
+        installWords(edit.m_masks, m_case_words);
+        installWords(edit.m_tiles, m_tile_words);
+        m_nonempty_tiles = edit.m_nonempty_tiles;
 
-        if (changed_duals) {
-            duals.erase(unique_duals.begin(), duals.end());
-            *changed_duals = std::move(duals);
+        for (const u32 block: edit.m_blocks) {
+            refreshBlock_(block);
         }
-
-        return edits;
     }
 
     // ------------------------------------------------------------------
@@ -572,8 +630,11 @@ namespace pP {
                 return {};
             }
 
-            return stageSlabInitial(
-                stage.m_world_edge, publication.m_revision, edits.m_static_words, edits.m_blocks, stage.m_ack_seed);
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, stageSlabInitial(
+                              stage.m_world_edge, publication.m_revision, edits.m_static_words, edits.m_blocks,
+                              stage.m_ack_seed));
+            return {};
         }
 
         auto *const slab = m_world.m_slab.get();
@@ -595,6 +656,33 @@ namespace pP {
         }
 
         auto previous = std::exchange(slab->m_pending, std::nullopt);
+        if (stage.m_has_slab_delta) {
+            const auto checked = [&]() -> std::error_code {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, publication.m_ticket > slab->m_ticket
+                                  ? std::error_code{}
+                                  : std::make_error_code(std::errc::invalid_argument));
+
+                const u32 edge = m_world.m_world_edge;
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, validateSlabWords(edits.m_static_ranges, edits.m_static_words.size(), edge * edge));
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, validateSlabBlocks(edits.blockUploads(), static_cast<u32>(slab->m_groups.size())));
+                return {};
+            }();
+            if (checked) {
+                slab->m_pending = std::move(previous);
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, checked);
+            }
+
+            // The request slot outlives synchronous encoding and settlement.
+            // uploadBufferData copies the bytes before the encoder returns.
+            slab->m_pending.emplace(
+                SlabPendingUpload{
+                    .m_ticket = publication.m_ticket, .m_revision = publication.m_revision, .m_live_edits = &edits});
+            return {};
+        }
+
         const auto staged = stageSlabEdits(
             publication.m_ticket, publication.m_revision, edits.m_static_ranges, edits.m_static_words, edits.m_blocks);
         if (staged) {
@@ -613,6 +701,14 @@ namespace pP {
         auto *const slab = m_world.m_slab.get();
         if (slab and slab->m_pending and slab->m_pending->m_ticket != 0u) {
             PPR_ASSERT(not slab->m_encoded);
+            slab->m_pending.reset();
+        }
+    }
+
+    void GridPass::releaseLiveSceneInputs() noexcept {
+        auto *const slab = m_world.m_slab.get();
+        if (slab and slab->m_pending and slab->m_pending->m_live_edits) {
+            slab->m_encoded = false;
             slab->m_pending.reset();
         }
     }
@@ -639,7 +735,7 @@ namespace pP {
         const hal::ProfileScope upload_scope{"GridPass.SlabUploads"};
         staged->m_encoded = false;
         auto &pending = *staged->m_pending;
-        const auto &edits = pending.m_edits;
+        const auto &edits = pending.edits();
         auto terrain = m_world.m_terrain_cells;
         auto instances = staged->m_instances;
         auto template_vertices = staged->m_template_vertices;
@@ -653,7 +749,8 @@ namespace pP {
                 rhi::BufferUsage::CopySource);
             desc.defaultState = rhi::ResourceState::CopyDestination;
             desc.label = "world packed terrain input";
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, context.m_device.createBuffer(desc, nullptr, terrain.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, rhi::countFrameResource(context.m_device.createBuffer(desc, nullptr, terrain.writeRef())));
         }
 
         if (not instances) {
@@ -666,7 +763,8 @@ namespace pP {
                 rhi::BufferUsage::CopySource);
             desc.defaultState = rhi::ResourceState::CopyDestination;
             desc.label = "world slab instances";
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, context.m_device.createBuffer(desc, nullptr, instances.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, rhi::countFrameResource(context.m_device.createBuffer(desc, nullptr, instances.writeRef())));
         }
 
         // uploadBufferData copies into encoder-owned staging; the command buffer
@@ -692,12 +790,12 @@ namespace pP {
                 desc.defaultState = rhi::ResourceState::VertexBuffer;
                 desc.label = "canonical slab vertices";
                 PPR_RETURN_ERROR_ON_FAIL(
-                    GridPass, context.m_device.createBuffer(desc, nullptr, template_vertices.writeRef()));
+                    GridPass, rhi::countFrameResource(
+                                  context.m_device.createBuffer(desc, nullptr, template_vertices.writeRef())));
             }
 
             encoder.setBufferState(template_vertices, rhi::ResourceState::CopyDestination);
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, upload(template_vertices, 0u, sizeof(vertices), vertices.data()));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, upload(template_vertices, 0u, sizeof(vertices), vertices.data()));
             encoder.setBufferState(template_vertices, rhi::ResourceState::VertexBuffer);
         }
 
@@ -722,17 +820,16 @@ namespace pP {
                               instances, 0u, pending.m_initial_instances.size() * sizeof(SlabInstance),
                               pending.m_initial_instances.data()));
             encoder.setBufferState(instances, rhi::ResourceState::VertexBuffer);
-        } else if (not edits.m_blocks.empty()) {
+        } else if (not edits.blockUploads().empty()) {
             encoder.setBufferState(instances, rhi::ResourceState::CopyDestination);
-            for (const auto &block: edits.m_blocks) {
+            for (const auto &block: edits.blockUploads()) {
                 const u32 old_length = slabPrefixLength(staged->m_groups[block.m_block_id]);
                 const u64 offset = static_cast<u64>(block.m_block_id) * kSlabBlockCapacity * sizeof(SlabInstance);
                 if (old_length > block.m_records.size()) {
                     std::array<SlabInstance, kSlabBlockCapacity> padded{};
                     std::ranges::copy(block.m_records, padded.begin());
                     PPR_RETURN_ERROR_ON_FAIL(
-                        GridPass,
-                        upload(instances, offset, old_length * sizeof(SlabInstance), padded.data()));
+                        GridPass, upload(instances, offset, old_length * sizeof(SlabInstance), padded.data()));
                 } else if (not block.m_records.empty()) {
                     PPR_RETURN_ERROR_ON_FAIL(
                         GridPass,
@@ -758,7 +855,7 @@ namespace pP {
         }
 
         const auto &pending = *staged->m_pending;
-        for (const auto &block: pending.m_edits.m_blocks) {
+        for (const auto &block: pending.edits().blockUploads()) {
             staged->m_groups[block.m_block_id] = block.m_group_counts;
         }
 
@@ -901,9 +998,9 @@ namespace pP {
 
         auto &args = slab.m_args_scratch;
         args.clear();
-        const std::span<const SlabBlockUpload> edits =
-            not released_scene and slab.m_pending ? std::span<const SlabBlockUpload>{slab.m_pending->m_edits.m_blocks}
-                                                  : std::span<const SlabBlockUpload>{};
+        const std::span<const SlabBlockUpload> edits = not released_scene and slab.m_pending
+                                                           ? slab.m_pending->edits().blockUploads()
+                                                           : std::span<const SlabBlockUpload>{};
         for (u32 y = first_y; y <= last_y; ++y) {
             const auto [low_y, high_y] = bounds(y);
             auto edit = std::ranges::lower_bound(edits, y * axis + first_x, {}, &SlabBlockUpload::m_block_id);
@@ -979,7 +1076,8 @@ namespace pP {
                 rhi::BufferUsage::CopySource);
             desc.defaultState = rhi::ResourceState::IndirectArgument;
             desc.label = "visible slab indirect arguments";
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, context.m_device.createBuffer(desc, nullptr, buffer.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, rhi::countFrameResource(context.m_device.createBuffer(desc, nullptr, buffer.writeRef())));
         }
 
         auto &encoder = context.m_encoder;
@@ -1191,7 +1289,8 @@ namespace pP {
         desc.rasterizer.cullMode = rhi::CullMode::Back;
         desc.label = "grid slab";
         rhi::ComPtr<rhi::IRenderPipeline> pipeline{};
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createRenderPipeline(desc, pipeline.writeRef()));
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, rhi::countFrameResource(device.createRenderPipeline(desc, pipeline.writeRef())));
 
         if (m_slab_pipeline) {
             auto old = m_slab_pipeline;
@@ -1233,7 +1332,9 @@ namespace pP {
 
         PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureSlabPipeline_(context.m_device, context.m_render_pipeline_key));
         rhi::ComPtr<rhi::IShaderObject> root{};
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, context.m_device.createRootShaderObject(m_slab_program, root.writeRef()));
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass,
+            rhi::countFrameResource(context.m_device.createRootShaderObject(m_slab_program, root.writeRef())));
         rhi::ShaderCursor cursor{root.get()}, constants{}, material_constants{};
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_slabFrame"].getDereferenced(constants));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_slabMaterial"].getDereferenced(material_constants));
