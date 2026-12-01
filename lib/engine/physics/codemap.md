@@ -53,7 +53,7 @@ whole-batch checks and delegates only its bookkeeping tail to this commit.
     unique entities, finite pose/velocity, positive density, non-negative
     friction/restitution, nonzero category bits), and rolls back every body it
     created when any step fails. Bodies opt in to contact, hit, and sensor
-    events at creation (Box2D 3.1.1 requires the non-sensor visitor to opt in
+    events at creation (Box2D requires the non-sensor visitor to opt in
     too); `attachSensor` adds an `isSensor` shape carrying a caller `m_kind`,
     and a disabled definition is a validated no-op.
   - Static terrain enters through the serial-keyed chain API:
@@ -192,7 +192,7 @@ whole-batch checks and delegates only its bookkeeping tail to this commit.
 ## Dependencies
 
 `engine.core` and `engine.math` are public target dependencies
-(`INTERNAL_PUBLIC_DEPS` in `CMakeLists.txt`); vcpkg `box2d` 3.1.1
+(`INTERNAL_PUBLIC_DEPS` in `CMakeLists.txt`); vcpkg `box2d` 3.2.0
 (`box2d::box2d`) is private (`EXTERNAL_SYSTEM_PRIVATE_DEPS`). The boundary
 holds by construction: Box2D headers (`box2d/box2d.h`) and every `b2*` id
 (`b2WorldId`, `b2BodyId`, `b2ShapeId`, `b2ChainId`) appear only in

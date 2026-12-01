@@ -2,7 +2,7 @@
   "name": "ppr",
   "version-string": "0.1.0",
   "description": "C++ Video Game with Slang, GLFW, and C++20 Modules",
-  "builtin-baseline": "544a4c5c297e60e4ac4a5a1810df66748d908869",
+  "builtin-baseline": "5c8b3700af43c3ea5f3f8ddc864ad5dd5b9f372e",
   "dependencies": [
     "fmt",
     "zlib",
@@ -13,8 +13,10 @@
     "tomlplusplus",
     "glfw3",
     "box2d",
-    "vulkan-headers",
-    { "name": "winpixevent", "platform": "windows" }
+    {
+      "name": "winpixevent",
+      "platform": "windows"
+    }
   ],
   "features": {
     "imgui-freetype": {
@@ -23,15 +25,5 @@
         "freetype"
       ]
     }
-  },
-  "overrides": [
-    {
-      "name": "box2d",
-      "version": "3.1.1"
-    }
-  ]
+  }
 }
-
-
-
-

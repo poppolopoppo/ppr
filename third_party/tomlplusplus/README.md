@@ -2,11 +2,11 @@
 
 Upstream: https://github.com/marzer/tomlplusplus
 
-Version: **3.4.0** — vcpkg manifest mode resolves the port as `3.4.0#1` at the
-pinned baseline (`builtin-baseline 544a4c5c297e60e4ac4a5a1810df66748d908869`);
+Version: **3.5.1** — vcpkg manifest mode resolves the port as `3.5.1` at the
+pinned baseline (`builtin-baseline 5c8b3700af43c3ea5f3f8ddc864ad5dd5b9f372e`);
 the CPM fallback in
 `cmake/external/tomlplusplus.cmake` pins the identical upstream release tag
-`v3.4.0`, so the TOML behavior does not depend on which route found the
+`v3.5.1`, so the TOML behavior does not depend on which route found the
 package first. No override or moving tag is involved.
 
 ## License

@@ -2,11 +2,15 @@
 
 Upstream: https://github.com/glfw/glfw (main website with changelogs: https://www.glfw.org/)
 
-Version: **3.4** — resolved by the vcpkg manifest at the pinned baseline; the
-local overlay port is `glfw3 3.4#2` (based on baseline revision `#1`). There is no
+Version: **3.5.1** — resolved by the vcpkg manifest baseline, with a local
+overlay port pinning the same release plus two X11 fixes
+(`x11-refresh-crtc.patch`, `x11-visibility-timeout.patch`). The overlay wins
+over the registry, so this port is the authoritative GLFW pin. There is no
 CPM fallback for GLFW: `cmake/external/GLFW.cmake` only runs
 `find_package(glfw3 REQUIRED CONFIG)`, so builds rely on the vcpkg manifest
-(or a system config package).
+(or a system config package). Both overlay patches still apply to 3.5.1
+(verified against the upstream 3.5.1 tag); 3.5 requires Windows 8+ and drops
+the original MinGW toolchain.
 
 ## License
 

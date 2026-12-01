@@ -2,8 +2,10 @@
 
 Upstream: https://github.com/fmtlib/fmt
 
-Version: **12.1.0** resolved by the vcpkg manifest at the pinned baseline; no
-override and no CPM fallback.
+Version: **12.2.1** resolved by the vcpkg manifest at the pinned baseline; no
+override and no CPM fallback. 12.2.1 fixes a 32-bit heap overflow and a
+format-spec out-of-bounds read. PPR includes no {fmt} header directly; the only
+consumer is Mango.
 
 ## License
 

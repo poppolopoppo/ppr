@@ -2,7 +2,7 @@
 
 Upstream: https://github.com/mm2/Little-CMS (home: https://littlecms.com/)
 
-Version: **2.17** resolved by the vcpkg manifest at the pinned baseline
+Version: **2.19.1#1** resolved by the vcpkg manifest at the pinned baseline
 (port name `lcms`, package `lcms2`); no override and no CPM fallback.
 
 ## License

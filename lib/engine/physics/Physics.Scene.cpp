@@ -312,7 +312,7 @@ namespace pP::physics {
                 body_def.enableSleep = def.m_enable_sleep;
                 body_def.isAwake = def.m_is_awake;
                 body_def.isBullet = def.m_is_bullet;
-                body_def.fixedRotation = def.m_fixed_rotation;
+                body_def.motionLocks.angularZ = def.m_fixed_rotation;
 
                 const b2BodyId body = b2CreateBody(m_runtime->m_world, &body_def);
                 if (B2_IS_NULL(body)) {
@@ -328,7 +328,7 @@ namespace pP::physics {
                 shape_def.filter.groupIndex = def.m_group_index;
                 shape_def.enableContactEvents = true;
                 shape_def.enableHitEvents = true;
-                // Box2D 3.1.1 requires the non-sensor visitor to opt in to sensor events too.
+                // Box2D requires the non-sensor visitor to opt in to sensor events too.
                 shape_def.enableSensorEvents = true;
                 const b2ShapeId shape = makeShape(body, def.m_geometry, def.m_half_width, def.m_half_height, shape_def);
                 if (B2_IS_NULL(shape)) {
@@ -400,33 +400,41 @@ namespace pP::physics {
         }
 
         try {
-            std::vector<b2Vec2> points;
-            points.reserve(definition.m_points.size() + (definition.m_loop ? 0u : 2u));
             const bool open_chain = not definition.m_loop;
-            if (open_chain) {
-                points.push_back({definition.m_ghost_before.m_x, definition.m_ghost_before.m_y});
+            if (definition.m_points.size() < (open_chain ? 2u : 3u)) {
+                return std::unexpected{error(std::errc::invalid_argument)};
             }
+
+            const auto separate = [](const b2Vec2 a, const b2Vec2 b) {
+                const float dx = a.x - b.x;
+                const float dy = a.y - b.y;
+                return dx * dx + dy * dy >= 0.0001f;
+            };
+
+            std::vector<b2Vec2> points;
+            points.reserve(definition.m_points.size());
             for (const ChainPoint point: definition.m_points) {
                 points.push_back({point.m_x, point.m_y});
             }
-            if (open_chain) {
-                points.push_back({definition.m_ghost_after.m_x, definition.m_ghost_after.m_y});
-            }
 
             for (std::size_t i = 1; i < points.size(); ++i) {
-                const float dx = points[i].x - points[i - 1].x;
-                const float dy = points[i].y - points[i - 1].y;
-                if (dx * dx + dy * dy < 0.0001f) {
+                if (not separate(points[i], points[i - 1])) {
                     return std::unexpected{error(std::errc::invalid_argument)};
                 }
             }
-            if (definition.m_loop) {
-                const float dx = points.front().x - points.back().x;
-                const float dy = points.front().y - points.back().y;
-                if (dx * dx + dy * dy < 0.0001f) {
+
+            const b2Vec2 ghost_before{definition.m_ghost_before.m_x, definition.m_ghost_before.m_y};
+            const b2Vec2 ghost_after{definition.m_ghost_after.m_x, definition.m_ghost_after.m_y};
+            if (open_chain) {
+                // 3.2 takes exterior ghosts as tangent anchors rather than chain
+                // segments; each must still clear Box2D's linear slop from its end.
+                if (not separate(ghost_before, points.front()) or not separate(ghost_after, points.back())) {
                     return std::unexpected{error(std::errc::invalid_argument)};
                 }
+            } else if (not separate(points.front(), points.back())) {
+                return std::unexpected{error(std::errc::invalid_argument)};
             }
+
             if (B2_IS_NULL(m_runtime->m_chain_body)) {
                 const b2BodyDef body_def = b2DefaultBodyDef();
                 m_runtime->m_chain_body = b2CreateBody(m_runtime->m_world, &body_def);
@@ -439,8 +447,12 @@ namespace pP::physics {
             material.friction = 0.6f;
             b2ChainDef chain_def = b2DefaultChainDef();
             chain_def.points = points.data();
-            chain_def.count = static_cast<int>(points.size());
+            chain_def.pointCount = static_cast<int>(points.size());
             chain_def.isLoop = definition.m_loop;
+            if (open_chain) {
+                chain_def.ghost1 = ghost_before;
+                chain_def.ghost2 = ghost_after;
+            }
             chain_def.materials = &material;
             chain_def.materialCount = 1;
             const b2ChainId chain = b2CreateChain(m_runtime->m_chain_body, &chain_def);
@@ -592,8 +604,18 @@ namespace pP::physics {
             };
             for (int i = 0; i < events.beginCount; ++i) {
                 const auto &event = events.beginEvents[i];
-                const b2Vec2 point = event.manifold.pointCount > 0 ? event.manifold.points[0].point : b2Vec2{};
-                append(event.shapeIdA, event.shapeIdB, point, event.manifold.normal, true, false, 0.0f);
+                // Box2D 3.2 replaced the manifold copy on begin events with a transient
+                // contact id, so read the manifold through the contact when it is still valid.
+                const b2Manifold manifold = b2Contact_IsValid(event.contactId)
+                                                ? b2Contact_GetData(event.contactId).manifold
+                                                : b2Manifold{};
+                // 3.2 stores the contact point as a COM-relative anchor on shape A.
+                const b2Vec2 point = manifold.pointCount > 0
+                                         ? b2OffsetPos(
+                                               b2Body_GetWorldCenter(b2Shape_GetBody(event.shapeIdA)),
+                                               manifold.points[0].anchorA)
+                                         : b2Vec2{};
+                append(event.shapeIdA, event.shapeIdB, point, manifold.normal, true, false, 0.0f);
             }
             for (int i = 0; i < events.endCount; ++i) {
                 const auto &event = events.endEvents[i];
@@ -633,7 +655,7 @@ namespace pP::physics {
         if (not entry) {
             return error(std::errc::invalid_argument);
         }
-        b2Body_EnableSleep(entry->m_body, enabled);
+        b2Body_EnableSleeping(entry->m_body, enabled);
         return {};
     }
 
@@ -727,7 +749,7 @@ namespace pP::physics {
 
         const auto pose = state(handle);
         PPR_RETURN_UNEXPECTED_ON_FAIL(Physics, pose);
-        const b2Vec2 com = b2Body_GetWorldCenterOfMass(entry->m_body);
+        const b2Vec2 com = b2Body_GetWorldCenter(entry->m_body);
         BodyBoundarySnapshot result{};
         result.m_handle = handle;
         result.m_state = *pose;

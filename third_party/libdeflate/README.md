@@ -2,7 +2,7 @@
 
 Upstream: https://github.com/ebiggers/libdeflate
 
-Version: **1.25** resolved by the vcpkg manifest at the pinned baseline; no
+Version: **1.26** resolved by the vcpkg manifest at the pinned baseline; no
 override and no CPM fallback. The port enables the `compression`,
 `decompression`, `gzip`, and `zlib` features.
 

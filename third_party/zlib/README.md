@@ -2,8 +2,13 @@
 
 Upstream: https://github.com/madler/zlib (home: https://zlib.net/)
 
-Version: **1.3.1** resolved by the vcpkg manifest at the pinned baseline; no
-override and no CPM fallback.
+Version: **1.4** resolved by the vcpkg manifest at the pinned baseline; no
+override and no CPM fallback. 1.4 fixes the gz* overflow (CVE-2026-85091) and
+the `inflateGetDictionary` out-of-bounds read that affects 1.2.8 through
+1.3.2, so the previous 1.3.1 pin was inside the affected range. 1.4 also
+carries upstream breaking changes (`z_off_t` back to `long`, `gzopen("x")`
+behaviour, MSVC static-library filenames); PPR names no zlib file or target,
+so those stay inside vcpkg.
 
 ## License
 

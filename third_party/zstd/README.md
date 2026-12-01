@@ -2,8 +2,11 @@
 
 Upstream: https://github.com/facebook/zstd (home: https://facebook.github.io/zstd/)
 
-Version: **1.5.7** resolved by the vcpkg manifest at the pinned baseline; no
-override and no CPM fallback.
+Version: **1.6.0** resolved by the vcpkg manifest at the pinned baseline; no
+override and no CPM fallback. 1.6.0 fixes CVE-2026-124851 plus a batch of
+out-of-bounds and use-after-free defects in the decompressor; the previous
+1.5.7 pin was affected. The 1.x ABI is unchanged and the only consumer is
+Mango.
 
 ## License
 

@@ -2,44 +2,45 @@
 
 Upstream: https://freetype.org/ (source: https://gitlab.freedesktop.org/freetype/freetype)
 
-Pinned version: **FreeType 2.13.3** (port-version 0), consumed through the
+Pinned version: **FreeType 2.15.0** (port-version 0), consumed through the
 vcpkg registry port `freetype`. The port resolves to registry git-tree
-`8a2c633dcc14eaabdb31cf4637242f4e3c2f3fa2`, looked up from the repository
-baseline `544a4c5c297e60e4ac4a5a1810df66748d908869` recorded in `vcpkg.json`
-(baseline commit date 2025-12-16). The version pin therefore lives in the
+`7ef99797b2d4d2f3c893cdcdfc18c01438fc73c7`, looked up from the repository
+baseline `5c8b3700af43c3ea5f3f8ddc864ad5dd5b9f372e` recorded in `vcpkg.json`
+(baseline commit date 2026-11-30). The version pin therefore lives in the
 existing baseline; no CPM download or moving tag is involved.
 
-## Why 2.13.3
+## Validation status
 
-2.14.x/2.15.0 are not present at this baseline, so pinning them would require a
-baseline bump. A baseline bump changes dependency resolution for **every**
-preset, including the default configuration, and M4 (optional evaluation,
-`docs/plans/imgui-ricing-plan.md` §M4) does not authorize that. 2.13.3 is also
-the version the pinned ImGui FreeType wrapper was tested against upstream, and
-the wrapper carries an explicit note about 2.11.0 bitmap/colored-font crashes
-(not applicable to 2.13.3). If a later port is required, bump the baseline as
-its own reviewed change and re-run the rasterizer evidence.
+The wrapper was last validated against 2.13.3, the version the pinned ImGui
+FreeType wrapper was tested against upstream; the wrapper carries an explicit
+note about 2.11.0 bitmap/colored-font crashes (not applicable to 2.13.3).
+2.15.0 is the newest registry port and is what the baseline now resolves.
+Because the feature is opt-in (`msvc-dev-freetype` only, no default or release
+preset selects it), this bump has not been re-validated on a Windows host; the
+M4 rasterizer evidence must be re-run before the feature is treated as
+qualified at 2.15.0. FreeType 3.x (currently unreleased) would be a breaking
+API change and is not a candidate.
 
 ## License
 
 The port declares `FTL OR GPL-2.0-or-later`; PPR uses the **FTL** (FreeType
 Project License). `FTL.TXT` preserves the license file shipped with
-2.13.3, unaltered:
+2.15.0, unaltered:
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| FTL.TXT | 6743 | 08c135755dd589039470f1fdbb400daaabaaa50d0b366d19cebff4d22986baa1 |
+| FTL.TXT | 6743 | 5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f |
 
 The copy above was retrieved from
-`https://raw.githubusercontent.com/freetype/freetype/VER-2-13-3/docs/FTL.TXT`
+`https://raw.githubusercontent.com/freetype/freetype/VER-2-15-0/docs/FTL.TXT`
 and its bytes/hash were re-verified on the date this file was added.
 `FTL.TXT` itself carries the required credit text ("Portions of this software
 are copyright c `<year>` The FreeType Project (www.freetype.org). All rights
-reserved."). For 2.13.3 the copyright year range ends in 2024
-(`include/freetype/freetype.h` at tag `VER-2-13-3`: "Copyright (C) 1996-2024"),
+reserved."). For 2.15.0 the copyright year range ends in 2026
+(`include/freetype/freetype.h` at tag `VER-2-15-0`: "Copyright (C) 1996-2026"),
 so the rendered credit is:
 
-> Portions of this software are copyright © 2024 The FreeType Project
+> Portions of this software are copyright © 2026 The FreeType Project
 > (https://freetype.org). All rights reserved.
 
 Binary redistribution additionally requires a disclaimer in the distribution

@@ -2,14 +2,20 @@
 
 Upstream: https://github.com/erincatto/box2d (documentation: https://box2d.org/documentation/)
 
-Version: **3.1.1**, enforced by the manifest `overrides` entry in
-`vcpkg.json`, so the baseline cannot silently drift the physics runtime onto
-a different 3.x. The engine's physics contracts assume this specific 3.x
-behavior — for example, Box2D 3.1.1's opt-in requirement for non-sensor
-contact visitors, recorded in `lib/engine/physics/codemap.md` and written
-into `Physics.Scene.cpp`. The physics plan under `docs/plans/` (Unified
-Matter Simulation v2) carries the "Box2D 3.1.1" runtime assumption. Bumping
-the override is a reviewed change that revalidates contact/sensor semantics.
+Version: **3.2.0**, resolved from the `vcpkg.json` manifest baseline without an
+override. The engine's physics contracts follow this 3.x behavior, so a
+baseline bump that moves Box2D is a reviewed change that revalidates
+contact/sensor semantics. The 3.1.1 → 3.2.0 migration changed three call sites
+in `Physics.Scene.cpp`:
+
+- begin-touch events carry a transient `b2ContactId` instead of a manifold, so
+  the manifold is read through `b2Contact_GetData` after `b2Contact_IsValid`;
+- `b2ChainDef.count` became `b2ChainDef.pointCount`;
+- `b2Body_EnableSleep` became `b2Body_EnableSleeping`.
+
+3.2.0 also makes chain shapes segment based and redesigns joint definitions;
+PPR uses the `b2ChainDef`/`b2CreateChain` seam only, whose fields PPR sets
+(`points`, `pointCount`, `isLoop`, `materials`, `materialCount`) are unchanged.
 
 ## License
 

@@ -2,8 +2,11 @@
 
 Upstream: https://github.com/simdjson/simdjson
 
-Version: **4.2.3** resolved by the vcpkg manifest at the pinned baseline; no
-override and no CPM fallback. The port enables `deprecated`, `exceptions`,
+Version: **5.3.0** resolved by the vcpkg manifest at the pinned baseline; no
+override and no CPM fallback. This is a major jump (4.x → 5.x); upstream 5.0
+changes reflection and key-selector defaults and big-integer reporting. PPR
+consumes simdjson only transitively through Mango's `import3d` glTF JSON path,
+so Mango source compatibility is the constraint (validated by the Mango build). The port enables `deprecated`, `exceptions`,
 `threads`, and `utf8-validation`.
 
 ## License

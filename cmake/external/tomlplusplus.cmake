@@ -9,7 +9,7 @@ if(NOT tomlplusplus_FOUND AND NOT TARGET tomlplusplus::tomlplusplus)
     CPMAddPackage(
         NAME tomlplusplus
         GITHUB_REPOSITORY marzer/tomlplusplus
-        GIT_TAG v3.4.0
+        GIT_TAG v3.5.1
         OPTIONS
             # Header-only codec use; never build upstream extras. Unknown
             # option names are inert cache entries if upstream renames them.
