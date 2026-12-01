@@ -82,9 +82,31 @@ function(ppr_add_test_entry)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PPR_ENABLE_SANITIZER_ADDRESS)
     # Preserve driver symbols for the narrowly scoped, documented NVIDIA cache
     # suppressions. Existing LSAN_OPTIONS and all engine leak checks stay active.
+    #
+    # Keep the X11 client library mapped for the whole entry: GLFW loads and
+    # unloads it through Xlib, and Xlib's own one-time allocations are then
+    # reported against the executable instead of the library that owns them.
+    # Symbolize with the LLVM tool next to the compiler so dependency frames are
+    # attributable; a full malloc history is what separates engine leaks from
+    # third-party ones.
+    set(ppr_asan_options
+      "detect_leaks=1"
+      "symbolize=1"
+      "fast_unwind_on_malloc=0"
+      "malloc_context_size=20"
+    )
+    get_filename_component(ppr_compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    find_program(PPR_LLVM_SYMBOLIZER llvm-symbolizer HINTS "${ppr_compiler_dir}")
+    if(PPR_LLVM_SYMBOLIZER)
+      list(APPEND ppr_asan_options "external_symbolizer_path=${PPR_LLVM_SYMBOLIZER}")
+    endif()
+    list(JOIN ppr_asan_options ":" ppr_asan_options_joined)
+
     set_property(TEST "${ppr_test_entry_name}" APPEND PROPERTY ENVIRONMENT_MODIFICATION
       "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=set:1"
       "LSAN_OPTIONS=string_append::suppressions=${CMAKE_SOURCE_DIR}/cmake/sanitizers/nvidia.lsan.supp"
+      "ASAN_OPTIONS=set:${ppr_asan_options_joined}"
+      "LD_PRELOAD=set:libX11.so.6"
     )
   endif()
   if(PPR_ENABLE_SANITIZER_UNDEFINED AND NOT MSVC)
