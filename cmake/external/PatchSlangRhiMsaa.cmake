@@ -40,16 +40,30 @@ function(_ppr_msaa_replace_once variable before after)
 endfunction()
 
 # Append at the end: existing Feature values retain their numeric identities.
-# All backends see the declaration; only Vulkan advertises this feature.
+# All backends see the declarations; only Vulkan advertises these features.
 set(_msaa_feature_old [=[    x(AtomicBfloat16,                           "atomic-bfloat16"                               )
 // clang-format on]=])
 set(_msaa_feature_new [=[    x(AtomicBfloat16,                           "atomic-bfloat16"                               ) \
     /* PPR: Vulkan standard indexed sample locations, without programmable overrides. */ \
     x(StandardSampleLocations4,                "standard-sample-locations-4"                   ) \
     x(SampleRateShading,                       "sample-rate-shading"                            ) \
-    x(IndependentBlendEnabled,                 "independent-blend-enabled"                      )
+    x(IndependentBlendEnabled,                 "independent-blend-enabled"                      ) \
+    x(DeviceLocalMemoryBudget,                 "device-local-memory-budget"                     )
 // clang-format on]=])
 _ppr_msaa_replace_once(_msaa_header "${_msaa_feature_old}" "${_msaa_feature_new}")
+
+# Reuse the device's existing extension enumeration and cache the result in
+# its feature set. Imported logical devices cannot prove what was enabled.
+set(_msaa_memory_budget_old [=[        // Add user-provided device extensions, skipping duplicates.]=])
+set(_msaa_memory_budget_new [=[        const bool memoryBudget = extensionNames.count(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) != 0;
+        if (memoryBudget)
+        {
+            deviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            availableFeatures.push_back(Feature::DeviceLocalMemoryBudget);
+        }
+
+        // Add user-provided device extensions, skipping duplicates.]=])
+_ppr_msaa_replace_once(_msaa_device "${_msaa_memory_budget_old}" "${_msaa_memory_budget_new}")
 
 set(_msaa_capability_old [=[    addFeature(Feature::Surface);
     addFeature(Feature::ParameterBlock);]=])
