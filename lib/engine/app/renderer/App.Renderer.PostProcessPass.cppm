@@ -187,7 +187,8 @@ export namespace pP {
 
         [[nodiscard]] std::optional<PictureReadLease> latchProducedPicture(FenceCompletionValue generation) noexcept;
         [[nodiscard]] std::optional<PictureReadLease> latchRetainedPicture(
-            const AppliedPictureKey &requested, std::optional<GridWorldIdentity> world = {}) noexcept;
+            const AppliedPictureKey &requested, std::optional<GridWorldIdentity> world = {},
+            std::optional<WorldScope> scope = {}) noexcept;
         void invalidateRetainedPicture() noexcept;
 
         [[nodiscard]] const PictureSource &pictureSource(const PictureReadLease &lease) const noexcept;

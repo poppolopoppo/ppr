@@ -91,35 +91,6 @@ export namespace pP {
     // world reader admission
     // ------------------------------------------------------------------
 
-    struct WorldUpdateTicket {
-        WorldBoundary m_source{};
-        u64 m_sequence{};
-
-        [[nodiscard]] bool operator==(const WorldUpdateTicket &) const noexcept = default;
-    };
-
-    // Admission identity for the owner lane's selectable render resources.
-    struct ReleasedSceneStamp {
-        WorldBoundary m_content{};
-        FenceCompletionValue m_publication{};
-
-        [[nodiscard]] bool matches(const WorldBoundary &boundary) const noexcept {
-            return m_content.m_device_owner_id == boundary.m_device_owner_id and
-                   m_content.m_world_incarnation == boundary.m_world_incarnation and
-                   m_content.m_released_sequence <= boundary.m_released_sequence;
-        }
-
-        [[nodiscard]] bool operator==(const ReleasedSceneStamp &) const noexcept = default;
-    };
-
-    // The content stamp is not a world-read ticket. Sequence zero authorizes
-    // owner-lane fallback within an already admitted live frame.
-    struct ReleasedSceneLease : ReleasedSceneStamp {
-        u64 m_writer_sequence{};
-
-        [[nodiscard]] bool operator==(const ReleasedSceneLease &) const noexcept = default;
-    };
-
     enum class EFrameSceneSource : u8 {
         live_ab,
         released_ab,
@@ -157,7 +128,7 @@ export namespace pP {
 
         std::shared_ptr<const FramePacket> m_packet{};
         DetachedUiDrawData m_ui{};
-        GridPass::GridStagedFrame m_grid_stage{};
+        GridPass::GridStagedFrame m_grid_stage{.m_offer = NoWorldScreen{}};
         TrianglePass::TriangleStagedFrame m_triangle_stage{};
         // Identifies the construction reservation this frame settles;
         // parity with RenderFrameResult so the owner pairs a result with
@@ -166,21 +137,13 @@ export namespace pP {
         u64 m_reservation_frame_id{0u};
         u64 m_surface_capture_sequence{}; // Snapshot of the main-side diagnostic request.
         std::optional<u64> m_coverage_revision{};
-        std::optional<WorldBoundary> m_world_boundary{};
-        std::optional<ReleasedSceneLease> m_released_scene{};
         TimePoint m_queued_at{};
 
-        [[nodiscard]] bool retainedPictureOnly() const noexcept {
-            return m_grid_stage.m_scene_boundary_closed and not m_released_scene;
+        [[nodiscard]] const FrameOffer &offer() const noexcept {
+            return m_grid_stage.m_offer;
         }
 
-        [[nodiscard]] EFrameSceneSource sceneSource() const noexcept {
-            if (m_released_scene) {
-                return EFrameSceneSource::released_ab;
-            }
-
-            return retainedPictureOnly() ? EFrameSceneSource::retained_c : EFrameSceneSource::live_ab;
-        }
+        void stampOfferForTrace(FrameTraceEvent &event) const noexcept;
     };
 
     struct RenderSurfaceRequest {
@@ -581,8 +544,10 @@ export namespace pP {
         [[nodiscard]] std::error_code bindWorldBoundary(WorldBoundary boundary);
         [[nodiscard]] std::error_code sealWorldBoundary(const WorldUpdateTicket &ticket);
         [[nodiscard]] std::error_code releaseWorldBoundary(const WorldUpdateTicket &ticket);
-        [[nodiscard]] std::optional<ReleasedSceneLease> leaseReleasedScene(
-            std::optional<WorldBoundary> live = {}) noexcept;
+        void setEditorBoundary(WorldBoundary boundary) noexcept;
+        [[nodiscard]] std::optional<ReleasedRedrawPermit> releasedRedrawPermit(
+            const WorldUpdateTicket &writer) noexcept;
+        [[nodiscard]] std::optional<ReleasedSceneStamp> releasedSceneForLive(const WorldBoundary &live) noexcept;
         void publishReleasedScene(std::optional<ReleasedSceneStamp> scene) noexcept;
         void revokeReleasedScene(const WorldUpdateTicket &ticket) noexcept;
         void retireWorldBoundary(WorldBoundary boundary) noexcept;
@@ -786,11 +751,12 @@ export namespace pP {
         std::shared_ptr<RenderLaneOperationTicket::Record> m_operation_record{};
         std::optional<WorldBoundary> m_world_boundary{};
         std::optional<WorldUpdateTicket> m_world_writer{};
+        WorldBoundary m_editor_boundary{};
         std::optional<ReleasedSceneStamp> m_released_scene_admission{};
         SurfaceIdentity m_scene_surface{};
         bool m_released_scene_revoked{};
-        [[nodiscard]] std::optional<ReleasedSceneLease> leaseReleasedSceneLocked_(
-            std::optional<WorldBoundary> live = {}) const noexcept;
+        [[nodiscard]] std::optional<ReleasedRedrawPermit> releasedRedrawPermitLocked_(
+            const WorldUpdateTicket &writer) const noexcept;
         [[nodiscard]] ERenderFrameDrop frameAdmission_(const RenderFrameRequest &request) const noexcept;
         void traceFrameAdmission_(
             const RenderFrameRequest &request, const char *phase, const char *reason, bool writer_sealed, bool worker,

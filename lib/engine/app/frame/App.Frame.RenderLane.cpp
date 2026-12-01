@@ -302,8 +302,52 @@ namespace pP {
         return {};
     }
 
+    void RenderFrameRequest::stampOfferForTrace(FrameTraceEvent &event) const noexcept {
+        event.m_mode = "no_world";
+        const auto *const world = std::get_if<WorldOffer>(&offer());
+        if (not world) {
+            return;
+        }
+
+        if (const auto *const live = std::get_if<LiveInputPermit>(&world->m_access)) {
+            event.m_mode = "live_AB";
+            event.m_boundary = live->m_boundary;
+        } else if (const auto *const redraw = std::get_if<ReleasedRedrawPermit>(&world->m_access)) {
+            event.m_mode = "released_AB";
+            event.m_boundary = redraw->m_scene.m_content;
+        } else {
+            event.m_mode = "retained_C";
+        }
+    }
+
     ERenderFrameDrop RenderLane::frameAdmission_(const RenderFrameRequest &request) const noexcept {
-        if (request.m_released_scene) {
+        const auto *const world = std::get_if<WorldOffer>(&request.offer());
+        if (not world) {
+            return ERenderFrameDrop::none;
+        }
+
+        const auto boundary = m_world_boundary.value_or(m_editor_boundary);
+        if (const auto *const live = std::get_if<LiveInputPermit>(&world->m_access)) {
+            if (m_world_writer) {
+                return ERenderFrameDrop::writer_sealed;
+            }
+
+            const StagingSlotLease slot{request.m_reservation_epoch, request.m_reservation_frame_id};
+            return boundary.isBound() and
+                           world->m_scope == boundary.scope() and
+                           live->m_boundary == boundary and
+                           live->m_slot == slot and
+                           request.m_packet and
+                           slot.m_frame_id == request.m_packet->m_frame_id
+                       ? ERenderFrameDrop::none
+                       : ERenderFrameDrop::stale_boundary;
+        }
+
+        if (not boundary.isBound() or world->m_scope != boundary.scope()) {
+            return ERenderFrameDrop::stale_boundary;
+        }
+
+        if (const auto *const redraw = std::get_if<ReleasedRedrawPermit>(&world->m_access)) {
             if (request.m_packet and
                 request.m_packet->m_surface_identity == m_scene_surface.m_handle and
                 isSurfaceWorkObsolete(
@@ -312,23 +356,11 @@ namespace pP {
                 return ERenderFrameDrop::obsolete_surface;
             }
 
-            return request.m_grid_stage.m_scene_boundary_closed and
-                           request.m_grid_stage.m_offer_released_scene and
-                           not request.m_world_boundary and
-                           request.m_released_scene == leaseReleasedSceneLocked_()
-                       ? ERenderFrameDrop::none
-                       : ERenderFrameDrop::stale_boundary;
+            return releasedRedrawPermitLocked_(redraw->m_writer) == *redraw ? ERenderFrameDrop::none
+                                                                            : ERenderFrameDrop::stale_boundary;
         }
 
-        if (request.retainedPictureOnly()) {
-            return request.m_world_boundary ? ERenderFrameDrop::stale_boundary : ERenderFrameDrop::none;
-        }
-
-        if (m_world_writer) {
-            return ERenderFrameDrop::writer_sealed;
-        }
-
-        return request.m_world_boundary == m_world_boundary ? ERenderFrameDrop::none : ERenderFrameDrop::stale_boundary;
+        return ERenderFrameDrop::none;
     }
 
     void RenderLane::traceFrameAdmission_(
@@ -338,12 +370,9 @@ namespace pP {
             .m_event = "admission",
             .m_phase = phase,
             .m_reason = reason,
-            .m_mode = request.m_released_scene ? "released_AB"
-                                               : (request.retainedPictureOnly() ? "retained_C" : "live_AB"),
-            .m_boundary = request.m_released_scene ? request.m_released_scene->m_content
-                                                   : request.m_world_boundary.value_or(WorldBoundary{}),
             .m_writer_sealed = writer_sealed,
         };
+        request.stampOfferForTrace(event);
         if (request.m_packet) {
             event.stamp(*request.m_packet);
         }
@@ -396,9 +425,7 @@ namespace pP {
             if (m_frame_trace) {
                 const char *const reason = rejected == ERenderFrameDrop::writer_sealed      ? "writer_sealed"
                                            : rejected == ERenderFrameDrop::obsolete_surface ? "obsolete_generation"
-                                           : (not request.m_released_scene and not request.m_world_boundary)
-                                               ? "no_boundary"
-                                               : "stale_boundary";
+                                                                                            : "stale_boundary";
                 traceFrameAdmission_(request, "enqueue", reason, writer_sealed, false);
             }
 
@@ -501,35 +528,46 @@ namespace pP {
         }
     }
 
-    std::optional<ReleasedSceneLease> RenderLane::leaseReleasedSceneLocked_(
-        const std::optional<WorldBoundary> live) const noexcept {
+    void RenderLane::setEditorBoundary(const WorldBoundary boundary) noexcept {
+        const std::lock_guard guard{m_sync_mutex};
+        m_editor_boundary = boundary;
+    }
+
+    std::optional<ReleasedRedrawPermit> RenderLane::releasedRedrawPermitLocked_(
+        const WorldUpdateTicket &writer) const noexcept {
         if (not m_released_scene_admission or
             terminalError() or
             m_stop_initiated.load(std::memory_order_acquire) or
-            (live and live != m_world_boundary)) {
+            m_world_writer != writer or
+            m_world_boundary != writer.m_source) {
             return {};
         }
 
-        if (m_world_writer and m_world_boundary == m_world_writer->m_source) {
-            return ReleasedSceneLease{*m_released_scene_admission, m_world_writer->m_sequence};
-        }
-
-        return live and not m_world_writer ? std::optional{ReleasedSceneLease{*m_released_scene_admission, 0u}}
-                                           : std::nullopt;
+        return ReleasedRedrawPermit{*m_released_scene_admission, writer};
     }
 
-    std::optional<ReleasedSceneLease> RenderLane::leaseReleasedScene(const std::optional<WorldBoundary> live) noexcept {
+    std::optional<ReleasedRedrawPermit> RenderLane::releasedRedrawPermit(const WorldUpdateTicket &writer) noexcept {
         const std::lock_guard guard{m_sync_mutex};
-        return leaseReleasedSceneLocked_(live);
+        return releasedRedrawPermitLocked_(writer);
+    }
+
+    std::optional<ReleasedSceneStamp> RenderLane::releasedSceneForLive(const WorldBoundary &live) noexcept {
+        const std::lock_guard guard{m_sync_mutex};
+        return m_world_boundary.value_or(m_editor_boundary) == live and
+                       not terminalError() and
+                       not m_stop_initiated.load(std::memory_order_acquire)
+                   ? m_released_scene_admission
+                   : std::nullopt;
     }
 
     void RenderLane::publishReleasedScene(std::optional<ReleasedSceneStamp> scene) noexcept {
         const std::lock_guard guard{m_sync_mutex};
+        const auto boundary = m_world_boundary.value_or(m_editor_boundary);
         if (scene and (m_released_scene_revoked or
-                          not m_world_boundary or
+                          not boundary.isBound() or
                           not scene->m_content.isBound() or
                           scene->m_publication == kFenceValueNone or
-                          not scene->matches(*m_world_boundary))) {
+                          not scene->matches(boundary))) {
             scene.reset();
         }
 
@@ -1314,7 +1352,6 @@ namespace pP {
 
         RenderFrameResult result{};
         result.m_frame_id = holder->m_packet->m_frame_id;
-        result.m_scene_source = holder->sceneSource();
         // Echo the reservation identity so the owner can pair the result
         // with exactly one construction record — every outcome below
         // (success, drop, cancel, error) carries it, and a stale result
@@ -1344,7 +1381,7 @@ namespace pP {
             } else if (rejected == ERenderFrameDrop::obsolete_surface) {
                 reason = "obsolete_generation";
             } else if (rejected == ERenderFrameDrop::stale_boundary) {
-                reason = holder->m_released_scene or holder->m_world_boundary ? "stale_boundary" : "no_boundary";
+                reason = "stale_boundary";
             }
 
             traceFrameAdmission_(*holder, "claim", reason, writer_sealed, true);

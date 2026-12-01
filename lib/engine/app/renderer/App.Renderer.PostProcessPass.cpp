@@ -1335,14 +1335,18 @@ namespace pP {
     }
 
     std::optional<PostProcessPass::PictureReadLease> PostProcessPass::latchRetainedPicture(
-        const AppliedPictureKey &requested, const std::optional<GridWorldIdentity> world) noexcept {
+        const AppliedPictureKey &requested, const std::optional<GridWorldIdentity> world,
+        const std::optional<WorldScope> scope) noexcept {
         if (m_picture_read or not m_exposure_valid) {
             return {};
         }
 
         const OutputSlot &slot = m_slots[m_exposure_slot];
         const auto &source = slot.m_picture_source;
-        if (not slot.m_retainable or source.m_key != requested or (world and source.m_content.m_grid != *world)) {
+        if (not slot.m_retainable or
+            source.m_key != requested or
+            (world and source.m_content.m_grid != *world) or
+            (scope and (not source.m_content.m_boundary or source.m_content.m_boundary->scope() != *scope))) {
             return {};
         }
 

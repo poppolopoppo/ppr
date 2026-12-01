@@ -179,7 +179,13 @@ namespace pP::tests::detail {
             packet->m_frame_id = frame_id;
             packet->m_framebuffer_size = int2{64, 64};
             request.m_packet = std::move(packet);
+            request.m_reservation_frame_id = frame_id;
             return request;
+        }
+
+        void offerLive(RenderFrameRequest &request, const WorldBoundary &boundary) {
+            request.m_grid_stage.m_offer = WorldOffer::live(
+                boundary, {request.m_reservation_epoch, request.m_reservation_frame_id});
         }
 
         // Drains until `frame_id` completes or the bound expires.
@@ -391,12 +397,16 @@ namespace pP::tests::detail {
                     return {};
                 },
                 [&] { wake.release(); }));
+            const WorldBoundary boundary{29u, 37u, 0u, EWorldBoundaryPhase::initial};
+            PPR_TEST_ASSERT(not lane.bindWorldBoundary(boundary));
             auto first = makeRequest(1u);
+            offerLive(first, boundary);
             first.m_grid_stage.m_ack_seed = 19u;
             first.m_grid_stage.m_ack_chunk_ids.push_back(3u);
             PPR_TEST_ASSERT(not lane.submitFrame(std::move(first)));
             PPR_TEST_ASSERT(entered.try_acquire_for(std::chrono::seconds{30}));
             auto second = makeRequest(2u);
+            offerLive(second, boundary);
             second.m_grid_stage.m_ack_seed = 20u;
             second.m_grid_stage.m_ack_chunk_ids.push_back(4u);
             PPR_TEST_ASSERT(not lane.submitFrame(std::move(second)));
@@ -944,16 +954,18 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not lane.bindWorldBoundary(initial));
             const WorldUpdateTicket first{initial, 1u};
             PPR_TEST_ASSERT(not lane.sealWorldBoundary(first));
-            RenderFrameRequest stale{};
-            stale.m_world_boundary = initial;
+            auto stale = makeRequest(1u);
+            offerLive(stale, initial);
             PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
 
             PPR_TEST_ASSERT(not lane.releaseWorldBoundary(first));
             PPR_TEST_ASSERT(lane.releaseWorldBoundary(first) == std::errc::invalid_argument);
             PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
-            stale.m_world_boundary->m_released_sequence = 1u;
+            auto invalid = initial;
+            invalid.m_released_sequence = 1u;
+            offerLive(stale, invalid);
             PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
-            stale.m_world_boundary.reset();
+            offerLive(stale, {});
             PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
             PPR_TEST_ASSERT(reads.load() == 0u);
 
@@ -980,12 +992,13 @@ namespace pP::tests::detail {
             const auto definitely_rejected = std::make_error_code(std::errc::io_error);
             PPR_TEST_ASSERT(not lane.start(
                 {},
-                [&](const RenderFrameRequest &request, RenderFrameResult &) {
-                    if (request.m_packet->m_frame_id == 1u) {
+                [&](const RenderFrameRequest &request, RenderFrameResult &result) {
+                    if (request.m_packet->m_frame_id == 1u or request.m_packet->m_frame_id == 4u) {
                         entered.release();
                         resume.acquire();
                     }
 
+                    result.m_scene_source = EFrameSceneSource::live_ab;
                     return request.m_packet->m_frame_id == 3u ? definitely_rejected : std::error_code{};
                 },
                 {}, [&] { wake.release(); }));
@@ -996,19 +1009,21 @@ namespace pP::tests::detail {
             lane.publishReleasedScene(ReleasedSceneStamp{content, 17u});
 
             auto preceding = makeRequest(1u);
-            preceding.m_world_boundary = source;
+            offerLive(preceding, source);
             PPR_TEST_ASSERT(not lane.submitFrame(std::move(preceding)));
             PPR_TEST_ASSERT(entered.try_acquire_for(std::chrono::seconds{30}));
 
             const WorldUpdateTicket writer{source, 9u};
             PPR_TEST_ASSERT(not lane.sealWorldBoundary(writer));
-            const auto lease = lane.leaseReleasedScene();
-            PPR_TEST_ASSERT(lease and lease->m_content == content and lease->m_writer_sequence == writer.m_sequence);
+            const auto permit = lane.releasedRedrawPermit(writer);
+            PPR_TEST_ASSERT(permit and permit->m_scene.m_content == content and permit->m_writer == writer);
 
             auto redraw = makeRequest(2u);
-            redraw.m_grid_stage.m_scene_boundary_closed = true;
-            redraw.m_grid_stage.m_offer_released_scene = true;
-            redraw.m_released_scene = lease;
+            redraw.m_grid_stage.m_offer = WorldOffer{source.scope(), *permit};
+            auto wrong_ticket = redraw;
+            wrong_ticket.m_grid_stage.m_offer = WorldOffer{
+                source.scope(), ReleasedRedrawPermit{permit->m_scene, WorldUpdateTicket{source, 10u}}};
+            PPR_TEST_ASSERT(lane.submitFrame(std::move(wrong_ticket)) == std::errc::device_or_resource_busy);
             PPR_TEST_ASSERT(not lane.submitFrame(redraw));
 
             PPR_TEST_ASSERT(not lane.releaseWorldBoundary(writer));
@@ -1016,7 +1031,7 @@ namespace pP::tests::detail {
 
             const WorldBoundary successor_boundary{31u, 32u, 9u, EWorldBoundaryPhase::released};
             auto successor = makeRequest(3u);
-            successor.m_world_boundary = successor_boundary;
+            offerLive(successor, successor_boundary);
             PPR_TEST_ASSERT(not lane.submitFrame(std::move(successor)));
             resume.release();
             resumed = true;
@@ -1041,9 +1056,36 @@ namespace pP::tests::detail {
 
             const WorldUpdateTicket next_writer{successor_boundary, 10u};
             PPR_TEST_ASSERT(not lane.sealWorldBoundary(next_writer));
-            const auto still_selectable = lane.leaseReleasedScene();
-            PPR_TEST_ASSERT(still_selectable and still_selectable->m_content == content);
+            const auto still_selectable = lane.releasedRedrawPermit(next_writer);
+            PPR_TEST_ASSERT(still_selectable and still_selectable->m_scene.m_content == content);
             PPR_TEST_ASSERT(not lane.releaseWorldBoundary(next_writer));
+
+            const WorldBoundary before_rebind{31u, 32u, 10u, EWorldBoundaryPhase::released};
+            auto blocker = makeRequest(4u);
+            offerLive(blocker, before_rebind);
+            resumed = false;
+            PPR_TEST_ASSERT(not lane.submitFrame(std::move(blocker)));
+            PPR_TEST_ASSERT(entered.try_acquire_for(std::chrono::seconds{30}));
+
+            const WorldUpdateTicket old_writer{before_rebind, 11u};
+            PPR_TEST_ASSERT(not lane.sealWorldBoundary(old_writer));
+            const auto old_offer = lane.releasedRedrawPermit(old_writer);
+            PPR_TEST_ASSERT(old_offer.has_value());
+            auto queued = makeRequest(5u);
+            queued.m_grid_stage.m_offer = WorldOffer{before_rebind.scope(), *old_offer};
+            PPR_TEST_ASSERT(not lane.submitFrame(queued));
+
+            PPR_TEST_ASSERT(not lane.releaseWorldBoundary(old_writer));
+            PPR_TEST_ASSERT(not lane.bindWorldBoundary({31u, 33u, 0u, EWorldBoundaryPhase::initial}));
+            PPR_TEST_ASSERT(lane.submitFrame(std::move(queued)) == std::errc::device_or_resource_busy);
+            resume.release();
+            resumed = true;
+
+            results.clear();
+            PPR_TEST_ASSERT(awaitResult(lane, 5u, results));
+            const auto dropped = std::ranges::find(results, 5u, &RenderFrameResult::m_frame_id);
+            PPR_TEST_ASSERT(dropped != results.end() and dropped->m_drop_reason == ERenderFrameDrop::stale_boundary);
+            PPR_TEST_ASSERT(not dropped->m_execution_sample);
         };
 
         PPR_UNIT_TEST (retained_operation_survives_duplicate_wakes_and_stop) {

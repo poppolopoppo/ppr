@@ -5,6 +5,7 @@ module;
 
 module game.colony.driver;
 
+import engine.app;
 import engine.core;
 import engine.physics;
 import engine.sim;

@@ -587,14 +587,16 @@ namespace pP::colony {
         stage.m_ack_seed = driver.worldGeneration();
         stage.m_full_refresh = true;
         stage.m_world_edge = grid.edge();
-        stage.m_world_boundary = presentation.m_world_boundary;
+        if (presentation.m_world_boundary) {
+            stage.m_offer = WorldOffer::live(*presentation.m_world_boundary);
+        }
 
-        if (terrain == ETerrainPresentation::slab and stage.m_world_boundary) {
+        if (terrain == ETerrainPresentation::slab and presentation.m_world_boundary) {
             if (context != nullptr) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, context->error());
             }
 
-            stage.m_slab = driver.captureSlab(*stage.m_world_boundary, true);
+            stage.m_slab = driver.captureSlab(*presentation.m_world_boundary, true);
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 SimPresentation,
                 stage.m_slab ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
@@ -681,7 +683,7 @@ namespace pP::colony {
         header.m_tiles = source.m_tiles;
         header.m_slab = source.m_slab;
         header.m_ack_seed = source.m_ack_seed;
-        header.m_world_boundary = source.m_world_boundary;
+        header.m_offer = source.m_offer;
         header.m_diagnostic_mode = source.m_diagnostic_mode;
         header.m_diagnostic_revision = source.m_diagnostic_revision;
         header.m_diagnostic_palette = source.m_diagnostic_palette;
@@ -713,7 +715,7 @@ namespace pP::colony {
 
         if (presentation.m_world_boundary) {
             if (m_frame or m_next_chunk == m_chunk_count) {
-                stage.m_world_boundary = presentation.m_world_boundary;
+                stage.m_offer = WorldOffer::live(*presentation.m_world_boundary);
                 stage.m_retain_content = true;
                 return stage;
             }
@@ -727,7 +729,6 @@ namespace pP::colony {
 
         stage.m_cell_size_m = presentation.m_cell_size_m;
         stage.m_world_edge = presentation.m_world_edge;
-        stage.m_world_boundary = presentation.m_world_boundary;
         stage.m_has_catalog = presentation.m_has_catalog;
         stage.m_initial_matter_valid = presentation.m_initial_matter_valid;
         stage.m_boundary_material_id = presentation.boundaryMaterial();
@@ -789,7 +790,9 @@ namespace pP::colony {
 
         stage.m_cell_size_m = packet.m_cell_size_m;
         stage.m_world_edge = packet.m_world_edge;
-        stage.m_world_boundary = packet.m_world_boundary;
+        if (packet.m_world_boundary) {
+            stage.m_offer = WorldOffer::live(*packet.m_world_boundary);
+        }
         stage.m_has_catalog = packet.m_has_catalog;
         stage.m_initial_matter_valid = packet.m_initial_matter_valid;
         stage.m_boundary_material_id = packet.boundaryMaterial();

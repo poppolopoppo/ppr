@@ -2546,13 +2546,12 @@ export namespace pP {
     /// pass CPU state directly anymore). Plain values + owned storage only —
     /// never a live grid or pass view.
     struct GridStagedFrame {
+        // An unbound draft live offer is for renderer-only staging. The
+        // Editor assigns its local boundary and reservation when building.
+        FrameOffer m_offer{WorldOffer{}};
+
         // Render the retained grid and actors while the client session is frozen.
         bool m_retain_content{false};
-        // A sealed request carries no live-world input. An active writer may
-        // offer an owner-lane lease; capture draining can only run C.
-        bool m_scene_boundary_closed{};
-        bool m_offer_released_scene{};
-        bool m_allow_no_scene{}; // Explicit loading/capture-drain UI.
         // Static terrain can retain its checked cohort while the ordinary game
         // actor overlay advances; frozen-session callers keep the default false.
         bool m_update_actors_on_retained_terrain{};
@@ -2600,6 +2599,5 @@ export namespace pP {
         u64 m_ack_seed{};
         Array<u32> m_ack_chunk_ids{};
         Array<u64> m_ack_revisions{};
-        std::optional<WorldBoundary> m_world_boundary{};
     };
 }

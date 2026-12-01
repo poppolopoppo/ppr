@@ -557,12 +557,13 @@ namespace pP {
     std::error_code GridPass::applySlabPublication_(const GridStagedFrame &stage) {
         const auto &publication = *stage.m_slab;
         const auto &edits = publication.m_edits;
+        const auto *const live = liveInput(stage.m_offer);
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
-            stage.m_world_boundary and
-                    stage.m_world_boundary->isBound() and
-                    (publication.m_initial or (stage.m_world_boundary->m_phase == EWorldBoundaryPhase::released and
-                                                  publication.m_ticket == stage.m_world_boundary->m_released_sequence))
+            live and
+                    live->m_boundary.isBound() and
+                    (publication.m_initial or (live->m_boundary.m_phase == EWorldBoundaryPhase::released and
+                                                  publication.m_ticket == live->m_boundary.m_released_sequence))
                 ? std::error_code{}
                 : std::make_error_code(std::errc::invalid_argument));
 

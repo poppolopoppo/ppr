@@ -26,12 +26,22 @@ export namespace pP {
         released
     };
 
+    struct WorldScope {
+        u64 m_device_owner_id{}, m_world_incarnation{};
+
+        [[nodiscard]] bool operator==(const WorldScope &) const noexcept = default;
+    };
+
     /// Exact installed or released simulation state from which a scene was captured.
     struct WorldBoundary {
         u64 m_device_owner_id{};
         u64 m_world_incarnation{};
         u64 m_released_sequence{};
         EWorldBoundaryPhase m_phase{EWorldBoundaryPhase::unbound};
+
+        [[nodiscard]] WorldScope scope() const noexcept {
+            return {m_device_owner_id, m_world_incarnation};
+        }
 
         [[nodiscard]] bool isBound() const noexcept {
             return m_device_owner_id != 0u and
@@ -42,6 +52,92 @@ export namespace pP {
 
         [[nodiscard]] bool operator==(const WorldBoundary &) const noexcept = default;
     };
+
+    // Both simulation and renderer-only worlds use the same lifetime namespace.
+    [[nodiscard]] Expected<u64> allocateWorldLifetimeId() noexcept;
+
+    // ------------------------------------------------------------------
+    // frame input offers
+    // ------------------------------------------------------------------
+
+    struct WorldUpdateTicket {
+        WorldBoundary m_source{};
+        u64 m_sequence{};
+
+        [[nodiscard]] bool operator==(const WorldUpdateTicket &) const noexcept = default;
+    };
+
+    struct ReleasedSceneStamp {
+        WorldBoundary m_content{};
+        FenceCompletionValue m_publication{};
+
+        [[nodiscard]] bool matches(const WorldBoundary &boundary) const noexcept {
+            return m_content.scope() == boundary.scope() and
+                   m_content.m_released_sequence <= boundary.m_released_sequence;
+        }
+
+        [[nodiscard]] bool operator==(const ReleasedSceneStamp &) const noexcept = default;
+    };
+
+    // Names the existing construction reservation that owns the staged payload.
+    struct StagingSlotLease {
+        u64 m_epoch{}, m_frame_id{};
+
+        [[nodiscard]] bool operator==(const StagingSlotLease &) const noexcept = default;
+    };
+
+    struct LiveInputPermit {
+        WorldBoundary m_boundary{};
+        StagingSlotLease m_slot{};
+
+        [[nodiscard]] bool operator==(const LiveInputPermit &) const noexcept = default;
+    };
+
+    struct ReleasedRedrawPermit {
+        ReleasedSceneStamp m_scene{};
+        WorldUpdateTicket m_writer{};
+
+        [[nodiscard]] bool operator==(const ReleasedRedrawPermit &) const noexcept = default;
+    };
+
+    struct PictureReadOnly {
+        [[nodiscard]] bool operator==(const PictureReadOnly &) const noexcept = default;
+    };
+
+    // This path requires a selected world picture, even when it cannot read live input.
+    struct WorldOffer {
+        WorldScope m_scope{};
+        std::variant<LiveInputPermit, ReleasedRedrawPermit, PictureReadOnly> m_access{};
+
+        [[nodiscard]] static WorldOffer live(const WorldBoundary &boundary, const StagingSlotLease slot = {}) noexcept {
+            return {boundary.scope(), LiveInputPermit{boundary, slot}};
+        }
+
+        [[nodiscard]] bool operator==(const WorldOffer &) const noexcept = default;
+    };
+
+    enum class ENoWorldReason : u8 {
+        unbound,
+        loading,
+        ui_screen
+    };
+
+    struct NoWorldScreen {
+        ENoWorldReason m_reason{ENoWorldReason::unbound};
+
+        [[nodiscard]] bool operator==(const NoWorldScreen &) const noexcept = default;
+    };
+
+    using FrameOffer = std::variant<NoWorldScreen, WorldOffer>;
+
+    [[nodiscard]] inline const LiveInputPermit *liveInput(const FrameOffer &offer) noexcept {
+        const auto *const world = std::get_if<WorldOffer>(&offer);
+        return world ? std::get_if<LiveInputPermit>(&world->m_access) : nullptr;
+    }
+
+    // ------------------------------------------------------------------
+    // world bundle and particle identities
+    // ------------------------------------------------------------------
 
     // Value identity of an activated world bundle. Zero job/generation means
     // no activated world; the owner lane is the only reader of bundle state.
