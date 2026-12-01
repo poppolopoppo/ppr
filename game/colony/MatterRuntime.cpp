@@ -4,6 +4,7 @@ module;
 module game.colony.matter;
 
 import std;
+import engine.app;
 import engine.math;
 
 namespace pP::colony {
@@ -963,23 +964,6 @@ namespace pP::colony {
 
             return rows;
         }
-    }
-
-    // ------------------------------------------------------------------
-    // device-lane handoffs
-    // ------------------------------------------------------------------
-
-    Expected<u64> allocateWorldLifetimeId() noexcept {
-        static std::atomic<u64> highwater{};
-        u64 prior = highwater.load(std::memory_order_relaxed);
-        do {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                GameMatter, prior != std::numeric_limits<u64>::max()
-                                ? std::error_code{}
-                                : std::make_error_code(std::errc::value_too_large));
-        } while (not highwater.compare_exchange_weak(prior, prior + 1u, std::memory_order_relaxed));
-
-        return prior + 1u;
     }
 
     // ------------------------------------------------------------------

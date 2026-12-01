@@ -1394,6 +1394,64 @@ namespace pP::tests::detail::WorldLightingSettlement {
         return result.m_stages[stage].m_submission;
     }
 
+    PPR_UNIT_TEST (editor_builds_identical_offers_for_inline_and_worker) {
+        struct OfferProbe : SettlementEditorApp {
+            std::optional<FrameOffer> m_offer{};
+            u64 m_staged_seed{};
+
+            explicit OfferProbe(const bool threaded) : SettlementEditorApp({}, threaded) {
+            }
+
+            std::error_code executeRenderWork_(const RenderFrameRequest &request, RenderFrameResult &) override {
+                m_offer = request.offer();
+                m_staged_seed = request.m_grid_stage.m_ack_seed;
+                return {};
+            }
+        };
+
+        const WorldBoundary boundary{19u, 32u, 6u, EWorldBoundaryPhase::released};
+        const WorldUpdateTicket writer{boundary, 7u};
+        const ReleasedSceneStamp scene{boundary, 8u};
+        const auto capture = [&](const bool threaded) {
+            OfferProbe app{threaded};
+            PPR_TEST_ASSERT(not app.boot());
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not app.teardown());
+            };
+            if (threaded) {
+                PPR_TEST_ASSERT(not app.lane().bindWorldBoundary(boundary));
+                app.lane().publishReleasedScene(scene);
+            }
+
+            const auto frame = [&](const FrameOffer &offer, const u64 expected_seed) {
+                app.m_last_result.reset();
+                app.m_offer.reset();
+                PPR_TEST_ASSERT(not app.tick(std::chrono::milliseconds{16}));
+                app.submitGridStage(GridStagedFrame{.m_offer = offer, .m_ack_seed = 47u});
+                PPR_TEST_ASSERT(not app.draw());
+                app.awaitResult([&] { return app.m_last_result.has_value(); });
+                PPR_TEST_ASSERT(app.m_offer and app.m_staged_seed == expected_seed);
+                return *app.m_offer;
+            };
+
+            const auto live = frame(WorldOffer::live(boundary), 47u);
+            if (threaded) {
+                PPR_TEST_ASSERT(not app.lane().sealWorldBoundary(writer));
+            }
+
+            return std::array{
+                live,
+                frame(WorldOffer{boundary.scope(), ReleasedRedrawPermit{scene, writer}}, 0u),
+                frame(WorldOffer{boundary.scope(), PictureReadOnly{}}, 0u),
+                frame(NoWorldScreen{ENoWorldReason::loading}, 0u),
+            };
+        };
+
+        const auto inline_offers = capture(false);
+        const auto lane_offers = capture(true);
+        PPR_TEST_ASSERT(inline_offers == lane_offers);
+    };
+
     // ------------------------------------------------------------------
     // shared editor staging helpers
     // ------------------------------------------------------------------
@@ -1872,10 +1930,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
             return std::error_code{};
         });
 
-        const auto draw = [&](GridStagedFrame stage, const std::optional<WorldUpdateTicket> writer = {}) {
+        const auto draw = [&](GridStagedFrame stage) {
             app.m_last_result.reset();
             PPR_TEST_ASSERT(not app.tick(std::chrono::milliseconds{16}));
-            app.submitGridStage(std::move(stage), {}, writer);
+            app.submitGridStage(std::move(stage));
             PPR_TEST_ASSERT(not app.draw());
             app.awaitResult([&] { return app.m_last_result.has_value(); });
             PPR_TEST_ASSERT(app.m_last_result and not app.m_last_result->m_error);
@@ -1905,16 +1963,11 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         const WorldUpdateTicket writer{*initial_boundary, initial_boundary->m_released_sequence + 1u};
         PPR_TEST_ASSERT(not app.lane().sealWorldBoundary(writer));
-        PPR_TEST_ASSERT(app.lane().leaseReleasedScene().has_value());
+        PPR_TEST_ASSERT(app.lane().releasedRedrawPermit(writer).has_value());
         live_epoch->store(2u, std::memory_order_release);
-        const auto sealed_stage = [] {
-            GridStagedFrame stage{};
-            stage.m_scene_boundary_closed = true;
-            stage.m_offer_released_scene = true;
-            return stage;
-        };
+        const auto sealed_stage = [&] { return GridStagedFrame{.m_offer = app.sealedWorldOffer(writer)}; };
 
-        const auto unchanged = draw(sealed_stage(), writer);
+        const auto unchanged = draw(sealed_stage());
         PPR_TEST_ASSERT(unchanged.m_scene_source == EFrameSceneSource::retained_c and unchanged.m_presented);
         PPR_TEST_ASSERT(stageValue(unchanged, kRenderStageScene) == kFenceValueNone);
         PPR_TEST_ASSERT(stageValue(unchanged, kRenderStageResolve) == kFenceValueNone);
@@ -1924,8 +1977,19 @@ namespace pP::tests::detail::WorldLightingSettlement {
             unchanged.m_presented_reconstruction->m_presentation_serial ==
             original.m_presented_reconstruction->m_presentation_serial);
 
+        const auto loading = draw(
+            GridStagedFrame{
+                .m_offer = NoWorldScreen{ENoWorldReason::loading},
+                .m_ack_seed = generation,
+                .m_ack_chunk_ids = {1u},
+                .m_ack_revisions = {2u}});
+        PPR_TEST_ASSERT(not loading.m_scene_source and loading.m_presented);
+        PPR_TEST_ASSERT(not loading.m_world_boundary and not loading.m_presented_reconstruction);
+        PPR_TEST_ASSERT(loading.m_grid_ack_chunk_ids.empty() and loading.m_grid_ack_seed == 0u);
+        PPR_TEST_ASSERT(stageValue(loading, kRenderStageScene) == kFenceValueNone);
+
         dolly->lookAt(float3{20.0f, 20.0f, -7.0f}, float3{20.0f, 20.0f, 0.0f}, math::axis_y);
-        const auto moved = draw(sealed_stage(), writer);
+        const auto moved = draw(sealed_stage());
         PPR_TEST_ASSERT(moved.m_scene_source == EFrameSceneSource::released_ab and moved.m_presented);
         PPR_TEST_ASSERT(moved.m_world_boundary == initial_boundary and moved.m_presented_reconstruction);
         PPR_TEST_ASSERT(moved.m_presented_camera_revision != original.m_presented_camera_revision);
@@ -1945,7 +2009,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
             return std::error_code{};
         });
         app.setLightingInspectionSettings({}, 12, install->m_cell_size_m);
-        const auto resized = draw(sealed_stage(), writer);
+        const auto resized = draw(sealed_stage());
         PPR_TEST_ASSERT(resized.m_scene_source == EFrameSceneSource::released_ab and resized.m_presented);
         PPR_TEST_ASSERT(resized.m_world_boundary == initial_boundary and resized.m_presented_reconstruction);
         const auto extent = resized.m_presented_reconstruction->m_grid.m_resolved;
@@ -1958,22 +2022,15 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(resized.m_grid_ack_chunk_ids.empty() and resized.m_grid_ack_revisions.empty());
         PPR_TEST_ASSERT(not resized.m_particle_census);
         PPR_TEST_ASSERT(app.getGridPass().particlePackEncodesForTest() == packs);
-        PPR_TEST_ASSERT(app.lane().leaseReleasedScene().has_value());
+        PPR_TEST_ASSERT(app.lane().releasedRedrawPermit(writer).has_value());
 
-        const auto still_pending = draw(sealed_stage(), writer);
+        const auto still_pending = draw(sealed_stage());
         PPR_TEST_ASSERT(still_pending.m_scene_source == EFrameSceneSource::released_ab and still_pending.m_presented);
         PPR_TEST_ASSERT(not still_pending.m_presented_lighting_matches_request);
 
-        auto capture_draining = sealed_stage();
-        capture_draining.m_offer_released_scene = false;
-        const auto unavailable = draw(capture_draining);
+        const auto unavailable = draw(
+            GridStagedFrame{.m_offer = WorldOffer{writer.m_source.scope(), PictureReadOnly{}}});
         PPR_TEST_ASSERT(unavailable.m_dropped and not unavailable.m_presented and not unavailable.m_scene_source);
-
-        capture_draining.m_allow_no_scene = true;
-        const auto loading = draw(std::move(capture_draining));
-        PPR_TEST_ASSERT(not loading.m_scene_source and loading.m_presented);
-        PPR_TEST_ASSERT(not loading.m_world_boundary and not loading.m_presented_reconstruction);
-        PPR_TEST_ASSERT(stageValue(loading, kRenderStageScene) == kFenceValueNone);
 
         auto &grid = app.getGridPass();
         PPR_TEST_ASSERT(grid.slabRevision() == install->m_slab->m_revision and grid.slabEditCountForTest() == 0u);
@@ -2003,7 +2060,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not driver.requestDig(first, 2u, 1u));
         PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
         PPR_TEST_ASSERT(not app.lane().releaseWorldBoundary(writer));
-        PPR_TEST_ASSERT(not app.lane().leaseReleasedScene().has_value());
+        PPR_TEST_ASSERT(not app.lane().releasedRedrawPermit(writer).has_value());
 
         auto held = stage_packet(2u);
         held.m_gpu_particles.reset();
@@ -3534,6 +3591,7 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::world_retirement_waits_for_inspection_reader,
                 detail::WorldLightingSettlement::stale_publication_epoch_is_rejected_before_encode,
                 detail::WorldLightingSettlement::rejected_resolve_preserves_exposure_and_retained_picture,
+                detail::WorldLightingSettlement::editor_builds_identical_offers_for_inline_and_worker,
                 detail::WorldLightingSettlement::editor_publishes_colony_slab_install_and_native_edit,
                 detail::WorldLightingSettlement::editor_reports_the_accepted_upsampling_state_across_switches,
                 detail::WorldLightingSettlement::

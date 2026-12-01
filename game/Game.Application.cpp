@@ -1314,28 +1314,31 @@ namespace demo {
 
         void submitSessionGridStage_(GridStagedFrame stage) {
             const auto boundary = m_driver ? m_driver->presentationBoundary() : std::nullopt;
-            const bool live_writer = m_driver and m_driver->matterAttached() and not boundary;
             const bool capture_draining = not m_driver and
                                           m_capture_access and
                                           m_world_job and
                                           m_world_job->view().m_state == colony::EWorldJobState::queued;
-            if (live_writer or capture_draining) {
-                stage = {};
-                stage.m_scene_boundary_closed = true;
-                stage.m_offer_released_scene = live_writer and
-                                               not m_driver->matterStalled() and
-                                               game::canSelectSessionWorldView(m_world_transition);
-                stage.m_allow_no_scene = capture_draining or not m_world_frame_presented;
-                super_t::submitGridStage(std::move(stage), std::nullopt, m_matter_runtime.worldWriterTicket());
+            // An admitted activation may already have changed the bundle before
+            // its ACK arrives. Never feed the old world's view into that bundle.
+            if (capture_draining or
+                not game::canSelectSessionWorldView(m_world_transition) or
+                (not m_driver and (not m_workshop_open or not m_workshop_displayed))) {
+                super_t::submitGridStage(GridStagedFrame{.m_offer = NoWorldScreen{ENoWorldReason::loading}});
                 return;
             }
 
-            // An admitted activation may already have changed the bundle before
-            // its ACK arrives. Never feed the old world's view into that bundle.
-            if (not game::canSelectSessionWorldView(m_world_transition)) {
-                stage = {};
-                stage.m_retain_content = true;
-                super_t::submitGridStage(std::move(stage), std::nullopt);
+            if (m_driver and not boundary) {
+                FrameOffer offer{NoWorldScreen{ENoWorldReason::loading}};
+                if (const auto writer = m_matter_runtime.worldWriterTicket()) {
+                    const auto world = m_driver->matterStalled()
+                                           ? WorldOffer{writer->m_source.scope(), PictureReadOnly{}}
+                                           : sealedWorldOffer(*writer);
+                    if (m_world_frame_presented or std::holds_alternative<ReleasedRedrawPermit>(world.m_access)) {
+                        offer = world;
+                    }
+                }
+
+                super_t::submitGridStage(GridStagedFrame{.m_offer = offer});
                 return;
             }
 
@@ -1353,7 +1356,7 @@ namespace demo {
                 m_driver and
                 (not m_workshop_open or m_workshop_game_phase == WorkshopGamePhase::generating or returning)) {
                 if (m_driver->matterAttached()) {
-                    stage.m_world_boundary = boundary;
+                    stage.m_offer = WorldOffer::live(*boundary);
                 }
 
                 if ((m_world_published and m_candidate_activated) or m_world_view.m_id == 0u) {
@@ -1377,12 +1380,12 @@ namespace demo {
             }
 
             std::optional<u64> coverage_revision;
+            const auto *const live = liveInput(stage.m_offer);
             if (m_driver and
                 not stage.m_retain_content and
-                not stage.m_scene_boundary_closed and
                 stage.m_ack_seed == m_driver->worldGeneration() and
-                stage.m_world_boundary and
-                stage.m_world_boundary == m_driver->releasedBoundary()) {
+                live and
+                live->m_boundary == m_driver->releasedBoundary()) {
                 coverage_revision = m_driver->lastCoverageRevision();
             }
 
@@ -7476,13 +7479,7 @@ namespace demo {
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_input_error);
 
             if (not m_driver) {
-                GridStagedFrame frozen{};
-                // Close disposes the CPU session on the worker while its last
-                // render bundle remains live. Do not replace its catalog header
-                // with an empty no-world stage during that drain.
-                frozen.m_retain_content = m_capture_access or m_close_requested.load(std::memory_order_acquire);
-                frozen.m_ack_seed = m_capture_generation;
-                submitSessionGridStage_(std::move(frozen));
+                submitSessionGridStage_({});
                 submitTriangleStage(TrianglePass::TriangleStagedFrame{});
                 std::ignore = drawWorldModal_();
                 return {};

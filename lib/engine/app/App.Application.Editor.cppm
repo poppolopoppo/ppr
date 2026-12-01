@@ -243,19 +243,20 @@ export namespace pP {
         // staged payloads for this frame. The game's present/submit phases
         // must run between super_t::update()/render() to structurally
         // minimize the lifetime of the editor's private staging buffer.
-        void submitGridStage(
-            GridPass::GridStagedFrame stage, std::optional<u64> coverage_revision = {},
-            std::optional<WorldUpdateTicket> writer = {}) noexcept {
+        void submitGridStage(GridPass::GridStagedFrame stage, std::optional<u64> coverage_revision = {}) noexcept {
             m_grid_stage = std::move(stage);
             m_grid_coverage_revision = coverage_revision;
-            m_grid_writer = writer;
         }
+        [[nodiscard]] WorldOffer sealedWorldOffer(const WorldUpdateTicket &writer) noexcept;
         [[nodiscard]] std::error_code submitGridWorld(std::shared_ptr<const GridWorldCommand> command);
         void submitTriangleStage(TrianglePass::TriangleStagedFrame stage) noexcept {
             m_triangle_stage = std::move(stage);
         }
 
     private:
+        [[nodiscard]] Expected<RenderFrameRequest> buildRenderRequest_(
+            const FramePacket &packet, DetachedUiDrawData detached);
+        [[nodiscard]] WorldBoundary editorBoundary_() const noexcept;
         u64 m_frame_capture_sequence{}; // Main-side monotonically reserved identity.
         u64 m_frame_capture_success_sequence{}; // Main-side completed clean result.
         u64 m_frame_capture_attempted_sequence{}; // Worker-side duplicate suppression.
@@ -286,8 +287,7 @@ export namespace pP {
         [[nodiscard]] std::error_code executePresentStage_(
             const RenderFrameRequest &request, RenderFrameResult &out_result, const PresentationGrid &grid,
             std::optional<PostProcessPass::PictureReadLease> picture, bool lighting_armed,
-            std::optional<u32> injected_stage, const ITimerClock *clock, RenderCpuObservations &cpu,
-            bool ui_only = false);
+            std::optional<u32> injected_stage, const ITimerClock *clock, RenderCpuObservations &cpu);
 
         // Submission acceptance is independent of present: every participant
         // stamps off the accepted SUBMIT value (lastSubmitted advancement),
@@ -317,7 +317,8 @@ export namespace pP {
         u64 m_active_coverage_revision{};
         GridWorldIdentity m_active_coverage_world{};
         std::optional<u64> m_grid_coverage_revision{};
-        std::optional<WorldUpdateTicket> m_grid_writer{};
+        u64 m_editor_device_owner{};
+        std::atomic<u64> m_editor_world_incarnation{};
 
         // The lane's accepted render mirrors are selectable only through
         // this stamp. GPU reads and replacement writes use the same queue.

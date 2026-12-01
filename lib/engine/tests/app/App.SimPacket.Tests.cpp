@@ -187,7 +187,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not dirty_before.empty());
             const auto captured = colony::captureWorldPresentation(driver);
             PPR_TEST_ASSERT(captured and captured->m_tiles.size() == 3u and captured->m_uploads.size() == 3u);
-            PPR_TEST_ASSERT(not captured->m_world_boundary);
+            const auto *const draft = liveInput(captured->m_offer);
+            PPR_TEST_ASSERT(draft and not draft->m_boundary.isBound());
             PPR_TEST_ASSERT(captured->m_full_refresh and not captured->m_reset_caches);
             PPR_TEST_ASSERT(captured->m_ack_seed == driver.worldGeneration());
             PPR_TEST_ASSERT(captured->m_uploads[2u].m_chunk_id == 1023u);
@@ -516,7 +517,8 @@ namespace pP::tests::detail {
 
             GridPass::GridStagedFrame stage{};
             PPR_TEST_ASSERT(not colony::buildGridStagedFrame(*initial, stage));
-            PPR_TEST_ASSERT(stage.m_world_boundary == boundary);
+            const auto *const live = liveInput(stage.m_offer);
+            PPR_TEST_ASSERT(live and live->m_boundary == boundary);
             PPR_TEST_ASSERT(stage.m_ack_seed == driver.worldGeneration());
 
             driver.setPaused(true);

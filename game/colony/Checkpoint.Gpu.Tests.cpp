@@ -960,6 +960,7 @@ namespace pP::game::tests::detail::checkpoint {
         auto &driver = *owner.m_driver;
         driver.setPaused(true);
         const auto original = *driver.matterState();
+        PPR_TEST_ASSERT(driver.presentationBoundary() and not owner.m_runtime.worldWriterTicket());
         const auto tick = driver.tickCount();
         PPR_TEST_ASSERT(original.m_records.size() == 1u);
 
@@ -1581,8 +1582,9 @@ namespace pP::game::tests::detail::checkpoint {
                 packet->m_frame_id = 10u + replay;
                 packet->m_framebuffer_size = int2{64, 64};
                 RenderFrameRequest frame{};
+                frame.m_reservation_frame_id = packet->m_frame_id;
                 frame.m_packet = std::move(packet);
-                frame.m_world_boundary = readable;
+                frame.m_grid_stage.m_offer = WorldOffer::live(*readable, {0u, frame.m_reservation_frame_id});
                 PPR_TEST_ASSERT(not lane.submitFrame(std::move(frame)));
                 PPR_TEST_ASSERT(frame_entered.try_acquire_for(std::chrono::seconds{30}));
 

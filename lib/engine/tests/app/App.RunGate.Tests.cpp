@@ -1784,6 +1784,7 @@ namespace pP::tests::detail {
             FramePacket m_pending_packet{};
             GridPass::GridStagedFrame m_pending_grid{};
             TrianglePass::TriangleStagedFrame m_pending_tri{};
+            WorldBoundary m_offscreen_boundary{};
             bool m_pending_valid{false};
 
             // Paused-worker rig (lane reads, main arms/releases).
@@ -1833,6 +1834,11 @@ namespace pP::tests::detail {
                 if (renderLane() == nullptr) {
                     return std::make_error_code(std::errc::not_connected);
                 }
+                const auto owner = allocateWorldLifetimeId();
+                PPR_RETURN_ERROR_ON_FAIL(RunWaitFixture, owner);
+                m_offscreen_boundary = {*owner, *owner, 0u, EWorldBoundaryPhase::initial};
+                renderLane()->setEditorBoundary(m_offscreen_boundary);
+
                 // Pass + target bring-up ON the lane (affinity from birth),
                 // with the retirement gate held so the first two submits
                 // stay GPU-pending until the test opens it lane-side.
@@ -2128,6 +2134,8 @@ namespace pP::tests::detail {
                 // so the lane result settles exactly this record.
                 request.m_reservation_epoch = reservationEpoch_();
                 request.m_reservation_frame_id = frame_id;
+                request.m_grid_stage.m_offer = WorldOffer::live(
+                    m_offscreen_boundary, {request.m_reservation_epoch, request.m_reservation_frame_id});
                 RenderFrameResult dropped{};
                 dropped.m_frame_id = frame_id;
                 dropped.m_reservation_epoch = reservationEpoch_();

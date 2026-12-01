@@ -31,9 +31,6 @@ export namespace pP::colony {
         [[nodiscard]] bool operator==(const MatterIdentity &) const noexcept = default;
     };
 
-    /// Assigned identities survive neither solver replacement nor world restore.
-    [[nodiscard]] Expected<u64> allocateWorldLifetimeId() noexcept;
-
     // ------------------------------------------------------------------
     // occupancy source and device status
     // ------------------------------------------------------------------

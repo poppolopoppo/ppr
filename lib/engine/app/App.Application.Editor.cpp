@@ -62,12 +62,9 @@ namespace pP {
             FrameTraceEvent entry{
                 .m_event = event,
                 .m_phase = phase,
-                .m_mode = request.m_released_scene ? "released_AB"
-                                                   : (request.retainedPictureOnly() ? "retained_C" : "live_AB"),
-                .m_boundary = request.m_released_scene ? request.m_released_scene->m_content
-                                                       : request.m_world_boundary.value_or(WorldBoundary{}),
                 .m_target = target,
             };
+            request.stampOfferForTrace(entry);
             entry.stamp(*request.m_packet);
             return entry;
         }
@@ -489,7 +486,13 @@ namespace pP {
         // so the inline branch decodes it identically.
         m_lane_rhi_service = getServices().tryGet<IRhiService>();
         m_lane_shader_service = getServices().tryGet<IShaderService>();
+        const auto owner = allocateWorldLifetimeId();
+        PPR_RETURN_ERROR_ON_FAIL(Editor, owner);
+        m_editor_device_owner = *owner;
+        m_editor_world_incarnation.store(*owner, std::memory_order_release);
+
         if (renderLaneOwnsRenderer_()) {
+            renderLane()->setEditorBoundary(editorBoundary_());
             renderLane()->setWorldExecutor([this](const GridWorldCommand &command, GridWorldResult &result) {
                 result.m_error = executeGridWorld_(command, result);
             });
@@ -499,7 +502,6 @@ namespace pP {
                         result.m_dropped = true;
                         return std::make_error_code(std::errc::invalid_argument);
                     }
-                    stampGridEcho(request.m_grid_stage, result);
                     return executeRenderWork_(request, result);
                 });
         }
@@ -1561,8 +1563,75 @@ namespace pP {
     // lane submission and execution
     // ------------------------------------------------------------------
 
+    WorldBoundary ApplicationEditor::editorBoundary_() const noexcept {
+        return {
+            m_editor_device_owner, m_editor_world_incarnation.load(std::memory_order_acquire), 0u,
+            EWorldBoundaryPhase::initial};
+    }
+
+    WorldOffer ApplicationEditor::sealedWorldOffer(const WorldUpdateTicket &writer) noexcept {
+        const auto scope = writer.m_source.scope();
+        if (renderLaneOwnsRenderer_()) {
+            if (const auto permit = renderLane()->releasedRedrawPermit(writer)) {
+                return {scope, *permit};
+            }
+        } else if (m_released_scene and m_released_scene->m_stamp.matches(writer.m_source)) {
+            return {scope, ReleasedRedrawPermit{m_released_scene->m_stamp, writer}};
+        }
+
+        return {scope, PictureReadOnly{}};
+    }
+
+    Expected<RenderFrameRequest> ApplicationEditor::buildRenderRequest_(
+        const FramePacket &packet, DetachedUiDrawData detached) try {
+        auto owned_packet = std::make_shared<const FramePacket>(packet);
+        auto grid = std::exchange(m_grid_stage, GridStagedFrame{});
+        auto triangles = std::exchange(m_triangle_stage, TrianglePass::TriangleStagedFrame{});
+        auto coverage = std::exchange(m_grid_coverage_revision, std::nullopt);
+        const StagingSlotLease slot{reservationEpoch_(), packet.m_frame_id};
+
+        auto *const world = std::get_if<WorldOffer>(&grid.m_offer);
+        auto *const live = world ? std::get_if<LiveInputPermit>(&world->m_access) : nullptr;
+        if (live) {
+            if (world->m_scope == WorldScope{} and live->m_boundary == WorldBoundary{}) {
+                *world = WorldOffer::live(editorBoundary_(), slot);
+            } else {
+                live->m_slot = slot;
+            }
+        } else {
+            grid = GridStagedFrame{.m_offer = grid.m_offer};
+            triangles = {};
+            coverage.reset();
+        }
+
+        return RenderFrameRequest{
+            .m_observe_grid = m_observe_grid,
+            .m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible,
+            .m_post = m_post_settings,
+            .m_pixel_scale = m_pixel_scale,
+            .m_inspection = m_inspection,
+            .m_sky_hour = m_sky_hour,
+            .m_cell_size_m = m_cell_size_m,
+            .m_lighting = m_lighting,
+            .m_scene = m_scene_visibility,
+            .m_msaa_upsampling = m_msaa_upsampling,
+            .m_packet = std::move(owned_packet),
+            .m_ui = std::move(detached),
+            .m_grid_stage = std::move(grid),
+            .m_triangle_stage = std::move(triangles),
+            .m_reservation_epoch = slot.m_epoch,
+            .m_reservation_frame_id = slot.m_frame_id,
+            .m_surface_capture_sequence = m_frame_capture_sequence,
+            .m_coverage_revision = coverage,
+        };
+    } catch (const std::bad_alloc &) {
+        throw;
+    } catch (...) {
+        PPR_RETURN_UNEXPECTED_ON_FAIL(Editor, std::errc::state_not_recoverable);
+        std::unreachable();
+    }
+
     std::error_code ApplicationEditor::submitRenderWork_(const FramePacket &packet) {
-        const auto writer = std::exchange(m_grid_writer, std::nullopt);
         // CLIENT lane (main): detach the UI frame, then hand the owned
         // packet to the worker — or run it inline when no lane owns the
         // Renderer. Either way the same execute step runs exactly once.
@@ -1577,93 +1646,43 @@ namespace pP {
         detached.m_frame_id = packet.m_frame_id;
         PPR_RETURN_ERROR_ON_FAIL(Editor, m_ui_service->buildDetachedUiFrame(detached));
 
-        if (not hasRenderTarget(packet)) {
-            // Durable slot outcome: no render target ⇒ dropped at admission,
-            // and the staged payload never applied. The consumption hook
-            // still fires so armed flags survive and no driver ack rides
-            // a non-applied slot.
-            RenderFrameResult transient{};
-            transient.m_frame_id = packet.m_frame_id;
-            transient.m_dropped = true;
-            transient.m_reservation_epoch = reservationEpoch_();
-            transient.m_reservation_frame_id = packet.m_frame_id;
-            try {
-                stampGridEcho(m_grid_stage, transient);
-            } catch (const std::bad_alloc &) {
-                throw; // The run boundary drains accepted work before fatal propagation.
-            } catch (...) {
-                transient.m_error = std::make_error_code(std::errc::state_not_recoverable);
-                onLaneFrameConsumed_(transient);
-                return transient.m_error;
+        RenderFrameResult result{};
+        result.m_frame_id = packet.m_frame_id;
+        result.m_reservation_epoch = reservationEpoch_();
+        result.m_reservation_frame_id = packet.m_frame_id;
+        try {
+            if (liveInput(m_grid_stage.m_offer)) {
+                stampGridEcho(m_grid_stage, result);
             }
-            onLaneFrameConsumed_(transient);
+        } catch (const std::bad_alloc &) {
+            throw;
+        } catch (...) {
+            result.m_dropped = true;
+            result.m_error = std::make_error_code(std::errc::state_not_recoverable);
+            onLaneFrameConsumed_(result);
+            return result.m_error;
+        }
+
+        if (not hasRenderTarget(packet)) {
+            result.m_dropped = true;
+            onLaneFrameConsumed_(result);
             return {};
         }
-        if (renderLaneOwnsRenderer_()) {
-            RenderFrameRequest request{};
-            request.m_observe_grid = m_observe_grid;
-            request.m_post = m_post_settings;
-            request.m_pixel_scale = m_pixel_scale;
-            request.m_inspection = m_inspection;
-            request.m_sky_hour = m_sky_hour;
-            request.m_lighting = m_lighting;
-            request.m_cell_size_m = m_cell_size_m;
-            request.m_scene = m_scene_visibility;
-            request.m_msaa_upsampling = m_msaa_upsampling;
-            request.m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible;
-            request.m_surface_capture_sequence = m_frame_capture_sequence;
-            try {
-                request.m_packet = std::make_shared<const FramePacket>(packet);
-                request.m_ui = std::move(detached);
-                request.m_grid_stage = std::move(m_grid_stage);
-                request.m_coverage_revision = std::exchange(m_grid_coverage_revision, std::nullopt);
-                request.m_world_boundary = request.m_grid_stage.m_world_boundary;
-                request.m_triangle_stage = std::move(m_triangle_stage);
-            } catch (const std::bad_alloc &) {
-                throw; // The run boundary drains accepted work before fatal propagation.
-            } catch (...) {
-                return std::make_error_code(std::errc::state_not_recoverable);
-            }
-            // Tag the frame with its construction epoch + id so the lane
-            // result posts back the same identity: the owner matches it
-            // against the main-side reservation record and never releases
-            // another run's credit on a floating/stale settlement.
-            request.m_reservation_epoch = reservationEpoch_();
-            request.m_reservation_frame_id = packet.m_frame_id;
-            if (request.retainedPictureOnly() and request.m_grid_stage.m_offer_released_scene and writer) {
-                const auto lease = renderLane()->leaseReleasedScene();
-                if (lease and
-                    lease->m_writer_sequence == writer->m_sequence and
-                    lease->m_content.m_device_owner_id == writer->m_source.m_device_owner_id and
-                    lease->m_content.m_world_incarnation == writer->m_source.m_world_incarnation) {
-                    request.m_released_scene = lease;
-                }
-            }
 
-            // Capture the per-slot settlement manifest BEFORE the request
-            // (and its owned ack arrays) move across the transport or drop:
-            // every never-applied outcome for this slot must round-trip the
-            // same metadata so the owner re-arms armed flags and keeps the
-            // dirty set pending.
-            RenderFrameResult dropped_or_failed{};
-            dropped_or_failed.m_frame_id = packet.m_frame_id;
-            dropped_or_failed.m_reservation_epoch = reservationEpoch_();
-            dropped_or_failed.m_reservation_frame_id = packet.m_frame_id;
-            try {
-                stampGridEcho(request.m_grid_stage, dropped_or_failed);
-            } catch (const std::bad_alloc &) {
-                throw; // The run boundary drains accepted work before fatal propagation.
-            } catch (...) {
-                dropped_or_failed.m_dropped = true;
-                dropped_or_failed.m_error = std::make_error_code(std::errc::state_not_recoverable);
-                onLaneFrameConsumed_(dropped_or_failed);
-                return dropped_or_failed.m_error;
-            }
-            if (const std::error_code submit_err =
-                    renderLane()->submitFrame(std::move(request), &dropped_or_failed.m_drop_reason)) {
-                dropped_or_failed.m_dropped = true;
+        auto request = buildRenderRequest_(packet, std::move(detached));
+        if (not request) {
+            result.m_dropped = true;
+            result.m_error = request.error();
+            onLaneFrameConsumed_(result);
+            PPR_RETURN_ERROR_ON_FAIL(Editor, result.m_error);
+        }
+
+        if (renderLaneOwnsRenderer_()) {
+            if (const std::error_code submit_err = renderLane()->submitFrame(
+                    std::move(*request), &result.m_drop_reason)) {
+                result.m_dropped = true;
                 if (submit_err == std::make_error_code(std::errc::device_or_resource_busy)) {
-                    if (dropped_or_failed.m_drop_reason == ERenderFrameDrop::queue_full and
+                    if (result.m_drop_reason == ERenderFrameDrop::queue_full and
                         (++m_lane_dropped_frames % 60u) == 1u) {
                         PPR_LOG(
                             Editor, info, "dropping frame on full render transport",
@@ -1672,8 +1691,8 @@ namespace pP {
                                 {"dropped", m_lane_dropped_frames},
                             });
                     }
-                    onLaneFrameConsumed_(dropped_or_failed);
-                    if (dropped_or_failed.m_drop_reason == ERenderFrameDrop::queue_full) {
+                    onLaneFrameConsumed_(result);
+                    if (result.m_drop_reason == ERenderFrameDrop::queue_full) {
                         waitForAdmissionHint_();
                     }
 
@@ -1683,8 +1702,8 @@ namespace pP {
                 // slot never settles through the lane, so fire the same
                 // never-applied settlement here — no silent loss of the
                 // armed flags or the ack manifest — then surface the error.
-                dropped_or_failed.m_error = submit_err;
-                onLaneFrameConsumed_(dropped_or_failed);
+                result.m_error = submit_err;
+                onLaneFrameConsumed_(result);
                 return submit_err;
             }
             // Successful transport handoff: the record's queued half owns
@@ -1694,87 +1713,35 @@ namespace pP {
             return default_value_v;
         }
 
-        // Inline reference: build the same request, then apply on main.
-        RenderFrameRequest inline_request{};
-        inline_request.m_observe_grid = m_observe_grid;
-        inline_request.m_post = m_post_settings;
-        inline_request.m_pixel_scale = m_pixel_scale;
-        inline_request.m_inspection = m_inspection;
-        inline_request.m_sky_hour = m_sky_hour;
-        inline_request.m_lighting = m_lighting;
-        inline_request.m_cell_size_m = m_cell_size_m;
-        inline_request.m_scene = m_scene_visibility;
-        inline_request.m_msaa_upsampling = m_msaa_upsampling;
-        inline_request.m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible;
-        inline_request.m_surface_capture_sequence = m_frame_capture_sequence;
-        try {
-            inline_request.m_packet = std::make_shared<const FramePacket>(packet);
-            inline_request.m_ui = std::move(detached);
-            inline_request.m_grid_stage = std::move(m_grid_stage);
-            inline_request.m_coverage_revision = std::exchange(m_grid_coverage_revision, std::nullopt);
-            inline_request.m_world_boundary = inline_request.m_grid_stage.m_world_boundary;
-            inline_request.m_triangle_stage = std::move(m_triangle_stage);
-        } catch (const std::bad_alloc &) {
-            throw; // The run boundary drains accepted work before fatal propagation.
-        } catch (...) {
-            return std::make_error_code(std::errc::state_not_recoverable);
-        }
-        // Same reservation-identity tag as the lane request: the inline
-        // frame settles through the same hook and must match its record.
-        inline_request.m_reservation_epoch = reservationEpoch_();
-        inline_request.m_reservation_frame_id = packet.m_frame_id;
-        if (inline_request.retainedPictureOnly() and
-            inline_request.m_grid_stage.m_offer_released_scene and
-            writer and
-            m_released_scene) {
-            if (m_released_scene->m_stamp.matches(writer->m_source)) {
-                inline_request.m_released_scene = ReleasedSceneLease{m_released_scene->m_stamp, writer->m_sequence};
-            }
-        }
-
-        RenderFrameResult inline_result{};
-        inline_result.m_frame_id = packet.m_frame_id;
-        inline_result.m_reservation_epoch = reservationEpoch_();
-        inline_result.m_reservation_frame_id = packet.m_frame_id;
-        try {
-            stampGridEcho(inline_request.m_grid_stage, inline_result);
-        } catch (const std::bad_alloc &) {
-            throw; // The run boundary drains accepted work before fatal propagation.
-        } catch (...) {
-            inline_result.m_dropped = true;
-            inline_result.m_error = std::make_error_code(std::errc::state_not_recoverable);
-            onLaneFrameConsumed_(inline_result);
-            return inline_result.m_error;
-        }
         std::error_code inline_err{};
         if (auto *const trace = frameTrace()) {
-            auto event = tracePacket(inline_request, "admission", "inline");
+            auto event = tracePacket(*request, "admission", "inline");
             event.m_reason = "accepted";
             trace->main(event);
         }
 
         const auto started = observationClock().now();
         try {
-            inline_err = executeRenderWork_(inline_request, inline_result);
+            inline_err = executeRenderWork_(*request, result);
         } catch (const std::bad_alloc &) {
             throw; // The run boundary drains accepted work before fatal propagation.
         } catch (...) {
             inline_err = std::make_error_code(std::errc::state_not_recoverable);
         }
 
-        inline_result.m_execution_sample.emplace(
+        result.m_execution_sample.emplace(
             RenderExecutionSample{packet.m_frame_id, {}, observationClock().now() - started});
-        inline_result.m_error = inline_err;
+        result.m_error = inline_err;
         // The inline route settles the same owned result the lane would post:
         // its aggregate value and per-stage outcomes are already final in
         // `m_stages`. Any future inline settlement must consume the stage
         // record, not reintroduce a single-submission assumption here.
-        m_diagnostics.m_grid_staged_tiles = inline_result.m_grid_staged_tiles;
-        m_diagnostics.m_grid_cached_tiles = inline_result.m_grid_cached_tiles;
-        m_diagnostics.m_last_sweep_error = inline_result.m_sweep_error;
-        m_diagnostics.m_ui_font_version_applied = inline_result.m_ui_font_version_applied;
-        m_diagnostics.m_last_submit_value = inline_result.m_submit_value;
-        onLaneFrameConsumed_(inline_result);
+        m_diagnostics.m_grid_staged_tiles = result.m_grid_staged_tiles;
+        m_diagnostics.m_grid_cached_tiles = result.m_grid_cached_tiles;
+        m_diagnostics.m_last_sweep_error = result.m_sweep_error;
+        m_diagnostics.m_ui_font_version_applied = result.m_ui_font_version_applied;
+        m_diagnostics.m_last_submit_value = result.m_submit_value;
+        onLaneFrameConsumed_(result);
         return inline_err;
     }
 
@@ -1844,14 +1811,22 @@ namespace pP {
                 result.m_applied = true;
                 break;
             case EGridWorldCommand::advance: break;
-            case EGridWorldCommand::activate:
+            case EGridWorldCommand::activate: {
+                const auto incarnation = allocateWorldLifetimeId();
+                PPR_RETURN_ERROR_ON_FAIL(Editor, incarnation);
                 PPR_RETURN_ERROR_ON_FAIL(
                     Editor, m_grid_pass->activateWorldCandidate(
                                 command.m_job_id, command.m_world_generation, command.m_content_fingerprint));
                 publishReleasedScene_(std::nullopt);
                 m_post_process->invalidateRetainedPicture();
+                if (auto *const lane = renderLane()) {
+                    lane->setEditorBoundary({m_editor_device_owner, *incarnation, 0u, EWorldBoundaryPhase::initial});
+                }
+
+                m_editor_world_incarnation.store(*incarnation, std::memory_order_release);
                 result.m_applied = true;
                 return {};
+            }
             case EGridWorldCommand::cancel: {
                 if (not m_grid_pass->worldCandidateMatches(
                         command.m_job_id, command.m_world_generation, command.m_content_fingerprint)) {
@@ -1919,6 +1894,7 @@ namespace pP {
         out_result.m_presented_reconstruction.reset();
         out_result.m_presented_picture_generation = kFenceValueNone;
         out_result.m_world_boundary.reset();
+        out_result.m_scene_source.reset();
         out_result.m_grid_slab_revision = 0u;
         out_result.m_particle_census.reset();
         out_result.m_surface_capture_sequence = 0u;
@@ -1987,9 +1963,9 @@ namespace pP {
         out_result.m_reservation_epoch = request.m_reservation_epoch;
         out_result.m_reservation_frame_id = request.m_reservation_frame_id;
         out_result.m_active_elapsed = packet.m_active_elapsed;
-        out_result.m_scene_source = request.sceneSource();
+        const auto *const live = liveInput(request.offer());
 
-        if (not grid_stage.m_scene_boundary_closed) {
+        if (live) {
             stampGridEcho(grid_stage, out_result);
         }
 
@@ -2046,45 +2022,54 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(Editor, presentation);
 
         const PresentationGrid grid = *presentation;
-        const bool closed = grid_stage.m_scene_boundary_closed;
-        if (not closed and not m_grid_pass->gpuParticleFrameCurrent(grid_stage.m_gpu_particles)) {
+        const auto *const world = std::get_if<WorldOffer>(&request.offer());
+        if (not world) {
+            return executePresentStage_(request, out_result, grid, std::nullopt, false, injected_stage, clock, cpu);
+        }
+
+        const auto *const redraw = std::get_if<ReleasedRedrawPermit>(&world->m_access);
+        const auto live_boundary = live ? std::optional{live->m_boundary} : std::nullopt;
+        if (live and (not live->m_boundary.isBound() or
+                         world->m_scope != live->m_boundary.scope() or
+                         not m_grid_pass->gpuParticleFrameCurrent(grid_stage.m_gpu_particles))) {
             out_result.m_dropped = true;
             return {};
         }
 
-        const bool current_particles = not closed and
+        out_result.m_scene_source = EFrameSceneSource::live_ab;
+        const bool current_particles = live and
                                        grid_stage.m_particle_presentation != EParticlePresentation::held and
                                        (grid_stage.m_particle_presentation != EParticlePresentation::current or
                                            grid_stage.m_gpu_particles) and
                                        (not grid_stage.m_gpu_particles or grid_stage.m_gpu_particles->current());
-        const bool held_live = not closed and
+        const bool held_live = live and
                                not current_particles and
-                               request.m_world_boundary and
                                m_released_scene and
-                               m_released_scene->m_stamp.matches(*request.m_world_boundary);
+                               m_released_scene->m_stamp.matches(live->m_boundary);
         const auto requested_key = pictureKey_(request, grid);
         const ReleasedScene *released = nullptr;
-        if (closed or held_live) {
+        if (not live or held_live) {
             // Inspection is a separate C draw over the post output; its
             // pixels are not part of the retained B picture.
             if (request.m_inspection.m_diagnostic == ELightingDiagnostic::off) {
-                if (const auto picture = m_post_process->latchRetainedPicture(requested_key)) {
+                if (const auto picture = m_post_process->latchRetainedPicture(requested_key, {}, world->m_scope)) {
                     out_result.m_scene_source = EFrameSceneSource::retained_c;
                     return executePresentStage_(request, out_result, grid, picture, false, injected_stage, clock, cpu);
                 }
             }
 
-            auto lease = request.m_released_scene;
-            if (renderLaneOwnsRenderer_()) {
-                lease = renderLane()->leaseReleasedScene(held_live ? request.m_world_boundary : std::nullopt);
+            std::optional<ReleasedSceneStamp> scene;
+            if (redraw and
+                redraw->m_writer.m_source.scope() == world->m_scope and
+                redraw->m_scene.matches(redraw->m_writer.m_source) and
+                (not renderLaneOwnsRenderer_() or renderLane()->releasedRedrawPermit(redraw->m_writer) == *redraw)) {
+                scene = redraw->m_scene;
             } else if (held_live) {
-                lease = ReleasedSceneLease{m_released_scene->m_stamp, 0u};
+                scene = renderLaneOwnsRenderer_() ? renderLane()->releasedSceneForLive(live->m_boundary)
+                                                  : std::optional{m_released_scene->m_stamp};
             }
 
-            if (lease and
-                m_released_scene and
-                static_cast<const ReleasedSceneStamp &>(*lease) == m_released_scene->m_stamp and
-                (not closed or lease == request.m_released_scene)) {
+            if (m_released_scene and scene == m_released_scene->m_stamp) {
                 released = &*m_released_scene;
                 out_result.m_scene_source = EFrameSceneSource::released_ab;
             } else {
@@ -2093,11 +2078,6 @@ namespace pP {
                     auto event = tracePacket(request, "admission", "execute", grid.m_resolved);
                     event.m_reason = "no_released_scene";
                     trace->lane(event);
-                }
-
-                if (grid_stage.m_allow_no_scene) {
-                    return executePresentStage_(
-                        request, out_result, grid, std::nullopt, false, injected_stage, clock, cpu, true);
                 }
 
                 out_result.m_dropped = true;
@@ -2180,10 +2160,6 @@ namespace pP {
                     publishReleasedScene_(std::nullopt);
                 }
 
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Editor, not grid_stage.m_slab or request.m_world_boundary == grid_stage.m_world_boundary
-                                ? std::error_code{}
-                                : std::make_error_code(std::errc::invalid_argument));
                 PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->applyStagedFrame(grid_stage));
                 out_result.m_grid_staging_applied = true;
             }
@@ -2523,7 +2499,7 @@ namespace pP {
 
             const bool same_scene = grid_stage.m_retain_content and
                                     m_released_scene and
-                                    m_released_scene->m_stamp.m_content == request.m_world_boundary and
+                                    m_released_scene->m_stamp.m_content == live_boundary and
                                     m_released_scene->m_world == active_identity;
             const auto packed = m_grid_pass->releasedParticleIdentity();
             const bool matching_pack = not grid_stage.m_gpu_particles or
@@ -2532,7 +2508,7 @@ namespace pP {
                                                      grid_stage.m_gpu_particles->m_publication,
                                                      grid_stage.m_gpu_particles->m_terrain_revision,
                                                      grid_stage.m_gpu_particles->m_joint_tick};
-            if (request.m_world_boundary and
+            if (live_boundary and
                 current_particles and
                 matching_pack and
                 (out_result.m_grid_stage_applied or same_scene) and
@@ -2540,7 +2516,7 @@ namespace pP {
                 m_grid_pass->releasedSceneReady()) {
                 publishReleasedScene_(
                     ReleasedScene{
-                        .m_stamp = {*request.m_world_boundary, out_result.m_stages[kRenderStageScene].m_submission},
+                        .m_stamp = {*live_boundary, out_result.m_stages[kRenderStageScene].m_submission},
                         .m_world = active_identity,
                         .m_coverage_revision = scene_coverage,
                         .m_lighting = request.m_lighting,
@@ -2571,7 +2547,7 @@ namespace pP {
                 .m_content =
                     {
                         released ? std::optional{released->m_stamp.m_content}
-                                 : (captured_terrain ? request.m_world_boundary : std::nullopt),
+                                 : (captured_terrain ? live_boundary : std::nullopt),
                         active_identity,
                     },
                 .m_key = applied_key,
@@ -2670,7 +2646,7 @@ namespace pP {
         } else if (not out_result.m_submit_possibly_executed and
                    not released and
                    request.m_inspection.m_diagnostic == ELightingDiagnostic::off) {
-            picture = m_post_process->latchRetainedPicture(requested_key, active_identity);
+            picture = m_post_process->latchRetainedPicture(requested_key, active_identity, world->m_scope);
         }
 
         return executePresentStage_(request, out_result, grid, picture, lighting_armed, injected_stage, clock, cpu);
@@ -2683,8 +2659,7 @@ namespace pP {
     std::error_code ApplicationEditor::executePresentStage_(
         const RenderFrameRequest &request, RenderFrameResult &out_result, const PresentationGrid &grid,
         const std::optional<PostProcessPass::PictureReadLease> picture, const bool lighting_armed,
-        const std::optional<u32> injected_stage, const ITimerClock *const clock, RenderCpuObservations &cpu,
-        const bool ui_only) {
+        const std::optional<u32> injected_stage, const ITimerClock *const clock, RenderCpuObservations &cpu) {
         Renderer &renderer = getRenderer();
         const FramePacket &packet = *request.m_packet;
         auto *const trace = frameTrace();
@@ -2693,6 +2668,8 @@ namespace pP {
             .m_generation = packet.m_surface_generation,
         };
 
+        const bool ui_only = std::holds_alternative<NoWorldScreen>(request.offer());
+        PPR_ASSERT(not ui_only or not picture);
         const auto *const source = picture ? &m_post_process->pictureSource(*picture) : nullptr;
         const bool fresh_picture = picture and
                                    picture->generation() == out_result.m_stages[kRenderStageResolve].m_submission;

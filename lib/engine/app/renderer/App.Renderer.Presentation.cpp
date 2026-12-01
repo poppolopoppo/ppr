@@ -3,6 +3,7 @@ module;
 module engine.app;
 
 import :renderer.presentation;
+import :renderer.types;
 
 import engine.core;
 import engine.math;
@@ -21,6 +22,19 @@ namespace pP {
     // ------------------------------------------------------------------
     // resolution and presentation values
     // ------------------------------------------------------------------
+
+    Expected<u64> allocateWorldLifetimeId() noexcept {
+        static std::atomic<u64> highwater{};
+        u64 prior = highwater.load(std::memory_order_relaxed);
+        do {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                Presentation, prior != std::numeric_limits<u64>::max()
+                                  ? std::error_code{}
+                                  : std::make_error_code(std::errc::value_too_large));
+        } while (not highwater.compare_exchange_weak(prior, prior + 1u, std::memory_order_relaxed));
+
+        return prior + 1u;
+    }
 
     Expected<PresentationGrid> makePresentationGrid(const int2 framebuffer, const u32 pixel_scale) {
         PPR_RETURN_UNEXPECTED_ON_FAIL(
