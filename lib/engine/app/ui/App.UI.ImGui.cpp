@@ -1280,7 +1280,7 @@ float4 fragmentMain(PsInput input) : SV_Target {
                 out.m_commands.clear();
                 out.m_font_pixels.clear();
                 out.m_font_version = 0u;
-                out.m_font_extent = zero_v;
+                out.m_font_extent = int2{0, 0};
                 out.m_has_content = false;
 
                 ImGui::SetCurrentContext(m_imgui_context);

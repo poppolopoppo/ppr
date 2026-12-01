@@ -755,7 +755,7 @@ namespace pP::colony {
         publication.m_initial = false;
         publication.m_revision = m_terrain_revision;
         publication.m_ticket = boundary.m_released_sequence;
-        auto &edits = publication->m_edits;
+        auto &edits = publication.m_edits;
         const auto words = m_terrain_slab->staticWords();
 
         edits.m_static_words.clear();
