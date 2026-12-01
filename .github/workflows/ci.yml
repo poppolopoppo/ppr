@@ -39,6 +39,7 @@ jobs:
             pkg-config \
             clang-22 libc++-22-dev libc++abi-22-dev clang-tools-22 \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+            libgl-dev \
             xvfb xauth \
             libvulkan1 mesa-vulkan-drivers
           # The clang presets name the unversioned tools, so expose toolchain 22.
