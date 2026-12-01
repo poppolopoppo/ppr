@@ -2,6 +2,9 @@
 
 ## Responsibility
 
+Read the [game design constraints](../docs/game-design-constraints.md) before
+proposing changes to rendering, simulation, or shared world state.
+
 `app.game` is the reference client for PPR: an interactive generated colony plus headless smoke checks. It owns game state and policy, not engine infrastructure. `demo::TurboLarbin : ApplicationEditor` owns the colony driver, simulation packet, tool/selection/follow state, game input mapping, and display drafts/persistence. The editor base owns window, player, camera, viewport, UI service and both render passes.
 
 ## Entry and configuration

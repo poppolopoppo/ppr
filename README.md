@@ -93,6 +93,9 @@ Insiders developer shell with MSVC 14.51 or newer. Substitute `msvc-dev` for
 
 ## Demo
 
+See [game design constraints](docs/game-design-constraints.md) for the live
+world requirements and simulation goals.
+
 The interactive demo has a seeded colony world, a controllable worker, and
 digging, building, and particle tools. Rendered worlds use a 1024×1024 cell
 grid; 2048 and 4096 are available for world-generation authoring and preview.

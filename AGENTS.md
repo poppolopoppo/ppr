@@ -197,6 +197,11 @@ report unavailable tooling without treating its checks as passed.
 
 ## Rendering and camera contract
 
+- Before proposing changes to colony rendering, simulation, or their shared
+  world data, read [game design constraints](docs/game-design-constraints.md).
+  Check designs against full-range camera motion and a continuously changing
+  world. Changing the view alone must not require world-cache preparation before
+  rendering that view.
 - `Renderer` owns content-free, device-facing frame orchestration and encoding
   of submitted work, including surfaces, queue submission, and presentation. A
   render pass owns its content-specific shader, pipeline, buffers, and pass-local
