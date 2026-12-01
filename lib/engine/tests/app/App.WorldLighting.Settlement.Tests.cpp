@@ -3233,50 +3233,27 @@ namespace pP::tests::detail::WorldLightingSettlement {
             }
         };
 
-        constexpr auto frame_delta = std::chrono::milliseconds{16};
-
-        test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy}, 12);
-        std::size_t captured_camera_revision{};
-        test_app.drawAfterClientProvisioning([&] {
-            stageEditorChunk(test_app);
-            const safe_ptr<const Camera> camera = test_app.getMainCamera();
-            PPR_TEST_ASSERT(camera.isValid());
-            captured_camera_revision = camera->getRevision();
-        });
-        PPR_TEST_ASSERT(test_app.m_last_result.has_value());
-        const RenderFrameResult inspected = *test_app.m_last_result;
-        PPR_TEST_ASSERT(not inspected.m_error);
-        PPR_TEST_ASSERT(inspected.m_presented);
-        PPR_TEST_ASSERT(inspected.m_inspection.has_value());
-
-        const LightingInspectionStamp &stamp = *inspected.m_inspection;
-        PPR_TEST_ASSERT(stamp.m_settings.m_diagnostic == ELightingDiagnostic::occupancy);
-        PPR_TEST_ASSERT(stamp.m_world == inspected.m_presented_grid);
-        PPR_TEST_ASSERT(stamp.m_world == test_app.getGridPass().activeWorldIdentity());
-        PPR_TEST_ASSERT(stamp.m_camera_revision == captured_camera_revision);
-        PPR_TEST_ASSERT(stamp.m_submission == inspected.m_stages[kRenderStagePresent].m_submission);
-        PPR_TEST_ASSERT(stamp.m_submission > inspected.m_stages[kRenderStageScene].m_submission);
-
         // The publication views are device children: keep them in a scope that
         // ends before the editor's RHI shutdown proves there are no live devices.
         {
-            // A held particle publication keeps the last accepted lighting attempt:
-            // the projection is not restarted from the superseded view, the source
-            // stays stable, and the inspection overlay remains available and still
-            // stamps this frame.
             safe_ptr<IRhiService> rhi = test_app.getServices().get<IRhiService>();
             PPR_TEST_ASSERT(rhi.isValid());
             rhi::IDevice &device = rhi->getDevice();
             GridPass &grid = test_app.getGridPass();
             const GridWorldIdentity world = grid.activeWorldIdentity();
+            const auto material_word = lighting::packCell(1u, 300.0);
+            PPR_TEST_ASSERT(material_word.has_value());
+
             auto live = std::make_shared<std::atomic<u64>>(1u);
             GridParticleMetadataRow row{};
             row.m_id_low = 1u;
             row.m_source_row = 0u;
-            row.m_material_temperature = 1u;
+            row.m_material_temperature = *material_word;
             row.m_radius = 0.5f;
+            row.m_physical_fill_bits = std::bit_cast<u32>(std::numbers::pi_v<float> * 0.25f);
             const auto metadata = prepareGridParticleMetadata(device, {&row, 1u}, 1u, 1.0, 1u);
             PPR_TEST_ASSERT(metadata.has_value());
+
             std::array<float, 18u> hot{};
             hot[0u] = hot[1u] = 3.0f + 40.5f;
             hot[15u] = 1.0f;
@@ -3296,13 +3273,60 @@ namespace pP::tests::detail::WorldLightingSettlement {
             published.m_joint_tick = 1u;
             published.m_origin = 3.0;
             PPR_TEST_ASSERT(published.current());
-            PPR_TEST_ASSERT(not grid.applyGpuParticleView(published));
+
+            // Inspection needs A/B when the live view is revoked. Publish a
+            // slab scene so the selector has released backing to redraw.
+            constexpr u32 edge = WorldLightingPass::kWorldEdge;
+            auto publication = std::make_shared<SlabPublication>();
+            {
+                Array<u32> words(WorldLightingPass::kCellCount, 0u);
+                words[20u * edge + 20u] = *material_word;
+                const auto slab = SlabTerrain::create(edge, std::move(words));
+                PPR_TEST_ASSERT(slab.has_value());
+
+                const auto static_words = slab->staticWords();
+                publication->m_edits.m_static_words.assign(static_words.begin(), static_words.end());
+                publication->m_edits.m_blocks = slab->initialBlocks();
+                publication->m_revision = 1u;
+                publication->m_initial = true;
+            }
+
+            GridStagedFrame initial{};
+            initial.m_world_edge = edge;
+            initial.m_terrain_visuals.push_back(GridTerrainVisual{.m_material_id = 1u, .m_color_rgba = 0xffff'ffffu});
+            initial.m_gpu_particles = published;
+            initial.m_particle_presentation = EParticlePresentation::current;
+            initial.m_slab = std::move(publication);
+
+            test_app.setLightingInspectionSettings({ELightingDiagnostic::occupancy}, 12);
+            std::size_t captured_camera_revision{};
+            test_app.drawAfterClientProvisioning([&] {
+                test_app.submitGridStage(initial);
+                const safe_ptr<const Camera> camera = test_app.getMainCamera();
+                PPR_TEST_ASSERT(camera.isValid());
+                captured_camera_revision = camera->getRevision();
+            });
+            PPR_TEST_ASSERT(test_app.m_last_result.has_value());
+            const RenderFrameResult inspected = *test_app.m_last_result;
+            PPR_TEST_ASSERT(not inspected.m_error);
+            PPR_TEST_ASSERT(inspected.m_presented);
+            PPR_TEST_ASSERT(inspected.m_inspection.has_value());
+            PPR_TEST_ASSERT(grid.releasedSceneStamp().has_value());
+            PPR_TEST_ASSERT(grid.releasedParticleIdentity() == GridParticlePresentationIdentity{world, 1u, 1u, 1u});
+
+            const LightingInspectionStamp &stamp = *inspected.m_inspection;
+            PPR_TEST_ASSERT(stamp.m_settings.m_diagnostic == ELightingDiagnostic::occupancy);
+            PPR_TEST_ASSERT(stamp.m_world == inspected.m_presented_grid);
+            PPR_TEST_ASSERT(stamp.m_world == grid.activeWorldIdentity());
+            PPR_TEST_ASSERT(stamp.m_camera_revision == captured_camera_revision);
+            PPR_TEST_ASSERT(stamp.m_submission == inspected.m_stages[kRenderStagePresent].m_submission);
+            PPR_TEST_ASSERT(stamp.m_submission > inspected.m_stages[kRenderStageScene].m_submission);
+
             WorldLightingPass *const lighting = grid.activeWorldLightingForTest();
             PPR_TEST_ASSERT(lighting != nullptr);
             const u64 accepted_before = lighting->acceptedFrameForTest();
 
-            // The publisher released a newer epoch before this frame: held, not a new
-            // lighting attempt.
+            // Redraw the accepted lighting while the live publication is held.
             live->store(2u, std::memory_order_release);
             PPR_TEST_ASSERT(not test_app.getRenderer().waitOnHost());
             const auto snapshot = [&] {
@@ -3324,11 +3348,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
                 }
 
                 test_app.setLightingInspectionSettings({entry.m_value}, 12);
-                retainEditorTerrain(test_app);
-                PPR_TEST_ASSERT(not test_app.tick(frame_delta));
-                PPR_TEST_ASSERT(not test_app.draw());
+                test_app.drawAfterClientProvisioning([&] { retainEditorTerrain(test_app); });
                 PPR_TEST_ASSERT(test_app.m_last_result.has_value());
                 PPR_TEST_ASSERT(not test_app.m_last_result->m_error and test_app.m_last_result->m_presented);
+                PPR_TEST_ASSERT(test_app.m_last_result->m_scene_source == EFrameSceneSource::released_ab);
                 PPR_TEST_ASSERT(test_app.m_last_result->m_inspection.has_value());
                 PPR_TEST_ASSERT(test_app.m_last_result->m_inspection->m_settings.m_diagnostic == entry.m_value);
                 PPR_TEST_ASSERT(lighting->heldAttempt());
@@ -3341,12 +3364,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         // Off still presents the ordinary picture and posts no inspection
         // stamp; the overlay is an added reader, never a presentation mode.
-        GridPass::GridStagedFrame retained{};
-        retained.m_retain_content = true;
-        test_app.submitGridStage(std::move(retained));
         test_app.setLightingInspectionSettings({ELightingDiagnostic::off}, 12);
-        PPR_TEST_ASSERT(not test_app.tick(frame_delta));
-        PPR_TEST_ASSERT(not test_app.draw());
+        test_app.drawAfterClientProvisioning([&] { retainEditorTerrain(test_app); });
         PPR_TEST_ASSERT(test_app.m_last_result.has_value());
         PPR_TEST_ASSERT(test_app.m_last_result->m_presented);
         PPR_TEST_ASSERT(not test_app.m_last_result->m_inspection.has_value());
