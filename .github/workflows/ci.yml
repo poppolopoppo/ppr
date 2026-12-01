@@ -16,49 +16,35 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    name: linux-clang-dev
+    # Windows is validated on a local host: the native MSVC presets require a
+    # VS 18 Insiders installation, which GitHub-hosted runners do not provide.
+    # Hidden gcc-* presets are excluded because they do not build C++ modules,
+    # and msvc-live is a local-only Edit & Continue preset.
+    runs-on: ubuntu-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        # Excluded on purpose: hidden gcc-* presets do not build C++ modules, and
-        # msvc-live is a local-only Edit & Continue preset (not a CI validation path).
-        include:
-          - name: windows-msvc-dev
-            os: windows-latest
-            preset: msvc-dev
-            msvc_dev_cmd: true
-
-          - name: linux-clang-dev
-            os: ubuntu-latest
-            preset: clang-dev
-            msvc_dev_cmd: false
     env:
-      # ilammy/msvc-dev-cmd exports VCPKG_ROOT pointing at the vcpkg bundled with
-      # Visual Studio, so the clone destination uses its own variable and
-      # VCPKG_ROOT is re-exported from it once the clone exists.
-      PPR_VCPKG_ROOT: ${{ github.workspace }}/_vcpkg
+      VCPKG_ROOT: ${{ github.workspace }}/_vcpkg
       VCPKG_DISABLE_METRICS: "1"
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Enable MSVC developer command prompt
-        if: matrix.msvc_dev_cmd
-        uses: ilammy/msvc-dev-cmd@v1
-
       - name: Install Linux build and test dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             ninja-build \
             pkg-config \
+            clang-22 libc++-22-dev libc++abi-22-dev clang-tools-22 \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
             xvfb xauth \
             libvulkan1 mesa-vulkan-drivers
+          # The clang presets name the unversioned tools, so expose toolchain 22.
+          sudo ln -sf /usr/bin/clang-22 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/clang++-22 /usr/local/bin/clang++
+          sudo ln -sf /usr/bin/clang-scan-deps-22 /usr/local/bin/clang-scan-deps
 
       - name: Setup CMake 4.5 and Ninja
         # Upstream publishes full v4.x.y tags only; a floating @v4 ref does not resolve.
@@ -72,18 +58,17 @@ jobs:
         run: |
           # vcpkg checks out the manifest's builtin-baseline by commit id, so a
           # shallow clone cannot satisfy vcpkg.json's baseline.
-          git clone https://github.com/microsoft/vcpkg.git "$PPR_VCPKG_ROOT"
-          echo "VCPKG_ROOT=$PPR_VCPKG_ROOT" >> "$GITHUB_ENV"
+          git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
 
       - name: Cache vcpkg artifacts
         uses: actions/cache@v4
         with:
           path: |
-            ${{ env.PPR_VCPKG_ROOT }}/downloads
-            ${{ github.workspace }}/out/build/${{ matrix.preset }}/vcpkg_installed
-          key: vcpkg-${{ runner.os }}-${{ matrix.preset }}-${{ hashFiles('vcpkg.json') }}
+            ${{ env.VCPKG_ROOT }}/downloads
+            ${{ github.workspace }}/out/build/clang-dev/vcpkg_installed
+          key: vcpkg-${{ runner.os }}-clang-dev-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            vcpkg-${{ runner.os }}-${{ matrix.preset }}-
+            vcpkg-${{ runner.os }}-clang-dev-
 
       - name: Cache CPM source cache
         uses: actions/cache@v4
@@ -93,36 +78,24 @@ jobs:
           restore-keys: |
             cpm-${{ runner.os }}-
 
-      - name: Bootstrap vcpkg on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: '& "$env:PPR_VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics'
-
-      - name: Bootstrap vcpkg on Linux
-        if: runner.os == 'Linux'
+      - name: Bootstrap vcpkg
         shell: bash
-        run: '"$PPR_VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics'
+        run: '"$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics'
 
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        run: cmake --preset clang-dev
 
       - name: Build
-        run: cmake --build out/build/${{ matrix.preset }} --parallel
+        run: cmake --build out/build/clang-dev --parallel
 
       - name: Test
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run --auto-servernum -- ctest --test-dir "out/build/${{ matrix.preset }}" --parallel --output-on-failure -LE gpu_validation
-          else
-            ctest --test-dir "out/build/${{ matrix.preset }}" --parallel --output-on-failure -LE gpu_validation
-          fi
+          xvfb-run --auto-servernum -- \
+            ctest --test-dir out/build/clang-dev --parallel --output-on-failure -LE gpu_validation
 
       - name: GPU validation
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run --auto-servernum -- ctest --test-dir "out/build/${{ matrix.preset }}" -L gpu_validation --output-on-failure
-          else
-            ctest --test-dir "out/build/${{ matrix.preset }}" -L gpu_validation --output-on-failure
-          fi
+          xvfb-run --auto-servernum -- \
+            ctest --test-dir out/build/clang-dev -L gpu_validation --output-on-failure
