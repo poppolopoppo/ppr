@@ -1945,8 +1945,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
     };
 
     // A target-budget failure is an optional-lane skip, not a stage-A failure.
-    // The admitted frame still submits terrain and gas, never samples or fences
-    // the retained surface, and the next changed shape re-admits immediately.
+    // The admitted frame still submits terrain and gas, then recovers on the
+    // same raster when its allocation budget improves.
     PPR_UNIT_TEST (editor_particle_target_oom_skips_and_recovers_without_reusing_old_surface) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
@@ -1966,6 +1966,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(main_window.isValid());
         GridPass &grid = test_app.getGridPass();
         Renderer &renderer = test_app.getRenderer();
+        constexpr u64 headroom = 2ull * 1024ull * 1024ull * 1024ull;
+        grid.setParticleSurfaceHeadroomForTest(headroom);
 
         constexpr auto frame_delta = std::chrono::milliseconds{16};
         const auto draw_until_presented = [&]() -> RenderFrameResult {
@@ -1993,36 +1995,27 @@ namespace pP::tests::detail::WorldLightingSettlement {
             return slots;
         };
 
-        // One direct preparation at an explicit raster size on the editor's own
-        // queue. The call is outside a frame only to exercise the target/backoff
-        // state machine; no accepted frame is involved.
-        const auto prepare_direct = [&](const u32 width, const u32 height, const u32 attempts) -> std::error_code {
+        // A direct admission probe reports an explicit completion watermark.
+        // It must stop before any encoding, so it needs no camera or submit.
+        const auto prepare_direct =
+            [&](const u32 width, const u32 height, const FenceCompletionValue completed,
+                const SurfaceGeneration generation = kSurfaceGenerationNone) -> std::error_code {
             rhi::ComPtr<rhi::ICommandEncoder> encoder;
             PPR_TEST_ASSERT(
                 not make_error_code(renderer.graphicsQueueForTest()->createCommandEncoder(encoder.writeRef())));
-            // The direct calls below stop at target creation or the matching
-            // backoff, so they never read the camera; the editor's pending
-            // camera is valid only inside its frame.
             const CameraSnapshot camera{};
             const rhi::Viewport viewport = rhi::Viewport::fromSize(
                 static_cast<float>(width), static_cast<float>(height));
             const rhi::ScissorRect scissor = rhi::ScissorRect::fromSize(width, height);
-            std::error_code error{};
-            for (u32 attempt = 0u; attempt < attempts; ++attempt) {
-                PreRenderContext context{
-                    device, *encoder, renderer.completedFenceValue(),
-                    FenceWaitHook{[&](const FenceCompletionValue value) { return renderer.waitForFenceValue(value); }}};
-                error = grid.prepareParticleSurface(context, camera, viewport, scissor);
-                if (error) {
-                    break;
-                }
-            }
-
-            rhi::ComPtr<rhi::ICommandBuffer> commands;
-            PPR_TEST_ASSERT(not make_error_code(encoder->finish(commands.writeRef())));
-            PPR_TEST_ASSERT(not make_error_code(renderer.graphicsQueueForTest()->submit(commands)));
-            PPR_TEST_ASSERT(not make_error_code(renderer.graphicsQueueForTest()->waitOnHost()));
-            return error;
+            const PreRenderContext context{
+                .m_device = device,
+                .m_encoder = *encoder,
+                .m_completed_fence_value = completed,
+                .m_surface_generation = generation,
+            };
+            const auto result = grid.prepareParticleSurface(context, camera, viewport, scissor);
+            PPR_TEST_ASSERT(not grid.particleSurfacePreparationForTest().m_encoded);
+            return result;
         };
 
         stageEditorChunk(test_app);
@@ -2071,10 +2064,29 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::ready);
         PPR_TEST_ASSERT(not renderer.waitOnHost());
         const auto settled_slots = snapshot_slots();
+        const auto ready = grid.particleSurfacePreparationForTest();
+        const auto initial = settled_slots[ready.m_slot];
+        PPR_TEST_ASSERT(initial.m_label != nullptr and initial.m_last_use != kFenceValueNone);
+        PPR_TEST_ASSERT(initial.m_image_bytes == u64{initial.m_width} * initial.m_height * 96u);
 
-        // Admitted 1x resize: the first target create succeeds and the second
-        // injection fails. Stage A must still submit; the retained bundle is
-        // neither read nor fenced.
+        // Model a reader whose fence has not completed yet. Neither growing
+        // nor shrinking may admit new images until that same reader settles.
+        for (const u32 width: {initial.m_width + 1u, initial.m_width - 1u}) {
+            PPR_TEST_ASSERT(not prepare_direct(width, initial.m_height, kFenceValueNone));
+            const auto skipped = grid.particleSurfacePreparationForTest();
+            PPR_TEST_ASSERT(skipped.m_unavailable == EParticleSurfaceUnavailable::readers_in_flight);
+            PPR_TEST_ASSERT(skipped.m_allocation_attempts == ready.m_allocation_attempts);
+            PPR_TEST_ASSERT(skipped.m_budget_samples == ready.m_budget_samples);
+            const auto pinned = snapshot_slots();
+            for (u32 slot = 0u; slot < pinned.size(); ++slot) {
+                PPR_TEST_ASSERT(pinned[slot].m_label == settled_slots[slot].m_label);
+                PPR_TEST_ASSERT(pinned[slot].m_image_bytes == settled_slots[slot].m_image_bytes);
+                PPR_TEST_ASSERT(pinned[slot].m_last_use == settled_slots[slot].m_last_use);
+            }
+        }
+
+        // Six raw images and H's label/base/normal succeed before horizontal
+        // thermal fails. Stage A still submits without an old or partial field.
         const auto resized = windows->configureDisplayWindow(
             *main_window, nullptr, main_window->m_window_position, int2{1281, 721}, std::nullopt);
         PPR_TEST_ASSERT(resized.has_value());
@@ -2082,7 +2094,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // category maps it to the condition the seam injects below.
         PPR_TEST_ASSERT(
             rhi::make_error_code(rhi::errc::out_of_memory).default_error_condition() == std::errc::not_enough_memory);
-        grid.setParticleTargetAllocationFailureForTest(1u, std::make_error_code(std::errc::not_enough_memory));
+        grid.setParticleTargetAllocationFailureForTest(9u, rhi::make_error_code(rhi::errc::out_of_memory));
 
         RenderFrameResult oom{};
         bool oom_frame_seen = false;
@@ -2096,8 +2108,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
             }
 
             const RenderFrameResult &candidate = *test_app.m_last_result;
-            const bool skipped = grid.particleSurfacePreparationForTest().m_preparation ==
-                                 EParticleSurfacePreparation::skipped;
+            const bool skipped = grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::allocation_failed;
             const bool scene_rejected = candidate.m_stages[kRenderStageScene].m_settlement ==
                                         FrameSettlement::kRejected;
             if (skipped or scene_rejected) {
@@ -2110,81 +2121,94 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         PPR_TEST_ASSERT(oom_frame_seen);
         PPR_TEST_ASSERT(oom.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted);
-        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::skipped);
-        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_retry_countdown == 60u);
-        PPR_TEST_ASSERT(not grid.particleSurfacePreparationForTest().m_encoded);
+        const auto degraded = grid.particleSurfacePreparationForTest();
+        PPR_TEST_ASSERT(degraded.m_preparation == EParticleSurfacePreparation::skipped);
+        PPR_TEST_ASSERT(degraded.m_unavailable == EParticleSurfaceUnavailable::allocation_failed);
+        PPR_TEST_ASSERT(degraded.m_allocation_attempts == ready.m_allocation_attempts + 1u);
+        PPR_TEST_ASSERT(degraded.m_budget_samples == 0u);
+        PPR_TEST_ASSERT(not degraded.m_encoded);
         PPR_TEST_ASSERT(not grid.particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque));
         PPR_TEST_ASSERT(not grid.particleSurfaceClassAdmitted(EGridParticleDrawClass::optical));
+        PPR_TEST_ASSERT(not grid.activeParticlePresentation().has_value());
+        PPR_TEST_ASSERT(grid.particleSurfaceTargetsForTest().m_filtered_label == nullptr);
+        PPR_TEST_ASSERT(
+            std::ranges::all_of(snapshot_slots(), [](const auto &slot) { return slot.m_image_bytes == 0u; }));
 
-        // The skipped frame neither fences nor replaces the bundle it declined
-        // to prepare; no slot was read, so all three retain their old owners.
+        // A fault remains armed across repeated same-budget frames, including
+        // preparations past the old 60-frame countdown.
         PPR_TEST_ASSERT(not renderer.waitOnHost());
-        const auto skipped_slots = snapshot_slots();
-        for (u32 slot = 0u; slot < skipped_slots.size(); ++slot) {
-            PPR_TEST_ASSERT(skipped_slots[slot].m_label == settled_slots[slot].m_label);
-            PPR_TEST_ASSERT(skipped_slots[slot].m_width == settled_slots[slot].m_width);
-            PPR_TEST_ASSERT(skipped_slots[slot].m_height == settled_slots[slot].m_height);
-            PPR_TEST_ASSERT(skipped_slots[slot].m_last_use == settled_slots[slot].m_last_use);
+        grid.setParticleTargetAllocationFailureForTest(0u, std::make_error_code(std::errc::io_error));
+        auto *const scene = test_app.getReconstructionPassForTest().sceneTextureForTest();
+        PPR_TEST_ASSERT(scene != nullptr);
+        const auto failed_extent = scene->getDesc().size;
+        for (u32 attempt = 0u; attempt < 64u; ++attempt) {
+            PPR_TEST_ASSERT(
+                not prepare_direct(failed_extent.width, failed_extent.height, renderer.completedFenceValue()));
+            PPR_TEST_ASSERT(grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::allocation_failed);
+            PPR_TEST_ASSERT(
+                grid.particleSurfacePreparationForTest().m_allocation_attempts == degraded.m_allocation_attempts);
+        }
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_budget_samples == 0u);
+
+        for (u32 attempt = 0u; attempt < 3u; ++attempt) {
+            const auto still_degraded = draw_until_presented();
+            PPR_TEST_ASSERT(still_degraded.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted);
+            PPR_TEST_ASSERT(not still_degraded.m_presented_particles.has_value());
+            PPR_TEST_ASSERT(grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::allocation_failed);
+            PPR_TEST_ASSERT(
+                grid.particleSurfacePreparationForTest().m_allocation_attempts == degraded.m_allocation_attempts);
         }
 
-        // A changed shape bypasses the matching backoff and re-admits at once:
-        // terrain and gas present again through a fully accepted A/B/C frame.
-        const auto recovered_resize = windows->configureDisplayWindow(
-            *main_window, nullptr, main_window->m_window_position, int2{1153, 649}, std::nullopt);
-        PPR_TEST_ASSERT(recovered_resize.has_value());
+        grid.setParticleTargetAllocationFailureForTest(0u, {});
+        grid.setParticleSurfaceHeadroomForTest(headroom + 128ull * 1024ull * 1024ull);
         const RenderFrameResult recovered = draw_until_presented();
         PPR_TEST_ASSERT(recovered.m_presented);
+        PPR_TEST_ASSERT(recovered.m_presented_particles.has_value());
         PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::ready);
+        PPR_TEST_ASSERT(
+            grid.particleSurfacePreparationForTest().m_allocation_attempts == degraded.m_allocation_attempts + 1u);
+        auto *const filtered = grid.particleSurfaceTargetsForTest().m_filtered_label;
+        PPR_TEST_ASSERT(filtered != nullptr);
+        PPR_TEST_ASSERT(filtered->getDesc().size.width == failed_extent.width);
+        PPR_TEST_ASSERT(filtered->getDesc().size.height == failed_extent.height);
         for (const RenderStageResult &stage: recovered.m_stages) {
             PPR_TEST_ASSERT(stage.m_settlement == FrameSettlement::kSubmitted);
         }
 
         PPR_TEST_ASSERT(not renderer.waitOnHost());
-        const auto recovered_slots = snapshot_slots();
+        const auto recovered_samples = grid.particleSurfacePreparationForTest().m_budget_samples;
+        // Matching completed storage is reusable even when new allocations
+        // would be denied. On a different extent the preflight cannot consume
+        // the allocation fault until headroom actually covers the bundle.
+        grid.setParticleSurfaceHeadroomForTest(0u);
+        std::ignore = draw_until_presented();
+        const auto reused = grid.particleSurfacePreparationForTest();
+        PPR_TEST_ASSERT(reused.m_preparation == EParticleSurfacePreparation::ready);
+        PPR_TEST_ASSERT(reused.m_allocation_attempts == degraded.m_allocation_attempts + 1u);
+        PPR_TEST_ASSERT(reused.m_budget_samples == recovered_samples);
+        PPR_TEST_ASSERT(not renderer.waitOnHost());
 
-        // Non-OOM target failures still propagate and arm no skip countdown;
-        // two successive attempts prove the second one really retried. The
-        // direct shapes need only differ from the settled window raster.
-        constexpr u32 direct_width = 320u;
-        constexpr u32 direct_height = 200u;
+        const auto current = grid.particleSurfaceSlotForTest(reused.m_slot);
+        const u32 smaller = current.m_width - 1u;
+        const auto completed = renderer.completedFenceValue();
         grid.setParticleTargetAllocationFailureForTest(0u, std::make_error_code(std::errc::io_error));
-        PPR_TEST_ASSERT(prepare_direct(direct_width, direct_height, 1u) == std::errc::io_error);
+        PPR_TEST_ASSERT(not prepare_direct(smaller, current.m_height, completed));
+        PPR_TEST_ASSERT(grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::budget_exhausted);
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_allocation_attempts == reused.m_allocation_attempts);
+        PPR_TEST_ASSERT(
+            std::ranges::all_of(snapshot_slots(), [](const auto &slot) { return slot.m_image_bytes == 0u; }));
+
+        // A new swapchain at the same extent still uses static admission.
+        const auto refused = grid.particleSurfacePreparationForTest();
+        const auto next_generation = recovered.m_surface_generation + 1u;
+        PPR_TEST_ASSERT(not prepare_direct(smaller, current.m_height, completed, next_generation));
+        PPR_TEST_ASSERT(grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::budget_exhausted);
+        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_budget_samples == refused.m_budget_samples);
+
+        grid.setParticleSurfaceHeadroomForTest(headroom);
+        PPR_TEST_ASSERT(prepare_direct(smaller, current.m_height, completed) == std::errc::io_error);
         PPR_TEST_ASSERT(
             grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::unprepared);
-        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_retry_countdown == 0u);
-        PPR_TEST_ASSERT(not grid.particleSurfacePreparationForTest().m_encoded);
-        for (u32 slot = 0u; slot < recovered_slots.size(); ++slot) {
-            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_width == recovered_slots[slot].m_width);
-            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_height == recovered_slots[slot].m_height);
-            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_last_use == recovered_slots[slot].m_last_use);
-        }
-
-        grid.setParticleTargetAllocationFailureForTest(0u, std::make_error_code(std::errc::io_error));
-        PPR_TEST_ASSERT(prepare_direct(direct_width, direct_height, 1u) == std::errc::io_error);
-        PPR_TEST_ASSERT(
-            grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::unprepared);
-        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_retry_countdown == 0u);
-
-        // Matching backoff: after one failure at this shape, 60 prepares succeed
-        // without a target allocation. The armed io_error would fire on the first
-        // attempt, so the countdown is proven by the fault remaining unconsumed.
-        const u32 backoff_width = direct_width + 32u;
-        const u32 backoff_height = direct_height + 32u;
-        grid.setParticleTargetAllocationFailureForTest(1u, std::make_error_code(std::errc::not_enough_memory));
-        PPR_TEST_ASSERT(not prepare_direct(backoff_width, backoff_height, 1u));
-        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::skipped);
-        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_retry_countdown == 60u);
-        const auto backoff_slots = snapshot_slots();
-
-        grid.setParticleTargetAllocationFailureForTest(0u, std::make_error_code(std::errc::io_error));
-        PPR_TEST_ASSERT(not prepare_direct(backoff_width, backoff_height, 60u));
-        PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_retry_countdown == 0u);
-        for (u32 slot = 0u; slot < backoff_slots.size(); ++slot) {
-            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_label == backoff_slots[slot].m_label);
-            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_width == backoff_slots[slot].m_width);
-            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_height == backoff_slots[slot].m_height);
-            PPR_TEST_ASSERT(grid.particleSurfaceSlotForTest(slot).m_last_use == backoff_slots[slot].m_last_use);
-        }
 
         main_window.reset();
         windows.reset();

@@ -1279,6 +1279,25 @@ namespace pP {
         }
 
         Application::onLaneFrameConsumed_(result);
+        if (result.m_drop_reason != ERenderFrameDrop::none) {
+            ++m_diagnostics.m_drops[static_cast<std::size_t>(result.m_drop_reason)];
+        }
+
+        if (result.m_slab_attempt) {
+            const auto &attempt = *result.m_slab_attempt;
+            ++m_diagnostics.m_slab_attempts;
+            m_diagnostics.m_attempted_slab_work += attempt.m_work;
+            if (attempt.m_submission != kFenceValueNone) {
+                ++m_diagnostics.m_slab_submits;
+                m_diagnostics.m_submitted_slab_work += attempt.m_work;
+            }
+        }
+
+        for (const auto &retired: std::span{result.m_retired_slabs}.first(result.m_retired_slab_count)) {
+            ++m_diagnostics.m_slab_retirements;
+            m_diagnostics.m_retired_slab_work += retired.m_work;
+        }
+
         if (result.m_accepted_upsampling.has_value()) {
             m_msaa_committed = *result.m_accepted_upsampling;
         }
@@ -1547,10 +1566,12 @@ namespace pP {
                 onLaneFrameConsumed_(dropped_or_failed);
                 return dropped_or_failed.m_error;
             }
-            if (const std::error_code submit_err = renderLane()->submitFrame(std::move(request))) {
+            if (const std::error_code submit_err =
+                    renderLane()->submitFrame(std::move(request), &dropped_or_failed.m_drop_reason)) {
                 dropped_or_failed.m_dropped = true;
                 if (submit_err == std::make_error_code(std::errc::device_or_resource_busy)) {
-                    if ((++m_lane_dropped_frames % 60u) == 1u) {
+                    if (dropped_or_failed.m_drop_reason == ERenderFrameDrop::queue_full and
+                        (++m_lane_dropped_frames % 60u) == 1u) {
                         PPR_LOG(
                             Editor, info, "dropping frame on full render transport",
                             {
@@ -1559,7 +1580,10 @@ namespace pP {
                             });
                     }
                     onLaneFrameConsumed_(dropped_or_failed);
-                    waitForAdmissionHint_();
+                    if (dropped_or_failed.m_drop_reason == ERenderFrameDrop::queue_full) {
+                        waitForAdmissionHint_();
+                    }
+
                     return default_value_v;
                 }
                 // Non-busy transport failure (lane closed / cancelled): the
@@ -1622,6 +1646,7 @@ namespace pP {
             return inline_result.m_error;
         }
         std::error_code inline_err{};
+        const auto started = observationClock().now();
         try {
             inline_err = executeRenderWork_(inline_request, inline_result);
         } catch (const std::bad_alloc &) {
@@ -1629,6 +1654,9 @@ namespace pP {
         } catch (...) {
             inline_err = std::make_error_code(std::errc::state_not_recoverable);
         }
+
+        inline_result.m_execution_sample.emplace(
+            RenderExecutionSample{packet.m_frame_id, {}, observationClock().now() - started});
         inline_result.m_error = inline_err;
         // The inline route settles the same owned result the lane would post:
         // its aggregate value and per-stage outcomes are already final in
@@ -1761,36 +1789,40 @@ namespace pP {
             }
         };
         Renderer &renderer = getRenderer();
+        const FramePacket &packet = *request.m_packet;
+        const GpuStageIdentity scene_identity{packet.m_frame_id, packet.m_surface_generation, kRenderStageScene};
+        bool slab_work_armed{};
         PPR_DEFER {
-            const auto passes = renderer.gpuPassTimings();
-            out_result.m_gpu_pass_count = std::min(
-                static_cast<u32>(passes.size()), static_cast<u32>(out_result.m_gpu_pass_timings.size()));
-            for (u32 index = 0u; index < out_result.m_gpu_pass_count; ++index) {
-                out_result.m_gpu_pass_timings[index] = passes[index];
+            out_result.m_gpu_timings = renderer.takeRetiredGpuTimings();
+            const auto frontier = renderer.retirementFrontier();
+            for (auto &pending: m_pending_slab_work) {
+                if (pending and pending->m_submission <= frontier) {
+                    out_result.m_retired_slabs[out_result.m_retired_slab_count++] = *pending;
+                    pending.reset();
+                }
             }
 
-            if (out_result.m_gpu_pass_count > 0u) {
-                float total = 0.0f;
-                u64 submission = 0u;
-                bool surface = false;
-                for (u32 index = 0u; index < out_result.m_gpu_pass_count; ++index) {
-                    const GpuFrameTiming &pass = out_result.m_gpu_pass_timings[index];
-                    total += pass.m_milliseconds;
-                    if (pass.m_submission > submission) {
-                        submission = pass.m_submission;
+            if (slab_work_armed) {
+                const auto work = m_grid_pass->takeSlabWorkCounts();
+                const auto fence = out_result.m_stages[kRenderStageScene].m_submission;
+                SlabWorkSample sample{scene_identity, work, fence};
+                out_result.m_slab_attempt = sample;
+
+                if (fence != kFenceValueNone) {
+                    if (fence <= frontier) {
+                        PPR_ASSERT(out_result.m_retired_slab_count < out_result.m_retired_slabs.size());
+                        out_result.m_retired_slabs[out_result.m_retired_slab_count++] = sample;
+                    } else {
+                        const auto slot = std::ranges::find_if(
+                            m_pending_slab_work, [](const auto &entry) { return not entry; });
+                        PPR_ASSERT(slot != m_pending_slab_work.end());
+                        *slot = sample;
                     }
-                    surface = surface or pass.m_surface_frame;
                 }
-                out_result.m_gpu_timing = GpuFrameTiming{submission, total, surface, "frame.total"};
-            } else {
-                out_result.m_gpu_timing = renderer.lastGpuFrameTiming();
             }
-            if (not request.m_grid_stage.m_scene_boundary_closed and m_grid_pass) {
-                if (request.m_observe_grid) {
-                    out_result.m_grid_observations = m_grid_pass->observations();
-                }
 
-                out_result.m_hrc_gpu_timing = m_grid_pass->lastWorldLightingHrcGpuTiming();
+            if (not request.retainedPictureOnly() and request.m_observe_grid and m_grid_pass) {
+                out_result.m_grid_observations = m_grid_pass->observations();
             }
         };
         // Tests-only per-stage submit-failure seam: consumed by exactly this
@@ -1800,7 +1832,6 @@ namespace pP {
         // one. Production never arms it.
         const std::optional<u32> injected_stage = std::exchange(m_test_stage_failure, std::nullopt);
 
-        const FramePacket &packet = *request.m_packet;
         const GridPass::GridStagedFrame &grid_stage = request.m_grid_stage;
         const TrianglePass::TriangleStagedFrame &triangle_stage = request.m_triangle_stage;
         out_result.m_frame_id = packet.m_frame_id;
@@ -1834,6 +1865,8 @@ namespace pP {
             .m_generation = packet.m_surface_generation,
         };
         if (renderer.isSurfaceWorkObsolete(packet_surface)) {
+            out_result.m_dropped = true;
+            out_result.m_drop_reason = ERenderFrameDrop::obsolete_surface;
             PPR_LOG(
                 Editor, info, "dropping packet for obsolete surface generation",
                 {
@@ -1847,11 +1880,10 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(Editor, presentation);
 
         const PresentationGrid grid = *presentation;
-        if (grid_stage.m_scene_boundary_closed) {
+        if (request.retainedPictureOnly()) {
             // The writer owns the live scene. Only the post owner's accepted
             // output and the detached UI are eligible for this packet.
             out_result.m_grid_observations.reset();
-            out_result.m_hrc_gpu_timing.reset();
             return executePresentStage_(request, out_result, grid, std::nullopt, false, injected_stage, clock, cpu);
         }
 
@@ -1964,6 +1996,7 @@ namespace pP {
                 m_reconstruction->discardUnsubmitted();
                 if (post_begin == std::make_error_code(std::errc::device_or_resource_busy)) {
                     out_result.m_dropped = true;
+                    out_result.m_drop_reason = ERenderFrameDrop::stage_capacity;
                     return {};
                 }
                 return post_begin;
@@ -2019,36 +2052,23 @@ namespace pP {
         // so a temporary closure would dangle the moment the full-expression
         // ends (ASan stack-use-after-scope at encode time).
         const auto scene_content_draw = [&](const DrawContext &context) -> std::error_code {
+            if (request.m_scene.m_background) {
+                const CpuObservationScope cpu_draw{clock, cpu.m_grid_draw};
+                PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderBackground(context));
+            }
+
             {
-                const CpuObservationScope cpu_prepare{clock, cpu.m_triangle_draw};
+                const CpuObservationScope cpu_draw{clock, cpu.m_triangle_draw};
                 PPR_RETURN_ERROR_ON_FAIL(
                     Editor, m_triangle_pass->prepare(context.m_device, context.m_render_pipeline_key));
+                PPR_RETURN_ERROR_ON_FAIL(Editor, m_triangle_pass->render(context));
             }
 
             {
                 const CpuObservationScope cpu_draw{clock, cpu.m_grid_draw};
-                // Plan §3 draw order: background, particles (opaque then
-                // optical), opaque terrain, other opaque work, gas, translucent
-                // terrain. Particles live on z = 0 with the terrain, so they are
-                // drawn first and terrain's LessEqual test wins every depth tie;
-                // the optical particle class writes no depth, the opaque one
-                // does. The gas lane keeps its existing depth-disabled slot and
-                // blend. Do not rearrange this for profiling.
-                // Draw switches leave the optical backdrop, projection,
-                // lighting, particle preparation and terrain retirement intact.
-                if (request.m_scene.m_background) {
-                    PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderBackground(context));
-                }
-
-                if (request.m_scene.m_particles) {
-                    const hal::ProfileScope scope{"Scene.Particles"};
-                    context.m_pass.pushDebugGroup("Scene.Particles", {});
-                    PPR_DEFER {
-                        context.m_pass.popDebugGroup();
-                    };
-                    PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderSolidLiquidParticles(context));
-                }
-
+                // Establish opaque depth before either particle class. With
+                // strict Less, particles tied with existing depth cannot
+                // overwrite it; the optical class never changes depth.
                 if (request.m_scene.m_terrain) {
                     const hal::ProfileScope scope{"Scene.Materials"};
                     context.m_pass.pushDebugGroup("Scene.Materials", {});
@@ -2059,12 +2079,16 @@ namespace pP {
                 }
 
                 if (request.m_scene.m_particles) {
-                    const hal::ProfileScope scope{"Scene.Gas"};
-                    context.m_pass.pushDebugGroup("Scene.Gas", {});
+                    const hal::ProfileScope scope{"Scene.Particles"};
+                    context.m_pass.pushDebugGroup("Scene.Particles", {});
                     PPR_DEFER {
                         context.m_pass.popDebugGroup();
                     };
-                    PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGasParticles(context));
+                    const auto timing = renderer.sceneGpuRange(EGpuSceneRange::solid_liquid);
+                    const u64 before = m_grid_pass->encodedCommandCount();
+                    timing.begin(context.m_pass);
+                    PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderSolidLiquidParticles(context));
+                    timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
                 }
 
                 if (request.m_scene.m_terrain) {
@@ -2075,10 +2099,22 @@ namespace pP {
                     };
                     PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderTranslucent(context));
                 }
+
+                if (request.m_scene.m_particles) {
+                    const hal::ProfileScope scope{"Scene.Gas"};
+                    context.m_pass.pushDebugGroup("Scene.Gas", {});
+                    PPR_DEFER {
+                        context.m_pass.popDebugGroup();
+                    };
+                    const auto timing = renderer.sceneGpuRange(EGpuSceneRange::gas);
+                    const u64 before = m_grid_pass->encodedCommandCount();
+                    timing.begin(context.m_pass);
+                    PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGasParticles(context));
+                    timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
+                }
             }
 
-            const CpuObservationScope cpu_draw{clock, cpu.m_triangle_draw};
-            return m_triangle_pass->render(context);
+            return {};
         };
         DrawSubmission scene_draws{string_literal{std::in_place, "scene.content"}, scene_content_draw};
         scene_draws.m_viewport = scene_viewport;
@@ -2099,6 +2135,8 @@ namespace pP {
             // The slab and the cached perspective backdrop consume the fine CH
             // written here, in the same stage-A submission.
             if (m_grid_pass->worldLightingRequired()) {
+                const auto timing = renderer.sceneGpuRange(EGpuSceneRange::lighting);
+                timing.begin(context.m_encoder);
                 PPR_RETURN_ERROR_ON_FAIL(
                     Editor, m_grid_pass->prepareWorldLighting(
                                 context, WorldLightingFrame{
@@ -2107,12 +2145,17 @@ namespace pP {
                                              .m_cell_size_m = request.m_cell_size_m,
                                              .m_lighting = request.m_lighting,
                                          }));
+                timing.end(context.m_encoder, not m_grid_pass->worldLightingHeld());
                 lighting_armed = true;
             }
 
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_grid_pass->prepareBackground(context, scene_camera, scene_viewport, scene_scissor));
             PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->prepareGpuVisibility(context));
+
+            const auto timing = renderer.sceneGpuRange(EGpuSceneRange::particle_prepare);
+            const u64 before = m_grid_pass->encodedCommandCount();
+            timing.begin(context.m_encoder);
             PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->prepareGpuParticles(context));
             // The density lane's 1x accumulation is encoded here, in the same
             // pre-render callback and after the pack/cue/indirect writes, and ends
@@ -2122,6 +2165,7 @@ namespace pP {
             // the scene draw.
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_grid_pass->prepareParticleSurface(context, scene_camera, scene_viewport, scene_scissor));
+            timing.end(context.m_encoder, m_grid_pass->encodedCommandCount() != before);
             return {};
         };
 
@@ -2151,6 +2195,11 @@ namespace pP {
 
         std::error_code frame_error{};
         u64 scene_serial{};
+        if (m_grid_pass->slabActive()) {
+            std::ignore = m_grid_pass->takeSlabWorkCounts();
+            slab_work_armed = true;
+        }
+
         {
             const hal::ProfileScope scope_frame_execute{"PPR.Frame.Execute"};
             const CpuObservationScope cpu_surface{clock, cpu.m_surface};
@@ -2161,7 +2210,7 @@ namespace pP {
             try {
                 frame_error = renderer.render(
                     string_literal{std::in_place, "scene.stage"}, scene_pass_desc, {scene_draws},
-                    PreRenderCallback{scene_prepare}, PostRenderCallback{scene_finalize});
+                    PreRenderCallback{scene_prepare}, PostRenderCallback{scene_finalize}, scene_identity);
             } catch (const std::bad_alloc &) {
                 throw; // The run boundary drains accepted work before fatal propagation.
             } catch (...) {
@@ -2230,7 +2279,8 @@ namespace pP {
                 frame_error = renderer.renderToTexture(
                     output_texture, {resolve_draws},
                     ColorAttachmentOps{.m_clear_color = float4{0.0f, 0.0f, 0.0f, 1.0f}},
-                    PreRenderCallback{resolve_prepare}, PostRenderCallback{resolve_finalize});
+                    PreRenderCallback{resolve_prepare}, PostRenderCallback{resolve_finalize},
+                    GpuStageIdentity{packet.m_frame_id, packet.m_surface_generation, kRenderStageResolve});
             } catch (const std::bad_alloc &) {
                 throw; // The run boundary drains accepted work before fatal propagation.
             } catch (...) {
@@ -2372,7 +2422,8 @@ namespace pP {
                     frame_error = renderer.renderAndPresent(
                         window_snapshot, {surface_passes.data(), pass_count}, packet_surface, &out_result.m_presented,
                         capture ? &out_result.m_surface_pixels : nullptr, capture ? &capture_image_acquired : nullptr,
-                        capture ? &out_result.m_surface_capture_error : nullptr);
+                        capture ? &out_result.m_surface_capture_error : nullptr,
+                        GpuStageIdentity{packet.m_frame_id, packet.m_surface_generation, kRenderStagePresent});
                 } catch (const std::bad_alloc &) {
                     throw; // The run boundary drains accepted work before fatal propagation.
                 } catch (...) {
@@ -2459,12 +2510,14 @@ namespace pP {
                 stage_failure = stage.m_error;
             }
         }
-        if (stage_failure == std::make_error_code(std::errc::resource_unavailable_try_again) or
-            stage_failure == std::make_error_code(std::errc::device_or_resource_busy)) {
+        if (stage_failure == std::errc::resource_unavailable_try_again or
+            stage_failure == std::errc::device_or_resource_busy or
+            stage_failure == std::errc::operation_would_block) {
             // A later stage was definitely rejected by ordinary backpressure:
             // earlier accepted stages stand and the frame is not presented.
             // This is a dropped submission stage, distinct from a frame that
             // never had a render target or an obsolete surface claim.
+            out_result.m_drop_reason = ERenderFrameDrop::stage_capacity;
             [[maybe_unused]] u32 dropped_stage = kRenderStageCount;
             for (u32 stage = 0u; stage < kRenderStageCount; ++stage) {
                 if (out_result.m_stages[stage].m_error == stage_failure) {

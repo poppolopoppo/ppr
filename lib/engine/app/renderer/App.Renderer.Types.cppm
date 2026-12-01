@@ -222,6 +222,8 @@ export namespace pP {
         rhi::ICommandEncoder &m_encoder;
         FenceCompletionValue m_completed_fence_value{kFenceValueNone};
         mutable FenceWaitHook m_wait_for_fence{};
+        // Absent for offscreen callers that do not belong to a swapchain.
+        SurfaceGeneration m_surface_generation{kSurfaceGenerationNone};
     };
 
     using PreRenderCallback = std23::function_ref<std::error_code(const PreRenderContext &)>;

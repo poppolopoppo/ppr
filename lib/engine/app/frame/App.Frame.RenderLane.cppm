@@ -105,6 +105,16 @@ export namespace pP {
         bool m_particles{true};
     };
 
+    enum class ERenderFrameDrop : u8 {
+        none,
+        writer_sealed,
+        stale_boundary,
+        obsolete_surface,
+        queue_full,
+        stage_capacity,
+        count
+    };
+
     struct RenderFrameRequest {
         bool m_observe_grid{false};
         bool m_capture_final_frame{false};
@@ -136,6 +146,11 @@ export namespace pP {
         u64 m_surface_capture_sequence{}; // Snapshot of the main-side diagnostic request.
         std::optional<u64> m_coverage_revision{};
         std::optional<WorldBoundary> m_world_boundary{};
+        TimePoint m_queued_at{};
+
+        [[nodiscard]] bool retainedPictureOnly() const noexcept {
+            return m_grid_stage.m_scene_boundary_closed;
+        }
     };
 
     struct RenderSurfaceRequest {
@@ -162,6 +177,11 @@ export namespace pP {
         u64 m_frame_id{};
         TimePoint m_start{}, m_end{};
         TimeSpan m_staging{}, m_uploads{}, m_grid_prepare{}, m_grid_draw{}, m_triangle_draw{}, m_ui_draw{}, m_surface{};
+    };
+
+    struct RenderExecutionSample {
+        u64 m_frame_id{};
+        TimeSpan m_queue_delay{}, m_execution{};
     };
 
     // ------------------------------------------------------------------
@@ -228,6 +248,16 @@ export namespace pP {
     static_assert(
         std::is_standard_layout_v<LightingInspectionStamp> and std::is_trivially_copyable_v<LightingInspectionStamp>);
 
+    struct SlabWorkSample {
+        GpuStageIdentity m_stage{};
+        SlabWorkCounts m_work{};
+        FenceCompletionValue m_submission{kFenceValueNone};
+    };
+
+    // At most six GPU submissions can be outstanding, only some of which
+    // encode slab work. Retirement never depends on timestamp availability.
+    inline constexpr u32 kSlabRetirementCapacity{6u};
+
     // Per-frame completion posted back to main: submission acceptance is
     // independent of present (a submitted value travels with the fence
     // until completion; a dropped frame carries m_dropped and no value).
@@ -238,10 +268,11 @@ export namespace pP {
         std::optional<GridParticleCensus> m_particle_census{};
 
         std::optional<RenderCpuObservations> m_cpu_observations{};
-        std::optional<GpuFrameTiming> m_gpu_timing{};
-        std::optional<WorldLightingPass::HrcGpuTiming> m_hrc_gpu_timing{};
-        std::array<GpuFrameTiming, 16u> m_gpu_pass_timings{};
-        u32 m_gpu_pass_count{};
+        std::optional<RenderExecutionSample> m_execution_sample{};
+        RetiredGpuTimings m_gpu_timings{};
+        std::optional<SlabWorkSample> m_slab_attempt{};
+        std::array<SlabWorkSample, kSlabRetirementCapacity> m_retired_slabs{};
+        u32 m_retired_slab_count{};
         std::optional<GridPassObservations> m_grid_observations{};
 
         // Distinct control completion on the existing reliable result stream.
@@ -286,6 +317,7 @@ export namespace pP {
         std::error_code m_error{};
         std::error_code m_surface_capture_error{};
         bool m_dropped{false};
+        ERenderFrameDrop m_drop_reason{ERenderFrameDrop::none};
         bool m_surface_capture_attempted{};
         // True only when this frame was submitted and its surface present
         // succeeded. CPU staging and queue acceptance alone do not set it.
@@ -439,7 +471,7 @@ export namespace pP {
         static constexpr std::size_t kResultDepth{4u};
         static constexpr std::size_t kControlDepth{8u};
 
-        RenderLane();
+        explicit RenderLane(const ITimerClock &clock = ITimerClock::steady());
 
         RenderLane(const RenderLane &) = delete;
 
@@ -488,7 +520,8 @@ export namespace pP {
 
         // Nonblocking submit. Full -> device_or_resource_busy (drop the
         // frame, never fail the app); closed -> operation_canceled.
-        [[nodiscard]] std::error_code submitFrame(RenderFrameRequest request) noexcept;
+        [[nodiscard]] std::error_code submitFrame(
+            RenderFrameRequest request, ERenderFrameDrop *drop_reason = nullptr) noexcept;
 
         // Nonblocking hint post (wake/exit/config only; surface requests must
         // use requestSurfaceReconfigure). Never blocks, never fails on capacity:
@@ -594,19 +627,6 @@ export namespace pP {
 
         [[nodiscard]] u64 droppedCount() const noexcept {
             return m_dropped_count.load(std::memory_order_acquire);
-        }
-
-        // Last completed lane execution wall time in microseconds
-        // (monotonically-overwritten last-value gauge for display only).
-        // Written by the worker at the end of each executed frame beside
-        // the lane_execute_end stamp; read by any thread for the honest
-        // main/render split readouts. Relaxed ordering suffices (a stale
-        // read only ages a debug number by one frame). Never consulted
-        // for admission, retirement, park, or teardown decisions — the
-        // ledger/estimate path stays the only hint there. Allocation-free,
-        // noexcept.
-        [[nodiscard]] u64 lastExecuteUs() const noexcept {
-            return m_last_execute_us.load(std::memory_order_relaxed);
         }
 
         // Teardown protocol step: stop admission + signal exit + wake, then
@@ -727,6 +747,7 @@ export namespace pP {
         std::shared_ptr<RenderLaneOperationTicket::Record> m_operation_record{};
         std::optional<WorldBoundary> m_world_boundary{};
         std::optional<WorldUpdateTicket> m_world_writer{};
+        [[nodiscard]] ERenderFrameDrop frameAdmission_(const RenderFrameRequest &request) const noexcept;
         u64 m_operation_sequence{};
         // Set by requestStop: no new owned operation is accepted afterwards,
         // so a release can never be posted behind the exit it precedes.
@@ -742,10 +763,7 @@ export namespace pP {
         std::atomic<u64> m_executing_frames{0u};
         std::atomic<u64> m_submitted_count{0u};
         std::atomic<u64> m_dropped_count{0u};
-        // Display-only last-execute gauge (see lastExecuteUs): single
-        // worker writer, any-thread relaxed readers. Zero until the first
-        // executed frame completes.
-        std::atomic<u64> m_last_execute_us{0u};
+        const ITimerClock &m_execution_clock;
         // First lane error + terminal class as generic errc values (0 =
         // none); reconstructed with the generic category on read.
         std::atomic<int> m_first_error{0};

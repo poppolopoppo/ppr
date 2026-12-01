@@ -3,9 +3,19 @@ module;
 #include "pP/Macros.h"
 
 #if defined(_WIN32)
+#include <Windows.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
 #include <process.h>
 #else
+#if defined(PPR_RHI_VULKAN_MEMORY_BUDGET)
+#include <dlfcn.h>
+#endif
 #include <unistd.h>
+#endif
+
+#if defined(PPR_RHI_VULKAN_MEMORY_BUDGET)
+#include <vulkan/vulkan.h>
 #endif
 
 #include <slang.h>
@@ -615,6 +625,130 @@ namespace pP {
     }
 
     // ------------------------------------------------------------------
+    // native device-local memory budget
+    // ------------------------------------------------------------------
+
+    namespace {
+#if defined(PPR_RHI_VULKAN_MEMORY_BUDGET)
+        // Resolve the loader's Vulkan 1.1 export once. Its trampoline
+        // dispatches through the physical handle, so there is no instance
+        // pointer to invalidate when the RHI destroys and recreates a device.
+        // The loader reference is retained for process lifetime.
+        [[nodiscard]] PFN_vkGetPhysicalDeviceMemoryProperties2 vulkanMemoryPropertiesQuery() noexcept {
+            static const auto properties = [] -> PFN_vkGetPhysicalDeviceMemoryProperties2 {
+#if defined(_WIN32)
+                const auto loader = ::LoadLibraryW(L"vulkan-1.dll");
+                return loader ? std::bit_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                                    ::GetProcAddress(loader, "vkGetPhysicalDeviceMemoryProperties2"))
+                              : nullptr;
+#elif defined(__APPLE__)
+                auto loader = ::dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
+                if (not loader) {
+                    loader = ::dlopen("libvulkan.dylib", RTLD_NOW | RTLD_LOCAL);
+                }
+#else
+                const auto loader = ::dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
+#if not defined(_WIN32)
+                return loader ? reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                                    ::dlsym(loader, "vkGetPhysicalDeviceMemoryProperties2"))
+                              : nullptr;
+#endif
+            }();
+            return properties;
+        }
+
+        [[nodiscard]] std::optional<rhi::DeviceLocalMemoryBudget> vulkanMemoryBudget(
+            const slang_rhi::DeviceNativeHandles &handles) {
+            const auto physical = reinterpret_cast<VkPhysicalDevice>(handles.handles[1].value);
+            const auto properties = vulkanMemoryPropertiesQuery();
+            if (not physical or not properties) {
+                return std::nullopt;
+            }
+
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+            budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+            VkPhysicalDeviceMemoryProperties2 memory{};
+            memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+            memory.pNext = &budget;
+            properties(physical, &memory);
+
+            // Textures use the main device-local heap. Do not combine headroom
+            // from distinct heaps (for example a small host-visible BAR heap).
+            std::optional<rhi::DeviceLocalMemoryBudget> result;
+            VkDeviceSize largest{};
+            for (u32 index = 0u; index < memory.memoryProperties.memoryHeapCount; ++index) {
+                const auto &heap = memory.memoryProperties.memoryHeaps[index];
+                if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0u and heap.size > largest) {
+                    largest = heap.size;
+                    result = rhi::DeviceLocalMemoryBudget{budget.heapBudget[index], budget.heapUsage[index]};
+                }
+            }
+
+            return result and result->m_budget != 0u ? result : std::nullopt;
+        }
+#endif
+
+#if defined(_WIN32)
+        std::optional<rhi::DeviceLocalMemoryBudget> dxgiMemoryBudget(const slang_rhi::DeviceNativeHandles &handles) {
+            auto *const native = reinterpret_cast<ID3D12Device *>(handles.handles[0].value);
+            const auto loader = ::LoadLibraryW(L"dxgi.dll");
+            if (not loader) {
+                return std::nullopt;
+            }
+
+            PPR_DEFER {
+                ::FreeLibrary(loader);
+            };
+            const auto create = std::bit_cast<decltype(&::CreateDXGIFactory1)>(
+                ::GetProcAddress(loader, "CreateDXGIFactory1"));
+            Slang::ComPtr<IDXGIFactory4> factory;
+            if (not native or not create or FAILED(create(IID_PPV_ARGS(factory.writeRef())))) {
+                return std::nullopt;
+            }
+
+            Slang::ComPtr<IDXGIAdapter3> adapter;
+            if (FAILED(factory->EnumAdapterByLuid(native->GetAdapterLuid(), IID_PPV_ARGS(adapter.writeRef())))) {
+                return std::nullopt;
+            }
+
+            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+            if (FAILED(adapter->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+                return std::nullopt;
+            }
+
+            return rhi::DeviceLocalMemoryBudget{info.Budget, info.CurrentUsage};
+        }
+#endif
+    }
+
+    std::optional<rhi::DeviceLocalMemoryBudget> rhi::deviceLocalMemoryBudget(IDevice &device) {
+        const auto type = device.getDeviceType();
+#if defined(PPR_RHI_VULKAN_MEMORY_BUDGET)
+        // The per-device flag is set only when creation requests the
+        // extension and succeeds.
+        if (type == DeviceType::Vulkan and not device.hasFeature(Feature::DeviceLocalMemoryBudget)) {
+            return std::nullopt;
+        }
+#endif
+
+        slang_rhi::DeviceNativeHandles handles{};
+        if (device.getNativeDeviceHandles(&handles) != SLANG_OK) {
+            return std::nullopt;
+        }
+
+        switch (type) {
+#if defined(PPR_RHI_VULKAN_MEMORY_BUDGET)
+            case DeviceType::Vulkan: return vulkanMemoryBudget(handles);
+#endif
+#if defined(_WIN32)
+            case DeviceType::D3D12: return dxgiMemoryBudget(handles);
+#endif
+            default: return std::nullopt;
+        }
+    }
+
+    // ------------------------------------------------------------------
     // projection free functions
     // ------------------------------------------------------------------
 
@@ -652,6 +786,7 @@ namespace pP {
             // lifetime. The device addRefs it; shutdown() releases it only
             // after the device is gone.
             rhi::ComPtr<slang_rhi::IPersistentCache> m_shader_cache{};
+            std::optional<rhi::DeviceLocalMemoryBudget> m_initial_memory_budget{};
             // Ownership of the slang-rhi singleton. getRHI() hands us a
             // process-lifetime instance; destroyRHI() frees it. We may
             // destroy it exactly once — that single successful-initialise
@@ -676,6 +811,11 @@ namespace pP {
 
             [[nodiscard]] rhi::IDevice &getDevice() const noexcept override {
                 return *m_device;
+            }
+
+            [[nodiscard]] std::optional<rhi::DeviceLocalMemoryBudget>
+            initialDeviceLocalMemoryBudget() const noexcept override {
+                return m_initial_memory_budget;
             }
 
             void setCoreValidation(const bool enabled) noexcept override {
@@ -824,6 +964,7 @@ namespace pP {
 
                 PPR_RETURN_ERROR_ON_FAIL(RHI, shader_service.setTargetFormat(compile_target));
 
+                m_initial_memory_budget = rhi::deviceLocalMemoryBudget(*device);
                 m_device = std::move(device);
                 m_instance_owned = true;
                 initialized = true;
@@ -841,6 +982,7 @@ namespace pP {
             }
 
             [[nodiscard]] std::error_code shutdown() override {
+                m_initial_memory_budget.reset();
                 if (m_device) {
                     m_device.setNull();
                 }

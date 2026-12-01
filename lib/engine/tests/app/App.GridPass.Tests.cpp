@@ -1337,6 +1337,7 @@ namespace pP::tests::detail {
                 const PreRenderContext context{fixture.device(), *encoder, fence - 1u};
                 PPR_TEST_ASSERT(not grid.prepareGpuParticles(context));
                 PPR_TEST_ASSERT(not grid.prepareParticleSurface(context, snapshot, viewport, scissor));
+                PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_budget_samples == 0u);
                 fixture.submitAndWait(*encoder);
                 grid.notifyFrameSubmitted(fence);
 
@@ -2237,6 +2238,44 @@ namespace pP::tests::detail {
             }
         };
 
+        PPR_UNIT_TEST (particle_surface_budget_recovery_rebuilds_the_filtered_content) {
+            ParticleFieldFixture gpu{};
+            PPR_DEFER {
+                gpu.shutdown();
+            };
+            gpu.initialize();
+
+            ParticleOpticsFixture fixture{gpu};
+            PPR_DEFER {
+                fixture.finishScene();
+            };
+            fixture.prepareScene();
+
+            constexpr GridTerrainVisual solid{.m_material_id = 1u, .m_color_rgba = 0xff0000ffu};
+            auto stage = opticsStage({solid});
+            setOpticsParticles(stage, {opticsParticle(1u, 0.375, 1u)});
+            constexpr std::array no_occluder{1.0f, 1.0f, 1.0f, 1.0f};
+            constexpr u64 headroom = u64{ParticleOpticsFixture::kExtent} * ParticleOpticsFixture::kExtent * 96u;
+
+            fixture.m_grid.setParticleSurfaceHeadroomForTest(headroom - 1u);
+            const auto unavailable = fixture.render(stage, no_occluder, no_occluder);
+            PPR_TEST_ASSERT(
+                fixture.m_grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::budget_exhausted);
+            PPR_TEST_ASSERT(fixture.m_grid.particleSurfacePreparationForTest().m_allocation_attempts == 0u);
+            PPR_TEST_ASSERT(unavailable[0u] == no_occluder and unavailable[1u][0u] == 1.0f);
+
+            fixture.m_grid.setParticleSurfaceHeadroomForTest(headroom);
+            const auto recovered = fixture.render(stage, no_occluder, no_occluder);
+            PPR_TEST_ASSERT(fixture.m_grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::none);
+            PPR_TEST_ASSERT(fixture.m_grid.particleSurfacePreparationForTest().m_allocation_attempts == 1u);
+            PPR_TEST_ASSERT(recovered[0u][3u] == 0.0f and recovered[0u][0u] > recovered[0u][1u]);
+            PPR_TEST_ASSERT(std::abs(recovered[1u][0u] - fixture.depthAt(0.5f)) < 0.000001f);
+
+            auto *const label = fixture.m_grid.particleSurfaceTargetsForTest().m_filtered_label;
+            constexpr u32 centre = ParticleOpticsFixture::kExtent / 2u;
+            PPR_TEST_ASSERT((gpu.readRow<u32>(label, centre)[centre] & 0xffffu) == solid.m_material_id);
+        };
+
         PPR_UNIT_TEST (particle_optics_uses_the_authored_normal_only_for_solids) {
             ParticleFieldFixture gpu{};
             PPR_DEFER {
@@ -2310,6 +2349,7 @@ namespace pP::tests {
             detail::GridTiles::particle_optics_refracts_only_artwork_and_absorbs_the_additive_view_chord,
             detail::GridTiles::particle_optics_respects_per_sample_scene_depth_and_gas_loses_a_coplanar_tie,
             detail::GridTiles::particle_optics_marker_only_film_reveals_bright_static_samples_when_it_moves,
+            detail::GridTiles::particle_surface_budget_recovery_rebuilds_the_filtered_content,
             detail::GridTiles::particle_optics_uses_the_authored_normal_only_for_solids,
         });
     };

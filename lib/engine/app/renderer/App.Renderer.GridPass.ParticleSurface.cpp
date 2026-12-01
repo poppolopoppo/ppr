@@ -95,6 +95,20 @@ namespace pP {
         constexpr u32 kParticleSurfaceFilterMaxHalo{8u};
         constexpr u32 kParticleSurfaceFilterTile{16u};
 
+        // Raw L/D32/Q/G/T + marker, and two L/Q/G/T filter bundles.
+        // All 14 images are single-sampled in both scene modes.
+        constexpr u64 kParticleSurfaceBytesPerPixel{(4u + 4u + 3u * 8u + 8u) + 2u * (4u + 3u * 8u)};
+        constexpr u64 kParticleSurfaceMinimumReserve{128ull * 1024ull * 1024ull};
+        constexpr u64 kParticleSurfaceBudgetStep{64ull * 1024ull * 1024ull};
+        // An actual OOM may pay for one synchronous driver query per 120
+        // prepares, even across resizes. The driver supplies no latency bound.
+        constexpr u32 kParticleSurfaceFailureRefreshInterval{120u};
+
+        u64 particleSurfaceCeiling(const u64 capacity) noexcept {
+            const u64 reserve = std::max(kParticleSurfaceMinimumReserve, capacity / 8u);
+            return capacity - std::min(capacity, reserve);
+        }
+
         // Raster samples per world native cell at the particle centre layer. The
         // smoothing sigma and its tap count are both derived from it, so the world
         // width of the filter is constant across the zoom range.
@@ -210,33 +224,42 @@ namespace pP {
         m_particle_surface_readback = true;
     }
 
-    std::error_code GridPass::ensureParticleSurfaceTarget_(
-        rhi::IDevice &device, ParticleSurfaceSlot &slot, const u32 width, const u32 height) {
-        // A complete bundle at the requested size is the only reusable state: a
-        // partial creation failure must never look reusable. The caller proved
-        // this slot's last reader completed before selecting it, so replacing the
-        // bundle cannot race an in-flight composite or accumulation.
-        const bool complete = slot.m_label and
-                              slot.m_label_view and
-                              slot.m_depth and
-                              slot.m_depth_view and
-                              slot.m_base and
-                              slot.m_base_view and
-                              slot.m_normal and
-                              slot.m_normal_view and
-                              slot.m_thermal and
-                              slot.m_thermal_view and
-                              slot.m_marker and
-                              slot.m_marker_view and
-                              slot.m_horizontal.complete() and
-                              slot.m_vertical.complete();
-        if (complete and slot.m_width == width and slot.m_height == height) {
-            return {};
+    void GridPass::retireParticleSurfaceSlot_(const u32 index) noexcept {
+        // Roots retain views independently of the slot. Drop those bindings
+        // first so retirement actually releases the images before a resize.
+        for (auto *const cache:
+            {&m_particle_surface_marker_pipeline, &m_particle_surface_select_pipeline,
+                &m_particle_surface_accumulate_pipeline, &m_particle_surface_composite_opaque_pipeline,
+                &m_particle_surface_composite_optical_pipeline}) {
+            if (not *cache) {
+                continue;
+            }
+
+            auto &pipeline = **cache;
+            pipeline.m_slot_frame_cursors[index] = {};
+            pipeline.m_slot_roots[index].setNull();
+            pipeline.m_slot_backdrop_owners[index].clear();
+            pipeline.m_slot_particle_buffers[index] = nullptr;
+            pipeline.m_slot_backdrop_views[index] = nullptr;
+            pipeline.m_slot_atlases[index] = nullptr;
+            pipeline.m_slot_encoded[index] = false;
+            pipeline.m_slot_stale_bindings[index] = false;
+            pipeline.m_slot_last_use[index] = kFenceValueNone;
         }
+
+        m_particle_surface_filter_horizontal.m_roots[index].setNull();
+        m_particle_surface_filter_vertical.m_roots[index].setNull();
+        m_particle_surface_slots[index] = {};
+    }
+
+    std::error_code GridPass::allocateParticleSurfaceTarget_(
+        rhi::IDevice &device, ParticleSurfaceSlot &slot, const u32 width, const u32 height, const u64 image_bytes) {
+        PPR_ASSERT(not slot.m_label);
+        ++m_particle_surface_allocation_attempts;
 
         // One-shot test seam: the successful creates counted here are target
         // textures only, never views, pipelines, samplers or unrelated textures.
-        const auto create_target = [&](rhi::TextureDesc texture_desc, rhi::ITexture **out) -> std::error_code {
+        const auto create_texture = [&](rhi::TextureDesc texture_desc, rhi::ITexture **out) -> std::error_code {
             if (m_particle_target_failure_remaining) {
                 if (*m_particle_target_failure_remaining == 0u) {
                     const std::error_code error = m_particle_target_failure_error;
@@ -255,11 +278,22 @@ namespace pP {
             return make_error_code(device.createTexture(texture_desc, nullptr, out));
         };
 
-        // Build into a local bundle and publish it only on complete success: a
-        // recoverable failure part-way through leaves the previous (still fenced)
-        // bundle and its dimensions untouched, so a later retry rebuilds from a
-        // consistent state instead of matching cached dimensions to half a set.
+        // No root sees the bundle until all textures and views are ready.
+        // Stop touching RHI at the first failure; the local owns the partial
+        // bundle until rollback, with one admission result at the boundary.
         ParticleSurfaceSlot bundle{};
+        std::error_code creation_error{};
+        const auto create_target = [&](const rhi::TextureDesc &desc, rhi::ComPtr<rhi::ITexture> &texture,
+                                       rhi::ComPtr<rhi::ITextureView> &view) {
+            if (creation_error) {
+                return;
+            }
+
+            creation_error = create_texture(desc, texture.writeRef());
+            if (not creation_error) {
+                creation_error = make_error_code(texture->getDefaultView(view.writeRef()));
+            }
+        };
 
         rhi::TextureDesc desc{};
         desc.type = rhi::TextureType::Texture2D;
@@ -272,8 +306,7 @@ namespace pP {
             static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
         desc.defaultState = rhi::ResourceState::ShaderResource;
         desc.label = "grid particle surface label";
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(desc, bundle.m_label.writeRef()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bundle.m_label->getDefaultView(bundle.m_label_view.writeRef()));
+        create_target(desc, bundle.m_label, bundle.m_label_view);
 
         // Transient: synthetic for the marker, then cleared for physical
         // nearest selection. L is the durable depth record.
@@ -281,8 +314,7 @@ namespace pP {
         desc.usage = rhi::TextureUsage::DepthStencil;
         desc.defaultState = rhi::ResourceState::DepthWrite;
         desc.label = "grid particle surface selection depth";
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(desc, bundle.m_depth.writeRef()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bundle.m_depth->getDefaultView(bundle.m_depth_view.writeRef()));
+        create_target(desc, bundle.m_depth, bundle.m_depth_view);
 
         // Q, G and T: the three attribute sums. RGBA16F carries signed normal
         // components and HDR thermal radiance with additive blending.
@@ -291,16 +323,13 @@ namespace pP {
             static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
         desc.defaultState = rhi::ResourceState::ShaderResource;
         desc.label = "grid particle surface base+density (Q)";
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(desc, bundle.m_base.writeRef()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bundle.m_base->getDefaultView(bundle.m_base_view.writeRef()));
+        create_target(desc, bundle.m_base, bundle.m_base_view);
 
         desc.label = "grid particle surface geometry+alpha (G)";
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(desc, bundle.m_normal.writeRef()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bundle.m_normal->getDefaultView(bundle.m_normal_view.writeRef()));
+        create_target(desc, bundle.m_normal, bundle.m_normal_view);
 
         desc.label = "grid particle surface thermal (T)";
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(desc, bundle.m_thermal.writeRef()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bundle.m_thermal->getDefaultView(bundle.m_thermal_view.writeRef()));
+        create_target(desc, bundle.m_thermal, bundle.m_thermal_view);
 
         // The minimum-presence winner record, one texel per raster pixel. Eight
         // bytes per texel: .xy is the nearest centre's offset from the texel centre
@@ -316,15 +345,14 @@ namespace pP {
             static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
         desc.defaultState = rhi::ResourceState::ShaderResource;
         desc.label = "grid particle surface marker";
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(desc, bundle.m_marker.writeRef()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bundle.m_marker->getDefaultView(bundle.m_marker_view.writeRef()));
+        create_target(desc, bundle.m_marker, bundle.m_marker_view);
 
         // The two separable smoothing bundles at the same raster size. Each is one
         // 4-byte label plus three RGBA16F sums per texel (28 bytes/texel, 56 bytes of
         // added scratch per slot); the horizontal pass writes the first and the
         // vertical pass reads it and writes the second, so neither is filtered in
         // place and no dispatch reads the buffer it writes.
-        const auto create_bundle = [&](const char *const label, ParticleSurfaceBundle &into) -> std::error_code {
+        const auto create_bundle = [&](const char *const label, ParticleSurfaceBundle &into) {
             rhi::TextureDesc scratch{};
             scratch.type = rhi::TextureType::Texture2D;
             scratch.size = {.width = width, .height = height, .depth = 1u};
@@ -338,32 +366,26 @@ namespace pP {
             scratch.label = label;
 
             scratch.format = rhi::Format::R32Uint;
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(scratch, into.m_label.writeRef()));
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, into.m_label->getDefaultView(into.m_label_view.writeRef()));
+            create_target(scratch, into.m_label, into.m_label_view);
 
             scratch.format = rhi::Format::RGBA16Float;
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(scratch, into.m_base.writeRef()));
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, into.m_base->getDefaultView(into.m_base_view.writeRef()));
-
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(scratch, into.m_normal.writeRef()));
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, into.m_normal->getDefaultView(into.m_normal_view.writeRef()));
-
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, create_target(scratch, into.m_thermal.writeRef()));
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, into.m_thermal->getDefaultView(into.m_thermal_view.writeRef()));
-            return {};
+            create_target(scratch, into.m_base, into.m_base_view);
+            create_target(scratch, into.m_normal, into.m_normal_view);
+            create_target(scratch, into.m_thermal, into.m_thermal_view);
         };
 
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, create_bundle("grid particle surface smoothing scratch (horizontal)", bundle.m_horizontal));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, create_bundle("grid particle surface smoothing scratch (vertical)", bundle.m_vertical));
+        create_bundle("grid particle surface smoothing scratch (horizontal)", bundle.m_horizontal);
+        create_bundle("grid particle surface smoothing scratch (vertical)", bundle.m_vertical);
 
-        // Publish: the old bundle (if any) is released here, after every new
-        // member exists. The slot's completion value belongs to the slot, not to
-        // the images, so it is preserved.
+        if (creation_error == std::errc::not_enough_memory) {
+            return creation_error;
+        }
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, creation_error);
+
+        bundle.m_image_bytes = image_bytes;
         bundle.m_width = width;
         bundle.m_height = height;
-        bundle.m_last_use = slot.m_last_use;
+        bundle.m_spatial_msaa = m_spatial_msaa;
         slot = std::move(bundle);
         return {};
     }
@@ -554,10 +576,6 @@ namespace pP {
             pipeline.label = entry;
             PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createComputePipeline(pipeline, into.m_pipeline.writeRef()));
 
-            for (auto &root: into.m_roots) {
-                PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createRootShaderObject(into.m_program, root.writeRef()));
-            }
-
             return {};
         };
         PPR_RETURN_ERROR_ON_FAIL(
@@ -583,7 +601,8 @@ namespace pP {
                           cache->m_pipeline->getProgram() != program or
                           (composite and (cache->m_pipeline->getDesc().targets[0].alpha.srcFactor ==
                                              rhi::BlendFactor::Zero) != dynamic_alpha))) {
-            m_deferred_releases.defer(m_last_submitted_value, [held = std::move(*cache)]() mutable { held = {}; });
+            const auto last_reader = std::ranges::max(cache->m_slot_last_use);
+            m_deferred_releases.defer(last_reader, [held = std::move(*cache)]() mutable { held = {}; });
             cache.reset();
             key.reset();
         }
@@ -1018,7 +1037,6 @@ namespace pP {
         const float samples_per_cell, const u32 halo) {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, program.m_pipeline and
-                              program.m_roots[slot_index] and
                               m_world.m_terrain_palette and
                               source.complete() and
                               target.complete() and
@@ -1029,7 +1047,13 @@ namespace pP {
 
         // One root per program and ring slot, authored here: the two dispatches
         // bind different bundles, so they cannot share a root.
-        auto *const root = program.m_roots[slot_index].get();
+        auto &slot_root = program.m_roots[slot_index];
+        if (not slot_root) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, context.m_device.createRootShaderObject(program.m_program, slot_root.writeRef()));
+        }
+
+        auto *const root = slot_root.get();
         rhi::ShaderCursor cursor{root};
         auto *const palette = m_world.m_terrain_palette.get();
         PPR_RETURN_ERROR_ON_FAIL(
@@ -1097,6 +1121,11 @@ namespace pP {
             return std::make_error_code(std::errc::not_connected);
         }
 
+        auto &pressure = m_particle_surface_pressure;
+        if (pressure.m_prepares_before_refresh != 0u) {
+            --pressure.m_prepares_before_refresh;
+        }
+
         const ParticleSurfaceLane lane = m_world.m_particle_surface;
         if (not lane.admitted()) {
             return {};
@@ -1108,74 +1137,159 @@ namespace pP {
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
 
-        // Ensure the shared surface owners before the passes open: a retryable
-        // terrain-visual upload must not leave a render pass open, and the passes
-        // must never depend on the scene pass having created an owner.
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureParticleSurfaceOwners_(context.m_device));
-
         // Full-raster targets, not the window or the final presentation size.
         const u32 width = scissor.maxX;
         const u32 height = scissor.maxY;
+        const u64 pixels = u64{width} * height;
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            width != 0u and height != 0u ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+            GridPass, pixels != 0u and pixels <= std::numeric_limits<u64>::max() / kParticleSurfaceBytesPerPixel
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::invalid_argument));
+        const u64 required = pixels * kParticleSurfaceBytesPerPixel;
 
-        // The matching-shape backoff deliberately skips before selecting or
-        // waiting on a ring slot: a skipped frame produces no target and reads
-        // none, so it must not acquire a slot solely to do nothing.
-        const bool failed_shape = m_particle_surface_failed_width == width and
-                                  m_particle_surface_failed_height == height and
-                                  m_particle_surface_failed_spatial_msaa == m_spatial_msaa;
-        if (failed_shape and m_particle_surface_retry_countdown > 0u) {
-            --m_particle_surface_retry_countdown;
+        // A replacement swapchain can free scene memory at the same extent.
+        // A standalone capture with no generation does not reset rejections.
+        if (context.m_surface_generation != kSurfaceGenerationNone and
+            context.m_surface_generation != pressure.m_surface_generation) {
+            pressure.m_surface_generation = context.m_surface_generation;
+            m_particle_surface_denials.clear();
+        }
+
+        const auto skip = [&](const EParticleSurfaceUnavailable reason) -> std::error_code {
+            m_particle_surface_unavailable = reason;
             m_particle_surface_preparation = EParticleSurfacePreparation::skipped;
             return {};
-        }
+        };
 
-        // Completion-fenced slot: never write a bundle a submitted frame may
-        // still read. The wait fallback only fires past the credit bound.
-        std::array<FenceCompletionValue, kTileRingSize> values{};
+        const auto completed = context.m_completed_fence_value;
+        std::ignore = m_deferred_releases.reclaim(completed);
+
+        // Prefer the last slot if it is complete and matches. Retire completed
+        // incompatible slots, including their roots, before looking at budget.
+        // A resize may not allocate while a reader still owns the old extent.
+        u32 selected = kTileRingSize;
+        u32 empty = kTileRingSize;
+        bool incompatible_reader = false;
         for (u32 index = 0u; index < kTileRingSize; ++index) {
-            values[index] = m_particle_surface_slots[index].m_last_use;
+            auto &candidate = m_particle_surface_slots[index];
+            const bool matches = candidate.matches(width, height, m_spatial_msaa);
+            if (not slotFenceComplete(completed, candidate.m_last_use)) {
+                incompatible_reader |= not matches;
+                continue;
+            }
+
+            if (matches) {
+                if (selected == kTileRingSize or index == m_particle_surface_slot) {
+                    selected = index;
+                }
+
+                continue;
+            }
+
+            if (candidate.m_label) {
+                retireParticleSurfaceSlot_(index);
+            }
+
+            if (empty == kTileRingSize) {
+                empty = index;
+            }
         }
 
-        const u32 selected = selectRingSlot(context.m_completed_fence_value, values, m_particle_surface_slot);
-        if (not slotFenceComplete(context.m_completed_fence_value, values[selected])) [[unlikely]] {
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, context.m_wait_for_fence(values[selected]));
+        if (selected == kTileRingSize) {
+            if (incompatible_reader or empty == kTileRingSize) {
+                return skip(EParticleSurfaceUnavailable::readers_in_flight);
+            }
+
+            // Admit from the device's startup budget and the bundles
+            // still owned after retirement. No live query is needed.
+            auto ceiling = m_particle_surface_test_ceiling;
+            if (not ceiling) {
+                ceiling = m_particle_surface_startup_budget.transform(particleSurfaceCeiling);
+            }
+
+            u64 headroom = ceiling.value_or(0u);
+            for (const auto &resident: m_particle_surface_slots) {
+                headroom -= std::min(headroom, resident.m_image_bytes);
+            }
+
+            const u64 generation = headroom / kParticleSurfaceBudgetStep;
+            const auto denial = std::ranges::find_if(m_particle_surface_denials, [&](const auto &entry) {
+                return entry.m_width == width and entry.m_height == height and entry.m_spatial_msaa == m_spatial_msaa;
+            });
+            const auto end = m_particle_surface_denials.end();
+
+            const auto deny = [&](const EParticleSurfaceUnavailable reason) -> std::error_code {
+                const bool allocation_failed = reason == EParticleSurfaceUnavailable::allocation_failed;
+                const bool report = allocation_failed or denial == end or generation > denial->m_reported_generation;
+                if (denial == end) {
+                    m_particle_surface_denials.push_back(
+                        {generation, generation, width, height, reason, m_spatial_msaa});
+                } else {
+                    denial->m_static_headroom_bucket = generation;
+                    denial->m_reported_generation = std::max(generation, denial->m_reported_generation);
+                    denial->m_reason = reason;
+                }
+
+                if (report) {
+                    [[maybe_unused]] const auto memory = allocation_failed and not m_particle_surface_test_ceiling
+                                                             ? pressure.m_memory
+                                                             : std::nullopt;
+                    PPR_LOG(
+                        GridPass, warning, "particle surface targets unavailable",
+                        {{"width", width}, {"height", height}, {"spatial_msaa", static_cast<u32>(m_spatial_msaa)},
+                            {"required_bytes", required}, {"static_headroom_bytes", headroom},
+                            {"static_budget_generation", generation},
+                            {"allocation_attempt", m_particle_surface_allocation_attempts},
+                            {"usage_known", static_cast<u32>(memory.has_value())},
+                            {"device_usage_bytes", memory.value_or(rhi::DeviceLocalMemoryBudget{}).m_usage},
+                            {"device_budget_bytes", memory.value_or(rhi::DeviceLocalMemoryBudget{}).m_budget},
+                            {"reason", static_cast<u32>(reason)}});
+                }
+
+                return skip(reason);
+            };
+
+            if (not ceiling) {
+                return deny(EParticleSurfaceUnavailable::capacity_unavailable);
+            }
+
+            const bool failed_allocation = denial != end and
+                                           denial->m_reason == EParticleSurfaceUnavailable::allocation_failed;
+            if (headroom < required) {
+                return failed_allocation ? skip(EParticleSurfaceUnavailable::budget_exhausted)
+                                         : deny(EParticleSurfaceUnavailable::budget_exhausted);
+            }
+
+            // Re-arm only on a new surface generation or increased owned
+            // headroom. Diagnostic usage never drives admission.
+            if (failed_allocation and generation <= denial->m_static_headroom_bucket) {
+                return skip(EParticleSurfaceUnavailable::allocation_failed);
+            }
+
+            selected = empty;
+            const auto target_error = allocateParticleSurfaceTarget_(
+                context.m_device, m_particle_surface_slots[selected], width, height, required);
+            if (target_error == std::errc::not_enough_memory) {
+                if (not m_particle_surface_test_ceiling and pressure.m_prepares_before_refresh == 0u) {
+                    pressure.m_memory = rhi::deviceLocalMemoryBudget(context.m_device);
+                    pressure.m_prepares_before_refresh = kParticleSurfaceFailureRefreshInterval;
+                    ++m_particle_surface_budget_samples;
+                }
+
+                return deny(EParticleSurfaceUnavailable::allocation_failed);
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, target_error);
+            if (denial != end) {
+                denial->m_reason = EParticleSurfaceUnavailable::none;
+            }
         }
+
+        // Shared visual prerequisites are checked before opening any pass.
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureParticleSurfaceOwners_(context.m_device));
 
         m_particle_surface_slot = selected;
         auto &slot = m_particle_surface_slots[selected];
-        if (const std::error_code target_error = ensureParticleSurfaceTarget_(context.m_device, slot, width, height);
-            target_error) {
-            // Only exhaustion of the optional lane's target budget is skipped.
-            // Every other target failure (device loss, malformed descriptor,
-            // pipeline/binding setup) still reaches the caller.
-            if (target_error != std::errc::not_enough_memory) {
-                PPR_RETURN_ERROR_ON_FAIL(GridPass, target_error);
-            }
-
-            const bool first_failure = not failed_shape;
-            m_particle_surface_failed_width = width;
-            m_particle_surface_failed_height = height;
-            m_particle_surface_failed_spatial_msaa = m_spatial_msaa;
-            m_particle_surface_retry_countdown = 60u;
-            if (first_failure) {
-                PPR_LOG(
-                    GridPass, warning, "particle surface targets unavailable",
-                    {{"width", width}, {"height", height}, {"spatial_msaa", static_cast<u32>(m_spatial_msaa)}});
-                PPR_LOG_WARNING_ON_FAIL(GridPass, target_error);
-            }
-
-            m_particle_surface_preparation = EParticleSurfacePreparation::skipped;
-            return {};
-        }
-
-        m_particle_surface_failed_width = 0u;
-        m_particle_surface_failed_height = 0u;
-        m_particle_surface_failed_spatial_msaa = false;
-        m_particle_surface_retry_countdown = 0u;
-
         m_particle_surface_pixel_world = particleSurfacePixelWorld_(camera);
 
         // Sigma follows the world width; only the number of taps is capped.

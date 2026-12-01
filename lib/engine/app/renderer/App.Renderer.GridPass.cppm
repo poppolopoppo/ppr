@@ -354,6 +354,14 @@ export namespace pP {
         ready
     };
 
+    enum class EParticleSurfaceUnavailable : u8 {
+        none,
+        readers_in_flight,
+        capacity_unavailable,
+        budget_exhausted,
+        allocation_failed
+    };
+
     // ------------------------------------------------------------------
     // per-instance particle descriptions
     // ------------------------------------------------------------------
@@ -661,6 +669,25 @@ export namespace pP {
 
     // Owner-lane snapshot. Counts describe encoded commands and retained terrain
     // resources, not GPU completion, driver allocation size or total VRAM.
+    struct SlabWorkCounts {
+        u64 m_upload_bytes{};
+        u64 m_upload_ranges{};
+        u64 m_visible_blocks{};
+        u64 m_visible_groups{};
+        u64 m_indirect_records{};
+        u64 m_triangles{};
+
+        SlabWorkCounts &operator+=(const SlabWorkCounts &rhs) noexcept {
+            m_upload_bytes += rhs.m_upload_bytes;
+            m_upload_ranges += rhs.m_upload_ranges;
+            m_visible_blocks += rhs.m_visible_blocks;
+            m_visible_groups += rhs.m_visible_groups;
+            m_indirect_records += rhs.m_indirect_records;
+            m_triangles += rhs.m_triangles;
+            return *this;
+        }
+    };
+
     struct GridPassObservations {
         u64 m_draw_commands{};
         u64 m_dispatch_commands{};
@@ -703,6 +730,9 @@ export namespace pP {
         u32 m_background_targets{};
         u32 m_particle_root_bindings{};
         u64 m_texture_decoded_bytes{};
+        u64 m_particle_surface_image_bytes{};
+        std::optional<rhi::DeviceLocalMemoryBudget> m_particle_surface_failure_memory{};
+        EParticleSurfaceUnavailable m_particle_surface_unavailable{EParticleSurfaceUnavailable::none};
     };
 
     // ------------------------------------------------------------------
@@ -886,6 +916,12 @@ export namespace pP {
             const rhi::ScissorRect &scissor);
         [[nodiscard]] std::error_code renderParticleSurface(
             const DrawContext &context, EGridParticleDrawClass draw_class);
+        [[nodiscard]] EParticleSurfaceUnavailable particleSurfaceUnavailable() const noexcept {
+            return m_particle_surface_preparation == EParticleSurfacePreparation::skipped
+                       ? m_particle_surface_unavailable
+                       : EParticleSurfaceUnavailable::none;
+        }
+
         // True when the phase is admitted for the rows this frame draws. Admission
         // is world-scoped: it is derived from the accepted packed metadata owner,
         // so a rejected incoming inventory cannot change it, and it is independent
@@ -933,6 +969,10 @@ export namespace pP {
             u32 m_required_halo{};
         };
         [[nodiscard]] ParticleSurfaceTargetsForTest particleSurfaceTargetsForTest() const noexcept {
+            if (m_particle_surface_preparation == EParticleSurfacePreparation::skipped) {
+                return {};
+            }
+
             const ParticleSurfaceSlot &slot = m_particle_surface_slots[m_particle_surface_slot];
             return {
                 slot.m_label.get(), slot.m_depth.get(), slot.m_base.get(), slot.m_normal.get(), slot.m_thermal.get(),
@@ -942,32 +982,30 @@ export namespace pP {
                 m_particle_surface_filter_halo, m_particle_surface_filter_required_halo};
         }
 
-        // Test-only readiness, backoff and slot-fence observation. Proves that a
-        // skipped prepare did not encode, stamp or replace a retained bundle.
+        // Test-only readiness and allocation observations.
         struct ParticleSurfacePreparationForTest {
-            EParticleSurfacePreparation m_preparation{EParticleSurfacePreparation::unprepared};
-            bool m_encoded{};
+            u64 m_allocation_attempts{};
+            u64 m_budget_samples{};
             u32 m_slot{};
-            u32 m_retry_countdown{};
-            u32 m_failed_width{};
-            u32 m_failed_height{};
-            bool m_failed_spatial_msaa{};
+            EParticleSurfacePreparation m_preparation{EParticleSurfacePreparation::unprepared};
+            EParticleSurfaceUnavailable m_unavailable{EParticleSurfaceUnavailable::none};
+            bool m_encoded{};
         };
 
         [[nodiscard]] ParticleSurfacePreparationForTest particleSurfacePreparationForTest() const noexcept {
             return {
-                m_particle_surface_preparation, m_particle_surface_encoded, m_particle_surface_slot,
-                m_particle_surface_retry_countdown, m_particle_surface_failed_width, m_particle_surface_failed_height,
-                m_particle_surface_failed_spatial_msaa};
+                m_particle_surface_allocation_attempts, m_particle_surface_budget_samples, m_particle_surface_slot,
+                m_particle_surface_preparation, particleSurfaceUnavailable(), m_particle_surface_encoded};
         }
 
         // Test-only extent and reader fence of one surface ring slot, independent
         // of which slot the next prepare selects.
         struct ParticleSurfaceSlotForTest {
             rhi::ITexture *m_label{};
+            u64 m_image_bytes{};
+            FenceCompletionValue m_last_use{kFenceValueNone};
             u32 m_width{};
             u32 m_height{};
-            FenceCompletionValue m_last_use{kFenceValueNone};
         };
         [[nodiscard]] ParticleSurfaceSlotForTest particleSurfaceSlotForTest(const u32 slot) const noexcept {
             if (slot >= kTileRingSize) {
@@ -975,7 +1013,13 @@ export namespace pP {
             }
 
             const ParticleSurfaceSlot &target = m_particle_surface_slots[slot];
-            return {target.m_label.get(), target.m_width, target.m_height, target.m_last_use};
+            return {target.m_label.get(), target.m_image_bytes, target.m_last_use, target.m_width, target.m_height};
+        }
+
+        // Override the static ceiling after reserve; nullopt restores the
+        // device's boot-time value. Never sample native pressure for this seam.
+        void setParticleSurfaceHeadroomForTest(const std::optional<u64> bytes) noexcept {
+            m_particle_surface_test_ceiling = bytes;
         }
 
         // One-shot target-texture allocation failure seam. Only the particle
@@ -1045,9 +1089,21 @@ export namespace pP {
         /// The activated world's initial upload remains pending.
         void discardPendingSlabEdit() noexcept;
         [[nodiscard]] std::error_code prepareSlabUploads(const PreRenderContext &context);
+        [[nodiscard]] bool slabActive() const noexcept {
+            return m_world.m_slab != nullptr;
+        }
+
         [[nodiscard]] u64 slabRevision() const noexcept;
         [[nodiscard]] u64 slabEditCountForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *slabInstancesForTest() const noexcept;
+
+        [[nodiscard]] SlabWorkCounts takeSlabWorkCounts() noexcept {
+            return std::exchange(m_slab_work, SlabWorkCounts{});
+        }
+
+        [[nodiscard]] u64 encodedCommandCount() const noexcept {
+            return m_draw_commands + m_dispatch_commands;
+        }
 
         // ------------------------------------------------------------------
         // world-lighting owner
@@ -1060,6 +1116,10 @@ export namespace pP {
         [[nodiscard]] std::error_code prepareWorldLighting(
             const PreRenderContext &context, const WorldLightingFrame &frame);
         [[nodiscard]] std::optional<WorldLightingPass::HrcGpuTiming> lastWorldLightingHrcGpuTiming() const noexcept;
+        [[nodiscard]] bool worldLightingHeld() const noexcept {
+            return m_world.m_lighting and m_world.m_lighting->heldAttempt();
+        }
+
         [[nodiscard]] std::error_code finalizeWorldLighting(const PreRenderContext &context);
         [[nodiscard]] std::error_code bindWorldLighting(rhi::ShaderCursor &cursor) const;
         // C-stage retained inspection overlay. The active world owns the
@@ -1518,19 +1578,19 @@ export namespace pP {
         // Every signature-keyed render pipeline cache this pass owns. Update,
         // submission accounting, retirement and backdrop release walk this one
         // list so a new lane cannot be missed by one of them.
-        [[nodiscard]] std::array<std::optional<GridCachedPipeline> *, 9u> cachedPipelines_() noexcept {
+        [[nodiscard]] std::array<std::optional<GridCachedPipeline> *, 10u> cachedPipelines_() noexcept {
             return {
                 &m_cached_pipeline, &m_particle_gas_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
-                &m_background_spatial_pipeline, &m_particle_surface_select_pipeline,
-                &m_particle_surface_accumulate_pipeline, &m_particle_surface_composite_opaque_pipeline,
-                &m_particle_surface_composite_optical_pipeline};
+                &m_background_spatial_pipeline, &m_particle_surface_marker_pipeline,
+                &m_particle_surface_select_pipeline, &m_particle_surface_accumulate_pipeline,
+                &m_particle_surface_composite_opaque_pipeline, &m_particle_surface_composite_optical_pipeline};
         }
-        [[nodiscard]] std::array<const std::optional<GridCachedPipeline> *, 9u> cachedPipelines_() const noexcept {
+        [[nodiscard]] std::array<const std::optional<GridCachedPipeline> *, 10u> cachedPipelines_() const noexcept {
             return {
                 &m_cached_pipeline, &m_particle_gas_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
-                &m_background_spatial_pipeline, &m_particle_surface_select_pipeline,
-                &m_particle_surface_accumulate_pipeline, &m_particle_surface_composite_opaque_pipeline,
-                &m_particle_surface_composite_optical_pipeline};
+                &m_background_spatial_pipeline, &m_particle_surface_marker_pipeline,
+                &m_particle_surface_select_pipeline, &m_particle_surface_accumulate_pipeline,
+                &m_particle_surface_composite_opaque_pipeline, &m_particle_surface_composite_optical_pipeline};
         }
 
         struct ParticleChunk {
@@ -1986,8 +2046,28 @@ export namespace pP {
             // reconstructs. 56 bytes per raster texel of scratch per slot.
             ParticleSurfaceBundle m_horizontal{};
             ParticleSurfaceBundle m_vertical{};
+            u64 m_image_bytes{};
             FenceCompletionValue m_last_use{kFenceValueNone};
             u32 m_width{}, m_height{};
+            bool m_spatial_msaa{};
+
+            [[nodiscard]] bool matches(u32 width, u32 height, bool spatial_msaa) const noexcept {
+                return m_label and m_width == width and m_height == height and m_spatial_msaa == spatial_msaa;
+            }
+        };
+
+        struct ParticleSurfaceAllocationDenial {
+            u64 m_static_headroom_bucket{};
+            u64 m_reported_generation{};
+            u32 m_width{}, m_height{};
+            EParticleSurfaceUnavailable m_reason{};
+            bool m_spatial_msaa{};
+        };
+
+        struct ParticleSurfaceFailurePressure {
+            std::optional<rhi::DeviceLocalMemoryBudget> m_memory{};
+            SurfaceGeneration m_surface_generation{kSurfaceGenerationNone};
+            u32 m_prepares_before_refresh{};
         };
 
         // Derives the phase and class admission from the retained palette and
@@ -1995,11 +2075,9 @@ export namespace pP {
         // return, so a held frame's direct draws exclude the same phases the
         // surface passes reconstruct.
         void deriveParticleSurfaceLane_() noexcept;
-        // Ensures the slot's label/depth/Q/G bundle exists at the requested raster
-        // size. The slot was already proven complete, so replacement never touches
-        // an in-flight target.
-        [[nodiscard]] std::error_code ensureParticleSurfaceTarget_(
-            rhi::IDevice &device, ParticleSurfaceSlot &slot, u32 width, u32 height);
+        void retireParticleSurfaceSlot_(u32 index) noexcept;
+        [[nodiscard]] std::error_code allocateParticleSurfaceTarget_(
+            rhi::IDevice &device, ParticleSurfaceSlot &slot, u32 width, u32 height, u64 image_bytes);
         // One density pixel in world-plane metres at the camera's z = 0 plane.
         // The quad padding and the cull-plane guard both use it, so the raster
         // footprint and the visibility margin agree.
@@ -2098,13 +2176,14 @@ export namespace pP {
         bool m_particle_surface_encoded{};
         bool m_particle_surface_readback{};
         EParticleSurfacePreparation m_particle_surface_preparation{EParticleSurfacePreparation::unprepared};
-        // A failed optional target allocation must not fail the frame. Retry
-        // after a short backoff, or immediately when the extent or MSAA mode
-        // changes, so a transient budget shortfall can recover.
-        u32 m_particle_surface_retry_countdown{};
-        u32 m_particle_surface_failed_width{};
-        u32 m_particle_surface_failed_height{};
-        bool m_particle_surface_failed_spatial_msaa{};
+        EParticleSurfaceUnavailable m_particle_surface_unavailable{EParticleSurfaceUnavailable::none};
+        // Records are device-scoped and keyed by raster extent and mode.
+        Array<ParticleSurfaceAllocationDenial> m_particle_surface_denials{};
+        ParticleSurfaceFailurePressure m_particle_surface_pressure{};
+        std::optional<u64> m_particle_surface_startup_budget{};
+        u64 m_particle_surface_allocation_attempts{};
+        u64 m_particle_surface_budget_samples{};
+        std::optional<u64> m_particle_surface_test_ceiling{};
         // One-shot tests-only fault consumed only by target texture creation.
         std::optional<u32> m_particle_target_failure_remaining{};
         std::error_code m_particle_target_failure_error{};
@@ -2286,6 +2365,7 @@ export namespace pP {
         rhi::ComPtr<rhi::IShaderProgram> m_slab_program{};
         rhi::ComPtr<rhi::IRenderPipeline> m_slab_pipeline{};
         std::optional<RenderPipelineSignature> m_slab_signature{};
+        SlabWorkCounts m_slab_work{};
 
         // ------------------------------------------------------------------
         // per-world resources

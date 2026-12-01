@@ -99,10 +99,10 @@ namespace pP {
     // render lane
     // ------------------------------------------------------------------
 
-    RenderLane::RenderLane()
+    RenderLane::RenderLane(const ITimerClock &clock)
         : m_frames(std::make_shared<RawChannel>(kFrameDepth, sizeof(std::shared_ptr<const RenderFrameRequest>))),
           m_results(std::make_shared<RawChannel>(kResultDepth, kResultPayloadBytes)),
-          m_controls(std::make_shared<RawChannel>(kControlDepth, sizeof(RenderControl))) {
+          m_controls(std::make_shared<RawChannel>(kControlDepth, sizeof(RenderControl))), m_execution_clock{clock} {
         // Overflow stash is pre-sized so the bounded 2-permit settlement
         // path stays allocation-free in practice: pushes never allocate
         // until the stash itself overflows (terminal path, above).
@@ -166,7 +166,6 @@ namespace pP {
         m_terminal_error.store(0, std::memory_order_release);
         m_final_sweep_error.store(0, std::memory_order_release);
         m_last_sweep_outstanding.store(0u, std::memory_order_release);
-        m_last_execute_us.store(0u, std::memory_order_relaxed);
         m_worker_finished.store(false, std::memory_order_release);
 
         // Synchronous init ON the lane: the owner id is established there
@@ -302,7 +301,23 @@ namespace pP {
         return {};
     }
 
-    std::error_code RenderLane::submitFrame(RenderFrameRequest request) noexcept {
+    ERenderFrameDrop RenderLane::frameAdmission_(const RenderFrameRequest &request) const noexcept {
+        if (request.retainedPictureOnly()) {
+            return request.m_world_boundary ? ERenderFrameDrop::stale_boundary : ERenderFrameDrop::none;
+        }
+
+        if (m_world_writer) {
+            return ERenderFrameDrop::writer_sealed;
+        }
+
+        return request.m_world_boundary == m_world_boundary ? ERenderFrameDrop::none : ERenderFrameDrop::stale_boundary;
+    }
+
+    std::error_code RenderLane::submitFrame(RenderFrameRequest request, ERenderFrameDrop *const drop_reason) noexcept {
+        if (drop_reason) {
+            *drop_reason = ERenderFrameDrop::none;
+        }
+
         if (m_stop_initiated.load(std::memory_order_acquire) or not m_running.load(std::memory_order_acquire))
             [[unlikely]] {
             const std::error_code closed{std::make_error_code(std::errc::operation_canceled)};
@@ -312,15 +327,24 @@ namespace pP {
 
         {
             const std::lock_guard guard{m_sync_mutex};
-            if (m_world_writer or request.m_world_boundary != m_world_boundary) {
+            const auto rejected = frameAdmission_(request);
+            if (rejected != ERenderFrameDrop::none) {
+                if (drop_reason) {
+                    *drop_reason = rejected;
+                }
+
                 return std::make_error_code(std::errc::device_or_resource_busy);
             }
         }
 
-        auto reserved = m_frames->producerReserve(sizeof(request), RawChannel::drop_if_full);
+        auto reserved = m_frames->producerReserve(
+            sizeof(std::shared_ptr<const RenderFrameRequest>), RawChannel::drop_if_full);
         if (not reserved.has_value()) [[unlikely]] {
             if (reserved.error() == RawChannel::error_full) {
                 m_dropped_count.fetch_add(1u, std::memory_order_acq_rel);
+                if (drop_reason) {
+                    *drop_reason = ERenderFrameDrop::queue_full;
+                }
             }
             const std::error_code translated = translateProduceError_(reserved.error());
 
@@ -332,6 +356,7 @@ namespace pP {
         // never stores it, so a stale producer snapshot cannot overwrite a
         // newer worker outstanding value.
         m_queued_frames.fetch_add(1u, std::memory_order_acq_rel);
+        request.m_queued_at = m_execution_clock.now();
         try {
             new (reserved->data()) std::shared_ptr<const RenderFrameRequest>(
                 std::make_shared<const RenderFrameRequest>(std::move(request)));
@@ -1104,7 +1129,10 @@ namespace pP {
         std::error_code result{};
         try {
             if (record->m_continuation) {
-                const auto advanced = (*record->m_continuation)();
+                const auto advanced = [&] {
+                    const hal::ProfileScope scope{"PPR.Frame.LaneContinuation"};
+                    return (*record->m_continuation)();
+                }();
                 if (advanced and not *advanced) {
                     const std::lock_guard guard{m_sync_mutex};
                     record->m_phase = Phase::pending;
@@ -1169,29 +1197,26 @@ namespace pP {
         result.m_reservation_epoch = holder->m_reservation_epoch;
         result.m_reservation_frame_id = holder->m_reservation_frame_id;
         RenderFrameExecutor *executor = nullptr;
-        bool world_reader_admitted = false;
+        ERenderFrameDrop rejected{};
         {
             const std::lock_guard guard{m_sync_mutex};
-            // An admitted executor runs ahead of any later writer operation
-            // on this lane. Unclaimed packets cannot cross the seal.
-            world_reader_admitted = not m_world_writer and holder->m_world_boundary == m_world_boundary;
+            // Only a live scene reader claims the boundary; a retained
+            // picture can execute without joining the writer transaction.
+            rejected = frameAdmission_(*holder);
         }
         {
             const std::lock_guard guard{m_callback_mutex};
             executor = m_executor ? &m_executor : nullptr;
         }
-        // True lane-execution wall clock for the display-only gauge (see
-        // lastExecuteUs). Two steady_clock reads, one relaxed store: no
-        // allocation, noexcept, worker thread only.
-        const std::chrono::steady_clock::time_point execute_start = std::chrono::steady_clock::now();
         {
             // Executor runs OUTSIDE the callback lock: it may legitimately
             // need the same mutex indirectly (wake/notify/timeout paths), so
             // lock ownership would deadlock escalation. Reseating (via
             // setExecutor) never races a running executor — the contract
             // binds it before the first submit.
-            if (executor != nullptr and world_reader_admitted) {
+            if (executor != nullptr and rejected == ERenderFrameDrop::none) {
                 const hal::ProfileScope scope_lane_execute{"PPR.Frame.LaneExecute"};
+                const auto started = m_execution_clock.now();
                 try {
                     result.m_error = (*executor)(*holder, result);
                 } catch (const std::bad_alloc &) {
@@ -1199,10 +1224,16 @@ namespace pP {
                 } catch (...) {
                     result.m_error = std::make_error_code(std::errc::state_not_recoverable);
                 }
+
+                const auto elapsed = m_execution_clock.now() - started;
+                result.m_execution_sample.emplace(
+                    RenderExecutionSample{result.m_frame_id, started - holder->m_queued_at, elapsed});
             } else {
-                result.m_error = world_reader_admitted ? std::make_error_code(std::errc::not_connected)
-                                                       : std::error_code{};
+                result.m_error = rejected == ERenderFrameDrop::none
+                                     ? std::make_error_code(std::errc::not_connected)
+                                     : std::error_code{};
                 result.m_dropped = true;
+                result.m_drop_reason = rejected;
                 try {
                     result.m_grid_reset_caches = holder->m_grid_stage.m_reset_caches;
                     result.m_grid_full_refresh = holder->m_grid_stage.m_full_refresh;
@@ -1219,16 +1250,6 @@ namespace pP {
         if (result.m_error) {
             noteFirstError_(result.m_error);
         }
-        // Gauge write: executor wall time in microseconds, monotonically
-        // overwriting the last value. Display only — never read back for
-        // admission/retirement. The clamp only guards a non-monotonic
-        // clock; steady_clock never goes backwards here.
-        const std::chrono::steady_clock::time_point execute_end = std::chrono::steady_clock::now();
-        const i64 execute_delta_us =
-            std::chrono::duration_cast<std::chrono::microseconds>(execute_end - execute_start).count();
-        const u64 execute_us = execute_delta_us > 0 ? static_cast<u64>(execute_delta_us) : 0u;
-        m_last_execute_us.store(execute_us, std::memory_order_relaxed);
-
         m_executing_frames.fetch_sub(1u, std::memory_order_acq_rel);
 
         // Sweep fence work on the lane (affinity-safe: the Renderer is lane
