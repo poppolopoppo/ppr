@@ -16,7 +16,7 @@ export namespace pP {
     // valid post-processing/history/statistics region; B may carry padding.
 
     struct PresentationGrid {
-        int2 m_window{}, m_resolved{}, m_raster{}, m_backing{};
+        int2 m_window{zero_v}, m_resolved{zero_v}, m_raster{zero_v}, m_backing{zero_v};
         u32 m_pixel_scale{1u};
 
         [[nodiscard]] bool operator==(const PresentationGrid &other) const noexcept {
@@ -39,6 +39,15 @@ export namespace pP {
 
     /// Source-raster texels per target texel along the same projected span.
     [[nodiscard]] float2 materialGradientScaleForSpans(int2 raster_span, int2 target_span) noexcept;
+
+    // Scene draws only; preparation and transport are independent.
+    struct SceneVisibility {
+        bool m_background{true};
+        bool m_terrain{true};
+        bool m_particles{true};
+
+        [[nodiscard]] bool operator==(const SceneVisibility &) const noexcept = default;
+    };
 
     // ------------------------------------------------------------------
     // resolved scene binding and post settings

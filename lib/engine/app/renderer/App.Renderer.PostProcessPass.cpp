@@ -749,12 +749,10 @@ namespace pP {
         m_cursor = 0u;
         m_selected = 0u;
         m_picture_read.reset();
-        m_presented_picture_source = {};
         m_resolved_extent = int2{zero_v};
         m_frame_world = {};
         m_exposure_slot = 0u;
         m_exposure_valid = false;
-        m_exposure_world = {};
         m_active_baseline = {};
         m_active_baseline_valid = false;
         m_pending_settings = {};
@@ -965,7 +963,8 @@ namespace pP {
 
         // Adaptation is independent of reconstruction history: the previous
         // offset comes from the last accepted post frame in the same world.
-        const bool history_valid = m_exposure_valid and m_frame_world == m_exposure_world;
+        const bool history_valid = m_exposure_valid and
+                                   m_frame_world == m_slots[m_exposure_slot].m_picture_source.m_content.m_grid;
         const rhi::Binding previous(history_valid ? m_slots[m_exposure_slot].m_exposure_view : m_empty_exposure_view);
         m_pending_exposure_read = history_valid;
         m_pending_exposure_read_slot = m_exposure_slot;
@@ -1244,20 +1243,17 @@ namespace pP {
         return {};
     }
 
-    std::error_code PostProcessPass::present(const DrawContext &context, const PresentationGrid &grid) {
+    std::error_code PostProcessPass::present(const DrawContext &context, const PictureReadLease &lease) {
         const hal::ProfileScope scope{"App.Pass.PostProcess.Present"};
-        const u32 source_slot = m_picture_read ? m_picture_read->m_slot : m_selected;
         PPR_RETURN_ERROR_ON_FAIL(
-            PostProcess, m_ready and source_slot < kFrameRingSlots and m_slots[source_slot].m_output
-                             ? std::error_code{}
-                             : std::make_error_code(std::errc::operation_not_permitted));
+            PostProcess,
+            m_picture_read == lease ? std::error_code{} : std::make_error_code(std::errc::operation_not_permitted));
+        OutputSlot &slot = m_slots[lease.m_slot];
+        PPR_ASSERT(slot.m_picture_generation == lease.m_generation);
 
-        OutputSlot &slot = m_slots[source_slot];
-        PPR_ASSERT(not m_picture_read or slot.m_picture_generation == m_picture_read->m_generation);
-
-        // The pass's own bookkeeping: the resolved extent this frame was begun
-        // with and the user's pixel scale. A disagreement here means the wrong
-        // slot, pipeline, or PresentParameters, so it stays fatal.
+        // The selected B owns both the integer grid and post settings.
+        const auto &key = slot.m_picture_source.m_key;
+        const auto &grid = key.m_grid;
         PPR_RETURN_ERROR_ON_FAIL(
             PostProcess, grid.m_resolved.x == slot.m_extent.x and
                                  grid.m_resolved.y == slot.m_extent.y and
@@ -1303,8 +1299,8 @@ namespace pP {
         // A disabled control is the identity and skips every extra cross tap. The
         // shader sharpens resolved texels, so the same five loads serve every pixel
         // scale and the nearest enlargement replicates the result.
-        parameters.m_sharpen_strength = m_pending_settings.m_sharpen_enabled ? m_pending_settings.m_sharpen_strength
-                                                                             : 0.0f;
+        const auto &settings = key.m_post;
+        parameters.m_sharpen_strength = settings.m_sharpen_enabled ? settings.m_sharpen_strength : 0.0f;
 
         rhi::ShaderCursor cursor{slot.m_present_root};
         rhi::ShaderCursor constants;
@@ -1325,31 +1321,39 @@ namespace pP {
         return {};
     }
 
-    bool PostProcessPass::retainedPictureAvailable(
-        const int2 resolved_extent, const GridWorldIdentity world) const noexcept {
-        if (not m_ready or not m_exposure_valid or m_exposure_slot >= kFrameRingSlots) {
-            return false;
+    std::optional<PostProcessPass::PictureReadLease> PostProcessPass::latchProducedPicture(
+        const FenceCompletionValue generation) noexcept {
+        if (m_picture_read or
+            not m_exposure_valid or
+            generation == kFenceValueNone or
+            m_slots[m_exposure_slot].m_picture_generation != generation) {
+            return {};
         }
 
-        const OutputSlot &slot = m_slots[m_exposure_slot];
-        return slot.m_output and
-               m_exposure_world == world and
-               slot.m_extent.x == resolved_extent.x and
-               slot.m_extent.y == resolved_extent.y;
+        m_picture_read = PictureReadLease{this, generation, m_exposure_slot};
+        return m_picture_read;
     }
 
-    void PostProcessPass::selectRetainedPicture(const int2 resolved_extent) noexcept {
-        if (not m_ready or m_picture_read or not m_exposure_valid or m_exposure_slot >= kFrameRingSlots) {
-            return;
+    std::optional<PostProcessPass::PictureReadLease> PostProcessPass::latchRetainedPicture(
+        const AppliedPictureKey &requested, const std::optional<GridWorldIdentity> world) noexcept {
+        if (m_picture_read or not m_exposure_valid) {
+            return {};
         }
 
         const OutputSlot &slot = m_slots[m_exposure_slot];
-        if (not slot.m_output or slot.m_extent.x != resolved_extent.x or slot.m_extent.y != resolved_extent.y) {
-            return;
+        const auto &source = slot.m_picture_source;
+        if (not slot.m_retainable or source.m_key != requested or (world and source.m_content.m_grid != *world)) {
+            return {};
         }
 
-        m_picture_read = PictureReadLease{
-            .m_source = slot.m_picture_source, .m_generation = slot.m_picture_generation, .m_slot = m_exposure_slot};
+        m_picture_read = PictureReadLease{this, slot.m_picture_generation, m_exposure_slot};
+        return m_picture_read;
+    }
+
+    void PostProcessPass::invalidateRetainedPicture() noexcept {
+        if (m_exposure_valid) {
+            m_slots[m_exposure_slot].m_retainable = false;
+        }
     }
 
     std::error_code PostProcessPass::finalize(const PreRenderContext &) {
@@ -1369,8 +1373,11 @@ namespace pP {
             slot.m_last_use = std::max(slot.m_last_use, submit_value);
             slot.m_retained_submission = submit_value;
             slot.m_picture_generation = submit_value;
+            source.m_content.m_grid = m_frame_world;
             source.m_extent = slot.m_extent;
+            source.m_key.m_post = m_pending_settings;
             slot.m_picture_source = source;
+            slot.m_retainable = source.m_key.m_lighting.has_value();
 
             // The exposure history texture was read by this submission; extend
             // its reader fence so its slot cannot be rewritten before completion.
@@ -1383,7 +1390,6 @@ namespace pP {
             // baseline. Rejected attempts never reach this function.
             m_exposure_slot = m_selected;
             m_exposure_valid = true;
-            m_exposure_world = m_frame_world;
             m_active_baseline = m_pending_active_elapsed;
             m_active_baseline_valid = true;
         }
@@ -1393,28 +1399,21 @@ namespace pP {
         m_rendered = false;
     }
 
-    PostProcessPass::PictureSource PostProcessPass::selectedPictureSource() const noexcept {
-        return m_picture_read ? m_picture_read->m_source : PictureSource{};
+    const PostProcessPass::PictureSource &PostProcessPass::pictureSource(const PictureReadLease &lease) const noexcept {
+        PPR_ASSERT(m_picture_read == lease);
+        const auto &slot = m_slots[lease.m_slot];
+        PPR_ASSERT(slot.m_picture_generation == lease.m_generation);
+        return slot.m_picture_source;
     }
 
-    PostProcessPass::PictureSource PostProcessPass::presentedPictureSource() const noexcept {
-        return m_presented_picture_source;
-    }
+    void PostProcessPass::settlePictureRead(
+        const PictureReadLease &lease, const FenceCompletionValue present_value) noexcept {
+        PPR_ASSERT(m_picture_read == lease);
+        auto &slot = m_slots[lease.m_slot];
+        PPR_ASSERT(slot.m_picture_generation == lease.m_generation);
 
-    void PostProcessPass::notifyPresented(const FenceCompletionValue present_value) noexcept {
-        // Stage C (and any retained-picture draw) is a reader of the output
-        // picture, so the slot stays pinned through that submission.
-        if (m_picture_read) {
-            OutputSlot &slot = m_slots[m_picture_read->m_slot];
-            PPR_ASSERT(slot.m_picture_generation == m_picture_read->m_generation);
-            slot.m_last_use = std::max(slot.m_last_use, present_value);
-            m_last_submitted_value = std::max(m_last_submitted_value, present_value);
-            m_presented_picture_source = m_picture_read->m_source;
-            m_picture_read.reset();
-        }
-    }
-
-    void PostProcessPass::discardUnsubmittedPresentation() noexcept {
+        slot.m_last_use = std::max(slot.m_last_use, present_value);
+        m_last_submitted_value = std::max(m_last_submitted_value, present_value);
         m_picture_read.reset();
     }
 

@@ -126,15 +126,6 @@ export namespace pP {
         retained_c
     };
 
-    // Scene draws only; preparation and transport are independent.
-    struct SceneVisibility {
-        bool m_background{true};
-        bool m_terrain{true};
-        bool m_particles{true};
-
-        [[nodiscard]] bool operator==(const SceneVisibility &) const noexcept = default;
-    };
-
     enum class ERenderFrameDrop : u8 {
         none,
         writer_sealed,
@@ -331,6 +322,7 @@ export namespace pP {
         // Producer of the pixels presented by C. Retained C carries the
         // original accepted B stamp, including its serial and resolved extent.
         std::optional<ReconstructionHistoryStamp> m_presented_reconstruction{};
+        FenceCompletionValue m_presented_picture_generation{kFenceValueNone};
         u64 m_presented_camera_revision{}, m_presented_camera_cut{}, m_presented_coverage_revision{};
         // Present only when stage B accepts the mode carried by the request.
         std::optional<bool> m_accepted_upsampling{};

@@ -281,12 +281,13 @@ export namespace pP {
         // presentation and stage settlement
         // ------------------------------------------------------------------
 
-        // A compatible sealed view may select the accepted post output.
-        // A sealed view with no eligible picture presents only the detached UI.
+        // C consumes a picture already latched by its caller, or explicitly
+        // presents detached UI alone.
         [[nodiscard]] std::error_code executePresentStage_(
             const RenderFrameRequest &request, RenderFrameResult &out_result, const PresentationGrid &grid,
-            std::optional<GridWorldIdentity> scene_world, bool lighting_armed, std::optional<u32> injected_stage,
-            const ITimerClock *clock, RenderCpuObservations &cpu, bool ui_only = false);
+            std::optional<PostProcessPass::PictureReadLease> picture, bool lighting_armed,
+            std::optional<u32> injected_stage, const ITimerClock *clock, RenderCpuObservations &cpu,
+            bool ui_only = false);
 
         // Submission acceptance is independent of present: every participant
         // stamps off the accepted SUBMIT value (lastSubmitted advancement),
@@ -329,27 +330,10 @@ export namespace pP {
             float m_cell_size_m{};
         };
 
-        struct LogicalPictureView {
-            std::array<float, 32u> m_matrices{};
-            Viewport m_viewport{};
-            PresentationGrid m_grid{};
-            PostProcessSettings m_post{};
-            WorldLightingControls m_lighting{};
-            u64 m_cut{};
-            i32 m_sky_hour{};
-            SceneVisibility m_visibility{};
-            ELightingDiagnostic m_inspection{};
-            bool m_upsampling{};
-
-            [[nodiscard]] bool operator==(const LogicalPictureView &) const noexcept = default;
-        };
-
-        [[nodiscard]] static LogicalPictureView pictureView_(
+        [[nodiscard]] static PostProcessPass::AppliedPictureKey pictureKey_(
             const RenderFrameRequest &request, const PresentationGrid &grid) noexcept;
         void publishReleasedScene_(std::optional<ReleasedScene> scene) noexcept;
         std::optional<ReleasedScene> m_released_scene{};
-        std::optional<LogicalPictureView> m_picture_view{};
-        u64 m_picture_view_serial{};
 
         std::optional<mesh::SceneAsset> m_scene{};
         Array<image::ImageAsset> m_images{};

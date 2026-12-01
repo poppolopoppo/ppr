@@ -1219,7 +1219,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
             submit(fixture, *encoder);
         }
 
-        PPR_TEST_ASSERT(not post.retainedPictureAvailable(extent, world));
+        PostProcessPass::AppliedPictureKey key{};
+        key.m_grid = *makePresentationGrid(extent, 1u);
+        key.m_lighting = PostProcessPass::PictureLighting{.m_sky_hour = 8};
+        PPR_TEST_ASSERT(not post.latchRetainedPicture(key, world));
         const WorldBoundary produced{19u, 32u, 15u, EWorldBoundaryPhase::released};
         const GridParticlePresentationIdentity particles{world, 8u, 9u, 12u};
         ReconstructionHistoryStamp history{};
@@ -1228,14 +1231,16 @@ namespace pP::tests::detail::WorldLightingSettlement {
         history.m_established = true;
         history.m_reset = true;
         post.notifySubmitted(
-            1u, {.m_boundary = produced,
-                    .m_grid = world,
+            1u, {.m_content = {produced, world},
+                    .m_key = key,
                     .m_particles = particles,
-                    .m_presentation_serial = 1u,
-                    .m_history = history});
-        PPR_TEST_ASSERT(post.retainedPictureAvailable(extent, world));
-        PPR_TEST_ASSERT(not post.retainedPictureAvailable(int2{32, 64}, world));
-        PPR_TEST_ASSERT(not post.retainedPictureAvailable(extent, GridWorldIdentity{2u, 1u, 1u}));
+                    .m_history = history,
+                    .m_presentation_serial = 1u});
+        const auto accepted_exposure = post.exposureRoleForTest();
+        auto different_key = key;
+        different_key.m_lighting->m_sky_hour = 12;
+        PPR_TEST_ASSERT(not post.latchRetainedPicture(different_key, world));
+        PPR_TEST_ASSERT(not post.latchRetainedPicture(key, GridWorldIdentity{2u, 1u, 1u}));
 
         // A later resolve attempt is definitely rejected: it commits no
         // exposure role and the previously accepted picture stays presentable.
@@ -1246,47 +1251,80 @@ namespace pP::tests::detail::WorldLightingSettlement {
             PPR_TEST_ASSERT(not post.prepare(context, view, settings, active_elapsed));
         }
         post.discardUnsubmitted();
-        PPR_TEST_ASSERT(post.retainedPictureAvailable(extent, world));
-        post.selectRetainedPicture(extent);
-        const auto retained = post.selectedPictureSource();
+        const auto preserved_exposure = post.exposureRoleForTest();
+        PPR_TEST_ASSERT(preserved_exposure.m_slot == accepted_exposure.m_slot);
+        PPR_TEST_ASSERT(preserved_exposure.m_active_baseline == accepted_exposure.m_active_baseline);
+        const auto old_picture = post.latchRetainedPicture(key, world);
+        PPR_TEST_ASSERT(old_picture and old_picture->generation() == 1u);
+        const auto &retained = post.pictureSource(*old_picture);
         PPR_TEST_ASSERT(
-            retained.m_boundary == produced and retained.m_grid == world and retained.m_particles == particles);
+            retained.m_content.m_boundary == produced and
+            retained.m_content.m_grid == world and
+            retained.m_particles == particles);
         PPR_TEST_ASSERT(retained.m_extent.x == extent.x and retained.m_extent.y == extent.y);
         PPR_TEST_ASSERT(retained.m_presentation_serial == 1u and retained.m_history.m_reset);
 
         // A later producer from a newer particle epoch cannot retarget an
         // already-selected C, even if its own B is accepted first.
+        const GridWorldIdentity newer_world{2u, 2u, 2u};
         const WorldBoundary newer_boundary{19u, 32u, 16u, EWorldBoundaryPhase::released};
-        const GridParticlePresentationIdentity newer_particles{world, 9u, 10u, 13u};
-        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, world, 1u));
+        const GridParticlePresentationIdentity newer_particles{newer_world, 9u, 10u, 13u};
+        auto newer_view = view;
+        newer_view.m_world = newer_world;
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, newer_world, 1u));
         {
             auto encoder = makeEncoder(fixture);
             PreRenderContext context{fixture.device(), *encoder, 1u, {}};
-            PPR_TEST_ASSERT(not post.prepare(context, view, settings, active_elapsed));
+            PPR_TEST_ASSERT(not post.prepare(context, newer_view, settings, active_elapsed));
             submit(fixture, *encoder);
         }
         history.m_presentation_serial = 2u;
         history.m_reset = false;
         post.notifySubmitted(
-            2u, {.m_boundary = newer_boundary,
-                    .m_grid = world,
+            2u, {.m_content = {newer_boundary, newer_world},
+                    .m_key = different_key,
                     .m_particles = newer_particles,
-                    .m_presentation_serial = 2u,
-                    .m_history = history});
+                    .m_history = history,
+                    .m_presentation_serial = 2u});
 
         // Stage C presenting that retained picture extends its reader fence and
         // commits no new exposure/history state.
-        post.notifyPresented(3u);
-        const auto presented = post.presentedPictureSource();
-        PPR_TEST_ASSERT(presented.m_boundary == produced and presented.m_particles == particles);
-        PPR_TEST_ASSERT(presented.m_presentation_serial == 1u and presented.m_history.m_presentation_serial == 1u);
-        PPR_TEST_ASSERT(post.retainedPictureAvailable(extent, world));
+        PPR_TEST_ASSERT(
+            retained.m_content.m_boundary == produced and
+            retained.m_content.m_grid == world and
+            retained.m_particles == particles);
+        PPR_TEST_ASSERT(retained.m_presentation_serial == 1u and retained.m_history.m_presentation_serial == 1u);
+        PPR_TEST_ASSERT(retained.m_key == key);
+        post.settlePictureRead(*old_picture, 3u);
+        PPR_TEST_ASSERT(post.exposureRoleForTest().m_slot != old_picture->slot());
 
-        post.selectRetainedPicture(extent);
-        PPR_TEST_ASSERT(post.selectedPictureSource().m_particles == newer_particles);
-        post.discardUnsubmittedPresentation();
-        PPR_TEST_ASSERT(post.presentedPictureSource().m_presentation_serial == 1u);
-        PPR_TEST_ASSERT(not post.collectCompleted(3u));
+        PPR_TEST_ASSERT(not post.latchRetainedPicture(key, newer_world));
+        const auto new_picture = post.latchRetainedPicture(different_key, newer_world);
+        PPR_TEST_ASSERT(new_picture and new_picture->generation() == 2u);
+        PPR_TEST_ASSERT(post.pictureSource(*new_picture).m_particles == newer_particles);
+        post.settlePictureRead(*new_picture, kFenceValueNone);
+
+        const auto after_failure = post.latchRetainedPicture(different_key, newer_world);
+        PPR_TEST_ASSERT(after_failure == new_picture);
+        PPR_TEST_ASSERT(post.pictureSource(*after_failure).m_content.m_boundary == newer_boundary);
+        PPR_TEST_ASSERT(post.pictureSource(*after_failure).m_key == different_key);
+        post.settlePictureRead(*after_failure, kFenceValueNone);
+
+        // A B with unknown applied lighting can still be presented once.
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, newer_world, 3u));
+        {
+            auto encoder = makeEncoder(fixture);
+            PreRenderContext context{fixture.device(), *encoder, 3u, {}};
+            PPR_TEST_ASSERT(not post.prepare(context, newer_view, settings, active_elapsed));
+            submit(fixture, *encoder);
+        }
+        different_key.m_lighting.reset();
+        post.notifySubmitted(4u, {.m_key = different_key, .m_presentation_serial = 3u});
+        PPR_TEST_ASSERT(not post.latchRetainedPicture(different_key, newer_world));
+        const auto unknown = post.latchProducedPicture(4u);
+        PPR_TEST_ASSERT(unknown and not post.pictureSource(*unknown).m_key.m_lighting);
+        post.settlePictureRead(*unknown, kFenceValueNone);
+        PPR_TEST_ASSERT(not post.collectCompleted(4u));
     };
 
     // ------------------------------------------------------------------
@@ -1880,6 +1918,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(unchanged.m_scene_source == EFrameSceneSource::retained_c and unchanged.m_presented);
         PPR_TEST_ASSERT(stageValue(unchanged, kRenderStageScene) == kFenceValueNone);
         PPR_TEST_ASSERT(stageValue(unchanged, kRenderStageResolve) == kFenceValueNone);
+        PPR_TEST_ASSERT(unchanged.m_presented_picture_generation == stageValue(original, kRenderStageResolve));
         PPR_TEST_ASSERT(unchanged.m_presented_reconstruction and original.m_presented_reconstruction);
         PPR_TEST_ASSERT(
             unchanged.m_presented_reconstruction->m_presentation_serial ==
@@ -3374,8 +3413,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         safe_ptr<IWindowService> windows = test_app.getServices().get<IWindowService>();
         PPR_TEST_ASSERT(rhi.isValid() and windows.isValid());
 
-        // P=1 keeps the resolved extent equal to the framebuffer, so the old
-        // world's retained picture is directly addressable after the resize.
+        // P=1 keeps the resolved extent equal to the framebuffer.
         test_app.setPostProcessSettings(PostProcessSettings{}, 1u);
 
         // Frame 1: an accepted, presented screen role for the initial world.
@@ -3391,7 +3429,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(test_app.getReconstructionPassForTest().historyWorldForTest() == old_world);
         SharedWindow main_window = windows->getMainWindow();
         PPR_TEST_ASSERT(main_window.isValid());
-        const int2 old_resolved_extent = main_window->m_framebuffer_size;
 
         // Resize and replace the world while earlier accepted work is still
         // unretired: the following frame gets A admitted but B refused.
@@ -3441,7 +3478,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(held_reconstruction.historyWorldForTest() == old_world);
         PPR_TEST_ASSERT(held_reconstruction.acceptedPhaseForTest() == old_phase);
         PPR_TEST_ASSERT(held_reconstruction.historyIndexForTest() == old_index);
-        PPR_TEST_ASSERT(test_app.getPostProcessPassForTest().retainedPictureAvailable(old_resolved_extent, old_world));
+        PPR_TEST_ASSERT(rejected.m_presented_picture_generation == kFenceValueNone);
 
         // Release everything: a later accepted B presents the replacement world
         // and then, and only then, moves the screen role.
