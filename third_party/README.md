@@ -59,38 +59,37 @@ substituting another tool.
 Sources of dependency versions:
 
 - **vcpkg manifest** (`vcpkg.json`): `builtin-baseline`
-  `544a4c5c297e60e4ac4a5a1810df66748d908869` (commit date 2025-12-16) plus
-  explicit `overrides`. Versions below were read from the resolved install
-  (`vcpkg list` against an installed manifest tree) on the survey date. A
-  baseline bump is a dependency-resolution change for every preset and is its
-  own reviewed change (see the FreeType entry for the M4 precedent).
+  `5c8b3700af43c3ea5f3f8ddc864ad5dd5b9f372e` (commit date 2026-11-30); no
+  manifest `overrides` are in use. Versions below were read from the resolved
+  install (`vcpkg list` against an installed manifest tree) on the survey date.
+  A baseline bump is a dependency-resolution change for every preset and is its
+  own reviewed change; re-run the affected build and tests with it.
 - **CPM source packages** (`cmake/Dependencies.cmake` + `cmake/external/`):
-  immutable pins and moving refs are recorded per entry.
+  immutable pins are recorded per entry; a local patch runs at configure time
+  only where the pinned upstream cannot satisfy PPR's module boundary.
 
-## Survey (2026-10-18)
+## Survey (2026-12-01)
 
 | Entry | Version at survey | Route | First-order PPR consumers |
 |---|---|---|---|
-| [Mango](Mango/README.md) | `main` @ `a091541` (2026-09-24) | CPM source build | `engine.math` (math re-export), `engine.image` (`mango-image`), `engine.mesh` (`mango-import3d`) |
-| [rapidhash](rapidhash/README.md) | `master` @ `1ae7842` (2026-08-19) | CPM source | `engine.core` hashing |
-| [Slang-RHI](SlangRHI/README.md) | `a78e208` = `a78e208b…` (#949, 2026-10-29) | CPM source build | `engine.rhi` |
-| [Slang](Slang/README.md) | 2026.17.1 prebuilt | fetched by Slang-RHI (`SLANG_RHI_FETCH_SLANG`) | `engine.shader`, `engine.rhi`, render passes, game |
-| [STB](STB/README.md) | `2b2e64bc4778df6a06fbea3a5dbe61f7a76ecf19` | CPM source + private alignment patch | `engine.image` mip chain (`stb_image_resize2`) |
-| [Dear ImGui](DearImGui/README.md) | `v1.93.0-docking` | CPM source build | `engine.app` (`imgui.base` static + UI layer), game UI |
-| [imgui-module bindings](imgui-module/README.md) | `v1.93.0` | CMake download into shared dir | `imgui` C++20 module target |
-| [toml++](tomlplusplus/README.md) | 3.4.0 (port `3.4.0#1`) | vcpkg; CPM fallback pins `v3.4.0` | `engine.core` config file codec |
-| [GLFW](GLFW/README.md) | 3.4 (local port `3.4#2`) | vcpkg overlay with X11 monitor/visibility fixes (no CPM fallback) | `engine.app` platform/input/window/player backend |
-| [Box2D](box2d/README.md) | 3.1.1 (manifest override) | vcpkg | `engine.physics` |
-| [{fmt}](fmt/README.md) | 12.1.0 | vcpkg | Mango (no direct PPR include) |
-| [zlib](zlib/README.md) | 1.3.1 | vcpkg | Mango |
-| [libdeflate](libdeflate/README.md) | 1.25 | vcpkg | Mango |
-| [zstd](zstd/README.md) | 1.5.7 | vcpkg | Mango |
-| [lcms2](lcms/README.md) | 2.17 | vcpkg | Mango |
-| [simdjson](simdjson/README.md) | 4.2.3 | vcpkg | Mango `import3d` (glTF JSON) |
-| [Vulkan-Headers](Vulkan-Headers/README.md) | 1.4.328.0 | vcpkg | see entry — Slang-RHI fetches its own headers today |
+| [Mango](Mango/README.md) | `3c203ae4` (2026-10-29) | CPM source build + local module-linkage patch | `engine.math` (math re-export), `engine.image` (`mango-image`), `engine.mesh` (`mango-import3d`) |
+| [rapidhash](rapidhash/README.md) | `1ae7842` (2026-08-19) | CPM pinned source | `engine.core` hashing |
+| [Slang-RHI](SlangRHI/README.md) | `d47abb1e` (2026-11-30; project has no tags) | CPM source build + hash-gated local patches | `engine.rhi` |
+| [Slang](Slang/README.md) | 2026.23 prebuilt | fetched by Slang-RHI (`SLANG_RHI_FETCH_SLANG`) | `engine.shader`, `engine.rhi`, render passes, game |
+| [Dear ImGui](DearImGui/README.md) | `v1.93.1-docking` | CPM source build | `engine.app` (`imgui.base` static + UI layer), game UI |
+| [imgui-module bindings](imgui-module/README.md) | `v1.93.1` | CMake download into shared dir | `imgui` C++20 module target |
+| [toml++](tomlplusplus/README.md) | 3.5.1 | vcpkg; CPM fallback pins `v3.5.1` | `engine.core` config file codec |
+| [GLFW](GLFW/README.md) | 3.5.1 (local overlay port) | vcpkg overlay with X11 monitor/visibility fixes (no CPM fallback) | `engine.app` platform/input/window/player backend |
+| [Box2D](box2d/README.md) | 3.2.0 | vcpkg | `engine.physics` |
+| [{fmt}](fmt/README.md) | 12.2.1 | vcpkg | Mango (no direct PPR include) |
+| [zlib](zlib/README.md) | 1.4 | vcpkg | Mango |
+| [libdeflate](libdeflate/README.md) | 1.26 | vcpkg | Mango |
+| [zstd](zstd/README.md) | 1.6.0 | vcpkg | Mango |
+| [lcms2](lcms/README.md) | 2.19.1#1 | vcpkg | Mango |
+| [simdjson](simdjson/README.md) | 5.3.0 | vcpkg | Mango `import3d` (glTF JSON) |
 | [WinPixEventRuntime](WinPixEventRuntime/README.md) | 1.0.240308001 | vcpkg | `engine.core` HAL PIX markers (`pix3.h`) |
 | [FastNoiseLite](FastNoiseLite/README.md) | 1.1.1 @ `7ccfbc16…` | CPM pinned source + local patch | `engine.sim` worldgen noise |
-| [FreeType](FreeType/README.md) | 2.13.3 (port 0) | vcpkg registry port | opt-in M4 ImGui FreeType rasterizer evaluation |
+| [FreeType](FreeType/README.md) | 2.15.0 | vcpkg registry port | opt-in M4 ImGui FreeType rasterizer evaluation |
 | [PB-MPM](PBMPM/README.md) | selected `ErikSom` @ `859c449`; EA `5a2f438` (v1.0.0) is provenance, 20 commits behind | reference source (not built) | `engine.matter` pinned Slang PB-MPM compute port |
 | NVIDIA Nsight Graphics SDK | 0.9.2 (installed with Nsight Graphics 2026.4) | optional profiling header dependency, discovered at configure time | `game.profile_capture` private adapter (`app.game`, profiling preset only) |
 
