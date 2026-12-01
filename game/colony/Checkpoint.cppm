@@ -110,16 +110,17 @@ export namespace pP::colony {
             Generation m_generation;
         };
 
+        struct Receipt {
+            Generation m_generation;
+            bool m_proven{};
+        };
+
         std::filesystem::path m_path;
-        std::mutex m_mutex;
-        std::optional<Generation> m_durable{};
-        std::optional<Generation> m_pending{};
 
         [[nodiscard]] static Expected<Candidate> readCandidate(
-            const std::filesystem::path &slot, u32 index, const ContentCatalog &catalog, const SharedContext &context);
-        [[nodiscard]] static Expected<std::optional<Candidate>> findLatest(
-            const std::filesystem::path &slot, const ContentCatalog &catalog, const SharedContext &context,
-            bool publishing);
+            const std::filesystem::path &path, u32 index, const ContentCatalog &catalog, const SharedContext &context,
+            Array<u8> *payload_out = nullptr);
+        [[nodiscard]] static Expected<std::optional<Receipt>> readReceipt(const std::filesystem::path &slot, u32 index);
 
     public:
         explicit WorldCheckpointSlot(std::filesystem::path logical_path);
@@ -128,8 +129,7 @@ export namespace pP::colony {
             const WorldCheckpoint &checkpoint, const ContentCatalog &catalog, const SharedContext &context = {},
             ECheckpointWriteFault fault = ECheckpointWriteFault::none);
 
-        /// Recovery is read-only. The next publication must independently
-        /// prove durability before it may reuse an older generation's name.
+        /// Recovery only accepts final files whose exact identity has a durable receipt.
         [[nodiscard]] Expected<WorldCheckpoint> recover(
             const ContentCatalog &catalog, const SharedContext &context = {}) const;
     };

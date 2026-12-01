@@ -72,14 +72,15 @@ namespace pP::colony {
                 return {};
             }
 
-            [[nodiscard]] std::error_code lock() {
+            [[nodiscard]] std::error_code lock(const bool exclusive = true) {
 #if defined(_WIN32)
                 OVERLAPPED range{};
-                const bool locked = ::LockFileEx(m_file, LOCKFILE_EXCLUSIVE_LOCK, 0u, 1u, 0u, &range) != 0;
+                const DWORD flags = exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0u;
+                const bool locked = ::LockFileEx(m_file, flags, 0u, 1u, 0u, &range) != 0;
 #else
                 int result;
                 do {
-                    result = ::flock(m_file, LOCK_EX);
+                    result = ::flock(m_file, exclusive ? LOCK_EX : LOCK_SH);
                 } while (result == -1 and errno == EINTR);
                 const bool locked = result == 0;
 #endif
@@ -90,32 +91,15 @@ namespace pP::colony {
             [[nodiscard]] std::error_code openDurabilityScope(const std::filesystem::path &directory) {
                 PPR_ASSERT(m_file == invalid_file);
 #if defined(_WIN32)
-                // Win32 documents a volume flush as the persistent namespace barrier.
-                // Acquire it before writing; Windows requires administrative access.
-                std::wstring mount(32768u, L'\0');
-                PPR_RETURN_ERROR_ON_FAIL(
-                    CheckpointStorage, ::GetVolumePathNameW(directory.c_str(), mount.data(), DWORD(mount.size()))
-                                           ? std::error_code{}
-                                           : nativeCheckpointError());
-
-                std::array<wchar_t, 64u> volume{};
-                PPR_RETURN_ERROR_ON_FAIL(
-                    CheckpointStorage,
-                    ::GetVolumeNameForVolumeMountPointW(mount.c_str(), volume.data(), DWORD(volume.size()))
-                        ? std::error_code{}
-                        : nativeCheckpointError());
-                const std::wstring_view name{volume.data()};
-                const std::wstring device{name.substr(0u, name.size() - 1u)};
-                m_file = ::CreateFileW(
-                    device.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0u,
-                    nullptr);
+                // Same-volume MoveFileExW supplies the write-through boundary.
+                (void) directory;
 #else
                 do {
                     m_file = ::open(directory.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
                 } while (m_file == invalid_file and errno == EINTR);
-#endif
                 PPR_RETURN_ERROR_ON_FAIL(
                     CheckpointStorage, m_file == invalid_file ? nativeCheckpointError() : std::error_code{});
+#endif
                 return {};
             }
 
@@ -253,12 +237,41 @@ namespace pP::colony {
             return slotFile(slot, index == 0u ? ".0" : ".1");
         }
 
-        [[nodiscard]] std::error_code replaceGeneration(
-            const std::filesystem::path &temporary, const std::filesystem::path &final) {
+        [[nodiscard]] std::filesystem::path receiptFile(const std::filesystem::path &slot, const u32 index) {
+            return slotFile(generationFile(slot, index), ".receipt");
+        }
+
+        [[nodiscard]] std::array<u8, 33u> receiptTail(const GenerationHeader &header, const bool proven) {
+            std::array<u8, 49u> bytes;
+            std::ranges::copy(header, bytes.begin());
+            bytes.back() = static_cast<u8>(proven);
+
+            std::array<u8, 33u> tail;
+            tail[0u] = bytes.back();
+            std::ranges::copy(checkpointSha256(bytes), tail.begin() + 1u);
+            return tail;
+        }
+
+        [[nodiscard]] std::error_code syncDirectory(const CheckpointFile &directory) {
 #if defined(_WIN32)
-            const bool replaced = ::MoveFileExW(temporary.c_str(), final.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+            (void) directory;
+            return {};
+#else
+            return directory.sync();
+#endif
+        }
+
+        [[nodiscard]] std::error_code replaceGeneration(
+            const std::filesystem::path &temporary, const std::filesystem::path &final,
+            const ECheckpointWriteFault fault = ECheckpointWriteFault::none) {
+#if defined(_WIN32)
+            // Only fault injection exposes a rename without its durability acknowledgement.
+            const DWORD flags = MOVEFILE_REPLACE_EXISTING |
+                                (fault == ECheckpointWriteFault::publication_barrier ? 0u : MOVEFILE_WRITE_THROUGH);
+            const bool replaced = ::MoveFileExW(temporary.c_str(), final.c_str(), flags) != 0;
             PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, replaced ? std::error_code{} : nativeCheckpointError());
 #else
+            (void) fault;
             std::error_code error;
             std::filesystem::rename(temporary, final, error);
             PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, error);
@@ -300,6 +313,56 @@ namespace pP::colony {
         [[nodiscard]] std::error_code checkpointFault(
             const ECheckpointWriteFault actual, const ECheckpointWriteFault expected) noexcept {
             return actual == expected ? std::make_error_code(std::errc::io_error) : std::error_code{};
+        }
+
+        [[nodiscard]] std::error_code removeStaged(const std::filesystem::path &path) {
+            std::error_code error;
+            std::filesystem::remove(path, error);
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, error);
+            return {};
+        }
+
+        [[nodiscard]] std::error_code writeStaged(
+            const std::filesystem::path &path, const GenerationHeader &header, const std::span<const u8> payload,
+            const ECheckpointWriteFault fault = ECheckpointWriteFault::none) {
+            CheckpointFile file;
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.open(path, ECheckpointOpen::temporary));
+            auto error = [&]() -> std::error_code {
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.write(header));
+                if (fault == ECheckpointWriteFault::partial_write) {
+                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.write(payload.first(payload.size() / 2u)));
+                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, std::errc::io_error);
+                }
+
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.write(payload));
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, verifyTemporary(file, header, payload));
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, checkpointFault(fault, ECheckpointWriteFault::file_flush));
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.sync());
+                return {};
+            }();
+            PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, error, file.close());
+
+            if (error) {
+                PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, error, removeStaged(path));
+            }
+            return error;
+        }
+
+        [[nodiscard]] std::error_code writeReceipt(
+            const std::filesystem::path &path, const GenerationHeader &header, const bool proven,
+            const CheckpointFile &directory) {
+            const auto temporary = slotFile(path, ".tmp");
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, removeStaged(temporary));
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, writeStaged(temporary, header, receiptTail(header, proven)));
+
+            auto error = replaceGeneration(temporary, path);
+            if (error) {
+                PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, error, removeStaged(temporary));
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, error);
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, syncDirectory(directory));
+            return {};
         }
     }
 }

@@ -179,10 +179,10 @@ namespace pP::colony {
     }
 
     Expected<WorldCheckpointSlot::Candidate> WorldCheckpointSlot::readCandidate(
-        const std::filesystem::path &slot, const u32 index, const ContentCatalog &catalog,
-        const SharedContext &context) {
+        const std::filesystem::path &path, const u32 index, const ContentCatalog &catalog, const SharedContext &context,
+        Array<u8> *const payload_out) {
         CheckpointFile file;
-        const auto opened = file.open(generationFile(slot, index), ECheckpointOpen::read);
+        const auto opened = file.open(path, ECheckpointOpen::read);
         if (opened == std::errc::no_such_file_or_directory) {
             return std::unexpected{opened}; // A slot need not have both generations yet.
         }
@@ -232,42 +232,48 @@ namespace pP::colony {
             PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, decode_error);
         }
 
+        if (payload_out) {
+            *payload_out = std::move(payload);
+        }
         return Candidate{std::move(*checkpoint), generation};
     }
 
-    Expected<std::optional<WorldCheckpointSlot::Candidate>> WorldCheckpointSlot::findLatest(
-        const std::filesystem::path &slot, const ContentCatalog &catalog, const SharedContext &context,
-        const bool publishing) {
-        std::optional<Candidate> latest;
-        std::error_code rejected;
-        for (u32 index = 0u; index < 2u; ++index) {
-            auto candidate = readCandidate(slot, index, catalog, context);
-            if (not candidate) {
-                const auto error = candidate.error();
-                if (error == std::errc::no_such_file_or_directory) {
-                    continue;
-                }
-
-                // Recovery may skip an incompatible generation. A writer
-                // cannot assume that another catalog would fail to decode it.
-                if (error == std::errc::bad_message or
-                    (not publishing and error == std::errc::protocol_not_supported)) {
-                    rejected = error;
-                    continue;
-                }
-            }
-            PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, candidate);
-
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                CheckpointStorage, latest and latest->m_generation.m_number == candidate->m_generation.m_number
-                                       ? std::make_error_code(std::errc::bad_message)
-                                       : std::error_code{});
-            if (not latest or latest->m_generation.m_number < candidate->m_generation.m_number) {
-                latest.emplace(std::move(*candidate));
-            }
+    Expected<std::optional<WorldCheckpointSlot::Receipt>> WorldCheckpointSlot::readReceipt(
+        const std::filesystem::path &slot, const u32 index) {
+        CheckpointFile file;
+        const auto opened = file.open(receiptFile(slot, index), ECheckpointOpen::read);
+        if (opened == std::errc::no_such_file_or_directory) {
+            return std::nullopt;
         }
-        PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, not latest and not publishing ? rejected : std::error_code{});
-        return latest;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, opened);
+
+        GenerationHeader header{};
+        std::array<u8, 33u> tail{};
+        auto error = [&]() -> std::error_code {
+            const auto length = file.size();
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, length);
+            PPR_RETURN_ERROR_ON_FAIL(
+                CheckpointStorage, *length == header.size() + tail.size()
+                                       ? std::error_code{}
+                                       : std::make_error_code(std::errc::bad_message));
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.read(header));
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.read(tail));
+            return {};
+        }();
+        PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, error, file.close());
+        PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, error);
+
+        Generation generation{
+            .m_number = loadGenerationWord(header, 0u), .m_length = loadGenerationWord(header, 8u), .m_index = index};
+        std::ranges::copy(std::span{header}.subspan(16u), generation.m_digest.begin());
+        const bool proven = tail[0u] == 1u;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            CheckpointStorage, tail == receiptTail(header, proven) and
+                                       generation.m_number != 0u and
+                                       generation.m_length <= kMaxWorldCheckpointBytes
+                                   ? std::error_code{}
+                                   : std::make_error_code(std::errc::bad_message));
+        return Receipt{generation, proven};
     }
 
     Expected<WorldCheckpoint> WorldCheckpointSlot::recover(
@@ -277,12 +283,50 @@ namespace pP::colony {
             CheckpointStorage,
             m_path.has_filename() ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
 
-        auto latest = findLatest(m_path, catalog, context, false);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, latest);
+        CheckpointFile slot_lock;
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            CheckpointStorage,
-            latest->has_value() ? std::error_code{} : std::make_error_code(std::errc::no_such_file_or_directory));
-        return std::move((*latest)->m_checkpoint);
+            CheckpointStorage, slot_lock.open(slotFile(m_path, ".lock"), ECheckpointOpen::read));
+        auto result = [&]() -> Expected<WorldCheckpoint> {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, slot_lock.lock(false));
+            std::optional<Candidate> latest;
+            auto rejected = std::make_error_code(std::errc::no_such_file_or_directory);
+            for (u32 index = 0u; index < 2u; ++index) {
+                const auto receipt = readReceipt(m_path, index);
+                if (not receipt and receipt.error() == std::errc::bad_message) {
+                    rejected = receipt.error();
+                    continue;
+                }
+                PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, receipt);
+                if (not *receipt or not (**receipt).m_proven) {
+                    continue;
+                }
+
+                auto candidate = readCandidate(generationFile(m_path, index), index, catalog, context);
+                if (not candidate and (candidate.error() == std::errc::bad_message or
+                                          candidate.error() == std::errc::protocol_not_supported or
+                                          candidate.error() == std::errc::no_such_file_or_directory)) {
+                    rejected = candidate.error();
+                    continue;
+                }
+                PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, candidate);
+                if (candidate->m_generation != (**receipt).m_generation) {
+                    rejected = std::make_error_code(std::errc::bad_message);
+                    continue;
+                }
+
+                if (not latest or latest->m_generation.m_number < candidate->m_generation.m_number) {
+                    latest.emplace(std::move(*candidate));
+                }
+            }
+
+            PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, canceled(context.get()));
+            PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, latest ? std::error_code{} : rejected);
+            return std::move(latest->m_checkpoint);
+        }();
+        auto error = make_error_code(result);
+        PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, error, slot_lock.close());
+        PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, error);
+        return result;
     }
 
     std::error_code WorldCheckpointSlot::publish(
@@ -302,124 +346,160 @@ namespace pP::colony {
         const auto directory = std::filesystem::canonical(parent, path_error);
         PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, path_error);
         const auto slot = directory / m_path.filename();
+        const auto temporary = slotFile(slot, ".tmp");
 
-        const std::scoped_lock owner_lock{m_mutex};
+        const auto header_for = [](const Generation &generation) {
+            GenerationHeader header{};
+            storeGenerationWord(header, 0u, generation.m_number);
+            storeGenerationWord(header, 8u, generation.m_length);
+            std::ranges::copy(generation.m_digest, header.begin() + 16u);
+            return header;
+        };
+
         CheckpointFile writer_lock;
         PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, writer_lock.open(slotFile(slot, ".lock"), ECheckpointOpen::lock));
         CheckpointFile durability;
         auto result = [&]() -> std::error_code {
             PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, writer_lock.lock());
             PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, canceled(context.get()));
-
-            const auto latest = [&]() -> Expected<std::optional<Generation>> {
-                auto decoded = findLatest(slot, catalog, context, true);
-                PPR_RETURN_UNEXPECTED_ON_FAIL(CheckpointStorage, decoded);
-                if (*decoded) {
-                    return (*decoded)->m_generation;
-                }
-                return std::nullopt;
-            }();
-            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, latest);
-
-            if (m_pending) {
-                // This owner saw an indeterminate rename. It cannot authorize
-                // rotation from the previous generation or from altered bytes.
-                // A higher validated generation can only be installed by a
-                // serialized writer that already proved the pending name.
-                PPR_RETURN_ERROR_ON_FAIL(
-                    CheckpointStorage, *latest and (**latest == *m_pending or (**latest).m_number > m_pending->m_number)
-                                           ? std::error_code{}
-                                           : std::make_error_code(std::errc::state_not_recoverable));
-            }
-
             PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, durability.openDurabilityScope(directory));
-            if (*latest) {
-                // Reopen is conservative even without in-memory pending state.
-                // Readability alone never permits overwriting the older name.
-                const auto &active = **latest;
-                if (m_pending or m_durable != active) {
-                    CheckpointFile verified;
+
+            std::optional<Generation> active, pending;
+            u64 highwater{};
+            for (u32 index = 0u; index < 2u; ++index) {
+                const auto receipt = readReceipt(slot, index);
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, receipt);
+                const auto path = generationFile(slot, index);
+                if (not *receipt) {
+                    std::error_code exists_error;
+                    const bool exists = std::filesystem::exists(path, exists_error);
+                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, exists_error);
                     PPR_RETURN_ERROR_ON_FAIL(
                         CheckpointStorage,
-                        verified.open(generationFile(slot, active.m_index), ECheckpointOpen::synchronize));
-
-                    auto sync_error = verified.sync();
-                    PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, sync_error, verified.close());
-                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, sync_error);
-                    PPR_RETURN_ERROR_ON_FAIL(
-                        CheckpointStorage, checkpointFault(fault, ECheckpointWriteFault::publication_barrier));
-                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, durability.sync());
-
-                    m_durable = active;
-                    m_pending.reset();
+                        exists ? std::make_error_code(std::errc::state_not_recoverable) : std::error_code{});
+                    continue;
                 }
 
+                const auto &generation = (**receipt).m_generation;
+                highwater = std::max(highwater, generation.m_number);
+                if (not (**receipt).m_proven) {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        CheckpointStorage, pending ? std::make_error_code(std::errc::bad_message) : std::error_code{});
+                    pending = generation;
+                    continue;
+                }
+
+                const auto candidate = readCandidate(path, index, catalog, context);
+                if (not candidate and (candidate.error() == std::errc::no_such_file_or_directory or
+                                          candidate.error() == std::errc::bad_message)) {
+                    continue;
+                }
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, candidate);
                 PPR_RETURN_ERROR_ON_FAIL(
-                    CheckpointStorage, active.m_number != std::numeric_limits<u64>::max()
+                    CheckpointStorage, candidate->m_generation == generation
                                            ? std::error_code{}
-                                           : std::make_error_code(std::errc::value_too_large));
+                                           : std::make_error_code(std::errc::state_not_recoverable));
+                if (not active or active->m_number < generation.m_number) {
+                    active = generation;
+                }
             }
 
+            if (pending) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    CheckpointStorage, pending->m_number == highwater and (not active or active->m_number < highwater)
+                                           ? std::error_code{}
+                                           : std::make_error_code(std::errc::bad_message));
+                const auto final = generationFile(slot, pending->m_index);
+                const auto header = header_for(*pending);
+#if defined(_WIN32)
+                Array<u8> pending_payload;
+                auto observed = readCandidate(final, pending->m_index, catalog, context, &pending_payload);
+#else
+                auto observed = readCandidate(final, pending->m_index, catalog, context);
+#endif
+                const bool final_matches = observed and observed->m_generation == *pending;
+                if (not final_matches) {
+                    if (not observed and
+                        observed.error() != std::errc::bad_message and
+                        observed.error() != std::errc::no_such_file_or_directory) {
+                        PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, observed);
+                    }
+
+                    const auto staged = readCandidate(temporary, pending->m_index, catalog, context);
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        CheckpointStorage, staged and staged->m_generation == *pending
+                                               ? std::error_code{}
+                                               : std::make_error_code(std::errc::state_not_recoverable));
+                }
+
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, canceled(context.get()));
+                PPR_RETURN_ERROR_ON_FAIL(
+                    CheckpointStorage, checkpointFault(fault, ECheckpointWriteFault::publication_barrier));
+#if defined(_WIN32)
+                if (final_matches) {
+                    // Reissue write-through replacement for this exact generation and name.
+                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, removeStaged(temporary));
+                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, writeStaged(temporary, header, pending_payload));
+                }
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, replaceGeneration(temporary, final));
+#else
+                CheckpointFile verified;
+                PPR_RETURN_ERROR_ON_FAIL(
+                    CheckpointStorage, verified.open(final_matches ? final : temporary, ECheckpointOpen::synchronize));
+                auto sync_error = verified.sync();
+                PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, sync_error, verified.close());
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, sync_error);
+
+                if (not final_matches) {
+                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, replaceGeneration(temporary, final));
+                }
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, syncDirectory(durability));
+#endif
+                PPR_RETURN_ERROR_ON_FAIL(
+                    CheckpointStorage, writeReceipt(receiptFile(slot, pending->m_index), header, true, durability));
+                active = pending;
+            } else if (active) {
+                // A receipt that was readable after an interrupted receipt replacement
+                // must itself be durable before its sibling may be reused.
+                PPR_RETURN_ERROR_ON_FAIL(
+                    CheckpointStorage,
+                    writeReceipt(receiptFile(slot, active->m_index), header_for(*active), true, durability));
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(
+                CheckpointStorage, highwater != std::numeric_limits<u64>::max()
+                                       ? std::error_code{}
+                                       : std::make_error_code(std::errc::value_too_large));
             const Generation generation{
-                .m_number = *latest ? (**latest).m_number + 1u : 1u,
+                .m_number = highwater + 1u,
                 .m_length = payload->size(),
                 .m_digest = digest,
-                .m_index = *latest ? 1u - (**latest).m_index : 0u};
-            GenerationHeader header{};
-            storeGenerationWord(header, 0u, generation.m_number);
-            storeGenerationWord(header, 8u, generation.m_length);
-            std::ranges::copy(generation.m_digest, header.begin() + 16u);
-
-            const auto temporary = slotFile(slot, ".tmp");
+                .m_index = active ? 1u - active->m_index : 0u};
+            const auto header = header_for(generation);
             const auto final = generationFile(slot, generation.m_index);
-            std::error_code stale_error;
-            std::filesystem::remove(temporary, stale_error); // Reserved name, only under the slot lock.
-            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, stale_error);
+            const auto receipt = receiptFile(slot, generation.m_index);
 
-            CheckpointFile file;
-            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.open(temporary, ECheckpointOpen::temporary));
-            auto write_error = [&]() -> std::error_code {
-                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.write(header));
-                if (fault == ECheckpointWriteFault::partial_write) {
-                    PPR_RETURN_ERROR_ON_FAIL(
-                        CheckpointStorage, file.write(std::span{*payload}.first(payload->size() / 2u)));
-                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, std::errc::io_error);
-                }
-
-                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.write(*payload));
-                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, verifyTemporary(file, header, *payload));
-                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, checkpointFault(fault, ECheckpointWriteFault::file_flush));
-                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, file.sync());
-                return {};
-            }();
-            PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, write_error, file.close());
-
-            if (not write_error) {
-                write_error = [&]() -> std::error_code {
-                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, canceled(context.get()));
-                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, checkpointFault(fault, ECheckpointWriteFault::replace));
-                    PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, replaceGeneration(temporary, final));
-                    return {};
-                }();
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, removeStaged(temporary));
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, writeStaged(temporary, header, *payload, fault));
+            auto before_rename = canceled(context.get());
+            PPR_RETAIN_ERROR_ON_FAIL(
+                CheckpointStorage, before_rename, checkpointFault(fault, ECheckpointWriteFault::replace));
+            if (before_rename) {
+                PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, before_rename, removeStaged(temporary));
+                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, before_rename);
             }
 
-            if (write_error) {
-                std::error_code remove_error;
-                std::filesystem::remove(temporary, remove_error);
-                PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, write_error, remove_error);
-                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, write_error);
-            }
-
-            // Rename is visible but is not yet a durable acknowledgement. Pin
-            // the old generation until this exact final name passes the barrier.
-            m_pending = generation;
+            // Persist the exact intent before the namespace change. After this
+            // point only this same generation may be finished on a retry.
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, writeReceipt(receipt, header, false, durability));
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, replaceGeneration(temporary, final, fault));
             PPR_RETURN_ERROR_ON_FAIL(
                 CheckpointStorage, checkpointFault(fault, ECheckpointWriteFault::publication_barrier));
-            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, durability.sync());
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, syncDirectory(durability));
             PPR_RETURN_ERROR_ON_FAIL(
                 CheckpointStorage, checkpointFault(fault, ECheckpointWriteFault::post_replace_ack));
-            m_durable = generation;
-            m_pending.reset();
+
+            PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, writeReceipt(receipt, header, true, durability));
             return {};
         }();
         PPR_RETAIN_ERROR_ON_FAIL(CheckpointStorage, result, durability.close());
