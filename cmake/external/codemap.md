@@ -13,7 +13,7 @@ module bindings for third-party libraries consumed by the engine.
   Mango (upstream `t0rakka/mango` pinned to `3c203ae4` and patched for module linkage by `PatchMangoModuleLinkage.cmake`
   + `MangoModuleLinkage.patch`, vcpkg prefix path + triplet passthrough, AVX/AVX2/SSE2/SSE4, `BUILD_IMPORT3D ON`,
   `BUILD_TESTS OFF` + `BUILD_TOOLS OFF` (Linux bring-up: skip unneeded Mango tests/tools), no examples/OpenGL/Vulkan/shared-libs; ASan adds `/D_ANNOTATE_STL` via `CMAKE_CXX_FLAGS`), rapidhash (interface
-  target), and SlangRHI (pinned `d47abb1e`, `SLANG_RHI_FETCH_SLANG ON` + `SLANG_RHI_FETCH_SLANG_VERSION 2026.23` with a PPR-selected archive digest, unity build, CPU/D3D11/Optix/CUDA off, `CXX_MODULE_STD OFF`).
+  target, pinned `1ae7842`), and SlangRHI (pinned `d47abb1e`, `SLANG_RHI_FETCH_SLANG ON` + `SLANG_RHI_FETCH_SLANG_VERSION 2026.23` with a PPR-selected archive digest, unity build, CPU/D3D11/Optix/CUDA off, `CXX_MODULE_STD OFF`).
 - **Mango normalization** (`Mango.cmake`): each concrete `mango*` target (`mango`, `mango-core`, `mango-image`,
   `mango-import3d`, `mango-window`, `mango-opengl`, `mango-vulkan`) sets `CXX_MODULE_STD OFF` locally and strips
   `/MP`, `/arch:AVX*`, `/Ox` (genex-wrapped) plus Clang `-m(avx512|avx|sse|bmi|fma|sha|aes|pclmul|popcnt|f16c|lzcnt)`
