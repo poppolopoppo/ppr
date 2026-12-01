@@ -1,5 +1,6 @@
 module;
 
+#include "../../../assets/shaders/terrain_numeric.h"
 #include "pP/Macros.h"
 #include <mango/math/math.hpp>
 
@@ -10,37 +11,157 @@ import std;
 
 export namespace pP::math {
     // ------------------------------------------------------------------
-    // contour vocabulary
+    // canonical terrain contour words
     // ------------------------------------------------------------------
 
-    // Unit dual cell between four sample centres. Corner bits and vertices are
-    // LL, LR, UR, UL (0..3), then bottom/right/top/left midpoints (4..7).
-    struct ContourPoint {
-        float m_x{};
-        float m_y{};
+    // Unit dual between four sample centres. Point coordinates are in 1/32 cell units.
+    // IDs 0..3 are LL, LR, UR, UL; IDs 4..7 are bottom, right, top, left midpoints.
+    struct alignas(4) ContourPoint {
+        u8 m_x32;
+        u8 m_y32;
+        u8 m_reserved0;
+        u8 m_reserved1;
+
+        [[nodiscard]] constexpr u32 word() const noexcept {
+            return std::bit_cast<u32>(*this);
+        }
     };
-    struct ContourSegment {
-        u32 m_begin{};
-        u32 m_end{};
+
+    // Canonical fill is CCW. Reverse to (a,c,b) when emitting the slab front.
+    struct alignas(4) ContourTriangle {
+        u8 m_a;
+        u8 m_b;
+        u8 m_c;
+        u8 m_component_bits;
     };
-    struct ContourTriangle {
-        u32 m_a{};
-        u32 m_b{};
-        u32 m_c{};
-        // Occupied corner bits in this connected solid component; used for
-        // categorical material selection without bridging diagonal solids.
-        u32 m_solid_corners{};
+
+    // Directed exposed chords have solid on the left. The saddle components
+    // have disjoint corner bits; no chord separates two solid materials.
+    struct alignas(4) ContourChord {
+        u8 m_a;
+        u8 m_b;
+        u8 m_component_bits;
+        u8 m_reserved;
     };
+
     struct ContourCase {
-        u32 m_segment_count{};
-        u32 m_triangle_count{};
-        std::array<ContourSegment, 2> m_segments{};
-        std::array<ContourTriangle, 3> m_triangles{};
+        u32 m_first_triangle;
+        u32 m_triangle_count;
+        u32 m_first_edge;
+        u32 m_edge_count;
+
+        // Slab stream: all reversed fronts, then (a0,b0,bT), (a0,bT,aT)
+        // for every chord in order. The running counts already encode the prefix.
+        [[nodiscard]] constexpr u32 startVertex() const noexcept {
+            return 3u * (m_first_triangle + 2u * m_first_edge);
+        }
+
+        [[nodiscard]] constexpr u32 vertexCount() const noexcept {
+            return 3u * (m_triangle_count + 2u * m_edge_count);
+        }
     };
-    // Boundary segments have solid on their left, matching collider chains.
-    // Filled triangles are counterclockwise. Saddles keep solids disconnected.
-    [[nodiscard]] std::span<const ContourPoint, 8> contourPoints() noexcept;
-    [[nodiscard]] std::span<const ContourCase, 16> contourCases() noexcept;
+
+    static_assert(std::endian::native == std::endian::little);
+    static_assert(sizeof(u32) == 4u and alignof(u32) == 4u);
+
+    static_assert(std::is_standard_layout_v<ContourCase> and std::is_trivially_copyable_v<ContourCase>);
+    static_assert(sizeof(ContourCase) == 16u and alignof(ContourCase) == 4u);
+    static_assert(PPR_OFFSETOF(ContourCase, m_first_triangle) == 0u);
+    static_assert(PPR_OFFSETOF(ContourCase, m_triangle_count) == 4u);
+    static_assert(PPR_OFFSETOF(ContourCase, m_first_edge) == 8u);
+    static_assert(PPR_OFFSETOF(ContourCase, m_edge_count) == 12u);
+
+    static_assert(std::is_standard_layout_v<ContourPoint> and std::is_trivially_copyable_v<ContourPoint>);
+    static_assert(sizeof(ContourPoint) == 4u and alignof(ContourPoint) == 4u);
+    static_assert(PPR_OFFSETOF(ContourPoint, m_x32) == 0u);
+    static_assert(PPR_OFFSETOF(ContourPoint, m_y32) == 1u);
+    static_assert(PPR_OFFSETOF(ContourPoint, m_reserved0) == 2u);
+    static_assert(PPR_OFFSETOF(ContourPoint, m_reserved1) == 3u);
+
+    static_assert(std::is_standard_layout_v<ContourTriangle> and std::is_trivially_copyable_v<ContourTriangle>);
+    static_assert(sizeof(ContourTriangle) == 4u and alignof(ContourTriangle) == 4u);
+    static_assert(PPR_OFFSETOF(ContourTriangle, m_a) == 0u);
+    static_assert(PPR_OFFSETOF(ContourTriangle, m_b) == 1u);
+    static_assert(PPR_OFFSETOF(ContourTriangle, m_c) == 2u);
+    static_assert(PPR_OFFSETOF(ContourTriangle, m_component_bits) == 3u);
+
+    static_assert(std::is_standard_layout_v<ContourChord> and std::is_trivially_copyable_v<ContourChord>);
+    static_assert(sizeof(ContourChord) == 4u and alignof(ContourChord) == 4u);
+    static_assert(PPR_OFFSETOF(ContourChord, m_a) == 0u);
+    static_assert(PPR_OFFSETOF(ContourChord, m_b) == 1u);
+    static_assert(PPR_OFFSETOF(ContourChord, m_component_bits) == 2u);
+    static_assert(PPR_OFFSETOF(ContourChord, m_reserved) == 3u);
+
+    inline constexpr u32 contour_point_word_offset = 64u;
+    inline constexpr u32 contour_triangle_word_offset = 84u;
+    inline constexpr u32 contour_chord_word_offset = 150u;
+
+    [[nodiscard]] std::span<const u32, 202> contourWords() noexcept;
+
+    // Decode on read: all views borrow the same immutable words. No typed
+    // object is aliased onto a u32 in the uploaded storage.
+    [[nodiscard]] inline ContourCase contourCase(const u32 mask) noexcept {
+        PPR_ASSERT(mask < 16u);
+
+        const auto words = contourWords();
+        const u32 first = mask * 4u;
+        return {words[first], words[first + 1u], words[first + 2u], words[first + 3u]};
+    }
+
+    [[nodiscard]] inline auto contourPoints() noexcept {
+        return contourWords().subspan<contour_point_word_offset, 20u>() |
+               std::views::transform([](const u32 word) noexcept { return std::bit_cast<ContourPoint>(word); });
+    }
+
+    [[nodiscard]] inline auto contourTriangles(const ContourCase shape) noexcept {
+        return contourWords().subspan(contour_triangle_word_offset + shape.m_first_triangle, shape.m_triangle_count) |
+               std::views::transform([](const u32 word) noexcept { return std::bit_cast<ContourTriangle>(word); });
+    }
+
+    [[nodiscard]] inline auto contourChords(const ContourCase shape) noexcept {
+        return contourWords().subspan(contour_chord_word_offset + shape.m_first_edge, shape.m_edge_count) |
+               std::views::transform([](const u32 word) noexcept { return std::bit_cast<ContourChord>(word); });
+    }
+
+    // ------------------------------------------------------------------
+    // sample masks and point coverage
+    // ------------------------------------------------------------------
+
+    template<typename ReadSolid>
+    [[nodiscard]] constexpr u32 contourMask(const i32 x, const i32 y, ReadSolid &&solid) {
+        const u32 ll = static_cast<bool>(solid(x, y));
+        const u32 lr = static_cast<bool>(solid(x + 1, y));
+        const u32 ur = static_cast<bool>(solid(x + 1, y + 1));
+        const u32 ul = static_cast<bool>(solid(x, y + 1));
+        return ll | (lr << 1u) | (ur << 2u) | (ul << 3u);
+    }
+
+    // Fine coordinates relative to the world origin. Callers check world bounds
+    // and supply the classification for virtual samples. Triangle edges are solid.
+    template<typename ReadSolid>
+    [[nodiscard]] bool contourContains(const double fine_x, const double fine_y, const i32 extent, ReadSolid &&solid) {
+        const i32 dx = pprTerrainDualAddress(fine_x, 1.0, extent);
+        const i32 dy = pprTerrainDualAddress(fine_y, 1.0, extent);
+        const double px = (fine_x - 0.5 - dx) * 32.0;
+        const double py = (fine_y - 0.5 - dy) * 32.0;
+
+        const auto shape = contourCase(contourMask(dx, dy, solid));
+        const auto points = contourPoints();
+        const auto side = [&](const ContourPoint from, const ContourPoint to) {
+            return (to.m_x32 - from.m_x32) * (py - from.m_y32) - (to.m_y32 - from.m_y32) * (px - from.m_x32);
+        };
+
+        for (const auto triangle: contourTriangles(shape)) {
+            const auto a = points[triangle.m_a];
+            const auto b = points[triangle.m_b];
+            const auto c = points[triangle.m_c];
+            if (side(a, b) >= 0.0 and side(b, c) >= 0.0 and side(c, a) >= 0.0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }
 
 namespace pP::math::details {
