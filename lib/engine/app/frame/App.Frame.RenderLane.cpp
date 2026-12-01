@@ -541,7 +541,7 @@ namespace pP {
 
     void RenderLane::traceFrameAdmission_(
         const RenderFrameRequest &request, const char *const phase, const char *const reason, const bool writer_sealed,
-        const bool worker, const bool enqueue) const noexcept {
+        const bool worker, const std::optional<TimePoint> enqueue_time) const noexcept {
         FrameTraceEvent event{
             .m_event = "admission",
             .m_phase = phase,
@@ -555,12 +555,12 @@ namespace pP {
 
         if (worker) {
             m_frame_trace->lane(event);
+        } else if (enqueue_time) {
+            m_frame_trace->mainAt(*enqueue_time, event);
+            event.m_event = "enqueue";
+            m_frame_trace->mainAt(*enqueue_time, event);
         } else {
             m_frame_trace->main(event);
-            if (enqueue) {
-                event.m_event = "enqueue";
-                m_frame_trace->main(event);
-            }
         }
     }
 
@@ -575,6 +575,14 @@ namespace pP {
     std::error_code RenderLane::submitFrame(RenderFrameRequest request) noexcept {
         auto handle = reserveFrame();
         if (not handle) {
+            if (m_stop_initiated.load(std::memory_order_acquire) or not m_running.load(std::memory_order_acquire)) {
+                return std::make_error_code(std::errc::operation_canceled);
+            }
+
+            if (const auto terminal = terminalError()) {
+                return terminal;
+            }
+
             m_dropped_count.fetch_add(1u, std::memory_order_acq_rel);
             return std::make_error_code(std::errc::device_or_resource_busy);
         }
@@ -594,8 +602,15 @@ namespace pP {
                                : std::make_error_code(std::errc::invalid_argument));
 
         auto &request = handle.request();
+        const auto queued_at = m_execution_clock.now();
+        const auto trace_time = m_frame_trace ? std::optional{m_frame_trace->m_clock.now()} : std::nullopt;
+
+        // Stop uses the same mutex. A successful admission must publish its
+        // token before stop can let the worker make its final queue drain.
+        std::unique_lock guard{m_sync_mutex};
         if (m_stop_initiated.load(std::memory_order_acquire) or not m_running.load(std::memory_order_acquire))
             [[unlikely]] {
+            guard.unlock();
             const std::error_code closed{std::make_error_code(std::errc::operation_canceled)};
             if (m_frame_trace) {
                 traceFrameAdmission_(request, "enqueue", "closed", false, false);
@@ -608,17 +623,10 @@ namespace pP {
             return terminal;
         }
 
-        ERenderFrameDrop rejected{};
-        bool writer_sealed{};
-        {
-            const std::lock_guard guard{m_sync_mutex};
-            rejected = frameAdmission_(request);
-            if (m_frame_trace) {
-                writer_sealed = m_world_writer.has_value();
-            }
-        }
-
+        const auto rejected = frameAdmission_(request);
+        const bool writer_sealed = m_frame_trace and m_world_writer.has_value();
         if (rejected != ERenderFrameDrop::none) {
+            guard.unlock();
             if (drop_reason) {
                 *drop_reason = rejected;
             }
@@ -635,6 +643,7 @@ namespace pP {
 
         auto reserved = m_frames->producerReserve(sizeof(FrameSlotId), RawChannel::drop_if_full);
         if (not reserved.has_value()) [[unlikely]] {
+            guard.unlock();
             if (reserved.error() == RawChannel::error_full) {
                 m_dropped_count.fetch_add(1u, std::memory_order_acq_rel);
                 if (drop_reason) {
@@ -650,15 +659,16 @@ namespace pP {
 
             return translated;
         }
+
         // Charge the queued window BEFORE publishing: the consumer decrements
         // on acquire, so a post-publish increment is observably low. The
         // aggregate estimate stays worker-published (hint only); the producer
         // never stores it, so a stale producer snapshot cannot overwrite a
         // newer worker outstanding value.
         m_queued_frames.fetch_add(1u, std::memory_order_acq_rel);
-        request.m_queued_at = m_execution_clock.now();
-        if (m_frame_trace) {
-            traceFrameAdmission_(request, "enqueue", "accepted", writer_sealed, false, true);
+        request.m_queued_at = queued_at;
+        if (trace_time) {
+            traceFrameAdmission_(request, "enqueue", "accepted", writer_sealed, false, trace_time);
         }
 
         new (reserved->data()) FrameSlotId(std::move(handle).publish_());
@@ -1133,28 +1143,23 @@ namespace pP {
     std::error_code RenderLane::drainResults(Array<RenderFrameResult> &out) noexcept {
         std::error_code first_err{};
         bool failed = false;
-        for (;;) {
-            auto acquired = m_results->consumerAcquire(RawChannel::peek_without_blocking);
-            if (not acquired.has_value()) {
-                break;
-            }
-            RenderFrameResult *const result = resultRecord_(*acquired);
-            const std::error_code record_err = result->m_error;
-            if (result->m_world_result) {
-                const std::lock_guard guard{m_result_stash_mutex};
+        const auto deliver = [&](RenderFrameResult &result) {
+            if (result.m_world_result) {
                 m_world_command_pending = false;
             }
-            if (result->m_surface_result) {
-                const std::lock_guard guard{m_result_stash_mutex};
+            if (result.m_surface_result) {
                 m_surface_transaction_pending = false;
             }
+
+            if (failed) {
+                return;
+            }
+            if (result.m_error and not first_err) {
+                first_err = result.m_error;
+            }
+
             try {
-                if (not failed) {
-                    out.push_back(std::move(*result));
-                    if (record_err and not first_err) {
-                        first_err = record_err;
-                    }
-                }
+                out.push_back(std::move(result));
             } catch (const std::bad_alloc &) {
                 hal::fatalExit("allocation-failure");
             } catch (...) {
@@ -1162,58 +1167,34 @@ namespace pP {
                 if (not first_err) {
                     first_err = std::make_error_code(std::errc::state_not_recoverable);
                 }
-                // An unexpected output failure is an unrecoverable
-                // transport outcome: durably stop admission so the owner
-                // never treats a destroyed settlement as accounted-for —
-                // and keep draining: destruction must not depend on
-                // `out` again, or later records would never retire and
-                // the transport would be destroyed with live nontrivial
-                // records still aboard.
-                noteFirstError_(first_err);
-                setTerminal_(first_err);
             }
-            std::destroy_at(result);
-            m_results->consumerRelease(*acquired);
-        }
-        // Durable overflow: settlements that could not fit the bounded
-        // channel travel with the lane until main reads them here. This is
-        // the same exactly-once stream, never shed.
+        };
+
         {
-            const std::lock_guard stash_guard{m_result_stash_mutex};
-            std::size_t moved = 0u;
-            for (RenderFrameResult &pending: m_result_stash) {
-                if (pending.m_world_result) {
-                    m_world_command_pending = false;
-                }
-                if (pending.m_surface_result) {
-                    m_surface_transaction_pending = false;
-                }
-                try {
-                    const std::error_code pending_err = pending.m_error;
-                    if (not failed) {
-                        if (pending_err and not first_err) {
-                            first_err = pending_err;
-                        }
-                        out.push_back(std::move(pending));
-                    }
-                    ++moved;
-                } catch (const std::bad_alloc &) {
-                    hal::fatalExit("allocation-failure");
-                } catch (...) {
-                    failed = true;
-                    ++moved;
-                    if (not first_err) {
-                        first_err = std::make_error_code(std::errc::state_not_recoverable);
-                    }
-                    noteFirstError_(first_err);
-                    setTerminal_(first_err);
-                }
+            // Drain the two stores as one FIFO. The producer must not move
+            // older overflow records back into the ring between the drains.
+            const std::lock_guard guard{m_result_stash_mutex};
+            while (const auto acquired = m_results->consumerAcquire(RawChannel::peek_without_blocking)) {
+                auto *const result = resultRecord_(*acquired);
+                deliver(*result);
+                std::destroy_at(result);
+                m_results->consumerRelease(*acquired);
             }
-            if (moved > 0u) {
-                m_result_stash.erase(
-                    m_result_stash.begin(), m_result_stash.begin() + static_cast<std::ptrdiff_t>(moved));
+
+            for (auto &pending: m_result_stash) {
+                deliver(pending);
             }
+
+            m_result_stash.clear();
         }
+
+        // An output failure loses settlements. Latch it after draining so
+        // the terminal wake can run without the result mutex held.
+        if (failed) {
+            noteFirstError_(first_err);
+            setTerminal_(first_err);
+        }
+
         return first_err;
     }
 

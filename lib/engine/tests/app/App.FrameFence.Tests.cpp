@@ -378,6 +378,26 @@ namespace pP::tests::detail {
             return submission;
         }
 
+        void stageTestTriangles(TrianglePass &triangles, const u32 count) {
+            const mesh::StaticMeshVertex vertices[] = {
+                {.m_position = {0.0f, 0.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}},
+                {.m_position = {1.0f, 0.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}},
+                {.m_position = {0.0f, 1.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}},
+            };
+            const u32 indices[] = {0u, 1u, 2u};
+            const auto bag = triangles.uploadMesh(
+                std::span<const mesh::StaticMeshVertex>{vertices}, std::span<const u32>{indices});
+            PPR_TEST_ASSERT(bag.has_value());
+
+            const std::array<TextureHandle, 4u> no_textures{};
+            const auto material = triangles.packMaterial(mesh::MaterialAsset{}, no_textures);
+            PPR_TEST_ASSERT(material.has_value());
+
+            for (u32 instance = 0u; instance < count; ++instance) {
+                PPR_TEST_ASSERT(not triangles.submitInstance(*bag, *material, identity_v));
+            }
+        }
+
         [[nodiscard]] rhi::ComPtr<rhi::ITexture> makeOffscreenTarget(rhi::IDevice &device) {
             rhi::TextureDesc target_desc{};
             target_desc.type = rhi::TextureType::Texture2D;
@@ -887,26 +907,7 @@ namespace pP::tests::detail {
             const TimeSpan kDt = std::chrono::milliseconds{16};
             PPR_TEST_ASSERT(not triangles.update(kDt, orthoSnapshot800x600()));
 
-            const mesh::StaticMeshVertex verts[] = {
-                {.m_position = {0.0f, 0.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}},
-                {.m_position = {1.0f, 0.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}},
-                {.m_position = {0.0f, 1.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}},
-            };
-            const u32 indices[] = {0u, 1u, 2u};
-            const Expected<TriangleBagHandle> bag = triangles.uploadMesh(
-                std::span<const mesh::StaticMeshVertex>{verts}, std::span<const u32>{indices});
-            PPR_TEST_ASSERT(bag.has_value());
-
-            // Four resolved handles are required; invalid handles map to the
-            // none_v shader fallback, so no texture upload (and no asset
-            // pipeline) is needed for this fence/governance coverage.
-            const TextureHandle no_textures[] = {TextureHandle{}, TextureHandle{}, TextureHandle{}, TextureHandle{}};
-            const Expected<MaterialHandle> material = triangles.packMaterial(
-                mesh::MaterialAsset{}, std::span<const TextureHandle>{no_textures});
-            PPR_TEST_ASSERT(material.has_value());
-
-            PPR_TEST_ASSERT(not triangles.submitInstance(*bag, *material, identity_v));
-            PPR_TEST_ASSERT(not triangles.submitInstance(*bag, *material, identity_v));
+            stageTestTriangles(triangles, 2u);
 
             const rhi::ComPtr<rhi::ITexture> target = makeOffscreenTarget(device);
             PPR_TEST_ASSERT(target);
@@ -970,6 +971,7 @@ namespace pP::tests::detail {
 
             // Accepted SUBMIT advances the frontier: every participant
             // stamps, and the youngest stamped value is the new frontier.
+            stageTestTriangles(triangles, 1u);
             const FenceCompletionValue previously_submitted = renderer.lastSubmittedFenceValue();
             const DrawSubmission grid_draws = submissionForTarget(grid, 64u);
             const DrawSubmission triangle_draws = submissionForTarget(triangles, 64u);
@@ -1879,9 +1881,12 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(editor.m_target);
 
             // Warm: one executed submit, retired (pipelines/slots live).
+            stageTestTriangles(editor.m_triangles, 1u);
             const DrawSubmission grid_draws = submissionForTarget(editor.m_grid, 64u);
-            PPR_TEST_ASSERT(not renderer.renderToTexture(*editor.m_target, {grid_draws}));
+            const DrawSubmission triangle_draws = submissionForTarget(editor.m_triangles, 64u);
+            PPR_TEST_ASSERT(not renderer.renderToTexture(*editor.m_target, {grid_draws, triangle_draws}));
             editor.m_grid.notifyFrameSubmitted(renderer.lastSubmittedFenceValue());
+            editor.m_triangles.notifyFrameSubmitted(renderer.lastSubmittedFenceValue());
             PPR_TEST_ASSERT(not renderer.waitForFenceValue(renderer.lastSubmittedFenceValue()));
             PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
 
@@ -1890,9 +1895,12 @@ namespace pP::tests::detail {
             rhi::ICommandQueue *queue = renderer.graphicsQueueForTest();
             PPR_TEST_ASSERT(queue != nullptr);
             PPR_TEST_ASSERT(not closeQueueGate_(device, *queue, editor.m_gate));
-            PPR_TEST_ASSERT(not renderer.renderToTexture(*editor.m_target, {grid_draws}));
+            PPR_TEST_ASSERT(not renderer.renderToTexture(*editor.m_target, {grid_draws, triangle_draws}));
             editor.m_first = renderer.lastSubmittedFenceValue();
-            PPR_TEST_ASSERT(not renderer.renderToTexture(*editor.m_target, {grid_draws}));
+            editor.m_grid.notifyFrameSubmitted(editor.m_first);
+            editor.m_triangles.notifyFrameSubmitted(editor.m_first);
+
+            PPR_TEST_ASSERT(not renderer.renderToTexture(*editor.m_target, {grid_draws, triangle_draws}));
             editor.m_second = renderer.lastSubmittedFenceValue();
             editor.m_grid.notifyFrameSubmitted(editor.m_second);
             editor.m_triangles.notifyFrameSubmitted(editor.m_second);

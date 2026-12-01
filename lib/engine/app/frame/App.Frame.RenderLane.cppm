@@ -920,7 +920,7 @@ export namespace pP {
         [[nodiscard]] ERenderFrameDrop frameAdmission_(const RenderFrameRequest &request) const noexcept;
         void traceFrameAdmission_(
             const RenderFrameRequest &request, const char *phase, const char *reason, bool writer_sealed, bool worker,
-            bool enqueue = false) const noexcept;
+            std::optional<TimePoint> enqueue_time = {}) const noexcept;
         u64 m_operation_sequence{};
         // Set by requestStop: no new owned operation is accepted afterwards,
         // so a release can never be posted behind the exit it precedes.

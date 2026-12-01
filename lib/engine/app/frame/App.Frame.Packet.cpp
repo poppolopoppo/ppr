@@ -92,7 +92,11 @@ namespace pP {
     }
 
     void FrameTrace::main(const FrameTraceEvent event) noexcept {
-        m_main->append(m_clock.now(), event);
+        mainAt(m_clock.now(), event);
+    }
+
+    void FrameTrace::mainAt(const TimePoint timestamp, const FrameTraceEvent event) noexcept {
+        m_main->append(timestamp, event);
     }
 
     void FrameTrace::lane(const FrameTraceEvent event) noexcept {

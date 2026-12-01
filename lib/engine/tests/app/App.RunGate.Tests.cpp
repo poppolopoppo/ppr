@@ -3675,6 +3675,21 @@ namespace pP::tests::detail {
             };
             PPR_TEST_ASSERT(not grid.submitTiles(staged));
 
+            const mesh::StaticMeshVertex vertices[] = {
+                {.m_position = {0.0f, 0.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}},
+                {.m_position = {1.0f, 0.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}},
+                {.m_position = {0.0f, 1.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}},
+            };
+            const u32 indices[] = {0u, 1u, 2u};
+            const auto bag = triangles.uploadMesh(
+                std::span<const mesh::StaticMeshVertex>{vertices}, std::span<const u32>{indices});
+            PPR_TEST_ASSERT(bag.has_value());
+
+            const std::array<TextureHandle, 4u> no_textures{};
+            const auto material = triangles.packMaterial(mesh::MaterialAsset{}, no_textures);
+            PPR_TEST_ASSERT(material.has_value());
+            PPR_TEST_ASSERT(not triangles.submitInstance(*bag, *material, identity_v));
+
             rhi::TextureDesc target_desc{};
             target_desc.type = rhi::TextureType::Texture2D;
             target_desc.size = {64u, 64u, 1u};
@@ -3694,9 +3709,16 @@ namespace pP::tests::detail {
             DrawSubmission grid_draws{grid};
             grid_draws.m_viewport = rhi::Viewport{.extentX = 64.0f, .extentY = 64.0f};
             grid_draws.m_scissor = rhi::ScissorRect{.maxX = 64u, .maxY = 64u};
-            PPR_TEST_ASSERT(not renderer.renderToTexture(*target, {grid_draws}));
+            DrawSubmission triangle_draws{triangles};
+            triangle_draws.m_viewport = grid_draws.m_viewport;
+            triangle_draws.m_scissor = grid_draws.m_scissor;
+
+            PPR_TEST_ASSERT(not renderer.renderToTexture(*target, {grid_draws, triangle_draws}));
             const FenceCompletionValue first = renderer.lastSubmittedFenceValue();
-            PPR_TEST_ASSERT(not renderer.renderToTexture(*target, {grid_draws}));
+            grid.notifyFrameSubmitted(first);
+            triangles.notifyFrameSubmitted(first);
+
+            PPR_TEST_ASSERT(not renderer.renderToTexture(*target, {grid_draws, triangle_draws}));
             const FenceCompletionValue second = renderer.lastSubmittedFenceValue();
             grid.notifyFrameSubmitted(second);
             triangles.notifyFrameSubmitted(second);
