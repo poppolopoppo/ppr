@@ -911,6 +911,8 @@ export namespace pP {
         // liquid materials admit nothing. The field has no filter, no history, no
         // dirty tiles and no partial clear; every target clears exactly every
         // rendered frame.
+        // Unavailable targets are a successful skip; particleSurfaceUnavailable()
+        // carries the reason. Errors still reject the submission.
         [[nodiscard]] std::error_code prepareParticleSurface(
             const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
             const rhi::ScissorRect &scissor);
@@ -2066,7 +2068,6 @@ export namespace pP {
 
         struct ParticleSurfaceFailurePressure {
             std::optional<rhi::DeviceLocalMemoryBudget> m_memory{};
-            SurfaceGeneration m_surface_generation{kSurfaceGenerationNone};
             u32 m_prepares_before_refresh{};
         };
 
@@ -2076,7 +2077,7 @@ export namespace pP {
         // surface passes reconstruct.
         void deriveParticleSurfaceLane_() noexcept;
         void retireParticleSurfaceSlot_(u32 index) noexcept;
-        [[nodiscard]] std::error_code allocateParticleSurfaceTarget_(
+        [[nodiscard]] Expected<EParticleSurfaceUnavailable> allocateParticleSurfaceTarget_(
             rhi::IDevice &device, ParticleSurfaceSlot &slot, u32 width, u32 height, u64 image_bytes);
         // One density pixel in world-plane metres at the camera's z = 0 plane.
         // The quad padding and the cull-plane guard both use it, so the raster
