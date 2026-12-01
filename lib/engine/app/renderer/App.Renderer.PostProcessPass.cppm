@@ -1,5 +1,8 @@
+module;
+
 export module engine.app:renderer.post_process_pass;
 
+import :renderer;
 import :renderer.frame_fence;
 import :renderer.presentation;
 import :renderer.reconstruction_pass;
@@ -127,6 +130,7 @@ export namespace pP {
         };
 
         struct AppliedPictureKey {
+            SurfaceIdentity m_surface{};
             std::array<float, 32u> m_matrices{};
             Viewport m_viewport{};
             PresentationGrid m_grid{};
@@ -150,14 +154,15 @@ export namespace pP {
             u64 m_presentation_serial{}, m_coverage_revision{}, m_camera_revision{};
             PictureLighting m_requested_lighting{};
             int2 m_extent{zero_v};
+            std::optional<ReleasedSceneStamp> m_released_scene{};
         };
 
         [[nodiscard]] u32 outputSlotForTrace() const noexcept {
             return m_selected;
         }
 
-        // One owner-lane CPU read pin. The slot cannot be rewritten until
-        // settlement; a confirmed C then extends its GPU reader fence.
+        // Names one owner-lane slot/generation. Once latched, the slot
+        // cannot be rewritten until settlement; accepted C extends its fence.
         class PictureReadLease {
         public:
             [[nodiscard]] FenceCompletionValue generation() const noexcept {
@@ -182,13 +187,19 @@ export namespace pP {
             u32 m_slot;
         };
 
+        struct AcceptedPicture {
+            PictureReadLease m_picture;
+            PictureSource m_source;
+        };
+
         // Accepted B commits the slot, exposure role and active-time baseline.
         void notifySubmitted(FenceCompletionValue submit_value, PictureSource source) noexcept;
 
         [[nodiscard]] std::optional<PictureReadLease> latchProducedPicture(FenceCompletionValue generation) noexcept;
-        [[nodiscard]] std::optional<PictureReadLease> latchRetainedPicture(
-            const AppliedPictureKey &requested, std::optional<GridWorldIdentity> world = {},
-            std::optional<WorldScope> scope = {}) noexcept;
+
+        // Reports the one accepted, retainable B without pinning a slot.
+        [[nodiscard]] std::optional<AcceptedPicture> acceptedPicture() const noexcept;
+        [[nodiscard]] bool latchPicture(PictureReadLease picture) noexcept;
         void invalidateRetainedPicture() noexcept;
 
         [[nodiscard]] const PictureSource &pictureSource(const PictureReadLease &lease) const noexcept;

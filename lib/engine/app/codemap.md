@@ -6,6 +6,8 @@
 
 ## Ownership and execution
 
+`frame/App.Frame.PictureSource.cpp::selectPictureSource` is the only place that chooses live A/B, released A/B or retained B; admission validates access, passes report applied facts, and C presents the supplied lease.
+
 - `App.Application.cppm/.cpp`: `Application` owns the immutable `ApplicationDomain`, platform, service store, `TimerManager`, renderer, optional `RenderLane`, frame reservation/settlement state, and display controller. Rendering-enabled non-headless applications default to a dedicated worker (`m_render_lane_enabled`); headless or explicitly disabled-lane applications initialize and render inline. `setRenderLaneEnabled` is a pre-initialization choice.
 - `App.Application.Editor.cppm/.cpp`: `ApplicationEditor` implements `IClientService` and owns window/viewport, input context and mappings, player, camera/controller, TrianglePass, GridPass, ImGui service, and client-side staged payloads. Object ownership stays here while pass GPU mutation and renderer operations execute on their owner lane.
 - [frame](frame/codemap.md): copied camera/window metadata, immutable render requests, detached UI, bounded transports and reliable settlement results.
@@ -80,5 +82,4 @@ This covers the editor-owned resolved scene image before fresh scene
 acknowledgement, including empty triangle stages. Preparation errors propagate
 through the existing scene failure path; CPU preparation cost is included in
 triangle observations.
-
 

@@ -108,6 +108,13 @@ export namespace pP {
     };
 
     struct RenderFrameRequest {
+        RenderFrameRequest() = default;
+        RenderFrameRequest(RenderFrameRequest &&) = default;
+        RenderFrameRequest &operator=(RenderFrameRequest &&) = default;
+
+        RenderFrameRequest(const RenderFrameRequest &) = delete;
+        RenderFrameRequest &operator=(const RenderFrameRequest &) = delete;
+
         bool m_observe_grid{false};
         bool m_capture_final_frame{false};
 
@@ -145,6 +152,8 @@ export namespace pP {
 
         void stampOfferForTrace(FrameTraceEvent &event) const noexcept;
     };
+
+    using FrameRequest = RenderFrameRequest;
 
     struct RenderSurfaceRequest {
         u64 m_transaction_id{0u};

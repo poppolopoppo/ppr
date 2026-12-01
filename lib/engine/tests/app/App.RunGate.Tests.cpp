@@ -925,7 +925,9 @@ namespace pP::tests::detail {
             std::error_code queueFrame(const u64 id) {
                 auto packet = std::make_shared<FramePacket>();
                 packet->m_frame_id = id;
-                return renderLane()->submitFrame(RenderFrameRequest{.m_packet = std::move(packet)});
+                RenderFrameRequest request;
+                request.m_packet = std::move(packet);
+                return renderLane()->submitFrame(std::move(request));
             }
             std::error_code laneAdmission() {
                 return getRenderer().checkFrameAdmission();

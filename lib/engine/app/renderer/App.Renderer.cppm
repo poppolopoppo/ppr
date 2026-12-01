@@ -27,6 +27,8 @@ export namespace pP {
     struct SurfaceIdentity {
         WindowHandle m_handle{};
         SurfaceGeneration m_generation{kSurfaceGenerationNone};
+
+        [[nodiscard]] bool operator==(const SurfaceIdentity &) const noexcept = default;
     };
 
     // Frame settlement outcomes for the exactly-once retirement below.

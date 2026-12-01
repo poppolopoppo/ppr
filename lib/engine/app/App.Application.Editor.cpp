@@ -8,6 +8,7 @@ import :application_editor;
 import :display;
 import :display.settings;
 import :frame.packet;
+import :frame.picture_source;
 import :frame.render_lane;
 import :input.action;
 import :input.device;
@@ -1604,26 +1605,27 @@ namespace pP {
             coverage.reset();
         }
 
-        return RenderFrameRequest{
-            .m_observe_grid = m_observe_grid,
-            .m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible,
-            .m_post = m_post_settings,
-            .m_pixel_scale = m_pixel_scale,
-            .m_inspection = m_inspection,
-            .m_sky_hour = m_sky_hour,
-            .m_cell_size_m = m_cell_size_m,
-            .m_lighting = m_lighting,
-            .m_scene = m_scene_visibility,
-            .m_msaa_upsampling = m_msaa_upsampling,
-            .m_packet = std::move(owned_packet),
-            .m_ui = std::move(detached),
-            .m_grid_stage = std::move(grid),
-            .m_triangle_stage = std::move(triangles),
-            .m_reservation_epoch = slot.m_epoch,
-            .m_reservation_frame_id = slot.m_frame_id,
-            .m_surface_capture_sequence = m_frame_capture_sequence,
-            .m_coverage_revision = coverage,
-        };
+        RenderFrameRequest request;
+        request.m_observe_grid = m_observe_grid;
+        request.m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible;
+        request.m_post = m_post_settings;
+        request.m_pixel_scale = m_pixel_scale;
+        request.m_inspection = m_inspection;
+        request.m_sky_hour = m_sky_hour;
+        request.m_cell_size_m = m_cell_size_m;
+        request.m_lighting = m_lighting;
+        request.m_scene = m_scene_visibility;
+        request.m_msaa_upsampling = m_msaa_upsampling;
+
+        request.m_packet = std::move(owned_packet);
+        request.m_ui = std::move(detached);
+        request.m_grid_stage = std::move(grid);
+        request.m_triangle_stage = std::move(triangles);
+        request.m_reservation_epoch = slot.m_epoch;
+        request.m_reservation_frame_id = slot.m_frame_id;
+        request.m_surface_capture_sequence = m_frame_capture_sequence;
+        request.m_coverage_revision = coverage;
+        return request;
     } catch (const std::bad_alloc &) {
         throw;
     } catch (...) {
@@ -1850,13 +1852,14 @@ namespace pP {
     }
 
     // ------------------------------------------------------------------
-    // released scene and retained picture selection
+    // picture request and owner availability
     // ------------------------------------------------------------------
 
     PostProcessPass::AppliedPictureKey ApplicationEditor::pictureKey_(
         const RenderFrameRequest &request, const PresentationGrid &grid) noexcept {
         const auto &packet = *request.m_packet;
         PostProcessPass::AppliedPictureKey view{
+            .m_surface = {packet.m_surface_identity, packet.m_surface_generation},
             .m_viewport = packet.m_viewport,
             .m_grid = grid,
             .m_cut = packet.m_render_camera_cut,
@@ -1874,6 +1877,50 @@ namespace pP {
         }
 
         return view;
+    }
+
+    OwnerAvailability ApplicationEditor::pictureAvailability_(
+        const ClaimedOffer &claim, const RenderFrameRequest &request) {
+        OwnerAvailability available{};
+        const auto *const world = std::get_if<WorldOffer>(&claim.m_offer);
+        if (not world) {
+            return available;
+        }
+
+        const auto *const live = std::get_if<LiveInputPermit>(&world->m_access);
+        if (live) {
+            const auto &stage = request.m_grid_stage;
+            available.m_live_ready =
+                live->m_boundary.isBound() and
+                live->m_boundary.scope() == world->m_scope and
+                live->m_slot == StagingSlotLease{request.m_reservation_epoch, request.m_reservation_frame_id} and
+                m_grid_pass->gpuParticleFrameCurrent(stage.m_gpu_particles) and
+                stage.m_particle_presentation != EParticlePresentation::held and
+                (stage.m_particle_presentation != EParticlePresentation::current or stage.m_gpu_particles) and
+                (not stage.m_gpu_particles or stage.m_gpu_particles->current());
+        }
+
+        available.m_overlay_compatible = request.m_inspection.m_diagnostic == ELightingDiagnostic::off;
+        available.m_accepted = m_post_process->acceptedPicture();
+        if (not m_released_scene) {
+            return available;
+        }
+
+        const auto &scene = m_released_scene->m_stamp;
+        if (not renderLaneOwnsRenderer_()) {
+            available.m_released = scene;
+        } else if (live) {
+            if (renderLane()->releasedSceneForLive(live->m_boundary) == scene) {
+                available.m_released = scene;
+            }
+        } else if (const auto *const redraw = std::get_if<ReleasedRedrawPermit>(&world->m_access)) {
+            const auto admitted = renderLane()->releasedRedrawPermit(redraw->m_writer);
+            if (admitted and admitted->m_scene == scene) {
+                available.m_released = scene;
+            }
+        }
+
+        return available;
     }
 
     void ApplicationEditor::publishReleasedScene_(std::optional<ReleasedScene> scene) noexcept {
@@ -1957,16 +2004,12 @@ namespace pP {
         // one. Production never arms it.
         const std::optional<u32> injected_stage = std::exchange(m_test_stage_failure, std::nullopt);
 
-        const GridPass::GridStagedFrame &grid_stage = request.m_grid_stage;
-        const TrianglePass::TriangleStagedFrame &triangle_stage = request.m_triangle_stage;
         out_result.m_frame_id = packet.m_frame_id;
         out_result.m_reservation_epoch = request.m_reservation_epoch;
         out_result.m_reservation_frame_id = request.m_reservation_frame_id;
         out_result.m_active_elapsed = packet.m_active_elapsed;
-        const auto *const live = liveInput(request.offer());
-
-        if (live) {
-            stampGridEcho(grid_stage, out_result);
+        if (liveInput(request.offer())) {
+            stampGridEcho(request.m_grid_stage, out_result);
         }
 
         // The independent resolve and post owners are lane-owned: a request
@@ -2021,77 +2064,95 @@ namespace pP {
         const auto presentation = makePresentationGrid(packet.m_framebuffer_size, request.m_pixel_scale);
         PPR_RETURN_ERROR_ON_FAIL(Editor, presentation);
 
-        const PresentationGrid grid = *presentation;
-        const auto *const world = std::get_if<WorldOffer>(&request.offer());
-        if (not world) {
-            return executePresentStage_(request, out_result, grid, std::nullopt, false, injected_stage, clock, cpu);
+        const ClaimedOffer claim{request.offer()};
+        const DesiredPicture desired{packet.m_camera, pictureKey_(request, *presentation)};
+        const auto decision = selectPictureSource(claim, desired, pictureAvailability_(claim, request));
+        RenderAttempt attempt{request, out_result, clock, cpu, injected_stage};
+
+        const auto trace_selection = [&](const char *mode, const char *reason, const WorldBoundary &boundary = {},
+                                         const PictureReadLease *picture = nullptr) {
+            if (trace) {
+                auto event = tracePacket(request, "picture", "select", presentation->m_resolved);
+                event.m_mode = mode;
+                event.m_reason = reason;
+                event.m_boundary = boundary;
+                if (picture) {
+                    event.m_picture.m_slot = picture->slot();
+                    event.m_picture.m_fence = picture->generation();
+                }
+
+                trace->lane(event);
+            }
+        };
+        if (not decision) {
+            switch (decision.error()) {
+                case PictureAbsence::Loading: trace_selection("no_world", "loading"); break;
+                case PictureAbsence::NoWorld: trace_selection("no_world", "unbound"); break;
+                case PictureAbsence::SurfaceOnly: trace_selection("no_world", "surface_only"); break;
+                case PictureAbsence::WorldPictureUnavailable:
+                    trace_selection("none", "world_picture_unavailable");
+                    out_result.m_dropped = true;
+                    return {};
+            }
+
+            presentNoWorld(std::get<NoWorldScreen>(claim.m_offer), attempt);
+            return finishRenderAttempt_(attempt);
         }
 
-        const auto *const redraw = std::get_if<ReleasedRedrawPermit>(&world->m_access);
-        const auto live_boundary = live ? std::optional{live->m_boundary} : std::nullopt;
-        if (live and (not live->m_boundary.isBound() or
-                         world->m_scope != live->m_boundary.scope() or
-                         not m_grid_pass->gpuParticleFrameCurrent(grid_stage.m_gpu_particles))) {
-            out_result.m_dropped = true;
-            return {};
-        }
-
-        out_result.m_scene_source = EFrameSceneSource::live_ab;
-        const bool current_particles = live and
-                                       grid_stage.m_particle_presentation != EParticlePresentation::held and
-                                       (grid_stage.m_particle_presentation != EParticlePresentation::current or
-                                           grid_stage.m_gpu_particles) and
-                                       (not grid_stage.m_gpu_particles or grid_stage.m_gpu_particles->current());
-        const bool held_live = live and
-                               not current_particles and
-                               m_released_scene and
-                               m_released_scene->m_stamp.matches(live->m_boundary);
-        const auto requested_key = pictureKey_(request, grid);
-        const ReleasedScene *released = nullptr;
-        if (not live or held_live) {
-            // Inspection is a separate C draw over the post output; its
-            // pixels are not part of the retained B picture.
-            if (request.m_inspection.m_diagnostic == ELightingDiagnostic::off) {
-                if (const auto picture = m_post_process->latchRetainedPicture(requested_key, {}, world->m_scope)) {
+        const auto error = std::visit(
+            overloaded{
+                [&](const LiveAB &source) {
+                    out_result.m_scene_source = EFrameSceneSource::live_ab;
+                    trace_selection("live_AB", "selected", source.inputs.m_permit.m_boundary);
+                    return executeAB_(
+                        attempt, desired.m_camera, desired.m_key.m_grid, desired.m_key, &source.inputs.m_permit,
+                        nullptr, slab_work_armed);
+                },
+                [&](const ReleasedAB &source) {
+                    out_result.m_scene_source = EFrameSceneSource::released_ab;
+                    trace_selection("released_AB", "selected", source.scene.m_stamp.m_content);
+                    PPR_ASSERT(m_released_scene and m_released_scene->m_stamp == source.scene.m_stamp);
+                    return executeAB_(
+                        attempt, source.scene.m_camera, source.scene.m_grid, desired.m_key, nullptr, &*m_released_scene,
+                        slab_work_armed);
+                },
+                [&](const RetainedB &source) -> std::error_code {
                     out_result.m_scene_source = EFrameSceneSource::retained_c;
-                    return executePresentStage_(request, out_result, grid, picture, false, injected_stage, clock, cpu);
-                }
-            }
+                    trace_selection("retained_C", "selected", {}, &source.picture);
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        Editor, m_post_process->latchPicture(source.picture)
+                                    ? std::error_code{}
+                                    : make_error_code(std::errc::state_not_recoverable));
+                    presentPicture(source.picture, attempt, false);
+                    return {};
+                },
+            },
+            *decision);
+        PPR_RETURN_ERROR_ON_FAIL(Editor, error);
 
-            std::optional<ReleasedSceneStamp> scene;
-            if (redraw and
-                redraw->m_writer.m_source.scope() == world->m_scope and
-                redraw->m_scene.matches(redraw->m_writer.m_source) and
-                (not renderLaneOwnsRenderer_() or renderLane()->releasedRedrawPermit(redraw->m_writer) == *redraw)) {
-                scene = redraw->m_scene;
-            } else if (held_live) {
-                scene = renderLaneOwnsRenderer_() ? renderLane()->releasedSceneForLive(live->m_boundary)
-                                                  : std::optional{m_released_scene->m_stamp};
-            }
+        return finishRenderAttempt_(attempt);
+    }
 
-            if (m_released_scene and scene == m_released_scene->m_stamp) {
-                released = &*m_released_scene;
-                out_result.m_scene_source = EFrameSceneSource::released_ab;
-            } else {
-                out_result.m_scene_source.reset();
-                if (trace) {
-                    auto event = tracePacket(request, "admission", "execute", grid.m_resolved);
-                    event.m_reason = "no_released_scene";
-                    trace->lane(event);
-                }
-
-                out_result.m_dropped = true;
-                return {};
-            }
-        }
+    std::error_code ApplicationEditor::executeAB_(
+        RenderAttempt &attempt, const CameraSnapshot &camera, const PresentationGrid &grid,
+        const PostProcessPass::AppliedPictureKey &requested_key, const LiveInputPermit *const live,
+        const ReleasedScene *const released, bool &slab_work_armed) {
+        const auto &request = attempt.m_request;
+        auto &out_result = attempt.m_result;
+        auto &cpu = attempt.m_cpu;
+        const auto *const clock = attempt.m_clock;
+        const auto &packet = *request.m_packet;
+        const auto &grid_stage = request.m_grid_stage;
+        const auto &triangle_stage = request.m_triangle_stage;
+        const auto live_boundary = live ? std::optional{live->m_boundary} : std::nullopt;
+        const GpuStageIdentity scene_identity{packet.m_frame_id, packet.m_surface_generation, kRenderStageScene};
+        Renderer &renderer = getRenderer();
+        auto *const trace = frameTrace();
 
         const auto scene_trace = [&](const char *const stage, const char *const phase, const int2 extent) {
             auto event = tracePacket(request, stage, phase, extent);
-            if (released) {
-                event.m_mode = "released_AB";
-                event.m_boundary = released->m_stamp.m_content;
-            }
-
+            event.m_mode = released ? "released_AB" : "live_AB";
+            event.m_boundary = released ? released->m_stamp.m_content : live->m_boundary;
             return event;
         };
         if (trace) {
@@ -2194,7 +2255,10 @@ namespace pP {
             // Stage A/B inputs are selected here, before any attachment is
             // evaluated. Reconstruction proposes the scene camera and render
             // target; post selects its own resolved output cohort.
-            active_identity = m_grid_pass->activeWorldIdentity();
+            if (live) {
+                active_identity = m_grid_pass->activeWorldIdentity();
+            }
+
             scene_coverage = released ? released->m_coverage_revision
                                       : (m_active_coverage_world == active_identity ? m_active_coverage_revision : 0u);
 
@@ -2210,11 +2274,11 @@ namespace pP {
                 .m_backdrop_world_z = m_grid_pass->backdropReceiverZ(),
             };
             const auto scene_begin = m_reconstruction->beginFrame(
-                device, packet.m_camera, grid, active_identity, packet.m_render_camera_cut,
-                renderer.completedFenceValue(), not request.m_msaa_upsampling, history_inputs);
+                device, camera, grid, active_identity, packet.m_render_camera_cut, renderer.completedFenceValue(),
+                not request.m_msaa_upsampling, history_inputs);
             if (scene_begin == std::errc::device_or_resource_busy) {
                 if (trace) {
-                    auto event = tracePacket(request, "admission", "scene_output", grid.m_raster);
+                    auto event = scene_trace("admission", "scene_output", grid.m_raster);
                     event.m_reason = "stage_capacity";
                     event.m_error = scene_begin.value();
                     trace->lane(event);
@@ -2235,7 +2299,7 @@ namespace pP {
                     out_result.m_dropped = true;
                     out_result.m_drop_reason = ERenderFrameDrop::stage_capacity;
                     if (trace) {
-                        auto event = tracePacket(request, "admission", "post_output", grid.m_resolved);
+                        auto event = scene_trace("admission", "post_output", grid.m_resolved);
                         event.m_reason = "stage_capacity";
                         event.m_error = post_begin.value();
                         trace->lane(event);
@@ -2457,7 +2521,7 @@ namespace pP {
         {
             const hal::ProfileScope scope_frame_execute{"PPR.Frame.Execute"};
             const CpuObservationScope cpu_surface{clock, cpu.m_surface};
-            if (injected_stage == kRenderStageScene) {
+            if (attempt.m_injected_stage == kRenderStageScene) {
                 renderer.setInjectedSubmitFailure(true);
             }
             const FenceCompletionValue before = renderer.lastSubmittedFenceValue();
@@ -2478,7 +2542,7 @@ namespace pP {
             }
         }
 
-        if (grid_stage.m_slab and out_result.m_grid_staging_applied) {
+        if (out_result.m_grid_staging_applied and grid_stage.m_slab) {
             out_result.m_grid_stage_applied = out_result.m_grid_stage_applied and
                                               scene_serial != 0u and
                                               m_grid_pass->slabRevision() == grid_stage.m_slab->m_revision;
@@ -2509,7 +2573,6 @@ namespace pP {
                                                      grid_stage.m_gpu_particles->m_terrain_revision,
                                                      grid_stage.m_gpu_particles->m_joint_tick};
             if (live_boundary and
-                current_particles and
                 matching_pack and
                 (out_result.m_grid_stage_applied or same_scene) and
                 not m_grid_pass->worldLightingHeld() and
@@ -2532,7 +2595,7 @@ namespace pP {
         // stage B: Hable resolve and independent post-processing
         // ------------------------------------------------------------------
         if (scene_serial != 0u) {
-            const bool captured_terrain = grid_stage.m_retain_content or out_result.m_grid_stage_applied;
+            const bool captured_terrain = live and (grid_stage.m_retain_content or out_result.m_grid_stage_applied);
             auto applied_key = requested_key;
             if (released) {
                 applied_key.m_lighting = PostProcessPass::PictureLighting{released->m_lighting, released->m_sky_hour};
@@ -2557,8 +2620,9 @@ namespace pP {
                                                                                     : kFenceValueNone,
                 .m_presentation_serial = scene_serial,
                 .m_coverage_revision = scene_coverage,
-                .m_camera_revision = packet.m_camera.m_revision,
+                .m_camera_revision = camera.m_revision,
                 .m_requested_lighting = *requested_key.m_lighting,
+                .m_released_scene = m_released_scene ? std::optional{m_released_scene->m_stamp} : std::nullopt,
             };
             const auto trace_resolve = [&](const char *const phase, const RenderStageResult *const settled) {
                 auto event = scene_trace("stageB", phase, grid.m_resolved);
@@ -2610,7 +2674,7 @@ namespace pP {
 
             rhi::ITexture &output_texture = m_post_process->outputTexture();
             const CpuObservationScope cpu_surface{clock, cpu.m_surface};
-            if (injected_stage == kRenderStageResolve) {
+            if (attempt.m_injected_stage == kRenderStageResolve) {
                 renderer.setInjectedSubmitFailure(true);
             }
 
@@ -2637,257 +2701,211 @@ namespace pP {
             }
         }
 
-        // Latch once, before entering C. An ambiguous resolve supplies no
-        // picture; a definite rejection can use only a compatible prior B.
-        std::optional<PostProcessPass::PictureReadLease> picture;
+        // A/B either produces the picture for C or ends this attempt.
         const auto &resolve = out_result.m_stages[kRenderStageResolve];
-        if (resolve.m_settlement == FrameSettlement::kSubmitted) {
-            picture = m_post_process->latchProducedPicture(resolve.m_submission);
-        } else if (not out_result.m_submit_possibly_executed and
-                   not released and
-                   request.m_inspection.m_diagnostic == ELightingDiagnostic::off) {
-            picture = m_post_process->latchRetainedPicture(requested_key, active_identity, world->m_scope);
+        if (resolve.m_settlement != FrameSettlement::kSubmitted) {
+            return {};
         }
 
-        return executePresentStage_(request, out_result, grid, picture, lighting_armed, injected_stage, clock, cpu);
+        const auto picture = m_post_process->latchProducedPicture(resolve.m_submission);
+        PPR_RETURN_ERROR_ON_FAIL(
+            Editor, picture ? std::error_code{} : make_error_code(std::errc::state_not_recoverable));
+        presentPicture(*picture, attempt, lighting_armed);
+        return {};
     }
 
     // ------------------------------------------------------------------
     // stage C: fixed-P presentation and native UI
     // ------------------------------------------------------------------
 
-    std::error_code ApplicationEditor::executePresentStage_(
-        const RenderFrameRequest &request, RenderFrameResult &out_result, const PresentationGrid &grid,
-        const std::optional<PostProcessPass::PictureReadLease> picture, const bool lighting_armed,
-        const std::optional<u32> injected_stage, const ITimerClock *const clock, RenderCpuObservations &cpu) {
-        Renderer &renderer = getRenderer();
-        const FramePacket &packet = *request.m_packet;
+    void ApplicationEditor::presentPicture(
+        const PictureReadLease picture, RenderAttempt &attempt, const bool lighting_armed) {
+        const auto &request = attempt.m_request;
+        auto &out_result = attempt.m_result;
+        const auto &packet = *request.m_packet;
+        const auto &source = m_post_process->pictureSource(picture);
         auto *const trace = frameTrace();
-        const SurfaceIdentity packet_surface{
-            .m_handle = packet.m_surface_identity,
-            .m_generation = packet.m_surface_generation,
-        };
-
-        const bool ui_only = std::holds_alternative<NoWorldScreen>(request.offer());
-        PPR_ASSERT(not ui_only or not picture);
-        const auto *const source = picture ? &m_post_process->pictureSource(*picture) : nullptr;
-        const bool fresh_picture = picture and
-                                   picture->generation() == out_result.m_stages[kRenderStageResolve].m_submission;
-        const FrameTracePicture *stamped_picture = nullptr;
-        const char *trace_picture_mode = nullptr;
-        if (trace) {
-            stamped_picture = picture ? trace->picture(picture->slot(), picture->generation()) : nullptr;
-            trace_picture_mode = picture ? (fresh_picture ? "fresh" : "retained") : "none";
-
-            auto event = tracePacket(request, "presentC", "select", grid.m_resolved);
-            event.m_mode = trace_picture_mode;
-            event.m_reason = picture ? "selected" : "no_picture";
-            if (stamped_picture) {
+        const bool fresh = out_result.m_scene_source != EFrameSceneSource::retained_c;
+        const auto trace_present = [&](const char *phase, int2 extent, const RenderStageResult *settled) {
+            auto event = tracePacket(request, "presentC", phase, extent);
+            event.m_mode = fresh ? "fresh" : "retained";
+            event.m_reason = "selected";
+            event.m_boundary = source.m_content.m_boundary.value_or(WorldBoundary{});
+            event.m_picture.m_slot = picture.slot();
+            event.m_picture.m_fence = picture.generation();
+            if (const auto *const stamped_picture = trace->picture(picture.slot(), picture.generation())) {
                 event.m_picture = *stamped_picture;
-                event.m_boundary = source->m_content.m_boundary.value_or(WorldBoundary{});
             }
 
-            trace->lane(event);
-        }
-
-        if (picture or ui_only) {
-            const auto present_draw = [&](const DrawContext &context) -> std::error_code {
-                return m_post_process->present(context, *picture);
-            };
-            const auto ui_encode = [&](const DrawContext &draw_context) -> std::error_code {
-                const CpuObservationScope cpu_ui{clock, cpu.m_ui_draw};
-                PPR_ASSERT(m_ui_service != nullptr);
-                return m_ui_service->renderDetachedUiFrame(request.m_ui, draw_context);
-            };
-            DrawSubmission present_submission{string_literal{std::in_place, "Present.Scene"}, present_draw};
-            DrawSubmission ui_draws{string_literal{std::in_place, "Present.UI"}, ui_encode};
-
-            // The retained inspection overlay is read-only C-stage work drawn
-            // from the same submitted world/camera as a fresh picture. A
-            // retained picture carries no matching current world state, so it
-            // is presented without an overlay instead of fabricating one. The
-            // current frame must also have armed lighting: a stale published
-            // attempt from a publication-failure window is not this frame's
-            // submitted state.
-            const bool inspection_active = fresh_picture and
-                                           lighting_armed and
-                                           request.m_inspection.m_diagnostic != ELightingDiagnostic::off and
-                                           m_grid_pass->inspectionAvailable();
-            const auto inspect_draw = [&](const DrawContext &context) -> std::error_code {
-                return m_grid_pass->renderWorldLightingInspection(context, packet.m_camera, request.m_inspection);
-            };
-            DrawSubmission inspection_submission{string_literal{std::in_place, "lighting.inspect"}, inspect_draw};
-
-            // Named initializer-list backing arrays: SurfaceRenderPass borrows
-            // the draw list, so an inline `{submission}` temporary inside an
-            // assigned aggregate would dangle after its statement.
-            const std::initializer_list<const DrawSubmission> present_draws{present_submission};
-            const std::initializer_list<const DrawSubmission> inspection_draws{inspection_submission};
-            const std::initializer_list<const DrawSubmission> ui_draw_list{ui_draws};
-
-            SurfaceRenderPass present_pass{};
-            // Presentation samples the resolved output as a fullscreen blit,
-            // so the surface pass owns no depth attachment.
-            present_pass.m_depth_policy = ESurfaceDepthPolicy::none;
-            present_pass.m_draws = present_draws;
-
-            SurfaceRenderPass inspection_pass{};
-            inspection_pass.m_surface_color = ColorAttachmentOps{.m_load_op = rhi::LoadOp::Load};
-            // Read-only diagnostic colors over the presented picture; no depth
-            // and no blend.
-            inspection_pass.m_depth_policy = ESurfaceDepthPolicy::none;
-            inspection_pass.m_draws = inspection_draws;
-
-            SurfaceRenderPass ui_pass{};
-            ui_pass.m_surface_color = ColorAttachmentOps{.m_load_op = ui_only ? rhi::LoadOp::Clear : rhi::LoadOp::Load};
-            // Detached UI draws, constructed synchronously on this lane
-            // (inline or worker): the encode reads ONLY the detached data,
-            // never the live ImGui frontend.
-            ui_pass.m_draws = ui_draw_list;
-
-            std::array<SurfaceRenderPass, 3u> surface_passes{present_pass, inspection_pass, ui_pass};
-            u32 pass_count = 2u;
-            if (ui_only) {
-                surface_passes[0u] = ui_pass;
-                pass_count = 1u;
-            } else if (inspection_active) {
-                ++pass_count;
-            } else {
-                surface_passes[1u] = ui_pass;
-            }
-            const SurfaceWindowSnapshot window_snapshot{
-                .m_handle = packet.m_surface_identity,
-                .m_native = packet.m_surface_native,
-                .m_display = packet.m_surface_display,
-                .m_framebuffer_size = packet.m_framebuffer_size,
-                .m_title = packet.m_window_title,
-            };
-
-            // One-shot capture admission: a duplicate packet queued behind the
-            // first attempt carries the same sequence and never attempts twice.
-            const bool capture = fresh_picture and
-                                 request.m_capture_final_frame and
-                                 request.m_surface_capture_sequence > m_frame_capture_attempted_sequence;
-            bool capture_image_acquired{};
-            const u64 previous_capture_sequence = m_frame_capture_attempted_sequence;
-            if (capture) {
-                m_frame_capture_attempted_sequence = request.m_surface_capture_sequence;
-                out_result.m_surface_capture_attempted = true;
-                out_result.m_surface_capture_sequence = request.m_surface_capture_sequence;
-            }
-
-            if (injected_stage == kRenderStagePresent) {
-                renderer.setInjectedSubmitFailure(true);
-            }
-
-            std::error_code frame_error{};
-            const FenceCompletionValue before = renderer.lastSubmittedFenceValue();
-            {
-                const CpuObservationScope cpu_surface{clock, cpu.m_surface};
-                try {
-                    frame_error = renderer.renderAndPresent(
-                        window_snapshot, {surface_passes.data(), pass_count}, packet_surface, &out_result.m_presented,
-                        capture ? &out_result.m_surface_pixels : nullptr, capture ? &capture_image_acquired : nullptr,
-                        capture ? &out_result.m_surface_capture_error : nullptr,
-                        GpuStageIdentity{packet.m_frame_id, packet.m_surface_generation, kRenderStagePresent});
-                } catch (const std::bad_alloc &) {
-                    throw; // The run boundary drains accepted work before fatal propagation.
-                } catch (...) {
-                    frame_error = std::make_error_code(std::errc::state_not_recoverable);
-                }
-            }
-            settlePresentStage_(out_result, before, frame_error);
-
-            // Accepted inspection work extends the lighting owner's reader
-            // fence: the attempt's status/jump/mask slot must stay valid until
-            // this C submission completed. A rejected C proves nothing and
-            // extends nothing.
-            const RenderStageResult &present_stage = out_result.m_stages[kRenderStagePresent];
-            if (trace) {
-                auto event = tracePacket(request, "presentC", "return", grid.m_window);
-                event.m_mode = trace_picture_mode;
-                event.m_generation = renderer.surfaceGenerationFor(packet.m_surface_identity);
-                traceStageSettlement(event, present_stage);
+            if (settled) {
+                event.m_generation = getRenderer().surfaceGenerationFor(packet.m_surface_identity);
+                traceStageSettlement(event, *settled);
                 if (out_result.m_presented) {
                     event.m_reason = "presented";
                 }
-                if (stamped_picture) {
-                    event.m_picture = *stamped_picture;
-                    event.m_boundary = source->m_content.m_boundary.value_or(WorldBoundary{});
-                }
-
-                trace->lane(event);
             }
-
-            if (source and out_result.m_presented and present_stage.m_settlement == FrameSettlement::kSubmitted) {
-                out_result.m_world_boundary = source->m_content.m_boundary;
-                out_result.m_presented_grid = source->m_content.m_grid;
-                out_result.m_presented_particles = source->m_particles;
-                out_result.m_presented_reconstruction = source->m_history;
-                out_result.m_presented_picture_generation = picture->generation();
-                out_result.m_presented_camera_revision = source->m_camera_revision;
-                out_result.m_presented_camera_cut = source->m_key.m_cut;
-                out_result.m_presented_coverage_revision = source->m_coverage_revision;
-                out_result.m_presented_lighting_matches_request = source->m_key.m_lighting ==
-                                                                  source->m_requested_lighting;
-            }
-
-            if (inspection_active and present_stage.m_settlement == FrameSettlement::kSubmitted) {
-                m_grid_pass->notifyWorldLightingReadSubmitted(present_stage.m_submission);
-                out_result.m_inspection = LightingInspectionStamp{
-                    .m_settings = request.m_inspection,
-                    .m_world = source->m_content.m_grid,
-                    .m_camera_revision = source->m_camera_revision,
-                    .m_submission = present_stage.m_submission,
-                };
-            }
-
-            if (picture and present_stage.m_settlement != FrameSettlement::kSubmitFailed) {
-                m_post_process->settlePictureRead(*picture, present_stage.m_submission);
-            }
-
-            if (capture) {
-                // A capture stays armed across known pre-acquire backpressure
-                // only when no stage of this attempt was accepted: a rejected
-                // settlement with no fence advance and no acquisition. It
-                // never retries an accepted/unknown submit.
-                const bool no_accepted_stage = out_result.m_stages[kRenderStageScene].m_submission ==
-                                                   kFenceValueNone and
-                                               out_result.m_stages[kRenderStageResolve].m_submission ==
-                                                   kFenceValueNone and
-                                               out_result.m_stages[kRenderStagePresent].m_submission == kFenceValueNone;
-                const bool pre_acquire_transient = not capture_image_acquired and
-                                                   not out_result.m_presented and
-                                                   not out_result.m_surface_pixels and
-                                                   no_accepted_stage and
-                                                   not out_result.m_submit_possibly_executed and
-                                                   (not frame_error or
-                                                       frame_error == std::errc::device_or_resource_busy or
-                                                       frame_error == std::errc::resource_unavailable_try_again);
-                if (pre_acquire_transient) {
-                    m_frame_capture_attempted_sequence = previous_capture_sequence;
-                    out_result.m_surface_capture_attempted = false;
-                    out_result.m_surface_capture_sequence = 0u;
-                } else {
-                    if (frame_error) {
-                        out_result.m_surface_capture_error = frame_error;
-                    } else if (not out_result.m_surface_capture_error and
-                               (not out_result.m_presented or not out_result.m_surface_pixels)) {
-                        out_result.m_surface_capture_error = std::make_error_code(std::errc::io_error);
-                    }
-                }
-            }
+            trace->lane(event);
+        };
+        if (trace) {
+            trace_present("select", source.m_key.m_grid.m_resolved, nullptr);
         }
 
-        // ------------------------------------------------------------------
-        // result aggregation
-        // ------------------------------------------------------------------
+        const auto present_draw = [&](const DrawContext &context) { return m_post_process->present(context, picture); };
+        const auto inspect_draw = [&](const DrawContext &context) {
+            return m_grid_pass->renderWorldLightingInspection(context, packet.m_camera, request.m_inspection);
+        };
+        const std::initializer_list<const DrawSubmission> present_draws{
+            DrawSubmission{string_literal{std::in_place, "Present.Scene"}, present_draw}};
+        const std::initializer_list<const DrawSubmission> inspection_draws{
+            DrawSubmission{string_literal{std::in_place, "lighting.inspect"}, inspect_draw}};
+
+        // Retained B has no matching inspection resources. A freshly
+        // submitted A must have armed lighting for this C reader.
+        const bool inspection_active = lighting_armed and
+                                       request.m_inspection.m_diagnostic != ELightingDiagnostic::off and
+                                       m_grid_pass->inspectionAvailable();
+        std::array<SurfaceRenderPass, 3u> passes{};
+        passes[0].m_draws = present_draws;
+        passes[1].m_surface_color.m_load_op = rhi::LoadOp::Load;
+        passes[2].m_surface_color.m_load_op = rhi::LoadOp::Load;
+        if (inspection_active) {
+            passes[1].m_draws = inspection_draws;
+        }
+
+        // A fresh B owns the only frame eligible to attempt this capture.
+        const bool capture = fresh and
+                             request.m_capture_final_frame and
+                             request.m_surface_capture_sequence > m_frame_capture_attempted_sequence;
+        submitPresentPasses_(attempt, {passes.data(), inspection_active ? 3u : 2u}, capture);
+
+        const RenderStageResult &present_stage = out_result.m_stages[kRenderStagePresent];
+        if (trace) {
+            trace_present("return", source.m_key.m_grid.m_window, &present_stage);
+        }
+
+        if (out_result.m_presented and present_stage.m_settlement == FrameSettlement::kSubmitted) {
+            out_result.m_world_boundary = source.m_content.m_boundary;
+            out_result.m_presented_grid = source.m_content.m_grid;
+            out_result.m_presented_particles = source.m_particles;
+            out_result.m_presented_reconstruction = source.m_history;
+            out_result.m_presented_picture_generation = picture.generation();
+            out_result.m_presented_camera_revision = source.m_camera_revision;
+            out_result.m_presented_camera_cut = source.m_key.m_cut;
+            out_result.m_presented_coverage_revision = source.m_coverage_revision;
+            out_result.m_presented_lighting_matches_request = source.m_key.m_lighting == source.m_requested_lighting;
+        }
+
+        if (inspection_active and present_stage.m_settlement == FrameSettlement::kSubmitted) {
+            m_grid_pass->notifyWorldLightingReadSubmitted(present_stage.m_submission);
+            out_result.m_inspection = LightingInspectionStamp{
+                .m_settings = request.m_inspection,
+                .m_world = source.m_content.m_grid,
+                .m_camera_revision = source.m_camera_revision,
+                .m_submission = present_stage.m_submission,
+            };
+        }
+
+        if (present_stage.m_settlement != FrameSettlement::kSubmitFailed) {
+            m_post_process->settlePictureRead(picture, present_stage.m_submission);
+        }
+    }
+
+    void ApplicationEditor::presentNoWorld(NoWorldScreen, RenderAttempt &attempt) {
+        SurfaceRenderPass ui_pass{};
+        submitPresentPasses_(attempt, {&ui_pass, 1u}, false);
+
+        if (auto *const trace = frameTrace()) {
+            const auto &request = attempt.m_request;
+            const auto &result = attempt.m_result;
+            auto event = tracePacket(request, "presentC", "return", request.m_packet->m_framebuffer_size);
+            event.m_mode = "no_world";
+            traceStageSettlement(event, result.m_stages[kRenderStagePresent]);
+            trace->lane(event);
+        }
+    }
+
+    void ApplicationEditor::submitPresentPasses_(
+        RenderAttempt &attempt, const std::span<SurfaceRenderPass> passes, const bool capture) {
+        const auto &request = attempt.m_request;
+        auto &out_result = attempt.m_result;
+        const FramePacket &packet = *request.m_packet;
+        Renderer &renderer = getRenderer();
+        const SurfaceIdentity packet_surface{packet.m_surface_identity, packet.m_surface_generation};
+        const SurfaceWindowSnapshot window_snapshot{
+            .m_handle = packet.m_surface_identity,
+            .m_native = packet.m_surface_native,
+            .m_display = packet.m_surface_display,
+            .m_framebuffer_size = packet.m_framebuffer_size,
+            .m_title = packet.m_window_title,
+        };
+
+        const auto ui_encode = [&](const DrawContext &context) {
+            const CpuObservationScope cpu_ui{attempt.m_clock, attempt.m_cpu.m_ui_draw};
+            PPR_ASSERT(m_ui_service != nullptr);
+            return m_ui_service->renderDetachedUiFrame(request.m_ui, context);
+        };
+        const std::initializer_list<const DrawSubmission> ui_draws{
+            DrawSubmission{string_literal{std::in_place, "Present.UI"}, ui_encode}};
+        passes.back().m_draws = ui_draws;
+
+        PPR_DEFER {
+            passes.back().m_draws = {};
+        };
+
+        if (capture) {
+            m_frame_capture_attempted_sequence = request.m_surface_capture_sequence;
+            out_result.m_surface_capture_attempted = true;
+            out_result.m_surface_capture_sequence = request.m_surface_capture_sequence;
+        }
+
+        if (attempt.m_injected_stage == kRenderStagePresent) {
+            renderer.setInjectedSubmitFailure(true);
+        }
+
+        std::error_code frame_error{};
+        const FenceCompletionValue before = renderer.lastSubmittedFenceValue();
+        {
+            const CpuObservationScope cpu_surface{attempt.m_clock, attempt.m_cpu.m_surface};
+            try {
+                frame_error = renderer.renderAndPresent(
+                    window_snapshot, passes, packet_surface, &out_result.m_presented,
+                    capture ? &out_result.m_surface_pixels : nullptr, nullptr,
+                    capture ? &out_result.m_surface_capture_error : nullptr,
+                    GpuStageIdentity{packet.m_frame_id, packet.m_surface_generation, kRenderStagePresent});
+            } catch (const std::bad_alloc &) {
+                throw; // The run boundary drains accepted work before fatal propagation.
+            } catch (...) {
+                frame_error = std::make_error_code(std::errc::state_not_recoverable);
+            }
+        }
+        settlePresentStage_(out_result, before, frame_error);
+
+        // Capture runs only with a fresh accepted B, so the attempt is spent
+        // even if the surface rejects acquisition.
+        if (capture and frame_error) {
+            out_result.m_surface_capture_error = frame_error;
+        } else if (capture and
+                   not out_result.m_surface_capture_error and
+                   (not out_result.m_presented or not out_result.m_surface_pixels)) {
+            out_result.m_surface_capture_error = std::make_error_code(std::errc::io_error);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // result aggregation
+    // ------------------------------------------------------------------
+
+    std::error_code ApplicationEditor::finishRenderAttempt_(const RenderAttempt &attempt) {
+        const auto &request = attempt.m_request;
+        auto &out_result = attempt.m_result;
+        const auto &packet = *request.m_packet;
+
         // The aggregate accepted value is the latest accepted stage, retained
         // across a later rejection. A never-attempted or rejected frame keeps
         // kFenceValueNone.
         out_result.m_submit_value = aggregateAcceptedSubmission(out_result.m_stages);
         out_result.m_surface_handle = packet.m_surface_identity;
-        out_result.m_surface_generation = renderer.surfaceGenerationFor(packet.m_surface_identity);
+        out_result.m_surface_generation = getRenderer().surfaceGenerationFor(packet.m_surface_identity);
         if (m_ui_service) {
             out_result.m_ui_font_version_applied = m_ui_service->installedFontVersion();
         }
@@ -2916,7 +2934,7 @@ namespace pP {
                     break;
                 }
             }
-            if (trace) {
+            if (auto *const trace = frameTrace()) {
                 constexpr std::array phases{"stageA", "stageB", "presentC"};
                 auto event = tracePacket(
                     request, "admission", dropped_stage < phases.size() ? phases[dropped_stage] : "execute");

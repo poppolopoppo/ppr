@@ -1334,24 +1334,32 @@ namespace pP {
         return m_picture_read;
     }
 
-    std::optional<PostProcessPass::PictureReadLease> PostProcessPass::latchRetainedPicture(
-        const AppliedPictureKey &requested, const std::optional<GridWorldIdentity> world,
-        const std::optional<WorldScope> scope) noexcept {
+    std::optional<PostProcessPass::AcceptedPicture> PostProcessPass::acceptedPicture() const noexcept {
         if (m_picture_read or not m_exposure_valid) {
             return {};
         }
 
         const OutputSlot &slot = m_slots[m_exposure_slot];
-        const auto &source = slot.m_picture_source;
-        if (not slot.m_retainable or
-            source.m_key != requested or
-            (world and source.m_content.m_grid != *world) or
-            (scope and (not source.m_content.m_boundary or source.m_content.m_boundary->scope() != *scope))) {
+        if (not slot.m_retainable) {
             return {};
         }
 
-        m_picture_read = PictureReadLease{this, slot.m_picture_generation, m_exposure_slot};
-        return m_picture_read;
+        return AcceptedPicture{
+            PictureReadLease{this, slot.m_picture_generation, m_exposure_slot}, slot.m_picture_source};
+    }
+
+    bool PostProcessPass::latchPicture(const PictureReadLease picture) noexcept {
+        if (m_picture_read or not m_exposure_valid or picture.m_owner != this or picture.m_slot != m_exposure_slot) {
+            return false;
+        }
+
+        const OutputSlot &slot = m_slots[picture.m_slot];
+        if (not slot.m_retainable or slot.m_picture_generation != picture.m_generation) {
+            return false;
+        }
+
+        m_picture_read = picture;
+        return true;
     }
 
     void PostProcessPass::invalidateRetainedPicture() noexcept {

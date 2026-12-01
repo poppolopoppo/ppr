@@ -9,6 +9,7 @@ export import :display.settings;
 export import :image.png;
 
 export import :frame.packet;
+export import :frame.picture_source;
 export import :frame.render_lane;
 
 export import :input.action;

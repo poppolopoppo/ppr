@@ -4,6 +4,7 @@ export module engine.app:application_editor;
 
 import :application;
 import :frame.packet;
+import :frame.picture_source;
 import :frame.render_lane;
 import :scene.camera;
 import :renderer.frame_fence;
@@ -282,12 +283,26 @@ export namespace pP {
         // presentation and stage settlement
         // ------------------------------------------------------------------
 
-        // C consumes a picture already latched by its caller, or explicitly
-        // presents detached UI alone.
-        [[nodiscard]] std::error_code executePresentStage_(
-            const RenderFrameRequest &request, RenderFrameResult &out_result, const PresentationGrid &grid,
-            std::optional<PostProcessPass::PictureReadLease> picture, bool lighting_armed,
-            std::optional<u32> injected_stage, const ITimerClock *clock, RenderCpuObservations &cpu);
+        struct RenderAttempt {
+            const RenderFrameRequest &m_request;
+            RenderFrameResult &m_result;
+            const ITimerClock *m_clock;
+            RenderCpuObservations &m_cpu;
+            std::optional<u32> m_injected_stage;
+        };
+
+        struct ReleasedScene;
+
+        [[nodiscard]] OwnerAvailability pictureAvailability_(
+            const ClaimedOffer &claim, const RenderFrameRequest &request);
+        [[nodiscard]] std::error_code executeAB_(
+            RenderAttempt &attempt, const CameraSnapshot &camera, const PresentationGrid &grid,
+            const PostProcessPass::AppliedPictureKey &requested_key, const LiveInputPermit *live,
+            const ReleasedScene *released, bool &slab_work_armed);
+        void presentPicture(PictureReadLease picture, RenderAttempt &attempt, bool lighting_armed);
+        void presentNoWorld(NoWorldScreen screen, RenderAttempt &attempt);
+        void submitPresentPasses_(RenderAttempt &attempt, std::span<SurfaceRenderPass> passes, bool capture);
+        [[nodiscard]] std::error_code finishRenderAttempt_(const RenderAttempt &attempt);
 
         // Submission acceptance is independent of present: every participant
         // stamps off the accepted SUBMIT value (lastSubmitted advancement),
