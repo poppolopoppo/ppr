@@ -1661,7 +1661,7 @@ namespace pP::game::tests::detail::checkpoint {
                 RenderFrameRequest frame_request{};
                 frame_request.m_packet = std::move(packet);
 
-                PPR_TEST_ASSERT(not lane.submitFrame(frame_request));
+                PPR_TEST_ASSERT(not lane.submitFrame(std::move(frame_request)));
                 PPR_TEST_ASSERT(frame_entered.try_acquire_for(std::chrono::seconds{30}));
                 PPR_TEST_ASSERT(lane.operationAvailability().m_available);
 
