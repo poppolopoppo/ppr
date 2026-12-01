@@ -5,7 +5,7 @@
 CPMAddPackage(
         NAME rapidhash
         GITHUB_REPOSITORY Nicoshev/rapidhash
-        GIT_TAG master
+        GIT_TAG 1ae7842f59f25929a338e5a76e3fa350673e48e1
 )
 
 # Create interface target for rapidhash

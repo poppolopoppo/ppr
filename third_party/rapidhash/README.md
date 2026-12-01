@@ -2,11 +2,11 @@
 
 Upstream: https://github.com/Nicoshev/rapidhash
 
-Build route: CPM source, `GIT_TAG master` — a **moving branch, not an
-immutable pin**. Resolved revision consumed by the local CPM cache when this
-survey was written:
+Build route: CPM source pinned to the immutable commit below. The pin is a
+worldgen-compatibility constraint, not a convenience: a different rapidhash
+revision changes canonical block chaining for recorded worlds.
 
-- commit: `1ae7842f59f25929a338e5a76e3fa350673e48e1` (2026-08-19)
+- commit: `1ae7842f59f25929a338e5a76e3fa350673e48e1` (2026-08-19, upstream `master` at audit time)
 
 `rapidhash.cmake` also creates an INTERFACE IMPORTED target with the source
 dir as SYSTEM include when CPM's sub-build did not define one, so consumer
