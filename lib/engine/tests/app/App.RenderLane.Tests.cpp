@@ -51,6 +51,12 @@ namespace pP::tests::detail {
         // multiplex wait, the pacer slicing, and the teardown order.
         // ------------------------------------------------------------------
 
+        PPR_UNIT_TEST (pictureSourceContract) {
+            static_assert(std::same_as<SelectedPictureSource, std::variant<LiveAB, ReleasedAB, RetainedB>>);
+            static_assert(not std::is_copy_constructible_v<FrameRequest>);
+            static_assert(not std::is_copy_assignable_v<FrameRequest>);
+        };
+
         struct ManualClock final : ITimerClock {
             TimePoint m_now{};
 
@@ -954,19 +960,20 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not lane.bindWorldBoundary(initial));
             const WorldUpdateTicket first{initial, 1u};
             PPR_TEST_ASSERT(not lane.sealWorldBoundary(first));
-            auto stale = makeRequest(1u);
-            offerLive(stale, initial);
-            PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
+            const auto submit_live = [&](const WorldBoundary &boundary) {
+                auto request = makeRequest(1u);
+                offerLive(request, boundary);
+                return lane.submitFrame(std::move(request));
+            };
+            PPR_TEST_ASSERT(submit_live(initial) == std::errc::device_or_resource_busy);
 
             PPR_TEST_ASSERT(not lane.releaseWorldBoundary(first));
             PPR_TEST_ASSERT(lane.releaseWorldBoundary(first) == std::errc::invalid_argument);
-            PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(submit_live(initial) == std::errc::device_or_resource_busy);
             auto invalid = initial;
             invalid.m_released_sequence = 1u;
-            offerLive(stale, invalid);
-            PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
-            offerLive(stale, {});
-            PPR_TEST_ASSERT(lane.submitFrame(stale) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(submit_live(invalid) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(submit_live({}) == std::errc::device_or_resource_busy);
             PPR_TEST_ASSERT(reads.load() == 0u);
 
             const WorldBoundary successor{27u, 32u, 1u, EWorldBoundaryPhase::released};
@@ -1018,16 +1025,16 @@ namespace pP::tests::detail {
             const auto permit = lane.releasedRedrawPermit(writer);
             PPR_TEST_ASSERT(permit and permit->m_scene.m_content == content and permit->m_writer == writer);
 
-            auto redraw = makeRequest(2u);
-            redraw.m_grid_stage.m_offer = WorldOffer{source.scope(), *permit};
-            auto wrong_ticket = redraw;
-            wrong_ticket.m_grid_stage.m_offer = WorldOffer{
-                source.scope(), ReleasedRedrawPermit{permit->m_scene, WorldUpdateTicket{source, 10u}}};
-            PPR_TEST_ASSERT(lane.submitFrame(std::move(wrong_ticket)) == std::errc::device_or_resource_busy);
-            PPR_TEST_ASSERT(not lane.submitFrame(redraw));
+            const auto submit_redraw = [&](const u64 frame, const ReleasedRedrawPermit &redraw) {
+                auto request = makeRequest(frame);
+                request.m_grid_stage.m_offer = WorldOffer{redraw.m_writer.m_source.scope(), redraw};
+                return lane.submitFrame(std::move(request));
+            };
+            PPR_TEST_ASSERT(submit_redraw(2u, {permit->m_scene, {source, 10u}}) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(not submit_redraw(2u, *permit));
 
             PPR_TEST_ASSERT(not lane.releaseWorldBoundary(writer));
-            PPR_TEST_ASSERT(lane.submitFrame(redraw) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(submit_redraw(2u, *permit) == std::errc::device_or_resource_busy);
 
             const WorldBoundary successor_boundary{31u, 32u, 9u, EWorldBoundaryPhase::released};
             auto successor = makeRequest(3u);
@@ -1071,13 +1078,11 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not lane.sealWorldBoundary(old_writer));
             const auto old_offer = lane.releasedRedrawPermit(old_writer);
             PPR_TEST_ASSERT(old_offer.has_value());
-            auto queued = makeRequest(5u);
-            queued.m_grid_stage.m_offer = WorldOffer{before_rebind.scope(), *old_offer};
-            PPR_TEST_ASSERT(not lane.submitFrame(queued));
+            PPR_TEST_ASSERT(not submit_redraw(5u, *old_offer));
 
             PPR_TEST_ASSERT(not lane.releaseWorldBoundary(old_writer));
             PPR_TEST_ASSERT(not lane.bindWorldBoundary({31u, 33u, 0u, EWorldBoundaryPhase::initial}));
-            PPR_TEST_ASSERT(lane.submitFrame(std::move(queued)) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(submit_redraw(5u, *old_offer) == std::errc::device_or_resource_busy);
             resume.release();
             resumed = true;
 
@@ -2314,6 +2319,7 @@ namespace pP::tests::detail {
 namespace pP::tests {
     const UnitTest render_lane = UnitTest::Named("render_lane") / [](UnitTest::IRun &_) -> void {
         _.recurse({
+            detail::RenderLaneGate::pictureSourceContract,
             detail::RenderLaneGate::pacer_seam_serves_event_slices,
             detail::RenderLaneGate::pacer_seam_posted_wake_wins,
             detail::RenderLaneGate::pacer_seam_real_thread_wake,

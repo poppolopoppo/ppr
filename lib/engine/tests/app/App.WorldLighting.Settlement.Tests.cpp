@@ -1184,6 +1184,120 @@ namespace pP::tests::detail::WorldLightingSettlement {
     // stage-B acceptance and the retained picture
     // ------------------------------------------------------------------
 
+    PPR_UNIT_TEST (picture_source_priority_table_and_sealed_zoom) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        PostProcessPass post{};
+        PPR_TEST_ASSERT(not post.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not post.shutdown());
+        };
+
+        const WorldBoundary boundary{19u, 32u, 6u, EWorldBoundaryPhase::released};
+        const GridWorldIdentity world{1u, 1u, 1u};
+        const ReleasedSceneStamp scene{boundary, 8u};
+        const WorldOffer live = WorldOffer::live(boundary, {1u, 2u});
+        const WorldOffer sealed{boundary.scope(), ReleasedRedrawPermit{scene, {boundary, 7u}}};
+        const WorldOffer read_only{boundary.scope(), PictureReadOnly{}};
+
+        const int2 extent{64, 64};
+        const CameraSnapshot camera{};
+        DesiredPicture desired{camera, {}};
+        desired.m_key.m_grid = *makePresentationGrid(extent, 1u);
+        desired.m_key.m_lighting = PostProcessPass::PictureLighting{.m_sky_hour = 8};
+        for (u32 diagonal = 0u; diagonal < 16u; diagonal += 5u) {
+            desired.m_key.m_matrices[diagonal] = 1.0f;
+            desired.m_key.m_matrices[16u + diagonal] = 1.0f;
+        }
+
+        auto resolved = makeResolvedTarget(fixture.device());
+        rhi::ComPtr<rhi::ITextureView> resolved_view;
+        PPR_TEST_ASSERT(not make_error_code(resolved->getDefaultView(resolved_view.writeRef())));
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, world, kFenceValueNone));
+        {
+            auto encoder = makeEncoder(fixture);
+            PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+            const ResolvedHdrView view{
+                .m_view = resolved_view, .m_world = world, .m_backing = extent, .m_valid = extent};
+            PPR_TEST_ASSERT(not post.prepare(context, view, desired.m_key.m_post, {}));
+            submit(fixture, *encoder);
+        }
+        post.notifySubmitted(9u, {.m_content = {boundary, world}, .m_key = desired.m_key, .m_released_scene = scene});
+
+        const OwnerAvailability all{
+            .m_released = scene,
+            .m_accepted = post.acceptedPicture(),
+            .m_live_ready = true,
+            .m_overlay_compatible = true};
+        PPR_TEST_ASSERT(all.m_accepted and all.m_accepted->m_picture.generation() == 9u);
+        const auto choose = [&](const FrameOffer &offer, const OwnerAvailability &available) {
+            return selectPictureSource(ClaimedOffer{offer}, desired, available);
+        };
+
+        for (const auto &[reason, absence]: std::array{
+                 std::pair{ENoWorldReason::loading, PictureAbsence::Loading},
+                 std::pair{ENoWorldReason::unbound, PictureAbsence::NoWorld},
+                 std::pair{ENoWorldReason::ui_screen, PictureAbsence::SurfaceOnly}}) {
+            const auto result = choose(NoWorldScreen{reason}, all);
+            PPR_TEST_ASSERT(not result and result.error() == absence);
+        }
+
+        const auto current = choose(live, all);
+        PPR_TEST_ASSERT(
+            current and std::get<LiveAB>(*current).inputs.m_permit == std::get<LiveInputPermit>(live.m_access));
+        auto held = all;
+        held.m_live_ready = false;
+        for (const auto &offer: {live, sealed, read_only}) {
+            const auto result = choose(offer, held);
+            PPR_TEST_ASSERT(result and std::get<RetainedB>(*result).picture == all.m_accepted->m_picture);
+        }
+
+        const WorldOffer foreign{{19u, 33u}, PictureReadOnly{}};
+        auto overlay_required = held;
+        overlay_required.m_overlay_compatible = false;
+        auto different_settings = held;
+        different_settings.m_accepted->m_source.m_key.m_lighting->m_sky_hour = 12;
+        auto different_surface = held;
+        different_surface.m_accepted->m_source.m_key.m_surface.m_generation += 1u;
+        auto different_content = held;
+        ++different_content.m_accepted->m_source.m_released_scene->m_publication;
+
+        for (const auto &available: {overlay_required, different_settings, different_surface, different_content}) {
+            const auto result = choose(sealed, available);
+            PPR_TEST_ASSERT(result and std::get<ReleasedAB>(*result).scene.m_stamp == scene);
+        }
+        for (const auto &result: {choose(foreign, held), choose(read_only, overlay_required)}) {
+            PPR_TEST_ASSERT(not result and result.error() == PictureAbsence::WorldPictureUnavailable);
+        }
+
+        auto wrong_publication = different_content;
+        wrong_publication.m_released = wrong_publication.m_accepted->m_source.m_released_scene;
+        const auto unauthorized = choose(sealed, wrong_publication);
+        PPR_TEST_ASSERT(not unauthorized and unauthorized.error() == PictureAbsence::WorldPictureUnavailable);
+
+        // Same S, world, surface and extent; V1 must redraw S while sealed.
+        CameraSnapshot zoom = camera;
+        ++zoom.m_revision;
+        zoom.m_projection[0u][0u] *= 2.0f;
+        DesiredPicture requested_zoom{zoom, desired.m_key};
+        requested_zoom.m_key.m_matrices[16u] = zoom.m_projection[0u][0u];
+        const auto zoomed = selectPictureSource(ClaimedOffer{sealed}, requested_zoom, held);
+        PPR_TEST_ASSERT(zoomed and std::holds_alternative<ReleasedAB>(*zoomed));
+        const auto &redraw = std::get<ReleasedAB>(*zoomed).scene;
+        PPR_TEST_ASSERT(redraw.m_stamp == scene and redraw.m_camera.m_revision == zoom.m_revision);
+        PPR_TEST_ASSERT(redraw.m_grid == desired.m_key.m_grid);
+
+        const auto zoomed_live = selectPictureSource(ClaimedOffer{live}, requested_zoom, held);
+        PPR_TEST_ASSERT(zoomed_live and std::get<ReleasedAB>(*zoomed_live).scene.m_stamp == scene);
+        held.m_released.reset();
+        const auto absent = selectPictureSource(ClaimedOffer{live}, requested_zoom, held);
+        PPR_TEST_ASSERT(not absent and absent.error() == PictureAbsence::WorldPictureUnavailable);
+    };
+
     PPR_UNIT_TEST (rejected_resolve_preserves_exposure_and_retained_picture) {
         Fixture fixture;
         PPR_DEFER {
@@ -1222,7 +1336,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PostProcessPass::AppliedPictureKey key{};
         key.m_grid = *makePresentationGrid(extent, 1u);
         key.m_lighting = PostProcessPass::PictureLighting{.m_sky_hour = 8};
-        PPR_TEST_ASSERT(not post.latchRetainedPicture(key, world));
+        PPR_TEST_ASSERT(not post.acceptedPicture());
         const WorldBoundary produced{19u, 32u, 15u, EWorldBoundaryPhase::released};
         const GridParticlePresentationIdentity particles{world, 8u, 9u, 12u};
         ReconstructionHistoryStamp history{};
@@ -1239,9 +1353,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto accepted_exposure = post.exposureRoleForTest();
         auto different_key = key;
         different_key.m_lighting->m_sky_hour = 12;
-        PPR_TEST_ASSERT(not post.latchRetainedPicture(different_key, world));
-        PPR_TEST_ASSERT(not post.latchRetainedPicture(key, GridWorldIdentity{2u, 1u, 1u}));
-
         // A later resolve attempt is definitely rejected: it commits no
         // exposure role and the previously accepted picture stays presentable.
         PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, world, 1u));
@@ -1254,9 +1365,11 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto preserved_exposure = post.exposureRoleForTest();
         PPR_TEST_ASSERT(preserved_exposure.m_slot == accepted_exposure.m_slot);
         PPR_TEST_ASSERT(preserved_exposure.m_active_baseline == accepted_exposure.m_active_baseline);
-        const auto old_picture = post.latchRetainedPicture(key, world);
-        PPR_TEST_ASSERT(old_picture and old_picture->generation() == 1u);
-        const auto &retained = post.pictureSource(*old_picture);
+        const auto old_b = post.acceptedPicture();
+        PPR_TEST_ASSERT(old_b and old_b->m_picture.generation() == 1u);
+        const auto old_picture = old_b->m_picture;
+        PPR_TEST_ASSERT(post.latchPicture(old_picture));
+        const auto &retained = post.pictureSource(old_picture);
         PPR_TEST_ASSERT(
             retained.m_content.m_boundary == produced and
             retained.m_content.m_grid == world and
@@ -1295,20 +1408,21 @@ namespace pP::tests::detail::WorldLightingSettlement {
             retained.m_particles == particles);
         PPR_TEST_ASSERT(retained.m_presentation_serial == 1u and retained.m_history.m_presentation_serial == 1u);
         PPR_TEST_ASSERT(retained.m_key == key);
-        post.settlePictureRead(*old_picture, 3u);
-        PPR_TEST_ASSERT(post.exposureRoleForTest().m_slot != old_picture->slot());
+        post.settlePictureRead(old_picture, 3u);
+        PPR_TEST_ASSERT(post.exposureRoleForTest().m_slot != old_picture.slot());
+        PPR_TEST_ASSERT(not post.latchPicture(old_picture));
 
-        PPR_TEST_ASSERT(not post.latchRetainedPicture(key, newer_world));
-        const auto new_picture = post.latchRetainedPicture(different_key, newer_world);
-        PPR_TEST_ASSERT(new_picture and new_picture->generation() == 2u);
-        PPR_TEST_ASSERT(post.pictureSource(*new_picture).m_particles == newer_particles);
-        post.settlePictureRead(*new_picture, kFenceValueNone);
+        const auto new_b = post.acceptedPicture();
+        PPR_TEST_ASSERT(new_b and new_b->m_picture.generation() == 2u);
+        const auto new_picture = new_b->m_picture;
+        PPR_TEST_ASSERT(post.latchPicture(new_picture));
+        PPR_TEST_ASSERT(post.pictureSource(new_picture).m_particles == newer_particles);
+        PPR_TEST_ASSERT(post.pictureSource(new_picture).m_content.m_boundary == newer_boundary);
+        PPR_TEST_ASSERT(post.pictureSource(new_picture).m_key == different_key);
+        post.settlePictureRead(new_picture, kFenceValueNone);
 
-        const auto after_failure = post.latchRetainedPicture(different_key, newer_world);
-        PPR_TEST_ASSERT(after_failure == new_picture);
-        PPR_TEST_ASSERT(post.pictureSource(*after_failure).m_content.m_boundary == newer_boundary);
-        PPR_TEST_ASSERT(post.pictureSource(*after_failure).m_key == different_key);
-        post.settlePictureRead(*after_failure, kFenceValueNone);
+        const auto unpinned = post.acceptedPicture();
+        PPR_TEST_ASSERT(unpinned and unpinned->m_picture == new_picture);
 
         // A B with unknown applied lighting can still be presented once.
         PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, newer_world, 3u));
@@ -1320,7 +1434,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         }
         different_key.m_lighting.reset();
         post.notifySubmitted(4u, {.m_key = different_key, .m_presentation_serial = 3u});
-        PPR_TEST_ASSERT(not post.latchRetainedPicture(different_key, newer_world));
+        PPR_TEST_ASSERT(not post.acceptedPicture());
         const auto unknown = post.latchProducedPicture(4u);
         PPR_TEST_ASSERT(unknown and not post.pictureSource(*unknown).m_key.m_lighting);
         post.settlePictureRead(*unknown, kFenceValueNone);
@@ -1967,15 +2081,41 @@ namespace pP::tests::detail::WorldLightingSettlement {
         live_epoch->store(2u, std::memory_order_release);
         const auto sealed_stage = [&] { return GridStagedFrame{.m_offer = app.sealedWorldOffer(writer)}; };
 
+        const u64 holds = app.getGridPass().particleHoldAttemptsForTest();
+        // Snap the dolly to V1 without creating a camera cut. The next
+        // unchanged tick must have exactly the same logical view.
+        dolly->setPositionInertia(1.0e6f);
+        dolly->lookAt(float3{20.0f, 20.0f, -7.0f}, float3{20.0f, 20.0f, 0.0f}, math::axis_y);
+        const auto moved = draw(sealed_stage());
+        PPR_TEST_ASSERT(moved.m_scene_source == EFrameSceneSource::released_ab and moved.m_presented);
+        PPR_TEST_ASSERT(moved.m_surface_handle == original.m_surface_handle);
+        PPR_TEST_ASSERT(moved.m_surface_generation == original.m_surface_generation);
+        PPR_TEST_ASSERT(moved.m_world_boundary == initial_boundary and moved.m_presented_reconstruction);
+        PPR_TEST_ASSERT(
+            original.m_presented_reconstruction and
+            moved.m_presented_reconstruction->m_grid == original.m_presented_reconstruction->m_grid);
+        PPR_TEST_ASSERT(moved.m_presented_camera_revision != original.m_presented_camera_revision);
+        PPR_TEST_ASSERT(moved.m_presented_camera_cut == original.m_presented_camera_cut);
+        PPR_TEST_ASSERT(moved.m_presented_particles == original.m_presented_particles);
+        PPR_TEST_ASSERT(
+            moved.m_presented_reconstruction->m_presentation_serial >
+            original.m_presented_reconstruction->m_presentation_serial);
+        PPR_TEST_ASSERT(not moved.m_presented_reconstruction->m_reset);
+        PPR_TEST_ASSERT(not moved.m_grid_staging_applied and not moved.m_grid_stage_applied);
+        PPR_TEST_ASSERT(moved.m_grid_slab_revision == 0u and not moved.m_particle_census);
+        PPR_TEST_ASSERT(app.getGridPass().particlePackEncodesForTest() == packs);
+        PPR_TEST_ASSERT(app.getGridPass().particleHoldAttemptsForTest() == holds);
+        PPR_TEST_ASSERT(app.lane().releasedRedrawPermit(writer).has_value());
+
         const auto unchanged = draw(sealed_stage());
         PPR_TEST_ASSERT(unchanged.m_scene_source == EFrameSceneSource::retained_c and unchanged.m_presented);
         PPR_TEST_ASSERT(stageValue(unchanged, kRenderStageScene) == kFenceValueNone);
         PPR_TEST_ASSERT(stageValue(unchanged, kRenderStageResolve) == kFenceValueNone);
-        PPR_TEST_ASSERT(unchanged.m_presented_picture_generation == stageValue(original, kRenderStageResolve));
+        PPR_TEST_ASSERT(unchanged.m_presented_picture_generation == stageValue(moved, kRenderStageResolve));
         PPR_TEST_ASSERT(unchanged.m_presented_reconstruction and original.m_presented_reconstruction);
         PPR_TEST_ASSERT(
             unchanged.m_presented_reconstruction->m_presentation_serial ==
-            original.m_presented_reconstruction->m_presentation_serial);
+            moved.m_presented_reconstruction->m_presentation_serial);
 
         const auto loading = draw(
             GridStagedFrame{
@@ -1988,20 +2128,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(loading.m_grid_ack_chunk_ids.empty() and loading.m_grid_ack_seed == 0u);
         PPR_TEST_ASSERT(stageValue(loading, kRenderStageScene) == kFenceValueNone);
 
-        dolly->lookAt(float3{20.0f, 20.0f, -7.0f}, float3{20.0f, 20.0f, 0.0f}, math::axis_y);
-        const auto moved = draw(sealed_stage());
-        PPR_TEST_ASSERT(moved.m_scene_source == EFrameSceneSource::released_ab and moved.m_presented);
-        PPR_TEST_ASSERT(moved.m_world_boundary == initial_boundary and moved.m_presented_reconstruction);
-        PPR_TEST_ASSERT(moved.m_presented_camera_revision != original.m_presented_camera_revision);
-        PPR_TEST_ASSERT(moved.m_presented_camera_cut == original.m_presented_camera_cut);
-        PPR_TEST_ASSERT(moved.m_presented_particles == original.m_presented_particles);
-        PPR_TEST_ASSERT(
-            moved.m_presented_reconstruction->m_presentation_serial >
-            original.m_presented_reconstruction->m_presentation_serial);
-        PPR_TEST_ASSERT(not moved.m_presented_reconstruction->m_reset);
-        PPR_TEST_ASSERT(not moved.m_grid_stage_applied and moved.m_grid_slab_revision == 0u);
-
-        dolly->setPositionInertia(0.0f);
         resize(int2{640, 481});
         app.onRenderOwner([&] {
             app.getGridPass().setParticleTargetAllocationFailureForTest(
@@ -2590,12 +2716,9 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(second.m_submit_value == second.m_stages[kRenderStagePresent].m_submission);
         PPR_TEST_ASSERT(second.m_stages[kRenderStageScene].m_submission > first_scene);
 
-        // Return to P=1 for the rejection matrix below.
-        test_app.setPostProcessSettings(PostProcessSettings{}, 1u);
-
         // Reject stage B as ordinary capacity backpressure: fill the
         // submission bound so A is admitted but B is not. Nothing is retried
-        // in place and A's acceptance stands.
+        // in place and A's acceptance stands, even with a compatible B at P=3.
         safe_ptr<IRhiService> rhi = test_app.getServices().get<IRhiService>();
         PPR_TEST_ASSERT(rhi.isValid());
         renderer.setTestHoldSweep(true);
@@ -2613,6 +2736,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const RenderFrameResult rejected = *test_app.m_last_result;
         PPR_TEST_ASSERT(not rejected.m_error);
         PPR_TEST_ASSERT(not rejected.m_presented);
+        PPR_TEST_ASSERT(rejected.m_scene_source == EFrameSceneSource::live_ab);
         PPR_TEST_ASSERT(not rejected.m_dropped);
         PPR_TEST_ASSERT(not rejected.m_submit_possibly_executed);
         PPR_TEST_ASSERT(rejected.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted);
@@ -2620,6 +2744,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(
             rejected.m_stages[kRenderStageResolve].m_error == std::make_error_code(std::errc::device_or_resource_busy));
         PPR_TEST_ASSERT(rejected.m_stages[kRenderStagePresent].m_settlement == FrameSettlement::kRejected);
+        PPR_TEST_ASSERT(not rejected.m_stages[kRenderStagePresent].m_error);
         PPR_TEST_ASSERT(rejected.m_submit_value == rejected.m_stages[kRenderStageScene].m_submission);
         PPR_TEST_ASSERT(rejected.m_submit_value > first_scene);
         PPR_TEST_ASSERT(aggregateAcceptedSubmission(rejected.m_stages) == rejected.m_submit_value);
@@ -3226,7 +3351,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         torn_down = true;
     };
 
-    PPR_UNIT_TEST (editor_stale_publication_epoch_is_admitted_as_a_hold_before_encode) {
+    PPR_UNIT_TEST (editor_stale_publication_without_a_picture_does_not_encode) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -3276,9 +3401,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         test_app.submitGridStage(std::move(staged));
 
         // The publisher released a newer epoch after this packet was captured
-        // but before the owner lane encodes it. Task 5 makes that a hold, not a
-        // drop: the frame is valid, it carries no superseded buffer to a draw,
-        // and the payload stays pending for a fresh coherent packet.
+        // but before the owner lane encodes it. There is no compatible B
+        // or complete released scene in this editor yet.
         live->store(2u, std::memory_order_release);
         const FenceCompletionValue before = renderer.lastSubmittedFenceValue();
         PPR_TEST_ASSERT(not test_app.tick(frame_delta));
@@ -3286,28 +3410,18 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(test_app.m_last_result.has_value());
         const RenderFrameResult stale = *test_app.m_last_result;
 
-        // Hold, not drop: no error, no ambiguous submit, no quarantined
-        // admission, and every stage is a definite acceptance. The retained
-        // content presents; only the particle publication is held.
-        PPR_TEST_ASSERT(not stale.m_dropped);
+        PPR_TEST_ASSERT(stale.m_dropped);
         PPR_TEST_ASSERT(not stale.m_error);
         PPR_TEST_ASSERT(not stale.m_submit_possibly_executed);
-        PPR_TEST_ASSERT(stale.m_presented);
-        PPR_TEST_ASSERT(stale.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted);
-        PPR_TEST_ASSERT(stale.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
-        PPR_TEST_ASSERT(stale.m_stages[kRenderStagePresent].m_settlement == FrameSettlement::kSubmitted);
-        PPR_TEST_ASSERT(stale.m_submit_value != kFenceValueNone);
-        PPR_TEST_ASSERT(stale.m_submit_value == stageValue(stale, kRenderStagePresent));
-        PPR_TEST_ASSERT(stale.m_submit_value > before);
-        PPR_TEST_ASSERT(renderer.lastSubmittedFenceValue() == stale.m_submit_value);
-        PPR_TEST_ASSERT(not stale.m_grid_staging_applied);
+        PPR_TEST_ASSERT(not stale.m_presented and not stale.m_scene_source);
+        PPR_TEST_ASSERT(stale.m_submit_value == kFenceValueNone);
+        PPR_TEST_ASSERT(renderer.lastSubmittedFenceValue() == before);
+        PPR_TEST_ASSERT(not stale.m_grid_staging_applied and not stale.m_grid_stage_applied);
 
-        // No particle backend work and no stale read: the superseded view is
-        // never installed, the pass holds with nothing retained, it encodes no
-        // pack, and it owns no particle buffer for a draw to read.
+        // The rejected view never reached the pass, even as a hold.
         GridPass &grid = test_app.getGridPass();
-        PPR_TEST_ASSERT(grid.particlePresentationForTest() == EParticlePresentation::held);
-        PPR_TEST_ASSERT(grid.particleHoldAttemptsForTest() == 1u);
+        PPR_TEST_ASSERT(grid.particlePresentationForTest() == EParticlePresentation::seeds);
+        PPR_TEST_ASSERT(grid.particleHoldAttemptsForTest() == 0u);
         PPR_TEST_ASSERT(grid.particlePackEncodesForTest() == 0u);
         PPR_TEST_ASSERT(grid.particleBuffersForTest() == std::array<rhi::IBuffer *, 3u>{});
         PPR_TEST_ASSERT(not grid.activeParticlePresentation().has_value());
@@ -3590,6 +3704,7 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::hold_after_discard_uses_accepted_light_and_palette_owners,
                 detail::WorldLightingSettlement::world_retirement_waits_for_inspection_reader,
                 detail::WorldLightingSettlement::stale_publication_epoch_is_rejected_before_encode,
+                detail::WorldLightingSettlement::picture_source_priority_table_and_sealed_zoom,
                 detail::WorldLightingSettlement::rejected_resolve_preserves_exposure_and_retained_picture,
                 detail::WorldLightingSettlement::editor_builds_identical_offers_for_inline_and_worker,
                 detail::WorldLightingSettlement::editor_publishes_colony_slab_install_and_native_edit,
@@ -3604,7 +3719,7 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::accepted_resolve_commits_history_and_exposure_exactly_once,
                 detail::WorldLightingSettlement::editor_ambiguous_scene_stops_before_resolve_and_present,
                 detail::WorldLightingSettlement::editor_ambiguous_present_keeps_scene_and_resolve_values,
-                detail::WorldLightingSettlement::editor_stale_publication_epoch_is_admitted_as_a_hold_before_encode,
+                detail::WorldLightingSettlement::editor_stale_publication_without_a_picture_does_not_encode,
                 detail::WorldLightingSettlement::editor_world_activation_expires_a_held_publication,
                 detail::WorldLightingSettlement::editor_armed_resolve_failure_is_discarded_when_the_scene_is_rejected,
                 detail::WorldLightingSettlement::editor_review_focus_keeps_old_screen_role_until_accepted_resolve,
@@ -3624,6 +3739,7 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::world_staging_publish_hold_and_reject_contracts,
                 detail::WorldLightingSettlement::hold_after_discard_uses_accepted_light_and_palette_owners,
                 detail::WorldLightingSettlement::world_retirement_waits_for_inspection_reader,
+                detail::WorldLightingSettlement::picture_source_priority_table_and_sealed_zoom,
                 detail::WorldLightingSettlement::rejected_resolve_preserves_exposure_and_retained_picture,
                 detail::WorldLightingSettlement::accepted_resolve_commits_history_and_exposure_exactly_once,
                 detail::WorldLightingSettlement::editor_ambiguous_resolve_quarantines_and_teardown_recovers,
