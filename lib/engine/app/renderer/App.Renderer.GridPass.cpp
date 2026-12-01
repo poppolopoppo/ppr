@@ -3613,6 +3613,25 @@ namespace pP {
                });
     }
 
+    bool GridPass::appliesLiveTerrain_(const GridStagedFrame &stage) const noexcept {
+        return not stage.m_retain_content and
+               (m_world.m_world_generation == 0u or stage.m_ack_seed == m_world.m_world_generation);
+    }
+
+    bool GridPass::liveSceneReady_(const GridStagedFrame &stage, const WorldBoundary &boundary) const noexcept {
+        if (not liveSceneParticlesReady_(stage)) {
+            return false;
+        }
+
+        if (not m_world.m_released) {
+            return true;
+        }
+
+        // A live attempt with selectable backing must be able to replace it.
+        // Retaining terrain proves capture only at the exact same boundary.
+        return capturesScene_(stage, boundary, {}) or (appliesLiveTerrain_(stage) and compatibleSlabStage_(stage));
+    }
+
     Expected<GridPass::SceneStaging> GridPass::stageLiveScene(
         const GridStagedFrame &stage, rhi::IDevice &device, const FenceCompletionValue completed) {
         SceneStaging result{};
@@ -3622,8 +3641,7 @@ namespace pP {
             }
         };
 
-        const bool apply = not stage.m_retain_content and
-                           (m_world.m_world_generation == 0u or stage.m_ack_seed == m_world.m_world_generation);
+        const bool apply = appliesLiveTerrain_(stage);
         if (apply and m_world.m_released and not compatibleSlabStage_(stage)) {
             return result;
         }
@@ -3678,14 +3696,25 @@ namespace pP {
                    view.m_world, view.m_publication, view.m_terrain_revision, view.m_joint_tick};
     }
 
-    std::error_code GridPass::prepareScene(
+    Expected<ERenderPreparation> GridPass::prepareScene(
         const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
         const rhi::ScissorRect &scissor, const WorldLightingFrame &lighting, const GpuSceneRange &lighting_timing,
         const GpuSceneRange &particle_timing, const GridStagedFrame *const live, const SceneStaging staging,
         const ReleasedSceneStamp *const released, bool &lighting_armed) {
         PPR_ASSERT((live != nullptr) != (released != nullptr));
+        const bool replace_backing = live and (m_world.m_released or m_world.m_catalog_candidate_active);
+        if (live) {
+            // Staging can discover an incomplete upload or a revoked view
+            // after source selection. Leave the last accepted backing intact.
+            const auto *const permit = liveInput(live->m_offer);
+            if (not liveSceneParticlesReady_(*live) or
+                (replace_backing and (not permit or not capturesScene_(*live, permit->m_boundary, staging)))) {
+                return ERenderPreparation::deferred;
+            }
+        }
+
         if (released) {
-            PPR_RETURN_ERROR_ON_FAIL(
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
                 GridPass, releasedScene(*released) ? std::error_code{}
                                                    : std::make_error_code(std::errc::operation_not_permitted));
 
@@ -3693,47 +3722,45 @@ namespace pP {
             deriveParticleSurfaceLane_(true);
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
             GridPass, prepareBackgroundInputs(context, camera, viewport, scissor, released != nullptr));
         if (worldLightingRequired()) {
             if (released) {
-                PPR_RETURN_ERROR_ON_FAIL(
+                PPR_RETURN_UNEXPECTED_ON_FAIL(
                     GridPass, m_world.m_lighting and m_world.m_lighting->holdAcceptedAttempt()
                                   ? std::error_code{}
                                   : std::make_error_code(std::errc::state_not_recoverable));
             } else {
                 lighting_timing.begin(context.m_encoder);
-                PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareWorldLighting(context, lighting));
+                PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareWorldLighting(context, lighting));
                 lighting_timing.end(context.m_encoder, not worldLightingHeld());
+                if (worldLightingHeld()) {
+                    return ERenderPreparation::deferred;
+                }
             }
 
             lighting_armed = true;
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareBackground(context, camera, viewport, scissor));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareGpuVisibility(context, released != nullptr));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareBackground(context, camera, viewport, scissor));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareGpuVisibility(context, released != nullptr));
 
         const u64 before = encodedCommandCount();
         particle_timing.begin(context.m_encoder);
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, released ? prepareReleasedParticles(context) : prepareGpuParticles(context));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareParticleSurface(context, camera, viewport, scissor));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            GridPass, released ? prepareReleasedParticles(context) : prepareGpuParticles(context));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareParticleSurface(context, camera, viewport, scissor));
         particle_timing.end(context.m_encoder, encodedCommandCount() != before);
 
         // Slab and packed-row deltas target the same queue-owned backing.
         // No command list may replace those bytes unless this attempt can
         // install a complete replacement for the currently selectable scene.
-        if (live and (m_world.m_released or m_world.m_catalog_candidate_active)) {
-            const auto *const permit = liveInput(live->m_offer);
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, permit and
-                                  capturesScene_(*live, permit->m_boundary, staging) and
-                                  matchesSceneParticles_(*live, true) and
-                                  not worldLightingHeld()
-                              ? std::error_code{}
-                              : std::make_error_code(std::errc::resource_unavailable_try_again));
+        if (live and
+            (not liveSceneParticlesReady_(*live) or (replace_backing and not matchesSceneParticles_(*live, true)))) {
+            return ERenderPreparation::deferred;
         }
 
-        return {};
+        return ERenderPreparation::ready;
     }
 
     void GridPass::installReleasedScene(

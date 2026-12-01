@@ -183,6 +183,7 @@ export namespace pP {
         // render pass begins; `finalize` runs on it after the pass encoder has
         // ended and before finish/submit, so submission-local status copies see
         // the draws' results. Either failure abandons the frame unsubmitted.
+        // A prepare deferral returns success with kRejected and no submit.
         [[nodiscard]] std::error_code render(
             string_literal description, const rhi::RenderPassDesc &render_pass,
             std::initializer_list<DrawSubmission> draws, std::optional<PreRenderCallback> prepare = {},

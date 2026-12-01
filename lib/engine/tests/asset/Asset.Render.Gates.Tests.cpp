@@ -1279,7 +1279,8 @@ namespace pP::tests::detail {
         // temporary images and target for one synchronous capture.
         [[nodiscard]] GatePixels capturePostScene_(
             PostProcessPass &post, const PostSceneCapture &frame, const DrawCallback scene_draw,
-            const PreRenderCallback prepare_scene, const DrawCallback ui_draw) {
+            const std23::function_ref<std::error_code(const PreRenderContext &)> prepare_scene,
+            const DrawCallback ui_draw) {
             const auto rhi = SharedGpu::rhiService();
             Renderer *const renderer = SharedGpu::renderer();
             PPR_TEST_ASSERT(rhi.isValid() and renderer != nullptr);
@@ -1579,7 +1580,7 @@ namespace pP::tests::detail {
             const auto ui_draw = [](const DrawContext &) -> std::error_code { return {}; };
 
             const GatePixels pixels = capturePostScene_(
-                picture, frame, DrawCallback{draw_content}, PreRenderCallback{prepare_content}, DrawCallback{ui_draw});
+                picture, frame, DrawCallback{draw_content}, prepare_content, DrawCallback{ui_draw});
             grid.notifyFrameSubmitted(renderer->lastSubmittedFenceValue());
             return pixels;
         }
@@ -1907,8 +1908,7 @@ ReactiveOutput fragmentHdrReactive(Vertex input,uint sample:SV_SampleIndex) {
                 return GatePixels{};
             }
 
-            return capturePostScene_(
-                picture, frame, DrawCallback{scene_draw}, PreRenderCallback{prepare_scene}, DrawCallback{ui_draw});
+            return capturePostScene_(picture, frame, DrawCallback{scene_draw}, prepare_scene, DrawCallback{ui_draw});
         }
 
         void checkHdrIdentity_(const GatePixels &a, const GatePixels &b, const u32 edge) {

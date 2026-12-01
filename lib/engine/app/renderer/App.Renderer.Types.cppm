@@ -322,7 +322,15 @@ export namespace pP {
         SurfaceGeneration m_surface_generation{kSurfaceGenerationNone};
     };
 
-    using PreRenderCallback = std23::function_ref<std::error_code(const PreRenderContext &)>;
+    enum class ERenderPreparation : u8 {
+        ready,
+        deferred,
+    };
+
+    // Deferral abandons this encoder before drawing or submitting. Existing
+    // prepare callbacks can return their ordinary success or failure status.
+    using PreRenderResult = std::variant<std::error_code, ERenderPreparation>;
+    using PreRenderCallback = std23::function_ref<PreRenderResult(const PreRenderContext &)>;
 
     // Command tail: encoded on the same encoder AFTER the render-pass encoder
     // has ended and before finish/submit. Numeric status copies belong here

@@ -58,9 +58,11 @@ Camera-free RHI submission types live entirely inline in `App.Renderer.Types.cpp
 `PreRenderContext/Callback` is the optional synchronous preparation seam on
 surface passes and offscreen rendering. It borrows the same command encoder
 before the render pass begins, with the frame completion value and fence-wait
-hook. Preparation failure abandons the frame before submission; the surface
-path still settles its acquired image. Content passes own compute work and
-resource transitions issued through this camera-free seam.
+hook. Preparation failure or typed deferral abandons the frame before
+submission; the surface path still settles its acquired image. A deferred
+frame returns its credit without a submission value or an error. Content
+passes own compute work and resource transitions issued through this
+camera-free seam.
 
 `PostRenderCallback` is the matching command-tail seam on `render` and
 `renderToTexture`: it borrows the same encoder AFTER the render-pass encoder has
