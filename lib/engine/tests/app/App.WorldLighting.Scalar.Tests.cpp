@@ -726,6 +726,91 @@ namespace pP::tests::detail::WorldLightingCascade {
         PPR_TEST_ASSERT(std::abs(grouped - timing->m_milliseconds) <= 1.0e-3f * timing->m_milliseconds + 1.0e-3f);
     };
 
+    PPR_UNIT_TEST (hrc_draw_quadrant_cost_matches_fixed_inputs) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+
+        const auto visuals = makePalette();
+        const auto sources = makeSourcePalette();
+        ThermalTable thermal;
+        thermal.load(fixture);
+
+        CategoricalMap map;
+        map.occupy(512u, 512u, kEmissive);
+        map.occupy(256u, 512u, kDiffuse);
+        CascadeInputs inputs{visuals, map, sources, thermal};
+        inputs.upload(fixture);
+        const auto fixed_inputs = inputs.inputs();
+
+        WorldLightingPass pass;
+        PPR_DEFER {
+            PPR_TEST_ASSERT(not pass.shutdown());
+        };
+        PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
+
+        constexpr u64 accepted_frame = 0u;
+        const WorldLightingFrame lighting{.m_sky_hour = -1};
+        const auto solve = [&](const FenceCompletionValue submission) {
+            // Reset the accepted-frame seam so every solve has identical authored inputs.
+            pass.setAcceptedFrameForTest(accepted_frame);
+
+            auto encoder = makeEncoder(fixture);
+            PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+            PPR_TEST_ASSERT(not pass.prepare(context, fixed_inputs, lighting));
+            PPR_TEST_ASSERT(not pass.finalize(context));
+            submit(fixture, *encoder);
+
+            pass.notifySubmitted(submission);
+            PPR_TEST_ASSERT(not pass.collectCompleted(submission));
+            PPR_TEST_ASSERT(pass.acceptedFrameForTest() == accepted_frame + 1u);
+        };
+
+        // notifySubmitted consumes the cold full seed without advancing quadrant 0.
+        // Each non-cold solve advances afterwards, so the four warm solves use 0,1,2,3.
+        solve(1u);
+
+        // Pair order: source, trace L0/L1, upsweep L2..L9, sky, down L8..L0, draw, bridge.
+        // Thus draw is pair 21; encodeScalar_ brackets its draw dispatch with this pair.
+        constexpr u32 draw_pair = WorldLightingPass::kHrcTimingDraw;
+        static_assert(draw_pair == 21u);
+
+        std::array<float, 4u> draw_milliseconds{};
+        for (u32 quadrant = 0u; quadrant < draw_milliseconds.size(); ++quadrant) {
+            const FenceCompletionValue submission = quadrant + 2u;
+            solve(submission);
+
+            const auto timing = pass.lastHrcGpuTiming();
+            PPR_TEST_ASSERT(timing.has_value() and "HRC timestamp queries must resolve for every warm quadrant");
+            PPR_TEST_ASSERT(timing->m_submission == submission);
+
+            const float draw = timing->m_pairs[draw_pair];
+            PPR_TEST_ASSERT(std::isfinite(draw) and draw > 0.0f);
+            draw_milliseconds[quadrant] = draw;
+
+            _.log(
+                std::format(
+                    "WORLD_LIGHTING_HRC_QUADRANT quadrant={} submission={} total_ms={} draw_pair_ms={} "
+                    "source_ms={} trace_ms={} upsweep_ms={} sky_ms={} down_ms={} draw_ms={} bridge_ms={}",
+                    quadrant, timing->m_submission, timing->m_milliseconds, draw, timing->m_stages[0u],
+                    timing->m_stages[1u], timing->m_stages[2u], timing->m_stages[3u], timing->m_stages[4u],
+                    timing->m_stages[5u], timing->m_stages[6u]));
+        }
+
+        // For each two-sample group the median is the midpoint. Report locality, not a hardware-specific bound.
+        const double median_q0_q2 = 0.5 * (static_cast<double>(draw_milliseconds[0u]) +
+                                              static_cast<double>(draw_milliseconds[2u]));
+        const double median_q1_q3 = 0.5 * (static_cast<double>(draw_milliseconds[1u]) +
+                                              static_cast<double>(draw_milliseconds[3u]));
+        _.log(
+            std::format(
+                "WORLD_LIGHTING_HRC_QUADRANT median_q0_q2_draw_ms={} median_q1_q3_draw_ms={} "
+                "q0_q2_over_q1_q3_ratio={}",
+                median_q0_q2, median_q1_q3, median_q0_q2 / median_q1_q3));
+    };
+
     PPR_UNIT_TEST (intrinsic_source_is_independent_of_the_accepted_field) {
         Fixture fixture;
         PPR_DEFER {
@@ -1186,6 +1271,7 @@ namespace pP::tests {
         static const UnitTest group = UnitTest::Named("world_lighting_scalar") / [](UnitTest::IRun &run) {
             run.recurse({
                 detail::WorldLightingCascade::scalar_pilot_timing_consistency,
+                detail::WorldLightingCascade::hrc_draw_quadrant_cost_matches_fixed_inputs,
             });
         };
         return group;
