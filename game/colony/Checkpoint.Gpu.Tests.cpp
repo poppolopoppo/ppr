@@ -342,7 +342,9 @@ namespace pP::game::tests::detail::checkpoint {
 
         void initializeOccupancyReference(matter::GpuSolver &solver) {
             matter::GpuParameters profile{};
-            profile.m_grid_width = profile.m_grid_height = 64u;
+            // Only census dispatches run here; this bounded numerical domain
+            // includes every scripted seam/coupon centre plus the matter origin.
+            profile.m_grid_width = profile.m_grid_height = 256u;
             PPR_TEST_ASSERT(not solver.initialize(
                 m_rhi->getDevice(), *m_queue, *m_shaders, std::filesystem::current_path(), profile));
         }
@@ -846,532 +848,1908 @@ namespace pP::game::tests::detail::checkpoint {
     }
 
     PPR_UNIT_TEST (released_terrain_matches_independent_showcase_replay) {
-        const std::array roots{hal::process::currentExecutablePath().parent_path() / "worldgen/default"};
-        config::Diagnostics diagnostics;
-        ParallelScheduler workers{"Released terrain replay", 1u, 4u * static_cast<std::size_t>(hal::page_granularity)};
-        const sim::GenerationExecution execution{.m_scheduler = &workers};
-        constexpr u32 edge = 1024u;
-        constexpr u64 seed = 42u;
-        auto world = prepareLightingShowcase(roots, seed, ITimerClock::steady(), diagnostics, execution, edge);
-        PPR_TEST_ASSERT(world.has_value());
-
-        GpuOwner owner;
-        owner.initialize();
-        owner.admitPrepared(std::move(*world), execution);
-        const auto *const bootstrap = owner.m_driver.get();
-        const auto catalog_owner = bootstrap->preparedWorld()->catalogOwner();
-        const auto *const oxygen = catalog_owner->findMaterial("oxygen");
-        PPR_TEST_ASSERT(oxygen != nullptr);
-        auto gas_save = captureWorldCheckpoint(*bootstrap, bootstrap->preparedWorld()->generated());
-        PPR_TEST_ASSERT(gas_save.has_value());
-
-        auto &gas_state = gas_save->m_current_matter;
-        const sim::MatterParticle gas_seed{
-            gas_state.m_next_id++, 15.125, 15.125, 0.1, 0.1, 300.0, 1.0, oxygen->m_numeric_id,
-            sim::EGenerationMatter::gas};
-        gas_state.m_gas.push_back(gas_seed);
-        auto inventory = captureMovingMatter(gas_state, gas_state.m_particles);
-        PPR_TEST_ASSERT(inventory.has_value());
-        gas_save->m_particles = std::move(*inventory);
-        gas_save->m_initial_matter_valid = false;
-        owner.restore(catalog_owner, *gas_save, 3u);
-
-        auto &driver = *owner.m_driver;
-        const auto &catalog = *driver.contentCatalog();
-        driver.setPaused(true);
-
-        matter::GpuSolver occupancy_reference;
-        owner.initializeOccupancyReference(occupancy_reference);
-        PPR_DEFER {
-            PPR_TEST_ASSERT(not occupancy_reference.shutdown());
+        struct PreparationClock final : ITimerClock {
+            [[nodiscard]] TimePoint now() const noexcept override {
+                return TimePoint{};
+            }
         };
 
-        ::pP::Renderer renderer;
-        ::pP::GridPass grid;
-        owner.initializeTerrainObserver(renderer, grid);
-        PPR_DEFER {
-            PPR_TEST_ASSERT(not renderer.waitOnHost());
-            PPR_TEST_ASSERT(not grid.shutdown());
-            PPR_TEST_ASSERT(not renderer.shutdown());
-        };
+        const PreparationClock preparation_clock;
+        using Evidence = std::array<u64, 12u>;
+        Array<Evidence> baseline;
+        Array<Array<sim::MatterParticle>> baseline_ledgers;
+        Array<u8> baseline_save;
+        std::optional<WorldCheckpoint> baseline_checkpoint;
+        std::array<u64, 4u> baseline_stamps{};
+        u32 baseline_backend{};
+        const auto replay = [&](const u32 speed) {
+            Array<Evidence> evidence;
+            Array<Array<sim::MatterParticle>> ledgers;
+            const std::array roots{hal::process::currentExecutablePath().parent_path() / "worldgen/default"};
+            config::Diagnostics diagnostics;
+            ParallelScheduler workers{
+                "Released terrain replay", 1u, 4u * static_cast<std::size_t>(hal::page_granularity)};
+            const sim::GenerationExecution execution{.m_scheduler = &workers};
+            constexpr u32 edge = 1024u;
+            constexpr u64 seed = 42u;
+            // Generation phase durations are persisted by the checkpoint codec.
+            // Measure this fixture's deterministic preparation on its injected
+            // clock, not on two unrelated steady-clock generation intervals.
+            auto world = prepareLightingShowcase(roots, seed, preparation_clock, diagnostics, execution, edge);
+            PPR_TEST_ASSERT(world.has_value());
 
-        // Seed a moving prefix whose IDs and numerical rows survive both digs.
-        const auto *const water = catalog.findMaterial("water");
-        PPR_TEST_ASSERT(water != nullptr);
-        PPR_TEST_ASSERT(not driver.requestParticleTool(
-            {.m_x_m = 10.0,
-                .m_y_m = 10.0,
-                .m_radius_m = 0.75,
-                .m_count = 4u,
-                .m_material = water->m_numeric_id,
-                .m_kind = EParticleToolKind::spawn}));
-        owner.update(TimeSpan{});
-        PPR_TEST_ASSERT(driver.matterState() and driver.matterState()->m_records.size() == 4u);
+            GpuOwner owner;
+            owner.initialize();
+            owner.admitPrepared(std::move(*world), execution);
+            auto *const bootstrap = owner.m_driver.get();
+            const auto catalog_owner = bootstrap->preparedWorld()->catalogOwner();
+            const auto *const oxygen = catalog_owner->findMaterial("oxygen");
+            const auto *const water = catalog_owner->findMaterial("water");
+            PPR_TEST_ASSERT(oxygen != nullptr and water != nullptr);
+            bootstrap->setPaused(true);
+            PPR_TEST_ASSERT(not bootstrap->requestParticleTool(
+                {.m_x_m = 128.5 / 3.0,
+                    .m_y_m = 80.5 / 3.0,
+                    .m_radius_m = 0.75,
+                    .m_count = 4u,
+                    .m_material = water->m_numeric_id,
+                    .m_kind = EParticleToolKind::spawn}));
+            owner.update(TimeSpan{});
 
-        PPR_TEST_ASSERT(driver.releasedBoundary() and driver.captureReady());
-        const auto saved = captureWorldCheckpoint(driver, driver.preparedWorld()->generated());
-        PPR_TEST_ASSERT(saved.has_value());
-        PPR_TEST_ASSERT((saved->m_current_matter.m_gas == Array<sim::MatterParticle>{gas_seed}));
-        const auto &terrain_save = saved->m_snapshot;
-        _.log(
-            std::format(
-                "Showcase replay snapshot: version={} edge={} chunk_deltas={} initial_matter_valid={}",
-                terrain_save.m_version, terrain_save.m_world_edge, terrain_save.m_deltas.size(),
-                saved->m_initial_matter_valid));
-        PPR_TEST_ASSERT(terrain_save.m_version == sim::kSnapshotVersion and terrain_save.m_world_edge == edge);
-        PPR_TEST_ASSERT(terrain_save.m_deltas.size() == 1u);
-        const auto &chunk = terrain_save.m_deltas.front();
-        PPR_TEST_ASSERT(chunk.m_chunk == 0u and chunk.m_x == 0u and chunk.m_y == 0u);
-        PPR_TEST_ASSERT(chunk.m_width == sim::kChunkEdge and chunk.m_height == sim::kChunkEdge);
-        PPR_TEST_ASSERT(chunk.m_cells.size() == sim::kCellsPerChunk);
+            auto gas_save = captureWorldCheckpoint(*bootstrap, bootstrap->preparedWorld()->generated());
+            PPR_TEST_ASSERT(gas_save.has_value());
 
-        sim::ChunkGrid reference{terrain_save.m_world_edge};
-        PPR_TEST_ASSERT(not sim::apply(reference, terrain_save));
-
-        // The same valid payload must be rejected at a different supported edge.
-        {
-            sim::ChunkGrid mismatched{2048u};
-            PPR_TEST_ASSERT(sim::apply(mismatched, terrain_save) == sim::make_error_code(sim::errc::invalid_payload));
-        }
-
-        u64 terrain_revision = driver.terrainRevision();
-        u64 coverage_revision = driver.lastCoverageRevision();
-        u64 particle_epoch = driver.particleEpoch();
-        u64 tick = saved->m_tick;
-        auto previous = driver.releasedBoundary();
-        Array<u32> previous_words;
-        ObservedChains previous_chains;
-        const u32 block_edge = edge / kSlabBlockEdge + 1u;
-        const double cell_m = 1.0 / driver.cellsPerMetre();
-
-        PPR_TEST_ASSERT(previous.has_value());
-        const auto initial = driver.captureSlab(*previous, true);
-        PPR_TEST_ASSERT(initial != nullptr);
-        GridStagedFrame grid_stage{};
-        grid_stage.m_world_edge = edge;
-        grid_stage.m_cell_size_m = static_cast<float>(cell_m);
-        grid_stage.m_reference_thickness_m = static_cast<float>(driver.referenceThicknessMetres());
-        grid_stage.m_offer = WorldOffer::live(*previous);
-        grid_stage.m_ack_seed = driver.worldGeneration();
-        grid_stage.m_slab = initial;
-        PPR_TEST_ASSERT(not grid.applyStagedFrame(grid_stage));
-
-        Camera camera{ECameraProjection::orthographic};
-        CameraModel model{};
-        model.m_camera_mode = ECameraProjection::orthographic;
-        model.m_origin = float3{0.0f, 0.0f, -0.5f};
-        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, 24, 24}});
-        const auto snapshot = camera.getSnapshot();
-        rhi::TextureDesc dummy{};
-        dummy.size = {.width = 1u, .height = 1u, .depth = 1u};
-        dummy.format = rhi::Format::RGBA16Float;
-        dummy.usage = rhi::TextureUsage::RenderTarget;
-        dummy.defaultState = rhi::ResourceState::RenderTarget;
-        rhi::ComPtr<rhi::ITexture> target;
-        PPR_TEST_ASSERT(not make_error_code(owner.device().createTexture(dummy, nullptr, target.writeRef())));
-
-        const auto compare_indirect = [&](const SlabTerrain &expected, const WorldBoundary &boundary, const bool drop) {
-            const auto update = driver.captureSlab(boundary, false);
-            if (update and update->m_revision > grid.slabRevision()) {
-                const auto &edits = update->m_edits;
-                PPR_TEST_ASSERT(not grid.stageSlabEdits(
-                    update->m_ticket, update->m_revision, edits.m_static_ranges, edits.m_static_words, edits.m_blocks));
+            // Sparse erosion coupons exceed the ordinary visit/write caps without
+            // changing production budgets. Both cross the x=128 native chunk seam.
+            const auto *const stone = catalog_owner->findMaterial("basalt");
+            PPR_TEST_ASSERT(stone != nullptr);
+            sim::ChunkGrid authored{edge};
+            PPR_TEST_ASSERT(not sim::apply(authored, gas_save->m_snapshot));
+            for (const u32 centre_y: {128u, 192u}) {
+                for (u32 y = centre_y - 24u; y <= centre_y + 24u; y += 3u) {
+                    for (u32 x = 104u; x <= 152u; ++x) {
+                        PPR_TEST_ASSERT(not authored.setCell({x, y}, {stone->m_numeric_id, 300.0f}));
+                    }
+                }
             }
 
-            static_assert(sizeof(rhi::IndirectDrawArguments) == 4u * sizeof(u32));
-            std::vector<std::array<u32, 4u>> commands;
-            // [0,24] metres intersects precisely the first five biased
-            // 16-cell owners along either axis at three cells per metre.
-            PPR_TEST_ASSERT(driver.cellsPerMetre() == 3u);
-            for (u32 y = 0u; y < 5u; ++y) {
-                for (u32 x = 0u; x < 5u; ++x) {
-                    const u32 block = y * block_edge + x;
-                    const auto &counts = expected.block(block).m_group_counts;
-                    u32 first = block * kSlabBlockCapacity;
-                    for (std::size_t group = 1u; group < counts.size(); ++group) {
-                        if (counts[group] != 0u) {
-                            const auto shape = math::contourCase(static_cast<u32>(group));
-                            commands.push_back({shape.vertexCount(), counts[group], shape.startVertex(), first});
-                            first += counts[group];
+            PPR_TEST_ASSERT(not authored.setCell({200u, 80u}, {stone->m_numeric_id, 300.0f}));
+            const auto authored_save = sim::captureFull(authored, seed);
+            PPR_TEST_ASSERT(authored_save.has_value());
+            gas_save->m_snapshot.m_deltas = authored_save->m_deltas;
+
+            auto &gas_state = gas_save->m_current_matter;
+            PPR_TEST_ASSERT(gas_state.m_particles.size() == 4u and gas_state.m_records.size() == 4u);
+            constexpr std::array centres{
+                std::array{125.5f, 80.75f}, std::array{140.5f, 78.5f}, std::array{140.5f, 80.5f},
+                std::array{140.5f, 82.5f}};
+            for (std::size_t row = 0u; row < centres.size(); ++row) {
+                auto &particle = gas_state.m_particles[row];
+                particle.m_position_x = centres[row][0u] + kMatterOrigin;
+                particle.m_position_y = centres[row][1u] + kMatterOrigin;
+                particle.m_displacement_x = 0.0f;
+                particle.m_displacement_y = row == 0u ? -12.0f * gas_state.m_profile.m_delta_time : 0.0f;
+                auto &record = gas_state.m_records[row];
+                record.m_x_m = static_cast<double>(centres[row][0u]) * gas_state.m_cell_metres;
+                record.m_y_m = static_cast<double>(centres[row][1u]) * gas_state.m_cell_metres;
+            }
+
+            const sim::MatterParticle gas_seed{
+                gas_state.m_next_id++, 15.125, 15.125, 0.1, 0.1, 300.0, 1.0, oxygen->m_numeric_id,
+                sim::EGenerationMatter::gas};
+            gas_state.m_gas.push_back(gas_seed);
+            auto inventory = captureMovingMatter(gas_state, gas_state.m_particles);
+            PPR_TEST_ASSERT(inventory.has_value());
+            gas_save->m_particles = std::move(*inventory);
+            gas_save->m_initial_matter_valid = false;
+            owner.restore(catalog_owner, *gas_save, 3u);
+
+            auto &driver = *owner.m_driver;
+            const auto &catalog = *driver.contentCatalog();
+            driver.setPaused(true);
+
+            matter::GpuSolver occupancy_reference;
+            owner.initializeOccupancyReference(occupancy_reference);
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not occupancy_reference.shutdown());
+            };
+
+            ::pP::Renderer renderer;
+            ::pP::GridPass grid;
+            owner.initializeTerrainObserver(renderer, grid);
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not renderer.waitOnHost());
+                PPR_TEST_ASSERT(not grid.shutdown());
+                PPR_TEST_ASSERT(not renderer.shutdown());
+            };
+
+            // The save owns the crossing row. A normal paused append establishes
+            // the production old-OR-births map before the differential starts.
+            PPR_TEST_ASSERT(not driver.requestParticleTool(
+                {.m_x_m = 140.5 / 3.0,
+                    .m_y_m = 78.5 / 3.0,
+                    .m_radius_m = 1.0 / 3.0,
+                    .m_count = 1u,
+                    .m_material = water->m_numeric_id,
+                    .m_kind = EParticleToolKind::spawn}));
+            owner.update(TimeSpan{});
+            PPR_TEST_ASSERT(driver.matterState() and driver.matterState()->m_records.size() == 5u);
+
+            PPR_TEST_ASSERT(driver.releasedBoundary() and driver.captureReady());
+            const auto saved = captureWorldCheckpoint(driver, driver.preparedWorld()->generated());
+            PPR_TEST_ASSERT(saved.has_value());
+            PPR_TEST_ASSERT((saved->m_current_matter.m_gas == Array<sim::MatterParticle>{gas_seed}));
+            const auto save_bytes = encodeWorldCheckpoint(*saved, catalog);
+            PPR_TEST_ASSERT(save_bytes.has_value());
+            const auto preparation_stamps = std::array{
+                driver.tickCount(), driver.terrainRevision(), driver.lastCoverageRevision(), driver.particleEpoch()};
+            const auto backend = static_cast<u32>(owner.device().getDeviceType());
+            std::fprintf(
+                stderr,
+                "[whole-state-save] speed=%u paused=%u tick=%llu next_id=%llu rows=%zu gas=%zu deltas=%zu terrain_revision=%llu coverage_revision=%llu particle_epoch=%llu backend=%u bytes=%zu\n",
+                speed, static_cast<unsigned>(driver.paused()), static_cast<unsigned long long>(saved->m_tick),
+                static_cast<unsigned long long>(saved->m_current_matter.m_next_id),
+                saved->m_current_matter.m_particles.size(), saved->m_current_matter.m_gas.size(),
+                saved->m_snapshot.m_deltas.size(), static_cast<unsigned long long>(preparation_stamps[1u]),
+                static_cast<unsigned long long>(preparation_stamps[2u]),
+                static_cast<unsigned long long>(preparation_stamps[3u]), backend, save_bytes->size());
+            std::fflush(stderr);
+            if (speed == 1u) {
+                baseline_save = *save_bytes;
+                baseline_checkpoint = *saved;
+                baseline_stamps = preparation_stamps;
+                baseline_backend = backend;
+            } else {
+                PPR_TEST_ASSERT(baseline_checkpoint.has_value());
+                if (*save_bytes != baseline_save or
+                    preparation_stamps != baseline_stamps or
+                    backend != baseline_backend) {
+                    const auto &a = *baseline_checkpoint;
+                    const auto &b = *saved;
+                    const auto &am = a.m_current_matter;
+                    const auto &bm = b.m_current_matter;
+                    std::fprintf(
+                        stderr,
+                        "[whole-state-save-diff] baseline_tick=%llu current_tick=%llu baseline_next_id=%llu current_next_id=%llu baseline_rows=%zu current_rows=%zu baseline_ledger=%zu current_ledger=%zu baseline_gas=%zu current_gas=%zu baseline_backend=%u current_backend=%u descriptor_equal=%u materials_equal=%u sites_equal=%u initial_matter_valid=%u/%u controlled_equal=%u tick_hz=%u/%u\n",
+                        static_cast<unsigned long long>(a.m_tick), static_cast<unsigned long long>(b.m_tick),
+                        static_cast<unsigned long long>(am.m_next_id), static_cast<unsigned long long>(bm.m_next_id),
+                        am.m_particles.size(), bm.m_particles.size(), am.m_records.size(), bm.m_records.size(),
+                        am.m_gas.size(), bm.m_gas.size(), baseline_backend, backend,
+                        static_cast<unsigned>(a.m_descriptor == b.m_descriptor),
+                        static_cast<unsigned>(a.m_materials == b.m_materials),
+                        static_cast<unsigned>(a.m_sites == b.m_sites), static_cast<unsigned>(a.m_initial_matter_valid),
+                        static_cast<unsigned>(b.m_initial_matter_valid),
+                        static_cast<unsigned>(a.m_controlled == b.m_controlled), a.m_tick_hz, b.m_tick_hz);
+                    for (std::size_t stamp = 0u; stamp < preparation_stamps.size(); ++stamp) {
+                        std::fprintf(
+                            stderr, "[whole-state-save-stamp] field=%s baseline=%llu current=%llu\n",
+                            std::array{"tick", "terrainRevision", "lastCoverageRevision", "particleEpoch"}[stamp],
+                            static_cast<unsigned long long>(baseline_stamps[stamp]),
+                            static_cast<unsigned long long>(preparation_stamps[stamp]));
+                    }
+
+                    std::fprintf(
+                        stderr,
+                        "[whole-state-save-matter] identity_world=%llu/%llu publication=%llu/%llu terrain_revision=%llu/%llu iterations=%u/%u cell_metres=%.17g/%.17g thickness=%.17g/%.17g\n",
+                        static_cast<unsigned long long>(am.m_identity.m_world),
+                        static_cast<unsigned long long>(bm.m_identity.m_world),
+                        static_cast<unsigned long long>(am.m_identity.m_publication),
+                        static_cast<unsigned long long>(bm.m_identity.m_publication),
+                        static_cast<unsigned long long>(am.m_identity.m_terrain_revision),
+                        static_cast<unsigned long long>(bm.m_identity.m_terrain_revision), am.m_iterations,
+                        bm.m_iterations, am.m_cell_metres, bm.m_cell_metres, am.m_thickness_metres,
+                        bm.m_thickness_metres);
+                    const auto profile_a = std::bit_cast<std::array<u32, 16u>>(am.m_profile);
+                    const auto profile_b = std::bit_cast<std::array<u32, 16u>>(bm.m_profile);
+                    for (std::size_t word = 0u; word < profile_a.size(); ++word) {
+                        if (profile_a[word] != profile_b[word]) {
+                            std::fprintf(
+                                stderr, "[whole-state-save-profile] word=%zu baseline=%08x current=%08x\n", word,
+                                static_cast<unsigned>(profile_a[word]), static_cast<unsigned>(profile_b[word]));
+                        }
+                    }
+
+                    for (std::size_t row = 0u; row < std::min(am.m_particles.size(), bm.m_particles.size()); ++row) {
+                        const auto words_a = std::bit_cast<std::array<u32, 24u>>(am.m_particles[row]);
+                        const auto words_b = std::bit_cast<std::array<u32, 24u>>(bm.m_particles[row]);
+                        for (std::size_t word = 0u; word < words_a.size(); ++word) {
+                            if (words_a[word] != words_b[word]) {
+                                std::fprintf(
+                                    stderr,
+                                    "[whole-state-save-particle] row=%zu word=%zu baseline=%08x current=%08x baseline_float=%.9g current_float=%.9g\n",
+                                    row, word, static_cast<unsigned>(words_a[word]),
+                                    static_cast<unsigned>(words_b[word]),
+                                    static_cast<double>(std::bit_cast<float>(words_a[word])),
+                                    static_cast<double>(std::bit_cast<float>(words_b[word])));
+                            }
+                        }
+                    }
+
+                    const auto report_records = [](const char *const kind, const auto &left, const auto &right) {
+                        for (std::size_t row = 0u; row < std::max(left.size(), right.size()); ++row) {
+                            if (row < left.size() and row < right.size() and left[row] == right[row]) {
+                                continue;
+                            }
+
+                            for (const bool current: {false, true}) {
+                                const auto &records = current ? right : left;
+                                if (row >= records.size()) {
+                                    continue;
+                                }
+
+                                const auto &record = records[row];
+                                std::fprintf(
+                                    stderr,
+                                    "[whole-state-save-record] kind=%s side=%s row=%zu id=%llu x=%.17g y=%.17g volume=%.17g mass=%.17g kelvin=%.17g density=%.17g material=%u phase=%u\n",
+                                    kind, current ? "current" : "baseline", row,
+                                    static_cast<unsigned long long>(record.m_id), record.m_x_m, record.m_y_m,
+                                    record.m_volume_m3, record.m_mass_kg, record.m_temperature_k,
+                                    record.m_bulk_density_kg_m3, static_cast<unsigned>(record.m_material),
+                                    static_cast<unsigned>(record.m_phase));
+                            }
+                        }
+                    };
+                    report_records("ledger", am.m_records, bm.m_records);
+                    report_records("gas", am.m_gas, bm.m_gas);
+
+                    for (std::size_t phase = 0u; phase < a.m_report.m_phase_times.size(); ++phase) {
+                        if (a.m_report.m_phase_times[phase] != b.m_report.m_phase_times[phase]) {
+                            std::fprintf(
+                                stderr, "[whole-state-save-phase-time] phase=%zu baseline=%lld current=%lld\n", phase,
+                                static_cast<long long>(a.m_report.m_phase_times[phase].count()),
+                                static_cast<long long>(b.m_report.m_phase_times[phase].count()));
+                        }
+                    }
+
+                    for (const bool current: {false, true}) {
+                        const auto &checkpoint = current ? b : a;
+                        const auto &service = checkpoint.m_service;
+                        std::fprintf(
+                            stderr,
+                            "[whole-state-save-service] side=%s present=%u door_closed=%u lamp_enabled=%u lamp_position=%u service_revision=%llu lighting_revision=%llu\n",
+                            current ? "current" : "baseline", static_cast<unsigned>(service.has_value()),
+                            static_cast<unsigned>(service and service->m_door_closed),
+                            static_cast<unsigned>(service and service->m_lamp_enabled),
+                            service ? static_cast<unsigned>(service->m_lamp_position) : 0u,
+                            static_cast<unsigned long long>(service ? service->m_service_revision : 0u),
+                            static_cast<unsigned long long>(service ? service->m_lighting_revision : 0u));
+                    }
+
+                    const auto &as = a.m_snapshot;
+                    const auto &bs = b.m_snapshot;
+                    std::fprintf(
+                        stderr,
+                        "[whole-state-save-snapshot] deltas=%zu/%zu ecs_equal=%u bodies_equal=%u rng_equal=%u particle_chunks=%zu/%zu particle_next_id=%llu/%llu\n",
+                        as.m_deltas.size(), bs.m_deltas.size(), static_cast<unsigned>(as.m_ecs == bs.m_ecs),
+                        static_cast<unsigned>(as.m_bodies == bs.m_bodies),
+                        static_cast<unsigned>(as.m_streams == bs.m_streams), a.m_particles.m_chunks.size(),
+                        b.m_particles.m_chunks.size(), static_cast<unsigned long long>(a.m_particles.m_next_id),
+                        static_cast<unsigned long long>(b.m_particles.m_next_id));
+                    for (std::size_t delta = 0u; delta < std::min(as.m_deltas.size(), bs.m_deltas.size()); ++delta) {
+                        const auto &left = as.m_deltas[delta];
+                        const auto &right = bs.m_deltas[delta];
+                        if (left == right) {
+                            continue;
+                        }
+
+                        std::fprintf(
+                            stderr,
+                            "[whole-state-save-delta] index=%zu chunk=%u/%u x=%u/%u y=%u/%u width=%u/%u height=%u/%u cells=%zu/%zu\n",
+                            delta, left.m_chunk, right.m_chunk, left.m_x, right.m_x, left.m_y, right.m_y, left.m_width,
+                            right.m_width, left.m_height, right.m_height, left.m_cells.size(), right.m_cells.size());
+                        std::size_t differences{};
+                        for (std::size_t cell = 0u; cell < std::min(left.m_cells.size(), right.m_cells.size());
+                            ++cell) {
+                            const auto &lc = left.m_cells[cell];
+                            const auto &rc = right.m_cells[cell];
+                            if (lc.m_element == rc.m_element and
+                                std::bit_cast<u32>(lc.m_temperature) == std::bit_cast<u32>(rc.m_temperature)) {
+                                continue;
+                            }
+
+                            if (++differences <= 16u) {
+                                std::fprintf(
+                                    stderr,
+                                    "[whole-state-save-cell] delta=%zu cell=%zu id=%u/%u kelvin_bits=%08x/%08x\n",
+                                    delta, cell, static_cast<unsigned>(lc.m_element),
+                                    static_cast<unsigned>(rc.m_element),
+                                    static_cast<unsigned>(std::bit_cast<u32>(lc.m_temperature)),
+                                    static_cast<unsigned>(std::bit_cast<u32>(rc.m_temperature)));
+                            }
+                        }
+
+                        std::fprintf(
+                            stderr, "[whole-state-save-delta-total] index=%zu differing_cells=%zu\n", delta,
+                            differences);
+                    }
+
+                    std::size_t byte_differences{};
+                    for (std::size_t byte = 0u; byte < std::min(baseline_save.size(), save_bytes->size()); ++byte) {
+                        if (baseline_save[byte] == (*save_bytes)[byte]) {
+                            continue;
+                        }
+
+                        if (++byte_differences <= 16u) {
+                            std::fprintf(
+                                stderr, "[whole-state-save-byte] offset=%zu baseline=%02x current=%02x\n", byte,
+                                static_cast<unsigned>(baseline_save[byte]), static_cast<unsigned>((*save_bytes)[byte]));
+                        }
+                    }
+
+                    std::fprintf(
+                        stderr,
+                        "[whole-state-save-byte-total] baseline_size=%zu current_size=%zu differing_overlap_bytes=%zu\n",
+                        baseline_save.size(), save_bytes->size(), byte_differences);
+                    std::fflush(stderr);
+                }
+
+                PPR_TEST_ASSERT(*save_bytes == baseline_save);
+                PPR_TEST_ASSERT(preparation_stamps == baseline_stamps and backend == baseline_backend);
+            }
+
+            // Both saved inputs are captured at simulated tick zero, with all
+            // preparation edits paused. Speed applies only to the later script.
+            PPR_TEST_ASSERT(driver.paused() and saved->m_tick == 0u and driver.tickCount() == 0u);
+            PPR_TEST_ASSERT(not driver.physicsPending() and not owner.m_runtime.worldWriterTicket());
+            PPR_TEST_ASSERT(not driver.setSpeed(speed));
+
+            const auto &terrain_save = saved->m_snapshot;
+            _.log(
+                std::format(
+                    "Showcase replay snapshot: version={} edge={} chunk_deltas={} initial_matter_valid={}",
+                    terrain_save.m_version, terrain_save.m_world_edge, terrain_save.m_deltas.size(),
+                    saved->m_initial_matter_valid));
+            PPR_TEST_ASSERT(terrain_save.m_version == sim::kSnapshotVersion and terrain_save.m_world_edge == edge);
+            PPR_TEST_ASSERT(terrain_save.m_deltas.size() > 1u);
+            const auto &chunk = terrain_save.m_deltas.front();
+            PPR_TEST_ASSERT(chunk.m_chunk == 0u and chunk.m_x == 0u and chunk.m_y == 0u);
+            PPR_TEST_ASSERT(chunk.m_width == sim::kChunkEdge and chunk.m_height == sim::kChunkEdge);
+            PPR_TEST_ASSERT(chunk.m_cells.size() == sim::kCellsPerChunk);
+
+            sim::ChunkGrid reference{terrain_save.m_world_edge};
+            PPR_TEST_ASSERT(not sim::apply(reference, terrain_save));
+            PPR_TEST_ASSERT(not driver.setTerrainBrushHistoryEnabled(true));
+
+            // The same valid payload must be rejected at a different supported edge.
+            {
+                sim::ChunkGrid mismatched{2048u};
+                PPR_TEST_ASSERT(
+                    sim::apply(mismatched, terrain_save) == sim::make_error_code(sim::errc::invalid_payload));
+            }
+
+            u64 terrain_revision = driver.terrainRevision();
+            u64 coverage_revision = driver.lastCoverageRevision();
+            u64 particle_epoch = driver.particleEpoch();
+            u64 tick = saved->m_tick;
+            auto previous = driver.releasedBoundary();
+            PPR_TEST_ASSERT(previous.has_value());
+            u64 admitted_sequence = previous->m_released_sequence;
+            std::deque<std::pair<u64, std::string>> expected_releases;
+            const auto admit = [&](const std::string_view step, const bool releases) {
+                ++admitted_sequence;
+                evidence.push_back({9u, admitted_sequence, static_cast<u64>(releases), tick});
+                if (releases) {
+                    expected_releases.emplace_back(admitted_sequence, std::string{step});
+                }
+            };
+            Array<u32> previous_words;
+            Array<u64> previous_native;
+            ObservedChains previous_chains;
+            const u32 block_edge = edge / kSlabBlockEdge + 1u;
+            const double cell_m = 1.0 / driver.cellsPerMetre();
+            std::size_t history_cursor{};
+            std::map<std::pair<u64, u64>, TerrainBrushWaveRelease> wave_cursors;
+            auto prior_records = saved->m_current_matter.m_records;
+            auto prior_particles = saved->m_current_matter.m_particles;
+            u64 next_id = saved->m_current_matter.m_next_id;
+            auto actor_poses = sim::capture(driver.grid(), driver.registry(), seed).m_bodies;
+            u64 actor_tick = tick;
+            u64 total_refusals{}, retained_ranges{}, resumed_ranges{};
+            std::function<void()> verify_occupancy;
+
+            PPR_TEST_ASSERT(previous.has_value());
+            const auto initial = driver.captureSlab(*previous, true);
+            PPR_TEST_ASSERT(initial != nullptr);
+            GridStagedFrame grid_stage{};
+            grid_stage.m_world_edge = edge;
+            grid_stage.m_cell_size_m = static_cast<float>(cell_m);
+            grid_stage.m_reference_thickness_m = static_cast<float>(driver.referenceThicknessMetres());
+            grid_stage.m_offer = WorldOffer::live(*previous);
+            grid_stage.m_ack_seed = driver.worldGeneration();
+            grid_stage.m_slab = initial;
+            PPR_TEST_ASSERT(not grid.applyStagedFrame(grid_stage));
+
+            Camera camera{ECameraProjection::orthographic};
+            CameraModel model{};
+            model.m_camera_mode = ECameraProjection::orthographic;
+            model.m_origin = float3{0.0f, 0.0f, -0.5f};
+            camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, 72, 72}});
+            const auto snapshot = camera.getSnapshot();
+            rhi::TextureDesc dummy{};
+            dummy.size = {.width = 1u, .height = 1u, .depth = 1u};
+            dummy.format = rhi::Format::RGBA16Float;
+            dummy.usage = rhi::TextureUsage::RenderTarget;
+            dummy.defaultState = rhi::ResourceState::RenderTarget;
+            rhi::ComPtr<rhi::ITexture> target;
+            PPR_TEST_ASSERT(not make_error_code(owner.device().createTexture(dummy, nullptr, target.writeRef())));
+
+            const auto compare_indirect = [&](const SlabTerrain &expected, const WorldBoundary &boundary,
+                                              const bool drop) {
+                const auto update = driver.captureSlab(boundary, false);
+                if (update and update->m_revision > grid.slabRevision()) {
+                    const auto &edits = update->m_edits;
+                    PPR_TEST_ASSERT(not grid.stageSlabEdits(
+                        update->m_ticket, update->m_revision, edits.m_static_ranges, edits.m_static_words,
+                        edits.m_blocks));
+                }
+
+                static_assert(sizeof(rhi::IndirectDrawArguments) == 4u * sizeof(u32));
+                std::vector<std::array<u32, 4u>> commands;
+                // [0,72] metres intersects precisely the first fourteen biased
+                // 16-cell owners along either axis at three cells per metre.
+                PPR_TEST_ASSERT(driver.cellsPerMetre() == 3u);
+                for (u32 y = 0u; y < 14u; ++y) {
+                    for (u32 x = 0u; x < 14u; ++x) {
+                        const u32 block = y * block_edge + x;
+                        const auto &counts = expected.block(block).m_group_counts;
+                        u32 first = block * kSlabBlockCapacity;
+                        for (std::size_t group = 1u; group < counts.size(); ++group) {
+                            if (counts[group] != 0u) {
+                                const auto shape = math::contourCase(static_cast<u32>(group));
+                                commands.push_back({shape.vertexCount(), counts[group], shape.startVertex(), first});
+                                first += counts[group];
+                            }
                         }
                     }
                 }
-            }
 
-            PPR_TEST_ASSERT(not commands.empty());
-            rhi::ComPtr<rhi::IBuffer> indirect;
-            const auto submit = [&](const bool reject) {
-                PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
-                const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
-                    PPR_RETURN_ERROR_ON_FAIL(CheckpointTests, grid.prepareSlabUploads(context));
-                    PPR_RETURN_ERROR_ON_FAIL(CheckpointTests, grid.prepareGpuVisibility(context));
-                    const auto [buffer, count] = grid.slabIndirectBufferForTest();
-                    PPR_TEST_ASSERT(buffer != nullptr and count == commands.size());
-                    indirect = buffer;
-                    return {};
+                PPR_TEST_ASSERT(not commands.empty());
+                rhi::ComPtr<rhi::IBuffer> indirect;
+                const auto submit = [&](const bool reject) {
+                    PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
+                    const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
+                        PPR_RETURN_ERROR_ON_FAIL(CheckpointTests, grid.prepareSlabUploads(context));
+                        PPR_RETURN_ERROR_ON_FAIL(CheckpointTests, grid.prepareGpuVisibility(context));
+                        const auto [buffer, count] = grid.slabIndirectBufferForTest();
+                        PPR_TEST_ASSERT(buffer != nullptr and count == commands.size());
+                        indirect = buffer;
+                        return {};
+                    };
+                    const auto finalize = [&](const PreRenderContext &) {
+                        return reject ? std::make_error_code(std::errc::operation_canceled) : std::error_code{};
+                    };
+                    return renderer.renderToTexture(
+                        *target, {}, {}, PreRenderCallback{prepare}, PostRenderCallback{finalize});
                 };
-                const auto finalize = [&](const PreRenderContext &) {
-                    return reject ? std::make_error_code(std::errc::operation_canceled) : std::error_code{};
-                };
-                return renderer.renderToTexture(
-                    *target, {}, {}, PreRenderCallback{prepare}, PostRenderCallback{finalize});
+
+                if (drop) {
+                    const auto last = renderer.lastSubmittedFenceValue();
+                    const auto revision = grid.slabRevision();
+                    PPR_TEST_ASSERT(submit(true) == std::errc::operation_canceled);
+                    PPR_TEST_ASSERT(renderer.lastSubmittedFenceValue() == last and grid.slabRevision() == revision);
+                    PPR_TEST_ASSERT(renderer.lastSubmitSettlement() == FrameSettlement::kRejected);
+                    grid.discardUnsubmittedSlab();
+                    const auto pending = driver.captureSlab(boundary, false);
+                    PPR_TEST_ASSERT(pending and pending->m_revision == terrain_revision);
+                    PPR_TEST_ASSERT(driver.releasedBoundary() == boundary);
+                }
+
+                PPR_TEST_ASSERT(not submit(false));
+                const auto fence = renderer.lastSubmittedFenceValue();
+                grid.notifyFrameSubmitted(fence);
+                PPR_TEST_ASSERT(grid.slabRevision() == terrain_revision);
+                PPR_TEST_ASSERT(not renderer.waitForFenceValue(fence));
+                PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+
+                std::vector<std::array<u32, 4u>> uploaded(commands.size());
+                PPR_TEST_ASSERT(not make_error_code(owner.device().readBuffer(
+                    indirect, 0u, uploaded.size() * sizeof(uploaded.front()), uploaded.data())));
+                PPR_TEST_ASSERT(uploaded == commands);
+
+                const auto lighting = grid.lightingInputs();
+                PPR_TEST_ASSERT(lighting.has_value());
+                Array<u32> static_words(expected.staticWords().size());
+                PPR_TEST_ASSERT(not make_error_code(owner.device().readBuffer(
+                    lighting->m_terrain.get(), 0u, static_words.size() * sizeof(u32), static_words.data())));
+                PPR_TEST_ASSERT(std::ranges::equal(static_words, expected.staticWords()));
+
+                std::vector<SlabInstance> instances(std::size_t{block_edge} * block_edge * kSlabBlockCapacity);
+                PPR_TEST_ASSERT(not make_error_code(owner.device().readBuffer(
+                    grid.slabInstancesForTest(), 0u, instances.size() * sizeof(instances.front()), instances.data())));
+                for (u32 block = 0u; block < block_edge * block_edge; ++block) {
+                    PPR_TEST_ASSERT(
+                        std::ranges::equal(
+                            std::span{instances}.subspan(std::size_t{block} * kSlabBlockCapacity, kSlabBlockCapacity),
+                            expected.block(block).m_records));
+                }
             };
 
-            if (drop) {
-                const auto last = renderer.lastSubmittedFenceValue();
-                const auto revision = grid.slabRevision();
-                PPR_TEST_ASSERT(submit(true) == std::errc::operation_canceled);
-                PPR_TEST_ASSERT(renderer.lastSubmittedFenceValue() == last and grid.slabRevision() == revision);
-                PPR_TEST_ASSERT(renderer.lastSubmitSettlement() == FrameSettlement::kRejected);
-                grid.discardUnsubmittedSlab();
-                const auto pending = driver.captureSlab(boundary, false);
-                PPR_TEST_ASSERT(pending and pending->m_revision == terrain_revision);
-                PPR_TEST_ASSERT(driver.releasedBoundary() == boundary);
-            }
-
-            PPR_TEST_ASSERT(not submit(false));
-            const auto fence = renderer.lastSubmittedFenceValue();
-            grid.notifyFrameSubmitted(fence);
-            PPR_TEST_ASSERT(grid.slabRevision() == terrain_revision);
-            PPR_TEST_ASSERT(not renderer.waitForFenceValue(fence));
-            PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
-
-            std::vector<std::array<u32, 4u>> uploaded(commands.size());
-            PPR_TEST_ASSERT(not make_error_code(
-                owner.device().readBuffer(indirect, 0u, uploaded.size() * sizeof(uploaded.front()), uploaded.data())));
-            PPR_TEST_ASSERT(uploaded == commands);
-
-            const auto lighting = grid.lightingInputs();
-            PPR_TEST_ASSERT(lighting.has_value());
-            Array<u32> static_words(expected.staticWords().size());
-            PPR_TEST_ASSERT(not make_error_code(owner.device().readBuffer(
-                lighting->m_terrain.get(), 0u, static_words.size() * sizeof(u32), static_words.data())));
-            PPR_TEST_ASSERT(std::ranges::equal(static_words, expected.staticWords()));
-
-            std::vector<SlabInstance> instances(std::size_t{block_edge} * block_edge * kSlabBlockCapacity);
-            PPR_TEST_ASSERT(not make_error_code(owner.device().readBuffer(
-                grid.slabInstancesForTest(), 0u, instances.size() * sizeof(instances.front()), instances.data())));
-            for (u32 block = 0u; block < block_edge * block_edge; ++block) {
-                PPR_TEST_ASSERT(
-                    std::ranges::equal(
-                        std::span{instances}.subspan(std::size_t{block} * kSlabBlockCapacity, kSlabBlockCapacity),
-                        expected.block(block).m_records));
-            }
-        };
-
-        const auto compare = [&](const bool boundary_advanced, const bool particles_changed, const bool drop = false) {
-            const auto boundary = driver.releasedBoundary();
-            PPR_TEST_ASSERT(boundary and previous);
-            PPR_TEST_ASSERT(
-                boundary->m_released_sequence == previous->m_released_sequence + static_cast<u64>(boundary_advanced));
-            previous = boundary;
-
-            Array<u32> words(std::size_t{edge} * edge, 0u);
-            for (u32 y = 0u; y < edge; ++y) {
-                const std::size_t row_offset = std::size_t{y} * edge;
-                for (u32 x = 0u; x < edge; ++x) {
-                    const auto cell = reference.getCell({x, y});
-                    PPR_TEST_ASSERT(cell.has_value());
-                    const auto packed = lighting::packCell(cell->m_element, static_cast<double>(cell->m_temperature));
-                    PPR_TEST_ASSERT(packed.has_value());
-                    words[row_offset + x] = *packed;
-                }
-            }
-
-            if (not previous_words.empty() and words != previous_words) {
-                ++terrain_revision;
-                const bool coverage_changed = not std::ranges::equal(
-                    words, previous_words, [&](const u32 a, const u32 b) {
-                        return catalog.staticCoverage(static_cast<u16>(a)) ==
-                               catalog.staticCoverage(static_cast<u16>(b));
-                    });
-                if (coverage_changed) {
-                    coverage_revision = terrain_revision;
-                }
-            }
-
-            particle_epoch += static_cast<u64>(particles_changed);
-            PPR_TEST_ASSERT(driver.terrainRevision() == terrain_revision);
-            PPR_TEST_ASSERT(driver.lastCoverageRevision() == coverage_revision);
-            PPR_TEST_ASSERT(driver.particleEpoch() == particle_epoch and driver.tickCount() == tick);
-            previous_words = words;
-
-            const auto expected = SlabTerrain::create(edge, std::move(words));
-            PPR_TEST_ASSERT(expected.has_value());
-            const auto actual = driver.releasedStateForTest();
-            PPR_TEST_ASSERT(std::ranges::equal(actual.m_slab.staticWords(), expected->staticWords()));
-            PPR_TEST_ASSERT(std::ranges::equal(actual.m_slab.caseWords(), expected->caseWords()));
-            PPR_TEST_ASSERT(std::ranges::equal(actual.m_slab.tileWords(), expected->tileWords()));
-            PPR_TEST_ASSERT(actual.m_slab.nonemptyTiles() == expected->nonemptyTiles());
-            for (u32 block = 0u; block < block_edge * block_edge; ++block) {
-                PPR_TEST_ASSERT(actual.m_slab.block(block).m_group_counts == expected->block(block).m_group_counts);
-                PPR_TEST_ASSERT(actual.m_slab.block(block).m_records == expected->block(block).m_records);
-            }
-
-            compare_indirect(*expected, *boundary, drop);
-
-            physics::Scene scene;
-            PPR_TEST_ASSERT(not scene.initialize({}));
-            PPR_DEFER {
-                PPR_TEST_ASSERT(not scene.shutdown());
+            const auto replay_native_write = [&](const TerrainBrushWrite &write) {
+                const auto old = reference.getCell(write.m_cell);
+                PPR_TEST_ASSERT(old and old->m_element == write.m_old_id);
+                PPR_TEST_ASSERT(std::bit_cast<u32>(old->m_temperature) == std::bit_cast<u32>(write.m_old_k));
+                PPR_TEST_ASSERT(not reference.setCell(write.m_cell, {write.m_new_id, write.m_new_k}));
             };
-            auto regenerated = physics::ChunkColliders::install({static_cast<float>(cell_m), 0.0f, 0.0f, edge, edge});
-            PPR_TEST_ASSERT(regenerated.has_value());
-            Array<physics::ColliderChunkPos> interest;
-            for (const auto chunk: actual.m_collider_interest) {
-                interest.push_back({static_cast<i32>(chunk.m_x), static_cast<i32>(chunk.m_y)});
-            }
 
-            PPR_TEST_ASSERT(
-                not regenerated->refreshBlocks(scene, expected->caseWords(), {}, interest, sim::kChunkEdge));
-            const auto expected_chains = observeChains(*regenerated, block_edge);
-            auto chains = observeChains(actual.m_colliders, block_edge);
-            PPR_TEST_ASSERT(not chains.empty() and chains.size() == expected_chains.size());
-            for (const auto &[block, geometry]: chains) {
-                PPR_TEST_ASSERT(expected_chains.contains(block));
-                PPR_TEST_ASSERT(
-                    std::ranges::equal(geometry | std::views::keys, expected_chains.at(block) | std::views::keys));
-                for (const auto slot: geometry | std::views::values) {
-                    PPR_TEST_ASSERT(actual.m_scene.isChunkChainValid(slot.m_handle));
+            const auto compare = [&](const std::string_view step, const bool particles_changed,
+                                     const bool drop = false) {
+                const auto boundary = driver.releasedBoundary();
+                PPR_TEST_ASSERT(boundary and previous);
+                const auto source_boundary = *previous;
+                PPR_TEST_ASSERT(boundary->m_device_owner_id == source_boundary.m_device_owner_id);
+                PPR_TEST_ASSERT(boundary->m_world_incarnation == source_boundary.m_world_incarnation);
+                const auto &claimed_map = driver.releasedStateForTest().m_numerical;
+                if (claimed_map) {
+                    PPR_TEST_ASSERT(claimed_map->m_source.m_epoch == driver.particleEpoch());
+                    PPR_TEST_ASSERT(claimed_map->m_source.m_world == boundary->m_world_incarnation);
                 }
-            }
 
-            for (const auto &[block, geometry]: previous_chains) {
-                const auto current = chains.find(block);
-                for (const auto &[shape, slot]: geometry) {
-                    const bool unchanged = current != chains.end() and
-                                           current->second.contains(shape) and
-                                           current->second.at(shape).m_ordinal == slot.m_ordinal;
-                    if (unchanged) {
-                        PPR_TEST_ASSERT(current->second.at(shape).m_handle == slot.m_handle);
+                // Tickets count admissions, not releases. Credit misses and
+                // selection-only slices retire preflight tickets without
+                // publishing a world. Their gaps remain in the next release.
+                const u64 expected_sequence = expected_releases.empty() ? previous->m_released_sequence
+                                                                        : expected_releases.front().first;
+                if (boundary->m_released_sequence != expected_sequence) {
+                    std::fprintf(
+                        stderr,
+                        "[whole-state-boundary] step=%.*s speed=%u previous=%llu current=%llu expected=%llu script_ticket_highwater=%llu pending_releases=%zu next_release=%s tick=%llu history_cursor=%zu history_size=%zu slices=%llu queued_bends=%u\n",
+                        static_cast<int>(step.size()), step.data(), speed,
+                        static_cast<unsigned long long>(previous->m_released_sequence),
+                        static_cast<unsigned long long>(boundary->m_released_sequence),
+                        static_cast<unsigned long long>(expected_sequence),
+                        static_cast<unsigned long long>(admitted_sequence), expected_releases.size(),
+                        expected_releases.empty() ? "none" : expected_releases.front().second.c_str(),
+                        static_cast<unsigned long long>(driver.tickCount()), history_cursor,
+                        driver.terrainBrushHistory().m_records.size(),
+                        static_cast<unsigned long long>(driver.terrainBrushObservation().m_released_slices),
+                        driver.terrainBrushObservation().m_queued_bends);
+                    std::fflush(stderr);
+                }
+
+                PPR_TEST_ASSERT(boundary->m_released_sequence == expected_sequence);
+                if (boundary->m_released_sequence != previous->m_released_sequence) {
+                    PPR_TEST_ASSERT(not expected_releases.empty());
+                    expected_releases.pop_front();
+                }
+
+                previous = boundary;
+
+                // Replay ordered native transitions, not a copy of the incremental
+                // slab or final driver cells. Intermediate paint-back writes remain
+                // in this stream even when the released net patch is empty.
+                Array<TerrainBrushWrite> births;
+                const auto history = driver.terrainBrushHistory();
+                PPR_TEST_ASSERT(history.m_dropped == 0u and history_cursor <= history.m_records.size());
+                for (const auto &record: history.m_records.subspan(history_cursor)) {
+                    PPR_TEST_ASSERT(record.m_world == boundary->m_world_incarnation);
+                    PPR_TEST_ASSERT(record.m_released_sequence <= boundary->m_released_sequence);
+                    if (const auto *const write = std::get_if<TerrainBrushWrite>(&record.m_event)) {
+                        replay_native_write(*write);
+                        if (write->m_birth_reserved) {
+                            births.push_back(*write);
+                        }
+
+                        evidence.push_back(
+                            {1u, record.m_stroke, record.m_wave, record.m_segment, record.m_released_sequence,
+                                write->m_cell.m_x, write->m_cell.m_y, write->m_old_id, write->m_new_id,
+                                std::bit_cast<u32>(write->m_old_k), std::bit_cast<u32>(write->m_new_k),
+                                static_cast<u64>(write->m_birth_reserved)});
+                    } else if (const auto *const refusal = std::get_if<TerrainBrushCellRefusal>(&record.m_event)) {
+                        ++total_refusals;
+                        evidence.push_back(
+                            {2u, record.m_stroke, record.m_wave, record.m_segment, record.m_released_sequence,
+                                refusal->m_cell.m_x, refusal->m_cell.m_y, static_cast<u64>(refusal->m_reason)});
+                    } else if (const auto *const range = std::get_if<TerrainBrushWaveRelease>(&record.m_event)) {
+                        const auto key = std::pair{record.m_stroke, record.m_wave};
+                        const auto found = wave_cursors.find(key);
+                        PPR_TEST_ASSERT(range->m_apply_begin <= range->m_apply_end);
+                        const u32 area = range->m_width * range->m_height;
+                        PPR_TEST_ASSERT(range->m_apply_end <= area and range->m_selected_through <= area);
+                        if (found == wave_cursors.end()) {
+                            PPR_TEST_ASSERT(not range->m_resumed and range->m_apply_begin == 0u);
+                        } else {
+                            const auto &last = found->second;
+                            PPR_TEST_ASSERT(last.m_remainder == ETerrainWaveRemainder::retained and range->m_resumed);
+                            PPR_TEST_ASSERT(range->m_min == last.m_min);
+                            PPR_TEST_ASSERT(range->m_width == last.m_width and range->m_height == last.m_height);
+                            PPR_TEST_ASSERT(range->m_apply_begin == last.m_apply_end);
+                            PPR_TEST_ASSERT(range->m_selected_through >= last.m_selected_through);
+                        }
+
+                        if (range->m_remainder == ETerrainWaveRemainder::completed) {
+                            PPR_TEST_ASSERT(range->m_apply_end == area);
+                        }
+
+                        retained_ranges += range->m_remainder == ETerrainWaveRemainder::retained ? 1u : 0u;
+                        resumed_ranges += range->m_resumed ? 1u : 0u;
+                        wave_cursors.insert_or_assign(key, *range);
+                        evidence.push_back(
+                            {3u, record.m_stroke, record.m_wave, record.m_segment, record.m_released_sequence,
+                                range->m_apply_begin, range->m_apply_end, range->m_selected_through,
+                                static_cast<u64>(range->m_remainder), static_cast<u64>(range->m_resumed),
+                                range->m_width, range->m_height});
+                    } else if (const auto *const release = std::get_if<TerrainBrushStrokeRelease>(&record.m_event)) {
+                        PPR_TEST_ASSERT(release->m_tail_segment != 0u and release->m_wave_end != 0u);
+                        evidence.push_back(
+                            {5u, record.m_stroke, record.m_released_sequence, release->m_tail_segment,
+                                release->m_wave_end});
                     } else {
-                        PPR_TEST_ASSERT(not actual.m_scene.isChunkChainValid(slot.m_handle));
+                        PPR_TEST_ASSERT(false); // No segment refusal is expected for this admitted script.
                     }
                 }
-            }
 
-            previous_chains = std::move(chains);
-        };
+                history_cursor = history.m_records.size();
+                const auto poses = sim::capture(driver.grid(), driver.registry(), seed).m_bodies;
+                if (tick == actor_tick) {
+                    PPR_TEST_ASSERT(poses == actor_poses);
+                }
 
-        const auto compare_occupancy = [&](const matter::EGpuOccupancyProvenance provenance,
-                                           const std::span<const sim::MatterParticle> expected_gas) {
-            owner.captureCurrent();
-            const auto &state = *driver.matterState();
-            const auto actual = driver.releasedStateForTest();
-            PPR_TEST_ASSERT(actual.m_numerical and actual.m_numerical->m_provenance == provenance);
-            PPR_TEST_ASSERT(
-                (actual.m_numerical->m_query_sequence != 0u) ==
-                (provenance == matter::EGpuOccupancyProvenance::fresh_gpu));
-            PPR_TEST_ASSERT(actual.m_numerical->m_source.m_epoch == particle_epoch);
-            PPR_TEST_ASSERT(actual.m_numerical->m_source.m_count == state.m_particles.size());
+                actor_tick = tick;
+                actor_poses = poses;
 
-            const auto bin = []<typename Coordinate>(Array<u32> &words, const Coordinate x, const Coordinate y) {
-                constexpr auto extent = static_cast<Coordinate>(edge);
-                PPR_TEST_ASSERT(x >= Coordinate{} and y >= Coordinate{} and x <= extent and y <= extent);
+                Array<u32> words(std::size_t{edge} * edge, 0u);
+                Array<u64> native_words(words.size(), 0u);
+                for (u32 y = 0u; y < edge; ++y) {
+                    const std::size_t row_offset = std::size_t{y} * edge;
+                    for (u32 x = 0u; x < edge; ++x) {
+                        const auto cell = reference.getCell({x, y});
+                        PPR_TEST_ASSERT(cell.has_value());
+                        const auto native = driver.grid().getCell({x, y});
+                        PPR_TEST_ASSERT(native and native->m_element == cell->m_element);
+                        PPR_TEST_ASSERT(
+                            std::bit_cast<u32>(native->m_temperature) == std::bit_cast<u32>(cell->m_temperature));
+                        native_words[row_offset + x] = (u64{std::bit_cast<u32>(cell->m_temperature)} << 16u) |
+                                                       cell->m_element;
+                        const auto packed = lighting::packCell(
+                            cell->m_element, static_cast<double>(cell->m_temperature));
+                        PPR_TEST_ASSERT(packed.has_value());
+                        words[row_offset + x] = *packed;
+                    }
+                }
 
-                constexpr std::size_t last_cell = edge - 1u;
-                const auto ix = std::min(static_cast<std::size_t>(x), last_cell);
-                const auto iy = std::min(static_cast<std::size_t>(y), last_cell);
-                const std::size_t bit = iy * edge + ix;
-                words[bit / 32u] |= u32{1} << (bit % 32u);
+                if (not previous_native.empty() and native_words != previous_native) {
+                    ++terrain_revision;
+                    const bool coverage_changed = not std::ranges::equal(
+                        words, previous_words, [&](const u32 a, const u32 b) {
+                            return catalog.staticCoverage(static_cast<u16>(a)) ==
+                                   catalog.staticCoverage(static_cast<u16>(b));
+                        });
+                    if (coverage_changed) {
+                        coverage_revision = terrain_revision;
+                    }
+                }
+
+                particle_epoch += static_cast<u64>(particles_changed);
+                PPR_TEST_ASSERT(driver.terrainRevision() == terrain_revision);
+                PPR_TEST_ASSERT(driver.lastCoverageRevision() == coverage_revision);
+                PPR_TEST_ASSERT(driver.particleEpoch() == particle_epoch and driver.tickCount() == tick);
+                previous_words = words;
+                previous_native = std::move(native_words);
+
+                owner.captureCurrent();
+                const auto &state = *driver.matterState();
+                if (not particles_changed) {
+                    PPR_TEST_ASSERT(state.m_records == prior_records and state.m_next_id == next_id);
+                    PPR_TEST_ASSERT(state.m_particles.size() == prior_particles.size());
+                    for (std::size_t row = 0u; row < prior_particles.size(); ++row) {
+                        PPR_TEST_ASSERT(
+                            std::bit_cast<std::array<u32, 24u>>(state.m_particles[row]) ==
+                            std::bit_cast<std::array<u32, 24u>>(prior_particles[row]));
+                    }
+                }
+
+                if (not births.empty()) {
+                    PPR_TEST_ASSERT(particles_changed);
+                    PPR_TEST_ASSERT(state.m_records.size() == prior_records.size() + births.size());
+                    PPR_TEST_ASSERT(state.m_next_id == next_id + births.size());
+                    PPR_TEST_ASSERT(
+                        std::ranges::equal(prior_records, std::span{state.m_records}.first(prior_records.size())));
+                    for (std::size_t row = 0u; row < prior_particles.size(); ++row) {
+                        PPR_TEST_ASSERT(
+                            std::bit_cast<std::array<u32, 24u>>(state.m_particles[row]) ==
+                            std::bit_cast<std::array<u32, 24u>>(prior_particles[row]));
+                    }
+
+                    for (std::size_t row = 0u; row < births.size(); ++row) {
+                        const auto &birth = state.m_records[prior_records.size() + row];
+                        const auto &write = births[row];
+                        PPR_TEST_ASSERT(birth.m_id == next_id + row and birth.m_material == write.m_old_id);
+                        PPR_TEST_ASSERT(birth.m_temperature_k == static_cast<double>(write.m_old_k));
+                        PPR_TEST_ASSERT(birth.m_x_m == (write.m_cell.m_x + 0.5) * cell_m);
+                        PPR_TEST_ASSERT(birth.m_y_m == (write.m_cell.m_y + 0.5) * cell_m);
+                        const auto *const material = catalog.findMaterial(write.m_old_id);
+                        PPR_TEST_ASSERT(material != nullptr);
+                        const double volume = cell_m * cell_m * driver.referenceThicknessMetres();
+                        PPR_TEST_ASSERT(birth.m_volume_m3 == volume);
+                        PPR_TEST_ASSERT(birth.m_mass_kg == volume * material->m_reference_density_kg_m3);
+                        PPR_TEST_ASSERT(birth.m_bulk_density_kg_m3 == material->m_reference_density_kg_m3);
+                        PPR_TEST_ASSERT(birth.m_phase == sim::EGenerationMatter::solid);
+                    }
+                }
+
+                prior_records = state.m_records;
+                prior_particles = state.m_particles;
+                next_id = state.m_next_id;
+                ledgers.push_back(state.m_records);
+                const auto occupancy = driver.occupancyStats();
+                evidence.push_back(
+                    {4u, tick, terrain_revision, coverage_revision, particle_epoch, boundary->m_released_sequence,
+                        occupancy.m_grants, occupancy.m_last_grant_tick.value_or(~u64{0}), state.m_next_id,
+                        state.m_records.size(), driver.terrainBrushObservation().m_queued_bends,
+                        driver.terrainBrushObservation().m_released_slices});
+                evidence.push_back(
+                    {6u, source_boundary.m_released_sequence, boundary->m_released_sequence, state.m_identity.m_world,
+                        state.m_identity.m_publication, state.m_identity.m_terrain_revision});
+
+                const auto expected = SlabTerrain::create(edge, std::move(words));
+                PPR_TEST_ASSERT(expected.has_value());
+                const auto actual = driver.releasedStateForTest();
+                PPR_TEST_ASSERT(std::ranges::equal(actual.m_slab.staticWords(), expected->staticWords()));
+                PPR_TEST_ASSERT(std::ranges::equal(actual.m_slab.caseWords(), expected->caseWords()));
+                PPR_TEST_ASSERT(std::ranges::equal(actual.m_slab.tileWords(), expected->tileWords()));
+                PPR_TEST_ASSERT(actual.m_slab.nonemptyTiles() == expected->nonemptyTiles());
+                for (u32 block = 0u; block < block_edge * block_edge; ++block) {
+                    PPR_TEST_ASSERT(actual.m_slab.block(block).m_group_counts == expected->block(block).m_group_counts);
+                    PPR_TEST_ASSERT(actual.m_slab.block(block).m_records == expected->block(block).m_records);
+                }
+
+                compare_indirect(*expected, *boundary, drop);
+
+                physics::Scene scene;
+                PPR_TEST_ASSERT(not scene.initialize({}));
+                PPR_DEFER {
+                    PPR_TEST_ASSERT(not scene.shutdown());
+                };
+                auto regenerated = physics::ChunkColliders::install(
+                    {static_cast<float>(cell_m), 0.0f, 0.0f, edge, edge});
+                PPR_TEST_ASSERT(regenerated.has_value());
+                Array<physics::ColliderChunkPos> interest;
+                for (const auto chunk: actual.m_collider_interest) {
+                    interest.push_back({static_cast<i32>(chunk.m_x), static_cast<i32>(chunk.m_y)});
+                }
+
+                PPR_TEST_ASSERT(
+                    not regenerated->refreshBlocks(scene, expected->caseWords(), {}, interest, sim::kChunkEdge));
+                const auto expected_chains = observeChains(*regenerated, block_edge);
+                auto chains = observeChains(actual.m_colliders, block_edge);
+                PPR_TEST_ASSERT(not chains.empty() and chains.size() == expected_chains.size());
+                for (const auto &[block, geometry]: chains) {
+                    PPR_TEST_ASSERT(expected_chains.contains(block));
+                    PPR_TEST_ASSERT(
+                        std::ranges::equal(geometry | std::views::keys, expected_chains.at(block) | std::views::keys));
+                    for (const auto slot: geometry | std::views::values) {
+                        PPR_TEST_ASSERT(actual.m_scene.isChunkChainValid(slot.m_handle));
+                    }
+                }
+
+                for (const auto &[block, geometry]: previous_chains) {
+                    const auto current = chains.find(block);
+                    for (const auto &[shape, slot]: geometry) {
+                        const bool unchanged = current != chains.end() and
+                                               current->second.contains(shape) and
+                                               current->second.at(shape).m_ordinal == slot.m_ordinal;
+                        if (unchanged) {
+                            PPR_TEST_ASSERT(current->second.at(shape).m_handle == slot.m_handle);
+                        } else {
+                            PPR_TEST_ASSERT(not actual.m_scene.isChunkChainValid(slot.m_handle));
+                        }
+                    }
+                }
+
+                previous_chains = std::move(chains);
+                if (verify_occupancy) {
+                    verify_occupancy();
+                }
             };
 
-            Array<u32> numerical((std::size_t{edge} * edge + 31u) / 32u, 0u);
-            for (const auto &row: state.m_particles) {
-                bin(numerical, row.m_position_x - kMatterOrigin, row.m_position_y - kMatterOrigin);
-            }
+            const auto compare_occupancy = [&](const matter::EGpuOccupancyProvenance provenance,
+                                               const std::span<const sim::MatterParticle> expected_gas) {
+                owner.captureCurrent();
+                const auto &state = *driver.matterState();
+                const auto actual = driver.releasedStateForTest();
+                PPR_TEST_ASSERT(actual.m_numerical and actual.m_numerical->m_provenance == provenance);
+                PPR_TEST_ASSERT(
+                    (actual.m_numerical->m_query_sequence != 0u) ==
+                    (provenance == matter::EGpuOccupancyProvenance::fresh_gpu));
+                PPR_TEST_ASSERT(actual.m_numerical->m_source.m_epoch == particle_epoch);
+                PPR_TEST_ASSERT(actual.m_numerical->m_source.m_count == state.m_particles.size());
 
-            Array<u32> gas(numerical.size(), 0u);
-            for (const auto &row: expected_gas) {
-                bin(gas, row.m_x_m / cell_m, row.m_y_m / cell_m);
-            }
+                const auto bin = []<typename Coordinate>(Array<u32> &words, const Coordinate x, const Coordinate y) {
+                    constexpr auto extent = static_cast<Coordinate>(edge);
+                    PPR_TEST_ASSERT(x >= Coordinate{} and y >= Coordinate{} and x <= extent and y <= extent);
 
-            PPR_TEST_ASSERT(std::ranges::equal(state.m_gas, expected_gas));
-            PPR_TEST_ASSERT(actual.m_numerical->m_words == numerical);
-            PPR_TEST_ASSERT(std::ranges::equal(actual.m_gas_words, gas));
+                    constexpr std::size_t last_cell = edge - 1u;
+                    const auto ix = std::min(static_cast<std::size_t>(x), last_cell);
+                    const auto iy = std::min(static_cast<std::size_t>(y), last_cell);
+                    const std::size_t bit = iy * edge + ix;
+                    words[bit / 32u] |= u32{1} << (bit % 32u);
+                };
 
-            // Re-bin an independent upload of the committed numerical centres.
-            // The reference solver never consumes the driver's cached bitset.
-            const auto indices = matterPropertyIndices(state);
-            PPR_TEST_ASSERT(indices.has_value());
-            PPR_TEST_ASSERT(not occupancy_reference.prepareReplacement(
-                state.m_particles, {}, occupancy_reference.accounting().m_epoch, {}, matter::ETerrainUpdate::replace,
-                {state.m_properties, *indices}));
-            occupancy_reference.publishReplacement();
+                Array<u32> numerical((std::size_t{edge} * edge + 31u) / 32u, 0u);
+                for (const auto &row: state.m_particles) {
+                    bin(numerical, row.m_position_x - kMatterOrigin, row.m_position_y - kMatterOrigin);
+                }
 
-            const auto boundary = *driver.releasedBoundary();
-            const matter::GpuOccupancyTicket ticket{
-                {boundary.m_device_owner_id, boundary.m_world_incarnation, particle_epoch,
-                    static_cast<u32>(state.m_particles.size()), edge, kMatterOrigin, kMatterOrigin},
-                boundary.m_released_sequence};
+                Array<u32> gas(numerical.size(), 0u);
+                for (const auto &row: expected_gas) {
+                    bin(gas, row.m_x_m / cell_m, row.m_y_m / cell_m);
+                }
+
+                PPR_TEST_ASSERT(std::ranges::equal(state.m_gas, expected_gas));
+                PPR_TEST_ASSERT(actual.m_numerical->m_words == numerical);
+                if (not actual.m_gas_words.empty()) {
+                    PPR_TEST_ASSERT(std::ranges::equal(actual.m_gas_words, gas));
+                } else {
+                    // Gas-only edits invalidate the cached gas scan independently
+                    // of a still-valid numerical map. Absence is not a valid map.
+                    PPR_TEST_ASSERT(expected_gas.empty());
+                }
+
+                // Re-bin an independent upload of the committed numerical centres.
+                // The reference solver never consumes the driver's cached bitset.
+                const auto indices = matterPropertyIndices(state);
+                PPR_TEST_ASSERT(indices.has_value());
+                PPR_TEST_ASSERT(not occupancy_reference.prepareReplacement(
+                    state.m_particles, {}, occupancy_reference.accounting().m_epoch, {},
+                    matter::ETerrainUpdate::replace, {state.m_properties, *indices}));
+                occupancy_reference.publishReplacement();
+
+                const auto boundary = *driver.releasedBoundary();
+                const matter::GpuOccupancyTicket ticket{
+                    {boundary.m_device_owner_id, boundary.m_world_incarnation, particle_epoch,
+                        static_cast<u32>(state.m_particles.size()), edge, kMatterOrigin, kMatterOrigin},
+                    boundary.m_released_sequence};
+                PPR_TEST_ASSERT(not occupancy_reference.bindOccupancySource(
+                    occupancy_reference.accounting().m_epoch, ticket.m_source));
+                PPR_TEST_ASSERT(not occupancy_reference.beginOccupancy(ticket));
+                PPR_TEST_ASSERT(not occupancy_reference.drain());
+                const auto binned = occupancy_reference.pollOccupancy(ticket);
+                PPR_TEST_ASSERT(binned and binned->m_verdict == matter::EGpuOccupancyVerdict::ready);
+                const auto reference_provenance = state.m_particles.empty()
+                                                      ? matter::EGpuOccupancyProvenance::validated_cpu
+                                                      : matter::EGpuOccupancyProvenance::fresh_gpu;
+                PPR_TEST_ASSERT(binned->m_map.m_provenance == reference_provenance);
+                PPR_TEST_ASSERT(binned->m_map.m_words == actual.m_numerical->m_words);
+            };
+
+            verify_occupancy = [&] {
+                const auto actual = driver.releasedStateForTest();
+                if (actual.m_numerical) {
+                    const auto gas = driver.matterState()->m_gas;
+                    compare_occupancy(actual.m_numerical->m_provenance, gas);
+                }
+            };
+
+            const auto compare_brush = [&](const std::string_view step) {
+                const auto history = driver.terrainBrushHistory();
+                const bool births = std::ranges::any_of(
+                    history.m_records.subspan(history_cursor), [](const auto &record) {
+                        const auto *const write = std::get_if<TerrainBrushWrite>(&record.m_event);
+                        return write and write->m_birth_reserved;
+                    });
+                compare(step, births);
+            };
+
+            const auto enqueue = [&](const TerrainStrokeCommand &command) {
+                PPR_TEST_ASSERT(not driver.beginTerrainStroke(command));
+                driver.releaseTerrainStroke(command.m_world, command.m_stroke);
+            };
+
+            const auto settle_brush = [&](const std::string_view step) {
+                // These scripted half-cell paint/heat/erase commands and the
+                // queued one-cell repaint each fit exactly one writer slice.
+                PPR_TEST_ASSERT(driver.terrainBrushObservation().m_queued_bends == 1u);
+                admit(step, true);
+                owner.update(TimeSpan{});
+                compare_brush(step);
+                PPR_TEST_ASSERT(driver.terrainBrushObservation().m_queued_bends == 0u);
+            };
+
+            const auto dig = [&](const std::string_view name, const sim::GlobalCellPos target,
+                                 const std::string_view expected_material, const bool drop) {
+                const auto step = std::format("{} target=({},{})", name, target.m_x, target.m_y);
+                const auto before = reference.getCell(target);
+                const auto *const expected = catalog.findMaterial(expected_material);
+                const auto *const material = before ? catalog.findMaterial(before->m_element) : nullptr;
+                if (not before or
+                    not expected or
+                    before->m_element != expected->m_numeric_id or
+                    not material or
+                    not material->m_diggable.value_or(false)) {
+                    std::fprintf(
+                        stderr,
+                        "[whole-state-dig-target] step=%s speed=%u target=%u,%u readable=%u actual_id=%u expected_material=%.*s expected_id=%u diggable=%u tick=%llu terrain_revision=%llu\n",
+                        step.c_str(), speed, target.m_x, target.m_y, static_cast<unsigned>(before.has_value()),
+                        static_cast<unsigned>(before ? before->m_element : 0u),
+                        static_cast<int>(expected_material.size()), expected_material.data(),
+                        static_cast<unsigned>(expected ? expected->m_numeric_id : 0u),
+                        static_cast<unsigned>(material and material->m_diggable.value_or(false)),
+                        static_cast<unsigned long long>(tick), static_cast<unsigned long long>(terrain_revision));
+                    std::fflush(stderr);
+                }
+
+                PPR_TEST_ASSERT(before and before->m_element != 0u);
+                PPR_TEST_ASSERT(expected and before->m_element == expected->m_numeric_id);
+                PPR_TEST_ASSERT(material and material->m_diggable.value_or(false));
+
+                const auto &source = *driver.matterState();
+                const auto prefix = source.m_records;
+                const auto numerical_prefix = source.m_particles;
+                const u64 birth_id = source.m_next_id;
+                const auto grants_before = driver.occupancyStats().m_grants;
+
+                PPR_TEST_ASSERT(not driver.requestDig(target, 1u, 1u));
+                admit(step, true);
+                owner.update(TimeSpan{});
+
+                // Snapshot the matching acknowledged edit before compare() can
+                // run demand snapshots or any subsequent service operation.
+                const auto append_accounting = owner.m_runtime.accounting();
+                PPR_TEST_ASSERT(append_accounting.has_value());
+                const auto *const acknowledged_state = driver.matterState();
+                PPR_TEST_ASSERT(acknowledged_state != nullptr);
+                const auto &acknowledged = *acknowledged_state;
+                const i64 emitted_rows = static_cast<i64>(acknowledged.m_records.size()) -
+                                         static_cast<i64>(prefix.size());
+                const auto reserved_births = std::ranges::count_if(
+                    driver.terrainBrushHistory().m_records.subspan(history_cursor), [](const auto &record) {
+                        const auto *const write = std::get_if<TerrainBrushWrite>(&record.m_event);
+                        return write and write->m_birth_reserved;
+                    });
+                const auto acknowledged_view = driver.particleView();
+                const auto acknowledged_boundary = driver.releasedBoundary();
+                std::fprintf(
+                    stderr,
+                    "[whole-state-dig-append] step=%s speed=%u source=acknowledged-paused-edit upload_bytes=%llu copy_bytes=%llu records_before=%zu records_after=%zu next_id_before=%llu next_id_after=%llu emitted_rows=%lld reserved_births=%lld gpu_rows=%u semantic_row_bytes=%zu device_row_bytes=%zu grants_before=%llu grants_after=%llu tick=%llu sequence=%llu accounting_epoch=%llu view_epoch=%llu\n",
+                    step.c_str(), speed,
+                    static_cast<unsigned long long>(append_accounting->m_last_particle_upload_bytes),
+                    static_cast<unsigned long long>(append_accounting->m_last_particle_copy_bytes), prefix.size(),
+                    acknowledged.m_records.size(), static_cast<unsigned long long>(birth_id),
+                    static_cast<unsigned long long>(acknowledged.m_next_id), static_cast<long long>(emitted_rows),
+                    static_cast<long long>(reserved_births), append_accounting->m_particle_count,
+                    sizeof(matter::GpuParticle), sizeof(matter::ParticleWrite) + sizeof(matter::ParticleReadonly),
+                    static_cast<unsigned long long>(grants_before),
+                    static_cast<unsigned long long>(driver.occupancyStats().m_grants),
+                    static_cast<unsigned long long>(driver.tickCount()),
+                    static_cast<unsigned long long>(
+                        acknowledged_boundary ? acknowledged_boundary->m_released_sequence : 0u),
+                    static_cast<unsigned long long>(append_accounting->m_epoch),
+                    static_cast<unsigned long long>(acknowledged_view ? acknowledged_view->m_device_epoch : 0u));
+                std::fflush(stderr);
+
+                PPR_TEST_ASSERT(
+                    driver.paused() and not driver.physicsPending() and not owner.m_runtime.requestPending());
+                PPR_TEST_ASSERT(acknowledged_boundary.has_value() and not owner.m_runtime.worldWriterTicket());
+                PPR_TEST_ASSERT(
+                    not expected_releases.empty() and
+                    acknowledged_boundary->m_released_sequence == expected_releases.front().first);
+                PPR_TEST_ASSERT(acknowledged_view and acknowledged_view->m_device_epoch == append_accounting->m_epoch);
+                PPR_TEST_ASSERT(append_accounting->m_particle_count == acknowledged.m_records.size());
+                PPR_TEST_ASSERT(emitted_rows == 1 and reserved_births == 1);
+                compare(step, true, drop);
+
+                owner.captureCurrent();
+                const auto &published = *driver.matterState();
+                PPR_TEST_ASSERT(
+                    published.m_records.size() == prefix.size() + 1u and published.m_next_id == birth_id + 1u);
+                PPR_TEST_ASSERT(std::ranges::equal(prefix, std::span{published.m_records}.first(prefix.size())));
+                PPR_TEST_ASSERT(published.m_particles.size() == numerical_prefix.size() + 1u);
+                PPR_TEST_ASSERT(
+                    std::ranges::equal(
+                        numerical_prefix, std::span{published.m_particles}.first(numerical_prefix.size()),
+                        [](const auto &before, const auto &after) {
+                            return std::bit_cast<std::array<u32, 24u>>(before) ==
+                                   std::bit_cast<std::array<u32, 24u>>(after);
+                        }));
+
+                const auto &birth = published.m_records.back();
+                PPR_TEST_ASSERT(birth.m_id == birth_id and birth.m_material == before->m_element);
+                PPR_TEST_ASSERT(birth.m_x_m == (target.m_x + 0.5) * published.m_cell_metres);
+                PPR_TEST_ASSERT(birth.m_y_m == (target.m_y + 0.5) * published.m_cell_metres);
+                return std::pair{*append_accounting, emitted_rows};
+            };
+
+            compare("initial restored state", false);
+            compare_occupancy(matter::EGpuOccupancyProvenance::paused_union, saved->m_current_matter.m_gas);
+            const auto initial_grants = driver.occupancyStats().m_grants;
+            dig("initial gas/moving-row dig", {4u, 12u}, "sandstone", true);
+            PPR_TEST_ASSERT(driver.occupancyStats().m_grants == initial_grants);
+            compare_occupancy(matter::EGpuOccupancyProvenance::paused_union, saved->m_current_matter.m_gas);
+
+            // Motion invalidates the map. A paused dig publishes debris without
+            // fetching a replacement map. Leave the first dig unacknowledged.
+            const auto dig_revision = terrain_revision;
+            admit("initial motion tick", true);
+            owner.step();
+            owner.completeTick();
+            ++tick;
+            compare("initial motion tick", true);
+            PPR_TEST_ASSERT(not driver.releasedStateForTest().m_numerical);
+
+            const auto before_dig_occupancy = driver.occupancyStats();
+            const auto before_append = driver.particleView();
+            PPR_TEST_ASSERT(before_append and driver.paused());
+            dig("invalidated-map paused dig", {6u, 12u}, "sandstone", false);
+
+            const auto after_dig_occupancy = driver.occupancyStats();
+            PPR_TEST_ASSERT(after_dig_occupancy.m_grants == before_dig_occupancy.m_grants);
+            PPR_TEST_ASSERT(after_dig_occupancy.m_last_grant_tick == before_dig_occupancy.m_last_grant_tick);
+            PPR_TEST_ASSERT(not driver.releasedStateForTest().m_numerical);
+            const auto after_append = driver.particleView();
+            PPR_TEST_ASSERT(after_append and after_append->current() and not before_append->current());
+
+            driver.ackSlabRevision(dig_revision);
+            const auto pending = driver.captureSlab(*previous, false);
             PPR_TEST_ASSERT(
-                not occupancy_reference.bindOccupancySource(occupancy_reference.accounting().m_epoch, ticket.m_source));
-            PPR_TEST_ASSERT(not occupancy_reference.beginOccupancy(ticket));
-            PPR_TEST_ASSERT(not occupancy_reference.drain());
-            const auto binned = occupancy_reference.pollOccupancy(ticket);
-            PPR_TEST_ASSERT(binned and binned->m_verdict == matter::EGpuOccupancyVerdict::ready);
-            const auto reference_provenance = state.m_particles.empty() ? matter::EGpuOccupancyProvenance::validated_cpu
-                                                                        : matter::EGpuOccupancyProvenance::fresh_gpu;
-            PPR_TEST_ASSERT(binned->m_map.m_provenance == reference_provenance);
-            PPR_TEST_ASSERT(binned->m_map.m_words == actual.m_numerical->m_words);
-        };
+                pending and pending->m_revision == terrain_revision and not pending->m_edits.m_blocks.empty());
+            compare("old slab acknowledgement", false);
 
-        const auto dig = [&](const sim::GlobalCellPos target, const bool drop) {
-            const auto before = reference.getCell(target);
-            PPR_TEST_ASSERT(before and before->m_element != 0u);
-            const auto &source = *driver.matterState();
-            const auto prefix = source.m_records;
-            const auto numerical_prefix = source.m_particles;
-            const u64 birth_id = source.m_next_id;
-            const auto *const material = catalog.findMaterial(before->m_element);
-            PPR_TEST_ASSERT(material and material->m_diggable.value_or(false));
+            // A running cache miss at source tick 1 must wait for tick 8. The
+            // independent repaint is already queued, but cannot pass the head.
+            const auto *const sandstone = catalog.findMaterial("sandstone");
+            const auto *const glass = catalog.findMaterial("glass");
+            PPR_TEST_ASSERT(sandstone and glass);
+            PPR_TEST_ASSERT(
+                catalog.staticCoverage(stone->m_numeric_id) == catalog.staticCoverage(sandstone->m_numeric_id));
+            PPR_TEST_ASSERT(catalog.staticCoverage(stone->m_numeric_id) != catalog.staticCoverage(glass->m_numeric_id));
+            PPR_TEST_ASSERT(tick == 1u and not driver.releasedStateForTest().m_numerical);
+            const auto head_grants = driver.occupancyStats().m_grants;
+            const auto head_refusals = total_refusals;
+            const auto head_history = history_cursor;
+            constexpr sim::GlobalCellPos crossing_candidate{125u, 81u};
+            const auto centre_bin = [](const matter::GpuParticle &particle) {
+                return sim::GlobalCellPos{
+                    static_cast<u32>(std::floor(particle.m_position_x - kMatterOrigin)),
+                    static_cast<u32>(std::floor(particle.m_position_y - kMatterOrigin))};
+            };
+            const auto blocks_candidate = [&](const matter::GpuParticle &particle) {
+                const auto bin = centre_bin(particle);
+                return bin.m_x + 1u >= crossing_candidate.m_x and
+                       bin.m_x <= crossing_candidate.m_x + 1u and
+                       bin.m_y + 1u >= crossing_candidate.m_y and
+                       bin.m_y <= crossing_candidate.m_y + 1u;
+            };
+            const auto requested_bin = centre_bin(driver.matterState()->m_particles.front());
+            const auto crossing_id = driver.matterState()->m_records.front().m_id;
+            PPR_TEST_ASSERT(blocks_candidate(driver.matterState()->m_particles.front()));
+            enqueue(
+                {.m_world = previous->m_world_incarnation,
+                    .m_stroke = 1u,
+                    .m_first_wave = 1u,
+                    .m_point = {128.5, 80.5},
+                    .m_radius = 4.0,
+                    .m_element = sandstone->m_numeric_id,
+                    .m_tool = ETerrainBrush::add});
+            enqueue(
+                {.m_world = previous->m_world_incarnation,
+                    .m_stroke = 2u,
+                    .m_first_wave = 1u,
+                    .m_point = {8.5, 12.5},
+                    .m_radius = 0.5,
+                    .m_element = stone->m_numeric_id,
+                    .m_tool = ETerrainBrush::paint});
 
-            PPR_TEST_ASSERT(not driver.requestDig(target, 1u, 1u));
+            driver.setPaused(false);
+            const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
+            const auto elapsed = period / speed + TimeSpan{1};
+            bool checked_query_yield{};
+            for (u64 source_tick = 1u; source_tick <= 8u; ++source_tick) {
+                PPR_TEST_ASSERT(tick == source_tick);
+                if (source_tick == 8u) {
+                    const auto &state = *driver.matterState();
+                    const auto granted_bin = centre_bin(state.m_particles.front());
+                    PPR_TEST_ASSERT(state.m_records.front().m_id == crossing_id);
+                    PPR_TEST_ASSERT(requested_bin != granted_bin);
+                    PPR_TEST_ASSERT(not std::ranges::any_of(state.m_particles, blocks_candidate));
+                    _.log(
+                        std::format(
+                            "whole-state-crossing speed={} id={} request_tick=1 request_bin={},{} grant_tick=8 grant_bin={},{} candidate={},{} blocked_before=true blocked_at_grant=false",
+                            speed, crossing_id, requested_bin.m_x, requested_bin.m_y, granted_bin.m_x, granted_bin.m_y,
+                            crossing_candidate.m_x, crossing_candidate.m_y));
+                    evidence.push_back(
+                        {8u, crossing_id, 1u, requested_bin.m_x, requested_bin.m_y, 8u, granted_bin.m_x,
+                            granted_bin.m_y, crossing_candidate.m_x, crossing_candidate.m_y});
+                }
+
+                // One growth preflight is admitted at every source tick. At
+                // 1..7 it has no net writes and is abandoned for lack of credit.
+                // At 8 it releases separately, before the physical tick ticket.
+                const auto step = std::format("growth source tick {}", source_tick);
+                admit(step, source_tick == 8u);
+                admit(std::format("physical tick from {}", source_tick), true);
+                PPR_TEST_ASSERT(not driver.update(elapsed, true));
+                for (;;) {
+                    const auto current_tick = driver.tickCount();
+                    PPR_TEST_ASSERT(current_tick == source_tick or current_tick == source_tick + 1u);
+                    const auto boundary = driver.releasedBoundary();
+                    if (boundary and
+                        (boundary != previous or driver.terrainBrushHistory().m_records.size() != history_cursor)) {
+                        const bool solved = current_tick != tick;
+                        tick = current_tick;
+                        compare(step, solved);
+                    }
+
+                    if (source_tick < 8u) {
+                        PPR_TEST_ASSERT(driver.occupancyStats().m_grants == head_grants);
+                        PPR_TEST_ASSERT(total_refusals == head_refusals);
+                        PPR_TEST_ASSERT(driver.grid().getCell({8u, 12u})->m_element != stone->m_numeric_id);
+                        PPR_TEST_ASSERT(driver.grid().getCell({124u, 80u})->m_element == 0u);
+                        for (const auto &record: driver.terrainBrushHistory().m_records.subspan(head_history)) {
+                            PPR_TEST_ASSERT(not std::holds_alternative<TerrainBrushWrite>(record.m_event));
+                            PPR_TEST_ASSERT(not std::holds_alternative<TerrainBrushCellRefusal>(record.m_event));
+                        }
+                    }
+
+                    if (current_tick == source_tick + 1u) {
+                        break;
+                    }
+
+                    // Duplicate service wakes while the granted census is late
+                    // cannot advance the sealed source or publish refusals.
+                    if (boundary and
+                        source_tick == 8u and
+                        not checked_query_yield and
+                        driver.occupancyStats().m_grants == head_grants + 1u and
+                        not driver.releasedStateForTest().m_numerical) {
+                        const auto refused = driver.terrainBrushObservation().m_refused;
+                        const auto released = driver.releasedBoundary();
+                        PPR_TEST_ASSERT(not driver.update(TimeSpan{}, true));
+                        PPR_TEST_ASSERT(driver.tickCount() == source_tick);
+                        PPR_TEST_ASSERT(driver.terrainBrushObservation().m_refused == refused);
+                        const auto writer = owner.m_runtime.worldWriterTicket();
+                        PPR_TEST_ASSERT(
+                            driver.releasedBoundary() == released or (writer and writer->m_source == *released));
+                        checked_query_yield = true;
+                    } else {
+                        PPR_TEST_ASSERT(not driver.update(TimeSpan{}, true));
+                    }
+
+                    std::this_thread::yield();
+                }
+            }
+
+            driver.setPaused(true);
+            PPR_TEST_ASSERT(checked_query_yield and tick == 9u);
+            PPR_TEST_ASSERT(driver.occupancyStats().m_last_grant_tick == 8u);
+            PPR_TEST_ASSERT(driver.occupancyStats().m_credit_deferrals >= 7u);
+            PPR_TEST_ASSERT(total_refusals > head_refusals);
+            PPR_TEST_ASSERT(driver.grid().getCell({128u, 84u})->m_element == sandstone->m_numeric_id);
+            PPR_TEST_ASSERT(driver.grid().getCell({132u, 80u})->m_element == sandstone->m_numeric_id);
+            PPR_TEST_ASSERT(driver.grid().getCell(crossing_candidate)->m_element == sandstone->m_numeric_id);
+            PPR_TEST_ASSERT(driver.terrainBrushObservation().m_queued_bends == 1u);
+            const auto seam_chains = observeChains(driver.releasedStateForTest().m_colliders, block_edge);
+            for (const i32 x: {7, 8}) {
+                PPR_TEST_ASSERT(std::ranges::any_of(seam_chains | std::views::keys, [x](const auto block) {
+                    return block.m_x == x and (block.m_y == 4 or block.m_y == 5);
+                }));
+            }
+
+            settle_brush("queued opaque repaint after growth");
+            PPR_TEST_ASSERT(driver.grid().getCell({8u, 12u})->m_element == stone->m_numeric_id);
+
+            // Growth needs exact clearance against the current resident rows.
+            const auto *const housing = catalog.findMaterial("showcase_housing");
+            PPR_TEST_ASSERT(housing != nullptr);
+            constexpr sim::GlobalCellPos growth{kLightingSceneWidth + 4u, kLightingSceneHeight + 28u};
+            const auto before_growth = reference.getCell(growth);
+            PPR_TEST_ASSERT(before_growth and before_growth->m_element == 0u);
+
+            const TerrainStrokeCommand add{
+                .m_world = previous->m_world_incarnation,
+                .m_stroke = 3u,
+                .m_point = {growth.m_x + 0.5, growth.m_y + 0.5},
+                .m_radius = 0.5,
+                .m_element = housing->m_numeric_id,
+                .m_tool = ETerrainBrush::add};
+            PPR_TEST_ASSERT(not driver.beginTerrainStroke(add));
+            driver.releaseTerrainStroke(add.m_world, add.m_stroke);
+            admit("paused clearance growth", true);
             owner.update(TimeSpan{});
-            PPR_TEST_ASSERT(not reference.setCell(target, {0u, before->m_temperature}));
-            compare(true, true, drop);
 
-            owner.captureCurrent();
-            const auto &published = *driver.matterState();
-            PPR_TEST_ASSERT(published.m_records.size() == prefix.size() + 1u and published.m_next_id == birth_id + 1u);
-            PPR_TEST_ASSERT(std::ranges::equal(prefix, std::span{published.m_records}.first(prefix.size())));
-            PPR_TEST_ASSERT(published.m_particles.size() == numerical_prefix.size() + 1u);
+            const auto occupancy = driver.occupancyStats();
             PPR_TEST_ASSERT(
-                std::ranges::equal(
-                    numerical_prefix, std::span{published.m_particles}.first(numerical_prefix.size()),
-                    [](const auto &before, const auto &after) {
-                        return std::bit_cast<std::array<u32, 24u>>(before) ==
-                               std::bit_cast<std::array<u32, 24u>>(after);
-                    }));
+                occupancy.m_grants == after_dig_occupancy.m_grants + 2u and occupancy.m_last_grant_tick == tick);
+            const auto accounting = owner.m_runtime.accounting();
+            PPR_TEST_ASSERT(
+                accounting and accounting->m_last_occupancy_copy_bytes ==
+                                   sizeof(matter::GpuOccupancyStatus) + (std::size_t{edge} * edge / 32u) * sizeof(u32));
+            compare("paused clearance growth", false);
+            compare_occupancy(matter::EGpuOccupancyProvenance::fresh_gpu, saved->m_current_matter.m_gas);
 
-            const auto &birth = published.m_records.back();
-            PPR_TEST_ASSERT(birth.m_id == birth_id and birth.m_material == before->m_element);
-            PPR_TEST_ASSERT(birth.m_x_m == (target.m_x + 0.5) * published.m_cell_metres);
-            PPR_TEST_ASSERT(birth.m_y_m == (target.m_y + 0.5) * published.m_cell_metres);
-        };
+            // Opaque repaint, optical transition, and a representable Kelvin delta
+            // have deliberately different coverage/version effects.
+            TerrainStrokeCommand repaint{
+                .m_world = previous->m_world_incarnation,
+                .m_stroke = 4u,
+                .m_first_wave = 1u,
+                .m_point = {132.5, 80.5},
+                .m_radius = 0.5,
+                .m_element = stone->m_numeric_id,
+                .m_tool = ETerrainBrush::paint};
+            auto old_terrain = terrain_revision;
+            auto old_coverage = coverage_revision;
+            enqueue(repaint);
+            settle_brush("same-class opaque repaint");
+            PPR_TEST_ASSERT(terrain_revision == old_terrain + 1u and coverage_revision == old_coverage);
 
-        compare(false, false);
-        compare_occupancy(matter::EGpuOccupancyProvenance::paused_union, saved->m_current_matter.m_gas);
-        const auto initial_grants = driver.occupancyStats().m_grants;
-        dig({4u, 12u}, true);
-        PPR_TEST_ASSERT(driver.occupancyStats().m_grants == initial_grants);
-        compare_occupancy(matter::EGpuOccupancyProvenance::paused_union, saved->m_current_matter.m_gas);
+            ++repaint.m_stroke;
+            repaint.m_element = glass->m_numeric_id;
+            enqueue(repaint);
+            settle_brush("stone to optical glass");
+            PPR_TEST_ASSERT(terrain_revision == old_terrain + 2u and coverage_revision == terrain_revision);
 
-        // Motion invalidates the map. A paused dig publishes debris without
-        // fetching a replacement map. Leave the first dig unacknowledged.
-        const auto dig_revision = terrain_revision;
-        owner.step();
-        owner.completeTick();
-        ++tick;
-        compare(true, true);
-        PPR_TEST_ASSERT(not driver.releasedStateForTest().m_numerical);
+            ++repaint.m_stroke;
+            repaint.m_tool = ETerrainBrush::heat;
+            repaint.m_kelvin = 100.0;
+            old_terrain = terrain_revision;
+            old_coverage = coverage_revision;
+            enqueue(repaint);
+            settle_brush("representable Kelvin heat");
+            PPR_TEST_ASSERT(terrain_revision == old_terrain + 1u and coverage_revision == old_coverage);
 
-        const auto before_dig_occupancy = driver.occupancyStats();
-        const auto before_append = driver.particleView();
-        PPR_TEST_ASSERT(before_append and driver.paused());
-        dig({6u, 12u}, false);
+            // Reference ordered-stream batch, not two normal driver commands:
+            // the public driver admits only its FIFO head per writer batch.
+            // Keep both transitions, coalesce once, and compare the resulting
+            // empty native patch against the unchanged released CPU/device state.
+            {
+                constexpr sim::GlobalCellPos cell{132u, 80u};
+                const auto old = reference.getCell(cell);
+                PPR_TEST_ASSERT(old and old->m_element == glass->m_numeric_id);
+                const auto before_history = driver.terrainBrushHistory().m_records.size();
+                const std::array<TerrainBrushWrite, 2u> batch{
+                    TerrainBrushWrite{
+                        cell, old->m_element, stone->m_numeric_id, false, old->m_temperature, old->m_temperature},
+                    TerrainBrushWrite{
+                        cell, stone->m_numeric_id, old->m_element, false, old->m_temperature, old->m_temperature}};
+                std::map<u32, SlabCellWrite> net;
+                for (const auto &write: batch) {
+                    replay_native_write(write);
+                    const u32 key = (write.m_cell.m_y << 16u) | write.m_cell.m_x;
+                    auto &merged = net.try_emplace(
+                                          key,
+                                          SlabCellWrite{
+                                              key, write.m_old_id, write.m_new_id, write.m_old_k, write.m_new_k})
+                                       .first->second;
+                    merged.m_new_id = write.m_new_id;
+                    merged.m_new_k = write.m_new_k;
+                    if (merged.m_old_id == merged.m_new_id and merged.m_old_k == merged.m_new_k) {
+                        net.erase(key);
+                    }
 
-        const auto after_dig_occupancy = driver.occupancyStats();
-        PPR_TEST_ASSERT(after_dig_occupancy.m_grants == before_dig_occupancy.m_grants);
-        PPR_TEST_ASSERT(after_dig_occupancy.m_last_grant_tick == before_dig_occupancy.m_last_grant_tick);
-        PPR_TEST_ASSERT(not driver.releasedStateForTest().m_numerical);
-        const auto after_append = driver.particleView();
-        PPR_TEST_ASSERT(after_append and after_append->current() and not before_append->current());
+                    evidence.push_back(
+                        {7u, 1u, cell.m_x, cell.m_y, write.m_old_id, write.m_new_id, std::bit_cast<u32>(write.m_old_k),
+                            std::bit_cast<u32>(write.m_new_k)});
+                }
 
-        driver.ackSlabRevision(dig_revision);
-        const auto pending = driver.captureSlab(*previous, false);
-        PPR_TEST_ASSERT(pending and pending->m_revision == terrain_revision and not pending->m_edits.m_blocks.empty());
-        compare(false, false);
-
-        // Growth needs exact clearance against the current resident rows.
-        const auto *const housing = catalog.findMaterial("showcase_housing");
-        PPR_TEST_ASSERT(housing != nullptr);
-        constexpr sim::GlobalCellPos growth{kLightingSceneWidth + 4u, kLightingSceneHeight + 28u};
-        const auto before_growth = reference.getCell(growth);
-        PPR_TEST_ASSERT(before_growth and before_growth->m_element == 0u);
-
-        const TerrainStrokeCommand add{
-            .m_world = previous->m_world_incarnation,
-            .m_stroke = 1u,
-            .m_point = {growth.m_x + 0.5, growth.m_y + 0.5},
-            .m_radius = 0.5,
-            .m_element = housing->m_numeric_id,
-            .m_tool = ETerrainBrush::add};
-        PPR_TEST_ASSERT(not driver.beginTerrainStroke(add));
-        driver.releaseTerrainStroke(add.m_world, add.m_stroke);
-        owner.update(TimeSpan{});
-
-        const auto occupancy = driver.occupancyStats();
-        PPR_TEST_ASSERT(
-            occupancy.m_grants == after_dig_occupancy.m_grants + 1u and occupancy.m_last_grant_tick == tick);
-        const auto accounting = owner.m_runtime.accounting();
-        PPR_TEST_ASSERT(
-            accounting and accounting->m_last_occupancy_copy_bytes ==
-                               sizeof(matter::GpuOccupancyStatus) + (std::size_t{edge} * edge / 32u) * sizeof(u32));
-        PPR_TEST_ASSERT(not reference.setCell(growth, {housing->m_numeric_id, before_growth->m_temperature}));
-        compare(true, false);
-        compare_occupancy(matter::EGpuOccupancyProvenance::fresh_gpu, saved->m_current_matter.m_gas);
-
-        const auto before_gas = driver.releasedStateForTest();
-        const auto numerical = before_gas.m_numerical;
-        const auto gas_token = before_gas.m_gas_token;
-        PPR_TEST_ASSERT(numerical.has_value() and not before_gas.m_gas_words.empty());
-        PPR_TEST_ASSERT(not driver.requestParticleTool(
-            {.m_x_m = gas_seed.m_x_m,
-                .m_y_m = gas_seed.m_y_m,
-                .m_radius_m = 0.5,
-                .m_kind = EParticleToolKind::destroy}));
-        owner.update(TimeSpan{});
-        compare(true, false);
-        PPR_TEST_ASSERT(driver.matterState() and driver.matterState()->m_gas.empty());
-        const auto after_gas = driver.releasedStateForTest();
-        PPR_TEST_ASSERT(after_gas.m_gas_token == gas_token + 1u and after_gas.m_gas_words.empty());
-        PPR_TEST_ASSERT(after_gas.m_numerical and after_gas.m_numerical->m_source == numerical->m_source);
-        PPR_TEST_ASSERT(after_gas.m_numerical->m_words == numerical->m_words);
-
-        // The showcase door supports an empty inventory. Remove the moving
-        // rows only after verifying the dig and gas edits with them present.
-        const auto next_id = driver.matterState()->m_next_id;
-        PPR_TEST_ASSERT(not driver.requestParticleTool({10.0, 10.0, 32.0, 0u, 0u, EParticleToolKind::destroy}));
-        owner.update(TimeSpan{});
-        compare(true, true);
-
-        const auto *const empty = driver.matterState();
-        PPR_TEST_ASSERT(empty and empty->m_records.empty() and empty->m_gas.empty());
-        PPR_TEST_ASSERT(empty->m_profile.m_particle_count == 0u and empty->m_next_id == next_id);
-
-        const auto door_snapshot = driver.prepareServiceDoorSnapshot();
-        PPR_TEST_ASSERT(door_snapshot and *door_snapshot);
-        const auto door = driver.requestServiceDoor(true, driver.lightingRevision());
-        PPR_TEST_ASSERT(door.has_value());
-        for (;;) {
-            const auto committed = driver.advanceServiceDoor(*door);
-            PPR_TEST_ASSERT(committed.has_value());
-            if (*committed) {
-                break;
+                PPR_TEST_ASSERT(net.empty());
+                const Array<SlabCellWrite> net_writes;
+                const auto prepared = driver.releasedStateForTest().m_slab.prepareFromMirror(net_writes);
+                PPR_TEST_ASSERT(prepared.has_value());
+                PPR_TEST_ASSERT(prepared->m_static.m_words.empty() and prepared->m_static.m_ranges.empty());
+                PPR_TEST_ASSERT(prepared->m_masks.m_words.empty() and prepared->m_masks.m_ranges.empty());
+                PPR_TEST_ASSERT(prepared->m_tiles.m_words.empty() and prepared->m_tiles.m_ranges.empty());
+                PPR_TEST_ASSERT(prepared->m_changed_duals.empty() and prepared->m_blocks.empty());
+                PPR_TEST_ASSERT(prepared->m_nonempty_tiles == driver.releasedStateForTest().m_slab.nonemptyTiles());
+                PPR_TEST_ASSERT(driver.terrainBrushHistory().m_records.size() == before_history);
+                compare("reference ordered-stream paint/back batch (no driver input)", false);
+                _.log(
+                    "whole-state-paint-back source=reference-ordered-stream transitions=2 net_writes=0 driver_commands=0");
             }
 
-            std::this_thread::yield();
+            const auto before_gas = driver.releasedStateForTest();
+            const auto numerical = before_gas.m_numerical;
+            const auto gas_token = before_gas.m_gas_token;
+            PPR_TEST_ASSERT(numerical.has_value() and not before_gas.m_gas_words.empty());
+            PPR_TEST_ASSERT(not driver.requestParticleTool(
+                {.m_x_m = gas_seed.m_x_m,
+                    .m_y_m = gas_seed.m_y_m,
+                    .m_radius_m = 0.5,
+                    .m_kind = EParticleToolKind::destroy}));
+            admit("gas-only destruction", true);
+            owner.update(TimeSpan{});
+            compare("gas-only destruction", false);
+            PPR_TEST_ASSERT(driver.matterState() and driver.matterState()->m_gas.empty());
+            const auto after_gas = driver.releasedStateForTest();
+            PPR_TEST_ASSERT(after_gas.m_gas_token == gas_token + 1u and after_gas.m_gas_words.empty());
+            PPR_TEST_ASSERT(after_gas.m_numerical and after_gas.m_numerical->m_source == numerical->m_source);
+            PPR_TEST_ASSERT(after_gas.m_numerical->m_words == numerical->m_words);
+
+            // The showcase door supports an empty inventory. Remove the moving
+            // rows only after verifying the dig and gas edits with them present.
+            const auto empty_next_id = driver.matterState()->m_next_id;
+            PPR_TEST_ASSERT(not driver.requestParticleTool({24.0, 20.0, 32.0, 0u, 0u, EParticleToolKind::destroy}));
+            admit("moving inventory destruction", true);
+            owner.update(TimeSpan{});
+            compare("moving inventory destruction", true);
+
+            const auto *const empty = driver.matterState();
+            PPR_TEST_ASSERT(empty and empty->m_records.empty() and empty->m_gas.empty());
+            PPR_TEST_ASSERT(empty->m_profile.m_particle_count == 0u and empty->m_next_id == empty_next_id);
+
+            const auto door_snapshot = driver.prepareServiceDoorSnapshot();
+            PPR_TEST_ASSERT(door_snapshot and *door_snapshot);
+            const auto door = driver.requestServiceDoor(true, driver.lightingRevision());
+            PPR_TEST_ASSERT(door.has_value());
+            admit("service door lock", true);
+            for (;;) {
+                const auto committed = driver.advanceServiceDoor(*door);
+                PPR_TEST_ASSERT(committed.has_value());
+                if (*committed) {
+                    break;
+                }
+
+                std::this_thread::yield();
+            }
+
+            const auto duplicate = driver.advanceServiceDoor(*door);
+            PPR_TEST_ASSERT(duplicate and *duplicate);
+            PPR_TEST_ASSERT(not driver.finishServiceDoor(*door));
+            const auto stale = driver.advanceServiceDoor(*door);
+            PPR_TEST_ASSERT(not stale and stale.error() == std::errc::operation_not_permitted);
+            PPR_TEST_ASSERT(driver.serviceDoorClosed());
+
+            compare("service door lock and duplicate completion", false);
+            compare_occupancy(matter::EGpuOccupancyProvenance::validated_cpu, {});
+
+            const auto service = [&](const std::string_view step, const auto request) {
+                const auto ready = driver.prepareServiceDoorSnapshot();
+                PPR_TEST_ASSERT(ready and *ready);
+                const auto revision = request();
+                PPR_TEST_ASSERT(revision.has_value());
+                admit(step, true);
+                for (;;) {
+                    const auto committed = driver.advanceServiceDoor(*revision);
+                    PPR_TEST_ASSERT(committed.has_value());
+                    if (*committed) {
+                        break;
+                    }
+
+                    std::this_thread::yield();
+                }
+
+                const auto released = driver.releasedBoundary();
+                const auto count = driver.terrainBrushHistory().m_records.size();
+                const auto duplicate = driver.advanceServiceDoor(*revision);
+                PPR_TEST_ASSERT(duplicate and *duplicate and driver.releasedBoundary() == released);
+                PPR_TEST_ASSERT(driver.terrainBrushHistory().m_records.size() == count);
+                PPR_TEST_ASSERT(not driver.finishServiceDoor(*revision));
+                const auto stale = driver.advanceServiceDoor(*revision);
+                PPR_TEST_ASSERT(not stale and stale.error() == std::errc::operation_not_permitted);
+                compare(step, false);
+            };
+
+            service("service lamp off", [&] { return driver.requestServiceLamp(false, driver.lightingRevision()); });
+            PPR_TEST_ASSERT(not driver.serviceLampEnabled());
+            service("service lamp relocation", [&] {
+                return driver.requestServiceLampPosition(
+                    ColonyDriver::EServiceLampPosition::alternate, driver.lightingRevision());
+            });
+            PPR_TEST_ASSERT(driver.serviceLampPosition() == ColonyDriver::EServiceLampPosition::alternate);
+            service("service lamp on", [&] { return driver.requestServiceLamp(true, driver.lightingRevision()); });
+            PPR_TEST_ASSERT(driver.serviceLampEnabled() and driver.serviceDoorClosed());
+
+            // The reference freezes its selection before any slice is admitted.
+            // It models only the documented row/cell visit and write caps, never
+            // reads a production erosion mask, and checks every released range.
+            const auto erosion = [&](const u64 stroke, const u32 centre_y, const bool debris) {
+                constexpr u32 width = 49u, area = width * width;
+                std::array<bool, area> selected{};
+                Array<sim::GlobalCellPos> removals;
+                for (u32 index = 0u; index < area; ++index) {
+                    const sim::GlobalCellPos pos{104u + index % width, centre_y - 24u + index / width};
+                    const i32 dx = static_cast<i32>(pos.m_x) - 128;
+                    const i32 dy = static_cast<i32>(pos.m_y) - static_cast<i32>(centre_y);
+                    const auto old = reference.getCell(pos);
+                    PPR_TEST_ASSERT(old.has_value());
+                    if (dx * dx + dy * dy > 24 * 24 or old->m_element == 0u) {
+                        continue;
+                    }
+
+                    u32 neighbours{};
+                    for (i32 oy = -1; oy <= 1; ++oy) {
+                        for (i32 ox = -1; ox <= 1; ++ox) {
+                            if (ox == 0 and oy == 0) {
+                                continue;
+                            }
+
+                            const auto neighbour = reference.getCell(
+                                {static_cast<u32>(static_cast<i32>(pos.m_x) + ox),
+                                    static_cast<u32>(static_cast<i32>(pos.m_y) + oy)});
+                            PPR_TEST_ASSERT(neighbour.has_value());
+                            neighbours += neighbour->m_element != 0u ? 1u : 0u;
+                        }
+                    }
+
+                    u32 hash = 2166136261u;
+                    for (const u32 word: std::array{
+                             static_cast<u32>(seed), 0u, static_cast<u32>(stroke), 0u, 1u, 0u, pos.m_x, pos.m_y}) {
+                        for (u32 shift = 0u; shift != 32u; shift += 8u) {
+                            hash ^= (word >> shift) & 255u;
+                            hash *= 16777619u;
+                        }
+                    }
+
+                    selected[index] = neighbours != 8u and
+                                      (neighbours < 4u or (hash & 255u) < (dx * dx + dy * dy <= 12 * 12 ? 192u : 96u));
+                    if (selected[index]) {
+                        removals.push_back(pos);
+                    }
+                }
+
+                PPR_TEST_ASSERT(removals.size() > 256u);
+                Array<TerrainBrushWaveRelease> ranges;
+                Array<std::array<u32, 2u>> usages;
+                u32 select{}, apply{};
+                bool select_row{}, apply_row{}, resumed{};
+                do {
+                    u32 visits = resumed ? 0u : 1u;
+                    u32 writes{};
+                    const auto begin = apply;
+                    const auto visit = [&](const u32 index, bool &row) {
+                        if (index % width == 0u and not row) {
+                            if (visits == 1024u) {
+                                return false;
+                            }
+
+                            ++visits;
+                            row = true;
+                        }
+
+                        if (visits == 1024u) {
+                            return false;
+                        }
+
+                        ++visits;
+                        return true;
+                    };
+                    while (select < area and visit(select, select_row)) {
+                        ++select;
+                        select_row = select % width != 0u;
+                    }
+
+                    if (select == area) {
+                        while (apply < area and visit(apply, apply_row)) {
+                            if (selected[apply] and writes == 256u) {
+                                break;
+                            }
+
+                            writes += selected[apply] ? 1u : 0u;
+                            ++apply;
+                            apply_row = apply % width != 0u;
+                        }
+                    }
+
+                    ranges.push_back(
+                        {{104u, centre_y - 24u}, width, width, begin, apply, select,
+                            apply == area ? ETerrainWaveRemainder::completed : ETerrainWaveRemainder::retained,
+                            resumed});
+                    usages.push_back({visits, writes});
+                    resumed = true;
+                    PPR_TEST_ASSERT(ranges.size() <= 8u);
+                } while (apply != area);
+
+                PPR_TEST_ASSERT(ranges.size() > 1u);
+                const auto epoch = particle_epoch;
+                const auto ledger = driver.matterState()->m_records;
+                const auto birth_id = driver.matterState()->m_next_id;
+                enqueue(
+                    {.m_world = previous->m_world_incarnation,
+                        .m_stroke = stroke,
+                        .m_first_wave = 1u,
+                        .m_point = {128.5, centre_y + 0.5},
+                        .m_radius = 24.0,
+                        .m_tool = ETerrainBrush::erode,
+                        .m_spawn_debris = debris});
+
+                std::size_t removal{}, range_index{};
+                u64 birth_slices{};
+                bool hit_visit_cap{}, hit_write_cap{};
+                do {
+                    PPR_TEST_ASSERT(range_index < ranges.size());
+                    const auto first = history_cursor;
+                    const auto previous_range = range_index;
+                    const auto step = std::format("erosion stroke {} slice {}", stroke, previous_range);
+                    admit(step, usages[previous_range][1u] != 0u);
+                    owner.update(TimeSpan{});
+
+                    bool emitted{};
+                    for (const auto &record: driver.terrainBrushHistory().m_records.subspan(first)) {
+                        if (const auto *const write = std::get_if<TerrainBrushWrite>(&record.m_event)) {
+                            PPR_TEST_ASSERT(record.m_stroke == stroke and record.m_wave == 1u);
+                            PPR_TEST_ASSERT(removal < removals.size() and write->m_cell == removals[removal++]);
+                            PPR_TEST_ASSERT(write->m_old_id == stone->m_numeric_id and write->m_new_id == 0u);
+                            PPR_TEST_ASSERT(write->m_birth_reserved == debris);
+                            emitted = emitted or write->m_birth_reserved;
+                        } else if (const auto *const range = std::get_if<TerrainBrushWaveRelease>(&record.m_event)) {
+                            PPR_TEST_ASSERT(range_index < ranges.size());
+                            const auto &expected = ranges[range_index++];
+                            PPR_TEST_ASSERT(range->m_min == expected.m_min);
+                            PPR_TEST_ASSERT(
+                                range->m_width == expected.m_width and range->m_height == expected.m_height);
+                            PPR_TEST_ASSERT(range->m_apply_begin == expected.m_apply_begin);
+                            PPR_TEST_ASSERT(range->m_apply_end == expected.m_apply_end);
+                            PPR_TEST_ASSERT(range->m_selected_through == expected.m_selected_through);
+                            PPR_TEST_ASSERT(
+                                range->m_remainder == expected.m_remainder and range->m_resumed == expected.m_resumed);
+                        }
+                    }
+
+                    birth_slices += emitted ? 1u : 0u;
+                    const auto usage = driver.terrainBrushObservation().m_last_slice;
+                    PPR_TEST_ASSERT(usage.m_visits <= 1024u and usage.m_writes <= 256u);
+                    PPR_TEST_ASSERT(usage.m_visits == usages[previous_range][0u]);
+                    PPR_TEST_ASSERT(usage.m_writes == usages[previous_range][1u]);
+                    hit_visit_cap = hit_visit_cap or usage.m_visits == 1024u;
+                    hit_write_cap = hit_write_cap or usage.m_writes == 256u;
+                    compare_brush(step);
+                    PPR_TEST_ASSERT(range_index == previous_range + 1u and range_index <= ranges.size());
+                } while (driver.terrainBrushObservation().m_queued_bends != 0u);
+
+                PPR_TEST_ASSERT(removal == removals.size() and range_index == ranges.size());
+                PPR_TEST_ASSERT(hit_visit_cap and hit_write_cap);
+                PPR_TEST_ASSERT(particle_epoch == epoch + birth_slices);
+                const auto &state = *driver.matterState();
+                PPR_TEST_ASSERT(state.m_next_id == birth_id + (debris ? removals.size() : 0u));
+                if (not debris) {
+                    PPR_TEST_ASSERT(state.m_records == ledger and birth_slices == 0u);
+                }
+            };
+
+            erosion(7u, 128u, true);
+            erosion(8u, 192u, false);
+
+            // Removing the isolated final cell empties its complete instance owner;
+            // compare() checks the full zero tail on CPU and in device memory.
+            constexpr u32 empty_owner = (80u / kSlabBlockEdge) * block_edge + 200u / kSlabBlockEdge;
+            const auto &before_empty = driver.releasedStateForTest().m_slab.block(empty_owner);
+            PPR_TEST_ASSERT(
+                std::ranges::any_of(before_empty.m_group_counts, [](const auto count) { return count != 0u; }));
+            enqueue(
+                {.m_world = previous->m_world_incarnation,
+                    .m_stroke = 9u,
+                    .m_first_wave = 1u,
+                    .m_point = {200.5, 80.5},
+                    .m_radius = 0.5,
+                    .m_tool = ETerrainBrush::erode,
+                    .m_spawn_debris = false});
+            settle_brush("last instance removal");
+            const auto &empty_block = driver.releasedStateForTest().m_slab.block(empty_owner);
+            PPR_TEST_ASSERT(
+                std::ranges::all_of(empty_block.m_group_counts, [](const auto count) { return count == 0u; }));
+
+            const auto before_suffix = driver.particleView();
+            const auto suffix_grants = driver.occupancyStats().m_grants;
+            PPR_TEST_ASSERT(before_suffix.has_value());
+            PPR_TEST_ASSERT(
+                before_suffix->m_numerical->getDesc().size / kGridParticleNumericalStride >
+                driver.matterState()->m_records.size());
+            // Growth filled this cell, then repaint/heat left diggable glass.
+            // Both erosion coupons and service edits are disjoint from it.
+            const auto suffix_acknowledgement = dig("reserved suffix append dig", {132u, 80u}, "glass", false);
+            const auto after_suffix = driver.particleView();
+            PPR_TEST_ASSERT(before_suffix.has_value() and after_suffix.has_value());
+            PPR_TEST_ASSERT(before_suffix->m_numerical.get() == after_suffix->m_numerical.get());
+            PPR_TEST_ASSERT(before_suffix->m_readonly.get() == after_suffix->m_readonly.get());
+            PPR_TEST_ASSERT(not before_suffix->current() and after_suffix->current());
+            const auto &suffix_accounting = suffix_acknowledgement.first;
+            PPR_TEST_ASSERT(suffix_acknowledgement.second == 1);
+            PPR_TEST_ASSERT(suffix_accounting.m_last_particle_copy_bytes == 0u);
+            // The immutable device row adds a material-table index absent from
+            // the semantic GpuParticle. Count one hot+cold row, not sizeof(GpuParticle).
+            constexpr u64 suffix_row_bytes = sizeof(matter::ParticleWrite) + sizeof(matter::ParticleReadonly);
+            PPR_TEST_ASSERT(suffix_accounting.m_last_particle_upload_bytes == suffix_row_bytes);
+            PPR_TEST_ASSERT(driver.occupancyStats().m_grants == suffix_grants);
+            compare_occupancy(matter::EGpuOccupancyProvenance::paused_union, {});
+
+            owner.update(TimeSpan{});
+            compare("final idle update", false);
+            PPR_TEST_ASSERT(expected_releases.empty());
+            PPR_TEST_ASSERT(retained_ranges > 0u and resumed_ranges > 0u);
+            for (const auto &range: wave_cursors | std::views::values) {
+                PPR_TEST_ASSERT(range.m_remainder == ETerrainWaveRemainder::completed);
+            }
+
+            _.log(
+                std::format(
+                    "whole-state replay speed={} tick={} grants={} refusals={} retained={} resumed={} ledger_rows={}",
+                    speed, tick, driver.occupancyStats().m_grants, total_refusals, retained_ranges, resumed_ranges,
+                    driver.matterState()->m_records.size()));
+            if (speed == 1u) {
+                baseline = std::move(evidence);
+                baseline_ledgers = std::move(ledgers);
+            } else {
+                PPR_TEST_ASSERT(evidence == baseline and ledgers == baseline_ledgers);
+            }
+        };
+
+        replay(1u);
+        replay(3u);
+    };
+
+    // ------------------------------------------------------------------
+    // terrain brush falloff and frozen erosion
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (terrain_heat_and_cooling_use_gaussian_delta_without_coverage_or_births) {
+        Fixture fixture{"terrain_heat", "frontier", 1024u};
+        auto checkpoint = editedCheckpoint(*fixture.m_catalog);
+        const auto material = fixture.m_catalog->findMaterial("basalt")->m_numeric_id;
+        sim::ChunkGrid grid{checkpoint.m_snapshot.m_world_edge};
+        PPR_TEST_ASSERT(not sim::apply(grid, checkpoint.m_snapshot));
+
+        for (u32 x = 76u; x <= 84u; ++x) {
+            PPR_TEST_ASSERT(not grid.setCell({x, 80u}, {material, 300.0f}));
         }
 
-        for (u32 y = 7u; y <= 13u; ++y) {
-            const auto before = reference.getCell({36u, y});
-            PPR_TEST_ASSERT(before and before->m_element == 0u);
-            PPR_TEST_ASSERT(not reference.setCell({36u, y}, {housing->m_numeric_id, before->m_temperature}));
+        const auto terrain = sim::captureFull(grid, checkpoint.m_descriptor.m_seed);
+        PPR_TEST_ASSERT(terrain.has_value());
+        checkpoint.m_snapshot.m_deltas = terrain->m_deltas;
+
+        GpuOwner owner;
+        owner.initialize();
+        owner.restore(fixture.m_catalog, checkpoint, 3u);
+        auto &driver = *owner.m_driver;
+        driver.setPaused(true);
+        const auto original = *driver.matterState();
+        const auto before_revision = driver.terrainRevision();
+        const auto before_coverage = driver.lastCoverageRevision();
+        const auto vacuum = driver.grid().getCell({80u, 81u});
+        PPR_TEST_ASSERT(vacuum.has_value() and vacuum->m_element == 0u);
+
+        TerrainStrokeCommand command{
+            .m_world = driver.terrainBrushObservation().m_world,
+            .m_stroke = 1u,
+            .m_first_wave = 1u,
+            .m_point = {80.5, 80.5},
+            .m_radius = 4.0,
+            .m_kelvin = 100.0,
+            .m_tool = ETerrainBrush::heat};
+        const auto stroke = [&] {
+            PPR_TEST_ASSERT(not driver.beginTerrainStroke(command));
+            driver.releaseTerrainStroke(command.m_world, command.m_stroke);
+            owner.update(TimeSpan{});
+            PPR_TEST_ASSERT(not driver.editPending());
+            ++command.m_stroke;
+        };
+        stroke();
+
+        std::array<float, 5u> heated{};
+        for (u32 distance = 0u; distance <= 4u; ++distance) {
+            const auto cell = driver.grid().getCell({80u + distance, 80u});
+            PPR_TEST_ASSERT(cell.has_value() and cell->m_element == material);
+            heated[distance] = cell->m_temperature;
+
+            const double q = static_cast<double>(distance * distance) / 16.0;
+            const double weight = std::max(0.0, (std::exp(-0.5 * q) - std::exp(-0.5)) / (1.0 - std::exp(-0.5)));
+            PPR_TEST_ASSERT(std::abs(static_cast<double>(heated[distance]) - (300.0 + 100.0 * weight)) < 0.001);
+
+            if (distance != 0u) {
+                PPR_TEST_ASSERT(heated[distance - 1u] > heated[distance]);
+            }
         }
 
-        const auto duplicate = driver.advanceServiceDoor(*door);
-        PPR_TEST_ASSERT(duplicate and *duplicate);
-        PPR_TEST_ASSERT(not driver.finishServiceDoor(*door));
-        const auto stale = driver.advanceServiceDoor(*door);
-        PPR_TEST_ASSERT(not stale and stale.error() == std::errc::operation_not_permitted);
-        PPR_TEST_ASSERT(driver.serviceDoorClosed());
+        PPR_TEST_ASSERT(heated[0u] == 400.0f and heated[4u] == 300.0f);
+        PPR_TEST_ASSERT(driver.terrainRevision() > before_revision);
+        PPR_TEST_ASSERT(driver.lastCoverageRevision() == before_coverage);
+        PPR_TEST_ASSERT(driver.matterState()->m_records == original.m_records);
+        PPR_TEST_ASSERT(driver.matterState()->m_next_id == original.m_next_id);
+        const auto untouched = driver.grid().getCell({80u, 81u});
+        PPR_TEST_ASSERT(untouched.has_value() and untouched->m_element == 0u);
+        PPR_TEST_ASSERT(untouched->m_temperature == vacuum->m_temperature);
 
-        compare(true, false);
-        compare_occupancy(matter::EGpuOccupancyProvenance::validated_cpu, {});
+        command.m_kelvin = -100.0;
+        stroke();
 
+        float previous_drop = std::numeric_limits<float>::max();
+        for (u32 distance = 0u; distance <= 4u; ++distance) {
+            const auto cell = driver.grid().getCell({80u + distance, 80u});
+            PPR_TEST_ASSERT(cell.has_value());
+            const float drop = heated[distance] - cell->m_temperature;
+            PPR_TEST_ASSERT(drop < previous_drop);
+            PPR_TEST_ASSERT(std::abs(cell->m_temperature - 300.0f) < 0.001f);
+            previous_drop = drop;
+        }
+
+        command.m_kelvin = 0.001;
+        const auto no_op = driver.terrainRevision();
+        stroke();
+        PPR_TEST_ASSERT(driver.terrainRevision() == no_op);
+
+        command.m_kelvin = 65'504.0;
+        stroke();
+        PPR_TEST_ASSERT(driver.grid().getCell({80u, 80u})->m_temperature == 65'504.0f);
+
+        command.m_kelvin = -65'504.0;
+        stroke();
+        PPR_TEST_ASSERT(driver.grid().getCell({80u, 80u})->m_temperature == 1.0f);
+        PPR_TEST_ASSERT(driver.lastCoverageRevision() == before_coverage);
+        PPR_TEST_ASSERT(driver.matterState()->m_records == original.m_records);
+        PPR_TEST_ASSERT(driver.matterState()->m_next_id == original.m_next_id);
+
+        command.m_kelvin = std::numeric_limits<double>::quiet_NaN();
+        PPR_TEST_ASSERT(driver.beginTerrainStroke(command) == std::errc::invalid_argument);
+
+        command.m_kelvin = -65'505.0;
+        PPR_TEST_ASSERT(driver.beginTerrainStroke(command) == std::errc::result_out_of_range);
+    };
+
+    PPR_UNIT_TEST (terrain_paint_then_erode_removes_only_frozen_exposed_cells_inside_radius) {
+        Fixture fixture{"terrain_paint_erode", "frontier", 1024u};
+        const auto checkpoint = editedCheckpoint(*fixture.m_catalog);
+        const auto material = fixture.m_catalog->findMaterial("sandstone")->m_numeric_id;
+        GpuOwner owner;
+        owner.initialize();
+        owner.restore(fixture.m_catalog, checkpoint, 3u);
+        auto &driver = *owner.m_driver;
+        driver.setPaused(true);
+
+        TerrainStrokeCommand command{
+            .m_world = driver.terrainBrushObservation().m_world,
+            .m_stroke = 1u,
+            .m_first_wave = 1u,
+            .m_point = {80.5, 80.5},
+            .m_radius = 3.0,
+            .m_element = material,
+            .m_tool = ETerrainBrush::paint};
+        PPR_TEST_ASSERT(not driver.beginTerrainStroke(command));
+        driver.releaseTerrainStroke(command.m_world, command.m_stroke);
         owner.update(TimeSpan{});
-        compare(false, false);
+        PPR_TEST_ASSERT(not driver.editPending());
+
+        std::array<u16, 81u> painted{};
+        for (u32 y = 0u; y < 9u; ++y) {
+            for (u32 x = 0u; x < 9u; ++x) {
+                const i32 dx = static_cast<i32>(x) - 4, dy = static_cast<i32>(y) - 4;
+                const auto cell = driver.grid().getCell({76u + x, 76u + y});
+                PPR_TEST_ASSERT(cell.has_value());
+                painted[y * 9u + x] = cell->m_element;
+                PPR_TEST_ASSERT(cell->m_element == (dx * dx + dy * dy <= 9 ? material : u16{0u}));
+            }
+        }
+
+        command.m_stroke = 2u;
+        command.m_tool = ETerrainBrush::erode;
+        PPR_TEST_ASSERT(not driver.beginTerrainStroke(command));
+        driver.releaseTerrainStroke(command.m_world, command.m_stroke);
+        owner.update(TimeSpan{});
+        PPR_TEST_ASSERT(not driver.editPending());
+
+        u32 removed{};
+        for (u32 y = 0u; y < 9u; ++y) {
+            for (u32 x = 0u; x < 9u; ++x) {
+                const auto cell = driver.grid().getCell({76u + x, 76u + y});
+                PPR_TEST_ASSERT(cell.has_value());
+                const auto old = painted[y * 9u + x];
+                if (old == 0u) {
+                    PPR_TEST_ASSERT(cell->m_element == 0u);
+                    continue;
+                }
+
+                u32 neighbours{};
+                for (i32 dy = -1; dy <= 1; ++dy) {
+                    for (i32 dx = -1; dx <= 1; ++dx) {
+                        if (dx != 0 or dy != 0) {
+                            const auto index = static_cast<u32>(static_cast<i32>(y) + dy) * 9u +
+                                               static_cast<u32>(static_cast<i32>(x) + dx);
+                            neighbours += painted[index] != 0u ? 1u : 0u;
+                        }
+                    }
+                }
+
+                if (neighbours == 8u) {
+                    PPR_TEST_ASSERT(cell->m_element == material);
+                }
+
+                if (cell->m_element == 0u) {
+                    PPR_TEST_ASSERT(neighbours < 8u);
+                    ++removed;
+                }
+            }
+        }
+
+        PPR_TEST_ASSERT(removed > 0u);
+        PPR_TEST_ASSERT(driver.grid().getCell({80u, 80u})->m_element == material);
+        PPR_TEST_ASSERT(driver.grid().getCell({83u, 80u})->m_element == 0u);
+    };
+
+    PPR_UNIT_TEST (terrain_erode_debris_toggle_preserves_removals_without_particle_mutation_when_off) {
+        Fixture fixture{"terrain_erode_debris", "frontier", 1024u};
+        auto checkpoint = editedCheckpoint(*fixture.m_catalog);
+        const auto material = fixture.m_catalog->findMaterial("sandstone")->m_numeric_id;
+        sim::ChunkGrid baseline{checkpoint.m_snapshot.m_world_edge};
+        PPR_TEST_ASSERT(not sim::apply(baseline, checkpoint.m_snapshot));
+
+        constexpr std::array cells{
+            sim::GlobalCellPos{80u, 80u}, sim::GlobalCellPos{82u, 80u}, sim::GlobalCellPos{80u, 82u},
+            sim::GlobalCellPos{82u, 82u}};
+        for (const auto cell: cells) {
+            PPR_TEST_ASSERT(not baseline.setCell(cell, {material, 300.0f}));
+        }
+
+        const auto terrain = sim::captureFull(baseline, checkpoint.m_descriptor.m_seed);
+        PPR_TEST_ASSERT(terrain.has_value());
+        checkpoint.m_snapshot.m_deltas = terrain->m_deltas;
+
+        struct Variant {
+            ETerrainBrush m_tool{};
+            bool m_spawn_debris{}, m_expect_debris{};
+        };
+        constexpr std::array variants{
+            Variant{ETerrainBrush::erode, true, true}, Variant{ETerrainBrush::erode, false, false},
+            Variant{ETerrainBrush::erase, false, true}};
+
+        for (const auto variant: variants) {
+            GpuOwner owner;
+            owner.initialize();
+            owner.restore(fixture.m_catalog, checkpoint, 3u);
+            auto &driver = *owner.m_driver;
+            driver.setPaused(true);
+
+            PPR_TEST_ASSERT(not driver.setTerrainBrushHistoryEnabled(true));
+
+            const auto *const original = driver.matterState();
+            PPR_TEST_ASSERT(original != nullptr);
+            const auto before = *original;
+            const auto epoch = driver.particleEpoch();
+            const auto revision = driver.terrainRevision();
+
+            const TerrainStrokeCommand command{
+                .m_world = driver.terrainBrushObservation().m_world,
+                .m_stroke = 77u,
+                .m_first_wave = 1u,
+                .m_point = {81.5, 81.5},
+                .m_radius = 4.0,
+                .m_tool = variant.m_tool,
+                .m_spawn_debris = variant.m_spawn_debris};
+
+            PPR_TEST_ASSERT(not driver.beginTerrainStroke(command));
+            driver.releaseTerrainStroke(command.m_world, command.m_stroke);
+            owner.update(TimeSpan{});
+
+            PPR_TEST_ASSERT(not driver.editPending() and driver.terrainBrushObservation().m_queued_bends == 0u);
+
+            std::size_t writes = 0u, births = 0u;
+            const auto history = driver.terrainBrushHistory();
+            PPR_TEST_ASSERT(history.m_dropped == 0u);
+            for (const auto &record: history.m_records) {
+                if (const auto *const write = std::get_if<TerrainBrushWrite>(&record.m_event)) {
+                    PPR_TEST_ASSERT(record.m_stroke == command.m_stroke);
+                    PPR_TEST_ASSERT(write->m_old_id == material and write->m_new_id == 0u);
+                    ++writes;
+                    births += write->m_birth_reserved ? 1u : 0u;
+                }
+            }
+
+            PPR_TEST_ASSERT(writes == cells.size());
+            PPR_TEST_ASSERT(births == (variant.m_expect_debris ? cells.size() : 0u));
+            for (u32 y = 76u; y <= 86u; ++y) {
+                for (u32 x = 76u; x <= 86u; ++x) {
+                    const sim::GlobalCellPos pos{x, y};
+                    const auto cell = driver.grid().getCell(pos);
+                    const auto old = baseline.getCell(pos);
+                    PPR_TEST_ASSERT(cell.has_value() and old.has_value());
+                    const bool removed = std::ranges::any_of(cells, [pos](const auto expected) {
+                        return expected.m_x == pos.m_x and expected.m_y == pos.m_y;
+                    });
+                    PPR_TEST_ASSERT(cell->m_element == (removed ? 0u : old->m_element));
+                    PPR_TEST_ASSERT(cell->m_temperature == old->m_temperature);
+                }
+            }
+
+            const auto *const after = driver.matterState();
+            PPR_TEST_ASSERT(after != nullptr);
+            PPR_TEST_ASSERT(driver.terrainRevision() == revision + 1u);
+            PPR_TEST_ASSERT(driver.lastCoverageRevision() == driver.terrainRevision());
+            if (variant.m_expect_debris) {
+                PPR_TEST_ASSERT(after->m_records.size() == before.m_records.size() + cells.size());
+                PPR_TEST_ASSERT(after->m_next_id == before.m_next_id + cells.size());
+                PPR_TEST_ASSERT(driver.particleEpoch() > epoch);
+            } else {
+                PPR_TEST_ASSERT(after->m_records == before.m_records);
+                PPR_TEST_ASSERT(after->m_particles.size() == before.m_particles.size());
+                PPR_TEST_ASSERT(after->m_next_id == before.m_next_id and driver.particleEpoch() == epoch);
+            }
+        }
     };
 
     // ------------------------------------------------------------------
@@ -1424,8 +2802,7 @@ namespace pP::game::tests::detail::checkpoint {
 
         for (const auto &[name, result]:
             {std::pair{"water", water_result}, std::pair{"water-refined-transfer", refined},
-                std::pair{"lab_magma", magma_result}, std::pair{"crude_oil", oil_result},
-                std::pair{"noise", noise}}) {
+                std::pair{"lab_magma", magma_result}, std::pair{"crude_oil", oil_result}, std::pair{"noise", noise}}) {
             std::fprintf(
                 stderr,
                 "[element-calibration] %s late-height=%.9g late-speed=%.9g early-speed=%.9g compression=%.9g density=%.9g\n",
@@ -4309,6 +5686,9 @@ namespace pP::game::tests {
         _.recurse({
             detail::checkpoint::service_door_cancel_reused_matter_target_rejects_stale_outer_activation,
             detail::checkpoint::released_terrain_matches_independent_showcase_replay,
+            detail::checkpoint::terrain_heat_and_cooling_use_gaussian_delta_without_coverage_or_births,
+            detail::checkpoint::terrain_paint_then_erode_removes_only_frozen_exposed_cells_inside_radius,
+            detail::checkpoint::terrain_erode_debris_toggle_preserves_removals_without_particle_mutation_when_off,
             detail::checkpoint::paused_particle_tools_preserve_prefix_ids_and_terrain_then_destroy_to_zero,
             detail::checkpoint::terminal_detach_discards_queued_particle_tool,
             detail::checkpoint::particle_tool_initializes_material_families_and_preserves_restored_history,

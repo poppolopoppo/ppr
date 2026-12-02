@@ -258,10 +258,14 @@ namespace pP {
                     using T = std::remove_cvref_t<decltype(input)>;
                     if constexpr (std::is_same_v<T, ExercisePointerMove>) {
                         m_native_batch.postMouseCursor(target, input.m_client);
-                    } else if constexpr (std::is_same_v<T, ExercisePrimaryButton>) {
-                        m_native_batch.postMouseButton(target, EMouseButton::left, input.m_pressed);
-                    } else {
+                    } else if constexpr (std::is_same_v<T, ExerciseMouseButton>) {
+                        const EMouseButton button = input.m_button == EExerciseMouseButton::right ? EMouseButton::right
+                                                                                                  : EMouseButton::left;
+                        m_native_batch.postMouseButton(target, button, input.m_pressed);
+                    } else if constexpr (std::is_same_v<T, ExerciseKey>) {
                         m_native_batch.postKey(target, input.m_key, input.m_pressed);
+                    } else {
+                        m_native_batch.postChar(target, input.m_codepoint);
                     }
                 },
                 event);

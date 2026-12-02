@@ -62,16 +62,31 @@ export namespace pP {
         float2 m_client{zero_v};
     };
 
-    struct ExercisePrimaryButton {
-        bool m_pressed{};
+    /// Exercise-only button identity. The service interface stays independent
+    /// of the full input enum; the platform maps this onto the native button.
+    enum class EExerciseMouseButton : u8 {
+        left,
+        right,
     };
+
+    struct ExerciseMouseButton {
+        // Keep the original aggregate's primary-button shorthand.
+        bool m_pressed{};
+        EExerciseMouseButton m_button{EExerciseMouseButton::left};
+    };
+
+    using ExercisePrimaryButton = ExerciseMouseButton;
 
     struct ExerciseKey {
         EKeyboardKey m_key{};
         bool m_pressed{};
     };
 
-    using ExerciseWindowInput = std::variant<ExercisePointerMove, ExercisePrimaryButton, ExerciseKey>;
+    struct ExerciseCharacter {
+        hal::native::char_t m_codepoint{};
+    };
+
+    using ExerciseWindowInput = std::variant<ExercisePointerMove, ExerciseMouseButton, ExerciseKey, ExerciseCharacter>;
 
     class IInputService : public virtual IService {
     public:

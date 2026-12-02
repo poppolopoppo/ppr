@@ -379,6 +379,14 @@ if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
         LABELS unit game gpu_device matter_fast
     )
     ppr_add_test_entry(TARGET game.tests
+        NAME terrain_brush_gpu
+        FILTER "game/checkpoint_gpu/terrain_heat_and_cooling_use_gaussian_delta_without_coverage_or_births,game/checkpoint_gpu/terrain_paint_then_erode_removes_only_frozen_exposed_cells_inside_radius,game/checkpoint_gpu/terrain_erode_debris_toggle_preserves_removals_without_particle_mutation_when_off"
+        LOOPS
+        RESOURCE_LOCK gpu
+        TIMEOUT 180
+        LABELS unit game gpu_device matter_fast
+    )
+    ppr_add_test_entry(TARGET game.tests
         NAME matter_coverage_gpu
         FILTER "game/checkpoint_gpu/coverage_deferral_keeps_cohort_then_evolution_allows_a_later_tick_retry"
         LOOPS

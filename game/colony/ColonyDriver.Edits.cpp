@@ -134,12 +134,12 @@ namespace pP::colony {
 
         float kelvin{};
         if (command.m_tool == ETerrainBrush::heat) {
-            const auto packed = lighting::packCell(1u, command.m_kelvin);
-            if (not packed) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    ColonyEdits, refuse(
-                                     packed.error() == std::errc::result_out_of_range ? std::errc::result_out_of_range
-                                                                                      : std::errc::invalid_argument));
+            if (not std::isfinite(command.m_kelvin)) {
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, refuse(std::errc::invalid_argument));
+            }
+
+            if (std::abs(command.m_kelvin) > 65'504.0) {
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, refuse(std::errc::result_out_of_range));
             }
 
             kelvin = static_cast<float>(command.m_kelvin);
@@ -148,7 +148,7 @@ namespace pP::colony {
         closeTerrainStroke();
         m_held_brush = HeldBrush{
             {command.m_stroke, command.m_first_wave, static_cast<u32>(roundEven(command.m_radius * kBrushUnit)), kelvin,
-                command.m_element, command.m_tool},
+                command.m_element, command.m_tool, command.m_spawn_debris},
             *point};
         PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, enqueueBrush(*point));
         m_stroke_highwater = command.m_stroke;
@@ -1000,8 +1000,8 @@ namespace pP::colony {
         const auto limit = std::numeric_limits<u64>::max();
         PPR_RETURN_ERROR_ON_FAIL(
             ColonyEdits, m_terrain_revision != limit and
-                             (not m_matter_runtime or (m_matter->m_identity.m_terrain_revision != limit and
-                                                          m_matter->m_identity.m_publication != limit))
+                                 (not m_matter_runtime or (m_matter->m_identity.m_terrain_revision != limit and
+                                                              m_matter->m_identity.m_publication != limit))
                              ? std::error_code{}
                              : std::make_error_code(std::errc::value_too_large));
 
@@ -1015,7 +1015,8 @@ namespace pP::colony {
                 edit.m_touched.push_back(pos);
             }
 
-            const bool changed = catalog ? catalog->staticCoverage(write.m_old_id) != catalog->staticCoverage(write.m_new_id)
+            const bool changed = catalog ? catalog->staticCoverage(write.m_old_id) !=
+                                               catalog->staticCoverage(write.m_new_id)
                                          : (write.m_old_id == 0u) != (write.m_new_id == 0u);
             edit.m_coverage_changed = edit.m_coverage_changed or changed;
         }
@@ -1407,6 +1408,23 @@ namespace pP::colony {
             return 4 * cross * cross <= radius_squared * length;
         }
 
+        template<class Point>
+        [[nodiscard]] float capsuleHeatWeight(
+            const Point a, const Point b, const sim::GlobalCellPos pos, const u32 radius) noexcept {
+            const float px = static_cast<float>(static_cast<i64>(pos.m_x) * kBrushUnit + kBrushHalf - a.m_x);
+            const float py = static_cast<float>(static_cast<i64>(pos.m_y) * kBrushUnit + kBrushHalf - a.m_y);
+            const float dx = static_cast<float>(b.m_x - a.m_x);
+            const float dy = static_cast<float>(b.m_y - a.m_y);
+            const float length_squared = dx * dx + dy * dy;
+            const float t = length_squared > 0.0f ? std::clamp((px * dx + py * dy) / length_squared, 0.0f, 1.0f) : 0.0f;
+            const float x = px - t * dx, y = py - t * dy;
+            const float r = static_cast<float>(radius);
+            const float q = (x * x + y * y) / (r * r);
+
+            const float rim = std::exp(-0.5f);
+            return std::max(0.0f, (std::exp(-0.5f * q) - rim) / (1.0f - rim));
+        }
+
         [[nodiscard]] u8 erosionHash(const u64 seed, const u64 stroke, const u64 wave, const sim::GlobalCellPos pos) {
             const std::array words{
                 static_cast<u32>(seed), static_cast<u32>(seed >> 32u), static_cast<u32>(stroke),
@@ -1563,7 +1581,9 @@ namespace pP::colony {
         usage.m_owners = owner_count;
         ++usage.m_writes;
         if (slice.m_history) {
-            slice.observe(TerrainBrushWrite{pos, write.m_old_id, write.m_new_id, emits and m_matter_runtime});
+            slice.observe(
+                TerrainBrushWrite{
+                    pos, write.m_old_id, write.m_new_id, emits and m_matter_runtime, write.m_old_k, write.m_new_k});
         }
 
         return ECellEdit::changed;
@@ -1792,7 +1812,26 @@ namespace pP::colony {
                         }
                         break;
                     case ETerrainBrush::paint: replacement.m_element = brush->m_capture.m_element; break;
-                    case ETerrainBrush::heat: replacement.m_temperature = brush->m_capture.m_kelvin; break;
+                    case ETerrainBrush::heat:
+                        if (old->m_element != kElementVacuum) {
+                            const float weight = capsuleHeatWeight(
+                                brush->m_micro_start, brush->m_micro_end, pos, brush->m_capture.m_radius);
+                            const float temperature = std::clamp(
+                                old->m_temperature + brush->m_capture.m_kelvin * weight, 1.0f, 65'504.0f);
+
+                            // Compare the published binary16 value, not an
+                            // unrepresentable sub-half increment.
+                            const auto packed = lighting::packCell(old->m_element, static_cast<double>(temperature));
+                            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, packed);
+                            const auto previous = lighting::packCell(
+                                old->m_element, static_cast<double>(old->m_temperature));
+                            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, previous);
+
+                            if (*packed != *previous) {
+                                replacement.m_temperature = temperature;
+                            }
+                        }
+                        break;
                 }
 
                 if (old->m_element == replacement.m_element and old->m_temperature == replacement.m_temperature) {
@@ -1807,7 +1846,11 @@ namespace pP::colony {
                     continue;
                 }
 
-                const auto result = applyCell(slice, pos, *old, replacement, EBirthPolicy::debris, write_limit);
+                // Only erosion offers a debris toggle. Erase/dig keep their
+                // established birth policy, including commands with flag=false.
+                const auto birth = eroding and not brush->m_capture.m_spawn_debris ? EBirthPolicy::none
+                                                                                   : EBirthPolicy::debris;
+                const auto result = applyCell(slice, pos, *old, replacement, birth, write_limit);
                 PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, result);
                 switch (*result) {
                     case ECellEdit::budget:
@@ -2168,7 +2211,7 @@ namespace pP::colony {
                                        not edit.m_replace_inventory and
                                        m_numerical_occupancy and
                                        m_numerical_occupancy->m_source == occupancySource();
-            m_update->m_device_work = not gpu_edit ? EDeviceWork::no_gpu_work
+            m_update->m_device_work = not gpu_edit    ? EDeviceWork::no_gpu_work
                                       : paused_append ? EDeviceWork::append_in_place
                                                       : EDeviceWork::upload_only;
 
@@ -2300,7 +2343,8 @@ namespace pP::colony {
                     m_matter->m_next_id += births.m_records.size();
                     m_matter->m_profile.m_particle_count += static_cast<u32>(births.m_records.size());
                     m_matter->m_properties = std::move(births.m_properties);
-                    m_matter->m_records.insert(m_matter->m_records.end(), births.m_records.begin(), births.m_records.end());
+                    m_matter->m_records.insert(
+                        m_matter->m_records.end(), births.m_records.begin(), births.m_records.end());
                     if (m_cpu_particles_current) {
                         m_matter->m_particles.insert(
                             m_matter->m_particles.end(), births.m_particles.begin(), births.m_particles.end());
