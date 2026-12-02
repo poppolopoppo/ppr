@@ -96,6 +96,7 @@ namespace pP::game::ui {
             case colony::EWorldJobStage::publishing: label = "Publishing"; break;
             case colony::EWorldJobStage::retiring: label = "Retiring previous session"; break;
             case colony::EWorldJobStage::capturing: label = "Preparing diagnostic preview"; break;
+            case colony::EWorldJobStage::staging: label = "Staging terrain presentation"; break;
         }
 
         if (view.m_closing) {
@@ -104,12 +105,15 @@ namespace pP::game::ui {
             label = "Cancelling...";
         } else if (view.m_terminal) {
             label = "World unavailable";
+        } else if (view.m_job.m_state == colony::EWorldJobState::retiring) {
+            label = "Retiring previous session";
         } else if (view.m_published) {
             label = "Waiting for world presentation";
-        } else if (view.m_job.m_state == colony::EWorldJobState::prepared) {
-            label = view.m_activation_pending ? "Activating new session"
-                    : view.m_candidate_ready  ? "Terrain ready"
-                                              : "Preparing candidate graphics";
+        } else if (view.m_job.m_state == colony::EWorldJobState::prepared and
+                   view.m_job.m_stage != colony::EWorldJobStage::capturing) {
+            label = view.m_activation_pending or view.m_candidate_ready ? "Publishing new session"
+                    : view.m_staged_chunks < view.m_total_chunks        ? "Staging terrain batches"
+                                                                        : "Preparing terrain graphics";
         }
 
         const float reserve = ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing();
@@ -123,7 +127,7 @@ namespace pP::game::ui {
             view.m_staged_chunks < view.m_total_chunks) {
             ImGui::ProgressBar(
                 static_cast<float>(view.m_staged_chunks) / static_cast<float>(view.m_total_chunks), ImVec2{-1.0f, 0.0f},
-                "Terrain batches staged");
+                "Staging terrain batches");
             ImGui::Text("%u / %u chunks staged", view.m_staged_chunks, view.m_total_chunks);
         } else if (not view.m_closing and
                    view.m_job.m_state == colony::EWorldJobState::generating and

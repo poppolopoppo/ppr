@@ -377,7 +377,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         // One staged chunk is enough for the publication owners world lighting
         // consumes; the projection still covers its full 1024-square domain.
-        static void stageChunk(GridPass &grid, Fixture &fixture, GridScene &scene) {
+        static void stageChunk(GridPass &grid, Fixture &fixture, GridScene &scene, const u32 chunk_count = 1u) {
             GridTerrainVisual visual{};
             visual.m_material_id = 1u;
             visual.m_color_rgba = 0xffff'ffffu;
@@ -386,24 +386,34 @@ namespace pP::tests::detail::WorldLightingSettlement {
             stage.m_world_edge = WorldLightingPass::kWorldEdge;
             stage.m_cell_size_m = 1.0f;
             stage.m_terrain_visuals.push_back(visual);
-            stage.m_tiles.push_back(
-                GridTileSubmission{
-                    .m_dirty_mask = 1u,
-                    .m_tile_range = GridTileRange{0, 0, 128, 128},
-                    .m_chunk_id = 0u,
-                });
 
-            GridPass::GridStagedUpload upload{};
-            upload.m_chunk_id = 0u;
-            upload.m_payload.m_rect[0] = 0.0f;
-            upload.m_payload.m_rect[1] = 0.0f;
-            upload.m_payload.m_rect[2] = 128.0f;
-            upload.m_payload.m_rect[3] = 128.0f;
-            upload.m_cell_materials.assign(GridPass::kCellsPerChunk, 1u);
-            upload.m_cell_words.assign(GridPass::kCellsPerChunk, 0u);
-            stage.m_uploads.push_back(std::move(upload));
+            constexpr u32 edge = GridPass::kGridTileEdge;
+            constexpr u32 chunks_per_row = WorldLightingPass::kWorldEdge / edge;
+            constexpr u32 grid_stride = GridPass::kGridWorldEdge / edge;
+            for (u32 chunk = 0u; chunk < chunk_count; ++chunk) {
+                const u32 x = chunk % chunks_per_row;
+                const u32 y = chunk / chunks_per_row;
+                const i32 x0 = static_cast<i32>(x * edge);
+                const i32 y0 = static_cast<i32>(y * edge);
+                const i32 x1 = x0 + static_cast<i32>(edge);
+                const i32 y1 = y0 + static_cast<i32>(edge);
+                const u32 id = x + grid_stride * y;
+                stage.m_tiles.push_back(
+                    GridTileSubmission{.m_dirty_mask = 1u, .m_tile_range = {x0, y0, x1, y1}, .m_chunk_id = id});
+
+                GridPass::GridStagedUpload upload{};
+                upload.m_chunk_id = id;
+                upload.m_payload.m_rect[0] = static_cast<float>(x0);
+                upload.m_payload.m_rect[1] = static_cast<float>(y0);
+                upload.m_payload.m_rect[2] = static_cast<float>(x1);
+                upload.m_payload.m_rect[3] = static_cast<float>(y1);
+                upload.m_cell_materials.assign(GridPass::kCellsPerChunk, 1u);
+                upload.m_cell_words.assign(GridPass::kCellsPerChunk, 0u);
+                stage.m_uploads.push_back(std::move(upload));
+            }
+
             PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
-            const auto prepared = grid.tryPrepareCellUploads(fixture.device(), kFenceValueNone);
+            const auto prepared = grid.tryPrepareCellUploads(fixture.device(), kFenceValueNone, chunk_count);
             PPR_TEST_ASSERT(prepared.has_value() and *prepared);
             scene.m_terrain_words = WorldLightingPass::kWorldEdge;
         }
@@ -993,7 +1003,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         };
 
         GridScene scene;
-        GridScene::stageChunk(grid, fixture, scene);
+        // More than one bounded retirement step of chunk payloads.
+        GridScene::stageChunk(grid, fixture, scene, 9u);
         PPR_TEST_ASSERT(grid.lightingInputsAvailable());
 
         const auto encodeScene = [&](const FenceCompletionValue completed) -> std::error_code {
@@ -1050,8 +1061,14 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(waiting.m_lighting == old_lighting);
         PPR_TEST_ASSERT(waiting.m_last_reader == 3u);
 
-        // Completing C retires the old bundle once. Subsequent completions
-        // leave the replacement world and an absent retiring bundle alone.
+        // Completing C releases lighting even while the old chunk payloads
+        // still need another retirement step.
+        PPR_TEST_ASSERT(not grid.worldCandidateAdmissionReady(3u));
+        const auto draining = grid.retiringWorldForTest();
+        PPR_TEST_ASSERT(draining.m_present);
+        PPR_TEST_ASSERT(draining.m_lighting == nullptr);
+
+        // The retiring bundle still gates admission of another candidate.
         bool retired = false;
         for (u32 step = 0u; step < 32u and not retired; ++step) {
             const bool ready = grid.worldCandidateAdmissionReady(3u);

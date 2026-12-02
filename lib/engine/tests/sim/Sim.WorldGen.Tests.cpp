@@ -4,6 +4,7 @@ module;
 module engine.tests.sim;
 
 import engine.core;
+import engine.math;
 import engine.sim;
 
 import std;
@@ -293,7 +294,7 @@ y_fine=0
             FeatureDefinition feature;
             feature.m_reservation = {0, 0, 30, 30};
             feature.m_allow_horizontal_reflection = true;
-            feature.m_operations.m_entries.push_back({"cut", {0u, 0, 0, Carve{Rectangle{30u, 30u}}}});
+            feature.m_operations.m_entries.push_back({"cut", {0u, 0, 0, Carve{definition::Rectangle{30u, 30u}}}});
             feature.m_markers.m_entries = {
                 {"start", {EGenerationMarker::start, 15, 10}}, {"pocket", {EGenerationMarker::sealed_pocket, 15, 15}},
                 {"resource", {EGenerationMarker::resource_anchor, 20, 20}},
@@ -407,10 +408,10 @@ y_fine=0
             profile.m_surface_bedrock = SurfaceBedrock{{"climate"}, {"climate"}, {"rock"}, 100.0, 4.0, 10.0, 2.0};
             profile.m_start.m_depth_m = 2.0;
             source.m_features.m_entries.front().m_value.m_operations.m_entries = {
-                {"paint_rectangle", {0u, 0, 0, Paint{{"rock"}, Rectangle{2u, 3u}}}},
+                {"paint_rectangle", {0u, 0, 0, Paint{{"rock"}, definition::Rectangle{2u, 3u}}}},
                 {"paint_ellipse", {1u, 0, 0, Paint{{"rock"}, Ellipse{2u, 3u}}}},
                 {"paint_capsule", {2u, 0, 0, Paint{{"rock"}, Capsule{2, 3, 0.5}}}},
-                {"cut", {3u, 0, 0, Carve{Rectangle{2u, 3u}}}}, {"carve_ellipse", {4u, 0, 0, Carve{Ellipse{2u, 3u}}}},
+                {"cut", {3u, 0, 0, Carve{definition::Rectangle{2u, 3u}}}}, {"carve_ellipse", {4u, 0, 0, Carve{Ellipse{2u, 3u}}}},
                 {"carve_capsule", {5u, 0, 0, Carve{Capsule{2, 3, 0.5}}}}};
             const auto expected = semanticHash(source, source);
             auto reordered = source;
@@ -1181,7 +1182,7 @@ radius_m=1.0
                 PPR_TEST_ASSERT(
                     diagnostics.entries().front().m_property == "features.room.operations.cut.action.paint.material");
             }
-            operation.m_action = Carve{Rectangle{6u, 9u}};
+            operation.m_action = Carve{definition::Rectangle{6u, 9u}};
             diagnostics.clear();
             const auto carved = compileDefinition(source, 1.0 / 3.0, diagnostics);
             PPR_TEST_ASSERT(carved.has_value() and carved->m_features.front().m_operations.front().m_material == 0u);
@@ -3978,6 +3979,110 @@ thickness_fine = 1
             }
         };
 
+        PPR_UNIT_TEST (matter_area_matches_canonical_triangle_clipping_bit_for_bit) {
+            using Point = std::array<double, 2>;
+            using Polygon = std::vector<Point>;
+            const auto clip = [](const Polygon &input, const u32 axis, const double boundary, const bool lower) {
+                Polygon output;
+                for (std::size_t i = 0u; i < input.size(); ++i) {
+                    const auto previous = input[(i + input.size() - 1u) % input.size()];
+                    const auto current = input[i];
+                    const auto inside = [&](const Point p) {
+                        return lower ? p[axis] >= boundary : p[axis] <= boundary;
+                    };
+                    if (inside(previous) != inside(current)) {
+                        const double t = (boundary - previous[axis]) / (current[axis] - previous[axis]);
+                        output.push_back(
+                            {previous[0] + t * (current[0] - previous[0]),
+                                previous[1] + t * (current[1] - previous[1])});
+                    }
+
+                    if (inside(current)) {
+                        output.push_back(current);
+                    }
+                }
+
+                return output;
+            };
+            const auto area = [](const Polygon &polygon) {
+                double twice = 0.0;
+                for (std::size_t i = 0u; i < polygon.size(); ++i) {
+                    const auto a = polygon[i];
+                    const auto b = polygon[(i + 1u) % polygon.size()];
+                    twice += a[0] * b[1] - a[1] * b[0];
+                }
+
+                return std::abs(twice) * 0.5;
+            };
+
+            const auto points = math::contourPoints();
+            const auto reference = [&](const u32 neighbourhood, const double top) {
+                double occupied = 0.0;
+                double submerged = 0.0;
+                constexpr std::array<u32, 4> bit_offsets{0u, 1u, 4u, 3u};
+                for (i32 dy = -1; dy <= 0; ++dy) {
+                    for (i32 dx = -1; dx <= 0; ++dx) {
+                        const auto first = static_cast<u32>(3 * (dy + 1) + dx + 1);
+                        u32 mask = 0u;
+                        for (u32 corner = 0u; corner < bit_offsets.size(); ++corner) {
+                            mask |= ((neighbourhood >> (first + bit_offsets[corner])) & 1u) << corner;
+                        }
+
+                        for (const auto triangle: math::contourTriangles(math::contourCase(mask))) {
+                            Polygon polygon;
+                            for (const u32 id: {triangle.m_a, triangle.m_b, triangle.m_c}) {
+                                const auto point = points[id];
+                                polygon.push_back({dx + point.m_x32 / 32.0, dy + point.m_y32 / 32.0});
+                            }
+
+                            polygon = clip(clip(polygon, 0u, -0.5, true), 0u, 0.5, false);
+                            polygon = clip(clip(polygon, 1u, -0.5, true), 1u, 0.5, false);
+                            occupied += area(polygon);
+                            submerged += area(clip(polygon, 1u, top, false));
+                        }
+                    }
+                }
+
+                const double whole = std::clamp(1.0 - occupied, 0.0, 1.0);
+                const double strip = top + 0.5;
+                return top == 0.5 ? whole : std::clamp(strip - submerged, 0.0, std::min(strip, whole));
+            };
+
+            ChunkGrid grid;
+            for (u32 neighbourhood = 0u; neighbourhood < 512u; ++neighbourhood) {
+                for (u32 bit = 0u; bit < 9u; ++bit) {
+                    const u16 id = (neighbourhood & (1u << bit)) != 0u ? u16{17} : u16{0};
+                    PPR_TEST_ASSERT(not grid.setCell({126u + bit % 3u, 126u + bit / 3u}, {id, 293.0f}));
+                    PPR_TEST_ASSERT(not grid.setCell({62u + bit % 3u, 62u + bit / 3u}, {id, 293.0f}));
+                }
+
+                GenerationAreaSampler sampler{grid};
+                const double whole = reference(neighbourhood, 0.5);
+                const auto unclipped = sampler.emptyArea({127u, 127u}, 1.0);
+                PPR_TEST_ASSERT(unclipped and std::bit_cast<u64>(*unclipped) == std::bit_cast<u64>(whole));
+
+                for (const double top: {-0.5, -0.371, -0.21875, 0.0, 0.113, 0.21875, 0.5}) {
+                    const double height = 127.5 + top;
+                    const double expected = reference(neighbourhood, height - 127.5);
+                    const auto seam = sampler.emptyArea({127u, 127u}, 1.0, height);
+                    const auto interior = sampler.emptyArea({63u, 63u}, 1.0, height - 64.0);
+                    PPR_TEST_ASSERT(seam and interior);
+                    PPR_TEST_ASSERT(std::bit_cast<u64>(*seam) == std::bit_cast<u64>(expected));
+                    PPR_TEST_ASSERT(std::bit_cast<u64>(*interior) == std::bit_cast<u64>(expected));
+                }
+            }
+
+            ChunkGrid empty;
+            GenerationAreaSampler rim{empty};
+            constexpr u32 lower_left_exterior = 0b001001111u;
+            for (const double top: {-0.5, -0.21875, 0.0, 0.21875, 0.5}) {
+                const auto clipped = rim.emptyArea({0u, 0u}, 1.0, top + 0.5);
+                PPR_TEST_ASSERT(clipped.has_value());
+                PPR_TEST_ASSERT(
+                    std::bit_cast<u64>(*clipped) == std::bit_cast<u64>(reference(lower_left_exterior, top)));
+            }
+        };
+
         PPR_UNIT_TEST (matter_volume_integrates_single_corner_edge_saddle_and_concave_cases) {
             struct Case {
                 u32 mask;
@@ -4846,6 +4951,7 @@ namespace pP::tests {
             detail::WorldGen::chunk_raster_protects_template_reservations_from_cave_fields,
             detail::WorldGen::compiled_noise_algorithms_replay_and_support_concurrent_sampling,
             detail::WorldGen::matter_area_clips_shared_contours_and_horizontal_height,
+            detail::WorldGen::matter_area_matches_canonical_triangle_clipping_bit_for_bit,
             detail::WorldGen::matter_volume_integrates_single_corner_edge_saddle_and_concave_cases,
             detail::WorldGen::vacuum_palette_preserves_unstamped_sealed_reservation_substrate,
             detail::WorldGen::open_surface_and_continuous_bedrock_override_every_terrain_phase,

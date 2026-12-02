@@ -381,6 +381,10 @@ namespace pP::colony {
             PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, context->error());
         }
 
+        if (execution and execution->m_stage) {
+            execution->m_stage->store(sim::EGenerationStage::complete, std::memory_order_release);
+        }
+
         if (const std::error_code error = initPhysics(context)) [[unlikely]] {
             (void) shutdown();
             return error;
@@ -475,7 +479,7 @@ namespace pP::colony {
     // tick control
     // ------------------------------------------------------------------
 
-    std::error_code ColonyDriver::update(const TimeSpan elapsed) {
+    std::error_code ColonyDriver::update(const TimeSpan elapsed, const bool yield_after_matter_release) {
         PPR_RETURN_ERROR_ON_FAIL(
             ColonyPreparation, not m_matter_terminal and not m_stopping
                                    ? std::error_code{}
@@ -543,7 +547,7 @@ namespace pP::colony {
                 PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, prepareEdit(false));
                 return {};
             }
-            return runHeldTicks();
+            return runHeldTicks(yield_after_matter_release);
         }
 
         if (m_paused) {
@@ -571,7 +575,7 @@ namespace pP::colony {
         }
 
         m_held_slices = report->m_slices;
-        return runHeldTicks();
+        return runHeldTicks(yield_after_matter_release);
     }
 
     void ColonyDriver::setPaused(const bool paused) noexcept {

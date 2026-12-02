@@ -121,6 +121,12 @@ namespace pP::sim {
                     continue;
                 }
 
+                // A sole choice wins every draw. If the choice is vacuum and
+                // the reservation or salt excludes it, the old result is also zero.
+                if (band.m_choices.size() == 1u) {
+                    return band.m_choices.front().m_material;
+                }
+
                 const double field = fieldValue(plan, band.m_field, x, y);
                 double draw = 0.5 * (field + 1.0);
                 if (band.m_bed_period_m > 0.0) {

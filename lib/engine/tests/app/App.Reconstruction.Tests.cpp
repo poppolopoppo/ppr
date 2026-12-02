@@ -1986,10 +1986,10 @@ namespace pP::tests::detail {
 
                     PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                         device, camera, *grid, world, cut, fixture.m_fence.completed(), false, inputs));
-                    // Phase one, residue (2,0): the foremost tie picks sample
-                    // zero at the block origin; backdrop instead uses the centre.
-                    const float2 raster_position = backdrop ? float2{5.75f, 4.25f} : float2{5.375f, 4.125f};
-                    const float2 logical_position = (raster_position - float2{1.5f, 1.0f}) * 2.0f;
+                    // Phase one adds a half-raster-texel X shift. At every
+                    // depth the ray must still be through the logical centre.
+                    const float2 logical_position{8.5f, 6.5f};
+                    const float2 raster_position = float2{1.5f, 1.0f} + 0.5f * logical_position;
                     const PresentationGrid effective = fixture.m_pass.effectiveGrid();
                     const float2 raster_ndc{
                         2.0f * raster_position.x / static_cast<float>(effective.m_raster.x) - 1.0f,
@@ -2016,7 +2016,7 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(std::abs(output.m_alpha[index] - view_z) < 0.001f * view_z);
 
                     // The mode-six residue has node values .5, .5, 1, 1.
-                    const float motion = length(expected - float2{8.5f, 6.5f});
+                    const float motion = length(expected - logical_position);
                     const float current_weight = 0.05f + 0.20f * std::clamp((motion - 0.1f) / 0.4f, 0.0f, 1.0f);
                     const float rgb = 0.75f * current_weight +
                                       previous_color(expected.x, expected.y) * (1.0f - current_weight);

@@ -53,11 +53,20 @@ export namespace pP::ui {
         float m_milliseconds{};
     };
 
+    enum class EGpuCommandTiming : u8 {
+        not_executed,
+        not_instrumented,
+        pending,
+        retired,
+        unsupported,
+    };
+
     /// Client-owned CPU and asynchronously completed GPU timing telemetry. Sampling never drives frame admission.
     class PerformanceWidget {
     public:
         static constexpr std::size_t kWindow = 240u;
         static constexpr std::size_t kGpuPassCapacity = 16u;
+        static constexpr std::size_t kGpuStageCount = 3u;
         static constexpr float kBudgetMs = 1000.0f / 60.0f;
 
         void observe(float frame_ms, float render_ms) noexcept;
@@ -66,6 +75,7 @@ export namespace pP::ui {
         void observeGpu(u64 submission, float milliseconds) noexcept;
         void observeGpuPasses(u64 submission, std::span<const GpuPassSample> passes) noexcept;
         void setGpuPasses(std::span<const GpuPassSample> passes) noexcept;
+        void setGpuStageTimings(u64 frame, const std::array<EGpuCommandTiming, kGpuStageCount> &stages) noexcept;
         void draw(float bottom_inset) const;
 
         [[nodiscard]] std::span<const GpuPassSample> gpuPasses() const noexcept {
@@ -94,6 +104,8 @@ export namespace pP::ui {
         TimingStatistics m_gpu{};
         u64 m_gpu_submission{};
         std::array<GpuPassSample, kGpuPassCapacity> m_gpu_passes{};
+        std::optional<u64> m_gpu_stage_frame{};
+        std::array<EGpuCommandTiming, kGpuStageCount> m_gpu_stage_timings{};
         u32 m_gpu_pass_count{};
         u64 m_gpu_pass_submission{};
     };

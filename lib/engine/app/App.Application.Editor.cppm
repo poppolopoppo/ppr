@@ -280,6 +280,7 @@ export namespace pP {
             return m_triangle_stage;
         }
         [[nodiscard]] WorldOffer sealedWorldOffer(const WorldUpdateTicket &writer) noexcept;
+        [[nodiscard]] WorldBoundary editorBoundary_() const noexcept;
         [[nodiscard]] std::error_code submitGridWorld(std::shared_ptr<const GridWorldCommand> command);
         void submitTriangleStage(TrianglePass::TriangleStagedFrame stage) noexcept {
             m_triangle_stage = std::move(stage);
@@ -293,7 +294,6 @@ export namespace pP {
             const RenderFrameRequest &request, RenderFrameResult &out_result, const DesiredPicture &desired,
             const PictureDecision &decision, std::optional<u32> injected_stage, bool reject_prepared_scene);
         [[nodiscard]] SurfaceWindowSnapshot windowSnapshot_(const FramePacket &packet) const noexcept;
-        [[nodiscard]] WorldBoundary editorBoundary_() const noexcept;
         u64 m_frame_capture_sequence{}; // Main-side monotonically reserved identity.
         u64 m_frame_capture_success_sequence{}; // Main-side completed clean result.
         u64 m_frame_capture_attempted_sequence{}; // Worker-side duplicate suppression.

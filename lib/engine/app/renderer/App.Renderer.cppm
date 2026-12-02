@@ -131,7 +131,11 @@ export namespace pP {
     // Editor drains. Unstamped submissions never enter this stream.
     struct RetiredGpuTimings {
         std::array<GpuFrameTiming, 5u> m_samples{};
+        // Snapshot paired with this drain. Pending query pairs may outlive
+        // their fence; a completed fence alone cannot prove a measurement.
+        std::array<FenceCompletionValue, 2u> m_pending{};
         u32 m_count{};
+        std::optional<bool> m_supported{};
     };
 
     // Owned final surface bytes, after every content/UI pass. Already encoded

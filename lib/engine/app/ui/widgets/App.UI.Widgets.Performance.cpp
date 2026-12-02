@@ -86,23 +86,24 @@ namespace pP::ui {
         /// reference lines.
         void drawGraph(
             const char *label, const char *caption, float (*getter)(void *, int), void *data, const int count,
-            const TimingStatistics &statistics, const float width) {
+            const TimingStatistics &statistics, const float width, const int precision = 1,
+            const float minimum_ceiling = 1.0f) {
             ImGui::TextUnformatted(label);
             ImGui::SameLine();
             ImGui::TextDisabled(
-                "avg %.1f · p95 %.1f", static_cast<double>(statistics.m_average),
+                "avg %.*f · p95 %.*f ms", precision, static_cast<double>(statistics.m_average), precision,
                 static_cast<double>(statistics.m_p95));
             ImGui::SameLine();
 
             char caption_body[192];
             std::snprintf(
-                caption_body, sizeof(caption_body), "%s\navg %.1f · p50 %.1f · p95 %.1f · p99 %.1f · max %.1f ms",
-                caption, static_cast<double>(statistics.m_average), static_cast<double>(statistics.m_p50),
-                static_cast<double>(statistics.m_p95), static_cast<double>(statistics.m_p99),
-                static_cast<double>(statistics.m_maximum));
+                caption_body, sizeof(caption_body), "%s\navg %.*f · p50 %.*f · p95 %.*f · p99 %.*f · max %.*f ms",
+                caption, precision, static_cast<double>(statistics.m_average), precision,
+                static_cast<double>(statistics.m_p50), precision, static_cast<double>(statistics.m_p95), precision,
+                static_cast<double>(statistics.m_p99), precision, static_cast<double>(statistics.m_maximum));
             ui::helpMarker(caption_body);
 
-            const float ceiling = std::max(1.0f, statistics.m_maximum * 1.1f);
+            const float ceiling = std::max(minimum_ceiling, statistics.m_maximum * 1.1f);
             ImGui::PushID(label);
             ImGui::PushStyleColor(ImGuiCol_PlotLines, theme::kTextSecondary.vec4());
 
@@ -201,6 +202,12 @@ namespace pP::ui {
         }
     }
 
+    void PerformanceWidget::setGpuStageTimings(
+        const u64 frame, const std::array<EGpuCommandTiming, kGpuStageCount> &stages) noexcept {
+        m_gpu_stage_frame = frame;
+        m_gpu_stage_timings = stages;
+    }
+
     std::size_t PerformanceWidget::gpuSampleCount() const noexcept {
         return m_gpu_samples.size();
     }
@@ -271,21 +278,36 @@ namespace pP::ui {
         plot_cpu("Render CPU", "Lane execution per executed frame, ms.", m_render);
 
         if (m_gpu_samples.isEmpty()) {
-            ImGui::TextDisabled("GPU present: waiting for timestamp samples / unavailable");
+            ImGui::TextDisabled("GPU C command work: no retired samples");
             ImGui::Dummy(ImVec2{width, 44.0f});
         } else {
             drawGraph(
-                "GPU present", "Completed stage-C command work, ms.",
-                [](void *data, const int index) {
-                    return (*static_cast<const RingBuffer<float, kWindow> *>(data))[static_cast<std::size_t>(index)];
-                },
+                "GPU C command work", "Retired stage-C GPU timestamps only. Excludes display latency.", read_sample,
                 const_cast<RingBuffer<float, kWindow> *>(&m_gpu_samples), checked_cast<int>(m_gpu_samples.size()),
-                m_gpu, width);
+                m_gpu, width, 3, 0.01f);
+        }
+
+        if (m_gpu_stage_frame) {
+            const auto label = [](const EGpuCommandTiming state) {
+                switch (state) {
+                    case EGpuCommandTiming::not_executed: return "not executed";
+                    case EGpuCommandTiming::not_instrumented: return "not instrumented";
+                    case EGpuCommandTiming::pending: return "pending";
+                    case EGpuCommandTiming::retired: return "retired";
+                    case EGpuCommandTiming::unsupported: return "unsupported";
+                }
+                std::unreachable();
+            };
+
+            ImGui::Text("GPU timing for frame %llu", static_cast<unsigned long long>(*m_gpu_stage_frame));
+            ImGui::TextDisabled(
+                "A: %s · B: %s · C: %s", label(m_gpu_stage_timings[0]), label(m_gpu_stage_timings[1]),
+                label(m_gpu_stage_timings[2]));
         }
 
         const auto passes = gpuPasses();
         if (not passes.empty()) {
-            ImGui::SeparatorText("GPU passes");
+            ImGui::SeparatorText("Last measured GPU command work by pass");
             for (const GpuPassSample &pass: passes) {
                 ImGui::TextUnformatted(pass.m_label.c_str());
                 ImGui::SameLine();

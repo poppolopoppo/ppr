@@ -2026,6 +2026,21 @@ namespace pP {
             }
 
             auto &retiring = *m_retiring_world;
+            // The replacement can need its own full HRC allocation on its
+            // first draw. Release the old field as soon as its GPU readers
+            // and bindings are gone, independently of paced chunk cleanup.
+            if (roots_detached and retiring.m_lighting) {
+                if (const std::error_code status = retiring.m_lighting->collectCompleted(completed)) {
+                    PPR_LOG_WARNING_ON_FAIL(WorldLighting, status);
+                }
+
+                if (const std::error_code status = retiring.m_lighting->shutdown()) {
+                    PPR_LOG_WARNING_ON_FAIL(WorldLighting, status);
+                }
+
+                retiring.m_lighting.reset();
+            }
+
             ++m_retirement_steps;
             u32 remaining_blocks = 8u;
 
@@ -2083,22 +2098,6 @@ namespace pP {
                 retiring.m_retirement_diagnostic_cursor == kGridTileCacheCapacity and
                 retiring.m_retirement_particle_cursor == kGridTileCacheCapacity and
                 not retiring.m_texture_inventory) {
-                // Drain the retiring world's lighting status before its owner
-                // is destroyed: completed attempts are inspected here, and a
-                // pending (never-completed) attempt is reported by the owner's
-                // own shutdown rather than silently dropped. The world is being
-                // replaced, so a numeric failure is diagnostic, never a reason
-                // to keep the old world alive.
-                if (retiring.m_lighting) {
-                    if (const std::error_code status = retiring.m_lighting->collectCompleted(completed)) {
-                        PPR_LOG_WARNING_ON_FAIL(WorldLighting, status);
-                    }
-                    if (const std::error_code status = retiring.m_lighting->shutdown()) {
-                        PPR_LOG_WARNING_ON_FAIL(WorldLighting, status);
-                    }
-                    retiring.m_lighting.reset();
-                }
-
                 // Only metadata and a fixed number of GPU objects remain.
                 // Admission remains blocked until these owning releases finish.
                 m_retiring_world.reset();
@@ -3731,6 +3730,13 @@ namespace pP {
                                   ? std::error_code{}
                                   : std::make_error_code(std::errc::state_not_recoverable));
             } else {
+                // Background preparation swept the retiring world. If a
+                // reader still pins its lighting, retry before allocating
+                // the new world's HRC storage.
+                if (m_retiring_world and m_retiring_world->m_lighting) {
+                    return ERenderPreparation::deferred;
+                }
+
                 lighting_timing.begin(context.m_encoder);
                 PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareWorldLighting(context, lighting));
                 lighting_timing.end(context.m_encoder, not worldLightingHeld());

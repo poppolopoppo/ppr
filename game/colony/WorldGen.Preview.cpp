@@ -92,6 +92,7 @@ namespace pP::colony {
             known_scratch_peak = std::max(known_scratch_peak, scratch);
 
             sim::InitialMatter result;
+            sim::GenerationAreaSampler sampler{world.m_grid};
             for (std::size_t region_index = 0u; region_index < spans.size(); ++region_index) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(BiomeSamplePreview, context ? context->error() : std::error_code{});
                 auto &clipped = spans[region_index];
@@ -125,8 +126,7 @@ namespace pP::colony {
                         ++result.m_span_count;
                     }
                     for (u32 x = begin; x < end; ++x) {
-                        const auto area = sim::generationEmptyArea(
-                            world.m_grid, {x, span.m_y}, world.m_plan.recipe().m_cell_size_m);
+                        const auto area = sampler.emptyArea({x, span.m_y}, world.m_plan.recipe().m_cell_size_m);
                         PPR_RETURN_UNEXPECTED_ON_FAIL(BiomeSamplePreview, area);
                         region.m_volume_m3 += *area * world.m_plan.recipe().m_reference_thickness_m;
                     }

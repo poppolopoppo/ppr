@@ -27,7 +27,8 @@ namespace pP::colony {
             }
         }
         std::error_code matterRow(
-            const ContentCatalog &catalog, const sim::GeneratedWorld &world, const u32 y, Array<Color> &row) {
+            const ContentCatalog &catalog, const sim::GeneratedWorld &world, sim::GenerationAreaSampler &sampler,
+            const u32 y, Array<Color> &row) {
             std::ranges::fill(row, Color{});
 
             for (const auto &region: world.m_matter.m_regions) {
@@ -37,8 +38,7 @@ namespace pP::colony {
                 auto span = std::ranges::lower_bound(region.m_spans, y, {}, &sim::InitialMatterSpan::m_y);
                 for (; span != region.m_spans.end() and span->m_y == y; ++span) {
                     for (u32 x = span->m_begin_x; x < span->m_end_x; ++x) {
-                        const auto area = sim::generationEmptyArea(
-                            world.m_grid, {x, y}, kFineCellMetres, region.m_fill_height_m);
+                        const auto area = sampler.emptyArea({x, y}, kFineCellMetres, region.m_fill_height_m);
                         PPR_RETURN_ERROR_ON_FAIL(WorldExport, area);
                         add(row[x], rgb(material->m_color_rgba), *area / (kFineCellMetres * kFineCellMetres));
                     }
@@ -235,6 +235,7 @@ namespace pP::colony {
             material_colors[material.m_numeric_id] = rgb(material.m_color_rgba);
         }
         Array<Color> matter_row(world_edge);
+        sim::GenerationAreaSampler sampler{world.m_grid};
         std::array<Array<Color>, 4u> rows;
         for (auto &row: rows) {
             row.resize(kPreviewEdge);
@@ -248,7 +249,7 @@ namespace pP::colony {
             }
             for (u32 dy = 0u; dy < samples_per_edge; ++dy) {
                 const u32 y = world_edge - 1u - (image_y * samples_per_edge + dy);
-                PPR_RETURN_ERROR_ON_FAIL(WorldExport, matterRow(catalog, world, y, matter_row));
+                PPR_RETURN_ERROR_ON_FAIL(WorldExport, matterRow(catalog, world, sampler, y, matter_row));
                 for (u32 x = 0u; x < world_edge; ++x) {
                     const u32 pixel = x / samples_per_edge;
                     const auto cell = world.m_grid.getCell({x, y});
