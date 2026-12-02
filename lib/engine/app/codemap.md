@@ -10,6 +10,7 @@
 
 - `App.Application.cppm/.cpp`: `Application` owns the immutable `ApplicationDomain`, platform, service store, `TimerManager`, renderer, optional `RenderLane`, frame reservation/settlement state, and display controller. Rendering-enabled non-headless applications default to a dedicated worker (`m_render_lane_enabled`); headless or explicitly disabled-lane applications initialize and render inline. `setRenderLaneEnabled` is a pre-initialization choice.
 - `App.Application.Editor.cppm/.cpp`: `ApplicationEditor` implements `IClientService` and owns window/viewport, input context and mappings, player, camera/controller, TrianglePass, GridPass, ImGui service, and client-side staged payloads. Object ownership stays here while pass GPU mutation and renderer operations execute on their owner lane.
+- `App.Application.Editor.Execute.cpp`: shared owner callback for inline and threaded frames. Claim and picture selection lead to Stage A in `.Scene.cpp`, B in `.Resolve.cpp`, and C and result aggregation in `.Present.cpp`. `.Trace.cpp` formats the executor's observations.
 - [frame](frame/codemap.md): copied camera/window metadata, immutable render requests, detached UI, bounded transports and reliable settlement results.
 - [renderer](renderer/codemap.md): device-facing submission, surface generations, GPU fences/credits, pass caches, GridPass and TrianglePass. Renderer boundary types contain no mutable camera.
 - [input](input/codemap.md), [player](player/codemap.md), [scene](scene/codemap.md), [window](window/codemap.md), [platform](platform/codemap.md), [service](service/codemap.md), [ui](ui/codemap.md): owning subsystem details.
@@ -82,4 +83,3 @@ This covers the editor-owned resolved scene image before fresh scene
 acknowledgement, including empty triangle stages. Preparation errors propagate
 through the existing scene failure path; CPU preparation cost is included in
 triangle observations.
-

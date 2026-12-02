@@ -3416,6 +3416,12 @@ namespace pP::tests::detail::WorldLightingSettlement {
         test_app.setLightingInspectionSettings({ELightingDiagnostic::off}, -1);
 
         const auto run_frame = [&](const bool retain) {
+            // Direct tick/draw skips the run loop's render-credit gate.
+            // Retire the preceding frame before advancing history again.
+            Renderer &renderer = test_app.getRenderer();
+            PPR_TEST_ASSERT(not renderer.waitForFenceValue(renderer.lastSubmittedFenceValue()));
+            PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+
             test_app.drawAfterClientProvisioning([&] {
                 if (retain) {
                     retainEditorTerrain(test_app);
