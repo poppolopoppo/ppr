@@ -31,9 +31,7 @@ export namespace pP::colony {
     // types
     // ------------------------------------------------------------------
 
-    /// Durable path request. Lives in the existing ECS columns section, so it
-    /// is snapshot-covered with no format bump; registration order is fixed by
-    /// `registerPathfindingComponents`.
+    /// Path request stored in the ECS columns with fixed component order.
     struct PathReq {
         sim::Entity m_entity{};
         sim::GlobalCellPos m_from{};
@@ -46,9 +44,9 @@ export namespace pP::colony {
     /// Durable path result. Bounded inline waypoints only — no vector, no
     /// heap — so the component stays trivially copyable and snapshot-safe.
     /// `m_pts[0]` is the first step away from the request origin (the origin
-    /// itself is excluded); `m_cursor` is reserved for future movement.
-    /// `m_partial` with `m_count > 0` is a best-effort prefix (budget/node-cap
-    /// cut); `m_partial` with `m_count == 0` is blocked.
+    /// itself is excluded); `m_cursor` indexes the next waypoint.
+    /// `m_partial` with `m_count > 0` is a best-effort prefix; `m_partial`
+    /// with `m_count == 0` is blocked.
     struct PathComp {
         sim::GlobalCellPos m_pts[kMaxPathPts]{};
         u32 m_count{};
@@ -65,27 +63,56 @@ export namespace pP::colony {
         u32 m_blocked{};
     };
 
+    // ------------------------------------------------------------------
+    // transient pathfinding state
+    // ------------------------------------------------------------------
+
+    /// Inclusive bounds of cell probes, including blocked neighbours.
+    struct PathProbeBounds {
+        sim::GlobalCellPos m_min{sim::kWorldEdge, sim::kWorldEdge};
+        sim::GlobalCellPos m_max{};
+    };
+
+    struct CachedRoute {
+        sim::Entity m_owner{};
+        PathReq m_request{};
+        PathProbeBounds m_probed{};
+        bool m_wait_for_replacement{false};
+    };
+
     /// One visited cell: packed world index plus the node index of the cell
     /// it was generated from (`none_v` for the search origin).
     struct SearchNode {
         u32 m_packed{};
         u32 m_parent{none_v};
+        bool m_expanded{false};
     };
 
-    /// Transient per-search scratch. Driver-owned, never a component, never
-    /// snapshotted; rebuilt from the durable request on load/regenerate.
+    /// Driver-owned search scratch and route metadata. Neither is snapshotted.
     struct Pathfinder {
-        bool m_has_search{false};
+        Array<SearchNode> m_nodes{};
+        Array<u32> m_frontier{};
+        Array<u64> m_bits{};
+
+        /// Ordered by owner (slot and generation); each row matches one request.
+        Array<CachedRoute> m_routes{};
+
         sim::Entity m_entity{};
         sim::GlobalCellPos m_from{};
         sim::GlobalCellPos m_to{};
+        PathProbeBounds m_probed{};
         u32 m_caps{kPathCapsWalk};
-        Array<SearchNode> m_nodes{};
-        Array<u32> m_frontier{};
         u32 m_head{};
-        Array<u64> m_bits{};
         u32 m_closest{};
         u32 m_closest_dist{};
+        bool m_has_search{false};
+    };
+
+    /// One released terrain write. Vacuum (ID 0) is walkable.
+    struct NavigationWrite {
+        sim::GlobalCellPos m_pos{};
+        u16 m_old_id{};
+        u16 m_new_id{};
     };
 
     static_assert(std::is_standard_layout_v<PathReq> and std::is_trivially_copyable_v<PathReq>);
@@ -107,11 +134,23 @@ export namespace pP::colony {
     /// append-only and central. Kept for the buildings module only.
     [[nodiscard]] std::error_code registerPathfindingComponents(sim::Registry &registry);
 
-    /// Advances at most one pending request by `budget` expansions, resuming
-    /// the in-progress search in `finder`. Emplaces `PathComp` on completion
-    /// (goal, unreachable, blocked, or node-cap); budget exhaustion simply
-    /// returns and resumes next tick. Requests serve in entity slot order.
+    /// Advances at most one pending request by up to `budget` expansions,
+    /// capped at `kExpansionsPerTick`, resuming the in-progress search.
+    /// Emplaces `PathComp` on completion; budget exhaustion resumes next tick.
+    /// Requests serve in entity slot order.
     void stepPathfinding(const sim::ChunkGrid &grid, sim::Registry &registry, Pathfinder &finder, u32 budget);
+
+    /// Consume the unique, row-major net writes at the released boundary,
+    /// after terrain and actor poses are committed and before the next search
+    /// or movement step. Only vacuum transitions change navigation.
+    void applyReleasedNavigationWrites(
+        sim::Registry &registry, Pathfinder &finder, std::span<const NavigationWrite> writes,
+        std::optional<sim::Entity> controlled = std::nullopt, u32 cells_per_metre = 1u,
+        u32 world_edge = sim::kWorldEdge);
+
+    /// Whether a topology change withdrew this request's previous route.
+    [[nodiscard]] bool waitsForReplacement(
+        const sim::Registry &registry, const Pathfinder &finder, sim::Entity entity) noexcept;
 
     /// Classifies every `PathComp` row: complete (or trivially satisfied)
     /// versus partial prefix versus blocked. Unregistered module reads zero.

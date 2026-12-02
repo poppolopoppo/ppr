@@ -124,8 +124,9 @@ export namespace pP::colony {
         Array<u32> m_property_indices{};
     };
 
+    [[nodiscard]] bool matterTerrainBirthFits(const MatterState &source, std::size_t reserved) noexcept;
     [[nodiscard]] Expected<MatterTerrainBirths> prepareMatterTerrainBirths(
-        const MatterState &source, std::span<const SlabCellWrite> writes, const ContentCatalog &catalog);
+        const MatterState &source, std::span<const SlabCellWrite> removals, const ContentCatalog &catalog);
 
     [[nodiscard]] Expected<Array<u32>> makeMatterTerrain(
         const sim::ChunkGrid &grid, std::span<const u16> solid_materials);
@@ -199,6 +200,7 @@ export namespace pP::colony {
 
     enum class EMatterEditKind : u8 {
         terrain_append,
+        terrain_births,
         particle_append,
         particle_replace,
     };

@@ -334,6 +334,63 @@ namespace pP::physics {
         }
     }
 
+    std::error_code ChunkColliders::appendSweptInterest(
+        const Scene &scene, const BodyHandle body, const u32 chunk_edge,
+        std::vector<ColliderChunkPos> &interest) const {
+        if (m_geometry.m_width_cells == 0u or chunk_edge == 0u or chunk_edge > 1024u) {
+            PPR_RETURN_ERROR_ON_FAIL(Physics, std::errc::invalid_argument);
+        }
+
+        const auto sweep = scene.sweptBodyBounds(body);
+        PPR_RETURN_ERROR_ON_FAIL(Physics, sweep);
+        if (not std::isfinite(sweep->m_min_x) or
+            not std::isfinite(sweep->m_min_y) or
+            not std::isfinite(sweep->m_max_x) or
+            not std::isfinite(sweep->m_max_y)) {
+            PPR_RETURN_ERROR_ON_FAIL(Physics, std::errc::result_out_of_range);
+        }
+
+        // Keep origin subtraction and seam quantization in double precision.
+        const double h = static_cast<double>(m_geometry.m_cell_size_m);
+        const double chunk_metres = h * static_cast<double>(chunk_edge);
+        const double width = h * static_cast<double>(m_geometry.m_width_cells);
+        const double height = h * static_cast<double>(m_geometry.m_height_cells);
+        const double origin_x = static_cast<double>(m_geometry.m_origin_x_m);
+        const double origin_y = static_cast<double>(m_geometry.m_origin_y_m);
+        const double min_x = static_cast<double>(sweep->m_min_x) - origin_x;
+        const double max_x = static_cast<double>(sweep->m_max_x) - origin_x;
+        const double min_y = static_cast<double>(sweep->m_min_y) - origin_y;
+        const double max_y = static_cast<double>(sweep->m_max_y) - origin_y;
+        if (max_x < 0.0 or max_y < 0.0 or min_x > width or min_y > height) {
+            return {};
+        }
+
+        // Closed bounds: a low edge exactly on a seam touches the preceding
+        // chunk too. Clamp before converting so off-world bodies stay safe.
+        const i32 last_x = static_cast<i32>((m_geometry.m_width_cells - 1u) / chunk_edge);
+        const i32 last_y = static_cast<i32>((m_geometry.m_height_cells - 1u) / chunk_edge);
+        const auto firstChunk = [&](const double low, const double extent, const i32 last) {
+            const auto chunk = static_cast<i32>(std::ceil(std::clamp(low, 0.0, extent) / chunk_metres)) - 1;
+            return std::clamp(chunk, 0, last);
+        };
+        const auto lastChunk = [&](const double high, const double extent, const i32 last) {
+            const auto chunk = static_cast<i32>(std::floor(std::clamp(high, 0.0, extent) / chunk_metres));
+            return std::clamp(chunk, 0, last);
+        };
+
+        const i32 first_x = firstChunk(min_x, width, last_x);
+        const i32 first_y = firstChunk(min_y, height, last_y);
+        const i32 end_x = lastChunk(max_x, width, last_x);
+        const i32 end_y = lastChunk(max_y, height, last_y);
+        for (i32 y = first_y; y <= end_y; ++y) {
+            for (i32 x = first_x; x <= end_x; ++x) {
+                interest.push_back({x, y});
+            }
+        }
+
+        return {};
+    }
+
     std::error_code ChunkColliders::refreshBlocks(
         Scene &scene, const std::span<const u32> case_words, const std::span<const ColliderDualChange> dirty,
         const std::span<const ColliderChunkPos> interest, const u32 chunk_edge) {
@@ -465,6 +522,10 @@ namespace pP::physics {
     // ------------------------------------------------------------------
     // queries
     // ------------------------------------------------------------------
+
+    std::span<const ColliderBlockPos> ChunkColliders::activeBlocks() const noexcept {
+        return m_active_blocks;
+    }
 
     std::size_t ChunkColliders::chainCount(const ColliderBlockPos block) const noexcept {
         const auto it = m_chains.find(block);

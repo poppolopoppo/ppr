@@ -884,6 +884,12 @@ namespace pP::game::tests::detail::checkpoint {
 
         sim::Registry scratch;
         PPR_TEST_ASSERT(not registerColonyComponents(scratch));
+        const auto request_id = scratch.componentId<PathReq>();
+        const auto path_id = scratch.componentId<PathComp>();
+        PPR_TEST_ASSERT(request_id and path_id);
+        const auto &columns = recoded->m_snapshot.m_ecs.m_columns;
+        PPR_TEST_ASSERT(columns[*request_id].m_stride == 28u and columns[*path_id].m_stride == 2060u);
+
         PPR_TEST_ASSERT(not sim::restore(scratch, recoded->m_snapshot));
         PPR_TEST_ASSERT(scratch.get<Plan>(actor) == nullptr);
         PPR_TEST_ASSERT(scratch.get<PathReq>(actor) == nullptr);

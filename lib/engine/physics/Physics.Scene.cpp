@@ -506,6 +506,15 @@ namespace pP::physics {
         return {};
     }
 
+    bool Scene::isChunkChainValid(const ChainHandle handle) const noexcept {
+        if (not m_runtime) {
+            return false;
+        }
+
+        const auto chain = m_runtime->m_chains.find(handle.m_serial);
+        return chain != m_runtime->m_chains.end() and b2Chain_IsValid(chain->second);
+    }
+
     // ------------------------------------------------------------------
     // sensors + contacts
     // ------------------------------------------------------------------
@@ -735,6 +744,43 @@ namespace pP::physics {
         return BodyState{
             position.x, position.y, b2Rot_GetAngle(b2Body_GetRotation(entry->m_body)), velocity.x, velocity.y,
             b2Body_GetAngularVelocity(entry->m_body)};
+    }
+
+    Expected<BodySweepBounds> Scene::sweptBodyBounds(const BodyHandle handle) const {
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            Physics, m_runtime ? std::error_code{} : error(std::errc::operation_not_permitted));
+        const Runtime::Entry *const entry = m_runtime->find(handle);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            Physics, entry != nullptr ? std::error_code{} : error(std::errc::invalid_argument));
+
+        const b2BodyId body = entry->m_body;
+        const auto centre = b2Body_GetWorldCenter(body);
+        const b2Vec2 velocity = b2Body_GetLinearVelocity(body);
+        const auto motion = b2Body_GetType(body);
+        const bool dynamic_awake = motion == b2_dynamicBody and b2Body_IsAwake(body);
+        const float dt = motion == b2_kinematicBody or dynamic_awake ? m_runtime->m_dt : 0.0f;
+        const b2Vec2 gravity = b2World_GetGravity(m_runtime->m_world);
+        const float gravity_factor = dynamic_awake ? b2Body_GetGravityScale(body) * dt * dt : 0.0f;
+
+        const float start_x = centre.x;
+        const float start_y = centre.y;
+        const float linear_x = start_x + velocity.x * dt;
+        const float linear_y = start_y + velocity.y * dt;
+        // A full step at the gravity-adjusted velocity bounds the gravity
+        // contribution of Box2D's substeps. Include the linear endpoints to
+        // cover either sign of gravity, including direction reversals.
+        const float end_x = linear_x + gravity.x * gravity_factor;
+        const float end_y = linear_y + gravity.y * gravity_factor;
+
+        const float half_width = entry->m_half_width;
+        const float half_height = entry->m_half_height;
+        const float shape_radius = entry->m_geometry == EGeometry::circle ? half_width
+                                                                          : std::hypot(half_width, half_height);
+        const auto local_centre = b2Body_GetLocalCenter(body);
+        const float radius = shape_radius + std::hypot(local_centre.x, local_centre.y);
+        return BodySweepBounds{
+            std::min({start_x, linear_x, end_x}) - radius, std::min({start_y, linear_y, end_y}) - radius,
+            std::max({start_x, linear_x, end_x}) + radius, std::max({start_y, linear_y, end_y}) + radius};
     }
 
     // ------------------------------------------------------------------

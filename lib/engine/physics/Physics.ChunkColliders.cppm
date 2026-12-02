@@ -75,6 +75,11 @@ export namespace pP::physics {
         ChunkColliders(ChunkColliders &&) noexcept = default;
         ChunkColliders &operator=(ChunkColliders &&) noexcept = default;
 
+        /// Appends all native chunks touched by the body's next-step swept bounds.
+        /// Callers may supply existing interest; refreshBlocks deduplicates block owners.
+        [[nodiscard]] std::error_code appendSweptInterest(
+            const Scene &scene, BodyHandle body, u32 chunk_edge, std::vector<ColliderChunkPos> &interest) const;
+
         // block refresh:
         /// Current packed dual cases (one nibble per biased row-major dual); dirty lists every
         /// changed case. Interest contains native chunk coordinates, not block coordinates.
@@ -85,6 +90,9 @@ export namespace pP::physics {
             std::span<const ColliderChunkPos> interest, u32 chunk_edge);
 
         // queries:
+        /// Borrowed deduplicated block interest in row-major order, valid until the next refresh.
+        [[nodiscard]] std::span<const ColliderBlockPos> activeBlocks() const noexcept;
+
         [[nodiscard]] std::size_t chainCount(ColliderBlockPos block) const noexcept;
 
         /// Borrowed ordered polyline and ghost payload, valid until the next mutation.

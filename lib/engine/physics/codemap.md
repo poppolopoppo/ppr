@@ -95,6 +95,11 @@ whole-batch checks and delegates only its bookkeeping tail to this commit.
   interested native chunks. It deduplicates the intersecting 16×16 dual blocks,
   builds entering blocks, refreshes dirty blocks and affected ghost neighbours,
   and retires exiting chains before the next step.
+  - The colony keeps its padded body neighbourhood and adds
+    `appendSweptInterest` from each live body before stepping. `Scene` predicts
+    next-step free motion from the current centre of mass, linear velocity,
+    fixed timestep and gravity scale. A rotation-safe radius expands that
+    sweep before it is intersected with native chunks.
   - Extraction uses the directed `engine.math` chords, with solid on the left
     and disconnected saddles. A sorted endpoint walk joins signed 1/32-cell
     keys, then converts the points to metres. Open chains read their exterior

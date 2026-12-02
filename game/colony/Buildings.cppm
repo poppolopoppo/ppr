@@ -90,11 +90,21 @@ export namespace pP::colony {
         sim::ChunkGrid &grid, sim::Registry &registry, Pathfinder &finder, Array<sim::ChunkPos> &touched,
         u32 cell_budget, const ContentCatalog *catalog = nullptr);
 
+    enum class EErrandCell : u8 {
+        changed,
+        skip,
+        defer_errand,
+        wait
+    };
+
     [[nodiscard]] std::error_code planErrands(
         sim::Registry &registry, u32 edge, u32 cell_budget, const ContentCatalog *catalog,
+        std23::function_ref<bool(bool row_setup)> visit,
         std23::function_ref<Expected<sim::Cell>(sim::GlobalCellPos)> read,
-        std23::function_ref<Expected<bool>(sim::GlobalCellPos, sim::Cell, sim::Cell)> write,
+        std23::function_ref<Expected<EErrandCell>(sim::GlobalCellPos, sim::Cell, sim::Cell)> write,
         std23::function_ref<void(sim::Entity, u32)> save_progress);
+
+    [[nodiscard]] bool reservedForErrand(sim::Registry &registry, sim::GlobalCellPos pos);
 
     /// Live (incomplete) errand rows.
     [[nodiscard]] u32 liveErrandCount(sim::Registry &registry);
