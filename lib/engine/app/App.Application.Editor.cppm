@@ -13,6 +13,7 @@ import :renderer.post_process_pass;
 import :renderer.presentation;
 import :renderer.reconstruction_pass;
 import :renderer.triangle_pass;
+import :renderer.types;
 import :renderer.world_lighting_pass;
 import :service.client;
 import :service.input;
@@ -20,6 +21,7 @@ import :ui.imgui;
 
 import engine.core;
 import engine.image;
+import engine.math;
 import engine.mesh;
 import engine.rhi;
 import engine.shader;
@@ -290,9 +292,6 @@ export namespace pP {
         void buildRenderRequest_(RenderFrameRequest &request, FramePacket packet);
         [[nodiscard]] std::error_code provisionRenderWork_(
             const RenderFrameRequest &request, const PresentationGrid &grid, const PictureDecision &decision);
-        [[nodiscard]] std::error_code runPreparedRenderWork_(
-            const RenderFrameRequest &request, RenderFrameResult &out_result, const DesiredPicture &desired,
-            const PictureDecision &decision, std::optional<u32> injected_stage, bool reject_prepared_scene);
         [[nodiscard]] SurfaceWindowSnapshot windowSnapshot_(const FramePacket &packet) const noexcept;
         u64 m_frame_capture_sequence{}; // Main-side monotonically reserved identity.
         u64 m_frame_capture_success_sequence{}; // Main-side completed clean result.
@@ -328,19 +327,108 @@ export namespace pP {
             RenderFrameResult &m_result;
             const ITimerClock *m_clock;
             RenderCpuObservations &m_cpu;
+            SurfaceGeneration m_prepared_surface_generation;
             std::optional<u32> m_injected_stage;
             bool m_reject_prepared_scene{};
+            bool m_scene_inputs_active{};
+            bool m_slab_work_armed{};
+            bool m_lighting_armed{};
         };
 
+        struct PreparedPicture {
+            DesiredPicture m_desired;
+            PictureDecision m_decision;
+        };
+
+        struct SceneAttempt {
+            const CameraSnapshot &m_camera;
+            const PresentationGrid &m_grid;
+            std::variant<LiveAB, GridPass::ReleasedSceneFacts> m_source;
+            WorldLightingFrame m_lighting{};
+            GridWorldIdentity m_world{};
+            u64 m_coverage{};
+            u64 m_serial{};
+            GridPass::SceneStaging m_staging{};
+        };
+
+        class CpuObservationScope {
+        public:
+            CpuObservationScope(const ITimerClock *const clock, TimeSpan &duration) noexcept
+                : m_clock(clock), m_duration(duration), m_start(clock ? clock->now() : TimePoint{}) {
+            }
+
+            ~CpuObservationScope() noexcept {
+                if (m_clock) {
+                    m_duration += m_clock->now() - m_start;
+                }
+            }
+
+        private:
+            const ITimerClock *m_clock;
+            TimeSpan &m_duration;
+            TimePoint m_start;
+        };
+
+        [[nodiscard]] Expected<std::optional<PresentationGrid>> claimRenderWork_(
+            const RenderFrameRequest &request, RenderFrameResult &result);
+        [[nodiscard]] Expected<std::optional<PreparedPicture>> selectRenderWork_(
+            const RenderFrameRequest &request, RenderFrameResult &result, const PresentationGrid &grid);
         [[nodiscard]] OwnerAvailability pictureAvailability_(const RenderFrameRequest &request);
-        [[nodiscard]] std::error_code executeAB_(
-            RenderAttempt &attempt, const CameraSnapshot &camera, const PresentationGrid &grid,
-            const PostProcessPass::AppliedPictureKey &requested_key, const LiveInputPermit *live,
-            const GridPass::ReleasedSceneFacts *released, bool &slab_work_armed);
-        void presentPicture(PictureReadLease picture, RenderAttempt &attempt, bool lighting_armed);
-        void presentNoWorld(NoWorldScreen screen, RenderAttempt &attempt);
+        void beginRenderAttempt_(RenderAttempt &attempt);
+        void collectRenderAttempt_(const RenderAttempt &attempt);
+        void releaseSceneInputs_(const RenderAttempt &attempt) noexcept;
+        [[nodiscard]] Expected<std::optional<SceneAttempt>> prepareSelectedScene_(
+            RenderAttempt &attempt, const PreparedPicture &picture);
+
+        [[nodiscard]] std::error_code validateSceneInputs_(const RenderFrameRequest &request);
+        [[nodiscard]] Expected<bool> prepareScene_(RenderAttempt &attempt, SceneAttempt &scene);
+        [[nodiscard]] Expected<bool> stageLiveInputs_(
+            RenderAttempt &attempt, GridPass::SceneStaging &staging, rhi::IDevice &device);
+        [[nodiscard]] Expected<bool> beginSceneTargets_(
+            RenderAttempt &attempt, const SceneAttempt &scene, rhi::IDevice &device, float cell_size);
+        [[nodiscard]] std::error_code updateScenePasses_(
+            const RenderFrameRequest &request, const WorldLightingControls &lighting);
+        [[nodiscard]] std::error_code drawSceneContent_(
+            const DrawContext &context, const RenderAttempt &attempt, const GridPass::ReleasedSceneFacts *released);
+        void executeSceneStage_(RenderAttempt &attempt, SceneAttempt &scene);
+        void submitSceneStage_(
+            RenderAttempt &attempt, SceneAttempt &scene, const rhi::RenderPassDesc &desc, const DrawSubmission &draw,
+            PreRenderCallback prepare, PostRenderCallback finalize, const ERenderPreparation &preparation);
+        void publishSceneReceipt_(const RenderAttempt &attempt, const SceneAttempt &scene);
+
+        [[nodiscard]] PostProcessPass::PictureSource resolvePictureSource_(
+            const RenderAttempt &attempt, const SceneAttempt &scene, PostProcessPass::AppliedPictureKey key);
+        void executeResolveStage_(
+            RenderAttempt &attempt, const SceneAttempt &scene, const PostProcessPass::AppliedPictureKey &key);
+
+        [[nodiscard]] std::error_code executePresentStage_(RenderAttempt &attempt, const PictureDecision &decision);
+        void presentPicture(PictureReadLease picture, RenderAttempt &attempt);
+        void presentNoWorld_(RenderAttempt &attempt);
         void submitPresentPasses_(RenderAttempt &attempt, std::span<SurfaceRenderPass> passes, bool capture);
+        void settlePicturePresent_(
+            RenderAttempt &attempt, PictureReadLease picture, const PostProcessPass::PictureSource &source,
+            bool inspection_active);
         [[nodiscard]] std::error_code finishRenderAttempt_(const RenderAttempt &attempt);
+
+        [[nodiscard]] static FrameWorkCounts frameWorkCounts_() noexcept;
+        [[nodiscard]] static FrameTraceEvent tracePacket_(
+            const RenderFrameRequest &request, const char *event, const char *phase, int2 target = zero_v) noexcept;
+        static void traceStageSettlement_(FrameTraceEvent &event, const RenderStageResult &stage) noexcept;
+        void traceObsoleteSurface_(const RenderFrameRequest &request);
+        void tracePictureSelection_(const RenderAttempt &attempt, const PreparedPicture &picture);
+        [[nodiscard]] FrameTraceEvent traceScene_(
+            const RenderAttempt &attempt, const SceneAttempt &scene, const char *stage, const char *phase, int2 extent);
+        void traceSceneCapacity_(
+            const RenderAttempt &attempt, const SceneAttempt &scene, const char *phase, int2 extent,
+            std::error_code error);
+        void traceSceneSubmit_(const RenderAttempt &attempt, const SceneAttempt &scene, ERenderPreparation preparation);
+        void traceResolveStage_(
+            const RenderAttempt &attempt, const SceneAttempt &scene, const RenderStageResult *settled);
+        void tracePresent_(
+            const RenderAttempt &attempt, PictureReadLease picture, const PostProcessPass::PictureSource &source,
+            const RenderStageResult *settled);
+        void traceNoWorld_(const RenderAttempt &attempt);
+        void traceStageCapacity_(const RenderFrameRequest &request, u32 dropped_stage, std::error_code error);
 
         // Submission acceptance is independent of present: every participant
         // stamps off the accepted SUBMIT value (lastSubmitted advancement),

@@ -70,6 +70,11 @@ target_sources(engine.app
 
         App.Application.cpp
         App.Application.Editor.cpp
+        App.Application.Editor.Execute.cpp
+        App.Application.Editor.Present.cpp
+        App.Application.Editor.Resolve.cpp
+        App.Application.Editor.Scene.cpp
+        App.Application.Editor.Trace.cpp
         App.Display.cpp
         App.Display.Settings.cpp
         App.Image.Png.cpp
