@@ -139,6 +139,7 @@ namespace pP::game {
             case EDisplayExerciseActionKind::restore_window: return "restore_window";
             case EDisplayExerciseActionKind::reload_overlay: return "reload_overlay";
             case EDisplayExerciseActionKind::capture_image: return "capture_image";
+            case EDisplayExerciseActionKind::terrain_toolbar_roundtrip: return "terrain_toolbar_roundtrip";
             case EDisplayExerciseActionKind::wait_suspension: return "wait_suspension";
             case EDisplayExerciseActionKind::quit: return "quit";
         }
@@ -527,7 +528,7 @@ namespace pP::game {
         addCase_("transactions_capture", "8-transactions", "Transaction group capture");
         addCapture_("transactions_capture", "08-transactions.png");
 
-        // 9. minimize/restore twice and the ordinary production quit.
+        // 9. minimize/restore twice.
         for (u32 round = 1u; round <= 2u; ++round) {
             const std::string minimize = std::format("minimize_{}", round);
             addCase_(minimize, "9-window-lifecycle", "Minimize through the ordinary window service");
@@ -554,6 +555,16 @@ namespace pP::game {
             resume.m_record_as_tested = true;
             addStep_(std::move(resume));
         }
+        addCase_(
+            "terrain_toolbar_roundtrip", "10-terrain",
+            "Select Terrain on the game rail and return through Workspace after checking its disabled route");
+        addStep_(
+            Step{
+                .m_kind = EDisplayExerciseActionKind::terrain_toolbar_roundtrip,
+                .m_case = "terrain_toolbar_roundtrip"});
+        addCase_("terrain_continuous_replay", "10-terrain", "Replay native continuous input at 30, 60 and 120 Hz");
+        markCase_("terrain_continuous_replay", EDisplayExerciseStatus::incomplete, "blocked_by=writer-contract");
+
         addCase_("quit", "9-window-lifecycle", "Ordinary production quit and clean drain");
         Step quit{};
         quit.m_kind = EDisplayExerciseActionKind::quit;
@@ -1221,7 +1232,10 @@ namespace pP::game {
     std::optional<DisplayExerciseAction> DisplayExercise::emitStep_(
         Step &step, const DisplayExerciseObservation &observed, const TimePoint now) {
         m_await_start = now;
-        m_await_deadline = now + secondsSpan(kDisplayExerciseTransitionSeconds);
+        m_await_deadline = now + secondsSpan(
+                                     step.m_kind == EDisplayExerciseActionKind::terrain_toolbar_roundtrip
+                                         ? 3.0f * kDisplayExerciseTransitionSeconds
+                                         : kDisplayExerciseTransitionSeconds);
         m_await_prior = observed.m_committed;
         m_await_revision = observed.m_settings_revision;
         m_await_frame = observed.m_presented_frame;
@@ -1363,6 +1377,21 @@ namespace pP::game {
         }
 
         switch (step.m_kind) {
+            case EDisplayExerciseActionKind::terrain_toolbar_roundtrip:
+                if (observed.m_action_error) {
+                    completeStep_(step, EDisplayExerciseStatus::failed, observed.m_action_message, observed, now);
+                    return true;
+                }
+
+                if (not observed.m_terrain_toolbar_complete) {
+                    return false;
+                }
+
+                completeStep_(
+                    step, EDisplayExerciseStatus::passed, "Terrain selection and Workspace roundtrip acknowledged",
+                    observed, now);
+                return true;
+
             case EDisplayExerciseActionKind::apply_display: {
                 if (step.m_timeout_after_ack and m_await_confirmed) {
                     if (observed.m_settings_revision > m_timeout_ack_revision and
@@ -1855,6 +1884,10 @@ namespace pP::game {
             entry->m_final_logical = observed.m_logical_extent;
             entry->m_final_framebuffer = observed.m_framebuffer_extent;
             entry->m_end_seconds = time::seconds(now >= m_begin ? now - m_begin : TimeSpan{});
+            if (step.m_kind == EDisplayExerciseActionKind::terrain_toolbar_roundtrip) {
+                entry->m_evidence = observed.m_terrain_toolbar_evidence;
+            }
+
             if (step.m_record_as_tested) {
                 entry->m_observed_logical = observed.m_logical_extent;
                 entry->m_observed_framebuffer = observed.m_framebuffer_extent;
@@ -2205,7 +2238,7 @@ namespace pP::game {
         for (std::size_t index = 0u; index < m_cases.size(); ++index) {
             const DisplayExerciseCase &entry = m_cases[index];
             json += std::format(
-                "{}{{\"id\":{},\"group\":{},\"description\":{},\"status\":{},\"reason\":{},\"action\":{},\"requested\":{},\"requested_logical\":[{},{}],\"observed_logical\":{},\"observed_framebuffer\":{},\"final_logical\":{},\"final_framebuffer\":{},\"fullscreen\":{},\"monitor\":{},\"refresh_hz\":{},\"ack_revision\":{},\"presented_frame\":{},\"timestamps\":{{\"start_seconds\":{:.3f},\"end_seconds\":{:.3f}}},\"presentation_grid\":{},\"history\":{{\"reset\":{},\"frame\":{},\"index\":{},\"phase\":{},\"grid\":{}}},\"trial\":{{\"armed\":{},\"kept\":{},\"seconds_left\":{:.2f}}},\"image\":{}}}",
+                "{}{{\"id\":{},\"group\":{},\"description\":{},\"status\":{},\"reason\":{},\"action\":{},\"requested\":{},\"requested_logical\":[{},{}],\"observed_logical\":{},\"observed_framebuffer\":{},\"final_logical\":{},\"final_framebuffer\":{},\"fullscreen\":{},\"monitor\":{},\"refresh_hz\":{},\"ack_revision\":{},\"presented_frame\":{},\"timestamps\":{{\"start_seconds\":{:.3f},\"end_seconds\":{:.3f}}},\"presentation_grid\":{},\"history\":{{\"reset\":{},\"frame\":{},\"index\":{},\"phase\":{},\"grid\":{}}},\"trial\":{{\"armed\":{},\"kept\":{},\"seconds_left\":{:.2f}}},\"image\":{}",
                 index == 0u ? "" : ",", jsonString_(entry.m_id), jsonString_(entry.m_group),
                 jsonString_(entry.m_description), jsonString_(statusText_(entry.m_status)), jsonString_(entry.m_reason),
                 jsonString_(entry.m_action), jsonString_(entry.m_requested), entry.m_requested_width,
@@ -2218,6 +2251,11 @@ namespace pP::game {
                 entry.m_history_reset_frame, entry.m_history_index, entry.m_history_phase,
                 entry.m_has_history_grid ? jsonGrid_(entry.m_history_grid) : "null", entry.m_trial_armed,
                 entry.m_trial_kept, entry.m_trial_seconds_left, jsonString_(entry.m_image));
+            if (not entry.m_evidence.empty()) {
+                json += std::format(",\"evidence\":{}", jsonString_(entry.m_evidence));
+            }
+
+            json += "}";
         }
         json += "],\n";
 

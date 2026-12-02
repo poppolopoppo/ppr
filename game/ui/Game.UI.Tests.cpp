@@ -27,6 +27,116 @@ import std;
 
 namespace pP::game::tests::detail::presentation {
     // ------------------------------------------------------------------
+    // terrain rail
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (terrain_item_is_present_on_the_game_tool_rail) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        auto &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = {1280.0f, 720.0f};
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        colony::ColonyPresentation snapshot{.m_speed = 1u};
+        colony::UiExerciseFrame observed{};
+        const colony::ColonyUiView view{.m_exercise = &observed, .m_colony = &snapshot};
+        colony::ColonyUiState state{};
+        const auto frame = [&] {
+            observed.m_items.clear();
+            ImGui::NewFrame();
+            const auto result = colony::drawColonyUi(view, {}, {}, state);
+            colony::observeUiExerciseFrame(&observed);
+            ImGui::Render();
+            return result;
+        };
+        for (int settle = 0; settle < 3; ++settle) {
+            std::ignore = frame();
+        }
+
+        const auto terrain = std::ranges::find(observed.m_items, "terrain_rail", &colony::UiExerciseItem::m_name);
+        PPR_TEST_ASSERT(terrain != observed.m_items.end());
+
+        const u32 terrain_id = terrain->m_id;
+        const float2 center = (terrain->m_min + terrain->m_max) * 0.5f;
+        PPR_TEST_ASSERT(terrain_id != 0u and terrain->m_enabled and terrain->m_frame == observed.m_frame);
+        io.AddMousePosEvent(center.x, center.y);
+        std::ignore = frame();
+        PPR_TEST_ASSERT(observed.m_hovered == terrain_id);
+
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        std::ignore = frame();
+        PPR_TEST_ASSERT(observed.m_active == terrain_id);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        const auto selected = frame();
+        PPR_TEST_ASSERT(selected.m_intent and selected.m_intent->m_kind == colony::EColonyIntent::select_tool);
+        PPR_TEST_ASSERT(selected.m_intent->m_arg == static_cast<u32>(colony::EColonyTool::terrain_add));
+
+        state.m_tool = colony::EColonyTool::terrain_add;
+        std::ignore = frame();
+        const auto opened = std::ranges::find(observed.m_items, "terrain_rail", &colony::UiExerciseItem::m_name);
+        PPR_TEST_ASSERT(opened != observed.m_items.end() and opened->m_id == terrain_id and opened->m_selected);
+    };
+
+    PPR_UNIT_TEST (workspace_edit_terrain_exposes_a_disabled_reason_and_dispatches_when_available) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        auto &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = {1280.0f, 900.0f};
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        colony::UiExerciseFrame observed{};
+        colony::WorldgenPanelView view{
+            .m_terrain_unavailable = "Wait for the captured game.", .m_exercise = &observed, .m_has_game = true};
+        colony::WorldgenPanelState state{};
+        const auto frame = [&] {
+            observed.m_items.clear();
+            ImGui::NewFrame();
+            auto intents = colony::drawWorldgenPanel(state, view);
+            colony::observeUiExerciseFrame(&observed);
+            ImGui::Render();
+            return intents;
+        };
+        for (int settle = 0; settle < 3; ++settle) {
+            std::ignore = frame();
+        }
+
+        const auto item = std::ranges::find(
+            observed.m_items, "workspace_edit_terrain", &colony::UiExerciseItem::m_name);
+        PPR_TEST_ASSERT(item != observed.m_items.end());
+        PPR_TEST_ASSERT(not item->m_enabled and item->m_disabled_reason == view.m_terrain_unavailable);
+        const float2 center = (item->m_min + item->m_max) * 0.5f;
+        const u32 item_id = item->m_id;
+
+        const auto click = [&] {
+            io.AddMousePosEvent(center.x, center.y);
+            std::ignore = frame();
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            std::ignore = frame();
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            return frame();
+        };
+        PPR_TEST_ASSERT(click().empty());
+
+        view.m_terrain_unavailable = {};
+        const auto intents = click();
+        PPR_TEST_ASSERT(intents.size() == 1u and intents.front().m_kind == colony::EWorkshopIntent::edit_terrain);
+
+        const auto enabled = std::ranges::find(
+            observed.m_items, "workspace_edit_terrain", &colony::UiExerciseItem::m_name);
+        PPR_TEST_ASSERT(enabled != observed.m_items.end() and enabled->m_enabled and enabled->m_id == item_id);
+    };
+
+    // ------------------------------------------------------------------
     // viewport reachability
     // ------------------------------------------------------------------
 
@@ -343,7 +453,7 @@ namespace pP::game::tests::detail::presentation {
         std::ignore = frame();
         PPR_TEST_ASSERT(not active("Colony###colony_summary") and active("Performance"));
 
-        state.m_tool = colony::EColonyTool::dig;
+        state.m_tool = colony::EColonyTool::terrain_delete;
         PPR_TEST_ASSERT(colony::colonyContextPanelVisible(state));
         std::ignore = frame();
         PPR_TEST_ASSERT(active("Tool context###colony_summary") and active("Performance"));
@@ -387,7 +497,7 @@ namespace pP::game::tests::detail::presentation {
         };
 
         // Any tool but Inspect keeps the cursor clear of the read-out.
-        state.m_tool = colony::EColonyTool::dig;
+        state.m_tool = colony::EColonyTool::terrain_delete;
         view.m_hover.m_world = true;
         io.AddMousePosEvent(400.0f, 600.0f);
         frame();
@@ -540,9 +650,6 @@ namespace pP::game::tests::detail::presentation {
         // the native popup on the next draw, and a menu choice selects a tool.
         auto *const rail = ImGui::FindWindowByName("##tool_rail");
         PPR_TEST_ASSERT(rail != nullptr);
-        const auto dig = click(itemCenter(rail, rail->GetID("###tool1")));
-        PPR_TEST_ASSERT(dig.m_intent and dig.m_intent->m_kind == colony::EColonyIntent::toggle_dig);
-
         const auto build = click(itemCenter(rail, rail->GetID("###tool2")));
         PPR_TEST_ASSERT(build.m_intent and build.m_intent->m_kind == colony::EColonyIntent::open_build_menu);
 
@@ -623,21 +730,23 @@ namespace pP::game::tests::detail::presentation {
             io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
 
             colony::ColonyPresentation snapshot{.m_speed = 1u};
-            const colony::ColonyUiView view{.m_colony = &snapshot};
+            colony::UiExerciseFrame observed{};
+            const colony::ColonyUiView view{.m_exercise = &observed, .m_colony = &snapshot};
             colony::ColonyUiState state{};
             state.m_colony_open = false;
 
             // Copy glyph UV identity while the current font bake is valid;
             // ImGui clears current baked-font state at frame completion.
             constexpr std::array tools{
-                colony::EColonyTool::inspect, colony::EColonyTool::dig, colony::EColonyTool::build_wall,
+                colony::EColonyTool::inspect, colony::EColonyTool::terrain_add, colony::EColonyTool::build_wall,
                 colony::EColonyTool::demolish, colony::EColonyTool::push, colony::EColonyTool::pull,
                 colony::EColonyTool::spawn, colony::EColonyTool::destroy};
             constexpr std::array glyphs{
-                pP::ui::icons::kInspect, pP::ui::icons::kDig, pP::ui::icons::kCubes, pP::ui::icons::kDemolish,
-                pP::ui::icons::kPush, pP::ui::icons::kPull, pP::ui::icons::kSpawn, pP::ui::icons::kDestroy};
+                pP::ui::icons::kInspect, pP::ui::icons::kCubes, pP::ui::icons::kDemolish, pP::ui::icons::kPush,
+                pP::ui::icons::kPull, pP::ui::icons::kSpawn, pP::ui::icons::kDestroy};
             std::array<ImVec4, glyphs.size()> glyph_uvs{};
             const auto frame = [&]() {
+                observed.m_items.clear();
                 ImGui::NewFrame();
                 const auto result = colony::drawColonyUi(view, {}, {}, state);
 
@@ -659,13 +768,17 @@ namespace pP::game::tests::detail::presentation {
             PPR_TEST_ASSERT(rail != nullptr and rail->Active);
             const ImVec2 original_size = rail->Size;
             const float gap = ImGui::GetStyle().ItemSpacing.y;
-            const float edge = rail->ContentSize.x;
-            PPR_TEST_ASSERT(edge > 0.0f and rail->Pos.y + rail->Size.y <= extent.y);
+            const auto terrain = std::ranges::find(observed.m_items, "terrain_rail", &colony::UiExerciseItem::m_name);
+            PPR_TEST_ASSERT(terrain != observed.m_items.end());
+
+            const float button_height = terrain->m_max.y - terrain->m_min.y;
+            const float button_width = terrain->m_max.x - terrain->m_min.x;
+            PPR_TEST_ASSERT(button_height > 0.0f and rail->Pos.y + rail->Size.y <= extent.y);
             PPR_TEST_ASSERT(not rail->ScrollbarY and rail->ScrollMax.y == 0.0f and rail->Scroll.y == 0.0f);
 
             // Exactly eight rows: a hidden lamp button would add one button
             // plus one item gap to the content height.
-            const float expected_content = edge * static_cast<float>(tools.size()) +
+            const float expected_content = button_height * static_cast<float>(tools.size()) +
                                            ImGui::GetStyle().ItemSpacing.y * static_cast<float>(tools.size() - 1u);
             PPR_TEST_ASSERT(std::abs(rail->ContentSize.y - expected_content) <= 1.0f);
 
@@ -681,17 +794,17 @@ namespace pP::game::tests::detail::presentation {
                 }
             }
 
-            if (glyph_vertices.size() != tools.size() * 4u) {
+            if (glyph_vertices.size() != glyphs.size() * 4u) {
                 _.log(
                     std::format(
                         "Rail glyph vertices: {} (expected {}), viewport {} x {}", glyph_vertices.size(),
-                        tools.size() * 4u, extent.x, extent.y)
+                        glyphs.size() * 4u, extent.x, extent.y)
                         .c_str());
             }
 
-            PPR_TEST_ASSERT(glyph_vertices.size() == tools.size() * 4u);
+            PPR_TEST_ASSERT(glyph_vertices.size() == glyphs.size() * 4u);
 
-            for (std::size_t index = 0u; index < tools.size(); ++index) {
+            for (std::size_t index = 0u; index < glyphs.size(); ++index) {
                 ImVec2 minimum{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
                 ImVec2 maximum{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
                 for (std::size_t corner = 0u; corner < 4u; ++corner) {
@@ -702,19 +815,24 @@ namespace pP::game::tests::detail::presentation {
                     maximum.y = std::max(maximum.y, position.y);
                 }
 
+                const std::size_t row = index == 0u ? index : index + 1u;
                 const ImVec2 button_minimum{
-                    rail->DC.CursorStartPos.x, rail->DC.CursorStartPos.y + static_cast<float>(index) * (edge + gap)};
-                const ImVec2 centre{button_minimum.x + edge * 0.5f, button_minimum.y + edge * 0.5f};
+                    rail->DC.CursorStartPos.x,
+                    rail->DC.CursorStartPos.y + static_cast<float>(row) * (button_height + gap)};
+                const ImVec2 centre{button_minimum.x + button_width * 0.5f, button_minimum.y + button_height * 0.5f};
                 PPR_TEST_ASSERT(std::abs((minimum.x + maximum.x) * 0.5f - centre.x) <= 1.0f);
                 PPR_TEST_ASSERT(std::abs((minimum.y + maximum.y) * 0.5f - centre.y) <= 1.0f);
                 PPR_TEST_ASSERT(minimum.x >= button_minimum.x and minimum.y >= button_minimum.y);
-                PPR_TEST_ASSERT(maximum.x <= button_minimum.x + edge and maximum.y <= button_minimum.y + edge);
+                PPR_TEST_ASSERT(
+                    maximum.x <= button_minimum.x + button_width and maximum.y <= button_minimum.y + button_height);
             }
 
             for (std::size_t index = 0u; index < tools.size(); ++index) {
                 const ImVec2 position{
-                    rail->DC.CursorStartPos.x + edge * 0.5f,
-                    rail->DC.CursorStartPos.y + static_cast<float>(index) * (edge + gap) + edge * 0.5f};
+                    rail->DC.CursorStartPos.x + button_width * 0.5f,
+                    rail->DC.CursorStartPos.y +
+                        static_cast<float>(index) * (button_height + gap) +
+                        button_height * 0.5f};
                 PPR_TEST_ASSERT(rail->ClipRect.Contains(position));
                 io.AddMousePosEvent(position.x, position.y);
                 std::ignore = frame();
@@ -722,8 +840,7 @@ namespace pP::game::tests::detail::presentation {
                 std::ignore = frame();
                 io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
                 const auto selected = frame();
-                const auto expected = tools[index] == colony::EColonyTool::dig ? colony::EColonyIntent::toggle_dig
-                                      : tools[index] == colony::EColonyTool::build_wall
+                const auto expected = tools[index] == colony::EColonyTool::build_wall
                                           ? colony::EColonyIntent::open_build_menu
                                           : colony::EColonyIntent::select_tool;
                 PPR_TEST_ASSERT(selected.m_intent and selected.m_intent->m_kind == expected);
@@ -1973,6 +2090,8 @@ namespace pP::game::tests {
 
     const UnitTest presentation_suite = UnitTest::Named("ui") / [](UnitTest::IRun &_) -> void {
         _.recurse({
+            detail::presentation::terrain_item_is_present_on_the_game_tool_rail,
+            detail::presentation::workspace_edit_terrain_exposes_a_disabled_reason_and_dispatches_when_available,
             detail::presentation::utility_windows_fit_normal_narrow_and_degenerate_viewports,
             detail::presentation::world_progress_close_frame_is_not_playable_capture_eligible,
             detail::presentation::colony_chrome_preserves_a_world_region_at_normal_and_narrow_sizes,

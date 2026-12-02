@@ -508,7 +508,7 @@ namespace pP::colony {
         /// its dark text token, and the disabled alpha still applies over it.
         void actionButton(
             const char *label, const std::string_view reason, const EWorkshopIntent kind,
-            Array<WorkshopIntent> &intents, const bool primary = false) {
+            Array<WorkshopIntent> &intents, const bool primary = false, UiExerciseFrame *const exercise = nullptr) {
             ImGui::BeginDisabled(not reason.empty());
             if (primary) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ui::theme::kAccent.vec4());
@@ -521,6 +521,7 @@ namespace pP::colony {
                 ImGui::PopStyleColor(4);
             }
             ImGui::EndDisabled();
+            observeUiExerciseItem(exercise, "workspace_edit_terrain", reason);
             disabledReason(reason);
             if (pressed) {
                 emit(intents, kind);
@@ -1419,6 +1420,12 @@ namespace pP::colony {
                 game_label, game_reason,
                 view.m_has_game ? EWorkshopIntent::return_to_game : EWorkshopIntent::start_game, intents, true);
 
+            constexpr auto terrain_label = "Edit terrain in game###workspace_edit_terrain";
+            continue_row(terrain_label);
+            actionButton(
+                terrain_label, view.m_terrain_unavailable, EWorkshopIntent::edit_terrain, intents, true,
+                view.m_exercise);
+
             if (view.m_has_game) {
                 continue_row("New game###workshop_new_game");
                 const char *const new_game_reason =
@@ -1451,6 +1458,12 @@ namespace pP::colony {
                     ? "No active operation or automatic preview to cancel."
                     : "",
                 EWorkshopIntent::cancel, intents);
+
+            if (not view.m_terrain_unavailable.empty()) {
+                ImGui::TextDisabled(
+                    "Terrain editing: %.*s", static_cast<int>(view.m_terrain_unavailable.size()),
+                    view.m_terrain_unavailable.data());
+            }
 
             ImGui::Separator();
         }

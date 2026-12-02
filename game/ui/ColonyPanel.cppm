@@ -5,6 +5,7 @@ export module game.colony.panel;
 
 import engine.app;
 import engine.core;
+import engine.math;
 import engine.sim;
 import game.colony.agents;
 import game.colony.tools;
@@ -35,14 +36,10 @@ export namespace pP::colony {
         bool m_show_highlight{};
     };
 
-    /// Tools the player can select; `EColonyIntent::select_tool` carries one
-    /// in `ColonyIntent::m_arg`. A toggle is not a selection, so the dig
-    /// arm/stow gesture has its own intent (see `toggle_dig` below). `none`
-    /// is the startup and dismissed state: no tool is active and the tool
-    /// context panel stays hidden.
+    /// `EColonyIntent::select_tool` carries the selected tool in `m_arg`.
     enum class EColonyTool : u8 {
         inspect,
-        dig,
+        terrain_delete,
         build_wall,
         demolish,
         push,
@@ -51,6 +48,23 @@ export namespace pP::colony {
         destroy,
         build_lamp,
         none,
+        terrain_add,
+        terrain_erode,
+        terrain_heat,
+    };
+
+    [[nodiscard]] constexpr bool isTerrainTool(const EColonyTool tool) noexcept {
+        return tool == EColonyTool::terrain_add or
+               tool == EColonyTool::terrain_delete or
+               tool == EColonyTool::terrain_erode or
+               tool == EColonyTool::terrain_heat;
+    }
+
+    struct TerrainBrushSettings final {
+        std::string m_material{};
+        float m_radius_cells{0.5f};
+        float m_kelvin{293.0f};
+        bool m_continuous{};
     };
 
     /// The single intent vocabulary for the colony UI. Every toolbar button,
@@ -64,7 +78,6 @@ export namespace pP::colony {
         regenerate, // opens the in-game New Game workspace
         // (R and "New world"); true performs it
         select_tool, // m_arg = EColonyTool
-        toggle_dig, // G and the Dig button arm/stow the dig tool
         toggle_edit_highlight, // H: flip the edit-chunk highlight
         toggle_grid_overlay, // V: flip the chunk grid overlay (flag only; the debug submission draws it)
         cancel, // Esc chain: follow, held gesture, tool, pin, help
@@ -201,6 +214,8 @@ export namespace pP::colony {
 
         /// Host reads this live draft when it snapshots a tool gesture.
         ToolSettings m_tools{};
+        TerrainBrushSettings m_terrain{};
+        std::string m_terrain_refusal{};
 
         // selection and diagnostic controls:
         std::optional<sim::GlobalCellPos> m_pinned{};
@@ -214,6 +229,7 @@ export namespace pP::colony {
         /// screen; dismissing it returns here. `m_colony_open` is the slower
         /// management view of the Inspect tool, not an independent window.
         EColonyTool m_tool{EColonyTool::none};
+        EColonyTool m_terrain_tool{EColonyTool::terrain_add};
         bool m_colony_open{false};
         bool m_performance_open{false};
         bool m_display_open{false};
@@ -408,9 +424,48 @@ export namespace pP::colony {
         std::string_view m_key{}, m_label{};
     };
 
+    // ------------------------------------------------------------------
+    // exercise UI observation
+    // ------------------------------------------------------------------
+
+    struct UiExerciseItem final {
+        std::string m_name{}, m_disabled_reason{};
+        float2 m_min{zero_v}, m_max{zero_v};
+        u32 m_id{}, m_frame{};
+        bool m_enabled{}, m_selected{};
+    };
+
+    struct UiExerciseFrame final {
+        Array<UiExerciseItem> m_items{};
+        u32 m_frame{}, m_hovered{}, m_active{}, m_nav{}, m_nav_window{}, m_popup{};
+        bool m_primary_down{};
+    };
+
+    /// Copies the last submitted named ImGui item. A null observer does no work.
+    void observeUiExerciseItem(
+        UiExerciseFrame *frame, std::string_view name, std::string_view disabled_reason = {}, bool selected = false);
+
+    /// Called after all native UI surfaces have drawn, while ImGui still owns the frame.
+    void observeUiExerciseFrame(UiExerciseFrame *frame) noexcept;
+
+    // ------------------------------------------------------------------
+    // colony frame
+    // ------------------------------------------------------------------
+
+    struct ColonyToolChrome final {
+        float2 m_min{zero_v}, m_max{zero_v};
+
+        [[nodiscard]] bool contains(float2 point) const noexcept {
+            return point.x >= m_min.x and point.y >= m_min.y and point.x < m_max.x and point.y < m_max.y;
+        }
+    };
+
     /// Everything the panel renders this frame; all read-only snapshots.
     struct ColonyUiView final {
         std::span<const ToolMaterialChoice> m_tool_materials{};
+        std::span<const ToolMaterialChoice> m_terrain_materials{};
+        std::string_view m_terrain_unavailable{};
+        UiExerciseFrame *m_exercise{};
         const ColonyPresentation *m_colony{};
         /// Host-owned history; borrowed only by this synchronous draw, never retained or observed here.
         const ui::PerformanceWidget *m_performance{};
@@ -452,6 +507,7 @@ export namespace pP::colony {
     /// native input capture and cover background feedback with opaque surfaces.
     struct ColonyUiFrame final {
         std::optional<ColonyIntent> m_intent{};
+        std::array<ColonyToolChrome, 2u> m_tool_chrome{};
         float m_chrome_top{};
         float m_chrome_bottom{};
         float m_chrome_right{};

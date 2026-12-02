@@ -7,6 +7,7 @@ import engine.asset;
 import game.colony.content;
 import game.colony.worldgen_preview;
 import game.colony.asset_browser_panel;
+import game.colony.panel;
 import std;
 
 export namespace pP::colony {
@@ -27,6 +28,7 @@ export namespace pP::colony {
         close,
         return_to_game,
         start_game,
+        edit_terrain,
         edit_biome,
         edit_definition,
         clone_definition,
@@ -113,9 +115,11 @@ export namespace pP::colony {
         const WorldgenPreviewResult *m_preview{};
         u64 m_revision{}, m_validated_revision{};
         std::string_view m_status{}, m_diagnostics{}, m_loaded_root{};
+        std::string_view m_terrain_unavailable{};
         std::span<const config::Diagnostic> m_property_diagnostics{};
         u64 m_diagnostics_revision{};
         const asset::PackSet *m_index{};
+        UiExerciseFrame *m_exercise{};
         bool m_dirty{}, m_busy{}, m_can_undo{}, m_can_redo{}, m_publishing{}, m_closing{};
         bool m_preview_current{}, m_can_export{}, m_draft_invalid{}, m_has_game{}, m_starting{}, m_can_start_game{};
     };

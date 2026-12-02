@@ -411,6 +411,7 @@ namespace demo {
         std::unique_ptr<colony::WorldgenWorkshop> m_workshop{};
         colony::WorldgenPanelState m_workshop_ui{};
         game::ui::ChromeBounds m_ui_chrome{};
+        std::array<colony::ColonyToolChrome, 2u> m_terrain_chrome{};
         std::shared_ptr<const colony::AuthoredGameSource> m_authored_game_source{}, m_pending_authored_game_source{};
         colony::ContentSourceEpochToken m_workshop_load_prior_epoch{};
         enum class WorkshopGamePhase : u8 {
@@ -419,6 +420,7 @@ namespace demo {
             generating
         };
         WorkshopGamePhase m_workshop_game_phase{};
+        bool m_workshop_edit_terrain{};
         std::filesystem::path m_workshop_root{};
         std::filesystem::path m_workshop_pending_load_root{};
         std::unique_ptr<GridStagedFrame> m_workshop_restore{}, m_workshop_stage{}, m_workshop_queued{};
@@ -551,34 +553,25 @@ namespace demo {
         // Tool gesture ownership (interaction contract items 2+5). Press
         // snapshots ownership (world vs UI/camera) with the active tool and
         // client position; only a world-origin press acquires ownership.
-        // Release completes the owned gesture exactly once; cancellation
-        // (Esc, tool switch, focus loss, regen, shutdown) clears transient
-        // drag state but NEVER erases the accepted queue — update()'s drain
-        // owns accepted commands after accept, so a same-poll
-        // press/release still digs exactly one valid cell.
+        // Release completes the owned gesture exactly once. Terrain sends
+        // ordered begin/move/release or cancel records to the main owner.
         enum class EToolGestureOwner : u8 {
             none = 0,
             world,
         };
 
-        static constexpr std::size_t kMaxDragVisitedCells = 2048u;
-
         struct ToolGesture {
+            std::optional<colony::TerrainStrokeCommand> m_terrain{};
+            std::optional<sim::GlobalCellPos> m_footprint_anchor{};
             u64 m_world_generation{};
-            bool m_dig_armed{false};
+            float2 m_cursor_client{zero_v};
             EToolGestureOwner m_owner{EToolGestureOwner::none};
             bool m_held{false};
-            float2 m_cursor_client{zero_v};
-            Array<sim::GlobalCellPos> m_visited{};
-            std::optional<sim::GlobalCellPos> m_last_cell{};
-            // Slice 5 footprint anchor: the press snapshot for build_wall,
-            // build_lamp and demolish. The dig accepted queue above is never
-            // touched by the footprint path; footprint orders commit directly
-            // at release.
-            std::optional<sim::GlobalCellPos> m_footprint_anchor{};
+            bool m_terrain_continuous{};
         };
 
         ToolGesture m_tool{};
+        u64 m_next_terrain_stroke{}, m_refused_terrain_stroke{}, m_observed_terrain_refusals{};
 
         /// Slice 5 footprint preview: logic fills it while a build_wall,
         /// build_lamp or demolish press is held (anchor to current, inclusive,
@@ -633,7 +626,7 @@ namespace demo {
         };
         PanelWorldSnapshot m_panel_world{};
         Array<game::ui::FeedbackRect> m_ui_feedback{};
-        Array<colony::ToolMaterialChoice> m_ui_tool_materials{};
+        Array<colony::ToolMaterialChoice> m_ui_tool_materials{}, m_ui_terrain_materials{};
         colony::ColonyHover m_hover{};
         // Phase 5 display session, all game-owned. The startup baseline is
         // the "Back to startup" reset target (captured once from the
@@ -664,7 +657,37 @@ namespace demo {
         // ------------------------------------------------------------------
         // permanent display exercise
         // ------------------------------------------------------------------
+        enum class ETerrainToolbarStep : u8 {
+            rail,
+            delete_tool,
+            workspace,
+            edit_terrain,
+            presented,
+            complete,
+            failed,
+        };
+
+        enum class EExercisePointerStep : u8 {
+            move,
+            down,
+            up,
+        };
+
+        struct TerrainToolbarProbe {
+            std::string m_evidence{};
+            GridWorldIdentity m_world{};
+            std::optional<WorldBoundary> m_boundary{};
+            u64 m_c_frame{}, m_b_serial{};
+            FenceCompletionValue m_c_fence{}, m_b_fence{};
+            u32 m_rail_id{}, m_item_id{}, m_ui_frame{};
+            ETerrainToolbarStep m_step{};
+            EExercisePointerStep m_pointer{};
+            bool m_disabled_observed{};
+        };
+
         std::optional<game::DisplayExercise> m_display_exercise{};
+        std::optional<TerrainToolbarProbe> m_exercise_terrain_toolbar{};
+        colony::UiExerciseFrame m_exercise_ui{};
         std::filesystem::path m_exercise_output{};
         u64 m_exercise_live_revision{1u};
         Array<std::pair<u64, u64>> m_exercise_frame_revisions{};
@@ -1102,7 +1125,8 @@ namespace demo {
 
         [[nodiscard]] std::error_code ensureCheckpointSlot_() {
             if (not m_checkpoint_slot) {
-                const auto directory = hal::process::currentExecutablePath().parent_path();
+                const auto directory = m_display_exercise ? m_exercise_output
+                                                          : hal::process::currentExecutablePath().parent_path();
                 PPR_RETURN_ERROR_ON_FAIL(
                     Demo,
                     directory.empty() ? std::make_error_code(std::errc::no_such_file_or_directory) : std::error_code{});
@@ -1127,7 +1151,10 @@ namespace demo {
             PPR_RETURN_ERROR_ON_FAIL(Demo, ensureCheckpointSlot_());
 
             clearControlInput_();
-            cancelToolGesture_();
+            // Checkpoint drain owns the accepted bends, including a cursor
+            // that cannot advance. End input without discarding that work.
+            endTerrainGesture_(game::ESessionTerrainInput::release);
+            clearToolGesture_();
             m_pause_before_job = m_driver->paused();
             m_capture_generation = m_driver->worldGeneration();
             m_driver->setPaused(true);
@@ -1727,7 +1754,6 @@ namespace demo {
 
                     // A successful request starts a fresh session. Display settings
                     // belong to the application; gameplay tools and inspection do not.
-                    m_tool.m_dig_armed = false;
                     m_ui_state.m_tool = colony::EColonyTool::none;
                     m_ui_state.m_colony_open = false;
                     m_ui_state.m_pinned.reset();
@@ -1739,6 +1765,12 @@ namespace demo {
                     m_hover = {};
                     m_grid_reset_pending = false;
                     m_dig_issued = 0u;
+                    m_observed_terrain_refusals = 0u;
+                    m_ui_state.m_terrain_refusal.clear();
+                    if (m_workshop_game_phase == WorkshopGamePhase::generating and
+                        std::exchange(m_workshop_edit_terrain, false)) {
+                        selectTool_(m_ui_state.m_terrain_tool);
+                    }
                 }
             }
 
@@ -1877,7 +1909,32 @@ namespace demo {
             m_colony_mapping->mapInputKey(SharedInputAction(m_actions[index].get()), key);
         }
 
+        void endTerrainGesture_(const game::ESessionTerrainInput kind) noexcept {
+            auto command = std::exchange(m_tool.m_terrain, std::nullopt);
+            if (not command or command->m_stroke == 0u) {
+                return;
+            }
+
+            try {
+                const game::SessionTerrainInput input{*command, kind};
+                if (m_session_service.active()) {
+                    // Finish the old world's gesture before the exclusive
+                    // service can detach or transfer its driver.
+                    applyTerrainInput_(input);
+                } else {
+                    postSessionDelivery_(input);
+                }
+            } catch (...) {
+                retainInputError_(currentException_());
+            }
+        }
+
         void cancelToolGesture_() noexcept {
+            endTerrainGesture_(game::ESessionTerrainInput::cancel);
+            clearToolGesture_();
+        }
+
+        void clearToolGesture_() noexcept {
             if (m_driver) {
                 retainInputError_(m_driver->setRadialForce({}));
             }
@@ -1892,12 +1949,91 @@ namespace demo {
             }
             m_tool.m_owner = EToolGestureOwner::none;
             m_tool.m_held = false;
-            m_tool.m_visited.clear();
-            m_tool.m_last_cell.reset();
-            // Slice 5: the footprint transient clears with the gesture; the
-            // dig accepted queue still survives (the update() drain owns it).
             m_tool.m_footprint_anchor.reset();
             m_build_preview = BuildPreview{};
+        }
+
+        [[nodiscard]] std::string_view terrainUnavailable_() const noexcept {
+            if (m_workshop_open or
+                m_workshop_pending or
+                m_world_modal or
+                not m_driver_ready or
+                not m_world_frame_presented) {
+                return "Wait for the game world to be presented.";
+            }
+
+            if (m_capture_access or m_inspection_capture_requested) {
+                return "Wait for the world capture.";
+            }
+
+            if (m_driver and m_driver->serviceDoorPublication()) {
+                return "Wait for the service-bay change.";
+            }
+
+            return {};
+        }
+
+        void captureTerrainGesture_() {
+            const auto &brush = m_ui_state.m_terrain;
+            const auto tool = m_ui_state.m_tool;
+            colony::TerrainStrokeCommand command{
+                .m_world = m_driver->terrainBrushObservation().m_world,
+                .m_first_wave = 1u,
+                .m_radius = static_cast<double>(brush.m_radius_cells),
+                .m_kelvin = static_cast<double>(brush.m_kelvin)};
+            switch (tool) {
+                case colony::EColonyTool::terrain_add: {
+                    const auto *const catalog = m_driver->contentCatalog();
+                    const auto *const material = catalog ? catalog->findMaterial(brush.m_material) : nullptr;
+                    if (not material) {
+                        m_ui_state.m_terrain_refusal = "Choose a solid terrain material.";
+                        return;
+                    }
+
+                    command.m_element = material->m_numeric_id;
+                    // The writer's paint mode fills eligible vacuum and
+                    // replaces editable solid IDs while retaining Kelvin.
+                    command.m_tool = colony::ETerrainBrush::paint;
+                    break;
+                }
+                case colony::EColonyTool::terrain_delete: command.m_tool = colony::ETerrainBrush::erase; break;
+                case colony::EColonyTool::terrain_erode: command.m_tool = colony::ETerrainBrush::erode; break;
+                case colony::EColonyTool::terrain_heat: command.m_tool = colony::ETerrainBrush::heat; break;
+                default: return;
+            }
+
+            m_tool.m_terrain = command;
+            m_tool.m_terrain_continuous = brush.m_continuous;
+            trackTerrainStroke_(m_tool.m_cursor_client);
+            if (m_tool.m_terrain->m_stroke == 0u) {
+                m_tool.m_terrain.reset();
+            }
+        }
+
+        void trackTerrainStroke_(const float2 cursor) {
+            auto &command = *m_tool.m_terrain;
+            const auto point = pickTerrainPoint_(cursor);
+            if (not point) {
+                if (command.m_stroke != 0u) {
+                    postSessionDelivery_(game::SessionTerrainInput{command, game::ESessionTerrainInput::release});
+                    command.m_stroke = 0u;
+                }
+
+                return;
+            }
+
+            if (command.m_stroke != 0u and command.m_point.m_x == point->m_x and command.m_point.m_y == point->m_y) {
+                return;
+            }
+
+            const auto kind = command.m_stroke == 0u ? game::ESessionTerrainInput::begin
+                                                     : game::ESessionTerrainInput::move;
+            if (kind == game::ESessionTerrainInput::begin) {
+                command.m_stroke = ++m_next_terrain_stroke;
+            }
+
+            command.m_point = *point;
+            postSessionDelivery_(game::SessionTerrainInput{command, kind});
         }
 
         void acquireToolGesture_() noexcept {
@@ -1905,9 +2041,7 @@ namespace demo {
                 return;
             }
             try {
-                // Slice 5: build_wall, build_lamp and demolish arm a footprint
-                // gesture under the same ownership gates as dig; the dig body
-                // below is otherwise byte-identical.
+                const bool terrain_tool = colony::isTerrainTool(m_ui_state.m_tool) and terrainUnavailable_().empty();
                 const bool footprint_tool = m_ui_state.m_tool == colony::EColonyTool::build_wall or
                                             m_ui_state.m_tool == colony::EColonyTool::build_lamp or
                                             m_ui_state.m_tool == colony::EColonyTool::demolish;
@@ -1915,7 +2049,7 @@ namespace demo {
                                              m_ui_state.m_tool == colony::EColonyTool::pull or
                                              m_ui_state.m_tool == colony::EColonyTool::spawn or
                                              m_ui_state.m_tool == colony::EColonyTool::destroy;
-                const bool armed = (m_tool.m_dig_armed or footprint_tool or simulation_tool) and
+                const bool armed = (terrain_tool or footprint_tool or simulation_tool) and
                                    not m_tool.m_held and
                                    not m_input_error;
                 if (not armed) {
@@ -1944,21 +2078,11 @@ namespace demo {
                     return;
                 }
 
-                if (m_tool.m_dig_armed) {
-                    const auto cell = pickCell_(m_tool.m_cursor_client);
-                    m_tool.m_visited.clear();
-                    m_tool.m_last_cell = cell;
-                    if (cell) {
-                        m_tool.m_visited.push_back(*cell);
-                        postSessionDelivery_(game::SessionDigOrder{m_tool.m_world_generation, {*cell, 1u, 1u}});
-                    }
+                if (terrain_tool) {
+                    captureTerrainGesture_();
                     return;
                 }
 
-                // Footprint snapshot: anchor the press cell and publish the
-                // preview; the dig accepted queue is never touched here.
-                m_tool.m_visited.clear();
-                m_tool.m_last_cell.reset();
                 m_tool.m_footprint_anchor = pickCell_(m_tool.m_cursor_client);
                 m_build_preview = BuildPreview{};
                 m_build_preview.m_active = true;
@@ -1989,36 +2113,14 @@ namespace demo {
                     return;
                 }
 
-                // Footprint drags update the preview rectangle until release.
-                if (not m_tool.m_dig_armed) {
-                    if (m_ui_state.m_tool == colony::EColonyTool::build_wall or
-                        m_ui_state.m_tool == colony::EColonyTool::build_lamp or
-                        m_ui_state.m_tool == colony::EColonyTool::demolish) {
-                        updateBuildPreview_();
-                    }
+                if (m_tool.m_terrain and m_tool.m_terrain_continuous) {
+                    trackTerrainStroke_(cursor_absolute);
                     return;
                 }
 
-                const std::optional<sim::GlobalCellPos> cell = pickCell_(cursor_absolute);
-                if (not cell.has_value() or m_tool.m_last_cell == cell) {
-                    return;
+                if (m_build_preview.m_active) {
+                    updateBuildPreview_();
                 }
-                const bool seen = std::ranges::any_of(
-                    m_tool.m_visited, [&](const sim::GlobalCellPos known) noexcept { return known == *cell; });
-                if (seen) {
-                    m_tool.m_last_cell = cell;
-                    return;
-                }
-
-                // Bounded visited set (drop-oldest); an evicted cell may re-fire
-                // if revisited later in the same drag.
-                if (m_tool.m_visited.size() >= kMaxDragVisitedCells) {
-                    m_tool.m_visited.erase(m_tool.m_visited.begin());
-                }
-                m_tool.m_visited.push_back(*cell);
-                m_tool.m_last_cell = cell;
-
-                postSessionDelivery_(game::SessionDigOrder{m_tool.m_world_generation, {*cell, 1u, 1u}});
             } catch (...) {
                 retainInputError_(currentException_());
                 cancelToolGesture_();
@@ -2188,17 +2290,14 @@ namespace demo {
             if (not owned) {
                 return;
             }
-            // Footprint tools enqueue one owned order here; accepted dig cells
-            // drain during independent service and inspect holds nothing.
-            // cancelToolGesture_() below clears held, so a second release
-            // can never commit twice.
+            endTerrainGesture_(game::ESessionTerrainInput::release);
             if (m_ui_state.m_tool == colony::EColonyTool::build_wall or
                 m_ui_state.m_tool == colony::EColonyTool::build_lamp or
                 m_ui_state.m_tool == colony::EColonyTool::demolish) {
                 updateBuildPreview_();
                 commitBuildGesture_();
             }
-            cancelToolGesture_();
+            clearToolGesture_();
         }
 
         // ------------------------------------------------------------------
@@ -2322,6 +2421,32 @@ namespace demo {
             return map.pickCell(cursor_client);
         }
 
+        [[nodiscard]] std::optional<colony::TerrainBrushPoint> pickTerrainPoint_(const float2 cursor) const noexcept {
+            const auto map = screenMap_();
+            if (not map.m_valid or not game::ui::isWorldPoint(cursor, map.m_viewport.m_client_size, m_ui_chrome)) {
+                return std::nullopt;
+            }
+
+            if (std::ranges::any_of(
+                    m_terrain_chrome, [cursor](const auto &chrome) { return chrome.contains(cursor); })) {
+                return std::nullopt;
+            }
+
+            const auto world = pickCameraPlane(map.m_snapshot, map.m_viewport, cursor);
+            if (not world) {
+                return std::nullopt;
+            }
+
+            const colony::TerrainBrushPoint cell{
+                static_cast<double>(world->x) * map.m_cells_per_metre,
+                static_cast<double>(world->y) * map.m_cells_per_metre};
+            if (cell.m_x < 0.0 or cell.m_y < 0.0 or cell.m_x >= map.m_world_edge or cell.m_y >= map.m_world_edge) {
+                return std::nullopt;
+            }
+
+            return cell;
+        }
+
         [[nodiscard]] float2 cellCentreWorld_(const sim::GlobalCellPos cell) const noexcept {
             const float scale = static_cast<float>(m_driver->cellsPerMetre());
             return float2{(static_cast<float>(cell.m_x) + 0.5f) / scale, (static_cast<float>(cell.m_y) + 0.5f) / scale};
@@ -2437,12 +2562,12 @@ namespace demo {
                     .m_description = "ColonyRegenerate",
                     .m_label = "R",
                     .m_tip = "Start a new game and reset the colony (confirm first)"},
-                {.m_kind = colony::EColonyIntent::toggle_dig,
-                    .m_arg = 0u,
+                {.m_kind = colony::EColonyIntent::select_tool,
+                    .m_arg = static_cast<u32>(colony::EColonyTool::terrain_delete),
                     .m_key = InputKey::g,
                     .m_description = "ColonyDigMode",
                     .m_label = "G",
-                    .m_tip = "Arm or stow the dig tool"},
+                    .m_tip = "Select Terrain Delete"},
                 {.m_kind = colony::EColonyIntent::toggle_edit_highlight,
                     .m_arg = 0u,
                     .m_key = InputKey::h,
@@ -2603,6 +2728,13 @@ namespace demo {
         /// way the old R binding did (sticky, aborting at the next frame's
         /// error check before any further driver use).
         void dispatchIntent_(const colony::ColonyIntent intent) {
+            if (intent.m_kind == colony::EColonyIntent::cancel and
+                m_tool.m_terrain and
+                not (m_pan_controller and m_pan_controller->getFollowTarget())) {
+                cancelToolGesture_();
+                return;
+            }
+
             if (m_driver) {
                 postSessionDelivery_(game::SessionColonyIntent{m_driver->worldGeneration(), intent});
             }
@@ -2671,16 +2803,9 @@ namespace demo {
 
                 case colony::EColonyIntent::select_tool:
                     // `none` is a valid dismissal target, not a tool action.
-                    if (intent.m_arg <= static_cast<u32>(colony::EColonyTool::none)) {
+                    if (intent.m_arg <= static_cast<u32>(colony::EColonyTool::terrain_heat)) {
                         selectTool_(static_cast<colony::EColonyTool>(intent.m_arg));
                     }
-                    break;
-
-                case colony::EColonyIntent::toggle_dig:
-                    // Same gesture as G: arm dig, or stow to the no-tool state.
-                    selectTool_(
-                        m_ui_state.m_tool == colony::EColonyTool::dig ? colony::EColonyTool::none
-                                                                      : colony::EColonyTool::dig);
                     break;
 
                 case colony::EColonyIntent::toggle_edit_highlight: m_show_highlight = not m_show_highlight; break;
@@ -3402,6 +3527,12 @@ namespace demo {
                 return {};
             }
 
+            if (m_exercise_terrain_toolbar and
+                not isExitRequested() and
+                not m_close_requested.load(std::memory_order_acquire)) {
+                advanceTerrainToolbarProbe_(*m_exercise_terrain_toolbar);
+            }
+
             refreshExerciseIdentity_();
             const game::DisplayExerciseObservation observation = buildDisplayExerciseObservation_();
             auto action = m_display_exercise->advance(observation, now);
@@ -3410,6 +3541,180 @@ namespace demo {
                 executeDisplayExerciseAction_(**action);
             }
             return {};
+        }
+
+        [[nodiscard]] const colony::UiExerciseItem *exerciseItem_(const std::string_view name) const {
+            const auto &items = m_exercise_ui.m_items;
+            const auto item = std::ranges::find(items, name, &colony::UiExerciseItem::m_name);
+            return item == items.end() ? nullptr : std::addressof(*item);
+        }
+
+        void failTerrainToolbarProbe_(TerrainToolbarProbe &probe, std::string reason) {
+            probe.m_step = ETerrainToolbarStep::failed;
+            m_exercise_action_error = std::make_error_code(std::errc::state_not_recoverable);
+            m_exercise_action_message = std::move(reason);
+        }
+
+        void advanceTerrainToolbarProbe_(TerrainToolbarProbe &probe) {
+            if (m_exercise_ui.m_frame <= probe.m_ui_frame or probe.m_step >= ETerrainToolbarStep::complete) {
+                return;
+            }
+
+            const auto *const rail = exerciseItem_("terrain_rail");
+            const auto *const delete_tool = exerciseItem_("terrain_delete");
+            if (probe.m_step == ETerrainToolbarStep::presented) {
+                if (m_workshop_open or not m_world_frame_presented or not probe.m_c_frame or not rail) {
+                    return;
+                }
+
+                if (not probe.m_disabled_observed or
+                    rail->m_id != probe.m_rail_id or
+                    not rail->m_selected or
+                    not delete_tool or
+                    not delete_tool->m_selected) {
+                    failTerrainToolbarProbe_(
+                        probe, "missing disabled transition or Terrain selection was not restored");
+                    return;
+                }
+
+                probe.m_evidence += std::format(
+                    "returned rail={} delete={} ui={} world={} C_frame={} C_fence={} B_serial={} B_fence={} boundary={}\n",
+                    rail->m_id, delete_tool->m_id, m_exercise_ui.m_frame, probe.m_world.m_world_generation,
+                    probe.m_c_frame, probe.m_c_fence, probe.m_b_serial, probe.m_b_fence,
+                    probe.m_boundary ? probe.m_boundary->m_released_sequence : 0u);
+                probe.m_step = ETerrainToolbarStep::complete;
+                return;
+            }
+
+            const colony::UiExerciseItem *target = nullptr;
+            switch (probe.m_step) {
+                case ETerrainToolbarStep::rail:
+                    if (not m_world_frame_presented or m_exercise_presented_world.m_world_generation == 0u) {
+                        return;
+                    }
+
+                    if (not rail) {
+                        failTerrainToolbarProbe_(probe, "toolbar item absent");
+                        return;
+                    }
+
+                    probe.m_rail_id = rail->m_id;
+                    probe.m_world = m_exercise_presented_world;
+                    target = rail;
+                    break;
+
+                case ETerrainToolbarStep::delete_tool:
+                    if (rail and rail->m_selected) {
+                        target = delete_tool;
+                    }
+                    break;
+
+                case ETerrainToolbarStep::workspace:
+                    if (delete_tool and delete_tool->m_selected) {
+                        target = exerciseItem_("game_workspace");
+                    }
+                    break;
+
+                case ETerrainToolbarStep::edit_terrain:
+                    target = exerciseItem_("workspace_edit_terrain");
+                    if (target and not target->m_enabled and not probe.m_disabled_observed) {
+                        if (target->m_disabled_reason.empty()) {
+                            failTerrainToolbarProbe_(probe, "disabled Workspace action had no reason");
+                            return;
+                        }
+
+                        probe.m_disabled_observed = true;
+                        probe.m_evidence += std::format(
+                            "disabled item={} id={} ui={} rect=({},{})-({},{}) reason={}\n", target->m_name,
+                            target->m_id, target->m_frame, target->m_min.x, target->m_min.y, target->m_max.x,
+                            target->m_max.y, target->m_disabled_reason);
+                    }
+                    break;
+
+                case ETerrainToolbarStep::presented:
+                case ETerrainToolbarStep::complete:
+                case ETerrainToolbarStep::failed: return;
+            }
+
+            if (target and target->m_enabled) {
+                advanceTerrainToolbarClick_(probe, *target);
+            }
+        }
+
+        void advanceTerrainToolbarClick_(TerrainToolbarProbe &probe, const colony::UiExerciseItem &target) {
+            const auto viewport = getMainViewport();
+            const auto context = getMainInputContext();
+            const auto inputs = getPlatform().getInputService();
+            if (not viewport or not context or not inputs) {
+                failTerrainToolbarProbe_(probe, "main window input service unavailable");
+                return;
+            }
+
+            const Window &window = viewport->getWindow();
+            if (not window.m_focused or window.m_iconified) {
+                return;
+            }
+
+            const float2 point = (target.m_min + target.m_max) * 0.5f;
+            const char *event_name{};
+            ExerciseWindowInput event{};
+            switch (probe.m_pointer) {
+                case EExercisePointerStep::move:
+                    event = ExercisePointerMove{point};
+                    event_name = "move";
+                    break;
+
+                case EExercisePointerStep::down:
+                    if (m_exercise_ui.m_hovered != target.m_id or target.m_id != probe.m_item_id) {
+                        failTerrainToolbarProbe_(probe, "native hover did not reach " + target.m_name);
+                        return;
+                    }
+
+                    event = ExercisePrimaryButton{true};
+                    event_name = "down";
+                    break;
+
+                case EExercisePointerStep::up:
+                    if (not m_exercise_ui.m_primary_down or
+                        m_exercise_ui.m_active != probe.m_item_id or
+                        target.m_id != probe.m_item_id) {
+                        // Balance the native button even if the click failed.
+                        const std::array release{ExerciseWindowInput{ExercisePrimaryButton{false}}};
+                        const auto error = inputs->queueExerciseWindowInput(window, *context, release);
+                        failTerrainToolbarProbe_(
+                            probe, error ? error.message() : "native active ID did not reach " + target.m_name);
+                        return;
+                    }
+
+                    event = ExercisePrimaryButton{false};
+                    event_name = "up";
+                    break;
+            }
+
+            const std::array events{event};
+            const auto error = inputs->queueExerciseWindowInput(window, *context, events);
+            if (error == std::errc::resource_unavailable_try_again) {
+                return;
+            }
+
+            if (error) {
+                failTerrainToolbarProbe_(probe, "could not queue native exercise input: " + error.message());
+                return;
+            }
+
+            probe.m_evidence += std::format(
+                "{} item={} id={} ui={} rect=({},{})-({},{}) hover={} active={} nav={} popup={}\n", event_name,
+                target.m_name, target.m_id, target.m_frame, target.m_min.x, target.m_min.y, target.m_max.x,
+                target.m_max.y, m_exercise_ui.m_hovered, m_exercise_ui.m_active, m_exercise_ui.m_nav,
+                m_exercise_ui.m_popup);
+            probe.m_ui_frame = target.m_frame;
+            probe.m_item_id = target.m_id;
+            if (probe.m_pointer == EExercisePointerStep::up) {
+                probe.m_pointer = EExercisePointerStep::move;
+                probe.m_step = static_cast<ETerrainToolbarStep>(static_cast<u8>(probe.m_step) + 1u);
+            } else {
+                probe.m_pointer = static_cast<EExercisePointerStep>(static_cast<u8>(probe.m_pointer) + 1u);
+            }
         }
 
         [[nodiscard]] game::DisplayExerciseObservation buildDisplayExerciseObservation_() {
@@ -3490,6 +3795,12 @@ namespace demo {
             observation.m_capture_complete = m_exercise_capture_complete;
             observation.m_capture_error = m_exercise_capture_error;
             observation.m_capture_path = m_exercise_capture_path;
+            if (m_exercise_terrain_toolbar) {
+                observation.m_terrain_toolbar_complete = m_exercise_terrain_toolbar->m_step ==
+                                                         ETerrainToolbarStep::complete;
+                observation.m_terrain_toolbar_evidence = m_exercise_terrain_toolbar->m_evidence;
+            }
+
             observation.m_save_complete = m_exercise_save_complete;
             observation.m_save_error = m_exercise_save_error;
             observation.m_reload_complete = m_exercise_reload_complete;
@@ -3516,6 +3827,7 @@ namespace demo {
         }
 
         void executeDisplayExerciseAction_(const game::DisplayExerciseAction &action) {
+            m_exercise_terrain_toolbar.reset();
             m_exercise_action_submitted = false;
             m_exercise_action_error = {};
             m_exercise_action_message.clear();
@@ -3605,6 +3917,9 @@ namespace demo {
                     break;
                 case game::EDisplayExerciseActionKind::reload_overlay: reloadExerciseOverlay_(); break;
                 case game::EDisplayExerciseActionKind::capture_image: armExerciseCapture_(action.m_image); break;
+                case game::EDisplayExerciseActionKind::terrain_toolbar_roundtrip:
+                    m_exercise_terrain_toolbar.emplace();
+                    break;
                 case game::EDisplayExerciseActionKind::wait_suspension: break;
                 case game::EDisplayExerciseActionKind::quit:
                     applyIntent_(colony::ColonyIntent{0u, colony::EColonyIntent::quit, false});
@@ -3700,7 +4015,7 @@ namespace demo {
         /// Build/lamp/demolish arm the footprint gesture the release commits.
         /// The Colony management view belongs to Inspect, so any other tool
         /// (or no tool) closes it. Switching tools cancels any held transient
-        /// gesture; the accepted dig queue stays queued per the lifetime policy.
+        /// gesture. The terrain panel remembers its last selected action.
         void selectTool_(const colony::EColonyTool tool) noexcept {
             if (tool == m_ui_state.m_tool) {
                 return;
@@ -3711,7 +4026,10 @@ namespace demo {
                 m_ui_state.m_colony_open = false;
             }
 
-            m_tool.m_dig_armed = tool == colony::EColonyTool::dig;
+            if (colony::isTerrainTool(tool)) {
+                m_ui_state.m_terrain_tool = tool;
+            }
+
             if (m_tool.m_held) {
                 cancelToolGesture_();
             }
@@ -3727,7 +4045,10 @@ namespace demo {
                 case colony::EColonyTool::destroy:
                     setStatus_("Destroy: click to remove particles inside the brush.");
                     break;
-                case colony::EColonyTool::dig: setStatus_("Dig: click a cell to dig it, hold to drag."); break;
+                case colony::EColonyTool::terrain_add: setStatus_("Terrain: Add/Paint"); break;
+                case colony::EColonyTool::terrain_delete: setStatus_("Terrain: Delete"); break;
+                case colony::EColonyTool::terrain_erode: setStatus_("Terrain: Erode"); break;
+                case colony::EColonyTool::terrain_heat: setStatus_("Terrain: Heat"); break;
                 case colony::EColonyTool::build_wall:
                     setStatus_("Wall: press and drag a rect, release to order.");
                     break;
@@ -3816,7 +4137,7 @@ namespace demo {
         /// releases it; a click off-world says so instead of silently
         /// doing nothing.
         void observeInspectPress_() noexcept {
-            if (m_ui_state.m_tool != colony::EColonyTool::inspect or m_tool.m_dig_armed) {
+            if (m_ui_state.m_tool != colony::EColonyTool::inspect) {
                 return;
             }
 
@@ -4091,7 +4412,8 @@ namespace demo {
                                      material->m_phase == colony::EMaterialPhase::solid and
                                      material->m_diggable.value_or(false);
             }
-            if (not m_tool.m_dig_armed) {
+            if (m_ui_state.m_tool != colony::EColonyTool::terrain_delete and
+                m_ui_state.m_tool != colony::EColonyTool::terrain_erode) {
                 return;
             }
             if (not resident) {
@@ -4134,15 +4456,30 @@ namespace demo {
 
             if ((prepared ? &prepared->catalog() : nullptr) != m_panel_catalog.get()) {
                 m_ui_tool_materials.clear();
+                m_ui_terrain_materials.clear();
                 m_panel_catalog = prepared ? prepared->catalogOwner() : nullptr;
                 if (m_panel_catalog) {
                     m_ui_tool_materials.reserve(m_panel_catalog->materials().size());
+                    m_ui_terrain_materials.reserve(m_panel_catalog->materials().size());
                     for (const auto &material: m_panel_catalog->materials()) {
                         if (material.m_representation == colony::EMaterialRepresentation::particle and
                             material.m_phase != colony::EMaterialPhase::gas) {
                             m_ui_tool_materials.push_back({material.m_key, material.m_key});
+                        } else if (material.m_representation == colony::EMaterialRepresentation::terrain and
+                                   material.m_numeric_id != colony::kElementVacuum and
+                                   material.m_phase == colony::EMaterialPhase::solid and
+                                   not (prepared->lightingShowcase() and material.m_key == "showcase_amber_lamp")) {
+                            m_ui_terrain_materials.push_back({material.m_key, material.m_key});
                         }
                     }
+                }
+
+                if (std::ranges::find(
+                        m_ui_terrain_materials, m_ui_state.m_terrain.m_material, &colony::ToolMaterialChoice::m_key) ==
+                    m_ui_terrain_materials.end()) {
+                    m_ui_state.m_terrain.m_material = m_ui_terrain_materials.empty()
+                                                          ? std::string_view{}
+                                                          : m_ui_terrain_materials.front().m_key;
                 }
             }
         }
@@ -4235,6 +4572,7 @@ namespace demo {
                 m_ui_presentation = {};
                 m_ui_presentation.m_inspected.m_features.swap(features);
                 m_ui_tool_materials.clear();
+                m_ui_terrain_materials.clear();
                 m_agent_needs_rows.clear();
                 m_panel_agents.clear();
                 m_panel_agent_world = 0u;
@@ -4309,6 +4647,9 @@ namespace demo {
 
             const colony::ColonyUiView view{
                 .m_tool_materials = m_ui_tool_materials,
+                .m_terrain_materials = m_ui_terrain_materials,
+                .m_terrain_unavailable = terrainUnavailable_(),
+                .m_exercise = m_display_exercise ? &m_exercise_ui : nullptr,
                 .m_colony = &m_ui_presentation,
                 .m_performance = &m_performance_widget,
                 .m_counts =
@@ -4322,7 +4663,7 @@ namespace demo {
                         .m_dug_total = world.m_dug,
                         .m_wake_radius = colony::kDigWakeCells,
                         .m_affected_chunks = safe_narrowing(edits.size()),
-                        .m_dig_mode = m_tool.m_dig_armed,
+                        .m_dig_mode = m_ui_state.m_tool == colony::EColonyTool::terrain_delete,
                         .m_show_highlight = m_show_highlight,
                     },
                 .m_hover = m_hover,
@@ -4410,6 +4751,7 @@ namespace demo {
 
             const colony::ColonyUiFrame frame = colony::drawColonyUi(
                 view, display_snapshot, m_shortcut_rows, m_ui_state);
+            m_terrain_chrome = frame.m_tool_chrome;
             m_ui_chrome = {
                 .m_top = frame.m_chrome_top,
                 .m_bottom = frame.m_chrome_bottom,
@@ -5083,6 +5425,7 @@ namespace demo {
 
             m_workshop_game_particles = final_particles;
             m_workshop_open = true;
+            m_workshop_edit_terrain = false;
             m_workshop_pending = false;
             m_workshop_closing = false;
             m_workshop_restoring = false;
@@ -5168,6 +5511,7 @@ namespace demo {
             m_world_published = true;
             m_candidate_begun = false;
             m_candidate_cancel_needed = false;
+            const bool edit_terrain = std::exchange(m_workshop_edit_terrain, false);
             if (m_driver) {
                 if (not m_driver->matterAttached() and m_driver->matterState() != nullptr) {
                     m_resume_matter = true;
@@ -5176,6 +5520,9 @@ namespace demo {
                 m_driver->setPaused(m_workshop_pause);
                 m_simulation_anchor.reset();
                 clearControlInput_();
+                if (edit_terrain and m_world_transition.m_phase == game::ESessionWorldPhase::complete) {
+                    selectTool_(m_ui_state.m_terrain_tool);
+                }
             } else {
                 m_close_requested.store(true, std::memory_order_release);
             }
@@ -5217,6 +5564,50 @@ namespace demo {
             return {};
         }
 
+        [[nodiscard]] std::string_view workshopTerrainUnavailable_() const {
+            if (m_workshop_capturing) {
+                return "Wait for the captured game.";
+            }
+
+            if (m_workshop_closing or
+                m_workshop_transition != WorkshopTransition::none or
+                m_workshop_game_phase != WorkshopGamePhase::none) {
+                return "Wait for the current transition.";
+            }
+
+            if (m_workshop->busy() or m_workshop_stage or m_workshop_load_pending) {
+                return "Wait for validation and current work.";
+            }
+
+            if (m_driver) {
+                return {};
+            }
+
+            const auto *const session = m_workshop->session();
+            if (not session) {
+                return "Load a pack first.";
+            }
+
+            if (std::filesystem::path{m_workshop_ui.m_root.data()}.lexically_normal().string() !=
+                m_workshop_loaded_root_text) {
+                return "Load the selected source first.";
+            }
+
+            if (m_workshop_ui.m_world_edge != colony::kRenderedWorldEdge) {
+                return "Rendered games use 1024-square maps.";
+            }
+
+            if (not session->validatedCatalog() or
+                session->validatedRevision() != session->revision() or
+                m_workshop->draftInvalid() or
+                std::ranges::find(m_workshop_ui.m_record_keys[4u], std::string_view{m_workshop_ui.m_profile.data()}) ==
+                    m_workshop_ui.m_record_keys[4u].end()) {
+                return "Select a world and validate the current draft.";
+            }
+
+            return {};
+        }
+
         [[nodiscard]] std::error_code advanceWorkshop_() {
             if (m_workshop_game_phase == WorkshopGamePhase::generating) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceWorldJob_());
@@ -5238,6 +5629,7 @@ namespace demo {
                                                              std::string{m_world_job->diagnosticText()}
                                                        : "Game preparation cancelled; authoring draft retained.";
                         m_pending_authored_game_source.reset();
+                        m_workshop_edit_terrain = false;
                         m_workshop_game_phase = WorkshopGamePhase::none;
                         m_world_modal = false;
                     }
@@ -5254,6 +5646,7 @@ namespace demo {
                 if (m_workshop_game_phase == WorkshopGamePhase::draining_preview) {
                     m_workshop_game_phase = WorkshopGamePhase::none;
                     m_pending_authored_game_source.reset();
+                    m_workshop_edit_terrain = false;
                 }
 
                 m_workshop->configureLivePreview(false, {}, m_workshop_ui.m_mode);
@@ -5385,6 +5778,7 @@ namespace demo {
                     // Failed admission is a recoverable authoring operation; keep the workspace and its draft.
                     m_workshop_error = "Could not start the game: " + error.message();
                     m_pending_authored_game_source.reset();
+                    m_workshop_edit_terrain = false;
                     m_workshop_game_phase = WorkshopGamePhase::none;
                     return {};
                 }
@@ -5549,6 +5943,23 @@ namespace demo {
                     error = edit_rejected ? std::make_error_code(std::errc::operation_not_permitted)
                                           : requestWorkshopGame_(diagnostics);
                     break;
+
+                case colony::EWorkshopIntent::edit_terrain:
+                    if (const auto reason = workshopTerrainUnavailable_(); not reason.empty()) {
+                        m_workshop_error = reason;
+                        return;
+                    }
+
+                    if (m_driver) {
+                        m_workshop->configureLivePreview(false, {}, m_workshop_ui.m_mode);
+                        m_workshop_closing = true;
+                    } else {
+                        error = edit_rejected ? std::make_error_code(std::errc::operation_not_permitted)
+                                              : requestWorkshopGame_(diagnostics);
+                    }
+
+                    m_workshop_edit_terrain = not error;
+                    break;
                 case colony::EWorkshopIntent::close:
                     error = requestWorkshopTransition_(WorkshopTransition::exit);
                     break;
@@ -5652,9 +6063,11 @@ namespace demo {
                     .m_status = m_workshop_error.empty() ? m_workshop->status() : std::string_view{m_workshop_error},
                     .m_diagnostics = m_workshop->diagnostics(),
                     .m_loaded_root = m_workshop_loaded_root_text,
+                    .m_terrain_unavailable = workshopTerrainUnavailable_(),
                     .m_property_diagnostics = property_diagnostics,
                     .m_diagnostics_revision = session ? session->revision() : 0u,
                     .m_index = session ? &session->sourceIndex() : nullptr,
+                    .m_exercise = m_display_exercise ? &m_exercise_ui : nullptr,
                     .m_dirty = session and session->dirty(),
                     .m_busy = m_workshop->busy(),
                     .m_can_undo = session and session->canUndo(),
@@ -6201,6 +6614,8 @@ namespace demo {
                                   PPR_RETURN_ERROR_ON_FAIL(Demo, applyDigOrder_(value, now));
                               } else if constexpr (std::is_same_v<T, game::SessionParticleOrder>) {
                                   PPR_RETURN_ERROR_ON_FAIL(Demo, applyParticleOrder_(value, now));
+                              } else if constexpr (std::is_same_v<T, game::SessionTerrainInput>) {
+                                  applyTerrainInput_(value);
                               } else {
                                   if (not m_world_job or value.m_job != m_world_job->view().m_id) {
                                       return {}; // A modal action must not affect a later job.
@@ -6314,7 +6729,6 @@ namespace demo {
             PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::initialize());
             m_frame_acknowledgments.reserve(FrameRequestSlots::kCapacity + 2u);
             m_session_service.provisionInbox(FrameRequestSlots::kCapacity + 2u);
-            m_tool.m_visited.reserve(kMaxDragVisitedCells);
             m_ui_feedback.reserve(48u);
             m_owned_device_settled = false;
             auto rhi_service = getServices().get<IRhiService>();
@@ -6845,7 +7259,9 @@ namespace demo {
                                 .m_kind = game::ui::EFeedbackKind::line});
                     }
                 }
-            } else if (m_tool.m_dig_armed and m_hover.m_world) {
+            } else if ((m_ui_state.m_tool == colony::EColonyTool::terrain_delete or
+                           m_ui_state.m_tool == colony::EColonyTool::terrain_erode) and
+                       m_hover.m_world) {
                 const game::ui::EFeedbackRole color = m_hover.m_diggable ? kFeedbackCyan : kFeedbackOrange;
                 overlayCellBorder_(marks, map, m_hover.m_target, color);
             } else if (m_ui_state.m_pinned.has_value()) {
@@ -7225,6 +7641,17 @@ namespace demo {
                     }
                 }
                 if (surface_presented and picture and result.m_presented_grid.m_world_generation != 0u) {
+                    if (m_exercise_terrain_toolbar and
+                        m_exercise_terrain_toolbar->m_step == ETerrainToolbarStep::presented and
+                        result.m_presented_grid == m_exercise_terrain_toolbar->m_world) {
+                        auto &probe = *m_exercise_terrain_toolbar;
+                        probe.m_c_frame = result.m_frame_id;
+                        probe.m_c_fence = result.m_stages[kRenderStagePresent].m_submission;
+                        probe.m_b_serial = picture->m_presentation_serial;
+                        probe.m_b_fence = result.m_presented_picture_generation;
+                        probe.m_boundary = result.m_world_boundary;
+                    }
+
                     m_exercise_presented_frame = picture->m_frame;
                     m_exercise_presented_generation = result.m_surface_generation;
                     m_exercise_presented_world = result.m_presented_grid;
@@ -7563,6 +7990,42 @@ namespace demo {
             return {};
         }
 
+        void observeTerrainRefusal_() {
+            const auto stats = m_driver->terrainBrushObservation();
+            if (stats.m_refused == m_observed_terrain_refusals) {
+                return;
+            }
+
+            m_observed_terrain_refusals = stats.m_refused;
+            if (stats.m_last_refusal == std::errc::no_buffer_space) {
+                m_ui_state.m_terrain_refusal = "Terrain stroke queue full.";
+            } else if (stats.m_last_refusal == std::errc::permission_denied) {
+                m_ui_state.m_terrain_refusal = "Protected terrain.";
+            } else if (stats.m_last_refusal) {
+                m_ui_state.m_terrain_refusal = stats.m_last_refusal.message();
+            }
+        }
+
+        void applyTerrainInput_(const game::SessionTerrainInput &input) {
+            if (not m_driver or not m_driver_ready) {
+                return;
+            }
+
+            if (input.m_kind == game::ESessionTerrainInput::move and
+                input.m_command.m_stroke == m_refused_terrain_stroke) {
+                return;
+            }
+
+            const u64 displayed_world = terrainUnavailable_().empty() ? m_driver->terrainBrushObservation().m_world
+                                                                      : 0u;
+            const auto accepted = game::applySessionTerrainInput(*m_driver, input, displayed_world);
+            if (not accepted or not *accepted) {
+                m_refused_terrain_stroke = input.m_command.m_stroke;
+            }
+
+            observeTerrainRefusal_();
+        }
+
         [[nodiscard]] std::error_code update(const TimeSpan dt) override {
             // A deferred graceful exit means one final frame must capture.
             // Arm the existing one-shot request here on main; the settlement
@@ -7576,12 +8039,19 @@ namespace demo {
 
             if (m_display_exercise) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceDisplayExercise_(ITimerClock::steady().now()));
+                m_exercise_ui.m_items.clear();
                 m_exercise_frame_revisions.push_back({getFrameIndex(), m_exercise_live_revision});
                 if (m_exercise_frame_revisions.size() > 512u) {
                     m_exercise_frame_revisions.erase(
                         m_exercise_frame_revisions.begin(), m_exercise_frame_revisions.begin() + 256);
                 }
             }
+
+            PPR_DEFER {
+                if (m_display_exercise) {
+                    colony::observeUiExerciseFrame(&m_exercise_ui);
+                }
+            };
 
             if (m_profile_capture) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceProfileCapture_(ITimerClock::steady().now()));
@@ -7648,6 +8118,7 @@ namespace demo {
                 return {};
             }
 
+            observeTerrainRefusal_();
             if (m_world_modal) {
                 GridStagedFrame retained{};
                 retained.m_retain_content = true;

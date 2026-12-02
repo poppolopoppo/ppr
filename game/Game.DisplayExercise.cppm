@@ -69,6 +69,7 @@ export namespace pP::game {
         reload_overlay,
         capture_image,
         wait_suspension,
+        terrain_toolbar_roundtrip,
         quit,
     };
 
@@ -145,6 +146,8 @@ export namespace pP::game {
         bool m_capture_complete{};
         std::error_code m_capture_error{};
         std::string m_capture_path{};
+        std::string m_terrain_toolbar_evidence{};
+        bool m_terrain_toolbar_complete{};
         bool m_save_complete{};
         std::error_code m_save_error{};
         bool m_reload_complete{};
@@ -207,6 +210,7 @@ export namespace pP::game {
         double m_start_seconds{};
         double m_end_seconds{};
         std::string m_image{};
+        std::string m_evidence{};
     };
 
     /// Test-only scripted step. The permanent plan is built by begin(); this
