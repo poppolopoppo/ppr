@@ -119,6 +119,10 @@ clipped 8×8 support and renormalise the retained cubic weights. All-open
 supports alias display DC. Solid receivers and pre-publication fallback use
 the ordinary spline.
 
+Slab cells carry normals and reconstruct their seven stored fine-CH coefficients
+with four bilinear taps in `sampleFineCHBilinear`; tile/preview and background
+readers retain the cubic path. Both kernels form weights before clamping addresses.
+
 The archived 4× stochastic draw has an independent compile-time gate,
 `PPR_CH_STOCHASTIC_PROBE_DRAW_ENABLED` (default 0). When it is one and
 the grid frame's sampling word carries the committed phase, the accepted cycle and

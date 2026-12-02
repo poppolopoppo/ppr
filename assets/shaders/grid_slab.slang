@@ -281,7 +281,7 @@ float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal
     // One deterministic XY receiver at the actual hit, reused by both lobes.
     CH coefficients = {};
     if ((g_slabFrame.flags & kSlabHasFineCH) != 0u) {
-        coefficients = sampleFineCH(xy / g_slabFrame.h, 0u, int2(input.position.xy), sampleIndex);
+        coefficients = sampleFineCHBilinear(xy / g_slabFrame.h, 0u, int2(input.position.xy), sampleIndex);
     }
 
     // The shared response's occlusion argument also affects specular. Modulate

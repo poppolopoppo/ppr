@@ -280,12 +280,24 @@ float3 preP4Specular(CH coefficients, float3 reflection, float roughness) {
 // ------------------------------------------------------------------
 // terrain probe interpolation
 // ------------------------------------------------------------------
-// Reports the decoded angular mean and signed first cosine at a continuous
-// world-cell position. Two resolved-cell readouts let a fixture state its own
-// publication: the block's first native cell distinguishes a sink-containing
-// probe block from an all-open control, and the sampled cell confirms the
-// sampled row stays transmissive. The reader itself no longer consults either.
-[shader("compute")][numthreads(64, 1, 1)] void probeFineTapBoundary(uint3 thread : SV_DispatchThreadID) {
+
+// Slab-only coefficient readout. Keep the tile/preview boundary probe below
+// cubic: its exact kernel is also the background reader's reference.
+[shader("compute")][numthreads(64, 1, 1)] void probeSlabFineCH(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
+
+    const float4 lookup = probeField(thread.x, 7u);
+    const CH field = sampleFineCHBilinear(lookup.xy, 0u, int2(0), 0u);
+    g_probe_output[thread.x] = float4(field.m_coefficients[uint(lookup.z)], 0.0);
+}
+
+    // Reports the decoded angular mean and signed first cosine at a continuous
+    // world-cell position. Two resolved-cell readouts let a fixture state its own
+    // publication: the block's first native cell distinguishes a sink-containing
+    // probe block from an all-open control, and the sampled cell confirms the
+    // sampled row stays transmissive. The reader itself no longer consults either.
+    [shader("compute")][numthreads(64, 1, 1)] void probeFineTapBoundary(uint3 thread : SV_DispatchThreadID) {
     if (thread.x >= g_material_probe.m_count)
         return;
 
