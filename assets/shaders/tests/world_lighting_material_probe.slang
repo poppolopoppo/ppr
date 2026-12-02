@@ -28,10 +28,9 @@ float4 probeField(uint index, uint field) {
 // probe exclusion fixtures
 // ------------------------------------------------------------------
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeExcludedBackground(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+[shader("compute")][numthreads(64, 1, 1)] void probeExcludedBackground(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     const float2 position = probeField(thread.x, 7u).xy;
     float retained;
@@ -39,10 +38,9 @@ void probeExcludedBackground(uint3 thread : SV_DispatchThreadID) {
     g_probe_output[thread.x] = float4(colour, retained);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeExclusionConnectivity(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+    [shader("compute")][numthreads(64, 1, 1)] void probeExclusionConnectivity(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     const uint first = uint(probeField(thread.x, 0u).x);
     const uint second = uint(probeField(thread.x, 0u).y);
@@ -52,10 +50,9 @@ void probeExclusionConnectivity(uint3 thread : SV_DispatchThreadID) {
     g_probe_output[thread.x] = float4(any(reached & neighbor) ? 1.0 : 0.0, float3(0.0));
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeResponse(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+[shader("compute")][numthreads(64, 1, 1)] void probeResponse(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     float4 base = probeField(thread.x, 0u);
     float4 parameters = probeField(thread.x, 1u);
@@ -66,15 +63,14 @@ void probeResponse(uint3 thread : SV_DispatchThreadID) {
     float4 thermal = probeField(thread.x, 6u);
     CH coefficients = unpackCH(g_probe_ch[thread.x]);
     float3 hdr = visibleMaterialResponse(
-        base.rgb, parameters.x, parameters.y, parameters.z, normalize(normal.xyz), normalize(view.xyz),
-        coefficients, environment.xy, authored.rgb, thermal.rgb);
+        base.rgb, parameters.x, parameters.y, parameters.z, normalize(normal.xyz), normalize(view.xyz), coefficients,
+        environment.xy, authored.rgb, thermal.rgb);
     g_probe_output[thread.x] = float4(hdr, 0.0);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeTerrainRelief(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+    [shader("compute")][numthreads(64, 1, 1)] void probeTerrainRelief(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     float4 parameters = probeField(thread.x, 1u);
     float4 surface = probeField(thread.x, 2u);
@@ -92,10 +88,9 @@ void probeTerrainRelief(uint3 thread : SV_DispatchThreadID) {
     g_probe_output[thread.x] = float4(offset, terrainMaterialRoughness(visual, surface.y), 0.0);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeTerrainPbr(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+[shader("compute")][numthreads(64, 1, 1)] void probeTerrainPbr(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     float4 parameters = probeField(thread.x, 1u);
     float3 normal = normalize(probeField(thread.x, 2u).xyz);
@@ -103,8 +98,8 @@ void probeTerrainPbr(uint3 thread : SV_DispatchThreadID) {
     float4 environment = probeField(thread.x, 4u);
     CH coefficients = unpackCH(g_probe_ch[thread.x]);
     float3 hdr = visibleMaterialResponseWithDiffuse(
-        probeField(thread.x, 0u).rgb, parameters.x, parameters.y, parameters.z, normal, view,
-        coefficients, environment.xy, probeField(thread.x, 5u).rgb, probeField(thread.x, 6u).rgb,
+        probeField(thread.x, 0u).rgb, parameters.x, parameters.y, parameters.z, normal, view, coefficients,
+        environment.xy, probeField(thread.x, 5u).rgb, probeField(thread.x, 6u).rgb,
         diffuseIrradiance(coefficients, normal), environment.z);
     g_probe_output[thread.x] = float4(hdr, 0.0);
 }
@@ -112,21 +107,22 @@ void probeTerrainPbr(uint3 thread : SV_DispatchThreadID) {
 // Frozen pre-ambient filters. The default image must preserve both the pole
 // and directional branches of each filter on the executing backend.
 float3 preAmbientIrradiance(CH coefficients, float3 normal, bool terrain) {
-    if (terrain) normal = normalize(float3(1.6 * normal.xy, normal.z));
+    if (terrain)
+        normal = normalize(float3(1.6 * normal.xy, normal.z));
 
     float3 mean = coefficients.m_coefficients[0] * kMaterialInvSqrtTwoPi;
     float length_xy = length(normal.xy);
-    if (length_xy == 0.0) return kMaterialPi * mean;
+    if (length_xy == 0.0)
+        return kMaterialPi * mean;
 
     float3 sum = diffuseCircularSum(coefficients, atan2(normal.y, normal.x));
     float3 ac = terrain ? clamp(2.0 * length_xy * sum, -mean, 2.0 * mean) : length_xy * sum;
     return kMaterialPi * max(float3(0.0), mean + ac);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeAmbient(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+[shader("compute")][numthreads(64, 1, 1)] void probeAmbient(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     const uint index = thread.x;
     const CH coefficients = unpackCH(g_probe_ch[index]);
@@ -143,12 +139,16 @@ void probeAmbient(uint3 thread : SV_DispatchThreadID) {
     const float3 view = normalize(probeField(index, 3u).xyz);
     const float3 authored = probeField(index, 5u).rgb;
     const float3 thermal = probeField(index, 6u).rgb;
-    g_probe_output[index] = float4(visibleMaterialResponseWithDiffuse(
-        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, environment.xy,
-        authored, thermal, irradiance, environment.z), 0.0);
-    g_probe_detail[index * 8u] = float4(visibleMaterialResponseWithDiffuse(
-        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, environment.xy,
-        authored, thermal, previous, environment.z), 0.0);
+    g_probe_output[index] = float4(
+        visibleMaterialResponseWithDiffuse(
+            base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, environment.xy, authored,
+            thermal, irradiance, environment.z),
+        0.0);
+    g_probe_detail[index * 8u] = float4(
+        visibleMaterialResponseWithDiffuse(
+            base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, environment.xy, authored,
+            thermal, previous, environment.z),
+        0.0);
 }
 
 // Frozen pre-P4 angular specular filter. Keep its operations independent of
@@ -156,28 +156,28 @@ void probeAmbient(uint3 thread : SV_DispatchThreadID) {
 float3 preP4Specular(CH coefficients, float3 reflection, float roughness) {
     float3 mean = coefficients.m_coefficients[0] * 0.39894228040143267794;
     float length_xy = length(reflection.xy);
-    if (length_xy == 0.0) return mean;
+    if (length_xy == 0.0)
+        return mean;
 
     float theta = atan2(reflection.y, reflection.x);
     float squared_roughness = roughness * roughness;
     float3 sum = float3(0.0);
     for (uint order = 1u; order <= 4u; ++order) {
-        float weight = pow(length_xy, float(order)) *
-                       exp(-5.0 * float(order * order) * squared_roughness);
+        float weight = pow(length_xy, float(order)) * exp(-5.0 * float(order * order) * squared_roughness);
         float cosine = cos(float(order) * theta);
         float sine = sin(float(order) * theta);
         float3 term = (coefficients.m_coefficients[2u * order - 1u] * cosine +
-                       coefficients.m_coefficients[2u * order] * sine) * 0.56418958354775628694;
+                          coefficients.m_coefficients[2u * order] * sine) *
+                      0.56418958354775628694;
         sum += weight * term;
     }
 
     return max(float3(0.0), mean + sum);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeTerrainAnisotropy(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+[shader("compute")][numthreads(64, 1, 1)] void probeTerrainAnisotropy(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     float3 base = saturate(probeField(thread.x, 0u).rgb);
     float3 parameters = probeField(thread.x, 1u).xyz;
@@ -196,8 +196,8 @@ void probeTerrainAnisotropy(uint3 thread : SV_DispatchThreadID) {
     // zeroing irradiance instead of the occlusion. This keeps the frozen
     // specular filter comparison on the executing backend.
     float3 weighted = visibleMaterialResponseWithDiffuse(
-        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, lut,
-        float3(0.0), float3(0.0), float3(0.0), 1.0);
+        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, lut, float3(0.0), float3(0.0),
+        float3(0.0), 1.0);
 
     float previous_no_v = max(dot(normal, view), 1.0e-5);
     float2 previous_lut = g_probe_brdf.SampleLevel(
@@ -215,18 +215,18 @@ void probeTerrainAnisotropy(uint3 thread : SV_DispatchThreadID) {
         float3(0.0), lerp(float3(previous_lut.x), float3(previous_lut.y), f0) * energy_compensation);
     float3 previous_weighted = previous_weight * previous_spec;
     bool equivalent = asuint(n_dot_v) == asuint(previous_no_v) &&
-        all(asuint(lut) == asuint(previous_lut)) &&
-        all(asuint(fresnel) == asuint(previous_fresnel)) &&
-        all(asuint(reflection) == asuint(previous_reflection)) &&
-        all(asuint(spec) == asuint(previous_spec)) &&
-        all(asuint(weighted) == asuint(previous_weighted));
+                      all(asuint(lut) == asuint(previous_lut)) &&
+                      all(asuint(fresnel) == asuint(previous_fresnel)) &&
+                      all(asuint(reflection) == asuint(previous_reflection)) &&
+                      all(asuint(spec) == asuint(previous_spec)) &&
+                      all(asuint(weighted) == asuint(previous_weighted));
 
     float3 lit = visibleMaterialResponseWithDiffuse(
-        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, lut,
-        float3(0.0), float3(0.0), irradiance, 1.0);
+        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, lut, float3(0.0), float3(0.0),
+        irradiance, 1.0);
     float3 previous_lit = visibleMaterialResponse(
-        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, previous_lut,
-        float3(0.0), float3(0.0));
+        base, parameters.x, parameters.y, parameters.z, normal, view, coefficients, previous_lut, float3(0.0),
+        float3(0.0));
     g_probe_output[thread.x] = float4(irradiance, equivalent ? 1.0 : 0.0);
     uint detail = thread.x * 8u;
     g_probe_detail[detail] = float4(dc, 0.0);
@@ -235,46 +235,41 @@ void probeTerrainAnisotropy(uint3 thread : SV_DispatchThreadID) {
     g_probe_detail[detail + 3u] = float4(lit, 0.0);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeDiffuse(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+    [shader("compute")][numthreads(64, 1, 1)] void probeDiffuse(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
     CH coefficients = unpackCH(g_probe_ch[thread.x]);
     float3 irradiance = diffuseIrradiance(coefficients, normalize(probeField(thread.x, 2u).xyz));
     g_probe_output[thread.x] = float4(irradiance, 0.0);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeSpecular(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+[shader("compute")][numthreads(64, 1, 1)] void probeSpecular(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
     CH coefficients = unpackCH(g_probe_ch[thread.x]);
-    float3 radiance =
-        specularRadiance(coefficients, normalize(probeField(thread.x, 2u).xyz), probeField(thread.x, 1u).y);
+    float3 radiance = specularRadiance(
+        coefficients, normalize(probeField(thread.x, 2u).xyz), probeField(thread.x, 1u).y);
     g_probe_output[thread.x] = float4(radiance, 0.0);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeBrdf(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+    [shader("compute")][numthreads(64, 1, 1)] void probeBrdf(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
     float4 position = probeField(thread.x, 7u);
     float2 pair = brdfLutPair(g_probe_brdf, g_probe_brdf_sampler, position.x, position.y);
     g_probe_output[thread.x] = float4(pair, 0.0, 0.0);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeAngularMean(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+[shader("compute")][numthreads(64, 1, 1)] void probeAngularMean(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
     float4 position = probeField(thread.x, 7u);
     g_probe_output[thread.x] = float4(angularMean(g_fine_ch_dc, position.xy), 0.0);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeBackgroundMean(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+    [shader("compute")][numthreads(64, 1, 1)] void probeBackgroundMean(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
     const float2 position = probeField(thread.x, 7u).xy;
     // Deterministic path: the sampling key is zero, so the reader keeps its cubic
     // B-spline footprint.
@@ -290,10 +285,9 @@ void probeBackgroundMean(uint3 thread : SV_DispatchThreadID) {
 // publication: the block's first native cell distinguishes a sink-containing
 // probe block from an all-open control, and the sampled cell confirms the
 // sampled row stays transmissive. The reader itself no longer consults either.
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeFineTapBoundary(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+[shader("compute")][numthreads(64, 1, 1)] void probeFineTapBoundary(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     const float4 lookup = probeField(thread.x, 7u);
     // Deterministic path: the sampling key is zero, so the reader keeps its cubic
@@ -304,27 +298,27 @@ void probeFineTapBoundary(uint3 thread : SV_DispatchThreadID) {
     const uint block_index = resolvedCellIndex(float2(block) * 2.0);
     const uint sample_index = resolvedCellIndex(lookup.xy);
     const float block_material = float(unpackCellMaterial(g_resolved_cells[block_index]));
-    const float sample_material =
-        sample_index == 0xffffffffu ? 0.0 : float(unpackCellMaterial(g_resolved_cells[sample_index]));
+    const float sample_material = sample_index == 0xffffffffu
+                                      ? 0.0
+                                      : float(unpackCellMaterial(g_resolved_cells[sample_index]));
 
     g_probe_output[thread.x] = float4(
         field.m_coefficients[0].x * kChY0, field.m_coefficients[1].x * kChInvSqrtPi, block_material, sample_material);
 }
 
-// ------------------------------------------------------------------
-// stochastic pilot selection
-// ------------------------------------------------------------------
-// One joint draw for an explicit key: field 1 carries the packed sampling word and
-// the raster pixel, field 7 the world-cell position. The material readers keep the
-// deterministic footprint while the archived pilot is disabled, so this probe still
-// resolves the draw explicitly and decodes its address with the same reader helpers.
-// A key without usable history takes the deterministic path, exactly like the
-// production readers. The result is unweighted, so a fixture can compare it with the
-// decoded tap values directly.
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeStochasticDraw(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+    // ------------------------------------------------------------------
+    // stochastic pilot selection
+    // ------------------------------------------------------------------
+    // One joint draw for an explicit key: field 1 carries the packed sampling word and
+    // the raster pixel, field 7 the world-cell position. The material readers keep the
+    // deterministic footprint while the archived pilot is disabled, so this probe still
+    // resolves the draw explicitly and decodes its address with the same reader helpers.
+    // A key without usable history takes the deterministic path, exactly like the
+    // production readers. The result is unweighted, so a fixture can compare it with the
+    // decoded tap values directly.
+    [shader("compute")][numthreads(64, 1, 1)] void probeStochasticDraw(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     const float4 key = probeField(thread.x, 1u);
     const float2 position = probeField(thread.x, 7u).xy;
@@ -334,26 +328,25 @@ void probeStochasticDraw(uint3 thread : SV_DispatchThreadID) {
 
     int2 stochastic;
     if (!chStochasticProbeAddress(position, sampling, raster_pixel, raster_sample, stochastic)) {
-        const float3 background =
-            backgroundProbeMean(g_fine_ch_dc, g_probe_brdf_sampler, position, sampling, raster_pixel, raster_sample);
+        const float3 background = backgroundProbeMean(
+            g_fine_ch_dc, g_probe_brdf_sampler, position, sampling, raster_pixel, raster_sample);
         const CH field = sampleFineCH(position, sampling, raster_pixel, raster_sample);
-        g_probe_output[thread.x] =
-            float4(background.x, field.m_coefficients[0].x * kChY0, field.m_coefficients[1].x * kChInvSqrtPi, 0.0);
+        g_probe_output[thread.x] = float4(
+            background.x, field.m_coefficients[0].x * kChY0, field.m_coefficients[1].x * kChInvSqrtPi, 0.0);
         return;
     }
 
     const float3 background = g_fine_ch_dc.Load(int3(stochastic, 0)).rgb * kChY0;
     const CH field = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, stochastic);
-    g_probe_output[thread.x] =
-        float4(background.x, field.m_coefficients[0].x * kChY0, field.m_coefficients[1].x * kChInvSqrtPi, 0.0);
+    g_probe_output[thread.x] = float4(
+        background.x, field.m_coefficients[0].x * kChY0, field.m_coefficients[1].x * kChInvSqrtPi, 0.0);
 }
 
 // Reports the pilot's raw (u, v) draw for an explicit key, so a fixture can test the
 // sequence itself rather than one selected probe address.
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeStochasticSequence(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+[shader("compute")][numthreads(64, 1, 1)] void probeStochasticSequence(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     const float4 key = probeField(thread.x, 1u);
     const uint sampling = uint(key.x);
@@ -363,10 +356,9 @@ void probeStochasticSequence(uint3 thread : SV_DispatchThreadID) {
     g_probe_output[thread.x] = float4(draw, 0.0, 0.0);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeView(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+    [shader("compute")][numthreads(64, 1, 1)] void probeView(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     // field 0: camera origin xyz, cell size w
     // field 1: camera forward xyz, orthographic flag w
@@ -376,20 +368,17 @@ void probeView(uint3 thread : SV_DispatchThreadID) {
     float4 forward = probeField(thread.x, 1u);
     float4 fine = probeField(thread.x, 2u);
     float4 normal = probeField(thread.x, 3u);
-    float3 view = planeSurfaceToCamera(
-        fine.xy, origin.w, origin.xyz, forward.xyz, forward.w != 0.0);
+    float3 view = surfaceToCamera(float3(fine.xy * origin.w, 0.0), origin.xyz, forward.xyz, forward.w != 0.0);
     float n_dot_v = visibleNoV(normalize(normal.xyz), view);
     g_probe_detail[thread.x * 2u + 0u] = float4(view, n_dot_v);
-    g_probe_detail[thread.x * 2u + 1u] =
-        float4(visibleFresnel(float3(0.04), 0.5, n_dot_v), 0.0);
+    g_probe_detail[thread.x * 2u + 1u] = float4(visibleFresnel(float3(0.04), 0.5, n_dot_v), 0.0);
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeCategoricalBase(uint3 thread : SV_DispatchThreadID,
-    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
+[shader("compute")][numthreads(64, 1, 1)] void probeCategoricalBase(
+    uint3 thread : SV_DispatchThreadID, uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     uniform SamplerState.Handle g_sampler) {
-    if (thread.x >= g_material_probe.m_count) return;
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     // field 0: gradient x xy, gradient y xy
     // field 1: texture period, cell size
@@ -436,16 +425,15 @@ void probeCategoricalBase(uint3 thread : SV_DispatchThreadID,
         visual.m_filtered_mean_r, visual.m_filtered_mean_g, visual.m_filtered_mean_b, 0.0);
 }
 
-// ------------------------------------------------------------------
-// particle terrain-occlusion decision
-// ------------------------------------------------------------------
-// Reads the committed resolved/ownership words and the real palette record for
-// each probed native cell and reports the shared occlusion decision. The probe
-// exercises grid_tiles' production helper; the particle fragment applies it.
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void probeTerrainOcclusion(uint3 thread : SV_DispatchThreadID) {
-    if (thread.x >= g_material_probe.m_count) return;
+    // ------------------------------------------------------------------
+    // particle terrain-occlusion decision
+    // ------------------------------------------------------------------
+    // Reads the committed resolved/ownership words and the real palette record for
+    // each probed native cell and reports the shared occlusion decision. The probe
+    // exercises grid_tiles' production helper; the particle fragment applies it.
+    [shader("compute")][numthreads(64, 1, 1)] void probeTerrainOcclusion(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
 
     // field 0: committed native-cell index in x
     uint cell = uint(probeField(thread.x, 0u).x);
@@ -453,10 +441,10 @@ void probeTerrainOcclusion(uint3 thread : SV_DispatchThreadID) {
     uint resolved_material = unpackCellMaterial(resolved);
     GridVisual terrain = g_terrain_visuals[min(resolved_material, 65535u)];
     uint best_row = g_best_row[cell];
-    bool occludes = terrainOccludesParticle(resolved_material, terrain.m_material_id,
-        (terrain.m_surface_flags & kSurfaceOpticalBlend) != 0u, best_row);
+    bool occludes = terrainOccludesParticle(
+        resolved_material, terrain.m_material_id, (terrain.m_surface_flags & kSurfaceOpticalBlend) != 0u, best_row);
     // Exactly representable diagnostics: decision, resolved material id and the
     // committed-ownership flag. No raw 32-bit word is cast through float.
-    g_probe_detail[thread.x] = float4(occludes ? 1.0 : 0.0, float(resolved_material),
-        best_row != 0xffffffffu ? 1.0 : 0.0, 0.0);
+    g_probe_detail[thread.x] = float4(
+        occludes ? 1.0 : 0.0, float(resolved_material), best_row != 0xffffffffu ? 1.0 : 0.0, 0.0);
 }

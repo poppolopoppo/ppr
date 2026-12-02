@@ -1612,7 +1612,7 @@ export namespace pP {
         std::error_code ensureVisibilityBuffers_(rhi::IDevice &device);
         std::error_code ensureSurfaceBuffers_(rhi::IDevice &device);
         [[nodiscard]] std::error_code bindMaterialBuffers_(
-            rhi::IDevice &device, rhi::ShaderCursor &cursor, bool retained_table, u32 &availability);
+            rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &availability);
         std::error_code bindSurfaceBuffers_(
             rhi::IDevice &device, rhi::ShaderCursor &cursor, bool retained_table, u32 &availability,
             GridCachedPipeline *pipeline = nullptr, std::optional<u32> owner_slot = {});
@@ -1827,7 +1827,6 @@ export namespace pP {
         // submission never reaches these paths; it stays quarantined.
         void settleParticleAttempt_() noexcept;
         [[nodiscard]] std::error_code renderGpuGasParticles_(const DrawContext &context);
-        void prepareChunkSlotMap_(bool retained_table);
         [[nodiscard]] std::error_code createOpticalPrograms_(
             IShaderService &service, rhi::IDevice &device, const std::filesystem::path &content_dir);
 
@@ -2270,16 +2269,9 @@ export namespace pP {
         bool m_terrain_ownership_fallback_used{true};
 
 
-        rhi::ComPtr<rhi::IBuffer> m_contour_points{};
-        rhi::ComPtr<rhi::IBuffer> m_contour_cases{};
-        std::array<rhi::ComPtr<rhi::IBuffer>, kTileRingSize> m_chunk_slot_buffers{};
-        std::array<void *, kTileRingSize> m_chunk_slot_mapped{};
-        std::array<bool, kTileRingSize> m_chunk_slot_uploaded{};
         rhi::ComPtr<rhi::ITexture> m_particle_mask{};
         rhi::ComPtr<rhi::ITextureView> m_particle_mask_view{};
         rhi::ComPtr<rhi::ISampler> m_particle_mask_sampler{};
-        rhi::ComPtr<rhi::ITexture> m_boundary_noise{};
-        rhi::ComPtr<rhi::ITextureView> m_boundary_noise_view{};
         rhi::ComPtr<rhi::ITexture> m_terrain_fallback{};
         rhi::ComPtr<rhi::ITextureView> m_terrain_fallback_view{};
         rhi::ComPtr<rhi::ISampler> m_terrain_sampler{};

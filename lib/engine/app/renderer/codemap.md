@@ -718,8 +718,8 @@ passed Debug ordinary/real GPUAV and focused Release CPU/GPU gates.
 The former `renderer.optical_geometry` partition (analytic Bezier terrain oracle,
 `canonicalTerrainRoundnessMean` and parametric optical traversal) was removed
 with the superseded world-lighting integration. No C++ symbol from that
-partition remains; the retained contour roundness construction is the shared
-Slang code in `grid_contour_math.slang`.
+partition remains. The later removal of the tile contour module also removed
+its shader tables, displacement noise and CPU upload/binding owners.
 
 
 ## Reconstruction route history
@@ -733,12 +733,11 @@ not a runtime alternative. Current `ReconstructionPass::createPrograms_` loads
 `hable_temporal.slang` for always-on temporal reconstruction; source presence does not
 establish current runtime or performance qualification.
 
-The retained contour roundness construction lives in
-`assets/shaders/grid_contour_math.slang` and serves the raster/terrain consumers.
 GridPass requires the palette's geometry reserve to be zero before staging.
-Retained contour fixtures use a fixed curve, not a material-authored shape;
-the deleted optical oracle supplied no retained C++ coefficient, ray-query or
-intersection path.
+Production beauty terrain uses the slab; generic diagnostic tiles retain native
+square-cell material/biome/temperature/initial-matter data previews. Shared material
+sampling lives in `assets/shaders/grid_surface_material.slang` and takes the
+caller's actual hit/view rather than a tile-plane global.
 
 
 ## Opt-in final surface readback

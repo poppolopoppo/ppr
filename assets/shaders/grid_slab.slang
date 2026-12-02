@@ -34,20 +34,20 @@ StructuredBuffer<GridVisual> g_terrain_visuals;
 Texture2D<float4> g_backdrop;
 
 struct SlabInput {
-    uint2 localFlags : TEXCOORD0;  // Per vertex: point word, flags.
-    float2 normalXY : TEXCOORD1;
-    uint2 originShape : TEXCOORD2; // Per instance: biased origin, width/height/case.
+    uint2 localFlags: TEXCOORD0; // Per vertex: point word, flags.
+    float2 normalXY: TEXCOORD1;
+    uint2 originShape: TEXCOORD2; // Per instance: biased origin, width/height/case.
 };
 
 struct SlabRaster {
-    float4 position : SV_Position;
-    sample float3 world : TEXCOORD0;
-    sample float3 normal : TEXCOORD1;
-    nointerpolation int2 dualOrigin : TEXCOORD2;
-    nointerpolation uint shapeCase : TEXCOORD3;
-    nointerpolation uint component : TEXCOORD4;
-    sample float aoLevel : TEXCOORD5;
-    nointerpolation uint wall : TEXCOORD6;
+    float4 position: SV_Position;
+    sample float3 world: TEXCOORD0;
+    sample float3 normal: TEXCOORD1;
+    nointerpolation int2 dualOrigin: TEXCOORD2;
+    nointerpolation uint shapeCase: TEXCOORD3;
+    nointerpolation uint component: TEXCOORD4;
+    sample float aoLevel: TEXCOORD5;
+    nointerpolation uint wall: TEXCOORD6;
 };
 
 static const uint kSlabWall = 1u << 4u;
@@ -60,8 +60,7 @@ static const uint kSlabHasPalette = 4u;
 static const uint kSlabOrtho = 8u;
 static const uint kSlabHableEligibility = 16u;
 
-[shader("vertex")]
-SlabRaster vertexSlab(SlabInput input) {
+[shader("vertex")] SlabRaster vertexSlab(SlabInput input) {
     const uint origin = input.originShape.x;
     const uint shape = input.originShape.y;
     const uint local = input.localFlags.x;
@@ -96,8 +95,7 @@ uint slabStaticWord(SlabRaster input) {
 
     int2 dual = input.dualOrigin;
     if (input.shapeCase == 15u) {
-        dual = int2(pprTerrainDualAddress(input.world.x, h, edge),
-                    pprTerrainDualAddress(input.world.y, h, edge));
+        dual = int2(pprTerrainDualAddress(input.world.x, h, edge), pprTerrainDualAddress(input.world.y, h, edge));
     }
 
     // Visit real solid corners in row-major order so a strict distance
@@ -105,8 +103,7 @@ uint slabStaticWord(SlabRaster input) {
     const uint4 cornerBits = uint4(1u, 2u, 8u, 4u);
     float bestDistance = 3.402823466e+38f;
     int2 bestCell = int2(-1, -1);
-    [unroll]
-    for (uint corner = 0u; corner < 4u; ++corner) {
+    [unroll] for (uint corner = 0u; corner < 4u; ++corner) {
         const int2 cell = dual + int2(corner & 1u, corner >> 1u);
         if ((input.component & cornerBits[corner]) == 0u || any(cell < 0) || any(cell >= edge)) {
             continue;
@@ -137,16 +134,17 @@ struct SlabProjectionSample {
     float3 tangentNormal;
 };
 
-SlabProjectionSample sampleSlabProjection(GridVisual visual, VisibleUvContext context, float3 view,
-    bool front, bool orthographic, StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures,
-    SamplerState.Handle sampler) {
+SlabProjectionSample sampleSlabProjection(
+    GridVisual visual, VisibleUvContext context, float3 view, bool front, bool orthographic,
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     const bool repeatTexture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
     TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
 
     SlabProjectionSample sample;
     sample.arh = float4(1.0, 1.0, 0.5, 1.0);
     if (visual.m_surface_texture_index != 0xffffffffu) {
-        sample.arh = sampleTerrainArh(visual.m_surface_texture_index, patches, repeatTexture, context, textures, sampler);
+        sample.arh = sampleTerrainArh(
+            visual.m_surface_texture_index, patches, repeatTexture, context, textures, sampler);
         if (front) {
             // Relief moves only the fetch coordinates of albedo and normal.
             const float2 offset = terrainReliefOffsetUV(visual, sample.arh.b, g_slabFrame.h, view, orthographic);
@@ -163,7 +161,8 @@ SlabProjectionSample sampleSlabProjection(GridVisual visual, VisibleUvContext co
     return sample;
 }
 
-SlabProjectionSample sampleSlabWall(GridVisual visual, float3 world, float3 dx, float3 dy, float3 normal,
+SlabProjectionSample sampleSlabWall(
+    GridVisual visual, float3 world, float3 dx, float3 dy, float3 normal,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     const float3 vertical = float3(0.0, 0.0, 1.0);
     const float2 axisSign = select(normal.xy < 0.0, float2(-1.0), float2(1.0));
@@ -175,7 +174,8 @@ SlabProjectionSample sampleSlabWall(GridVisual visual, float3 world, float3 dx, 
     SlabProjectionSample result = {};
     for (uint axis = 0u; axis < 2u; ++axis) {
         const float weight = weights[axis];
-        if (weight == 0.0) continue;
+        if (weight == 0.0)
+            continue;
 
         const float3 n = axis == 0u ? float3(axisSign.x, 0.0, 0.0) : float3(0.0, axisSign.y, 0.0);
         const float3 u = cross(vertical, n);
@@ -207,32 +207,35 @@ SlabProjectionSample sampleSlabWall(GridVisual visual, float3 world, float3 dx, 
 // ------------------------------------------------------------------
 
 float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal, SamplerState.Handle sampler) {
-    if ((g_slabFrame.flags & kSlabHasBackdrop) == 0u) return float3(0.0);
+    if ((g_slabFrame.flags & kSlabHasBackdrop) == 0u)
+        return float3(0.0);
 
     const float4 viewport = g_slabMaterial.backdropViewport;
     float2 offset = float2(0.0);
     if (visual.m_ior > 1.0 && visual.m_refraction_depth_m > 0.0) {
-        const float2 displacement = normal.xy / max(abs(normal.z), 0.25) *
-            ((1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m);
+        const float2 displacement = normal.xy /
+                                    max(abs(normal.z), 0.25) *
+                                    ((1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m);
         const float4 start = mul(float4(input.world, 1.0), g_slabFrame.viewProjection);
-        const float4 shifted = mul(float4(input.world.xy + displacement, input.world.z, 1.0), g_slabFrame.viewProjection);
+        const float4 shifted = mul(
+            float4(input.world.xy + displacement, input.world.z, 1.0), g_slabFrame.viewProjection);
         if (abs(start.w) > 1.0e-6 && abs(shifted.w) > 1.0e-6) {
             offset = (shifted.xy / shifted.w - start.xy / start.w) * float2(0.5, -0.5) * viewport.zw;
             offset *= min(1.0, 8.0 / max(length(offset), 1.0e-6));
         }
     }
 
-    const float2 uv = clamp((input.position.xy + offset - viewport.xy) / viewport.zw,
-        0.5 / viewport.zw, 1.0 - 0.5 / viewport.zw);
+    const float2 uv = clamp(
+        (input.position.xy + offset - viewport.xy) / viewport.zw, 0.5 / viewport.zw, 1.0 - 0.5 / viewport.zw);
     const float3 artwork = g_backdrop.SampleLevel(sampler, uv, 0.0).rgb;
     const float3 sigma = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
     return artwork * exp(-sigma * visual.m_refraction_depth_m);
 }
 
-[shader("fragment")]
-float4 fragmentSlab(SlabRaster input, uint sampleIndex : SV_SampleIndex,
-    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
-    uniform SamplerState.Handle g_sampler) : SV_Target {
+[shader("fragment")] float4 fragmentSlab(
+    SlabRaster input, uint sampleIndex : SV_SampleIndex,
+    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler)
+    : SV_Target {
     const float3 dx = clamp(ddx(input.world) * g_slabMaterial.gradientScaleX, -2048.0, 2048.0);
     const float3 dy = clamp(ddy(input.world) * g_slabMaterial.gradientScaleY, -2048.0, 2048.0);
     const float extent = float(g_slabFrame.E) * g_slabFrame.h;
@@ -242,15 +245,17 @@ float4 fragmentSlab(SlabRaster input, uint sampleIndex : SV_SampleIndex,
     }
 
     // Standalone depth fixtures may deliberately omit the visual catalog.
-    if ((g_slabFrame.flags & kSlabHasPalette) == 0u) return float4(0.0, 0.0, 0.0, 1.0);
+    if ((g_slabFrame.flags & kSlabHasPalette) == 0u)
+        return float4(0.0, 0.0, 0.0, 1.0);
 
     const uint word = slabStaticWord(input);
     const uint material = unpackCellMaterial(word);
     const GridVisual visual = g_terrain_visuals[material];
-    if (visual.m_material_id != material || material == 0u) return float4(0.0, 0.0, 0.0, 1.0);
+    if (visual.m_material_id != material || material == 0u)
+        return float4(0.0, 0.0, 0.0, 1.0);
 
     const bool orthographic = (g_slabFrame.flags & kSlabOrtho) != 0u;
-    const float3 view = normalize(orthographic ? -g_slabMaterial.cameraForward : g_slabFrame.eye - input.world);
+    const float3 view = surfaceToCamera(input.world, g_slabFrame.eye, g_slabMaterial.cameraForward, orthographic);
     SlabProjectionSample projection;
     float voxelAO = 1.0;
     if (input.wall != 0u) {
@@ -281,8 +286,9 @@ float4 fragmentSlab(SlabRaster input, uint sampleIndex : SV_SampleIndex,
 
     // The shared response's occlusion argument also affects specular. Modulate
     // irradiance here instead so neither specular nor emission consumes AO.
-    const float3 irradiance = terrainDiffuseIrradiance(coefficients, surface.m_normal, g_slabMaterial.ambientIrradiance) *
-        (projection.arh.r * voxelAO);
+    const float3 irradiance = terrainDiffuseIrradiance(
+                                  coefficients, surface.m_normal, g_slabMaterial.ambientIrradiance) *
+                              (projection.arh.r * voxelAO);
     const float roughness = terrainMaterialRoughness(visual, projection.arh.g);
     const float4 shaded = categoricalSurfaceResponse(
         visual, material, word, view, coefficients, surface, false, roughness, 1.0, irradiance, projection.arh.a);
@@ -292,7 +298,8 @@ float4 fragmentSlab(SlabRaster input, uint sampleIndex : SV_SampleIndex,
     const bool optical = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
     const bool writeEligibility = (g_slabFrame.flags & kSlabHableEligibility) != 0u;
     const float sceneAlpha = writeEligibility && optical ? 0.0 : 1.0;
-    if (shaded.a >= 1.0) return float4(shaded.rgb, sceneAlpha);
+    if (shaded.a >= 1.0)
+        return float4(shaded.rgb, sceneAlpha);
 
     const float3 artwork = slabTransmittedArtwork(visual, input, surface.m_normal, g_sampler);
     return float4(lerp(artwork, shaded.rgb, shaded.a), sceneAlpha);

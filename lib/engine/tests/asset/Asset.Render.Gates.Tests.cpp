@@ -1615,9 +1615,20 @@ namespace pP::tests::detail {
             candidate.m_content_fingerprint = generation;
             PPR_TEST_ASSERT(not grid.stageWorldCandidate(generation, generation, candidate));
 
+            // Textures advance one image at a time; indexed diagnostic modes
+            // also initialize the complete logical atlas, including empty slots.
+            // Keep the production eight-chunk cadence and bound the number of
+            // calls by that real work, rather than a fixed fixture-size guess.
+            constexpr u32 chunk_budget = 8u;
+            const u32 atlas_chunks = stage.m_diagnostic_mode > EGridDiagnosticMode::material
+                                         ? GridPass::kGridTileCacheCapacity
+                                         : safe_narrowing(stage.m_uploads.size());
+            const u32 image_count = safe_narrowing(stage.m_terrain_images.size());
+            const u32 prepare_steps = image_count + (atlas_chunks + chunk_budget - 1u) / chunk_budget + 1u;
             bool prepared = false;
-            for (u32 step = 0u; step < 32u and not prepared; ++step) {
-                const auto progress = grid.advanceWorldCandidate(rhi->getDevice(), renderer->completedFenceValue(), 8u);
+            for (u32 step = 0u; step < prepare_steps and not prepared; ++step) {
+                const auto progress = grid.advanceWorldCandidate(
+                    rhi->getDevice(), renderer->completedFenceValue(), chunk_budget);
                 PPR_TEST_ASSERT(progress.has_value());
                 prepared = *progress;
             }
@@ -3007,15 +3018,20 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             u64 generation{};
             u32 capture_count{};
             const auto capture = [&](const GridPass::GridStagedFrame &stage, const CameraSnapshot &view) {
-                // These five controls consume only the raw native capture.
+                // These controls consume only the raw native capture.
                 // Keep candidate isolation without a discarded legacy draw/readback.
+                _.log(
+                    std::format(
+                        "SPATIAL_GRID_PREPARE generation={} diagnostic_mode={}", generation + 1u,
+                        static_cast<u32>(stage.m_diagnostic_mode)));
                 prepareOpticalGrid_(grid, stage, ++generation);
 
                 auto result = captureSpatial_(
                     family, 16u, 16u, 1u, {0u, 1u, 2u, 3u}, &grid, &view, true, std::nullopt, true, true, true);
                 for (u32 y = 0u; y < 16u; ++y) {
                     for (u32 x = 0u; x < 64u; ++x) {
-                        if (const double mask = hdrChannel_(result.m_reactive, x, y, 0u); mask != 0.0) {
+                        if (const double mask = hdrChannel_(result.m_reactive, x, y, 0u);
+                            stage.m_diagnostic_mode == EGridDiagnosticMode::textured and mask != 0.0) {
                             const auto &first = stage.m_terrain_visuals.front();
                             const auto &last = stage.m_terrain_visuals.back();
                             _.log(
@@ -3039,7 +3055,9 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                                     last.m_emissive_rgb[2] * last.m_emissive_strength));
                         }
 
-                        PPR_TEST_ASSERT(hdrChannel_(result.m_reactive, x, y, 0u) == 0.0);
+                        if (stage.m_diagnostic_mode == EGridDiagnosticMode::textured) {
+                            PPR_TEST_ASSERT(hdrChannel_(result.m_reactive, x, y, 0u) == 0.0);
+                        }
                     }
                 }
                 ++capture_count;
@@ -3048,8 +3066,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
             const auto silhouette = capture(spatialGridFixture_(0u), camera);
             // x=6 has centre x=127.95 outside the right half-plane, while
-            // indexed sample1 is x=128.1375 inside. Noise is bounded below
-            // these margins at this source-pixel footprint.
+            // indexed sample1 is x=128.1375 inside the native square.
             PPR_TEST_ASSERT(hdrChannel_(silhouette.m_samples, 6u * 4u, 8u, 0u) < 0.05);
             PPR_TEST_ASSERT(hdrChannel_(silhouette.m_samples, 6u * 4u + 1u, 8u, 0u) > 0.2);
 
@@ -3084,7 +3101,61 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
             PPR_TEST_ASSERT(covered > 0u);
 
-            PPR_TEST_ASSERT(capture_count == 5u);
+            // Data previews select the native cell, not a neighbouring shape.
+            // Isolated diagonal cells expose both lost corners and leaked air.
+            constexpr std::array<std::array<float, 2u>, 4u> sample_positions{
+                {{0.375f, 0.125f}, {0.875f, 0.375f}, {0.125f, 0.625f}, {0.625f, 0.875f}}};
+            for (const auto mode:
+                {EGridDiagnosticMode::material, EGridDiagnosticMode::biome, EGridDiagnosticMode::temperature,
+                    EGridDiagnosticMode::initial_matter}) {
+                auto stage = spatialGridFixture_(2u);
+                stage.m_diagnostic_mode = mode;
+                stage.m_diagnostic_revision = generation + 1u;
+                stage.m_initial_matter_valid = true;
+                stage.m_diagnostic_palette.resize(mode == EGridDiagnosticMode::material ? 65536u : 3u);
+                stage.m_diagnostic_palette[1].m_color_rgba = mode == EGridDiagnosticMode::biome or
+                                                                     mode == EGridDiagnosticMode::initial_matter
+                                                                 ? 0x0000ffffu
+                                                                 : 0xff0000ffu;
+                stage.m_diagnostic_palette[1].m_fill_height_fine = 4096.0f;
+                stage.m_diagnostic_palette[2].m_color_rgba = 0x00ff00ffu;
+                if (mode != EGridDiagnosticMode::material) {
+                    for (auto &upload: stage.m_uploads) {
+                        upload.m_diagnostic_indices = upload.m_cell_materials;
+                        if (mode != EGridDiagnosticMode::temperature) {
+                            upload.m_diagnostic_indices.assign(GridPass::kCellsPerChunk, 1u);
+                        }
+                    }
+                }
+
+                const auto preview = capture(stage, curve_camera);
+                for (u32 y = 0u; y < 16u; ++y) {
+                    for (u32 x = 0u; x < 16u; ++x) {
+                        for (u32 sample = 0u; sample < 4u; ++sample) {
+                            const auto &offset = sample_positions[sample];
+                            const i32 cell_x = static_cast<i32>(
+                                std::floor(126.1f + (static_cast<float>(x) + offset[0]) * 0.25f));
+                            const i32 cell_y = static_cast<i32>(
+                                std::floor(66.3f - (static_cast<float>(y) + offset[1]) * 0.25f));
+                            const bool red = cell_x == 128 and cell_y == 64;
+                            const bool green = cell_x == 129 and cell_y == 65;
+                            const bool biome = mode == EGridDiagnosticMode::biome;
+                            const bool matter = mode == EGridDiagnosticMode::initial_matter;
+                            const u32 column = x * 4u + sample;
+
+                            PPR_TEST_ASSERT(
+                                (hdrChannel_(preview.m_samples, column, y, 0u) > 0.2) == (red and not biome));
+                            PPR_TEST_ASSERT(
+                                (hdrChannel_(preview.m_samples, column, y, 1u) > 0.2) == (green and not biome));
+                            PPR_TEST_ASSERT(
+                                (hdrChannel_(preview.m_samples, column, y, 2u) > 0.2) ==
+                                (biome or (matter and not red and not green)));
+                        }
+                    }
+                }
+            }
+
+            PPR_TEST_ASSERT(capture_count == 9u);
 
             _.log(
                 std::format(
@@ -4738,6 +4809,326 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
 
         // ------------------------------------------------------------------
+        // bounded slab density and deterministic encoded-work gate
+        // ------------------------------------------------------------------
+
+        // This synthetic density/cost curve is NOT the plan's separate 4K
+        // product profiling run or its p50/p95 whole-frame acceptance target.
+        // No worldgen mode, density cap or machine-dependent timing assertion.
+        PPR_UNIT_TEST (grid_slab_density_cost_curve) {
+            constexpr u32 world_edge = 128u;
+            constexpr u32 raster_edge = 512u;
+            constexpr u32 frame_count = 20u;
+            constexpr u32 sample_count = 4u;
+            const auto rhi = SharedGpu::rhiService();
+            const auto shaders = SharedGpu::shaderService();
+            Renderer *const renderer = SharedGpu::renderer();
+            PPR_TEST_ASSERT(rhi.isValid() and shaders.isValid() and renderer != nullptr);
+            auto &device = rhi->getDevice();
+            GridPass grid;
+            PPR_TEST_ASSERT(not grid.initialize(*rhi, *shaders, std::filesystem::current_path()));
+            PPR_DEFER {
+                // Completion must be known before releasing pass resources,
+                // including when a deterministic assertion fails.
+                if (renderer->waitOnHost()) {
+                    hal::fatalExit("slab-density-completion-unknown");
+                }
+
+                std::ignore = grid.shutdown();
+            };
+
+            const auto presentation = makePresentationGrid(int2{int(raster_edge), int(raster_edge)}, 1u);
+            PPR_TEST_ASSERT(presentation.has_value());
+            PPR_TEST_ASSERT(presentation->m_resolved.x == raster_edge and presentation->m_resolved.y == raster_edge);
+            const auto color = makeMsaaTarget_(
+                device, raster_edge, sample_count, "slab density 4x scene", rhi::Format::RGBA16Float);
+            PPR_TEST_ASSERT(color.has_value());
+            rhi::TextureDesc depth_desc = targetRef_(color).getDesc();
+            depth_desc.format = rhi::Format::D32Float;
+            depth_desc.usage = rhi::TextureUsage::DepthStencil;
+            depth_desc.defaultState = rhi::ResourceState::DepthWrite;
+            depth_desc.label = "slab density 4x depth";
+            rhi::ComPtr<rhi::ITexture> depth;
+            PPR_TEST_ASSERT(not make_error_code(device.createTexture(depth_desc, nullptr, depth.writeRef())));
+            const auto color_view = targetRef_(color).getDefaultView();
+            const auto depth_view = depth->getDefaultView();
+            PPR_TEST_ASSERT(color_view and depth_view);
+            PPR_DEFER {
+                if (renderer->waitOnHost()) {
+                    hal::fatalExit("slab-density-target-completion-unknown");
+                }
+            };
+
+            const auto stone = lighting::packCell(1u, 300.0);
+            PPR_TEST_ASSERT(stone.has_value());
+            const auto solid = [](const u32 scenario, const u32 x, const u32 y) {
+                switch (scenario) {
+                    case 0u: return true;
+                    case 1u: return x % 2u == 0u or y % 2u == 0u;
+                    case 2u: return x % 2u == 0u;
+                    case 3u: return x % 2u == 0u and y % 2u == 0u;
+                    case 4u: return (x + y) % 2u == 0u;
+                    case 5u: return false;
+                    default: return x < 56u or x >= 72u or y < 56u or y >= 72u;
+                }
+            };
+            const std::array names{
+                "solid100", "solid75", "solid50_stripes", "solid25", "checker50_native_max", "empty", "cavity_near",
+                "cavity_far"};
+            const auto percentile = [](auto values, const u32 percent) {
+                std::ranges::sort(values);
+                return values[(values.size() * percent + 99u) / 100u - 1u];
+            };
+
+            // 128² cells bound extraction/upload memory to one native chunk.
+            // The common [32,95]² view sees exactly blocks [2,5]² (4096 dual
+            // cells), enough for multi-block/multi-case MDI. Excluding the rim
+            // is intentional: virtual samples outside a slab are always solid.
+            _.log(
+                "SLAB_DENSITY_CONFIG world=128x128 cell_m=1 thickness_m=1 window=512x512 "
+                "pixel_scale=1 raster=512x512 samples=4 raster_sample_slots=1048576 "
+                "camera=ortho,+Z,origin(32,32,-0.5),width63 cavity_near=origin(48,48,-0.5),width31 "
+                "clip_depth=[0,4] warmup_frames=1 measured_frames=20 percentile=nearest_rank "
+                "cold_upload_excluded=true readback_and_retirement_excluded_from_timings=true");
+            _.log(
+                "SLAB_DENSITY_MISSING shaded_samples: no SlabWorkCounts shaded/fragment-invocation accessor; "
+                "raster_sample_slots is capacity, NOT shaded work. Total slab resident bytes and encoder-owned "
+                "uploadBufferData staging residency have no GridPass accessor; exposed buffer bytes below are partial.");
+            _.log(
+                "SLAB_DENSITY_TABLE case solid_cells completed blocks groups instances triangles draws "
+                "raster_w raster_h samples raster_sample_slots encode_ms[p50,p95,max] wait_ms[p50,p95,max] "
+                "warmup_upload_bytes measured_upload_bytes instance_buffer_bytes indirect_buffer_bytes "
+                "terrain_staging_buffer_bytes");
+
+            std::array<u64, names.size()> triangle_totals{}, instance_totals{};
+            for (u32 scenario = 0u; scenario < names.size(); ++scenario) {
+                Array<u32> words(world_edge * world_edge, 0u);
+                u64 solid_cells{};
+                for (u32 y = 0u; y < world_edge; ++y) {
+                    for (u32 x = 0u; x < world_edge; ++x) {
+                        if (solid(scenario, x, y)) {
+                            words[y * world_edge + x] = *stone;
+                            ++solid_cells;
+                        }
+                    }
+                }
+
+                auto terrain = SlabTerrain::create(world_edge, words);
+                PPR_TEST_ASSERT(terrain.has_value());
+                const auto blocks = terrain->initialBlocks();
+                const bool near = scenario == 6u;
+                const u32 first_block = near ? 3u : 2u;
+                const u32 last_block = near ? 4u : 5u;
+                u64 expected_blocks{}, expected_groups{}, expected_instances{}, expected_triangles{};
+                for (const auto &block: blocks) {
+                    const u32 bx = block.m_block_id % 9u;
+                    const u32 by = block.m_block_id / 9u;
+                    if (bx < first_block or bx > last_block or by < first_block or by > last_block) {
+                        continue;
+                    }
+
+                    ++expected_blocks;
+                    expected_instances += block.m_records.size();
+                    for (u32 mask = 1u; mask < 16u; ++mask) {
+                        if (block.m_group_counts[mask] != 0u) {
+                            ++expected_groups;
+                            expected_triangles += u64(block.m_group_counts[mask]) *
+                                                  math::contourCase(mask).vertexCount() /
+                                                  3u;
+                        }
+                    }
+                }
+
+                // Analytic periodic-density oracle, independent of extraction.
+                // No case-15 rectangles exist in the four fragmented patterns;
+                // each visible dual cell emits one instance. Filled blocks merge.
+                if (scenario <= 5u) {
+                    const std::array<u64, 6u> expected_solid{16384u, 12288u, 8192u, 4096u, 8192u, 0u};
+
+                    // Rounded corner chords have four segments, not one:
+                    // 75% = 6 front + 8 wall; 25% = 4 front + 8 wall;
+                    // the saddle has two disconnected 25% components.
+                    const std::array<u64, 6u> triangles_per_cell{0u, 14u, 4u, 12u, 24u, 0u};
+                    PPR_TEST_ASSERT(solid_cells == expected_solid[scenario]);
+                    PPR_TEST_ASSERT(expected_instances == (scenario == 0u ? 16u : scenario == 5u ? 0u : 4096u));
+                    PPR_TEST_ASSERT(
+                        expected_triangles == (scenario == 0u ? 32u : 4096u * triangles_per_cell[scenario]));
+                }
+
+                GridStagedFrame stage{};
+                stage.m_world_edge = world_edge;
+                stage.m_has_catalog = true;
+                stage.m_ack_seed = scenario + 1u;
+                stage.m_offer = WorldOffer::live(WorldBoundary{1u, scenario + 1u, 0u, EWorldBoundaryPhase::initial});
+                GridTerrainVisual visual{};
+                visual.m_material_id = 1u;
+                visual.m_color_rgba = 0x808080ffu;
+                stage.m_terrain_visuals.push_back(visual);
+                auto publication = std::make_shared<SlabPublication>();
+                publication->m_initial = true;
+                publication->m_revision = 1u;
+                publication->m_edits.m_static_words = std::move(words);
+                publication->m_edits.m_blocks = blocks;
+                stage.m_slab = std::move(publication);
+                prepareOpticalGrid_(grid, stage, scenario + 1u);
+                PPR_TEST_ASSERT(grid.slabActive());
+
+                CameraModel model{};
+                model.m_camera_mode = ECameraProjection::orthographic;
+                model.m_origin = near ? float3{48.0f, 48.0f, -0.5f} : float3{32.0f, 32.0f, -0.5f};
+                model.m_ortho_scale = (near ? 31.0f : 63.0f) / float(raster_edge);
+                Camera camera{ECameraProjection::orthographic};
+                camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, int(raster_edge), int(raster_edge)}});
+                auto snapshot = camera.getSnapshot();
+
+                // Camera's default ortho depth is [0,1]. Include the entire
+                // one-metre slab, not just its front half, from eye Z=-0.5.
+                const float width = near ? 31.0f : 63.0f;
+                snapshot.m_projection = float4x4::orthoD3D(0.0f, width, 0.0f, width, 0.0f, 4.0f);
+                snapshot.m_jittered_projection = snapshot.m_projection;
+                snapshot.m_view_projection = snapshot.m_view * snapshot.m_projection;
+                snapshot.m_jittered_view_projection = snapshot.m_view_projection;
+                snapshot.m_invert_projection = inverse(snapshot.m_projection);
+                snapshot.m_invert_view_projection = inverse(snapshot.m_view_projection);
+                snapshot.m_invert_jittered_view_projection = snapshot.m_invert_view_projection;
+
+                const auto viewport = rhi::Viewport::fromSize(float(raster_edge), float(raster_edge));
+                const auto scissor = rhi::ScissorRect::fromSize(raster_edge, raster_edge);
+                const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        GridMaterialGate, grid.prepareBackgroundInputs(context, snapshot, viewport, scissor));
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        GridMaterialGate, grid.prepareBackground(context, snapshot, viewport, scissor));
+                    PPR_RETURN_ERROR_ON_FAIL(GridMaterialGate, grid.prepareGpuVisibility(context));
+                    return {};
+                };
+
+                rhi::IBuffer *indirect{};
+                std::size_t indirect_count{};
+                const auto draw = [&](const DrawContext &context) -> std::error_code {
+                    PPR_TEST_ASSERT(context.m_render_pipeline_key.m_value.m_sample_count == SampleCount::x4);
+
+                    // The getter requires prepared visibility. renderGpuIndirect
+                    // consumes that state on entry, before encoding any draw.
+                    std::tie(indirect, indirect_count) = grid.slabIndirectBufferForTest();
+                    PPR_RETURN_ERROR_ON_FAIL(GridMaterialGate, grid.renderGpuIndirect(context));
+                    return {};
+                };
+
+                DrawSubmission submission{"slab density curve", draw};
+                submission.m_viewport = viewport;
+                submission.m_scissor = scissor;
+                const rhi::RenderPassColorAttachment attachment{.view = color_view, .clearValue = {0, 0, 0, 1}};
+                rhi::RenderPassDepthStencilAttachment depth_attachment{};
+                depth_attachment.view = depth_view;
+                depth_attachment.depthClearValue = 1.0f;
+                const rhi::RenderPassDesc pass{
+                    .colorAttachments = &attachment,
+                    .colorAttachmentCount = 1u,
+                    .depthStencilAttachment = &depth_attachment};
+
+                std::array<double, frame_count> encode_ms{}, wait_ms{};
+                u64 completed{}, warmup_upload_bytes{}, measured_upload_bytes{}, indirect_bytes{};
+                std::ignore = grid.takeSlabWorkCounts();
+                for (u32 frame = 0u; frame <= frame_count; ++frame) {
+                    PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
+                    const auto before = grid.observations();
+                    const auto previous_submission = renderer->lastSubmittedFenceValue();
+
+                    const auto start = std::chrono::steady_clock::now();
+                    PPR_TEST_ASSERT(not renderer->render(
+                        string_literal{std::in_place, "slab density 4x scene"}, pass, {submission},
+                        PreRenderCallback{prepare}));
+                    const auto submitted_at = std::chrono::steady_clock::now();
+                    const auto submitted = renderer->lastSubmittedFenceValue();
+                    PPR_TEST_ASSERT(submitted > previous_submission);
+                    grid.notifyFrameSubmitted(submitted);
+
+                    const auto wait_start = std::chrono::steady_clock::now();
+                    PPR_TEST_ASSERT(not renderer->waitForFenceValue(submitted));
+                    const auto waited_at = std::chrono::steady_clock::now();
+
+                    PPR_TEST_ASSERT(not renderer->retireCompletedFrames());
+                    PPR_TEST_ASSERT(renderer->completedFenceValue() >= submitted);
+
+                    const auto work = grid.takeSlabWorkCounts();
+                    PPR_TEST_ASSERT(work.m_visible_blocks == expected_blocks);
+                    PPR_TEST_ASSERT(work.m_visible_groups == expected_groups);
+                    PPR_TEST_ASSERT(work.m_indirect_records == expected_groups);
+                    PPR_TEST_ASSERT(work.m_triangles == expected_triangles);
+                    const u64 draws = grid.observations().m_draw_commands - before.m_draw_commands;
+                    PPR_TEST_ASSERT(draws == (expected_groups == 0u ? 0u : 1u));
+                    PPR_TEST_ASSERT(indirect_count == expected_groups);
+
+                    // The draw callback captured the args before consuming
+                    // prepared visibility. The pass owns the buffer until the
+                    // next preparation; read only after this exact fence.
+                    Array<rhi::IndirectDrawArguments> args(indirect_count);
+                    if (indirect_count != 0u) {
+                        PPR_TEST_ASSERT(indirect != nullptr);
+                        PPR_TEST_ASSERT(not make_error_code(
+                            device.readBuffer(indirect, 0u, args.size() * sizeof(args.front()), args.data())));
+                        indirect_bytes = indirect->getDesc().size;
+                    }
+
+                    u64 instances{}, triangles{};
+                    for (const auto &arg: args) {
+                        instances += arg.instanceCount;
+                        triangles += u64(arg.vertexCountPerInstance) * arg.instanceCount / 3u;
+                    }
+
+                    PPR_TEST_ASSERT(instances == expected_instances and triangles == expected_triangles);
+                    if (frame == 0u) {
+                        warmup_upload_bytes = work.m_upload_bytes;
+                        continue;
+                    }
+
+                    const double encode = std::chrono::duration<double, std::milli>(submitted_at - start).count();
+                    const double wait = std::chrono::duration<double, std::milli>(waited_at - wait_start).count();
+                    encode_ms[frame - 1u] = encode;
+                    wait_ms[frame - 1u] = wait;
+                    measured_upload_bytes += work.m_upload_bytes;
+                    ++completed;
+                    _.log(
+                        std::format(
+                            "SLAB_DENSITY_FRAME case={} frame={} completed={} fence={} encode_submit_ms={:.6f} "
+                            "fence_wait_ms={:.6f} blocks={} groups={} instances={} triangles={} draws={} upload_bytes={}",
+                            names[scenario], frame, completed, submitted, encode, wait, work.m_visible_blocks,
+                            work.m_visible_groups, instances, triangles, draws, work.m_upload_bytes));
+                }
+
+                PPR_TEST_ASSERT(completed == frame_count);
+                auto *const instance_buffer = grid.slabInstancesForTest();
+                auto *const staging_buffer = grid.terrainStagingForTest();
+
+                _.log(
+                    std::format(
+                        "SLAB_DENSITY_TABLE {} {} {} {} {} {} {} {} {} {} {} {} "
+                        "[{:.6f},{:.6f},{:.6f}] [{:.6f},{:.6f},{:.6f}] {} {} {} {} {}",
+                        names[scenario], solid_cells, completed, expected_blocks, expected_groups, expected_instances,
+                        expected_triangles, expected_groups == 0u ? 0u : 1u, raster_edge, raster_edge, sample_count,
+                        u64(raster_edge) * raster_edge * sample_count, percentile(encode_ms, 50u),
+                        percentile(encode_ms, 95u), percentile(encode_ms, 100u), percentile(wait_ms, 50u),
+                        percentile(wait_ms, 95u), percentile(wait_ms, 100u), warmup_upload_bytes, measured_upload_bytes,
+                        instance_buffer ? instance_buffer->getDesc().size : 0u, indirect_bytes,
+                        staging_buffer ? staging_buffer->getDesc().size : 0u));
+
+                triangle_totals[scenario] = expected_triangles;
+                instance_totals[scenario] = expected_instances;
+            }
+
+            // Work is not monotone in occupancy alone: 50% straight stripes
+            // cost less than 25% isolated rounded cells. Assert topology order.
+            PPR_TEST_ASSERT(triangle_totals[0] < triangle_totals[2]);
+            PPR_TEST_ASSERT(triangle_totals[2] < triangle_totals[3] and triangle_totals[3] < triangle_totals[1]);
+            PPR_TEST_ASSERT(triangle_totals[4] == std::ranges::max(triangle_totals));
+            PPR_TEST_ASSERT(instance_totals[4] == std::ranges::max(instance_totals));
+            PPR_TEST_ASSERT(triangle_totals[5] == 0u and instance_totals[5] == 0u);
+            PPR_TEST_ASSERT(not renderer->waitOnHost());
+            PPR_TEST_ASSERT(not grid.shutdown());
+        };
+
+        // ------------------------------------------------------------------
         // terrain visibility and retained world publication
         // ------------------------------------------------------------------
 
@@ -6077,6 +6468,7 @@ namespace pP::tests {
             detail::Gate::gpu_timestamps_follow_completed_submissions_and_reject_abandoned_encoders,
             detail::Gate::pre_render_preparation_orders_and_rejects_submission,
             detail::Gate::grid_compute_visibility_matches_reference_and_draws,
+            detail::Gate::grid_slab_density_cost_curve,
             detail::Gate::grid_resident_circle_mask_motion_overlap_occlusion_and_leases,
             detail::Gate::grid_surface_inventory_transitions_preserve_gas_visibility_and_single_blending,
             detail::Gate::grid_candidate_world_retains_active_until_matching_activation,
