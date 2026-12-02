@@ -60,7 +60,8 @@ static const uint kSurfaceOctNormal = 0x20u;
 // its particle form. The substitution happens once at every particle entry so
 // class admission, sampling, opacity and the response all read one record.
 GridVisual particleRoleVisual(GridVisual visual) {
-    if ((visual.m_surface_flags & kSurfaceParticleForm) == 0u) return visual;
+    if ((visual.m_surface_flags & kSurfaceParticleForm) == 0u)
+        return visual;
 
     // The authored particle opacity replaces the palette tint alpha, never
     // multiplies it: a dug terrain tint is authored for its opaque form.
@@ -83,7 +84,7 @@ GridVisual particleRoleVisual(GridVisual visual) {
 // Deliberately not `diagnosticTint`, whose authored-sRGB decode and coverage
 // scale belong to the terrain path.
 float3 particleTint(uint rgba) {
-    return float3(float((rgba>>24u)&255u),float((rgba>>16u)&255u),float((rgba>>8u)&255u))/255.0;
+    return float3(float((rgba >> 24u) & 255u), float((rgba >> 16u) & 255u), float((rgba >> 8u) & 255u)) / 255.0;
 }
 
 // The row's fourth word is the seed derived at pack time from the existing stable
@@ -95,7 +96,7 @@ float3 particleTint(uint rgba) {
 // texture periods. Every value is exactly representable in binary32, and the
 // hash bits are portable, so the offset itself is bit-identical on both backends.
 float2 particleUvOffset(uint seed) {
-    return (float2(float(seed&0xffffu),float(seed>>16u))+0.5)/65536.0;
+    return (float2(float(seed & 0xffffu), float(seed >> 16u)) + 0.5) / 65536.0;
 }
 
 // The particle-attached texture coordinate and its unwrapped gradients: a frame
@@ -112,8 +113,8 @@ float2 particleUvOffset(uint seed) {
 // stochastic material still feeds texturePatches(uv_unwrapped) without a prior
 // frac. At x == p the sample is the seed offset itself, so the patch is anchored
 // to the particle rather than to the viewport or the world origin.
-float2 particleUvUnwrapped(uint seed,float2 local_metres,float period) {
-    return particleUvOffset(seed)+local_metres/period;
+float2 particleUvUnwrapped(uint seed, float2 local_metres, float period) {
+    return particleUvOffset(seed) + local_metres / period;
 }
 
 // Explicit solid authoring wins. Moving materials with no phase bits also
@@ -146,15 +147,13 @@ SamplerState g_brdf_sampler;
 // ------------------------------------------------------------------
 
 float4 diagnosticTint(uint rgba, float coverage) {
-    float4 tint = float4((rgba >> 24u) & 255u, (rgba >> 16u) & 255u,
-        (rgba >> 8u) & 255u, rgba & 255u) / 255.0;
-    tint.rgb = select(tint.rgb <= 0.04045, tint.rgb / 12.92,
-        pow((tint.rgb + 0.055) / 1.055, float3(2.4)));
+    float4 tint = float4((rgba >> 24u) & 255u, (rgba >> 16u) & 255u, (rgba >> 8u) & 255u, rgba & 255u) / 255.0;
+    tint.rgb = select(tint.rgb <= 0.04045, tint.rgb / 12.92, pow((tint.rgb + 0.055) / 1.055, float3(2.4)));
 
     // The normalized RGB endpoint is exactly1. Shader pow approximation can
     // otherwise exceed it and violate the admitted material reflectance domain.
-    tint.rgb = select(uint3((rgba >> 24u) & 255u, (rgba >> 16u) & 255u, (rgba >> 8u) & 255u) == 255u,
-        float3(1.0), tint.rgb);
+    tint.rgb = select(
+        uint3((rgba >> 24u) & 255u, (rgba >> 16u) & 255u, (rgba >> 8u) & 255u) == 255u, float3(1.0), tint.rgb);
     return float4(tint.rgb, tint.a * coverage);
 }
 
@@ -230,9 +229,7 @@ float3 decodeOctNormal(float2 value) {
 }
 
 float3 decodeStoredNormal(GridVisual visual, float3 value) {
-    return (visual.m_surface_flags & kSurfaceOctNormal) != 0u
-        ? decodeOctNormal(value.xy)
-        : decodePatchNormal(value);
+    return (visual.m_surface_flags & kSurfaceOctNormal) != 0u ? decodeOctNormal(value.xy) : decodePatchNormal(value);
 }
 
 bool usablePatchBlend(GridVisual visual, float3 normal) {
@@ -278,7 +275,8 @@ CH sampleFineCH(float2 world_cell_position, uint sampling, int2 raster_pixel, ui
     for (uint tap_y = 0u; tap_y < 4u; ++tap_y) {
         for (uint tap_x = 0u; tap_x < 4u; ++tap_x) {
             const float weight = axis_x.m_weights[tap_x] * axis_y.m_weights[tap_y];
-            if (weight <= 0.0) continue;
+            if (weight <= 0.0)
+                continue;
 
             const int2 index = clamp(
                 int2(axis_x.m_base - 1 + int(tap_x), axis_y.m_base - 1 + int(tap_y)), int2(0), last);
@@ -296,25 +294,24 @@ CH sampleFineCH(float2 world_cell_position, uint sampling, int2 raster_pixel, ui
 // camera and surface sampling
 // ------------------------------------------------------------------
 
-// The planar caller supplies its camera and cell metric; the material response
-// itself takes V explicitly so a 3D receiver can use its actual hit.
-float3 surfaceToCamera(float2 fine_position, float cell_size_m, float3 camera_origin,
-    float3 camera_forward, bool orthographic) {
-    return planeSurfaceToCamera(fine_position, cell_size_m, camera_origin, camera_forward, orthographic);
+// The pass supplies the actual world-space hit, including depth. Shared material
+// code never imports a tile/slab frame or silently projects the receiver to z=0.
+float3 surfaceToCamera(float3 hit, float3 camera_origin, float3 camera_forward, bool orthographic) {
+    return normalize(orthographic ? -camera_forward : camera_origin - hit);
 }
 
 // Raw weighted texture albedo before tint and filtered-mean normalization.
-float4 sampleVisibleAlbedo(GridVisual visual, TexturePatches patches, bool repeat_texture,
-    float2 uv_gradient_x, float2 uv_gradient_y,
+float4 sampleVisibleAlbedo(
+    GridVisual visual, TexturePatches patches, bool repeat_texture, float2 uv_gradient_x, float2 uv_gradient_y,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
-    float4 a0 = nonuniform(textures[visual.m_texture_index]).SampleGrad(
-        sampler, patches.uv0, uv_gradient_x, uv_gradient_y);
+    float4 a0 =
+        nonuniform(textures[visual.m_texture_index]).SampleGrad(sampler, patches.uv0, uv_gradient_x, uv_gradient_y);
     float4 a1 = float4(0.0), a2 = float4(0.0);
     if (!repeat_texture) {
-        a1 = nonuniform(textures[visual.m_texture_index]).SampleGrad(
-            sampler, patches.uv1, uv_gradient_x, uv_gradient_y);
-        a2 = nonuniform(textures[visual.m_texture_index]).SampleGrad(
-            sampler, patches.uv2, uv_gradient_x, uv_gradient_y);
+        a1 =
+            nonuniform(textures[visual.m_texture_index]).SampleGrad(sampler, patches.uv1, uv_gradient_x, uv_gradient_y);
+        a2 =
+            nonuniform(textures[visual.m_texture_index]).SampleGrad(sampler, patches.uv2, uv_gradient_x, uv_gradient_y);
     }
 
     return a0 * patches.weights.x + a1 * patches.weights.y + a2 * patches.weights.z;
@@ -334,15 +331,14 @@ float4 albedoVarianceNormalized(GridVisual visual, float4 albedo, float3 weights
 }
 
 // Linear tint times the visible albedo.
-float4 normalizeVisibleAlbedo(
-    GridVisual visual, float4 albedo, float3 weights, bool repeat_texture) {
+float4 normalizeVisibleAlbedo(GridVisual visual, float4 albedo, float3 weights, bool repeat_texture) {
     float4 tint = diagnosticTint(visual.m_color_rgba, 1.0);
     float4 normalized = albedoVarianceNormalized(visual, albedo, weights, repeat_texture);
     return float4(tint.rgb * normalized.rgb, normalized.a);
 }
 
-float4 visibleBaseColor(GridVisual visual, TexturePatches patches, bool repeat_texture,
-    float2 uv_gradient_x, float2 uv_gradient_y,
+float4 visibleBaseColor(
+    GridVisual visual, TexturePatches patches, bool repeat_texture, float2 uv_gradient_x, float2 uv_gradient_y,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     float4 albedo = sampleVisibleAlbedo(
         visual, patches, repeat_texture, uv_gradient_x, uv_gradient_y, textures, sampler);
@@ -351,20 +347,27 @@ float4 visibleBaseColor(GridVisual visual, TexturePatches patches, bool repeat_t
 
 // Authored normal-map decode, orientation and scale in the same world XY basis
 // as the CH field.
-float3 sampleVisibleNormal(GridVisual visual, TexturePatches patches, bool repeat_texture,
-    float2 uv_gradient_x, float2 uv_gradient_y,
+float3 sampleVisibleNormal(
+    GridVisual visual, TexturePatches patches, bool repeat_texture, float2 uv_gradient_x, float2 uv_gradient_y,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     float3 normal = float3(0.0, 0.0, 1.0);
-    if (visual.m_normal_texture_index == 0xffffffffu) return normal;
+    if (visual.m_normal_texture_index == 0xffffffffu)
+        return normal;
 
-    float3 n0 = decodeStoredNormal(visual, nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
-        sampler, patches.uv0, uv_gradient_x, uv_gradient_y).xyz);
+    float3 n0 = decodeStoredNormal(
+        visual, nonuniform(textures[visual.m_normal_texture_index])
+                    .SampleGrad(sampler, patches.uv0, uv_gradient_x, uv_gradient_y)
+                    .xyz);
     float3 n1 = float3(0.0), n2 = float3(0.0);
     if (!repeat_texture) {
-        n1 = decodeStoredNormal(visual, nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
-            sampler, patches.uv1, uv_gradient_x, uv_gradient_y).xyz);
-        n2 = decodeStoredNormal(visual, nonuniform(textures[visual.m_normal_texture_index]).SampleGrad(
-            sampler, patches.uv2, uv_gradient_x, uv_gradient_y).xyz);
+        n1 = decodeStoredNormal(
+            visual, nonuniform(textures[visual.m_normal_texture_index])
+                        .SampleGrad(sampler, patches.uv1, uv_gradient_x, uv_gradient_y)
+                        .xyz);
+        n2 = decodeStoredNormal(
+            visual, nonuniform(textures[visual.m_normal_texture_index])
+                        .SampleGrad(sampler, patches.uv2, uv_gradient_x, uv_gradient_y)
+                        .xyz);
     }
 
     float3 decoded = n0 * patches.weights.x + n1 * patches.weights.y + n2 * patches.weights.z;
@@ -382,11 +385,12 @@ float3 sampleVisibleNormal(GridVisual visual, TexturePatches patches, bool repea
 // emission. This mirrors the shared source classification without reusing the
 // codec's identically named mirror struct.
 bool categoricalCellOccupied(uint resolved, GridVisual visual) {
-    if ((resolved & 0xffffu) == 0u) return false;
+    if ((resolved & 0xffffu) == 0u)
+        return false;
     // Emitted radiance, not the strength alone, decides emission eligibility: a
     // blend cell with a nonzero strength and black emissive colour emits nothing.
-    bool emits = max(max(visual.m_emissive_rgb.r, visual.m_emissive_rgb.g), visual.m_emissive_rgb.b) > 0.0
-              && visual.m_emissive_strength > 0.0;
+    bool emits = max(max(visual.m_emissive_rgb.r, visual.m_emissive_rgb.g), visual.m_emissive_rgb.b) > 0.0 &&
+                 visual.m_emissive_strength > 0.0;
     bool receive_only = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u && !emits;
     return !receive_only;
 }
@@ -424,17 +428,17 @@ struct VisibleSurfaceSample {
 // is the authored palette tint alpha times the sampled albedo alpha times the
 // authored opacity. The direct responses and the deferred attribute accumulation
 // both read this, so alpha_p is formed once and never re-applied.
-float visibleSurfaceAlpha(GridVisual visual,VisibleSurfaceSample sample) {
-    bool optical_blend=(visual.m_surface_flags&kSurfaceOpticalBlend)!=0u;
-    return optical_blend ? saturate(sample.m_tint_alpha*sample.m_base.a*visual.m_opacity) : 1.0;
+float visibleSurfaceAlpha(GridVisual visual, VisibleSurfaceSample sample) {
+    bool optical_blend = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
+    return optical_blend ? saturate(sample.m_tint_alpha * sample.m_base.a * visual.m_opacity) : 1.0;
 }
 
 // CH diffuse/specular, the BRDF pair, eligible authored emission and thermal.
 // The caller owns the sampling policy; particles retain neutral occlusion and
 // use their authored scalar roughness.
-float4 categoricalSurfaceResponse(GridVisual visual,uint material,uint resolved,float3 view,
-    CH coefficients,VisibleSurfaceSample sample,bool premultiplied,float roughness,float occlusion,
-    float3 irradiance,float emission_mask) {
+float4 categoricalSurfaceResponse(
+    GridVisual visual, uint material, uint resolved, float3 view, CH coefficients, VisibleSurfaceSample sample,
+    bool premultiplied, float roughness, float occlusion, float3 irradiance, float emission_mask) {
     float metallic = visual.m_metallic;
     float eta = visual.m_ior;
 
@@ -455,9 +459,10 @@ float4 categoricalSurfaceResponse(GridVisual visual,uint material,uint resolved,
         sample.m_thermal, irradiance, occlusion);
 
     bool optical_blend = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
-    float opacity = sample.m_alpha_reconstructed
-        ? (optical_blend ? saturate(sample.m_alpha) : 1.0) : visibleSurfaceAlpha(visual, sample);
-    if (premultiplied) hdr *= opacity;
+    float opacity = sample.m_alpha_reconstructed ? (optical_blend ? saturate(sample.m_alpha) : 1.0)
+                                                 : visibleSurfaceAlpha(visual, sample);
+    if (premultiplied)
+        hdr *= opacity;
     return float4(hdr, opacity);
 }
 
@@ -504,7 +509,8 @@ VisibleUvContext worldUvContext(float2 world, float2 gradient_x, float2 gradient
 // existing finite-world clamp. Unity retains the original operation order.
 float2 terrainWorldGradient(float2 fine_gradient, float cell_size_m, float material_scale) {
     float2 metres = fine_gradient * cell_size_m;
-    if (material_scale != 1.0) metres *= material_scale;
+    if (material_scale != 1.0)
+        metres *= material_scale;
     return clamp(metres, -2048.0, 2048.0);
 }
 
@@ -512,8 +518,8 @@ float2 terrainWorldGradient(float2 fine_gradient, float cell_size_m, float mater
 // offset plus the interpolated world-plane offset, and the unwrapped world
 // gradients of that same offset over the texture period. The seed translates the
 // patch and leaves every derivative untouched.
-VisibleUvContext particleUvContext(uint seed, float2 local_metres, float2 local_gradient_x,
-    float2 local_gradient_y, float period) {
+VisibleUvContext particleUvContext(
+    uint seed, float2 local_metres, float2 local_gradient_x, float2 local_gradient_y, float period) {
     VisibleUvContext context;
     context.m_unwrapped = particleUvUnwrapped(seed, local_metres, period);
     context.m_gradient_x = local_gradient_x / period;
@@ -524,8 +530,8 @@ VisibleUvContext particleUvContext(uint seed, float2 local_metres, float2 local_
 // The element's own tinted albedo, decoded normal and canonical-temperature
 // thermal. A terrain caller can translate the original patches; the gradients
 // still belong to the continuous, unshifted plane.
-VisibleSurfaceSample sampleCategoricalSurface(GridVisual visual, uint resolved, VisibleUvContext context,
-    TexturePatches patches, bool repeat_texture,
+VisibleSurfaceSample sampleCategoricalSurface(
+    GridVisual visual, uint resolved, VisibleUvContext context, TexturePatches patches, bool repeat_texture,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     float4 tint = diagnosticTint(visual.m_color_rgba, 1.0);
     VisibleSurfaceSample sample;
@@ -534,14 +540,15 @@ VisibleSurfaceSample sampleCategoricalSurface(GridVisual visual, uint resolved, 
     sample.m_normal = sampleVisibleNormal(
         visual, patches, repeat_texture, context.m_gradient_x, context.m_gradient_y, textures, sampler);
     sample.m_tint_alpha = tint.a;
-    sample.m_thermal = categoricalCellOccupied(resolved, visual)
-        ? thermalRGB(unpackCellTemperature(resolved)) : float3(0.0);
+    sample.m_thermal = categoricalCellOccupied(resolved, visual) ? thermalRGB(unpackCellTemperature(resolved))
+                                                                 : float3(0.0);
     sample.m_alpha = 1.0;
     sample.m_alpha_reconstructed = false;
     return sample;
 }
 
-VisibleSurfaceSample categoricalSurfaceSampleAt(GridVisual visual, uint resolved, VisibleUvContext context,
+VisibleSurfaceSample categoricalSurfaceSampleAt(
+    GridVisual visual, uint resolved, VisibleUvContext context,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
     TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
@@ -551,8 +558,9 @@ VisibleSurfaceSample categoricalSurfaceSampleAt(GridVisual visual, uint resolved
 // The element's own albedo (variance-normalized) and sampled alpha in a supplied
 // texture context, WITHOUT a tint: the direct gas path multiplies its palette tint
 // itself, keeping the existing byte tint rather than the terrain sRGB decode.
-float4 visibleElementAlbedo(GridVisual visual, VisibleUvContext context,
-    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+float4 visibleElementAlbedo(
+    GridVisual visual, VisibleUvContext context, StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures,
+    SamplerState.Handle sampler) {
     bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
     TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
     float4 albedo = sampleVisibleAlbedo(
@@ -564,16 +572,18 @@ float4 visibleElementAlbedo(GridVisual visual, VisibleUvContext context,
 // authored terrain ARH and one-step relief
 // ------------------------------------------------------------------
 
-float4 sampleTerrainArh(uint index, TexturePatches patches, bool repeat_texture, VisibleUvContext context,
+float4 sampleTerrainArh(
+    uint index, TexturePatches patches, bool repeat_texture, VisibleUvContext context,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
-    float4 a0 = nonuniform(textures[index]).SampleGrad(
-        sampler, patches.uv0, context.m_gradient_x, context.m_gradient_y);
-    if (repeat_texture) return a0;
+    float4 a0 =
+        nonuniform(textures[index]).SampleGrad(sampler, patches.uv0, context.m_gradient_x, context.m_gradient_y);
+    if (repeat_texture)
+        return a0;
 
-    float4 a1 = nonuniform(textures[index]).SampleGrad(
-        sampler, patches.uv1, context.m_gradient_x, context.m_gradient_y);
-    float4 a2 = nonuniform(textures[index]).SampleGrad(
-        sampler, patches.uv2, context.m_gradient_x, context.m_gradient_y);
+    float4 a1 =
+        nonuniform(textures[index]).SampleGrad(sampler, patches.uv1, context.m_gradient_x, context.m_gradient_y);
+    float4 a2 =
+        nonuniform(textures[index]).SampleGrad(sampler, patches.uv2, context.m_gradient_x, context.m_gradient_y);
     // Affine barycentric weighting with w0 = 1 - w1 - w2 retains a constant
     // coarsest mip and the exact reference plane without a roundoff seam.
     return saturate(a0 + patches.weights.y * (a1 - a0) + patches.weights.z * (a2 - a0));
@@ -603,13 +613,15 @@ float2 terrainReliefOffsetUV(GridVisual visual, float height, float cell_size_m,
         // Fixed in world UV axes, including the view centre and tilted ortho views.
         slope = float2(0.6, 0.8);
     } else {
-        if (!all(isfinite(view))) return float2(0.0);
+        if (!all(isfinite(view)))
+            return float2(0.0);
         slope = view.xy / max(abs(view.z), 0.25);
     }
 
     float2 offset_m = depth * slope;
     float squared = dot(offset_m, offset_m);
-    if (squared > cap * cap) offset_m *= cap * rsqrt(squared);
+    if (squared > cap * cap)
+        offset_m *= cap * rsqrt(squared);
     return offset_m / period;
 }
 
@@ -617,10 +629,10 @@ float2 terrainReliefOffsetUV(GridVisual visual, float height, float cell_size_m,
 // terrain shading response
 // ------------------------------------------------------------------
 
-float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolved, VisibleUvContext context,
-    float3 view, float cell_size_m, bool orthographic, float3 ambient, CH coefficients,
-    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler,
-    bool premultiplied) {
+float4 categoricalMaterialSurface(
+    GridVisual visual, uint material, uint resolved, VisibleUvContext context, float3 view, float cell_size_m,
+    bool orthographic, float3 ambient, CH coefficients, StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures,
+    SamplerState.Handle sampler, bool premultiplied) {
     bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
     TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
 
@@ -661,8 +673,9 @@ float4 categoricalMaterialSurface(GridVisual visual, uint material, uint resolve
 // the unwrapped gradients; the stochastic path feeds texturePatches the
 // unwrapped coordinate, never a prior frac. All albedo and normal patches share
 // these gradients and translations.
-VisibleSurfaceSample liquidSurfaceSampleAt(GridVisual visual, VisibleUvContext context,
-    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+VisibleSurfaceSample liquidSurfaceSampleAt(
+    GridVisual visual, VisibleUvContext context, StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures,
+    SamplerState.Handle sampler) {
     float4 tint = diagnosticTint(visual.m_color_rgba, 1.0);
     bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
     TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);

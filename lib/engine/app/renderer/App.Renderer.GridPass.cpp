@@ -960,7 +960,6 @@ namespace pP {
         PPR_DEFER {
             std::swap(m_world, staged ? *m_candidate_world : *candidate);
             m_resident_table_uploaded.fill(false);
-            m_chunk_slot_uploaded.fill(false);
             m_visibility_prepared = false;
         };
         PPR_RETURN_ERROR_ON_FAIL(GridPass, applyStagedFrame(stage));
@@ -1059,7 +1058,6 @@ namespace pP {
         PPR_DEFER {
             std::swap(m_world, *m_candidate_world);
             m_resident_table_uploaded.fill(false);
-            m_chunk_slot_uploaded.fill(false);
             m_visibility_prepared = false;
         };
 
@@ -1225,7 +1223,6 @@ namespace pP {
         if (m_retiring_world->m_initial_particle_epoch)
             m_retiring_world->m_initial_particle_epoch->fetch_add(1u, std::memory_order_release);
         m_resident_table_uploaded.fill(false);
-        m_chunk_slot_uploaded.fill(false);
         m_visibility_prepared = false;
         return {};
     }
@@ -2897,8 +2894,6 @@ namespace pP {
         }
 
         m_world.m_texture_inventory.reset();
-        m_boundary_noise_view.setNull();
-        m_boundary_noise.setNull();
         m_terrain_sampler.setNull();
         m_terrain_fallback_view.setNull();
         m_terrain_fallback.setNull();
@@ -2913,11 +2908,6 @@ namespace pP {
         m_world.m_cell_atlas.setNull();
         m_world.m_cell_atlas_mapped = nullptr;
         m_world.m_cell_dummy.setNull();
-        m_contour_points.setNull();
-        m_contour_cases.setNull();
-        m_chunk_slot_buffers = {};
-        m_chunk_slot_mapped = {};
-        m_chunk_slot_uploaded.fill(false);
         releaseTilePayloads_(nullptr);
         return first_err;
     }
@@ -2984,8 +2974,6 @@ namespace pP {
             inventory.m_sealed = false;
             inventory.m_reuse_checked = false;
         }
-        m_boundary_noise_view.setNull();
-        m_boundary_noise.setNull();
         m_terrain_sampler.setNull();
         m_terrain_fallback_view.setNull();
         m_terrain_fallback.setNull();
@@ -2997,11 +2985,6 @@ namespace pP {
         m_visibility_prepared = false;
         m_world.m_cell_atlas_mapped = nullptr;
         m_world.m_cell_dummy.setNull();
-        m_contour_points.setNull();
-        m_contour_cases.setNull();
-        m_chunk_slot_buffers = {};
-        m_chunk_slot_mapped = {};
-        m_chunk_slot_uploaded.fill(false);
         for (auto it = m_world.m_cell_cache.begin(); it != m_world.m_cell_cache.end(); ++it) {
             it->second.m_pending = true;
             // Entries with a complete packed-word row republish from CPU. A
@@ -3216,120 +3199,8 @@ namespace pP {
     // retained tile-shader contour upload
     // ------------------------------------------------------------------
 
-    namespace {
-        // grid_contour_math.slang still evaluates the straight containment shape
-        // and applies its own roundness warp. Collapse each canonical chord
-        // path to its crossing pair and fan only the perimeter vertices.
-        struct TileContourCase {
-            u32 m_segment_count{};
-            u32 m_triangle_count{};
-            std::array<std::array<u32, 2u>, 2u> m_segments{};
-            std::array<std::array<u32, 4u>, 3u> m_triangles{};
-        };
-        static_assert(std::is_standard_layout_v<TileContourCase> and std::is_trivially_copyable_v<TileContourCase>);
-        static_assert(sizeof(TileContourCase) == 72u and alignof(TileContourCase) == 4u);
-        static_assert(PPR_OFFSETOF(TileContourCase, m_segment_count) == 0u);
-        static_assert(PPR_OFFSETOF(TileContourCase, m_triangle_count) == 4u);
-        static_assert(PPR_OFFSETOF(TileContourCase, m_segments) == 8u);
-        static_assert(PPR_OFFSETOF(TileContourCase, m_triangles) == 24u);
-
-        [[nodiscard]] TileContourCase tileContourCase(const math::ContourCase shape) {
-            constexpr u32 base_points = 8u;
-            TileContourCase tile{};
-            u32 crossing = 0u;
-            for (const auto chord: math::contourChords(shape)) {
-                if (chord.m_a < base_points) {
-                    crossing = chord.m_a;
-                }
-
-                if (chord.m_b < base_points) {
-                    PPR_ASSERT(tile.m_segment_count < tile.m_segments.size());
-                    tile.m_segments[tile.m_segment_count++] = {crossing, chord.m_b};
-                }
-            }
-
-            u32 seen_corners = 0u;
-            for (const auto triangle: math::contourTriangles(shape)) {
-                const u32 component = triangle.m_component_bits;
-                if ((seen_corners & component) != 0u) {
-                    continue;
-                }
-
-                seen_corners |= component;
-                std::array<u32, base_points> perimeter{};
-                u32 count = 0u;
-                for (u32 corner = 0u; corner < 4u; ++corner) {
-                    const bool solid = (component & (1u << corner)) != 0u;
-                    const bool next_solid = (component & (1u << ((corner + 1u) & 3u))) != 0u;
-                    if (solid) {
-                        perimeter[count++] = corner;
-                    }
-
-                    if (solid != next_solid) {
-                        perimeter[count++] = corner + 4u;
-                    }
-                }
-
-                for (u32 i = 1u; i + 1u < count; ++i) {
-                    PPR_ASSERT(tile.m_triangle_count < tile.m_triangles.size());
-                    tile.m_triangles[tile.m_triangle_count++] = {
-                        perimeter[0], perimeter[i], perimeter[i + 1u], component};
-                }
-            }
-
-            return tile;
-        }
-    }
-
     std::error_code GridPass::ensureSurfaceBuffers_(rhi::IDevice &device) {
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureLightingFallback_(device));
-        if (m_contour_cases) {
-            return {};
-        }
-
-        std::array<std::array<float, 2u>, 8u> tile_points{};
-        const auto points_view = math::contourPoints();
-        for (u32 id = 0u; id < tile_points.size(); ++id) {
-            const auto point = points_view[id];
-            tile_points[id] = {point.m_x32 / 32.0f, point.m_y32 / 32.0f};
-        }
-
-        std::array<TileContourCase, 16u> tile_cases{};
-        for (u32 mask = 0u; mask < tile_cases.size(); ++mask) {
-            tile_cases[mask] = tileContourCase(math::contourCase(mask));
-        }
-
-        rhi::ComPtr<rhi::IBuffer> points;
-        rhi::ComPtr<rhi::IBuffer> cases;
-        std::array<rhi::ComPtr<rhi::IBuffer>, kTileRingSize> maps{};
-        std::array<void *, kTileRingSize> mapped{};
-        rhi::BufferDesc desc{};
-        desc.memoryType = rhi::MemoryType::Upload;
-        desc.usage = rhi::BufferUsage::ShaderResource;
-        desc.defaultState = rhi::ResourceState::ShaderResource;
-        desc.elementSize = sizeof(tile_points.front());
-        desc.size = sizeof(tile_points);
-        desc.label = "grid shared contour points";
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createBuffer(desc, tile_points.data(), points.writeRef()));
-
-        desc.elementSize = sizeof(TileContourCase);
-        desc.size = sizeof(tile_cases);
-        desc.label = "grid shared contour cases";
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createBuffer(desc, tile_cases.data(), cases.writeRef()));
-
-        desc.elementSize = sizeof(u32);
-        desc.size = sizeof(u32) * kGridTileCacheCapacity;
-        desc.label = "grid logical chunk slots";
-        for (u32 slot = 0u; slot < kTileRingSize; ++slot) {
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createBuffer(desc, nullptr, maps[slot].writeRef()));
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, device.mapBuffer(maps[slot], rhi::CpuAccessMode::Write, &mapped[slot]));
-        }
-        m_contour_points = std::move(points);
-        m_contour_cases = std::move(cases);
-        m_chunk_slot_buffers = std::move(maps);
-        m_chunk_slot_mapped = mapped;
-
-        return {};
+        return ensureLightingFallback_(device);
     }
 
     std::error_code GridPass::ensureTerrainSampler_(rhi::IDevice &device) {
@@ -3366,50 +3237,7 @@ namespace pP {
         sampler_desc.maxAnisotropy = 1u;
         PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createSampler(sampler_desc, sampler.writeRef()));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, sampler->getDescriptorHandle(&sampler_handle));
-        // Shared linear noise, with a complete mip chain. Global shader UVs and
-        // wrapped sampling make this independent of chunk residency and camera.
-        std::array<u32, 5461u> noise{};
-        std::array<rhi::SubresourceData, 7u> levels{};
-        u32 state = 0x9e3779b9u;
-        for (u32 index = 0u; index < 4096u; ++index) {
-            state ^= state << 13u;
-            state ^= state >> 17u;
-            state ^= state << 5u;
-            noise[index] = (state & 0x0000ffffu) | 0xff800000u;
-        }
-        u32 offset = 0u;
-        u32 previous = 0u;
-        for (u32 mip = 0u, size = 64u; mip < 7u; ++mip, size /= 2u) {
-            if (mip != 0u) {
-                for (u32 y = 0u; y < size; ++y) {
-                    for (u32 x = 0u; x < size; ++x) {
-                        const u32 start = previous + (2u * y) * (2u * size) + 2u * x;
-                        u32 value = 0xff800000u;
-                        for (u32 channel = 0u; channel < 2u; ++channel) {
-                            const u32 shift = channel * 8u;
-                            const u32 sum = ((noise[start] >> shift) & 255u) +
-                                            ((noise[start + 1u] >> shift) & 255u) +
-                                            ((noise[start + 2u * size] >> shift) & 255u) +
-                                            ((noise[start + 2u * size + 1u] >> shift) & 255u);
-                            value |= ((sum + 2u) / 4u) << shift;
-                        }
-                        noise[offset + y * size + x] = value;
-                    }
-                }
-            }
-            levels[mip] = {.data = noise.data() + offset, .rowPitch = size * 4u, .slicePitch = size * size * 4u};
-            previous = offset;
-            offset += size * size;
-        }
-        desc.size = {.width = 64u, .height = 64u, .depth = 1u};
-        desc.mipCount = 7u;
-        desc.label = "terrain boundary noise";
-        rhi::ComPtr<rhi::ITexture> boundary_noise;
-        rhi::ComPtr<rhi::ITextureView> boundary_view;
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createTexture(desc, levels.data(), boundary_noise.writeRef()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, boundary_noise->getDefaultView(boundary_view.writeRef()));
-        m_boundary_noise = std::move(boundary_noise);
-        m_boundary_noise_view = std::move(boundary_view);
+
         m_terrain_fallback = std::move(texture);
         m_terrain_fallback_view = std::move(view);
         m_terrain_sampler = std::move(sampler);
@@ -4001,8 +3829,7 @@ namespace pP {
         return {};
     }
 
-    std::error_code GridPass::bindMaterialBuffers_(
-        rhi::IDevice &device, rhi::ShaderCursor &cursor, const bool retained_table, u32 &availability) {
+    std::error_code GridPass::bindMaterialBuffers_(rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &availability) {
         availability = 0u;
         PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureSurfaceBuffers_(device));
         const auto visuals = prepareTerrainVisuals_(device, 0u);
@@ -4062,23 +3889,11 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_textures"].setBinding(rhi::Binding(descriptors, makeFullRange(descriptors))));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_sampler"].setDescriptorHandle(m_terrain_sampler_handle));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_boundary_noise"].setBinding(rhi::Binding(m_boundary_noise_view)));
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
             cursor["g_backdrop"].setBinding(
                 rhi::Binding(
                     m_background_ready ? m_background_slots[m_background_cursor].m_view : m_terrain_fallback_view)));
-
-        prepareChunkSlotMap_(retained_table);
-        rhi::IBuffer *const map = m_chunk_slot_buffers[m_tile_ring_cursor].get();
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_chunk_slots"].setBinding(rhi::Binding(map, makeFullRange(map))));
-
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            cursor["g_contour_points"].setBinding(rhi::Binding(m_contour_points, makeFullRange(m_contour_points))));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            cursor["g_contour_cases"].setBinding(rhi::Binding(m_contour_cases, makeFullRange(m_contour_cases))));
 
         return {};
     }
@@ -4198,7 +4013,7 @@ namespace pP {
     }
 
     std::error_code GridPass::bindSurfaceBuffers_(
-        rhi::IDevice &device, rhi::ShaderCursor &cursor, const bool retained_table, u32 &availability,
+        rhi::IDevice &device, rhi::ShaderCursor &cursor, const bool, u32 &availability,
         GridCachedPipeline *const pipeline, const std::optional<u32> owner_slot) {
         const u32 slot = owner_slot.value_or(m_tile_ring_cursor);
         PPR_RETURN_ERROR_ON_FAIL(
@@ -4214,7 +4029,7 @@ namespace pP {
                 owners.push_back(view);
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindMaterialBuffers_(device, cursor, retained_table, availability));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindMaterialBuffers_(device, cursor, availability));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bindGridPass_(cursor, 0u));
 
         if (pipeline) {
@@ -4248,24 +4063,6 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_grid_pass"].getDereferenced(constants));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, constants.setData(&sw, sizeof(sw)));
         return {};
-    }
-
-    void GridPass::prepareChunkSlotMap_(const bool retained_table) {
-        if (not retained_table or not m_chunk_slot_uploaded[m_tile_ring_cursor]) {
-            std::array<u32, kGridTileCacheCapacity> slots;
-            slots.fill(0xffffffffu);
-            if (retained_table) {
-                slots = m_world.m_resident_chunk_slots;
-            } else {
-                for (u32 chunk = 0u; chunk < kGridTileCacheCapacity; ++chunk) {
-                    if (m_world.m_cell_slots[chunk]) {
-                        slots[chunk] = *m_world.m_cell_slots[chunk];
-                    }
-                }
-            }
-            std::memcpy(m_chunk_slot_mapped[m_tile_ring_cursor], slots.data(), sizeof(slots));
-            m_chunk_slot_uploaded[m_tile_ring_cursor] = retained_table;
-        }
     }
 
     std::error_code GridPass::rebuildResidentTable_() {
@@ -4306,7 +4103,6 @@ namespace pP {
                 m_world.m_resident_cell_slots.set(*m_world.m_cell_slots[chunk]);
             }
         }
-        m_chunk_slot_uploaded.fill(false);
         m_world.m_resident_table = std::move(payloads);
         m_world.m_resident_cell_size_m = m_world.m_cell_size_m;
         m_world.m_resident_contours_enabled = m_world.m_contours_enabled;

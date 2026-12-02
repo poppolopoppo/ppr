@@ -194,46 +194,19 @@ resulting immutable texture.
   flags + pad); rasterizer culling is off. Payload tables begin at zero; the
   vertex entry has no ordinary-data parameter. GPU draws resolve compact visible
   IDs; the direct reference draw indexes by instance ID.
-- `grid_tiles.slang` categorical lane: with published resolved cells, each raster sample
-  reconstructs its own world-plane position and selects exactly one native packed
-  cell (`material` in bits 0-15, FP16 Kelvin in 16-31). Empty samples discard, so
-  MSAA internal boundaries receive real per-sample coverage instead of one
-  pixel-centre ID. The material path samples linear texture RGB times linear tint,
+- `grid_surface_material.slang` owns the shared palette and material response
+  (`material` in bits 0-15, FP16 Kelvin in 16-31). Callers select their own
+  static/slab or particle sample. The material path samples linear texture RGB times linear tint,
   authored normal/metallic/roughness/IOR (publication-validated), `V=-forward`
-  for orthographic or `normalize(origin-sample)` for perspective,
+  for orthographic or `normalize(origin-hit)` for perspective,
   `diffuseIrradiance`/`specularRadiance`, the shared BRDF pair and one
   authored+thermal term. Continuous world-UV gradients are captured before cell
-  selection, and the categorical branch returns before the retired contour /
-  cell-word / material work. The older packed chunk-cell lane remains only as a
-  temporary fallback for worlds with no published resolved cells; Task 14/15
-  owns its removal.
-- Catalog coverage follows the occupied-vs-empty marching-square contour, with
-  material-specific quadratic Bezier arcs for diagonal cuts. Roundness 0 uses
-  the straight chord; 1 places the control point at the dual-cell centre.
-  Each outer arc averages the solid materials at its crossed-edge endpoints.
-  Repeated diagonal solids connect; distinct diagonal solids separated by empty
-  corners retain disconnected occupancy. Collision geometry remains unchanged.
-- Materials partition the occupied region by maximum signed contour distance,
-  filling junction gaps even when no independent label shape contains the pixel.
-  Two-solid dual cells use shared mean roundness. Competing diagonal solids
-  retain the lower-ID bridge policy in their label scores.
-- Terrain presentation draws one centered two-pixel internal material border
-  (one pixel per side), and a two-pixel inward rim on the exterior solid border.
-  Both have a one-pixel AA transition and fade as full nominal width grows
-  from 0.2 to 0.3 fine cells. Exterior rims and shadows use occupancy curves,
-  preventing phantom borders around the old independent material regions.
-  A twelve-pixel shadow falls into non-solid space, capped at one cell.
-  Derivatives captured before divergent branches convert normals to screen-space
-  widths. A bounded 3x3 neighboring dual-cell search carries exterior effects
-  across cell/chunk seams; curve bounding boxes reject unnecessary solves.
-  Internal border distance uses signed-score differences and their projected
-  analytic gradients. Diagnostics retain their exact palette colors.
-- Boundary noise uses one shared texture and four explicit mip samples per
-  catalog fragment, combining persistent macro and fine-detail bands. Material roundness blends angular texel ramps with broad plateaus
-  into smooth quintic interpolation. A shared cell style and harmonic-mean scalar C1 envelope
-  prevent material interfaces and adjacent dual cells from warping apart.
-  Draw counts and resource bindings stay unchanged; curve evaluation and
-  neighboring terrain reads add bounded fragment work.
+  selection in the shared material helpers. Production beauty terrain is submitted
+  through `grid_slab.slang`; no categorical production quad fill remains in `grid_tiles.slang`.
+- Generic material/biome/temperature/initial-matter data previews retain the tile
+  entry family, their existing palette/index data and native square-cell selection.
+  Initial matter fills only the complementary empty square with its existing
+  fill-height data. There is no curved boundary, displacement noise, rim or shadow.
 - `grid_tiles.slang` entry points: `[shader("vertex")] vertexGridMain` and
   `[shader("fragment")] fragmentGridMain`.
 - `post_process.slang` consumes the resolved scene view and bloom level 0 at the
@@ -277,7 +250,7 @@ resulting immutable texture.
 data, the structured buffers, the `g_draw` constants per draw group, and the descriptor heap before
 each draw. `GridPass::initialize` follows the same chain for `<content_dir>/shaders/grid_tiles.slang`
 (`vertexGridMain` + `fragmentGridMain`), binding frame constants, tile/cell and
-contour/diagnostic buffers, and the bindless texture heap/shared sampler. `PostProcessPass::initialize`
+   diagnostic buffers, and the bindless texture heap/shared sampler. `PostProcessPass::initialize`
 loads `luminance_histogram.slang`, `auto_exposure.slang`, `spd_bloom.slang`,
 `post_process.slang` and `present_scene.slang`, then binds the resolved scene,
 adapted exposure and bloom level 0 before the single AgX draw. Offscreen output,
@@ -347,25 +320,11 @@ bloom and metering cohorts are reused only through accepted-submit fences.
 - `tests/reconstruction_probe.slang` - test-only per-sample scene writer and
   MSAA sample dump used by the reconstruction lattice/oracle agreement tests.
 
-Catalog terrain uploads the shared `engine.math` contour points and 16-case
-connectivity table verbatim (8-byte points, 72-byte cases). The fragment shader
-reads global samples through a completion-safe logical-chunk-to-physical-slot
-map, including diagonal neighbors, then rounds the shared midpoint boundaries.
-The shader complements the opposing saddle case for the selected bridge
-material; physics retains the original disconnected saddle table. A pass-owned
-64-square linear RG noise texture has seven mip levels. Fixed world-space macro
-and detail bands use texture periods of 512 and 16 fine cells, with gains 0.075
-and 0.011 independent of zoom and roundness. Each band smoothly blends adjacent
-snapped mip levels at identical UVs; zoom filters fixed features rather than
-morphing spatial octaves. A conservative footprint covers both interpolation
-profiles, including sharp plateaus. The combined displacement is bounded by
-0.086 cells per axis. A harmonic-mean scalar C1 envelope fixes both components
-on every dual-cell edge and fades when cells become unresolved. The mean solid-
-corner roundness controls angular versus quintic interpolation only. The diagnostic sample
-comes from the chosen material with global row-major ties. Outside-world samples
-use the profile's validated wall material without forming atlas addresses. Each
-chunk draws only its nominal rectangle. Explicit legacy fixtures retain square
-cells. Catalog color textures use world-space metric UVs and explicit gradients.
+Generic diagnostic tiles read only their own native cell, without neighbouring
+shape tables or a logical-chunk lookup binding. Catalog color textures retain
+world-space metric UVs and explicit gradients in the shared material module.
+Slab and particle callers pass their actual hit/view rather than importing a
+tile-plane frame into shared material code.
 
 The background program receives exact generation heights for all 4096 fine
 columns in a separate 16 KiB constant buffer. The existing 304-byte frame
@@ -403,16 +362,12 @@ j=sigma*S, opaque source-before-stop and zero-source vacuum. No scattering,
 transport refraction, terrain/matter reconstruction or scene GI is enabled here.
 
 
-`grid_contour_math.slang` supplies the tile fallback's raster contour
-primitives, case buffer protocol, closest-point scores and saddle/label topology.
-
 ## Opaque spatial sampling entries
 
 `grid_tiles.slang::fragmentGridSpatial` is a separate opt-in entry beside the
 legacy `fragmentGridMain`. It statically uses `SV_SampleIndex` and evaluates
 `fine_position`/`local_cell` at the indexed sample, preserving perspective
-interpolation. Binary `occupiedPoint` reuses the existing positive-inside contour
-scores, roundness and saddle connectivity; it does not sum AA ramps. Material
+interpolation. Binary native square-cell selection does not sum AA ramps. Material
 selection, texture patches, matched normal gradients and emission are evaluated
 at each sample. The admitted Vulkan standard table supplies screen offsets.
 The existing smooth 1x/legacy temporal entry remains distinct, with unchanged
@@ -424,16 +379,6 @@ reconstruction at the hit lights the composited artwork; parallax shifts only
 artwork UVs. The sample-rate entries write defined colour throughout the
 viewport without terrain coverage tests. Optical surfaces read the immutable
 1x artwork bake, which also supplies the legacy copy entry.
-
-The tile fallback's endpoint coefficient is the binary32 RTE of the exact
-mean of two authored FP32 values in [0,1]. Its `contourMeanRoundness`
-helper constructs it with uint significands, bounded
-shift-jam, guard/round/sticky bits and ties-to-even packing. It requires no
-floating addition, conversion rounding or new device policy. Both signed zeros
-canonicalize to +0. Subnormal encoding is defined. Tile upload validation
-excludes negative, nonfinite or greater-than-one values. Multi-corner visual
-noise averaging is separate.
-
 
 `spd_bloom.slang` supplies three compute entries to `PostProcessPass`:
 `prefilterBloom` (exposure-aware ceil(R/2) soft-knee + Karis bright pass),

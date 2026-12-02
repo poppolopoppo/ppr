@@ -165,6 +165,15 @@ unset(ppr_asset_gpu_grid_particles_filter)
 unset(ppr_asset_gpu_grid_surface_filter)
 unset(ppr_asset_gpu_misc_filter)
 
+# Bounded synthetic density/work-count gate, separate from 4K product profiling.
+ppr_add_test_entry(TARGET engine.tests.asset
+    NAME slab_density_gpu
+    FILTER "asset/render/gates/grid_slab_density_cost_curve"
+    RESOURCE_LOCK gpu
+    TIMEOUT 300
+    LABELS unit engine asset gpu_device diagnostic
+)
+
 string(JOIN "," ppr_asset_spatial_integration_filter
     "asset/render/gates/spatial_grid_samples_preserve_contours_materials_normals_and_emission"
     "asset/render/gates/spatial_hdr_grading_and_native_ui_follow_reconstruction"
