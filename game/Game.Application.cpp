@@ -7867,7 +7867,7 @@ namespace demo {
                 m_profile_sdk_requested = game::EProfileCaptureSdkOperation::initialize;
             } else if (not m_acceptance_trace_activated) {
                 m_profile_sdk_requested = game::EProfileCaptureSdkOperation::activate;
-            } else if (not m_acceptance_trace_started and m_acceptance_phase == AcceptancePhase::seam) {
+            } else if (not m_acceptance_trace_started and m_acceptance_phase == AcceptancePhase::stationary) {
                 m_profile_sdk_requested = game::EProfileCaptureSdkOperation::start_trace;
             }
             return {};
