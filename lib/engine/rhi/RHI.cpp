@@ -788,6 +788,14 @@ namespace pP {
                 .m_sampleable_depth = device.hasFeature(Feature::SampleableDepth4),
                 .m_indirect_first_instance = device.hasFeature(Feature::IndirectDrawFirstInstance)};
 
+            if (capabilities.m_standard_sample_locations) {
+                // StandardSampleLocations4 admits the API-defined D3D12/Vulkan
+                // standard pattern, not a pattern inferred from a raster probe.
+                capabilities.m_sample_positions = {
+                    float2{6.0f / 16.0f, 2.0f / 16.0f}, float2{14.0f / 16.0f, 6.0f / 16.0f},
+                    float2{2.0f / 16.0f, 10.0f / 16.0f}, float2{10.0f / 16.0f, 14.0f / 16.0f}};
+            }
+
 #if defined(_WIN32)
             if (device.getDeviceType() == rhi::DeviceType::D3D12 and capabilities.m_standard_sample_locations) {
                 capabilities.m_sample_quality = static_cast<u32>(D3D12_STANDARD_MULTISAMPLE_PATTERN);

@@ -62,8 +62,9 @@ struct InstancePayload {
     uint m_index_count;
     uint m_material;
     int m_base_vertex;
-    // A uint3 would align this padding to 16 bytes in std430 and inflate the stride to 112.
-    uint m_pad[3];
+    uint m_moving;
+    // Scalar padding preserves the CPU's 96-byte std430 stride.
+    uint m_pad[2];
 };
 
 // Global scope carries NO ordinary data: a ConstantBuffer nested beside $Globals
@@ -106,6 +107,8 @@ struct BindlessVertexOutput {
     float3 normal : NORMAL;
     float4 tangent : TANGENT;
     nointerpolation uint material : MATERIAL;
+    // 0 = moved since the last accepted actor frame; 1 = stationary.
+    nointerpolation uint moving : TEXCOORD1;
 };
 
 // g_draw is descriptor-backed like g_frame; neither contributes root ordinary
@@ -118,11 +121,7 @@ struct BindlessVertexOutput {
 // startInstanceLocation = 0 and sets this 4-byte base to the payload index of
 // the draw group's first instance. Plain u32 addition matches the payload index
 // domain exactly; the sum is a draw-local offset, never a resource index.
-[shader("vertex")]
-BindlessVertexOutput vertexIndirectMain(
-    uint sv_vertex_id : SV_VertexID,
-    uint sv_instance_id : SV_InstanceID) {
-    InstancePayload payload = g_payloads[g_draw.m_payload_base + sv_instance_id];
+BindlessVertexOutput meshVertex(uint sv_vertex_id, InstancePayload payload) {
     int bag_index = int(g_indices[payload.m_ib_start + sv_vertex_id])
         + int(payload.m_vb_offset)
         + payload.m_base_vertex;
@@ -141,7 +140,24 @@ BindlessVertexOutput vertexIndirectMain(
     output.normal = mul(float4(v.m_normal[0], v.m_normal[1], v.m_normal[2], 0.0), payload.m_model).xyz;
     output.tangent = float4(mul(float4(v.m_tangent.xyz, 0.0), payload.m_model).xyz, v.m_tangent.w);
     output.material = payload.m_material;
+    output.moving = payload.m_moving;
     return output;
+}
+
+[shader("vertex")]
+BindlessVertexOutput vertexIndirectMain(
+    uint sv_vertex_id : SV_VertexID,
+    uint sv_instance_id : SV_InstanceID) {
+    return meshVertex(sv_vertex_id, g_payloads[g_draw.m_payload_base + sv_instance_id]);
+}
+
+// Only this entry pair carries motion, so ordinary and reactive programs do
+// not acquire an unconsumed vertex output or change their alpha convention.
+[shader("vertex")]
+BindlessVertexOutput vertexHableActor(
+    uint sv_vertex_id : SV_VertexID,
+    uint sv_instance_id : SV_InstanceID) {
+    return meshVertex(sv_vertex_id, g_payloads[g_draw.m_payload_base + sv_instance_id]);
 }
 
 // The texture heap and shared sampler ride FRAGMENT entry-point params, keeping
@@ -223,7 +239,7 @@ float4 fragmentHableActor(BindlessVertexOutput input, uint sample_index : SV_Sam
     input.tangent = tangent;
 
     const float4 shaded = shadeMesh(input, g_textures, g_sampler);
-    return float4(shaded.rgb, 0.0); // Surviving actors are ineligible for Hable history.
+    return float4(shaded.rgb, input.moving != 0u ? 0.0 : 1.0);
 }
 
 struct MeshReactiveOutput {

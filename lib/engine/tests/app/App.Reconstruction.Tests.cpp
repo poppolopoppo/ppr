@@ -1255,6 +1255,11 @@ namespace pP::tests::detail {
             const rhi::TextureDesc &scene = fixture.m_pass.sceneTexture().getDesc();
             const auto &depth = fixture.m_pass.sceneDepthView().getTexture()->getDesc();
             const auto capabilities = fixture.m_rhi->sceneMsaa4Capabilities();
+            PPR_TEST_ASSERT(capabilities.m_standard_sample_locations);
+            for (u32 sample = 0u; sample < Oracle::kSamplePositions.size(); ++sample) {
+                PPR_TEST_ASSERT(same(capabilities.m_sample_positions[sample], Oracle::kSamplePositions[sample]));
+            }
+
             PPR_TEST_ASSERT(scene.format == rhi::Format::RGBA16Float);
             PPR_TEST_ASSERT(scene.sampleCount == 4u);
             PPR_TEST_ASSERT(scene.sampleQuality == capabilities.m_sample_quality);
@@ -2034,10 +2039,12 @@ namespace pP::tests::detail {
 
                     PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                         device, camera, *grid, world, cut, fixture.m_fence.completed(), false, inputs));
-                    // Phase one adds a half-raster-texel X shift. At every
-                    // depth the ray must still be through the logical centre.
+                    // Phase one adds a half-raster-texel X shift. An all-clear
+                    // stencil keeps the logical centre ray; equal covered
+                    // depths retain the first residue-20 address (0,0), sample 0.
                     const float2 logical_position{8.5f, 6.5f};
-                    const float2 raster_position = float2{1.5f, 1.0f} + 0.5f * logical_position;
+                    const float2 hit_position = backdrop ? logical_position : float2{7.75f, 6.25f};
+                    const float2 raster_position = float2{1.5f, 1.0f} + 0.5f * hit_position;
                     const PresentationGrid effective = fixture.m_pass.effectiveGrid();
                     const float2 raster_ndc{
                         2.0f * raster_position.x / static_cast<float>(effective.m_raster.x) - 1.0f,
@@ -2053,7 +2060,7 @@ namespace pP::tests::detail {
                                                    view_z /
                                                    (-camera.m_origin.z * static_cast<float>(window.y));
                     const float2 expected{
-                        logical_position.x + pan.x / metres_per_pixel, logical_position.y - pan.y / metres_per_pixel};
+                        hit_position.x + pan.x / metres_per_pixel, hit_position.y - pan.y / metres_per_pixel};
                     PPR_TEST_ASSERT(std::abs(predicted.w - view_z) < 0.001f * view_z);
                     PPR_TEST_ASSERT(std::abs((predicted.x / predicted.w + 1.0f) * 9.0f - expected.x) < 0.004f);
                     PPR_TEST_ASSERT(std::abs((1.0f - predicted.y / predicted.w) * 6.0f - expected.y) < 0.004f);
@@ -2071,6 +2078,126 @@ namespace pP::tests::detail {
                     Gpu::assertClose(output.m_rgb[index], float3{rgb, rgb, rgb}, 3.0e-3f);
                 }
             }
+        };
+
+        PPR_UNIT_TEST (gpu_sloped_wall_uses_foremost_sample_hit) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const int2 window{18, 12};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            CameraSnapshot camera{};
+            camera.m_origin = float3{0.0f, 0.0f, -4.0f};
+            camera.m_view = float4x4::translate(0.0f, 0.0f, 4.0f);
+            camera.m_projection = rhi::getPerspectiveMatrix(1.0f, 1.5f, 1.0f, 32.0f);
+            camera.m_view_projection = camera.m_view * camera.m_projection;
+            camera.m_invert_view_projection = inverse(camera.m_view_projection);
+            camera.m_viewport_size = float2{18.0f, 12.0f};
+            const auto world = Gpu::worldIdentity(23u);
+            constexpr float base_depth = 24.0f / 31.0f;
+            const float4 scene_data{0.25f, 0.5f, 0.75f, base_depth};
+            auto &device = fixture.m_rhi->getDevice();
+
+            PPR_TEST_ASSERT(
+                not fixture.m_pass.beginFrame(device, camera, *grid, world, 1u, fixture.m_fence.completed()));
+            const auto first = fixture.finishFrame(*grid, 3u, scene_data);
+            auto history = fixture.readResolved(first.m_view, *grid);
+            const auto previous_color = [](const float2 position) { return 0.045f * position.x + 0.025f * position.y; };
+
+            for (i32 y = 0; y < grid->m_resolved.y; ++y) {
+                for (i32 x = 0; x < grid->m_resolved.x; ++x) {
+                    const float value = previous_color(float2{float(x) + 0.5f, float(y) + 0.5f});
+                    history.m_rgb[static_cast<std::size_t>(y * grid->m_backing.x + x)] = float3{value, value, value};
+                }
+            }
+
+            fixture.writeHistory(first.m_view, *grid, history);
+            PPR_TEST_ASSERT(
+                not fixture.m_pass.beginFrame(device, camera, *grid, world, 1u, fixture.m_fence.completed()));
+            const auto raster_camera = fixture.m_pass.sceneCamera();
+            const auto effective = fixture.m_pass.effectiveGrid();
+            const int2 pixel{8, 6};
+            const float2 logical_position{8.5f, 6.5f};
+            const float2 jitter{0.5f, 0.0f};
+
+            const auto wall_depth = [](const float2 raster) {
+                return base_depth + 0.00025f * (raster.x - 5.0f) + 0.0000625f * (raster.y - 4.0f);
+            };
+
+            // Independently enumerate geometric brackets, not shader tables.
+            // Every depth is from the same affine-D32 plane, at its own sample.
+            float nearest = 1.0f;
+            float farthest = 0.0f;
+            float2 foremost_raster{zero_v};
+            for (const auto &sample: Oracle::requestedReferences(pixel, jitter)) {
+                const int2 texel = sample.m_pixel + Oracle::kSceneCrop;
+                const float2 raster = float2{float(texel.x), float(texel.y)} + Oracle::kSamplePositions[sample.m_index];
+                const float depth = wall_depth(raster);
+                if (depth < nearest) {
+                    nearest = depth;
+                    foremost_raster = raster;
+                }
+
+                farthest = std::max(farthest, depth);
+            }
+
+            PPR_TEST_ASSERT(nearest < farthest and farthest < 1.0f);
+
+            const auto unproject = [&](const float2 raster, const float depth) {
+                const float2 ndc{
+                    2.0f * raster.x / float(effective.m_raster.x) - 1.0f,
+                    1.0f - 2.0f * raster.y / float(effective.m_raster.y)};
+                const float4 point = float4{ndc.x, ndc.y, depth, 1.0f} *
+                                     raster_camera.m_invert_jittered_view_projection;
+                return float3{point.x / point.w, point.y / point.w, point.z / point.w};
+            };
+
+            const float3 foremost = unproject(foremost_raster, nearest);
+            const float2 centre_raster = float2{1.0f, 1.0f} + 0.5f * logical_position + jitter;
+            const float3 old_centre = unproject(centre_raster, nearest);
+            PPR_TEST_ASSERT(length(foremost - old_centre) > 0.05f);
+            PPR_TEST_ASSERT(unproject(foremost_raster, farthest).z - foremost.z < 0.05f);
+
+            const auto wall_error = [&](const float3 hit) {
+                const float4 clip = float4{hit.x, hit.y, hit.z, 1.0f} * raster_camera.m_jittered_view_projection;
+                const float2 raster{
+                    (clip.x / clip.w + 1.0f) * 0.5f * float(effective.m_raster.x),
+                    (1.0f - clip.y / clip.w) * 0.5f * float(effective.m_raster.y)};
+                return std::abs(clip.z / clip.w - wall_depth(raster));
+            };
+
+            // Only the paired sample position/depth lies on the actual wall.
+            PPR_TEST_ASSERT(wall_error(foremost) < 1.0e-6f);
+            PPR_TEST_ASSERT(wall_error(old_centre) > 1.0e-4f);
+
+            const auto project = [&](const float3 hit) {
+                const float4 clip = float4{hit.x, hit.y, hit.z, 1.0f} * camera.m_view_projection;
+                return float2{(clip.x / clip.w + 1.0f) * 9.0f, (1.0f - clip.y / clip.w) * 6.0f};
+            };
+
+            const auto expected_color = [&](const float3 hit) {
+                const float2 position = project(hit);
+                const float weight = Oracle::currentWeight(length(position - logical_position));
+                // Mode seven shares mode six's residue-20 current colour .75
+                // and original-sample clamp [0,1].
+                return 0.75f * weight + previous_color(position) * (1.0f - weight);
+            };
+
+            const float expected = expected_color(foremost);
+            const float old_expected = expected_color(old_centre);
+            PPR_TEST_ASSERT(std::abs(expected - old_expected) > 0.01f);
+
+            const auto frame = fixture.finishFrame(*grid, 7u, scene_data);
+            const auto output = fixture.readResolved(frame.m_view, *grid);
+            const auto index = static_cast<std::size_t>(pixel.y * grid->m_backing.x + pixel.x);
+            PPR_TEST_ASSERT(not fixture.m_pass.historyStamp().m_reset);
+            PPR_TEST_ASSERT(std::abs(output.m_alpha[index] - (foremost.z - camera.m_origin.z)) < 0.003f);
+            Gpu::assertClose(output.m_rgb[index], float3{expected, expected, expected}, 0.003f);
+            PPR_TEST_ASSERT(std::abs(output.m_rgb[index].x - old_expected) > 0.01f);
         };
 
         PPR_UNIT_TEST (gpu_one_dynamic_or_clear_tap_invalidates_covered_history) {
@@ -2144,6 +2271,460 @@ namespace pP::tests::detail {
             Gpu::assertClose(result.m_rgb[*rejected], spatial[*rejected], 3.0e-3f);
             Gpu::assertClose(result.m_rgb[*control], blended[*control], 3.0e-3f);
             PPR_TEST_ASSERT(result.m_alpha[*rejected] == 1.0f);
+        };
+
+        // ------------------------------------------------------------------
+        // static-content phase-variation diagnostic (not a reject-policy gate)
+        // ------------------------------------------------------------------
+
+        PPR_UNIT_TEST (gpu_static_content_under_rejected_history_varies_by_phase) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const int2 window{18, 12};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            CameraSnapshot camera{};
+            camera.m_origin = float3{0.0f, 0.0f, -4.0f};
+            camera.m_view = float4x4::translate(0.0f, 0.0f, 4.0f);
+            camera.m_projection = rhi::getPerspectiveMatrix(1.0f, 1.5f, 1.0f, 32.0f);
+            camera.m_view_projection = camera.m_view * camera.m_projection;
+            camera.m_invert_view_projection = inverse(camera.m_view_projection);
+            camera.m_viewport_size = float2{18.0f, 12.0f};
+            const auto world = Gpu::worldIdentity(32u);
+            auto &device = fixture.m_rhi->getDevice();
+            constexpr float depth = 24.0f / 31.0f; // Z=0, view distance=4.
+            constexpr std::array names{"opaque_control", "mixed_clear_silhouette", "one_actor_alpha_zero"};
+
+            // Mixed coverage, actor eligibility and slab-optical eligibility
+            // are the three candidate causes to adjudicate before changing any
+            // reject policy. Non-control variance is evidence, not a bug assertion.
+            for (u32 mode = 8u; mode <= 10u; ++mode) {
+                const u64 cut = mode;
+                Gpu::Fixture::FrameResult previous{};
+                for (u32 warmup = 0u; warmup < 32u; ++warmup) {
+                    PPR_TEST_ASSERT(
+                        not fixture.m_pass.beginFrame(device, camera, *grid, world, cut, fixture.m_fence.completed()));
+                    const auto effective = fixture.m_pass.effectiveGrid();
+                    const auto ndc_jitter = fixture.m_pass.sceneCamera().m_jitter;
+                    const float4 parameters{
+                        ndc_jitter.x * 0.5f * float(effective.m_raster.x),
+                        -ndc_jitter.y * 0.5f * float(effective.m_raster.y), 0.0f, depth};
+                    previous = fixture.finishFrame(*grid, 8u, parameters);
+                }
+
+                std::array<Gpu::Readback, 4u> outputs{};
+                std::vector<bool> affected(static_cast<std::size_t>(grid->m_backing.x * grid->m_backing.y), false);
+                std::array<u32, 4u> invalid_counts{};
+                for (u32 phase = 0u; phase < outputs.size(); ++phase) {
+                    const auto prior_stamp = fixture.m_pass.historyStamp();
+                    PPR_TEST_ASSERT(prior_stamp.m_established and not prior_stamp.m_reset);
+                    PPR_TEST_ASSERT(fixture.m_pass.historyTextureForTest() != nullptr);
+
+                    // Rejection writes alpha=0. Restore only prior eligibility,
+                    // not RGB, so *every* measured phase is offered valid prior
+                    // history. This isolates current rejection from a cascade of
+                    // previously invalid history; it is a test-only upload.
+                    auto prior = fixture.readResolved(previous.m_view, *grid);
+                    for (i32 y = 0; y < grid->m_resolved.y; ++y) {
+                        for (i32 x = 0; x < grid->m_resolved.x; ++x) {
+                            prior.m_alpha[static_cast<std::size_t>(y * grid->m_backing.x + x)] = 4.0f;
+                        }
+                    }
+
+                    fixture.writeHistory(previous.m_view, *grid, prior);
+                    PPR_TEST_ASSERT(
+                        not fixture.m_pass.beginFrame(device, camera, *grid, world, cut, fixture.m_fence.completed()));
+                    const auto effective = fixture.m_pass.effectiveGrid();
+                    const auto ndc_jitter = fixture.m_pass.sceneCamera().m_jitter;
+                    const float2 jitter{
+                        ndc_jitter.x * 0.5f * float(effective.m_raster.x),
+                        -ndc_jitter.y * 0.5f * float(effective.m_raster.y)};
+                    PPR_TEST_ASSERT(same(jitter, Gpu::phaseJitter(phase)));
+                    auto &scene = fixture.m_pass.sceneTexture();
+                    auto &scene_depth = fixture.m_pass.sceneDepthView();
+                    const u64 serial = fixture.renderScene(*grid, mode, float4{jitter.x, jitter.y, 0.0f, depth});
+                    const auto colors = fixture.dumpScene(scene, effective);
+                    const auto depths = fixture.dumpScene(scene, scene_depth, effective);
+                    PPR_TEST_ASSERT(colors.size() == depths.size());
+                    u32 marker_samples = 0u;
+                    for (const auto &sample: colors) {
+                        if (std::bit_cast<float>(sample[0u]) == 0.25f) {
+                            ++marker_samples;
+                        }
+                    }
+
+                    PPR_TEST_ASSERT(marker_samples == 1u);
+                    previous = fixture.resolveScene(serial);
+                    const auto stamp = fixture.m_pass.historyStamp();
+                    PPR_TEST_ASSERT(stamp.m_established and not stamp.m_reset and stamp.m_phase == phase);
+                    PPR_TEST_ASSERT(stamp.m_presentation_serial == serial);
+                    outputs[phase] = fixture.readResolved(previous.m_view, *grid);
+                    for (i32 y = 0; y < grid->m_resolved.y; ++y) {
+                        for (i32 x = 0; x < grid->m_resolved.x; ++x) {
+                            const auto index = static_cast<std::size_t>(y * grid->m_backing.x + x);
+                            invalid_counts[phase] += outputs[phase].m_alpha[index] == 0.0f ? 1u : 0u;
+                            const auto refs = Oracle::requestedReferences(int2{x, y}, jitter);
+                            for (const auto &ref: refs) {
+                                const auto offset = Oracle::sampleIndex(
+                                    effective.m_raster, ref.m_pixel + Oracle::kSceneCrop, ref.m_index);
+                                const bool marker = std::bit_cast<float>(colors[offset][0u]) == 0.25f;
+                                const float alpha = std::bit_cast<float>(colors[offset][3u]);
+                                const float d32 = std::bit_cast<float>(depths[offset][3u]);
+                                PPR_TEST_ASSERT(alpha == (mode == 10u and marker ? 0.0f : 1.0f));
+                                PPR_TEST_ASSERT(d32 == (mode == 9u and marker ? 1.0f : depth));
+                                affected[index] = affected[index] or marker;
+                            }
+                        }
+                    }
+                }
+
+                u32 measured_pixels = 0u;
+                double maximum_variance = 0.0;
+                double maximum_delta = 0.0;
+                double variance_sum = 0.0;
+                for (i32 y = 0; y < grid->m_resolved.y; ++y) {
+                    for (i32 x = 0; x < grid->m_resolved.x; ++x) {
+                        const auto index = static_cast<std::size_t>(y * grid->m_backing.x + x);
+                        if (not affected[index]) {
+                            continue;
+                        }
+
+                        ++measured_pixels;
+                        std::array<double, 3u> variances{};
+                        double pixel_delta = 0.0;
+                        u32 invalid_phases = 0u;
+                        for (u32 channel = 0u; channel < variances.size(); ++channel) {
+                            double mean = 0.0;
+                            double low = std::numeric_limits<double>::max();
+                            double high = std::numeric_limits<double>::lowest();
+                            for (const auto &output: outputs) {
+                                const double value = static_cast<double>(output.m_rgb[index][channel]);
+                                PPR_TEST_ASSERT(std::isfinite(value));
+                                mean += value * 0.25;
+                                low = std::min(low, value);
+                                high = std::max(high, value);
+                            }
+
+                            for (const auto &output: outputs) {
+                                const double difference = static_cast<double>(output.m_rgb[index][channel]) - mean;
+                                variances[channel] += difference * difference * 0.25;
+                            }
+
+                            maximum_variance = std::max(maximum_variance, variances[channel]);
+                            variance_sum += variances[channel];
+                            pixel_delta = std::max(pixel_delta, high - low);
+                        }
+
+                        for (const auto &output: outputs) {
+                            invalid_phases += output.m_alpha[index] == 0.0f ? 1u : 0u;
+                        }
+
+                        maximum_delta = std::max(maximum_delta, pixel_delta);
+                        _.log(
+                            std::format(
+                                "static_phase case={} pixel=({}, {}) population_variance_rgb=({:.9g}, {:.9g}, {:.9g}) "
+                                "max_channel_delta={:.9g} invalid_history_phases={}/4",
+                                names[mode - 8u], x, y, variances[0u], variances[1u], variances[2u], pixel_delta,
+                                invalid_phases));
+                    }
+                }
+
+                PPR_TEST_ASSERT(measured_pixels > 0u);
+                _.log(
+                    std::format(
+                        "static_phase case={} affected_pixels={} mean_channel_variance={:.9g} "
+                        "max_channel_variance={:.9g} max_channel_delta={:.9g} "
+                        "invalid_history_pixels_by_phase=({}, {}, {}, {})",
+                        names[mode - 8u], measured_pixels, variance_sum / (3.0 * measured_pixels), maximum_variance,
+                        maximum_delta, invalid_counts[0u], invalid_counts[1u], invalid_counts[2u], invalid_counts[3u]));
+                if (mode == 8u) {
+                    // Bounded scene-linear control RMS (sqrt(variance) < 1/32).
+                    PPR_TEST_ASSERT(maximum_variance < 1.0 / 1024.0);
+                }
+            }
+
+            _.log(
+                "static_phase case=slab_optical unavailable: reconstruction_probe has no slab material/geometry "
+                "bindings or kSlabHableEligibility opt-in; a synthetic alpha=0 is not an optical-path measurement.");
+        };
+
+        // ------------------------------------------------------------------
+        // untouched production-history convergence measurement
+        // ------------------------------------------------------------------
+
+        PPR_UNIT_TEST (gpu_static_silhouette_production_history_convergence) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const int2 window{18, 12};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            CameraSnapshot camera{};
+            camera.m_origin = float3{0.0f, 0.0f, -4.0f};
+            camera.m_projection = rhi::getPerspectiveMatrix(1.0f, 1.5f, 1.0f, 32.0f);
+            camera.m_viewport_size = float2{18.0f, 12.0f};
+            const auto world = Gpu::worldIdentity(33u);
+            auto &device = fixture.m_rhi->getDevice();
+            constexpr float depth = 24.0f / 31.0f;
+            constexpr u32 static_frames = 32u;
+            constexpr u32 pan_frames = 4u;
+            constexpr u32 recovery_frames = 32u;
+            constexpr u32 frame_count = static_frames + pan_frames + recovery_frames;
+            const auto pixel_count = static_cast<std::size_t>(grid->m_backing.x * grid->m_backing.y);
+
+            struct Statistics {
+                double m_sum{};
+                double m_maximum{};
+                double m_energy{};
+                u64 m_count{};
+
+                void add(const float3 difference) {
+                    PPR_TEST_ASSERT(
+                        std::isfinite(difference.x) and std::isfinite(difference.y) and std::isfinite(difference.z));
+                    const double delta = std::max(
+                        {std::abs(double(difference.x)), std::abs(double(difference.y)),
+                            std::abs(double(difference.z))});
+
+                    m_sum += delta;
+                    m_maximum = std::max(m_maximum, delta);
+                    const double x = double(difference.x), y = double(difference.y), z = double(difference.z);
+                    m_energy += x * x + y * y + z * z;
+                    ++m_count;
+                }
+
+                [[nodiscard]] double mean() const {
+                    return m_count != 0u ? m_sum / double(m_count) : 0.0;
+                }
+            };
+
+            struct Measurement {
+                Statistics m_all{};
+                Statistics m_rejected{};
+                Statistics m_eligible{};
+                Statistics m_prior_invalid{};
+                Statistics m_oracle{};
+                u64 m_sampled_phases{};
+            };
+
+            std::array<Measurement, 4u> measurements{};
+            constexpr std::array names{"static_last4", "pan4", "recovery_first4", "recovery_last4"};
+            std::array<Gpu::Readback, frame_count> outputs{};
+            std::vector<bool> initially_rejected(pixel_count, false);
+            std::vector<bool> exposed_wall(pixel_count, true);
+            float2 reference_origin{0.0f, 0.0f};
+            float raster_pixels_per_world_x = 0.0f;
+
+            // Falsifiers from review: (a) variation persists with fixed sampling
+            // phase / identical inputs; (b) deltas concentrate in eligible pixels
+            // or disagree with the independent spatial oracle; (c) production
+            // captures show negligible variation. This fixture has no fixed-phase
+            // control or production-capture input; neither is claimed here.
+            //
+            // Stage B is read directly in scene-linear HDR, with no exposure,
+            // bloom or presentation scaling. Mode 9 stays active from the first
+            // accepted scene through recovery. Never repair alpha or inject history.
+            for (u32 frame = 0u; frame < frame_count; ++frame) {
+                const u32 pan_step = frame < static_frames ? 0u : std::min(frame - static_frames + 1u, pan_frames);
+                camera.m_origin.x = pan_step == 0u ? 0.0f : float(pan_step) * 0.375f / raster_pixels_per_world_x;
+                camera.m_view = float4x4::translate(-camera.m_origin.x, 0.0f, 4.0f);
+                camera.m_view_projection = camera.m_view * camera.m_projection;
+                camera.m_invert_view_projection = inverse(camera.m_view_projection);
+
+                PPR_TEST_ASSERT(
+                    not fixture.m_pass.beginFrame(device, camera, *grid, world, 0u, fixture.m_fence.completed()));
+                const auto effective = fixture.m_pass.effectiveGrid();
+                const auto scene_camera = fixture.m_pass.sceneCamera();
+                const float2 jitter{
+                    scene_camera.m_jitter.x * 0.5f * float(effective.m_raster.x),
+                    -scene_camera.m_jitter.y * 0.5f * float(effective.m_raster.y)};
+                const auto rasterPoint = [&](const float x) {
+                    const float4 clip = float4{x, 0.0f, 0.0f, 1.0f} * scene_camera.m_jittered_view_projection;
+                    PPR_TEST_ASSERT(clip.w > 0.0f);
+                    return float2{
+                        (clip.x / clip.w + 1.0f) * 0.5f * float(effective.m_raster.x),
+                        (1.0f - clip.y / clip.w) * 0.5f * float(effective.m_raster.y)};
+                };
+
+                const float2 origin = rasterPoint(0.0f);
+                if (frame == 0u) {
+                    reference_origin = origin - jitter;
+                    raster_pixels_per_world_x = rasterPoint(1.0f).x - origin.x;
+                    PPR_TEST_ASSERT(raster_pixels_per_world_x > 0.0f);
+                }
+
+                // Translate the entire procedural world, including its clear
+                // silhouette, by the actual camera projection, not by frame ID.
+                const float2 displacement = origin - reference_origin;
+                // notifySceneSubmitted invalidates the staged slot, so keep the
+                // staged scene views before rendering, as the phase test does.
+                auto &scene = fixture.m_pass.sceneTexture();
+                auto &scene_depth = fixture.m_pass.sceneDepthView();
+                const u64 serial = fixture.renderScene(*grid, 9u, float4{displacement.x, displacement.y, 0.0f, depth});
+
+                std::optional<u32> measurement;
+                if (frame >= static_frames - 4u and frame < static_frames) {
+                    measurement = 0u;
+                } else if (frame >= static_frames and frame < static_frames + pan_frames) {
+                    measurement = 1u;
+                } else if (frame >= static_frames + pan_frames and frame < static_frames + pan_frames + 4u) {
+                    measurement = 2u;
+                } else if (frame >= frame_count - 4u) {
+                    measurement = 3u;
+                }
+
+                // Dump only the measurement windows and the initial fixture
+                // check; intermediate frames still run the identical scene.
+                std::vector<float3> samples{};
+                if (measurement or frame == 0u) {
+                    const auto colors = fixture.dumpScene(scene, effective);
+                    const auto depths = fixture.dumpScene(scene, scene_depth, effective);
+                    PPR_TEST_ASSERT(colors.size() == depths.size());
+                    samples.resize(colors.size(), float3{0.0f, 0.0f, 0.0f});
+                    u32 clear_samples = 0u;
+                    u32 covered_samples = 0u;
+                    for (std::size_t sample = 0u; sample < colors.size(); ++sample) {
+                        PPR_TEST_ASSERT(std::bit_cast<float>(colors[sample][3u]) == 1.0f);
+                        samples[sample] = float3{
+                            std::bit_cast<float>(colors[sample][0u]), std::bit_cast<float>(colors[sample][1u]),
+                            std::bit_cast<float>(colors[sample][2u])};
+                        const float d32 = std::bit_cast<float>(depths[sample][3u]);
+                        clear_samples += d32 == 1.0f ? 1u : 0u;
+                        covered_samples += d32 < 1.0f ? 1u : 0u;
+                    }
+
+                    PPR_TEST_ASSERT(clear_samples > 0u and covered_samples > 0u);
+                }
+
+                const auto resolved = fixture.resolveScene(serial);
+                const auto stamp = fixture.m_pass.historyStamp();
+                PPR_TEST_ASSERT(stamp.m_established and stamp.m_presentation_serial == serial);
+                PPR_TEST_ASSERT(frame == 0u or not stamp.m_reset);
+                PPR_TEST_ASSERT(stamp.m_phase == frame % 4u);
+                outputs[frame] = fixture.readResolved(resolved.m_view, *grid);
+
+                if (frame >= static_frames + pan_frames) {
+                    for (i32 y = 0; y < grid->m_resolved.y; ++y) {
+                        for (i32 x = 0; x < grid->m_resolved.x; ++x) {
+                            const auto index = static_cast<std::size_t>(y * grid->m_backing.x + x);
+                            exposed_wall[index] = exposed_wall[index] and outputs[frame].m_alpha[index] > 0.0f;
+                        }
+                    }
+                }
+
+                if (not measurement) {
+                    continue;
+                }
+
+                auto &total = measurements[*measurement];
+                Measurement phase{};
+                ++total.m_sampled_phases;
+
+                for (i32 y = 0; y < grid->m_resolved.y; ++y) {
+                    for (i32 x = 0; x < grid->m_resolved.x; ++x) {
+                        const auto index = static_cast<std::size_t>(y * grid->m_backing.x + x);
+                        const bool rejected = outputs[frame].m_alpha[index] == 0.0f;
+                        if (*measurement == 0u) {
+                            initially_rejected[index] = initially_rejected[index] or rejected;
+                        }
+
+                        const float3 delta = outputs[frame].m_rgb[index] - outputs[frame - 1u].m_rgb[index];
+                        for (auto *const stats: {&total, &phase}) {
+                            stats->m_all.add(delta);
+                            (rejected ? stats->m_rejected : stats->m_eligible).add(delta);
+                            if (outputs[frame - 1u].m_alpha[index] == 0.0f) {
+                                stats->m_prior_invalid.add(delta);
+                            }
+                        }
+
+                        if (not rejected) {
+                            continue;
+                        }
+
+                        const auto spatial = Oracle::reconstructResolved(
+                            int2{x, y}, samples, effective.m_raster, jitter);
+                        PPR_TEST_ASSERT(spatial.has_value());
+                        const float3 error = outputs[frame].m_rgb[index] - spatial->m_color;
+                        total.m_oracle.add(error);
+                        phase.m_oracle.add(error);
+                    }
+                }
+
+                _.log(
+                    std::format(
+                        "production_history_phase case={} frame={} phase={} all_mean={:.9g} all_max={:.9g} "
+                        "rejected_mean={:.9g} rejected_max={:.9g} rejected_n={} eligible_mean={:.9g} "
+                        "eligible_max={:.9g} eligible_n={} rejected_energy_fraction={:.9g} "
+                        "oracle_mean={:.9g} oracle_max={:.9g}",
+                        names[*measurement], frame, stamp.m_phase, phase.m_all.mean(), phase.m_all.m_maximum,
+                        phase.m_rejected.mean(), phase.m_rejected.m_maximum, phase.m_rejected.m_count,
+                        phase.m_eligible.mean(), phase.m_eligible.m_maximum, phase.m_eligible.m_count,
+                        phase.m_all.m_energy > 0.0 ? phase.m_rejected.m_energy / phase.m_all.m_energy : 0.0,
+                        phase.m_oracle.mean(), phase.m_oracle.m_maximum));
+            }
+
+            _.log(
+                "production_history units=scene_linear_HDR delta=max_abs_RGB(frame-previous_frame) "
+                "energy=sum_squared_RGB_delta; rejected=current_history_alpha_zero; eligible=current_alpha_positive "
+                "(not proof of prior bilinear acceptance); scene_alpha=1 throughout; prior_invalid=same_pixel_prior_"
+                "alpha_zero (not reprojected taps); zero_count_mean=0; RGB snapshots retained for all accepted frames");
+            for (u32 row = 0u; row < measurements.size(); ++row) {
+                const auto &stats = measurements[row];
+                PPR_TEST_ASSERT(stats.m_sampled_phases == 4u and stats.m_all.m_count > 0u);
+                PPR_TEST_ASSERT(stats.m_rejected.m_count > 0u and stats.m_eligible.m_count > 0u);
+                _.log(
+                    std::format(
+                        "production_history case={} phases={} all_mean={:.9g} all_max={:.9g} "
+                        "rejected_mean={:.9g} rejected_max={:.9g} rejected_n={} eligible_mean={:.9g} "
+                        "eligible_max={:.9g} eligible_n={} rejected_energy_fraction={:.9g} "
+                        "prior_invalid_mean={:.9g} prior_invalid_max={:.9g} prior_invalid_n={} "
+                        "oracle_mean={:.9g} oracle_max={:.9g}",
+                        names[row], stats.m_sampled_phases, stats.m_all.mean(), stats.m_all.m_maximum,
+                        stats.m_rejected.mean(), stats.m_rejected.m_maximum, stats.m_rejected.m_count,
+                        stats.m_eligible.mean(), stats.m_eligible.m_maximum, stats.m_eligible.m_count,
+                        stats.m_all.m_energy > 0.0 ? stats.m_rejected.m_energy / stats.m_all.m_energy : 0.0,
+                        stats.m_prior_invalid.mean(), stats.m_prior_invalid.m_maximum, stats.m_prior_invalid.m_count,
+                        stats.m_oracle.mean(), stats.m_oracle.m_maximum));
+            }
+
+            Statistics early_wall{};
+            Statistics late_wall{};
+            u32 wall_pixels = 0u;
+
+            for (i32 y = 0; y < grid->m_resolved.y; ++y) {
+                for (i32 x = 0; x < grid->m_resolved.x; ++x) {
+                    const auto index = static_cast<std::size_t>(y * grid->m_backing.x + x);
+                    if (not initially_rejected[index] or not exposed_wall[index]) {
+                        continue;
+                    }
+
+                    ++wall_pixels;
+                    for (u32 sample = 0u; sample < 4u; ++sample) {
+                        const u32 early = static_frames + pan_frames + sample;
+                        const u32 late = frame_count - 4u + sample;
+                        early_wall.add(outputs[early].m_rgb[index] - outputs[early - 1u].m_rgb[index]);
+                        late_wall.add(outputs[late].m_rgb[index] - outputs[late - 1u].m_rgb[index]);
+                    }
+                }
+            }
+
+            PPR_TEST_ASSERT(wall_pixels > 0u);
+            _.log(
+                std::format(
+                    "production_history exposed_wall_pixels={} recovery_still_frames={} early_mean={:.9g} "
+                    "early_max={:.9g} late_mean={:.9g} late_max={:.9g} converges_again_observed={} "
+                    "(report_only: last4_mean<=first4_mean, not an asymptotic convergence proof)",
+                    wall_pixels, recovery_frames, early_wall.mean(), early_wall.m_maximum, late_wall.mean(),
+                    late_wall.m_maximum, late_wall.mean() <= early_wall.mean()));
+            _.log(
+                "production_history missing_controls=fixed_sampling_phase,actual_prior_bilinear_acceptance_mask,"
+                "production_capture,slab_optical_path; no production-bug or oracle-error bound is asserted");
         };
 
         PPR_UNIT_TEST (gpu_only_coverage_revision_resets_after_content_changes) {
@@ -2251,6 +2832,176 @@ namespace pP::tests::detail {
         // scene eligibility and delayed resolve
         // ------------------------------------------------------------------
 
+        PPR_UNIT_TEST (gpu_actor_motion_controls_history_eligibility) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+            auto &device = fixture.m_rhi->getDevice();
+            Renderer renderer;
+            TrianglePass actors;
+            PPR_TEST_ASSERT(not renderer.initialize(*fixture.m_rhi));
+            PPR_TEST_ASSERT(not actors.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not renderer.waitOnHost());
+                PPR_TEST_ASSERT(not actors.shutdown());
+                PPR_TEST_ASSERT(not renderer.shutdown());
+            };
+
+            // Cover the guarded camera completely, with a varying albedo so
+            // clamped seeded history remains distinguishable from current RGB.
+            constexpr std::array vertices{
+                mesh::StaticMeshVertex{.m_position = {-64.0f, -64.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}},
+                mesh::StaticMeshVertex{
+                    .m_position = {192.0f, -64.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}, .m_texcoord = {16.0f, 0.0f}},
+                mesh::StaticMeshVertex{
+                    .m_position = {-64.0f, 192.0f, 0.0f}, .m_normal = {0.0f, 0.0f, 1.0f}, .m_texcoord = {0.0f, 16.0f}}};
+            constexpr std::array indices{0u, 1u, 2u};
+            const auto bag = actors.uploadMesh(vertices, indices);
+            PPR_TEST_ASSERT(bag.has_value());
+
+            constexpr std::byte white{255u};
+            constexpr std::array pixels{std::byte{0u}, std::byte{0u}, std::byte{0u}, white, white, white, white, white};
+            const std::array<std::span<const std::byte>, 1u> levels{pixels};
+            const auto texture = actors.uploadTexture(
+                makeRgbaMipFixture(2u, 1u, image::ENativeImageFormat::rgba8_linear, levels));
+            PPR_TEST_ASSERT(texture.has_value());
+
+            mesh::MaterialAsset opaque{};
+            opaque.m_is_two_sided = true;
+            opaque.m_roughness = 1.0f;
+            opaque.m_metallic = 0.0f;
+            const std::array textures{*texture, TextureHandle{}, TextureHandle{}, TextureHandle{}};
+            const auto material = actors.packMaterial(opaque, textures);
+            const auto replacement = actors.packMaterial(opaque, textures);
+            PPR_TEST_ASSERT(material.has_value() and replacement.has_value());
+
+            const int2 window{16, 16};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
+            // Put the z=0 actor at covered depth .5, not the clear depth 1.
+            camera.m_projection[2][2] = 0.5f;
+            camera.m_view_projection = camera.m_view * camera.m_projection;
+            camera.m_invert_projection = inverse(camera.m_projection);
+            camera.m_invert_view_projection = inverse(camera.m_view_projection);
+            auto &pass = fixture.m_pass;
+            TrianglePass::TriangleStagedFrame stage{};
+            stage.m_instances.push_back({.m_bag = *bag, .m_material = *material});
+
+            for (u32 frame = 0u; frame < 6u; ++frame) {
+                if (frame == 2u) {
+                    stage.m_instances[0u].m_model = float4x4::translate(0.125f, 0.0f, 0.0f);
+                } else if (frame == 3u) {
+                    // Same count and transform, but a different material sequence.
+                    stage.m_instances[0u].m_material = *replacement;
+                } else if (frame == 4u) {
+                    // A count change also invalidates an otherwise matching prefix.
+                    stage.m_instances.push_back({.m_bag = *bag, .m_material = *material});
+                } else if (frame == 5u) {
+                    // A later sequence mismatch must invalidate the unchanged
+                    // first instance too, not only the mismatching instance.
+                    stage.m_instances[1u].m_material = *replacement;
+                }
+
+                const bool stationary = frame == 1u;
+                const auto completed = renderer.completedFenceValue();
+                if (stationary) {
+                    auto declined = stage;
+                    declined.m_instances[0u].m_model = float4x4::translate(0.5f, 0.0f, 0.0f);
+                    PPR_TEST_ASSERT(not actors.stageSceneActors(declined, true, completed));
+                    actors.discardSceneActors();
+                }
+
+                PPR_TEST_ASSERT(not actors.stageSceneActors(stage, true, completed));
+                PPR_TEST_ASSERT(not pass.beginFrame(
+                    device, camera, *grid, Gpu::worldIdentity(25u), 0u, fixture.m_fence.completed()));
+                const auto effective = pass.effectiveGrid();
+                const auto jitter = Gpu::phaseJitter(frame % 4u);
+                PPR_TEST_ASSERT(not actors.update({}, pass.sceneCamera()));
+
+                auto &color = pass.sceneTexture();
+                auto &depth = pass.sceneDepthView();
+                const auto color_view = color.getDefaultView();
+                const rhi::RenderPassColorAttachment color_attachment{
+                    .view = color_view.get(), .clearValue = {0.0f, 0.0f, 0.0f, 1.0f}};
+                const rhi::RenderPassDepthStencilAttachment depth_attachment{
+                    .view = &depth, .depthStoreOp = rhi::StoreOp::Store, .depthClearValue = 1.0f};
+                const rhi::RenderPassDesc attachments{
+                    .colorAttachments = &color_attachment,
+                    .colorAttachmentCount = 1u,
+                    .depthStencilAttachment = &depth_attachment};
+                const auto draw = [&](const DrawContext &context) -> std::error_code {
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        ReconstructionTest, actors.prepare(context.m_device, context.m_render_pipeline_key));
+                    return actors.renderSceneActors(context, std::nullopt);
+                };
+                DrawSubmission submission{"actor motion", DrawCallback{draw}};
+                submission.m_viewport = rhi::Viewport::fromSize(
+                    static_cast<float>(effective.m_raster.x), static_cast<float>(effective.m_raster.y));
+                submission.m_scissor = rhi::ScissorRect::fromSize(
+                    static_cast<u32>(effective.m_raster.x), static_cast<u32>(effective.m_raster.y));
+                PPR_TEST_ASSERT(not renderer.render("actor motion scene", attachments, {submission}));
+
+                const auto fence = renderer.lastSubmittedFenceValue();
+                actors.notifyFrameSubmitted(fence);
+                const u64 serial = pass.notifySceneSubmitted(fence);
+                PPR_TEST_ASSERT(not renderer.waitForFenceValue(fence));
+
+                const auto samples = fixture.dumpScene(color, effective);
+                std::vector<float3> rgb;
+                rgb.reserve(samples.size());
+                for (const auto &sample: samples) {
+                    PPR_TEST_ASSERT(sample[3u] == std::bit_cast<u32>(stationary ? 1.0f : 0.0f));
+                    rgb.push_back(
+                        float3{
+                            std::bit_cast<float>(sample[0u]), std::bit_cast<float>(sample[1u]),
+                            std::bit_cast<float>(sample[2u])});
+                }
+
+                const auto resolved = fixture.resolveScene(serial);
+                auto output = fixture.readResolved(resolved.m_view, *grid);
+                const auto centre = static_cast<std::size_t>(8 * grid->m_backing.x + 8);
+                PPR_TEST_ASSERT(std::abs(output.m_alpha[centre] - (stationary ? 1.0f : 0.0f)) < 0.002f);
+                if (frame == 0u) {
+                    // First appearance is conservatively moving. Seed valid
+                    // depth-one black history to prove frame two consumes it,
+                    // rather than merely publishing an eligible current frame.
+                    for (std::size_t index = 0u; index < output.m_rgb.size(); ++index) {
+                        output.m_rgb[index] = float3{0.0f, 0.0f, 0.0f};
+                        output.m_alpha[index] = 1.0f;
+                    }
+
+                    fixture.writeHistory(resolved.m_view, *grid, output);
+                } else if (stationary) {
+                    PPR_TEST_ASSERT(not pass.historyStamp().m_reset);
+                    u32 history_blended = 0u;
+                    for (i32 y = 4; y < 12; ++y) {
+                        for (i32 x = 4; x < 12; ++x) {
+                            const auto current = Oracle::reconstructResolved(
+                                int2{x, y}, rgb, effective.m_raster, jitter);
+                            PPR_TEST_ASSERT(current.has_value());
+                            if (current->m_color.x - current->m_minimum.x <= 0.02f) {
+                                continue;
+                            }
+
+                            const auto index = static_cast<std::size_t>(y * grid->m_backing.x + x);
+                            const float delta = current->m_color.x - current->m_minimum.x;
+                            const float value = output.m_rgb[index].x;
+                            // Accepted history uses 5%-25% current RGB; black
+                            // history clamps to the contributing sample minimum.
+                            PPR_TEST_ASSERT(value >= current->m_minimum.x + 0.05f * delta - 0.003f);
+                            PPR_TEST_ASSERT(value <= current->m_minimum.x + 0.25f * delta + 0.003f);
+                            ++history_blended;
+                        }
+                    }
+
+                    PPR_TEST_ASSERT(history_blended > 0u);
+                }
+            }
+        };
+
         PPR_UNIT_TEST (gpu_masked_actor_samples_write_no_history_eligibility) {
             Gpu::Fixture fixture{};
             fixture.initialize();
@@ -2353,6 +3104,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(scene_depth[first + 3u][3u] == actor_depth);
 
             PPR_TEST_ASSERT(scene_color.size() == scene_depth.size());
+            // This is the first accepted actor frame, so surviving samples
+            // remain conservatively moving; discarded samples keep clear alpha.
             for (std::size_t sample = 0u; sample < scene_depth.size(); ++sample) {
                 const bool survives = scene_depth[sample][3u] == actor_depth;
                 PPR_TEST_ASSERT(scene_depth[sample][3u] == (survives ? actor_depth : clear_depth));
@@ -2973,12 +3726,16 @@ namespace pP::tests::detail {
                 gpu_busy_extent_change_preserves_committed_history,
                 gpu_resource_reuse_waits_for_reader_fence,
                 gpu_perspective_front_backdrop_and_wall_at_zoom_limits,
+                gpu_sloped_wall_uses_foremost_sample_hit,
                 gpu_one_dynamic_or_clear_tap_invalidates_covered_history,
                 gpu_previous_distance_mismatch_rejects_a_contributing_tap,
+                gpu_static_content_under_rejected_history_varies_by_phase,
+                gpu_static_silhouette_production_history_convergence,
                 gpu_only_coverage_revision_resets_after_content_changes,
                 gpu_history_writers_follow_scene_acceptance_order,
                 gpu_declined_history_writer_cannot_resume,
                 gpu_masked_actor_samples_write_no_history_eligibility,
+                gpu_actor_motion_controls_history_eligibility,
                 gpu_glass_tank_keeps_scene_attachments_owned_by_delayed_resolve,
             });
         };

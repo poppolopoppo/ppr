@@ -37,6 +37,24 @@ ProbeFragment fragmentReconstructionProbe(ProbeOutput input, uint sample : SV_Sa
 
     ProbeFragment output;
     output.m_depth = 1.0;
+    if (g_probe.m_mode >= 8u && g_probe.m_mode <= 10u) {
+        // Static planar scene: m_base.xy removes the *actual* raster-camera
+        // jitter, and m_base.w is its fixed D32. No animation or frame hash.
+        const float2 world = pixel - g_probe.m_base.xy;
+        const bool marker = all(world >= float2(3.0)) && all(world < float2(3.5));
+        const float3 pattern = 0.5 + 0.125 * sin(float3(
+            2.7 * world.x + 1.3 * world.y,
+            1.1 * world.x - 2.3 * world.y,
+            1.9 * world.x + 2.1 * world.y));
+        output.m_color = float4(marker ? float3(0.25) : pattern, 1.0);
+        output.m_depth = g_probe.m_base.w;
+        // The fixed half-texel square hits exactly one native MSAA sample in
+        // each jitter phase (indices 0,1,2,3), rather than moving with the raster.
+        if (marker && g_probe.m_mode == 9u) { output.m_depth = 1.0; }
+        if (marker && g_probe.m_mode == 10u) { output.m_color.a = 0.0; }
+        return output;
+    }
+
     if (g_probe.m_mode == 2u) {
         bool guard = any(source < int2(0)) || any(physical >= g_probe.m_extent - int2(2));
         output.m_color = float4(0.25, 0.5, guard ? 1.0 : 0.0, 1.0);
@@ -58,7 +76,14 @@ ProbeFragment fragmentReconstructionProbe(ProbeOutput input, uint sample : SV_Sa
         const bool first_tap = all(physical == int2(3, 3)) && sample == 0u;
         if (g_probe.m_mode == 4u && first_tap) { output.m_color.a = 0.0; }
         if (g_probe.m_mode == 5u && first_tap) { output.m_depth = 1.0; }
-        if (g_probe.m_mode == 6u) { output.m_color.rgb = float3(sample == 0u ? 0.0 : 1.0); }
+        if (g_probe.m_mode == 6u || g_probe.m_mode == 7u) {
+            output.m_color.rgb = float3(sample == 0u ? 0.0 : 1.0);
+        }
+        if (g_probe.m_mode == 7u) {
+            // Affine screen-space D32 is one planar sloped wall, sampled at
+            // the actual raster positions rather than the pixel centre.
+            output.m_depth += 0.00025 * (pixel.x - 5.0) + 0.0000625 * (pixel.y - 4.0);
+        }
     }
 
     return output;
