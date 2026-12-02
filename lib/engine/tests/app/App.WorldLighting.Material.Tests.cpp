@@ -766,6 +766,41 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return sample;
     }
 
+    // Independent slab-only binary64 reference. Do not reuse the cubic oracle:
+    // tile/preview and background consumers still require its wider footprint.
+    [[nodiscard]] Double3 referenceSlabProbeCoefficient(
+        const DisplayProbeGrid &grid, const u32 coefficient, const float2 world_cell_position) noexcept {
+        if (coefficient >= 7u) {
+            return {};
+        }
+
+        const double probe_x = static_cast<double>(world_cell_position.x) * 0.5 - 0.5;
+        const double probe_y = static_cast<double>(world_cell_position.y) * 0.5 - 0.5;
+        const double base_x = std::floor(probe_x);
+        const double base_y = std::floor(probe_y);
+        const double fraction_x = probe_x - base_x;
+        const double fraction_y = probe_y - base_y;
+        Double3 result{};
+        for (int dy = 0; dy < 2; ++dy) {
+            for (int dx = 0; dx < 2; ++dx) {
+                const double weight = (dx == 0 ? 1.0 - fraction_x : fraction_x) *
+                                      (dy == 0 ? 1.0 - fraction_y : fraction_y);
+                const int address_x = std::clamp(static_cast<int>(base_x) + dx, 0, static_cast<int>(grid.m_width) - 1);
+                const int address_y = std::clamp(static_cast<int>(base_y) + dy, 0, static_cast<int>(grid.m_height) - 1);
+                const auto tap =
+                    grid.m_probes
+                        [static_cast<std::size_t>(address_y) * grid.m_width + static_cast<std::size_t>(address_x)]
+                            .m_coefficients[coefficient];
+
+                result.x += static_cast<double>(tap.x) * weight;
+                result.y += static_cast<double>(tap.y) * weight;
+                result.z += static_cast<double>(tap.z) * weight;
+            }
+        }
+
+        return result;
+    }
+
     // ------------------------------------------------------------------
     // real grid_tiles sample-rate boundary capture
     // ------------------------------------------------------------------
@@ -1738,13 +1773,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
             fixture.device(), resolved.size() * sizeof(u32), sizeof(u32), resolved.data());
 
         const auto capture = [&](const float sine, const bool background_only,
-                                 const rhi::RenderPassDesc *const spatial_pass = nullptr) {
+                                 const rhi::RenderPassDesc *const spatial_pass = nullptr,
+                                 const std::span<const lighting::PackedCH> ch_override = {}) {
             auto ch = uniformCH(float3{1.0f, 1.0f, 1.0f});
             ch.m_coefficients[2u] = float3{sine, sine, sine} / static_cast<float>(kInvSqrtPi);
             const auto packed = lighting::packCH(ch);
             PPR_TEST_ASSERT(packed.has_value());
             const Array<lighting::PackedCH> records(lighting::kFineCHRecordCount, *packed);
-            PPR_TEST_ASSERT(not DisplayCHTest::set(grid, fixture.device(), resolved_buffer, records));
+            const auto uploaded = ch_override.empty() ? std::span<const lighting::PackedCH>{records} : ch_override;
+            PPR_TEST_ASSERT(not DisplayCHTest::set(grid, fixture.device(), resolved_buffer, uploaded));
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, spatial_pass != nullptr));
 
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
@@ -1797,6 +1834,44 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto wall = rgb(uniform, float3{24.0f, 20.25f, 0.68f});
         PPR_TEST_ASSERT(front.x > front.y + 0.5f);
         PPR_TEST_ASSERT(wall.y > wall.x + 0.3f);
+
+        // The real slab draw must use bilinear CH, independently of the tile and
+        // background probes. A checker field distinguishes it from cubic; the
+        // red-minus-green front response cancels the gray specular contribution.
+        constexpr std::array<float, 4u> means{0.25f, 0.75f, 1.25f, 2.0f};
+        std::array<lighting::PackedCH, means.size()> checker{};
+        for (u32 index = 0u; index < means.size(); ++index) {
+            const auto packed = lighting::packCH(uniformCH(float3{means[index], means[index], means[index]}));
+            PPR_TEST_ASSERT(packed.has_value());
+            checker[index] = *packed;
+        }
+
+        Array<lighting::PackedCH> patterned(lighting::kFineCHRecordCount);
+        for (u32 y = 0u; y < lighting::kFineCHEdge; ++y) {
+            for (u32 x = 0u; x < lighting::kFineCHEdge; ++x) {
+                patterned[y * lighting::kFineCHEdge + x] = checker[(y % 2u) * 2u + x % 2u];
+            }
+        }
+
+        const float3 receiver{24.5f, 16.5f, 0.0f};
+        const float3 screen = project(receiver);
+        float receiver_depth{};
+        read_projected(written_depth, receiver, receiver_depth);
+        const float4 clip{
+            (float(static_cast<u32>(screen.x)) + 0.5f) * 2.0f / float(raster) - 1.0f,
+            1.0f - (float(static_cast<u32>(screen.y)) + 0.5f) * 2.0f / float(raster), receiver_depth, 1.0f};
+        const float4 hit = clip * snapshot.m_invert_jittered_view_projection;
+        const float2 position{hit.x / hit.w, hit.y / hit.w};
+        const auto published = decodeDisplayProbes(patterned);
+        const double slab_mean = referenceSlabProbeCoefficient(published, 0u, position).x * kInvSqrtTwoPi;
+        const double cubic_mean = referenceProbeSample(published, 0u, position).m_value.x * kInvSqrtTwoPi;
+        PPR_TEST_ASSERT(std::abs(slab_mean - cubic_mean) > 0.01);
+
+        const auto bilinear = capture(0.0f, false, nullptr, patterned);
+        PPR_TEST_ASSERT(
+            std::abs(
+                static_cast<double>(red_diffuse(bilinear, receiver)) -
+                static_cast<double>(red_diffuse(uniform, receiver)) * slab_mean) <= 0.003);
 
         // Positive tangent X on an outward -X wall is -Y, so it must face the
         // negative sine lobe. The red-minus-green channel cancels gray specular.
@@ -3370,6 +3445,64 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         check(*mixed, kMixedBlocks, "mixed");
         check(*open, kOpenBlocks, "open");
+
+        // Slabs have a separate bilinear contract; retain every cubic expectation
+        // above for tiles/previews. A nonlinear 2D field distinguishes the kernels,
+        // tests all seven decoded RGB coefficients, and checks zero orders 7/8.
+        for (u32 y = 0u; y < lighting::kFineCHEdge; ++y) {
+            for (u32 x = 0u; x < lighting::kFineCHEdge; ++x) {
+                lighting::CH ch{};
+                ch.m_coefficients[0] = float3{
+                    1.0f + float((x * x + 3u * y) % 17u) * 0.125f, 0.5f + float((2u * x + y * y) % 13u) * 0.125f,
+                    0.25f + float((x + 5u * y) % 11u) * 0.125f};
+                for (u32 coefficient = 1u; coefficient < 7u; ++coefficient) {
+                    const float signed_value = float(int((x + 3u * y + coefficient) % 9u) - 4) * 0.0625f;
+                    ch.m_coefficients[coefficient] = float3{
+                        signed_value, -signed_value * 0.5f, signed_value * float(coefficient) * 0.125f};
+                }
+
+                const auto packed = lighting::packCH(ch);
+                PPR_TEST_ASSERT(packed.has_value());
+                probes[y * lighting::kFineCHEdge + x] = *packed;
+            }
+        }
+
+        const auto slab_field = DisplayCHTest::upload(device, probes);
+        const auto slab_grid = decodeDisplayProbes(probes);
+        const std::array positions{
+            float2{1.0f, 1.0f}, float2{2.25f, 2.75f}, float2{3.0f, 3.0f}, float2{3.01f, 2.99f}, float2{0.25f, 4.25f},
+            float2{1023.75f, 1022.25f}, float2{4.25f, 0.25f}, float2{1022.25f, 1023.75f}, float2{-4.0f, -4.0f},
+            float2{2048.0f, 2048.0f}};
+        std::vector<ProbeCase> slab_cases;
+        for (const auto &position: positions) {
+            for (u32 coefficient = 0u; coefficient < 9u; ++coefficient) {
+                auto item = terrainProbeCase();
+                item.m_lookup = float4{position.x, position.y, float(coefficient), 0.0f};
+                slab_cases.push_back(item);
+            }
+        }
+
+        const auto slab_samples = runProbe(fixture, "probeSlabFineCH", slab_cases, nullptr, &slab_field);
+        for (std::size_t index = 0u; index < slab_cases.size(); ++index) {
+            const float4 lookup = slab_cases[index].m_lookup;
+            const Double3 expected = referenceSlabProbeCoefficient(
+                slab_grid, static_cast<u32>(lookup.z), float2{lookup.x, lookup.y});
+            PPR_TEST_ASSERT(
+                std::abs(static_cast<double>(slab_samples[index].x) - expected.x) <=
+                static_cast<double>(kReconstructionTolerance));
+            PPR_TEST_ASSERT(
+                std::abs(static_cast<double>(slab_samples[index].y) - expected.y) <=
+                static_cast<double>(kReconstructionTolerance));
+            PPR_TEST_ASSERT(
+                std::abs(static_cast<double>(slab_samples[index].z) - expected.z) <=
+                static_cast<double>(kReconstructionTolerance));
+        }
+
+        // This fixture must reject silently routing the slab back to cubic.
+        const float2 witness{2.25f, 2.75f};
+        const double bilinear = referenceSlabProbeCoefficient(slab_grid, 0u, witness).x;
+        const double cubic = referenceProbeSample(slab_grid, 0u, witness).m_value.x;
+        PPR_TEST_ASSERT(std::abs(bilinear - cubic) > 10.0 * static_cast<double>(kReconstructionTolerance));
     };
 
     PPR_UNIT_TEST (grid_tiles_sample_rate_boundary_selects_distinct_cell_materials) {

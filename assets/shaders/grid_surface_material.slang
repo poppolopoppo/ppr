@@ -290,6 +290,45 @@ CH sampleFineCH(float2 world_cell_position, uint sampling, int2 raster_pixel, ui
     return result;
 }
 
+// Slab cells carry normals, so their fine CH uses a four-tap bilinear
+// reconstruction. Tile/preview and background consumers retain cubic B-splines.
+// As above, form weights before clamping addresses and decode DC and signed AC
+// together; sink-containing blocks remain ordinary published samples.
+CH sampleFineCHBilinear(float2 world_cell_position, uint sampling, int2 raster_pixel, uint raster_sample) {
+    if (kChStochasticProbeDrawEnabled != 0u) {
+        int2 stochastic;
+        if (chStochasticProbeAddress(world_cell_position, sampling, raster_pixel, raster_sample, stochastic)) {
+            return loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, stochastic);
+        }
+    }
+
+    const float2 probe = world_cell_position * 0.5 - 0.5;
+    const int2 base = int2(floor(probe));
+    const float2 fraction = probe - float2(base);
+    const int2 last = int2(int(kFineCHEdge) - 1);
+    CH result;
+    for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
+        result.m_coefficients[coefficient] = float3(0.0);
+    }
+
+    for (uint tap_y = 0u; tap_y < 2u; ++tap_y) {
+        for (uint tap_x = 0u; tap_x < 2u; ++tap_x) {
+            const float weight = (tap_x == 0u ? 1.0 - fraction.x : fraction.x) *
+                                 (tap_y == 0u ? 1.0 - fraction.y : fraction.y);
+            if (weight <= 0.0)
+                continue;
+
+            const int2 index = clamp(base + int2(int(tap_x), int(tap_y)), int2(0), last);
+            const CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
+            for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
+                result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+            }
+        }
+    }
+
+    return result;
+}
+
 // ------------------------------------------------------------------
 // camera and surface sampling
 // ------------------------------------------------------------------
