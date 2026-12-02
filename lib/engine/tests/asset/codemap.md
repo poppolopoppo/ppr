@@ -150,7 +150,7 @@ validation and inspect the log for VUIDs; older RGBA8 or compute-only checks do
 not qualify this path.
 
 The GridPass per-index leaves cover centre-outside samples, mixed materials,
-authored roundness, normals/emission and chunk seams. The retired
+fixed contour coverage, normals/emission and chunk seams. The retired
 `spatial_retro_*` and `spatial_background_*` leaves and their four filters are
 removed with the runtime selector; `spatial_msaa4_*` retains the kernel/sample
 qualification. `spatial_hdr_grading_and_native_ui_follow_reconstruction` now

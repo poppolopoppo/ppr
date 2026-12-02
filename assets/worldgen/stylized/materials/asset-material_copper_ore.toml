@@ -11,7 +11,6 @@ color_rgba = "7F7E74FF"
 albedo_texture = "texture_color_textures_copper_ore_png"
 normal_texture = "texture_normal_textures_copper_ore_normal_png"
 texture_period_m = 2.0
-roundness = 0.6
 metallic = 0.0
 roughness = 0.7842
 emissive_r = 0.0

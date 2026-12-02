@@ -11,7 +11,6 @@ color_rgba = "B8B3A3FF"
 albedo_texture = "texture_color_textures_uranium_ore_png"
 normal_texture = "texture_normal_textures_uranium_ore_normal_png"
 texture_period_m = 4.0
-roundness = 0.5
 metallic = 0.0
 roughness = 0.8
 emissive_r = 0.0

@@ -11,7 +11,6 @@ color_rgba = "C3C8DEFF"
 albedo_texture = "texture_color_textures_anhydrite_png"
 normal_texture = "texture_normal_textures_anhydrite_normal_png"
 texture_period_m = 2.0
-roundness = 0.5
 metallic = 0.0
 roughness = 0.6741
 emissive_r = 0.0

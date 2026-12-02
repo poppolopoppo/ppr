@@ -335,12 +335,6 @@ namespace pP::colony {
                         diagnostics, location(document, root), root,
                         "Terrain appearance requires albedo_texture and texture_period_m", EConfigErrc::missing_value));
             }
-            if (not numeric.m_terrain and visual.m_roundness) {
-                PPR_RETURN_UNEXPECTED_ON_FAIL(
-                    ColonyContent, reject(
-                                       diagnostics, location(document, root + ".roundness"), root + ".roundness",
-                                       "Particle appearance cannot declare terrain roundness"));
-            }
             if ((visual.m_albedo_texture or visual.m_normal_texture) and not visual.m_texture_period_m) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
                     ColonyContent, reject(
@@ -373,7 +367,7 @@ namespace pP::colony {
                     numeric.m_terrain ? EMaterialRepresentation::terrain : EMaterialRepresentation::particle, *tint,
                     visual.m_albedo_texture, visual.m_texture_period_m, semantic.m_diggable,
                     numeric.m_reference_density_kg_m3, std::string{location(document, root + ".albedo_texture")},
-                    visual.m_roundness.value_or(1.0), visual.m_metallic, visual.m_roughness,
+                    visual.m_metallic, visual.m_roughness,
                     {visual.m_emissive_r, visual.m_emissive_g, visual.m_emissive_b}, visual.m_emissive_strength,
                     visual.m_alpha_mode, visual.m_ior, visual.m_normal_texture, visual.m_normal_scale,
                     visual.m_refraction_depth_m, std::string{location(document, root + ".normal_texture")},

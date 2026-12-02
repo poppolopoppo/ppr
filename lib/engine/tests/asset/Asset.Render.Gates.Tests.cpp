@@ -2934,12 +2934,11 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
         }
 
         [[nodiscard]] GridPass::GridStagedFrame spatialGridFixture_(
-            const u32 shape, const float roundness = 0.9f, const u32 normal = 4u, const float emission = 0.0f,
+            const u32 shape, const u32 normal = 4u, const float emission = 0.0f,
             const bool patterned_background = false) {
             GridTerrainVisual red{};
             red.m_material_id = 1u;
             red.m_color_rgba = 0xff0000ffu;
-            red.m_roundness = roundness;
             red.m_normal_texture_index = normal;
             red.m_emissive_rgb[0] = 1.0f;
             red.m_emissive_strength = emission;
@@ -2956,7 +2955,6 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             auto green = red;
             green.m_material_id = 2u;
             green.m_color_rgba = 0x00ff00ffu;
-            green.m_roundness = 0.55f;
             green.m_emissive_rgb[0] = 0.0f;
             green.m_emissive_rgb[1] = 1.0f;
             stage.m_terrain_visuals.push_back(green);
@@ -3009,7 +3007,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             u64 generation{};
             u32 capture_count{};
             const auto capture = [&](const GridPass::GridStagedFrame &stage, const CameraSnapshot &view) {
-                // These six controls consume only the raw native capture.
+                // These five controls consume only the raw native capture.
                 // Keep candidate isolation without a discarded legacy draw/readback.
                 prepareOpticalGrid_(grid, stage, ++generation);
 
@@ -3024,20 +3022,19 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                                 std::format(
                                     "STATIC_REACTIVE_FIRST_MISMATCH capture={} generation={} pixel=({},{}) sample={} "
                                     "mask={} rawRGBA=({},{},{},{}) camera=({},{},{}) orthoScale={} "
-                                    "first=(id={},flags={},tint={},normal={},roundness={},opacity={},ior={},S=({},{},{})) "
-                                    "last=(id={},flags={},tint={},normal={},roundness={},opacity={},ior={},S=({},{},{}))",
+                                    "first=(id={},flags={},tint={},normal={},opacity={},ior={},S=({},{},{})) "
+                                    "last=(id={},flags={},tint={},normal={},opacity={},ior={},S=({},{},{}))",
                                     capture_count, generation, x / 4u, y, x % 4u, mask,
                                     hdrChannel_(result.m_samples, x, y, 0u), hdrChannel_(result.m_samples, x, y, 1u),
                                     hdrChannel_(result.m_samples, x, y, 2u), hdrChannel_(result.m_samples, x, y, 3u),
                                     view.m_origin.x, view.m_origin.y, view.m_origin.z, view.m_ortho_scale,
                                     first.m_material_id, first.m_surface_flags, first.m_color_rgba,
-                                    first.m_normal_texture_index, first.m_roundness, first.m_opacity, first.m_ior,
+                                    first.m_normal_texture_index, first.m_opacity, first.m_ior,
                                     first.m_emissive_rgb[0] * first.m_emissive_strength,
                                     first.m_emissive_rgb[1] * first.m_emissive_strength,
                                     first.m_emissive_rgb[2] * first.m_emissive_strength, last.m_material_id,
                                     last.m_surface_flags, last.m_color_rgba, last.m_normal_texture_index,
-                                    last.m_roundness, last.m_opacity, last.m_ior,
-                                    last.m_emissive_rgb[0] * last.m_emissive_strength,
+                                    last.m_opacity, last.m_ior, last.m_emissive_rgb[0] * last.m_emissive_strength,
                                     last.m_emissive_rgb[1] * last.m_emissive_strength,
                                     last.m_emissive_rgb[2] * last.m_emissive_strength));
                         }
@@ -3062,8 +3059,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(hdrChannel_(mixed.m_samples, 6u * 4u + 1u, 8u, 1u) > 0.2);
             PPR_TEST_ASSERT(hdrChannel_(mixed.m_samples, 6u * 4u + 1u, 8u, 0u) < 0.05);
 
-            const auto tilted = capture(spatialGridFixture_(1u, 0.9f, 5u), camera);
-            const auto glowing = capture(spatialGridFixture_(1u, 0.9f, 4u, 1.0f), camera);
+            const auto tilted = capture(spatialGridFixture_(1u, 5u), camera);
+            const auto glowing = capture(spatialGridFixture_(1u, 4u, 1.0f), camera);
             for (u32 sample = 0u; sample < 4u; ++sample) {
                 const auto x = 12u * 4u + sample;
                 PPR_TEST_ASSERT(
@@ -3074,29 +3071,25 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             }
 
             const auto curve_camera = spatialGridCamera_(16u, 16u, 126.1f, 62.3f, 4.0f);
-            const auto rounded = capture(spatialGridFixture_(2u, 0.9f), curve_camera);
-            const auto angular = capture(spatialGridFixture_(2u, 0.0f), curve_camera);
-            u32 changed{};
+            const auto curved = capture(spatialGridFixture_(2u), curve_camera);
+            u32 covered{};
             for (u32 y = 0u; y < 16u; ++y) {
                 for (u32 x = 0u; x < 64u; ++x) {
-                    for (u32 channel = 0u; channel < 3u; ++channel) {
-                        changed += std::abs(
-                                       hdrChannel_(rounded.m_samples, x, y, channel) -
-                                       hdrChannel_(angular.m_samples, x, y, channel)) > 0.01
-                                       ? 1u
-                                       : 0u;
-                    }
+                    covered += hdrChannel_(curved.m_samples, x, y, 0u) > 0.2 or
+                                       hdrChannel_(curved.m_samples, x, y, 1u) > 0.2
+                                   ? 1u
+                                   : 0u;
                 }
             }
 
-            PPR_TEST_ASSERT(changed > 0u);
+            PPR_TEST_ASSERT(covered > 0u);
 
-            PPR_TEST_ASSERT(capture_count == 6u);
+            PPR_TEST_ASSERT(capture_count == 5u);
 
             _.log(
                 std::format(
                     "SPATIAL_GRID_SETUP families=1 programs=3 pipelines=3 world_producers=0 captures={} "
-                    "discarded_legacy_draws_omitted=6 discarded_legacy_readbacks_omitted=6 wall_time_speedup=UNMEASURED",
+                    "discarded_legacy_draws_omitted=5 discarded_legacy_readbacks_omitted=5 wall_time_speedup=UNMEASURED",
                     capture_count));
         }
 
@@ -4141,7 +4134,6 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             terrain_visual.m_material_id = 2u;
             terrain_visual.m_color_rgba = 0x0000ffffu;
             terrain_visual.m_opacity = 1.0f;
-            terrain_visual.m_roundness = 0.0f;
             // Terrain, not a particle material: no phase and no optical blend.
             terrain_visual.m_surface_flags = 0u;
             stage.m_terrain_visuals.push_back(terrain_visual);

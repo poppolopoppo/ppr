@@ -11,7 +11,6 @@ color_rgba = "7EAD4AFF"
 albedo_texture = "texture_color_textures_algae_png"
 normal_texture = "texture_normal_textures_algae_normal_png"
 texture_period_m = 4.0
-roundness = 0.95
 metallic = 0.0
 roughness = 0.89
 emissive_r = 0.0

@@ -11,7 +11,6 @@ color_rgba = "BFB399FF"
 albedo_texture = "texture_color_textures_pumice_png"
 normal_texture = "texture_normal_textures_pumice_normal_png"
 texture_period_m = 2.0
-roundness = 0.85
 metallic = 0.0
 roughness = 0.8945
 emissive_r = 0.0

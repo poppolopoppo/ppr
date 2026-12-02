@@ -11,7 +11,6 @@ color_rgba = "C6B398FF"
 albedo_texture = "texture_color_textures_dolomite_png"
 normal_texture = "texture_normal_textures_dolomite_normal_png"
 texture_period_m = 2.0
-roundness = 0.6
 metallic = 0.0
 roughness = 0.8932
 emissive_r = 0.0

@@ -128,7 +128,6 @@ export namespace pP::colony {
         double m_reference_density_kg_m3{0.0};
         // Diagnostic provenance is owned but excluded from canonical content identity.
         std::string m_albedo_source_location{};
-        double m_roundness{1.0};
         double m_metallic{}, m_roughness{1.0};
         std::array<double, 3u> m_emissive_rgb{};
         double m_emissive_strength{1.0};
@@ -517,7 +516,6 @@ export namespace pP::colony {
         std::string m_display_name{}, m_color_rgba{};
         std::optional<std::string> m_albedo_texture{}, m_normal_texture{}, m_surface_texture{};
         std::optional<double> m_texture_period_m{};
-        std::optional<double> m_roundness{};
         double m_metallic{}, m_roughness{1.0};
         double m_emissive_r{}, m_emissive_g{}, m_emissive_b{}, m_emissive_strength{1.0};
         double m_ior{1.5}, m_normal_scale{1.0}, m_refraction_depth_m{};
@@ -547,9 +545,6 @@ export namespace pP::colony {
                     asset::QualifiedName::reference_domain, EPresence::optional),
                 field(
                     &MaterialAppearance::m_texture_period_m, metadata("texture_period_m"), texture_period_domain,
-                    EPresence::optional),
-                field(
-                    &MaterialAppearance::m_roundness, metadata("roundness"), FloatDomain{0.0, 1.0},
                     EPresence::optional),
                 group(&MaterialAppearance::m_transport, metadata("transport"), EPresence::optional),
                 group(&MaterialAppearance::m_particle_optics, metadata("particle_optics"), EPresence::optional),

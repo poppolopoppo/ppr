@@ -9,7 +9,6 @@ color_rgba = "DADADAFF"
 albedo_texture = "lab_white"
 normal_texture = "lab_flat_normal"
 texture_period_m = 4.0
-roundness = 0.55
 metallic = 1.0
 roughness = 0.4
 emissive_r = 0.0
