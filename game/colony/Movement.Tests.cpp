@@ -51,22 +51,38 @@ namespace pP::game::tests::detail::movement {
         PPR_TEST_ASSERT(not registerColonyComponents(registry));
         const auto entity = registry.create();
         registry.emplace<PathReq>(entity, PathReq{entity, {10u, 10u}, {16u, 10u}});
+        PPR_TEST_ASSERT(not grid.setCell({10u, 11u}, {1u, 293.0f}));
 
         Pathfinder finder;
         stepPathfinding(grid, registry, finder, 2u);
         const auto node_count = finder.m_nodes.size();
         const auto head = finder.m_head;
+        const auto *const bits = finder.m_bits.data();
+        const auto bounds = finder.m_probed;
         const std::array writes{NavigationWrite{{400u, 10u}, 0u, 1u}};
         PPR_TEST_ASSERT(not grid.setCell(writes[0].m_pos, {1u, 293.0f}));
         applyReleasedNavigationWrites(registry, finder, writes);
 
         PPR_TEST_ASSERT(finder.m_has_search and finder.m_nodes.size() == node_count and finder.m_head == head);
+        PPR_TEST_ASSERT(finder.m_bits.data() == bits);
+        PPR_TEST_ASSERT(finder.m_probed.m_min == bounds.m_min and finder.m_probed.m_max == bounds.m_max);
+
+        const std::array paint{NavigationWrite{{10u, 11u}, 1u, 2u}};
+        PPR_TEST_ASSERT(not grid.setCell(paint[0].m_pos, {2u, 293.0f}));
+        applyReleasedNavigationWrites(registry, finder, paint);
+
+        const std::array heat{NavigationWrite{{10u, 11u}, 2u, 2u}};
+        PPR_TEST_ASSERT(not grid.setCell(heat[0].m_pos, {2u, 400.0f}));
+        applyReleasedNavigationWrites(registry, finder, heat);
+        applyReleasedNavigationWrites(registry, finder, {});
+        PPR_TEST_ASSERT(finder.m_has_search and finder.m_nodes.size() == node_count and finder.m_head == head);
+
         stepPathfinding(grid, registry, finder, kExpansionsPerTick);
         const auto *const path = registry.get<PathComp>(entity);
         PPR_TEST_ASSERT(path and not path->m_partial and path->m_count == 6u);
     };
 
-    PPR_UNIT_TEST (near_navigation_closure_clears_only_the_dependent_branch) {
+    PPR_UNIT_TEST (near_navigation_closure_resets_active_search_and_reuses_visited_storage) {
         sim::Registry registry;
         sim::ChunkGrid grid;
         PPR_TEST_ASSERT(not registerColonyComponents(registry));
@@ -76,27 +92,44 @@ namespace pP::game::tests::detail::movement {
         Pathfinder finder;
         stepPathfinding(grid, registry, finder, 2u);
         PPR_TEST_ASSERT(finder.m_nodes.size() == 8u);
+        const auto old_nodes = finder.m_nodes;
+        const auto *const bits = finder.m_bits.data();
+        const auto *const nodes = finder.m_nodes.data();
+        const auto *const frontier = finder.m_frontier.data();
         const auto visited = [&](const u32 x, const u32 y) {
             const u32 packed = y * sim::kWorldEdge + x;
             return (finder.m_bits[packed / 64u] & (u64{1u} << (packed % 64u))) != 0u;
         };
+
         PPR_TEST_ASSERT(visited(11u, 10u) and visited(12u, 10u) and visited(9u, 10u));
 
         const std::array writes{NavigationWrite{{11u, 10u}, 0u, 1u}};
         PPR_TEST_ASSERT(not grid.setCell(writes[0].m_pos, {1u, 293.0f}));
         applyReleasedNavigationWrites(registry, finder, writes);
 
-        PPR_TEST_ASSERT(finder.m_has_search and finder.m_nodes.size() == 4u);
-        PPR_TEST_ASSERT(not visited(11u, 10u) and not visited(12u, 10u) and visited(9u, 10u));
+        PPR_TEST_ASSERT(not finder.m_has_search and finder.m_nodes.empty() and finder.m_frontier.empty());
+        PPR_TEST_ASSERT(finder.m_head == 0u and finder.m_closest == 0u and finder.m_closest_dist == 0u);
+        PPR_TEST_ASSERT(finder.m_probed.m_min == sim::GlobalCellPos{sim::kWorldEdge, sim::kWorldEdge});
+        PPR_TEST_ASSERT(finder.m_probed.m_max == sim::GlobalCellPos{0u, 0u});
+        PPR_TEST_ASSERT(finder.m_bits.data() == bits and finder.m_nodes.data() == nodes);
+        PPR_TEST_ASSERT(finder.m_frontier.data() == frontier);
+
+        for (const auto &node: old_nodes) {
+            PPR_TEST_ASSERT((finder.m_bits[node.m_packed / 64u] & (u64{1u} << (node.m_packed % 64u))) == 0u);
+        }
+
+        PPR_TEST_ASSERT(registry.get<PathReq>(entity)->m_from == sim::GlobalCellPos{10u, 10u});
+        PPR_TEST_ASSERT(not registry.get<PathComp>(entity));
         stepPathfinding(grid, registry, finder, kExpansionsPerTick);
         const auto *const path = registry.get<PathComp>(entity);
         PPR_TEST_ASSERT(path and not path->m_partial and path->m_count == 8u);
+
         for (u32 point = 0u; point < path->m_count; ++point) {
             PPR_TEST_ASSERT(isWalkable(grid, path->m_pts[point]));
         }
     };
 
-    PPR_UNIT_TEST (opening_requeues_an_already_expanded_neighbour) {
+    PPR_UNIT_TEST (opening_a_rejected_probe_restarts_pending_search) {
         sim::Registry registry;
         sim::ChunkGrid grid;
         PPR_TEST_ASSERT(not registerColonyComponents(registry));
@@ -106,43 +139,61 @@ namespace pP::game::tests::detail::movement {
 
         Pathfinder finder;
         stepPathfinding(grid, registry, finder, 1u);
-        const auto node_count = finder.m_nodes.size();
+        const auto *const bits = finder.m_bits.data();
         const std::array writes{NavigationWrite{{11u, 10u}, 1u, 0u}};
         PPR_TEST_ASSERT(not grid.setCell(writes[0].m_pos, {}));
         applyReleasedNavigationWrites(registry, finder, writes);
-        PPR_TEST_ASSERT(finder.m_has_search and finder.m_nodes.size() == node_count);
+        PPR_TEST_ASSERT(not finder.m_has_search and finder.m_nodes.empty() and finder.m_frontier.empty());
+        PPR_TEST_ASSERT(finder.m_bits.data() == bits);
 
-        // Only the requeued origin can discover this cell with one expansion.
+        // Restarting the pending request probes the formerly rejected cell.
         stepPathfinding(grid, registry, finder, 1u);
         const u32 opened = 10u * sim::kWorldEdge + 11u;
         PPR_TEST_ASSERT((finder.m_bits[opened / 64u] & (u64{1u} << (opened % 64u))) != 0u);
+
+        stepPathfinding(grid, registry, finder, kExpansionsPerTick);
+        const auto *const path = registry.get<PathComp>(entity);
+        PPR_TEST_ASSERT(path and not path->m_partial and path->m_count == 3u);
     };
 
-    PPR_UNIT_TEST (opening_a_probed_wall_retries_partial_and_blocked_routes) {
+    PPR_UNIT_TEST (any_opening_requeues_partial_and_blocked_routes_but_retains_complete_routes) {
         for (const u32 start_x: {9u, 10u}) {
             sim::Registry registry;
             sim::ChunkGrid grid;
             PPR_TEST_ASSERT(not registerColonyComponents(registry));
             const auto entity = registry.create();
             registry.emplace<PathReq>(entity, PathReq{entity, {start_x, 10u}, {13u, 10u}});
+            const auto complete = registry.create();
+            registry.emplace<PathReq>(complete, PathReq{complete, {20u, 20u}, {21u, 20u}});
+
             for (u32 x = 9u; x <= 10u; ++x) {
                 PPR_TEST_ASSERT(not grid.setCell({x, 9u}, {1u, 293.0f}));
                 PPR_TEST_ASSERT(not grid.setCell({x, 11u}, {1u, 293.0f}));
             }
+
             PPR_TEST_ASSERT(not grid.setCell({8u, 10u}, {1u, 293.0f}));
             PPR_TEST_ASSERT(not grid.setCell({11u, 10u}, {1u, 293.0f}));
             PPR_TEST_ASSERT(not grid.setCell({100u, 10u}, {1u, 293.0f}));
 
             Pathfinder finder;
             stepPathfinding(grid, registry, finder, kExpansionsPerTick);
+            stepPathfinding(grid, registry, finder, kExpansionsPerTick);
             const auto *const path = registry.get<PathComp>(entity);
             PPR_TEST_ASSERT(path and path->m_partial and path->m_count == 10u - start_x);
             const auto before = *path;
-            const std::array irrelevant_writes{
-                NavigationWrite{{11u, 10u}, 1u, 2u}, NavigationWrite{{100u, 10u}, 1u, 0u}};
-            PPR_TEST_ASSERT(not grid.setCell(irrelevant_writes[0].m_pos, {2u, 293.0f}));
-            PPR_TEST_ASSERT(not grid.setCell(irrelevant_writes[1].m_pos, {}));
-            applyReleasedNavigationWrites(registry, finder, irrelevant_writes);
+            const auto complete_before = *registry.get<PathComp>(complete);
+            const std::array paint{NavigationWrite{{11u, 10u}, 1u, 2u}};
+            PPR_TEST_ASSERT(not grid.setCell(paint[0].m_pos, {2u, 293.0f}));
+            applyReleasedNavigationWrites(registry, finder, paint);
+            PPR_TEST_ASSERT(registry.get<PathComp>(entity) and *registry.get<PathComp>(entity) == before);
+
+            const std::array remote_opening{NavigationWrite{{100u, 10u}, 1u, 0u}};
+            PPR_TEST_ASSERT(not grid.setCell(remote_opening[0].m_pos, {}));
+            applyReleasedNavigationWrites(registry, finder, remote_opening);
+            PPR_TEST_ASSERT(not registry.get<PathComp>(entity));
+            PPR_TEST_ASSERT(*registry.get<PathComp>(complete) == complete_before);
+
+            stepPathfinding(grid, registry, finder, kExpansionsPerTick);
             PPR_TEST_ASSERT(registry.get<PathComp>(entity) and *registry.get<PathComp>(entity) == before);
 
             const std::array writes{NavigationWrite{{11u, 10u}, 2u, 0u}};
@@ -173,7 +224,7 @@ namespace pP::game::tests::detail::movement {
         stepPathfinding(grid, registry, finder, kExpansionsPerTick);
         auto *const path = registry.get<PathComp>(actor);
         PPR_TEST_ASSERT(path and path->m_count == 5u);
-        path->m_cursor = 1u;
+        const auto before = *path;
         const auto ladder = registry.create();
         registry.emplace<BuildErrand>(
             ladder, BuildErrand{.m_print = {.m_min = {11u, 10u}, .m_width = 1u, .m_height = 2u, .m_ladder = true}});
@@ -183,18 +234,20 @@ namespace pP::game::tests::detail::movement {
         PPR_TEST_ASSERT(not grid.setCell(writes[0].m_pos, {1u, 293.0f}));
         applyReleasedNavigationWrites(registry, finder, writes);
 
+        PPR_TEST_ASSERT(registry.get<PathComp>(actor) and *registry.get<PathComp>(actor) == before);
+        Intent intent{1.0f, 1.0f, true};
+        PPR_TEST_ASSERT(not agentIntent(grid, registry, finder, actor, intent));
         PPR_TEST_ASSERT(not registry.get<PathComp>(actor));
         PPR_TEST_ASSERT(registry.get<PathReq>(actor)->m_from == sim::GlobalCellPos{11u, 10u});
         PPR_TEST_ASSERT(*registry.get<Plan>(actor) == plan);
-        Intent intent{};
-        PPR_TEST_ASSERT(not agentIntent(registry, actor, intent, 1u, &finder));
+        PPR_TEST_ASSERT(not agentIntent(grid, registry, finder, actor, intent));
         PPR_TEST_ASSERT(intent.m_velocity_x == 0.0f and intent.m_velocity_y == 0.0f);
 
         stepPathfinding(grid, registry, finder, kExpansionsPerTick);
         const auto *const rerouted = registry.get<PathComp>(actor);
         PPR_TEST_ASSERT(rerouted and not rerouted->m_partial and rerouted->m_count == 6u);
         PPR_TEST_ASSERT(rerouted->m_pts[0] == sim::GlobalCellPos{11u, 11u});
-        PPR_TEST_ASSERT(not agentIntent(registry, actor, intent, 1u, &finder));
+        PPR_TEST_ASSERT(not agentIntent(grid, registry, finder, actor, intent));
         PPR_TEST_ASSERT(intent.m_climbing and intent.m_velocity_x == 0.0f and intent.m_velocity_y == kAgentSpeed);
     };
 
@@ -215,6 +268,10 @@ namespace pP::game::tests::detail::movement {
         stepPathfinding(grid, registry, finder, kExpansionsPerTick);
         PPR_TEST_ASSERT(registry.get<PathComp>(actor) and registry.get<PathComp>(controlled));
         const auto player_path = *registry.get<PathComp>(controlled);
+        Plan plan{.m_site = goal};
+        plan.m_actions[0] = {.m_target = goal};
+        plan.m_action_count = 1u;
+        registry.emplace<Plan>(actor, plan);
         Intent before{};
         PPR_TEST_ASSERT(not playerIntent(registry, controlled, {-1, 0}, before));
 
@@ -222,11 +279,27 @@ namespace pP::game::tests::detail::movement {
         PPR_TEST_ASSERT(not grid.setCell(goal, {1u, 293.0f}));
         applyReleasedNavigationWrites(registry, finder, writes, controlled);
 
+        PPR_TEST_ASSERT(registry.get<PathComp>(actor));
+        Intent neutral{1.0f, 1.0f, true};
+        PPR_TEST_ASSERT(not agentIntent(grid, registry, finder, actor, neutral));
         PPR_TEST_ASSERT(not registry.get<PathComp>(actor));
+        PPR_TEST_ASSERT(neutral.m_velocity_x == 0.0f and neutral.m_velocity_y == 0.0f and not neutral.m_climbing);
         PPR_TEST_ASSERT(registry.get<PathComp>(controlled) and *registry.get<PathComp>(controlled) == player_path);
         Intent after{};
         PPR_TEST_ASSERT(not playerIntent(registry, controlled, {-1, 0}, after));
         PPR_TEST_ASSERT(after.m_velocity_x == before.m_velocity_x and after.m_velocity_y == before.m_velocity_y);
+
+        stepPathfinding(grid, registry, finder, kExpansionsPerTick);
+        PPR_TEST_ASSERT(registry.remove<PathComp>(controlled));
+        registry.get<PathReq>(controlled)->m_to = {16u, 10u};
+        stepPathfinding(grid, registry, finder, 1u);
+        PPR_TEST_ASSERT(finder.m_has_search and finder.m_entity == controlled);
+        const auto node_count = finder.m_nodes.size();
+        const auto head = finder.m_head;
+        const std::array near_closure{NavigationWrite{{11u, 10u}, 0u, 1u}};
+        PPR_TEST_ASSERT(not grid.setCell(near_closure[0].m_pos, {1u, 293.0f}));
+        applyReleasedNavigationWrites(registry, finder, near_closure, controlled);
+        PPR_TEST_ASSERT(finder.m_has_search and finder.m_nodes.size() == node_count and finder.m_head == head);
     };
 
     // ------------------------------------------------------------------
@@ -404,7 +477,8 @@ namespace pP::game::tests::detail::movement {
         planAgent(grid, registry, std::nullopt, kFineCellsPerMetre);
         PPR_TEST_ASSERT((registry.get<PathReq>(actor)->m_from == sim::GlobalCellPos{31u, 61u}));
         Intent intent{};
-        PPR_TEST_ASSERT(not agentIntent(registry, actor, intent, kFineCellsPerMetre));
+        Pathfinder finder;
+        PPR_TEST_ASSERT(not agentIntent(grid, registry, finder, actor, intent, kFineCellsPerMetre));
         PPR_TEST_ASSERT(intent.m_velocity_x == kAgentSpeed and intent.m_velocity_y == 0.0f);
 
         const auto ladder = registry.create();
@@ -420,7 +494,7 @@ namespace pP::game::tests::detail::movement {
         pose->m_x = 12.0f;
         PPR_TEST_ASSERT(not playerIntent(registry, actor, {1, 1}, intent, kFineCellsPerMetre));
         PPR_TEST_ASSERT(not intent.m_climbing and intent.m_velocity_y == 0.0f and intent.m_velocity_x == kAgentSpeed);
-        PPR_TEST_ASSERT(agentIntent(registry, actor, intent, 2u) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(agentIntent(grid, registry, finder, actor, intent, 2u) == std::errc::invalid_argument);
         pose->m_x = std::numeric_limits<float>::quiet_NaN();
         PPR_TEST_ASSERT(playerIntent(registry, actor, {}, intent, kFineCellsPerMetre) == std::errc::invalid_argument);
         PPR_TEST_ASSERT(registry.remove<Plan>(actor));
@@ -517,19 +591,21 @@ namespace pP::game::tests::detail::movement {
 
     PPR_UNIT_TEST (unplanned_actor_is_idle_but_missing_required_state_fails) {
         sim::Registry registry;
+        sim::ChunkGrid grid;
+        Pathfinder finder;
         PPR_TEST_ASSERT(not registerColonyComponents(registry));
         const auto entity = registry.create();
         registry.emplace<Agent>(entity, Agent{});
         registry.emplace<Needs>(entity, Needs{});
         registry.emplace<sim::BodyState>(entity, sim::BodyState{});
         Intent intent{1.0f, 2.0f, true};
-        PPR_TEST_ASSERT(not agentIntent(registry, entity, intent));
+        PPR_TEST_ASSERT(not agentIntent(grid, registry, finder, entity, intent));
         PPR_TEST_ASSERT(intent.m_velocity_x == 0.0f and intent.m_velocity_y == 0.0f and not intent.m_climbing);
         PPR_TEST_ASSERT(registry.remove<Needs>(entity));
-        PPR_TEST_ASSERT(agentIntent(registry, entity, intent) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(agentIntent(grid, registry, finder, entity, intent) == std::errc::invalid_argument);
         registry.emplace<Needs>(entity, Needs{});
         PPR_TEST_ASSERT(registry.remove<sim::BodyState>(entity));
-        PPR_TEST_ASSERT(agentIntent(registry, entity, intent) == std::errc::invalid_argument);
+        PPR_TEST_ASSERT(agentIntent(grid, registry, finder, entity, intent) == std::errc::invalid_argument);
     };
 
     PPR_UNIT_TEST (movement_preserves_falling_momentum_and_restores_ladder_gravity) {
@@ -749,9 +825,9 @@ namespace pP::game::tests {
     const UnitTest movement = UnitTest::Named("movement") / [](UnitTest::IRun &_) -> void {
         _.recurse(
             {detail::movement::far_navigation_write_preserves_active_search,
-                detail::movement::near_navigation_closure_clears_only_the_dependent_branch,
-                detail::movement::opening_requeues_an_already_expanded_neighbour,
-                detail::movement::opening_a_probed_wall_retries_partial_and_blocked_routes,
+                detail::movement::near_navigation_closure_resets_active_search_and_reuses_visited_storage,
+                detail::movement::opening_a_rejected_probe_restarts_pending_search,
+                detail::movement::any_opening_requeues_partial_and_blocked_routes_but_retains_complete_routes,
                 detail::movement::blocked_next_waypoint_reroutes_from_current_cell_and_can_use_ladder,
                 detail::movement::released_goal_closure_leaves_controlled_actor_untouched,
                 detail::movement::held_dig_owns_its_command_while_the_input_fifo_fills,

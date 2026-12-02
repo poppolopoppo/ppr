@@ -76,7 +76,6 @@ export namespace pP::colony {
     struct CachedRoute {
         sim::Entity m_owner{};
         PathReq m_request{};
-        PathProbeBounds m_probed{};
         bool m_wait_for_replacement{false};
     };
 
@@ -85,7 +84,6 @@ export namespace pP::colony {
     struct SearchNode {
         u32 m_packed{};
         u32 m_parent{none_v};
-        bool m_expanded{false};
     };
 
     /// Driver-owned search scratch and route metadata. Neither is snapshotted.
@@ -147,6 +145,13 @@ export namespace pP::colony {
         sim::Registry &registry, Pathfinder &finder, std::span<const NavigationWrite> writes,
         std::optional<sim::Entity> controlled = std::nullopt, u32 cells_per_metre = 1u,
         u32 world_edge = sim::kWorldEdge);
+
+    /// Check only the current waypoint and goal before AI movement. A newly
+    /// blocked result is withdrawn and requeued from the actual pose; false
+    /// requires neutral intent for this step.
+    [[nodiscard]] bool validatePathForIntent(
+        const sim::ChunkGrid &grid, sim::Registry &registry, Pathfinder &finder, sim::Entity entity,
+        u32 cells_per_metre);
 
     /// Whether a topology change withdrew this request's previous route.
     [[nodiscard]] bool waitsForReplacement(

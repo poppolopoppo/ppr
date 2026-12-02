@@ -94,6 +94,8 @@ namespace pP::colony {
             finder.m_frontier.clear();
             finder.m_probed = {};
             finder.m_head = 0u;
+            finder.m_closest = 0u;
+            finder.m_closest_dist = 0u;
             finder.m_has_search = false;
         }
 
@@ -134,15 +136,13 @@ namespace pP::colony {
             });
         }
 
-        void emitResult(
-            sim::Registry &registry, Pathfinder &finder, const sim::Entity entity, const PathComp &comp,
-            const PathProbeBounds &bounds = {}) {
+        void emitResult(sim::Registry &registry, Pathfinder &finder, const sim::Entity entity, const PathComp &comp) {
             const auto *const req = registry.get<PathReq>(entity);
             if (not req or registry.get<PathComp>(entity)) {
                 return;
             }
 
-            storeRoute(finder, {.m_owner = entity, .m_request = *req, .m_probed = bounds});
+            storeRoute(finder, {.m_owner = entity, .m_request = *req});
             registry.emplace<PathComp>(entity, comp);
         }
 
@@ -172,12 +172,12 @@ namespace pP::colony {
                 comp.m_count = total;
             }
 
-            emitResult(registry, finder, entity, comp, finder.m_probed);
+            emitResult(registry, finder, entity, comp);
             clearSearch(finder);
         }
 
         // ------------------------------------------------------------------
-        // released topology lookup and repair
+        // released topology changes
         // ------------------------------------------------------------------
 
         [[nodiscard]] bool opens(const NavigationWrite &write) noexcept {
@@ -188,175 +188,11 @@ namespace pP::colony {
             return write.m_old_id == kElementVacuum and write.m_new_id != kElementVacuum;
         }
 
-        [[nodiscard]] const NavigationWrite *writeAt(
-            const std::span<const NavigationWrite> writes, const sim::GlobalCellPos pos) noexcept {
-            const auto row = std::ranges::lower_bound(
-                writes, packPos(pos), {}, [](const NavigationWrite &write) { return packPos(write.m_pos); });
-            return row != writes.end() and row->m_pos == pos ? &*row : nullptr;
-        }
-
-        [[nodiscard]] bool withinColumns(const PathProbeBounds &bounds, const sim::GlobalCellPos pos) noexcept {
-            return pos.m_x >= bounds.m_min.m_x and pos.m_x <= bounds.m_max.m_x;
-        }
-
-        [[nodiscard]] std::span<const NavigationWrite> writesInRows(
-            const std::span<const NavigationWrite> writes, const PathProbeBounds &bounds) noexcept {
-            if (bounds.m_min.m_y > bounds.m_max.m_y) {
-                return {};
-            }
-
-            const auto row = [](const NavigationWrite &write) { return write.m_pos.m_y; };
-            const auto first = std::ranges::lower_bound(writes, bounds.m_min.m_y, {}, row);
-            const auto last = std::ranges::upper_bound(first, writes.end(), bounds.m_max.m_y, {}, row);
-            return {first, last};
-        }
-
-        [[nodiscard]] bool affectsActiveSearch(
-            const Pathfinder &finder, const std::span<const NavigationWrite> writes, const u32 world_edge) {
-            for (const NavigationWrite &write: writesInRows(writes, finder.m_probed)) {
-                if (not withinColumns(finder.m_probed, write.m_pos)) {
-                    continue;
-                }
-
-                if (closes(write) and markedCell(finder.m_bits, packPos(write.m_pos))) {
-                    return true;
-                }
-
-                if (opens(write) and std::ranges::any_of(neighbours(write.m_pos), [&](const sim::GlobalCellPos pos) {
-                        return pos.m_x < world_edge and
-                               pos.m_y < world_edge and
-                               markedCell(finder.m_bits, packPos(pos));
-                    })) {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        void repairSearch(Pathfinder &finder, const std::span<const NavigationWrite> writes, const u32 world_edge) {
-            // Parents precede children in discovery order. Compact in that
-            // order so a closed parent invalidates its entire dependent branch.
-            std::array<u32, kMaxSearchNodes> remap;
-            Array<u32> disconnected;
-            u32 retained = 0u;
-
-            for (u32 index = 0u; index < finder.m_nodes.size(); ++index) {
-                SearchNode node = finder.m_nodes[index];
-                const auto *const write = writeAt(writes, unpackCell(node.m_packed));
-                const bool closed = write and closes(*write);
-                const bool orphaned = node.m_parent != none_v and remap[node.m_parent] == none_v;
-                if (closed or orphaned) {
-                    remap[index] = none_v;
-                    unmarkCell(finder.m_bits, node.m_packed);
-                    if (not closed) {
-                        disconnected.push_back(node.m_packed);
-                    }
-                    continue;
-                }
-
-                if (node.m_parent != none_v) {
-                    node.m_parent = remap[node.m_parent];
-                }
-                remap[index] = retained;
-                finder.m_nodes[retained++] = node;
-            }
-
-            finder.m_nodes.resize(retained);
-            std::ranges::sort(disconnected);
-
-            // Keep the surviving frontier, and requeue expanded nodes only
-            // where the new topology exposes a four-neighbour edge to explore.
-            finder.m_frontier.clear();
-            finder.m_head = 0u;
-            finder.m_closest_dist = none_v;
-            finder.m_probed = {};
-
-            for (u32 index = 0u; index < retained; ++index) {
-                auto &node = finder.m_nodes[index];
-                const auto cell = unpackCell(node.m_packed);
-                includeProbe(finder.m_probed, cell);
-                trackClosest(finder, index);
-
-                if (node.m_expanded) {
-                    for (const auto next: neighbours(cell)) {
-                        if (next.m_x >= world_edge or next.m_y >= world_edge) {
-                            continue;
-                        }
-
-                        includeProbe(finder.m_probed, next);
-                        const auto *const write = writeAt(writes, next);
-                        if ((write and opens(*write)) or std::ranges::binary_search(disconnected, packPos(next))) {
-                            node.m_expanded = false;
-                        }
-                    }
-                }
-
-                if (not node.m_expanded) {
-                    finder.m_frontier.push_back(index);
-                }
-            }
-        }
-
-        [[nodiscard]] bool opensBeside(const std::span<const NavigationWrite> writes, const sim::GlobalCellPos cell) {
-            return std::ranges::any_of(neighbours(cell), [&](const sim::GlobalCellPos next) {
-                const auto *const write = writeAt(writes, next);
-                return write and opens(*write);
-            });
-        }
-
-        [[nodiscard]] bool invalidatesPath(
-            const PathReq &req, const PathComp &path, const CachedRoute *const cached,
-            const std::span<const NavigationWrite> writes) {
-            const auto *const goal = writeAt(writes, req.m_to);
-            if (goal and (closes(*goal) or (path.m_partial and opens(*goal)))) {
-                return true;
-            }
-
-            const auto local_writes = cached ? writesInRows(writes, cached->m_probed) : writes;
-            const auto in_bounds = [&](const NavigationWrite &write) {
-                return not cached or withinColumns(cached->m_probed, write.m_pos);
-            };
-
-            if (path.m_partial) {
-                const auto *const origin = writeAt(writes, req.m_from);
-                if (origin and opens(*origin)) {
-                    return true;
-                }
-
-                if (cached and std::ranges::any_of(local_writes, [&](const NavigationWrite &write) {
-                        return in_bounds(write) and opens(write);
-                    })) {
-                    return true;
-                }
-            }
-
-            // A raw simulation snapshot can supply a path without its probes.
-            // Its origin and known waypoints still identify adjacent openings.
-            const bool cold_partial = not cached and path.m_partial;
-            if (cold_partial and opensBeside(writes, req.m_from)) {
-                return true;
-            }
-
-            const bool inspect_waypoints = std::ranges::any_of(local_writes, [&](const NavigationWrite &write) {
-                return in_bounds(write) and (closes(write) or (cold_partial and opens(write)));
-            });
-            if (not inspect_waypoints) {
-                return false;
-            }
-
-            // Check pending waypoints only on a released topology change. A
-            // closure farther along the route must not be missed as the cursor
-            // advances later, when the delta is no longer available.
-            for (u32 point = path.m_cursor; point < path.m_count; ++point) {
-                const auto pos = path.m_pts[point];
-                const auto *const write = writeAt(writes, pos);
-                if ((write and closes(*write)) or (cold_partial and opensBeside(writes, pos))) {
-                    return true;
-                }
-            }
-
-            return false;
+        [[nodiscard]] bool containsProbe(const PathProbeBounds &bounds, const sim::GlobalCellPos pos) noexcept {
+            return pos.m_x >= bounds.m_min.m_x and
+                   pos.m_x <= bounds.m_max.m_x and
+                   pos.m_y >= bounds.m_min.m_y and
+                   pos.m_y <= bounds.m_max.m_y;
         }
 
         void retryFromCurrent(
@@ -475,7 +311,6 @@ namespace pP::colony {
                 return;
             }
 
-            finder.m_nodes[current_node].m_expanded = true;
             for (const auto pos: neighbours(unpackCell(current))) {
                 if (not grid.contains(pos)) {
                     continue;
@@ -514,45 +349,54 @@ namespace pP::colony {
             return;
         }
 
-        for (auto &&[entity, req]: registry.view<PathReq>()) {
-            if (entity == controlled) {
+        bool has_opening = false;
+        bool reset_search = false;
+        for (const NavigationWrite &write: writes) {
+            const bool opening = opens(write);
+            if (not opening and not closes(write)) {
                 continue;
             }
 
-            const auto *const path = registry.get<PathComp>(entity);
-            if (not path) {
-                const auto *const goal = writeAt(writes, req.m_to);
-                if (goal and closes(*goal)) {
-                    storeRoute(finder, {.m_owner = entity, .m_request = req, .m_wait_for_replacement = true});
-                }
-                continue;
-            }
-
-            const auto *const route = cachedRoute(finder, entity, req);
-            const auto *const cached_result = route and not route->m_wait_for_replacement ? route : nullptr;
-            if (not invalidatesPath(req, *path, cached_result, writes)) {
-                continue;
-            }
-
-            retryFromCurrent(registry, finder, entity, req, cells_per_metre, world_edge);
-            (void) registry.remove<PathComp>(entity);
+            has_opening = has_opening or opening;
+            reset_search = reset_search or containsProbe(finder.m_probed, write.m_pos);
         }
 
-        if (not finder.m_has_search or finder.m_entity == controlled or not matchesActiveRequest(registry, finder)) {
-            return;
-        }
-
-        const auto *const origin = writeAt(writes, finder.m_from);
-        if (origin and closes(*origin)) {
-            const auto entity = finder.m_entity;
-            retryFromCurrent(registry, finder, entity, *registry.get<PathReq>(entity), cells_per_metre, world_edge);
+        if (finder.m_has_search and finder.m_entity != controlled and reset_search) {
             clearSearch(finder);
-            return;
         }
 
-        if (affectsActiveSearch(finder, writes, world_edge)) {
-            repairSearch(finder, writes, world_edge);
+        if (has_opening) {
+            for (auto &&[entity, path]: registry.view<PathComp>()) {
+                if (entity == controlled or not path.m_partial) {
+                    continue;
+                }
+
+                if (auto *const req = registry.get<PathReq>(entity)) {
+                    retryFromCurrent(registry, finder, entity, *req, cells_per_metre, world_edge);
+                }
+
+                (void) registry.remove<PathComp>(entity);
+            }
         }
+    }
+
+    bool validatePathForIntent(
+        const sim::ChunkGrid &grid, sim::Registry &registry, Pathfinder &finder, const sim::Entity entity,
+        const u32 cells_per_metre) {
+        auto *const req = registry.get<PathReq>(entity);
+        const auto *const path = registry.get<PathComp>(entity);
+        if (not req or not path) {
+            return true;
+        }
+
+        if (isWalkable(grid, req->m_to) and
+            (path->m_cursor >= path->m_count or isWalkable(grid, path->m_pts[path->m_cursor]))) {
+            return true;
+        }
+
+        retryFromCurrent(registry, finder, entity, *req, cells_per_metre, grid.edge());
+        (void) registry.remove<PathComp>(entity);
+        return false;
     }
 
     bool waitsForReplacement(

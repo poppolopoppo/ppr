@@ -367,8 +367,8 @@ namespace pP::colony {
     // ------------------------------------------------------------------
 
     std::error_code agentIntent(
-        sim::Registry &registry, const sim::Entity entity, Intent &intent, const u32 cells_per_metre,
-        const Pathfinder *const finder) {
+        const sim::ChunkGrid &grid, sim::Registry &registry, Pathfinder &finder, const sim::Entity entity,
+        Intent &intent, const u32 cells_per_metre) {
         const float cell_size_m = 1.0f / static_cast<float>(cells_per_metre);
         intent = Intent{};
         const Agent *agent = registry.get<Agent>(entity);
@@ -399,10 +399,14 @@ namespace pP::colony {
 
         PathComp *const path = registry.get<PathComp>(entity);
         if (path == nullptr) {
-            if (finder and waitsForReplacement(registry, *finder, entity)) {
+            if (waitsForReplacement(registry, finder, entity)) {
                 return {};
             }
         } else if (path->m_partial and path->m_cursor >= path->m_count) {
+            return {};
+        }
+
+        if (not validatePathForIntent(grid, registry, finder, entity, cells_per_metre)) {
             return {};
         }
 
@@ -438,6 +442,10 @@ namespace pP::colony {
                 }
 
                 cell = path->m_pts[path->m_cursor];
+                if (not validatePathForIntent(grid, registry, finder, entity, cells_per_metre)) {
+                    return {};
+                }
+
                 step_x = (static_cast<float>(cell.m_x) + 0.5f) * cell_size_m - pose->m_x;
                 step_y = (static_cast<float>(cell.m_y) + 0.5f) * cell_size_m - pose->m_y;
             }
