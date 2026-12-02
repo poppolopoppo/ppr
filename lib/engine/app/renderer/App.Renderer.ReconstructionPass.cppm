@@ -272,6 +272,10 @@ export namespace pP {
         std::optional<HistoryResources> m_provisioned_history{};
         std::optional<HistoryResources> m_tentative{};
 
+        // float4 records preserve a 16-byte constant-buffer array stride on
+        // both backends; zw are reserved zero.
+        std::array<float4, kSampleCount> m_sample_positions{
+            float4{zero_v}, float4{zero_v}, float4{zero_v}, float4{zero_v}};
         std::array<SceneSlot, kFrameRingSlots> m_scenes{};
         rhi::ComPtr<rhi::ITexture> m_committed_scene_texture{};
         u64 m_last_scene_serial{};

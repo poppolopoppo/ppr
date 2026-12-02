@@ -20,6 +20,8 @@ struct ReconstructionParameters {
     int2 m_raster_extent;
     float m_h;
     float m_current_eye_z;
+    // xy are admitted native-index positions; zw are reserved zero.
+    float4 m_sample_positions[4];
 };
 ConstantBuffer<ReconstructionParameters> g_reconstruction;
 
@@ -202,23 +204,27 @@ bool validDistance(float distance) {
 bool reconstructSurface(int2 origin, StencilAddress addresses[7], float2 current_pixel, out float3 world) {
     float nearest = 1.0;
     float farthest = 0.0;
+    StencilAddress foremost = addresses[0];
 
     [unroll]
     for (int i = 0; i < 7; ++i) {
         const StencilAddress address = addresses[i];
         const float depth = g_scene_depth.Load(origin + address.m_offset, address.m_sample);
-        nearest = min(nearest, depth);
+        if (depth < nearest) {
+            nearest = depth;
+            foremost = address;
+        }
         farthest = max(farthest, depth);
     }
 
-    const float2 raster = logicalCentreInRaster(current_pixel);
     world = float3(0.0);
-    if (nearest == 1.0) { return backdropPoint(raster, world); }
+    if (nearest == 1.0) { return backdropPoint(logicalCentreInRaster(current_pixel), world); }
     if (farthest == 1.0) { return false; }
 
-    // For the fixed-axis camera, D32 gives view Z independently of raster XY.
-    // The extrema test surface agreement; history is stored at the logical
-    // centre, so a phase-dependent stencil sample must not choose its XY.
+    // A covered depth belongs to its exact raster sample, not the logical
+    // centre ray. Keep its texel and native index paired through unprojection.
+    const float2 raster = float2(origin + foremost.m_offset) +
+                          g_reconstruction.m_sample_positions[foremost.m_sample].xy;
     float3 far_world;
     if (!unprojectRaster(raster, nearest, world) || !unprojectRaster(raster, farthest, far_world)) {
         return false;

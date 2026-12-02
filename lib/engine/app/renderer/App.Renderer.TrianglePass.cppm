@@ -64,6 +64,8 @@ export namespace pP {
             TriangleBagHandle m_bag{};
             MaterialHandle m_material{};
             float4x4 m_model = float4x4{float4{1, 0, 0, 0}, float4{0, 1, 0, 0}, float4{0, 0, 1, 0}, float4{0, 0, 0, 1}};
+            // Owner-lane classification against the last accepted actor frame.
+            bool m_moving = true;
         };
 
         // Owned per-frame staging payload, built on the CLIENT lane and
@@ -95,7 +97,8 @@ export namespace pP {
             u32 m_index_count = 0u;
             u32 m_material = 0u;
             i32 m_base_vertex = 0;
-            u32 m_pad[3]{};
+            u32 m_moving = 1u;
+            u32 m_pad[2]{};
         };
 
         static_assert(std::is_trivially_copyable_v<InstancePayload>);
@@ -105,6 +108,9 @@ export namespace pP {
         static_assert(PPR_OFFSETOF(InstancePayload, m_model) == 0u);
         static_assert(PPR_OFFSETOF(InstancePayload, m_vb_offset) == 64u);
         static_assert(PPR_OFFSETOF(InstancePayload, m_material) == 76u);
+        static_assert(PPR_OFFSETOF(InstancePayload, m_base_vertex) == 80u);
+        static_assert(PPR_OFFSETOF(InstancePayload, m_moving) == 84u);
+        static_assert(PPR_OFFSETOF(InstancePayload, m_pad) == 88u);
 
         // Draw planning: each group has one fixed geometry range and pipeline
         // variant, while its contiguous payload interval carries the

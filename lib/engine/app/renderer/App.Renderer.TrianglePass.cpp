@@ -663,11 +663,48 @@ namespace pP {
     }
 
     std::error_code TrianglePass::applyStagedFrame(const TriangleStagedFrame &stage) {
+        // stageSceneActors preserves the accepted list until submission or
+        // discard. A reordered/replaced sequence has no reliable identity match.
+        bool same_sequence = m_candidate_actors.has_value() and
+                             acceptedActors() != kFenceValueNone and
+                             stage.m_instances.size() == m_previous_instances.size();
+        if (same_sequence) {
+            for (std::size_t index = 0u; index < stage.m_instances.size(); ++index) {
+                const auto &current = stage.m_instances[index];
+                const auto &previous = m_previous_instances[index];
+                if (current.m_bag != previous.m_bag or current.m_material != previous.m_material) {
+                    same_sequence = false;
+                    break;
+                }
+            }
+        }
+
         clearInstances();
-        for (const SubmittedInstance &instance: stage.m_instances) {
+        for (std::size_t index = 0u; index < stage.m_instances.size(); ++index) {
+            const SubmittedInstance &instance = stage.m_instances[index];
             PPR_RETURN_ERROR_ON_FAIL(
                 TrianglePass, submitInstance(instance.m_bag, instance.m_material, instance.m_model));
+
+            if (not same_sequence) {
+                continue;
+            }
+
+            // Absolute element-wise tolerance suppresses only transform noise.
+            // Nonfinite differences also fail closed as moving.
+            constexpr float motion_epsilon = 1.0e-5f;
+            const float *const current = instance.m_model.data();
+            const float *const previous = m_previous_instances[index].m_model.data();
+            bool moving = false;
+            for (u32 component = 0u; component < 16u; ++component) {
+                if (not (std::abs(current[component] - previous[component]) <= motion_epsilon)) {
+                    moving = true;
+                    break;
+                }
+            }
+
+            m_submitted_instances.back().m_moving = moving;
         }
+
         return default_value_v;
     }
 
@@ -762,8 +799,9 @@ namespace pP {
                               : std::make_error_code(std::errc::not_supported));
 
         shader::ComPtr<slang::IEntryPoint> vertex, fragment;
-        PPR_RETURN_ERROR_ON_FAIL(
-            TrianglePass, m_shader_module->findEntryPointByName("vertexIndirectMain", vertex.writeRef()));
+        const char *const vertex_name = std::string_view{fragment_name} == "fragmentHableActor" ? "vertexHableActor"
+                                                                                                : "vertexIndirectMain";
+        PPR_RETURN_ERROR_ON_FAIL(TrianglePass, m_shader_module->findEntryPointByName(vertex_name, vertex.writeRef()));
         PPR_RETURN_ERROR_ON_FAIL(
             TrianglePass, m_shader_module->findEntryPointByName(fragment_name, fragment.writeRef()));
 
@@ -1115,9 +1153,12 @@ namespace pP {
     namespace {
         [[nodiscard]] bool submittedEqual_(
             const TrianglePass::SubmittedInstance &lhs, const TrianglePass::SubmittedInstance &rhs) noexcept {
-            if (not (lhs.m_bag == rhs.m_bag) or not (lhs.m_material == rhs.m_material)) {
+            if (not (lhs.m_bag == rhs.m_bag) or
+                not (lhs.m_material == rhs.m_material) or
+                lhs.m_moving != rhs.m_moving) {
                 return false;
             }
+
             const float *const lhs_model = lhs.m_model.data();
             const float *const rhs_model = rhs.m_model.data();
             for (u32 component = 0u; component < 16u; ++component) {
@@ -1125,6 +1166,7 @@ namespace pP {
                     return false;
                 }
             }
+
             return true;
         }
 
@@ -1140,14 +1182,17 @@ namespace pP {
                 lhs.m_payload.m_ib_start != rhs.m_payload.m_ib_start or
                 lhs.m_payload.m_index_count != rhs.m_payload.m_index_count or
                 lhs.m_payload.m_material != rhs.m_payload.m_material or
-                lhs.m_payload.m_base_vertex != rhs.m_payload.m_base_vertex) {
+                lhs.m_payload.m_base_vertex != rhs.m_payload.m_base_vertex or
+                lhs.m_payload.m_moving != rhs.m_payload.m_moving) {
                 return false;
             }
+
             for (u32 component = 0u; component < 16u; ++component) {
                 if (lhs.m_payload.m_model[component] != rhs.m_payload.m_model[component]) {
                     return false;
                 }
             }
+
             return true;
         }
     }
@@ -1226,7 +1271,8 @@ namespace pP {
             m_accepted_actors.m_generation = submit_value;
             m_accepted_actors.m_last_reader = submit_value;
             m_candidate_actors.reset();
-            m_previous_instances.clear();
+            // The previous instance list is the motion baseline for the next
+            // staged frame; acceptance must not discard it.
         }
     }
 
@@ -1534,6 +1580,7 @@ namespace pP {
         payload.m_index_count = bag->m_range.m_count;
         payload.m_material = *material_slot;
         payload.m_base_vertex = bag->m_range.m_base;
+        payload.m_moving = instance.m_moving ? 1u : 0u;
         const float *const model_data = instance.m_model.data();
         for (u32 component = 0u; component < 16u; ++component) {
             payload.m_model[component] = model_data[component];

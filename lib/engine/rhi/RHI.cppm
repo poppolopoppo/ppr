@@ -102,6 +102,12 @@ export namespace pP::rhi {
     // ------------------------------------------------------------------
 
     struct SceneMsaa4Capabilities {
+        // Admitted [0,1) texel positions in canonical sample-index order.
+        // Zero unless m_standard_sample_locations is true. Explicit component
+        // initialization is required for Mango vectors.
+        std::array<float2, 4> m_sample_positions{
+            float2{0.0f, 0.0f}, float2{0.0f, 0.0f}, float2{0.0f, 0.0f}, float2{0.0f, 0.0f}};
+
         // The configuration probed; the flags below state what is supported.
         u32 m_sample_count{};
         // Native selector for both the 4x texture and graphics pipeline.

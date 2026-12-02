@@ -37,7 +37,8 @@ texels per axis. Stage-A depth, viewport and scissor use the physical raster;
 history, reprojection, post-processing and presentation remain logical.
 Stage B reads the leased Stage-A depth samples. An all-clear stencil reprojects
 the camera ray's hit on the same rear plane as the backdrop (`T + 2h`);
-geometry uses stencil depth on the logical centre ray and rejects mixed depths.
+geometry unprojects the foremost covered stencil sample at its admitted native
+sample position and rejects mixed depths. The all-clear ray stays on the logical centre.
 `beginFrame` proposes resources and phase without committing; `notifySceneSubmitted` pins stage-A
 scene writes; `notifySubmitted` commits camera/grid/cut/history role/phase.
 `historyStamp()` publishes that accepted role as a value-only observation

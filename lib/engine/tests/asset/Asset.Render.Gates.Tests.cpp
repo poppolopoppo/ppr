@@ -2803,6 +2803,17 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                     "SPATIAL_MSAA4 measured canonical-to-native indices={},{},{},{}", mapping[0], mapping[1],
                     mapping[2], mapping[3]));
 
+            const auto rhi = SharedGpu::rhiService();
+            PPR_TEST_ASSERT(rhi.isValid());
+            const auto capabilities = rhi->sceneMsaa4Capabilities();
+            if (capabilities.m_standard_sample_locations) {
+                for (u32 index = 0u; index < mapping.size(); ++index) {
+                    PPR_TEST_ASSERT(mapping[index] == index);
+                    PPR_TEST_ASSERT(capabilities.m_sample_positions[index].x == float(positions[index][0]) / 16.0f);
+                    PPR_TEST_ASSERT(capabilities.m_sample_positions[index].y == float(positions[index][1]) / 16.0f);
+                }
+            }
+
             // The threshold sweep above only brackets each location. Mode 5
             // evaluates the pixel-coordinate plane at every sample, so it states
             // the actual backend positions and index order exactly.

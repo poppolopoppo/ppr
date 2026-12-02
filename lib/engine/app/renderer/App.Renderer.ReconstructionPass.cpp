@@ -43,8 +43,9 @@ namespace pP {
             int2 m_raster_extent{0, 0};
             float m_h{};
             float m_current_eye_z{};
+            std::array<float4, 4> m_sample_positions{float4{zero_v}, float4{zero_v}, float4{zero_v}, float4{zero_v}};
         };
-        static_assert(sizeof(ReconstructionParameters) == 208u);
+        static_assert(sizeof(ReconstructionParameters) == 272u);
         static_assert(alignof(ReconstructionParameters) == 16u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_resolved_extent) == 128u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_scene_crop_origin) == 136u);
@@ -56,6 +57,8 @@ namespace pP {
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_raster_extent) == 192u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_h) == 200u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_current_eye_z) == 204u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_sample_positions) == 208u);
+        static_assert(sizeof(float4) == 16u);
 
         [[nodiscard]] rhi::SubresourceRange baseRange() noexcept {
             return {.layer = 0u, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
@@ -131,7 +134,9 @@ namespace pP {
                     layout, "m_backdrop_world_z", PPR_OFFSETOF(ReconstructionParameters, m_backdrop_world_z)) and
                 hasFieldOffset(layout, "m_raster_extent", PPR_OFFSETOF(ReconstructionParameters, m_raster_extent)) and
                 hasFieldOffset(layout, "m_h", PPR_OFFSETOF(ReconstructionParameters, m_h)) and
-                hasFieldOffset(layout, "m_current_eye_z", PPR_OFFSETOF(ReconstructionParameters, m_current_eye_z));
+                hasFieldOffset(layout, "m_current_eye_z", PPR_OFFSETOF(ReconstructionParameters, m_current_eye_z)) and
+                hasFieldOffset(
+                    layout, "m_sample_positions", PPR_OFFSETOF(ReconstructionParameters, m_sample_positions));
 
             PPR_RETURN_ERROR_ON_FAIL(
                 Reconstruction, fields_match ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
@@ -275,6 +280,11 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(Reconstruction, createPrograms_(shader_service, device, content_dir));
 
         m_scene_sample_quality = capabilities.m_sample_quality;
+        for (u32 index = 0u; index < kSampleCount; ++index) {
+            const float2 position = capabilities.m_sample_positions[index];
+            m_sample_positions[index] = float4{position.x, position.y, 0.0f, 0.0f};
+        }
+
         m_ready = true;
         initialization_complete = true;
 
@@ -471,6 +481,9 @@ namespace pP {
         m_staged_scene = kFrameRingSlots;
         m_scene_cursor = 0u;
         m_scene_sample_quality = 0u;
+        for (auto &position: m_sample_positions) {
+            position = float4{zero_v};
+        }
 
         m_history_grid = {};
         m_history_camera = CameraSnapshot{};
@@ -800,6 +813,7 @@ namespace pP {
         parameters.m_raster_extent = scene.m_effective_grid.m_raster;
         parameters.m_h = scene.m_inputs.m_cell_size_m;
         parameters.m_current_eye_z = scene.m_camera.m_origin.z;
+        parameters.m_sample_positions = m_sample_positions;
 
         PPR_RETURN_ERROR_ON_FAIL(
             Reconstruction, configureResolveRoot(
