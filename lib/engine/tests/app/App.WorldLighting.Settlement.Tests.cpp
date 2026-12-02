@@ -1537,7 +1537,11 @@ namespace pP::tests::detail::WorldLightingSettlement {
         }
 
         void awaitResult(const auto &ready, const std::error_code expected = {}) {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+            // Validation layers make a debug resolution frame far slower than
+            // production; the assertion below still requires the result.
+            const auto timeout = std::getenv("PPR_TEST_GPU_VALIDATION") != nullptr ? std::chrono::seconds{180}
+                                                                                   : std::chrono::seconds{30};
+            const auto deadline = std::chrono::steady_clock::now() + timeout;
             while (not ready() and std::chrono::steady_clock::now() < deadline) {
                 const auto error = collectOwnedDeviceWait_();
                 PPR_TEST_ASSERT(error == (ready() ? expected : std::error_code{}));
