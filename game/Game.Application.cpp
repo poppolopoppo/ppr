@@ -214,6 +214,10 @@ namespace demo {
         const ITimerClock *m_observation_clock{};
         bool m_worldgen_report{};
         bool m_worldgen_acceptance{};
+        bool m_acceptance_trace{};
+        bool m_acceptance_trace_initialized{};
+        bool m_acceptance_trace_activated{};
+        bool m_acceptance_trace_started{};
         enum class AcceptancePhase : u8 {
             initial,
             stationary,
@@ -7606,6 +7610,14 @@ namespace demo {
             m_observation_clock = &clock;
             m_observation_start = clock.now();
             m_worldgen_acceptance = settings.m_worldgen_acceptance;
+            m_acceptance_trace = settings.m_acceptance_trace;
+            if (m_acceptance_trace and not m_profile_sdk) {
+                m_profile_sdk = game::createProfileCaptureSdk();
+                if (not m_profile_sdk) {
+                    PPR_LOG(Demo, warning, "acceptance trace requested but the Nsight Graphics SDK is unavailable", {});
+                    m_acceptance_trace = false;
+                }
+            }
             m_acceptance_initial_seed = settings.m_worldgen_seed;
             m_worldgen_report = settings.m_worldgen_report or m_worldgen_acceptance;
             enableGridObservations(m_worldgen_report);
@@ -7815,6 +7827,52 @@ namespace demo {
         /// One production turn: admit a pending lane-bound vendor operation,
         /// collect a finished one, copy a value-only observation, advance the
         /// driver and dispatch the returned typed action.
+        /// Profiling-only acceptance trace: initialize/activate the injected
+        /// Nsight GPU Trace activity, then start it when the acceptance reaches
+        /// the sustained episode. The tool owns collection and finalization.
+        [[nodiscard]] std::error_code advanceAcceptanceTrace_() {
+            if (not m_acceptance_trace or not m_profile_sdk) {
+                return {};
+            }
+
+            PPR_RETURN_ERROR_ON_FAIL(Demo, pollProfileSdkOperation_());
+            admitProfileSdkOperation_();
+
+            if (m_profile_sdk_completed_operation) {
+                const game::EProfileCaptureSdkOperation operation = *m_profile_sdk_completed_operation;
+                const std::error_code error = m_profile_sdk_result;
+                m_profile_sdk_completed_operation.reset();
+                if (error and error != std::errc::not_connected) {
+                    PPR_LOG(
+                        Demo, warning, "acceptance trace SDK operation failed",
+                        {{"operation", static_cast<u32>(operation)}, {"error", error.message()}});
+                    m_acceptance_trace = false;
+                    return {};
+                }
+
+                if (not error and operation == game::EProfileCaptureSdkOperation::initialize) {
+                    m_acceptance_trace_initialized = true;
+                } else if (not error and operation == game::EProfileCaptureSdkOperation::activate) {
+                    m_acceptance_trace_activated = true;
+                } else if (not error and operation == game::EProfileCaptureSdkOperation::start_trace) {
+                    m_acceptance_trace_started = true;
+                }
+            }
+
+            if (m_profile_sdk_requested or m_profile_sdk_inflight) {
+                return {};
+            }
+
+            if (not m_acceptance_trace_initialized) {
+                m_profile_sdk_requested = game::EProfileCaptureSdkOperation::initialize;
+            } else if (not m_acceptance_trace_activated) {
+                m_profile_sdk_requested = game::EProfileCaptureSdkOperation::activate;
+            } else if (not m_acceptance_trace_started and m_acceptance_phase == AcceptancePhase::seam) {
+                m_profile_sdk_requested = game::EProfileCaptureSdkOperation::start_trace;
+            }
+            return {};
+        }
+
         [[nodiscard]] std::error_code advanceProfileCapture_(const TimePoint now) {
             if (not m_profile_capture) {
                 return {};
@@ -10846,6 +10904,7 @@ namespace demo {
                 m_capture_exit_pending = true;
             }
             setFrameCaptureEligible(not m_screenshot);
+            PPR_RETURN_ERROR_ON_FAIL(Demo, advanceAcceptanceTrace_());
 
             if (m_display_exercise) {
                 PPR_RETURN_ERROR_ON_FAIL(Demo, advanceDisplayExercise_(ITimerClock::steady().now()));
