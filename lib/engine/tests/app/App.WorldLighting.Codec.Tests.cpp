@@ -173,6 +173,8 @@ namespace pP::tests::detail::WorldLightingCodec {
     PPR_UNIT_TEST (record_sizes_and_exact_zero_encoding) {
         static_assert(sizeof(PackedInterval) == 8u, "coarse interval stride");
         static_assert(sizeof(PackedCH) == 32u, "fine CH stride");
+        static_assert(sizeof(lighting::PackedFeedbackCH) == 28u, "six-AC feedback stride");
+        static_assert(lighting::kFineCHBytes == 7u * 1024u * 1024u);
         static_assert(sizeof(SourceMaterial) == 8u, "source material stride");
         static_assert(PPR_OFFSETOF(PackedInterval, m_bt) == 4u);
         static_assert(PPR_OFFSETOF(SourceMaterial, m_diffuse) == 4u);
@@ -470,6 +472,60 @@ namespace pP::tests::detail::WorldLightingCodec {
             std::format(
                 "WORLD_LIGHTING_CODEC ch_endpoint_positive={} ch_endpoint_negative={} ch_zero_scale=true",
                 decoded_positive.m_coefficients[1].x, unpackCH(*packed_negative).m_coefficients[1].x));
+    };
+
+    // ------------------------------------------------------------------
+    // six-AC feedback contract and generic-codec equivalence
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (feedback_ch_rejects_live_order_four_and_preserves_six_ac_bits) {
+        for (const float amplitude: {0.0f, 127.0f, 0.135f, 12000.0f}) {
+            CH source{};
+            source.m_coefficients[0] = float3{1.0f, 0.5f, 0.25f};
+            for (u32 coefficient = 1u; coefficient <= 6u; ++coefficient) {
+                source.m_coefficients[coefficient] = float3{
+                    amplitude * float(coefficient) / 6.0f, -amplitude * float(coefficient) / 7.0f,
+                    amplitude * float(7u - coefficient) / 8.0f};
+            }
+
+            const auto generic = packCH(source);
+            const auto feedback = lighting::packFeedbackCH(source);
+            PPR_TEST_ASSERT(generic.has_value() and feedback.has_value());
+            for (u32 word = 0u; word < feedback->m_words.size(); ++word) {
+                PPR_TEST_ASSERT(feedback->m_words[word] == generic->m_words[word]);
+            }
+            PPR_TEST_ASSERT((feedback->m_words.back() & 0xffff0000u) == 0u);
+
+            const CH expected = unpackCH(*generic);
+            auto padded = *feedback;
+            padded.m_words.back() |= 0xffff0000u;
+            const CH actual = lighting::unpackFeedbackCH(padded);
+            for (u32 coefficient = 0u; coefficient < 9u; ++coefficient) {
+                for (u32 channel = 0u; channel < 3u; ++channel) {
+                    PPR_TEST_ASSERT(
+                        std::bit_cast<u32>(actual.m_coefficients[coefficient][channel]) ==
+                        std::bit_cast<u32>(expected.m_coefficients[coefficient][channel]));
+                }
+            }
+        }
+
+        for (u32 coefficient = 7u; coefficient <= 8u; ++coefficient) {
+            for (u32 channel = 0u; channel < 3u; ++channel) {
+                for (const float live:
+                    {1.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+                    CH source{};
+                    source.m_coefficients[coefficient][channel] = live;
+                    const auto rejected = lighting::packFeedbackCH(source);
+                    PPR_TEST_ASSERT(not rejected.has_value() and rejected.error() == std::errc::invalid_argument);
+
+                    if (std::isfinite(live)) {
+                        const auto generic = packCH(source);
+                        PPR_TEST_ASSERT(generic.has_value());
+                        PPR_TEST_ASSERT(unpackCH(*generic).m_coefficients[coefficient][channel] == live);
+                    }
+                }
+            }
+        }
     };
 
     // ------------------------------------------------------------------
@@ -832,8 +888,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         auto *const layout = module->getLayout();
         auto *const intervals = parameterElementLayout(layout, "g_codec_intervals");
         auto *const fine_ch = parameterElementLayout(layout, "g_codec_fine_ch");
+        auto *const feedback_ch = parameterElementLayout(layout, "g_codec_feedback_out");
         auto *const sources = parameterElementLayout(layout, "g_codec_source_materials");
-        PPR_TEST_ASSERT(intervals != nullptr and fine_ch != nullptr and sources != nullptr);
+        PPR_TEST_ASSERT(intervals != nullptr and fine_ch != nullptr and feedback_ch != nullptr and sources != nullptr);
 
         PPR_TEST_ASSERT(intervals->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == 8u);
         PPR_TEST_ASSERT(intervals->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == 8u);
@@ -847,6 +904,12 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(reflectedFieldOffset(fine_ch, "m_scale") == 4u);
         PPR_TEST_ASSERT(reflectedFieldOffset(fine_ch, "m_ac") == 8u);
 
+        PPR_TEST_ASSERT(feedback_ch->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == 28u);
+        PPR_TEST_ASSERT(feedback_ch->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == 28u);
+        PPR_TEST_ASSERT(reflectedFieldOffset(feedback_ch, "m_dc") == 0u);
+        PPR_TEST_ASSERT(reflectedFieldOffset(feedback_ch, "m_scale") == 4u);
+        PPR_TEST_ASSERT(reflectedFieldOffset(feedback_ch, "m_ac") == 8u);
+
         PPR_TEST_ASSERT(sources->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == 8u);
         PPR_TEST_ASSERT(sources->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == 8u);
         PPR_TEST_ASSERT(reflectedFieldOffset(sources, "m_emission") == 0u);
@@ -859,12 +922,95 @@ namespace pP::tests::detail::WorldLightingCodec {
         auto pipeline = makeComputePipeline(device, program);
         PPR_TEST_ASSERT(pipeline.m_pipeline.get() != nullptr and pipeline.m_root.get() != nullptr);
 
-        _.log(std::format("WORLD_LIGHTING_CODEC reflection_strides=8/32/8 word_offsets=0/4/8..28"));
+        _.log(std::format("WORLD_LIGHTING_CODEC reflection_strides=8/32/28/8 word_offsets=0/4/8..28"));
     };
 
     // ------------------------------------------------------------------
     // CPU and GPU decoded agreement
     // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (gpu_feedback_contract_preserves_live_bits_and_rejects_order_four) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        auto &device = fixture.device();
+
+        shader::SharedModule module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "tests" / "world_lighting_codec_probe.slang",
+            "world_lighting_codec_probe", module.writeRef()));
+        constexpr const char *entries[]{"feedbackRecords"};
+        const auto program = makeProgram(device, module, entries);
+        const auto pipeline = makeComputePipeline(device, program);
+
+        constexpr u32 count = 4u;
+        std::array<PackedCH, count> inputs{};
+        std::array<CH, count> expected{};
+        for (u32 record = 1u; record < count; ++record) {
+            CH source{};
+            source.m_coefficients[0] = float3{1.0f, 0.5f, 0.25f};
+            for (u32 coefficient = 1u; coefficient <= 6u; ++coefficient) {
+                source.m_coefficients[coefficient] = float3{
+                    float(coefficient), -float(coefficient), float(7u - coefficient)};
+            }
+
+            source.m_coefficients[1].x = 127.0f;
+            if (record == 2u)
+                source.m_coefficients[7].y = 1.0f;
+
+            if (record == 3u)
+                source.m_coefficients[8].z = -1.0f;
+
+            const auto generic = packCH(source);
+            PPR_TEST_ASSERT(generic.has_value());
+            inputs[record] = *generic;
+            if (record == 1u)
+                expected[record] = unpackCH(*generic);
+        }
+
+        const auto input = makeStorageBuffer(device, sizeof(inputs), sizeof(PackedCH), inputs.data());
+        std::array<lighting::PackedFeedbackCH, count> packed{};
+        std::array<u32, count> accepted{};
+        std::array<float, count * 9u * 4u> decoded{};
+        const auto packed_output = makeStorageBuffer(device, sizeof(packed), sizeof(lighting::PackedFeedbackCH));
+        const auto accepted_output = makeStorageBuffer(device, sizeof(accepted), sizeof(u32));
+        const auto decoded_output = makeStorageBuffer(device, sizeof(decoded), 4u * sizeof(float));
+
+        setCodecProbe(*pipeline.m_root, count);
+        bindBuffer(*pipeline.m_root, "g_codec_fine_ch", input);
+        bindBuffer(*pipeline.m_root, "g_codec_feedback_out", packed_output);
+        bindBuffer(*pipeline.m_root, "g_codec_feedback_accepted", accepted_output);
+        bindBuffer(*pipeline.m_root, "g_codec_ch_out", decoded_output);
+
+        auto encoder = makeEncoder(fixture);
+        auto *const pass = encoder->beginComputePass();
+        PPR_TEST_ASSERT(pass != nullptr);
+        pass->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
+        pass->dispatchCompute(1u, 1u, 1u);
+        pass->end();
+        submit(fixture, *encoder);
+
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(packed_output, 0u, sizeof(packed), packed.data())));
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(accepted_output, 0u, sizeof(accepted), accepted.data())));
+        PPR_TEST_ASSERT(not make_error_code(device.readBuffer(decoded_output, 0u, sizeof(decoded), decoded.data())));
+        PPR_TEST_ASSERT(accepted == (std::array<u32, count>{1u, 1u, 0u, 0u}));
+
+        for (u32 record = 0u; record < count; ++record) {
+            const auto cpu = lighting::packFeedbackCH(unpackCH(inputs[record]));
+            PPR_TEST_ASSERT(cpu.has_value() == (accepted[record] == 1u));
+            PPR_TEST_ASSERT(packed[record].m_words == (cpu ? cpu->m_words : lighting::PackedFeedbackCH{}.m_words));
+
+            for (u32 coefficient = 0u; coefficient < 9u; ++coefficient) {
+                for (u32 channel = 0u; channel < 3u; ++channel) {
+                    PPR_TEST_ASSERT(
+                        std::bit_cast<u32>(decoded[(record * 9u + coefficient) * 4u + channel]) ==
+                        std::bit_cast<u32>(expected[record].m_coefficients[coefficient][channel]));
+                }
+            }
+        }
+    };
 
     PPR_UNIT_TEST (gpu_decodes_every_record_identically_to_the_cpu_codec) {
         Fixture fixture;
@@ -1422,9 +1568,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         const auto exposed = makeStorageBuffer(device, sizeof(open), sizeof(u32), open.data());
         const auto incident = makeStorageBuffer(device, sizeof(open), sizeof(u32), open.data());
         std::array<lighting::PackedDisplayCHAC, probes> display{};
-        std::array<PackedCH, probes> feedback{};
+        std::array<lighting::PackedFeedbackCH, probes> feedback{};
         const auto display_buffer = makeStorageBuffer(device, sizeof(display), sizeof(display.front()));
-        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(PackedCH));
+        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(lighting::PackedFeedbackCH));
         rhi::ComPtr<rhi::ITexture> display_dc{};
         const rhi::TextureDesc dc_desc = lighting::displayCHTextureDesc(edge / 2u);
         PPR_TEST_ASSERT(not make_error_code(device.createTexture(dc_desc, nullptr, display_dc.writeRef())));
@@ -1642,14 +1788,14 @@ namespace pP::tests::detail::WorldLightingCodec {
 
         const rhi::TextureDesc dc_desc = lighting::displayCHTextureDesc(edge / 2u);
         std::array<lighting::PackedDisplayCHAC, probes> display{};
-        std::array<PackedCH, probes> feedback{};
+        std::array<lighting::PackedFeedbackCH, probes> feedback{};
         const auto display_buffer = makeStorageBuffer(device, sizeof(display), sizeof(display.front()));
-        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(PackedCH));
+        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(lighting::PackedFeedbackCH));
         rhi::ComPtr<rhi::ITexture> display_dc{};
         PPR_TEST_ASSERT(not make_error_code(device.createTexture(dc_desc, nullptr, display_dc.writeRef())));
 
         const auto run = [&](rhi::IBuffer *const exposure, rhi::IBuffer *const incident,
-                             std::array<PackedCH, probes> &feedback_out) {
+                             std::array<lighting::PackedFeedbackCH, probes> &feedback_out) {
             bindBuffer(*pipeline.m_root, "g_hrc_exposed", exposure);
             bindBuffer(*pipeline.m_root, "g_hrc_display_incident", incident);
             bindBridgeExclusion(device, *pipeline.m_root, edge);
@@ -1673,9 +1819,9 @@ namespace pP::tests::detail::WorldLightingCodec {
                 not make_error_code(device.readBuffer(feedback_buffer, 0u, sizeof(feedback), feedback_out.data())));
         };
 
-        std::array<PackedCH, probes> baseline_feedback{};
+        std::array<lighting::PackedFeedbackCH, probes> baseline_feedback{};
         run(baseline_exposed_buffer, baseline_incident_buffer, baseline_feedback);
-        std::array<PackedCH, probes> mixed_feedback{};
+        std::array<lighting::PackedFeedbackCH, probes> mixed_feedback{};
         run(mixed_exposed_buffer, mixed_incident_buffer, mixed_feedback);
         PPR_TEST_ASSERT(std::memcmp(mixed_feedback.data(), baseline_feedback.data(), sizeof(baseline_feedback)) == 0);
 
@@ -1685,7 +1831,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(
             not make_error_code(device.readBuffer(status_buffer, 0u, sizeof(clean_words), clean_words.data())));
         PPR_TEST_ASSERT(clean_words[7u * 8u] == 0xffff'ffffu and clean_words[7u * 8u + 1u] == 0xffff'ffffu);
-        const float3 open_c0 = unpackCH(baseline_feedback[1u]).m_coefficients[0];
+        const float3 open_c0 = lighting::unpackFeedbackCH(baseline_feedback[1u]).m_coefficients[0];
         PPR_TEST_ASSERT(std::isfinite(open_c0.x) and std::isfinite(open_c0.y) and std::isfinite(open_c0.z));
         PPR_TEST_ASSERT(open_c0.x > open_c0.y and open_c0.y > open_c0.z);
 
@@ -1802,7 +1948,7 @@ namespace pP::tests::detail::WorldLightingCodec {
             device, sizeof(huge_exposed), sizeof(u32), huge_exposed.data());
         const auto huge_incident_buffer = makeStorageBuffer(
             device, sizeof(huge_incident), sizeof(u32), huge_incident.data());
-        std::array<PackedCH, probes> huge_feedback{};
+        std::array<lighting::PackedFeedbackCH, probes> huge_feedback{};
         run(huge_exposed_buffer, huge_incident_buffer, huge_feedback);
 
         std::array<u32, 8u * 8u> reported{};
@@ -2049,9 +2195,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(not make_error_code(constants.setData(&bridge_stage, sizeof(bridge_stage))));
 
         std::array<lighting::PackedDisplayCHAC, probes> display{};
-        std::array<PackedCH, probes> feedback{};
+        std::array<lighting::PackedFeedbackCH, probes> feedback{};
         const auto display_buffer = makeStorageBuffer(device, sizeof(display), sizeof(display.front()));
-        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(PackedCH));
+        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(lighting::PackedFeedbackCH));
         rhi::ComPtr<rhi::ITexture> display_dc{};
         const rhi::TextureDesc dc_desc = lighting::displayCHTextureDesc(edge / 2u);
         PPR_TEST_ASSERT(not make_error_code(device.createTexture(dc_desc, nullptr, display_dc.writeRef())));
@@ -2123,7 +2269,7 @@ namespace pP::tests::detail::WorldLightingCodec {
             PPR_TEST_ASSERT(open_words[kStatusRecord * 8u + word] == kNoFailure);
         }
 
-        const CH open_feedback = unpackCH(feedback[0u]);
+        const CH open_feedback = lighting::unpackFeedbackCH(feedback[0u]);
         PPR_TEST_ASSERT(open_feedback.m_coefficients[0].x == 0.0f);
         PPR_TEST_ASSERT(open_feedback.m_coefficients[0].y == 65408.0f);
         PPR_TEST_ASSERT((feedback[0u].m_words[2u] & 0xffu) == 0u);
@@ -2139,7 +2285,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         PPR_TEST_ASSERT(mixed_words[kStatusRecord * 8u + 1u] == (kBridgeTag | 2u));
         PPR_TEST_ASSERT(numericIndexIsBridgeProbe(mixed_words[kStatusRecord * 8u + 1u]));
         PPR_TEST_ASSERT(numericIndexValue(mixed_words[kStatusRecord * 8u + 1u]) == 2u);
-        PPR_TEST_ASSERT(feedback[2u].m_words == (std::array<u32, 8u>{}));
+        PPR_TEST_ASSERT(feedback[2u].m_words == (std::array<u32, 7u>{}));
 
         const lighting::DisplayCHTexel mixed_texel = read_texel(2u);
         PPR_TEST_ASSERT(
@@ -2151,7 +2297,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         const auto dense_words = read_bridge(bridge_status_3.get());
         PPR_TEST_ASSERT(dense_words[kStatusRecord * 8u] == kNoFailure);
         PPR_TEST_ASSERT(dense_words[kStatusRecord * 8u + 1u] == (kBridgeTag | 3u));
-        PPR_TEST_ASSERT(feedback[3u].m_words == (std::array<u32, 8u>{}));
+        PPR_TEST_ASSERT(feedback[3u].m_words == (std::array<u32, 7u>{}));
 
         const lighting::DisplayCHTexel dense_texel = read_texel(3u);
         PPR_TEST_ASSERT(
@@ -2212,9 +2358,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         bindBuffer(*pipeline.m_root, "g_numeric_status", status_buffer);
 
         std::array<lighting::PackedDisplayCHAC, probes> display{};
-        std::array<PackedCH, probes> feedback{};
+        std::array<lighting::PackedFeedbackCH, probes> feedback{};
         const auto display_buffer = makeStorageBuffer(device, sizeof(display), sizeof(display.front()));
-        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(PackedCH));
+        const auto feedback_buffer = makeStorageBuffer(device, sizeof(feedback), sizeof(lighting::PackedFeedbackCH));
         rhi::ComPtr<rhi::ITexture> display_dc{};
         const rhi::TextureDesc dc_desc = lighting::displayCHTextureDesc(edge / 2u);
         PPR_TEST_ASSERT(not make_error_code(device.createTexture(dc_desc, nullptr, display_dc.writeRef())));
@@ -2254,7 +2400,7 @@ namespace pP::tests::detail::WorldLightingCodec {
 
             // Raw RGB9E5 feedback keeps its existing shared exponent and
             // therefore cannot represent the weak channels.
-            const float3 feedback_c0 = unpackCH(feedback[probe]).m_coefficients[0];
+            const float3 feedback_c0 = lighting::unpackFeedbackCH(feedback[probe]).m_coefficients[0];
             PPR_TEST_ASSERT(feedback_c0.x == 32.0f and feedback_c0.y == 0.0f and feedback_c0.z == 0.0f);
         }
 
@@ -2390,9 +2536,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         const std::vector<u8> thermal_data(lighting::kThermalLutBytes);
         const auto thermal = makeStorageBuffer(
             device, thermal_data.size(), lighting::kThermalLutStride, thermal_data.data());
-        std::array<lighting::PackedCH, (kHrcTestEdge / 2u) * (kHrcTestEdge / 2u)> prior_words{};
+        std::array<lighting::PackedFeedbackCH, (kHrcTestEdge / 2u) * (kHrcTestEdge / 2u)> prior_words{};
         if (draw_seed != nullptr) {
-            const auto packed_prior = packCH(draw_seed->m_prior);
+            const auto packed_prior = lighting::packFeedbackCH(draw_seed->m_prior);
             PPR_TEST_ASSERT(packed_prior.has_value());
             std::ranges::fill(prior_words, *packed_prior);
         }
@@ -2403,7 +2549,7 @@ namespace pP::tests::detail::WorldLightingCodec {
         }
 
         const auto prior = makeStorageBuffer(
-            device, sizeof(prior_words), sizeof(lighting::PackedCH), prior_words.data());
+            device, sizeof(prior_words), sizeof(lighting::PackedFeedbackCH), prior_words.data());
         const auto exposed = makeStorageBuffer(device, sizeof(exposed_words), sizeof(u32), exposed_words.data());
         std::array<HrcMediumWords, kHrcTestCells> poisoned_medium{};
         poisoned_medium.fill({0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu});
@@ -2783,16 +2929,16 @@ namespace pP::tests::detail::WorldLightingCodec {
         };
 
         const auto expectedFace = [&](const CH &prior, const float signed_term) {
-            const auto packed = packCH(prior);
+            const auto packed = lighting::packFeedbackCH(prior);
             PPR_TEST_ASSERT(packed.has_value());
-            const CH decoded = unpackCH(*packed);
+            const CH decoded = lighting::unpackFeedbackCH(*packed);
             return std::max(0.0f, decoded.m_coefficients[0].x * kChY0 + signed_term);
         };
 
         const auto expectedDiagonal = [&](const CH &prior) {
-            const auto packed = packCH(prior);
+            const auto packed = lighting::packFeedbackCH(prior);
             PPR_TEST_ASSERT(packed.has_value());
-            const CH decoded = unpackCH(*packed);
+            const CH decoded = lighting::unpackFeedbackCH(*packed);
             const float first = decoded.m_coefficients[1].x * (3.0f / 5.0f) +
                                 decoded.m_coefficients[2].x * (4.0f / 5.0f);
             return std::max(0.0f, decoded.m_coefficients[0].x * kChY0 + first * kFirstOrder);
@@ -2806,9 +2952,9 @@ namespace pP::tests::detail::WorldLightingCodec {
         };
 
         constexpr float kVisible{1000.0f};
-        const auto packed_a = packCH(makePrior(kVisible, 0.0f));
+        const auto packed_a = lighting::packFeedbackCH(makePrior(kVisible, 0.0f));
         PPR_TEST_ASSERT(packed_a.has_value());
-        const float decoded_a = unpackCH(*packed_a).m_coefficients[1].x;
+        const float decoded_a = lighting::unpackFeedbackCH(*packed_a).m_coefficients[1].x;
         const auto positive = makePrior(kVisible, 0.0f);
         const auto negative = makePrior(-kVisible, 0.0f);
 
@@ -2822,9 +2968,9 @@ namespace pP::tests::detail::WorldLightingCodec {
 
         // North uses Cs1 on the other axis.
         const auto sine_prior = makePrior(0.0f, kVisible);
-        const auto packed_sine = packCH(sine_prior);
+        const auto packed_sine = lighting::packFeedbackCH(sine_prior);
         PPR_TEST_ASSERT(packed_sine.has_value());
-        const float decoded_sine = unpackCH(*packed_sine).m_coefficients[2].x;
+        const float decoded_sine = lighting::unpackFeedbackCH(*packed_sine).m_coefficients[2].x;
         assertFace(runFace(sine_prior, kNorth, kNorth), expectedFace(sine_prior, decoded_sine * kFirstOrder));
 
         // Two exposed faces keep the componentwise maximum: with positive Cc1
@@ -2942,7 +3088,8 @@ namespace pP::tests::detail::WorldLightingCodec {
         auto transport = core;
         constexpr u32 medium_stride = 4u * sizeof(u32);
         transport.add(query_buffer("medium", cells * medium_stride, medium_stride, 1u));
-        transport.add(query_buffer("feedback_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedCH), 2u));
+        transport.add(
+            query_buffer("feedback_ch", WorldLightingPass::kFineCHBytes, sizeof(lighting::PackedFeedbackCH), 2u));
         transport.add(query_buffer("display_ac", lighting::kDisplayCHAcBytes, sizeof(lighting::PackedDisplayCHAC), 2u));
         ::rhi::ResourceMemoryRequirements dc{};
         PPR_TEST_ASSERT(
@@ -3239,10 +3386,12 @@ namespace pP::tests {
                 detail::WorldLightingCodec::display_ch_quantizes_ac_with_its_stored_step,
                 detail::WorldLightingCodec::display_ch_preserves_direct_half_extrema_and_admission,
                 detail::WorldLightingCodec::ch_signed_ac_endpoints_scale_zero_and_dc_range,
+                detail::WorldLightingCodec::feedback_ch_rejects_live_order_four_and_preserves_six_ac_bits,
                 detail::WorldLightingCodec::cell_rounds_to_binary16_and_rejects_invalid_kelvin,
                 detail::WorldLightingCodec::source_material_multiplies_emission_in_binary64_and_zeroes_metals,
                 detail::WorldLightingCodec::last_trace_frame_follows_the_four_frame_schedule,
                 detail::WorldLightingCodec::gpu_reflection_matches_record_strides_and_word_offsets,
+                detail::WorldLightingCodec::gpu_feedback_contract_preserves_live_bits_and_rejects_order_four,
                 detail::WorldLightingCodec::gpu_decodes_every_record_identically_to_the_cpu_codec,
                 detail::WorldLightingCodec::gpu_interval_category_accepts_fp16_maximum_and_rejects_above,
                 detail::WorldLightingCodec::gpu_hrc_bridge_projects_a_one_sided_sector_at_the_correct_azimuth,

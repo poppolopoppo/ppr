@@ -33,6 +33,16 @@ export namespace pP::lighting {
 
     static_assert(sizeof(PackedCH) == 32u and alignof(PackedCH) == 4u);
 
+    // HRC feedback only: RGB9E5 C0, FP32 step, eighteen signed C1..C6
+    // bytes and two zero padding bytes. C7/C8 must be zero on admission.
+    struct PackedFeedbackCH {
+        std::array<u32, 7u> m_words{};
+    };
+
+    static_assert(sizeof(PackedFeedbackCH) == 28u and alignof(PackedFeedbackCH) == 4u);
+    static_assert(PPR_OFFSETOF(PackedFeedbackCH, m_words) == 0u);
+    static_assert(std::is_standard_layout_v<PackedFeedbackCH> and std::is_trivially_copyable_v<PackedFeedbackCH>);
+
     // Display only. The texel is RGBA16F holding direct per-channel binary16
     // C0 with alpha positive zero; the independent storage-buffer record ends
     // with a BF16 step in the high half of word 4. Raw feedback keeps its own
@@ -74,15 +84,15 @@ export namespace pP::lighting {
 
     inline constexpr u32 kLightingEdge{1024u};
 
-    // Feedback keeps the 32-byte record. Display stores its DC texture and
+    // Feedback stores only C0..C6. Display stores its DC texture and
     // AC buffer independently at the same probe resolution.
     inline constexpr u32 kFineCHEdge{512u};
     inline constexpr u32 kFineCHRecordCount{kFineCHEdge * kFineCHEdge};
-    inline constexpr u64 kFineCHBytes{static_cast<u64>(kFineCHRecordCount) * sizeof(PackedCH)};
+    inline constexpr u64 kFineCHBytes{static_cast<u64>(kFineCHRecordCount) * sizeof(PackedFeedbackCH)};
     inline constexpr u64 kDisplayCHDcBytes{static_cast<u64>(kFineCHRecordCount) * sizeof(DisplayCHTexel)};
     inline constexpr u64 kDisplayCHAcBytes{static_cast<u64>(kFineCHRecordCount) * sizeof(PackedDisplayCHAC)};
 
-    static_assert(kFineCHBytes == 8'388'608u);
+    static_assert(kFineCHBytes == 7'340'032u);
     static_assert(kDisplayCHDcBytes == 2'097'152u and kDisplayCHAcBytes == 5'242'880u);
 
     [[nodiscard]] rhi::TextureDesc displayCHTextureDesc(u32 edge = kFineCHEdge) noexcept;
@@ -141,6 +151,10 @@ export namespace pP::lighting {
     // Feedback CH: RGB9E5 C0, FP32 shared AC scale, six words of signed int8 AC.
     [[nodiscard]] Expected<PackedCH> packCH(const CH &value);
     [[nodiscard]] CH unpackCH(const PackedCH &value) noexcept;
+
+    // Rejects nonzero or nonfinite C7/C8; never truncates an eight-AC input.
+    [[nodiscard]] Expected<PackedFeedbackCH> packFeedbackCH(const CH &value);
+    [[nodiscard]] CH unpackFeedbackCH(const PackedFeedbackCH &value) noexcept;
 
     // Host codec result, not an interleaved GPU record. Order four is omitted.
     struct DisplayCH {

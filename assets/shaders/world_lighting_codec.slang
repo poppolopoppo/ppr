@@ -1,5 +1,5 @@
 // Shared world-lighting record codecs. Mirrors the C++ PackedInterval,
-// PackedCH, SourceMaterial and resolved-cell words byte for byte. Every
+// PackedCH, PackedFeedbackCH, SourceMaterial and resolved-cell words byte for byte. Every
 // component is extracted from explicit integer words: no native half3, int8
 // vector or struct-layout assumption is part of this ABI.
 #ifndef PPR_WORLD_LIGHTING_CODEC_SLANG
@@ -18,6 +18,13 @@ struct PackedCH {
     uint m_dc;       // word 0: RGB9E5 C0 coefficient
     float m_scale;   // word 1: FP32 shared AC quantization scale
     uint m_ac[6];    // words 2-7: eight signed int8 RGB triplets, four bytes per word
+};
+
+// HRC feedback only. C7/C8 are absent, not silently discarded generic inputs.
+struct PackedFeedbackCH {
+    uint m_dc;       // word 0: RGB9E5 C0 coefficient
+    float m_scale;   // word 1: FP32 shared AC quantization scale
+    uint m_ac[5];    // words 2-6: C1..C6 signed RGB bytes, then two zero pad bytes
 };
 
 struct PackedDisplayCHAC {
@@ -225,6 +232,36 @@ PackedCH packCH(CH value) {
     }
 
     return packed;
+}
+
+// ------------------------------------------------------------------
+// six-AC feedback CH (checked admission, generic quantization preserved)
+// ------------------------------------------------------------------
+
+bool packFeedbackCH(CH value, out PackedFeedbackCH packed) {
+    packed = {};
+    if (any(value.m_coefficients[7] != float3(0.0)) ||
+        any(value.m_coefficients[8] != float3(0.0))) return false;
+
+    const PackedCH generic = packCH(value);
+    packed.m_dc = generic.m_dc;
+    packed.m_scale = generic.m_scale;
+    for (uint word = 0u; word < 5u; ++word) {
+        packed.m_ac[word] = generic.m_ac[word];
+    }
+    return true;
+}
+
+CH unpackFeedbackCH(PackedFeedbackCH value) {
+    PackedCH generic = {};
+    generic.m_dc = value.m_dc;
+    generic.m_scale = value.m_scale;
+    for (uint word = 0u; word < 5u; ++word) {
+        generic.m_ac[word] = value.m_ac[word];
+    }
+    // Ignore both padding bytes; the generic decoder must see zero C7/C8.
+    generic.m_ac[4] &= 0xffffu;
+    return unpackCH(generic);
 }
 
 // ------------------------------------------------------------------

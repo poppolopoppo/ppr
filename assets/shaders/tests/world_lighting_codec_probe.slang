@@ -22,6 +22,8 @@ StructuredBuffer<uint> g_codec_rgb9e5;
 
 RWStructuredBuffer<float4> g_codec_interval_out;
 RWStructuredBuffer<float4> g_codec_ch_out;
+RWStructuredBuffer<PackedFeedbackCH> g_codec_feedback_out;
+RWStructuredBuffer<uint> g_codec_feedback_accepted;
 RWStructuredBuffer<float4> g_codec_source_emission_out;
 RWStructuredBuffer<float4> g_codec_source_diffuse_out;
 RWStructuredBuffer<float2> g_codec_cell_out;
@@ -50,6 +52,26 @@ void decodeRecords(uint3 id : SV_DispatchThreadID) {
     g_codec_cell_out[id.x] = float2(float(unpackCellMaterial(cell)), unpackCellTemperature(cell));
 
     g_codec_rgb9e5_out[id.x] = float4(unpackRGB9E5(g_codec_rgb9e5[id.x]), 0.0);
+}
+
+// The generic input deliberately permits order four; the feedback packer must
+// explicitly reject it, not reinterpret the 32-byte input as a 28-byte record.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void feedbackRecords(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= g_codec_probe.m_count) return;
+
+    const CH input = unpackCH(g_codec_fine_ch[id.x]);
+    PackedFeedbackCH packed;
+    g_codec_feedback_accepted[id.x] = packFeedbackCH(input, packed) ? 1u : 0u;
+    g_codec_feedback_out[id.x] = packed;
+
+    // Neither padding byte may become C7/C8 during decode.
+    packed.m_ac[4] |= 0xffff0000u;
+    const CH decoded = unpackFeedbackCH(packed);
+    for (uint coefficient = 0u; coefficient < 9u; ++coefficient) {
+        g_codec_ch_out[id.x * 9u + coefficient] = float4(decoded.m_coefficients[coefficient], 0.0);
+    }
 }
 
 // Encode-category boundary probe: interval radiance 65,504 is the FP16 maximum

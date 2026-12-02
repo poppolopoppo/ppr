@@ -225,6 +225,36 @@ namespace pP::lighting {
     }
 
     // ------------------------------------------------------------------
+    // six-AC feedback circular harmonics
+    // ------------------------------------------------------------------
+
+    Expected<PackedFeedbackCH> packFeedbackCH(const CH &value) {
+        for (u32 coefficient = 7u; coefficient < value.m_coefficients.size(); ++coefficient) {
+            const RgbComponents ac = componentsOf(value.m_coefficients[coefficient]);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                WorldLighting,
+                ac.m_r == 0.0f and ac.m_g == 0.0f and ac.m_b == 0.0f ? std::error_code{} : invalidArgument());
+        }
+
+        // Reuse the generic quantizer after checking the six-AC contract:
+        // the live coefficients retain exactly the same bytes and FP32 step.
+        const auto generic = packCH(value);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldLighting, generic ? std::error_code{} : generic.error());
+
+        PackedFeedbackCH packed{};
+        std::copy_n(generic->m_words.begin(), packed.m_words.size(), packed.m_words.begin());
+        return packed;
+    }
+
+    CH unpackFeedbackCH(const PackedFeedbackCH &value) noexcept {
+        PackedCH generic{};
+        std::copy(value.m_words.begin(), value.m_words.end(), generic.m_words.begin());
+        // Padding is not an AC coefficient, even if a diagnostic input sets it.
+        generic.m_words[6u] &= 0xffffu;
+        return unpackCH(generic);
+    }
+
+    // ------------------------------------------------------------------
     // display circular harmonics
     // ------------------------------------------------------------------
 

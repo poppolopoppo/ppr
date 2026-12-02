@@ -44,7 +44,7 @@ the 4/8/32-byte structured records, the four-sample target dump entries and the
 history/status probes. No runtime pass loads it.
 
 `world_lighting_codec.slang` is the shared explicit-word mirror of the C++
-world-lighting records (`PackedInterval`, `PackedCH`, `PackedDisplayCHAC`,
+world-lighting records (`PackedInterval`, `PackedCH`, `PackedFeedbackCH`, `PackedDisplayCHAC`,
 `SourceMaterial`, resolved cell). It decodes FP16, RGB9E5, BF16 and signed
 int8 AC bytes with explicit word extraction; no native half3/int8 struct
 layout is part of the ABI.
@@ -69,7 +69,8 @@ contribute exposed-face incident light; wholly dense neighbourhoods use the sepa
 The RGBA16F DC and signed AC display outputs publish together. DC stores the
 checked FP32 C0 as direct per-channel binary16 (alpha positive zero), so weak
 channels survive a bright one; raw feedback keeps its own shared-exponent
-RGB9E5 word. A GPU jump
+RGB9E5 word in a separate 28-byte six-AC feedback record (C7/C8 decode as zero).
+The generic eight-AC codec remains 32 bytes and rejects no live orders. A GPU jump
 flood caches nearest open offsets only when the resolved sink mask changes.
 `world_lighting_hrc_interval.slang`
 defines the tagged interval math; `world_lighting_sky.slang` integrates the

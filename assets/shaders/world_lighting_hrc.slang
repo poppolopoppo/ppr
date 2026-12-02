@@ -5,7 +5,7 @@
 #include "thermal_emission.slang"
 
 // Prior accepted fine field for one diffuse feedback iteration.
-StructuredBuffer<PackedCH> g_fine_ch;
+StructuredBuffer<PackedFeedbackCH> g_fine_ch;
 #include "world_lighting_ch.slang"
 
 struct HrcStage {
@@ -46,7 +46,7 @@ StructuredBuffer<HrcScalarRGB> g_hrc_bridge_octants;
 [[vk::image_format("rgba16f")]]
 RWTexture2D<float4> g_hrc_display_dc_out;
 RWStructuredBuffer<PackedDisplayCHAC> g_hrc_display_ac_out;
-RWStructuredBuffer<PackedCH> g_hrc_feedback_ch_out;
+RWStructuredBuffer<PackedFeedbackCH> g_hrc_feedback_ch_out;
 StructuredBuffer<uint> g_hrc_exposed;
 RWStructuredBuffer<uint> g_hrc_display_incident_out;
 StructuredBuffer<uint> g_hrc_display_incident;
@@ -314,7 +314,7 @@ float3 hrcPriorDC(int2 cell) {
             (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
         if (weight <= 0.0) continue;
         const int2 index = clamp(base + offset, int2(0), last);
-        const CH field = unpackCH(g_fine_ch[index.y * int(kFineCHEdge) + index.x]);
+        const CH field = unpackFeedbackCH(g_fine_ch[index.y * int(kFineCHEdge) + index.x]);
         c0 += field.m_coefficients[0] * weight;
         total += weight;
     }
@@ -434,7 +434,7 @@ float3 hrcPriorFace(int2 cell, float2 normal, bool diagonal) {
             (offset.y == 0 ? 1.0 - fraction.y : fraction.y);
         if (weight <= 0.0) continue;
         const int2 index = clamp(base + offset, int2(0), int2(fine_edge - 1));
-        const CH field = unpackCH(g_fine_ch[index.y * fine_edge + index.x]);
+        const CH field = unpackFeedbackCH(g_fine_ch[index.y * fine_edge + index.x]);
         c0 += field.m_coefficients[0] * weight;
         c1 += field.m_coefficients[1] * weight;
         c2 += field.m_coefficients[2] * weight;
@@ -864,7 +864,10 @@ void hrcBridgeCH(uint2 probe : SV_DispatchThreadID) {
     CH feedback_field = hrcProjectCH(base, 0xfu, float3(0.0));
     feedback_field.m_coefficients[0] = hrcContainPacked(feedback_field.m_coefficients[0], report_index);
     feedback_field = hrcContainAC(feedback_field, report_index);
-    const PackedCH feedback = packCH(feedback_field);
+    PackedFeedbackCH feedback;
+    if (!packFeedbackCH(feedback_field, feedback)) {
+        numericRecordFailure(g_hrc_stage.statusRecord, kNumericInvalidState, report_index);
+    }
     g_hrc_feedback_ch_out[index] = feedback;
     if (g_hrc_stage.scene != 0u) return;
 

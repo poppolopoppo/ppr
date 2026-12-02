@@ -148,11 +148,11 @@ particle admission.
 device/pass ownership (not the removed optical oracle). `App.Renderer.WorldLighting.cppm/.cpp`
 owns checked codecs and thermal-table shapes; shader mirrors live in
 `world_lighting_codec.slang` and `thermal_emission.slang`. `SourceMaterial` is 8
-bytes and the feedback-only `PackedCH` is 32 bytes. The 512-square feedback
-pair is 16 MiB. Each display slot instead owns a 2 MiB RGBA16F direct binary16
+bytes and the six-AC `PackedFeedbackCH` is 28 bytes (generic eight-AC `PackedCH`
+remains 32 bytes). The 512-square feedback pair is 14 MiB. Each display slot owns a 2 MiB RGBA16F direct binary16
 C0 texture and a 5 MiB buffer of 20-byte signed AC/BF16 records (14 MiB for both
 slots). Display C0 encodes each checked channel with its own binary16 exponent
-and writes alpha positive zero; raw feedback keeps its RGB9E5 word and 32-byte
+and writes alpha positive zero; raw feedback keeps its RGB9E5 word and 28-byte
 record. The intrinsic RGB9E5 source cache is still 4 MiB.
 See the [shader map](../../../../assets/shaders/codemap.md).
 
