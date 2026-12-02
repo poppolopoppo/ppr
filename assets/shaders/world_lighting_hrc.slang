@@ -1012,9 +1012,21 @@ void hrcDrawCells(uint3 tid : SV_DispatchThreadID) {
     const uint quadrant = g_hrc_stage.batchIntervalStride != 0u
                               ? g_hrc_stage.quadrantBase + g_hrc_stage.quadrantStride * tid.z
                               : g_hrc_stage.quadrant;
-    const int2 cell = int2(tid.x % edge, tid.x / edge);
-    const int2 p = hrcWorld(cell, quadrant);
-    const uint output = uint(p.x) + uint(p.y) * edge;
+    const int end = int(edge) - 1;
+    uint output;
+    int2 cell;
+    if (quadrant == 1u || quadrant == 3u) {
+        // Quadrants 1/3 rotate local rows onto world columns. Traverse the
+        // world-linear output first and inverse-rotate to the local cell so
+        // adjacent lanes read and store adjacent records instead of stride-edge.
+        const int2 world = int2(tid.x % edge, tid.x / edge);
+        cell = quadrant == 1u ? int2(world.y, end - world.x) : int2(end - world.y, world.x);
+        output = tid.x;
+    } else {
+        cell = int2(tid.x % edge, tid.x / edge);
+        const int2 world = hrcWorld(cell, quadrant);
+        output = uint(world.x) + uint(world.y) * edge;
+    }
     const HrcDrawSides sides = hrcDrawSides(cell, output, quadrant, tid.z == 0u);
     const uint octant = (quadrant * 2u) * edge * edge + output;
     g_hrc_octants[octant] = hrcFieldValue(sides.m_side[0], output);
