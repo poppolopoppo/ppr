@@ -815,7 +815,9 @@ CH hrcProjectCH(uint2 base, uint open_mask, float3 display_incident) {
         field.m_coefficients[coefficient] = float3(0.0);
     }
     field.m_coefficients[0] = (mean + display_incident) * kInvY0;
-    for (uint m = 1u; m <= 4u; ++m) {
+    // Orders 7/8 (m = 4) are zeroed below: cos4/sin4 sample the eight sector
+    // centres at Nyquist, so the projection never publishes them. Stop at 3.
+    for (uint m = 1u; m <= 3u; ++m) {
         float3 cosine_sum = float3(0.0);
         float3 sine_sum = float3(0.0);
         for (uint sector = 0u; sector < 8u; ++sector) {
