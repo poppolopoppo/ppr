@@ -166,9 +166,9 @@ export namespace pP::colony {
         u32 cells_per_metre = 1u);
 
     /// Advances one agent's waypoint cursor and resolves velocity (ladder
-    /// zones climb). The finder supplies pending replacement state, if used.
-    /// Mutates only PathComp.m_cursor / Needs / Plan progress.
+    /// zones climb). Checks the next waypoint and goal against current terrain;
+    /// newly blocked results requeue from the actual pose with neutral intent.
     [[nodiscard]] std::error_code agentIntent(
-        sim::Registry &registry, sim::Entity entity, Intent &intent, u32 cells_per_metre = 1u,
-        const Pathfinder *finder = nullptr);
+        const sim::ChunkGrid &grid, sim::Registry &registry, Pathfinder &finder, sim::Entity entity, Intent &intent,
+        u32 cells_per_metre = 1u);
 }
