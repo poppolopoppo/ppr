@@ -22,9 +22,9 @@ struct BackgroundLayer {
     uint m_color_rgba;
     float m_repeat_period_m;
     float m_parallax_factor;
-    uint m_reserved0;
-    uint m_reserved1;
-    uint m_reserved2;
+    float m_linear_tint_r;
+    float m_linear_tint_g;
+    float m_linear_tint_b;
 };
 struct GridFrame {
     // Unjittered view * projection, followed by the per-slot visibility mode.

@@ -4514,10 +4514,19 @@ namespace pP {
         frame.m_sampling = m_sampling_key;
         frame.m_layers = m_world.m_background_layers;
 
+        const auto linear_channel = [](const u32 rgba, const u32 shift) {
+            const float encoded = static_cast<float>((rgba >> shift) & 255u) / 255.0f;
+            return encoded <= 0.04045f ? encoded / 12.92f : std::pow((encoded + 0.055f) / 1.055f, 2.4f);
+        };
+
         for (auto &layer: frame.m_layers) {
             if (m_world.m_texture_inventory and layer.m_texture_index < m_world.m_texture_inventory->m_slots.size()) {
                 layer.m_texture_index = m_world.m_texture_inventory->m_slots[layer.m_texture_index];
             }
+
+            layer.m_linear_tint_r = linear_channel(layer.m_color_rgba, 24u);
+            layer.m_linear_tint_g = linear_channel(layer.m_color_rgba, 16u);
+            layer.m_linear_tint_b = linear_channel(layer.m_color_rgba, 8u);
         }
     }
 
