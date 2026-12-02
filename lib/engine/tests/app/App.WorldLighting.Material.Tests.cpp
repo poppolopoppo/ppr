@@ -817,6 +817,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         target_description.arrayLength = 1u;
         target_description.mipCount = 1u;
         target_description.sampleCount = 4u;
+        target_description.sampleQuality = fixture.m_rhi->sceneMsaa4Capabilities().m_sample_quality;
         target_description.format = rhi::Format::RGBA16Float;
         target_description.memoryType = rhi::MemoryType::DeviceLocal;
         target_description.usage = static_cast<rhi::TextureUsage>(
@@ -862,6 +863,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         dump_description.type = rhi::TextureType::Texture2D;
         dump_description.size = {.width = 16u, .height = 4u, .depth = 1u};
         dump_description.sampleCount = 1u;
+        dump_description.sampleQuality = 0u;
         dump_description.usage = static_cast<rhi::TextureUsage>(
             static_cast<u32>(rhi::TextureUsage::ShaderResource) |
             static_cast<u32>(rhi::TextureUsage::UnorderedAccess) |
@@ -1832,6 +1834,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // independently read backdrop; the scene attachment starts black.
         texture.type = rhi::TextureType::Texture2DMS;
         texture.sampleCount = 4u;
+        texture.sampleQuality = fixture.m_rhi->sceneMsaa4Capabilities().m_sample_quality;
         texture.usage = rhi::TextureUsage::DepthStencil;
         rhi::ComPtr<rhi::ITexture> spatial_depth{};
         PPR_TEST_ASSERT(
@@ -3171,6 +3174,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         rhi::TextureDesc native_description = target_description;
         native_description.type = rhi::TextureType::Texture2DMS;
         native_description.sampleCount = 4u;
+        native_description.sampleQuality = fixture.m_rhi->sceneMsaa4Capabilities().m_sample_quality;
         native_description.usage = rhi::TextureUsage::RenderTarget;
         rhi::ComPtr<rhi::ITexture> native_target{};
         PPR_TEST_ASSERT(
@@ -10403,6 +10407,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // production contract is the main scene's 4x + depth signature, so a 1x
         // depth-less target cannot express it. The accumulation keeps its own
         // explicit 1-sample, depth-less signature inside the prepare callback.
+        const u32 scene_sample_quality = fixture.m_rhi->sceneMsaa4Capabilities().m_sample_quality;
         const auto make_color_target = [&](const u32 sample_count, const char *const label) {
             rhi::TextureDesc description{};
             description.type = sample_count > 1u ? rhi::TextureType::Texture2DMS : rhi::TextureType::Texture2D;
@@ -10411,6 +10416,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             description.mipCount = 1u;
             description.format = rhi::Format::RGBA16Float;
             description.sampleCount = sample_count;
+            description.sampleQuality = sample_count == 4u ? scene_sample_quality : 0u;
             description.memoryType = rhi::MemoryType::DeviceLocal;
             description.usage = static_cast<rhi::TextureUsage>(
                 static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::CopySource));
@@ -10431,6 +10437,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         depth_description.mipCount = 1u;
         depth_description.format = rhi::Format::D32Float;
         depth_description.sampleCount = 4u;
+        depth_description.sampleQuality = scene_sample_quality;
         depth_description.memoryType = rhi::MemoryType::DeviceLocal;
         depth_description.usage = rhi::TextureUsage::DepthStencil;
         depth_description.defaultState = rhi::ResourceState::DepthWrite;

@@ -651,6 +651,7 @@ namespace pP {
             desc.targets = targets.data();
             desc.targetCount = static_cast<u32>(formats.size());
             desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
+            desc.multisample.sampleQuality = signature.m_sample_quality;
             desc.depthStencil.format = signature.m_depth_stencil_format.value_or(rhi::Format::Undefined);
             desc.depthStencil.depthTestEnable = depth_test and signature.m_depth_stencil_format.has_value();
             desc.depthStencil.depthWriteEnable = desc.depthStencil.depthTestEnable and (selection or depth_write);

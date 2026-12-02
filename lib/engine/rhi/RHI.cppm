@@ -98,6 +98,22 @@ export namespace pP::rhi {
     using slang_rhi::DeviceType;
 
     // ------------------------------------------------------------------
+    // 4x scene attachment capabilities
+    // ------------------------------------------------------------------
+
+    struct SceneMsaa4Capabilities {
+        // The configuration probed; the flags below state what is supported.
+        u32 m_sample_count{};
+        // Native selector for both the 4x texture and graphics pipeline.
+        // Meaningful for the standard pattern when m_standard_sample_locations is true.
+        u32 m_sample_quality{};
+        bool m_standard_sample_locations{};
+        bool m_sample_rate_shading{};
+        bool m_sampleable_depth{};
+        bool m_indirect_first_instance{};
+    };
+
+    // ------------------------------------------------------------------
     // device-local memory budget
     // ------------------------------------------------------------------
 
@@ -248,6 +264,8 @@ export namespace pP {
         [[nodiscard]] virtual rhi::IRHI &getInstance() const noexcept = 0;
 
         [[nodiscard]] virtual rhi::IDevice &getDevice() const noexcept = 0;
+
+        [[nodiscard]] virtual rhi::SceneMsaa4Capabilities sceneMsaa4Capabilities() const noexcept = 0;
 
         // The native sample taken during this device's initialization.
         [[nodiscard]] virtual std::optional<rhi::DeviceLocalMemoryBudget>

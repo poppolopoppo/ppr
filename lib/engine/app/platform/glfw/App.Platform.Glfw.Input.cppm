@@ -101,6 +101,9 @@ export namespace pP {
 
         void postMouseScrollWheel(const InputContext &context, const float2 &delta) override;
 
+        [[nodiscard]] std::error_code queueExerciseWindowInput(
+            const Window &window, const InputContext &context, std::span<const ExerciseWindowInput> events) override;
+
         // callbacks:
         [[nodiscard]] DeviceCallback::Handle whenDeviceConnected(DeviceCallback::Event on_connected) override;
 

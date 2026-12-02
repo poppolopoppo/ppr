@@ -26,6 +26,7 @@ namespace pP {
             rhi::Format m_format{rhi::Format::Undefined};
             int2 m_extent{zero_v};
             u32 m_sample_count{0u};
+            u32 m_sample_quality{};
         };
 
         // "All remaining" layers/mips sentinel (mirrors the slang-rhi
@@ -93,6 +94,7 @@ namespace pP {
                         safe_narrowing(height),
                     },
                 .m_sample_count = texture_desc.sampleCount,
+                .m_sample_quality = texture_desc.sampleQuality,
             };
             return default_value_v;
         }
@@ -101,7 +103,8 @@ namespace pP {
             const AttachmentInfo &reference, const AttachmentInfo &candidate) noexcept {
             if (reference.m_extent.x != candidate.m_extent.x or
                 reference.m_extent.y != candidate.m_extent.y or
-                reference.m_sample_count != candidate.m_sample_count) [[unlikely]] {
+                reference.m_sample_count != candidate.m_sample_count or
+                reference.m_sample_quality != candidate.m_sample_quality) [[unlikely]] {
                 return std::make_error_code(std::errc::invalid_argument);
             }
             return default_value_v;
@@ -191,6 +194,7 @@ namespace pP {
                 return sample_count.error();
             }
             signature.m_sample_count = *sample_count;
+            signature.m_sample_quality = reference_attachment->m_sample_quality;
 
             out_signature = signature;
             out_target_extent = reference_attachment->m_extent;

@@ -25,6 +25,7 @@ export namespace pP {
     using SharedInputDevice = safe_ptr<const IInputDevice>;
 
     class InputContext;
+    class Window;
     using SharedInputContext = safe_ptr<const InputContext>;
 
     class InputListener;
@@ -52,6 +53,25 @@ export namespace pP {
     enum class EInputMappingPriority : int {
         camera = 1,
     };
+
+    // ------------------------------------------------------------------
+    // display exercise input
+    // ------------------------------------------------------------------
+
+    struct ExercisePointerMove {
+        float2 m_client{zero_v};
+    };
+
+    struct ExercisePrimaryButton {
+        bool m_pressed{};
+    };
+
+    struct ExerciseKey {
+        EKeyboardKey m_key{};
+        bool m_pressed{};
+    };
+
+    using ExerciseWindowInput = std::variant<ExercisePointerMove, ExercisePrimaryButton, ExerciseKey>;
 
     class IInputService : public virtual IService {
     public:
@@ -98,6 +118,14 @@ export namespace pP {
         virtual void postMouseCursorPosition(const InputContext &context, const float2 &absolute_pos) = 0;
 
         virtual void postMouseScrollWheel(const InputContext &context, const float2 &delta) = 0;
+
+        /// Display exercise only: main-thread enqueue for the next ordinary
+        /// window input dispatch. The caller supplies the target window's
+        /// registered context. Events use the native order and routing.
+        [[nodiscard]] virtual std::error_code queueExerciseWindowInput(
+            const Window &, const InputContext &, std::span<const ExerciseWindowInput>) {
+            return std::make_error_code(std::errc::operation_not_supported);
+        }
 
         using DeviceCallback = BroadcastCallback<std::error_code(const IInputDevice &device)>;
 

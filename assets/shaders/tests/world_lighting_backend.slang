@@ -167,6 +167,45 @@ void dumpSamples(uint3 id : SV_DispatchThreadID) {
     }
 }
 
+Texture2DMS<float, 4> g_msaa_depth;
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void dumpDepthSamples(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= g_probe.m_extent)) return;
+    for (uint index = 0u; index < 4u; ++index) {
+        float depth = g_msaa_depth.Load(int2(id.xy), index);
+        g_sample_dump[uint2(id.x * 4u + index, id.y)] = float4(depth, 0.0, 0.0, 1.0);
+    }
+}
+
+// ------------------------------------------------------------------
+// indirect vertex and instance fetch
+// ------------------------------------------------------------------
+
+struct IndirectVertexOutput {
+    float4 m_position : SV_Position;
+    nointerpolation uint4 m_ids : TEXCOORD0;
+};
+
+[shader("vertex")]
+IndirectVertexOutput vertexIndirectBases(uint vertexRecord : TEXCOORD0, uint instanceRecord : TEXCOORD1,
+    uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID) {
+    uint corner = vertexRecord % 3u;
+    float2 uv = float2((corner << 1u) & 2u, corner & 2u);
+    IndirectVertexOutput output;
+    output.m_position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    // Keep the vertex fields uniform across the triangle; the result then does
+    // not depend on which vertex supplies flat interpolation.
+    output.m_ids = uint4(vertexRecord - corner, instanceRecord, vertexId / 3u * 3u, instanceId);
+    return output;
+}
+
+[shader("fragment")]
+float4 fragmentIndirectBases(IndirectVertexOutput input) : SV_Target {
+    return float4(input.m_ids);
+}
+
 // ------------------------------------------------------------------
 // history and status
 // ------------------------------------------------------------------

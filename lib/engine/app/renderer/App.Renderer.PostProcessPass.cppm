@@ -205,6 +205,16 @@ export namespace pP {
         void invalidateRetainedPicture() noexcept;
 
         [[nodiscard]] const PictureSource &pictureSource(const PictureReadLease &lease) const noexcept;
+
+        [[nodiscard]] std::array<FenceCompletionValue, kFrameRingSlots> pictureUseFencesForTest() const noexcept {
+            std::array<FenceCompletionValue, kFrameRingSlots> fences{};
+            for (u32 slot = 0u; slot < fences.size(); ++slot) {
+                fences[slot] = m_slots[slot].m_last_use;
+            }
+
+            return fences;
+        }
+
         // Fixed-P nearest enlargement/crop using the supplied slot's pixels
         // and sharpening settings, followed by a single sRGB transfer.
         [[nodiscard]] std::error_code present(const DrawContext &context, const PictureReadLease &lease);

@@ -452,6 +452,18 @@ namespace pP {
         IRhiService &rhi_service, IShaderService &shader_service, const fs::path &content_dir) {
         rhi::IDevice &device = rhi_service.getDevice();
 
+        const auto capabilities = rhi_service.sceneMsaa4Capabilities();
+        if (not capabilities.m_standard_sample_locations or
+            not capabilities.m_sample_rate_shading or
+            not capabilities.m_sampleable_depth) {
+            PPR_LOG(
+                GridPass, error, "4x scene grid capabilities unavailable",
+                {{"standard_sample_locations", capabilities.m_standard_sample_locations},
+                    {"sample_rate_shading", capabilities.m_sample_rate_shading},
+                    {"sampleable_d32", capabilities.m_sampleable_depth}});
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, std::make_error_code(std::errc::function_not_supported));
+        }
+
         bool shader_state_started = false;
         bool initialization_complete = false;
         PPR_DEFER {
@@ -499,8 +511,7 @@ namespace pP {
         m_shader_service = safe_ptr{&shader_service};
         m_content_dir = content_dir;
         m_device = &device;
-        m_spatial_supported = device.hasFeature("standard-sample-locations-4") and
-                              device.hasFeature("sample-rate-shading");
+        m_spatial_supported = true;
 
         // Every layout on this device shares its startup budget. A new
         // surface generation changes the bundles, not the native sample.
@@ -2454,6 +2465,7 @@ namespace pP {
         pipeline_desc.targets = targets.data();
         pipeline_desc.targetCount = reactive ? 2u : 1u;
         pipeline_desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
+        pipeline_desc.multisample.sampleQuality = signature.m_sample_quality;
         pipeline_desc.depthStencil.format = signature.m_depth_stencil_format.value_or(rhi::Format::Undefined);
         pipeline_desc.depthStencil.depthTestEnable = signature.m_depth_stencil_format.has_value();
         pipeline_desc.depthStencil.depthWriteEnable = signature.m_depth_stencil_format.has_value();
@@ -2569,6 +2581,7 @@ namespace pP {
         pipeline_desc.targets = targets.data();
         pipeline_desc.targetCount = reactive ? 2u : 1u;
         pipeline_desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
+        pipeline_desc.multisample.sampleQuality = signature.m_sample_quality;
         pipeline_desc.depthStencil.format = signature.m_depth_stencil_format.value_or(rhi::Format::Undefined);
         // Translucent cells test the opaque pass's depth but never write it, so
         // they composite over particles without reordering the 2D depth layer.
@@ -3534,7 +3547,8 @@ namespace pP {
                           : std::make_error_code(std::errc::no_buffer_space));
 
         desc.memoryType = rhi::MemoryType::Upload;
-        desc.usage = rhi::BufferUsage::ShaderResource;
+        desc.usage = static_cast<rhi::BufferUsage>(
+            static_cast<u32>(rhi::BufferUsage::ShaderResource) | static_cast<u32>(rhi::BufferUsage::CopySource));
         desc.defaultState = rhi::ResourceState::ShaderResource;
         desc.label = "terrain material palette";
         rhi::ComPtr<rhi::IBuffer> visual_buffer;
@@ -4398,9 +4412,9 @@ namespace pP {
         return {};
     }
 
-    std::error_code GridPass::renderGpuIndirect(const DrawContext &context) {
+    std::error_code GridPass::renderGpuIndirect(const DrawContext &context, const bool hable_eligibility) {
         if (m_world.m_slab) {
-            return renderSlab_(context);
+            return renderSlab_(context, hable_eligibility);
         }
 
         m_surface_retained_table = true;
@@ -4943,6 +4957,7 @@ namespace pP {
             desc.targets = targets.data();
             desc.targetCount = reactive ? 2u : 1u;
             desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
+            desc.multisample.sampleQuality = signature.m_sample_quality;
             desc.depthStencil.format = signature.m_depth_stencil_format.value_or(rhi::Format::Undefined);
             // No depth attachment means no depth test: the declared state only
             // applies when the pass supplies the format the signature names.

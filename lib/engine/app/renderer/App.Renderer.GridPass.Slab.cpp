@@ -870,6 +870,17 @@ namespace pP {
     // jittered slab visibility and fenced indirect lists
     // ------------------------------------------------------------------
 
+    std::pair<rhi::IBuffer *, std::size_t> GridPass::slabIndirectBufferForTest() const noexcept {
+        PPR_ASSERT(m_world.m_slab and m_world.m_slab->m_draw_prepared);
+        const auto &slab = *m_world.m_slab;
+        if (not slab.m_draw_slot) {
+            return {};
+        }
+
+        const auto &slot = slab.m_args_slots[*slab.m_draw_slot];
+        return {slot.m_buffer.get(), slot.m_args.size()};
+    }
+
     namespace {
         static_assert(
             std::is_standard_layout_v<rhi::IndirectDrawArguments> and
@@ -1105,6 +1116,7 @@ namespace pP {
         constexpr u32 kSlabHasBackdrop{2u};
         constexpr u32 kSlabHasPalette{4u};
         constexpr u32 kSlabOrtho{8u};
+        constexpr u32 kSlabHableEligibility{16u};
 
         struct alignas(16) SlabFrame {
             float m_view_projection[4][4]{};
@@ -1281,6 +1293,7 @@ namespace pP {
         desc.targets = &color;
         desc.targetCount = 1u;
         desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
+        desc.multisample.sampleQuality = signature.m_sample_quality;
         desc.depthStencil.format = rhi::Format::D32Float;
         desc.depthStencil.depthTestEnable = true;
         desc.depthStencil.depthWriteEnable = true;
@@ -1302,7 +1315,7 @@ namespace pP {
         return {};
     }
 
-    std::error_code GridPass::renderSlab_(const DrawContext &context) {
+    std::error_code GridPass::renderSlab_(const DrawContext &context, const bool hable_eligibility) {
         auto &slab = *m_world.m_slab;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
@@ -1390,6 +1403,7 @@ namespace pP {
         frame.m_flags |= m_background_ready ? kSlabHasBackdrop : 0u;
         frame.m_flags |= m_world.m_terrain_visuals.empty() ? 0u : kSlabHasPalette;
         frame.m_flags |= m_camera_view.m_camera_mode == ECameraProjection::orthographic ? kSlabOrtho : 0u;
+        frame.m_flags |= hable_eligibility ? kSlabHableEligibility : 0u;
         frame.m_raster_width = safe_narrowing(context.m_target_extent.x);
         frame.m_raster_height = safe_narrowing(context.m_target_extent.y);
         frame.m_seed_lo = static_cast<u32>(slab.m_seed);

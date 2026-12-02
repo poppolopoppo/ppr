@@ -775,6 +775,30 @@ namespace pP {
     }
 
     // ------------------------------------------------------------------
+    // 4x scene attachment capabilities
+    // ------------------------------------------------------------------
+
+    namespace {
+        [[nodiscard]] rhi::SceneMsaa4Capabilities probeSceneMsaa4_(rhi::IDevice &device) noexcept {
+            using rhi::Feature;
+            rhi::SceneMsaa4Capabilities capabilities{
+                .m_sample_count = 4u,
+                .m_standard_sample_locations = device.hasFeature(Feature::StandardSampleLocations4),
+                .m_sample_rate_shading = device.hasFeature(Feature::SampleRateShading),
+                .m_sampleable_depth = device.hasFeature(Feature::SampleableDepth4),
+                .m_indirect_first_instance = device.hasFeature(Feature::IndirectDrawFirstInstance)};
+
+#if defined(_WIN32)
+            if (device.getDeviceType() == rhi::DeviceType::D3D12 and capabilities.m_standard_sample_locations) {
+                capabilities.m_sample_quality = static_cast<u32>(D3D12_STANDARD_MULTISAMPLE_PATTERN);
+            }
+#endif
+
+            return capabilities;
+        }
+    }
+
+    // ------------------------------------------------------------------
     // projection free functions
     // ------------------------------------------------------------------
 
@@ -813,6 +837,7 @@ namespace pP {
             // after the device is gone.
             rhi::ComPtr<slang_rhi::IPersistentCache> m_shader_cache{};
             std::optional<rhi::DeviceLocalMemoryBudget> m_initial_memory_budget{};
+            rhi::SceneMsaa4Capabilities m_scene_msaa4{};
             // Ownership of the slang-rhi singleton. getRHI() hands us a
             // process-lifetime instance; destroyRHI() frees it. We may
             // destroy it exactly once — that single successful-initialise
@@ -837,6 +862,10 @@ namespace pP {
 
             [[nodiscard]] rhi::IDevice &getDevice() const noexcept override {
                 return *m_device;
+            }
+
+            [[nodiscard]] rhi::SceneMsaa4Capabilities sceneMsaa4Capabilities() const noexcept override {
+                return m_scene_msaa4;
             }
 
             [[nodiscard]] std::optional<rhi::DeviceLocalMemoryBudget>
@@ -991,6 +1020,7 @@ namespace pP {
                 PPR_RETURN_ERROR_ON_FAIL(RHI, shader_service.setTargetFormat(compile_target));
 
                 m_initial_memory_budget = rhi::deviceLocalMemoryBudget(*device);
+                m_scene_msaa4 = probeSceneMsaa4_(*device);
                 m_device = std::move(device);
                 m_instance_owned = true;
                 initialized = true;
@@ -1009,6 +1039,7 @@ namespace pP {
 
             [[nodiscard]] std::error_code shutdown() override {
                 m_initial_memory_budget.reset();
+                m_scene_msaa4 = {};
                 if (m_device) {
                     m_device.setNull();
                 }

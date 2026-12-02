@@ -633,6 +633,7 @@ namespace pP::tests::detail::WorldLightingBackend {
 
         SamplePrograms(Fixture &fixture, const char *const fragment_entry, const float cells_per_pixel) {
             auto &device = fixture.device();
+            const auto capabilities = fixture.m_rhi->sceneMsaa4Capabilities();
             shader::SharedModule module{};
             PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
                 std::filesystem::current_path() / "shaders" / "tests" / "world_lighting_backend.slang",
@@ -649,7 +650,8 @@ namespace pP::tests::detail::WorldLightingBackend {
             color.format = rhi::Format::RGBA16Float;
             raster_description.targets = &color;
             raster_description.targetCount = 1u;
-            raster_description.multisample.sampleCount = 4u;
+            raster_description.multisample.sampleCount = capabilities.m_sample_count;
+            raster_description.multisample.sampleQuality = capabilities.m_sample_quality;
             raster_description.rasterizer.cullMode = rhi::CullMode::None;
             raster_description.depthStencil.depthTestEnable = false;
             raster_description.depthStencil.depthWriteEnable = false;
@@ -666,7 +668,8 @@ namespace pP::tests::detail::WorldLightingBackend {
             sample_description.arrayLength = 1u;
             sample_description.mipCount = 1u;
             sample_description.format = rhi::Format::RGBA16Float;
-            sample_description.sampleCount = 4u;
+            sample_description.sampleCount = capabilities.m_sample_count;
+            sample_description.sampleQuality = capabilities.m_sample_quality;
             sample_description.usage = static_cast<rhi::TextureUsage>(
                 static_cast<u32>(rhi::TextureUsage::RenderTarget) |
                 static_cast<u32>(rhi::TextureUsage::ShaderResource));
@@ -678,6 +681,7 @@ namespace pP::tests::detail::WorldLightingBackend {
             dump_description.type = rhi::TextureType::Texture2D;
             dump_description.size = {kSampleWidth * 4u, kSampleHeight, 1u};
             dump_description.sampleCount = 1u;
+            dump_description.sampleQuality = 0u;
             dump_description.usage = static_cast<rhi::TextureUsage>(
                 static_cast<u32>(rhi::TextureUsage::ShaderResource) |
                 static_cast<u32>(rhi::TextureUsage::UnorderedAccess) |
@@ -747,13 +751,14 @@ namespace pP::tests::detail::WorldLightingBackend {
         {5.0 / 8.0, 7.0 / 8.0},
     }};
 
-    void qualifySampleFeature(UnitTest::IRun &_, rhi::IDevice &device) {
+    void logSampleCapabilities(UnitTest::IRun &_, const rhi::SceneMsaa4Capabilities &capabilities) {
         _.log(
             std::format(
-                "WORLD_LIGHTING_BACKEND sample_rate_shading={} standard_sample_locations={}",
-                device.hasFeature("sample-rate-shading"), device.hasFeature("standard-sample-locations-4")));
-        PPR_TEST_ASSERT(device.hasFeature("sample-rate-shading"));
-        PPR_TEST_ASSERT(device.hasFeature("standard-sample-locations-4"));
+                "WORLD_LIGHTING_BACKEND sample_count={} sample_quality=0x{:08x} standard_sample_locations={} "
+                "sample_rate_shading={} sampleable_depth={} indirect_first_instance={}",
+                capabilities.m_sample_count, capabilities.m_sample_quality, capabilities.m_standard_sample_locations,
+                capabilities.m_sample_rate_shading, capabilities.m_sampleable_depth,
+                capabilities.m_indirect_first_instance));
     }
 
     PPR_UNIT_TEST (sample_rate_positions_match_standard_top_left_pattern) {
@@ -762,7 +767,11 @@ namespace pP::tests::detail::WorldLightingBackend {
             fixture.shutdown();
         };
         fixture.initialize(_);
-        qualifySampleFeature(_, fixture.device());
+        const auto capabilities = fixture.m_rhi->sceneMsaa4Capabilities();
+        logSampleCapabilities(_, capabilities);
+        PPR_TEST_ASSERT(capabilities.m_sample_count == 4u);
+        PPR_TEST_ASSERT(capabilities.m_standard_sample_locations);
+        PPR_TEST_ASSERT(capabilities.m_sample_rate_shading);
 
         SamplePrograms programs{fixture, "fragmentSamplePositions", 1.0f};
         const auto pixels = programs.run(fixture);
@@ -794,7 +803,10 @@ namespace pP::tests::detail::WorldLightingBackend {
             fixture.shutdown();
         };
         fixture.initialize(_);
-        qualifySampleFeature(_, fixture.device());
+        const auto capabilities = fixture.m_rhi->sceneMsaa4Capabilities();
+        logSampleCapabilities(_, capabilities);
+        PPR_TEST_ASSERT(capabilities.m_standard_sample_locations);
+        PPR_TEST_ASSERT(capabilities.m_sample_rate_shading);
 
         // Two half-pixel cells per pixel put a material boundary inside every
         // raster pixel: samples 0/2 select cell 2x, samples 1/3 select 2x+1.
@@ -825,6 +837,198 @@ namespace pP::tests::detail::WorldLightingBackend {
                         red[1], red[2], red[3]));
             }
         }
+    };
+
+    PPR_UNIT_TEST (multisample_depth_attachment_can_be_loaded_by_sample_index) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        auto &device = fixture.device();
+
+        const auto capabilities = fixture.m_rhi->sceneMsaa4Capabilities();
+        logSampleCapabilities(_, capabilities);
+        PPR_TEST_ASSERT(capabilities.m_sampleable_depth);
+
+        rhi::TextureDesc depth_description{};
+        depth_description.type = rhi::TextureType::Texture2DMS;
+        depth_description.size = {kSampleWidth, kSampleHeight, 1u};
+        depth_description.format = rhi::Format::D32Float;
+        depth_description.sampleCount = capabilities.m_sample_count;
+        depth_description.sampleQuality = capabilities.m_sample_quality;
+        depth_description.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::DepthStencil) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
+        depth_description.defaultState = rhi::ResourceState::DepthWrite;
+        const auto depth = makeTexture(device, depth_description);
+        const auto depth_view = defaultView(depth);
+
+        rhi::TextureDesc dump_description{};
+        dump_description.size = {kSampleWidth * 4u, kSampleHeight, 1u};
+        dump_description.format = rhi::Format::RGBA16Float;
+        dump_description.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::UnorderedAccess) | static_cast<u32>(rhi::TextureUsage::CopySource));
+        dump_description.defaultState = rhi::ResourceState::UnorderedAccess;
+        const auto dump = makeTexture(device, dump_description);
+        const auto dump_view = defaultView(dump);
+
+        shader::SharedModule module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "tests" / "world_lighting_backend.slang",
+            "world_lighting_backend", module.writeRef()));
+        constexpr const char *const entries[] = {"dumpDepthSamples"};
+        const auto program = makeProgram(device, module, entries);
+        const auto pipeline = makeComputePipeline(device, program);
+
+        ProbeParameters parameters{};
+        parameters.m_extent[0] = kSampleWidth;
+        parameters.m_extent[1] = kSampleHeight;
+        setProbe(*pipeline.m_root, parameters);
+        bindTexture(*pipeline.m_root, "g_msaa_depth", depth_view);
+        bindTexture(*pipeline.m_root, "g_sample_dump", dump_view);
+
+        constexpr float depth_clear = 0.625f;
+        auto encoder = makeEncoder(fixture);
+        const rhi::RenderPassDepthStencilAttachment attachment{
+            .view = depth_view.get(), .depthClearValue = depth_clear};
+        const rhi::RenderPassDesc pass_description{.depthStencilAttachment = &attachment};
+        auto *const raster = encoder->beginRenderPass(pass_description);
+        PPR_TEST_ASSERT(raster != nullptr);
+        raster->end();
+
+        const rhi::SubresourceRange range{.layer = 0u, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
+        encoder->setTextureState(depth, range, rhi::ResourceState::ShaderResource);
+        auto *const compute = encoder->beginComputePass();
+        PPR_TEST_ASSERT(compute != nullptr);
+        compute->bindPipeline(pipeline.m_pipeline, pipeline.m_root);
+        compute->dispatchCompute(1u, 1u, 1u);
+        compute->end();
+
+        submit(fixture, *encoder);
+        const auto pixels = readTexture(device, *dump);
+        for (u32 y = 0u; y < kSampleHeight; ++y) {
+            for (u32 x = 0u; x < kSampleWidth * 4u; ++x) {
+                PPR_TEST_ASSERT(readHalf(pixels, x, y, 0u) == depth_clear);
+                PPR_TEST_ASSERT(readHalf(pixels, x, y, 3u) == 1.0f);
+            }
+        }
+
+        _.log(std::format("WORLD_LIGHTING_BACKEND sampled_d32_depth={} across_all_samples=true", depth_clear));
+    };
+
+    // ------------------------------------------------------------------
+    // indirect vertex and instance fetch
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (indirect_draw_fetches_unequal_nonzero_vertex_and_instance_starts) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize(_);
+        auto &device = fixture.device();
+        const auto capabilities = fixture.m_rhi->sceneMsaa4Capabilities();
+        logSampleCapabilities(_, capabilities);
+        PPR_TEST_ASSERT(capabilities.m_indirect_first_instance);
+
+        constexpr rhi::IndirectDrawArguments args{3u, 1u, 6u, 11u};
+        static_assert(sizeof(args) == 16u);
+        static_assert(PPR_OFFSETOF(rhi::IndirectDrawArguments, startVertexLocation) == 8u);
+        static_assert(PPR_OFFSETOF(rhi::IndirectDrawArguments, startInstanceLocation) == 12u);
+        constexpr std::array<u32, 9u> vertices{0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+        constexpr std::array<u32, 12u> instances{0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u};
+
+        const auto buffer = [&](const void *data, const u64 size, const rhi::BufferUsage usage,
+                                const rhi::ResourceState state) {
+            rhi::BufferDesc description{};
+            description.size = size;
+            description.usage = usage;
+            description.defaultState = state;
+            rhi::ComPtr<rhi::IBuffer> result;
+            PPR_TEST_ASSERT(not make_error_code(device.createBuffer(description, data, result.writeRef())));
+            return result;
+        };
+
+        const auto vertex_buffer = buffer(
+            vertices.data(), sizeof(vertices), rhi::BufferUsage::VertexBuffer, rhi::ResourceState::VertexBuffer);
+        const auto instance_buffer = buffer(
+            instances.data(), sizeof(instances), rhi::BufferUsage::VertexBuffer, rhi::ResourceState::VertexBuffer);
+        const auto args_buffer = buffer(
+            &args, sizeof(args), rhi::BufferUsage::IndirectArgument, rhi::ResourceState::IndirectArgument);
+
+        constexpr rhi::InputElementDesc elements[]{
+            {"TEXCOORD", 0u, rhi::Format::R32Uint, 0u, 0u}, {"TEXCOORD", 1u, rhi::Format::R32Uint, 0u, 1u}};
+        using VertexStream = std::remove_cvref_t<decltype(*rhi::InputLayoutDesc{}.vertexStreams)>;
+        using InputRate = decltype(VertexStream::slotClass);
+        constexpr VertexStream streams[]{
+            {sizeof(u32), InputRate::PerVertex, 0u}, {sizeof(u32), InputRate::PerInstance, 1u}};
+        rhi::InputLayoutDesc input{};
+        input.inputElements = elements;
+        input.inputElementCount = std::size(elements);
+        input.vertexStreams = streams;
+        input.vertexStreamCount = std::size(streams);
+        rhi::ComPtr<rhi::IInputLayout> layout{};
+        PPR_TEST_ASSERT(not make_error_code(device.createInputLayout(input, layout.writeRef())));
+
+        shader::SharedModule module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "tests" / "world_lighting_backend.slang",
+            "world_lighting_backend", module.writeRef()));
+        constexpr const char *const entries[] = {"vertexIndirectBases", "fragmentIndirectBases"};
+        const auto program = makeProgram(device, module, entries);
+
+        constexpr u32 edge = 2u;
+        rhi::TextureDesc target_description{};
+        target_description.size = {edge, edge, 1u};
+        target_description.format = rhi::Format::RGBA16Float;
+        target_description.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::CopySource));
+        target_description.defaultState = rhi::ResourceState::RenderTarget;
+        const auto target = makeTexture(device, target_description);
+        const auto target_view = defaultView(target);
+
+        const rhi::ColorTargetDesc color{.format = target_description.format, .color = {}, .alpha = {}};
+        rhi::RenderPipelineDesc pipeline_description{};
+        pipeline_description.program = program;
+        pipeline_description.inputLayout = layout;
+        pipeline_description.targets = &color;
+        pipeline_description.targetCount = 1u;
+        pipeline_description.rasterizer.cullMode = rhi::CullMode::None;
+        pipeline_description.depthStencil.depthTestEnable = false;
+        pipeline_description.depthStencil.depthWriteEnable = false;
+        rhi::ComPtr<rhi::IRenderPipeline> pipeline;
+        PPR_TEST_ASSERT(not make_error_code(device.createRenderPipeline(pipeline_description, pipeline.writeRef())));
+
+        auto encoder = makeEncoder(fixture);
+        const rhi::RenderPassColorAttachment attachment{.view = target_view.get()};
+        const rhi::RenderPassDesc pass_description{.colorAttachments = &attachment, .colorAttachmentCount = 1u};
+        auto *const pass = encoder->beginRenderPass(pass_description);
+        PPR_TEST_ASSERT(pass != nullptr);
+        pass->bindPipeline(pipeline);
+        pass->setRenderState(
+            {.viewports = {rhi::Viewport::fromSize(float(edge), float(edge))},
+                .viewportCount = 1u,
+                .scissorRects = {rhi::ScissorRect::fromSize(edge, edge)},
+                .scissorRectCount = 1u,
+                .vertexBuffers = {{vertex_buffer.get(), 0u}, {instance_buffer.get(), 0u}},
+                .vertexBufferCount = 2u,
+                .indexBuffer = {}});
+        pass->drawIndirect(1u, rhi::BufferOffsetPair{args_buffer});
+        pass->end();
+
+        submit(fixture, *encoder);
+        const auto pixels = readTexture(device, *target);
+        const float fetched_vertex = readHalf(pixels, 0u, 0u, 0u);
+        const float fetched_instance = readHalf(pixels, 0u, 0u, 1u);
+        const float shader_vertex = readHalf(pixels, 0u, 0u, 2u);
+        const float shader_instance = readHalf(pixels, 0u, 0u, 3u);
+        _.log(
+            std::format(
+                "WORLD_LIGHTING_BACKEND indirect_starts=({}, {}) input_records=({}, {}) shader_ids=({}, {})",
+                args.startVertexLocation, args.startInstanceLocation, fetched_vertex, fetched_instance, shader_vertex,
+                shader_instance));
+        PPR_TEST_ASSERT(fetched_vertex == static_cast<float>(args.startVertexLocation));
+        PPR_TEST_ASSERT(fetched_instance == static_cast<float>(args.startInstanceLocation));
     };
 
     // ------------------------------------------------------------------
@@ -1027,6 +1231,8 @@ namespace pP::tests {
                 detail::WorldLightingBackend::reflected_structured_strides_and_metadata_offsets_match_records,
                 detail::WorldLightingBackend::sample_rate_positions_match_standard_top_left_pattern,
                 detail::WorldLightingBackend::sample_rate_cell_boundary_selects_distinct_samples,
+                detail::WorldLightingBackend::multisample_depth_attachment_can_be_loaded_by_sample_index,
+                detail::WorldLightingBackend::indirect_draw_fetches_unequal_nonzero_vertex_and_instance_starts,
                 detail::WorldLightingBackend::history_uav_srv_transitions_preserve_sequential_values,
                 detail::WorldLightingBackend::status_copy_reports_atomic_minima_and_reserved_zeroes,
             });

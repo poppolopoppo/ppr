@@ -419,6 +419,7 @@ export namespace pP {
         // original accepted B stamp, including its serial and resolved extent.
         std::optional<ReconstructionHistoryStamp> m_presented_reconstruction{};
         FenceCompletionValue m_presented_picture_generation{kFenceValueNone};
+        u32 m_presented_picture_slot{std::numeric_limits<u32>::max()};
         u64 m_presented_camera_revision{}, m_presented_camera_cut{}, m_presented_coverage_revision{};
         // Present only when stage B accepts the mode carried by the request.
         std::optional<bool> m_accepted_upsampling{};

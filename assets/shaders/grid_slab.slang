@@ -58,6 +58,7 @@ static const uint kSlabHasFineCH = 1u;
 static const uint kSlabHasBackdrop = 2u;
 static const uint kSlabHasPalette = 4u;
 static const uint kSlabOrtho = 8u;
+static const uint kSlabHableEligibility = 16u;
 
 [shader("vertex")]
 SlabRaster vertexSlab(SlabInput input) {
@@ -285,8 +286,14 @@ float4 fragmentSlab(SlabRaster input, uint sampleIndex : SV_SampleIndex,
     const float roughness = terrainMaterialRoughness(visual, projection.arh.g);
     const float4 shaded = categoricalSurfaceResponse(
         visual, material, word, view, coefficients, surface, false, roughness, 1.0, irradiance, projection.arh.a);
-    if (shaded.a >= 1.0) return float4(shaded.rgb, 1.0);
+
+    // The scene alpha lane carries Hable eligibility independently of the
+    // optical opacity used to compose RGB. Standalone draws still write one.
+    const bool optical = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
+    const bool writeEligibility = (g_slabFrame.flags & kSlabHableEligibility) != 0u;
+    const float sceneAlpha = writeEligibility && optical ? 0.0 : 1.0;
+    if (shaded.a >= 1.0) return float4(shaded.rgb, sceneAlpha);
 
     const float3 artwork = slabTransmittedArtwork(visual, input, surface.m_normal, g_sampler);
-    return float4(lerp(artwork, shaded.rgb, shaded.a), 1.0);
+    return float4(lerp(artwork, shaded.rgb, shaded.a), sceneAlpha);
 }

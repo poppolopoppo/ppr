@@ -9,6 +9,7 @@ import engine.core;
 
 import :input.key;
 import :platform.glfw.input;
+import :window.handle;
 
 namespace pP {
     // ReSharper disable once CppUseInternalLinkage
@@ -237,6 +238,36 @@ namespace pP {
             return;
         }
         m_mouse.postMouseScrollWheel(m_delta_time, context, delta);
+    }
+
+    std::error_code GlfwInput::queueExerciseWindowInput(
+        const Window &window, const InputContext &context, const std::span<const ExerciseWindowInput> events) {
+        PPR_RETURN_ERROR_ON_FAIL(
+            GlfwInput,
+            g_glfw_input == this and window.m_handle and hasInputContext(context) and &context != &m_global_context
+                ? std::error_code{}
+                : std::make_error_code(std::errc::not_connected));
+        if (not window.m_focused or window.m_iconified) {
+            return std::make_error_code(std::errc::resource_unavailable_try_again);
+        }
+
+        const safe_ptr<const InputContext> target{&context};
+        for (const auto &event: events) {
+            std::visit(
+                [&](const auto &input) {
+                    using T = std::remove_cvref_t<decltype(input)>;
+                    if constexpr (std::is_same_v<T, ExercisePointerMove>) {
+                        m_native_batch.postMouseCursor(target, input.m_client);
+                    } else if constexpr (std::is_same_v<T, ExercisePrimaryButton>) {
+                        m_native_batch.postMouseButton(target, EMouseButton::left, input.m_pressed);
+                    } else {
+                        m_native_batch.postKey(target, input.m_key, input.m_pressed);
+                    }
+                },
+                event);
+        }
+
+        return {};
     }
 
     std::error_code GlfwInput::dispatchCollectedBatches(

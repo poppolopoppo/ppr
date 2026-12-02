@@ -250,6 +250,7 @@ namespace pP {
                     m_render_pipeline_key.reset();
                     m_shader_program.setNull();
                     m_reactive_shader_program.setNull();
+                    m_hable_actor_program.setNull();
                     m_shader_module = {};
                 }
                 if (invariant_state_started) {
@@ -743,13 +744,15 @@ namespace pP {
         }
     }
 
-    // Target signature + twosided cull + opaque/mask alpha. Blend is rejected
-    // here as well as at pack time, so a material that slipped through can
-    // never reach a pipeline. A signature change invalidates every cached
-    // variant, because the cached pipelines were built for the old signature.
-    std::error_code TrianglePass::ensureReactiveProgram_(rhi::IDevice &device) {
-        if (m_reactive_shader_program)
+    // ------------------------------------------------------------------
+    // sample-rate programs and pipeline variants
+    // ------------------------------------------------------------------
+
+    std::error_code TrianglePass::ensureSampleProgram_(
+        rhi::IDevice &device, const char *const fragment_name, rhi::ComPtr<rhi::IShaderProgram> &cached_program) {
+        if (cached_program) {
             return {};
+        }
 
         PPR_RETURN_ERROR_ON_FAIL(
             TrianglePass, m_shader_module and
@@ -762,7 +765,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             TrianglePass, m_shader_module->findEntryPointByName("vertexIndirectMain", vertex.writeRef()));
         PPR_RETURN_ERROR_ON_FAIL(
-            TrianglePass, m_shader_module->findEntryPointByName("fragmentReactive", fragment.writeRef()));
+            TrianglePass, m_shader_module->findEntryPointByName(fragment_name, fragment.writeRef()));
 
         slang::IComponentType *entries[]{vertex.get(), fragment.get()};
         rhi::ShaderProgramDesc description{};
@@ -775,12 +778,15 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             TrianglePass, device.createShaderProgram(description, program.writeRef(), diagnostics.writeRef()));
 
-        m_reactive_shader_program = std::move(program);
+        cached_program = std::move(program);
         return {};
     }
 
+    // Variant keys add two-sided culling and opaque/mask alpha to the target
+    // signature and fragment program. Blend is rejected here and at pack time.
     Expected<TrianglePass::CachedVariantPipeline *> TrianglePass::pipelineFor_(
-        rhi::IDevice &device, const RenderPipelineSignature &signature, const TrianglePipelineVariant variant) {
+        rhi::IDevice &device, const RenderPipelineSignature &signature, const TrianglePipelineVariant variant,
+        const bool scene_actors) {
         if (m_shader_program == nullptr) [[unlikely]] {
             return std::unexpected{std::make_error_code(std::errc::invalid_argument)};
         }
@@ -795,10 +801,21 @@ namespace pP {
         }
 
         PPR_RETURN_UNEXPECTED_ON_FAIL(TrianglePass, checkRenderSignature_(device, signature));
+
         const auto formats = signature.colorFormats();
         const bool reactive = formats.size() == 2u;
-        if (reactive) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(TrianglePass, ensureReactiveProgram_(device));
+        const bool hable_actor = scene_actors and
+                                 formats.size() == 1u and
+                                 formats.front() == rhi::Format::RGBA16Float and
+                                 signature.m_sample_count == SampleCount::x4 and
+                                 signature.m_depth_stencil_format == rhi::Format::D32Float;
+        auto *program = m_shader_program.get();
+        if (reactive or hable_actor) {
+            auto &sample_program = reactive ? m_reactive_shader_program : m_hable_actor_program;
+            const char *const entry = reactive ? "fragmentReactive" : "fragmentHableActor";
+            PPR_RETURN_UNEXPECTED_ON_FAIL(TrianglePass, ensureSampleProgram_(device, entry, sample_program));
+
+            program = sample_program.get();
         }
 
         if (not m_render_pipeline_key.has_value() or
@@ -809,7 +826,7 @@ namespace pP {
             // Each entry retires once the fence passes the latest submission
             // that could reference it; reclaim runs at every render entry.
             if (not m_variant_pipelines.empty()) {
-                FlatMap<TrianglePipelineVariant, CachedVariantPipeline> retired{};
+                VariantPipelineCache retired{};
                 retired = std::move(m_variant_pipelines);
                 m_variant_pipelines.clear();
                 const FenceCompletionValue last_use = m_last_submitted_value;
@@ -818,7 +835,8 @@ namespace pP {
             m_render_pipeline_key.reset();
         }
 
-        if (const auto found = m_variant_pipelines.find(variant); found != m_variant_pipelines.end()) {
+        const auto key = std::pair{variant, hable_actor};
+        if (const auto found = m_variant_pipelines.find(key); found != m_variant_pipelines.end()) {
             return &found->second;
         }
 
@@ -837,12 +855,13 @@ namespace pP {
         }
 
         rhi::RenderPipelineDesc pipeline_desc{};
-        pipeline_desc.program = reactive ? m_reactive_shader_program.get() : m_shader_program.get();
+        pipeline_desc.program = program;
         pipeline_desc.inputLayout = nullptr;
         pipeline_desc.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
         pipeline_desc.targets = targets.data();
         pipeline_desc.targetCount = reactive ? 2u : 1u;
         pipeline_desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
+        pipeline_desc.multisample.sampleQuality = signature.m_sample_quality;
         pipeline_desc.depthStencil.format = signature.m_depth_stencil_format.value_or(rhi::Format::Undefined);
         // Slang RHI's RenderState only carries vertex/scissor state. Depth
         // testing and writes therefore belong to the bound pipeline object.
@@ -924,12 +943,12 @@ namespace pP {
         m_render_pipeline_key.emplace(signature);
 
         const auto [cached_variant_it, _] = m_variant_pipelines.emplace(
-            variant, CachedVariantPipeline{
-                         .m_pipeline = std::move(pipeline),
-                         .m_slot_roots = std::move(slot_roots),
-                         .m_slot_frame_cursors = std::move(slot_frame_cursors),
-                         .m_slot_draw_cursors = std::move(slot_draw_cursors),
-                     });
+            key, CachedVariantPipeline{
+                     .m_pipeline = std::move(pipeline),
+                     .m_slot_roots = std::move(slot_roots),
+                     .m_slot_frame_cursors = std::move(slot_frame_cursors),
+                     .m_slot_draw_cursors = std::move(slot_draw_cursors),
+                 });
 
         return &cached_variant_it->second;
     }
@@ -967,8 +986,9 @@ namespace pP {
 
         PPR_RETURN_ERROR_ON_FAIL(TrianglePass, m_material_cache.visitMaterials(collect));
 
+        const bool scene_actors = m_candidate_actors.has_value() or acceptedActors() != kFenceValueNone;
         for (const TrianglePipelineVariant variant: std::span{variants.data(), variant_count}) {
-            const Expected<CachedVariantPipeline *> cached = pipelineFor_(device, signature, variant);
+            const Expected<CachedVariantPipeline *> cached = pipelineFor_(device, signature, variant, scene_actors);
             PPR_RETURN_ERROR_ON_FAIL(TrianglePass, cached.has_value() ? std::error_code{} : cached.error());
         }
 
@@ -1025,7 +1045,7 @@ namespace pP {
                               draw_context.m_device, resolved_instances, *active_plan,
                               draw_context.m_completed_fence_value, draw_context.m_wait_for_fence));
 
-        return encodePlan_(draw_context, *active_plan, m_direct_payloads[m_payload_ring_cursor].get());
+        return encodePlan_(draw_context, *active_plan, m_direct_payloads[m_payload_ring_cursor].get(), false);
     }
 
     std::error_code TrianglePass::renderSceneActors(
@@ -1047,7 +1067,7 @@ namespace pP {
 
             candidate.m_payload = m_direct_payloads[m_payload_ring_cursor];
             candidate.m_slot = m_payload_ring_cursor;
-            return encodePlan_(context, candidate.m_plan, candidate.m_payload.get());
+            return encodePlan_(context, candidate.m_plan, candidate.m_payload.get(), true);
         }
 
         PPR_RETURN_ERROR_ON_FAIL(
@@ -1060,11 +1080,11 @@ namespace pP {
 
         PPR_RETURN_ERROR_ON_FAIL(TrianglePass, selectSlot_(context.m_completed_fence_value, context.m_wait_for_fence));
         m_accepted_actors_read = true;
-        return encodePlan_(context, m_accepted_actors.m_plan, m_accepted_actors.m_payload.get());
+        return encodePlan_(context, m_accepted_actors.m_plan, m_accepted_actors.m_payload.get(), true);
     }
 
     std::error_code TrianglePass::encodePlan_(
-        const DrawContext &draw_context, const DrawPlan &plan, rhi::IBuffer *const payload) {
+        const DrawContext &draw_context, const DrawPlan &plan, rhi::IBuffer *const payload, const bool scene_actors) {
         m_root_slot_used = true;
         // Per-frame state, identical for every group: uploaded and applied
         // once, not re-done per draw.
@@ -1078,7 +1098,7 @@ namespace pP {
         });
 
         for (const DrawGroup &group: plan.m_groups) {
-            PPR_RETURN_ERROR_ON_FAIL(TrianglePass, encodeGroup_(draw_context, group, payload));
+            PPR_RETURN_ERROR_ON_FAIL(TrianglePass, encodeGroup_(draw_context, group, payload, scene_actors));
         }
         return default_value_v;
     }
@@ -1362,7 +1382,8 @@ namespace pP {
     }
 
     std::error_code TrianglePass::encodeGroup_(
-        const DrawContext &draw_context, const DrawGroup &group, rhi::IBuffer *const payload_buffer) {
+        const DrawContext &draw_context, const DrawGroup &group, rhi::IBuffer *const payload_buffer,
+        const bool scene_actors) {
         if (group.m_instance_count == 0u) [[unlikely]] {
             return make_error_code(std::errc::invalid_argument);
         }
@@ -1398,7 +1419,7 @@ namespace pP {
         }
 
         Expected<CachedVariantPipeline *> cached = pipelineFor_(
-            draw_context.m_device, draw_context.m_render_pipeline_key, group.m_variant);
+            draw_context.m_device, draw_context.m_render_pipeline_key, group.m_variant, scene_actors);
         if (not cached.has_value()) [[unlikely]] {
             return cached.error();
         }
@@ -1573,6 +1594,7 @@ namespace pP {
 
         m_shader_program.setNull();
         m_reactive_shader_program.setNull();
+        m_hable_actor_program.setNull();
         m_shader_module = {};
         releaseDirectPayloads_(nullptr);
         m_fallback_view.setNull();

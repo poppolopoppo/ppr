@@ -1123,6 +1123,7 @@ export namespace pP {
         [[nodiscard]] u64 slabRevision() const noexcept;
         [[nodiscard]] u64 slabEditCountForTest() const noexcept;
         [[nodiscard]] rhi::IBuffer *slabInstancesForTest() const noexcept;
+        [[nodiscard]] std::pair<rhi::IBuffer *, std::size_t> slabIndirectBufferForTest() const noexcept;
 
         [[nodiscard]] SlabWorkCounts takeSlabWorkCounts() noexcept {
             return std::exchange(m_slab_work, SlabWorkCounts{});
@@ -1252,7 +1253,7 @@ export namespace pP {
         [[nodiscard]] std::error_code prepareGpuVisibility(
             const PreRenderContext &context, bool released_scene = false);
         [[nodiscard]] std::error_code prepareReleasedParticles(const PreRenderContext &context);
-        [[nodiscard]] std::error_code renderGpuIndirect(const DrawContext &context);
+        [[nodiscard]] std::error_code renderGpuIndirect(const DrawContext &context, bool hable_eligibility = false);
 
         // Translucent terrain second pass (Task 9). Draws the same chunk quad
         // geometry as renderGpuIndirect but discards opaque cells and uses a
@@ -2466,7 +2467,7 @@ export namespace pP {
 
         [[nodiscard]] std::error_code prepareSlabDraw_(const PreRenderContext &context, bool released_scene);
         [[nodiscard]] std::error_code applySlabPublication_(const GridStagedFrame &stage);
-        [[nodiscard]] std::error_code renderSlab_(const DrawContext &context);
+        [[nodiscard]] std::error_code renderSlab_(const DrawContext &context, bool hable_eligibility);
         [[nodiscard]] std::error_code ensureSlabPipeline_(
             rhi::IDevice &device, const RenderPipelineSignature &signature);
 

@@ -1264,6 +1264,7 @@ namespace pP {
             description.targets = &target;
             description.targetCount = 1u;
             description.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
+            description.multisample.sampleQuality = signature.m_sample_quality;
             description.depthStencil.format = rhi::Format::Undefined;
             description.depthStencil.depthTestEnable = false;
             description.depthStencil.depthWriteEnable = false;

@@ -345,7 +345,8 @@ namespace pP {
                 PPR_DEFER {
                     context.m_pass.popDebugGroup();
                 };
-                PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGpuIndirect(context));
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Editor, m_grid_pass->renderGpuIndirect(context, request.m_msaa_upsampling));
             }
 
             if (request.m_scene.m_particles) {
