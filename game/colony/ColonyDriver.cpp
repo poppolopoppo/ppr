@@ -1386,7 +1386,7 @@ namespace pP::colony {
         Intent intent{};
         const auto resolved = m_controlled == entity
                                   ? playerIntent(m_registry, entity, m_player_command, intent, cellsPerMetre())
-                                  : agentIntent(m_registry, entity, intent, cellsPerMetre(), &m_finder);
+                                  : agentIntent(m_colony.grid(), m_registry, m_finder, entity, intent, cellsPerMetre());
         PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, resolved);
 
         const u32 slot = entity.m_index;

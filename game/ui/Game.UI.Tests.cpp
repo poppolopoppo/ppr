@@ -82,6 +82,265 @@ namespace pP::game::tests::detail::presentation {
         PPR_TEST_ASSERT(opened != observed.m_items.end() and opened->m_id == terrain_id and opened->m_selected);
     };
 
+    PPR_UNIT_TEST (terrain_tools_have_distinct_buttons_selection_and_visible_baked_icons) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        auto &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2{1280.0f, 720.0f};
+        io.DeltaTime = 1.0f / 60.0f;
+        const auto font_dir = hal::process::currentExecutablePath().parent_path() / "fonts";
+        PPR_TEST_ASSERT(
+            io.Fonts->AddFontFromFileTTF((font_dir / "Inter-Regular.ttf").string().c_str(), 16.0f) != nullptr);
+
+        Array<ImWchar> ranges;
+        for (const auto range: pP::ui::icons::kMergeRanges) {
+            ranges.push_back(static_cast<ImWchar>(range.m_first));
+            ranges.push_back(static_cast<ImWchar>(range.m_last));
+        }
+
+        ranges.push_back(0u);
+
+        ImFontConfig config{};
+        config.MergeMode = true;
+        PPR_TEST_ASSERT(
+            io.Fonts->AddFontFromFileTTF(
+                (font_dir / "Font Awesome 7 Free-Solid-900.otf").string().c_str(), 16.0f, &config, ranges.data()) !=
+            nullptr);
+
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        constexpr std::array tools{
+            colony::EColonyTool::terrain_add, colony::EColonyTool::terrain_delete, colony::EColonyTool::terrain_heat};
+        constexpr std::array names{"terrain_tool_add", "terrain_tool_delete", "terrain_tool_heat"};
+        constexpr std::array labels{
+            pP::ui::icons::kPaintbrushLabel, pP::ui::icons::kEraserLabel, pP::ui::icons::kFireLabel};
+        constexpr std::array glyphs{pP::ui::icons::kPaintbrush, pP::ui::icons::kEraser, pP::ui::icons::kFire};
+        colony::ColonyPresentation snapshot{.m_speed = 1u};
+        colony::UiExerciseFrame observed{};
+        colony::ColonyUiView view{.m_exercise = &observed, .m_colony = &snapshot};
+        colony::ColonyUiState state{.m_tool = colony::EColonyTool::terrain_add};
+        const auto frame = [&] {
+            observed.m_items.clear();
+            ImGui::NewFrame();
+            const auto result = colony::drawColonyUi(view, {}, {}, state);
+            colony::observeUiExerciseFrame(&observed);
+
+            auto *const baked = ImGui::GetFontBaked();
+            for (const auto codepoint: glyphs) {
+                const auto *const glyph = baked->FindGlyphNoFallback(static_cast<ImWchar>(codepoint));
+                PPR_TEST_ASSERT(
+                    glyph != nullptr and glyph->Visible and glyph->X1 > glyph->X0 and glyph->Y1 > glyph->Y0);
+            }
+
+            ImGui::Render();
+            return result;
+        };
+        for (int settle = 0; settle < 3; ++settle) {
+            std::ignore = frame();
+        }
+
+        std::array<u32, tools.size()> ids{};
+        for (std::size_t selected = 0u; selected < tools.size(); ++selected) {
+            state.m_tool = tools[selected];
+            std::ignore = frame();
+            for (std::size_t index = 0u; index < names.size(); ++index) {
+                const auto item = std::ranges::find(observed.m_items, names[index], &colony::UiExerciseItem::m_name);
+                PPR_TEST_ASSERT(item != observed.m_items.end() and item->m_enabled);
+                PPR_TEST_ASSERT(item->m_selected == (index == selected));
+                PPR_TEST_ASSERT(
+                    std::ranges::count(observed.m_items, names[index], &colony::UiExerciseItem::m_name) == 1);
+
+                if (selected == 0u) {
+                    ids[index] = item->m_id;
+                }
+
+                PPR_TEST_ASSERT(item->m_id == ids[index] and ids[index] != 0u);
+                PPR_TEST_ASSERT(ImHashStr(labels[index].data()) == ImHashStr(names[index]));
+            }
+        }
+
+        PPR_TEST_ASSERT(ids[0u] != ids[1u] and ids[0u] != ids[2u] and ids[1u] != ids[2u]);
+        PPR_TEST_ASSERT(std::ranges::none_of(observed.m_items, [](const auto &item) {
+            return item.m_name == "terrain_erode" or item.m_name == "terrain_tool_erode";
+        }));
+        PPR_TEST_ASSERT(not colony::isTerrainTool(colony::EColonyTool::terrain_erode));
+
+        const auto target = *std::ranges::find(observed.m_items, names[0u], &colony::UiExerciseItem::m_name);
+        const auto centre = (target.m_min + target.m_max) * 0.5f;
+        io.AddMousePosEvent(centre.x, centre.y);
+        std::ignore = frame();
+        const auto hovered = std::ranges::find(observed.m_items, names[0u], &colony::UiExerciseItem::m_name);
+        PPR_TEST_ASSERT(hovered != observed.m_items.end() and hovered->m_hovered);
+
+        io.AddMouseButtonEvent(0, true);
+        std::ignore = frame();
+        const auto active = std::ranges::find(observed.m_items, names[0u], &colony::UiExerciseItem::m_name);
+        PPR_TEST_ASSERT(active != observed.m_items.end() and active->m_active);
+
+        io.AddMouseButtonEvent(0, false);
+        const auto clicked = frame();
+        PPR_TEST_ASSERT(clicked.m_intent.has_value());
+        PPR_TEST_ASSERT(clicked.m_intent->m_kind == colony::EColonyIntent::select_tool);
+        PPR_TEST_ASSERT(clicked.m_intent->m_arg == static_cast<u32>(tools[0u]));
+
+        view.m_terrain_unavailable = "Wait for the game.";
+        std::ignore = frame();
+        for (std::size_t index = 0u; index < names.size(); ++index) {
+            const auto item = std::ranges::find(observed.m_items, names[index], &colony::UiExerciseItem::m_name);
+            PPR_TEST_ASSERT(item != observed.m_items.end() and not item->m_enabled and item->m_id == ids[index]);
+            PPR_TEST_ASSERT(item->m_disabled_reason == view.m_terrain_unavailable);
+        }
+    };
+
+    PPR_UNIT_TEST (terrain_erode_debris_defaults_on_roundtrips_and_exposes_disabled_reason) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        auto &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2{1280.0f, 720.0f};
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        colony::ColonyPresentation snapshot{.m_speed = 1u};
+        colony::UiExerciseFrame observed{};
+        colony::ColonyUiView view{.m_exercise = &observed, .m_colony = &snapshot};
+        colony::ColonyUiState state{.m_tool = colony::EColonyTool::terrain_add};
+        const auto frame = [&] {
+            observed.m_items.clear();
+            ImGui::NewFrame();
+            std::ignore = colony::drawColonyUi(view, {}, {}, state);
+            colony::observeUiExerciseFrame(&observed);
+            ImGui::Render();
+        };
+        const auto checkbox = [&] {
+            const auto item = std::ranges::find(
+                observed.m_items, "terrain_erode_debris", &colony::UiExerciseItem::m_name);
+            PPR_TEST_ASSERT(item != observed.m_items.end());
+            return *item;
+        };
+        for (u32 settle = 0u; settle < 3u; ++settle) {
+            frame();
+        }
+
+        const auto initial = checkbox();
+        const u32 id = initial.m_id;
+        PPR_TEST_ASSERT(id != 0u and initial.m_enabled and initial.m_selected and state.m_terrain.m_spawn_debris);
+
+        const float2 centre = (initial.m_min + initial.m_max) * 0.5f;
+
+        const auto click = [&] {
+            io.AddMousePosEvent(centre.x, centre.y);
+            frame();
+
+            io.AddMouseButtonEvent(0, true);
+            frame();
+
+            io.AddMouseButtonEvent(0, false);
+            frame();
+        };
+
+        click();
+        PPR_TEST_ASSERT(not state.m_terrain.m_spawn_debris and not checkbox().m_selected);
+        PPR_TEST_ASSERT(checkbox().m_id == id);
+
+        click();
+        PPR_TEST_ASSERT(state.m_terrain.m_spawn_debris and checkbox().m_selected and checkbox().m_id == id);
+
+        view.m_terrain_unavailable = "Wait for the captured world.";
+        frame();
+        PPR_TEST_ASSERT(not checkbox().m_enabled and checkbox().m_disabled_reason == view.m_terrain_unavailable);
+        click();
+        PPR_TEST_ASSERT(state.m_terrain.m_spawn_debris and checkbox().m_selected);
+
+        for (const auto tool: {colony::EColonyTool::terrain_delete, colony::EColonyTool::terrain_heat}) {
+            state.m_tool = tool;
+            frame();
+            PPR_TEST_ASSERT(std::ranges::none_of(observed.m_items, [](const auto &item) {
+                return item.m_name == "terrain_erode_debris";
+            }));
+        }
+
+        view.m_terrain_unavailable = {};
+        state.m_tool = colony::EColonyTool::terrain_add;
+        frame();
+        PPR_TEST_ASSERT(checkbox().m_id == id and checkbox().m_enabled and checkbox().m_selected);
+    };
+
+    PPR_UNIT_TEST (terrain_radius_input_commits_exact_values_and_preserves_bounds) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        auto &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2{1280.0f, 720.0f};
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        colony::ColonyPresentation snapshot{.m_speed = 1u};
+        colony::UiExerciseFrame observed{};
+        const colony::ColonyUiView view{.m_exercise = &observed, .m_colony = &snapshot};
+        colony::ColonyUiState state{.m_tool = colony::EColonyTool::terrain_add};
+        const auto frame = [&] {
+            observed.m_items.clear();
+            ImGui::NewFrame();
+            std::ignore = colony::drawColonyUi(view, {}, {}, state);
+            colony::observeUiExerciseFrame(&observed);
+            ImGui::Render();
+        };
+        for (u32 settle = 0u; settle < 3u; ++settle) {
+            frame();
+        }
+
+        constexpr std::array values{
+            std::pair{"4", 4.0f}, std::pair{"8", 8.0f}, std::pair{"0.5", 0.5f}, std::pair{"32", 32.0f},
+            std::pair{"100", 32.0f}, std::pair{"-1", 0.5f}};
+        for (const auto &[text, expected]: values) {
+            const auto item = std::ranges::find(observed.m_items, "terrain_radius", &colony::UiExerciseItem::m_name);
+            PPR_TEST_ASSERT(item != observed.m_items.end() and item->m_enabled);
+            const u32 id = item->m_id;
+            const float2 point{
+                item->m_min.x + (item->m_max.x - item->m_min.x) * 0.2f, (item->m_min.y + item->m_max.y) * 0.5f};
+            io.AddMousePosEvent(point.x, point.y);
+            frame();
+
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            PPR_TEST_ASSERT(observed.m_active == id);
+
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            frame();
+            PPR_TEST_ASSERT(observed.m_active == id);
+
+            io.AddKeyEvent(ImGuiMod_Ctrl, true);
+            io.AddKeyEvent(ImGuiKey_A, true);
+            frame();
+
+            io.AddKeyEvent(ImGuiKey_A, false);
+            io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            frame();
+
+            io.AddInputCharactersUTF8(text);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            frame();
+
+            PPR_TEST_ASSERT(std::abs(state.m_terrain.m_radius_cells - expected) <= 0.001f);
+        }
+    };
+
     PPR_UNIT_TEST (workspace_edit_terrain_exposes_a_disabled_reason_and_dispatches_when_available) {
         ImGuiContext *const context = ImGui::CreateContext();
         PPR_DEFER {
@@ -742,8 +1001,8 @@ namespace pP::game::tests::detail::presentation {
                 colony::EColonyTool::demolish, colony::EColonyTool::push, colony::EColonyTool::pull,
                 colony::EColonyTool::spawn, colony::EColonyTool::destroy};
             constexpr std::array glyphs{
-                pP::ui::icons::kInspect, pP::ui::icons::kCubes, pP::ui::icons::kDemolish, pP::ui::icons::kPush,
-                pP::ui::icons::kPull, pP::ui::icons::kSpawn, pP::ui::icons::kDestroy};
+                pP::ui::icons::kInspect, pP::ui::icons::kMountain, pP::ui::icons::kCubes, pP::ui::icons::kDemolish,
+                pP::ui::icons::kPush, pP::ui::icons::kPull, pP::ui::icons::kSpawn, pP::ui::icons::kDestroy};
             std::array<ImVec4, glyphs.size()> glyph_uvs{};
             const auto frame = [&]() {
                 observed.m_items.clear();
@@ -815,7 +1074,7 @@ namespace pP::game::tests::detail::presentation {
                     maximum.y = std::max(maximum.y, position.y);
                 }
 
-                const std::size_t row = index == 0u ? index : index + 1u;
+                const std::size_t row = index;
                 const ImVec2 button_minimum{
                     rail->DC.CursorStartPos.x,
                     rail->DC.CursorStartPos.y + static_cast<float>(row) * (button_height + gap)};
@@ -2091,6 +2350,9 @@ namespace pP::game::tests {
     const UnitTest presentation_suite = UnitTest::Named("ui") / [](UnitTest::IRun &_) -> void {
         _.recurse({
             detail::presentation::terrain_item_is_present_on_the_game_tool_rail,
+            detail::presentation::terrain_tools_have_distinct_buttons_selection_and_visible_baked_icons,
+            detail::presentation::terrain_erode_debris_defaults_on_roundtrips_and_exposes_disabled_reason,
+            detail::presentation::terrain_radius_input_commits_exact_values_and_preserves_bounds,
             detail::presentation::workspace_edit_terrain_exposes_a_disabled_reason_and_dispatches_when_available,
             detail::presentation::utility_windows_fit_normal_narrow_and_degenerate_viewports,
             detail::presentation::world_progress_close_frame_is_not_playable_capture_eligible,

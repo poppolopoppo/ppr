@@ -70,6 +70,8 @@ export namespace pP::game {
         capture_image,
         wait_suspension,
         terrain_toolbar_roundtrip,
+        terrain_brush_surface,
+        terrain_continuous_replay,
         quit,
     };
 
@@ -148,6 +150,7 @@ export namespace pP::game {
         std::string m_capture_path{};
         std::string m_terrain_toolbar_evidence{};
         bool m_terrain_toolbar_complete{};
+        bool m_terrain_fixture_unavailable{};
         bool m_save_complete{};
         std::error_code m_save_error{};
         bool m_reload_complete{};

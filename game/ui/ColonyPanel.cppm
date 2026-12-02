@@ -56,7 +56,6 @@ export namespace pP::colony {
     [[nodiscard]] constexpr bool isTerrainTool(const EColonyTool tool) noexcept {
         return tool == EColonyTool::terrain_add or
                tool == EColonyTool::terrain_delete or
-               tool == EColonyTool::terrain_erode or
                tool == EColonyTool::terrain_heat;
     }
 
@@ -65,6 +64,7 @@ export namespace pP::colony {
         float m_radius_cells{0.5f};
         float m_kelvin{293.0f};
         bool m_continuous{};
+        bool m_spawn_debris{true};
     };
 
     /// The single intent vocabulary for the colony UI. Every toolbar button,
@@ -432,7 +432,7 @@ export namespace pP::colony {
         std::string m_name{}, m_disabled_reason{};
         float2 m_min{zero_v}, m_max{zero_v};
         u32 m_id{}, m_frame{};
-        bool m_enabled{}, m_selected{};
+        bool m_enabled{}, m_selected{}, m_hovered{}, m_active{};
     };
 
     struct UiExerciseFrame final {

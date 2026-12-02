@@ -63,9 +63,12 @@ export namespace pP::colony {
         u64 m_world{}, m_stroke{}, m_first_wave{};
         TerrainBrushPoint m_point{};
         double m_radius{};
+        /// Signed peak temperature delta at the capsule axis; positive heats.
         double m_kelvin{};
         u16 m_element{};
         ETerrainBrush m_tool{ETerrainBrush::erase};
+        /// Erosion-only policy; Delete and dig orders always retain debris.
+        bool m_spawn_debris{true};
     };
 
     struct TerrainEditSlice {
@@ -91,6 +94,9 @@ export namespace pP::colony {
         sim::GlobalCellPos m_cell{};
         u16 m_old_id{}, m_new_id{};
         bool m_birth_reserved{};
+        // Native scene-linear Kelvin before and after the write. Exercise-only
+        // history, so the extra storage buys an exact heat/net-patch oracle.
+        float m_old_k{}, m_new_k{};
     };
 
     struct TerrainBrushCellRefusal {
@@ -239,6 +245,7 @@ export namespace pP::colony {
             float m_kelvin{};
             u16 m_element{};
             ETerrainBrush m_tool{};
+            bool m_spawn_debris{true};
         };
 
         struct HeldBrush {

@@ -116,6 +116,9 @@ export namespace pP {
             inline constexpr char32_t kStep{0xF051u};
             inline constexpr char32_t kInspect{0xF05Bu};
             inline constexpr char32_t kDig{0xF6E3u};
+            inline constexpr char32_t kPaintbrush{0xF1FCu};
+            inline constexpr char32_t kFire{0xF06Du};
+            inline constexpr char32_t kEraser{0xF12Du};
             inline constexpr char32_t kDemolish{0xF05Eu};
             inline constexpr char32_t kPush{0xF424u}; // up-right-and-down-left-from-center
             inline constexpr char32_t kPull{0xF78Cu}; // minimize
@@ -151,6 +154,9 @@ export namespace pP {
                 UIFontGlyphRange{.m_first = kStep, .m_last = kStep},
                 UIFontGlyphRange{.m_first = kInspect, .m_last = kInspect},
                 UIFontGlyphRange{.m_first = kDig, .m_last = kDig},
+                UIFontGlyphRange{.m_first = kPaintbrush, .m_last = kPaintbrush},
+                UIFontGlyphRange{.m_first = kFire, .m_last = kFire},
+                UIFontGlyphRange{.m_first = kEraser, .m_last = kEraser},
                 UIFontGlyphRange{.m_first = kDemolish, .m_last = kDemolish},
                 UIFontGlyphRange{.m_first = kPush, .m_last = kPush},
                 UIFontGlyphRange{.m_first = kPull, .m_last = kPull},
@@ -189,6 +195,10 @@ export namespace pP {
             inline constexpr std::string_view kStepLabel{"\uf051 Step###Step"};
             inline constexpr std::string_view kInspectLabel{"\uf05b Inspect###tool0"};
             inline constexpr std::string_view kDigLabel{"\uf6e3 Dig###tool1"};
+            inline constexpr std::string_view kTerrainLabel{"\uf6fc Terrain###terrain_rail"};
+            inline constexpr std::string_view kPaintbrushLabel{"\uf1fc Add / Erode###terrain_tool_add"};
+            inline constexpr std::string_view kEraserLabel{"\uf12d Delete###terrain_tool_delete"};
+            inline constexpr std::string_view kFireLabel{"\uf06d Heat###terrain_tool_heat"};
             inline constexpr std::string_view kDemolishLabel{"\uf05e Demolish###tool3"};
             inline constexpr std::string_view kPushLabel{"\uf424 Push###tool4"};
             inline constexpr std::string_view kPullLabel{"\uf78c Pull###tool5"};
@@ -208,7 +218,7 @@ export namespace pP {
                 kCubesLabel, kLeafLabel, kSlidersLabel, kMountainLabel, kGlobeLabel, kImageLabel, kLayersLabel,
                 kFileLabel, kPlayLabel, kPauseLabel, kStepLabel, kInspectLabel, kDigLabel, kDemolishLabel, kPushLabel,
                 kPullLabel, kSpawnLabel, kDestroyLabel, kSettingsLabel, kChartLabel, kFolderLabel, kHelpLabel,
-                kDebugLabel};
+                kDebugLabel, kTerrainLabel, kPaintbrushLabel, kEraserLabel, kFireLabel};
 
             /// Icon-only help affordance: the top bar's Help glyph without its
             /// words, so a caveat beside a label costs one baked glyph and the

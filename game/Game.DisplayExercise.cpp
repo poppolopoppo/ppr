@@ -140,6 +140,8 @@ namespace pP::game {
             case EDisplayExerciseActionKind::reload_overlay: return "reload_overlay";
             case EDisplayExerciseActionKind::capture_image: return "capture_image";
             case EDisplayExerciseActionKind::terrain_toolbar_roundtrip: return "terrain_toolbar_roundtrip";
+            case EDisplayExerciseActionKind::terrain_brush_surface: return "terrain_brush_surface";
+            case EDisplayExerciseActionKind::terrain_continuous_replay: return "terrain_continuous_replay";
             case EDisplayExerciseActionKind::wait_suspension: return "wait_suspension";
             case EDisplayExerciseActionKind::quit: return "quit";
         }
@@ -562,8 +564,18 @@ namespace pP::game {
             Step{
                 .m_kind = EDisplayExerciseActionKind::terrain_toolbar_roundtrip,
                 .m_case = "terrain_toolbar_roundtrip"});
-        addCase_("terrain_continuous_replay", "10-terrain", "Replay native continuous input at 30, 60 and 120 Hz");
-        markCase_("terrain_continuous_replay", EDisplayExerciseStatus::incomplete, "blocked_by=writer-contract");
+        addCase_(
+            "terrain_brush_surface", "10-terrain",
+            "Native toolbar paint/erode/heat, mid-hold publication, release tail and UI ownership");
+        addStep_(Step{.m_kind = EDisplayExerciseActionKind::terrain_brush_surface, .m_case = "terrain_brush_surface"});
+        addCase_(
+            "terrain_continuous_replay", "10-terrain",
+            "Single native bent seam-crossing stroke, hold, pressure gap, release and second-stroke cancel; "
+            "multi-cadence identity is owned by the GPU whole-state differential");
+        addStep_(
+            Step{
+                .m_kind = EDisplayExerciseActionKind::terrain_continuous_replay,
+                .m_case = "terrain_continuous_replay"});
 
         addCase_("quit", "9-window-lifecycle", "Ordinary production quit and clean drain");
         Step quit{};
@@ -1233,7 +1245,10 @@ namespace pP::game {
         Step &step, const DisplayExerciseObservation &observed, const TimePoint now) {
         m_await_start = now;
         m_await_deadline = now + secondsSpan(
-                                     step.m_kind == EDisplayExerciseActionKind::terrain_toolbar_roundtrip
+                                     (step.m_kind == EDisplayExerciseActionKind::terrain_brush_surface or
+                                         step.m_kind == EDisplayExerciseActionKind::terrain_continuous_replay)
+                                         ? 12.0f * kDisplayExerciseTransitionSeconds
+                                     : step.m_kind == EDisplayExerciseActionKind::terrain_toolbar_roundtrip
                                          ? 3.0f * kDisplayExerciseTransitionSeconds
                                          : kDisplayExerciseTransitionSeconds);
         m_await_prior = observed.m_committed;
@@ -1370,7 +1385,13 @@ namespace pP::game {
         }
 
         if (now > m_await_deadline) {
-            completeStep_(step, EDisplayExerciseStatus::incomplete, "transition deadline exceeded", observed, now);
+            const bool replay_failure = step.m_kind == EDisplayExerciseActionKind::terrain_continuous_replay and
+                                        not observed.m_terrain_fixture_unavailable;
+            completeStep_(
+                step, replay_failure ? EDisplayExerciseStatus::failed : EDisplayExerciseStatus::incomplete,
+                replay_failure ? "native replay input/writer evidence deadline exceeded"
+                               : "transition deadline exceeded",
+                observed, now);
             m_phase = observed.m_transaction_pending ? EPhase::draining : EPhase::running;
             m_await_start = now;
             return true;
@@ -1378,6 +1399,13 @@ namespace pP::game {
 
         switch (step.m_kind) {
             case EDisplayExerciseActionKind::terrain_toolbar_roundtrip:
+            case EDisplayExerciseActionKind::terrain_brush_surface:
+            case EDisplayExerciseActionKind::terrain_continuous_replay:
+                if (observed.m_terrain_fixture_unavailable) {
+                    completeStep_(step, EDisplayExerciseStatus::incomplete, observed.m_action_message, observed, now);
+                    return true;
+                }
+
                 if (observed.m_action_error) {
                     completeStep_(step, EDisplayExerciseStatus::failed, observed.m_action_message, observed, now);
                     return true;
@@ -1388,7 +1416,13 @@ namespace pP::game {
                 }
 
                 completeStep_(
-                    step, EDisplayExerciseStatus::passed, "Terrain selection and Workspace roundtrip acknowledged",
+                    step, EDisplayExerciseStatus::passed,
+                    step.m_kind == EDisplayExerciseActionKind::terrain_continuous_replay
+                        ? "Single native replay, ordered history, release tail and cancellation acknowledged; "
+                          "multi-cadence identity is owned by the GPU whole-state differential"
+                    : step.m_kind == EDisplayExerciseActionKind::terrain_brush_surface
+                        ? "Native terrain surface assertions acknowledged"
+                        : "Terrain selection and Workspace roundtrip acknowledged",
                     observed, now);
                 return true;
 
@@ -1884,7 +1918,9 @@ namespace pP::game {
             entry->m_final_logical = observed.m_logical_extent;
             entry->m_final_framebuffer = observed.m_framebuffer_extent;
             entry->m_end_seconds = time::seconds(now >= m_begin ? now - m_begin : TimeSpan{});
-            if (step.m_kind == EDisplayExerciseActionKind::terrain_toolbar_roundtrip) {
+            if (step.m_kind == EDisplayExerciseActionKind::terrain_toolbar_roundtrip or
+                step.m_kind == EDisplayExerciseActionKind::terrain_brush_surface or
+                step.m_kind == EDisplayExerciseActionKind::terrain_continuous_replay) {
                 entry->m_evidence = observed.m_terrain_toolbar_evidence;
             }
 
