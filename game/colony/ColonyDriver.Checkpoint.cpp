@@ -15,14 +15,18 @@ namespace pP::colony {
     }
 
     bool ColonyDriver::captureReady() const noexcept {
+        return captureOwnerIdle() and m_terrain_work.empty() and not m_held_brush;
+    }
+
+    bool ColonyDriver::captureOwnerIdle() const noexcept {
         return not m_matter_terminal and
+               not m_stopping and
                not m_update and
                not m_matter_request and
                m_snapshot_phase == ESnapshotPhase::idle and
                not m_edit and
                not m_service_door and
                not m_pending_particle_tool and
-               m_pending_digs.empty() and
                not m_matter_pending and
                m_held_slices == 0u and
                m_pending_single_steps == 0u;
@@ -36,11 +40,18 @@ namespace pP::colony {
 
         // The coordinator owns the driver exclusively during this drain. Only
         // an already-admitted simulation tick may advance time.
+        m_checkpoint_draining = true;
+        bool pending{};
+        PPR_DEFER {
+            m_checkpoint_draining = pending;
+        };
         clearPlayerCommand();
+        closeTerrainStroke();
         if (m_matter_pending) {
             const auto finished = finishMatterPhysics();
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, finished);
             if (not *finished) {
+                pending = true;
                 return false;
             }
         }
@@ -53,26 +64,47 @@ namespace pP::colony {
             const auto finished = advanceMatterSnapshot();
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, finished);
             if (not *finished) {
+                pending = true;
+                return false;
+            }
+        }
+
+        if (m_occupancy_query) {
+            const auto finished = advanceOccupancyQuery();
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, finished);
+            if (not *finished) {
+                pending = true;
                 return false;
             }
         }
 
         if (m_edit) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, prepareEditColliders());
-        } else if (m_pending_particle_tool or not m_pending_digs.empty()) {
-            const auto pending_digs = m_pending_digs.size();
+        } else if (m_pending_particle_tool or not m_terrain_work.empty()) {
+            // A settled read pins no writer. Drain the brush without resuming
+            // the running slice or advancing any durable build errand.
+            if (m_update and m_update->m_running_edit) {
+                PPR_ASSERT(m_update->m_phase == EUpdatePhase::preflight);
+                m_update.reset();
+            }
+
+            const auto prior_progress = m_terrain_progress;
             const bool pending_tool = m_pending_particle_tool.has_value();
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyCheckpoint, prepareEdit(false));
             const bool progressed = m_edit or
+                                    m_occupancy_query or
                                     m_snapshot_phase != ESnapshotPhase::idle or
-                                    m_pending_digs.size() != pending_digs or
+                                    m_terrain_progress != prior_progress or
                                     m_pending_particle_tool.has_value() != pending_tool;
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 ColonyCheckpoint,
                 progressed ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+        } else if (m_update and m_update->m_phase == EUpdatePhase::preflight) {
+            m_update.reset();
         }
 
-        return captureReady();
+        pending = not captureReady();
+        return not pending;
     }
 
     std::optional<ColonyDriver::ServiceCheckpointState> ColonyDriver::captureServiceCheckpoint() const noexcept {
@@ -161,8 +193,6 @@ namespace pP::colony {
             }
         };
 
-        PPR_RETURN_ERROR_ON_FAIL(ColonyCheckpoint, initializeRuntime(desc, period, execution, &snapshot));
-
         if (service) {
             m_door_revision_highwater = service->m_service_revision;
             m_lighting_revision = service->m_lighting_revision;
@@ -170,6 +200,8 @@ namespace pP::colony {
             m_service_door_closed = service->m_door_closed;
             m_service_lamp_enabled = service->m_lamp_enabled;
         }
+
+        PPR_RETURN_ERROR_ON_FAIL(ColonyCheckpoint, initializeRuntime(desc, period, execution, &snapshot));
 
         m_finder = Pathfinder{};
         PPR_RETURN_ERROR_ON_FAIL(ColonyCheckpoint, assignControl(controlled));

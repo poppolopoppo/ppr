@@ -21,6 +21,18 @@ namespace pP::colony {
     // ------------------------------------------------------------------
 
     namespace {
+        [[nodiscard]] bool validActorBounds(
+            const sim::BodyState *const pose, const sim::BodyDefinition *const body) noexcept {
+            return pose != nullptr and
+                   body != nullptr and
+                   std::isfinite(pose->m_x) and
+                   std::isfinite(pose->m_y) and
+                   std::isfinite(body->m_half_width) and
+                   std::isfinite(body->m_half_height) and
+                   body->m_half_width > 0.0f and
+                   body->m_half_height > 0.0f;
+        }
+
         [[nodiscard]] Expected<bool> actorOverlaps(sim::Registry &registry, const Footprint &print) {
             const double left = static_cast<double>(print.m_min.m_x) / 3.0;
             const double bottom = static_cast<double>(print.m_min.m_y) / 3.0;
@@ -31,16 +43,10 @@ namespace pP::colony {
                 (void) agent;
                 const auto *const pose = registry.get<sim::BodyState>(entity);
                 const auto *const body = registry.get<sim::BodyDefinition>(entity);
-                if (pose == nullptr or
-                    body == nullptr or
-                    not std::isfinite(pose->m_x) or
-                    not std::isfinite(pose->m_y) or
-                    not std::isfinite(body->m_half_width) or
-                    not std::isfinite(body->m_half_height) or
-                    body->m_half_width <= 0.0f or
-                    body->m_half_height <= 0.0f) {
+                if (not validActorBounds(pose, body)) {
                     PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyBuilding, std::errc::invalid_argument);
                 }
+
                 if (static_cast<double>(pose->m_x + body->m_half_width) > left and
                     static_cast<double>(pose->m_x - body->m_half_width) < right and
                     static_cast<double>(pose->m_y + body->m_half_height) > bottom and
@@ -197,46 +203,40 @@ namespace pP::colony {
 
     std::error_code planErrands(
         sim::Registry &registry, const u32 edge, const u32 cell_budget, const ContentCatalog *const catalog,
+        const std23::function_ref<bool(bool)> visit,
         const std23::function_ref<Expected<sim::Cell>(sim::GlobalCellPos)> read,
-        const std23::function_ref<Expected<bool>(sim::GlobalCellPos, sim::Cell, sim::Cell)> write,
+        const std23::function_ref<Expected<EErrandCell>(sim::GlobalCellPos, sim::Cell, sim::Cell)> write,
         const std23::function_ref<void(sim::Entity, u32)> save_progress) {
         Array<sim::Entity> live{};
+        bool has_solid = false;
 
         for (const auto &[entity, errand]: registry.view<BuildErrand>()) {
             if (errand.m_total != errand.m_print.m_width * errand.m_print.m_height or
                 errand.m_progress > errand.m_total) {
                 PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, std::errc::invalid_argument);
             }
+
             if (errand.m_progress < errand.m_total) {
                 PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, validateFootprint(errand.m_print, catalog, edge));
-                if (catalog != nullptr) {
-                    // Validate every remaining ID before this tick performs any writes.
-                    for (u32 step = errand.m_progress; step < errand.m_total; ++step) {
-                        const auto &print = errand.m_print;
-                        const auto cell = read(
-                            {print.m_min.m_x + step % print.m_width, print.m_min.m_y + step / print.m_width});
-                        PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, cell);
-                        if (cell->m_element != kElementVacuum) {
-                            const auto *const material = catalog->findMaterial(cell->m_element);
-                            if (material == nullptr or
-                                material->m_representation != EMaterialRepresentation::terrain or
-                                material->m_phase != EMaterialPhase::solid) {
-                                PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, std::errc::invalid_argument);
-                            }
-                        }
-                    }
-                    if (errand.m_print.m_solid) {
-                        const auto overlap = actorOverlaps(registry, errand.m_print);
-                        PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, overlap);
-                        if (*overlap) {
-                            // Retain the reservation while an actor occupies it.
-                            continue;
-                        }
-                    }
-                }
                 live.push_back(entity);
+                has_solid = has_solid or errand.m_print.m_solid;
             }
         }
+
+        // Validate actor bounds before any errand writes or advances progress.
+        // Actual overlap is still checked at each cell that would grow terrain.
+        if (catalog != nullptr and has_solid) {
+            for (const auto &[entity, agent]: registry.view<Agent>()) {
+                (void) agent;
+                const auto *const pose = registry.get<sim::BodyState>(entity);
+                const auto *const body = registry.get<sim::BodyDefinition>(entity);
+                if (not validActorBounds(pose, body)) {
+                    PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, std::errc::invalid_argument);
+                }
+            }
+        }
+
+        std::ranges::sort(live, {}, &sim::Entity::m_index);
 
         u32 left = cell_budget;
         bool held = false;
@@ -249,6 +249,11 @@ namespace pP::colony {
 
             u32 step = errand->m_progress;
             while (left > 0u and step < errand->m_total) {
+                if (not visit(step == errand->m_progress or step % errand->m_print.m_width == 0u)) {
+                    held = true;
+                    break;
+                }
+
                 const sim::GlobalCellPos pos{
                     errand->m_print.m_min.m_x + step % errand->m_print.m_width,
                     errand->m_print.m_min.m_y + step / errand->m_print.m_width};
@@ -259,7 +264,6 @@ namespace pP::colony {
                 if (current->m_element == element) {
                     // Already the target: count progress without a write so
                     // markDirty's changed-content contract is never violated.
-                    // Skips cost no budget and invalidate nothing.
                     ++step;
                     continue;
                 }
@@ -269,8 +273,10 @@ namespace pP::colony {
                     if (material == nullptr or
                         material->m_representation != EMaterialRepresentation::terrain or
                         material->m_phase != EMaterialPhase::solid) {
-                        PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, std::errc::invalid_argument);
+                        ++step;
+                        continue;
                     }
+
                     // Recheck live cells: a pending build cannot overwrite terrain,
                     // and demolition cannot remove protected material.
                     if (errand->m_print.m_solid or not material->m_diggable.value_or(false)) {
@@ -282,13 +288,16 @@ namespace pP::colony {
                 const sim::Cell replacement{element, current->m_temperature};
                 const auto admitted = write(pos, *current, replacement);
                 PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, admitted);
-                if (not *admitted) {
+                if (*admitted == EErrandCell::wait) {
                     held = true;
+                    break;
+                }
+                if (*admitted == EErrandCell::defer_errand) {
                     break;
                 }
 
                 ++step;
-                --left;
+                left -= *admitted == EErrandCell::changed ? 1u : 0u;
             }
 
             if (step != errand->m_progress) {
@@ -303,12 +312,38 @@ namespace pP::colony {
         return {};
     }
 
+    bool reservedForErrand(sim::Registry &registry, const sim::GlobalCellPos pos) {
+        for (const auto &[entity, errand]: registry.view<BuildErrand>()) {
+            (void) entity;
+            const auto &print = errand.m_print;
+            if (errand.m_progress < errand.m_total and
+                pos.m_x >= print.m_min.m_x and
+                pos.m_y >= print.m_min.m_y and
+                pos.m_x - print.m_min.m_x < print.m_width and
+                pos.m_y - print.m_min.m_y < print.m_height) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     std::error_code advanceErrands(
         sim::ChunkGrid &grid, sim::Registry &registry, Pathfinder &finder, Array<sim::ChunkPos> &touched,
         const u32 cell_budget, const ContentCatalog *const catalog) {
         bool wrote = false;
+        const auto visit = [](const bool) { return true; };
         const auto read = [&](const sim::GlobalCellPos pos) { return grid.getCell(pos); };
-        const auto write = [&](const sim::GlobalCellPos pos, const sim::Cell, const sim::Cell cell) -> Expected<bool> {
+        const auto write = [&](const sim::GlobalCellPos pos, const sim::Cell old,
+                               const sim::Cell cell) -> Expected<EErrandCell> {
+            if (catalog and old.m_element == kElementVacuum and cell.m_element != kElementVacuum) {
+                const auto overlap = actorOverlaps(registry, {pos, 1u, 1u, cell.m_element});
+                PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyBuilding, overlap);
+                if (*overlap) {
+                    return EErrandCell::defer_errand;
+                }
+            }
+
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyBuilding, grid.setCell(pos, cell));
             const auto chunk = sim::chunkOf(pos);
             grid.markDirty(chunk);
@@ -317,12 +352,13 @@ namespace pP::colony {
             }
 
             wrote = true;
-            return true;
+            return EErrandCell::changed;
         };
         const auto save = [&](const sim::Entity entity, const u32 progress) {
             registry.get<BuildErrand>(entity)->m_progress = progress;
         };
-        PPR_RETURN_ERROR_ON_FAIL(ColonyBuilding, planErrands(registry, grid.edge(), cell_budget, catalog, read, write, save));
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyBuilding, planErrands(registry, grid.edge(), cell_budget, catalog, visit, read, write, save));
 
         if (wrote) {
             finder = Pathfinder{};

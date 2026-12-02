@@ -617,11 +617,17 @@ namespace pP::colony {
     // soil-to-particle emissions
     // ------------------------------------------------------------------
 
+    bool matterTerrainBirthFits(const MatterState &source, const std::size_t reserved) noexcept {
+        return source.m_next_id != 0u and
+               reserved < std::numeric_limits<u64>::max() - source.m_next_id and
+               source.m_records.size() + source.m_gas.size() + reserved < sim::kMaxMatterParticles;
+    }
+
     Expected<MatterTerrainBirths> prepareMatterTerrainBirths(
-        const MatterState &source, const std::span<const SlabCellWrite> writes, const ContentCatalog &catalog) {
+        const MatterState &source, const std::span<const SlabCellWrite> removals, const ContentCatalog &catalog) {
         MatterTerrainBirths births;
         const double volume = source.m_cell_metres * source.m_cell_metres * source.m_thickness_metres;
-        for (const auto &write: writes) {
+        for (const auto &write: removals) {
             if (write.m_old_id == 0u or write.m_new_id != 0u) {
                 continue;
             }
@@ -634,11 +640,8 @@ namespace pP::colony {
 
             const auto count = births.m_records.size();
             PPR_RETURN_UNEXPECTED_ON_FAIL(
-                GameMatter, source.m_next_id != 0u and
-                                    count < std::numeric_limits<u64>::max() - source.m_next_id and
-                                    source.m_records.size() + source.m_gas.size() + count < sim::kMaxMatterParticles
-                                ? std::error_code{}
-                                : std::make_error_code(std::errc::value_too_large));
+                GameMatter, matterTerrainBirthFits(source, count) ? std::error_code{}
+                                                                  : std::make_error_code(std::errc::value_too_large));
 
             const double density = material->m_reference_density_kg_m3;
             const double mass = density * volume;
@@ -1794,21 +1797,30 @@ namespace pP::colony {
                             : std::make_error_code(std::errc::invalid_argument));
 
         const bool terrain_edit = kind == EMatterEditKind::terrain_append;
+        const bool terrain_batch = terrain_edit or kind == EMatterEditKind::terrain_births;
         const bool replace = kind == EMatterEditKind::particle_replace;
-        const bool known_kind = terrain_edit or replace or kind == EMatterEditKind::particle_append;
-        const u32 resident_prefix = not terrain_edit and not replace and candidate.m_records.size() != candidate.m_particles.size()
+        const bool known_kind = terrain_batch or replace or kind == EMatterEditKind::particle_append;
+        const u32 resident_prefix = not terrain_batch and
+                                            not replace and
+                                            candidate.m_records.size() != candidate.m_particles.size()
                                         ? retained_count
                                         : 0u;
         const MatterIdentity target{
             source.m_world, source.m_publication + 1u, source.m_terrain_revision + (terrain_edit ? 1u : 0u)};
-        const bool valid_rows =
-            terrain_edit ? births and candidate.m_identity == source and retained_count == candidate.m_records.size() and
-                               births->m_records.size() == births->m_particles.size() and
-                               births->m_records.size() == births->m_property_indices.size() and
-                               births->m_records.size() + candidate.m_records.size() + candidate.m_gas.size() <=
-                                   sim::kMaxMatterParticles
-                         : not births and candidate.m_identity == target and
-                               resident_prefix + candidate.m_particles.size() == candidate.m_records.size();
+        const bool valid_rows = terrain_batch
+                                    ? births and
+                                          candidate.m_identity == source and
+                                          retained_count == candidate.m_records.size() and
+                                          (terrain_edit or not births->m_records.empty()) and
+                                          births->m_records.size() == births->m_particles.size() and
+                                          births->m_records.size() == births->m_property_indices.size() and
+                                          births->m_records.size() +
+                                                  candidate.m_records.size() +
+                                                  candidate.m_gas.size() <=
+                                              sim::kMaxMatterParticles
+                                    : not births and
+                                          candidate.m_identity == target and
+                                          resident_prefix + candidate.m_particles.size() == candidate.m_records.size();
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             GameMatter, m_state and
                                 known_kind and
@@ -1826,7 +1838,7 @@ namespace pP::colony {
         Array<matter::GpuParticle> uploaded;
         Array<matter::GpuMaterialProperties> properties;
         Array<u32> indices;
-        if (terrain_edit) {
+        if (terrain_batch) {
             uploaded = births->m_particles;
             indices = births->m_property_indices;
             properties = births->m_properties;
@@ -1839,7 +1851,7 @@ namespace pP::colony {
             properties = candidate.m_properties;
         }
 
-        const bool inventory_changed = not terrain_edit or not uploaded.empty();
+        const bool inventory_changed = not terrain_batch or not uploaded.empty();
         Array<GridParticleMetadataRow> metadata;
         std::shared_ptr<MatterPhysicalLedger> ledger;
         if (inventory_changed) {

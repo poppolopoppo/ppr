@@ -367,7 +367,8 @@ namespace pP::colony {
     // ------------------------------------------------------------------
 
     std::error_code agentIntent(
-        sim::Registry &registry, const sim::Entity entity, Intent &intent, const u32 cells_per_metre) {
+        sim::Registry &registry, const sim::Entity entity, Intent &intent, const u32 cells_per_metre,
+        const Pathfinder *const finder) {
         const float cell_size_m = 1.0f / static_cast<float>(cells_per_metre);
         intent = Intent{};
         const Agent *agent = registry.get<Agent>(entity);
@@ -395,40 +396,53 @@ namespace pP::colony {
         if (plan->m_pc >= plan->m_action_count) {
             return {};
         }
+
+        PathComp *const path = registry.get<PathComp>(entity);
+        if (path == nullptr) {
+            if (finder and waitsForReplacement(registry, *finder, entity)) {
+                return {};
+            }
+        } else if (path->m_partial and path->m_cursor >= path->m_count) {
+            return {};
+        }
+
         const AgentAction &action = plan->m_actions[plan->m_pc];
         const float dx = (static_cast<float>(action.m_target.m_x) + 0.5f) * cell_size_m - pose->m_x;
         const float dy = (static_cast<float>(action.m_target.m_y) + 0.5f) * cell_size_m - pose->m_y;
         const float distance = std::sqrt(dx * dx + dy * dy);
-        if (distance < 1.5f * cell_size_m) {
+        if ((path == nullptr or not path->m_partial) and distance < 1.5f * cell_size_m) {
             if (action.m_op == kOpRest) {
                 needs->m_o2 = 100.0f;
                 needs->m_rest = 100.0f;
             }
+
             ++plan->m_pc;
             return {};
         }
 
-        PathComp *path = registry.get<PathComp>(entity);
         float step_x = dx;
         float step_y = dy;
-        if (path != nullptr and not path->m_partial and path->m_cursor < path->m_count) {
+        if (path != nullptr and path->m_cursor < path->m_count) {
             sim::GlobalCellPos cell = path->m_pts[path->m_cursor];
             step_x = (static_cast<float>(cell.m_x) + 0.5f) * cell_size_m - pose->m_x;
             step_y = (static_cast<float>(cell.m_y) + 0.5f) * cell_size_m - pose->m_y;
             const float waypoint_radius_m = kWaypointRadius * cell_size_m;
             if (step_x * step_x + step_y * step_y < waypoint_radius_m * waypoint_radius_m) {
                 ++path->m_cursor;
+
                 if (path->m_cursor >= path->m_count) {
-                    ++plan->m_pc;
+                    if (not path->m_partial) {
+                        ++plan->m_pc;
+                    }
                     return {};
                 }
+
                 cell = path->m_pts[path->m_cursor];
                 step_x = (static_cast<float>(cell.m_x) + 0.5f) * cell_size_m - pose->m_x;
                 step_y = (static_cast<float>(cell.m_y) + 0.5f) * cell_size_m - pose->m_y;
             }
-        } else if (path != nullptr and path->m_partial and path->m_count == 0u) {
-            return {};
         }
+
         const float length = std::sqrt(step_x * step_x + step_y * step_y);
         if (length <= 0.0f) {
             return {};

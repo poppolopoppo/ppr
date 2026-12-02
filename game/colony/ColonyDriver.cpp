@@ -71,18 +71,9 @@ namespace pP::colony {
             return out;
         }
 
-        [[nodiscard]] bool chunkListedU32(
-            const std::span<const sim::ChunkPos> listed, const sim::ChunkPos pos) noexcept {
-            for (const sim::ChunkPos entry: listed) {
-                if (entry == pos) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         void agentNeighbourhood(
-            sim::Registry &registry, Array<sim::ChunkPos> &out, const u32 cells_per_metre, const sim::ChunkGrid &grid) {
+            sim::Registry &registry, std::vector<physics::ColliderChunkPos> &out, const u32 cells_per_metre,
+            const sim::ChunkGrid &grid) {
             for (const auto &[entity, agent]: registry.view<Agent>()) {
                 (void) agent;
                 const sim::BodyState *pose = registry.get<sim::BodyState>(entity);
@@ -109,10 +100,8 @@ namespace pP::colony {
                             static_cast<u32>(ny) >= grid.chunksPerEdge()) {
                             continue;
                         }
-                        const sim::ChunkPos near{static_cast<u32>(nx), static_cast<u32>(ny)};
-                        if (not chunkListedU32(out, near)) {
-                            out.push_back(near);
-                        }
+
+                        out.push_back({nx, ny});
                     }
                 }
             }
@@ -416,6 +405,7 @@ namespace pP::colony {
     }
 
     std::error_code ColonyDriver::shutdown() {
+        m_held_brush.reset();
         PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, detachMatter());
         m_matter.reset();
         m_particle_view.reset();
@@ -484,6 +474,10 @@ namespace pP::colony {
             ColonyPreparation, not m_matter_terminal and not m_stopping
                                    ? std::error_code{}
                                    : std::make_error_code(std::errc::operation_not_permitted));
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyPreparation,
+            not m_checkpoint_draining ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
 
         if (m_door_quiescing) {
             // Door coordination services its prepared candidate explicitly. No
@@ -636,8 +630,9 @@ namespace pP::colony {
 
     std::error_code ColonyDriver::stepOne() {
         PPR_RETURN_ERROR_ON_FAIL(
-            ColonyPreparation,
-            not m_door_quiescing ? std::error_code{} : std::make_error_code(std::errc::device_or_resource_busy));
+            ColonyPreparation, not m_door_quiescing and not m_checkpoint_draining
+                                   ? std::error_code{}
+                                   : std::make_error_code(std::errc::device_or_resource_busy));
         PPR_RETURN_ERROR_ON_FAIL(
             ColonyPreparation, not m_stopping and not m_matter_terminal
                                    ? std::error_code{}
@@ -858,6 +853,14 @@ namespace pP::colony {
         return m_occupancy_stats;
     }
 
+    ColonyDriver::ReleasedStateForTest ColonyDriver::releasedStateForTest() const noexcept {
+        PPR_ASSERT(presentationBoundary() and m_terrain_slab);
+
+        return {
+            *m_terrain_slab, m_colliders, m_scene, m_collider_interest, m_numerical_occupancy, m_gas_occupancy.m_words,
+            m_gas_token};
+    }
+
     bool ColonyDriver::growthTailHeld() const noexcept {
         return m_held_errand_tail;
     }
@@ -950,7 +953,7 @@ namespace pP::colony {
     }
 
     Expected<sim::Entity> ColonyDriver::buildWall(const Footprint &print) {
-        if (not m_timestep or m_update or m_matter_terminal) {
+        if (not m_timestep or m_update or m_matter_terminal or m_checkpoint_draining or m_door_quiescing) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
         }
 
@@ -977,7 +980,7 @@ namespace pP::colony {
     }
 
     Expected<sim::Entity> ColonyDriver::buildLamp(const Footprint &print) {
-        if (not m_timestep or m_update or m_matter_terminal) {
+        if (not m_timestep or m_update or m_matter_terminal or m_checkpoint_draining or m_door_quiescing) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
         }
 
@@ -985,6 +988,9 @@ namespace pP::colony {
         // packs bind this key, and a missing binding is a permanent rejection
         // (no retry can create the material).
         const auto *const prepared = preparedWorld();
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            ColonyPreparation,
+            not serviceLampElement() ? std::error_code{} : std::make_error_code(std::errc::permission_denied));
         const auto *const lamp = prepared ? prepared->catalog().findMaterial("showcase_amber_lamp") : nullptr;
         if (lamp == nullptr) {
             return std::unexpected{std::make_error_code(std::errc::no_such_file_or_directory)};
@@ -1008,7 +1014,7 @@ namespace pP::colony {
     }
 
     Expected<sim::Entity> ColonyDriver::demolish(const sim::GlobalCellPos min, const u32 width, const u32 height) {
-        if (not m_timestep or m_update or m_matter_terminal) {
+        if (not m_timestep or m_update or m_matter_terminal or m_checkpoint_draining or m_door_quiescing) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
         }
 
@@ -1030,7 +1036,7 @@ namespace pP::colony {
     }
 
     std::error_code ColonyDriver::requestDig(const sim::GlobalCellPos min, const u32 width, const u32 height) {
-        if (not m_timestep or m_matter_terminal) {
+        if (not m_timestep or m_matter_terminal or m_stopping or m_checkpoint_draining or m_door_quiescing) {
             PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, std::errc::operation_not_permitted);
         }
         if (width == 0u or height == 0u or width > kMaxDigEdge or height > kMaxDigEdge) {
@@ -1042,14 +1048,20 @@ namespace pP::colony {
             return std::make_error_code(std::errc::invalid_argument);
         }
 
-        if (m_pending_digs.size() >= kMaxPendingDigs) {
-            if (m_held_errand_tail or m_occupancy_query) {
-                PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, std::errc::no_buffer_space);
-            }
-
-            m_pending_digs.erase(m_pending_digs.begin());
+        if (m_terrain_work.size() - m_queued_bends >= kMaxPendingDigs) {
+            const TerrainBrushPoint from{static_cast<double>(min.m_x), static_cast<double>(min.m_y)};
+            const TerrainBrushPoint to{static_cast<double>(far_x), static_cast<double>(far_y)};
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyPreparation,
+                refuseBrushSegment(
+                    std::errc::no_buffer_space, m_released_boundary.m_world_incarnation, 0u, 0u, from, to));
         }
-        m_pending_digs.push_back(PendingDig{.m_min = min, .m_width = width, .m_height = height});
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyPreparation, m_terrain_work_sequence != std::numeric_limits<u64>::max()
+                                   ? std::error_code{}
+                                   : std::make_error_code(std::errc::value_too_large));
+        m_terrain_work.push_back({++m_terrain_work_sequence, PendingDig{min, width, height}});
         // A queued terrain mutation is a state mutation that can change a frozen
         // verdict, so it re-admits one evaluated tick. The tool step runs before
         // physics in that slice, so the dig becomes an edit instead of a replay;
@@ -1182,7 +1194,7 @@ namespace pP::colony {
     void ColonyDriver::clearToolState() noexcept {
         m_present_dirty = Array<DirtyChunk>{};
         m_present_revision_history = Array<DirtyChunk>{};
-        m_pending_digs.clear();
+        resetTerrainInput();
         m_pending_particle_tool.reset();
         m_radial_force = {};
         m_dig_stats.m_dug_total = 0u;
@@ -1374,7 +1386,7 @@ namespace pP::colony {
         Intent intent{};
         const auto resolved = m_controlled == entity
                                   ? playerIntent(m_registry, entity, m_player_command, intent, cellsPerMetre())
-                                  : agentIntent(m_registry, entity, intent, cellsPerMetre());
+                                  : agentIntent(m_registry, entity, intent, cellsPerMetre(), &m_finder);
         PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, resolved);
 
         const u32 slot = entity.m_index;
@@ -1429,8 +1441,16 @@ namespace pP::colony {
         }
     }
 
-    void ColonyDriver::collectColliderInterest(Array<sim::ChunkPos> &needed) {
+    std::error_code ColonyDriver::collectColliderInterest(std::vector<physics::ColliderChunkPos> &needed) {
         agentNeighbourhood(m_registry, needed, cellsPerMetre(), grid());
+        for (const auto &body: m_bodies) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyPreparation, m_colliders.appendSweptInterest(m_scene, body.m_handle, sim::kChunkEdge, needed));
+        }
+
+        std::ranges::sort(needed);
+        needed.erase(std::ranges::unique(needed).begin(), needed.end());
+        return {};
     }
 
     void ColonyDriver::stepPhysics() {
@@ -1541,6 +1561,9 @@ namespace pP::colony {
         const u32 edge = grid().edge();
         Array<u32> words(static_cast<std::size_t>(edge) * edge, 0u);
         const auto *const catalog = contentCatalog();
+        const auto lamp = serviceLampElement();
+        const u32 lamp_x = m_service_lamp_position == EServiceLampPosition::original ? 30u : 37u;
+        u32 lamp_cells{};
         std::bitset<65536u> solids;
         if (catalog) {
             for (const auto &material: catalog->materials()) {
@@ -1575,6 +1598,15 @@ namespace pP::colony {
                                                    ? std::error_code{}
                                                    : std::make_error_code(std::errc::invalid_argument));
 
+                        if (lamp == cell.m_element) {
+                            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                                ColonyPreparation,
+                                cx == 0u and cy == 0u and x >= lamp_x and x < lamp_x + 2u and y >= 16u and y <= 17u
+                                    ? std::error_code{}
+                                    : std::make_error_code(std::errc::invalid_argument));
+                            ++lamp_cells;
+                        }
+
                         const auto word = lighting::packCell(cell.m_element, static_cast<double>(cell.m_temperature));
                         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyPreparation, word);
                         row[x] = *word;
@@ -1583,6 +1615,9 @@ namespace pP::colony {
             }
         }
 
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            ColonyPreparation,
+            not lamp or lamp_cells == 4u ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
         return SlabTerrain::create(edge, std::move(words));
     }
 
@@ -1590,16 +1625,19 @@ namespace pP::colony {
         PPR_ASSERT(m_terrain_slab.has_value());
         const auto &terrain = *m_terrain_slab;
 
-        Array<sim::ChunkPos> needed;
-        collectColliderInterest(needed);
-        if (changed_duals.empty() and needed == m_collider_interest) {
+        std::vector<physics::ColliderChunkPos> needed;
+        PPR_RETURN_ERROR_ON_FAIL(ColonyPreparation, collectColliderInterest(needed));
+        const auto asNativeChunk = [](const physics::ColliderChunkPos pos) {
+            return sim::ChunkPos{static_cast<u32>(pos.m_x), static_cast<u32>(pos.m_y)};
+        };
+        if (changed_duals.empty() and std::ranges::equal(needed, m_collider_interest, {}, asNativeChunk)) {
             return {};
         }
 
-        Array<physics::ColliderChunkPos> interest;
-        interest.reserve(needed.size());
+        Array<sim::ChunkPos> next_interest;
+        next_interest.reserve(needed.size());
         for (const auto pos: needed) {
-            interest.push_back({static_cast<i32>(pos.m_x), static_cast<i32>(pos.m_y)});
+            next_interest.push_back(asNativeChunk(pos));
         }
 
         const u32 dual_edge = grid().edge() + 1u;
@@ -1611,8 +1649,8 @@ namespace pP::colony {
 
         PPR_RETURN_ERROR_ON_FAIL(
             ColonyPreparation,
-            m_colliders.refreshBlocks(m_scene, terrain.caseWords(), changes, interest, sim::kChunkEdge));
-        m_collider_interest = std::move(needed);
+            m_colliders.refreshBlocks(m_scene, terrain.caseWords(), changes, needed, sim::kChunkEdge));
+        m_collider_interest = std::move(next_interest);
         return {};
     }
 

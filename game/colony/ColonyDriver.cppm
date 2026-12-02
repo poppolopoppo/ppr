@@ -43,6 +43,103 @@ export namespace pP::colony {
     };
 
     // ------------------------------------------------------------------
+    // terrain brush input and observations
+    // ------------------------------------------------------------------
+
+    enum class ETerrainBrush : u8 {
+        add,
+        paint,
+        erase,
+        erode,
+        heat
+    };
+
+    /// Unjittered front-plane pick, in native cells before flooring.
+    struct TerrainBrushPoint {
+        double m_x{}, m_y{};
+    };
+
+    struct TerrainStrokeCommand {
+        u64 m_world{}, m_stroke{}, m_first_wave{};
+        TerrainBrushPoint m_point{};
+        double m_radius{};
+        double m_kelvin{};
+        u16 m_element{};
+        ETerrainBrush m_tool{ETerrainBrush::erase};
+    };
+
+    struct TerrainEditSlice {
+        u32 m_visits{}, m_writes{}, m_owners{};
+    };
+
+    struct TerrainBrushObservation {
+        /// The last settled cursor advance, including a no-op or selection
+        /// slice. The sequence identifies the corresponding released world.
+        u64 m_world{}, m_held_stroke{}, m_released_stroke{}, m_released_wave{}, m_released_sequence{};
+        u64 m_refused{}, m_released_slices{};
+        std::error_code m_last_refusal{};
+        TerrainEditSlice m_last_slice{};
+        u32 m_queued_bends{};
+        bool m_erosion_frozen{};
+    };
+
+    // ------------------------------------------------------------------
+    // terrain brush exercise history
+    // ------------------------------------------------------------------
+
+    struct TerrainBrushWrite {
+        sim::GlobalCellPos m_cell{};
+        u16 m_old_id{}, m_new_id{};
+        bool m_birth_reserved{};
+    };
+
+    struct TerrainBrushCellRefusal {
+        sim::GlobalCellPos m_cell{};
+        std::errc m_reason{};
+    };
+
+    struct TerrainBrushSegmentRefusal {
+        TerrainBrushPoint m_from{}, m_to{};
+        std::errc m_reason{};
+    };
+
+    enum class ETerrainWaveRemainder : u8 {
+        retained,
+        completed,
+        discarded
+    };
+
+    struct TerrainBrushWaveRelease {
+        /// Half-open row-major apply range, relative to the clipped AABB.
+        sim::GlobalCellPos m_min{};
+        u32 m_width{}, m_height{}, m_apply_begin{}, m_apply_end{}, m_selected_through{};
+        ETerrainWaveRemainder m_remainder{};
+        bool m_resumed{};
+    };
+
+    struct TerrainBrushStrokeRelease {
+        u64 m_tail_segment{}; // Inclusive admission sequence for this stroke.
+        u64 m_wave_end{}; // Exclusive.
+    };
+
+    struct TerrainBrushHistoryRecord {
+        /// Stroke zero identifies non-brush terrain writes. Segment is the
+        /// admitted terrain-work sequence, or zero for unadmitted input.
+        u64 m_world{}, m_stroke{}, m_wave{}, m_segment{}, m_released_sequence{};
+        std::variant<
+            TerrainBrushWrite, TerrainBrushCellRefusal, TerrainBrushSegmentRefusal, TerrainBrushWaveRelease,
+            TerrainBrushStrokeRelease>
+            m_event{};
+    };
+
+    inline constexpr u32 kTerrainBrushHistoryCapacity = 32'768u;
+
+    struct TerrainBrushHistoryView {
+        std::span<const TerrainBrushHistoryRecord> m_records{};
+        u64 m_dropped{};
+    };
+
+    // ------------------------------------------------------------------
     // driver description
     // ------------------------------------------------------------------
 
@@ -131,6 +228,76 @@ export namespace pP::colony {
             u32 m_height{};
         };
 
+        struct BrushPoint {
+            i32 m_x{}, m_y{};
+            [[nodiscard]] bool operator==(const BrushPoint &) const noexcept = default;
+        };
+
+        struct BrushCapture {
+            u64 m_stroke{}, m_wave{};
+            u32 m_radius{};
+            float m_kelvin{};
+            u16 m_element{};
+            ETerrainBrush m_tool{};
+        };
+
+        struct HeldBrush {
+            BrushCapture m_capture{};
+            BrushPoint m_point{};
+        };
+
+        struct EditRect {
+            u32 m_left{}, m_bottom{}, m_width{}, m_height{};
+        };
+
+        struct EditCursor {
+            u32 m_index{};
+            bool m_row_charged{};
+        };
+
+        struct BrushSegment {
+            BrushCapture m_capture{};
+            BrushPoint m_start{}, m_end{}, m_micro_start{}, m_micro_end{};
+            EditRect m_bounds{};
+            EditCursor m_select{};
+            u32 m_index{}, m_count{};
+            bool m_micro_ready{}, m_frozen{};
+        };
+
+        struct TerrainWork {
+            u64 m_sequence{};
+            std::variant<PendingDig, BrushSegment> m_command{PendingDig{}};
+            EditCursor m_apply{};
+            bool m_growth_wait{};
+        };
+
+        enum class EBirthPolicy : u8 {
+            none,
+            debris
+        };
+        enum class ECellEdit : u8 {
+            skipped,
+            changed,
+            occupied,
+            budget,
+            blocked,
+            credit,
+            pending
+        };
+        struct TerrainSlice;
+        static constexpr u32 kTerrainVisits = 1024u;
+
+        struct TerrainBrushHistory {
+            std::array<TerrainBrushHistoryRecord, kTerrainBrushHistoryCapacity> m_records{};
+            // A visit yields at most one cell event; allow two wave markers
+            // for a resumed completion and the slice's partial tail.
+            std::array<TerrainBrushHistoryRecord, kTerrainVisits + 2u> m_staged{};
+            u64 m_dropped{}, m_staged_dropped{}, m_held_tail{}, m_discarded_segment{};
+            u32 m_count{}, m_staged_count{};
+
+            void append(const TerrainBrushHistoryRecord &record) noexcept;
+        };
+
         struct ErrandProgress {
             sim::Entity m_entity{};
             u32 m_progress{};
@@ -145,8 +312,15 @@ export namespace pP::colony {
             Array<DirtyChunk> m_manifest{};
             Array<ErrandProgress> m_errands{};
             Array<SlabCellWrite> m_writes{};
+            std::optional<TerrainWork> m_work{};
+            TerrainEditSlice m_slice{};
+            u64 m_brush_stroke{}, m_brush_wave{};
+            u32 m_brush_refused{};
+            std::error_code m_brush_refusal{};
             u32 m_dug{};
-            bool m_has_dig{};
+            bool m_work_done{};
+            bool m_work_progress{};
+            bool m_observes_terrain{};
             bool m_replace_inventory{};
             bool m_coverage_changed{};
             bool m_rows_changed{};
@@ -155,6 +329,7 @@ export namespace pP::colony {
 
         enum class EGrowth : u8 {
             clear,
+            actor,
             occupied,
             deferred,
             pending
@@ -206,11 +381,24 @@ export namespace pP::colony {
         // clear the new edit (revision ABA). Cleared only on worldgen.
         Array<DirtyChunk> m_present_revision_history{};
         DigStats m_dig_stats{};
-        // Bounded FIFO of accepted dig rects (drop-oldest past
-        // kMaxPendingDigs); drained one rect per tool-system tick in
-        // accept order. Transient intent only — never snapshotted.
+        // Bounded FIFO of accepted rectangles and brush bends. Only the front
+        // work item has a live cursor; the erosion mask belongs to that wave.
         static constexpr std::size_t kMaxPendingDigs = 256u;
-        Array<PendingDig> m_pending_digs{};
+        static constexpr u32 kMaxBrushBends = 128u;
+        static constexpr u32 kErosionMaskEdge = 69u;
+        static constexpr u32 kErosionMaskBytes = (kErosionMaskEdge * kErosionMaskEdge + 7u) / 8u;
+        static_assert(kErosionMaskBytes == 596u);
+
+        std::deque<TerrainWork> m_terrain_work{};
+        std::optional<HeldBrush> m_held_brush{};
+        std::optional<u64> m_stationary_erosion_tick{};
+        std::unique_ptr<TerrainBrushHistory> m_brush_history{};
+        TerrainBrushObservation m_brush_observation{};
+        std::array<u8, kErosionMaskBytes> m_erosion_mask{};
+        u64 m_terrain_work_sequence{}, m_stroke_highwater{}, m_terrain_progress{};
+        u32 m_queued_bends{};
+        bool m_checkpoint_draining{};
+
         std::optional<SlabTerrain> m_terrain_slab{};
         // Latest unacknowledged revision per native word/block. Repeated edits
         // coalesce at the mirror; a late receipt cannot erase a newer value.
@@ -282,7 +470,7 @@ export namespace pP::colony {
             bool m_single_step{};
             bool m_paused_edit{};
             bool m_running_edit{};
-            bool m_dig_in_prefix{};
+            u64 m_terrain_prefix{};
         };
 
         WorldBoundary m_released_boundary{};
@@ -347,8 +535,26 @@ export namespace pP::colony {
             const sim::Snapshot *restored = nullptr);
 
         void shutdownPhysics() noexcept;
-        void collectColliderInterest(Array<sim::ChunkPos> &needed);
+        [[nodiscard]] std::error_code collectColliderInterest(std::vector<physics::ColliderChunkPos> &needed);
         [[nodiscard]] std::error_code prepareEdit(bool advance_build);
+        [[nodiscard]] bool captureOwnerIdle() const noexcept;
+        [[nodiscard]] Expected<BrushPoint> quantizeBrushPoint(TerrainBrushPoint point) const;
+        [[nodiscard]] std::error_code enqueueBrush(BrushPoint point);
+        [[nodiscard]] std::error_code refuseBrushSegment(
+            std::errc error, u64 world, u64 stroke, u64 wave, TerrainBrushPoint from, TerrainBrushPoint to) noexcept;
+        void closeTerrainStroke() noexcept;
+        [[nodiscard]] std::optional<u16> serviceLampElement() const noexcept;
+        void resetTerrainInput() noexcept;
+        void commitTerrainWork(const EditCandidate &edit) noexcept;
+        [[nodiscard]] bool protectedTerrain(sim::GlobalCellPos pos) const;
+        [[nodiscard]] Expected<ECellEdit> applyCell(
+            TerrainSlice &slice, sim::GlobalCellPos pos, sim::Cell expected_old, sim::Cell replacement,
+            EBirthPolicy birth, u32 write_limit);
+        void prepareBrushMicrosegment(BrushSegment &brush) const noexcept;
+        [[nodiscard]] std::error_code selectErosionWave(TerrainSlice &slice, BrushSegment &brush, u32 visit_limit);
+        [[nodiscard]] std::error_code consumeTerrainWork(TerrainSlice &slice, u32 visit_limit, u32 write_limit);
+        [[nodiscard]] std::error_code planBuildEdits(TerrainSlice &slice);
+        [[nodiscard]] std::error_code stageServiceWrites(EditCandidate &edit);
         [[nodiscard]] std::error_code prepareParticleTool();
         [[nodiscard]] std::error_code prepareEditColliders();
         [[nodiscard]] std::error_code describeTerrainEdit(EditCandidate &edit) const;
@@ -440,6 +646,21 @@ export namespace pP::colony {
         [[nodiscard]] u64 lastCoverageRevision() const noexcept;
         [[nodiscard]] u64 particleEpoch() const noexcept;
         [[nodiscard]] const OccupancyStats &occupancyStats() const noexcept;
+
+        // Borrowed diagnostics for the released-state differential fixture.
+        // Read only at an offer boundary, before admitting the next update.
+        struct ReleasedStateForTest {
+            const SlabTerrain &m_slab;
+            const physics::ChunkColliders &m_colliders;
+            const physics::Scene &m_scene;
+            std::span<const sim::ChunkPos> m_collider_interest;
+            const std::optional<matter::GpuOccupancyMap> &m_numerical;
+            std::span<const u32> m_gas_words;
+            u64 m_gas_token{};
+        };
+
+        [[nodiscard]] ReleasedStateForTest releasedStateForTest() const noexcept;
+
         /// A construction tail is waiting for its ordered admission. The host
         /// retains new edit deliveries without starting their retry budgets.
         [[nodiscard]] bool growthTailHeld() const noexcept;
@@ -615,6 +836,25 @@ export namespace pP::colony {
         /// next committed tick, stepOne, or paused update; the latest intent
         /// wins. Never routes through demolish errands; UI/smoke call this only.
         [[nodiscard]] std::error_code requestDig(sim::GlobalCellPos min, u32 width, u32 height);
+
+        /// A press enqueues a disc. Stroke IDs are nonzero and increasing per
+        /// incarnation. Appends use the captured tool/radius and last accepted pick.
+        [[nodiscard]] std::error_code beginTerrainStroke(const TerrainStrokeCommand &command);
+        [[nodiscard]] std::error_code appendTerrainStroke(u64 world, u64 stroke, TerrainBrushPoint point);
+
+        /// Release also handles focus loss and popup capture. Cancel discards
+        /// the named stroke's queued tail; a sealed slice still settles.
+        /// Stale input cannot close a new hold.
+        void releaseTerrainStroke(u64 world, u64 stroke) noexcept;
+        void cancelTerrainStroke(u64 world, u64 stroke) noexcept;
+        [[nodiscard]] TerrainBrushObservation terrainBrushObservation() const noexcept;
+
+        /// Exercise-only, driver-lane API. Enable before submitting input.
+        /// Changing capture mode requires idle input and no in-flight writer.
+        /// World reset and disabling discard the retained history.
+        /// The view is borrowed until the next driver mutation or destruction.
+        [[nodiscard]] std::error_code setTerrainBrushHistoryEnabled(bool enabled);
+        [[nodiscard]] TerrainBrushHistoryView terrainBrushHistory() const noexcept;
 
         /// Total dug cells cached from applied intents (panel-safe).
         [[nodiscard]] u32 digTotal() const noexcept;

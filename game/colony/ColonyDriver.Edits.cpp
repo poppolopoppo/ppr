@@ -1,7 +1,7 @@
 module;
 #include "pP/Macros.h"
+#include "Colony.Elements.h"
 module game.colony.driver;
-import game.colony.digtool;
 import std;
 
 namespace pP::colony {
@@ -31,6 +31,324 @@ namespace pP::colony {
     }
 
     // ------------------------------------------------------------------
+    // terrain brush input
+    // ------------------------------------------------------------------
+
+    namespace {
+        constexpr i64 kBrushUnit = 256;
+        constexpr i64 kBrushHalf = kBrushUnit / 2;
+        constexpr i64 kMicrosegmentEdge = 4 * kBrushUnit;
+        constexpr u32 kTerrainWrites = 256u;
+        constexpr u32 kTerrainOwners = 8u;
+
+        [[nodiscard]] i64 roundEven(const double value) noexcept {
+            const auto lower = static_cast<i64>(std::floor(value));
+            const double remainder = value - static_cast<double>(lower);
+            return lower + static_cast<i64>(remainder > 0.5 or (remainder == 0.5 and lower % 2 != 0));
+        }
+
+        [[nodiscard]] i64 floorDiv(const i64 value, const i64 divisor) noexcept {
+            return value / divisor - static_cast<i64>(value % divisor < 0);
+        }
+
+        [[nodiscard]] i32 sampleSegment(const i32 a, const i32 b, const u32 index, const u32 count) noexcept {
+            const i64 numerator = static_cast<i64>(a) * (count - index) + static_cast<i64>(b) * index;
+            const i64 lower = floorDiv(numerator, count);
+            const i64 twice_remainder = 2 * (numerator - lower * count);
+            return static_cast<i32>(
+                lower + static_cast<i64>(twice_remainder > count or (twice_remainder == count and lower % 2 != 0)));
+        }
+
+        [[nodiscard]] bool validBrushMaterial(const ContentCatalog *const catalog, const u16 id) noexcept {
+            if (catalog == nullptr) {
+                return id != kElementVacuum and id <= kElementVent;
+            }
+
+            const auto *const material = catalog->findMaterial(id);
+            return material and
+                   material->m_representation == EMaterialRepresentation::terrain and
+                   material->m_phase == EMaterialPhase::solid;
+        }
+    }
+
+    Expected<ColonyDriver::BrushPoint> ColonyDriver::quantizeBrushPoint(const TerrainBrushPoint point) const {
+        // Keep room for signed deltas and exact 64-bit interpolation even for
+        // off-grid picks. The bounds of each capsule are clipped separately.
+        constexpr double limit = static_cast<double>(std::numeric_limits<i32>::max() / 2) / kBrushUnit;
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            ColonyEdits, std::abs(point.m_x) <= limit and std::abs(point.m_y) <= limit
+                             ? std::error_code{}
+                             : std::make_error_code(std::errc::invalid_argument));
+
+        return BrushPoint{
+            static_cast<i32>(roundEven(point.m_x * kBrushUnit)), static_cast<i32>(roundEven(point.m_y * kBrushUnit))};
+    }
+
+    std::error_code ColonyDriver::refuseBrushSegment(
+        const std::errc error, const u64 world, const u64 stroke, const u64 wave, const TerrainBrushPoint from,
+        const TerrainBrushPoint to) noexcept {
+        if (m_brush_history) {
+            m_brush_history->append(
+                {.m_world = world,
+                    .m_stroke = stroke,
+                    .m_wave = wave,
+                    .m_released_sequence = m_released_boundary.m_released_sequence,
+                    .m_event = TerrainBrushSegmentRefusal{from, to, error}});
+        }
+
+        ++m_brush_observation.m_refused;
+        m_brush_observation.m_last_refusal = std::make_error_code(error);
+        return m_brush_observation.m_last_refusal;
+    }
+
+    std::error_code ColonyDriver::beginTerrainStroke(const TerrainStrokeCommand &command) {
+        const auto refuse = [&](const std::errc error) {
+            return refuseBrushSegment(
+                error, command.m_world, command.m_stroke, command.m_first_wave, command.m_point, command.m_point);
+        };
+        if (not m_timestep or
+            m_stopping or
+            m_matter_terminal or
+            m_door_quiescing or
+            m_service_door or
+            m_checkpoint_draining or
+            command.m_world != m_released_boundary.m_world_incarnation) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, refuse(std::errc::operation_not_permitted));
+        }
+
+        const auto point = quantizeBrushPoint(command.m_point);
+        if (not point or
+            command.m_stroke <= m_stroke_highwater or
+            not (command.m_radius >= 0.5) or
+            not (command.m_radius <= 32.0) or
+            command.m_tool > ETerrainBrush::heat) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, refuse(std::errc::invalid_argument));
+        }
+
+        const auto *const catalog = contentCatalog();
+        if (command.m_tool == ETerrainBrush::add or command.m_tool == ETerrainBrush::paint) {
+            if (not validBrushMaterial(catalog, command.m_element) or serviceLampElement() == command.m_element) {
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, refuse(std::errc::invalid_argument));
+            }
+        }
+
+        float kelvin{};
+        if (command.m_tool == ETerrainBrush::heat) {
+            const auto packed = lighting::packCell(1u, command.m_kelvin);
+            if (not packed) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    ColonyEdits, refuse(
+                                     packed.error() == std::errc::result_out_of_range ? std::errc::result_out_of_range
+                                                                                      : std::errc::invalid_argument));
+            }
+
+            kelvin = static_cast<float>(command.m_kelvin);
+        }
+
+        closeTerrainStroke();
+        m_held_brush = HeldBrush{
+            {command.m_stroke, command.m_first_wave, static_cast<u32>(roundEven(command.m_radius * kBrushUnit)), kelvin,
+                command.m_element, command.m_tool},
+            *point};
+        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, enqueueBrush(*point));
+        m_stroke_highwater = command.m_stroke;
+        return {};
+    }
+
+    std::error_code ColonyDriver::appendTerrainStroke(
+        const u64 world, const u64 stroke, const TerrainBrushPoint point) {
+        if (world != m_released_boundary.m_world_incarnation or
+            not m_held_brush or
+            stroke != m_held_brush->m_capture.m_stroke or
+            m_stopping or
+            m_matter_terminal or
+            m_checkpoint_draining) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyEdits, refuseBrushSegment(std::errc::operation_not_permitted, world, stroke, 0u, point, point));
+        }
+
+        const auto quantized = quantizeBrushPoint(point);
+        if (not quantized) {
+            const auto &held = *m_held_brush;
+            const TerrainBrushPoint from{
+                held.m_point.m_x / static_cast<double>(kBrushUnit), held.m_point.m_y / static_cast<double>(kBrushUnit)};
+            const auto refusal = refuseBrushSegment(
+                std::errc::invalid_argument, world, stroke, held.m_capture.m_wave, from, point);
+            closeTerrainStroke();
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, refusal);
+        }
+
+        if (*quantized != m_held_brush->m_point) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, enqueueBrush(*quantized));
+        }
+
+        return {};
+    }
+
+    std::error_code ColonyDriver::enqueueBrush(const BrushPoint point) {
+        auto &held = *m_held_brush;
+        const auto refuse = [&](const std::errc reason) {
+            const auto as_cells = [](const BrushPoint fixed) {
+                return TerrainBrushPoint{
+                    fixed.m_x / static_cast<double>(kBrushUnit), fixed.m_y / static_cast<double>(kBrushUnit)};
+            };
+            const auto refusal = refuseBrushSegment(
+                reason, m_released_boundary.m_world_incarnation, held.m_capture.m_stroke, held.m_capture.m_wave,
+                as_cells(held.m_point), as_cells(point));
+            closeTerrainStroke();
+            return refusal;
+        };
+        if (m_queued_bends == kMaxBrushBends) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, refuse(std::errc::no_buffer_space));
+        }
+
+        const auto dx = std::abs(static_cast<i64>(point.m_x) - held.m_point.m_x);
+        const auto dy = std::abs(static_cast<i64>(point.m_y) - held.m_point.m_y);
+        const auto count = static_cast<u32>(
+            std::max<i64>(1, (std::max(dx, dy) + kMicrosegmentEdge - 1) / kMicrosegmentEdge));
+        const auto limit = std::numeric_limits<u64>::max();
+        if (held.m_capture.m_wave > limit - count or m_terrain_work_sequence == limit) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, refuse(std::errc::value_too_large));
+        }
+
+        const BrushSegment segment{
+            .m_capture = held.m_capture, .m_start = held.m_point, .m_end = point, .m_count = count};
+        m_terrain_work.push_back({++m_terrain_work_sequence, segment});
+        ++m_queued_bends;
+        held.m_point = point;
+        held.m_capture.m_wave += count;
+        if (m_brush_history) {
+            m_brush_history->m_held_tail = m_terrain_work_sequence;
+        }
+
+        clearMatterStall();
+        return {};
+    }
+
+    void ColonyDriver::closeTerrainStroke() noexcept {
+        if (m_brush_history and m_held_brush and m_brush_history->m_held_tail != 0u) {
+            m_brush_history->append(
+                {.m_world = m_released_boundary.m_world_incarnation,
+                    .m_stroke = m_held_brush->m_capture.m_stroke,
+                    .m_released_sequence = m_released_boundary.m_released_sequence,
+                    .m_event = TerrainBrushStrokeRelease{
+                        m_brush_history->m_held_tail, m_held_brush->m_capture.m_wave}});
+            m_brush_history->m_held_tail = 0u;
+        }
+
+        m_held_brush.reset();
+    }
+
+    void ColonyDriver::releaseTerrainStroke(const u64 world, const u64 stroke) noexcept {
+        if (world == m_released_boundary.m_world_incarnation and
+            m_held_brush and
+            stroke == m_held_brush->m_capture.m_stroke) {
+            closeTerrainStroke();
+        }
+    }
+
+    void ColonyDriver::cancelTerrainStroke(const u64 world, const u64 stroke) noexcept {
+        if (world != m_released_boundary.m_world_incarnation or m_checkpoint_draining) {
+            return;
+        }
+
+        releaseTerrainStroke(world, stroke);
+        if (m_brush_history and not m_terrain_work.empty()) {
+            const auto &work = m_terrain_work.front();
+            const auto *const brush = std::get_if<BrushSegment>(&work.m_command);
+            if (brush and brush->m_capture.m_stroke == stroke) {
+                if (m_edit and m_edit->m_work and m_edit->m_work->m_sequence == work.m_sequence) {
+                    // This slice is still entitled to commit. Mark only its
+                    // remaining cursor as discarded when that happens.
+                    m_brush_history->m_discarded_segment = work.m_sequence;
+                } else if (brush->m_micro_ready) {
+                    const auto &bounds = brush->m_bounds;
+                    m_brush_history->append(
+                        {.m_world = world,
+                            .m_stroke = stroke,
+                            .m_wave = brush->m_capture.m_wave + brush->m_index,
+                            .m_segment = work.m_sequence,
+                            .m_released_sequence = m_released_boundary.m_released_sequence,
+                            .m_event = TerrainBrushWaveRelease{
+                                {bounds.m_left, bounds.m_bottom}, bounds.m_width, bounds.m_height, work.m_apply.m_index,
+                                work.m_apply.m_index, brush->m_select.m_index, ETerrainWaveRemainder::discarded}});
+                }
+            }
+        }
+
+        const auto removed = std::erase_if(m_terrain_work, [stroke](const TerrainWork &work) {
+            const auto *const segment = std::get_if<BrushSegment>(&work.m_command);
+            return segment and segment->m_capture.m_stroke == stroke;
+        });
+        m_queued_bends -= static_cast<u32>(removed);
+    }
+
+    TerrainBrushObservation ColonyDriver::terrainBrushObservation() const noexcept {
+        auto result = m_brush_observation;
+        result.m_world = m_released_boundary.m_world_incarnation;
+        result.m_held_stroke = m_held_brush ? m_held_brush->m_capture.m_stroke : 0u;
+        result.m_queued_bends = m_queued_bends;
+        const auto *const front = m_terrain_work.empty() ? nullptr
+                                                         : std::get_if<BrushSegment>(&m_terrain_work.front().m_command);
+        result.m_erosion_frozen = front and front->m_frozen;
+        return result;
+    }
+
+    // ------------------------------------------------------------------
+    // terrain brush exercise history
+    // ------------------------------------------------------------------
+
+    void ColonyDriver::TerrainBrushHistory::append(const TerrainBrushHistoryRecord &record) noexcept {
+        if (m_count == m_records.size()) {
+            ++m_dropped;
+            return;
+        }
+
+        m_records[m_count++] = record;
+    }
+
+    std::error_code ColonyDriver::setTerrainBrushHistoryEnabled(const bool enabled) {
+        if (enabled == static_cast<bool>(m_brush_history)) {
+            return {};
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyEdits, not m_update and not m_edit and not m_held_brush and m_terrain_work.empty()
+                             ? std::error_code{}
+                             : std::make_error_code(std::errc::device_or_resource_busy));
+
+        if (enabled) {
+            m_brush_history = std::make_unique<TerrainBrushHistory>();
+        } else {
+            m_brush_history.reset();
+        }
+
+        return {};
+    }
+
+    TerrainBrushHistoryView ColonyDriver::terrainBrushHistory() const noexcept {
+        if (not m_brush_history) {
+            return {};
+        }
+
+        const auto &history = *m_brush_history;
+        return {std::span{history.m_records}.first(history.m_count), history.m_dropped};
+    }
+
+    void ColonyDriver::resetTerrainInput() noexcept {
+        m_terrain_work.clear();
+        m_held_brush.reset();
+        m_brush_history.reset();
+        m_brush_observation = {};
+        m_stationary_erosion_tick.reset();
+        m_terrain_work_sequence = 0u;
+        m_stroke_highwater = 0u;
+        m_terrain_progress = 0u;
+        m_queued_bends = 0u;
+        m_checkpoint_draining = false;
+    }
+
+    // ------------------------------------------------------------------
     // bounded service-bay publication
     // ------------------------------------------------------------------
 
@@ -43,12 +361,14 @@ namespace pP::colony {
                                  not m_held_errand_tail and
                                  not m_occupancy_query and
                                  not m_pending_particle_tool and
+                                 m_terrain_work.empty() and
                                  not m_matter_terminal
                              ? std::error_code{}
                              : std::make_error_code(std::errc::operation_not_permitted));
 
         m_door_quiescing = true;
         clearPlayerCommand();
+        closeTerrainStroke();
 
         if (not m_door_backlog) {
             // Only the submitted slice has execution authority. Completing it
@@ -118,7 +438,7 @@ namespace pP::colony {
             ColonyEdits, not m_service_door and
                                  not m_edit and
                                  not m_pending_particle_tool and
-                                 m_pending_digs.empty() and
+                                 m_terrain_work.empty() and
                                  captureReady() and
                                  not m_matter_request and
                                  not m_matter_pending
@@ -185,31 +505,17 @@ namespace pP::colony {
                                  ? std::error_code{}
                                  : std::make_error_code(std::errc::invalid_argument));
 
-            const auto cells = grid().residentCells({0u, 0u});
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                ColonyEdits, grid().residentChunkCount() == 1u and cells and cells->size() == sim::kCellsPerChunk
-                                 ? std::error_code{}
-                                 : std::make_error_code(std::errc::not_supported));
-
             const u32 source_x = m_service_lamp_position == EServiceLampPosition::original ? 30u : 37u;
-            u32 count{};
-            for (u32 y = 0u; y < sim::kChunkEdge; ++y) {
-                for (u32 x = 0u; x < sim::kChunkEdge; ++x) {
-                    if ((*cells)[y * sim::kChunkEdge + x].m_element != lamp->m_numeric_id) {
-                        continue;
-                    }
-
+            for (u32 y = 16u; y <= 17u; ++y) {
+                for (u32 dx = 0u; dx < 2u; ++dx) {
+                    const auto source = grid().getCell({source_x + dx, y});
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, source);
                     PPR_RETURN_UNEXPECTED_ON_FAIL(
-                        ColonyEdits, x >= source_x and x < source_x + 2u and y >= 16u and y <= 17u
+                        ColonyEdits, source->m_element == lamp->m_numeric_id
                                          ? std::error_code{}
-                                         : std::make_error_code(std::errc::not_supported));
-
-                    ++count;
+                                         : std::make_error_code(std::errc::state_not_recoverable));
                 }
             }
-
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                ColonyEdits, count == 4u ? std::error_code{} : std::make_error_code(std::errc::not_supported));
         }
 
         if (moving) {
@@ -245,7 +551,6 @@ namespace pP::colony {
                                      m_matter->m_profile.m_particle_count == 0u
                                  ? std::error_code{}
                                  : std::make_error_code(std::errc::not_supported));
-
         }
 
         if (not m_door_backlog) {
@@ -256,6 +561,7 @@ namespace pP::colony {
         m_edit.emplace(std::move(candidate));
         m_service_door.emplace(std::move(binding));
         clearPlayerCommand();
+        closeTerrainStroke();
         return m_service_door->m_revision;
     }
 
@@ -280,12 +586,14 @@ namespace pP::colony {
                 if (*clear == EGrowth::pending) {
                     return false;
                 }
-                if (*clear == EGrowth::occupied) {
+                if (*clear != EGrowth::clear) {
                     ++m_occupancy_stats.m_refusals;
                     const auto rejected = cancelServiceDoor(revision);
                     PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, rejected);
                     PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, std::errc::device_or_resource_busy);
                 }
+
+                PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, stageServiceWrites(*m_edit));
             }
 
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, prepareEditColliders());
@@ -418,9 +726,12 @@ namespace pP::colony {
             }
         }
 
-        if (not captureReady() or
-            m_pending_particle_tool or
-            not m_pending_digs.empty() or
+        // Destroy can free debris capacity without changing any cell in a
+        // frozen wave. Spawn remains ordered behind existing terrain input.
+        if (not captureOwnerIdle() or
+            m_checkpoint_draining or
+            m_door_quiescing or
+            (spawn and (not m_terrain_work.empty() or m_held_brush)) or
             (not m_cpu_particles_current and m_snapshot_workers == nullptr)) {
             PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, std::errc::device_or_resource_busy);
         }
@@ -845,7 +1156,7 @@ namespace pP::colony {
                             ColonyEdits, bin(row.m_x_m * cellsPerMetre(), row.m_y_m * cellsPerMetre(), gas));
                     }
                 }
-            } else {
+            } else if (m_colony.particles().count() != 0u) {
                 u32 total{};
                 for (u32 cy = 0u; cy < grid().chunksPerEdge(); ++cy) {
                     for (u32 cx = 0u; cx < grid().chunksPerEdge(); ++cx) {
@@ -946,7 +1257,7 @@ namespace pP::colony {
                            body.m_max_y >= min_y and
                            body.m_min_y <= max_y;
                 })) {
-                return EGrowth::occupied;
+                return EGrowth::actor;
             }
 
             for (u32 sy = lo_y; sy <= hi_y; ++sy) {
@@ -964,35 +1275,630 @@ namespace pP::colony {
         return EGrowth::clear;
     }
 
+    // ------------------------------------------------------------------
+    // bounded terrain writer
+    // ------------------------------------------------------------------
+
+    struct ColonyDriver::TerrainSlice {
+        struct Transition {
+            SlabCellWrite m_write;
+            EBirthPolicy m_birth;
+        };
+
+        EditCandidate &m_edit;
+        TerrainBrushHistory *const m_history;
+        u64 m_observed_segment{};
+        std::map<u32, SlabCellWrite> m_net{};
+        Array<Transition> m_transitions{};
+        Array<sim::GlobalCellPos> m_birth_positions{};
+        std::array<u32, kTerrainOwners> m_owners{};
+        EGrowth m_build_growth{EGrowth::clear};
+
+        TerrainSlice(EditCandidate &edit, TerrainBrushHistory *const history) : m_edit(edit), m_history(history) {
+            if (m_history) {
+                m_history->m_staged_count = 0u;
+                m_history->m_staged_dropped = 0u;
+                m_history->m_discarded_segment = 0u;
+                m_edit.m_observes_terrain = true;
+            }
+        }
+
+        void observe(const auto &event) noexcept {
+            if (m_history->m_staged_count == m_history->m_staged.size()) {
+                ++m_history->m_staged_dropped;
+                return;
+            }
+
+            m_history->m_staged[m_history->m_staged_count++] = {
+                .m_stroke = m_observed_segment != 0u ? m_edit.m_brush_stroke : 0u,
+                .m_wave = m_observed_segment != 0u ? m_edit.m_brush_wave : 0u,
+                .m_segment = m_observed_segment,
+                .m_event = event};
+        }
+
+        [[nodiscard]] Expected<sim::Cell> read(const sim::ChunkGrid &grid, const sim::GlobalCellPos pos) const {
+            const auto found = m_net.find(cellKey(pos));
+            if (found != m_net.end()) {
+                return sim::Cell{found->second.m_new_id, found->second.m_new_k};
+            }
+
+            return grid.getCell(pos);
+        }
+
+        [[nodiscard]] bool chargeVisit(const u32 limit) noexcept {
+            if (m_edit.m_slice.m_visits >= limit) {
+                return false;
+            }
+
+            ++m_edit.m_slice.m_visits;
+            return true;
+        }
+
+        [[nodiscard]] bool chargeCell(EditCursor &cursor, const u32 width, const u32 limit) noexcept {
+            if (cursor.m_index % width == 0u and not cursor.m_row_charged) {
+                if (not chargeVisit(limit)) {
+                    return false;
+                }
+
+                cursor.m_row_charged = true;
+            }
+
+            return chargeVisit(limit);
+        }
+
+        void advanceCell(EditCursor &cursor, const u32 width) noexcept {
+            ++cursor.m_index;
+            cursor.m_row_charged = cursor.m_index % width != 0u;
+        }
+
+        void refuse(const std::errc error, const sim::GlobalCellPos pos) noexcept {
+            ++m_edit.m_brush_refused;
+            m_edit.m_brush_refusal = std::make_error_code(error);
+            if (m_history) {
+                observe(TerrainBrushCellRefusal{pos, error});
+            }
+        }
+    };
+
+    namespace {
+        [[nodiscard]] bool diggable(const ContentCatalog *const catalog, const u16 id) noexcept {
+            if (id == kElementVacuum) {
+                return false;
+            }
+
+            const auto *const material = catalog ? catalog->findMaterial(id) : nullptr;
+            return catalog == nullptr or (material and
+                                             material->m_representation == EMaterialRepresentation::terrain and
+                                             material->m_phase == EMaterialPhase::solid and
+                                             material->m_diggable.value_or(false));
+        }
+
+        template<class Rect>
+        [[nodiscard]] bool inHalo(const Rect &rect, const sim::GlobalCellPos pos) noexcept {
+            return rect.m_width != 0u and
+                   rect.m_height != 0u and
+                   pos.m_x + 1u >= rect.m_left and
+                   pos.m_y + 1u >= rect.m_bottom and
+                   pos.m_x <= rect.m_left + rect.m_width and
+                   pos.m_y <= rect.m_bottom + rect.m_height;
+        }
+
+        template<class Point>
+        [[nodiscard]] bool capsuleContains(
+            const Point a, const Point b, const sim::GlobalCellPos pos, const i64 radius_twice) noexcept {
+            const i64 px = static_cast<i64>(pos.m_x) * kBrushUnit + kBrushHalf - a.m_x;
+            const i64 py = static_cast<i64>(pos.m_y) * kBrushUnit + kBrushHalf - a.m_y;
+            const i64 dx = static_cast<i64>(b.m_x) - a.m_x;
+            const i64 dy = static_cast<i64>(b.m_y) - a.m_y;
+            const i64 projection = px * dx + py * dy;
+            const i64 length = dx * dx + dy * dy;
+            const i64 radius_squared = radius_twice * radius_twice;
+            if (projection <= 0) {
+                return 4 * (px * px + py * py) <= radius_squared;
+            }
+
+            if (projection >= length) {
+                return 4 * ((px - dx) * (px - dx) + (py - dy) * (py - dy)) <= radius_squared;
+            }
+
+            // Endpoints differ by at most 1024 units per axis; clipped centre
+            // offsets are bounded by that extent plus the 8192-unit radius.
+            const i64 cross = px * dy - py * dx;
+            return 4 * cross * cross <= radius_squared * length;
+        }
+
+        [[nodiscard]] u8 erosionHash(const u64 seed, const u64 stroke, const u64 wave, const sim::GlobalCellPos pos) {
+            const std::array words{
+                static_cast<u32>(seed), static_cast<u32>(seed >> 32u), static_cast<u32>(stroke),
+                static_cast<u32>(stroke >> 32u), static_cast<u32>(wave), static_cast<u32>(wave >> 32u), pos.m_x,
+                pos.m_y};
+            u32 hash = 2166136261u;
+            for (const u32 word: words) {
+                for (u32 shift = 0u; shift < 32u; shift += 8u) {
+                    hash = (hash ^ ((word >> shift) & 0xffu)) * 16777619u;
+                }
+            }
+
+            return static_cast<u8>(hash);
+        }
+    }
+
+    bool ColonyDriver::protectedTerrain(const sim::GlobalCellPos pos) const {
+        if (const auto *const world = preparedWorld(); world and world->lightingShowcase()) {
+            const bool door = pos.m_x == 36u and pos.m_y >= 7u and pos.m_y <= 13u;
+            const bool lamp_slots = (pos.m_x == 30u or pos.m_x == 31u or pos.m_x == 37u or pos.m_x == 38u) and
+                                    (pos.m_y == 16u or pos.m_y == 17u);
+            if (door or lamp_slots) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    std::optional<u16> ColonyDriver::serviceLampElement() const noexcept {
+        const auto *const world = preparedWorld();
+        if (world and world->lightingShowcase()) {
+            if (const auto *const lamp = world->catalog().findMaterial("showcase_amber_lamp")) {
+                return lamp->m_numeric_id;
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    Expected<ColonyDriver::ECellEdit> ColonyDriver::applyCell(
+        TerrainSlice &slice, const sim::GlobalCellPos pos, const sim::Cell expected_old, const sim::Cell replacement,
+        const EBirthPolicy birth, const u32 write_limit) {
+        const auto old = slice.read(grid(), pos);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, old);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            ColonyEdits, old->m_element == expected_old.m_element and old->m_temperature == expected_old.m_temperature
+                             ? std::error_code{}
+                             : std::make_error_code(std::errc::state_not_recoverable));
+
+        const auto write = cellWrite(pos, *old, replacement);
+        if (write.m_old_id == write.m_new_id and write.m_old_k == write.m_new_k) {
+            return ECellEdit::skipped;
+        }
+
+        auto &usage = slice.m_edit.m_slice;
+        if (usage.m_writes >= write_limit) {
+            return ECellEdit::budget;
+        }
+
+        auto owners = slice.m_owners;
+        u32 owner_count = usage.m_owners;
+        if ((write.m_old_id == 0u) != (write.m_new_id == 0u)) {
+            const auto edge = static_cast<i32>(grid().edge());
+            const auto block_edge = static_cast<i32>(kSlabBlockEdge);
+            const auto owner_at = [&](const i32 x, const i32 y) {
+                return static_cast<u32>(y / block_edge * (edge / block_edge + 1) + x / block_edge);
+            };
+            const auto add_owner = [&](const u32 owner) {
+                const auto charged = std::span{owners}.first(owner_count);
+                if (std::ranges::find(charged, owner) != charged.end()) {
+                    return true;
+                }
+
+                if (owner_count == owners.size()) {
+                    return false;
+                }
+
+                owners[owner_count++] = owner;
+                return true;
+            };
+
+            const auto solid = [&](const i32 x, const i32 y) {
+                const sim::GlobalCellPos sample{static_cast<u32>(x), static_cast<u32>(y)};
+                if (not grid().contains(sample)) {
+                    return false;
+                }
+                if (sample.m_x == pos.m_x and sample.m_y == pos.m_y) {
+                    return write.m_new_id != 0u;
+                }
+
+                const auto cell = slice.read(grid(), sample);
+                PPR_ASSERT(cell.has_value());
+                return cell->m_element != 0u;
+            };
+            const auto charge_ghost = [&](const i32 x, const i32 y, const i32 dx, const i32 dy) {
+                const i32 nx = x + dx, ny = y + dy;
+                if (nx < 0 or ny < 0 or nx > edge or ny > edge or owner_at(nx, ny) == owner_at(x, y)) {
+                    return true;
+                }
+
+                const i32 corner_x = x - static_cast<i32>(dx <= 0);
+                const i32 corner_y = y - static_cast<i32>(dy <= 0);
+                const bool crossing = solid(corner_x, corner_y) !=
+                                      solid(corner_x + static_cast<i32>(dy != 0), corner_y + static_cast<i32>(dx != 0));
+                return not crossing or add_owner(owner_at(nx, ny));
+            };
+
+            // The four biased duals are rendered by their own blocks. An
+            // orthogonal neighbour needs a ghost only at a shared crossing.
+            for (i32 dy = 0; dy <= 1; ++dy) {
+                for (i32 dx = 0; dx <= 1; ++dx) {
+                    const i32 x = static_cast<i32>(pos.m_x) + dx;
+                    const i32 y = static_cast<i32>(pos.m_y) + dy;
+                    if (not add_owner(owner_at(x, y)) or
+                        not charge_ghost(x, y, -1, 0) or
+                        not charge_ghost(x, y, 1, 0) or
+                        not charge_ghost(x, y, 0, -1) or
+                        not charge_ghost(x, y, 0, 1)) {
+                        return ECellEdit::budget;
+                    }
+                }
+            }
+        }
+
+        const bool emits = birth == EBirthPolicy::debris and write.m_old_id != 0u and write.m_new_id == 0u;
+        if (emits and m_matter_runtime and not matterTerrainBirthFits(*m_matter, slice.m_birth_positions.size())) {
+            return ECellEdit::blocked;
+        }
+
+        const auto growth = preflightGrowth(std::span{&write, 1u}, slice.m_birth_positions);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, growth);
+        switch (*growth) {
+            case EGrowth::pending: return ECellEdit::pending;
+            case EGrowth::deferred: return ECellEdit::credit;
+            case EGrowth::actor: return ECellEdit::blocked;
+            case EGrowth::occupied: return ECellEdit::occupied;
+            case EGrowth::clear: break;
+        }
+
+        auto &net = slice.m_net.try_emplace(write.m_xy, write).first->second;
+        net.m_new_id = write.m_new_id;
+        net.m_new_k = write.m_new_k;
+        if (net.m_old_id == net.m_new_id and net.m_old_k == net.m_new_k) {
+            slice.m_net.erase(write.m_xy);
+        }
+
+        slice.m_transitions.push_back({write, emits ? EBirthPolicy::debris : EBirthPolicy::none});
+        if (emits and m_matter_runtime) {
+            slice.m_birth_positions.push_back(pos);
+        }
+
+        slice.m_owners = owners;
+        usage.m_owners = owner_count;
+        ++usage.m_writes;
+        if (slice.m_history) {
+            slice.observe(TerrainBrushWrite{pos, write.m_old_id, write.m_new_id, emits and m_matter_runtime});
+        }
+
+        return ECellEdit::changed;
+    }
+
+    std::error_code ColonyDriver::stageServiceWrites(EditCandidate &edit) {
+        TerrainSlice slice{edit, m_brush_history.get()};
+        std::optional<u32> previous_row;
+        for (const auto &write: edit.m_writes) {
+            const auto pos = cellPosition(write);
+            const bool row_fits = previous_row == pos.m_y or slice.chargeVisit(kTerrainVisits);
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyEdits, row_fits and slice.chargeVisit(kTerrainVisits)
+                                 ? std::error_code{}
+                                 : std::make_error_code(std::errc::value_too_large));
+            previous_row = pos.m_y;
+
+            const auto result = applyCell(
+                slice, pos, {write.m_old_id, write.m_old_k}, {write.m_new_id, write.m_new_k}, EBirthPolicy::none,
+                kTerrainWrites);
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, result);
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyEdits, *result == ECellEdit::changed
+                                 ? std::error_code{}
+                                 : std::make_error_code(
+                                       *result == ECellEdit::budget ? std::errc::value_too_large
+                                                                    : std::errc::device_or_resource_busy));
+        }
+
+        return {};
+    }
+
+    // ------------------------------------------------------------------
+    // capsule enumeration and frozen erosion
+    // ------------------------------------------------------------------
+
+    void ColonyDriver::prepareBrushMicrosegment(BrushSegment &brush) const noexcept {
+        brush.m_micro_end = {
+            sampleSegment(brush.m_start.m_x, brush.m_end.m_x, brush.m_index + 1u, brush.m_count),
+            sampleSegment(brush.m_start.m_y, brush.m_end.m_y, brush.m_index + 1u, brush.m_count)};
+        if (brush.m_index == 0u) {
+            brush.m_micro_start = brush.m_start;
+        }
+
+        const auto range = [edge = grid().edge(), radius = static_cast<i64>(brush.m_capture.m_radius)](
+                               const i32 a, const i32 b) {
+            const i64 lower = static_cast<i64>(std::min(a, b)) - radius - kBrushHalf;
+            const i64 upper = static_cast<i64>(std::max(a, b)) + radius - kBrushHalf;
+            const auto begin = static_cast<u32>(std::clamp<i64>(-floorDiv(-lower, kBrushUnit), 0, edge));
+            const auto end = static_cast<u32>(std::clamp<i64>(floorDiv(upper, kBrushUnit) + 1, 0, edge));
+            return std::pair{begin, end - begin};
+        };
+        const auto [left, width] = range(brush.m_micro_start.m_x, brush.m_micro_end.m_x);
+        const auto [bottom, height] = range(brush.m_micro_start.m_y, brush.m_micro_end.m_y);
+
+        PPR_ASSERT(width <= kErosionMaskEdge and height <= kErosionMaskEdge);
+        brush.m_bounds = {left, bottom, width, height};
+        brush.m_micro_ready = true;
+    }
+
+    std::error_code ColonyDriver::selectErosionWave(TerrainSlice &slice, BrushSegment &brush, const u32 visit_limit) {
+        const auto *const catalog = contentCatalog();
+        const auto &bounds = brush.m_bounds;
+        const u32 area = bounds.m_width * bounds.m_height;
+        const u64 wave = brush.m_capture.m_wave + brush.m_index;
+        auto &select = brush.m_select;
+        while (select.m_index < area and slice.chargeCell(select, bounds.m_width, visit_limit)) {
+            const u32 x = select.m_index % bounds.m_width, y = select.m_index / bounds.m_width;
+            const sim::GlobalCellPos pos{bounds.m_left + x, bounds.m_bottom + y};
+            slice.advanceCell(select, bounds.m_width);
+            slice.m_edit.m_work_progress = true;
+
+            if (not capsuleContains(brush.m_micro_start, brush.m_micro_end, pos, 2 * brush.m_capture.m_radius)) {
+                continue;
+            }
+
+            const auto old = slice.read(grid(), pos);
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, old);
+            if (old->m_element == kElementVacuum) {
+                continue;
+            }
+            if (not diggable(catalog, old->m_element) or protectedTerrain(pos)) {
+                slice.refuse(std::errc::permission_denied, pos);
+                continue;
+            }
+
+            u32 neighbours{};
+            for (i32 dy = -1; dy <= 1; ++dy) {
+                for (i32 dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 and dy == 0) {
+                        continue;
+                    }
+
+                    const sim::GlobalCellPos sample{
+                        static_cast<u32>(static_cast<i32>(pos.m_x) + dx),
+                        static_cast<u32>(static_cast<i32>(pos.m_y) + dy)};
+                    if (not grid().contains(sample)) {
+                        ++neighbours;
+                        continue;
+                    }
+
+                    const auto neighbour = slice.read(grid(), sample);
+                    PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, neighbour);
+                    neighbours += neighbour->m_element != kElementVacuum ? 1u : 0u;
+                }
+            }
+
+            if (neighbours == 8u) {
+                continue;
+            }
+
+            const bool inner = capsuleContains(brush.m_micro_start, brush.m_micro_end, pos, brush.m_capture.m_radius);
+            if (neighbours < 4u or erosionHash(m_seed, brush.m_capture.m_stroke, wave, pos) < (inner ? 192u : 96u)) {
+                const u32 bit = y * kErosionMaskEdge + x;
+                m_erosion_mask[bit / 8u] |= static_cast<u8>(1u << (bit % 8u));
+            }
+        }
+
+        return {};
+    }
+
+    std::error_code ColonyDriver::consumeTerrainWork(
+        TerrainSlice &slice, const u32 visit_limit, const u32 write_limit) {
+        if (m_terrain_work.empty() or m_terrain_work.front().m_sequence != m_update->m_terrain_prefix) {
+            return {};
+        }
+
+        auto &edit = slice.m_edit;
+        auto &work = edit.m_work.emplace(m_terrain_work.front());
+        work.m_growth_wait = false;
+        auto *const brush = std::get_if<BrushSegment>(&work.m_command);
+        const auto *const catalog = contentCatalog();
+        const auto tool = brush ? brush->m_capture.m_tool : ETerrainBrush::erase;
+        const bool eroding = tool == ETerrainBrush::erode;
+
+        if (brush) {
+            edit.m_brush_stroke = brush->m_capture.m_stroke;
+            edit.m_brush_wave = brush->m_capture.m_wave + brush->m_index;
+        }
+
+        if (slice.m_history) {
+            slice.m_observed_segment = work.m_sequence;
+        }
+        PPR_DEFER {
+            slice.m_observed_segment = 0u;
+        };
+
+        // A rectangle and a clipped capsule share the same row-major cursor.
+        // Completing a frozen wave ends its slice, so a retried preflight
+        // never needs two masks and cannot overwrite a retained wave's bits.
+        for (;;) {
+            EditRect bounds{};
+            const bool resumed = slice.m_history and brush and brush->m_micro_ready;
+            if (not brush) {
+                const auto &dig = std::get<PendingDig>(work.m_command);
+                bounds = {dig.m_min.m_x, dig.m_min.m_y, dig.m_width, dig.m_height};
+            } else {
+                if (not brush->m_micro_ready) {
+                    if (not slice.chargeVisit(visit_limit)) {
+                        return {};
+                    }
+
+                    prepareBrushMicrosegment(*brush);
+                    edit.m_work_progress = true;
+
+                    if (eroding) {
+                        m_erosion_mask.fill(0u);
+                        brush->m_frozen = true;
+                    }
+                }
+
+                bounds = brush->m_bounds;
+                edit.m_brush_wave = brush->m_capture.m_wave + brush->m_index;
+            }
+
+            const auto position = [&bounds](const u32 index) {
+                return sim::GlobalCellPos{
+                    bounds.m_left + index % bounds.m_width, bounds.m_bottom + index / bounds.m_width};
+            };
+            const u32 area = bounds.m_width * bounds.m_height;
+            auto &apply = work.m_apply;
+            const u32 apply_begin = apply.m_index;
+            bool completed = false;
+            PPR_DEFER {
+                if (slice.m_history and brush and (resumed or not completed)) {
+                    slice.observe(
+                        TerrainBrushWaveRelease{
+                            {bounds.m_left, bounds.m_bottom}, bounds.m_width, bounds.m_height, apply_begin,
+                            completed ? area : apply.m_index, completed and eroding ? area : brush->m_select.m_index,
+                            completed ? ETerrainWaveRemainder::completed : ETerrainWaveRemainder::retained, resumed});
+                }
+            };
+
+            if (eroding) {
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, selectErosionWave(slice, *brush, visit_limit));
+                if (brush->m_select.m_index != area) {
+                    return {};
+                }
+            }
+
+            while (apply.m_index < area and slice.chargeCell(apply, bounds.m_width, visit_limit)) {
+                const u32 index = apply.m_index;
+                const auto pos = position(index);
+                const auto advance = [&] {
+                    slice.advanceCell(apply, bounds.m_width);
+                    edit.m_work_progress = true;
+                };
+                const u32 bit = (index / bounds.m_width) * kErosionMaskEdge + index % bounds.m_width;
+                if (eroding
+                        ? (m_erosion_mask[bit / 8u] & (1u << (bit % 8u))) == 0u
+                        : brush and not capsuleContains(
+                                        brush->m_micro_start, brush->m_micro_end, pos, 2 * brush->m_capture.m_radius)) {
+                    advance();
+                    continue;
+                }
+
+                const auto old = slice.read(grid(), pos);
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, old);
+                auto replacement = *old;
+                switch (tool) {
+                    case ETerrainBrush::erase:
+                    case ETerrainBrush::erode: replacement.m_element = kElementVacuum; break;
+                    case ETerrainBrush::add:
+                        if (old->m_element == kElementVacuum) {
+                            replacement.m_element = brush->m_capture.m_element;
+                        }
+                        break;
+                    case ETerrainBrush::paint: replacement.m_element = brush->m_capture.m_element; break;
+                    case ETerrainBrush::heat: replacement.m_temperature = brush->m_capture.m_kelvin; break;
+                }
+
+                if (old->m_element == replacement.m_element and old->m_temperature == replacement.m_temperature) {
+                    advance();
+                    continue;
+                }
+
+                const bool editable = old->m_element == kElementVacuum or diggable(catalog, old->m_element);
+                if (not editable or protectedTerrain(pos) or reservedForErrand(m_registry, pos)) {
+                    slice.refuse(std::errc::permission_denied, pos);
+                    advance();
+                    continue;
+                }
+
+                const auto result = applyCell(slice, pos, *old, replacement, EBirthPolicy::debris, write_limit);
+                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, result);
+                switch (*result) {
+                    case ECellEdit::budget:
+                    case ECellEdit::pending: return {};
+                    case ECellEdit::credit: work.m_growth_wait = true; return {};
+                    case ECellEdit::blocked: slice.refuse(std::errc::device_or_resource_busy, pos); return {};
+                    case ECellEdit::occupied:
+                        slice.refuse(std::errc::device_or_resource_busy, pos);
+                        if (m_checkpoint_draining) {
+                            return {};
+                        }
+                        break;
+                    case ECellEdit::changed:
+                        edit.m_dug += replacement.m_element == kElementVacuum and old->m_element != kElementVacuum ? 1u
+                                                                                                                   : 0u;
+                        break;
+                    case ECellEdit::skipped: break;
+                }
+
+                advance();
+            }
+
+            if (apply.m_index != area) {
+                return {};
+            }
+
+            completed = true;
+            edit.m_work_progress = true;
+            if (not brush or ++brush->m_index == brush->m_count) {
+                edit.m_work_done = true;
+                return {};
+            }
+
+            brush->m_micro_start = brush->m_micro_end;
+            brush->m_micro_ready = false;
+            brush->m_frozen = false;
+            brush->m_select = {};
+            apply = {};
+            if (eroding) {
+                return {};
+            }
+        }
+    }
+
+    std::error_code ColonyDriver::planBuildEdits(TerrainSlice &slice) {
+        const u32 write_limit = std::min(kTerrainWrites, slice.m_edit.m_slice.m_writes + kErrandCellsPerTick);
+        const auto lamp = serviceLampElement();
+        const auto visit = [&](const bool row_setup) {
+            return (not row_setup or slice.chargeVisit(kTerrainVisits)) and slice.chargeVisit(kTerrainVisits);
+        };
+        const auto read = [&](const sim::GlobalCellPos pos) { return slice.read(grid(), pos); };
+        const auto write = [&](const sim::GlobalCellPos pos, const sim::Cell old_cell,
+                               const sim::Cell new_cell) -> Expected<EErrandCell> {
+            const auto *const work = slice.m_edit.m_work          ? &*slice.m_edit.m_work
+                                     : not m_terrain_work.empty() ? &m_terrain_work.front()
+                                                                  : nullptr;
+            const auto *const brush = work ? std::get_if<BrushSegment>(&work->m_command) : nullptr;
+            if (brush and brush->m_frozen and not slice.m_edit.m_work_done and inHalo(brush->m_bounds, pos)) {
+                return EErrandCell::defer_errand;
+            }
+
+            if (protectedTerrain(pos) or lamp == new_cell.m_element) {
+                return EErrandCell::skip;
+            }
+
+            const auto result = applyCell(slice, pos, old_cell, new_cell, EBirthPolicy::debris, write_limit);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, result);
+            switch (*result) {
+                case ECellEdit::changed: return EErrandCell::changed;
+                case ECellEdit::skipped: return EErrandCell::skip;
+                case ECellEdit::credit: slice.m_build_growth = EGrowth::deferred; break;
+                case ECellEdit::occupied:
+                    slice.m_build_growth = EGrowth::occupied;
+                    if (slice.m_history) {
+                        slice.observe(TerrainBrushCellRefusal{pos, std::errc::device_or_resource_busy});
+                    }
+                    break;
+                case ECellEdit::pending: slice.m_build_growth = EGrowth::pending; break;
+                case ECellEdit::blocked: return EErrandCell::defer_errand;
+                case ECellEdit::budget: break;
+            }
+
+            return EErrandCell::wait;
+        };
+        const auto save = [&](const sim::Entity entity, const u32 progress) {
+            slice.m_edit.m_errands.push_back({entity, progress});
+        };
+        return planErrands(m_registry, grid().edge(), kErrandCellsPerTick, contentCatalog(), visit, read, write, save);
+    }
+
     std::error_code ColonyDriver::prepareEdit(const bool advance_build) {
-        if (m_held_errand_tail and liveErrandCount(m_registry) == 0u) {
-            m_held_errand_tail = false;
-        }
-
-        if (m_pending_particle_tool and not m_held_errand_tail) {
-            return prepareParticleTool();
-        }
-
-        if (m_held_errand_tail and not advance_build) {
-            return {};
-        }
-
-        const bool has_build = advance_build and liveErrandCount(m_registry) != 0u;
-        if (not has_build and m_pending_digs.empty()) {
-            m_held_errand_tail = false;
-            return {};
-        }
-
-        if (m_matter_runtime != nullptr and contentCatalog() == nullptr) {
-            // Numeric fixtures have no authoritative emission density.
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, std::errc::not_supported);
-        }
-
-        if (not m_update) {
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, admitUpdate(EUpdateMode::edit_only));
-            m_update->m_running_edit = advance_build;
-            m_update->m_dig_in_prefix = not m_held_errand_tail and not m_pending_digs.empty();
-        }
         PPR_DEFER {
             if (not m_edit and
                 not m_occupancy_query and
@@ -1003,101 +1909,102 @@ namespace pP::colony {
             }
         };
 
+        if (m_held_errand_tail and liveErrandCount(m_registry) == 0u) {
+            m_held_errand_tail = false;
+        }
+
+        const auto *const front = m_terrain_work.empty() ? nullptr
+                                                         : std::get_if<BrushSegment>(&m_terrain_work.front().m_command);
+        const bool frozen = front and front->m_frozen;
+        if (m_pending_particle_tool and not m_held_errand_tail) {
+            return prepareParticleTool();
+        }
+
+        if (advance_build and
+            not m_update and
+            m_terrain_work.empty() and
+            m_held_brush and
+            m_held_brush->m_capture.m_tool == ETerrainBrush::erode and
+            m_stationary_erosion_tick != m_tick_count) {
+            m_stationary_erosion_tick = m_tick_count;
+            const auto admitted = enqueueBrush(m_held_brush->m_point);
+            if (admitted) {
+                // Input admission already recorded the refusal and closed the hold.
+                m_edit_rejection = admitted;
+            }
+        }
+
+        const bool has_build = advance_build and liveErrandCount(m_registry) != 0u;
+        if (not has_build and m_terrain_work.empty()) {
+            return {};
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            ColonyEdits, not m_matter or m_matter_runtime ? std::error_code{}
+                                                          : std::make_error_code(std::errc::operation_not_permitted));
+
+        if (not m_update) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, admitUpdate(EUpdateMode::edit_only));
+            m_update->m_running_edit = advance_build;
+            const bool waits_for_growth = front and (front->m_capture.m_tool == ETerrainBrush::add or
+                                                        front->m_capture.m_tool == ETerrainBrush::paint);
+            if (not m_terrain_work.empty() and
+                (not m_held_errand_tail or frozen or (not advance_build and not waits_for_growth))) {
+                m_update->m_terrain_prefix = m_terrain_work.front().m_sequence;
+            }
+        }
+
+        const hal::ProfileScope scope{"Colony.Edits.PlanSlice"};
         EditCandidate candidate{};
-        std::map<u32, SlabCellWrite> pending;
-        Array<sim::GlobalCellPos> reserved_births;
-        const auto stage = [&](const sim::GlobalCellPos pos, const sim::Cell old_cell, const sim::Cell new_cell) {
-            const auto key = cellKey(pos);
-            const auto entry = pending.try_emplace(key, cellWrite(pos, old_cell, new_cell)).first;
-            auto &write = entry->second;
-            write.m_new_id = new_cell.m_element;
-            write.m_new_k = new_cell.m_temperature;
-            if (write.m_old_id == write.m_new_id and write.m_old_k == write.m_new_k) {
-                pending.erase(entry);
-                return;
-            }
-
-            if (m_matter_runtime and write.m_old_id != 0u and write.m_new_id == 0u) {
-                reserved_births.push_back(pos);
-            }
-        };
-
-        if (m_update->m_dig_in_prefix) {
-            const auto &dig = m_pending_digs.front();
-            candidate.m_has_dig = true;
-            const auto dug = planDigCells(grid(), {dig.m_min, dig.m_width, dig.m_height}, contentCatalog(), stage);
-            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, dug);
-            candidate.m_dug = *dug;
+        TerrainSlice slice{candidate, m_brush_history.get()};
+        const bool brush_waiting = not m_terrain_work.empty() and m_terrain_work.front().m_growth_wait;
+        const bool build_first = has_build and (m_held_errand_tail or (not brush_waiting and m_tick_count % 2u != 0u));
+        if (build_first) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, planBuildEdits(slice));
         }
 
-        EGrowth growth = EGrowth::clear;
-        if (has_build) {
-            const auto read = [&](const sim::GlobalCellPos pos) -> Expected<sim::Cell> {
-                const auto found = pending.find(cellKey(pos));
-                if (found == pending.end()) {
-                    return grid().getCell(pos);
-                }
-
-                return sim::Cell{found->second.m_new_id, found->second.m_new_k};
-            };
-            const auto write_cell = [&](const sim::GlobalCellPos pos, const sim::Cell old_cell,
-                                   const sim::Cell new_cell) -> Expected<bool> {
-                const auto write = cellWrite(pos, old_cell, new_cell);
-                const auto check = preflightGrowth(std::span{&write, 1u}, reserved_births);
-                PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyEdits, check);
-
-                growth = *check;
-                if (growth != EGrowth::clear) {
-                    return false;
-                }
-
-                stage(pos, old_cell, new_cell);
-                return true;
-            };
-            const auto save_progress = [&](const sim::Entity entity, const u32 progress) {
-                candidate.m_errands.push_back({entity, progress});
-            };
+        if (not m_occupancy_query) {
+            const bool reserve = has_build and not build_first;
             PPR_RETURN_ERROR_ON_FAIL(
-                ColonyEdits, planErrands(
-                                 m_registry, grid().edge(), kErrandCellsPerTick, contentCatalog(), read, write_cell,
-                                 save_progress));
-            if (growth == EGrowth::pending) {
-                return {};
-            }
+                ColonyEdits, consumeTerrainWork(
+                                 slice, reserve ? kTerrainVisits - 2u * kErrandCellsPerTick : kTerrainVisits,
+                                 reserve ? kTerrainWrites - kErrandCellsPerTick : kTerrainWrites));
         }
 
-        candidate.m_writes.reserve(pending.size());
-        for (const auto &entry: pending) {
+        if (has_build and not build_first and not m_occupancy_query) {
+            PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, planBuildEdits(slice));
+        }
+
+        if (m_occupancy_query) {
+            return {};
+        }
+
+        candidate.m_writes.reserve(slice.m_net.size());
+        for (const auto &entry: slice.m_net) {
             candidate.m_writes.push_back(entry.second);
         }
 
         PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, describeTerrainEdit(candidate));
-        if (candidate.m_writes.empty() and candidate.m_errands.empty() and candidate.m_dug == 0u) {
-            m_held_errand_tail = growth == EGrowth::deferred or (m_held_errand_tail and growth != EGrowth::occupied);
-            if (growth == EGrowth::occupied) {
-                ++m_occupancy_stats.m_refusals;
-                m_edit_rejection = std::make_error_code(std::errc::device_or_resource_busy);
+        if (m_matter_runtime and not slice.m_birth_positions.empty()) {
+            const auto *const catalog = contentCatalog();
+            PPR_RETURN_ERROR_ON_FAIL(
+                ColonyEdits,
+                catalog and m_matter->m_identity.m_publication != std::numeric_limits<u64>::max()
+                    ? std::error_code{}
+                    : std::make_error_code(catalog ? std::errc::value_too_large : std::errc::not_supported));
+
+            Array<SlabCellWrite> removals;
+            removals.reserve(slice.m_birth_positions.size());
+            for (const auto &transition: slice.m_transitions) {
+                if (transition.m_birth == EBirthPolicy::debris) {
+                    removals.push_back(transition.m_write);
+                }
             }
 
-            if (candidate.m_has_dig) {
-                m_pending_digs.erase(m_pending_digs.begin());
-            }
-
-            return {};
-        }
-
-        if (m_matter_runtime != nullptr and not candidate.m_writes.empty()) {
-            auto births = prepareMatterTerrainBirths(*m_matter, candidate.m_writes, *contentCatalog());
+            auto births = prepareMatterTerrainBirths(*m_matter, removals, *catalog);
             PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, births);
 
             candidate.m_rows_changed = not births->m_records.empty();
-            if (candidate.m_rows_changed and m_update->m_paused_edit and not m_update->m_running_edit) {
-                const auto prior = ensureOccupancy();
-                PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, prior);
-                if (*prior == EGrowth::pending) {
-                    return {};
-                }
-            }
 
             // Resident-only edits retain the stale CPU mirror and upload only
             // their suffix. A current mirror can also install the exact births.
@@ -1138,19 +2045,21 @@ namespace pP::colony {
             candidate.m_births = std::move(*births);
         }
 
-        m_held_errand_tail = growth == EGrowth::deferred or (m_held_errand_tail and growth != EGrowth::occupied);
-        if (growth == EGrowth::occupied) {
+        if (has_build) {
+            const bool earlier_brush_waiting = candidate.m_work and candidate.m_work->m_growth_wait;
+            m_held_errand_tail = slice.m_build_growth == EGrowth::deferred and not earlier_brush_waiting;
+        }
+        if (slice.m_build_growth == EGrowth::occupied) {
             ++m_occupancy_stats.m_refusals;
             m_edit_rejection = std::make_error_code(std::errc::device_or_resource_busy);
         }
 
-        m_edit.emplace(std::move(candidate));
-        // The admitted command belongs to the candidate, so later bounded
-        // FIFO overflow cannot evict it or make settlement pop another dig.
-        if (m_edit->m_has_dig) {
-            m_pending_digs.erase(m_pending_digs.begin());
+        if (candidate.m_writes.empty() and candidate.m_errands.empty() and not candidate.m_rows_changed) {
+            commitTerrainWork(candidate);
+            return {};
         }
 
+        m_edit.emplace(std::move(candidate));
         PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, prepareEditColliders());
 
         if (not m_matter_runtime) {
@@ -1160,6 +2069,53 @@ namespace pP::colony {
         }
 
         return {};
+    }
+
+    void ColonyDriver::commitTerrainWork(const EditCandidate &edit) noexcept {
+        if (edit.m_observes_terrain) {
+            auto &history = *m_brush_history;
+            history.m_dropped += history.m_staged_dropped;
+            for (auto &record: std::span{history.m_staged}.first(history.m_staged_count)) {
+                record.m_world = m_released_boundary.m_world_incarnation;
+                record.m_released_sequence = m_released_boundary.m_released_sequence;
+                if (record.m_segment != 0u and record.m_segment == history.m_discarded_segment) {
+                    auto *const wave = std::get_if<TerrainBrushWaveRelease>(&record.m_event);
+                    if (wave and wave->m_remainder == ETerrainWaveRemainder::retained) {
+                        wave->m_remainder = ETerrainWaveRemainder::discarded;
+                    }
+                }
+
+                history.append(record);
+            }
+        }
+
+        m_brush_observation.m_last_slice = edit.m_slice;
+        if (edit.m_brush_refused != 0u) {
+            m_brush_observation.m_refused += edit.m_brush_refused;
+            m_brush_observation.m_last_refusal = edit.m_brush_refusal;
+        }
+
+        if (edit.m_work_progress) {
+            ++m_terrain_progress;
+        }
+
+        if (edit.m_brush_stroke != 0u and edit.m_work_progress) {
+            m_brush_observation.m_released_stroke = edit.m_brush_stroke;
+            m_brush_observation.m_released_wave = edit.m_brush_wave;
+            m_brush_observation.m_released_sequence = m_released_boundary.m_released_sequence;
+            ++m_brush_observation.m_released_slices;
+        }
+
+        if (not edit.m_work or m_terrain_work.empty() or edit.m_work->m_sequence != m_terrain_work.front().m_sequence) {
+            return;
+        }
+
+        if (edit.m_work_done) {
+            m_queued_bends -= std::holds_alternative<BrushSegment>(edit.m_work->m_command) ? 1u : 0u;
+            m_terrain_work.pop_front();
+        } else {
+            m_terrain_work.front() = *edit.m_work;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1196,7 +2152,8 @@ namespace pP::colony {
         auto &edit = *m_edit;
         PPR_ASSERT(m_update and m_update->m_mode == EUpdateMode::edit_only);
         const bool terrain_edit = not edit.m_writes.empty();
-        const bool gpu_edit = edit.m_matter or (terrain_edit and m_matter_runtime);
+        const bool terrain_batch = terrain_edit or not edit.m_births.m_records.empty();
+        const bool gpu_edit = edit.m_matter or (terrain_batch and m_matter_runtime);
         if (m_update->m_phase == EUpdatePhase::preflight) {
             const hal::ProfileScope scope{"Colony.Edits.ApplyBatch"};
             const bool revision_available = (not edit.m_rows_changed or
@@ -1208,7 +2165,9 @@ namespace pP::colony {
             const bool paused_append = m_update->m_paused_edit and
                                        not m_update->m_running_edit and
                                        edit.m_rows_changed and
-                                       not edit.m_replace_inventory;
+                                       not edit.m_replace_inventory and
+                                       m_numerical_occupancy and
+                                       m_numerical_occupancy->m_source == occupancySource();
             m_update->m_device_work = not gpu_edit ? EDeviceWork::no_gpu_work
                                       : paused_append ? EDeviceWork::append_in_place
                                                       : EDeviceWork::upload_only;
@@ -1216,18 +2175,29 @@ namespace pP::colony {
             m_present_dirty.reserve(m_present_dirty.size() + edit.m_manifest.size());
             m_present_revision_history.reserve(m_present_revision_history.size() + edit.m_manifest.size());
             if (terrain_edit) {
+                for (const auto &write: edit.m_writes) {
+                    const auto old = grid().getCell(cellPosition(write));
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        ColonyEdits,
+                        failUpdate(
+                            old and old->m_element == write.m_old_id and old->m_temperature == write.m_old_k
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::state_not_recoverable)));
+                }
+
                 auto prepared = m_terrain_slab->prepareFromMirror(edit.m_writes);
                 if (not prepared) {
                     PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(prepared.error()));
                 }
 
                 edit.m_terrain = std::make_shared<const SlabTerrainEdit>(std::move(*prepared));
-                if (edit.m_rows_changed) {
-                    const auto births = edit.m_births.m_records.size();
-                    m_matter->m_records.reserve(m_matter->m_records.size() + births);
-                    if (m_cpu_particles_current) {
-                        m_matter->m_particles.reserve(m_matter->m_particles.size() + births);
-                    }
+            }
+
+            if (terrain_batch and edit.m_rows_changed) {
+                const auto births = edit.m_births.m_records.size();
+                m_matter->m_records.reserve(m_matter->m_records.size() + births);
+                if (m_cpu_particles_current) {
+                    m_matter->m_particles.reserve(m_matter->m_particles.size() + births);
                 }
             }
 
@@ -1235,7 +2205,8 @@ namespace pP::colony {
         }
 
         if (m_update->m_phase == EUpdatePhase::writer and gpu_edit) {
-            const auto kind = terrain_edit ? EMatterEditKind::terrain_append
+            const auto kind = terrain_edit               ? EMatterEditKind::terrain_append
+                              : terrain_batch            ? EMatterEditKind::terrain_births
                               : edit.m_replace_inventory ? EMatterEditKind::particle_replace
                                                          : EMatterEditKind::particle_append;
             std::optional<matter::GpuOccupancyMap> prior;
@@ -1245,9 +2216,9 @@ namespace pP::colony {
             }
 
             auto request = m_matter_runtime->beginResidentEdit(
-                m_update->m_ticket, m_update->m_numerical_source, terrain_edit ? *m_matter : *edit.m_matter,
+                m_update->m_ticket, m_update->m_numerical_source, terrain_batch ? *m_matter : *edit.m_matter,
                 m_matter->m_profile.m_particle_count, edit.m_terrain, kind, std::move(prior),
-                terrain_edit ? &edit.m_births : nullptr);
+                terrain_batch ? &edit.m_births : nullptr);
             if (not request) {
                 PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, failUpdate(request.error()));
             }
@@ -1301,9 +2272,9 @@ namespace pP::colony {
             if (m_update->m_device_work == EDeviceWork::append_in_place) {
                 auto successor = occupancySource();
                 ++successor.m_epoch;
-                successor.m_count = terrain_edit
-                                         ? m_matter->m_profile.m_particle_count + static_cast<u32>(edit.m_births.m_records.size())
-                                         : edit.m_matter->m_profile.m_particle_count;
+                successor.m_count = terrain_batch ? m_matter->m_profile.m_particle_count +
+                                                        static_cast<u32>(edit.m_births.m_records.size())
+                                                  : edit.m_matter->m_profile.m_particle_count;
                 PPR_RETURN_ERROR_ON_FAIL(
                     ColonyEdits,
                     failUpdate(
@@ -1321,10 +2292,10 @@ namespace pP::colony {
             m_particle_view->m_world = presentation_world;
             m_particle_view->m_joint_tick = m_tick_count;
             m_particle_ledger = std::move(installed.m_physical_ledger);
-            if (terrain_edit) {
+            if (terrain_batch) {
                 auto &births = edit.m_births;
                 ++m_matter->m_identity.m_publication;
-                ++m_matter->m_identity.m_terrain_revision;
+                m_matter->m_identity.m_terrain_revision += terrain_edit ? 1u : 0u;
                 if (edit.m_rows_changed) {
                     m_matter->m_next_id += births.m_records.size();
                     m_matter->m_profile.m_particle_count += static_cast<u32>(births.m_records.size());
@@ -1379,7 +2350,6 @@ namespace pP::colony {
         }
 
         if (not edit.m_touched.empty()) {
-            m_finder = Pathfinder{};
             m_dig_stats.m_last_chunks = std::move(edit.m_touched);
         }
 
@@ -1391,10 +2361,26 @@ namespace pP::colony {
         m_capture_awake_valid = false;
         commitEditRevisions(edit);
         commitDoorBinding_();
-        m_edit.reset();
         clearMatterStall();
 
         m_update->m_phase = EUpdatePhase::installed;
-        return releaseUpdate();
+        PPR_RETURN_ERROR_ON_FAIL(ColonyEdits, releaseUpdate());
+
+        Array<NavigationWrite> navigation;
+        for (const auto &write: edit.m_writes) {
+            if ((write.m_old_id == kElementVacuum) != (write.m_new_id == kElementVacuum)) {
+                navigation.push_back({cellPosition(write), write.m_old_id, write.m_new_id});
+            }
+        }
+
+        if (not navigation.empty()) {
+            applyReleasedNavigationWrites(
+                m_registry, m_finder, navigation, m_controlled, cellsPerMetre(), grid().edge());
+            m_counts = pP::colony::pathCounts(m_registry);
+        }
+
+        commitTerrainWork(edit);
+        m_edit.reset();
+        return {};
     }
 }

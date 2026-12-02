@@ -148,6 +148,13 @@ export namespace pP::physics {
 
     inline constexpr double kChainMinSegmentMetres = 0.01;
 
+    struct BodySweepBounds {
+        float m_min_x{};
+        float m_min_y{};
+        float m_max_x{};
+        float m_max_y{};
+    };
+
     struct ChainPoint {
         float m_x{};
         float m_y{};
@@ -224,6 +231,8 @@ export namespace pP::physics {
 
         [[nodiscard]] std::error_code destroyChunkChain(ChainHandle handle) noexcept;
 
+        [[nodiscard]] bool isChunkChainValid(ChainHandle handle) const noexcept;
+
         [[nodiscard]] std::error_code attachSensor(BodyHandle handle, SensorDefinition definition);
 
         [[nodiscard]] std::error_code drainSensorEvents(
@@ -244,6 +253,9 @@ export namespace pP::physics {
         [[nodiscard]] std::expected<bool, std::error_code> isAwake(BodyHandle handle) const noexcept;
 
         [[nodiscard]] std::expected<BodyState, std::error_code> state(BodyHandle handle) const noexcept;
+
+        /// Conservative free-motion bounds for the next fixed step, including rotation.
+        [[nodiscard]] Expected<BodySweepBounds> sweptBodyBounds(BodyHandle handle) const;
 
         [[nodiscard]] Expected<BodyBoundarySnapshot> boundarySnapshot(BodyHandle handle) const;
 
