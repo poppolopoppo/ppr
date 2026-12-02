@@ -580,6 +580,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         rhi::ComPtr<rhi::ISampler> sampler{};
         PPR_TEST_ASSERT(not make_error_code(device.createSampler(sampling, sampler.writeRef())));
         PPR_TEST_ASSERT(not make_error_code(cursor["g_probe_brdf_sampler"].setBinding(rhi::Binding(sampler))));
+        if (cursor["g_brdf_sampler"].isValid()) {
+            PPR_TEST_ASSERT(not make_error_code(cursor["g_brdf_sampler"].setBinding(rhi::Binding(sampler))));
+        }
 
         if (resolved_input) {
             PPR_TEST_ASSERT(
@@ -768,7 +771,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
     // Independent slab-only binary64 reference. Do not reuse the cubic oracle:
     // tile/preview and background consumers still require its wider footprint.
-    [[nodiscard]] Double3 referenceSlabProbeCoefficient(
+    [[nodiscard]] ReferenceProbeSample referenceSlabProbeCoefficient(
         const DisplayProbeGrid &grid, const u32 coefficient, const float2 world_cell_position) noexcept {
         if (coefficient >= 7u) {
             return {};
@@ -780,7 +783,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const double base_y = std::floor(probe_y);
         const double fraction_x = probe_x - base_x;
         const double fraction_y = probe_y - base_y;
-        Double3 result{};
+
+        ReferenceProbeSample result{};
+        result.m_minimum = {
+            std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(),
+            std::numeric_limits<double>::infinity()};
+        result.m_maximum = {
+            -std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+            -std::numeric_limits<double>::infinity()};
         for (int dy = 0; dy < 2; ++dy) {
             for (int dx = 0; dx < 2; ++dx) {
                 const double weight = (dx == 0 ? 1.0 - fraction_x : fraction_x) *
@@ -792,13 +802,39 @@ namespace pP::tests::detail::WorldLightingMaterial {
                         [static_cast<std::size_t>(address_y) * grid.m_width + static_cast<std::size_t>(address_x)]
                             .m_coefficients[coefficient];
 
-                result.x += static_cast<double>(tap.x) * weight;
-                result.y += static_cast<double>(tap.y) * weight;
-                result.z += static_cast<double>(tap.z) * weight;
+                result.m_value.x += static_cast<double>(tap.x) * weight;
+                result.m_value.y += static_cast<double>(tap.y) * weight;
+                result.m_value.z += static_cast<double>(tap.z) * weight;
+                result.m_minimum = {
+                    std::min(result.m_minimum.x, static_cast<double>(tap.x)),
+                    std::min(result.m_minimum.y, static_cast<double>(tap.y)),
+                    std::min(result.m_minimum.z, static_cast<double>(tap.z))};
+                result.m_maximum = {
+                    std::max(result.m_maximum.x, static_cast<double>(tap.x)),
+                    std::max(result.m_maximum.y, static_cast<double>(tap.y)),
+                    std::max(result.m_maximum.z, static_cast<double>(tap.z))};
             }
         }
 
         return result;
+    }
+
+    // Slab DC is a single hardware bilinear fetch of raw RGBA16F C0, not an
+    // FP32 weighted sum. Allow half of a 1/256 fraction step per axis, each
+    // bounded by this four-tap span, plus the existing filter-value precision.
+    // Unlike hardwareBound, this is in coefficient units (no Y0 scaling).
+    // AC still uses kReconstructionTolerance; absent slots 7/8 stay exactly zero.
+    [[nodiscard]] Double3 slabDcHardwareTolerance(const ReferenceProbeSample &sample) noexcept {
+        const auto bound = [](const double minimum, const double maximum, const double value) {
+            return (maximum - minimum) * static_cast<double>(kHardwareFractionStep) +
+                   std::abs(value) * static_cast<double>(kHardwareValuePrecision) +
+                   static_cast<double>(kReconstructionTolerance);
+        };
+
+        return {
+            bound(sample.m_minimum.x, sample.m_maximum.x, sample.m_value.x),
+            bound(sample.m_minimum.y, sample.m_maximum.y, sample.m_value.y),
+            bound(sample.m_minimum.z, sample.m_maximum.z, sample.m_value.z)};
     }
 
     // ------------------------------------------------------------------
@@ -1863,15 +1899,20 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const float4 hit = clip * snapshot.m_invert_jittered_view_projection;
         const float2 position{hit.x / hit.w, hit.y / hit.w};
         const auto published = decodeDisplayProbes(patterned);
-        const double slab_mean = referenceSlabProbeCoefficient(published, 0u, position).x * kInvSqrtTwoPi;
+        const auto slab_reference = referenceSlabProbeCoefficient(published, 0u, position);
+        const double slab_mean = slab_reference.m_value.x * kInvSqrtTwoPi;
+        const double slab_mean_tolerance = slabDcHardwareTolerance(slab_reference).x * kInvSqrtTwoPi;
         const double cubic_mean = referenceProbeSample(published, 0u, position).m_value.x * kInvSqrtTwoPi;
         PPR_TEST_ASSERT(std::abs(slab_mean - cubic_mean) > 0.01);
+        PPR_TEST_ASSERT(std::abs(slab_mean - cubic_mean) > 2.0 * slab_mean_tolerance);
 
         const auto bilinear = capture(0.0f, false, nullptr, patterned);
+        const double uniform_response = static_cast<double>(red_diffuse(uniform, receiver));
+        // Retain the render/readback allowance and propagate only the DC filter
+        // tolerance through the linear diffuse response.
         PPR_TEST_ASSERT(
-            std::abs(
-                static_cast<double>(red_diffuse(bilinear, receiver)) -
-                static_cast<double>(red_diffuse(uniform, receiver)) * slab_mean) <= 0.003);
+            std::abs(static_cast<double>(red_diffuse(bilinear, receiver)) - uniform_response * slab_mean) <=
+            0.003 + std::abs(uniform_response) * slab_mean_tolerance);
 
         // Positive tangent X on an outward -X wall is -Y, so it must face the
         // negative sine lobe. The red-minus-green channel cancels gray specular.
@@ -3509,24 +3550,23 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto slab_samples = runProbe(fixture, "probeSlabFineCH", slab_cases, nullptr, &slab_field);
         for (std::size_t index = 0u; index < slab_cases.size(); ++index) {
             const float4 lookup = slab_cases[index].m_lookup;
-            const Double3 expected = referenceSlabProbeCoefficient(
-                slab_grid, static_cast<u32>(lookup.z), float2{lookup.x, lookup.y});
-            PPR_TEST_ASSERT(
-                std::abs(static_cast<double>(slab_samples[index].x) - expected.x) <=
-                static_cast<double>(kReconstructionTolerance));
-            PPR_TEST_ASSERT(
-                std::abs(static_cast<double>(slab_samples[index].y) - expected.y) <=
-                static_cast<double>(kReconstructionTolerance));
-            PPR_TEST_ASSERT(
-                std::abs(static_cast<double>(slab_samples[index].z) - expected.z) <=
-                static_cast<double>(kReconstructionTolerance));
+            const u32 coefficient = static_cast<u32>(lookup.z);
+            const auto reference = referenceSlabProbeCoefficient(slab_grid, coefficient, float2{lookup.x, lookup.y});
+            const Double3 expected = reference.m_value;
+            const double exact_tolerance = coefficient < 7u ? static_cast<double>(kReconstructionTolerance) : 0.0;
+            const Double3 tolerance = coefficient == 0u ? slabDcHardwareTolerance(reference)
+                                                        : Double3{exact_tolerance, exact_tolerance, exact_tolerance};
+
+            PPR_TEST_ASSERT(std::abs(static_cast<double>(slab_samples[index].x) - expected.x) <= tolerance.x);
+            PPR_TEST_ASSERT(std::abs(static_cast<double>(slab_samples[index].y) - expected.y) <= tolerance.y);
+            PPR_TEST_ASSERT(std::abs(static_cast<double>(slab_samples[index].z) - expected.z) <= tolerance.z);
         }
 
         // This fixture must reject silently routing the slab back to cubic.
         const float2 witness{2.25f, 2.75f};
-        const double bilinear = referenceSlabProbeCoefficient(slab_grid, 0u, witness).x;
+        const auto bilinear = referenceSlabProbeCoefficient(slab_grid, 0u, witness);
         const double cubic = referenceProbeSample(slab_grid, 0u, witness).m_value.x;
-        PPR_TEST_ASSERT(std::abs(bilinear - cubic) > 10.0 * static_cast<double>(kReconstructionTolerance));
+        PPR_TEST_ASSERT(std::abs(bilinear.m_value.x - cubic) > 2.0 * slabDcHardwareTolerance(bilinear).x);
     };
 
     PPR_UNIT_TEST (grid_tiles_sample_rate_boundary_selects_distinct_cell_materials) {
