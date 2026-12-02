@@ -523,8 +523,12 @@ namespace pP::game::tests::detail::world_job {
         PPR_TEST_ASSERT(not job.update(true));
         settle(job);
         PPR_TEST_ASSERT(job.view().m_state == EWorldJobState::prepared);
+        PPR_TEST_ASSERT(job.view().m_stage == EWorldJobStage::publishing);
+        PPR_TEST_ASSERT(job.view().m_total == 0u);
         PPR_TEST_ASSERT(job.presentation().m_tiles.empty());
+
         PPR_TEST_ASSERT(not job.presentationFailed(std::make_error_code(std::errc::io_error)));
+        PPR_TEST_ASSERT(job.view().m_stage == EWorldJobStage::retiring);
         settle(job);
         PPR_TEST_ASSERT(not job.busy());
         PPR_TEST_ASSERT(job.view().m_state == EWorldJobState::failed);
@@ -672,4 +676,3 @@ namespace pP::game::tests {
         return world_jobs;
     }
 }
-

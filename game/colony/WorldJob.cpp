@@ -34,6 +34,7 @@ namespace pP::colony {
         bool m_checkpoint_capture{};
         bool m_capture_boundary_ready{};
         bool m_capture_snapshot_ready{};
+        std::atomic<bool> m_staging{};
     };
 
     WorldJob::WorldJob(ParallelScheduler &chunks, Prepare prepare)
@@ -293,7 +294,16 @@ namespace pP::colony {
 
     WorldJobView WorldJob::view() const noexcept {
         auto result = m_view;
-        if (m_job and not m_job->m_is_capture and result.m_state == EWorldJobState::generating) {
+        if (m_job and result.m_state == EWorldJobState::retiring) {
+            result.m_stage = EWorldJobStage::retiring;
+        } else if (m_job and result.m_state == EWorldJobState::prepared and m_job->m_presentation) {
+            result.m_total = static_cast<u32>(m_job->m_presentation->m_uploads.size());
+        } else if (m_job and
+                   not m_job->m_is_capture and
+                   result.m_state == EWorldJobState::generating and
+                   m_job->m_staging.load(std::memory_order_acquire)) {
+            result.m_stage = EWorldJobStage::staging;
+        } else if (m_job and not m_job->m_is_capture and result.m_state == EWorldJobState::generating) {
             switch (m_job->m_stage.load(std::memory_order_acquire)) {
                 case sim::EGenerationStage::layout: result.m_stage = EWorldJobStage::layout; break;
                 case sim::EGenerationStage::terrain:
@@ -415,6 +425,8 @@ namespace pP::colony {
                     }
                     PPR_RETURN_ERROR_ON_FAIL(WorldJobs, candidate);
                     state->m_candidate = std::move(*candidate);
+
+                    state->m_staging.store(true, std::memory_order_release);
                     auto presentation = captureWorldPresentation(*state->m_candidate, execution.m_context.get());
                     PPR_RETURN_ERROR_ON_FAIL(WorldJobs, presentation);
                     state->m_presentation = std::make_unique<GridStagedFrame>(std::move(*presentation));

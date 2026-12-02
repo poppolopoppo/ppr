@@ -40,9 +40,37 @@ export namespace pP::sim {
         u32 m_span_count{}, m_searched_cells{}, m_largest_component{};
     };
 
-    /// Exact empty area in a nominal fine-cell box using the shared midpoint
-    /// contour triangles, optionally clipped below a global metre height.
-    /// Terrain outside the world is closed solid.
+    // ------------------------------------------------------------------
+    // free-area sampling
+    // ------------------------------------------------------------------
+
+    /// Borrows an immutable grid for a batch of area/occupancy queries.
+    /// The grid must outlive the sampler and retain its chunk payloads.
+    class GenerationAreaSampler {
+        struct ChunkRow {
+            std::array<const Cell *, kChunksPerEdge> m_payloads{};
+            u32 m_fetched{};
+            u32 m_chunk_y_plus_one{};
+        };
+        static_assert(kChunksPerEdge <= 32u);
+
+        const ChunkGrid &m_grid;
+        std::array<ChunkRow, 3> m_rows{};
+
+        [[nodiscard]] const Cell *chunk_(u32 x, u32 y) noexcept;
+        [[nodiscard]] u32 neighbourhood_(GlobalCellPos cell) noexcept;
+        [[nodiscard]] double emptyArea_(GlobalCellPos cell, double scale, std::optional<double> fill_height) noexcept;
+
+    public:
+        explicit GenerationAreaSampler(const ChunkGrid &grid) noexcept;
+
+        [[nodiscard]] bool solid(i32 x, i32 y) noexcept;
+        [[nodiscard]] Expected<double> emptyArea(
+            GlobalCellPos cell, double cell_size_m, std::optional<double> fill_height_m = std::nullopt);
+    };
+
+    /// Empty area in a nominal fine-cell box using canonical terrain triangles,
+    /// optionally clipped below a global metre height. Exterior samples are solid.
     [[nodiscard]] Expected<double> generationEmptyArea(
         const ChunkGrid &grid, GlobalCellPos cell, double cell_size_m,
         std::optional<double> fill_height_m = std::nullopt);

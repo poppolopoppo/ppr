@@ -556,7 +556,14 @@ namespace pP {
 
     RetiredGpuTimings Renderer::takeRetiredGpuTimings() noexcept {
         sweepCompleted_();
-        return std::exchange(m_retired_gpu_timings, RetiredGpuTimings{});
+
+        auto timings = std::exchange(m_retired_gpu_timings, RetiredGpuTimings{});
+        timings.m_supported = m_gpu_queries.get() != nullptr;
+        if (m_gpu_timing_enabled) {
+            timings.m_pending = m_gpu_query_fences;
+        }
+
+        return timings;
     }
 
     GpuSceneRange Renderer::sceneGpuRange(const EGpuSceneRange range) noexcept {

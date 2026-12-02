@@ -239,12 +239,13 @@ namespace pP::colony {
             const u32 origin_x = basin.m_x + 8u;
             const u32 origin_y = basin.m_y + 2u;
 
+            sim::GenerationAreaSampler sampler{grid};
             for (u32 row = 0u; row < kBasinHeightCells; ++row) {
                 const u32 y = origin_y + row;
                 region.m_spans.push_back({y, origin_x, origin_x + width});
                 ++matter.m_span_count;
                 for (u32 column = 0u; column < width; ++column) {
-                    const auto area = sim::generationEmptyArea(grid, {origin_x + column, y}, recipe.m_cell_size_m);
+                    const auto area = sampler.emptyArea({origin_x + column, y}, recipe.m_cell_size_m);
                     PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, area ? std::error_code{} : area.error());
                     region.m_volume_m3 += *area * recipe.m_reference_thickness_m;
                 }
@@ -265,13 +266,14 @@ namespace pP::colony {
                 .m_bulk_density_kg_m3 = material.m_reference_density_kg_m3,
                 .m_spans = {}};
 
+            sim::GenerationAreaSampler sampler{grid};
             for (u32 row = 0u; row < kGasRows; ++row) {
                 const u32 y = 80u + 2u * row;
                 for (u32 column = 0u; column < kGasColumns; ++column) {
                     const u32 x = origin_x + 2u * column;
                     region.m_spans.push_back({y, x, x + 1u});
                     ++matter.m_span_count;
-                    const auto area = sim::generationEmptyArea(grid, {x, y}, recipe.m_cell_size_m);
+                    const auto area = sampler.emptyArea({x, y}, recipe.m_cell_size_m);
                     PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, area ? std::error_code{} : area.error());
                     region.m_volume_m3 += *area * recipe.m_reference_thickness_m;
                 }

@@ -74,76 +74,53 @@ namespace pP::sim {
             return std::abs(twice) * 0.5;
         }
 
-        [[nodiscard]] bool solid(const ChunkGrid &grid, const i32 x, const i32 y) noexcept {
-            if (x < 0 or y < 0 or x >= static_cast<i32>(grid.edge()) or y >= static_cast<i32>(grid.edge())) {
-                return true;
+        struct QuarterAreas {
+            std::array<double, 8> m_terms{};
+            u32 m_count{};
+        };
+
+        [[nodiscard]] Polygon clippedQuarter(
+            const math::ContourTriangle triangle, const i32 dx, const i32 dy) noexcept {
+            const auto points = math::contourPoints();
+            Polygon polygon;
+            for (const u32 index: {triangle.m_a, triangle.m_b, triangle.m_c}) {
+                const auto point = points[index];
+                polygon.m_points[polygon.m_size++] = {dx + point.m_x32 / 32.0, dy + point.m_y32 / 32.0};
             }
 
-            const auto ux = static_cast<u32>(x), uy = static_cast<u32>(y);
-            const auto cells = grid.residentCells({ux / kChunkEdge, uy / kChunkEdge});
-            return cells and (*cells)[(uy % kChunkEdge) * kChunkEdge + ux % kChunkEdge].m_element != 0u;
+            polygon = clip(polygon, false, -0.5, true);
+            polygon = clip(polygon, false, 0.5, false);
+            polygon = clip(polygon, true, -0.5, true);
+            return clip(polygon, true, 0.5, false);
         }
 
-        [[nodiscard]] double emptyArea(
-            const ChunkGrid &grid, const GlobalCellPos cell, const double scale,
-            const std::optional<double> fill_height) noexcept {
-            double fine_height = 0.0;
-            if (fill_height) {
-                fine_height = *fill_height * scale;
-                const double lattice = std::round(fine_height);
-                if (*fill_height == lattice / scale) {
-                    fine_height = lattice;
-                }
-            }
-
-            const double top = fill_height ? std::clamp(fine_height - (cell.m_y + 0.5), -0.5, 0.5) : 0.5;
-            if (top == -0.5) {
-                return 0.0;
-            }
-
-            const bool partial = top < 0.5;
-            double occupied = 0.0;
-            double occupied_below_fill = 0.0;
-            const auto points = math::contourPoints();
-            const auto read_solid = [&grid](const i32 x, const i32 y) { return solid(grid, x, y); };
-
-            for (i32 dy = -1; dy <= 0; ++dy) {
-                for (i32 dx = -1; dx <= 0; ++dx) {
-                    const u32 mask = math::contourMask(
-                        static_cast<i32>(cell.m_x) + dx, static_cast<i32>(cell.m_y) + dy, read_solid);
-                    for (const auto triangle: math::contourTriangles(math::contourCase(mask))) {
-                        Polygon polygon;
-                        for (const u32 index: {triangle.m_a, triangle.m_b, triangle.m_c}) {
-                            const auto point = points[index];
-                            polygon.m_points[polygon.m_size++] = {dx + point.m_x32 / 32.0, dy + point.m_y32 / 32.0};
-                        }
-
-                        polygon = clip(polygon, false, -0.5, true);
-                        polygon = clip(polygon, false, 0.5, false);
-                        polygon = clip(polygon, true, -0.5, true);
-                        polygon = clip(polygon, true, 0.5, false);
-
-                        occupied += area(polygon);
-                        if (partial) {
-                            occupied_below_fill += area(clip(polygon, true, top, false));
+        // A native cell overlaps four dual quadrants. Keep the triangle
+        // contributions in order: summing each quadrant first regroups adds
+        // with non-dyadic intersections and changes the saved volume bits.
+        [[nodiscard]] auto makeQuarterAreas() noexcept {
+            std::array<std::array<QuarterAreas, 4>, 16> table{};
+            for (u32 mask = 0u; mask < table.size(); ++mask) {
+                const auto triangles = math::contourTriangles(math::contourCase(mask));
+                for (u32 quarter = 0u; quarter < table[mask].size(); ++quarter) {
+                    const i32 dx = static_cast<i32>(quarter % 2u) - 1;
+                    const i32 dy = static_cast<i32>(quarter / 2u) - 1;
+                    auto &entry = table[mask][quarter];
+                    for (const auto triangle: triangles) {
+                        const double contribution = area(clippedQuarter(triangle, dx, dy));
+                        if (contribution != 0.0) {
+                            PPR_ASSERT(entry.m_count < entry.m_terms.size());
+                            entry.m_terms[entry.m_count++] = contribution;
                         }
                     }
                 }
             }
 
-            const double whole_free = std::clamp(1.0 - occupied, 0.0, 1.0);
-            if (not partial) {
-                return whole_free / scale / scale;
-            }
-
-            // A clipped strip cannot contain more free area than the whole cell.
-            // Bound the subtraction by both areas, including when roundoff leaves
-            // a tiny residual in a geometrically filled strip.
-            const double strip_area = top + 0.5;
-            const double free_below_fill = std::clamp(
-                strip_area - occupied_below_fill, 0.0, std::min(strip_area, whole_free));
-            return free_below_fill / scale / scale;
+            return table;
         }
+
+        // ------------------------------------------------------------------
+        // pocket search and emission
+        // ------------------------------------------------------------------
 
         [[nodiscard]] std::error_code canceled(const SharedContext &context) noexcept {
             return context != nullptr ? context->error() : std::error_code{};
@@ -158,8 +135,9 @@ namespace pP::sim {
         }
 
         [[nodiscard]] Expected<Array<u32>> component(
-            const ChunkGrid &grid, const GenerationBounds bounds, const GlobalCellPos seed, InitialMatter &result,
-            const SharedContext &context, const u64 assigned_bytes, u64 *const known_scratch_peak) {
+            GenerationAreaSampler &sampler, const GenerationBounds bounds, const GlobalCellPos seed,
+            InitialMatter &result, const SharedContext &context, const u64 assigned_bytes,
+            u64 *const known_scratch_peak) {
             const auto width = static_cast<u32>(bounds.m_max_x - bounds.m_min_x);
             const auto height = static_cast<u32>(bounds.m_max_y - bounds.m_min_y);
             Array<u64> visited((width * height + 63u) / 64u, 0ull);
@@ -167,7 +145,7 @@ namespace pP::sim {
                 return static_cast<u32>(y - bounds.m_min_y) * width + static_cast<u32>(x - bounds.m_min_x);
             };
 
-            if (solid(grid, static_cast<i32>(seed.m_x), static_cast<i32>(seed.m_y))) {
+            if (sampler.solid(static_cast<i32>(seed.m_x), static_cast<i32>(seed.m_y))) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(WorldMatter, make_error_code(EGenerationErrc::matter_anchor_solid));
             }
 
@@ -202,7 +180,7 @@ namespace pP::sim {
                 // its half-cell boundary; an adjacent outside empty sample leaks.
                 for (i32 dy = -1; dy <= 1; ++dy) {
                     for (i32 dx = -1; dx <= 1; ++dx) {
-                        if ((dx == 0 and dy == 0) or solid(grid, x + dx, y + dy)) {
+                        if ((dx == 0 and dy == 0) or sampler.solid(x + dx, y + dy)) {
                             continue;
                         }
                         const i32 nx = x + dx, ny = y + dy;
@@ -232,7 +210,7 @@ namespace pP::sim {
 
         [[nodiscard]] std::error_code emit(
             const GenerationPlan &plan, const GenerationRule &rule, const GenerationFill &fill,
-            const GenerationInstance &instance, const std::span<const u32> cells, const ChunkGrid &grid,
+            const GenerationInstance &instance, const std::span<const u32> cells, GenerationAreaSampler &sampler,
             Array<u64> &assigned, InitialMatter &result, const SharedContext &context) {
             const double scale = 1.0 / plan.recipe().m_cell_size_m;
             InitialMatterRegion region{
@@ -264,8 +242,9 @@ namespace pP::sim {
 
                 // Integer boundaries select whole nominal cells; contour
                 // intrusion still clips their eligible volume exactly.
-                const double cell_area = emptyArea(grid, cell, scale, std::nullopt);
-                if (cell_area == 0.0) {
+                const auto cell_area = sampler.emptyArea(cell, plan.recipe().m_cell_size_m);
+                PPR_RETURN_ERROR_ON_FAIL(WorldMatter, cell_area);
+                if (*cell_area == 0.0) {
                     continue;
                 }
 
@@ -284,7 +263,7 @@ namespace pP::sim {
                 }
 
                 setBit(assigned, index);
-                region.m_volume_m3 += cell_area * plan.recipe().m_reference_thickness_m;
+                region.m_volume_m3 += *cell_area * plan.recipe().m_reference_thickness_m;
             }
 
             if (region.m_spans.empty()) {
@@ -310,10 +289,142 @@ namespace pP::sim {
         }
     }
 
-    Expected<double> generationEmptyArea(
-        const ChunkGrid &grid, const GlobalCellPos cell, const double cell_size_m,
-        const std::optional<double> fill_height_m) {
-        if (not grid.contains(cell) or
+    // ------------------------------------------------------------------
+    // cached free-area sampling
+    // ------------------------------------------------------------------
+
+    GenerationAreaSampler::GenerationAreaSampler(const ChunkGrid &grid) noexcept : m_grid(grid) {
+    }
+
+    const Cell *GenerationAreaSampler::chunk_(const u32 x, const u32 y) noexcept {
+        const u32 chunk_y = y / kChunkEdge;
+        auto &row = m_rows[chunk_y % m_rows.size()];
+        if (row.m_chunk_y_plus_one != chunk_y + 1u) {
+            row.m_chunk_y_plus_one = chunk_y + 1u;
+            row.m_fetched = 0u;
+        }
+
+        const u32 chunk_x = x / kChunkEdge;
+        const u32 bit = 1u << chunk_x;
+        if ((row.m_fetched & bit) == 0u) {
+            const auto payload = m_grid.residentCells({chunk_x, chunk_y});
+            row.m_payloads[chunk_x] = payload ? payload->data() : nullptr;
+            row.m_fetched |= bit;
+        }
+
+        return row.m_payloads[chunk_x];
+    }
+
+    bool GenerationAreaSampler::solid(const i32 x, const i32 y) noexcept {
+        const auto ux = static_cast<u32>(x);
+        const auto uy = static_cast<u32>(y);
+        const u32 extent = m_grid.edge();
+        if (ux >= extent or uy >= extent) {
+            return true;
+        }
+
+        const Cell *const cells = chunk_(ux, uy);
+        return cells != nullptr and cells[(uy % kChunkEdge) * kChunkEdge + ux % kChunkEdge].m_element != 0u;
+    }
+
+    u32 GenerationAreaSampler::neighbourhood_(const GlobalCellPos cell) noexcept {
+        const u32 local_x = cell.m_x % kChunkEdge;
+        const u32 local_y = cell.m_y % kChunkEdge;
+        u32 samples = 0u;
+        if (local_x > 0u and local_x + 1u < kChunkEdge and local_y > 0u and local_y + 1u < kChunkEdge) {
+            const Cell *const cells = chunk_(cell.m_x, cell.m_y);
+            if (cells == nullptr) {
+                return 0u;
+            }
+
+            const Cell *const first = cells + (local_y - 1u) * kChunkEdge + local_x - 1u;
+            for (u32 row = 0u; row < 3u; ++row) {
+                const Cell *const source = first + row * kChunkEdge;
+                const u32 left = source[0].m_element != 0u;
+                const u32 middle = source[1].m_element != 0u;
+                const u32 right = source[2].m_element != 0u;
+                samples |= (left | (middle << 1u) | (right << 2u)) << (3u * row);
+            }
+
+            return samples;
+        }
+
+        const i32 x = static_cast<i32>(cell.m_x) - 1;
+        const i32 y = static_cast<i32>(cell.m_y) - 1;
+        for (u32 index = 0u; index < 9u; ++index) {
+            const u32 occupied = solid(x + static_cast<i32>(index % 3u), y + static_cast<i32>(index / 3u));
+            samples |= occupied << index;
+        }
+
+        return samples;
+    }
+
+    double GenerationAreaSampler::emptyArea_(
+        const GlobalCellPos cell, const double scale, const std::optional<double> fill_height) noexcept {
+        double fine_height = 0.0;
+        if (fill_height) {
+            fine_height = *fill_height * scale;
+            const double lattice = std::round(fine_height);
+            if (*fill_height == lattice / scale) {
+                fine_height = lattice;
+            }
+        }
+
+        const double top = fill_height ? std::clamp(fine_height - (cell.m_y + 0.5), -0.5, 0.5) : 0.5;
+        if (top == -0.5) {
+            return 0.0;
+        }
+
+        const u32 samples = neighbourhood_(cell);
+        const double strip_area = top + 0.5;
+        if (samples == 0u) {
+            return strip_area / scale / scale;
+        }
+        if (samples == 511u) {
+            return 0.0;
+        }
+
+        static const auto areas = makeQuarterAreas();
+        const auto sample = [samples](const i32 x, const i32 y) { return ((samples >> (3 * y + x)) & 1u) != 0u; };
+        double occupied = 0.0;
+        double submerged = 0.0;
+        for (u32 quarter = 0u; quarter < 4u; ++quarter) {
+            const i32 x = static_cast<i32>(quarter % 2u);
+            const i32 y = static_cast<i32>(quarter / 2u);
+            const u32 mask = math::contourMask(x, y, sample);
+            const auto &entry = areas[mask][quarter];
+            for (u32 i = 0u; i < entry.m_count; ++i) {
+                occupied += entry.m_terms[i];
+            }
+
+            const double quarter_top = y * 0.5;
+            if (top >= 0.5 or top <= quarter_top - 0.5) {
+                continue;
+            }
+            if (top >= quarter_top) {
+                for (u32 i = 0u; i < entry.m_count; ++i) {
+                    submerged += entry.m_terms[i];
+                }
+            } else {
+                for (const auto triangle: math::contourTriangles(math::contourCase(mask))) {
+                    submerged += area(clip(clippedQuarter(triangle, x - 1, y - 1), true, top, false));
+                }
+            }
+        }
+
+        const double whole_free = std::clamp(1.0 - occupied, 0.0, 1.0);
+        if (top == 0.5) {
+            return whole_free / scale / scale;
+        }
+
+        // A clipped strip cannot contain more free area than the whole cell.
+        const double free_below_fill = std::clamp(strip_area - submerged, 0.0, std::min(strip_area, whole_free));
+        return free_below_fill / scale / scale;
+    }
+
+    Expected<double> GenerationAreaSampler::emptyArea(
+        const GlobalCellPos cell, const double cell_size_m, const std::optional<double> fill_height_m) {
+        if (not m_grid.contains(cell) or
             not std::isfinite(cell_size_m) or
             cell_size_m <= 0.0 or
             not std::isfinite(cell_size_m * cell_size_m) or
@@ -321,17 +432,28 @@ namespace pP::sim {
             not std::isfinite(1.0 / cell_size_m) or
             (fill_height_m and (not std::isfinite(*fill_height_m) or
                                    *fill_height_m < 0.0 or
-                                   *fill_height_m > grid.edge() * cell_size_m))) {
+                                   *fill_height_m > m_grid.edge() * cell_size_m))) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(WorldMatter, std::errc::invalid_argument);
         }
 
-        const double result = emptyArea(grid, cell, 1.0 / cell_size_m, fill_height_m);
+        const double result = emptyArea_(cell, 1.0 / cell_size_m, fill_height_m);
         if (not std::isfinite(result)) {
             PPR_RETURN_UNEXPECTED_ON_FAIL(WorldMatter, std::errc::result_out_of_range);
         }
 
         return result;
     }
+
+    Expected<double> generationEmptyArea(
+        const ChunkGrid &grid, const GlobalCellPos cell, const double cell_size_m,
+        const std::optional<double> fill_height_m) {
+        GenerationAreaSampler sampler{grid};
+        return sampler.emptyArea(cell, cell_size_m, fill_height_m);
+    }
+
+    // ------------------------------------------------------------------
+    // initial matter resolution
+    // ------------------------------------------------------------------
 
     Expected<InitialMatter> resolveInitialMatter(
         const GenerationPlan &plan, const GenerationGeometry &geometry, const ChunkGrid &grid,
@@ -344,6 +466,7 @@ namespace pP::sim {
             grid.edge() == recipe.m_world_edge ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
 
         Array<u64> assigned(kWorldEdge * kWorldEdge / 64u, 0ull);
+        GenerationAreaSampler sampler{grid};
         if (known_scratch_peak != nullptr) {
             *known_scratch_peak = std::max(*known_scratch_peak, assigned.capacity() * sizeof(u64));
         }
@@ -388,14 +511,14 @@ namespace pP::sim {
                         static_cast<u32>(instance.m_origin_y + marker.m_y)};
 
                     auto cells = component(
-                        grid,
+                        sampler,
                         {static_cast<i32>(left), static_cast<i32>(bottom), static_cast<i32>(right),
                             static_cast<i32>(top)},
                         seed, result, context, assigned.capacity() * sizeof(u64), known_scratch_peak);
 
                     PPR_RETURN_UNEXPECTED_ON_FAIL(WorldMatter, cells);
                     PPR_RETURN_UNEXPECTED_ON_FAIL(
-                        WorldMatter, emit(plan, rule, *fill, instance, *cells, grid, assigned, result, context));
+                        WorldMatter, emit(plan, rule, *fill, instance, *cells, sampler, assigned, result, context));
                 }
             }
         }

@@ -31,7 +31,8 @@ export namespace pP::colony {
         physics,
         publishing,
         retiring,
-        capturing
+        capturing,
+        staging
     };
 
     struct WorldJobView {

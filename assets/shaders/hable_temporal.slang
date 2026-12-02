@@ -74,11 +74,6 @@ static const StencilAddress kResidue22[7] = {
     {int2(0, 0), 1}, {int2(0, 1), 1}, {int2(1, 0), 3},
 };
 
-// Standard 4× sample offsets from each raster pixel's top-left corner.
-static const float2 kSampleOffsets[4] = {
-    float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875),
-};
-
 struct Reconstructed {
     float3 m_color;
     float3 m_minimum;
@@ -178,12 +173,14 @@ bool unprojectRaster(float2 raster, float depth, out float3 world) {
     return all(isfinite(world));
 }
 
-bool backdropPoint(float2 current_pixel, out float3 world) {
+float2 logicalCentreInRaster(float2 current_pixel) {
     // A's crop maps logical pixel units to half-rate raster texels, starting
     // at the leading guard. Add A's jitter before applying its inverse: the
     // resulting ray is through the unjittered logical centre.
-    const float2 raster = float2(g_reconstruction.m_scene_crop_origin) +
-                          0.5 * current_pixel + g_reconstruction.m_jitter;
+    return float2(g_reconstruction.m_scene_crop_origin) + 0.5 * current_pixel + g_reconstruction.m_jitter;
+}
+
+bool backdropPoint(float2 raster, out float3 world) {
     float3 near_point, far_point;
     world = float3(0.0);
     if (!unprojectRaster(raster, 0.0, near_point) || !unprojectRaster(raster, 1.0, far_point)) {
@@ -202,39 +199,28 @@ bool validDistance(float distance) {
     return distance > 0.0 && distance <= 65504.0;
 }
 
-float2 samplePosition(int2 origin, StencilAddress address) {
-    return float2(origin + address.m_offset) + kSampleOffsets[address.m_sample];
-}
-
 bool reconstructSurface(int2 origin, StencilAddress addresses[7], float2 current_pixel, out float3 world) {
     float nearest = 1.0;
     float farthest = 0.0;
-    StencilAddress near_address = addresses[0];
-    StencilAddress far_address = addresses[0];
 
     [unroll]
     for (int i = 0; i < 7; ++i) {
         const StencilAddress address = addresses[i];
         const float depth = g_scene_depth.Load(origin + address.m_offset, address.m_sample);
-        if (depth < nearest) {
-            nearest = depth;
-            near_address = address;
-        }
-        if (depth > farthest) {
-            farthest = depth;
-            far_address = address;
-        }
+        nearest = min(nearest, depth);
+        farthest = max(farthest, depth);
     }
 
+    const float2 raster = logicalCentreInRaster(current_pixel);
     world = float3(0.0);
-    if (nearest == 1.0) { return backdropPoint(current_pixel, world); }
+    if (nearest == 1.0) { return backdropPoint(raster, world); }
     if (farthest == 1.0) { return false; }
 
-    // D32 is monotone in view Z for the fixed-axis camera. Unproject its
-    // extrema and retain the nearest sample's actual subpixel world point.
+    // For the fixed-axis camera, D32 gives view Z independently of raster XY.
+    // The extrema test surface agreement; history is stored at the logical
+    // centre, so a phase-dependent stencil sample must not choose its XY.
     float3 far_world;
-    if (!unprojectRaster(samplePosition(origin, near_address), nearest, world) ||
-        !unprojectRaster(samplePosition(origin, far_address), farthest, far_world)) {
+    if (!unprojectRaster(raster, nearest, world) || !unprojectRaster(raster, farthest, far_world)) {
         return false;
     }
 

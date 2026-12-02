@@ -360,7 +360,7 @@ export namespace pP::colony {
         void commitEditRevisions(const EditCandidate &candidate) noexcept;
 
         void commitDoorBinding_() noexcept;
-        [[nodiscard]] std::error_code runHeldTicks();
+        [[nodiscard]] std::error_code runHeldTicks(bool yield_after_matter_release = false);
         [[nodiscard]] std::error_code admitUpdate(EUpdateMode mode);
         [[nodiscard]] std::error_code sealUpdate();
         [[nodiscard]] std::error_code releaseUpdate();
@@ -535,7 +535,9 @@ export namespace pP::colony {
         [[nodiscard]] std::error_code shutdown();
 
         /// Advances at most five fixed ticks; excess whole slices are dropped.
-        [[nodiscard]] std::error_code update(TimeSpan elapsed);
+        /// Interactive callers may yield at a completed Matter tick to
+        /// offer that release to rendering before consuming more held slices.
+        [[nodiscard]] std::error_code update(TimeSpan elapsed, bool yield_after_matter_release = false);
 
         void setPaused(bool paused) noexcept;
 

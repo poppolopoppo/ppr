@@ -27,17 +27,6 @@ namespace pP::sim {
         [[nodiscard]] bool positive(const double value) noexcept {
             return std::isfinite(value) and value > 0.0;
         }
-
-        [[nodiscard]] bool solidSample(const ChunkGrid &grid, const i32 x, const i32 y) noexcept {
-            if (x < 0 or y < 0 or x >= static_cast<i32>(grid.edge()) or y >= static_cast<i32>(grid.edge())) {
-                return true;
-            }
-
-            const GlobalCellPos cell{static_cast<u32>(x), static_cast<u32>(y)};
-            const auto cells = grid.residentCells(chunkOf(cell));
-            const auto local = localOf(cell);
-            return cells and (*cells)[local.m_y * kChunkEdge + local.m_x].m_element != 0u;
-        }
     }
 
     std::span<const MatterParticle> MatterParticleBatch::records() const noexcept {
@@ -91,7 +80,8 @@ namespace pP::sim {
         }
 
         const auto extent = static_cast<i32>(grid.edge());
-        const auto read_solid = [&grid](const i32 x, const i32 y) { return solidSample(grid, x, y); };
+        GenerationAreaSampler sampler{grid};
+        const auto read_solid = [&sampler](const i32 x, const i32 y) { return sampler.solid(x, y); };
         MatterParticleSnapshot result;
         for (const auto &region: matter.m_regions) {
             const auto *const definition = material(recipe.m_materials, region.m_material);
@@ -110,7 +100,7 @@ namespace pP::sim {
             for (const auto span: region.m_spans) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(MatterParticles, canceled(context));
                 for (u32 x = span.m_begin_x; x < span.m_end_x; ++x) {
-                    auto area = generationEmptyArea(grid, {x, span.m_y}, recipe.m_cell_size_m);
+                    auto area = sampler.emptyArea({x, span.m_y}, recipe.m_cell_size_m);
                     PPR_RETURN_UNEXPECTED_ON_FAIL(MatterParticles, area);
                     const double cell_volume = *area * recipe.m_reference_thickness_m;
                     const double particle_volume = cell_volume / particle_volume_scale;
