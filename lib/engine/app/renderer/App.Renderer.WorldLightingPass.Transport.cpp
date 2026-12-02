@@ -1,5 +1,6 @@
 module;
 #include "pP/Macros.h"
+#include <cstdio>
 #include <slang.h>
 
 module engine.app;
@@ -546,6 +547,24 @@ namespace pP {
                 case EHrcStage::sky: label = "WorldLighting.Hrc.Sky"; break;
                 case EHrcStage::down: label = "WorldLighting.Hrc.Down"; break;
                 case EHrcStage::draw: label = "WorldLighting.Hrc.Draw"; break;
+            }
+            // Profiling-only: distinguish the eight up/down level dispatches and
+            // the two trace levels in the labelled GPU trace.
+            char level_label[48]{};
+            if (stage.m_stage == EHrcStage::trace or
+                stage.m_stage == EHrcStage::up or
+                stage.m_stage == EHrcStage::down) {
+                const int written = std::snprintf(
+                    level_label, sizeof(level_label), "%s.L%u.p%u", label, stage.m_level, planes);
+                if (written > 0 and static_cast<std::size_t>(written) < sizeof(level_label)) {
+                    label = level_label;
+                }
+            } else if (stage.m_stage == EHrcStage::draw) {
+                const int written = std::snprintf(
+                    level_label, sizeof(level_label), "%s.q%u.p%u", label, stage.m_quadrant_base, planes);
+                if (written > 0 and static_cast<std::size_t>(written) < sizeof(level_label)) {
+                    label = level_label;
+                }
             }
             encoder.pushDebugGroup(label, {});
             PPR_DEFER {
