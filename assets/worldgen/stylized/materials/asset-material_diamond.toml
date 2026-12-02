@@ -11,7 +11,6 @@ color_rgba = "9AB1C2FF"
 albedo_texture = "texture_color_textures_diamond_png"
 normal_texture = "texture_normal_textures_diamond_normal_png"
 texture_period_m = 1.0
-roundness = 0.15
 metallic = 0.0
 roughness = 0.0290
 emissive_r = 0.0

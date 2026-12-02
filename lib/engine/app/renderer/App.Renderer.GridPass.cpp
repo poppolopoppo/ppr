@@ -745,9 +745,7 @@ namespace pP {
                 visual.m_material_id > 0u and
                         visual.m_material_id < 0xffffu and
                         not material_ids.test(visual.m_material_id) and
-                        std::isfinite(visual.m_roundness) and
-                        visual.m_roundness >= 0.0f and
-                        visual.m_roundness <= 1.0f and
+                        visual.m_reserved_geometry == 0u and
                         std::isfinite(visual.m_texture_period_m) and
                         visual.m_texture_period_m >= 4096.0f / (std::numeric_limits<float>::max)() and
                         (visual.m_texture_index == 0xffffffffu or
@@ -851,7 +849,6 @@ namespace pP {
                                       a.m_color_rgba == b.m_color_rgba and
                                       a.m_texture_index == b.m_texture_index and
                                       a.m_texture_period_m == b.m_texture_period_m and
-                                      a.m_roundness == b.m_roundness and
                                       a.m_normal_texture_index == b.m_normal_texture_index and
                                       a.m_metallic == b.m_metallic and
                                       a.m_roughness == b.m_roughness and

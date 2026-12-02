@@ -10,7 +10,6 @@ albedo_texture = "bay_pipe_h_albedo"
 normal_texture = "bay_pipe_h_normal"
 texture_period_m = 0.6666666667
 texture_sampling = "repeat"
-roundness = 0.5
 metallic = 1.0
 roughness = 0.4
 emissive_r = 0.0

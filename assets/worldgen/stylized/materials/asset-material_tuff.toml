@@ -11,7 +11,6 @@ color_rgba = "ABA085FF"
 albedo_texture = "texture_color_textures_tuff_png"
 normal_texture = "texture_normal_textures_tuff_normal_png"
 texture_period_m = 2.0
-roundness = 0.7
 metallic = 0.0
 roughness = 0.8923
 emissive_r = 0.0

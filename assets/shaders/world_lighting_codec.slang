@@ -378,7 +378,7 @@ struct TerrainVisual {
     uint rgba;
     uint textureIndex;
     float texturePeriod;
-    float roundness;
+    uint reservedGeometry; // Zero; retained ABI word at byte 16.
     float filteredMean[3];
     uint normalTextureIndex;
     float metallic;

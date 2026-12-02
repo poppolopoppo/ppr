@@ -11,7 +11,6 @@ color_rgba = "E4E9FA60"
 albedo_texture = "texture_color_textures_clear_quartz_png"
 normal_texture = "texture_normal_textures_clear_quartz_normal_png"
 texture_period_m = 4.0
-roundness = 0.25
 metallic = 0.0
 roughness = 0.73
 emissive_r = 0.0

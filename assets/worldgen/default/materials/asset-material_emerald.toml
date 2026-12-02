@@ -11,7 +11,6 @@ color_rgba = "43CB93D8"
 albedo_texture = "texture_color_textures_emerald_png"
 normal_texture = "texture_normal_textures_emerald_normal_png"
 texture_period_m = 4.0
-roundness = 0.22
 metallic = 0.0
 roughness = 0.73
 emissive_r = 0.0

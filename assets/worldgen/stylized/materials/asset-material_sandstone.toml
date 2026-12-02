@@ -11,7 +11,6 @@ color_rgba = "CBAA6FFF"
 albedo_texture = "texture_color_textures_sandstone_png"
 normal_texture = "texture_normal_textures_sandstone_normal_png"
 texture_period_m = 2.0
-roundness = 0.9
 metallic = 0.0
 roughness = 0.8922
 emissive_r = 0.0

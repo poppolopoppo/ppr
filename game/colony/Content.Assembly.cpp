@@ -288,13 +288,6 @@ namespace pP::colony {
                                          config::EConfigErrc::missing_value));
             }
 
-            if (not terrain and appearance.m_roundness) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    ContentAssembly, asset::reject(
-                                         diagnostics, source, "appearance.roundness",
-                                         "Particle appearance cannot declare terrain roundness"));
-            }
-
             if ((appearance.m_albedo_texture or appearance.m_normal_texture) and not appearance.m_texture_period_m) {
                 PPR_RETURN_ERROR_ON_FAIL(
                     ContentAssembly, asset::reject(

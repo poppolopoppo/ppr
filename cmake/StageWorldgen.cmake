@@ -18,17 +18,22 @@ cmake_path(GET deploy_root FILENAME leaf)
 if(NOT within_build OR NOT parent_within_build OR NOT leaf STREQUAL "worldgen" OR deploy_root STREQUAL build_root)
     message(FATAL_ERROR "Refusing worldgen staging outside its build-owned directory: ${deploy_root}")
 endif()
-set(source_pack "${SOURCE_ROOT}/default")
-if(NOT IS_DIRECTORY "${source_pack}")
-    message(FATAL_ERROR "Missing source worldgen pack: ${source_pack}")
-endif()
+set(packs default stylized)
+foreach(pack IN LISTS packs)
+    set(source_pack "${SOURCE_ROOT}/${pack}")
+    if(NOT IS_DIRECTORY "${source_pack}")
+        message(FATAL_ERROR "Missing source worldgen pack: ${source_pack}")
+    endif()
 
-set(receipt "${source_pack}/.forge-pending.json")
-if(EXISTS "${receipt}" OR IS_SYMLINK "${receipt}")
-    message(FATAL_ERROR "Cannot stage an incomplete Texture Forge publish: ${receipt}")
-endif()
+    set(receipt "${source_pack}/.forge-pending.json")
+    if(EXISTS "${receipt}" OR IS_SYMLINK "${receipt}")
+        message(FATAL_ERROR "Cannot stage an incomplete Texture Forge publish: ${receipt}")
+    endif()
+endforeach()
 
 file(REMOVE_RECURSE "${deploy_root}")
-file(COPY "${source_pack}" DESTINATION "${deploy_root}"
-    PATTERN ".forge-pending.json" EXCLUDE
-    PATTERN ".forge-stage" EXCLUDE)
+foreach(pack IN LISTS packs)
+    file(COPY "${SOURCE_ROOT}/${pack}" DESTINATION "${deploy_root}"
+        PATTERN ".forge-pending.json" EXCLUDE
+        PATTERN ".forge-stage" EXCLUDE)
+endforeach()

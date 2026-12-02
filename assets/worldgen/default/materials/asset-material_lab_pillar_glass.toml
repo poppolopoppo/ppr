@@ -9,7 +9,6 @@ color_rgba = "46D8B4A0"
 albedo_texture = "lab_white"
 normal_texture = "lab_flat_normal"
 texture_period_m = 4.0
-roundness = 0.0
 metallic = 0.0
 roughness = 0.1
 # Zero RGB with strength one keeps HRC extinction active without emitting.

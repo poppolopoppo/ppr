@@ -74,6 +74,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(sizeof(GridBackgroundLayer) == 32u);
             PPR_TEST_ASSERT(sizeof(GridTerrainVisual) == 128u);
             PPR_TEST_ASSERT(alignof(GridTerrainVisual) == 16u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_reserved_geometry) == 16u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_filtered_mean_rgb) == 20u);
             PPR_TEST_ASSERT(sizeof(GridTerrainVisual::m_filtered_mean_rgb) == 12u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_normal_texture_index) == 32u);
@@ -89,6 +90,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_roughness_reference) == 120u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_reserved_surface) == 124u);
             constexpr GridTerrainVisual absent_surface{};
+            PPR_TEST_ASSERT(absent_surface.m_reserved_geometry == 0u);
             PPR_TEST_ASSERT(absent_surface.m_surface_texture_index == 0xffffffffu);
             PPR_TEST_ASSERT(absent_surface.m_height_scale_m == 0.0f and absent_surface.m_roughness_reference == 1.0f);
             PPR_TEST_ASSERT(absent_surface.m_reserved_surface == 0u);
@@ -804,6 +806,9 @@ namespace pP::tests::detail {
             visual.m_particle_sigma_per_m[2] = 0.5f;
             stage.m_terrain_visuals.push_back(visual);
             PPR_TEST_ASSERT(not pass.applyStagedFrame(stage));
+
+            stage.m_terrain_visuals.front().m_reserved_geometry = 1u;
+            PPR_TEST_ASSERT(pass.applyStagedFrame(stage) == std::errc::invalid_argument);
         };
 
         PPR_UNIT_TEST (grid_particle_rejection_preserves_the_retained_stage) {

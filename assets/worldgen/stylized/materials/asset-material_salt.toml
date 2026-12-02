@@ -11,7 +11,6 @@ color_rgba = "F6ECCEFF"
 albedo_texture = "texture_color_textures_salt_png"
 normal_texture = "texture_normal_textures_salt_normal_png"
 texture_period_m = 1.0
-roundness = 0.8
 metallic = 0.0
 roughness = 0.3232
 emissive_r = 0.0

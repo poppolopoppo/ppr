@@ -15,7 +15,7 @@ struct GridVisual {
     uint m_color_rgba;
     uint m_texture_index;
     float m_texture_period_m;
-    float m_roundness;
+    uint m_reserved_geometry; // Zero; retained ABI word at byte 16.
     // Scalar padding keeps SPIR-V std430 array stride identical to the CPU mirror.
     float m_filtered_mean_r;
     float m_filtered_mean_g;

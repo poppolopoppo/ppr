@@ -669,10 +669,8 @@ diagnostic captures retain their narrower measurement scope.
 
 The progress modal shows one bar for the current stage. Terrain composition uses completed generation chunks; candidate graphics staging uses acknowledged staged chunks. Physics preparation, diagnostic capture, GPU readiness, publication, cancellation and cleanup have no measured completion ratio and display an animated indeterminate bar. A full staging count is not a promise that the new world has presented.
 
-Terrain materials may author `roundness` in `[0, 1]` (default `1`). Zero keeps
-straight marching-square cuts; one uses the original rounded quadratic boundary.
-The value is part of canonical content identity and is rejected for particles.
-Masonry uses a smaller value than soft clay and sandstone. Global, mip-filtered
-noise adds bounded irregularity without moving contour crossings between cells.
+Terrain shape belongs to the slab renderer, not to material appearance.
+The former `roundness` key is rejected as an unknown property for every material.
+Texture, roughness, metallic and optical properties remain material-authored.
 The performance widget includes asynchronous GPU command-frame timing alongside
 CPU frame cadence and render-lane wall time; GPU samples exclude presentation.

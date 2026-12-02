@@ -2043,7 +2043,7 @@ namespace pP::tests::detail::WorldLightingProjection {
                  // MetadataRow / GridParticleMetadataRow: ID low/high, source row, material/temperature,
                  // gas X/Y, radius, physical-fill bits: eight 4-byte scalar words, unchanged by B1.
                  {"g_metadata", 32u},
-                 // TerrainVisual / GridTerrainVisual: material, rgba, texture index/period, roundness,
+                 // TerrainVisual / GridTerrainVisual: material, rgba, texture index/period, zero reserve,
                  // filteredMean[3], normal index, metallic/roughness/opacity, emissive[3]/strength,
                  // ior, normal scale, refraction depth, surface flags, transport model, sigma[3], particle
                  // opacity/sigma[3], surface texture index, height scale, roughness reference, reserved: 32 * 4.

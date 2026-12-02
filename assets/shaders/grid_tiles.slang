@@ -277,7 +277,8 @@ uint terrainSample(int2 sample) {
 }
 
 float materialRoundness(uint material) {
-    return (g_grid_frame.m_surface_mode & 2u) != 0u ? g_terrain_visuals[material].m_roundness : 1.0;
+    // The retained contour fixture has one fixed curve, not an authored shape.
+    return 1.0;
 }
 
 // Two solid labels share one curve, including complementary saddle cases.

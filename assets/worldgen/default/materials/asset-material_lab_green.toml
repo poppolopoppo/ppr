@@ -9,7 +9,6 @@ color_rgba = "3FDA3FFF"
 albedo_texture = "lab_white"
 normal_texture = "lab_flat_normal"
 texture_period_m = 4.0
-roundness = 0.15
 metallic = 0.0
 roughness = 0.8
 emissive_r = 0.0

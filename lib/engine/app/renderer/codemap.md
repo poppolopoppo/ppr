@@ -660,7 +660,7 @@ lifetime, visibility, publication and GPU timestamps.
 
 GridPass world bundles also own the bindless texture cache, source image pins,
 source-to-resident slot mapping and immutable 128-byte terrain visual palette
-(including per-material roundness and particle optics).
+(including particle optics and a zero geometry-reserve word at byte 16).
 One pass sampler/fallback and a seven-level boundary-noise texture are shared. Candidate texture preparation is bounded to
 one admitted 2048-square RGBA image per update; canceled uploads remain retained
 until a subsequent accepted frame fence covers initialization. Coordinator-side
@@ -735,8 +735,9 @@ establish current runtime or performance qualification.
 
 The retained contour roundness construction lives in
 `assets/shaders/grid_contour_math.slang` and serves the raster/terrain consumers.
-GridPass validates finite nonnegative [0,1] roundness rows before staging; the
-deleted optical oracle supplied no retained C++ coefficient, ray-query or
+GridPass requires the palette's geometry reserve to be zero before staging.
+Retained contour fixtures use a fixed curve, not a material-authored shape;
+the deleted optical oracle supplied no retained C++ coefficient, ray-query or
 intersection path.
 
 

@@ -87,7 +87,6 @@ namespace pP::colony {
                 GridTerrainVisual visual{};
                 visual.m_material_id = material.m_numeric_id;
                 visual.m_color_rgba = material.m_color_rgba;
-                visual.m_roundness = static_cast<float>(material.m_roundness);
                 visual.m_texture_period_m = static_cast<float>(material.m_texture_period_m.value_or(1.0));
                 visual.m_metallic = static_cast<float>(material.m_metallic);
                 visual.m_roughness = static_cast<float>(material.m_roughness);
@@ -517,7 +516,8 @@ namespace pP::colony {
         const u64 frame_id, const ColonyDriver &driver, const bool full_refresh,
         ParticlePresentationCache *const particles, const ETerrainPresentation terrain) {
         SimFramePacket packet{};
-        PPR_RETURN_UNEXPECTED_ON_FAIL(SimPresentation, captureFrame_(packet, frame_id, driver, full_refresh, particles, terrain));
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            SimPresentation, captureFrame_(packet, frame_id, driver, full_refresh, particles, terrain));
 
         if (packet.m_terrain_presentation == ETerrainPresentation::slab) {
             packet.m_slab = driver.captureSlab(*packet.m_world_boundary, false);

@@ -74,7 +74,8 @@ export namespace pP {
         u32 m_color_rgba{};
         u32 m_texture_index{0xffffffffu};
         float m_texture_period_m{1.0f};
-        float m_roundness{1.0f};
+        // Zero reserve preserves the shared palette ABI; shape is not material-authored.
+        u32 m_reserved_geometry{};
         // Derived from admitted albedo bytes when the immutable GPU palette is built.
         float m_filtered_mean_rgb[3]{1.0f, 1.0f, 1.0f};
         u32 m_normal_texture_index{0xffffffffu};
@@ -116,7 +117,7 @@ export namespace pP {
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_surface_flags) == 76u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_particle_opacity) == 96u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_particle_sigma_per_m) == 100u);
-    static_assert(PPR_OFFSETOF(GridTerrainVisual, m_roundness) == 16u);
+    static_assert(PPR_OFFSETOF(GridTerrainVisual, m_reserved_geometry) == 16u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_filtered_mean_rgb) == 20u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_surface_texture_index) == 112u);
     static_assert(PPR_OFFSETOF(GridTerrainVisual, m_height_scale_m) == 116u);

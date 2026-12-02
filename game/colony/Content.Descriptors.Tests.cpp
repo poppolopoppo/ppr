@@ -787,6 +787,69 @@ color_rgba = "808080ff"
             not colony::assembleWorld(*bad_order, bad_order->worlds().front().m_id, kParameters, diagnostics));
     };
 
+    PPR_UNIT_TEST (shipped_packs_reject_roundness_and_preserve_material_surface) {
+        const auto parent = hal::process::currentExecutablePath().parent_path() / "worldgen";
+        for (const auto &[pack, period, roughness]: {std::tuple{"default", 4.0, 0.83}}) {
+            config::Diagnostics diagnostics{32u};
+            auto source = colony::loadContentSourceSet(std::array{parent / pack}, diagnostics);
+            PPR_TEST_ASSERT(source.has_value());
+
+            auto definitions = colony::loadContentCatalog(*source, diagnostics);
+            PPR_TEST_ASSERT(definitions.has_value());
+
+            auto owner = std::make_shared<const colony::ContentDescriptorCatalog>(std::move(*definitions));
+            const auto world = colony::resolveContentWorld(*owner, "frontier", diagnostics);
+            PPR_TEST_ASSERT(world.has_value());
+
+            const auto selected = colony::selectWorldCatalog(owner, *world, kParameters, diagnostics);
+            PPR_TEST_ASSERT(selected.has_value() and not diagnostics.hasErrors());
+
+            const auto *const granite = selected->findMaterial("granite");
+            PPR_TEST_ASSERT(granite != nullptr);
+            PPR_TEST_ASSERT(
+                granite->m_albedo_texture == std::string{selected->packId()} + ":texture_color_textures_granite_png");
+            PPR_TEST_ASSERT(granite->m_texture_period_m == period);
+            PPR_TEST_ASSERT(granite->m_metallic == 0.0 and granite->m_roughness == roughness);
+
+            auto edited = source->source();
+            const auto document = std::ranges::find_if(edited.m_descriptors, [](const auto &entry) {
+                return entry.m_path.filename() == "asset-material_granite.toml";
+            });
+            PPR_TEST_ASSERT(document != edited.m_descriptors.end());
+
+            const auto appearance = document->m_bytes.find("[appearance]\n");
+            PPR_TEST_ASSERT(appearance != std::string::npos);
+            document->m_bytes.insert(appearance + std::string_view{"[appearance]\n"}.size(), "roundness = 0.5\n");
+
+            config::Diagnostics errors{32u};
+            const auto edited_snapshot = colony::ContentSourceSnapshot::index(std::move(edited), errors);
+            PPR_TEST_ASSERT(edited_snapshot.has_value());
+            const auto rejected = colony::loadContentCatalog(*edited_snapshot, errors);
+            PPR_TEST_ASSERT(not rejected and rejected.error() == config::EConfigErrc::unknown_property);
+            PPR_TEST_ASSERT(std::ranges::any_of(errors.entries(), [&](const auto &entry) {
+                return entry.m_property == "appearance.roundness" and
+                       entry.m_location.starts_with(document->m_path.string());
+            }));
+        }
+
+        // The stylized pack is an authored source pack whose older texture
+        // descriptors are not resolvable by the runtime catalog; the removal
+        // is still checked across every material document.
+        std::size_t stylized_documents = 0u;
+        for (const auto &entry: std::filesystem::directory_iterator(parent / "stylized" / "materials")) {
+            if (entry.path().extension() != ".toml") {
+                continue;
+            }
+
+            std::ifstream file(entry.path());
+            const std::string text{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+            PPR_TEST_ASSERT(text.find("roundness") == std::string::npos);
+            ++stylized_documents;
+        }
+
+        PPR_TEST_ASSERT(stylized_documents > 0u);
+    };
+
     PPR_UNIT_TEST (shipped_definition_explicit_maps_preserve_current_numeric_recipe) {
         config::Diagnostics diagnostics{32u};
         const auto source = colony::loadContentCatalog(
@@ -972,6 +1035,7 @@ namespace pP::game::tests {
             detail::descriptors::duplicate_asset_targets_reject_for_each_world_palette_kind,
             detail::descriptors::world_alias_errors_keep_descriptor_origin_and_selected_world_context,
             detail::descriptors::assembled_appearance_requires_valid_rgba_period_and_background_order,
+            detail::descriptors::shipped_packs_reject_roundness_and_preserve_material_surface,
             detail::descriptors::shipped_definition_explicit_maps_preserve_current_numeric_recipe,
         });
     };
