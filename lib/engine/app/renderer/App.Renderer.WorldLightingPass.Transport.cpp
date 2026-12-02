@@ -291,7 +291,7 @@ namespace pP {
                 if (not resources.m_hrc_feedback_ch[field]) {
                     PPR_RETURN_ERROR_ON_FAIL(
                         WorldLighting, transportStorageBuffer(
-                                           device, kFineCHBytes, sizeof(lighting::PackedCH), zero_ch.data(),
+                                           device, kFineCHBytes, sizeof(lighting::PackedFeedbackCH), zero_ch.data(),
                                            resources.m_hrc_feedback_ch[field], "HRC feedback CH bridge"));
                 }
 
