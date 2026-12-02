@@ -241,7 +241,7 @@ export namespace pP {
         [[nodiscard]] static Expected<PresentationGrid> effectiveGrid_(
             rhi::IDevice &device, const PresentationGrid &grid, bool pixel_debug);
         [[nodiscard]] static bool sceneTexturesMatch_(const SceneSlot &slot, int2 extent, bool pixel_debug) noexcept;
-        [[nodiscard]] static std::error_code ensureSceneTextures_(
+        [[nodiscard]] std::error_code ensureSceneTextures_(
             rhi::IDevice &device, SceneSlot &slot, int2 extent, bool pixel_debug);
         [[nodiscard]] static Expected<HistoryResources> createHistory_(rhi::IDevice &device, int2 extent);
         void deferHistory_(HistoryResources &&resources) noexcept;
@@ -277,6 +277,7 @@ export namespace pP {
         u64 m_last_scene_serial{};
         u32 m_staged_scene{kFrameRingSlots};
         u32 m_scene_cursor{};
+        u32 m_scene_sample_quality{};
 
         // Committed accepted state. The phase and previous camera only move on
         // an accepted stage-B submission.

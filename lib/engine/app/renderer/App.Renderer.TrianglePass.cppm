@@ -338,10 +338,12 @@ export namespace pP {
             std::array<rhi::ShaderCursor, kPayloadRingSize> m_slot_draw_cursors{};
         };
 
-        [[nodiscard]] std::error_code ensureReactiveProgram_(rhi::IDevice &device);
+        [[nodiscard]] std::error_code ensureSampleProgram_(
+            rhi::IDevice &device, const char *fragment_name, rhi::ComPtr<rhi::IShaderProgram> &program);
 
         [[nodiscard]] Expected<CachedVariantPipeline *> pipelineFor_(
-            rhi::IDevice &device, const RenderPipelineSignature &signature, TrianglePipelineVariant variant);
+            rhi::IDevice &device, const RenderPipelineSignature &signature, TrianglePipelineVariant variant,
+            bool scene_actors);
 
         [[nodiscard]] std::error_code uploadFrameConstants_(rhi::ShaderCursor &frame_cursor);
 
@@ -377,9 +379,9 @@ export namespace pP {
             FenceCompletionValue completed, FenceWaitHook &wait_for_fence);
 
         [[nodiscard]] std::error_code encodeGroup_(
-            const DrawContext &draw_context, const DrawGroup &group, rhi::IBuffer *payload);
+            const DrawContext &draw_context, const DrawGroup &group, rhi::IBuffer *payload, bool scene_actors);
         [[nodiscard]] std::error_code encodePlan_(
-            const DrawContext &context, const DrawPlan &plan, rhi::IBuffer *payload);
+            const DrawContext &context, const DrawPlan &plan, rhi::IBuffer *payload, bool scene_actors);
 
         [[nodiscard]] std::error_code ensureDirectPayloads_(
             rhi::IDevice &device, u32 payload_count, FenceCompletionValue completed, FenceWaitHook &wait_for_fence);
@@ -401,15 +403,16 @@ export namespace pP {
         // pass-owned GPU resources
         // ------------------------------------------------------------------
 
-        // Ordinary and optional native MRT programs share the session-owned
-        // module handle (not owning; shader service outlives this pass).
-        // The pipeline-variant cache is keyed on the
-        // render pipeline signature, so a signature change drops every variant
-        // (pipelines and their persistent root objects alike).
+        // The ordinary and sample-rate programs share the session-owned
+        // module handle. A signature change retires every cached variant.
         shader::SharedModule m_shader_module{};
-        rhi::ComPtr<rhi::IShaderProgram> m_shader_program{}, m_reactive_shader_program{};
+        rhi::ComPtr<rhi::IShaderProgram> m_shader_program{}, m_reactive_shader_program{}, m_hable_actor_program{};
+
+        // At a given signature, the same material can use ordinary alpha or
+        // the Hable actor program. The bool records Hable actor selection.
+        using VariantPipelineCache = FlatMap<std::pair<TrianglePipelineVariant, bool>, CachedVariantPipeline>;
         std::optional<RenderPipelineKey> m_render_pipeline_key;
-        FlatMap<TrianglePipelineVariant, CachedVariantPipeline> m_variant_pipelines{};
+        VariantPipelineCache m_variant_pipelines{};
 
         // The payload ring: kPayloadRingSize upload buffers at InstancePayload
         // (96 B) stride, each created and mapped ONCE and kept mapped for its

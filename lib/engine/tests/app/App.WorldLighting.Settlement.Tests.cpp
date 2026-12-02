@@ -1539,9 +1539,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
         void awaitResult(const auto &ready, const std::error_code expected = {}) {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
             while (not ready() and std::chrono::steady_clock::now() < deadline) {
-                const auto error = pumpRenderCompletions_();
+                const auto error = collectOwnedDeviceWait_();
                 PPR_TEST_ASSERT(error == (ready() ? expected : std::error_code{}));
-                std::this_thread::yield();
             }
 
             PPR_TEST_ASSERT(ready());
@@ -2167,50 +2166,85 @@ namespace pP::tests::detail::WorldLightingSettlement {
             return std::error_code{};
         });
 
-        const auto draw_frame = [&](const auto &produce, const bool wait_for_gpu, const std::error_code expected) {
-            bool carries_live_staging{};
-            for (u32 attempt = 0u; attempt < 4u; ++attempt) {
-                PPR_TEST_ASSERT(not app.serviceControls_());
+        enum class FrameGoal {
+            observe_attempt,
+            publish_live_scene
+        };
+        const auto draw_frame = [&](const auto &produce, const bool wait_for_gpu, const std::error_code expected,
+                                    const FrameGoal goal = FrameGoal::observe_attempt) {
+            constexpr u32 max_attempts = 4u;
+            for (u32 attempt = 1u;; ++attempt) {
                 app.m_last_result.reset();
+                PPR_TEST_ASSERT(not app.serviceControls_());
+                PPR_TEST_ASSERT(not windows->pollEvents());
                 const auto before_copies = colony::copiedSimulationCells();
 
                 PPR_TEST_ASSERT(not app.tick(std::chrono::milliseconds{16}));
                 auto stage = produce();
-                carries_live_staging = liveInput(stage.m_offer) != nullptr;
+                const bool carries_live_staging = liveInput(stage.m_offer) != nullptr;
                 app.submitGridStage(std::move(stage));
                 PPR_TEST_ASSERT(not app.draw());
                 PPR_TEST_ASSERT(colony::copiedSimulationCells() == before_copies);
 
-                const auto ready = [&] { return app.m_last_result.has_value(); };
-                if (ready() and app.m_last_result->m_drop_reason == ERenderFrameDrop::client_capacity) {
+                app.awaitResult([&] { return app.m_last_result.has_value(); }, expected);
+                auto result = std::move(*app.m_last_result);
+                PPR_TEST_ASSERT(result.m_error == expected);
+                if (not carries_live_staging) {
+                    PPR_TEST_ASSERT(result.gridAckChunkIds().empty() and result.gridAckRevisions().empty());
+                } else if (result.m_grid_staging_applied) {
+                    PPR_TEST_ASSERT(result.m_receipt.id().m_generation != 0u);
+                }
+
+                // Retry only before any submission was accepted. In particular,
+                // an accepted A followed by B's capacity rejection is an outcome.
+                const bool unsubmitted = not result.m_error and
+                                         not result.m_submit_possibly_executed and
+                                         result.m_submit_value == kFenceValueNone and
+                                         not result.m_presented;
+                const auto reason = result.m_drop_reason;
+                const bool refresh_request = result.m_dropped and (reason == ERenderFrameDrop::client_capacity or
+                                                                      reason == ERenderFrameDrop::queue_full or
+                                                                      reason == ERenderFrameDrop::obsolete_surface);
+                const bool retire_capacity = wait_for_gpu and
+                                             result.m_dropped and
+                                             reason == ERenderFrameDrop::stage_capacity;
+                const bool publication_pending = goal == FrameGoal::publish_live_scene and
+                                                 reason == ERenderFrameDrop::none and
+                                                 result.m_scene_source == EFrameSceneSource::live_ab and
+                                                 not result.m_stages[kRenderStageScene].m_error and
+                                                 not result.m_grid_stage_applied;
+                const bool retry = unsubmitted and (refresh_request or retire_capacity or publication_pending);
+
+                // Release the receipt before recapturing a stage in a fresh slot.
+                result.m_receipt = {};
+                if (retry) {
+                    _.log(
+                        std::format(
+                            "Settlement frame {} deferred: attempt={} drop_reason={} publication_pending={}",
+                            result.m_frame_id, attempt, static_cast<u32>(reason), publication_pending));
+                    PPR_TEST_ASSERT(attempt < max_attempts);
+                    if (retire_capacity or (wait_for_gpu and publication_pending)) {
+                        app.onRenderOwner([&] {
+                            auto &renderer = app.getRenderer();
+                            PPR_RETURN_ERROR_ON_FAIL(Settlement, renderer.waitOnHost());
+                            return renderer.retireCompletedFrames();
+                        });
+                    }
+
                     continue;
                 }
 
-                app.awaitResult(ready, expected);
-                break;
+                // Readbacks and the next test request start after this frame's work completes.
+                if (wait_for_gpu) {
+                    app.onRenderOwner([&] { return app.getRenderer().waitOnHost(); });
+                }
+
+                return result;
             }
-
-            PPR_TEST_ASSERT(app.m_last_result and app.m_last_result->m_error == expected);
-            PPR_TEST_ASSERT(app.m_last_result->m_drop_reason != ERenderFrameDrop::client_capacity);
-
-            // Readbacks and the next test request both start after the previous submission retires.
-            if (wait_for_gpu) {
-                app.onRenderOwner([&] { return app.getRenderer().waitOnHost(); });
-            }
-
-            auto result = std::move(*app.m_last_result);
-            if (not carries_live_staging) {
-                PPR_TEST_ASSERT(result.gridAckChunkIds().empty() and result.gridAckRevisions().empty());
-            }
-
-            // Return value observations for assertions without pinning every
-            // completed slot in this long sequence.
-            result.m_receipt = {};
-            return result;
         };
         const auto draw = [&](const GridStagedFrame &stage, const bool wait_for_gpu = true,
-                              const std::error_code expected = {}) {
-            return draw_frame([&] { return stage; }, wait_for_gpu, expected);
+                              const std::error_code expected = {}, const FrameGoal goal = FrameGoal::observe_attempt) {
+            return draw_frame([&] { return stage; }, wait_for_gpu, expected, goal);
         };
 
         colony::SimFramePacket staging_scratch{};
@@ -2269,11 +2303,12 @@ namespace pP::tests::detail::WorldLightingSettlement {
         };
 
         for (u64 warm = 1u; warm <= kFrameRingSlots; ++warm) {
-            const auto warmed = draw_frame([&] { return stage_packet(warm); }, true, {});
+            const auto warmed = draw_frame([&] { return stage_packet(warm); }, true, {}, FrameGoal::publish_live_scene);
             PPR_TEST_ASSERT(warmed.m_presented and warmed.m_scene_source == EFrameSceneSource::live_ab);
         }
 
-        const auto original = draw_frame([&] { return stage_packet(kFrameRingSlots + 1u); }, true, {});
+        const auto original = draw_frame(
+            [&] { return stage_packet(kFrameRingSlots + 1u); }, true, {}, FrameGoal::publish_live_scene);
         assert_warmed("warmed live", original, EFrameSceneSource::live_ab);
         PPR_TEST_ASSERT(original.m_grid_observations and original.m_grid_observations->m_retained_atlases == 1u);
         PPR_TEST_ASSERT(original.m_execution_work->m_client.m_gpa_allocations != 0u);
@@ -2422,6 +2457,13 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(unavailable.m_dropped and not unavailable.m_presented and not unavailable.m_scene_source);
 
         auto &grid = app.getGridPass();
+        app.onRenderOwner([&] {
+            // The one-shot OOM remains latched at the resized extent until
+            // headroom grows. Recover before checking a complete B publication.
+            grid.setParticleSurfaceHeadroomForTest(512ull * 1024ull * 1024ull);
+            return std::error_code{};
+        });
+
         PPR_TEST_ASSERT(grid.slabRevision() == install->m_slab->m_revision and grid.slabEditCountForTest() == 0u);
         const auto *const lighting = grid.activeWorldLightingForTest();
         PPR_TEST_ASSERT(lighting != nullptr and lighting->hasPublishedCells());
@@ -2483,10 +2525,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
         auto edit = stage_packet(2u);
         PPR_TEST_ASSERT(edit.m_has_slab_delta and not edit.m_slab_delta.m_initial);
-        app.onRenderOwner([&] {
-            PPR_TEST_ASSERT(grid.applyStagedFrame(edit) == std::errc::invalid_argument);
-            return std::error_code{};
-        });
+        const auto *const offer = liveInput(edit.m_offer);
+        PPR_TEST_ASSERT(offer and edit.m_slab_delta.m_ticket == offer->m_boundary.m_released_sequence);
 
         const auto &delta = edit.m_slab_delta.m_edits;
         PPR_TEST_ASSERT(delta.m_static_ranges.size() == 1u);
@@ -2514,9 +2554,11 @@ namespace pP::tests::detail::WorldLightingSettlement {
             return entry.m_color_rgba;
         };
 
-        // The live budget uploads one image at a time. While the replacement
-        // is private, even a same-sized palette still binds the old bytes.
+        // The editor moves each live offer into a request slot that RenderLane
+        // claims before staging the borrowed delta. The live budget uploads one
+        // image at a time; the active palette stays unchanged during that work.
         const auto partial = draw(edit);
+        PPR_TEST_ASSERT(partial.m_grid_staging_applied);
         PPR_TEST_ASSERT(not partial.m_presented and not partial.m_grid_stage_applied);
         PPR_TEST_ASSERT(stageValue(partial, kRenderStageScene) == kFenceValueNone);
         PPR_TEST_ASSERT(grid.releasedSceneStamp() == published and read_palette_color() == old_color);
@@ -2524,14 +2566,19 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto image_count = static_cast<u32>(edit.m_terrain_images.size());
         for (u32 image = 2u; image < image_count; ++image) {
             const auto still_uploading = draw(edit);
+            PPR_TEST_ASSERT(still_uploading.m_grid_staging_applied);
             PPR_TEST_ASSERT(not still_uploading.m_grid_stage_applied and grid.releasedSceneStamp() == published);
         }
 
-        app.onRenderOwner([&] {
-            app.rejectPreparedSceneForTest();
-            return std::error_code{};
-        });
-        const auto rejected = draw(edit);
+        const auto rejected = draw_frame(
+            [&] {
+                app.onRenderOwner([&] {
+                    app.rejectPreparedSceneForTest();
+                    return std::error_code{};
+                });
+                return edit;
+            },
+            true, {});
         PPR_TEST_ASSERT(rejected.m_stages[kRenderStageScene].m_error == std::errc::resource_unavailable_try_again);
         PPR_TEST_ASSERT(not rejected.m_presented and not rejected.m_grid_stage_applied);
         PPR_TEST_ASSERT(grid.releasedSceneStamp() == published and read_palette_color() == old_color);
@@ -2551,7 +2598,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
             after_rejection.m_slab_attempt and after_rejection.m_slab_attempt->m_work.m_content_upload_bytes == 0u);
         PPR_TEST_ASSERT(grid.particlePackEncodesForTest() == packs_before_redraw and read_palette_color() == old_color);
 
-        const auto receipt = draw(edit);
+        const auto receipt = draw(edit, true, {}, FrameGoal::publish_live_scene);
         PPR_TEST_ASSERT(
             receipt.m_presented and
             receipt.m_scene_source == EFrameSceneSource::live_ab and
@@ -2568,10 +2615,70 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(uploaded_words == std::array<u32, 2u>{0u, 0u});
         PPR_TEST_ASSERT(std::ranges::all_of(records, [](const SlabInstance &row) { return row == SlabInstance{}; }));
 
-        std::ignore = draw(edit);
+        const auto accepted_b1 = draw(edit, true, {}, FrameGoal::publish_live_scene);
+        PPR_TEST_ASSERT(accepted_b1.m_presented and accepted_b1.m_presented_particles);
+        PPR_TEST_ASSERT(
+            accepted_b1.m_grid_stage_applied and accepted_b1.m_grid_slab_revision == receipt.m_grid_slab_revision);
         PPR_TEST_ASSERT(grid.slabEditCountForTest() == 1u);
         driver.ackSlabRevision(receipt.m_grid_slab_revision);
         PPR_TEST_ASSERT(not stage_packet(3u).slabPublication());
+
+        // A2 publishes newer GridPass rows, but a full stage ledger declines
+        // B2 before submission. The next C must report the accepted B1 slot.
+        rhi::ComPtr<rhi::ITexture> filler;
+        app.onRenderOwner([&] {
+            holdCreditsLeaving(app.getRenderer(), device, 1u, filler);
+            return std::error_code{};
+        });
+        live_epoch->store(3u, std::memory_order_release);
+        particle.m_device_epoch = 3u;
+        particle.m_publication = 3u;
+        auto newer_stage = stage_packet(4u);
+        // The driver capture supplies the original authored catalog. Keep B1's
+        // accepted replacement so A2 tests a new particle publication alone.
+        newer_stage.m_terrain_visuals = edit.m_terrain_visuals;
+        newer_stage.m_terrain_images = edit.m_terrain_images;
+        PPR_TEST_ASSERT(not newer_stage.slabPublication());
+
+        const auto declined_b2 = draw(newer_stage, false);
+        PPR_TEST_ASSERT(not declined_b2.m_presented and not declined_b2.m_error);
+        PPR_TEST_ASSERT(declined_b2.m_scene_source == EFrameSceneSource::live_ab and not declined_b2.m_dropped);
+        PPR_TEST_ASSERT(declined_b2.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(declined_b2.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kRejected);
+        PPR_TEST_ASSERT(declined_b2.m_stages[kRenderStageResolve].m_error == std::errc::device_or_resource_busy);
+
+        u32 retained_slot{};
+        std::array<FenceCompletionValue, kFrameRingSlots> before_present{};
+        app.onRenderOwner([&] {
+            releaseCredits(app.getRenderer(), filler);
+            const auto active = grid.activeParticlePresentation();
+            PPR_TEST_ASSERT(active and active->m_publication == 3u and active != accepted_b1.m_presented_particles);
+            const auto &post = app.getPostProcessPassForTest();
+            const auto retained_b1 = post.acceptedPicture();
+            PPR_TEST_ASSERT(
+                retained_b1 and retained_b1->m_picture.generation() == stageValue(accepted_b1, kRenderStageResolve));
+            retained_slot = retained_b1->m_picture.slot();
+            before_present = post.pictureUseFencesForTest();
+            return std::error_code{};
+        });
+
+        PPR_TEST_ASSERT(accepted_b1.m_world_boundary.has_value());
+        const auto replay_c = draw(
+            GridStagedFrame{.m_offer = WorldOffer{accepted_b1.m_world_boundary->scope(), PictureReadOnly{}}});
+        PPR_TEST_ASSERT(replay_c.m_presented and replay_c.m_scene_source == EFrameSceneSource::retained_c);
+        PPR_TEST_ASSERT(stageValue(replay_c, kRenderStageScene) == kFenceValueNone);
+        PPR_TEST_ASSERT(stageValue(replay_c, kRenderStageResolve) == kFenceValueNone);
+        PPR_TEST_ASSERT(replay_c.m_presented_picture_generation == accepted_b1.m_presented_picture_generation);
+        PPR_TEST_ASSERT(replay_c.m_presented_grid == accepted_b1.m_presented_grid);
+        PPR_TEST_ASSERT(replay_c.m_presented_particles == accepted_b1.m_presented_particles);
+        PPR_TEST_ASSERT(replay_c.m_world_boundary == accepted_b1.m_world_boundary);
+        app.onRenderOwner([&] {
+            auto expected_fences = before_present;
+            expected_fences[retained_slot] = stageValue(replay_c, kRenderStagePresent);
+            PPR_TEST_ASSERT(expected_fences[retained_slot] > before_present[retained_slot]);
+            PPR_TEST_ASSERT(app.getPostProcessPassForTest().pictureUseFencesForTest() == expected_fences);
+            return std::error_code{};
+        });
 
         const auto accepted_boundary = driver.presentationBoundary();
         PPR_TEST_ASSERT(accepted_boundary.has_value());

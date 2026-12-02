@@ -207,6 +207,25 @@ float4 fragmentMain(BindlessVertexOutput input,
     return shadeMesh(input,g_textures,g_sampler);
 }
 
+[shader("fragment")]
+float4 fragmentHableActor(BindlessVertexOutput input, uint sample_index : SV_SampleIndex,
+    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
+    uniform SamplerState.Handle g_sampler) : SV_Target {
+    // Evaluate the entry's varyings before assignment, including the UV
+    // used for alpha-mask discard. Coverage and depth remain raster-owned.
+    const float3 world = EvaluateAttributeAtSample(input.world, sample_index);
+    const float2 uv = EvaluateAttributeAtSample(input.uv, sample_index);
+    const float3 normal = EvaluateAttributeAtSample(input.normal, sample_index);
+    const float4 tangent = EvaluateAttributeAtSample(input.tangent, sample_index);
+    input.world = world;
+    input.uv = uv;
+    input.normal = normal;
+    input.tangent = tangent;
+
+    const float4 shaded = shadeMesh(input, g_textures, g_sampler);
+    return float4(shaded.rgb, 0.0); // Surviving actors are ineligible for Hable history.
+}
+
 struct MeshReactiveOutput {
     float4 color : SV_Target0;
     float reactive : SV_Target1;

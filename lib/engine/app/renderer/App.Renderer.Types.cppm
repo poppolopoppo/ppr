@@ -271,8 +271,9 @@ export namespace pP {
         static constexpr u32 kMaxColorFormats{4u};
 
         std::array<rhi::Format, kMaxColorFormats> m_color_formats{};
-        u8 m_color_format_count{0u};
         std::optional<rhi::Format> m_depth_stencil_format{};
+        u32 m_sample_quality{};
+        u8 m_color_format_count{0u};
         SampleCount m_sample_count{SampleCount::x1};
 
         // Fail-safe view: the count is a public field, so clamp it — a stale
@@ -284,6 +285,7 @@ export namespace pP {
 
         [[nodiscard]] bool operator==(const RenderPipelineSignature &other) const noexcept {
             return m_sample_count == other.m_sample_count and
+                   m_sample_quality == other.m_sample_quality and
                    m_depth_stencil_format == other.m_depth_stencil_format and
                    m_color_format_count == other.m_color_format_count and
                    std::ranges::equal(colorFormats(), other.colorFormats());
@@ -292,7 +294,8 @@ export namespace pP {
         [[nodiscard]] friend hash_t hashValue(
             const RenderPipelineSignature &value, const hash_t seed = {hash::default_seed_v}) noexcept {
             return hash::combine(
-                seed, hash::sizedRange(value.colorFormats()), value.m_depth_stencil_format, value.m_sample_count);
+                seed, hash::sizedRange(value.colorFormats()), value.m_depth_stencil_format, value.m_sample_count,
+                value.m_sample_quality);
         }
     };
 

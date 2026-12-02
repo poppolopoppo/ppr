@@ -290,6 +290,140 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not scene.shutdown());
         };
 
+        PPR_UNIT_TEST (swept_interest_materializes_a_distant_wall_before_the_step) {
+            physics::Scene scene;
+            const physics::Scene::Desc desc{0.0f, 0.0f, 0.5f, 4u, false};
+            PPR_TEST_ASSERT(not scene.initialize(desc));
+            auto fixture = std::make_unique<ContourFixture<768>>();
+            auto colliders = physics::ChunkColliders::install(fixture->geometry(0.0625f));
+            PPR_TEST_ASSERT(colliders.has_value());
+
+            for (i32 y = 304; y <= 335; ++y) {
+                fixture->solid(520, y, true);
+            }
+
+            const std::array padded{
+                physics::ColliderChunkPos{0, 1}, physics::ColliderChunkPos{1, 1}, physics::ColliderChunkPos{2, 1},
+                physics::ColliderChunkPos{0, 2}, physics::ColliderChunkPos{1, 2}, physics::ColliderChunkPos{2, 2},
+                physics::ColliderChunkPos{0, 3}, physics::ColliderChunkPos{1, 3}, physics::ColliderChunkPos{2, 3}};
+            constexpr u32 chunk_edge = 128u;
+            const auto dirty = fixture->update();
+            PPR_TEST_ASSERT(not colliders->refreshBlocks(scene, fixture->words, dirty, padded, chunk_edge));
+            constexpr physics::ColliderBlockPos wall_block{32, 20};
+            PPR_TEST_ASSERT(colliders->chainCount(wall_block) == 0u);
+            const auto initial = colliders->activeBlocks();
+            const std::vector<physics::ColliderBlockPos> stationary(initial.begin(), initial.end());
+
+            const std::array<u64, 1u> keys{1u};
+            const std::array bodies{physics::BodyDefinition{
+                .m_motion = physics::EMotion::dynamic,
+                .m_x = 14.0f,
+                .m_y = 20.25f,
+                .m_half_width = 0.25f,
+                .m_half_height = 0.25f,
+                .m_is_bullet = true}};
+            std::array<physics::BodyHandle, 1u> handles{};
+            PPR_TEST_ASSERT(not scene.createBodies(keys, bodies, handles));
+
+            std::vector<physics::ColliderChunkPos> interest(padded.begin(), padded.end());
+            PPR_TEST_ASSERT(not colliders->appendSweptInterest(scene, handles[0], chunk_edge, interest));
+            PPR_TEST_ASSERT(not colliders->refreshBlocks(scene, fixture->words, {}, interest, chunk_edge));
+            PPR_TEST_ASSERT(std::ranges::equal(colliders->activeBlocks(), stationary));
+
+            PPR_TEST_ASSERT(not scene.setLinearVelocity(handles[0], 60.0f, 0.0f));
+            PPR_TEST_ASSERT(not colliders->appendSweptInterest(scene, handles[0], chunk_edge, interest));
+            PPR_TEST_ASSERT(std::ranges::find(interest, physics::ColliderChunkPos{3, 2}) != interest.end());
+            PPR_TEST_ASSERT(std::ranges::find(interest, physics::ColliderChunkPos{4, 2}) != interest.end());
+            PPR_TEST_ASSERT(std::ranges::find(interest, physics::ColliderChunkPos{5, 2}) != interest.end());
+
+            PPR_TEST_ASSERT(not colliders->refreshBlocks(scene, fixture->words, {}, interest, chunk_edge));
+            PPR_TEST_ASSERT(colliders->chainCount(wall_block) > 0u);
+            PPR_TEST_ASSERT(std::ranges::binary_search(colliders->activeBlocks(), physics::ColliderBlockPos{44, 20}));
+            PPR_TEST_ASSERT(scene.state(handles[0])->m_x == 14.0f);
+
+            PPR_TEST_ASSERT(not scene.step());
+            const auto stopped = scene.state(handles[0]);
+            PPR_TEST_ASSERT(stopped and stopped->m_x > 31.0f and stopped->m_x < 32.5f);
+            PPR_TEST_ASSERT(not scene.shutdown());
+
+            physics::Scene unobstructed;
+            PPR_TEST_ASSERT(not unobstructed.initialize(desc));
+            PPR_TEST_ASSERT(not unobstructed.createBodies(keys, bodies, handles));
+            PPR_TEST_ASSERT(not unobstructed.setLinearVelocity(handles[0], 60.0f, 0.0f));
+            PPR_TEST_ASSERT(not unobstructed.step());
+            const auto free = unobstructed.state(handles[0]);
+            PPR_TEST_ASSERT(free and free->m_x > 40.0f);
+            PPR_TEST_ASSERT(not unobstructed.shutdown());
+        };
+
+        PPR_UNIT_TEST (swept_interest_covers_rotation_and_exact_native_seam_contact) {
+            physics::Scene scene;
+            PPR_TEST_ASSERT(not scene.initialize({0.0f, 0.0f}));
+            auto colliders = physics::ChunkColliders::install({0.0625f, 0.0f, 0.0f, 512u, 512u});
+            PPR_TEST_ASSERT(colliders.has_value());
+
+            const std::array<u64, 2u> keys{1u, 2u};
+            const std::array bodies{
+                physics::BodyDefinition{
+                    .m_motion = physics::EMotion::dynamic,
+                    .m_x = 15.625f,
+                    .m_y = 12.0f,
+                    .m_angular_velocity = 90.0f,
+                    .m_half_width = 0.125f,
+                    .m_half_height = 0.5f},
+                physics::BodyDefinition{
+                    .m_motion = physics::EMotion::dynamic,
+                    .m_geometry = physics::EGeometry::circle,
+                    .m_x = 8.25f,
+                    .m_y = 12.0f,
+                    .m_half_width = 0.25f,
+                    .m_half_height = 0.25f}};
+            std::array<physics::BodyHandle, 2u> handles{};
+            PPR_TEST_ASSERT(not scene.createBodies(keys, bodies, handles));
+
+            std::vector<physics::ColliderChunkPos> interest;
+            PPR_TEST_ASSERT(not colliders->appendSweptInterest(scene, handles[0], 128u, interest));
+            const std::array rotating{physics::ColliderChunkPos{1, 1}, physics::ColliderChunkPos{2, 1}};
+            PPR_TEST_ASSERT(std::ranges::equal(interest, rotating));
+
+            interest.clear();
+            PPR_TEST_ASSERT(not colliders->appendSweptInterest(scene, handles[1], 128u, interest));
+            const std::array touching{physics::ColliderChunkPos{0, 1}, physics::ColliderChunkPos{1, 1}};
+            PPR_TEST_ASSERT(std::ranges::equal(interest, touching));
+            PPR_TEST_ASSERT(not scene.shutdown());
+        };
+
+        PPR_UNIT_TEST (collider_interest_enumerates_inclusive_blocks_once_at_1024_edge) {
+            physics::Scene scene;
+            PPR_TEST_ASSERT(not scene.initialize({}));
+            constexpr u32 extent = 1024u;
+            constexpr u32 chunk_edge = 128u;
+            auto colliders = physics::ChunkColliders::install({1.0f / 3.0f, 0.0f, 0.0f, extent, extent});
+            PPR_TEST_ASSERT(colliders.has_value());
+            const std::vector<u32> words(((extent + 1u) * (extent + 1u) + 7u) / 8u, 0xffffffffu);
+            const std::array chunks{
+                physics::ColliderChunkPos{3, 3}, physics::ColliderChunkPos{2, 3}, physics::ColliderChunkPos{3, 3}};
+
+            PPR_TEST_ASSERT(not colliders->refreshBlocks(scene, words, {}, chunks, chunk_edge));
+            // x duals [255,511] -> blocks [16,32]; y duals [383,511] -> [24,32].
+            const auto blocks = colliders->activeBlocks();
+            PPR_TEST_ASSERT(blocks.size() == 17u * 9u);
+            std::size_t ordinal = 0u;
+            for (i32 y = 24; y <= 32; ++y) {
+                for (i32 x = 16; x <= 32; ++x) {
+                    PPR_TEST_ASSERT(blocks[ordinal++] == (physics::ColliderBlockPos{x, y}));
+                }
+            }
+
+            const std::array rim{physics::ColliderChunkPos{7, 7}};
+            PPR_TEST_ASSERT(not colliders->refreshBlocks(scene, words, {}, rim, chunk_edge));
+            const auto rim_blocks = colliders->activeBlocks();
+            PPR_TEST_ASSERT(rim_blocks.size() == 9u * 9u);
+            PPR_TEST_ASSERT(rim_blocks.front() == (physics::ColliderBlockPos{56, 56}));
+            PPR_TEST_ASSERT(rim_blocks.back() == (physics::ColliderBlockPos{64, 64}));
+            PPR_TEST_ASSERT(not scene.shutdown());
+        };
+
         PPR_UNIT_TEST (collider_install_rejects_cells_shorter_than_the_minimum_chord) {
             const auto too_small = physics::ChunkColliders::install({0.0548f, 0.0f, 0.0f, 32u, 32u});
             const auto supported = physics::ChunkColliders::install({0.055f, 0.0f, 0.0f, 32u, 32u});
@@ -1099,6 +1233,9 @@ namespace pP::tests {
             {detail::PhysicsSuite::particle_impulse_batch_rejects_atomically_and_retries_once,
                 detail::PhysicsSuite::block_chains_preserve_directed_facets_and_disjoint_saddles,
                 detail::PhysicsSuite::block_ghosts_follow_incident_chords_across_interest_and_edits,
+                detail::PhysicsSuite::swept_interest_materializes_a_distant_wall_before_the_step,
+                detail::PhysicsSuite::swept_interest_covers_rotation_and_exact_native_seam_contact,
+                detail::PhysicsSuite::collider_interest_enumerates_inclusive_blocks_once_at_1024_edge,
                 detail::PhysicsSuite::collider_install_rejects_cells_shorter_than_the_minimum_chord,
                 detail::PhysicsSuite::shared_contours_preserve_all_binary_topologies,
                 detail::PhysicsSuite::four_block_corner_edits_refresh_every_contour_owner,

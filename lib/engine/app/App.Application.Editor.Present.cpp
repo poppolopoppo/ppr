@@ -108,6 +108,7 @@ namespace pP {
             out_result.m_presented_particles = source.m_particles;
             out_result.m_presented_reconstruction = source.m_history;
             out_result.m_presented_picture_generation = picture.generation();
+            out_result.m_presented_picture_slot = picture.slot();
             out_result.m_presented_camera_revision = source.m_camera_revision;
             out_result.m_presented_camera_cut = source.m_key.m_cut;
             out_result.m_presented_coverage_revision = source.m_coverage_revision;

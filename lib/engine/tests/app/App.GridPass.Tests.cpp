@@ -1740,6 +1740,7 @@ namespace pP::tests::detail {
                 graphics.targets = &target;
                 graphics.targetCount = 1u;
                 graphics.multisample.sampleCount = 4u;
+                graphics.multisample.sampleQuality = m_gpu.m_rhi->sceneMsaa4Capabilities().m_sample_quality;
                 graphics.depthStencil.format = rhi::Format::D32Float;
                 graphics.depthStencil.depthTestEnable = true;
                 graphics.depthStencil.depthWriteEnable = true;
@@ -1756,6 +1757,7 @@ namespace pP::tests::detail {
                 texture.type = rhi::TextureType::Texture2DMS;
                 texture.size = {kExtent, kExtent, 1u};
                 texture.sampleCount = 4u;
+                texture.sampleQuality = graphics.multisample.sampleQuality;
                 texture.format = rhi::Format::RGBA16Float;
                 texture.defaultState = rhi::ResourceState::RenderTarget;
                 texture.usage = static_cast<rhi::TextureUsage>(
@@ -1883,6 +1885,7 @@ namespace pP::tests::detail {
                 signature.m_color_format_count = 1u;
                 signature.m_depth_stencil_format = rhi::Format::D32Float;
                 signature.m_sample_count = SampleCount::x4;
+                signature.m_sample_quality = m_color->getDesc().sampleQuality;
                 const RenderPipelineKey key{signature};
                 const DrawContext draw{device, *pass, key, viewport, scissor, int2{kExtent, kExtent}, m_frame};
                 if (stage.m_has_background) {

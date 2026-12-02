@@ -1499,8 +1499,8 @@ ParticleSurfaceAccumulateVertexOutput vertexParticleSurfaceSplat(uint vertex:SV_
 }
 
 // A positive conic quadrature weight admits the candidate. A liquid skirt that
-// misses the sphere still selects on the centre plane. Every admitted depth is
-// physically projected, so strict Less orders solids and liquids together.
+// misses the sphere may use the centre plane only inside the far clip plane.
+// Every admitted depth is physically projected.
 struct ParticleSurfaceSelectionOutput {
     uint m_label:SV_Target0;
     float m_depth:SV_Depth;
@@ -1526,10 +1526,11 @@ ParticleSurfaceSelectionOutput fragmentParticleSurfaceSelect(ParticleSurfaceSele
     float3 direction,relative;
     if (!particleSurfaceRasterRay(input.position.xy,input.sphere.xyz,direction,relative)) discard;
 
-    float3 from_centre;
+    float3 from_centre=0.0;
     float chord;
     bool liquid=input.solid==0u;
-    if (!liquid||!particleSurfaceSphereFront(relative,normalize(direction),input.sphere.w,from_centre,chord)) {
+    bool sphere_front=liquid&&particleSurfaceSphereFront(relative,normalize(direction),input.sphere.w,from_centre,chord);
+    if (!sphere_front) {
         float distance=relative.z/direction.z;
         if (!(distance>=0.0)||!isfinite(distance)) discard;
         from_centre=distance*direction-relative;
@@ -1539,11 +1540,14 @@ ParticleSurfaceSelectionOutput fragmentParticleSurfaceSelect(ParticleSurfaceSele
     float3 hit=input.sphere.xyz+from_centre;
     if (liquid) hit.z=max(hit.z,0.0);
     float4 clip=mul(float4(hit,1.0),g_grid_frame.m_view_projection);
-    if (!all(isfinite(clip))||!(clip.w>0.0)||clip.z<0.0||clip.z>=clip.w) discard;
+    if (!all(isfinite(clip))||!(clip.w>0.0)||clip.z<0.0||clip.z>clip.w) discard;
+    if (clip.z==clip.w&&liquid&&!sphere_front) discard;
 
     ParticleSurfaceSelectionOutput output;
     output.m_label=liquid ? particleSurfaceDepthWord(input.material,hit.z) : input.material;
-    output.m_depth=clip.z/clip.w;
+    // Reserve the private depth clear value for unclaimed samples, including
+    // when a visible particle lies exactly on the far clip plane.
+    output.m_depth=min(clip.z/clip.w,kParticleDensityDepthCeiling);
     return output;
 }
 
@@ -1970,13 +1974,16 @@ ParticleSurfaceCompositeOutput particleSurfaceComposite(float2 uv,SamplerState.H
     }
 
     float4 clip=mul(float4(hit,1.0),g_grid_frame.m_view_projection);
-    if (!all(isfinite(clip)) || !(clip.w>0.0) || clip.z<0.0 || clip.z>=clip.w) discard;
+    if (!all(isfinite(clip)) || !(clip.w>0.0) || clip.z<0.0 || clip.z>clip.w) discard;
+    // A liquid marker's centre plane is a proxy, just like a skirt miss.
+    if (clip.z==clip.w && liquid && !body) discard;
 
     float3 forward=float3(g_grid_frame.m_camera_forward_x,g_grid_frame.m_camera_forward_y,g_grid_frame.m_camera_forward_z);
     float3 view=g_grid_frame.m_camera_ortho!=0u ? -forward : normalize(eye-hit);
     if (!liquid && dot(sample.m_normal,view)<0.0) sample.m_normal=-sample.m_normal;
 
     ParticleSurfaceCompositeOutput output;
+    // Scene depth uses the physical value and retains its strict tie rule.
     output.m_depth=clip.z/clip.w;
     if (liquid) {
         output.m_color=particleLiquidInterface(visual,sample,hit,clip,view,uv,

@@ -249,8 +249,18 @@ namespace pP {
             }
         };
 
-        // Requirements are explicit: RGBA16F render/multisample/load/UAV and
-        // the standard 4x pattern. No alternate AA path exists.
+        const auto capabilities = rhi_service->sceneMsaa4Capabilities();
+        if (not capabilities.m_standard_sample_locations or
+            not capabilities.m_sample_rate_shading or
+            not capabilities.m_sampleable_depth) {
+            PPR_LOG(
+                Reconstruction, error, "4x Hable reconstruction capabilities unavailable",
+                {{"standard_sample_locations", capabilities.m_standard_sample_locations},
+                    {"sample_rate_shading", capabilities.m_sample_rate_shading},
+                    {"sampleable_d32", capabilities.m_sampleable_depth}});
+            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, std::make_error_code(std::errc::function_not_supported));
+        }
+
         rhi::FormatSupport support{};
         PPR_RETURN_ERROR_ON_FAIL(Reconstruction, device.getFormatSupport(rhi::Format::RGBA16Float, &support));
         constexpr u32 required = static_cast<u32>(rhi::FormatSupport::Texture) |
@@ -262,13 +272,9 @@ namespace pP {
             Reconstruction, (static_cast<u32>(support) & required) == required
                                 ? std::error_code{}
                                 : std::make_error_code(std::errc::function_not_supported));
-        PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction, device.hasFeature("standard-sample-locations-4")
-                                ? std::error_code{}
-                                : std::make_error_code(std::errc::function_not_supported));
-
         PPR_RETURN_ERROR_ON_FAIL(Reconstruction, createPrograms_(shader_service, device, content_dir));
 
+        m_scene_sample_quality = capabilities.m_sample_quality;
         m_ready = true;
         initialization_complete = true;
 
@@ -345,6 +351,7 @@ namespace pP {
         scene_description.mipCount = 1u;
         scene_description.format = rhi::Format::RGBA16Float;
         scene_description.sampleCount = pixel_debug ? 1u : kSampleCount;
+        scene_description.sampleQuality = pixel_debug ? 0u : m_scene_sample_quality;
         scene_description.memoryType = rhi::MemoryType::DeviceLocal;
         scene_description.usage = static_cast<rhi::TextureUsage>(
             static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
@@ -463,6 +470,7 @@ namespace pP {
         m_last_scene_serial = 0u;
         m_staged_scene = kFrameRingSlots;
         m_scene_cursor = 0u;
+        m_scene_sample_quality = 0u;
 
         m_history_grid = {};
         m_history_camera = CameraSnapshot{};

@@ -199,7 +199,7 @@ namespace pP::tests::detail {
         // without touching the pipeline path.
         [[nodiscard]] Expected<rhi::ComPtr<rhi::ITexture>> makeMsaaTarget_(
             rhi::IDevice &device, const u32 size, const u32 sample_count, const char *const label,
-            const rhi::Format format = rhi::Format::RGBA8Unorm) {
+            const rhi::Format format = rhi::Format::RGBA8Unorm, const u32 sample_quality = 0u) {
             rhi::TextureDesc desc{};
             desc.type = sample_count > 1u ? rhi::TextureType::Texture2DMS : rhi::TextureType::Texture2D;
             desc.size = {size, size, 1u};
@@ -207,6 +207,7 @@ namespace pP::tests::detail {
             desc.mipCount = 1u;
             desc.format = format;
             desc.sampleCount = sample_count;
+            desc.sampleQuality = sample_quality;
             desc.memoryType = rhi::MemoryType::DeviceLocal;
             desc.usage = static_cast<rhi::TextureUsage>(
                 static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::CopySource));
@@ -254,7 +255,7 @@ namespace pP::tests::detail {
         }
 
         [[nodiscard]] Expected<rhi::ComPtr<rhi::ITexture>> makeDepthTarget_(
-            rhi::IDevice &device, const u32 size, const u32 sample_count = 1u) {
+            rhi::IDevice &device, const u32 size, const u32 sample_count = 1u, const u32 sample_quality = 0u) {
             rhi::TextureDesc desc{};
             desc.type = sample_count > 1u ? rhi::TextureType::Texture2DMS : rhi::TextureType::Texture2D;
             desc.size = {size, size, 1u};
@@ -262,6 +263,7 @@ namespace pP::tests::detail {
             desc.mipCount = 1u;
             desc.format = rhi::Format::D32Float;
             desc.sampleCount = sample_count;
+            desc.sampleQuality = sample_quality;
             desc.memoryType = rhi::MemoryType::DeviceLocal;
             desc.usage = rhi::TextureUsage::DepthStencil;
             desc.defaultState = rhi::ResourceState::DepthWrite;
@@ -1161,12 +1163,13 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not pass.submitInstance(*small_bag, *material, placed(0.8f)));
 
             const auto hdr_msaa = makeMsaaTarget_(
-                device, kSize, 4u, "production Triangle HDR MSAA4", rhi::Format::RGBA16Float);
+                device, kSize, 4u, "production Triangle HDR MSAA4", rhi::Format::RGBA16Float,
+                rhi->sceneMsaa4Capabilities().m_sample_quality);
             PPR_TEST_ASSERT(hdr_msaa.has_value());
             const auto hdr_resolve = makeMsaaTarget_(
                 device, kSize, 1u, "production Triangle HDR resolve", rhi::Format::RGBA16Float);
             PPR_TEST_ASSERT(hdr_resolve.has_value());
-            const auto hdr_depth = makeDepthTarget_(device, kSize, 4u);
+            const auto hdr_depth = makeDepthTarget_(device, kSize, 4u, hdr_msaa.value()->getDesc().sampleQuality);
             PPR_TEST_ASSERT(hdr_depth.has_value());
             PPR_DEFER {
                 if (renderer.waitOnHost()) {
@@ -1857,6 +1860,7 @@ ReactiveOutput fragmentHdrReactive(Vertex input,uint sample:SV_SampleIndex) {
                 desc.targets = &color;
                 desc.targetCount = 1u;
                 desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
+                desc.multisample.sampleQuality = signature.m_sample_quality;
                 desc.depthStencil.format = ui ? rhi::Format::Undefined : rhi::Format::D32Float;
                 desc.depthStencil.depthTestEnable = false;
                 desc.depthStencil.depthWriteEnable = false;
@@ -2356,6 +2360,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             raster_description.targets = &color;
             raster_description.targetCount = 1u;
             raster_description.multisample.sampleCount = 4u;
+            raster_description.multisample.sampleQuality = rhi->sceneMsaa4Capabilities().m_sample_quality;
             raster_description.rasterizer.cullMode = rhi::CullMode::None;
             raster_description.depthStencil.depthTestEnable = false;
             raster_description.depthStencil.depthWriteEnable = false;
@@ -2414,11 +2419,13 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 }
             }
 
+            const u32 scene_sample_quality = rhi->sceneMsaa4Capabilities().m_sample_quality;
             const auto make_texture = [&](const u32 x, const u32 y, const bool multisample) {
                 rhi::TextureDesc description{};
                 description.type = multisample ? rhi::TextureType::Texture2DMS : rhi::TextureType::Texture2D;
                 description.size = {x, y, 1u};
                 description.sampleCount = multisample ? 4u : 1u;
+                description.sampleQuality = multisample ? scene_sample_quality : 0u;
                 description.format = rhi::Format::RGBA16Float;
                 description.usage = static_cast<rhi::TextureUsage>(
                     static_cast<u32>(rhi::TextureUsage::ShaderResource) |
@@ -2452,6 +2459,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 description.type = rhi::TextureType::Texture2DMS;
                 description.size = {width, height, 1u};
                 description.sampleCount = 4u;
+                description.sampleQuality = scene_sample_quality;
                 description.format = rhi::Format::D32Float;
                 description.usage = rhi::TextureUsage::DepthStencil;
                 description.defaultState = rhi::ResourceState::DepthWrite;
@@ -2594,6 +2602,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                         spatial_signature.m_color_formats[1] = rhi::Format::R8Unorm;
                         spatial_signature.m_depth_stencil_format = rhi::Format::D32Float;
                         spatial_signature.m_sample_count = SampleCount::x4;
+                        spatial_signature.m_sample_quality = scene_sample_quality;
                         const RenderPipelineKey key(spatial_signature);
                         FenceWaitHook wait{};
                         if (context.m_wait_for_fence) {
@@ -2626,6 +2635,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                         triangle_signature.m_color_format_count = 2u;
                         triangle_signature.m_depth_stencil_format = rhi::Format::D32Float;
                         triangle_signature.m_sample_count = SampleCount::x4;
+                        triangle_signature.m_sample_quality = scene_sample_quality;
                         const RenderPipelineKey key(triangle_signature);
                         FenceWaitHook wait{};
                         if (context.m_wait_for_fence) {
@@ -3086,7 +3096,6 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             auto &device = rhi->getDevice();
             const bool standard = device.hasFeature("standard-sample-locations-4");
             if (device.getDeviceType() != rhi::DeviceType::Vulkan) {
-                PPR_TEST_ASSERT(not standard);
                 return;
             }
 
@@ -3109,6 +3118,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             color.type = rhi::TextureType::Texture2DMS;
             color.size = {8u, 8u, 1u};
             color.sampleCount = 4u;
+            color.sampleQuality = rhi->sceneMsaa4Capabilities().m_sample_quality;
             color.format = rhi::Format::RGBA16Float;
             color.memoryType = rhi::MemoryType::DeviceLocal;
             color.usage = static_cast<rhi::TextureUsage>(
@@ -3124,6 +3134,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             auto output = color;
             output.type = rhi::TextureType::Texture2D;
             output.sampleCount = 1u;
+            output.sampleQuality = 0u;
             output.usage = static_cast<rhi::TextureUsage>(
                 static_cast<u32>(rhi::TextureUsage::ShaderResource) |
                 static_cast<u32>(rhi::TextureUsage::UnorderedAccess));
