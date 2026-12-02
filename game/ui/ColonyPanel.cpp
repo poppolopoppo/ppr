@@ -5,6 +5,7 @@ module;
 module game.colony.panel;
 
 import imgui;
+import imgui_internal;
 import engine.app;
 import engine.core;
 import engine.math;
@@ -19,6 +20,14 @@ namespace pP::colony {
         // ------------------------------------------------------------------
         // helpers
         // ------------------------------------------------------------------
+
+        [[nodiscard]] ColonyToolChrome currentToolChrome_() noexcept {
+            const ImVec2 origin = ImGui::GetMainViewport()->Pos;
+            const ImVec2 position = ImGui::GetWindowPos();
+            const ImVec2 size = ImGui::GetWindowSize();
+            const float2 min{position.x - origin.x, position.y - origin.y};
+            return {.m_min = min, .m_max = min + float2{size.x, size.y}};
+        }
 
         constexpr ImVec4 kAmber = ui::theme::kWarning.vec4();
         constexpr ImVec4 kGreen = ui::theme::kSuccess.vec4();
@@ -320,7 +329,10 @@ namespace pP::colony {
         [[nodiscard]] const char *toolName(const EColonyTool tool) noexcept {
             switch (tool) {
                 case EColonyTool::inspect: return "Inspect";
-                case EColonyTool::dig: return "Dig";
+                case EColonyTool::terrain_delete: return "Delete";
+                case EColonyTool::terrain_add: return "Add/Paint";
+                case EColonyTool::terrain_erode: return "Erode";
+                case EColonyTool::terrain_heat: return "Heat";
                 case EColonyTool::build_wall: return "Build wall";
                 case EColonyTool::demolish: return "Demolish";
                 case EColonyTool::push: return "Push";
@@ -344,7 +356,10 @@ namespace pP::colony {
                 case EColonyTool::spawn: return "LMB: click to spawn particles in clear terrain";
                 case EColonyTool::destroy: return "LMB: click to remove particles inside the brush";
                 case EColonyTool::inspect: return "LMB: click a cell to pin";
-                case EColonyTool::dig: return "LMB: click digs 1 cell, hold drags";
+                case EColonyTool::terrain_delete: return "LMB: remove diggable terrain";
+                case EColonyTool::terrain_add: return "LMB: fill vacuum or paint editable solid terrain";
+                case EColonyTool::terrain_erode: return "LMB: remove exposed diggable terrain";
+                case EColonyTool::terrain_heat: return "LMB: set terrain temperature without emitting debris";
                 case EColonyTool::build_wall: return "LMB: press, drag a rect, release to queue one wall; Esc cancels";
                 case EColonyTool::build_lamp: return "LMB: click or drag a rect to queue lamps; Esc cancels";
                 case EColonyTool::demolish: return "LMB: press, drag a rect, release to demolish it; Esc cancels";
@@ -392,9 +407,130 @@ namespace pP::colony {
         /// would only duplicate it. Notices stay because they are interactive
         /// (the Dismiss button); they are retained while the tool panel is
         /// hidden and rendered only when it is visible.
+        void drawTerrainControls_(const ColonyUiView &view, ColonyUiState &state, std::optional<ColonyIntent> &intent) {
+            constexpr std::array actions{
+                std::pair{EColonyTool::terrain_add, "Add/Paint###terrain_add"},
+                std::pair{EColonyTool::terrain_delete, "Delete###terrain_delete"},
+                std::pair{EColonyTool::terrain_erode, "Erode###terrain_erode"}};
+            const auto select_action = [&](const auto &action) {
+                const auto &[tool, label] = action;
+                const bool selected = state.m_tool == tool;
+                if (ImGui::Selectable(label, selected)) {
+                    intent = ColonyIntent{.m_arg = static_cast<u32>(tool), .m_kind = EColonyIntent::select_tool};
+                }
+
+                if (view.m_exercise) {
+                    const std::string_view widget{label};
+                    observeUiExerciseItem(
+                        view.m_exercise, widget.substr(widget.find("###") + 3u), view.m_terrain_unavailable, selected);
+                }
+            };
+
+            ImGui::BeginDisabled(not view.m_terrain_unavailable.empty());
+            for (const auto &action: actions) {
+                select_action(action);
+            }
+
+            ImGui::Separator();
+            select_action(std::pair{EColonyTool::terrain_heat, "Heat###terrain_heat"});
+
+            auto &brush = state.m_terrain;
+            ImGui::Separator();
+            if (ImGui::Button(brush.m_continuous ? "Continuous###terrain_mode" : "Stamp###terrain_mode")) {
+                ImGui::OpenPopup("Terrain stroke mode");
+            }
+
+            observeUiExerciseItem(view.m_exercise, "terrain_mode", view.m_terrain_unavailable);
+            if (ImGui::BeginPopup("Terrain stroke mode")) {
+                for (const bool continuous: {false, true}) {
+                    const bool selected = brush.m_continuous == continuous;
+                    if (ImGui::Selectable(continuous ? "Continuous" : "Stamp", selected)) {
+                        brush.m_continuous = continuous;
+                    }
+
+                    observeUiExerciseItem(
+                        view.m_exercise, continuous ? "terrain_continuous" : "terrain_stamp",
+                        view.m_terrain_unavailable, selected);
+                }
+
+                ImGui::EndPopup();
+            }
+
+            float radius = brush.m_radius_cells;
+            if (ImGui::SliderFloat(
+                    "Radius (cells)###terrain_radius", &radius, 0.5f, 32.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp) and
+                std::isfinite(radius)) {
+                brush.m_radius_cells = radius;
+            }
+
+            observeUiExerciseItem(view.m_exercise, "terrain_radius", view.m_terrain_unavailable);
+            if (state.m_tool == EColonyTool::terrain_add) {
+                const auto material = std::ranges::find(
+                    view.m_terrain_materials, brush.m_material, &ToolMaterialChoice::m_key);
+                const std::string_view reason = view.m_terrain_materials.empty()
+                                                    ? "No editable solid material is available."
+                                                    : view.m_terrain_unavailable;
+                const std::string label = material != view.m_terrain_materials.end()
+                                              ? std::format("{}###terrain_material", material->m_label)
+                                              : "Choose material###terrain_material";
+                ImGui::BeginDisabled(view.m_terrain_materials.empty());
+                if (ImGui::Button(label.c_str())) {
+                    ImGui::OpenPopup("Terrain materials");
+                }
+
+                observeUiExerciseItem(view.m_exercise, "terrain_material", reason);
+                ImGui::EndDisabled();
+                if (ImGui::BeginPopup("Terrain materials")) {
+                    for (const auto &choice: view.m_terrain_materials) {
+                        const auto choice_label = std::format("{}###{}", choice.m_label, choice.m_key);
+                        const bool selected = choice.m_key == brush.m_material;
+                        if (ImGui::Selectable(choice_label.c_str(), selected)) {
+                            brush.m_material = choice.m_key;
+                        }
+
+                        if (view.m_exercise) {
+                            observeUiExerciseItem(
+                                view.m_exercise, std::format("terrain_material:{}", choice.m_key), reason, selected);
+                        }
+                    }
+
+                    ImGui::EndPopup();
+                }
+            }
+
+            if (state.m_tool == EColonyTool::terrain_heat) {
+                float kelvin = brush.m_kelvin;
+                if (ImGui::InputFloat("Kelvin###terrain_kelvin", &kelvin, 0.0f, 0.0f, "%.2f")) {
+                    if (std::isfinite(kelvin) and kelvin >= 0.0f and kelvin <= 65'504.0f) {
+                        brush.m_kelvin = kelvin;
+                    } else {
+                        state.m_terrain_refusal = "Kelvin must be finite and between 0 and 65504.";
+                    }
+                }
+
+                observeUiExerciseItem(view.m_exercise, "terrain_kelvin", view.m_terrain_unavailable);
+            }
+
+            ImGui::EndDisabled();
+
+            if (not view.m_terrain_unavailable.empty()) {
+                ImGui::TextWrapped(
+                    "%.*s", static_cast<int>(view.m_terrain_unavailable.size()), view.m_terrain_unavailable.data());
+            }
+
+            if (not state.m_terrain_refusal.empty()) {
+                ImGui::TextWrapped("Last refusal: %s", state.m_terrain_refusal.c_str());
+            }
+        }
+
         void drawToolFeedback_(
             const ColonyPresentation &colony, const ColonyUiView &view, ColonyUiState &state,
             std::optional<ColonyIntent> &intent) {
+            if (isTerrainTool(state.m_tool)) {
+                drawTerrainControls_(view, state, intent);
+                return;
+            }
+
             if (state.m_notice.visible()) {
                 ImGui::SeparatorText(toolName(state.m_tool));
                 const bool failed = static_cast<bool>(state.m_notice.m_error);
@@ -617,6 +753,10 @@ namespace pP::colony {
                 flow.place(framedWidth(label.data()));
                 if (ImGui::Button(label.data())) {
                     intent = ColonyIntent{.m_kind = kind};
+                }
+
+                if (kind == EColonyIntent::open_workshop) {
+                    observeUiExerciseItem(view.m_exercise, "game_workspace");
                 }
 
                 shortcutTip(shortcuts, kind, 0u);
@@ -1312,7 +1452,8 @@ namespace pP::colony {
         /// the close control, rail deselect and Esc all return to no tool.
         void drawColonySummary_(
             const ColonyPresentation &colony, const ColonyUiView &view, const std::span<const ColonyShortcut> shortcuts,
-            ColonyUiState &state, std::optional<ColonyIntent> &intent, const float top, const float rail) {
+            ColonyUiState &state, std::optional<ColonyIntent> &intent, const float top, const float rail,
+            ColonyToolChrome &chrome) {
             if (not colonyContextPanelVisible(state)) {
                 return;
             }
@@ -1329,7 +1470,9 @@ namespace pP::colony {
             const auto flags = ImGuiWindowFlags_NoFocusOnAppearing |
                                ImGuiWindowFlags_NoCollapse |
                                ImGuiWindowFlags_NoDocking;
-            const char *const title = management ? "Colony###colony_summary" : "Tool context###colony_summary";
+            const char *const title = management                    ? "Colony###colony_summary"
+                                      : isTerrainTool(state.m_tool) ? "Terrain###colony_summary"
+                                                                    : "Tool context###colony_summary";
             ImGui::SetNextWindowBgAlpha(ui::theme::kFloatingPanelAlpha);
             // The title bar is the panel's one header: push the heading face
             // for Begin only, so the body draws on the current face.
@@ -1337,6 +1480,7 @@ namespace pP::colony {
             bool panel_open = true;
             const bool visible = ImGui::Begin(title, &panel_open, flags);
             title_font.close();
+            chrome = currentToolChrome_();
             if (visible) {
                 drawToolFeedback_(colony, view, state, intent);
                 if (management) {
@@ -1503,15 +1647,15 @@ namespace pP::colony {
         }
 
         float drawToolRail_(
-            const std::span<const ColonyShortcut> shortcuts, ColonyUiState &state, std::optional<ColonyIntent> &intent,
-            const float top) {
+            const ColonyUiView &view, const std::span<const ColonyShortcut> shortcuts, ColonyUiState &state,
+            std::optional<ColonyIntent> &intent, const float top, ColonyToolChrome &chrome) {
             const auto &io = ImGui::GetIO();
             const float fs = ImGui::GetFontSize();
             constexpr std::array tools{
-                EColonyTool::inspect, EColonyTool::dig, EColonyTool::build_wall, EColonyTool::demolish,
+                EColonyTool::inspect, EColonyTool::terrain_add, EColonyTool::build_wall, EColonyTool::demolish,
                 EColonyTool::push, EColonyTool::pull, EColonyTool::spawn, EColonyTool::destroy};
             constexpr std::array glyphs{
-                ui::icons::kInspect, ui::icons::kDig, ui::icons::kCubes, ui::icons::kDemolish, ui::icons::kPush,
+                ui::icons::kInspect, char32_t{}, ui::icons::kCubes, ui::icons::kDemolish, ui::icons::kPush,
                 ui::icons::kPull, ui::icons::kSpawn, ui::icons::kDestroy};
             const auto &style = ImGui::GetStyle();
             const float tool_count = static_cast<float>(tools.size());
@@ -1521,23 +1665,26 @@ namespace pP::colony {
             const float available_height = std::max(1.0f, io.DisplaySize.y - top);
             const float button_size = std::max(
                 1.0f, std::floor(std::min(fs * 2.25f, (available_height - frame - gaps) / tool_count)));
-            const float width = std::min(button_size + frame, io.DisplaySize.x);
+            constexpr auto terrain_label = "Terrain###terrain_rail";
+            const float button_width = std::max(button_size, framedWidth(terrain_label));
+            const float width = std::min(button_width + frame, io.DisplaySize.x);
             const float height = button_size * tool_count + gaps + frame;
 
             ImGui::SetNextWindowPos(ImVec2{0.0f, top}, ImGuiCond_Always);
             ImGui::SetNextWindowSize(ImVec2{width, height}, ImGuiCond_Always);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{padding, padding});
             ImGui::Begin("##tool_rail", nullptr, kChromeFlags);
+            chrome = currentToolChrome_();
 
             for (std::size_t index = 0u; index < tools.size(); ++index) {
                 const auto tool = tools[index];
+                const bool terrain = tool == EColonyTool::terrain_add;
                 // The menu-selected lamp is still a Build tool: the Build
                 // button owns its menu entry, so it stays highlighted while
                 // the lamp is active and pressing it reopens the menu.
-                const bool selected = state.m_tool == tool or
+                const bool selected = (terrain ? isTerrainTool(state.m_tool) : state.m_tool == tool) or
                                       (tool == EColonyTool::build_wall and state.m_tool == EColonyTool::build_lamp);
                 const auto icon = tool == EColonyTool::inspect      ? ui::icons::kInspectLabel
-                                  : tool == EColonyTool::dig        ? ui::icons::kDigLabel
                                   : tool == EColonyTool::build_wall ? ui::icons::kCubesLabel
                                   : tool == EColonyTool::demolish   ? ui::icons::kDemolishLabel
                                   : tool == EColonyTool::push       ? ui::icons::kPushLabel
@@ -1553,7 +1700,7 @@ namespace pP::colony {
                 }
 
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, selected ? 2.0f : 1.0f);
-                const bool pressed = ImGui::Button(label, ImVec2{button_size, button_size});
+                const bool pressed = ImGui::Button(terrain ? terrain_label : label, ImVec2{button_width, button_size});
                 ImGui::PopStyleVar();
                 if (selected) {
                     ImGui::PopStyleColor(3);
@@ -1563,7 +1710,7 @@ namespace pP::colony {
                 // line height. Reacquire the bake after any font/DPI rebuild.
                 ImFont *const font = ImGui::GetFont();
                 ImFontBaked *const baked = font->GetFontBaked(fs);
-                const auto *const glyph = baked->FindGlyph(static_cast<ImWchar>(glyphs[index]));
+                const auto *const glyph = terrain ? nullptr : baked->FindGlyph(static_cast<ImWchar>(glyphs[index]));
                 if (glyph and glyph->Visible) {
                     const ImVec2 minimum = ImGui::GetItemRectMin();
                     const ImVec2 maximum = ImGui::GetItemRectMax();
@@ -1578,18 +1725,26 @@ namespace pP::colony {
                         &clip);
                 }
 
-                const auto kind = tool == EColonyTool::dig          ? EColonyIntent::toggle_dig
-                                  : tool == EColonyTool::build_wall ? EColonyIntent::open_build_menu
-                                                                    : EColonyIntent::select_tool;
-                const u32 argument = kind == EColonyIntent::select_tool ? static_cast<u32>(tool) : 0u;
-                shortcutTip(shortcuts, kind, argument);
-                if (ImGui::IsItemHovered() and findShortcut(shortcuts, kind, argument) == nullptr) {
-                    ImGui::SetTooltip("%s", tool == EColonyTool::build_wall ? "Build" : toolName(tool));
+                const auto kind = tool == EColonyTool::build_wall ? EColonyIntent::open_build_menu
+                                                                  : EColonyIntent::select_tool;
+                const u32 argument = kind == EColonyIntent::select_tool
+                                         ? static_cast<u32>(terrain ? state.m_terrain_tool : tool)
+                                         : 0u;
+                const u32 shortcut_argument = terrain ? static_cast<u32>(EColonyTool::terrain_delete) : argument;
+                if (terrain) {
+                    observeUiExerciseItem(view.m_exercise, "terrain_rail", {}, selected);
+                }
+
+                shortcutTip(shortcuts, kind, shortcut_argument);
+                if (ImGui::IsItemHovered() and findShortcut(shortcuts, kind, shortcut_argument) == nullptr) {
+                    ImGui::SetTooltip(
+                        "%s", terrain                           ? "Terrain"
+                              : tool == EColonyTool::build_wall ? "Build"
+                                                                : toolName(tool));
                 }
 
                 if (pressed) {
-                    // Pressing the active tool again deselects it, hiding its
-                    // context panel. Dig stows through its own toggle intent.
+                    // Pressing the active tool again hides its context panel.
                     const u32 selected_argument = kind == EColonyIntent::select_tool and selected
                                                       ? static_cast<u32>(EColonyTool::none)
                                                       : argument;
@@ -1654,7 +1809,7 @@ namespace pP::colony {
                 ImGui::TextDisabled(
                     "Pick a tool (%s inspect, %s dig, %s build menu), then click or drag the world.",
                     boundKey(shortcuts, EColonyIntent::select_tool, static_cast<u32>(EColonyTool::inspect)),
-                    boundKey(shortcuts, EColonyIntent::toggle_dig, 0u),
+                    boundKey(shortcuts, EColonyIntent::select_tool, static_cast<u32>(EColonyTool::terrain_delete)),
                     boundKey(shortcuts, EColonyIntent::open_build_menu, 0u));
                 ImGui::TextDisabled("Colonists keep working while you play.");
                 ImGui::TextDisabled(
@@ -1683,8 +1838,9 @@ namespace pP::colony {
             ImGui::Spacing();
             ImGui::SeparatorText("Tools");
             const EColonyTool tools[]{
-                EColonyTool::inspect, EColonyTool::dig, EColonyTool::build_wall, EColonyTool::build_lamp,
-                EColonyTool::demolish, EColonyTool::push, EColonyTool::pull, EColonyTool::spawn, EColonyTool::destroy};
+                EColonyTool::inspect, EColonyTool::terrain_add, EColonyTool::terrain_delete, EColonyTool::terrain_erode,
+                EColonyTool::terrain_heat, EColonyTool::build_wall, EColonyTool::build_lamp, EColonyTool::demolish,
+                EColonyTool::push, EColonyTool::pull, EColonyTool::spawn, EColonyTool::destroy};
             if (beginLabelTable("##help_tools", label_width)) {
                 for (const EColonyTool tool: tools) {
                     textRow(toolName(tool), gestureText(tool));
@@ -1833,13 +1989,14 @@ namespace pP::colony {
         const ColonyUiView &view, const ColonyDisplaySnapshot &display, const std::span<const ColonyShortcut> shortcuts,
         ColonyUiState &state) {
         std::optional<ColonyIntent> intent{};
+        ColonyUiFrame frame{};
 
         const hal::ProfileScope scope{"Game.UI.Draw"};
         PPR_ASSERT(view.m_colony != nullptr);
         const ColonyPresentation &colony = *view.m_colony;
         const float bar_height = drawTopBar_(view, shortcuts, intent, state);
-        const float rail_width = drawToolRail_(shortcuts, state, intent, bar_height);
-        drawColonySummary_(colony, view, shortcuts, state, intent, bar_height, rail_width);
+        const float rail_width = drawToolRail_(view, shortcuts, state, intent, bar_height, frame.m_tool_chrome[0]);
+        drawColonySummary_(colony, view, shortcuts, state, intent, bar_height, rail_width, frame.m_tool_chrome[1]);
         drawPerformanceWindow_(view, state, bar_height, intent);
         drawHelpWindow_(shortcuts, state, intent);
         drawDisplayWindow_(display, state, intent);
@@ -1866,7 +2023,6 @@ namespace pP::colony {
             intent = ColonyIntent{.m_kind = EColonyIntent::cancel};
         }
 
-        ColonyUiFrame frame{};
         frame.m_intent = intent;
         frame.m_chrome_top = bar_height;
         // Finite windows use native capture; only the full-width ribbon reserves an edge.
@@ -1883,5 +2039,46 @@ namespace pP::colony {
                                 (ImGui::IsMouseReleased(ImGuiMouseButton_Left) or state.m_popup_visible_last_frame);
         state.m_popup_visible_last_frame = popup_open;
         return frame;
+    }
+
+    // ------------------------------------------------------------------
+    // exercise UI observation
+    // ------------------------------------------------------------------
+
+    void observeUiExerciseItem(
+        UiExerciseFrame *const frame, const std::string_view name, const std::string_view disabled_reason,
+        const bool selected) {
+        if (not frame or ImGui::GetCurrentWindowRead()->SkipItems or ImGui::GetItemID() == 0u) {
+            return;
+        }
+
+        const ImVec2 origin = ImGui::GetMainViewport()->Pos;
+        const ImVec2 min = ImGui::GetItemRectMin();
+        const ImVec2 max = ImGui::GetItemRectMax();
+        frame->m_items.push_back(
+            UiExerciseItem{
+                .m_name = std::string{name},
+                .m_disabled_reason = std::string{disabled_reason},
+                .m_min = float2{min.x - origin.x, min.y - origin.y},
+                .m_max = float2{max.x - origin.x, max.y - origin.y},
+                .m_id = ImGui::GetItemID(),
+                .m_frame = static_cast<u32>(ImGui::GetFrameCount()),
+                .m_enabled = disabled_reason.empty(),
+                .m_selected = selected});
+    }
+
+    void observeUiExerciseFrame(UiExerciseFrame *const frame) noexcept {
+        if (not frame or not ImGui::GetCurrentContext()) {
+            return;
+        }
+
+        const ImGuiContext &context = *ImGui::GetCurrentContext();
+        frame->m_frame = static_cast<u32>(ImGui::GetFrameCount());
+        frame->m_hovered = context.HoveredId;
+        frame->m_active = context.ActiveId;
+        frame->m_nav = context.NavId;
+        frame->m_nav_window = context.NavWindow ? context.NavWindow->ID : 0u;
+        frame->m_popup = context.OpenPopupStack.empty() ? 0u : context.OpenPopupStack.back().PopupId;
+        frame->m_primary_down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
     }
 } // namespace pP::colony

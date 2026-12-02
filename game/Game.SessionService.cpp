@@ -323,6 +323,36 @@ namespace pP::game {
         return true;
     }
 
+    Expected<bool> applySessionTerrainInput(
+        colony::ColonyDriver &driver, const SessionTerrainInput &input, const u64 displayed_world) {
+        const auto &command = input.m_command;
+        if (command.m_world != driver.terrainBrushObservation().m_world) {
+            return false;
+        }
+
+        switch (input.m_kind) {
+            case ESessionTerrainInput::begin:
+            case ESessionTerrainInput::move:
+                if (command.m_world != displayed_world) {
+                    return false;
+                }
+
+                if (input.m_kind == ESessionTerrainInput::begin) {
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(SessionDeliveryLog, driver.beginTerrainStroke(command));
+                } else {
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(
+                        SessionDeliveryLog,
+                        driver.appendTerrainStroke(command.m_world, command.m_stroke, command.m_point));
+                }
+                break;
+
+            case ESessionTerrainInput::release: driver.releaseTerrainStroke(command.m_world, command.m_stroke); break;
+            case ESessionTerrainInput::cancel: driver.cancelTerrainStroke(command.m_world, command.m_stroke); break;
+        }
+
+        return true;
+    }
+
     // ------------------------------------------------------------------
     // admission and owned inbox
     // ------------------------------------------------------------------
