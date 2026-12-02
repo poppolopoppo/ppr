@@ -19,9 +19,9 @@ struct BackgroundLayer {
     uint m_color_rgba;
     float m_repeat_period_m;
     float m_parallax_factor;
-    uint m_reserved0;
-    uint m_reserved1;
-    uint m_reserved2;
+    float m_linear_tint_r;
+    float m_linear_tint_g;
+    float m_linear_tint_b;
 };
 
 // 224-byte GridPass::BackgroundFrame. This receiver needs only the captured
@@ -66,14 +66,6 @@ BackgroundVertexOutput vertexBackgroundMain(uint vertex : SV_VertexID) {
     output.position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
     output.uv = uv;
     return output;
-}
-
-float4 linearTint(uint rgba) {
-    float4 color = float4((rgba >> 24u) & 255u, (rgba >> 16u) & 255u,
-        (rgba >> 8u) & 255u, rgba & 255u) / 255.0;
-    color.rgb = select(color.rgb <= 0.04045, color.rgb / 12.92,
-        pow((color.rgb + 0.055) / 1.055, float3(2.4)));
-    return color;
 }
 
 // Cubic B-spline reconstruction uses four hardware bilinear taps instead of
@@ -168,16 +160,21 @@ float4 shadeBackground(BackgroundVertexOutput input, uint raster_sample, uint sa
     [unroll]
     for (uint index = 0u; index < 4u; ++index) {
         BackgroundLayer layer = g_grid_frame.m_layers[index];
+        const float tint_alpha = float(layer.m_color_rgba & 255u) / 255.0;
+        if (index != 0u && tint_alpha == 0.0) {
+            continue;
+        }
+
         float2 uv = (world - g_grid_frame.m_camera_origin * (1.0 - layer.m_parallax_factor)) / layer.m_repeat_period_m;
         float4 texel = sampleBackground(g_textures[layer.m_texture_index], g_sampler,
             uv, dx / layer.m_repeat_period_m, dy / layer.m_repeat_period_m);
-        float4 tint = linearTint(layer.m_color_rgba);
-        float alpha = index == 0u ? 1.0 : saturate(texel.a * tint.a);
+        const float3 tint = float3(layer.m_linear_tint_r, layer.m_linear_tint_g, layer.m_linear_tint_b);
+        float alpha = index == 0u ? 1.0 : saturate(texel.a * tint_alpha);
         // The backdrop contract is exactly grayscale. BC7 stores RGB channels
         // independently, so reconstruct one scalar after decode instead of
         // trusting the three channels to stay equal.
         float luma = dot(texel.rgb, float3(0.2126, 0.7152, 0.0722));
-        const float3 artwork = luma * tint.rgb * backgroundFogGain(layer.m_order);
+        const float3 artwork = luma * tint * backgroundFogGain(layer.m_order);
         result = lerp(result, artwork, alpha);
     }
 

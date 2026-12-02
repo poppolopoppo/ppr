@@ -405,11 +405,17 @@ export namespace pP {
         u32 m_color_rgba{0xffffffffu};
         float m_repeat_period_m{256.0f};
         float m_parallax_factor{};
-        u32 m_reserved[3]{};
+        float m_linear_tint_r{};
+        float m_linear_tint_g{};
+        float m_linear_tint_b{};
     };
     static_assert(sizeof(GridBackgroundLayer) == 32u);
     static_assert(PPR_OFFSETOF(GridBackgroundLayer, m_repeat_period_m) == 12u);
     static_assert(PPR_OFFSETOF(GridBackgroundLayer, m_parallax_factor) == 16u);
+    static_assert(alignof(GridBackgroundLayer) == 16u);
+    static_assert(PPR_OFFSETOF(GridBackgroundLayer, m_linear_tint_r) == 20u);
+    static_assert(PPR_OFFSETOF(GridBackgroundLayer, m_linear_tint_g) == 24u);
+    static_assert(PPR_OFFSETOF(GridBackgroundLayer, m_linear_tint_b) == 28u);
 
     // Initial-state admission seeds in physical units, before a resident solver
     // view exists. Uploaded once per changed inventory; never CPU draw geometry.

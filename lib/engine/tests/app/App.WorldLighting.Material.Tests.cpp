@@ -2492,6 +2492,24 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM), size));
             PPR_TEST_ASSERT(frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == size);
 
+            const std::array layer_fields{
+                "m_texture_index", "m_order", "m_color_rgba", "m_repeat_period_m", "m_parallax_factor",
+                "m_linear_tint_r", "m_linear_tint_g", "m_linear_tint_b"};
+            const auto layers_index = frame->findFieldIndexByName("m_layers");
+            PPR_TEST_ASSERT(layers_index >= 0);
+
+            auto *const layers = frame->getFieldByIndex(static_cast<unsigned int>(layers_index))->getTypeLayout();
+            auto *const layer = layers->getElementTypeLayout();
+            PPR_TEST_ASSERT(layer != nullptr);
+            PPR_TEST_ASSERT(layers->getElementStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridBackgroundLayer));
+            PPR_TEST_ASSERT(layer->getFieldCount() == layer_fields.size());
+
+            for (u32 index = 0u; index < layer_fields.size(); ++index) {
+                auto *const field = layer->getFieldByIndex(index);
+                PPR_TEST_ASSERT(std::string_view{field->getName()} == layer_fields[index]);
+                PPR_TEST_ASSERT(field->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM) == index * sizeof(float));
+            }
+
             for (const auto &[name, offset]: fields) {
                 bool matched = false;
                 for (unsigned index = 0u; index < frame->getFieldCount(); ++index) {
@@ -3115,8 +3133,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(not renderer.shutdown());
         };
 
-        // One opaque white layer carries every assertion; the three upper
-        // layers are authored fully transparent so ordering cannot leak in.
+        // One opaque tinted layer carries every assertion. Its channels exercise
+        // both sRGB branches; opaque white texels in the three zero-alpha upper
+        // layers must contribute exactly zero, whether sampled or skipped.
         GridTerrainVisual visual{};
         visual.m_material_id = 1u;
         visual.m_color_rgba = 0xffffffffu;
@@ -3134,7 +3153,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             stage.m_background_layers[layer] = GridBackgroundLayer{
                 .m_texture_index = 0u,
                 .m_order = layer,
-                .m_color_rgba = layer == 0u ? 0xffffffffu : 0xffffff00u,
+                .m_color_rgba = layer == 0u ? 0x80400affu : 0xff800a00u,
                 .m_repeat_period_m = 8.0f,
                 .m_parallax_factor = 0.0f,
             };
@@ -3236,10 +3255,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
         };
 
         constexpr float kBackgroundBaseGain = 0.75f;
+        const auto decode_tint = [](const float encoded) {
+            return encoded <= 0.04045f ? encoded / 12.92f : std::pow((encoded + 0.055f) / 1.055f, 2.4f);
+        };
+        const float3 tint{decode_tint(128.0f / 255.0f), decode_tint(64.0f / 255.0f), decode_tint(10.0f / 255.0f)};
+
         const auto assert_pixel = [&](const std::array<float, 4u> &value, const float3 incident) {
-            PPR_TEST_ASSERT(std::abs(value[0] - incident.x * kBackgroundBaseGain) <= 0.003f);
-            PPR_TEST_ASSERT(std::abs(value[1] - incident.y * kBackgroundBaseGain) <= 0.003f);
-            PPR_TEST_ASSERT(std::abs(value[2] - incident.z * kBackgroundBaseGain) <= 0.003f);
+            PPR_TEST_ASSERT(std::abs(value[0] - incident.x * tint.x * kBackgroundBaseGain) <= 0.003f * tint.x);
+            PPR_TEST_ASSERT(std::abs(value[1] - incident.y * tint.y * kBackgroundBaseGain) <= 0.003f * tint.y);
+            PPR_TEST_ASSERT(std::abs(value[2] - incident.z * tint.z * kBackgroundBaseGain) <= 0.003f * tint.z);
             PPR_TEST_ASSERT(value[3] == 1.0f);
         };
 

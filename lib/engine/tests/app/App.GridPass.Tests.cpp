@@ -72,6 +72,16 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling2) == 348u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_ambient_irradiance) == 352u);
             PPR_TEST_ASSERT(sizeof(GridBackgroundLayer) == 32u);
+            PPR_TEST_ASSERT(alignof(GridBackgroundLayer) == 16u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridBackgroundLayer, m_texture_index) == 0u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridBackgroundLayer, m_order) == 4u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridBackgroundLayer, m_color_rgba) == 8u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridBackgroundLayer, m_repeat_period_m) == 12u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridBackgroundLayer, m_parallax_factor) == 16u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridBackgroundLayer, m_linear_tint_r) == 20u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridBackgroundLayer, m_linear_tint_g) == 24u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridBackgroundLayer, m_linear_tint_b) == 28u);
+
             PPR_TEST_ASSERT(sizeof(GridTerrainVisual) == 128u);
             PPR_TEST_ASSERT(alignof(GridTerrainVisual) == 16u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridTerrainVisual, m_reserved_geometry) == 16u);
