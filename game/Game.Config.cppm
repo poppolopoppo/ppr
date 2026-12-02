@@ -90,6 +90,10 @@ export namespace pP::game {
         u32 m_map_size{1024u};
         EGameCommand m_command{EGameCommand::interactive};
         bool m_worldgen_report{}, m_worldgen_acceptance{};
+        /// Profiling-only: start an injected Nsight GPU Trace once the
+        /// acceptance reaches the sustained episode, then let the tool collect
+        /// the labelled per-pass work.
+        bool m_acceptance_trace{};
 
         [[nodiscard]] static constexpr auto describe() {
             using namespace config;
@@ -99,6 +103,13 @@ export namespace pP::game {
                     &GameSettings::m_worldgen_acceptance,
                     Metadata{
                         "game.worldgen_acceptance", "Run the bounded interactive world-generation acceptance sequence",
+                        "World generation", EMutability::startup, ESource::all, false},
+                    boolean_domain),
+                field(
+                    &GameSettings::m_acceptance_trace,
+                    Metadata{
+                        "game.acceptance_trace",
+                        "Start an injected Nsight GPU Trace at the acceptance episode (requires --worldgen-acceptance)",
                         "World generation", EMutability::startup, ESource::all, false},
                     boolean_domain),
                 field(

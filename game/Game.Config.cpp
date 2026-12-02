@@ -570,6 +570,11 @@ namespace pP::game {
                 "game.worldgen_acceptance", "worldgen-acceptance",
                 "Exercise camera, seam edit, previews and two New Games; report and exit, fail if incomplete."));
         appendOption(
+            schema.m_options,
+            switchOption(
+                "game.acceptance_trace", "acceptance-trace",
+                "Start an injected Nsight GPU Trace at the acceptance episode; requires --worldgen-acceptance."));
+        appendOption(
             schema.m_options, valueOption("game.worldgen_root", "worldgen-root", "Explicit content pack root."));
         appendOption(
             schema.m_options, valueOption(
@@ -846,6 +851,12 @@ namespace pP::game {
             const auto error = config::make_error_code(config::EConfigErrc::cross_field_invalid);
             diagnostics.add(
                 "invocation", "game.worldgen_acceptance", "Acceptance requires an authored interactive session", error);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GameConfig, error);
+        }
+        if (settings.m_acceptance_trace and not settings.m_worldgen_acceptance) {
+            const auto error = config::make_error_code(config::EConfigErrc::cross_field_invalid);
+            diagnostics.add(
+                "invocation", "game.acceptance_trace", "--acceptance-trace requires --worldgen-acceptance", error);
             PPR_RETURN_UNEXPECTED_ON_FAIL(GameConfig, error);
         }
 
