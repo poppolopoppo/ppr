@@ -292,8 +292,9 @@ CH sampleFineCH(float2 world_cell_position, uint sampling, int2 raster_pixel, ui
 
 // Slab cells carry normals, so their fine CH uses a four-tap bilinear
 // reconstruction. Tile/preview and background consumers retain cubic B-splines.
-// As above, form weights before clamping addresses and decode DC and signed AC
-// together; sink-containing blocks remain ordinary published samples.
+// Hardware filters DC with the existing linear clamp sampler; signed AC keeps
+// explicit weights formed before address clamping over the same four taps.
+// Sink-containing blocks remain ordinary published samples.
 CH sampleFineCHBilinear(float2 world_cell_position, uint sampling, int2 raster_pixel, uint raster_sample) {
     if (kChStochasticProbeDrawEnabled != 0u) {
         int2 stochastic;
@@ -311,6 +312,9 @@ CH sampleFineCHBilinear(float2 world_cell_position, uint sampling, int2 raster_p
         result.m_coefficients[coefficient] = float3(0.0);
     }
 
+    const float2 uv = world_cell_position / float(2 * kFineCHEdge);
+    result.m_coefficients[0] = g_fine_ch_dc.SampleLevel(g_brdf_sampler, uv, 0.0).rgb;
+
     for (uint tap_y = 0u; tap_y < 2u; ++tap_y) {
         for (uint tap_x = 0u; tap_x < 2u; ++tap_x) {
             const float weight = (tap_x == 0u ? 1.0 - fraction.x : fraction.x) *
@@ -319,8 +323,8 @@ CH sampleFineCHBilinear(float2 world_cell_position, uint sampling, int2 raster_p
                 continue;
 
             const int2 index = clamp(base + int2(int(tap_x), int(tap_y)), int2(0), last);
-            const CH decoded = loadDisplayCH(g_fine_ch_dc, g_fine_ch_ac, index);
-            for (uint coefficient = 0u; coefficient < 7u; ++coefficient) {
+            const CH decoded = unpackDisplayCH(float3(0.0), g_fine_ch_ac[index.y * int(kFineCHEdge) + index.x]);
+            for (uint coefficient = 1u; coefficient < 7u; ++coefficient) {
                 result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
             }
         }
