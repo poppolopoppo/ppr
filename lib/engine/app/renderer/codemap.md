@@ -280,10 +280,10 @@ record), a weight-qualified label selection pass (L/Z), an additive attribute ac
 two separable world-width smoothing dispatches and the per-scene-sample deferred
 composite. Coverage also retains and smooths the sum across labels in T.a:
 subthreshold material seams can reach the body threshold together without mixing
-reflectance, normals, radiance or opacity. The composite unions the physical body with the marker as
-`C = max(B, F)` and the body wins every tie, so a particle the density field cannot
-resolve at far zoom still keeps a 3-content-pixel half-coverage dot while a
-resolved body keeps its own binary occupancy and attributes. Liquids use the disk
+reflectance, normals, radiance or opacity. The composite clips the reconstructed
+threshold contour to each sample footprint and integrates the energy-weighted marker
+only over the uncovered part. Body attributes come from valid contributing taps.
+Liquids use the disk
 metric and optical response; solids use the conic-deformed rounded-square metric
 and categorical CH response with reconstructed thermal radiance. The label,
 its synthetic depth, the three attribute sums, the marker record and the two

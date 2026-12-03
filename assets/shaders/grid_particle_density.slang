@@ -166,23 +166,34 @@ float2 particleDensityQuadratureOffset(uint index) {
 }
 
 // ------------------------------------------------------------------
-// binary body occupancy
+// threshold contour and footprint clipping
 // ------------------------------------------------------------------
-// B = [D > theta]: the body OCCUPIES a scene sample when the reconstructed
-// density at that sample exceeds the retained threshold. There is no per-sample
-// ramp and no per-sample fractional coverage, so nothing here approximates an
-// output-pixel footprint. The silhouette's antialiasing is the existing MSAA
-// contract: the composite evaluates this decision at each of the four spatially
-// located scene samples, and the reconstruction pass reads those samples
-// individually (hable_temporal.slang g_scene.Load(pixel, sample)) to rebuild the
-// content-pixel lattice and filter the output footprint once.
-//
-// Occupancy and material opacity are separate factors: a transparent interior
-// stays transparent because the authored opacity is applied once after this
-// decision, never re-applied as coverage. An exact equality does not occupy; that
-// is measure-zero on a continuous field and needs no tie rule.
-float particleDensityOccupancy(float density) {
-    return density>kParticleDensityThreshold ? 1.0 : 0.0;
+// Each admitted 4x sample owns the quarter pixel containing its position.
+// In the density lattice (nodes at texel centres) that quarter is part of
+// precisely one cell. Coordinates within the density cell run from 0 to 1.
+struct ParticleFootprintPolygon {
+    float2 m_vertices[5];
+    uint m_count;
+};
+
+float2 particleContourCrossing(float2 a, float da, float2 b, float db) {
+    // Interpolate from the positive endpoint in either traversal direction.
+    // Adjacent cells therefore reconstruct the same point on a shared edge.
+    return da > 0.0 ? lerp(a, b, da / (da - db)) : lerp(b, a, db / (db - da));
+}
+
+ParticleFootprintPolygon particleContourPolygon(float2 vertices[4], float4 d, uint count, bool body) {
+    ParticleFootprintPolygon polygon = (ParticleFootprintPolygon) 0;
+    for (uint j = 0u; j < count; ++j) {
+        uint i = j == 0u ? count - 1u : j - 1u;
+        bool a = d[i] > 0.0, b = d[j] > 0.0;
+        if (a != b)
+            polygon.m_vertices[polygon.m_count++] = particleContourCrossing(vertices[i], d[i], vertices[j], d[j]);
+        if (b == body)
+            polygon.m_vertices[polygon.m_count++] = vertices[j];
+    }
+
+    return polygon;
 }
 
 // ------------------------------------------------------------------
@@ -197,7 +208,8 @@ float particleDensityOccupancy(float density) {
 //   d = |x_sample_px - x_centre_px|
 //   F_p = saturate((R - d) / (R - core))
 //   F = max_p F_p
-//   C = max(B, F)
+// At each point within the footprint, the contour supplies full body support or
+// the marker supplies E * F. Only the uncovered area is integrated for the marker.
 //
 // UNITS. The design contract of revision 8-B is in CONTENT pixels, and this code
 // runs in RESOLVED RASTER SAMPLES: the composite is one decision per scene sample
@@ -250,8 +262,7 @@ static const float kParticleMarkerMaterialScale = 65535.0;
 // fade starts at r = 1/sqrt(pi) = 0.5641896 content pixels and is continuous
 // everywhere: a distant particle becomes a dim mark instead of a hot dot, and
 // nothing pops as it crosses the threshold. This is the ONE fade-start knob: it
-// changes brightness, never the radii, the spatial extent (2..4 content pixels) or
-// the union C = max(B, F).
+// changes brightness while keeping the same spatial extent (2..4 content pixels).
 static const float kParticleMarkerEnergyAreaContentPx2 = 1.0;
 
 // One linear ramp between the two pinned endpoints: F is 1 up to the opaque core,
@@ -261,6 +272,128 @@ static const float kParticleMarkerEnergyAreaContentPx2 = 1.0;
 float particleMarkerCoverage(float distance_px) {
     float span=max(kParticleMarkerRadius-kParticleMarkerCoreRadius,kParticleDensityEpsilon);
     return saturate((kParticleMarkerRadius-distance_px)/span);
+}
+
+float particleMarkerAtPoint(float2 position, float2 centre) {
+    return particleMarkerCoverage(length(position - centre));
+}
+
+float particleMarkerTriangle(float2 a, float2 b, float2 c, float2 centre) {
+    // Positive degree-five triangle quadrature. Clipping is exact for the
+    // reconstructed contour; only the radial marker ramp is integrated numerically.
+    static const float4 rule[2] = {
+        float4(0.0597158717, 0.4701420641, 0.4701420641, 0.1323941527),
+        float4(0.7974269853, 0.1012865073, 0.1012865073, 0.1259391805)};
+    float mean = 0.225 * particleMarkerAtPoint((a + b + c) / 3.0, centre);
+    [unroll]
+    for (uint i = 0u; i < 2u; ++i) {
+        float4 w = rule[i];
+        mean += w.w * (
+            particleMarkerAtPoint(w.x * a + w.y * b + w.z * c, centre) +
+            particleMarkerAtPoint(w.y * a + w.x * b + w.z * c, centre) +
+            particleMarkerAtPoint(w.y * a + w.z * b + w.x * c, centre));
+    }
+
+    return mean;
+}
+
+float particleFootprintIntegral(ParticleFootprintPolygon polygon, bool body, float2 marker) {
+    float integral = 0.0;
+    for (uint i = 2u; i < polygon.m_count; ++i) {
+        float2 a = polygon.m_vertices[0], b = polygon.m_vertices[i - 1u], c = polygon.m_vertices[i];
+        float2 ab = b - a, ac = c - a;
+        float area = 0.5 * abs(ab.x * ac.y - ab.y * ac.x);
+        integral += area * (body ? 1.0 : particleMarkerTriangle(a, b, c, marker));
+    }
+
+    return integral;
+}
+
+float2 particleContourRectangle(float4 density, float2 lower, float2 upper, float2 marker, bool has_marker) {
+    // The corner samples arrive in bilinear order; the polygon walks the perimeter.
+    float4 d = density.xywz - kParticleDensityThreshold;
+    bool4 inside = d > 0.0;
+    float area = (upper.x - lower.x) * (upper.y - lower.y);
+    if (all(inside))
+        return float2(area, 0.0);
+    if (!any(inside)) {
+        if (!has_marker)
+            return 0.0;
+        float2 a = lower, b = float2(upper.x, lower.y), c = upper, e = float2(lower.x, upper.y);
+        return float2(0.0, 0.5 * area *
+            (particleMarkerTriangle(a, b, c, marker) + particleMarkerTriangle(a, c, e, marker)));
+    }
+
+    float2 vertices[4] = {lower, float2(upper.x, lower.y), upper, float2(lower.x, upper.y)};
+    float2 integral = 0.0;
+    if (inside.x == inside.z && inside.y == inside.w) {
+        // Alternating signs: use the cell's bilinear saddle, not the fragment's
+        // sample position, to connect the contour. A saddle on the threshold
+        // lets the two components meet at a point.
+        float mixed = d.x - d.y + d.z - d.w;
+        float2 saddle = lerp(lower, upper, float2(d.x - d.w, d.x - d.y) / mixed);
+        float value = (d.x * d.z - d.y * d.w) / mixed;
+        for (uint i = 0u; i < 4u; ++i) {
+            uint j = (i + 1u) & 3u;
+            float2 fan[4] = {vertices[i], vertices[j], saddle, saddle};
+            float4 values = float4(d[i], d[j], value, value);
+            integral.x += particleFootprintIntegral(particleContourPolygon(fan, values, 3u, true), true, marker);
+            if (has_marker)
+                integral.y += particleFootprintIntegral(particleContourPolygon(fan, values, 3u, false), false, marker);
+        }
+    } else {
+        integral.x = particleFootprintIntegral(particleContourPolygon(vertices, d, 4u, true), true, marker);
+        if (has_marker)
+            integral.y = particleFootprintIntegral(particleContourPolygon(vertices, d, 4u, false), false, marker);
+    }
+
+    return integral;
+}
+
+float particleContourDensity(float4 density, float2 position) {
+    return lerp(lerp(density.x, density.y, position.x), lerp(density.z, density.w, position.x), position.y);
+}
+
+float4 particleContourCorners(float4 density, float2 lower, float2 upper) {
+    return float4(
+        particleContourDensity(density, lower),
+        particleContourDensity(density, float2(upper.x, lower.y)),
+        particleContourDensity(density, float2(lower.x, upper.y)),
+        particleContourDensity(density, upper));
+}
+
+float2 particleContourFootprint(
+    float4 density, float2 lower, float2 upper, float2 marker, float marker_energy) {
+    if (all(density > kParticleDensityThreshold))
+        return float2(1.0, 0.0);
+
+    float area = (upper.x - lower.x) * (upper.y - lower.y);
+    bool has_marker = marker_energy > 0.0;
+    float4 corners = particleContourCorners(density, lower, upper);
+    if (all(corners > kParticleDensityThreshold))
+        return float2(1.0, 0.0);
+    if (all(corners <= kParticleDensityThreshold)) {
+        float2 integral = particleContourRectangle(corners, lower, upper, marker, has_marker);
+        return float2(0.0, marker_energy * integral.y / area);
+    }
+
+    // Clip the bilinear cell to the footprint before tracing its contour.
+    // A single straight chord can inflate a small droplet substantially; use
+    // smaller polygons along the curved edge. The subcell grid is anchored to
+    // the density lattice, so adjacent footprints meet at identical crossings.
+    const uint subdivisions = 4u;
+    float2 step = (upper - lower) / float(subdivisions);
+    float2 integral = 0.0;
+    for (uint y = 0u; y < subdivisions; ++y) {
+        for (uint x = 0u; x < subdivisions; ++x) {
+            float2 lo = lower + float2(x, y) * step;
+            float2 hi = lower + float2(x + 1u, y + 1u) * step;
+            integral += particleContourRectangle(particleContourCorners(density, lo, hi), lo, hi, marker, has_marker);
+        }
+    }
+
+    float body = saturate(integral.x / area);
+    return float2(body, min(marker_energy * integral.y / area, 1.0 - body));
 }
 
 // The projected reference area in CONTENT pixels squared: pi r^2 projected through

@@ -5989,7 +5989,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             {"m_pixel_world", 0u},
             {"m_composite_class", 4u},
             {"m_slab_thickness", 8u},
-            {"m_pad1", 12u},
+            {"m_sample_count", 12u},
         }};
         PPR_TEST_ASSERT(lane_layout->getFieldCount() == static_cast<unsigned>(lane_fields.size()));
         for (u32 index = 0u; index < lane_fields.size(); ++index) {
@@ -10195,6 +10195,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         std::vector<u32> m_filtered_label{};
         std::vector<std::array<float, 4u>> m_filtered_base{};
         std::vector<std::array<float, 4u>> m_filtered_normal_alpha{};
+        std::vector<float> m_filtered_union_density{};
         // The minimum-presence winner record per raster texel, DECODED: .xy is the
         // nearest liquid particle's centre as an offset in pixels from that texel's
         // centre, .z is its material id and .w is its linear energy factor (one at or
@@ -10277,9 +10278,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         read_half4(*targets.m_filtered_base, result.m_filtered_base);
         read_half4(*targets.m_filtered_normal, result.m_filtered_normal_alpha);
+        PPR_TEST_ASSERT(targets.m_filtered_thermal != nullptr);
+        std::vector<std::array<float, 4u>> thermal;
+        read_half4(*targets.m_filtered_thermal, thermal);
         result.m_filtered_density.resize(std::size_t{raster} * raster);
+        result.m_filtered_union_density.resize(result.m_filtered_density.size());
         for (std::size_t texel = 0u; texel < result.m_filtered_density.size(); ++texel) {
             result.m_filtered_density[texel] = result.m_filtered_base[texel][3u];
+            result.m_filtered_union_density[texel] = thermal[texel][3u];
         }
 
         // The marker winner record: RGBA16 unorm, 8 bytes per raster texel. Decode
@@ -11748,16 +11754,42 @@ namespace pP::tests::detail::WorldLightingMaterial {
         run_particle_surface_authored_emission_is_added_once(_, fixture);
     };
 
+    [[nodiscard]] bool particleBodyAt(const DensityFrameResult &frame, const double sx, const double sy) {
+        const auto texel = [&](const int ix, const int iy) {
+            if (ix < 0 or iy < 0 or ix >= int(frame.m_raster) or iy >= int(frame.m_raster)) {
+                return 0.0;
+            }
+
+            const std::size_t index = std::size_t(iy) * frame.m_raster + std::size_t(ix);
+            return double(frame.m_filtered_union_density[index]);
+        };
+        const int base_x = int(std::floor(sx - 0.5));
+        const int base_y = int(std::floor(sy - 0.5));
+        const double fx = sx - 0.5 - double(base_x);
+        const double fy = sy - 0.5 - double(base_y);
+
+        const double top = std::lerp(texel(base_x, base_y), texel(base_x + 1, base_y), fx);
+        const double bottom = std::lerp(texel(base_x, base_y + 1), texel(base_x + 1, base_y + 1), fx);
+        return std::lerp(top, bottom, fy) > 5.0 / 28.0;
+    }
+
+    template<typename F>
+    [[nodiscard]] double integrateParticlePixel(F &&value) {
+        constexpr u32 subdivisions = 48u;
+        double sum = 0.0;
+        for (u32 j = 0u; j < subdivisions; ++j) {
+            for (u32 i = 0u; i < subdivisions; ++i) {
+                sum += value((double(i) + 0.5) / subdivisions - 0.5, (double(j) + 0.5) / subdivisions - 0.5);
+            }
+        }
+
+        return sum / double(subdivisions * subdivisions);
+    }
+
     void run_particle_surface_composite_uses_four_distinct_scene_samples(UnitTest::IRun &_, Fixture &fixture) {
-        // The composite is sample-rate: at each of the four standard 4x sample positions
-        // it reconstructs the field at THAT position and decides binary occupancy there.
-        // Production has no hardware resolve at all: the scene attachment is a 4x
-        // Texture2DMS without a resolve target and the reconstruction pass loads the
-        // individual samples (hable_temporal.slang g_scene.Load(pixel, sample)). This
-        // probe's own 1x resolve attachment is only the readback path, so the resolved
-        // alpha of a boundary pixel is the fraction of its four covered samples - a
-        // multiple of 1/4 for this opaque liquid - and differs from the pixel-centre
-        // decision.
+        // An opaque liquid sheet at the raster scale where the four point samples
+        // alone produce quarter-step coverage. The marker is strictly inside the
+        // body at this zoom, so the rim measures the production body coverage.
         constexpr double radius_m = 0.28209479177387814;
         constexpr double spacing = 0.5;
         DensityCohortSpec cohort{};
@@ -11774,99 +11806,40 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto frames = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(frames.size() == 1u);
         const auto &frame = frames[0];
-        // The composite reconstructs the SMOOTHED field, so the model below must
-        // read the same bundle: labels, density and attributes all come from the
-        // vertical pass's output, never from the accumulation targets.
-        const auto texel = [&](const int ix, const int iy) {
-            SurfaceTexel value{};
-            if (ix < 0 or iy < 0 or ix >= int(frame.m_raster) or iy >= int(frame.m_raster)) {
-                return value;
-            }
-
-            const std::size_t index = std::size_t(iy) * frame.m_raster + std::size_t(ix);
-            value.m_label = frame.m_filtered_label[index];
-            value.m_base = Double3{
-                double(frame.m_filtered_base[index][0u]), double(frame.m_filtered_base[index][1u]),
-                double(frame.m_filtered_base[index][2u])};
-            value.m_density = double(frame.m_filtered_base[index][3u]);
-            value.m_alpha = double(frame.m_filtered_normal_alpha[index][3u]);
-            return value;
-        };
-        const auto coverage_at = [&](const double sx, const double sy) -> double {
-            const int nearest_x = int(std::floor(sx));
-            const int nearest_y = int(std::floor(sy));
-            const SurfaceTexel nearest = texel(nearest_x, nearest_y);
-            if (nearest.m_label == 0u) {
-                return 0.0;
-            }
-
-            const int base_x = int(std::floor(sx - 0.5));
-            const int base_y = int(std::floor(sy - 0.5));
-            const double fx = sx - 0.5 - double(base_x);
-            const double fy = sy - 0.5 - double(base_y);
-            const std::array<SurfaceTexel, 4u> taps{
-                texel(base_x, base_y), texel(base_x + 1, base_y), texel(base_x, base_y + 1),
-                texel(base_x + 1, base_y + 1)};
-            const auto reconstructed = densityReconstruct(taps, nearest, fx, fy, false);
-            if (not reconstructed.m_valid) {
-                return 0.0;
-            }
-
-            return densityOccupancy(reconstructed.m_density);
-        };
-        constexpr std::array<std::array<double, 2u>, 4u> sample_positions{{
-            {0.375, 0.125},
-            {0.875, 0.375},
-            {0.125, 0.625},
-            {0.625, 0.875},
-        }};
-
-        double best_gap = 0.0;
-        double best_resolved = 0.0;
-        double best_mean = 0.0;
-        double best_centre = 0.0;
-        for (u32 y = 1u; y + 1u < frame.m_raster; ++y) {
-            for (u32 x = 1u; x + 1u < frame.m_raster; ++x) {
+        double reference_area = 0.0;
+        double measured_area = 0.0;
+        double edge_error = 0.0;
+        u32 edge_pixels = 0u;
+        u32 non_quarter_steps = 0u;
+        for (u32 y = 96u; y < 144u; ++y) {
+            for (u32 x = 112u; x < 160u; ++x) {
                 const std::size_t index = std::size_t{y} * frame.m_raster + x;
                 const double resolved = double(frame.m_composite[index * 4u + 3u]);
-                if (resolved <= 0.0 or resolved >= 1.0) {
-                    continue;
+                const double reference = integrateParticlePixel([&](const double dx, const double dy) {
+                    return particleBodyAt(frame, double(x) + 0.5 + dx, double(y) + 0.5 + dy);
+                });
+                reference_area += reference;
+                measured_area += resolved;
+                if (reference > 0.02 and reference < 0.98) {
+                    edge_error += std::abs(resolved - reference);
+                    ++edge_pixels;
                 }
 
-                double mean = 0.0;
-                for (const auto &offset: sample_positions) {
-                    mean += coverage_at(double(x) + offset[0u], double(y) + offset[1u]);
-                }
-
-                mean *= 0.25;
-                const double centre = coverage_at(double(x) + 0.5, double(y) + 0.5);
-                const double gap = std::abs(mean - centre);
-                if (gap > best_gap) {
-                    best_gap = gap;
-                    best_resolved = resolved;
-                    best_mean = mean;
-                    best_centre = centre;
+                if (std::abs(4.0 * resolved - std::round(4.0 * resolved)) > 0.01) {
+                    ++non_quarter_steps;
                 }
             }
         }
 
-        // The cohort must actually straddle the occupancy boundary within its pixels,
-        // otherwise the four-sample test would be vacuous: a binary sample pattern and a
-        // pixel-centre decision differ by at least one whole sample.
-        PPR_TEST_ASSERT(best_gap >= 0.25 - 1.0e-6);
-        // A resolved pixel's alpha is the covered-sample FRACTION times the material's
-        // opacity (1 here), so the boundary pixel takes 1, 2 or 3 of its 4 samples and
-        // its alpha is exactly that count / 4 -- no intermediate ramp value exists.
-        const double covered_samples = best_mean * 4.0;
-        PPR_TEST_ASSERT(std::abs(covered_samples - std::round(covered_samples)) <= 1.0e-6);
-        PPR_TEST_ASSERT(std::round(covered_samples) >= 1.0 and std::round(covered_samples) <= 3.0);
-        PPR_TEST_ASSERT(std::abs(best_resolved - best_mean) <= 0.03);
-        PPR_TEST_ASSERT(std::abs(best_resolved - best_centre) >= 0.02);
         _.log(
             std::format(
-                "WORLD_LIGHTING_MATERIAL particle_surface_sample_rate resolved={:.6f} mean4={:.6f} "
-                "centre={:.6f} gap={:.6f} covered_samples={:.0f}",
-                best_resolved, best_mean, best_centre, best_gap, covered_samples));
+                "particle footprint area {:.3f} versus {:.3f}, edge mean absolute error {:.4f}, "
+                "{} non-quarter steps among {} rim pixels",
+                measured_area, reference_area, edge_error / std::max(edge_pixels, 1u), non_quarter_steps, edge_pixels));
+        PPR_TEST_ASSERT(edge_pixels > 32u);
+        PPR_TEST_ASSERT(non_quarter_steps > edge_pixels / 2u);
+        PPR_TEST_ASSERT(std::abs(measured_area - reference_area) <= 0.015 * reference_area);
+        PPR_TEST_ASSERT(edge_error / edge_pixels < 0.04);
     }
 
     PPR_UNIT_TEST (particle_surface_composite_uses_four_distinct_scene_samples) {
@@ -12847,13 +12820,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // the shader's fragmentGridReactive table shifted by -0.5. The composite
     // evaluates the marker at these positions, so a probe measuring the resolved
     // dot must too.
-    inline constexpr std::array<std::array<double, 2u>, 4u> kMarkerSampleOffsets{{
-        {-0.125, -0.375},
-        {0.375, -0.125},
-        {-0.375, 0.125},
-        {0.125, 0.375},
-    }};
-
     // F at one distance in RASTER SAMPLES from the marker's centre, restated from
     // grid_particle_density.slang particleMarkerCoverage: saturate((R - d)/(R - core))
     // with R = 1.0 and core = 0.5 raster samples, i.e. the design's 2/3/4 content-pixel
@@ -12865,27 +12831,17 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return std::clamp((kMarkerRadiusPx - distance_px) / span, 0.0, 1.0);
     }
 
-    // The analytic resolved PEAK of the marker at a known subpixel phase: the largest
-    // four-sample mean of F over the pixels around a particle that sits `offset_px`
-    // raster samples in -x from its containing pixel's centre (the fixture's +x camera
-    // shift moves the dot left). This is the closed form the subpixel probe measures,
-    // not a fitted value: 1.0 at the centred phase, .916146 at a quarter sample and
-    // .678459 at a half sample, with the profile's own worst phase (a pixel corner) at
-    // .455325. It also states the mechanism: a whole pixel reads 1 only while all four
-    // of its samples - a square of circumradius hypot(.125,.375) = .39528 raster
-    // samples about the pixel centre - stay inside the .5-raster-sample opaque core.
-    [[nodiscard]] double markerAnalyticPeak(const double offset_px) {
+    // Independent high-sample reference at the known projected marker centre.
+    [[nodiscard]] double markerReferencePeak(const double offset_px) {
         const double particle_x = -offset_px;
         double peak = 0.0;
         for (int pixel_y = -2; pixel_y <= 2; ++pixel_y) {
             for (int pixel_x = -2; pixel_x <= 2; ++pixel_x) {
-                double sum = 0.0;
-                for (const auto &offset: kMarkerSampleOffsets) {
-                    sum += markerCoverageAtDistance(
-                        std::hypot(particle_x - (double(pixel_x) + offset[0u]), 0.0 - (double(pixel_y) + offset[1u])));
-                }
-
-                peak = (std::max) (peak, sum * 0.25);
+                const double coverage = integrateParticlePixel([&](const double dx, const double dy) {
+                    return markerCoverageAtDistance(
+                        std::hypot(particle_x - double(pixel_x) - dx, double(pixel_y) + dy));
+                });
+                peak = std::max(peak, coverage);
             }
         }
 
@@ -13018,75 +12974,16 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(std::hypot(record[0u], record[1u]) <= 0.5 + 1.0e-3);
             PPR_TEST_ASSERT(markerCoverageAtSample(frame, particle_x, particle_y, 0.0, 0.0) >= 1.0 - 1.0e-3);
 
-            // The binary body occupancy B at one scene sample of one pixel, restated
-            // from the smoothed field the composite actually reconstructs.
-            const auto texel = [&](const int ix, const int iy) {
-                SurfaceTexel value{};
-                if (ix < 0 or iy < 0 or ix >= int(raster) or iy >= int(raster)) {
-                    return value;
-                }
-
-                const std::size_t index = std::size_t(iy) * frame.m_raster + std::size_t(ix);
-                value.m_label = frame.m_filtered_label[index];
-                value.m_base = Double3{
-                    double(frame.m_filtered_base[index][0u]), double(frame.m_filtered_base[index][1u]),
-                    double(frame.m_filtered_base[index][2u])};
-                value.m_density = double(frame.m_filtered_base[index][3u]);
-                value.m_alpha = double(frame.m_filtered_normal_alpha[index][3u]);
-                return value;
-            };
-            const auto body_at = [&](const double sx, const double sy) -> double {
-                const SurfaceTexel nearest = texel(int(std::floor(sx)), int(std::floor(sy)));
-                if (nearest.m_label == 0u) {
-                    return 0.0;
-                }
-
-                const int base_x = int(std::floor(sx - 0.5));
-                const int base_y = int(std::floor(sy - 0.5));
-                const std::array<SurfaceTexel, 4u> taps{
-                    texel(base_x, base_y), texel(base_x + 1, base_y), texel(base_x, base_y + 1),
-                    texel(base_x + 1, base_y + 1)};
-                const auto reconstructed = densityReconstruct(
-                    taps, nearest, sx - 0.5 - double(base_x), sy - 0.5 - double(base_y), false);
-                if (not reconstructed.m_valid) {
-                    return 0.0;
-                }
-
-                return densityOccupancy(reconstructed.m_density);
-            };
-
-            double worst_marker_excess = -1.0;
-            double worst_alpha_gap = 0.0;
-            for (u32 y = 0u; y < raster; ++y) {
-                for (u32 x = 0u; x < raster; ++x) {
-                    double resolved_body = 0.0;
-                    for (const auto &offset: kMarkerSampleOffsets) {
-                        const double sample_x = double(x) + 0.5 + offset[0u];
-                        const double sample_y = double(y) + 0.5 + offset[1u];
-                        const double body = body_at(sample_x, sample_y);
-                        const double marker = markerCoverageAtSample(frame, x, y, offset[0u], offset[1u]);
-                        // B wins every tie, so ANY sample where the marker exceeds the
-                        // body would have changed the image.
-                        worst_marker_excess = (std::max) (worst_marker_excess, marker - body);
-                        resolved_body += body;
-                    }
-
-                    const double resolved = double(frame.m_composite[(std::size_t{y} * raster + x) * 4u + 3u]);
-                    worst_alpha_gap = (std::max) (worst_alpha_gap, std::abs(resolved - resolved_body * 0.25));
+            for (u32 y = particle_y - 1u; y <= particle_y + 1u; ++y) {
+                for (u32 x = particle_x - 1u; x <= particle_x + 1u; ++x) {
+                    const double expected = integrateParticlePixel([&](const double dx, const double dy) {
+                        const bool body = particleBodyAt(frame, double(x) + 0.5 + dx, double(y) + 0.5 + dy);
+                        return body ? 1.0 : markerCoverageAtSample(frame, x, y, dx, dy);
+                    });
+                    const double alpha = double(frame.m_composite[(std::size_t{y} * raster + x) * 4u + 3u]);
+                    PPR_TEST_ASSERT(expected == 1.0 and alpha == 1.0);
                 }
             }
-
-            // The marker never wins inside this body, and the resolved image is the
-            // four-sample body occupancy: max(B, F) == B here, so the union is
-            // bit-identical to the body alone.
-            PPR_TEST_ASSERT(worst_marker_excess <= 1.0e-9);
-            PPR_TEST_ASSERT(worst_alpha_gap <= 2.0e-3);
-            _.log(
-                std::format(
-                    "WORLD_LIGHTING_MATERIAL particle_surface_marker_body samples_per_cell={:.5f} "
-                    "marker_excess={:.9f} alpha_gap={:.6f} peak={:.4f}",
-                    kSpan64SamplesPerCell, worst_marker_excess, worst_alpha_gap,
-                    double(frame.m_composite[(std::size_t{particle_y} * raster + particle_x) * 4u + 3u])));
         }
 
         // --- span 64 / 220 / 2048: the same dot at every zoom -------------
@@ -13159,14 +13056,46 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 sum_alpha += double(frame.m_composite[pixel * 4u + 3u]);
             }
 
-            // The resolved dot along +x in raster samples. The centre pixel is fully
-            // covered at THIS phase because all four of its samples sit at radius
-            // hypot(.125,.375) = .39528 raster samples from its centre, inside the
-            // .5-raster-sample opaque core, so each reaches F == 1. (A quarter-sample
-            // phase moves that worst sample to .53028 and the pixel reads .916146;
-            // the phase-independent floor is the subpixel probe's subject.) The +1
-            // sample pixel is the partial outer fringe and +2 samples - four content
-            // pixels - is already outside the outer radius.
+            // Resolve the marker on the uncovered part of the footprint at the
+            // transition zoom as well as either side. Use the known projected centre
+            // and independently sample the filtered body and calibrated marker.
+            double expected_area = 0.0;
+            double actual_area = 0.0;
+            double worst_error = 0.0;
+            for (u32 y = particle_y - 4u; y <= particle_y + 4u; ++y) {
+                for (u32 x = particle_x - 4u; x <= particle_x + 4u; ++x) {
+                    const double expected = integrateParticlePixel([&](const double dx, const double dy) {
+                        const double sx = double(x) + 0.5 + dx;
+                        const double sy = double(y) + 0.5 + dy;
+                        return particleBodyAt(frame, sx, sy)
+                                   ? 1.0
+                                   : energy * markerCoverageAtDistance(std::hypot(sx - centre_x, sy - centre_y));
+                    });
+                    const double actual = double(frame.m_composite[(std::size_t{y} * raster + x) * 4u + 3u]);
+                    if (std::abs(actual - expected) > 0.02) {
+                        const std::size_t index = std::size_t{y} * raster + x;
+                        _.log(
+                            std::format(
+                                "particle footprint pixel ({},{}): actual {:.6f} versus {:.6f}, density {:.6f}, "
+                                "union density {:.6f}, marker offset ({:.6f},{:.6f})",
+                                x, y, actual, expected, frame.m_filtered_density[index],
+                                frame.m_filtered_union_density[index], frame.m_marker[index][0u],
+                                frame.m_marker[index][1u]));
+                    }
+                    expected_area += expected;
+                    actual_area += actual;
+                    worst_error = std::max(worst_error, std::abs(actual - expected));
+                }
+            }
+
+            _.log(
+                std::format(
+                    "particle footprint union at {:.6f} samples/cell: area {:.6f} versus {:.6f}, max error {:.6f}",
+                    samples_per_cell, actual_area, expected_area, worst_error));
+            const double tolerance = samples_per_cell == kSpan2048SamplesPerCell ? 0.005 : 0.035;
+            PPR_TEST_ASSERT(std::abs(actual_area - expected_area) <= tolerance * expected_area);
+            PPR_TEST_ASSERT(worst_error < (samples_per_cell == kSpan2048SamplesPerCell ? 0.001 : 0.08));
+
             std::array<double, 3u> resolved_axis{};
             for (u32 step = 0u; step < 3u; ++step) {
                 resolved_axis[step] = double(
@@ -13190,16 +13119,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto span220 = measure(kSpan220SamplesPerCell);
         const auto far = measure(kSpan2048SamplesPerCell);
 
-        // The nearest resolved pixel keeps its full COVERAGE at every zoom - the
-        // survival guarantee, which is geometry and does not move - and its radiance
-        // is that coverage times the row's energy. At the two resolving spans the
-        // particle's projected reference area is far above a content pixel, so the
-        // energy is exactly one and the dot is the previous full-radiance dot; at the
-        // far span the field is empty (asserted below), the dot is the marker alone
-        // and it fades with the row's sub-pixel area instead of burning at full
-        // radiance.
+        // The centre mark remains present at every zoom and the two resolving
+        // spans have no energy fade.
         for (const auto &measured: {span64, span220, far}) {
-            PPR_TEST_ASSERT(measured[1u] >= (1.0 - 1.0e-3) * measured[6u]);
+            PPR_TEST_ASSERT(measured[1u] >= 0.95 * measured[6u]);
             PPR_TEST_ASSERT(measured[1u] <= (1.0 + 1.0e-3) * measured[6u]);
             PPR_TEST_ASSERT(measured[0u] >= 1.0 - 1.0e-3);
         }
@@ -13236,26 +13159,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(labelled == 0u);
             PPR_TEST_ASSERT(peak_density == 0.0);
             PPR_TEST_ASSERT(far[0u] >= 1.0 - 1.0e-3);
-            // The marker is the ONLY contributor here, so a resolved pixel's alpha is
-            // the row's energy times the mean of its four per-sample coverages of the
-            // one profile (the material is opaque, so opacity multiplies by one). The
-            // energy is applied exactly once, at the sample, and never to the coverage
-            // - the dot's extent is the geometry the guarantee fixed.
-            double worst_dot_gap = 0.0;
-            for (u32 y = 0u; y < raster; ++y) {
-                for (u32 x = 0u; x < raster; ++x) {
-                    double resolved = 0.0;
-                    for (const auto &offset: kMarkerSampleOffsets) {
-                        resolved += markerCoverageAtSample(frame, x, y, offset[0u], offset[1u]);
-                    }
-
-                    const double alpha = double(frame.m_composite[(std::size_t{y} * raster + x) * 4u + 3u]);
-                    worst_dot_gap = (std::max) (worst_dot_gap, std::abs(alpha - far[6u] * resolved * 0.25));
-                }
-            }
-
-            PPR_TEST_ASSERT(worst_dot_gap <= 2.0e-3);
-            // The resolved dot along +x: fully covered at the centre, a partial outer
+            // The resolved dot along +x: mostly covered at the centre, a partial outer
             // fringe at +1 raster sample (two content pixels) and nothing at +2 raster
             // samples (four content pixels), never a larger blob. Both ends carry the
             // same energy, so the fringe is measured against the centre.
@@ -13371,18 +13275,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
             PPR_TEST_ASSERT(records == 9u);
 
-            // The composite is that one energy factor times the four-sample coverage:
-            // the brightness changed and the extent did not.
+            // The composite is that one energy factor times the footprint coverage.
             double worst_gap = 0.0;
-            for (u32 y = 0u; y < raster; ++y) {
-                for (u32 x = 0u; x < raster; ++x) {
-                    double coverage = 0.0;
-                    for (const auto &offset: kMarkerSampleOffsets) {
-                        coverage += markerCoverageAtSample(frame, x, y, offset[0u], offset[1u]);
-                    }
-
+            for (u32 y = 124u; y <= 130u; ++y) {
+                for (u32 x = 125u; x <= 131u; ++x) {
+                    const double coverage = integrateParticlePixel([&](const double dx, const double dy) {
+                        return markerCoverageAtDistance(std::hypot(double(x) - 128.0 + dx, double(y) - 127.0 + dy));
+                    });
                     const double alpha = double(frame.m_composite[(std::size_t{y} * raster + x) * 4u + 3u]);
-                    worst_gap = (std::max) (worst_gap, std::abs(alpha - energy * coverage * 0.25));
+                    worst_gap = std::max(worst_gap, std::abs(alpha - energy * coverage));
                 }
             }
 
@@ -13409,8 +13310,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(markerEnergyForFrame(frame, radius_m) == 1.0);
             const std::size_t centre = std::size_t{127u} * raster + 128u;
             PPR_TEST_ASSERT(frame.m_marker[centre][3u] == 1.0);
-            // The near dot is still the full-coverage pixel it was.
-            PPR_TEST_ASSERT(double(frame.m_composite[centre * 4u + 3u]) >= 1.0 - 1.0e-3);
+            PPR_TEST_ASSERT(double(frame.m_composite[centre * 4u + 3u]) >= 0.95);
         }
     }
 
@@ -13494,7 +13394,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
     void run_particle_surface_marker_is_stable_under_subpixel_translation(UnitTest::IRun &_, Fixture &fixture) {
         // A subpixel camera move must translate the dot, not make it appear and
-        // disappear: the resolved coverage is the four-sample AA of the same
+        // disappear: the resolved coverage is the footprint integral of the same
         // 1-raster-sample (2-content-pixel) disc, so its integrated area is stable
         // while its centroid follows the camera. The marker is recomputed from the
         // camera like the field, and a held publication at an unchanged camera
@@ -13555,25 +13455,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto base = run(0.0, 1u);
         PPR_TEST_ASSERT(base.size() == 1u);
         const auto base_measure = measure(base[0]);
-        // A 1-raster-sample (2-content-pixel) coverage radius with the 2:1 ramp
-        // profile integrates to 4 pi / 6 = 2 pi / 3 = 2.094 over the plane, but the
-        // 4-per-pixel sample lattice resolves it to 1.8213 / 1.8408 / 1.8603 at the
-        // three probed phases (a ~13% lattice undershoot, computed from the same
-        // profile), and the half-covered pixel count is 1 / 1 / 2. The windows below
-        // are those discrete values: they exclude both a vanished dot and a
-        // revision-8-sized one (~8.4 area, 3+ half-covered pixels).
+        // Radial integration of the full core plus the linear ramp gives 7π/12.
+        constexpr double reference_area = 7.0 * std::numbers::pi / 12.0;
         _.log(
             std::format(
                 "WORLD_LIGHTING_MATERIAL particle_surface_marker_base area={:.6f} peak={:.6f} "
-                "half_covered={} centroid_x={:.4f} analytic_peak={:.6f}",
-                base_measure[0u], base_measure[1u], base_measure[2u], base_measure[3u], markerAnalyticPeak(0.0)));
-        // At the exactly centred phase all four samples of the pixel sit at
-        // .39528 raster samples from the particle, inside the .5-raster-sample opaque
-        // core, so every sample reads exactly 1 and the pixel resolves to 1. This is
-        // the one phase where alpha == 1 is a property of the contract.
-        PPR_TEST_ASSERT(base_measure[1u] >= 1.0 - 1.0e-3);
-        PPR_TEST_ASSERT(base_measure[0u] >= 1.5 and base_measure[0u] <= 2.2);
-        PPR_TEST_ASSERT(base_measure[2u] >= 1.0 and base_measure[2u] <= 3.0);
+                "half_covered={} centroid_x={:.4f} reference_peak={:.6f}",
+                base_measure[0u], base_measure[1u], base_measure[2u], base_measure[3u], markerReferencePeak(0.0)));
 
         std::array<double, 3u> areas{};
         for (u32 step = 0u; step < 3u; ++step) {
@@ -13581,39 +13469,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
             const auto moved = step == 0u ? base : run(offset_px, 1u);
             PPR_TEST_ASSERT(moved.size() == 1u);
             const auto measured = measure(moved[0]);
-            const double analytic_peak = markerAnalyticPeak(offset_px);
+            const double reference_peak = markerReferencePeak(offset_px);
             // Logged before asserting: a drifting peak reports both sides.
             _.log(
                 std::format(
                     "WORLD_LIGHTING_MATERIAL particle_surface_marker_phase offset_px={:.3f} peak={:.6f} "
-                    "analytic_peak={:.6f} area={:.6f} half_covered={}",
-                    offset_px, measured[1u], analytic_peak, measured[0u], measured[2u]));
-            // A peak of 1 requires all FOUR samples of one pixel inside the
-            // 1-content-pixel (.5-raster-sample) opaque core. Those four samples form a
-            // square of circumradius hypot(.125,.375) = .39528 raster samples about the
-            // pixel centre, so the farthest one is already .39528 away and a
-            // displacement grows it by up to the full offset: a whole pixel saturates
-            // only while the particle stays within .10472 raster samples of a pixel
-            // centre (.13501 in the most favourable direction). It is therefore NOT a
-            // phase-independent property, and the previous "peak == 1 at every phase"
-            // assertion only held for the revision-8 dot, whose 1-raster-sample core
-            // still covered the farthest sample at the three phases this probe visits
-            // (.53028 at the half-sample phase). The phase-independent guarantees, both
-            // derived from the profile alone, are:
-            //   * the nearest sample is never farther than the 4x lattice's covering
-            //     radius, .39276 raster samples at a pixel corner, which is inside the
-            //     .5 raster sample core; that sample is fully covered, so the
-            //     containing pixel keeps alpha >= .25 and the dot never disappears;
-            //   * the profile's worst phase is the pixel corner, where the resolved
-            //     peak is exactly .455325, so no phase falls below .45.
-            // The exact resolved peak at each probed phase is pinned instead of a
-            // constant, so a radius, record or sample-offset regression still fails.
-            PPR_TEST_ASSERT(measured[1u] >= 0.45);
-            PPR_TEST_ASSERT(std::abs(measured[1u] - analytic_peak) <= 2.0e-3);
-            // The half-covered count is 1 / 1 / 2 at the three probed phases (only a
-            // pixel holding all four samples inside the core reaches .5 at the centred
-            // and quarter phases; the half-sample phase splits one full pixel across
-            // the two it straddles), so 3 is already a revision-8-sized blob.
+                    "reference_peak={:.6f} area={:.6f} half_covered={}",
+                    offset_px, measured[1u], reference_peak, measured[0u], measured[2u]));
+            PPR_TEST_ASSERT(std::abs(measured[1u] - reference_peak) <= 0.005);
+            PPR_TEST_ASSERT(std::abs(measured[0u] - reference_area) <= 0.01 * reference_area);
             PPR_TEST_ASSERT(measured[2u] >= 1.0 and measured[2u] <= 3.0);
             areas[step] = measured[0u];
 
@@ -13622,19 +13486,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
             // camera shift.
             if (step != 0u) {
                 const double moved_x = measured[3u] - base_measure[3u];
-                PPR_TEST_ASSERT(std::abs(std::abs(moved_x) - offset_px) <= 0.1);
+                PPR_TEST_ASSERT(std::abs(moved_x + offset_px) <= 0.1);
                 PPR_TEST_ASSERT(std::abs(measured[4u] - base_measure[4u]) <= 0.1);
             }
         }
 
-        // No flicker: the integrated coverage of the same disc is stable across the
-        // phases instead of alternating between two footprints. A dot 2 raster samples
-        // across is sampled by 2x2 pixels of the 4-per-pixel lattice, so its lattice
-        // sum varies more with phase than the wider revision-8 dot did; the window
-        // below is a no-flicker bound, not an exact area.
         const double smallest = (std::min) ({areas[0u], areas[1u], areas[2u]});
         const double largest = (std::max) ({areas[0u], areas[1u], areas[2u]});
-        PPR_TEST_ASSERT(largest <= smallest * 1.25);
+        PPR_TEST_ASSERT(largest <= smallest * 1.01);
 
         // Held publication, unchanged camera: the marker and the composite are
         // reproduced bit for bit; a camera move changes the record, so nothing is a
