@@ -13,11 +13,12 @@ SamplerState g_particle_layer_sampler;
 // Draw with a linear clamp sampler and premultiplied One/InvSrcAlpha
 // blending into the current picture. Fragment centres, not interpolated
 // viewport UVs, address the 2S lattice even when the draw is cropped to R.
-[shader("fragment")] float4 fragmentParticleResolve(float4 position : SV_Position) : SV_Target {
+[shader("fragment")] float4 fragmentParticleResolve(
+    float4 position : SV_Position, uniform int2 g_particle_crop_origin) : SV_Target {
     uint width, height;
     g_particle_layer.GetDimensions(width, height);
     float2 extent = float2(width, height);
-    float2 pixel = position.xy * 0.5 - 0.5;
+    float2 pixel = float2(g_particle_crop_origin) + position.xy * 0.5 - 0.5;
     float2 base = floor(pixel);
     float2 f = pixel - base;
     float2 f2 = f * f;

@@ -4223,8 +4223,9 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             std::array<Cold, 2u> cold{};
             // At 16 px/m the calibrated contour has a radius of 16.13 px
             // before filtering (0.881068630 * 1.525948559 * 0.75 m). The
-            // physical sphere has a 12 px radius, so the rim
-            // probe exercises the density skirt. Keep the 0.5 m skirt plane
+            // authored radius projects to 12 px, but the intersection sphere
+            // is slab-clamped to 0.5 m (8 px). The rim probe exercises the
+            // density skirt. Keep the 0.5 m skirt plane
             // inside the camera's one-metre orthographic depth range.
             constexpr float kBodyRadius = 0.75f;
             constexpr float kCameraZ = -0.25f;

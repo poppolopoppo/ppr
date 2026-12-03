@@ -1709,27 +1709,38 @@ float4 visibleParticlePiece(ParticleSurfaceCompositeOutput piece, float occluder
     return piece.m_depth < occluder_depth && all(isfinite(piece.m_color)) ? piece.m_color : float4(0.0);
 }
 
-float4 particleSurfaceLayerSample(
+struct ParticleLayerSample {
+    float4 m_color;
+    float m_opaque_depth;
+};
+
+ParticleLayerSample particleSurfaceLayerSample(
     float2 uv, SamplerState.Handle sampler, int2 pixel, int2 extent, uint index, float occluder_depth) {
     ParticleSurfaceMarker marker = particleSurfaceMarkerAt(pixel, index);
     int2 cell;
     float2 coverage = particleSurfaceFootprint(pixel, extent, index, marker, cell);
     float2 fraction = float2(pixel - cell) + kParticleSurfaceSamplePositions[index] - 0.5;
     ParticleSurfaceReconstruction field;
-    float4 color = 0.0;
+    ParticleLayerSample result = {float4(0.0), 1.0};
     if (coverage.x > 0.0 && particleSurfaceReconstruct(cell, extent, fraction, field)) {
         ParticleSurfaceCompositeOutput body = shadeParticleSurfaceBody(uv, sampler, pixel, index, field, coverage.x);
-        color += visibleParticlePiece(body, occluder_depth);
+        float4 visible = visibleParticlePiece(body, occluder_depth);
+        result.m_color += visible;
+        if (coverage.x == 1.0 && visible.a == 1.0 && particleSurfaceClass(field.m_material) != kParticleDrawOptical)
+            result.m_opaque_depth = body.m_depth;
     }
 
     if (coverage.y > 0.0) {
         ParticleSurfaceCompositeOutput presence = shadeParticleSurfacePresence(uv, sampler, pixel, index, marker, coverage.y);
-        color += visibleParticlePiece(presence, occluder_depth);
+        float4 visible = visibleParticlePiece(presence, occluder_depth);
+        result.m_color += visible;
+        if (coverage.y == 1.0 && visible.a == 1.0 && particleSurfaceClass(marker.m_material) != kParticleDrawOptical)
+            result.m_opaque_depth = presence.m_depth;
     }
 
     // Both contributions carry their own material response and visibility.
     // Their areas are disjoint, so they add before the layer is blended.
-    return color;
+    return result;
 }
 
 [shader("fragment")] float4 fragmentParticleSurfaceLayerMsaa(
@@ -1742,7 +1753,7 @@ float4 particleSurfaceLayerSample(
         return 0.0;
 
     return particleSurfaceLayerSample(EvaluateAttributeAtSample(input.uv, index), g_sampler, pixel, extent, index,
-        g_particle_visibility_msaa.Load(pixel, int(index)));
+        g_particle_visibility_msaa.Load(pixel, int(index))).m_color;
 }
 
 [shader("fragment")] float4 fragmentParticleSurfaceLayerSingle(
@@ -1759,10 +1770,37 @@ float4 particleSurfaceLayerSample(
     float4 color = 0.0;
     for (uint index = 0u; index < 4u; ++index) {
         float2 uv = input.uv + (kParticleSurfaceSamplePositions[index] - 0.5) * pixel_uv;
-        color += particleSurfaceLayerSample(uv, g_sampler, pixel, extent, index, depth);
+        color += particleSurfaceLayerSample(uv, g_sampler, pixel, extent, index, depth).m_color;
     }
 
     return 0.25 * color;
+}
+
+// ------------------------------------------------------------------
+// experimental scene blend before Hable
+// ------------------------------------------------------------------
+
+[shader("fragment")] ParticleSurfaceCompositeOutput fragmentParticleSurfaceScene(
+    ParticleSurfaceCompositeVertexOutput input, uint index : SV_SampleIndex, uniform SamplerState.Handle g_sampler,
+    uniform int4 g_particle_scene) {
+    uint width, height, samples;
+    g_particle_visibility_msaa.GetDimensions(width, height, samples);
+    int2 scene_pixel = int2(floor(input.position.xy));
+    int2 pixel = scene_pixel + g_particle_scene.xy;
+    int2 extent = int2(g_grid_frame.m_viewport.zw);
+    float2 uv = (EvaluateAttributeAtSample(input.uv, index) * float2(width, height) + float2(g_particle_scene.xy)) /
+        float2(extent);
+
+    ParticleLayerSample particle = particleSurfaceLayerSample(
+        uv, g_sampler, pixel, extent, index, g_particle_visibility_msaa.Load(scene_pixel, int(index)));
+    if (!(particle.m_color.a > 0.0))
+        discard;
+
+    // The depth-only draw protects the entire sample only when a single
+    // opaque piece covers it. Fractional coverage cannot be stored in D32.
+    if (g_particle_scene.z != 0 && particle.m_opaque_depth == 1.0)
+        discard;
+    return {particle.m_color, particle.m_opaque_depth};
 }
 
 // ------------------------------------------------------------------

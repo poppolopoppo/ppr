@@ -1805,6 +1805,7 @@ namespace pP::tests::detail {
             void probeMixedRim(uint3 thread : SV_DispatchThreadID) {
                 uint2 texel = thread.xy + uint2(31, 31);
                 float density = texel.x < 32u ? 0.05357143 : g_probe.depths.y;
+                texel += uint2(g_probe.depths.zw);
                 g_body_label[texel] = 1u;
                 g_body_front[texel] = g_probe.depths.x;
                 g_body_base[texel] = float4(density, 0.0, 0.0, density);
@@ -1834,7 +1835,7 @@ namespace pP::tests::detail {
             [numthreads(1, 1, 1)]
             void probeSceneSamples(uint3 thread : SV_DispatchThreadID) {
                 for (uint sample = 0u; sample < 4u; ++sample) {
-                    int2 pixel = int2(thread.xy) + int2(32, 32);
+                    int2 pixel = int2(thread.xy) + int2(32, 32) + int2(g_probe.depths.zw);
                     uint target = (thread.x * 4u + sample) * 2u;
                     g_samples[target] = g_color.Load(pixel, sample);
                     g_samples[target + 1u] = float4(g_depth.Load(pixel, sample), 0.0, 0.0, 0.0);
@@ -1843,7 +1844,7 @@ namespace pP::tests::detail {
 
             [shader("compute")][numthreads(1, 1, 1)]
             void probeSingleSceneSample(uint3 thread : SV_DispatchThreadID) {
-                g_samples[0] = g_single_color.Load(int3(32, 32, 0));
+                g_samples[0] = g_single_color.Load(int3(int2(32, 32) + int2(g_probe.depths.zw), 0));
             }
         )slang";
 
@@ -1921,27 +1922,6 @@ namespace pP::tests::detail {
                 compute.program = compute_program;
                 PPR_TEST_ASSERT(not make_error_code(device.createComputePipeline(compute, m_dump.writeRef())));
 
-                rhi::TextureDesc texture{};
-                texture.type = rhi::TextureType::Texture2DMS;
-                texture.size = {kExtent, kExtent, 1u};
-                texture.sampleCount = 4u;
-                texture.sampleQuality = graphics.multisample.sampleQuality;
-                texture.format = rhi::Format::RGBA16Float;
-                texture.defaultState = rhi::ResourceState::RenderTarget;
-                texture.usage = static_cast<rhi::TextureUsage>(
-                    static_cast<u32>(rhi::TextureUsage::RenderTarget) |
-                    static_cast<u32>(rhi::TextureUsage::ShaderResource));
-                PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, nullptr, m_color.writeRef())));
-                PPR_TEST_ASSERT(not make_error_code(m_color->getDefaultView(m_color_view.writeRef())));
-
-                texture.format = rhi::Format::D32Float;
-                texture.defaultState = rhi::ResourceState::DepthWrite;
-                texture.usage = static_cast<rhi::TextureUsage>(
-                    static_cast<u32>(rhi::TextureUsage::DepthStencil) |
-                    static_cast<u32>(rhi::TextureUsage::ShaderResource));
-                PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, nullptr, m_depth.writeRef())));
-                PPR_TEST_ASSERT(not make_error_code(m_depth->getDefaultView(m_depth_view.writeRef())));
-
                 rhi::BufferDesc buffer{};
                 buffer.size = sizeof(SceneSamples);
                 buffer.elementSize = sizeof(SceneSamples::value_type);
@@ -1959,6 +1939,34 @@ namespace pP::tests::detail {
                 Camera camera{ECameraProjection::perspective};
                 camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, kExtent, kExtent}});
                 m_camera = camera.getSnapshot();
+            }
+
+            void resizeSceneTargets(const u32 extent) {
+                if (m_color and m_color->getDesc().size.width == extent) {
+                    return;
+                }
+
+                auto &device = m_gpu.device();
+                rhi::TextureDesc texture{};
+                texture.type = rhi::TextureType::Texture2DMS;
+                texture.size = {extent, extent, 1u};
+                texture.sampleCount = 4u;
+                texture.sampleQuality = m_gpu.m_rhi->sceneMsaa4Capabilities().m_sample_quality;
+                texture.format = rhi::Format::RGBA16Float;
+                texture.defaultState = rhi::ResourceState::RenderTarget;
+                texture.usage = static_cast<rhi::TextureUsage>(
+                    static_cast<u32>(rhi::TextureUsage::RenderTarget) |
+                    static_cast<u32>(rhi::TextureUsage::ShaderResource));
+                PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, nullptr, m_color.writeRef())));
+                PPR_TEST_ASSERT(not make_error_code(m_color->getDefaultView(m_color_view.writeRef())));
+
+                texture.format = rhi::Format::D32Float;
+                texture.defaultState = rhi::ResourceState::DepthWrite;
+                texture.usage = static_cast<rhi::TextureUsage>(
+                    static_cast<u32>(rhi::TextureUsage::DepthStencil) |
+                    static_cast<u32>(rhi::TextureUsage::ShaderResource));
+                PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, nullptr, m_depth.writeRef())));
+                PPR_TEST_ASSERT(not make_error_code(m_depth->getDefaultView(m_depth_view.writeRef())));
             }
 
             void replaceCatalog() {
@@ -1998,7 +2006,7 @@ namespace pP::tests::detail {
                 return result;
             }
 
-            void seedMixedRim(rhi::ICommandEncoder &commands, const LayerProbe &probe) {
+            void seedMixedRim(rhi::ICommandEncoder &commands, const LayerProbe &probe, const int2 origin) {
                 auto &device = m_gpu.device();
                 const auto probe_program = program({"probeMixedRim"});
                 rhi::ComputePipelineDesc desc{};
@@ -2025,7 +2033,7 @@ namespace pP::tests::detail {
                 }
                 rhi::ShaderCursor frame{};
                 PPR_TEST_ASSERT(not make_error_code(cursor["g_probe"].getDereferenced(frame)));
-                const std::array values{probe.m_body_z, probe.m_body_density, 0.0f, 0.0f};
+                const std::array values{probe.m_body_z, probe.m_body_density, float(origin.x), float(origin.y)};
                 PPR_TEST_ASSERT(not make_error_code(frame["depths"].setData(values.data(), sizeof(values))));
 
                 pass->dispatchCompute(3u, 3u, 1u);
@@ -2062,6 +2070,7 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(published);
 
                 CameraSnapshot camera = m_camera;
+                std::optional<GridPass::ParticleLayerRaster> raster;
                 if (layer) {
                     constexpr int logical_extent = int(kExtent) * 6;
                     const auto grid = makePresentationGrid(int2{logical_extent, logical_extent}, 3u);
@@ -2074,27 +2083,34 @@ namespace pP::tests::detail {
                     camera.m_jittered_view_projection = camera.m_view_projection *
                                                         float4x4::translate(camera.m_jitter.x, camera.m_jitter.y, 0.0f);
                     camera.m_invert_jittered_view_projection = inverse(camera.m_jittered_view_projection);
-                    const auto fixed_camera = GridPass::particleLayerCamera(camera, *grid);
-                    PPR_TEST_ASSERT(fixed_camera.has_value());
-                    camera = *fixed_camera;
+                    const auto guarded = m_grid.particleLayerRaster(camera, *grid);
+                    PPR_TEST_ASSERT(guarded.has_value());
+                    raster = *guarded;
+                    camera = raster->m_camera;
                 }
+
+                const int2 origin = raster ? raster->m_crop_origin : int2{0, 0};
+                const u32 extent = raster ? u32(raster->m_extent.x) : kExtent;
+                resizeSceneTargets(extent);
 
                 PPR_TEST_ASSERT(
                     not m_grid.update(TimeSpan{}, camera, true, float2{1.0f, 1.0f}, 0u, float3{1.0f, 1.0f, 1.0f}));
 
-                const auto viewport = rhi::Viewport::fromSize(float{kExtent}, float{kExtent});
-                const auto scissor = rhi::ScissorRect::fromSize(kExtent, kExtent);
+                const auto viewport = rhi::Viewport::fromSize(float(extent), float(extent));
+                const auto scissor = rhi::ScissorRect::fromSize(extent, extent);
                 const auto commands = m_gpu.encoder();
                 const PreRenderContext prepare{device, *commands, m_frame};
                 PPR_TEST_ASSERT(not m_grid.prepareBackgroundInputs(prepare, camera, viewport, scissor));
                 PPR_TEST_ASSERT(not m_grid.prepareBackground(prepare, camera, viewport, scissor));
                 if (particles or gas) {
                     PPR_TEST_ASSERT(not m_grid.prepareGpuParticles(prepare));
-                    PPR_TEST_ASSERT(not m_grid.prepareParticleSurface(prepare, camera, viewport, scissor));
+                    PPR_TEST_ASSERT(not (
+                        raster ? m_grid.prepareParticleSurfaceLayer(prepare, *raster)
+                               : m_grid.prepareParticleSurface(prepare, camera, viewport, scissor)));
                 }
 
                 if (layer and layer->m_body_density > 0.0f) {
-                    seedMixedRim(*commands, *layer);
+                    seedMixedRim(*commands, *layer, origin);
                 }
 
                 commands->setTextureState(m_color, rhi::ResourceState::RenderTarget);
@@ -2117,7 +2133,7 @@ namespace pP::tests::detail {
                 signature.m_sample_count = SampleCount::x4;
                 signature.m_sample_quality = m_color->getDesc().sampleQuality;
                 const RenderPipelineKey key{signature};
-                const DrawContext draw{device, *pass, key, viewport, scissor, int2{kExtent, kExtent}, m_frame};
+                const DrawContext draw{device, *pass, key, viewport, scissor, int2{i32(extent), i32(extent)}, m_frame};
                 if (stage.m_has_background) {
                     PPR_TEST_ASSERT(not m_grid.renderBackground(draw));
                 }
@@ -2151,14 +2167,14 @@ namespace pP::tests::detail {
                 const bool single = layer and layer->m_single_sample;
                 if (single) {
                     rhi::TextureDesc texture{};
-                    texture.size = {kExtent, kExtent, 1u};
+                    texture.size = {extent, extent, 1u};
                     texture.format = rhi::Format::R32Float;
                     texture.usage = rhi::TextureUsage::ShaderResource;
                     texture.defaultState = rhi::ResourceState::ShaderResource;
-                    const std::vector<float> clear(kExtent * kExtent, depths[0u]);
+                    const std::vector<float> clear(std::size_t{extent} * extent, depths[0u]);
                     const rhi::SubresourceData data{
                         .data = clear.data(),
-                        .rowPitch = kExtent * sizeof(float),
+                        .rowPitch = extent * sizeof(float),
                         .slicePitch = clear.size() * sizeof(float)};
                     PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, &data, single_depth.writeRef())));
                     visibility = single_depth->getDefaultView();
@@ -2175,7 +2191,7 @@ namespace pP::tests::detail {
                     signature.m_sample_quality = 0u;
                 } else if (layer) {
                     rhi::TextureDesc texture{};
-                    texture.size = {kExtent, kExtent, 1u};
+                    texture.size = {extent, extent, 1u};
                     texture.format = rhi::Format::RGBA16Float;
                     texture.usage = static_cast<rhi::TextureUsage>(
                         static_cast<u32>(rhi::TextureUsage::RenderTarget) |
@@ -2201,7 +2217,7 @@ namespace pP::tests::detail {
                     signature.m_depth_stencil_format.reset();
                     const RenderPipelineKey layer_key{signature};
                     const DrawContext layer_draw{
-                        device, *layer_pass, layer_key, viewport, scissor, int2{kExtent, kExtent}, m_frame};
+                        device, *layer_pass, layer_key, viewport, scissor, int2{i32(extent), i32(extent)}, m_frame};
                     PPR_TEST_ASSERT(not m_grid.renderParticleSurfaceLayer(layer_draw, *visibility));
                     layer_pass->end();
                 }
@@ -2222,6 +2238,10 @@ namespace pP::tests::detail {
                 auto *const dump = commands->beginComputePass();
                 PPR_TEST_ASSERT(dump != nullptr);
                 rhi::ShaderCursor reader{dump->bindPipeline(dump_pipeline)};
+                rhi::ShaderCursor probe{};
+                PPR_TEST_ASSERT(not make_error_code(reader["g_probe"].getDereferenced(probe)));
+                const std::array crop{0.0f, 0.0f, float(origin.x), float(origin.y)};
+                PPR_TEST_ASSERT(not make_error_code(probe["depths"].setData(crop.data(), sizeof(crop))));
                 if (single) {
                     PPR_TEST_ASSERT(
                         not make_error_code(reader["g_single_color"].setBinding(rhi::Binding(result_view))));
@@ -2241,14 +2261,15 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(not make_error_code(device.readBuffer(m_samples, 0u, sizeof(samples), samples.data())));
                 if (resolved_layer) {
                     constexpr u32 centre = kExtent / 2u;
-                    const auto row = m_gpu.readRow<std::array<u16, 4u>>(resolved_layer.get(), centre);
+                    const auto row = m_gpu.readRow<std::array<u16, 4u>>(resolved_layer.get(), centre + u32(origin.y));
                     for (u32 channel = 0u; channel < 4u; ++channel) {
                         const float mean = (samples[0u][channel] +
                                                samples[2u][channel] +
                                                samples[4u][channel] +
                                                samples[6u][channel]) *
                                            0.25f;
-                        PPR_TEST_ASSERT(std::abs(details::decodeHalf(row[centre][channel]) - mean) < 0.002f);
+                        PPR_TEST_ASSERT(
+                            std::abs(details::decodeHalf(row[centre + u32(origin.x)][channel]) - mean) < 0.002f);
                     }
                 }
 
@@ -2628,11 +2649,11 @@ namespace pP::tests::detail {
 
             // Both markers reach the centre pixel, but the left and right
             // footprints receive more energy from different source rows.
-            constexpr u32 centre = ParticleOpticsFixture::kExtent / 2u;
             auto *const marker = fixture.m_grid.particleSurfaceTargetsForTest().m_marker;
             PPR_TEST_ASSERT(marker != nullptr);
             PPR_TEST_ASSERT(marker->getDesc().format == rhi::Format::R32Uint);
             PPR_TEST_ASSERT(marker->getDesc().arrayLength == 4u);
+            const u32 centre = marker->getDesc().size.width / 2u;
 
             for (u32 sample = 0u; sample < 4u; ++sample) {
                 const auto row = gpu.readRow<u32>(marker, centre, sample);

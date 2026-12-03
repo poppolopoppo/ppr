@@ -5245,6 +5245,9 @@ namespace pP {
         m_particle_surface_composite_optical_pipeline.reset();
         m_particle_surface_layer_key.reset();
         m_particle_surface_layer_pipeline.reset();
+        m_particle_scene_pipelines = {};
+        m_particle_scene_keys = {};
+        m_particle_scene_program.setNull();
         m_particle_surface_filter_horizontal = {};
         m_particle_surface_filter_vertical = {};
         m_particle_surface_filter_required_halo = 0u;
