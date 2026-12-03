@@ -390,6 +390,10 @@ export namespace pP {
             const RenderFrameRequest &request, const WorldLightingControls &lighting);
         [[nodiscard]] std::error_code drawSceneContent_(
             const DrawContext &context, const RenderAttempt &attempt, const GridPass::ReleasedSceneFacts *released);
+
+        [[nodiscard]] std::error_code drawSceneTransparency_(
+            const DrawContext &context, const RenderAttempt &attempt, const GridPass::ParticleLayerRaster &raster,
+            rhi::ITextureView *opaque_depth);
         void executeSceneStage_(RenderAttempt &attempt, SceneAttempt &scene);
         void submitSceneStage_(
             RenderAttempt &attempt, SceneAttempt &scene, const rhi::RenderPassDesc &desc, const DrawSubmission &draw,

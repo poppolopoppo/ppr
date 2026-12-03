@@ -190,9 +190,17 @@ namespace pP {
         const rhi::ScissorRect scissor = rhi::ScissorRect::fromSize(
             safe_narrowing(scene_grid.m_raster.x), safe_narrowing(scene_grid.m_raster.y));
 
-        // DrawSubmission borrows this closure through synchronous encode.
-        const auto content_draw = [&](const DrawContext &context) {
-            return drawSceneContent_(context, attempt, released);
+        // DrawSubmission borrows these through synchronous encode.
+        RenderPipelineSignature signature{};
+        GridPass::ParticleLayerRaster particle_raster{};
+        bool split_scene = false;
+        const auto content_draw = [&](const DrawContext &context) -> std::error_code {
+            signature = context.m_render_pipeline_key;
+            split_scene = attempt.m_request.m_scene.m_particles and
+                          (m_grid_pass->particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque) or
+                              m_grid_pass->particleSurfaceClassAdmitted(EGridParticleDrawClass::optical));
+            PPR_RETURN_ERROR_ON_FAIL(Editor, drawSceneContent_(context, attempt, released));
+            return split_scene ? std::error_code{} : drawSceneTransparency_(context, attempt, particle_raster, nullptr);
         };
         DrawSubmission draws{string_literal{std::in_place, "scene.content"}, content_draw};
         draws.m_viewport = viewport;
@@ -213,7 +221,7 @@ namespace pP {
                 renderer.sceneGpuRange(EGpuSceneRange::lighting),
                 renderer.sceneGpuRange(EGpuSceneRange::particle_prepare),
                 released ? nullptr : &attempt.m_request.m_grid_stage, scene.m_staging,
-                released ? &released->m_stamp : nullptr, attempt.m_lighting_armed);
+                released ? &released->m_stamp : nullptr, attempt.m_lighting_armed, particle_raster);
             if (not prepared) {
                 return prepared.error();
             }
@@ -221,20 +229,6 @@ namespace pP {
             preparation = *prepared;
             return preparation;
         };
-        const auto finalize = [&](const PreRenderContext &context) -> std::error_code {
-            const hal::ProfileScope scope_finalize{"Scene.Finalize"};
-            context.m_encoder.pushDebugGroup("Scene.Finalize", {});
-            PPR_DEFER {
-                context.m_encoder.popDebugGroup();
-            };
-
-            if (attempt.m_reject_prepared_scene) {
-                return std::make_error_code(std::errc::resource_unavailable_try_again);
-            }
-
-            return attempt.m_lighting_armed ? m_grid_pass->finalizeWorldLighting(context) : std::error_code{};
-        };
-
         const std::array<rhi::RenderPassColorAttachment, 1> scene_colors{
             rhi::RenderPassColorAttachment{.view = m_scene_color_view, .clearValue = {0.1f, 0.1f, 0.2f, 1.0f}}};
         rhi::RenderPassDepthStencilAttachment scene_depth{};
@@ -246,6 +240,50 @@ namespace pP {
         desc.colorAttachments = scene_colors.data();
         desc.colorAttachmentCount = 1u;
         desc.depthStencilAttachment = &scene_depth;
+
+        const auto finalize = [&](const PreRenderContext &context) -> std::error_code {
+            const hal::ProfileScope scope_finalize{"Scene.Finalize"};
+            context.m_encoder.pushDebugGroup("Scene.Finalize", {});
+            PPR_DEFER {
+                context.m_encoder.popDebugGroup();
+            };
+
+            if (attempt.m_reject_prepared_scene) {
+                PPR_RETURN_ERROR_ON_FAIL(Editor, std::make_error_code(std::errc::resource_unavailable_try_again));
+            }
+
+            if (split_scene) {
+                const auto snapshot = [&] {
+                    const hal::ProfileScope scope{"Scene.OpaqueDepthSnapshot"};
+                    return m_reconstruction->snapshotOpaqueDepth(context);
+                }();
+                PPR_RETURN_ERROR_ON_FAIL(Editor, snapshot);
+
+                auto color = scene_colors.front();
+                color.loadOp = rhi::LoadOp::Load;
+                auto depth = scene_depth;
+                depth.depthLoadOp = rhi::LoadOp::Load;
+                auto resumed = desc;
+                resumed.colorAttachments = &color;
+                resumed.depthStencilAttachment = &depth;
+                auto *const pass = context.m_encoder.beginRenderPass(resumed);
+                PPR_RETURN_ERROR_ON_FAIL(Editor, pass ? std::error_code{} : std::make_error_code(std::errc::io_error));
+                PPR_DEFER {
+                    pass->end();
+                };
+
+                const RenderPipelineKey key{signature};
+                const auto wait_for_fence = [&](const FenceCompletionValue value) {
+                    return context.m_wait_for_fence(value);
+                };
+                const DrawContext draw{
+                    context.m_device, *pass, key, viewport, scissor, scene_grid.m_raster,
+                    context.m_completed_fence_value, wait_for_fence};
+                PPR_RETURN_ERROR_ON_FAIL(Editor, drawSceneTransparency_(draw, attempt, particle_raster, *snapshot));
+            }
+
+            return attempt.m_lighting_armed ? m_grid_pass->finalizeWorldLighting(context) : std::error_code{};
+        };
 
         if (m_grid_pass->slabActive()) {
             std::ignore = m_grid_pass->takeSlabWorkCounts();
@@ -319,7 +357,6 @@ namespace pP {
         const auto &request = attempt.m_request;
         auto &cpu = attempt.m_cpu;
         const auto *const clock = attempt.m_clock;
-        auto &renderer = getRenderer();
 
         if (request.m_scene.m_background) {
             const CpuObservationScope cpu_draw{clock, cpu.m_grid_draw};
@@ -334,57 +371,63 @@ namespace pP {
                             context, released ? std::optional{released->m_actors} : std::nullopt));
         }
 
-        {
+        if (request.m_scene.m_terrain) {
             const CpuObservationScope cpu_draw{clock, cpu.m_grid_draw};
             // Establish opaque depth before either particle class. With
             // strict Less, particles tied with existing depth cannot
             // overwrite it; the optical class never changes depth.
-            if (request.m_scene.m_terrain) {
-                const hal::ProfileScope scope{"Scene.Materials"};
-                context.m_pass.pushDebugGroup("Scene.Materials", {});
-                PPR_DEFER {
-                    context.m_pass.popDebugGroup();
-                };
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Editor, m_grid_pass->renderGpuIndirect(context, request.m_msaa_upsampling));
-            }
-
-            if (request.m_scene.m_particles) {
-                const hal::ProfileScope scope{"Scene.Particles"};
-                context.m_pass.pushDebugGroup("Scene.Particles", {});
-                PPR_DEFER {
-                    context.m_pass.popDebugGroup();
-                };
-                const auto timing = renderer.sceneGpuRange(EGpuSceneRange::solid_liquid);
-                const u64 before = m_grid_pass->encodedCommandCount();
-                timing.begin(context.m_pass);
-                PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderSolidLiquidParticles(context));
-                timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
-            }
-
-            if (request.m_scene.m_terrain) {
-                const hal::ProfileScope scope{"Scene.Materials"};
-                context.m_pass.pushDebugGroup("Scene.Materials", {});
-                PPR_DEFER {
-                    context.m_pass.popDebugGroup();
-                };
-                PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderTranslucent(context));
-            }
-
-            if (request.m_scene.m_particles) {
-                const hal::ProfileScope scope{"Scene.Gas"};
-                context.m_pass.pushDebugGroup("Scene.Gas", {});
-                PPR_DEFER {
-                    context.m_pass.popDebugGroup();
-                };
-                const auto timing = renderer.sceneGpuRange(EGpuSceneRange::gas);
-                const u64 before = m_grid_pass->encodedCommandCount();
-                timing.begin(context.m_pass);
-                PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGasParticles(context));
-                timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
-            }
+            const hal::ProfileScope scope{"Scene.Materials"};
+            context.m_pass.pushDebugGroup("Scene.Materials", {});
+            PPR_DEFER {
+                context.m_pass.popDebugGroup();
+            };
+            PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGpuIndirect(context, request.m_msaa_upsampling));
         }
 
+        return {};
+    }
+
+    std::error_code ApplicationEditor::drawSceneTransparency_(
+        const DrawContext &context, const RenderAttempt &attempt, const GridPass::ParticleLayerRaster &raster,
+        rhi::ITextureView *const opaque_depth) {
+        const auto &request = attempt.m_request;
+        auto &renderer = getRenderer();
+        const CpuObservationScope cpu_draw{attempt.m_clock, attempt.m_cpu.m_grid_draw};
+
+        if (opaque_depth) {
+            const hal::ProfileScope scope{"Scene.Particles"};
+            context.m_pass.pushDebugGroup("Scene.Particles", {});
+            PPR_DEFER {
+                context.m_pass.popDebugGroup();
+            };
+            const auto timing = renderer.sceneGpuRange(EGpuSceneRange::solid_liquid);
+            const u64 before = m_grid_pass->encodedCommandCount();
+            timing.begin(context.m_pass);
+            PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderParticlesBeforeHable(context, *opaque_depth, raster));
+            timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
+        }
+
+        if (request.m_scene.m_terrain) {
+            const hal::ProfileScope scope{"Scene.Materials"};
+            context.m_pass.pushDebugGroup("Scene.Materials", {});
+            PPR_DEFER {
+                context.m_pass.popDebugGroup();
+            };
+            PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderTranslucent(context));
+        }
+
+        if (request.m_scene.m_particles) {
+            const hal::ProfileScope scope{"Scene.Gas"};
+            context.m_pass.pushDebugGroup("Scene.Gas", {});
+            PPR_DEFER {
+                context.m_pass.popDebugGroup();
+            };
+            const auto timing = renderer.sceneGpuRange(EGpuSceneRange::gas);
+            const u64 before = m_grid_pass->encodedCommandCount();
+            timing.begin(context.m_pass);
+            PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGasParticles(context));
+            timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
+        }
         return {};
     }
 }

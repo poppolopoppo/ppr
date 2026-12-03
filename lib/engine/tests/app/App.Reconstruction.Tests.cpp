@@ -2398,7 +2398,9 @@ namespace pP::tests::detail {
 
             GridPass::GridStagedFrame stage{};
             stage.m_terrain_visuals.push_back(
-                {.m_material_id = 1u, .m_color_rgba = 0x0080ff80u, .m_surface_flags = kGridSurfaceParticleLiquid});
+                {.m_material_id = 1u,
+                    .m_color_rgba = 0x0080ff80u,
+                    .m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend});
             stage.m_terrain_visuals.push_back({.m_material_id = 2u, .m_color_rgba = 0xff0000ffu});
             const auto stage_particle = [&](const double x, const u32 material = 1u) {
                 Array<GridParticleInstance> rows;
@@ -2434,16 +2436,14 @@ namespace pP::tests::detail {
             rhi::ComPtr<rhi::IRenderPipeline> late_pipeline;
             PPR_TEST_ASSERT(not make_error_code(device.createRenderPipeline(late_desc, late_pipeline.writeRef())));
 
-            rhi::ComPtr<rhi::ITexture> opaque_depth;
-            const auto capture = [&](const PresentationGrid &grid, const u64 cut, const float pan, const float zoom,
-                                     const bool stable, const bool eligible_background = true,
-                                     const bool contrasting = false,
+            const auto capture = [&](const PresentationGrid &grid, const u64 cut, const bool eligible_background = true,
                                      const float3 background = float3{0.75f, 0.5f, 0.25f},
                                      const std::span<const float3> later = {},
-                                     std::vector<Gpu::Fixture::SceneSample> *const scene_samples = nullptr) {
+                                     std::vector<Gpu::Fixture::SceneSample> *const scene_samples = nullptr,
+                                     const float opaque_z = 1.0f) {
                 CameraModel model{};
-                model.m_origin = float3{8.0f + pan, 8.0f, -3.5f};
-                model.m_fov = zoom;
+                model.m_origin = float3{8.0f, 8.0f, -3.5f};
+                model.m_fov = 0.65f;
                 model.m_z_near = 0.125f;
                 model.m_z_far = 16.0f;
                 Camera camera{ECameraProjection::perspective};
@@ -2466,17 +2466,7 @@ namespace pP::tests::detail {
                     u32(guarded->m_extent.x), u32(guarded->m_extent.y));
                 PPR_TEST_ASSERT(not particles.update(TimeSpan{}, guarded->m_camera, true));
 
-                const auto &depth_desc = fixture.m_pass.sceneDepthView().getTexture()->getDesc();
-                if (not opaque_depth or
-                    opaque_depth->getDesc().size.width != depth_desc.size.width or
-                    opaque_depth->getDesc().size.height != depth_desc.size.height) {
-                    opaque_depth.setNull();
-                    PPR_TEST_ASSERT(
-                        not make_error_code(device.createTexture(depth_desc, nullptr, opaque_depth.writeRef())));
-                }
-                const auto snapshot_view = opaque_depth->getDefaultView();
-
-                const float4 plane = float4{8.0f, 8.0f, 1.0f, 1.0f} * scene_camera.m_jittered_view_projection;
+                const float4 plane = float4{8.0f, 8.0f, opaque_z, 1.0f} * scene_camera.m_jittered_view_projection;
                 const float depth = plane.z / plane.w;
                 const auto composite = [&](const PreRenderContext &context) {
                     PPR_TEST_ASSERT(not particles.prepareBackgroundInputs(
@@ -2486,21 +2476,8 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(not particles.prepareGpuParticles(context));
                     PPR_TEST_ASSERT(not particles.prepareParticleSurfaceLayer(context, *guarded));
 
-                    // This fixture's opaque surface is a plane perpendicular to
-                    // the camera, so clearing a separate D32 gives the same
-                    // opaque depth at every scene sample.
-                    context.m_encoder.setTextureState(opaque_depth, rhi::ResourceState::DepthWrite);
-                    rhi::RenderPassDepthStencilAttachment snapshot{};
-                    snapshot.view = snapshot_view.get();
-                    snapshot.depthLoadOp = rhi::LoadOp::Clear;
-                    snapshot.depthStoreOp = rhi::StoreOp::Store;
-                    snapshot.depthClearValue = depth;
-                    rhi::RenderPassDesc capture_depth{};
-                    capture_depth.depthStencilAttachment = &snapshot;
-                    auto *const depth_pass = context.m_encoder.beginRenderPass(capture_depth);
-                    PPR_TEST_ASSERT(depth_pass != nullptr);
-                    depth_pass->end();
-                    context.m_encoder.setTextureState(opaque_depth, rhi::ResourceState::ShaderResource);
+                    const auto snapshot = fixture.m_pass.snapshotOpaqueDepth(context);
+                    PPR_TEST_ASSERT(snapshot.has_value());
 
                     const auto view = fixture.m_pass.sceneTexture().getDefaultView();
                     rhi::RenderPassColorAttachment color{};
@@ -2529,7 +2506,7 @@ namespace pP::tests::detail {
                     PPR_DEFER {
                         pass->end();
                     };
-                    PPR_TEST_ASSERT(not particles.renderParticlesBeforeHable(draw, *snapshot_view, *guarded, stable));
+                    PPR_TEST_ASSERT(not particles.renderParticlesBeforeHable(draw, **snapshot, *guarded));
 
                     // Depth/blend probes for the later translucent terrain
                     // and gas slots. They isolate their D32/over contract
@@ -2547,11 +2524,9 @@ namespace pP::tests::detail {
                         pass->draw({.vertexCount = 3u});
                     }
                 };
-                const float split = (plane.x / plane.w + 1.0f) * 0.5f * float(raster.x);
-                const float4 base = contrasting ? float4{split, 0.18f, 0.75f, depth} : float4{background, depth};
-                const u32 mode = contrasting ? 12u : (eligible_background ? 3u : 11u);
                 const u64 serial = fixture.renderScene(
-                    grid, mode, base, true, std23::function_ref<void(const PreRenderContext &)>{composite});
+                    grid, eligible_background ? 3u : 11u, float4{background, depth}, true,
+                    std23::function_ref<void(const PreRenderContext &)>{composite});
                 particles.notifyFrameSubmitted(fixture.m_last_value);
                 if (scene_samples) {
                     *scene_samples = fixture.dumpScene(scene_color, scene_depth, effective);
@@ -2562,171 +2537,38 @@ namespace pP::tests::detail {
 
             const auto grid = makePresentationGrid(int2{144, 96}, 3u);
             PPR_TEST_ASSERT(grid.has_value());
-            const auto picture = capture(*grid, 1u, 0.0f, 0.65f, true);
+            std::vector<Gpu::Fixture::SceneSample> liquid_samples;
+            const float3 backdrop{0.75f, 0.5f, 0.25f};
+            const auto picture = capture(*grid, 1u, true, backdrop, {}, &liquid_samples);
             const std::size_t centre = std::size_t{16u} * u32(grid->m_backing.x) + 24u;
             PPR_TEST_ASSERT(picture.m_rgb[centre].x < 0.6f);
             PPR_TEST_ASSERT(picture.m_alpha[centre] > 0.0f);
-            PPR_TEST_ASSERT(capture(*grid, 1u, 0.0f, 0.65f, true, false).m_alpha[centre] == 0.0f);
-            PPR_TEST_ASSERT(capture(*grid, 1u, 0.0f, 0.65f, false).m_alpha[centre] == 0.0f);
+            const auto ineligible = capture(*grid, 2u, false);
+            PPR_TEST_ASSERT(ineligible.m_alpha[centre] == 0.0f);
+            PPR_TEST_ASSERT(std::abs(ineligible.m_rgb[centre].x - picture.m_rgb[centre].x) < 0.001f);
+            PPR_TEST_ASSERT(std::ranges::all_of(liquid_samples, [&](const auto &sample) {
+                return sample[3u] == liquid_samples.front()[3u];
+            }));
 
-            struct PhaseRange {
-                std::array<std::array<float, 3u>, 4u> m_sums{};
-                std::array<float, 3u> m_low{1.0f, 1.0f, 1.0f};
-                std::array<float, 3u> m_high{};
-            };
+            const auto occluded = capture(*grid, 3u, true, backdrop, {}, nullptr, -0.5f);
+            PPR_TEST_ASSERT(std::abs(occluded.m_rgb[centre].x - backdrop.x) < 0.001f);
+            PPR_TEST_ASSERT(occluded.m_alpha[centre] > 0.0f);
+
+            const std::array later_gas{float3{0.0f, 0.0f, 0.4f}};
+            const auto gas_over_liquid = capture(*grid, 4u, true, backdrop, later_gas);
+            PPR_TEST_ASSERT(gas_over_liquid.m_alpha[centre] == 0.0f);
+
             const auto rgb_error = [](const float3 a, const float3 b) {
                 return std::max({std::abs(a.x - b.x), std::abs(a.y - b.y), std::abs(a.z - b.z)});
             };
 
-            u64 cut = 2u;
-            for (const u32 scale: {1u, 3u}) {
-                const auto presentation = makePresentationGrid(int2{144, 96}, scale);
-                const auto high = makePresentationGrid(int2{576, 384}, scale);
-                PPR_TEST_ASSERT(presentation.has_value() and high.has_value());
-
-                const u32 width = u32(presentation->m_backing.x);
-                const u32 height = u32(presentation->m_backing.y);
-                std::vector<float> coverage(std::size_t{width} * height, 0.0f);
-                for (u32 sample = 0u; sample < 4u; ++sample) {
-                    const auto oversampled = capture(*high, cut, 0.0f, 0.65f, false);
-                    for (u32 y = 0u; y < height; ++y) {
-                        for (u32 x = 0u; x < width; ++x) {
-                            float red = 0.0f;
-                            for (u32 j = 0u; j < 4u; ++j) {
-                                for (u32 i = 0u; i < 4u; ++i) {
-                                    red += oversampled
-                                               .m_rgb[(std::size_t{y * 4u + j} * u32(high->m_backing.x)) + x * 4u + i]
-                                               .x;
-                                }
-                            }
-                            // Red attenuation over the uniform plane is a
-                            // coverage proxy for this blue, half-opacity liquid.
-                            coverage[std::size_t{y} * width + x] += (0.75f - red / 16.0f) / (4.0f * 0.375f);
-                        }
-                    }
-                }
-                ++cut;
-
-                for (const bool stable: {false, true}) {
-                    const auto first = capture(*presentation, cut, 0.0f, 0.65f, stable);
-                    for (u32 warm = 1u; warm < 64u; ++warm) {
-                        std::ignore = capture(*presentation, cut, 0.0f, 0.65f, stable);
-                    }
-
-                    std::array<u32, 4u> counts{};
-                    std::vector<PhaseRange> rim(coverage.size());
-                    for (u32 frame = 0u; frame < 64u; ++frame) {
-                        const auto image = capture(*presentation, cut, 0.0f, 0.65f, stable);
-                        const auto phase = fixture.m_pass.historyStamp().m_phase;
-                        PPR_TEST_ASSERT(phase < counts.size());
-                        ++counts[phase];
-                        for (std::size_t pixel = 0u; pixel < coverage.size(); ++pixel) {
-                            for (u32 channel = 0u; channel < 3u; ++channel) {
-                                const float value = image.m_rgb[pixel][channel];
-                                auto &history = rim[pixel];
-                                history.m_sums[phase][channel] += value;
-                                history.m_low[channel] = std::min(history.m_low[channel], value);
-                                history.m_high[channel] = std::max(history.m_high[channel], value);
-                            }
-                        }
-                    }
-                    ++cut;
-
-                    PPR_TEST_ASSERT(std::ranges::all_of(counts, [](const u32 samples) { return samples == 16u; }));
-                    float phase_span = 0.0f, frame_span = 0.0f, startup = 0.0f, coverage_error = 0.0f;
-                    u32 rim_pixels = 0u;
-                    for (std::size_t pixel = 0u; pixel < coverage.size(); ++pixel) {
-                        if (coverage[pixel] < 0.05f or coverage[pixel] > 0.95f) {
-                            continue;
-                        }
-
-                        ++rim_pixels;
-                        const auto &history = rim[pixel];
-                        for (u32 channel = 0u; channel < 3u; ++channel) {
-                            std::array<float, 4u> means{};
-                            for (u32 phase = 0u; phase < means.size(); ++phase) {
-                                means[phase] = history.m_sums[phase][channel] / float(counts[phase]);
-                            }
-                            const auto [low, high_mean] = std::ranges::minmax(means);
-                            const float mean = std::accumulate(means.begin(), means.end(), 0.0f) * 0.25f;
-                            phase_span = std::max(phase_span, high_mean - low);
-                            frame_span = std::max(frame_span, history.m_high[channel] - history.m_low[channel]);
-                            startup = std::max(startup, std::abs(first.m_rgb[pixel][channel] - mean));
-                            if (channel == 0u) {
-                                coverage_error += std::abs((0.75f - mean) / 0.375f - coverage[pixel]);
-                            }
-                        }
-                    }
-
-                    PPR_TEST_ASSERT(rim_pixels > 0u);
-                    std::println(
-                        "S-BLEND P{} frozen {} rim={} phase={:.3f} frame={:.3f} startup={:.3f} codes "
-                        "coverage_MAE={:.4f}",
-                        scale, stable ? "preserve" : "veto", rim_pixels, phase_span * 255.0f, frame_span * 255.0f,
-                        startup * 255.0f, coverage_error / float(rim_pixels));
-                }
-
-                // Replay one sequence with and without eligible liquid. New
-                // or moving liquid vetoes history even in the candidate run.
-                const auto replay = [&](const bool keep_history, const u64 run) {
-                    std::vector<Gpu::Readback> pictures;
-                    stage_particle(8.0);
-                    for (u32 frame = 0u; frame < 12u; ++frame) {
-                        std::ignore = capture(*presentation, run, 0.0f, 0.65f, keep_history, true, true);
-                    }
-
-                    for (u32 frame = 0u; frame < 8u; ++frame) {
-                        pictures.push_back(
-                            capture(*presentation, run, 0.045f * float(frame + 1u), 0.65f, keep_history, true, true));
-                    }
-                    for (u32 frame = 0u; frame < 8u; ++frame) {
-                        pictures.push_back(capture(
-                            *presentation, run, 0.36f, 0.65f - 0.015f * float(frame + 1u), keep_history, true, true));
-                    }
-                    for (u32 frame = 0u; frame < 8u; ++frame) {
-                        stage_particle(8.0 + 0.10 * double(frame + 1u));
-                        pictures.push_back(capture(*presentation, run, 0.36f, 0.53f, false, true, true));
-                    }
-                    for (u32 frame = 0u; frame < 8u; ++frame) {
-                        pictures.push_back(capture(*presentation, run, 0.36f, 0.53f, keep_history, true, true));
-                    }
-                    stage_particle(7.7);
-                    pictures.push_back(capture(*presentation, run, 0.36f, 0.53f, false, true, true));
-                    return pictures;
-                };
-                const auto current_only = replay(false, cut++);
-                const auto candidate = replay(true, cut++);
-                constexpr std::array names{"pan", "zoom", "flow/start", "stop", "reveal"};
-                for (std::size_t sequence = 0u; sequence < names.size(); ++sequence) {
-                    float difference = 0.0f, trail = 0.0f;
-                    const auto end = std::min((sequence + 1u) * 8u, candidate.size());
-                    for (std::size_t frame = sequence * 8u; frame < end; ++frame) {
-                        for (std::size_t pixel = 0u; pixel < coverage.size(); ++pixel) {
-                            const auto expected = current_only[frame].m_rgb[pixel];
-                            const float error = rgb_error(candidate[frame].m_rgb[pixel], expected);
-                            difference = std::max(difference, error);
-                            const float clear_error = std::min(
-                                rgb_error(expected, float3{0.18f, 0.25f, 0.75f}),
-                                rgb_error(expected, float3{0.75f, 0.5f, 0.25f}));
-                            if (clear_error < 0.003f) {
-                                trail = std::max(trail, error);
-                            }
-                        }
-                    }
-                    std::println(
-                        "S-BLEND P{} {} current-only delta={:.3f} clear-region delta={:.3f} codes", scale,
-                        names[sequence], difference * 255.0f, trail * 255.0f);
-                }
-                stage_particle(8.0);
-            }
-
+            u64 cut = 5u;
             stage_particle(8.0, 2u);
             const auto native_picture = makePresentationGrid(int2{144, 96}, 1u);
             PPR_TEST_ASSERT(native_picture.has_value());
             const auto read_scene = [&](const float3 background, const std::span<const float3> later = {}) {
                 std::vector<Gpu::Fixture::SceneSample> samples;
-                std::ignore = capture(
-                    *native_picture, cut++, 0.0f, 0.65f, true, true, false, background, later, &samples);
+                std::ignore = capture(*native_picture, cut++, true, background, later, &samples);
                 return samples;
             };
             const auto black = read_scene(float3{0.0f, 0.0f, 0.0f});

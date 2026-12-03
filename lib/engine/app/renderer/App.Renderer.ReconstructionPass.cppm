@@ -90,6 +90,10 @@ export namespace pP {
         [[nodiscard]] rhi::ITexture &sceneTexture() const noexcept;
         [[nodiscard]] rhi::ITextureView &sceneDepthView() const noexcept;
 
+        // After the opaque pass has ended, copy all native samples into the
+        // staged scene slot. The live attachment returns to DepthWrite.
+        [[nodiscard]] Expected<rhi::ITextureView *> snapshotOpaqueDepth(const PreRenderContext &context);
+
         // Resolves into Hable history at 4x, or exposes the 1x scene as-is.
         // Only the oldest accepted scene is eligible; a newer scene can retry.
         // `resolved()` is readable in that same stage B on the graphics queue.
@@ -198,6 +202,7 @@ export namespace pP {
             rhi::ComPtr<rhi::ITextureView> m_color_view{};
             rhi::ComPtr<rhi::ITexture> m_depth{};
             rhi::ComPtr<rhi::ITextureView> m_depth_view{};
+            rhi::ComPtr<rhi::ITextureView> m_opaque_depth_snapshot{};
             CameraSnapshot m_scene_camera{};
             CameraSnapshot m_camera{};
             GridWorldIdentity m_world{};

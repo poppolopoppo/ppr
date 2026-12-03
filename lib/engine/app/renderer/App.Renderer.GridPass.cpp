@@ -3538,7 +3538,7 @@ namespace pP {
         const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
         const rhi::ScissorRect &scissor, const WorldLightingFrame &lighting, const GpuSceneRange &lighting_timing,
         const GpuSceneRange &particle_timing, const GridStagedFrame *const live, const SceneStaging staging,
-        const ReleasedSceneStamp *const released, bool &lighting_armed) {
+        const ReleasedSceneStamp *const released, bool &lighting_armed, ParticleLayerRaster &particle_raster) {
         PPR_ASSERT((live != nullptr) != (released != nullptr));
         const bool replace_backing = live and (m_world.m_released or m_world.m_catalog_candidate_active);
         if (live) {
@@ -3590,11 +3590,32 @@ namespace pP {
         PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareBackground(context, camera, viewport, scissor));
         PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareGpuVisibility(context, released != nullptr));
 
+        const auto guarded = guardParticleRaster(camera);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, guarded);
+        particle_raster = *guarded;
+
         const u64 before = encodedCommandCount();
         particle_timing.begin(context.m_encoder);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GridPass, released ? prepareReleasedParticles(context) : prepareGpuParticles(context));
-        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareParticleSurface(context, camera, viewport, scissor));
+        {
+            PPR_ASSERT(not m_particle_guard_camera);
+            m_particle_guard_camera = &particle_raster.m_camera;
+            PPR_DEFER {
+                m_particle_guard_camera = nullptr;
+            };
+
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                GridPass, released ? prepareReleasedParticles(context) : prepareGpuParticles(context));
+        }
+
+        {
+            const CameraSnapshot original = m_camera_view;
+            m_camera_view = particle_raster.m_camera;
+            PPR_DEFER {
+                m_camera_view = original;
+            };
+
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareParticleSurfaceLayer(context, particle_raster));
+        }
         particle_timing.end(context.m_encoder, encodedCommandCount() != before);
 
         // Slab and packed-row deltas target the same queue-owned backing.
@@ -5185,9 +5206,8 @@ namespace pP {
     }
 
     std::error_code GridPass::renderParticles(const DrawContext &context) {
-        // Single-pass convenience order for capture and fixtures: opaque, then
-        // optical, then gas. The Editor calls the two entries separately so
-        // terrain opaque draws between the particle classes and the gas lane.
+        // Single-pass order for capture and fixtures: opaque, then optical,
+        // then gas. The Editor uses the pre-Hable scene blend for solid/liquid.
         PPR_RETURN_ERROR_ON_FAIL(GridPass, renderSolidLiquidParticles(context));
         return renderGasParticles(context);
     }
@@ -5247,7 +5267,7 @@ namespace pP {
         m_particle_surface_layer_pipeline.reset();
         m_particle_scene_pipelines = {};
         m_particle_scene_keys = {};
-        m_particle_scene_program.setNull();
+        m_particle_scene_programs = {};
         m_particle_surface_filter_horizontal = {};
         m_particle_surface_filter_vertical = {};
         m_particle_surface_filter_required_halo = 0u;

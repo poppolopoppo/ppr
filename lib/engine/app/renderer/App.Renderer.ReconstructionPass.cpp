@@ -376,11 +376,11 @@ namespace pP {
 
         rhi::TextureDesc depth_description = scene_description;
         depth_description.format = rhi::Format::D32Float;
-        depth_description.usage = rhi::TextureUsage::DepthStencil;
+        depth_description.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::DepthStencil) | static_cast<u32>(rhi::TextureUsage::CopySource));
         if (not pixel_debug) {
             depth_description.usage = static_cast<rhi::TextureUsage>(
-                static_cast<u32>(rhi::TextureUsage::DepthStencil) |
-                static_cast<u32>(rhi::TextureUsage::ShaderResource));
+                static_cast<u32>(depth_description.usage) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
         }
         depth_description.defaultState = rhi::ResourceState::DepthWrite;
         depth_description.label = "reconstruction scene depth";
@@ -395,6 +395,7 @@ namespace pP {
         slot.m_color_view = std::move(color_view);
         slot.m_depth = std::move(depth);
         slot.m_depth_view = std::move(depth_view);
+        slot.m_opaque_depth_snapshot.setNull();
         slot.m_effective_grid.m_raster = extent;
         slot.m_pixel_debug = pixel_debug;
         return {};
@@ -710,6 +711,34 @@ namespace pP {
     rhi::ITextureView &ReconstructionPass::sceneDepthView() const noexcept {
         PPR_ASSERT(m_staged_scene < kFrameRingSlots);
         return *m_scenes[m_staged_scene].m_depth_view;
+    }
+
+    Expected<rhi::ITextureView *> ReconstructionPass::snapshotOpaqueDepth(const PreRenderContext &context) {
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        auto &slot = m_scenes[m_staged_scene];
+        const auto &source = slot.m_depth->getDesc();
+        if (not slot.m_opaque_depth_snapshot) {
+            auto desc = source;
+            desc.usage = static_cast<rhi::TextureUsage>(
+                static_cast<u32>(rhi::TextureUsage::CopyDestination) |
+                static_cast<u32>(rhi::TextureUsage::ShaderResource));
+            desc.defaultState = rhi::ResourceState::ShaderResource;
+            desc.label = "scene opaque depth snapshot";
+
+            rhi::ComPtr<rhi::ITexture> texture;
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                Reconstruction,
+                rhi::countFrameResource(context.m_device.createTexture(desc, nullptr, texture.writeRef())));
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                Reconstruction, texture->getDefaultView(slot.m_opaque_depth_snapshot.writeRef()));
+        }
+
+        const auto range = baseRange();
+        auto *const destination = slot.m_opaque_depth_snapshot->getTexture();
+        context.m_encoder.copyTexture(destination, range, {}, slot.m_depth, range, {}, source.size);
+        context.m_encoder.setTextureState(destination, range, rhi::ResourceState::ShaderResource);
+        context.m_encoder.setTextureState(slot.m_depth, range, rhi::ResourceState::DepthWrite);
+        return slot.m_opaque_depth_snapshot.get();
     }
 
     // ------------------------------------------------------------------

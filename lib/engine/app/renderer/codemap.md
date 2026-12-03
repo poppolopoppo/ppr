@@ -299,12 +299,27 @@ their logical coordinates. The layer tests body and marker against matched
 read-only depth before adding their disjoint premultiplied colours. The 4×
 layer resolves to a single-sample source for `grid_particle_resolve.slang`.
 
-The experimental S-blend instead pads the existing jittered scene camera, then
-reads the field through its crop offset and tests against a pre-particle opaque
-depth snapshot at the original scene sample. Its RGB blend preserves or vetoes
-scene history eligibility separately from opacity. Only full opaque coverage
-writes depth; a scalar D32 sample cannot preserve fractional opaque occlusion for
-later draws. The Editor still uses its existing scene path.
+The Editor prepares its particle field with the guarded, jittered scene camera.
+Gas culling and the backdrop, terrain and gas draws use the original scene
+camera. After opaque drawing, the Editor copies the scene-slot D32 without
+resolving it and resumes with color and depth loaded in the same submission.
+Body and marker test the opaque snapshot independently at their original scene
+sample and add their disjoint premultiplied contributions. RGB uses
+`One/InvSrcAlpha`; alpha uses `Zero/One`, retaining destination eligibility.
+Optical particles never write D32. Fully opaque coverage may write scene depth;
+fractional opaque coverage cannot occlude later draws exactly with one D32 value.
+The 1× pixel-debug path averages four footprints against the same opaque depth
+and writes the farthest particle depth only when all four footprints are opaque.
+Translucent terrain and direct gas follow in their existing order.
+
+The Gaussian guard follows projected pixel pitch. A zoom that changes the tap
+count can resize the particle field even when the scene attachments stay fixed.
+
+The seed-42 rest experiment measured preserve peak display-code range / peak
+consecutive change of 14/7 and 9/9 for solid at P3 and P1, and 123/123 and 66/65
+for water. These results miss the two-code gate: Hable's current-frame weight
+and clamp retain solid phase variation, and the unchanged gas eligibility veto
+rejects history on affected water rims.
 
 Historical: Task 11 retired `App.Renderer.GridPass.Fluids.cpp`, `App.Renderer.GridPass.Solids.cpp`,
 `grid_liquid_kernel.slang`, `grid_solid_kernel.slang`, `grid_fluid_filter.slang`,

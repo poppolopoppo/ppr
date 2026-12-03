@@ -1473,7 +1473,7 @@ VisibleSurfaceSample particleSurfaceMarkerSample(uint material) {
 
 float4 particleLiquidInterface(
     GridVisual visual, VisibleSurfaceSample sample, float3 hit, float4 clip, float3 view, float2 uv, float path_m,
-    float opacity, float coverage, SamplerState.Handle sampler) {
+    float opacity, float coverage, SamplerState.Handle sampler, int2 crop_origin) {
     float3 normal = sample.m_normal;
     float3 light = normalize(float3(-0.35, 0.45, -1.0));
     float facing = saturate(dot(normal, light));
@@ -1502,7 +1502,13 @@ float4 particleLiquidInterface(
 
     // Sample the immutable artwork bake once. The scene colour attachment
     // and scene depth can never be refracted into a neighbouring sample.
-    float3 artwork = backdropColor(g_grid_frame.m_viewport.xy + uv * extent + offset, sampler);
+    // The background bake remains at scene pitch and extent, without the
+    // particle field's guard. Refraction offsets are already in raster pixels.
+    float2 crop = float2(crop_origin);
+    float2 backdrop_extent = extent - 2.0 * crop;
+    float2 backdrop_uv = clamp((uv * extent + offset - crop) / backdrop_extent,
+        0.5 / backdrop_extent, 1.0 - 0.5 / backdrop_extent);
+    float3 artwork = g_backdrop.SampleLevel(sampler, backdrop_uv, 0.0).rgb;
     float3 sigma = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
     float3 transmitted = exp(-sigma * path_m) * artwork;
     float3 composed = lerp(transmitted, surface, opacity);
@@ -1517,7 +1523,7 @@ struct ParticleSurfaceCompositeOutput {
 ParticleSurfaceCompositeOutput particleSurfaceShade(
     float2 uv, SamplerState.Handle sampler, int2 raster_pixel, uint raster_sample, uint material,
     VisibleSurfaceSample sample, ParticleSurfaceReconstruction field, ParticleSurfaceMarker marker,
-    float coverage, bool body) {
+    float coverage, bool body, int2 crop_origin) {
     ParticleSurfaceCompositeOutput output = {float4(0.0), 1.0};
     GridVisual visual = particleRoleVisual(g_terrain_visuals[min(material, 65535u)]);
     bool liquid = body ? field.m_liquid : particleMaterialLiquid(visual);
@@ -1567,12 +1573,13 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
     output.m_depth = clip.z / clip.w;
     if (liquid) {
         output.m_color = particleLiquidInterface(
-            visual, sample, hit, clip, view, uv, path, opacity, coverage, sampler);
+            visual, sample, hit, clip, view, uv, path, opacity, coverage, sampler, crop_origin);
     } else {
         float2 fine = hit.xy / g_grid_frame.m_cell_size_m;
         CH coefficients = {};
         if ((g_grid_frame.m_has_resolved_cells & kGridFrameHasParticleSurfaceFineCH) != 0u) {
-            coefficients = sampleFineCH(fine, g_grid_frame.m_reserved_sampling0, raster_pixel, raster_sample);
+            coefficients = sampleFineCH(fine, g_grid_frame.m_reserved_sampling0, raster_pixel - crop_origin,
+                raster_sample);
         }
 
         float3 irradiance = diffuseIrradiance(coefficients, sample.m_normal, g_grid_frame.m_ambient_irradiance.rgb);
@@ -1615,7 +1622,7 @@ static const float2 kParticleSurfaceSamplePositions[4] = {
 
 ParticleSurfaceCompositeOutput shadeParticleSurfaceBody(
     float2 uv, SamplerState.Handle sampler, int2 pixel, uint index,
-    ParticleSurfaceReconstruction field, float coverage) {
+    ParticleSurfaceReconstruction field, float coverage, int2 crop_origin = int2(0)) {
     VisibleSurfaceSample sample = (VisibleSurfaceSample) 0;
     sample.m_base = float4(field.m_base, 1.0);
     sample.m_normal = field.m_normal;
@@ -1623,13 +1630,14 @@ ParticleSurfaceCompositeOutput shadeParticleSurfaceBody(
     sample.m_alpha = field.m_alpha;
     sample.m_alpha_reconstructed = true;
     return particleSurfaceShade(uv, sampler, pixel, index, field.m_material, sample, field,
-        (ParticleSurfaceMarker) 0, coverage, true);
+        (ParticleSurfaceMarker) 0, coverage, true, crop_origin);
 }
 
 ParticleSurfaceCompositeOutput shadeParticleSurfacePresence(
-    float2 uv, SamplerState.Handle sampler, int2 pixel, uint index, ParticleSurfaceMarker marker, float coverage) {
+    float2 uv, SamplerState.Handle sampler, int2 pixel, uint index, ParticleSurfaceMarker marker, float coverage,
+    int2 crop_origin = int2(0)) {
     return particleSurfaceShade(uv, sampler, pixel, index, marker.m_material, particleSurfaceMarkerSample(marker.m_material),
-        (ParticleSurfaceReconstruction) 0, marker, coverage, false);
+        (ParticleSurfaceReconstruction) 0, marker, coverage, false, crop_origin);
 }
 
 [shader("fragment")] ParticleSurfaceCompositeOutput fragmentParticleSurfaceComposite(
@@ -1715,7 +1723,8 @@ struct ParticleLayerSample {
 };
 
 ParticleLayerSample particleSurfaceLayerSample(
-    float2 uv, SamplerState.Handle sampler, int2 pixel, int2 extent, uint index, float occluder_depth) {
+    float2 uv, SamplerState.Handle sampler, int2 pixel, int2 extent, uint index, float occluder_depth,
+    int2 crop_origin = int2(0)) {
     ParticleSurfaceMarker marker = particleSurfaceMarkerAt(pixel, index);
     int2 cell;
     float2 coverage = particleSurfaceFootprint(pixel, extent, index, marker, cell);
@@ -1723,7 +1732,8 @@ ParticleLayerSample particleSurfaceLayerSample(
     ParticleSurfaceReconstruction field;
     ParticleLayerSample result = {float4(0.0), 1.0};
     if (coverage.x > 0.0 && particleSurfaceReconstruct(cell, extent, fraction, field)) {
-        ParticleSurfaceCompositeOutput body = shadeParticleSurfaceBody(uv, sampler, pixel, index, field, coverage.x);
+        ParticleSurfaceCompositeOutput body = shadeParticleSurfaceBody(uv, sampler, pixel, index, field, coverage.x,
+            crop_origin);
         float4 visible = visibleParticlePiece(body, occluder_depth);
         result.m_color += visible;
         if (coverage.x == 1.0 && visible.a == 1.0 && particleSurfaceClass(field.m_material) != kParticleDrawOptical)
@@ -1731,7 +1741,8 @@ ParticleLayerSample particleSurfaceLayerSample(
     }
 
     if (coverage.y > 0.0) {
-        ParticleSurfaceCompositeOutput presence = shadeParticleSurfacePresence(uv, sampler, pixel, index, marker, coverage.y);
+        ParticleSurfaceCompositeOutput presence = shadeParticleSurfacePresence(uv, sampler, pixel, index, marker,
+            coverage.y, crop_origin);
         float4 visible = visibleParticlePiece(presence, occluder_depth);
         result.m_color += visible;
         if (coverage.y == 1.0 && visible.a == 1.0 && particleSurfaceClass(marker.m_material) != kParticleDrawOptical)
@@ -1777,8 +1788,16 @@ ParticleLayerSample particleSurfaceLayerSample(
 }
 
 // ------------------------------------------------------------------
-// experimental scene blend before Hable
+// scene blend before Hable
 // ------------------------------------------------------------------
+
+ParticleSurfaceCompositeOutput particleSceneOutput(ParticleLayerSample particle, bool depth_only) {
+    // A depth-only draw protects the entire sample only with full opaque
+    // coverage. Fractional coverage cannot be stored in D32.
+    if (!(particle.m_color.a > 0.0) || (depth_only && particle.m_opaque_depth == 1.0))
+        discard;
+    return {particle.m_color, particle.m_opaque_depth};
+}
 
 [shader("fragment")] ParticleSurfaceCompositeOutput fragmentParticleSurfaceScene(
     ParticleSurfaceCompositeVertexOutput input, uint index : SV_SampleIndex, uniform SamplerState.Handle g_sampler,
@@ -1792,15 +1811,29 @@ ParticleLayerSample particleSurfaceLayerSample(
         float2(extent);
 
     ParticleLayerSample particle = particleSurfaceLayerSample(
-        uv, g_sampler, pixel, extent, index, g_particle_visibility_msaa.Load(scene_pixel, int(index)));
-    if (!(particle.m_color.a > 0.0))
-        discard;
+        uv, g_sampler, pixel, extent, index, g_particle_visibility_msaa.Load(scene_pixel, int(index)),
+        g_particle_scene.xy);
+    return particleSceneOutput(particle, g_particle_scene.z != 0);
+}
 
-    // The depth-only draw protects the entire sample only when a single
-    // opaque piece covers it. Fractional coverage cannot be stored in D32.
-    if (g_particle_scene.z != 0 && particle.m_opaque_depth == 1.0)
-        discard;
-    return {particle.m_color, particle.m_opaque_depth};
+[shader("fragment")] ParticleSurfaceCompositeOutput fragmentParticleSurfaceSceneSingle(
+    ParticleSurfaceCompositeVertexOutput input, uniform SamplerState.Handle g_sampler, uniform int4 g_particle_scene) {
+    int2 scene_pixel = int2(floor(input.position.xy));
+    int2 pixel = scene_pixel + g_particle_scene.xy;
+    int2 extent = int2(g_grid_frame.m_viewport.zw);
+    float depth = g_particle_visibility.Load(int3(scene_pixel, 0));
+    ParticleLayerSample result = {float4(0.0), 0.0};
+    for (uint index = 0u; index < 4u; ++index) {
+        float2 uv = (float2(pixel) + kParticleSurfaceSamplePositions[index]) / float2(extent);
+        ParticleLayerSample footprint = particleSurfaceLayerSample(
+            uv, g_sampler, pixel, extent, index, depth, g_particle_scene.xy);
+        result.m_color += 0.25 * footprint.m_color;
+        // All four footprints must be opaque. Use the farthest depth so a
+        // later draw in front of any part of the pixel is never blocked.
+        result.m_opaque_depth = max(result.m_opaque_depth, footprint.m_opaque_depth);
+    }
+
+    return particleSceneOutput(result, g_particle_scene.z != 0);
 }
 
 // ------------------------------------------------------------------

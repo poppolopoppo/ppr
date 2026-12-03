@@ -73,10 +73,6 @@ ProbeFragment fragmentReconstructionProbe(ProbeOutput input, uint sample : SV_Sa
     output.m_color = float4(g_probe.m_base.rgb, 1.0);
     if (g_probe.m_mode >= 3u) {
         output.m_depth = g_probe.m_base.w;
-        if (g_probe.m_mode == 12u) {
-            output.m_color.rgb = pixel.x < g_probe.m_base.x
-                ? float3(g_probe.m_base.y, 0.25, 0.75) : float3(g_probe.m_base.z, 0.5, 0.25);
-        }
         const bool first_tap = all(physical == int2(3, 3)) && sample == 0u;
         if (g_probe.m_mode == 4u && first_tap) { output.m_color.a = 0.0; }
         if (g_probe.m_mode == 11u) { output.m_color.a = 0.0; }
