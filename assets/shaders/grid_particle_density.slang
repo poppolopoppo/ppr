@@ -313,16 +313,22 @@ float particleMarkerRectangle(float2 lower, float2 upper, float2 marker) {
     return 0.5 * (particleMarkerTriangle(lower, b, upper, marker) + particleMarkerTriangle(lower, upper, d, marker));
 }
 
-float2 particleContourRectangle(float4 density, float2 lower, float2 upper, float2 marker, bool has_marker) {
+float2 particleContourBody(float4 density, float2 lower, float2 upper, float2 marker, bool has_marker) {
     // The corner samples arrive in bilinear order; the polygon walks the perimeter.
     float4 d = density.xywz - kParticleDensityThreshold;
     bool4 inside = d > 0.0;
-    float area = (upper.x - lower.x) * (upper.y - lower.y);
-    if (all(inside))
-        return float2(area, 0.0);
-    float whole_marker = has_marker ? area * particleMarkerRectangle(lower, upper, marker) : 0.0;
     if (!any(inside))
-        return float2(0.0, whole_marker);
+        return 0.0;
+
+    if (all(inside)) {
+        float area = (upper.x - lower.x) * (upper.y - lower.y);
+        return float2(area, has_marker ? area * particleMarkerRectangle(lower, upper, marker) : 0.0);
+    }
+
+    if (has_marker) {
+        float2 closest = clamp(marker, lower, upper) - marker;
+        has_marker = dot(closest, closest) < kParticleMarkerRadius * kParticleMarkerRadius;
+    }
 
     float2 vertices[4] = {lower, float2(upper.x, lower.y), upper, float2(lower.x, upper.y)};
     float2 integral = 0.0;
@@ -337,15 +343,13 @@ float2 particleContourRectangle(float4 density, float2 lower, float2 upper, floa
             uint j = (i + 1u) & 3u;
             float2 fan[4] = {vertices[i], vertices[j], saddle, saddle};
             float4 values = float4(d[i], d[j], value, value);
-            integral += particleFootprintIntegral(particleContourPolygon(fan, values, 3u), marker, whole_marker > 0.0);
+            integral += particleFootprintIntegral(particleContourPolygon(fan, values, 3u), marker, has_marker);
         }
     } else {
-        integral = particleFootprintIntegral(particleContourPolygon(vertices, d, 4u), marker, whole_marker > 0.0);
+        integral = particleFootprintIntegral(particleContourPolygon(vertices, d, 4u), marker, has_marker);
     }
 
-    // Measure the marker on the same rectangle whether or not a contour
-    // crosses it. Only the marker integral over the body changes at the rim.
-    return float2(integral.x, clamp(whole_marker - integral.y, 0.0, max(area - integral.x, 0.0)));
+    return integral;
 }
 
 float particleContourDensity(float4 density, float2 position) {
@@ -365,13 +369,15 @@ float2 particleContourFootprint(
     if (all(density > kParticleDensityThreshold))
         return float2(1.0, 0.0);
 
-    float area = (upper.x - lower.x) * (upper.y - lower.y);
-    bool has_marker = marker_energy > 0.0;
     float4 corners = particleContourCorners(density, lower, upper);
     if (all(corners > kParticleDensityThreshold))
         return float2(1.0, 0.0);
-    if (!has_marker && all(corners <= kParticleDensityThreshold))
-        return 0.0;
+
+    // The full marker uses the same quadrature regardless of the contour.
+    // In particular, winner selection has no body and needs no subdivision.
+    float marker_mean = marker_energy > 0.0 ? particleMarkerRectangle(lower, upper, marker) : 0.0;
+    if (all(corners <= kParticleDensityThreshold))
+        return float2(0.0, marker_energy * marker_mean);
 
     // Clip the bilinear cell to the footprint before tracing its contour.
     // A single straight chord can inflate a small droplet substantially; use
@@ -379,17 +385,19 @@ float2 particleContourFootprint(
     // the density lattice, so adjacent footprints meet at identical crossings.
     const uint subdivisions = 4u;
     float2 step = (upper - lower) / float(subdivisions);
+    float area = (upper.x - lower.x) * (upper.y - lower.y);
     float2 integral = 0.0;
     for (uint y = 0u; y < subdivisions; ++y) {
         for (uint x = 0u; x < subdivisions; ++x) {
             float2 lo = lower + float2(x, y) * step;
             float2 hi = lower + float2(x + 1u, y + 1u) * step;
-            integral += particleContourRectangle(particleContourCorners(density, lo, hi), lo, hi, marker, has_marker);
+            integral += particleContourBody(particleContourCorners(density, lo, hi), lo, hi, marker, marker_mean > 0.0);
         }
     }
 
     float body = saturate(integral.x / area);
-    return float2(body, min(marker_energy * integral.y / area, 1.0 - body));
+    float marker_complement = clamp(marker_mean - integral.y / area, 0.0, 1.0 - body);
+    return float2(body, marker_energy * marker_complement);
 }
 
 // The projected reference area in CONTENT pixels squared: pi r^2 projected through
