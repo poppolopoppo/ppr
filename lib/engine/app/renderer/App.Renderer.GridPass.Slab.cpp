@@ -423,15 +423,19 @@ namespace pP {
         constexpr u32 kSlabCanonicalVertices{510u};
         constexpr u32 kSlabBridgeLoopSize{12u};
         constexpr u32 kSlabBridgeVertices{3u * (kSlabBridgeLoopSize - 2u) + 6u * kSlabBridgeLoopSize};
-        constexpr u32 kSlabVertexCount{kSlabCanonicalVertices + 2u * kSlabBridgeVertices};
+        constexpr u32 kSlabApronStart{kSlabCanonicalVertices + 2u * kSlabBridgeVertices};
+        constexpr u32 kSlabApronVertices{6u};
+        constexpr u32 kSlabVertexCount{kSlabApronStart + kSlabApronVertices};
+        constexpr float kSlabApronCap{1.0f / 32.0f}; // Native-cell units; mirrors grid_slab.slang.
 
         constexpr u32 kSlabWall{1u << 4u};
         constexpr u32 kSlabRear{1u << 5u};
         constexpr u32 kSlabAoShift{6u};
         constexpr u32 kSlabPerimeter{1u << 8u};
+        constexpr u32 kSlabApron{1u << 9u};
 
         static_assert(kSlabBridgeVertices == 102u);
-        static_assert(kSlabVertexCount * sizeof(SlabVertex) == 11'424u);
+        static_assert(kSlabApronStart * sizeof(SlabVertex) == 11'424u);
 
         [[nodiscard]] float2 pointXY(const math::ContourPoint point) noexcept {
             return float2{static_cast<float>(point.m_x32), static_cast<float>(point.m_y32)};
@@ -647,6 +651,12 @@ namespace pP {
             appendSlabBridge(vertices, next, 5u);
             PPR_ASSERT(next == kSlabCanonicalVertices + kSlabBridgeVertices);
             appendSlabBridge(vertices, next, 10u);
+            PPR_ASSERT(next == kSlabApronStart);
+
+            for (const u32 corner: {0u, 2u, 1u, 0u, 3u, 2u}) {
+                vertices[next++] = {points[corner].word(), kSlabApron};
+            }
+
             PPR_ASSERT(next == vertices.size());
             return vertices;
         }
@@ -1166,12 +1176,15 @@ namespace pP {
         const u32 last_y = block_at(hi.y + 0.5f * h);
         const auto frustum = makeZeroToOneFrustum(m_camera_view.m_jittered_view_projection);
 
-        const auto bounds = [edge, h, extent](const u32 block) {
+        const bool front_apron = std::ranges::any_of(
+            m_world.m_terrain_visuals, [](const GridTerrainVisual &visual) { return visual.m_height_scale_m > 0.0f; });
+        const float relief_guard = front_apron ? kSlabApronCap * h : 0.0f;
+        const auto bounds = [edge, h, extent, relief_guard](const u32 block) {
             const u32 low = block * kSlabBlockEdge;
             const u32 end = (std::min) (low + kSlabBlockEdge, edge + 1u);
             return std::pair{
-                (std::max) (0.0f, (static_cast<float>(low) - 0.5f) * h),
-                (std::min) (extent, (static_cast<float>(end) - 0.5f) * h)};
+                (std::max) (0.0f, (static_cast<float>(low) - 0.5f) * h - relief_guard),
+                (std::min) (extent, (static_cast<float>(end) - 0.5f) * h + relief_guard)};
         };
 
         auto &args = slab.m_args_scratch;
@@ -1223,6 +1236,20 @@ namespace pP {
         if (args.empty()) {
             slab.m_draw_prepared = true;
             return {};
+        }
+
+        if (front_apron) {
+            // Reuse every visible mixed group once, with a six-vertex
+            // conservative front proxy. Keep base draws and instance bytes intact.
+            const auto group_count = args.size();
+            const u32 full_start = math::contourCase(15u).startVertex();
+            for (std::size_t group = 0u; group < group_count; ++group) {
+                const auto base = args[group];
+                if (base.startVertexLocation != full_start) {
+                    args.push_back(
+                        {kSlabApronVertices, base.instanceCount, kSlabApronStart, base.startInstanceLocation});
+                }
+            }
         }
 
         const auto visuals = prepareTerrainVisuals_(context.m_device, 0u);

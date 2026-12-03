@@ -529,6 +529,10 @@ validation requirements; user visual acceptance is separate.
   `prepareGpuVisibility` culls against the jittered frustum and prepares one
   list in two fenced argument slots; `renderGpuIndirect` consumes the fixed
   streams, binds the immutable canonical words for seam shading, and writes D32.
+  A catalog that enables authored height appends a six-vertex front proxy per
+  visible boundary group. The proxy uses the same instances and can overhang
+  the physical chord into air by at most `h / 32`. It leaves the canonical
+  front/wall templates, physical silhouette, and reference thickness intact.
 - **GridPass GPU visibility:** when no slab is installed, tiles use `prepareGpuVisibility`
   then `renderGpuIndirect`. Per-slot device-local visible-ID/argument buffers and
   compute roots share the existing completion-governed payload-ring cursor.
