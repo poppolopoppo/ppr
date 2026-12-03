@@ -2070,11 +2070,20 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(not fixture.m_pass.historyStamp().m_reset);
                     PPR_TEST_ASSERT(std::abs(output.m_alpha[index] - view_z) < 0.001f * view_z);
 
+                    // `expected` is the previous resolved position of the
+                    // foremost sample and `hit_position` its current position.
+                    // History belongs to the output centre, so advance the
+                    // centre by the sample's motion instead of sampling the
+                    // sample's absolute previous position.
+                    const float2 sample_motion{expected.x - hit_position.x, expected.y - hit_position.y};
+                    const float2 history_position{
+                        logical_position.x + sample_motion.x, logical_position.y + sample_motion.y};
+
                     // The mode-six residue has node values .5, .5, 1, 1.
-                    const float motion = length(expected - logical_position);
+                    const float motion = length(sample_motion);
                     const float current_weight = 0.05f + 0.20f * std::clamp((motion - 0.1f) / 0.4f, 0.0f, 1.0f);
                     const float rgb = 0.75f * current_weight +
-                                      previous_color(expected.x, expected.y) * (1.0f - current_weight);
+                                      previous_color(history_position.x, history_position.y) * (1.0f - current_weight);
                     Gpu::assertClose(output.m_rgb[index], float3{rgb, rgb, rgb}, 3.0e-3f);
                 }
             }
@@ -2179,16 +2188,22 @@ namespace pP::tests::detail {
                 return float2{(clip.x / clip.w + 1.0f) * 9.0f, (1.0f - clip.y / clip.w) * 6.0f};
             };
 
-            const auto expected_color = [&](const float3 hit) {
+            // The erroneous construction sampled history at the foremost
+            // sample's absolute previous position. With a stationary camera
+            // that position is the sample's current position, not the output
+            // centre.
+            const auto displaced_color = [&](const float3 hit) {
                 const float2 position = project(hit);
                 const float weight = Oracle::currentWeight(length(position - logical_position));
-                // Mode seven shares mode six's residue-20 current colour .75
-                // and original-sample clamp [0,1].
                 return 0.75f * weight + previous_color(position) * (1.0f - weight);
             };
 
-            const float expected = expected_color(foremost);
-            const float old_expected = expected_color(old_centre);
+            // A stationary camera gives zero sample motion: history is sampled
+            // at the output centre with the 5% current weight. Mode seven shares
+            // mode six's residue-20 current colour .75 and clamp [0,1].
+            const float expected = 0.75f * Oracle::currentWeight(0.0f) +
+                                   previous_color(logical_position) * (1.0f - Oracle::currentWeight(0.0f));
+            const float old_expected = displaced_color(foremost);
             PPR_TEST_ASSERT(std::abs(expected - old_expected) > 0.01f);
 
             const auto frame = fixture.finishFrame(*grid, 7u, scene_data);
@@ -2198,6 +2213,84 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(std::abs(output.m_alpha[index] - (foremost.z - camera.m_origin.z)) < 0.003f);
             Gpu::assertClose(output.m_rgb[index], float3{expected, expected, expected}, 0.003f);
             PPR_TEST_ASSERT(std::abs(output.m_rgb[index].x - old_expected) > 0.01f);
+        };
+
+        PPR_UNIT_TEST (gpu_stationary_covered_history_samples_the_output_centre) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const auto world = Gpu::worldIdentity(34u);
+            constexpr float depth = 24.0f / 31.0f; // Z=0, view distance=4.
+            constexpr u32 frames = 16u;
+
+            // P1 and P3 exercise the scale-independent 2x resolve. Mode eight
+            // is world-stationary, so a corrected stationary history converges
+            // to the current spatial reconstruction. A displaced lookup
+            // instead converges toward a neighbouring spatial value.
+            for (const u32 pixel_scale: {1u, 3u}) {
+                const int2 window = pixel_scale == 1u ? int2{24, 16} : int2{48, 32};
+                const auto grid = makePresentationGrid(window, pixel_scale);
+                PPR_TEST_ASSERT(grid.has_value());
+
+                CameraSnapshot camera{};
+                camera.m_origin = float3{0.0f, 0.0f, -4.0f};
+                camera.m_view = float4x4::translate(0.0f, 0.0f, 4.0f);
+                camera.m_projection = rhi::getPerspectiveMatrix(1.0f, 1.5f, 1.0f, 32.0f);
+                camera.m_view_projection = camera.m_view * camera.m_projection;
+                camera.m_invert_view_projection = inverse(camera.m_view_projection);
+                camera.m_viewport_size = float2{float(window.x), float(window.y)};
+                auto &device = fixture.m_rhi->getDevice();
+
+                Gpu::Readback output{};
+                PresentationGrid effective{};
+                std::vector<float3> samples{};
+                float2 jitter{0.0f, 0.0f};
+                for (u32 frame = 0u; frame < frames; ++frame) {
+                    PPR_TEST_ASSERT(
+                        not fixture.m_pass.beginFrame(device, camera, *grid, world, 1u, fixture.m_fence.completed()));
+                    effective = fixture.m_pass.effectiveGrid();
+                    const auto scene_camera = fixture.m_pass.sceneCamera();
+                    jitter = float2{
+                        scene_camera.m_jitter.x * 0.5f * float(effective.m_raster.x),
+                        -scene_camera.m_jitter.y * 0.5f * float(effective.m_raster.y)};
+                    auto &scene = fixture.m_pass.sceneTexture();
+                    const u64 serial = fixture.renderScene(*grid, 8u, float4{jitter.x, jitter.y, 0.0f, depth});
+                    if (frame + 1u == frames) {
+                        const auto colors = fixture.dumpScene(scene, effective);
+                        samples.resize(colors.size());
+                        for (std::size_t index = 0u; index < colors.size(); ++index) {
+                            samples[index] = float3{
+                                std::bit_cast<float>(colors[index][0u]), std::bit_cast<float>(colors[index][1u]),
+                                std::bit_cast<float>(colors[index][2u])};
+                        }
+                    }
+
+                    output = fixture.readResolved(fixture.resolveScene(serial).m_view, *grid);
+                }
+
+                PPR_TEST_ASSERT(not fixture.m_pass.historyStamp().m_reset);
+
+                u32 discriminating = 0u;
+                for (const int2 &pixel: {int2{8, 8}, int2{9, 8}, int2{8, 9}, int2{9, 9}}) {
+                    const auto spatial = Oracle::reconstructResolved(pixel, samples, effective.m_raster, jitter);
+                    PPR_TEST_ASSERT(spatial.has_value());
+                    const auto index = static_cast<std::size_t>(pixel.y * grid->m_backing.x + pixel.x);
+                    Gpu::assertClose(output.m_rgb[index], spatial->m_color, 0.02f);
+                    PPR_TEST_ASSERT(std::abs(output.m_alpha[index] - 4.0f) < 0.01f);
+
+                    // The test is only meaningful where a displaced lookup
+                    // would change the spatial value.
+                    const auto neighbour = Oracle::reconstructResolved(
+                        int2{pixel.x + 1, pixel.y}, samples, effective.m_raster, jitter);
+                    PPR_TEST_ASSERT(neighbour.has_value());
+                    discriminating += std::abs(spatial->m_color.x - neighbour->m_color.x) > 0.05f ? 1u : 0u;
+                }
+
+                PPR_TEST_ASSERT(discriminating >= 2u);
+            }
         };
 
         PPR_UNIT_TEST (gpu_one_dynamic_or_clear_tap_invalidates_covered_history) {
@@ -2989,10 +3082,11 @@ namespace pP::tests::detail {
                             const auto index = static_cast<std::size_t>(y * grid->m_backing.x + x);
                             const float delta = current->m_color.x - current->m_minimum.x;
                             const float value = output.m_rgb[index].x;
-                            // Accepted history uses 5%-25% current RGB; black
-                            // history clamps to the contributing sample minimum.
+                            // A stationary camera gives zero sample motion, so
+                            // accepted history uses exactly 5% current RGB;
+                            // black history clamps to the contributing minimum.
                             PPR_TEST_ASSERT(value >= current->m_minimum.x + 0.05f * delta - 0.003f);
-                            PPR_TEST_ASSERT(value <= current->m_minimum.x + 0.25f * delta + 0.003f);
+                            PPR_TEST_ASSERT(value <= current->m_minimum.x + 0.05f * delta + 0.003f);
                             ++history_blended;
                         }
                     }
@@ -3727,6 +3821,7 @@ namespace pP::tests::detail {
                 gpu_resource_reuse_waits_for_reader_fence,
                 gpu_perspective_front_backdrop_and_wall_at_zoom_limits,
                 gpu_sloped_wall_uses_foremost_sample_hit,
+                gpu_stationary_covered_history_samples_the_output_centre,
                 gpu_one_dynamic_or_clear_tap_invalidates_covered_history,
                 gpu_previous_distance_mismatch_rejects_a_contributing_tap,
                 gpu_static_content_under_rejected_history_varies_by_phase,

@@ -201,11 +201,16 @@ bool validDistance(float distance) {
     return distance > 0.0 && distance <= 65504.0;
 }
 
-bool reconstructSurface(int2 origin, StencilAddress addresses[7], float2 current_pixel, out float3 world) {
+bool reconstructSurface(
+    int2 origin, StencilAddress addresses[7], float2 current_pixel, out float3 world, out float2 sample_current) {
     float nearest = 1.0;
     float farthest = 0.0;
     StencilAddress foremost = addresses[0];
 
+    // The output centre is the history coordinate for the all-clear path. The
+    // covered path replaces it with the foremost sample's unjittered resolved
+    // position so the caller can derive that sample's screen motion.
+    sample_current = current_pixel;
     [unroll]
     for (int i = 0; i < 7; ++i) {
         const StencilAddress address = addresses[i];
@@ -225,6 +230,7 @@ bool reconstructSurface(int2 origin, StencilAddress addresses[7], float2 current
     // centre ray. Keep its texel and native index paired through unprojection.
     const float2 raster = float2(origin + foremost.m_offset) +
                           g_reconstruction.m_sample_positions[foremost.m_sample].xy;
+    sample_current = 2.0 * (raster - float2(g_reconstruction.m_scene_crop_origin) - g_reconstruction.m_jitter);
     float3 far_world;
     if (!unprojectRaster(raster, nearest, world) || !unprojectRaster(raster, farthest, far_world)) {
         return false;
@@ -310,7 +316,8 @@ void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint r
 
     const float2 current_pixel = float2(pixel) + 0.5;
     float3 world;
-    const bool surface_valid = reconstructSurface(origin, addresses, current_pixel, world);
+    float2 sample_current;
+    const bool surface_valid = reconstructSurface(origin, addresses, current_pixel, world, sample_current);
     const float current_view_z = world.z - g_reconstruction.m_current_eye_z;
     if (!surface_valid || !validDistance(current_view_z)) {
         g_history_next[pixel] = float4(current.m_color, 0.0);
@@ -322,13 +329,19 @@ void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint r
         float2 previous_pixel;
         float previous_view_z;
         float3 history;
-        if (reprojectPrevious(world, previous_pixel, previous_view_z) &&
-            sampleHistory(previous_pixel, previous_view_z, history)) {
-            const float motion = length(previous_pixel - current_pixel);
-            const float motion_t = saturate((motion - 0.1) / 0.4);
-            const float current_weight = lerp(0.05, 0.25, motion_t);
-            result = current.m_color * current_weight +
-                     clamp(history, current.m_minimum, current.m_maximum) * (1.0 - current_weight);
+        if (reprojectPrevious(world, previous_pixel, previous_view_z)) {
+            // The previous position belongs to the foremost sample, while the
+            // history belongs to this output pixel. Apply the sample's motion
+            // to the output centre; do not use its absolute previous position.
+            const float2 sample_motion = previous_pixel - sample_current;
+            const float2 history_pixel = current_pixel + sample_motion;
+            if (sampleHistory(history_pixel, previous_view_z, history)) {
+                const float motion = length(sample_motion);
+                const float motion_t = saturate((motion - 0.1) / 0.4);
+                const float current_weight = lerp(0.05, 0.25, motion_t);
+                result = current.m_color * current_weight +
+                         clamp(history, current.m_minimum, current.m_maximum) * (1.0 - current_weight);
+            }
         }
     }
 
