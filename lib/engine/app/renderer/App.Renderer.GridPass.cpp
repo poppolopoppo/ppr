@@ -5241,6 +5241,7 @@ namespace pP {
         m_slab_pipeline.setNull();
         m_slab_signature.reset();
         m_slab_program.setNull();
+        m_slab_contours.setNull();
         m_shader_service = nullptr;
         m_content_dir.clear();
         m_device = nullptr;

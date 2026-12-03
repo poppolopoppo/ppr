@@ -30,6 +30,7 @@ struct SlabMaterialFrame {
 ConstantBuffer<SlabFrame> g_slabFrame;
 ConstantBuffer<SlabMaterialFrame> g_slabMaterial;
 StructuredBuffer<uint> g_staticCells;
+StructuredBuffer<uint> g_slabContours;
 StructuredBuffer<GridVisual> g_terrain_visuals;
 Texture2D<float4> g_backdrop;
 
@@ -53,6 +54,7 @@ struct SlabRaster {
 static const uint kSlabWall = 1u << 4u;
 static const uint kSlabRear = 1u << 5u;
 static const uint kSlabAoShift = 6u;
+static const uint kSlabPerimeter = 1u << 8u;
 
 static const uint kSlabHasFineCH = 1u;
 static const uint kSlabHasBackdrop = 2u;
@@ -75,7 +77,7 @@ static const uint kSlabHableEligibility = 16u;
     SlabRaster result;
     result.world = float3(xy, z);
     result.position = mul(float4(result.world, 1.0f), g_slabFrame.viewProjection);
-    result.wall = flags & kSlabWall;
+    result.wall = flags & (kSlabWall | kSlabPerimeter);
     result.normal = result.wall != 0u ? float3(input.normalXY, 0.0f) : float3(0.0f, 0.0f, -1.0f);
     result.dualOrigin = dual;
     result.shapeCase = (shape >> 16u) & 0xffu;
@@ -85,43 +87,177 @@ static const uint kSlabHableEligibility = 16u;
 }
 
 // ------------------------------------------------------------------
-// finite-domain static-cell selection
+// canonical signed contour and material seams
 // ------------------------------------------------------------------
 
-uint slabStaticWord(SlabRaster input) {
+static const int2 kSlabCorners[4] = {int2(0, 0), int2(1, 0), int2(1, 1), int2(0, 1)};
+
+bool slabNativeCell(int2 cell) {
+    const int edge = int(g_slabFrame.E);
+    return all(cell >= 0) && all(cell < edge);
+}
+
+uint slabCellWord(int2 cell) {
+    return slabNativeCell(cell) ? g_staticCells[uint(cell.y) * g_slabFrame.E + uint(cell.x)]
+                                : g_slabFrame.boundaryMaterialId;
+}
+
+bool slabWallExposed(SlabRaster input) {
+    if ((input.wall & kSlabPerimeter) == 0u)
+        return true;
+
+    // Both duals incident to a perimeter half-edge share this exact native
+    // endpoint. A solid endpoint fills its half-edge on both sides, including
+    // for a disconnected saddle. Test the endpoint, not floating raster XY.
+    const uint corner = uint(firstbitlow(input.component));
+    return unpackCellMaterial(slabCellWord(input.dualOrigin + kSlabCorners[corner])) == 0u;
+}
+
+float2 slabContourPoint(uint index) {
+    const uint packed = g_slabContours[64u + index];
+    return float2(packed & 255u, (packed >> 8u) & 255u) * (1.0 / 32.0);
+}
+
+struct SlabContourSample {
+    float score;
+    float2 gradient;
+};
+
+SlabContourSample slabContour(float2 p, uint mask, bool complement) {
+    // Layout is math::contourWords(): 16 headers, then the shared point,
+    // triangle and chord arrays. Chords have canonical solid on the left.
+    const uint first = g_slabContours[mask * 4u + 2u];
+    const uint count = g_slabContours[mask * 4u + 3u];
+    float best = 3.402823466e+38;
+    float2 delta = 0.0;
+    float2 normal = 0.0;
+    for (uint i = 0u; i < count; ++i) {
+        const uint chord = g_slabContours[150u + first + i];
+        const float2 a = slabContourPoint(chord & 255u);
+        const float2 b = slabContourPoint((chord >> 8u) & 255u);
+        const float2 edge = b - a;
+        const float2 candidate = p - a - edge * saturate(dot(p - a, edge) / dot(edge, edge));
+        const float distanceSquared = dot(candidate, candidate);
+        if (distanceSquared < best) {
+            best = distanceSquared;
+            delta = candidate;
+            normal = normalize(float2(-edge.y, edge.x));
+        }
+    }
+
+    const float distance = sqrt(best);
+    const float side = dot(normal, delta) < 0.0 ? -1.0 : 1.0;
+    const float sign = complement ? -side : side;
+    return {sign * distance, distance > 1.0e-6 ? sign * delta / distance : (complement ? -normal : normal)};
+}
+
+uint slabMaterialWord(uint4 words, uint mask, float2 p) {
+    uint bestCorner = uint(firstbitlow(mask));
+    float best = 3.402823466e+38;
+    [unroll] for (uint i = 0u; i < 4u; ++i) {
+        const float2 delta = p - float2(kSlabCorners[i]);
+        const float score = dot(delta, delta);
+        if ((mask & (1u << i)) != 0u && score < best) {
+            best = score;
+            bestCorner = i;
+        }
+    }
+
+    return words[bestCorner];
+}
+
+bool slabConnectedSaddle(uint4 labels, uint corner, uint mask) {
+    if (mask != 5u && mask != 10u)
+        return false;
+
+    const uint other = labels[(corner + 1u) & 3u];
+    return other == 0u || other != labels[(corner + 3u) & 3u] || labels[corner] < other;
+}
+
+struct SlabMaterialMix {
+    uint first;
+    uint second;
+    float secondCoverage;
+};
+
+float slabSeamCoverage(SlabContourSample field, float2 pixelX, float2 pixelY) {
+    const float width = max(length(float2(dot(field.gradient, pixelX), dot(field.gradient, pixelY))), 1.0e-6);
+    return saturate(0.5 + field.score / width);
+}
+
+SlabMaterialMix slabMaterials(SlabRaster input, float2 pixelX, float2 pixelY) {
     const float h = g_slabFrame.h;
     const int edge = int(g_slabFrame.E);
-    const float2 fine = input.world.xy / h;
-
     int2 dual = input.dualOrigin;
-    if (input.shapeCase == 15u) {
+    if (input.shapeCase == 15u)
         dual = int2(pprTerrainDualAddress(input.world.x, h, edge), pprTerrainDualAddress(input.world.y, h, edge));
-    }
 
-    // Visit real solid corners in row-major order so a strict distance
-    // improvement resolves ties by y, then x. Canonical mask order is LL/LR/UR/UL.
-    const uint4 cornerBits = uint4(1u, 2u, 8u, 4u);
-    float bestDistance = 3.402823466e+38f;
-    int2 bestCell = int2(-1, -1);
+    uint4 words = 0u;
+    uint4 labels = 0u;
+    uint occupied = 0u;
     [unroll] for (uint corner = 0u; corner < 4u; ++corner) {
-        const int2 cell = dual + int2(corner & 1u, corner >> 1u);
-        if ((input.component & cornerBits[corner]) == 0u || any(cell < 0) || any(cell >= edge)) {
+        const int2 cell = dual + kSlabCorners[corner];
+        if ((input.component & (1u << corner)) != 0u && slabNativeCell(cell)) {
+            words[corner] = slabCellWord(cell);
+            labels[corner] = unpackCellMaterial(words[corner]);
+            if (labels[corner] != 0u)
+                occupied |= 1u << corner;
+        }
+    }
+
+    if (occupied == 0u)
+        return {g_slabFrame.boundaryMaterialId, 0u, 0.0};
+
+    const float2 p = input.world.xy / h - (float2(dual) + 0.5);
+    const uint firstCorner = uint(firstbitlow(occupied));
+    const uint firstLabel = labels[firstCorner];
+    const bool4 matches = labels == firstLabel;
+    const uint firstMask = dot(uint4(matches), uint4(1u, 2u, 4u, 8u));
+    if (firstMask == occupied)
+        return {slabMaterialWord(words, firstMask, p), 0u, 0.0};
+
+    const uint remaining = occupied ^ firstMask;
+    const uint secondCorner = uint(firstbitlow(remaining));
+    const uint secondMask = dot(uint4(labels == labels[secondCorner]), uint4(1u, 2u, 4u, 8u));
+    if (occupied == 15u && secondMask == remaining) {
+        // One interface owns both materials. In a competing saddle take the
+        // other label's lobes and negate their score when the first label wins.
+        const bool bridge = slabConnectedSaddle(labels, firstCorner, firstMask);
+        const SlabContourSample field = slabContour(p, bridge ? secondMask : firstMask, bridge);
+        return {slabMaterialWord(words, firstMask, p), slabMaterialWord(words, secondMask, p),
+                1.0 - slabSeamCoverage(field, pixelX, pixelY)};
+    }
+
+    uint bestMask = 0u;
+    SlabContourSample best = {-3.402823466e+38, float2(0.0)};
+    SlabContourSample alternate = best;
+    uint visited = 0u;
+    for (uint corner = 0u; corner < 4u; ++corner) {
+        const uint bit = 1u << corner;
+        if ((occupied & bit) == 0u || (visited & bit) != 0u)
             continue;
-        }
 
-        const float2 offset = fine - (float2(cell) + 0.5f);
-        const float distance = dot(offset, offset);
-        if (distance < bestDistance) {
-            bestDistance = distance;
-            bestCell = cell;
+        const uint mask = dot(uint4(labels == labels[corner]), uint4(1u, 2u, 4u, 8u));
+        visited |= mask;
+        const bool bridge = slabConnectedSaddle(labels, corner, mask);
+        const SlabContourSample field = slabContour(p, bridge ? 15u ^ mask : mask, bridge);
+        // Strict improvement leaves equal scores with the earlier LL/LR/UR/UL
+        // corner. IDs and temperatures are each taken from a whole native word.
+        if (field.score > best.score) {
+            alternate = best;
+            best = field;
+            bestMask = mask;
+        } else if (field.score > alternate.score) {
+            alternate = field;
         }
     }
 
-    if (bestCell.x < 0) {
-        return g_slabFrame.boundaryMaterialId;
-    }
+    const uint winner = slabMaterialWord(words, bestMask, p);
+    if (secondMask != remaining)
+        return {winner, 0u, 0.0};
 
-    return g_staticCells[uint(bestCell.y * edge + bestCell.x)];
+    const SlabContourSample seam = {best.score - alternate.score, best.gradient - alternate.gradient};
+    return {winner, slabMaterialWord(words, occupied ^ bestMask, p), 1.0 - slabSeamCoverage(seam, pixelX, pixelY)};
 }
 
 // ------------------------------------------------------------------
@@ -232,23 +368,10 @@ float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal
     return artwork * exp(-sigma * visual.m_refraction_depth_m);
 }
 
-[shader("fragment")] float4 fragmentSlab(
-    SlabRaster input, uint sampleIndex : SV_SampleIndex,
-    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler)
-    : SV_Target {
-    const float3 dx = clamp(ddx(input.world) * g_slabMaterial.gradientScaleX, -2048.0, 2048.0);
-    const float3 dy = clamp(ddy(input.world) * g_slabMaterial.gradientScaleY, -2048.0, 2048.0);
-    const float extent = float(g_slabFrame.E) * g_slabFrame.h;
+float4 shadeSlabMaterial(
+    SlabRaster input, uint word, CH coefficients, float3 dx, float3 dy,
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     const float2 xy = input.world.xy;
-    if (xy.x < 0.0f || extent - xy.x < 0.0f || xy.y < 0.0f || extent - xy.y < 0.0f) {
-        discard;
-    }
-
-    // Standalone depth fixtures may deliberately omit the visual catalog.
-    if ((g_slabFrame.flags & kSlabHasPalette) == 0u)
-        return float4(0.0, 0.0, 0.0, 1.0);
-
-    const uint word = slabStaticWord(input);
     const uint material = unpackCellMaterial(word);
     const GridVisual visual = g_terrain_visuals[material];
     if (visual.m_material_id != material || material == 0u)
@@ -259,11 +382,11 @@ float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal
     SlabProjectionSample projection;
     float voxelAO = 1.0;
     if (input.wall != 0u) {
-        projection = sampleSlabWall(visual, input.world, dx, dy, normalize(input.normal), g_textures, g_sampler);
+        projection = sampleSlabWall(visual, input.world, dx, dy, normalize(input.normal), textures, sampler);
         voxelAO = 1.0 - 0.45 * (input.aoLevel / 3.0) * (0.35 + 0.65 * saturate(input.world.z / g_slabFrame.T));
     } else {
         const VisibleUvContext context = worldUvContext(xy, dx.xy, dy.xy, visual.m_texture_period_m);
-        projection = sampleSlabProjection(visual, context, view, true, orthographic, g_textures, g_sampler);
+        projection = sampleSlabProjection(visual, context, view, true, orthographic, textures, sampler);
         // Front U=+X, V=-Y, N=-Z. Texture v increases toward +Y, so
         // negate that tangent component before applying the V basis.
         const float3 tangent = projection.tangentNormal * float3(1.0, -1.0, 1.0);
@@ -277,12 +400,6 @@ float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal
     surface.m_thermal = categoricalCellOccupied(word, visual) ? thermalRGB(unpackCellTemperature(word)) : float3(0.0);
     surface.m_alpha = 1.0;
     surface.m_alpha_reconstructed = false;
-
-    // One deterministic XY receiver at the actual hit, reused by both lobes.
-    CH coefficients = {};
-    if ((g_slabFrame.flags & kSlabHasFineCH) != 0u) {
-        coefficients = sampleFineCHBilinear(xy / g_slabFrame.h, 0u, int2(input.position.xy), sampleIndex);
-    }
 
     // The shared response's occlusion argument also affects specular. Modulate
     // irradiance here instead so neither specular nor emission consumes AO.
@@ -301,6 +418,40 @@ float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal
     if (shaded.a >= 1.0)
         return float4(shaded.rgb, sceneAlpha);
 
-    const float3 artwork = slabTransmittedArtwork(visual, input, surface.m_normal, g_sampler);
+    const float3 artwork = slabTransmittedArtwork(visual, input, surface.m_normal, sampler);
     return float4(lerp(artwork, shaded.rgb, shaded.a), sceneAlpha);
+}
+
+[shader("fragment")] float4 fragmentSlab(
+    SlabRaster input, uint sampleIndex : SV_SampleIndex,
+    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler)
+    : SV_Target {
+    const float3 pixelX = ddx(input.world);
+    const float3 pixelY = ddy(input.world);
+    const float3 dx = clamp(pixelX * g_slabMaterial.gradientScaleX, -2048.0, 2048.0);
+    const float3 dy = clamp(pixelY * g_slabMaterial.gradientScaleY, -2048.0, 2048.0);
+    const float extent = float(g_slabFrame.E) * g_slabFrame.h;
+    const float2 xy = input.world.xy;
+    if (any(xy < 0.0) || any(xy > extent) || !slabWallExposed(input))
+        discard;
+
+    // Standalone depth fixtures may deliberately omit the visual catalog.
+    if ((g_slabFrame.flags & kSlabHasPalette) == 0u)
+        return float4(0.0, 0.0, 0.0, 1.0);
+
+    const SlabMaterialMix materials = slabMaterials(input, pixelX.xy / g_slabFrame.h, pixelY.xy / g_slabFrame.h);
+    // Both sides of the seam receive lighting at the same raster hit.
+    CH coefficients = {};
+    if ((g_slabFrame.flags & kSlabHasFineCH) != 0u)
+        coefficients = sampleFineCHBilinear(xy / g_slabFrame.h, 0u, int2(input.position.xy), sampleIndex);
+
+    if (materials.secondCoverage >= 1.0)
+        return shadeSlabMaterial(input, materials.second, coefficients, dx, dy, g_textures, g_sampler);
+
+    const float4 first = shadeSlabMaterial(input, materials.first, coefficients, dx, dy, g_textures, g_sampler);
+    if (materials.secondCoverage <= 0.0)
+        return first;
+
+    const float4 second = shadeSlabMaterial(input, materials.second, coefficients, dx, dy, g_textures, g_sampler);
+    return float4(lerp(first.rgb, second.rgb, materials.secondCoverage), min(first.a, second.a));
 }

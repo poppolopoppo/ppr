@@ -123,6 +123,71 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(colony::buildGridStagedFrame(packet, stage) == std::errc::invalid_argument);
         };
 
+        // ------------------------------------------------------------------
+        // render-only saddle classification
+        // ------------------------------------------------------------------
+
+        PPR_UNIT_TEST (slab_checkerboard_bridges_keep_one_record_per_dual) {
+            constexpr u32 edge = 33u;
+            constexpr u32 block_id = 4u;
+            const u32 first = *lighting::packCell(1u, 300.0);
+            const u32 second = *lighting::packCell(2u, 300.0);
+            Array<u32> stone(edge * edge, 0u);
+            Array<u32> mixed(edge * edge, 0u);
+            for (u32 y = 0u; y < edge; ++y) {
+                for (u32 x = 0u; x < edge; ++x) {
+                    if (((x + y) & 1u) == 0u) {
+                        stone[y * edge + x] = first;
+                        mixed[y * edge + x] = (y & 1u) == 0u ? first : second;
+                    }
+                }
+            }
+
+            auto bridged = SlabTerrain::create(edge, std::move(stone));
+            const auto canonical = SlabTerrain::create(edge, std::move(mixed));
+            PPR_TEST_ASSERT(bridged.has_value() and canonical.has_value());
+            PPR_TEST_ASSERT(std::ranges::equal(bridged->caseWords(), canonical->caseWords()));
+            PPR_TEST_ASSERT(std::ranges::equal(bridged->tileWords(), canonical->tileWords()));
+
+            const auto plain = canonical->captureBlock(block_id);
+            const auto joined = bridged->captureBlock(block_id);
+            PPR_TEST_ASSERT(plain.m_records.size() == 256u and joined.m_records.size() == 256u);
+            PPR_TEST_ASSERT(plain.m_group_counts[5u] == 128u and plain.m_group_counts[10u] == 128u);
+            PPR_TEST_ASSERT(joined.m_group_counts[5u] == 0u and joined.m_group_counts[10u] == 0u);
+            PPR_TEST_ASSERT(joined.m_group_counts[16u] == 128u and joined.m_group_counts[17u] == 128u);
+            for (u32 index = 0u; index < 256u; ++index) {
+                const auto &before = plain.m_records[index];
+                const auto &after = joined.m_records[index];
+                const bool first_group = index < 128u;
+                const u32 plain_case = first_group ? 5u : 10u;
+                const u32 bridge_case = first_group ? 16u : 17u;
+                const u32 y = 16u + (index % 128u) / 8u;
+                const u32 x = 16u + 2u * (index % 8u) + ((y - 16u + static_cast<u32>(not first_group)) & 1u);
+
+                PPR_TEST_ASSERT(before.m_origin == (x | (y << 16u)));
+                PPR_TEST_ASSERT(before.m_shape == (0x0101u | (plain_case << 16u)));
+                PPR_TEST_ASSERT(after.m_origin == before.m_origin);
+                PPR_TEST_ASSERT(after.m_shape == (0x0101u | (bridge_case << 16u)));
+            }
+
+            // A repaint changes the four incident draw records without touching
+            // any case, tile, or boundary-count word consumed by collision and PB.
+            const SlabCellWrite repaint{16u | (16u << 16u), 1u, 2u, 300.0f, 300.0f};
+            const auto edit = bridged->prepareFromMirror(std::span{&repaint, 1u});
+            PPR_TEST_ASSERT(edit.has_value());
+            PPR_TEST_ASSERT(edit->m_masks.m_ranges.empty() and edit->m_tiles.m_ranges.empty());
+            PPR_TEST_ASSERT(edit->m_changed_duals.empty());
+            PPR_TEST_ASSERT(edit->m_blocks.size() == 1u and edit->m_blocks.front() == block_id);
+
+            bridged->applyPrepared(*edit);
+            const auto repainted = bridged->captureBlock(block_id);
+            PPR_TEST_ASSERT(repainted.m_records.size() == 256u);
+            PPR_TEST_ASSERT(repainted.m_group_counts[5u] == 2u and repainted.m_group_counts[10u] == 2u);
+            PPR_TEST_ASSERT(repainted.m_group_counts[16u] == 126u and repainted.m_group_counts[17u] == 126u);
+            PPR_TEST_ASSERT(std::ranges::equal(bridged->caseWords(), canonical->caseWords()));
+            PPR_TEST_ASSERT(std::ranges::equal(bridged->tileWords(), canonical->tileWords()));
+        };
+
         PPR_UNIT_TEST (default_driver_builds_empty_coherent_packet) {
             colony::ColonyDriver driver{};
             colony::SimFramePacket packet = captureFixturePacket(3u, driver);
@@ -1002,6 +1067,7 @@ namespace pP::tests {
     const UnitTest sim_packet = UnitTest::Named("sim_packet") / [](UnitTest::IRun &_) -> void {
         _.recurse({
             detail::SimPacket::catalog_packet_preserves_identity_metric_and_owned_visuals,
+            detail::SimPacket::slab_checkerboard_bridges_keep_one_record_per_dual,
             detail::SimPacket::default_driver_builds_empty_coherent_packet,
             detail::SimPacket::initial_presentation_batches_bound_copies_and_preserve_prefix,
             detail::SimPacket::initial_presentation_skipped_batches_expose_only_confirmed_tiles,
