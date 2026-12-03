@@ -1326,6 +1326,9 @@ namespace pP::tests::detail {
             liquid.m_surface_flags = kGridSurfaceParticleLiquid;
             GridTerrainVisual foreign = liquid;
             foreign.m_material_id = 2u;
+            GridTerrainVisual solid = liquid;
+            solid.m_material_id = 3u;
+            solid.m_surface_flags = kGridSurfaceParticleSolid;
 
             const auto sphere = [&](const u64 id, const double radius, const u32 material) {
                 GridParticleInstance row{};
@@ -1343,7 +1346,7 @@ namespace pP::tests::detail {
                 stage.m_cell_size_m = 1.0f;
                 stage.m_reference_thickness_m = static_cast<float>(thickness);
                 stage.m_boundary_material_id = liquid.m_material_id;
-                stage.m_terrain_visuals = {liquid, foreign};
+                stage.m_terrain_visuals = {liquid, foreign, solid};
                 stage.m_particle_batches.push_back({0u, std::make_shared<const Array<GridParticleInstance>>(rows)});
                 PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
                 PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
@@ -1420,6 +1423,40 @@ namespace pP::tests::detail {
                 std::abs(
                     details::decodeHalf(filtered_double_chords[centre][0]) -
                     2.0f * details::decodeHalf(filtered_chords[centre][0])) < 0.001f);
+
+            const auto rounded = encode({sphere(4u, large_radius, 3u)}, 4u);
+            const auto solid_labels = fixture.readRow<u32>(rounded.m_label, centre);
+            const auto solid_depths = fixture.readRow<float>(rounded.m_depth, centre);
+
+            // Independent ray/shape reference: at y = 0 the rounded box's section
+            // is a rounded rectangle. Its XY calibration is unchanged and its Z
+            // half-extent is the radius confined to the slab. The off-axis ray
+            // meets the rounded shoulder behind the flat front face.
+            constexpr double half_x = 2.0 * large_radius / 1.3106;
+            constexpr double inner_q = 0.75;
+            constexpr double corner_q = 0.25;
+            for (const u32 offset: {0u, 4u}) {
+                const double ndc = 2.0 * offset / extent;
+                double lower = eye_z + near_clip;
+                double upper = thickness * 0.5;
+                for (u32 iteration = 0u; iteration < 48u; ++iteration) {
+                    const double z = (lower + upper) * 0.5;
+                    const double x = ndc * (z - eye_z);
+                    const double qx = std::max(x / half_x - inner_q, 0.0);
+                    const double qz = std::max((thickness * 0.5 - z) / large_radius - inner_q, 0.0);
+                    if (std::hypot(qx, qz) > corner_q) {
+                        lower = z;
+                    } else {
+                        upper = z;
+                    }
+                }
+
+                const double device_z = far_clip / (far_clip - near_clip) * (1.0 - near_clip / (upper - eye_z));
+                const u32 word = solid_labels[centre + offset];
+                PPR_TEST_ASSERT((word & 0xffffu) == 3u);
+                PPR_TEST_ASSERT(std::abs(double(details::decodeHalf(static_cast<u16>(word >> 16u))) - upper) < 0.00025);
+                PPR_TEST_ASSERT(std::abs(double(solid_depths[centre + offset]) - device_z) < 0.000002);
+            }
         };
 
         PPR_UNIT_TEST (particle_field_filters_a_depth_ramp_without_air_or_foreign_depth) {
@@ -2122,16 +2159,21 @@ namespace pP::tests::detail {
             auto stage = opticsStage({water, solid, steam});
             setOpticsParticles(stage, {opticsParticle(2u, 0.375, 2u)});
             const auto splat = fixture.render(stage, depths, blocker);
-            for (const u32 sample: {0u, 1u, 2u}) {
+            for (const u32 sample: {0u, 1u}) {
                 PPR_TEST_ASSERT(splat[2u * sample] == blocker);
             }
-            PPR_TEST_ASSERT(splat[6u][2u] > splat[6u][0u] and splat[6u][3u] == 0.0f);
-            PPR_TEST_ASSERT(std::abs(splat[7u][0u] - fixture.depthAt(0.5f)) < 0.000001f);
 
-            // Both rows overlap at the probe: the solid's centre plane is
-            // behind the sphere entry. Occluder samples represent the slab
-            // front, an actor in front of water, a wall inside it and a hole.
-            setOpticsParticles(stage, {opticsParticle(1u, 0.375, 1u), opticsParticle(2u, 0.375, 2u)});
+            for (const u32 sample: {2u, 3u}) {
+                PPR_TEST_ASSERT(splat[2u * sample][2u] > splat[2u * sample][0u] and splat[2u * sample][3u] == 0.0f);
+                PPR_TEST_ASSERT(splat[2u * sample + 1u][0u] >= fixture.depthAt(0.125f) - 0.000001f);
+                PPR_TEST_ASSERT(splat[2u * sample + 1u][0u] < fixture.depthAt(0.15f));
+            }
+
+            // Both rows overlap at the probe, with the smaller solid's front
+            // behind the sphere entry. Occluders represent the slab front, an
+            // actor in front of the liquid, a wall inside it and a hole.
+            constexpr float solid_radius = 0.25f;
+            setOpticsParticles(stage, {opticsParticle(1u, 0.375, 1u), opticsParticle(2u, double(solid_radius), 2u)});
             const auto with_water = fixture.render(stage, depths, blocker);
             PPR_TEST_ASSERT(with_water[0u] == blocker and with_water[2u] == blocker);
             PPR_TEST_ASSERT(with_water[4u][0u] > 0.45f and with_water[4u][3u] == 0.0f);
@@ -2175,14 +2217,15 @@ namespace pP::tests::detail {
             moving[15u] = 1.0f;
             const std::array hot{moving, moving};
             constexpr float volume = std::numbers::pi_v<float> * 0.375f * 0.375f;
+            constexpr float solid_volume = std::numbers::pi_v<float> * solid_radius * solid_radius;
             const std::array cold{
                 std::array{1.0f, volume, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f},
-                std::array{1.0f, volume, 2.0f, 0.0f, 0.0f, 1.0f, 0.0f}};
+                std::array{1.0f, solid_volume, 2.0f, 0.0f, 0.0f, 1.0f, 0.0f}};
             const std::array metadata{
                 GridParticleMetadataRow{
                     .m_id_low = 1u, .m_source_row = 0u, .m_material_temperature = 1u, .m_radius = 0.375f},
                 GridParticleMetadataRow{
-                    .m_id_low = 2u, .m_source_row = 1u, .m_material_temperature = 2u, .m_radius = 0.375f},
+                    .m_id_low = 2u, .m_source_row = 1u, .m_material_temperature = 2u, .m_radius = solid_radius},
                 GridParticleMetadataRow{
                     .m_id_low = 3u,
                     .m_material_temperature = 3u,
@@ -2287,7 +2330,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(fixture.m_grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::none);
             PPR_TEST_ASSERT(fixture.m_grid.particleSurfacePreparationForTest().m_allocation_attempts == 1u);
             PPR_TEST_ASSERT(recovered[0u][3u] == 0.0f and recovered[0u][0u] > recovered[0u][1u]);
-            PPR_TEST_ASSERT(std::abs(recovered[1u][0u] - fixture.depthAt(0.5f)) < 0.000001f);
+            PPR_TEST_ASSERT(recovered[1u][0u] >= fixture.depthAt(0.125f) - 0.000001f);
+            PPR_TEST_ASSERT(recovered[1u][0u] < fixture.depthAt(0.15f));
 
             auto *const label = fixture.m_grid.particleSurfaceTargetsForTest().m_filtered_label;
             constexpr u32 centre = ParticleOpticsFixture::kExtent / 2u;
@@ -2323,6 +2367,7 @@ namespace pP::tests::detail {
             const auto solid_tilt = fixture.render(stage, clear_depth, unused);
             PPR_TEST_ASSERT(std::abs(solid_flat[0u][0u] - solid_tilt[0u][0u]) > 0.02f);
             PPR_TEST_ASSERT(solid_flat[1u] == solid_tilt[1u]);
+            PPR_TEST_ASSERT(solid_flat[1u][0u] < fixture.depthAt(0.25f));
 
             fixture.replaceCatalog();
             stage.m_terrain_visuals[0u].m_surface_flags = kGridSurfaceParticleLiquid;

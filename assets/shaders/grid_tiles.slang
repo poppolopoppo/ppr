@@ -5,6 +5,7 @@
 // and sample-rate composite entries near the end of this file consume it; the
 // direct entries below are unchanged.
 #include "grid_particle_density.slang"
+#include "grid_particle_geometry.slang"
 
 // ------------------------------------------------------------------
 // generic tile and particle frame inputs
@@ -611,7 +612,7 @@ struct ParticleVertexOutput {
 // Surface entries share one padded conic quad. The marker can widen it at far
 // zoom, while the direct gas entry always uses its original mask quad.
 ParticleVertexOutput particleVertexCommon(
-    uint vertex, uint instance, bool surface, float pad, float minimum_extent, bool sphere_bounds = false) {
+    uint vertex, uint instance, bool surface, float pad, float minimum_extent, bool volume_bounds = false) {
     static const float2 corners[6] = {
         float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1)};
     ParticleGpu particle = g_particles[instance];
@@ -667,17 +668,22 @@ ParticleVertexOutput particleVertexCommon(
     float layer = surface ? 0.5 * g_particle_surface.m_slab_thickness : 0.0;
     float3 centre = float3(particle.m_position, layer);
     float sphere_radius = min(particle.m_radius_m, layer);
-    if (sphere_bounds && output.solid == 0u && g_grid_frame.m_camera_ortho == 0u) {
-        // Project the sphere's camera-space AABB onto the centre billboard.
-        // The near face supplies the smallest denominator for either side.
-        float3 relative = centre - float3(
-                                       g_grid_frame.m_camera_world_x, g_grid_frame.m_camera_world_y,
-                                       g_grid_frame.m_camera_world_z);
-        float view_z = mul(float4(centre, 1.0), g_grid_frame.m_view_projection).w;
-        if (view_z > sphere_radius) {
-            float side = max(abs(dot(relative, right)), abs(dot(relative, up)));
-            extent = max(extent, sphere_radius * (view_z + side) / (view_z - sphere_radius));
+    if (volume_bounds) {
+        float bound = output.solid != 0u ? length(float2(support_extent, sphere_radius)) : sphere_radius;
+        if (g_grid_frame.m_camera_ortho == 0u) {
+            // Project the volume's camera-space AABB onto the centre billboard.
+            // The near face supplies the smallest denominator for either side.
+            float3 relative = centre - float3(
+                                           g_grid_frame.m_camera_world_x, g_grid_frame.m_camera_world_y,
+                                           g_grid_frame.m_camera_world_z);
+            float view_z = mul(float4(centre, 1.0), g_grid_frame.m_view_projection).w;
+            if (view_z > bound) {
+                float side = max(abs(dot(relative, right)), abs(dot(relative, up)));
+                bound *= (view_z + side) / (view_z - bound);
+            }
         }
+
+        extent = max(extent, bound + pad);
     }
 
     float3 offset = (right * corners[vertex].x + up * corners[vertex].y) * extent;
@@ -863,8 +869,8 @@ bool terrainOccludesParticle(uint resolved_material, uint terrain_material_id, b
 //                        the texel centre) + its material, Z = nearest pixel
 //                        distance. Blend off, strict Less, depth writes, one
 //                        candidate quad of 1.7071 raster samples per admitted row.
-//   2. label selection   L = R32Uint material (low) and half linear world Z
-//                        (high), D32Float = nearest projected physical depth.
+//   2. label selection   L = R32Uint material (low) and half linear front world Z
+//                        (high), D32Float = nearest projected volume.
 //   3. accumulation      Q = (sum w*base.rgb, sum w) and
 //                        G = (sum w*unit normal.xyz, sum w*alpha) for solids;
 //                        G = (sum chord/slab_thickness, 0, 0, sum w*alpha) for liquids.
@@ -884,7 +890,7 @@ bool terrainOccludesParticle(uint resolved_material, uint terrain_material_id, b
 // scalar and the attributes are linear reflectance/normal sums throughout.
 
 // One texel per guarded raster pixel. All categorical reads use the low half;
-// the high half stores binary16 world Z in metres for liquid labels only.
+// the high half stores the volume's front world Z in binary16 metres.
 Texture2D<uint> g_particle_label;
 Texture2D<float4> g_particle_base;
 Texture2D<float4> g_particle_normal;
@@ -1038,26 +1044,6 @@ bool particleSurfaceRasterRay(float2 raster, float3 centre, out float3 direction
     return valid;
 }
 
-bool particleSurfaceSphereFront(
-    float3 relative, float3 direction, float radius, out float3 from_centre, out float chord) {
-    from_centre = 0.0;
-    chord = 0.0;
-
-    float axis_distance = dot(relative, direction);
-    float3 perpendicular = relative - axis_distance * direction;
-    float discriminant = radius * radius - dot(perpendicular, perpendicular);
-    if (!(discriminant >= 0.0))
-        return false;
-
-    float half_chord = sqrt(discriminant);
-    if (!(axis_distance > half_chord))
-        return false;
-
-    from_centre = -perpendicular - half_chord * direction;
-    chord = 2.0 * half_chord;
-    return true;
-}
-
 // The selection and accumulation passes rasterise exactly the same rows, so the
 // label the second pass reads is the winner the first pass stored for that same
 // footprint. They read different attributes, though, so each declares only its
@@ -1114,9 +1100,9 @@ struct ParticleSurfaceAccumulateVertexOutput {
     return output;
 }
 
-// A positive conic quadrature weight admits the candidate. A liquid skirt that
-// misses the sphere may use the centre plane only inside the far clip plane.
-// Every admitted depth is physically projected.
+// A positive conic quadrature weight admits the candidate. When the central
+// ray misses, shade from the volume's rim; the kernel and Gaussian can extend
+// past the original volume but cannot create a chord.
 struct ParticleSurfaceSelectionOutput {
     uint m_label: SV_Target0;
     float m_depth: SV_Depth;
@@ -1146,28 +1132,28 @@ struct ParticleSurfaceSelectionOutput {
 
     float3 from_centre = 0.0;
     float chord;
-    bool liquid = input.solid == 0u;
-    bool sphere_front = liquid &&
-                        particleSurfaceSphereFront(relative, normalize(direction), input.sphere.w, from_centre, chord);
-    if (!sphere_front) {
+    bool solid = input.solid != 0u;
+    bool volume_front = particleGeometryInterval(
+        relative, normalize(direction), input.sphere.w, input.shape, solid, from_centre, chord);
+    if (!volume_front) {
         float distance = relative.z / direction.z;
         if (!(distance >= 0.0) || !isfinite(distance))
             discard;
-        from_centre = distance * direction - relative;
-        from_centre.z = 0.0;
+
+        float2 lateral = distance * direction.xy - relative.xy;
+        from_centre = particleGeometryRim(lateral, input.sphere.w, input.shape, solid);
     }
 
     float3 hit = input.sphere.xyz + from_centre;
-    if (liquid)
-        hit.z = max(hit.z, 0.0);
+    hit.z = max(hit.z, 0.0);
     float4 clip = mul(float4(hit, 1.0), g_grid_frame.m_view_projection);
     if (!all(isfinite(clip)) || !(clip.w > 0.0) || clip.z < 0.0 || clip.z > clip.w)
         discard;
-    if (clip.z == clip.w && liquid && !sphere_front)
+    if (clip.z == clip.w && !volume_front)
         discard;
 
     ParticleSurfaceSelectionOutput output;
-    output.m_label = liquid ? particleSurfaceDepthWord(input.material, hit.z) : input.material;
+    output.m_label = particleSurfaceDepthWord(input.material, hit.z);
     // Reserve the private depth clear value for unclaimed samples, including
     // when a visible particle lies exactly on the far clip plane.
     output.m_depth = min(clip.z / clip.w, kParticleDensityDepthCeiling);
@@ -1270,7 +1256,8 @@ ParticleSurfaceAttributeOutput particleSurfaceAccumulate(
         if (particleSurfaceRasterRay(input.position.xy, input.sphere.xyz, direction, relative)) {
             float3 unused_hit;
             float chord;
-            if (particleSurfaceSphereFront(relative, normalize(direction), input.sphere.w, unused_hit, chord)) {
+            if (particleGeometryInterval(
+                    relative, normalize(direction), input.sphere.w, input.shape, false, unused_hit, chord)) {
                 geometry.r = min(chord / g_particle_surface.m_slab_thickness, 1.0);
             }
         }
@@ -1402,18 +1389,17 @@ bool particleSurfaceReconstruct(
     float density_denominator = max(base_sum.a, kParticleDensityEpsilon);
     result.m_base = base_sum.rgb / density_denominator;
     result.m_alpha = normal_sum.a / density_denominator;
+    result.m_pixel_uv = 1.0 / float2(extent);
     if (liquid) {
         result.m_path_m = g_particle_surface.m_slab_thickness * clamp(normal_sum.r / admitted, 0.0, 64.0);
-        result.m_pixel_uv = 1.0 / float2(extent);
-        return particleSurfaceDepthQuotient(words, nearest_label, fraction, result.m_world_z, result.m_depth_gradient);
+    } else {
+        float3 authored = normal_sum.rgb / density_denominator;
+        result.m_normal = dot(authored, authored) > 1.0e-12 && all(isfinite(authored)) && authored.z > 0.0
+                              ? normalize(authored) : float3(0.0, 0.0, 1.0);
+        result.m_thermal = thermal_sum / density_denominator;
     }
 
-    float3 authored = normal_sum.rgb / density_denominator;
-    result.m_normal = dot(authored, authored) > 1.0e-12 && all(isfinite(authored)) && authored.z > 0.0
-                          ? normalize(float3(authored.xy, -authored.z))
-                          : float3(0.0, 0.0, -1.0);
-    result.m_thermal = thermal_sum / density_denominator;
-    return true;
+    return particleSurfaceDepthQuotient(words, nearest_label, fraction, result.m_world_z, result.m_depth_gradient);
 }
 
 struct ParticleSurfaceMarker {
@@ -1517,13 +1503,23 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
 
     float3 eye = float3(g_grid_frame.m_camera_world_x, g_grid_frame.m_camera_world_y, g_grid_frame.m_camera_world_z);
     float3 hit;
-    if (body && liquid) {
+    if (body) {
         float3 normal;
         if (!particleSurfaceDepthGeometry(uv, field.m_pixel_uv, field.m_world_z, field.m_depth_gradient, hit, normal)) {
             return output;
         }
 
-        sample.m_normal = normal;
+        if (liquid) {
+            sample.m_normal = normal;
+        } else {
+            // Preserve the authored tangent normal as detail on the shared
+            // depth-derived geometry. Flat authored detail leaves it intact.
+            float3 tangent = float3(-normal.z, 0.0, normal.x);
+            tangent = dot(tangent, tangent) > 1.0e-8 ? normalize(tangent) : float3(1.0, 0.0, 0.0);
+            float3 bitangent = cross(tangent, normal);
+            sample.m_normal = normalize(tangent * sample.m_normal.x + bitangent * sample.m_normal.y +
+                normal * sample.m_normal.z);
+        }
     } else {
         float plane = 0.5 * g_particle_surface.m_slab_thickness;
         float3 relative;
@@ -1680,7 +1676,7 @@ float2 particleSurfaceFootprint(
 // writes exactly one output texel. One group barrier per pass.
 //
 // Air dilutes density, attributes and liquid chord, while foreign labels leave
-// their denominators. Linear liquid depth has a separate denominator that keeps
+// their denominators. Linear front depth has a separate denominator that keeps
 // only matching nonempty labels. Total density still sees all labels.
 static const float kParticleSurfaceSmoothingSigma = 0.15;
 // Logical outputs per group edge. One output per thread: 256 threads per group.
@@ -1849,17 +1845,17 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
                 // before multiplication (a far tap may have zero weight).
                 if (asuint(geometry.r) > asuint(64.0))
                     geometry.r = 64.0;
-                depth_sum += weight * particleSurfaceWorldZ(word);
-                depth_weight += weight;
             }
 
+            depth_sum += weight * particleSurfaceWorldZ(word);
+            depth_weight += weight;
             base += weight * s_filter_base[neighbour];
             normal += weight * geometry;
             thermal += weight * heat_and_coverage.rgb;
         }
     }
 
-    if (liquid && !(depth_weight > 0.0)) {
+    if (!(depth_weight > 0.0)) {
         g_particle_filter_target_label[texel] = 0u;
         g_particle_filter_target_base[texel] = float4(0.0);
         g_particle_filter_target_normal[texel] = float4(0.0);
@@ -1874,7 +1870,7 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
     if (liquid)
         geometry.r = unpackHalf(packHalf(geometry.r));
 
-    g_particle_filter_target_label[texel] = liquid ? particleSurfaceDepthWord(mask, depth_sum / depth_weight) : mask;
+    g_particle_filter_target_label[texel] = particleSurfaceDepthWord(mask, depth_sum / depth_weight);
     g_particle_filter_target_base[texel] = base * inverse;
     g_particle_filter_target_normal[texel] = geometry;
     g_particle_filter_target_thermal[texel] = float4(thermal * inverse, total_density / total_weight);
@@ -1891,7 +1887,7 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
 }
 
 // ------------------------------------------------------------------
-// liquid depth quotient and geometry
+// depth quotient and geometry
 // ------------------------------------------------------------------
 
 // Differentiate the very same bilinear quotient used for Z. The mask is held
