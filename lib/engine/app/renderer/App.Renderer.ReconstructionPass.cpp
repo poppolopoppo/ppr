@@ -719,7 +719,10 @@ namespace pP {
         const auto &source = slot.m_depth->getDesc();
         if (not slot.m_opaque_depth_snapshot) {
             auto desc = source;
+            // D3D12 requires an attachment-capable multisampled resource.
+            // The snapshot is still bound only as a shader resource for drawing.
             desc.usage = static_cast<rhi::TextureUsage>(
+                static_cast<u32>(rhi::TextureUsage::DepthStencil) |
                 static_cast<u32>(rhi::TextureUsage::CopyDestination) |
                 static_cast<u32>(rhi::TextureUsage::ShaderResource));
             desc.defaultState = rhi::ResourceState::ShaderResource;

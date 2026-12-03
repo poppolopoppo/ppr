@@ -3590,24 +3590,21 @@ namespace pP {
         PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareBackground(context, camera, viewport, scissor));
         PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareGpuVisibility(context, released != nullptr));
 
-        const auto guarded = guardParticleRaster(camera);
-        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, guarded);
-        particle_raster = *guarded;
-
+        particle_raster = {.m_camera = camera};
         const u64 before = encodedCommandCount();
         particle_timing.begin(context.m_encoder);
         {
-            PPR_ASSERT(not m_particle_guard_camera);
-            m_particle_guard_camera = &particle_raster.m_camera;
+            PPR_ASSERT(not m_scene_particle_raster);
+            m_scene_particle_raster = &particle_raster;
             PPR_DEFER {
-                m_particle_guard_camera = nullptr;
+                m_scene_particle_raster = nullptr;
             };
 
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 GridPass, released ? prepareReleasedParticles(context) : prepareGpuParticles(context));
         }
 
-        {
+        if (m_world.m_particle_surface.admitted()) {
             const CameraSnapshot original = m_camera_view;
             m_camera_view = particle_raster.m_camera;
             PPR_DEFER {

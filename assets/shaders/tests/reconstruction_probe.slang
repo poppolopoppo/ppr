@@ -8,6 +8,8 @@ struct ProbeParameters {
 ConstantBuffer<ProbeParameters> g_probe;
 Texture2DMS<float4, 4> g_scene;
 Texture2DMS<float, 4> g_scene_depth;
+Texture2D<float4> g_scene_single;
+Texture2D<float> g_scene_depth_single;
 RWTexture2D<uint4> g_dump;
 
 struct ProbeOutput {
@@ -100,4 +102,13 @@ void dumpReconstructionProbe(uint3 id : SV_DispatchThreadID) {
         float depth = g_scene_depth.Load(int2(id.xy), sample);
         g_dump[uint2(id.x * 4u + sample, id.y)] = uint4(asuint(rgb), asuint(depth));
     }
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void dumpReconstructionProbeSingle(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= uint2(g_probe.m_extent))) { return; }
+    float3 rgb = g_scene_single.Load(int3(id.xy, 0)).rgb;
+    float depth = g_scene_depth_single.Load(int3(id.xy, 0));
+    g_dump[id.xy] = uint4(asuint(rgb), asuint(depth));
 }

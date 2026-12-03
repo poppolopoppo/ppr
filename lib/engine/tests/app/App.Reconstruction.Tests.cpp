@@ -484,6 +484,7 @@ namespace pP::tests::detail {
                 ReconstructionPass m_pass{};
                 rhi::ComPtr<rhi::IShaderProgram> m_probe_program{};
                 rhi::ComPtr<rhi::IRenderPipeline> m_probe_pipeline{};
+                rhi::ComPtr<rhi::IRenderPipeline> m_probe_single_pipeline{};
                 rhi::ComPtr<rhi::IShaderObject> m_probe_root{};
                 rhi::ComPtr<rhi::IShaderProgram> m_dump_program{};
                 rhi::ComPtr<rhi::IComputePipeline> m_dump_pipeline{};
@@ -597,10 +598,19 @@ namespace pP::tests::detail {
                 u64 renderScene(
                     const PresentationGrid &grid, const u32 mode, const float4 base, const bool wait = true,
                     const std::optional<std23::function_ref<void(const PreRenderContext &)>> after_opaque =
+                        std::nullopt,
+                    const std::optional<std23::function_ref<void(const PreRenderContext &)>> before_opaque =
                         std::nullopt) {
                     const auto &effective = m_pass.effectiveGrid();
                     PPR_TEST_ASSERT(same(effective.m_resolved, grid.m_resolved));
                     const int2 raster = effective.m_raster;
+                    const bool msaa = m_pass.sceneTexture().getDesc().sampleCount == 4u;
+                    if (not msaa and not m_probe_single_pipeline) {
+                        auto pipeline = m_probe_pipeline->getDesc();
+                        pipeline.multisample = {.sampleCount = 1u};
+                        PPR_TEST_ASSERT(not make_error_code(
+                            m_rhi->getDevice().createRenderPipeline(pipeline, m_probe_single_pipeline.writeRef())));
+                    }
 
                     rhi::SubresourceRange range{.layer = 0u, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
                     rhi::ComPtr<rhi::ITextureView> view = m_pass.sceneTexture().getDefaultView();
@@ -611,7 +621,7 @@ namespace pP::tests::detail {
                     ProbeParameters parameters{};
                     parameters.m_extent = raster;
                     parameters.m_mode = mode;
-                    parameters.m_scene_crop_lead = m_pass.sceneTexture().getDesc().sampleCount == 4u ? 1u : 0u;
+                    parameters.m_scene_crop_lead = msaa ? 1u : 0u;
                     parameters.m_base = base;
                     rhi::ShaderCursor cursor{m_probe_root};
                     rhi::ShaderCursor constants;
@@ -627,6 +637,12 @@ namespace pP::tests::detail {
                     depth.view = &m_pass.sceneDepthView();
                     depth.depthClearValue = 1.0f;
                     pass_description.depthStencilAttachment = &depth;
+
+                    const PreRenderContext context{m_rhi->getDevice(), *encoder, m_fence.completed()};
+                    if (before_opaque) {
+                        (*before_opaque)(context);
+                    }
+
                     auto *const pass = encoder->beginRenderPass(pass_description);
                     PPR_TEST_ASSERT(pass != nullptr);
                     pass->setRenderState(
@@ -638,11 +654,10 @@ namespace pP::tests::detail {
                             .scissorRectCount = 1u,
                             .vertexBuffers = {},
                             .indexBuffer = {}});
-                    pass->bindPipeline(m_probe_pipeline, m_probe_root);
+                    pass->bindPipeline(msaa ? m_probe_pipeline : m_probe_single_pipeline, m_probe_root);
                     pass->draw({.vertexCount = 3u});
                     pass->end();
                     if (after_opaque) {
-                        const PreRenderContext context{m_rhi->getDevice(), *encoder, m_fence.completed()};
                         (*after_opaque)(context);
                     }
 
@@ -789,22 +804,29 @@ namespace pP::tests::detail {
                     rhi::ITexture &scene, const PresentationGrid &grid, rhi::ITextureView *const depth = nullptr) {
                     auto &device = m_rhi->getDevice();
                     PPR_TEST_ASSERT(grid.m_raster.x > 0 and grid.m_raster.y > 0);
-                    const u32 width = static_cast<u32>(grid.m_raster.x) * 4u;
+                    const bool msaa = scene.getDesc().sampleCount == 4u;
+                    PPR_TEST_ASSERT(msaa or depth != nullptr);
+                    const u32 width = static_cast<u32>(grid.m_raster.x) * scene.getDesc().sampleCount;
                     const u32 height = static_cast<u32>(grid.m_raster.y);
                     const std::size_t row_samples = width;
 
-                    rhi::ComPtr<rhi::IShaderProgram> color_dump_program;
+                    rhi::ComPtr<rhi::IShaderProgram> dump_program;
                     rhi::ComPtr<rhi::IComputePipeline> pipeline;
                     rhi::ComPtr<rhi::IShaderObject> root;
-                    if (depth) {
+                    if (depth and msaa) {
                         pipeline = m_dump_pipeline;
                         root = m_dump_root;
                     } else {
+                        const char *const module_name = depth ? "reconstruction_probe" : "world_lighting_backend";
+                        const char *const entry = depth ? "dumpReconstructionProbeSingle" : "dumpSamples";
                         shader::SharedModule module{};
                         PPR_TEST_ASSERT(not m_shaders->loadModuleFromFile(
-                            std::filesystem::current_path() / "shaders" / "tests" / "world_lighting_backend.slang",
-                            "world_lighting_backend", module.writeRef()));
-                        makeDumpPipeline(module, "dumpSamples", color_dump_program, pipeline, root);
+                            std::filesystem::current_path() /
+                                "shaders" /
+                                "tests" /
+                                (std::string{module_name} + ".slang"),
+                            module_name, module.writeRef()));
+                        makeDumpPipeline(module, entry, dump_program, pipeline, root);
                     }
 
                     rhi::TextureDesc description{};
@@ -829,8 +851,10 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(not make_error_code(cursor["g_probe"].getDereferenced(constants)));
                     PPR_TEST_ASSERT(not make_error_code(constants["m_extent"].setData(extent.data(), sizeof(extent))));
                     if (depth) {
-                        PPR_TEST_ASSERT(not make_error_code(cursor["g_scene"].setBinding(rhi::Binding(scene_view))));
-                        PPR_TEST_ASSERT(not make_error_code(cursor["g_scene_depth"].setBinding(rhi::Binding(depth))));
+                        const char *const color_name = msaa ? "g_scene" : "g_scene_single";
+                        const char *const depth_name = msaa ? "g_scene_depth" : "g_scene_depth_single";
+                        PPR_TEST_ASSERT(not make_error_code(cursor[color_name].setBinding(rhi::Binding(scene_view))));
+                        PPR_TEST_ASSERT(not make_error_code(cursor[depth_name].setBinding(rhi::Binding(depth))));
                         PPR_TEST_ASSERT(not make_error_code(cursor["g_dump"].setBinding(rhi::Binding(dump_view))));
                     } else {
                         PPR_TEST_ASSERT(
@@ -879,6 +903,7 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(not m_pass.shutdown());
                     PPR_TEST_ASSERT(not m_fence.shutdown());
                     m_probe_root.setNull();
+                    m_probe_single_pipeline.setNull();
                     m_probe_pipeline.setNull();
                     m_probe_program.setNull();
                     m_dump_root.setNull();
@@ -2379,6 +2404,126 @@ namespace pP::tests::detail {
             // Hardware bilinear coordinates can round at subtexel precision;
             // the blend target also rounds the composite to binary16.
             PPR_TEST_ASSERT(worst_error < 0.002f);
+        };
+
+        PPR_UNIT_TEST (gpu_opaque_snapshot_copies_depth_at_both_sample_counts) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+            auto &device = fixture.m_rhi->getDevice();
+            const auto grid = makePresentationGrid(int2{16, 16}, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+            const auto camera = makeOrthoCamera(grid->m_window, float3{0.0f, 0.0f, -1.0f});
+            constexpr float opaque_depth = 0.625f;
+
+            for (const bool pixel_debug: {false, true}) {
+                PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
+                    device, camera, *grid, Gpu::worldIdentity(36u), 1u, fixture.m_fence.completed(), pixel_debug));
+                const auto effective = fixture.m_pass.effectiveGrid();
+                auto &scene = fixture.m_pass.sceneTexture();
+                rhi::ComPtr<rhi::ITextureView> snapshot;
+
+                const auto copy_opaque = [&](const PreRenderContext &context) {
+                    auto &live = fixture.m_pass.sceneDepthView();
+                    const auto copied = fixture.m_pass.snapshotOpaqueDepth(context);
+                    PPR_TEST_ASSERT(copied.has_value());
+                    snapshot = *copied;
+
+                    const auto &source = live.getTexture()->getDesc();
+                    const auto &desc = snapshot->getTexture()->getDesc();
+                    constexpr u32 required_usage = static_cast<u32>(rhi::TextureUsage::DepthStencil) |
+                                                   static_cast<u32>(rhi::TextureUsage::CopyDestination) |
+                                                   static_cast<u32>(rhi::TextureUsage::ShaderResource);
+                    PPR_TEST_ASSERT(snapshot->getTexture() != live.getTexture());
+                    PPR_TEST_ASSERT(desc.type == source.type and desc.format == rhi::Format::D32Float);
+                    PPR_TEST_ASSERT(desc.size == source.size);
+                    PPR_TEST_ASSERT(desc.sampleCount == (pixel_debug ? 1u : 4u));
+                    PPR_TEST_ASSERT(desc.sampleQuality == source.sampleQuality);
+                    PPR_TEST_ASSERT((static_cast<u32>(desc.usage) & required_usage) == required_usage);
+
+                    // A later write to live D32 must not reach the snapshot.
+                    rhi::RenderPassDepthStencilAttachment depth{};
+                    depth.view = &live;
+                    depth.depthLoadOp = rhi::LoadOp::Clear;
+                    depth.depthStoreOp = rhi::StoreOp::Store;
+                    depth.depthClearValue = 0.875f;
+                    rhi::RenderPassDesc resumed{};
+                    resumed.depthStencilAttachment = &depth;
+                    auto *const pass = context.m_encoder.beginRenderPass(resumed);
+                    PPR_TEST_ASSERT(pass != nullptr);
+                    pass->end();
+                };
+                const u64 serial = fixture.renderScene(
+                    *grid, pixel_debug ? 3u : 5u, float4{0.25f, 0.5f, 0.75f, opaque_depth}, true,
+                    std23::function_ref<void(const PreRenderContext &)>{copy_opaque});
+
+                const auto samples = fixture.dumpScene(scene, *snapshot, effective);
+                const std::size_t exceptional_sample = (3u * u32(effective.m_raster.x) + 3u) * 4u;
+                for (std::size_t index = 0u; index < samples.size(); ++index) {
+                    // Probe mode 5 writes far depth to sample zero of (3, 3).
+                    const float expected = not pixel_debug and index == exceptional_sample ? 1.0f : opaque_depth;
+                    PPR_TEST_ASSERT(samples[index][3u] == std::bit_cast<u32>(expected));
+                }
+
+                std::ignore = fixture.resolveScene(serial);
+            }
+        };
+
+        PPR_UNIT_TEST (gpu_scene_without_particle_surface_fits_at_device_limit) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+            auto &device = fixture.m_rhi->getDevice();
+            GridPass grid{};
+            PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not fixture.m_queue->waitOnHost());
+                PPR_TEST_ASSERT(not grid.shutdown());
+            };
+
+            // Use a short strip so the width exercises a real device limit
+            // without paying for a full-size maximum-resolution scene.
+            const auto &limits = device.getInfo().limits;
+            const u32 width = std::min(
+                {limits.maxTextureDimension2D, limits.maxFramebufferDimensions[0u], limits.maxViewportDimensions[0u]});
+            const auto presentation = makePresentationGrid(int2{checked_cast<i32>(width), 16}, 1u);
+            PPR_TEST_ASSERT(presentation.has_value());
+            const auto camera = makeOrthoCamera(presentation->m_window, float3{0.0f, 0.0f, -1.0f});
+            PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
+                device, camera, *presentation, Gpu::worldIdentity(36u), 1u, fixture.m_fence.completed(), true));
+
+            const auto &scene_camera = fixture.m_pass.sceneCamera();
+            const int2 extent = fixture.m_pass.effectiveGrid().m_raster;
+            PPR_TEST_ASSERT(extent.x == checked_cast<i32>(width));
+            const auto guarded = grid.guardParticleRaster(scene_camera);
+            PPR_TEST_ASSERT(guarded.has_value() and guarded->m_extent.x > extent.x);
+            PPR_TEST_ASSERT(not grid.update(TimeSpan{}, scene_camera, false));
+
+            const auto prepare = [&](const PreRenderContext &context) {
+                const auto viewport = rhi::Viewport::fromSize(float(extent.x), float(extent.y));
+                const auto scissor = rhi::ScissorRect::fromSize(u32(extent.x), u32(extent.y));
+                GridPass::GridStagedFrame stage{};
+                bool lighting_armed = false;
+                GridPass::ParticleLayerRaster particle_raster{};
+                const auto result = grid.prepareScene(
+                    context, scene_camera, viewport, scissor, {}, {}, {}, &stage, {}, nullptr, lighting_armed,
+                    particle_raster);
+                PPR_TEST_ASSERT(result == ERenderPreparation::ready);
+                PPR_TEST_ASSERT(not grid.particleSurfaceAdmitted());
+                PPR_TEST_ASSERT(not grid.particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque));
+                PPR_TEST_ASSERT(not grid.particleSurfaceClassAdmitted(EGridParticleDrawClass::optical));
+            };
+            const u64 serial = fixture.renderScene(
+                *presentation, 3u, float4{0.25f, 0.5f, 0.75f, 0.625f}, true, std::nullopt,
+                std23::function_ref<void(const PreRenderContext &)>{prepare});
+            grid.notifyFrameSubmitted(fixture.m_last_value);
+            const auto resolved = fixture.resolveScene(serial);
+            PPR_TEST_ASSERT(resolved.m_view.m_view != nullptr);
+            PPR_TEST_ASSERT(same(resolved.m_view.m_valid, extent));
         };
 
         PPR_UNIT_TEST (gpu_frozen_liquid_keeps_scene_history_eligibility) {
@@ -4351,6 +4496,8 @@ namespace pP::tests::detail {
                 gpu_perspective_front_backdrop_and_wall_at_zoom_limits,
                 gpu_sloped_wall_uses_foremost_sample_hit,
                 gpu_stationary_covered_history_samples_the_output_centre,
+                gpu_opaque_snapshot_copies_depth_at_both_sample_counts,
+                gpu_scene_without_particle_surface_fits_at_device_limit,
                 gpu_frozen_liquid_keeps_scene_history_eligibility,
                 gpu_particle_spline_crops_odd_p3_without_stretching,
                 gpu_mixed_depth_silhouette_accepts_and_blends_history,
