@@ -284,7 +284,11 @@ bool sampleHistory(float2 previous_pixel, out float3 color) {
                 texel.y >= g_reconstruction.m_resolved_extent.y) {
                 return false;
             }
-            color += weight * g_history_previous.Load(int3(texel, 0)).rgb;
+            const float4 history = g_history_previous.Load(int3(texel, 0));
+            // Preserve dynamic-history validity without comparing depths: a
+            // zero alpha is a moving/invalid source and cannot be reused.
+            if (!(history.a > 0.0)) { return false; }
+            color += weight * history.rgb;
         }
     }
 
