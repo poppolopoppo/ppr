@@ -12377,7 +12377,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
     inline constexpr double kSpan2048SamplesPerCell = 540.0 / 2048.0;
     inline constexpr u32 kSpan64Halo = 4u;
 
-    void run_particle_surface_filter_matches_the_documented_operator(UnitTest::IRun &_, Fixture &fixture) {
+    void run_particle_surface_filter_matches_the_documented_operator(
+        UnitTest::IRun &_, Fixture &fixture, const double samples_per_cell = kSpan64SamplesPerCell) {
         // The two smoothing entries must implement the documented operator, not an
         // approximation of it: sigma = .15 world cell, halo = ceil(3 sigma * samples
         // per cell), a tap only at the mask label, air keeping its weight and a
@@ -12394,23 +12395,27 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         DensityCohortSpec cohort{};
         cohort.m_raster = 256u;
-        cohort.m_world_extent_m = static_cast<float>(256.0 / kSpan64SamplesPerCell);
+        cohort.m_world_extent_m = static_cast<float>(256.0 / samples_per_cell);
         cohort.m_materials = {
             DensityMaterialSpec{.m_material = material_a, .m_color_rgba = tint_a},
             DensityMaterialSpec{.m_material = material_b, .m_color_rgba = tint_b},
         };
+        const double edge = double(cohort.m_world_extent_m);
         cohort.m_particles = {
-            DensityParticleSpec{.m_x_m = 10.0, .m_y_m = 15.0, .m_radius_m = radius_m, .m_material = material_a},
-            DensityParticleSpec{.m_x_m = 10.9, .m_y_m = 15.0, .m_radius_m = radius_m, .m_material = material_b},
-            DensityParticleSpec{.m_x_m = 22.0, .m_y_m = 15.0, .m_radius_m = radius_m, .m_material = material_a},
+            DensityParticleSpec{
+                .m_x_m = edge / 4.0, .m_y_m = edge / 2.0, .m_radius_m = radius_m, .m_material = material_a},
+            DensityParticleSpec{
+                .m_x_m = edge / 4.0 + 0.9, .m_y_m = edge / 2.0, .m_radius_m = radius_m, .m_material = material_b},
+            DensityParticleSpec{
+                .m_x_m = edge * 0.8, .m_y_m = edge / 2.0, .m_radius_m = radius_m, .m_material = material_a},
         };
 
         const auto frames = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(frames.size() == 1u);
         const auto &frame = frames[0];
         // The frame used the design's own kernel parameters for this zoom.
-        PPR_TEST_ASSERT(std::abs(double(frame.m_samples_per_cell) - kSpan64SamplesPerCell) <= 1.0e-3);
-        PPR_TEST_ASSERT(frame.m_halo == kSpan64Halo);
+        PPR_TEST_ASSERT(std::abs(double(frame.m_samples_per_cell) - samples_per_cell) <= 1.0e-3);
+        PPR_TEST_ASSERT(frame.m_halo == static_cast<u32>(std::ceil(0.45 * samples_per_cell)));
 
         std::vector<SurfaceTexel> accumulation(std::size_t{frame.m_raster} * frame.m_raster);
         for (std::size_t texel = 0u; texel < accumulation.size(); ++texel) {
@@ -12421,7 +12426,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         }
 
         const std::vector<SurfaceTexel> predicted = surfaceFilterField(
-            accumulation, frame.m_raster, kSpan64SamplesPerCell, frame.m_halo);
+            accumulation, frame.m_raster, samples_per_cell, frame.m_halo);
 
         const Double3 ratio_a = diagnosticTintCpu(tint_a);
         const Double3 ratio_b = diagnosticTintCpu(tint_b);
@@ -12496,6 +12501,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         };
         fixture.initialize();
         run_particle_surface_filter_matches_the_documented_operator(_, fixture);
+        // 19 taps each side exercises multiple shared-memory chunks.
+        run_particle_surface_filter_matches_the_documented_operator(_, fixture, 41.0);
     };
 
     void run_particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair(

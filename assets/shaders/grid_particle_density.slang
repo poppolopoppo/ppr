@@ -182,14 +182,14 @@ float2 particleContourCrossing(float2 a, float da, float2 b, float db) {
     return da > 0.0 ? lerp(a, b, da / (da - db)) : lerp(b, a, db / (db - da));
 }
 
-ParticleFootprintPolygon particleContourPolygon(float2 vertices[4], float4 d, uint count, bool body) {
+ParticleFootprintPolygon particleContourPolygon(float2 vertices[4], float4 d, uint count) {
     ParticleFootprintPolygon polygon = (ParticleFootprintPolygon) 0;
     for (uint j = 0u; j < count; ++j) {
         uint i = j == 0u ? count - 1u : j - 1u;
         bool a = d[i] > 0.0, b = d[j] > 0.0;
         if (a != b)
             polygon.m_vertices[polygon.m_count++] = particleContourCrossing(vertices[i], d[i], vertices[j], d[j]);
-        if (b == body)
+        if (b)
             polygon.m_vertices[polygon.m_count++] = vertices[j];
     }
 
@@ -286,16 +286,31 @@ float particleMarkerTriangle(float2 a, float2 b, float2 c, float2 centre) {
     return mean;
 }
 
-float particleFootprintIntegral(ParticleFootprintPolygon polygon, bool body, float2 marker) {
-    float integral = 0.0;
+float2 particleFootprintIntegral(ParticleFootprintPolygon polygon, float2 marker, bool has_marker) {
+    float2 integral = 0.0;
     for (uint i = 2u; i < polygon.m_count; ++i) {
         float2 a = polygon.m_vertices[0], b = polygon.m_vertices[i - 1u], c = polygon.m_vertices[i];
         float2 ab = b - a, ac = c - a;
         float area = 0.5 * abs(ab.x * ac.y - ab.y * ac.x);
-        integral += area * (body ? 1.0 : particleMarkerTriangle(a, b, c, marker));
+        integral.x += area;
+        if (has_marker)
+            integral.y += area * particleMarkerTriangle(a, b, c, marker);
     }
 
     return integral;
+}
+
+float particleMarkerRectangle(float2 lower, float2 upper, float2 marker) {
+    float2 closest = clamp(marker, lower, upper) - marker;
+    if (dot(closest, closest) >= kParticleMarkerRadius * kParticleMarkerRadius)
+        return 0.0;
+
+    float2 farthest = max(abs(lower - marker), abs(upper - marker));
+    if (dot(farthest, farthest) <= kParticleMarkerCoreRadius * kParticleMarkerCoreRadius)
+        return 1.0;
+
+    float2 b = float2(upper.x, lower.y), d = float2(lower.x, upper.y);
+    return 0.5 * (particleMarkerTriangle(lower, b, upper, marker) + particleMarkerTriangle(lower, upper, d, marker));
 }
 
 float2 particleContourRectangle(float4 density, float2 lower, float2 upper, float2 marker, bool has_marker) {
@@ -305,13 +320,9 @@ float2 particleContourRectangle(float4 density, float2 lower, float2 upper, floa
     float area = (upper.x - lower.x) * (upper.y - lower.y);
     if (all(inside))
         return float2(area, 0.0);
-    if (!any(inside)) {
-        if (!has_marker)
-            return 0.0;
-        float2 a = lower, b = float2(upper.x, lower.y), c = upper, e = float2(lower.x, upper.y);
-        return float2(0.0, 0.5 * area *
-            (particleMarkerTriangle(a, b, c, marker) + particleMarkerTriangle(a, c, e, marker)));
-    }
+    float whole_marker = has_marker ? area * particleMarkerRectangle(lower, upper, marker) : 0.0;
+    if (!any(inside))
+        return float2(0.0, whole_marker);
 
     float2 vertices[4] = {lower, float2(upper.x, lower.y), upper, float2(lower.x, upper.y)};
     float2 integral = 0.0;
@@ -326,17 +337,15 @@ float2 particleContourRectangle(float4 density, float2 lower, float2 upper, floa
             uint j = (i + 1u) & 3u;
             float2 fan[4] = {vertices[i], vertices[j], saddle, saddle};
             float4 values = float4(d[i], d[j], value, value);
-            integral.x += particleFootprintIntegral(particleContourPolygon(fan, values, 3u, true), true, marker);
-            if (has_marker)
-                integral.y += particleFootprintIntegral(particleContourPolygon(fan, values, 3u, false), false, marker);
+            integral += particleFootprintIntegral(particleContourPolygon(fan, values, 3u), marker, whole_marker > 0.0);
         }
     } else {
-        integral.x = particleFootprintIntegral(particleContourPolygon(vertices, d, 4u, true), true, marker);
-        if (has_marker)
-            integral.y = particleFootprintIntegral(particleContourPolygon(vertices, d, 4u, false), false, marker);
+        integral = particleFootprintIntegral(particleContourPolygon(vertices, d, 4u), marker, whole_marker > 0.0);
     }
 
-    return integral;
+    // Measure the marker on the same rectangle whether or not a contour
+    // crosses it. Only the marker integral over the body changes at the rim.
+    return float2(integral.x, clamp(whole_marker - integral.y, 0.0, max(area - integral.x, 0.0)));
 }
 
 float particleContourDensity(float4 density, float2 position) {
@@ -361,10 +370,8 @@ float2 particleContourFootprint(
     float4 corners = particleContourCorners(density, lower, upper);
     if (all(corners > kParticleDensityThreshold))
         return float2(1.0, 0.0);
-    if (all(corners <= kParticleDensityThreshold)) {
-        float2 integral = particleContourRectangle(corners, lower, upper, marker, has_marker);
-        return float2(0.0, marker_energy * integral.y / area);
-    }
+    if (!has_marker && all(corners <= kParticleDensityThreshold))
+        return 0.0;
 
     // Clip the bilinear cell to the footprint before tracing its contour.
     // A single straight chord can inflate a small droplet substantially; use
