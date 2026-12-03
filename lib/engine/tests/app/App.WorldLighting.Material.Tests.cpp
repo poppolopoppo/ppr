@@ -422,10 +422,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         u64 m_row_pitch{};
     };
 
-    [[nodiscard]] TextureReadback readTexture(rhi::IDevice &device, rhi::ITexture &texture) {
+    [[nodiscard]] TextureReadback readTexture(rhi::IDevice &device, rhi::ITexture &texture, const u32 layer = 0u) {
         shader::ComPtr<ISlangBlob> blob{};
         rhi::SubresourceLayout layout{};
-        PPR_TEST_ASSERT(not make_error_code(device.readTexture(&texture, 0u, 0u, blob.writeRef(), &layout)));
+        PPR_TEST_ASSERT(not make_error_code(device.readTexture(&texture, layer, 0u, blob.writeRef(), &layout)));
         PPR_TEST_ASSERT(blob.get() != nullptr and blob->getBufferPointer() != nullptr);
         TextureReadback readback{};
         readback.m_row_pitch = layout.rowPitch;
@@ -10091,8 +10091,6 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // kParticleMarkerQuadRadius: the coverage radius plus half a raster sample's
     // diagonal, the exact bound that keeps every sample with F > 0 represented.
     inline constexpr double kMarkerQuadRadiusPx = kMarkerRadiusPx + 0.7071067811865476;
-    inline constexpr double kMarkerRecordScale = 8.0;
-    inline constexpr double kMarkerMaterialScale = 65535.0;
     // grid_particle_density.slang's marker ENERGY, which lives in the winner record's
     // fourth channel: presence is not radiance, so a row whose projected reference
     // area is below one content pixel fades with that area instead of shading a
@@ -10193,9 +10191,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // accumulation field so a probe can compare before and after the filter.
         std::vector<float> m_filtered_density{};
         std::vector<u32> m_filtered_label{};
+        std::vector<float> m_filtered_front_depth{};
         std::vector<std::array<float, 4u>> m_filtered_base{};
         std::vector<std::array<float, 4u>> m_filtered_normal_alpha{};
-        std::vector<float> m_filtered_union_density{};
+        std::vector<std::array<float, 4u>> m_filtered_thermal{};
         // The minimum-presence winner record per raster texel, DECODED: .xy is the
         // nearest liquid particle's centre as an offset in pixels from that texel's
         // centre, .z is its material id and .w is its linear energy factor (one at or
@@ -10221,7 +10220,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
     [[nodiscard]] DensityFrameResult readDensityFrame(
         rhi::IDevice &device, const GridPass::ParticleSurfaceTargetsForTest &targets, rhi::ITexture &composite,
-        const u32 raster) {
+        const DensityCohortSpec &spec) {
+        const u32 raster = spec.m_raster;
         DensityFrameResult result{};
         result.m_raster = raster;
         result.m_class_mask = targets.m_class_mask;
@@ -10267,49 +10267,59 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         // The smoothed bundle: the same three images after both passes.
         const TextureReadback filtered_label = readTexture(device, *targets.m_filtered_label);
+        PPR_TEST_ASSERT(targets.m_filtered_front_depth != nullptr);
+        const TextureReadback filtered_front = readTexture(device, *targets.m_filtered_front_depth);
         result.m_filtered_label.resize(std::size_t{raster} * raster);
+        result.m_filtered_front_depth.resize(result.m_filtered_label.size());
         for (u32 y = 0u; y < raster; ++y) {
             for (u32 x = 0u; x < raster; ++x) {
                 const auto *const words = reinterpret_cast<const u32 *>(
                     filtered_label.m_bytes.data() + std::size_t{y} * filtered_label.m_row_pitch + std::size_t{x} * 4u);
-                result.m_filtered_label[std::size_t{y} * raster + x] = *words & 0xffffu;
+                const std::size_t index = std::size_t{y} * raster + x;
+                result.m_filtered_label[index] = *words;
+                std::memcpy(
+                    &result.m_filtered_front_depth[index],
+                    filtered_front.m_bytes.data() + std::size_t{y} * filtered_front.m_row_pitch + std::size_t{x} * 4u,
+                    sizeof(float));
             }
         }
 
         read_half4(*targets.m_filtered_base, result.m_filtered_base);
         read_half4(*targets.m_filtered_normal, result.m_filtered_normal_alpha);
         PPR_TEST_ASSERT(targets.m_filtered_thermal != nullptr);
-        std::vector<std::array<float, 4u>> thermal;
-        read_half4(*targets.m_filtered_thermal, thermal);
+        read_half4(*targets.m_filtered_thermal, result.m_filtered_thermal);
         result.m_filtered_density.resize(std::size_t{raster} * raster);
-        result.m_filtered_union_density.resize(result.m_filtered_density.size());
         for (std::size_t texel = 0u; texel < result.m_filtered_density.size(); ++texel) {
             result.m_filtered_density[texel] = result.m_filtered_base[texel][3u];
-            result.m_filtered_union_density[texel] = thermal[texel][3u];
         }
 
-        // The marker winner record: RGBA16 unorm, 8 bytes per raster texel. Decode
-        // both channels here so every probe speaks pixels and material ids instead
-        // of re-deriving the shader's encoding.
+        // Inspect one winning row per pixel in these isolated marker cohorts.
+        // The separate grid-pass probe verifies the four footprints with
+        // different winners in the same pixel.
         PPR_TEST_ASSERT(targets.m_marker != nullptr);
-        const TextureReadback marker_readback = readTexture(device, *targets.m_marker);
         result.m_marker.resize(std::size_t{raster} * raster);
-        for (u32 y = 0u; y < raster; ++y) {
-            for (u32 x = 0u; x < raster; ++x) {
-                const auto *const words = reinterpret_cast<const u16 *>(
-                    marker_readback.m_bytes.data() +
-                    std::size_t{y} * marker_readback.m_row_pitch +
-                    std::size_t{x} * 8u);
-                const auto value = [&words](const u32 channel) {
-                    // Unorm16 -> [0,1]; the material channel's own scale is the same
-                    // 65535 the shader encodes with.
-                    return double(words[channel]) / 65535.0;
-                };
-                std::array<double, 4u> &record = result.m_marker[std::size_t{y} * raster + x];
-                record[0u] = (value(0u) - 0.5) * kMarkerRecordScale;
-                record[1u] = (value(1u) - 0.5) * kMarkerRecordScale;
-                record[2u] = std::floor(value(2u) * kMarkerMaterialScale + 0.5);
-                record[3u] = value(3u);
+        for (u32 sample = 0u; sample < 4u; ++sample) {
+            const TextureReadback marker = readTexture(device, *targets.m_marker, sample);
+            for (u32 y = 0u; y < raster; ++y) {
+                for (u32 x = 0u; x < raster; ++x) {
+                    u32 selected{};
+                    std::memcpy(
+                        &selected,
+                        marker.m_bytes.data() + std::size_t{y} * marker.m_row_pitch + std::size_t{x} * sizeof(selected),
+                        sizeof(selected));
+                    auto &record = result.m_marker[std::size_t{y} * raster + x];
+                    if (selected == 0u or record[2u] != 0.0) {
+                        continue;
+                    }
+
+                    PPR_TEST_ASSERT(selected <= spec.m_particles.size());
+                    const auto &row = spec.m_particles[selected - 1u];
+                    const double px = row.m_x_m / double(result.m_pixel_world) - spec.m_camera_offset_px;
+                    const double py = double(raster) - row.m_y_m / double(result.m_pixel_world);
+                    record = {
+                        px - (double(x) + 0.5), py - (double(y) + 0.5), double(row.m_material),
+                        markerEnergyForFrame(result, row.m_radius_m)};
+                }
             }
         }
 
@@ -10338,12 +10348,16 @@ namespace pP::tests::detail::WorldLightingMaterial {
     // Timing runs skip intermediate readbacks and report warm samples only.
     [[nodiscard]] std::vector<DensityFrameResult> runDensityCohort(
         Fixture &fixture, const DensityCohortSpec &spec, const u32 frames, const bool hold_after_first = false,
-        std::vector<DensityFrameTiming> *const timings = nullptr) {
+        std::vector<DensityFrameTiming> *const timings = nullptr, const bool unaliased_reference = true) {
         std::vector<DensityFrameResult> results;
         Renderer renderer{};
         PPR_TEST_ASSERT(not renderer.initialize(*fixture.m_rhi));
         GridPass grid{};
         PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+        if (unaliased_reference) {
+            grid.preserveUnfilteredParticleFieldForTest();
+        }
+
         PPR_DEFER {
             PPR_TEST_ASSERT(not renderer.waitOnHost());
             PPR_TEST_ASSERT(not grid.shutdown());
@@ -10771,8 +10785,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             // The resolve target is the 1x image the pass writes at end-of-pass;
             // the readback samples that resolved texel, never the 4x surface.
             if (not queries or frame + 1u == frames) {
-                results.push_back(
-                    readDensityFrame(device, grid.particleSurfaceTargetsForTest(), *scene_resolve, raster));
+                results.push_back(readDensityFrame(device, grid.particleSurfaceTargetsForTest(), *scene_resolve, spec));
             }
         }
 
@@ -11761,7 +11774,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
 
             const std::size_t index = std::size_t(iy) * frame.m_raster + std::size_t(ix);
-            return double(frame.m_filtered_union_density[index]);
+            return double(frame.m_filtered_thermal[index][3u]);
         };
         const int base_x = int(std::floor(sx - 0.5));
         const int base_y = int(std::floor(sy - 0.5));
@@ -11806,6 +11819,16 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto frames = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(frames.size() == 1u);
         const auto &frame = frames[0];
+
+        const auto aliased = runDensityCohort(fixture, cohort, 1u, false, nullptr, false);
+        PPR_TEST_ASSERT(aliased.size() == 1u);
+        PPR_TEST_ASSERT(aliased[0].m_filtered_label == frame.m_filtered_label);
+        PPR_TEST_ASSERT(aliased[0].m_filtered_front_depth == frame.m_filtered_front_depth);
+        PPR_TEST_ASSERT(aliased[0].m_filtered_base == frame.m_filtered_base);
+        PPR_TEST_ASSERT(aliased[0].m_filtered_normal_alpha == frame.m_filtered_normal_alpha);
+        PPR_TEST_ASSERT(aliased[0].m_filtered_thermal == frame.m_filtered_thermal);
+        PPR_TEST_ASSERT(aliased[0].m_composite == frame.m_composite);
+
         double reference_area = 0.0;
         double measured_area = 0.0;
         double edge_error = 0.0;
@@ -13079,7 +13102,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                                 "particle footprint pixel ({},{}): actual {:.6f} versus {:.6f}, density {:.6f}, "
                                 "union density {:.6f}, marker offset ({:.6f},{:.6f})",
                                 x, y, actual, expected, frame.m_filtered_density[index],
-                                frame.m_filtered_union_density[index], frame.m_marker[index][0u],
+                                frame.m_filtered_thermal[index][3u], frame.m_marker[index][0u],
                                 frame.m_marker[index][1u]));
                     }
                     expected_area += expected;

@@ -2968,7 +2968,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto ready = grid.particleSurfacePreparationForTest();
         const auto initial = settled_slots[ready.m_slot];
         PPR_TEST_ASSERT(initial.m_label != nullptr and initial.m_last_use != kFenceValueNone);
-        PPR_TEST_ASSERT(initial.m_image_bytes == u64{initial.m_width} * initial.m_height * 96u);
+        PPR_TEST_ASSERT(initial.m_image_bytes == u64{initial.m_width} * initial.m_height * 84u);
 
         // Model a reader whose fence has not completed yet. Neither growing
         // nor shrinking may admit new images until that same reader settles.
@@ -2986,8 +2986,8 @@ namespace pP::tests::detail::WorldLightingSettlement {
             }
         }
 
-        // Six raw images and H's label/base/normal succeed before horizontal
-        // thermal fails. Stage A still submits without an old or partial field.
+        // Selection, marker and the raw bundle succeed before an allocation
+        // in horizontal scratch fails. Stage A still submits without an old or partial field.
         resizeEditorWindow(*windows, *main_window, int2{1281, 721});
         // The native boundary preserves this exact identity and the engine RHI
         // category maps it to the condition the seam injects below.

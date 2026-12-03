@@ -983,10 +983,12 @@ export namespace pP {
         struct ParticleSurfaceTargetsForTest {
             rhi::ITexture *m_label{};
             rhi::ITexture *m_depth{};
+            rhi::ITexture *m_front_depth{};
             rhi::ITexture *m_base{};
             rhi::ITexture *m_normal{};
             rhi::ITexture *m_thermal{};
             rhi::ITexture *m_filtered_label{};
+            rhi::ITexture *m_filtered_front_depth{};
             rhi::ITexture *m_filtered_base{};
             rhi::ITexture *m_filtered_normal{};
             rhi::ITexture *m_filtered_thermal{};
@@ -1005,12 +1007,15 @@ export namespace pP {
             }
 
             const ParticleSurfaceSlot &slot = m_particle_surface_slots[m_particle_surface_slot];
+            const auto &raw = slot.m_field;
+            const auto &filtered = slot.filtered();
             return {
-                slot.m_label.get(), slot.m_depth.get(), slot.m_base.get(), slot.m_normal.get(), slot.m_thermal.get(),
-                slot.m_vertical.m_label.get(), slot.m_vertical.m_base.get(), slot.m_vertical.m_normal.get(),
-                slot.m_vertical.m_thermal.get(), slot.m_marker.get(), m_world.m_particle_surface.m_class_mask,
-                m_particle_surface_pixel_world, m_particle_surface_filter_samples_per_cell,
-                m_particle_surface_filter_halo, m_particle_surface_filter_required_halo};
+                raw.m_label.get(), slot.m_depth.get(), raw.m_front_depth.get(), raw.m_base.get(), raw.m_normal.get(),
+                raw.m_thermal.get(), filtered.m_label.get(), filtered.m_front_depth.get(), filtered.m_base.get(),
+                filtered.m_normal.get(), filtered.m_thermal.get(), slot.m_marker.get(),
+                m_world.m_particle_surface.m_class_mask, m_particle_surface_pixel_world,
+                m_particle_surface_filter_samples_per_cell, m_particle_surface_filter_halo,
+                m_particle_surface_filter_required_halo};
         }
 
         // Test-only readiness and allocation observations.
@@ -1044,8 +1049,11 @@ export namespace pP {
             }
 
             const ParticleSurfaceSlot &target = m_particle_surface_slots[slot];
-            return {target.m_label.get(), target.m_image_bytes, target.m_last_use, target.m_width, target.m_height};
+            return {
+                target.m_field.m_label.get(), target.m_image_bytes, target.m_last_use, target.m_width, target.m_height};
         }
+
+        void preserveUnfilteredParticleFieldForTest() noexcept;
 
         // Override the static ceiling after reserve; nullopt restores the
         // device's boot-time value. Never sample native pressure for this seam.
@@ -2077,6 +2085,8 @@ export namespace pP {
         struct ParticleSurfaceBundle {
             rhi::ComPtr<rhi::ITexture> m_label{};
             rhi::ComPtr<rhi::ITextureView> m_label_view{};
+            rhi::ComPtr<rhi::ITexture> m_front_depth{};
+            rhi::ComPtr<rhi::ITextureView> m_front_depth_view{};
             rhi::ComPtr<rhi::ITexture> m_base{};
             rhi::ComPtr<rhi::ITextureView> m_base_view{};
             rhi::ComPtr<rhi::ITexture> m_normal{};
@@ -2087,6 +2097,8 @@ export namespace pP {
             [[nodiscard]] bool complete() const noexcept {
                 return m_label and
                        m_label_view and
+                       m_front_depth and
+                       m_front_depth_view and
                        m_base and
                        m_base_view and
                        m_normal and
@@ -2096,43 +2108,36 @@ export namespace pP {
             }
         };
 
-        // One completion-selected surface bundle: the selection label and depth,
-        // the Q/G/T attributes, the marker winner record and the two separable
-        // smoothing scratch bundles. Replaced only after this slot's last reader
-        // completed; an in-flight bundle is never reused.
+        // A -> B -> A field, plus the 1x selection depth used serially by each
+        // marker layer and the label pass. The slot is completion-selected.
         struct ParticleSurfaceSlot {
-            rhi::ComPtr<rhi::ITexture> m_label{};
-            rhi::ComPtr<rhi::ITextureView> m_label_view{};
+            ParticleSurfaceBundle m_field{};
+            ParticleSurfaceBundle m_horizontal{};
+            ParticleSurfaceBundle m_reference_for_test{};
+
             rhi::ComPtr<rhi::ITexture> m_depth{};
             rhi::ComPtr<rhi::ITextureView> m_depth_view{};
-            rhi::ComPtr<rhi::ITexture> m_base{};
-            rhi::ComPtr<rhi::ITextureView> m_base_view{};
-            rhi::ComPtr<rhi::ITexture> m_normal{};
-            rhi::ComPtr<rhi::ITextureView> m_normal_view{};
-            rhi::ComPtr<rhi::ITexture> m_thermal{};
-            rhi::ComPtr<rhi::ITextureView> m_thermal_view{};
-
-            // The minimum-presence winner record the composite reads beside the
-            // filtered field: one RGBA16Unorm texel per raster pixel, 8 bytes. .xy
-            // is the nearest liquid particle's centre as an offset from the texel
-            // centre over +/-4 pixels, .z its material id as m/65535 and .w its
-            // linear energy factor (one at or above one content pixel of projected
-            // reference area, the area ratio below it, so a sub-pixel row fades
-            // instead of rendering a hot dot). Rewritten by the marker pass every
-            // rendered frame.
             rhi::ComPtr<rhi::ITexture> m_marker{};
             rhi::ComPtr<rhi::ITextureView> m_marker_view{};
-            // Horizontal-pass output, then the final filtered field the composite
-            // reconstructs. 56 bytes per raster texel of scratch per slot.
-            ParticleSurfaceBundle m_horizontal{};
-            ParticleSurfaceBundle m_vertical{};
+            std::array<rhi::ComPtr<rhi::ITextureView>, 4u> m_marker_layers{};
+            // Sample zero uses the cached pipeline's ordinary slot root.
+            std::array<rhi::ComPtr<rhi::IShaderObject>, 3u> m_additional_marker_roots{};
+
             u64 m_image_bytes{};
             FenceCompletionValue m_last_use{kFenceValueNone};
             u32 m_width{}, m_height{};
             bool m_spatial_msaa{};
 
+            [[nodiscard]] ParticleSurfaceBundle &filtered() noexcept {
+                return m_reference_for_test.m_label ? m_reference_for_test : m_field;
+            }
+
+            [[nodiscard]] const ParticleSurfaceBundle &filtered() const noexcept {
+                return m_reference_for_test.m_label ? m_reference_for_test : m_field;
+            }
+
             [[nodiscard]] bool matches(u32 width, u32 height, bool spatial_msaa) const noexcept {
-                return m_label and m_width == width and m_height == height and m_spatial_msaa == spatial_msaa;
+                return m_field.m_label and m_width == width and m_height == height and m_spatial_msaa == spatial_msaa;
             }
         };
 
@@ -2235,8 +2240,8 @@ export namespace pP {
         std::optional<RenderPipelineKey> m_particle_surface_composite_optical_key{};
         std::optional<GridCachedPipeline> m_particle_surface_composite_optical_pipeline{};
         // The separable smoothing pair. The horizontal pass reads the accumulation
-        // targets and writes m_horizontal; the vertical pass reads that and writes
-        // m_vertical, which is the field the composite reconstructs.
+        // targets and writes m_horizontal; the vertical pass reads that and
+        // overwrites m_field before the composite reads it.
         ParticleSurfaceFilterProgram m_particle_surface_filter_horizontal{};
         ParticleSurfaceFilterProgram m_particle_surface_filter_vertical{};
         // The unclamped ceil(3*sigma*samples_per_cell), for the cost fixture.
@@ -2254,6 +2259,7 @@ export namespace pP {
         u32 m_particle_surface_filter_halo{};
         bool m_particle_surface_encoded{};
         bool m_particle_surface_readback{};
+        bool m_particle_surface_preserve_unfiltered_for_test{};
         EParticleSurfacePreparation m_particle_surface_preparation{EParticleSurfacePreparation::unprepared};
         EParticleSurfaceUnavailable m_particle_surface_unavailable{EParticleSurfaceUnavailable::none};
         // Records are device-scoped and keyed by raster extent and mode.

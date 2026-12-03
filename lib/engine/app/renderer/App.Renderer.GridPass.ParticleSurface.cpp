@@ -20,32 +20,23 @@ namespace pP {
     // One field for non-gas rows, using the prepared IDs and indirect arguments
     // that also feed the separate gas draw:
     //
-    //   label selection  R32Uint L = winning material and binary16 world Z;
-    //                    transient D32Float = nearest projected physical depth.
-    //   presence marker  M = RGBA16Unorm nearest centre (pixel offset from
-    //                    the texel centre) + its material, Z = nearest pixel
-    //                    distance. No blend, strict Less, depth writes, one
-    //                    candidate quad of 1.7071 raster samples per admitted row.
+    //   label selection  R32Uint material and R32Float world front depth;
+    //                    transient D32Float selects the nearest projected hit.
+    //   presence marker  R32Uint source row per sample footprint. Strict Less
+    //                    selects the greatest energy-weighted contribution.
+    //                    All four footprints reuse the same D32Float.
     //   accumulation     Q/G carry the winning material's weighted reflectance,
     //                    solid normal or liquid chord/T, opacity and density. T holds
     //                    weighted solid thermal radiance and all-material density.
     //   smoothing        two separable tiled Gaussian dispatches at sigma = 0.15
     //                    world cell (+/-3 sigma), label-masked except for total density.
-    //                    Horizontal into a
-    //                    scratch L/Q/G/T bundle and vertical into the final field.
-    //   composite        one categorical four-tap reconstruction of the FILTERED
-    //                    field, a binary occupancy decision per scene sample
-    //                    (max(label density, total density) > theta) and one deferred response evaluation per
-    //                    occupied sample, drawn at each admitted class's existing
-    //                    depth/blend slot. Coverage is C = max(B, F): the physical
-    //                    body B wins every tie, and F is the unfiltered presence
-    //                    marker evaluated at each scene sample.
+    //                    Horizontal into scratch, vertical back into the field.
+    //   composite        integrate the density contour and the marker's
+    //                    contribution on the uncovered part of each footprint;
+    //                    reconstruct the material and shade the result.
     //
-    // There is no temporal history, no dirty-tile cache and no readback. Every
-    // target clears to its exact empty value every rendered frame, the marker
-    // record is re-drawn from the current camera, and the two scratch bundles are
-    // rewritten by the filter every rendered frame, so a held publication with an
-    // unchanged camera reproduces the field and the marker bit for bit.
+    // The slot stores only the current render's scratch. Raster outputs clear
+    // each frame and both filter dispatches fully rewrite their targets.
 
     namespace {
         rhi::BufferRange particleSurfaceRange(rhi::IBuffer *const buffer) noexcept {
@@ -97,7 +88,8 @@ namespace pP {
 
         // Raw L/D32/Q/G/T + marker, and two L/Q/G/T filter bundles.
         // All 14 images are single-sampled in both scene modes.
-        constexpr u64 kParticleSurfaceBytesPerPixel{(4u + 4u + 3u * 8u + 8u) + 2u * (4u + 3u * 8u)};
+        constexpr u64 kParticleSurfaceBytesPerPixel{2u * (4u + 4u + 3u * 8u) + 4u + 4u * 4u};
+        static_assert(kParticleSurfaceBytesPerPixel == 84u);
         constexpr u64 kParticleSurfaceMinimumReserve{128ull * 1024ull * 1024ull};
         constexpr u64 kParticleSurfaceBudgetStep{64ull * 1024ull * 1024ull};
         // An actual OOM may pay for one synchronous driver query per 120
@@ -226,6 +218,13 @@ namespace pP {
         m_particle_surface_readback = true;
     }
 
+    void GridPass::preserveUnfilteredParticleFieldForTest() noexcept {
+        PPR_ASSERT(std::ranges::none_of(m_particle_surface_slots, [](const auto &slot) {
+            return slot.m_field.m_label.get() != nullptr;
+        }));
+        m_particle_surface_preserve_unfiltered_for_test = true;
+    }
+
     void GridPass::retireParticleSurfaceSlot_(const u32 index) noexcept {
         // Roots retain views independently of the slot. Drop those bindings
         // first so retirement actually releases the images before a resize.
@@ -256,7 +255,7 @@ namespace pP {
 
     Expected<EParticleSurfaceUnavailable> GridPass::allocateParticleSurfaceTarget_(
         rhi::IDevice &device, ParticleSurfaceSlot &slot, const u32 width, const u32 height, const u64 image_bytes) {
-        PPR_ASSERT(not slot.m_label);
+        PPR_ASSERT(not slot.m_field.m_label);
         ++m_particle_surface_allocation_attempts;
 
         // One-shot test seam: the successful creates counted here are target
@@ -302,73 +301,54 @@ namespace pP {
         desc.size = {.width = width, .height = height, .depth = 1u};
         desc.arrayLength = 1u;
         desc.mipCount = 1u;
-        desc.format = rhi::Format::R32Uint;
         desc.memoryType = rhi::MemoryType::DeviceLocal;
-        desc.usage = static_cast<rhi::TextureUsage>(
-            static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
-        desc.defaultState = rhi::ResourceState::ShaderResource;
-        desc.label = "grid particle surface label";
-        create_target(desc, bundle.m_label, bundle.m_label_view);
 
-        // Transient: synthetic for the marker, then cleared for physical
-        // nearest selection. L is the durable depth record.
+        // Reuse D32 for the four coverage winners, then the physical front.
         desc.format = rhi::Format::D32Float;
         desc.usage = rhi::TextureUsage::DepthStencil;
         desc.defaultState = rhi::ResourceState::DepthWrite;
         desc.label = "grid particle surface selection depth";
         create_target(desc, bundle.m_depth, bundle.m_depth_view);
 
-        // Q, G and T: the three attribute sums. RGBA16F carries signed normal
-        // components and HDR thermal radiance with additive blending.
-        desc.format = rhi::Format::RGBA16Float;
-        desc.usage = static_cast<rhi::TextureUsage>(
-            static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
-        desc.defaultState = rhi::ResourceState::ShaderResource;
-        desc.label = "grid particle surface base+density (Q)";
-        create_target(desc, bundle.m_base, bundle.m_base_view);
-
-        desc.label = "grid particle surface geometry+alpha (G)";
-        create_target(desc, bundle.m_normal, bundle.m_normal_view);
-
-        desc.label = "grid particle surface thermal (T)";
-        create_target(desc, bundle.m_thermal, bundle.m_thermal_view);
-
-        // The minimum-presence winner record, one texel per raster pixel. Eight
-        // bytes per texel: .xy is the nearest centre's offset from the texel centre
-        // over +/-4 pixels (unorm quantum 1.22e-4 px), .z is the winner's material
-        // as m/65535 and .w is the winner's linear energy factor for the sample
-        // (one at or above one content pixel of projected reference area, the area
-        // ratio below it, so a sub-pixel row fades instead of rendering a hot dot).
-        // Unorm rather than float because the offset needs an absolute quantum; the
-        // composite evaluates the distance at its own scene sample, so no coverage
-        // is ever stored here.
-        desc.format = rhi::Format::RGBA16Unorm;
+        desc.format = rhi::Format::R32Uint;
+        desc.type = rhi::TextureType::Texture2DArray;
+        desc.arrayLength = static_cast<u32>(bundle.m_marker_layers.size());
         desc.usage = static_cast<rhi::TextureUsage>(
             static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
         desc.defaultState = rhi::ResourceState::ShaderResource;
         desc.label = "grid particle surface marker";
         create_target(desc, bundle.m_marker, bundle.m_marker_view);
+        for (u32 sample = 0u; sample < desc.arrayLength and not creation_error; ++sample) {
+            rhi::TextureViewDesc view{};
+            view.subresourceRange = {.layer = sample, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
+            creation_error = rhi::make_error_code(
+                bundle.m_marker->createView(view, bundle.m_marker_layers[sample].writeRef()));
+        }
 
-        // The two separable smoothing bundles at the same raster size. Each is one
-        // 4-byte label plus three RGBA16F sums per texel (28 bytes/texel, 56 bytes of
-        // added scratch per slot); the horizontal pass writes the first and the
-        // vertical pass reads it and writes the second, so neither is filtered in
-        // place and no dispatch reads the buffer it writes.
-        const auto create_bundle = [&](const char *const label, ParticleSurfaceBundle &into) {
+        // Bundle A starts as render targets and holds the filtered result;
+        // bundle B is only used by the separable kernels.
+        const auto create_bundle = [&](const char *const label, const bool raster, ParticleSurfaceBundle &into) {
             rhi::TextureDesc scratch{};
             scratch.type = rhi::TextureType::Texture2D;
             scratch.size = {.width = width, .height = height, .depth = 1u};
             scratch.arrayLength = 1u;
             scratch.mipCount = 1u;
             scratch.memoryType = rhi::MemoryType::DeviceLocal;
-            scratch.usage = static_cast<rhi::TextureUsage>(
-                static_cast<u32>(rhi::TextureUsage::ShaderResource) |
-                static_cast<u32>(rhi::TextureUsage::UnorderedAccess));
+            u32 usage = static_cast<u32>(rhi::TextureUsage::ShaderResource) |
+                        static_cast<u32>(rhi::TextureUsage::UnorderedAccess);
+            if (raster) {
+                usage |= static_cast<u32>(rhi::TextureUsage::RenderTarget);
+            }
+
+            scratch.usage = static_cast<rhi::TextureUsage>(usage);
             scratch.defaultState = rhi::ResourceState::ShaderResource;
             scratch.label = label;
 
             scratch.format = rhi::Format::R32Uint;
             create_target(scratch, into.m_label, into.m_label_view);
+
+            scratch.format = rhi::Format::R32Float;
+            create_target(scratch, into.m_front_depth, into.m_front_depth_view);
 
             scratch.format = rhi::Format::RGBA16Float;
             create_target(scratch, into.m_base, into.m_base_view);
@@ -376,8 +356,11 @@ namespace pP {
             create_target(scratch, into.m_thermal, into.m_thermal_view);
         };
 
-        create_bundle("grid particle surface smoothing scratch (horizontal)", bundle.m_horizontal);
-        create_bundle("grid particle surface smoothing scratch (vertical)", bundle.m_vertical);
+        create_bundle("grid particle surface field", true, bundle.m_field);
+        create_bundle("grid particle surface horizontal scratch", false, bundle.m_horizontal);
+        if (m_particle_surface_preserve_unfiltered_for_test) {
+            create_bundle("grid particle surface unaliased test reference", false, bundle.m_reference_for_test);
+        }
 
         if (creation_error == std::errc::not_enough_memory or
             creation_error == rhi::make_error_code(rhi::errc::not_available)) {
@@ -720,10 +703,11 @@ namespace pP {
         // per pipeline AND per slot, so a slot a given pass has never visited
         // inherits nothing.
         const std::array raster_viewport{viewport.originX, viewport.originY, viewport.extentX, viewport.extentY};
-        const auto bind_common = [&](GridCachedPipeline &pipeline, rhi::ShaderCursor &cursor) -> std::error_code {
+        const auto bind_common = [&](rhi::ShaderCursor &cursor, const u32 marker_sample = 0u) -> std::error_code {
             u32 availability{};
             PPR_RETURN_ERROR_ON_FAIL(GridPass, bindParticleSurfaceInputs_(context.m_device, cursor, availability));
-            auto &frame_cursor = pipeline.m_slot_frame_cursors[slot_index];
+            rhi::ShaderCursor frame_cursor{};
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_grid_frame"].getDereferenced(frame_cursor));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, uploadParticleSurfaceFrame_(frame_cursor, availability));
             // Selection and accumulation rays use this pass's exact guarded raster.
             PPR_RETURN_ERROR_ON_FAIL(
@@ -733,6 +717,7 @@ namespace pP {
             ParticleSurfaceConstants constants{};
             constants.m_pixel_world = m_particle_surface_pixel_world;
             constants.m_slab_thickness = m_world.m_reference_thickness_m;
+            constants.m_sample_count = marker_sample;
             const rhi::ShaderCursor lane_field = cursor["g_particle_surface"];
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass,
@@ -765,15 +750,10 @@ namespace pP {
         };
 
         // --- minimum-presence marker -----------------------------------
-        // One kParticleMarkerQuadRadius candidate per admitted moving row, over the
-        // same prepared instances and indirect arguments as the splat. The record is
-        // the NEAREST particle centre per raster texel under the same
-        // strict-Less/first-stable order the label uses, and it exists even where
-        // every quadrature point of that row lies outside its texel: that is exactly
-        // the far-zoom row the density field cannot express. Nothing here reads or
-        // writes the label, the density or the filtered bundle.
+        // Select the most energy-weighted coverage for each footprint over
+        // the same prepared rows as the splat. The four passes share 1x D32.
         RenderPipelineSignature marker_signature{};
-        marker_signature.m_color_formats[0] = rhi::Format::RGBA16Unorm;
+        marker_signature.m_color_formats[0] = rhi::Format::R32Uint;
         marker_signature.m_color_format_count = 1u;
         marker_signature.m_depth_stencil_format = rhi::Format::D32Float;
         marker_signature.m_sample_count = SampleCount::x1;
@@ -783,11 +763,9 @@ namespace pP {
             "grid particle surface marker pipeline");
         PPR_RETURN_ERROR_ON_FAIL(GridPass, marker);
 
-        state(slot.m_marker.get(), rhi::ResourceState::RenderTarget);
         state(slot.m_depth.get(), rhi::ResourceState::DepthWrite);
 
         rhi::RenderPassColorAttachment marker_attachment{};
-        marker_attachment.view = slot.m_marker_view;
         marker_attachment.loadOp = rhi::LoadOp::Clear;
         marker_attachment.storeOp = rhi::StoreOp::Store;
         // The zero clear is the empty record: material zero owns nothing.
@@ -799,7 +777,23 @@ namespace pP {
         marker_depth.depthStoreOp = rhi::StoreOp::DontCare;
         marker_depth.depthClearValue = 1.0f;
 
-        {
+        for (u32 sample = 0u; sample < slot.m_marker_layers.size(); ++sample) {
+            if (sample != 0u) {
+                context.m_encoder.globalBarrier();
+            }
+
+            const rhi::SubresourceRange layer{.layer = sample, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
+            context.m_encoder.setTextureState(slot.m_marker.get(), layer, rhi::ResourceState::RenderTarget);
+            marker_attachment.view = slot.m_marker_layers[sample];
+
+            auto &root = sample == 0u ? (*marker)->m_slot_roots[slot_index]
+                                      : slot.m_additional_marker_roots[sample - 1u];
+            if (not root) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, rhi::countFrameResource(context.m_device.createRootShaderObject(
+                                  m_particle_surface_marker_program, root.writeRef())));
+            }
+
             rhi::RenderPassDesc pass_desc{};
             pass_desc.colorAttachments = &marker_attachment;
             pass_desc.colorAttachmentCount = 1u;
@@ -820,10 +814,10 @@ namespace pP {
                     .vertexBuffers = {},
                     .indexBuffer = {}});
 
-            rhi::ShaderCursor cursor{(*marker)->m_slot_roots[slot_index].get()};
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_common(**marker, cursor));
+            rhi::ShaderCursor cursor{root.get()};
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_common(cursor, sample));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_draw_source(cursor));
-            pass->bindPipeline((*marker)->m_pipeline, (*marker)->m_slot_roots[slot_index].get());
+            pass->bindPipeline((*marker)->m_pipeline, root.get());
             markPipelineUse_(**marker, slot_index);
             if (draw) {
                 pass->drawIndirect(1u, rhi::BufferOffsetPair{args});
@@ -838,12 +832,15 @@ namespace pP {
         // writes before physical selection clears the marker distance, and
         // publish the record to the composite's later read.
         context.m_encoder.globalBarrier();
-        state(slot.m_marker.get(), rhi::ResourceState::ShaderResource);
+        const rhi::SubresourceRange marker_layers{
+            .layer = 0u, .layerCount = static_cast<u32>(slot.m_marker_layers.size()), .mip = 0u, .mipCount = 1u};
+        context.m_encoder.setTextureState(slot.m_marker.get(), marker_layers, rhi::ResourceState::ShaderResource);
 
         // --- selection -------------------------------------------------
         RenderPipelineSignature selection_signature{};
         selection_signature.m_color_formats[0] = rhi::Format::R32Uint;
-        selection_signature.m_color_format_count = 1u;
+        selection_signature.m_color_formats[1] = rhi::Format::R32Float;
+        selection_signature.m_color_format_count = 2u;
         selection_signature.m_depth_stencil_format = rhi::Format::D32Float;
         selection_signature.m_sample_count = SampleCount::x1;
         const auto selection = particleSurfacePipeline_(
@@ -852,27 +849,30 @@ namespace pP {
             true, "grid particle surface selection pipeline");
         PPR_RETURN_ERROR_ON_FAIL(GridPass, selection);
 
-        state(slot.m_label.get(), rhi::ResourceState::RenderTarget);
+        auto &field = slot.m_field;
+        state(field.m_label.get(), rhi::ResourceState::RenderTarget);
+        state(field.m_front_depth.get(), rhi::ResourceState::RenderTarget);
         state(slot.m_depth.get(), rhi::ResourceState::DepthWrite);
 
-        rhi::RenderPassColorAttachment label_attachment{};
-        label_attachment.view = slot.m_label_view;
-        label_attachment.loadOp = rhi::LoadOp::Clear;
-        label_attachment.storeOp = rhi::StoreOp::Store;
+        std::array<rhi::RenderPassColorAttachment, 2u> selection_attachments{};
+        selection_attachments[0] = {
+            .view = field.m_label_view, .loadOp = rhi::LoadOp::Clear, .storeOp = rhi::StoreOp::Store};
+        selection_attachments[1] = {
+            .view = field.m_front_depth_view, .loadOp = rhi::LoadOp::Clear, .storeOp = rhi::StoreOp::Store};
         // Empty texel: the default zero clear means no material owns it and no
         // composite reconstructs there.
         rhi::RenderPassDepthStencilAttachment depth_attachment{};
         depth_attachment.view = slot.m_depth_view;
         depth_attachment.depthLoadOp = rhi::LoadOp::Clear;
-        // Physical D32 is transient; readers decode linear Z from L. Only the
+        // Physical D32 is transient; readers use the separate linear front. Only the
         // fixed-input fixture retains D32 to compare against the closed form.
         depth_attachment.depthStoreOp = m_particle_surface_readback ? rhi::StoreOp::Store : rhi::StoreOp::DontCare;
         depth_attachment.depthClearValue = 1.0f;
 
         {
             rhi::RenderPassDesc pass_desc{};
-            pass_desc.colorAttachments = &label_attachment;
-            pass_desc.colorAttachmentCount = 1u;
+            pass_desc.colorAttachments = selection_attachments.data();
+            pass_desc.colorAttachmentCount = static_cast<u32>(selection_attachments.size());
             pass_desc.depthStencilAttachment = &depth_attachment;
             auto *const pass = context.m_encoder.beginRenderPass(pass_desc);
             PPR_RETURN_ERROR_ON_FAIL(
@@ -891,7 +891,7 @@ namespace pP {
                     .indexBuffer = {}});
 
             rhi::ShaderCursor cursor{(*selection)->m_slot_roots[slot_index].get()};
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_common(**selection, cursor));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_common(cursor));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_draw_source(cursor));
             pass->bindPipeline((*selection)->m_pipeline, (*selection)->m_slot_roots[slot_index].get());
             markPipelineUse_(**selection, slot_index);
@@ -905,7 +905,7 @@ namespace pP {
         }
 
         // The completed label is read by every accumulation fragment.
-        state(slot.m_label.get(), rhi::ResourceState::ShaderResource);
+        state(field.m_label.get(), rhi::ResourceState::ShaderResource);
 
         // --- accumulation ----------------------------------------------
         RenderPipelineSignature attribute_signature{};
@@ -920,22 +920,22 @@ namespace pP {
             EParticleSurfacePipelineState::attributes, false, "grid particle surface attribute pipeline");
         PPR_RETURN_ERROR_ON_FAIL(GridPass, accumulation);
 
-        state(slot.m_base.get(), rhi::ResourceState::RenderTarget);
-        state(slot.m_normal.get(), rhi::ResourceState::RenderTarget);
-        state(slot.m_thermal.get(), rhi::ResourceState::RenderTarget);
+        state(field.m_base.get(), rhi::ResourceState::RenderTarget);
+        state(field.m_normal.get(), rhi::ResourceState::RenderTarget);
+        state(field.m_thermal.get(), rhi::ResourceState::RenderTarget);
 
         // The attribute targets clear to exact zero every rendered frame; a
         // cleared target is the empty field, never last frame's sums.
         std::array<rhi::RenderPassColorAttachment, 3u> attributes{};
         attributes[0].loadOp = rhi::LoadOp::Clear;
         attributes[0].storeOp = rhi::StoreOp::Store;
-        attributes[0].view = slot.m_base_view;
+        attributes[0].view = field.m_base_view;
         attributes[1].loadOp = rhi::LoadOp::Clear;
         attributes[1].storeOp = rhi::StoreOp::Store;
-        attributes[1].view = slot.m_normal_view;
+        attributes[1].view = field.m_normal_view;
         attributes[2].loadOp = rhi::LoadOp::Clear;
         attributes[2].storeOp = rhi::StoreOp::Store;
-        attributes[2].view = slot.m_thermal_view;
+        attributes[2].view = field.m_thermal_view;
 
         {
             rhi::RenderPassDesc pass_desc{};
@@ -959,12 +959,12 @@ namespace pP {
 
             auto *const root = (*accumulation)->m_slot_roots[slot_index].get();
             rhi::ShaderCursor cursor{root};
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_common(**accumulation, cursor));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_common(cursor));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_draw_source(cursor));
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass,
-                slot.m_label_view ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_label"].setBinding(rhi::Binding(slot.m_label_view)));
+                field.m_label_view ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_label"].setBinding(rhi::Binding(field.m_label_view)));
             pass->bindPipeline((*accumulation)->m_pipeline, root);
             markPipelineUse_(**accumulation, slot_index);
             if (draw) {
@@ -976,36 +976,21 @@ namespace pP {
             context.m_encoder.writeTimestamp(m_particle_timing_queries, 2u);
         }
 
-        // Q/G/T are read by the smoothing pass; the label stays readable.
-        state(slot.m_base.get(), rhi::ResourceState::ShaderResource);
-        state(slot.m_normal.get(), rhi::ResourceState::ShaderResource);
-        state(slot.m_thermal.get(), rhi::ResourceState::ShaderResource);
-
         // --- smoothing: horizontal into scratch, vertical into the field ----
         // The field is filtered over its own target extent, not the frame's
         // scissor: the composite reconstructs every raster texel, and texels the
         // accumulation never visited hold the exact empty value, so filtering them
         // is a defined no-op rather than a truncated halo.
-        ParticleSurfaceBundle accumulation_field{};
-        accumulation_field.m_label = slot.m_label;
-        accumulation_field.m_label_view = slot.m_label_view;
-        accumulation_field.m_base = slot.m_base;
-        accumulation_field.m_base_view = slot.m_base_view;
-        accumulation_field.m_normal = slot.m_normal;
-        accumulation_field.m_normal_view = slot.m_normal_view;
-        accumulation_field.m_thermal = slot.m_thermal;
-        accumulation_field.m_thermal_view = slot.m_thermal_view;
-
         {
             context.m_encoder.pushDebugGroup("Particles.Surface.Filter.Horizontal", {});
             PPR_DEFER {
                 context.m_encoder.popDebugGroup();
             };
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, encodeParticleSurfaceFilter_(
-                              context, m_particle_surface_filter_horizontal, slot_index, accumulation_field,
-                              slot.m_horizontal, slot.m_width, slot.m_height,
-                              m_particle_surface_filter_samples_per_cell, m_particle_surface_filter_halo));
+                GridPass,
+                encodeParticleSurfaceFilter_(
+                    context, m_particle_surface_filter_horizontal, slot_index, field, slot.m_horizontal, slot.m_width,
+                    slot.m_height, m_particle_surface_filter_samples_per_cell, m_particle_surface_filter_halo));
         }
         if (m_particle_timing_queries) {
             context.m_encoder.writeTimestamp(m_particle_timing_queries, 5u);
@@ -1013,26 +998,28 @@ namespace pP {
 
         // The horizontal scratch is complete before the vertical pass reads it.
         context.m_encoder.globalBarrier();
+        auto &filtered = slot.filtered();
         {
             context.m_encoder.pushDebugGroup("Particles.Surface.Filter.Vertical", {});
             PPR_DEFER {
                 context.m_encoder.popDebugGroup();
             };
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, encodeParticleSurfaceFilter_(
-                              context, m_particle_surface_filter_vertical, slot_index, slot.m_horizontal,
-                              slot.m_vertical, slot.m_width, slot.m_height, m_particle_surface_filter_samples_per_cell,
-                              m_particle_surface_filter_halo));
+                GridPass,
+                encodeParticleSurfaceFilter_(
+                    context, m_particle_surface_filter_vertical, slot_index, slot.m_horizontal, filtered, slot.m_width,
+                    slot.m_height, m_particle_surface_filter_samples_per_cell, m_particle_surface_filter_halo));
         }
         if (m_particle_timing_queries) {
             context.m_encoder.writeTimestamp(m_particle_timing_queries, 6u);
         }
 
         context.m_encoder.globalBarrier();
-        state(slot.m_vertical.m_label.get(), rhi::ResourceState::ShaderResource);
-        state(slot.m_vertical.m_base.get(), rhi::ResourceState::ShaderResource);
-        state(slot.m_vertical.m_normal.get(), rhi::ResourceState::ShaderResource);
-        state(slot.m_vertical.m_thermal.get(), rhi::ResourceState::ShaderResource);
+        state(filtered.m_label.get(), rhi::ResourceState::ShaderResource);
+        state(filtered.m_front_depth.get(), rhi::ResourceState::ShaderResource);
+        state(filtered.m_base.get(), rhi::ResourceState::ShaderResource);
+        state(filtered.m_normal.get(), rhi::ResourceState::ShaderResource);
+        state(filtered.m_thermal.get(), rhi::ResourceState::ShaderResource);
         return {};
     }
 
@@ -1078,6 +1065,9 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_particle_filter_source_label"].setBinding(rhi::Binding(source.m_label_view)));
         PPR_RETURN_ERROR_ON_FAIL(
+            GridPass,
+            cursor["g_particle_filter_source_front_depth"].setBinding(rhi::Binding(source.m_front_depth_view)));
+        PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_particle_filter_source_base"].setBinding(rhi::Binding(source.m_base_view)));
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_particle_filter_source_normal"].setBinding(rhi::Binding(source.m_normal_view)));
@@ -1087,6 +1077,9 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_particle_filter_target_label"].setBinding(rhi::Binding(target.m_label_view)));
         PPR_RETURN_ERROR_ON_FAIL(
+            GridPass,
+            cursor["g_particle_filter_target_front_depth"].setBinding(rhi::Binding(target.m_front_depth_view)));
+        PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_particle_filter_target_base"].setBinding(rhi::Binding(target.m_base_view)));
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_particle_filter_target_normal"].setBinding(rhi::Binding(target.m_normal_view)));
@@ -1095,10 +1088,12 @@ namespace pP {
 
         constexpr rhi::SubresourceRange whole{.layer = 0u, .layerCount = 1u, .mip = 0u, .mipCount = 1u};
         context.m_encoder.setTextureState(source.m_label.get(), whole, rhi::ResourceState::ShaderResource);
+        context.m_encoder.setTextureState(source.m_front_depth.get(), whole, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(source.m_base.get(), whole, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(source.m_normal.get(), whole, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(source.m_thermal.get(), whole, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(target.m_label.get(), whole, rhi::ResourceState::UnorderedAccess);
+        context.m_encoder.setTextureState(target.m_front_depth.get(), whole, rhi::ResourceState::UnorderedAccess);
         context.m_encoder.setTextureState(target.m_base.get(), whole, rhi::ResourceState::UnorderedAccess);
         context.m_encoder.setTextureState(target.m_normal.get(), whole, rhi::ResourceState::UnorderedAccess);
         context.m_encoder.setTextureState(target.m_thermal.get(), whole, rhi::ResourceState::UnorderedAccess);
@@ -1184,7 +1179,7 @@ namespace pP {
                 continue;
             }
 
-            if (candidate.m_label) {
+            if (candidate.m_field.m_label) {
                 retireParticleSurfaceSlot_(index);
             }
 
@@ -1359,6 +1354,11 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
             uploadParticleSurfaceFrame_(composite.m_slot_frame_cursors[m_particle_surface_slot], availability));
+        const auto &viewport = context.m_viewport;
+        const std::array raster_viewport{viewport.originX, viewport.originY, viewport.extentX, viewport.extentY};
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, composite.m_slot_frame_cursors[m_particle_surface_slot]["m_viewport"].setData(
+                          raster_viewport.data(), sizeof(raster_viewport)));
 
         ParticleSurfaceConstants constants{};
         constants.m_pixel_world = m_particle_surface_pixel_world;
@@ -1370,23 +1370,35 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_surface"].getDereferenced(lane_cursor));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, lane_cursor.setData(&constants, sizeof(constants)));
 
-        // The composite reconstructs the SMOOTHED field: the vertical pass's
-        // bundle, never the accumulation targets and never a scratch image.
+        // The vertical filter has overwritten the raw field, except in the
+        // explicit unaliased reference used for readback tests.
         const auto &slot = m_particle_surface_slots[m_particle_surface_slot];
+        const auto &field = slot.filtered();
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            slot.m_vertical.complete() ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+            GridPass, field.complete() ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_label"].setBinding(rhi::Binding(field.m_label_view)));
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, cursor["g_particle_label"].setBinding(rhi::Binding(slot.m_vertical.m_label_view)));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, cursor["g_particle_base"].setBinding(rhi::Binding(slot.m_vertical.m_base_view)));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, cursor["g_particle_normal"].setBinding(rhi::Binding(slot.m_vertical.m_normal_view)));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, cursor["g_particle_thermal"].setBinding(rhi::Binding(slot.m_vertical.m_thermal_view)));
+            GridPass, cursor["g_particle_front_depth"].setBinding(rhi::Binding(field.m_front_depth_view)));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_base"].setBinding(rhi::Binding(field.m_base_view)));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_normal"].setBinding(rhi::Binding(field.m_normal_view)));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_thermal"].setBinding(rhi::Binding(field.m_thermal_view)));
 
         // The marker winner record the composite unions with the reconstructed body.
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_marker"].setBinding(rhi::Binding(slot.m_marker_view)));
+        const auto &storage = *m_world.m_gpu_particles;
+        const auto &particle_slot = storage.m_slots[storage.m_selected_slot];
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, storage.m_packed and particle_slot.m_conic
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::state_not_recoverable));
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass,
+            cursor["g_particles"].setBinding(rhi::Binding(storage.m_packed, particleSurfaceRange(storage.m_packed))));
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, cursor["g_particle_conic"].setBinding(
+                          rhi::Binding(particle_slot.m_conic, particleSurfaceRange(particle_slot.m_conic))));
+        composite.m_slot_particle_buffers[m_particle_surface_slot] = storage.m_packed;
 
         context.m_pass.pushDebugGroup("Particles.Surface.Composite", {});
         PPR_DEFER {

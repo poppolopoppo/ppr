@@ -275,8 +275,8 @@ the resolved-cell terrain path, not the non-gas surface field below.
 `App.Renderer.GridPass.ParticleSurface.cpp` owns the shared non-gas surface field over the
 same prepared rows and indirect arguments: a minimum-presence marker pass
 (`vertexParticleSurfaceMarker`/`fragmentParticleSurfaceMarker`, one 1.7071-raster
-sample candidate per admitted row into an 8-byte-per-texel RGBA16Unorm winner
-record), a weight-qualified label selection pass (L/Z), an additive attribute accumulation (Q/G/T), the
+sample candidate per admitted row; one R32Uint row winner per MSAA footprint),
+a weight-qualified label and linear front-depth selection, additive attribute accumulation, the
 two separable world-width smoothing dispatches and the per-scene-sample deferred
 composite. Coverage also retains and smooths the sum across labels in T.a:
 subthreshold material seams can reach the body threshold together without mixing
@@ -286,10 +286,10 @@ only over the uncovered part. Body attributes come from valid contributing taps.
 Both classes reconstruct the front and geometric normal from the same
 categorical depth field. Liquids keep their sphere chord and optical response;
 solids intersect a conic-deformed rounded box and apply authored normal detail
-to its geometric normal for the categorical CH response. The label,
-its synthetic depth, the three attribute sums, the marker record and the two
-smoothing bundles live in one completion-fenced ring slot and are rewritten every
-rendered frame. Callers prepare the field before drawing non-gas particles.
+to its geometric normal for the categorical CH response. Two 32-byte bundles
+alternate as A → B → A. Sharing one D32 selection surface and storing four
+marker rows gives 84 bytes per field texel. Completion-fenced slots are rewritten
+on each rendered frame. Callers prepare the field before drawing non-gas particles.
 
 Historical: Task 11 retired `App.Renderer.GridPass.Fluids.cpp`, `App.Renderer.GridPass.Solids.cpp`,
 `grid_liquid_kernel.slang`, `grid_solid_kernel.slang`, `grid_fluid_filter.slang`,
