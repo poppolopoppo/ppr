@@ -2435,7 +2435,7 @@ namespace pP::tests::detail {
             }
         };
 
-        PPR_UNIT_TEST (gpu_previous_distance_mismatch_rejects_a_contributing_tap) {
+        PPR_UNIT_TEST (gpu_history_depth_does_not_gate_a_contributing_tap) {
             Gpu::Fixture fixture{};
             fixture.initialize();
             PPR_DEFER {
@@ -2473,12 +2473,16 @@ namespace pP::tests::detail {
             }
 
             PPR_TEST_ASSERT(rejected.has_value() and control.has_value());
+            // The stored depth is no longer a rejection gate: Hable's color
+            // clamp, not a per-tap depth comparison, bounds the history. A
+            // mismatched stored distance must still blend exactly like the
+            // matching control.
             previous.m_alpha[*rejected] = 4.0f;
             fixture.writeHistory(first.m_view, *grid, previous);
 
             const auto frame = fixture.runFrame(camera, *grid, world, 0u, 0u, float4{0.0f, 0.0f, 0.0f, tint});
             const auto result = fixture.readResolved(frame.m_view, *grid);
-            Gpu::assertClose(result.m_rgb[*rejected], spatial[*rejected], 3.0e-3f);
+            Gpu::assertClose(result.m_rgb[*rejected], blended[*rejected], 3.0e-3f);
             Gpu::assertClose(result.m_rgb[*control], blended[*control], 3.0e-3f);
             PPR_TEST_ASSERT(result.m_alpha[*rejected] == 1.0f);
         };
@@ -3956,7 +3960,7 @@ namespace pP::tests::detail {
                 gpu_stationary_covered_history_samples_the_output_centre,
                 gpu_mixed_depth_silhouette_accepts_and_blends_history,
                 gpu_dynamic_tap_rejects_but_mixed_clear_tap_preserves_history,
-                gpu_previous_distance_mismatch_rejects_a_contributing_tap,
+                gpu_history_depth_does_not_gate_a_contributing_tap,
                 gpu_static_content_under_rejected_history_varies_by_phase,
                 gpu_static_silhouette_production_history_convergence,
                 gpu_only_coverage_revision_resets_after_content_changes,
