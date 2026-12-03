@@ -49,14 +49,17 @@ It is not the earlier spatial snippet: the shader uses the quarter-pixel
 lattice (`(nx+0.5)/4`), the known nodes `(1,0),(3,1),(0,2),(2,3)` in
 sample-index order, signed floor division for negative blocks, the continuous
 luminance-gradient diamond, contributing-original-sample RGB bounds, and the
-5% stationary / 25% motion current-frame blend. It reads the standard 4x
-sample pattern in raster top-left coordinates, reprojects through the
-un-jittered current/previous camera on the world plane, and samples previous
-history only when every nonzero-weight texel is inside the valid resolved
-rectangle; there is no weight floor, so an arbitrarily small nonzero weight on
-a padded texel rejects the sample. Invalid or offscreen history falls back to
-the current reconstruction; the article's boundary snippet is not used to retain
-a clamped out-of-frame sample.
+motion-dependent 5%/25% current-frame blend. PPR's 2.5D extension derives
+camera motion from the nearest actual covered sample, or the output-centre
+backdrop ray when all samples are clear, and applies that motion to the resolved
+output centre. Mixed current depths remain eligible. Previous bilinear taps are
+individually depth-qualified; retained bilinear weight scales history confidence
+before the existing colour clamp. This depth-confidence extension is
+PPR-specific; Hable's published algorithm and the original/main implementation
+have no depth rejection. Every nonzero out-of-R history tap rejects the lookup;
+there is no weight floor. Invalid or offscreen history falls back to the current
+reconstruction; the article's boundary snippet is not used to retain a clamped
+out-of-frame sample.
 
 `engine.app:renderer.reconstruction_pass` owns the padded 4x scene target
 (`ceil(ceil(W/P)/2)`) and the single-sample resolved history pair (`2*S` per
@@ -64,8 +67,8 @@ axis, only `R` valid). The scene stage provides an un-jittered camera whose
 framing describes `W`; the pass supplies the padded/jittered camera, reconstructs
 over the backing extent and exposes the resolved image to post-processing in the
 same stage-B command buffer. History is scene-linear and unexposed. Camera cuts,
-world replacement and any W/P/R/S/B change reset it; a W change resets even when
-S/B stay the same. Ordinary pan/zoom reprojects; exposure, bloom and sky-hour
+world replacement, a coverage revision change and any W/P/R/S/B change reset it;
+a W change resets even when S/B stay the same. Ordinary pan/zoom reprojects; exposure, bloom and sky-hour
 live outside the pass and preserve it. `beginFrame` only proposes a tentative
 allocation; only an accepted stage-B submission commits the camera, grid,
 history role and phase. A discarded or capacity-busy attempt leaves the
@@ -88,8 +91,11 @@ admission contract must establish the exact pattern guarantee. A second
 synthetic-data run imposes a different permutation to stress shader indexing;
 it does not claim the hardware changed sample locations.
 The shader requires an admitted permutation and exact 2x extents. It preserves
-signed finite linear HDR RGB and writes opaque composite alpha 1, not an opacity
-or depth history. Inputs must already contain correctly composed sample colours.
+signed finite linear HDR RGB and binary static eligibility. Resolved-history
+alpha stores positive current foreground/backdrop view distance; zero denotes
+invalid/dynamic data or padding. Positive alpha does not prove that previous
+history contributed. Inputs must already contain correctly composed sample
+colours.
 
 The ordinary game now uses always-on Hable temporal reconstruction and
 independent post-processing. Runtime sample-pattern admission, real contour
