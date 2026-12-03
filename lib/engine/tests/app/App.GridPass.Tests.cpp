@@ -1301,6 +1301,7 @@ namespace pP::tests::detail {
             constexpr double small_radius = 0.25;
             constexpr double centre_distance = 4.0;
             constexpr double thickness = 1.0;
+            constexpr double reference_thickness = 2.0;
 
             ParticleFieldFixture fixture{};
             fixture.initialize();
@@ -1342,7 +1343,9 @@ namespace pP::tests::detail {
                 row.m_id = id;
                 row.m_position_x_m = 8.0;
                 row.m_position_y_m = 8.0;
-                row.m_volume_m3 = std::numbers::pi * radius * radius * thickness;
+                // The seed radius comes from the full physical thickness,
+                // although the rendered sphere and chord use the visual slab.
+                row.m_volume_m3 = std::numbers::pi * radius * radius * reference_thickness;
                 row.m_mass_kg = 1.0;
                 row.m_temperature_k = 300.0;
                 row.m_material_id = material;
@@ -1351,7 +1354,7 @@ namespace pP::tests::detail {
             const auto encode = [&](const Array<GridParticleInstance> &rows, const FenceCompletionValue fence) {
                 GridStagedFrame stage{};
                 stage.m_cell_size_m = 1.0f;
-                stage.m_reference_thickness_m = static_cast<float>(thickness);
+                stage.m_reference_thickness_m = static_cast<float>(reference_thickness);
                 stage.m_boundary_material_id = liquid.m_material_id;
                 stage.m_terrain_visuals = {liquid, foreign, solid};
                 stage.m_particle_batches.push_back({0u, std::make_shared<const Array<GridParticleInstance>>(rows)});
@@ -2277,10 +2280,14 @@ namespace pP::tests::detail {
             }
         };
 
+        // The fixed D32 occluders and chord oracles use a 1 m visual slab.
+        constexpr double kOpticsReferenceThickness{2.0};
+
         [[nodiscard]] GridPass::GridStagedFrame opticsStage(const std::initializer_list<GridTerrainVisual> materials) {
             constexpr GridTerrainVisual rim{
                 .m_material_id = 4u, .m_color_rgba = 0x404040ffu, .m_transport_model = kGridTransportOpaqueV1};
             GridPass::GridStagedFrame stage{};
+            stage.m_reference_thickness_m = static_cast<float>(kOpticsReferenceThickness);
             stage.m_boundary_material_id = rim.m_material_id;
             stage.m_terrain_visuals = materials;
             stage.m_terrain_visuals.push_back(rim);
@@ -2293,7 +2300,7 @@ namespace pP::tests::detail {
                 .m_id = id,
                 .m_position_x_m = x,
                 .m_position_y_m = 8.0,
-                .m_volume_m3 = std::numbers::pi * radius * radius,
+                .m_volume_m3 = std::numbers::pi * radius * radius * kOpticsReferenceThickness,
                 .m_mass_kg = 1.0,
                 .m_temperature_k = 300.0,
                 .m_material_id = material};

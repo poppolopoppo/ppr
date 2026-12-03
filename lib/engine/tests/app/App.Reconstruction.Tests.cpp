@@ -2019,7 +2019,13 @@ namespace pP::tests::detail {
             auto &device = fixture.m_rhi->getDevice();
             constexpr float h = 1.0f / 3.0f;
             constexpr float aspect = 1.5f;
-            constexpr float backdrop_z = 2.0f * h;
+            constexpr float backdrop_z = 0.5f + h / 1024.0f;
+            GridPass background_grid{};
+            GridPass::GridStagedFrame stage{};
+            stage.m_cell_size_m = h;
+            PPR_TEST_ASSERT(not background_grid.applyStagedFrame(stage));
+            PPR_TEST_ASSERT(background_grid.backdropReceiverZ() == backdrop_z);
+
             const float2 pan{0.25f * h, -0.5f * h};
             const int2 pixel{8, 6};
             const auto index = static_cast<std::size_t>(pixel.y * grid->m_backing.x + pixel.x);
@@ -2046,7 +2052,8 @@ namespace pP::tests::detail {
                     const float scale = camera.m_z_far / (camera.m_z_far - camera.m_z_near);
                     const float d32 = scale * (1.0f - camera.m_z_near / view_z);
                     const auto world = Gpu::worldIdentity(21u);
-                    const ReconstructionPass::SceneInputs inputs{.m_cell_size_m = h, .m_backdrop_world_z = backdrop_z};
+                    const ReconstructionPass::SceneInputs inputs{
+                        .m_cell_size_m = h, .m_backdrop_world_z = background_grid.backdropReceiverZ()};
                     const float4 scene_data{0.25f, 0.5f, 0.75f, backdrop ? 1.0f : d32};
 
                     PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(

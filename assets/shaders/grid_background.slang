@@ -24,8 +24,8 @@ struct BackgroundLayer {
     float m_linear_tint_b;
 };
 
-// 224-byte GridPass::BackgroundFrame. This receiver needs only the captured
-// inverse raster transform, the rear depth and the data for parallax and DC.
+// 240-byte GridPass::BackgroundFrame. Artwork uses two planes, with one
+// lighting and reconstruction receiver immediately behind the visual slab.
 struct BackgroundFrame {
     float4x4 m_inverse_view_projection;
     BackgroundLayer m_layers[4];
@@ -35,6 +35,10 @@ struct BackgroundFrame {
     float m_receiver_z;
     uint m_sampling;
     uint m_lighting_flags;
+    float m_far_artwork_z;
+    uint m_reserved0;
+    uint m_reserved1;
+    uint m_reserved2;
 };
 
 ConstantBuffer<BackgroundFrame> g_grid_frame;
@@ -135,15 +139,23 @@ float4 shadeBackground(BackgroundVertexOutput input, uint raster_sample, uint sa
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     SamplerState.Handle g_sampler) {
     const bool lit = (g_grid_frame.m_lighting_flags & kBackgroundHasFineCH) != 0u;
-    float2 world;
-    const bool hit = backgroundReceivingPointAt(
-        input.uv, g_grid_frame.m_inverse_view_projection, g_grid_frame.m_receiver_z, world);
+    float3 nearPoint, direction;
+    const bool rayValid = backgroundRasterRay(input.uv, g_grid_frame.m_inverse_view_projection, nearPoint, direction);
+    float2 world = 0.0;
+    const bool hit = rayValid && backgroundReceivingPointAt(nearPoint, direction, g_grid_frame.m_receiver_z, world);
     if (!hit && !lit) {
         world = backgroundWorldAt(input.uv, g_grid_frame.m_inverse_view_projection);
     }
 
-    const float2 dx = ddx(world);
-    const float2 dy = ddy(world);
+    float2 deep = 0.0;
+    if (!rayValid || !backgroundReceivingPointAt(nearPoint, direction, g_grid_frame.m_far_artwork_z, deep)) {
+        deep = hit && lit ? world : backgroundWorldAt(input.uv, g_grid_frame.m_inverse_view_projection);
+    }
+
+    const float2 nearDx = ddx(world);
+    const float2 nearDy = ddy(world);
+    const float2 farDx = ddx(deep);
+    const float2 farDy = ddy(deep);
     float3 incident = float3(1.0);
     if (lit) {
         const float2 world_cells = world / g_grid_frame.m_cell_size_m;
@@ -165,9 +177,13 @@ float4 shadeBackground(BackgroundVertexOutput input, uint raster_sample, uint sa
             continue;
         }
 
-        float2 uv = (world - g_grid_frame.m_camera_origin * (1.0 - layer.m_parallax_factor)) / layer.m_repeat_period_m;
+        const bool nearest = index == 3u;
+        const float2 artworkPoint = nearest ? world : deep;
+        float2 uv = (artworkPoint - g_grid_frame.m_camera_origin * (1.0 - layer.m_parallax_factor)) /
+            layer.m_repeat_period_m;
         float4 texel = sampleBackground(g_textures[layer.m_texture_index], g_sampler,
-            uv, dx / layer.m_repeat_period_m, dy / layer.m_repeat_period_m);
+            uv, (nearest ? nearDx : farDx) / layer.m_repeat_period_m,
+            (nearest ? nearDy : farDy) / layer.m_repeat_period_m);
         const float3 tint = float3(layer.m_linear_tint_r, layer.m_linear_tint_g, layer.m_linear_tint_b);
         float alpha = index == 0u ? 1.0 : saturate(texel.a * tint_alpha);
         // The backdrop contract is exactly grayscale. BC7 stores RGB channels

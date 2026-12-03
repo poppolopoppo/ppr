@@ -379,10 +379,12 @@ at each sample. The admitted Vulkan standard table supplies screen offsets.
 The existing smooth 1x/legacy temporal entry remains distinct, with unchanged
 304-byte frame and material-buffer ABIs. No transport shader is changed.
 
-`grid_background.slang` intersects each jittered camera ray with the backdrop
-at `T + 2h`, where `T` is slab thickness and `h` is cell size. One DC
-reconstruction at the hit lights the composited artwork; parallax shifts only
-artwork UVs. The sample-rate entries write defined colour throughout the
+`grid_background.slang` intersects each jittered camera ray with the nearest
+backdrop receiver just behind the visual slab. One DC reconstruction at this
+hit lights the composited artwork, and Hable uses the same plane for all-clear
+depth. The three deeper layers retain their original artwork plane at reference
+thickness plus two cells, their parallax factors, and their back-to-front order.
+The sample-rate entries write defined colour throughout the
 viewport without terrain coverage tests. Optical surfaces read the immutable
 1x artwork bake, which also supplies the legacy copy entry.
 
