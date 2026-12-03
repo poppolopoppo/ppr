@@ -293,8 +293,9 @@ bloom and metering cohorts are reused only through accepted-submit fences.
   squared-radius selection metric, and threshold contour clipped to each sample's quarter-pixel
   footprint. The minimum-presence marker is integrated over the part outside the body; its
   radius is two content pixels, and its linear energy is `saturate(pi r^2 in content pixels)`
-  so a subpixel row fades.
-  constants and pure functions only, consumed by `grid_tiles.slang`.
+  so a subpixel row fades. The fragment supplies only constants and functions to `grid_tiles.slang`.
+- `grid_particle_geometry.slang` - front/back ray intervals for the solid rounded box
+  and liquid sphere, plus the rim used to anchor density support beyond each silhouette.
 - `world_lighting_material.slang` - include-only visible CH diffuse/specular filters and material response.
 - `material_brdf_lut.slang` - one-time 64x128 RG16F isotropic VNDF/Smith integration entry and sampling helper.
 - `world_lighting_hrc.slang` - medium/source, scalar transport and the visible CH bridge.

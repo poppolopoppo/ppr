@@ -283,9 +283,10 @@ subthreshold material seams can reach the body threshold together without mixing
 reflectance, normals, radiance or opacity. The composite clips the reconstructed
 threshold contour to each sample footprint and integrates the energy-weighted marker
 only over the uncovered part. Body attributes come from valid contributing taps.
-Liquids use the disk
-metric and optical response; solids use the conic-deformed rounded-square metric
-and categorical CH response with reconstructed thermal radiance. The label,
+Both classes reconstruct the front and geometric normal from the same
+categorical depth field. Liquids keep their sphere chord and optical response;
+solids intersect a conic-deformed rounded box and apply authored normal detail
+to its geometric normal for the categorical CH response. The label,
 its synthetic depth, the three attribute sums, the marker record and the two
 smoothing bundles live in one completion-fenced ring slot and are rewritten every
 rendered frame. Callers prepare the field before drawing non-gas particles.
