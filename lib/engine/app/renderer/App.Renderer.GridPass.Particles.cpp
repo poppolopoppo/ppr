@@ -44,7 +44,7 @@ namespace pP {
         }
 
         struct alignas(16) ParticlePrepareFrame {
-            float m_planes[6][4]{};
+            std::array<std::array<float, 4u>, 6u> m_planes{};
             float m_cell_metres{}, m_origin{};
             u32 m_count{}, m_moving_count{};
             u32 m_block_count{}, m_census_world_edge{};
@@ -57,9 +57,10 @@ namespace pP {
             // Guard for the minimum-presence footprint and non-gas centre Z.
             float m_surface_guard{};
             float m_centre_layer{};
+            std::array<std::array<float, 4u>, 6u> m_surface_planes{};
         };
 
-        static_assert(sizeof(ParticlePrepareFrame) == 144u and alignof(ParticlePrepareFrame) == 16u);
+        static_assert(sizeof(ParticlePrepareFrame) == 240u and alignof(ParticlePrepareFrame) == 16u);
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_cell_metres) == 96u);
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_count) == 104u);
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_block_count) == 112u);
@@ -70,6 +71,7 @@ namespace pP {
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_orientation_owned) == 132u);
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_surface_guard) == 136u);
         static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_centre_layer) == 140u);
+        static_assert(PPR_OFFSETOF(ParticlePrepareFrame, m_surface_planes) == 144u);
 
         // Consecutive held preparations before a contiguous hold is reported at
         // warning. While the solver runs the committed publication is normally one
@@ -409,7 +411,7 @@ namespace pP {
                     orientation->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(ParticleOrientationGpu) and
                     orientation->getFieldCount() == 1u and
                     frame->getSize() == sizeof(ParticlePrepareFrame) and
-                    frame->getFieldCount() == 13u and
+                    frame->getFieldCount() == 14u and
                     frame->getFieldByIndex(1u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_cell_metres) and
                     frame->getFieldByIndex(3u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_count) and
                     frame->getFieldByIndex(7u)->getOffset() ==
@@ -417,7 +419,9 @@ namespace pP {
                     frame->getFieldByIndex(9u)->getOffset() ==
                         PPR_OFFSETOF(ParticlePrepareFrame, m_orientation_previous_count) and
                     frame->getFieldByIndex(12u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_centre_layer) and
-                    std::string_view{frame->getFieldByIndex(12u)->getName()} == "centreLayer"
+                    std::string_view{frame->getFieldByIndex(12u)->getName()} == "centreLayer" and
+                    frame->getFieldByIndex(13u)->getOffset() == PPR_OFFSETOF(ParticlePrepareFrame, m_surface_planes) and
+                    std::string_view{frame->getFieldByIndex(13u)->getName()} == "surfacePlanes"
                 ? std::error_code{}
                 : std::make_error_code(std::errc::invalid_argument));
 
@@ -657,9 +661,13 @@ namespace pP {
         // this key from the same call, so the reuse decision cannot disagree with
         // the encoded cull.
         ParticleCullKey key{};
+        const auto &surface_frustum = m_particle_guard_camera ? m_particle_guard_camera->m_frustum
+                                                              : m_camera_view.m_frustum;
         for (u32 plane = 0u; plane < 6u; ++plane) {
             const auto &source = m_camera_view.m_frustum.clip[plane];
             std::memcpy(key.m_planes[plane].data(), source.data(), sizeof(key.m_planes[plane]));
+            const auto &surface = surface_frustum.clip[plane];
+            std::memcpy(key.m_surface_planes[plane].data(), surface.data(), sizeof(key.m_surface_planes[plane]));
         }
 
         // The guard is the marker's own candidate radius, not one density pixel: a
@@ -861,11 +869,8 @@ namespace pP {
         const ParticleCullKey key = particleCullKey_(count);
         const auto &metadata = *retained_metadata;
         ParticlePrepareFrame frame{};
-        for (u32 plane = 0u; plane < 6u; ++plane) {
-            for (u32 component = 0u; component < 4u; ++component) {
-                frame.m_planes[plane][component] = key.m_planes[plane][component];
-            }
-        }
+        frame.m_planes = key.m_planes;
+        frame.m_surface_planes = key.m_surface_planes;
 
         frame.m_cell_metres = static_cast<float>(metadata.m_cell_metres);
         frame.m_origin = static_cast<float>(particles.m_packed_origin);
@@ -1359,11 +1364,8 @@ namespace pP {
 
         ParticleCullKey cull = particleCullKey_(count);
         ParticlePrepareFrame frame{};
-        for (u32 plane = 0u; plane < 6u; ++plane) {
-            for (u32 component = 0u; component < 4u; ++component) {
-                frame.m_planes[plane][component] = cull.m_planes[plane][component];
-            }
-        }
+        frame.m_planes = cull.m_planes;
+        frame.m_surface_planes = cull.m_surface_planes;
 
         frame.m_cell_metres = static_cast<float>(metadata.m_cell_metres);
         frame.m_origin = static_cast<float>(view.m_origin);

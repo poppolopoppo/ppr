@@ -44,6 +44,8 @@ struct PrepareFrame {
     // Surface guard in world metres and the centre Z shared by non-gas rows.
     float surfaceGuard;
     float centreLayer;
+    // The guarded field extends only the non-gas cull. Gas uses planes above.
+    float4 surfacePlanes[6];
 };
 ConstantBuffer<PrepareFrame> g_particle_prepare;
 StructuredBuffer<NumericalRow> g_numerical;
@@ -520,7 +522,7 @@ bool visible(PresentationRow particle) {
     float layer=gas ? 0.0 : g_particle_prepare.centreLayer;
     float radius=particle.radius*kParticleCullRadiusScale+g_particle_prepare.surfaceGuard;
     for (uint plane=0u;plane<6u;++plane) {
-        float4 p=g_particle_prepare.planes[plane];
+        float4 p=gas ? g_particle_prepare.planes[plane] : g_particle_prepare.surfacePlanes[plane];
         if (dot(float4(particle.position,layer,1),p)+radius*length(p.xyz)<0) return false;
     }
 

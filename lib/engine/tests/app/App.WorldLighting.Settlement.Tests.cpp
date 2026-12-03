@@ -2331,10 +2331,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto sealed_stage = [&] { return GridStagedFrame{.m_offer = app.sealedWorldOffer(writer)}; };
 
         const u64 holds = app.getGridPass().particleHoldAttemptsForTest();
-        // Snap the dolly to V1 without creating a camera cut. The next
-        // unchanged tick must have exactly the same logical view.
+        // Pan without a camera cut or a change in the Gaussian guard size.
+        // The next unchanged tick must have exactly the same logical view.
         dolly->setPositionInertia(1.0e6f);
-        dolly->lookAt(float3{20.0f, 20.0f, -7.0f}, float3{20.0f, 20.0f, 0.0f}, math::axis_y);
+        dolly->lookAt(float3{21.0f, 20.0f, -8.0f}, float3{21.0f, 20.0f, 0.0f}, math::axis_y);
         const auto moved = draw(sealed_stage());
         PPR_TEST_ASSERT(moved.m_scene_source == EFrameSceneSource::released_ab and moved.m_presented);
         PPR_TEST_ASSERT(moved.m_surface_handle == original.m_surface_handle);
@@ -2883,6 +2883,12 @@ namespace pP::tests::detail::WorldLightingSettlement {
                 if (test_app.m_last_result->m_presented) {
                     return *test_app.m_last_result;
                 }
+
+                // A resize or mode switch can be deferred while the previous
+                // scene still owns its targets. Advance the completion watermark
+                // before trying again, including under GPU-assisted validation.
+                PPR_TEST_ASSERT(not renderer.waitOnHost());
+                PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
             }
 
             PPR_TEST_ASSERT(false);
@@ -2969,6 +2975,14 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto initial = settled_slots[ready.m_slot];
         PPR_TEST_ASSERT(initial.m_label != nullptr and initial.m_last_use != kFenceValueNone);
         PPR_TEST_ASSERT(initial.m_image_bytes == u64{initial.m_width} * initial.m_height * 84u);
+        auto *const scene_color = test_app.getReconstructionPassForTest().sceneTextureForTest();
+        PPR_TEST_ASSERT(scene_color != nullptr);
+        PPR_TEST_ASSERT(initial.m_width > scene_color->getDesc().size.width);
+        PPR_TEST_ASSERT(initial.m_height > scene_color->getDesc().size.height);
+        const u32 padding = initial.m_width - scene_color->getDesc().size.width;
+        PPR_TEST_ASSERT(padding == initial.m_height - scene_color->getDesc().size.height);
+        PPR_TEST_ASSERT(grid.particlePipelineForTest(EGridParticleDrawClass::opaque) == nullptr);
+        PPR_TEST_ASSERT(grid.particlePipelineForTest(EGridParticleDrawClass::optical) == nullptr);
 
         // Model a reader whose fence has not completed yet. Neither growing
         // nor shrinking may admit new images until that same reader settles.
@@ -3039,7 +3053,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
         grid.setParticleTargetAllocationFailureForTest(0u, std::make_error_code(std::errc::io_error));
         auto *const scene = test_app.getReconstructionPassForTest().sceneTextureForTest();
         PPR_TEST_ASSERT(scene != nullptr);
-        const auto failed_extent = scene->getDesc().size;
+        auto failed_extent = scene->getDesc().size;
+        // The small resize leaves the Gaussian tap range unchanged.
+        failed_extent.width += padding;
+        failed_extent.height += padding;
 
         // Stage C can reconfigure the swapchain after Stage A denied these
         // targets. A new presentation generation alone cannot re-arm admission.
@@ -3125,6 +3142,16 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not prepare_direct(smaller, current.m_height, completed));
         PPR_TEST_ASSERT(grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::allocation_failed);
         PPR_TEST_ASSERT(not grid.activeParticlePresentation().has_value());
+
+        // The single-sample pixel-debug view still uses the guarded scene blend.
+        grid.setParticleSurfaceHeadroomForTest(headroom + 256ull * 1024ull * 1024ull);
+        test_app.setMsaaUpsampling(false);
+        const auto pixel_debug = draw_until_presented();
+        PPR_TEST_ASSERT(pixel_debug.m_presented_particles == recovered.m_presented_particles);
+        auto *const single_scene = test_app.getReconstructionPassForTest().sceneTextureForTest();
+        PPR_TEST_ASSERT(single_scene != nullptr and single_scene->getDesc().sampleCount == 1u);
+        PPR_TEST_ASSERT(grid.particlePipelineForTest(EGridParticleDrawClass::opaque) == nullptr);
+        PPR_TEST_ASSERT(grid.particlePipelineForTest(EGridParticleDrawClass::optical) == nullptr);
 
         main_window.reset();
         windows.reset();

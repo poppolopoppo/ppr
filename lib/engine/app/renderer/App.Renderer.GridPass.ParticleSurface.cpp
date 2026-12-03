@@ -248,7 +248,7 @@ namespace pP {
             {&m_particle_surface_marker_pipeline, &m_particle_surface_select_pipeline,
                 &m_particle_surface_accumulate_pipeline, &m_particle_surface_composite_opaque_pipeline,
                 &m_particle_surface_composite_optical_pipeline, &m_particle_surface_layer_pipeline,
-                &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u], &m_particle_scene_pipelines[2u]}) {
+                &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u]}) {
             if (not *cache) {
                 continue;
             }
@@ -629,14 +629,10 @@ namespace pP {
                                 : target.color;
                         break;
                     case EParticleSurfacePipelineState::scene_preserve:
-                    case EParticleSurfacePipelineState::scene_veto:
                         target.enableBlend = true;
                         target.color = {rhi::BlendFactor::One, rhi::BlendFactor::InvSrcAlpha, rhi::BlendOp::Add};
-                        target.alpha = {
-                            rhi::BlendFactor::Zero,
-                            state == EParticleSurfacePipelineState::scene_preserve ? rhi::BlendFactor::One
-                                                                                   : rhi::BlendFactor::Zero,
-                            rhi::BlendOp::Add};
+                        // Source alpha is coverage/opacity, destination alpha is Hable eligibility.
+                        target.alpha = {rhi::BlendFactor::Zero, rhi::BlendFactor::One, rhi::BlendOp::Add};
                         break;
                     case EParticleSurfacePipelineState::scene_opaque_depth:
                         target.writeMask = static_cast<rhi::RenderTargetWriteMask>(0u);
@@ -1526,8 +1522,7 @@ namespace pP {
     }
 
     std::error_code GridPass::renderParticlesBeforeHable(
-        const DrawContext &context, rhi::ITextureView &opaque_depth, const ParticleLayerRaster &raster,
-        const bool history_stable) {
+        const DrawContext &context, rhi::ITextureView &opaque_depth, const ParticleLayerRaster &raster) {
         if (not m_world.m_particle_surface.admitted() or
             m_particle_surface_preparation == EParticleSurfacePreparation::skipped) {
             return {};
@@ -1543,12 +1538,13 @@ namespace pP {
         const auto &slot = m_particle_surface_slots[m_particle_surface_slot];
         const auto &viewport = context.m_viewport;
         const auto &origin = raster.m_crop_origin;
+        const bool msaa = signature.m_sample_count == SampleCount::x4;
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, signature.m_sample_count == SampleCount::x4 and
+            GridPass, (msaa or signature.m_sample_count == SampleCount::x1) and
                               signature.m_depth_stencil_format == rhi::Format::D32Float and
                               signature.colorFormats().size() == 1u and
                               signature.colorFormats().front() == rhi::Format::RGBA16Float and
-                              source.sampleCount == 4u and
+                              source.sampleCount == static_cast<u32>(signature.m_sample_count) and
                               source.sampleQuality == signature.m_sample_quality and
                               (source.format == rhi::Format::D32Float or source.format == rhi::Format::R32Float) and
                               viewport.originX == 0.0f and
@@ -1562,7 +1558,8 @@ namespace pP {
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
 
-        if (not m_particle_scene_program) {
+        auto &program = m_particle_scene_programs[msaa ? 1u : 0u];
+        if (not program) {
             shader::SharedModule module{};
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass,
@@ -1571,28 +1568,27 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, createParticleSurfaceProgram(
                               context.m_device, module, "vertexParticleSurfaceComposite",
-                              "fragmentParticleSurfaceScene", m_particle_scene_program));
+                              msaa ? "fragmentParticleSurfaceScene" : "fragmentParticleSurfaceSceneSingle", program));
         }
 
         constexpr std::array modes{
-            EParticleSurfacePipelineState::scene_preserve, EParticleSurfacePipelineState::scene_veto,
-            EParticleSurfacePipelineState::scene_opaque_depth};
-        const u32 color_index = history_stable ? 0u : 1u;
-        for (const u32 index: {color_index, 2u}) {
-            const bool depth_write = index == 2u;
+            EParticleSurfacePipelineState::scene_preserve, EParticleSurfacePipelineState::scene_opaque_depth};
+        for (u32 index = 0u; index < modes.size(); ++index) {
+            const bool depth_write = modes[index] == EParticleSurfacePipelineState::scene_opaque_depth;
             if (depth_write and not particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque)) {
                 break;
             }
 
             const auto pipeline = particleSurfacePipeline_(
-                context.m_device, signature, m_particle_scene_program.get(), m_particle_scene_keys[index],
-                m_particle_scene_pipelines[index], modes[index], depth_write, "grid particle experimental S-blend");
+                context.m_device, signature, program.get(), m_particle_scene_keys[index],
+                m_particle_scene_pipelines[index], modes[index], depth_write,
+                depth_write ? "grid particle opaque depth" : "grid particle scene blend");
             PPR_RETURN_ERROR_ON_FAIL(GridPass, pipeline);
 
-            const std::array<i32, 4u> scene{origin.x, origin.y, depth_write ? 1 : 0, 0};
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass,
-                drawParticleSurface_(context, **pipeline, EGridParticleDrawClass::opaque, &opaque_depth, &scene));
+                drawParticleSurface_(
+                    context, **pipeline, EGridParticleDrawClass::opaque, &opaque_depth, &raster, depth_write));
         }
 
         return {};
@@ -1600,7 +1596,7 @@ namespace pP {
 
     std::error_code GridPass::drawParticleSurface_(
         const DrawContext &context, GridCachedPipeline &composite, const EGridParticleDrawClass draw_class,
-        rhi::ITextureView *const visibility, const std::array<i32, 4u> *const scene) {
+        rhi::ITextureView *const visibility, const ParticleLayerRaster *const scene, const bool depth_only) {
         auto *const root = composite.m_slot_roots[m_particle_surface_slot].get();
         rhi::ShaderCursor cursor{root};
 
@@ -1637,7 +1633,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
             uploadParticleSurfaceFrame_(composite.m_slot_frame_cursors[m_particle_surface_slot], availability));
-        if (visibility) {
+        if (visibility and not scene) {
             constexpr u32 no_history{};
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, composite.m_slot_frame_cursors[m_particle_surface_slot]["m_reserved_sampling0"].setData(
@@ -1649,7 +1645,15 @@ namespace pP {
         std::array raster_viewport{viewport.originX, viewport.originY, viewport.extentX, viewport.extentY};
         if (scene) {
             raster_viewport = {0.0f, 0.0f, float(slot.m_width), float(slot.m_height)};
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_scene"].setData(scene->data(), sizeof(*scene)));
+            const std::array<i32, 4u> parameters{scene->m_crop_origin.x, scene->m_crop_origin.y, depth_only ? 1 : 0, 0};
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, cursor["g_particle_scene"].setData(parameters.data(), sizeof(parameters)));
+
+            auto &frame = composite.m_slot_frame_cursors[m_particle_surface_slot];
+            const auto &forward = scene->m_camera.m_jittered_view_projection;
+            const auto &inverse = scene->m_camera.m_invert_jittered_view_projection;
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, frame["m_view_projection"].setData(&forward, sizeof(forward)));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, frame["m_inverse_view_projection"].setData(&inverse, sizeof(inverse)));
         }
 
         PPR_RETURN_ERROR_ON_FAIL(
