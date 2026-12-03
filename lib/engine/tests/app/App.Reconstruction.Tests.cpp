@@ -4075,8 +4075,8 @@ namespace pP::tests::detail {
             camera.m_camera_mode = ECameraProjection::orthographic;
             camera.m_ortho_scale = view_width / 130.0f;
 
-            // Both the tank front at Z=0 and the lit artwork receiver at Z=3
-            // must be in clip range. Keep the fixture's XY framing unchanged.
+            // Both the tank front and the lit artwork receiver must be in clip
+            // range. Keep the fixture's XY framing unchanged.
             PPR_TEST_ASSERT(grid.backdropReceiverZ() - eye_z < far_clip);
             camera.m_projection = float4x4::orthoD3D(0.0f, view_width, 0.0f, view_width, 0.0f, far_clip);
             camera.m_view_projection = camera.m_view * camera.m_projection;
@@ -4401,16 +4401,25 @@ namespace pP::tests::detail {
                             std::bit_cast<float>(sample[2u]));
                     }
 
+                    // The green surface has equal red and blue specular terms.
+                    // Glass adds red artwork, including on the green side of
+                    // the seam, where the sample is still ineligible.
                     const auto is_opaque = [&](const std::size_t sample) {
-                        return colors[sample].y > colors[sample].x;
+                        const float3 &rgb = colors[sample];
+                        return rgb.x == rgb.z and rgb.y > rgb.x;
                     };
+                    u32 mixed_samples = 0u;
                     for (std::size_t sample = 0u; sample < a1.size(); ++sample) {
                         if (a1[sample][3u] == front_depth) {
-                            PPR_TEST_ASSERT(
-                                a1_color[sample][3u] == std::bit_cast<u32>(is_opaque(sample) ? 1.0f : 0.0f));
+                            const float alpha = std::bit_cast<float>(a1_color[sample][3u]);
+                            PPR_TEST_ASSERT(alpha == (is_opaque(sample) ? 1.0f : 0.0f));
+                            if (colors[sample].x > colors[sample].z and colors[sample].y > colors[sample].z) {
+                                ++mixed_samples;
+                            }
                         }
                     }
 
+                    PPR_TEST_ASSERT(mixed_samples != 0u);
                     const auto expected = Oracle::expectedFrame(
                         colors, *presentation, camera, 0u, false, {}, *presentation, camera);
                     u32 glass_pixels = 0u;

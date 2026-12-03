@@ -25,6 +25,8 @@ namespace pP {
 
     namespace {
         constexpr u32 kBoundaryTileEdge{8u};
+        constexpr u32 kSlabBridge5{16u};
+        constexpr u32 kSlabBridge10{17u};
 
         [[nodiscard]] constexpr u32 slabAxisCount(const u32 extent, const u32 stride) noexcept {
             return (extent + stride - 1u) / stride;
@@ -149,7 +151,7 @@ namespace pP {
     }
 
     // ------------------------------------------------------------------
-    // canonical block records
+    // render block records
     // ------------------------------------------------------------------
 
     void SlabTerrain::refreshBlock_(const u32 id) noexcept {
@@ -159,6 +161,22 @@ namespace pP {
         const u32 end_y = (std::min) (m_dual_edge, min_y + kSlabBlockEdge);
         const auto instance = [](const u32 x, const u32 y, const u32 width, const u32 height, const u32 mask) {
             return SlabInstance{x | (y << 16u), width | (height << 8u) | (mask << 16u)};
+        };
+
+        const auto render_case = [this](const u32 x, const u32 y, const u32 mask) {
+            if (mask != 5u and mask != 10u) {
+                return mask;
+            }
+
+            // The protected virtual samples form adjacent sides, so a saddle
+            // always has four real corners. Only the two solid IDs matter.
+            PPR_ASSERT(x > 0u and y > 0u and x < m_edge and y < m_edge);
+            const u32 left = (y - 1u) * m_edge + x - 1u;
+            const u32 right = y * m_edge + x;
+            const u32 crossed = mask == 10u ? 1u : 0u;
+            const u32 first = m_static_words[left + crossed] & 0xffffu;
+            const u32 second = m_static_words[right - crossed] & 0xffffu;
+            return first == second ? (mask == 5u ? kSlabBridge5 : kSlabBridge10) : mask;
         };
 
         std::array<SlabInstance, kSlabBlockCapacity> candidates;
@@ -181,8 +199,9 @@ namespace pP {
                     full_cells += x - start_x;
                 }
 
-                candidates[emitted++] = instance(start_x, y, x - start_x, 1u, mask);
-                ++counts[mask];
+                const u32 group = render_case(start_x, y, mask);
+                candidates[emitted++] = instance(start_x, y, x - start_x, 1u, group);
+                ++counts[group];
             }
         }
 
@@ -193,12 +212,12 @@ namespace pP {
             counts[15] = 1u;
             block.m_records.front() = instance(min_x, min_y, end_x - min_x, end_y - min_y, 15u);
         } else {
-            std::array<u32, 16u> offsets{};
+            std::array<u32, std::tuple_size_v<SlabGroupCounts>> offsets{};
             std::exclusive_scan(counts.begin(), counts.end(), offsets.begin(), 0u);
             for (u32 i = 0u; i < emitted; ++i) {
                 const SlabInstance row = candidates[i];
-                const u32 mask = (row.m_shape >> 16u) & 15u;
-                block.m_records[offsets[mask]++] = row;
+                const u32 group = (row.m_shape >> 16u) & 0xffu;
+                block.m_records[offsets[group]++] = row;
             }
         }
 
@@ -260,6 +279,10 @@ namespace pP {
             edit.m_changed_duals.push_back(index);
         };
 
+        const auto add_render_block = [&](const u32 dual_x, const u32 dual_y) {
+            edit.m_blocks.push_back((dual_y / kSlabBlockEdge) * m_block_edge + dual_x / kSlabBlockEdge);
+        };
+
         std::optional<u32> previous;
         for (const SlabCellWrite &write: writes) {
             const u32 x = write.m_xy & 0xffffu;
@@ -296,6 +319,17 @@ namespace pP {
                 flip(k + 1u, 8u);
                 flip(k + m_dual_edge, 2u);
                 flip(k + m_dual_edge + 1u, 1u);
+            } else if (((old_word ^ *word) & 0xffffu) != 0u) {
+                // Repainting either solid may join or split a saddle, including
+                // when both of its solids are repainted by this same batch.
+                for (u32 dy = y; dy <= y + 1u; ++dy) {
+                    for (u32 dx = x; dx <= x + 1u; ++dx) {
+                        const u32 mask = caseAt_(dx, dy);
+                        if (mask == 5u or mask == 10u) {
+                            add_render_block(dx, dy);
+                        }
+                    }
+                }
             }
         }
 
@@ -311,7 +345,7 @@ namespace pP {
             const u32 x = index % m_dual_edge;
             const u32 y = index / m_dual_edge;
             tiles.push_back((y / kBoundaryTileEdge) * m_tile_edge + x / kBoundaryTileEdge);
-            edit.m_blocks.push_back((y / kSlabBlockEdge) * m_block_edge + x / kSlabBlockEdge);
+            add_render_block(x, y);
         }
 
         std::ranges::sort(tiles);
@@ -386,11 +420,46 @@ namespace pP {
         static_assert(PPR_OFFSETOF(SlabVertex, m_nx) == 8u);
         static_assert(PPR_OFFSETOF(SlabVertex, m_ny) == 12u);
 
-        constexpr u32 kSlabVertexCount{510u};
+        constexpr u32 kSlabCanonicalVertices{510u};
+        constexpr u32 kSlabBridgeLoopSize{12u};
+        constexpr u32 kSlabBridgeVertices{3u * (kSlabBridgeLoopSize - 2u) + 6u * kSlabBridgeLoopSize};
+        constexpr u32 kSlabVertexCount{kSlabCanonicalVertices + 2u * kSlabBridgeVertices};
+
         constexpr u32 kSlabWall{1u << 4u};
         constexpr u32 kSlabRear{1u << 5u};
         constexpr u32 kSlabAoShift{6u};
-        static_assert(kSlabVertexCount * sizeof(SlabVertex) == 8160u);
+        constexpr u32 kSlabPerimeter{1u << 8u};
+
+        static_assert(kSlabBridgeVertices == 102u);
+        static_assert(kSlabVertexCount * sizeof(SlabVertex) == 11'424u);
+
+        [[nodiscard]] float2 pointXY(const math::ContourPoint point) noexcept {
+            return float2{static_cast<float>(point.m_x32), static_cast<float>(point.m_y32)};
+        }
+
+        [[nodiscard]] float2 outwardNormal(const float2 tangent) noexcept {
+            return normalize(float2{tangent.y, -tangent.x});
+        }
+
+        [[nodiscard]] i32 slabCross(
+            const math::ContourPoint a, const math::ContourPoint b, const math::ContourPoint c) noexcept {
+            return (b.m_x32 - a.m_x32) * (c.m_y32 - a.m_y32) - (b.m_y32 - a.m_y32) * (c.m_x32 - a.m_x32);
+        }
+
+        using SlabVertices = std::array<SlabVertex, kSlabVertexCount>;
+
+        void appendSlabWall(
+            SlabVertices &vertices, u32 &next, const SlabVertex front_a, const SlabVertex front_b) noexcept {
+            const SlabVertex rear_a{front_a.m_local, front_a.m_flags | kSlabRear, front_a.m_nx, front_a.m_ny};
+            const SlabVertex rear_b{front_b.m_local, front_b.m_flags | kSlabRear, front_b.m_nx, front_b.m_ny};
+
+            vertices[next++] = front_a;
+            vertices[next++] = front_b;
+            vertices[next++] = rear_b;
+            vertices[next++] = front_a;
+            vertices[next++] = rear_b;
+            vertices[next++] = rear_a;
+        }
 
         [[nodiscard]] u32 slabWallAoLevel(const u32 mask, const math::ContourPoint point) noexcept {
             u32 nearest = 0u;
@@ -417,9 +486,118 @@ namespace pP {
             return (sx != 0u and sy != 0u) ? 3u : sx + sy + diagonal;
         }
 
-        [[nodiscard]] std::array<SlabVertex, kSlabVertexCount> makeSlabVertices() noexcept {
+        void appendSlabBridge(SlabVertices &vertices, u32 &next, const u32 mask) noexcept {
             const auto points = math::contourPoints();
-            std::array<SlabVertex, kSlabVertexCount> vertices{};
+            const auto lobes = math::contourChords(math::contourCase(15u ^ mask));
+            std::array<math::ContourPoint, kSlabBridgeLoopSize> loop{};
+            u32 loop_size = 0u;
+            u32 first_lobe_chord = 0u;
+            for (u32 corner = 0u; corner < 4u; ++corner) {
+                if ((mask & (1u << corner)) != 0u) {
+                    loop[loop_size++] = points[corner];
+                    continue;
+                }
+
+                // Traverse the air arc in reverse to keep solid on the left.
+                PPR_ASSERT(lobes[first_lobe_chord].m_component_bits == (1u << corner));
+                loop[loop_size++] = points[lobes[first_lobe_chord + 3u].m_b];
+                for (u32 i = first_lobe_chord + 4u; i > first_lobe_chord; --i) {
+                    loop[loop_size++] = points[lobes[i - 1u].m_a];
+                }
+
+                first_lobe_chord += 4u;
+            }
+
+            PPR_ASSERT(loop_size == loop.size() and first_lobe_chord == lobes.size());
+            i32 area = 0;
+            for (u32 i = 0u; i < loop_size; ++i) {
+                area += slabCross(points[0u], loop[i], loop[(i + 1u) % loop_size]);
+            }
+
+            auto remaining = loop;
+            i32 covered = 0;
+            while (loop_size > 3u) {
+                bool clipped = false;
+                for (u32 i = 0u; i < loop_size; ++i) {
+                    const u32 previous = (i + loop_size - 1u) % loop_size;
+                    const u32 following = (i + 1u) % loop_size;
+                    const auto a = remaining[previous];
+                    const auto b = remaining[i];
+                    const auto c = remaining[following];
+                    const i32 triangle = slabCross(a, b, c);
+                    if (triangle <= 0) {
+                        continue;
+                    }
+
+                    bool contains_corner = false;
+                    for (u32 p = 0u; p < loop_size and not contains_corner; ++p) {
+                        if (p == previous or p == i or p == following) {
+                            continue;
+                        }
+
+                        const auto point = remaining[p];
+                        contains_corner = slabCross(a, b, point) >= 0 and
+                                          slabCross(b, c, point) >= 0 and
+                                          slabCross(c, a, point) >= 0;
+                    }
+
+                    if (contains_corner) {
+                        continue;
+                    }
+
+                    vertices[next++] = {a.word(), mask};
+                    vertices[next++] = {c.word(), mask};
+                    vertices[next++] = {b.word(), mask};
+                    covered += triangle;
+                    std::move(remaining.begin() + i + 1u, remaining.begin() + loop_size, remaining.begin() + i);
+                    --loop_size;
+                    clipped = true;
+                    break;
+                }
+
+                PPR_ASSERT(clipped);
+            }
+
+            const i32 last = slabCross(remaining[0u], remaining[1u], remaining[2u]);
+            PPR_ASSERT(last > 0 and covered + last == area and area == 1216);
+            vertices[next++] = {remaining[0u].word(), mask};
+            vertices[next++] = {remaining[2u].word(), mask};
+            vertices[next++] = {remaining[1u].word(), mask};
+
+            for (u32 index = 0u; index < lobes.size(); ++index) {
+                const u32 first = index - index % 4u;
+                const auto a = points[lobes[index].m_b];
+                const auto b = points[lobes[index].m_a];
+                const float2 control{16.0f, 16.0f};
+                const float2 from = pointXY(points[lobes[first].m_a]) - control;
+                const float2 to = control - pointXY(points[lobes[first + 3u].m_b]);
+                const float i = static_cast<float>(index - first);
+                const float2 normal_a = outwardNormal((3.0f - i) * from + (i + 1.0f) * to);
+                const float2 normal_b = outwardNormal((4.0f - i) * from + i * to);
+
+                const u32 flags_a = mask | kSlabWall | (slabWallAoLevel(mask, a) << kSlabAoShift);
+                const u32 flags_b = mask | kSlabWall | (slabWallAoLevel(mask, b) << kSlabAoShift);
+                appendSlabWall(
+                    vertices, next, {a.word(), flags_a, normal_a.x, normal_a.y},
+                    {b.word(), flags_b, normal_b.x, normal_b.y});
+            }
+
+            for (u32 edge = 0u; edge < 4u; ++edge) {
+                const u32 following = (edge + 1u) % 4u;
+                const bool starts_solid = (mask & (1u << edge)) != 0u;
+                const auto a = points[starts_solid ? edge : edge + 4u];
+                const auto b = points[starts_solid ? edge + 4u : following];
+                const float2 normal = outwardNormal(pointXY(b) - pointXY(a));
+                const u32 solid_corner = 1u << (starts_solid ? edge : following);
+                const u32 flags = solid_corner | kSlabWall | kSlabPerimeter;
+                appendSlabWall(
+                    vertices, next, {a.word(), flags, normal.x, normal.y}, {b.word(), flags, normal.x, normal.y});
+            }
+        }
+
+        [[nodiscard]] SlabVertices makeSlabVertices() noexcept {
+            const auto points = math::contourPoints();
+            SlabVertices vertices{};
             u32 next = 0u;
             for (u32 mask = 0u; mask < 16u; ++mask) {
                 const auto shape = math::contourCase(mask);
@@ -436,23 +614,18 @@ namespace pP {
                     const auto chord = chords[index];
                     const auto a = points[chord.m_a];
                     const auto b = points[chord.m_b];
-                    const auto xy = [](const math::ContourPoint point) {
-                        return float2{static_cast<float>(point.m_x32), static_cast<float>(point.m_y32)};
-                    };
-                    const auto outward = [](const float2 tangent) { return normalize(float2{tangent.y, -tangent.x}); };
-
-                    float2 normal_a = outward(xy(b) - xy(a));
+                    float2 normal_a = outwardNormal(pointXY(b) - pointXY(a));
                     float2 normal_b = normal_a;
                     if (shape.m_edge_count > 1u) {
                         // Each curved component contributes four consecutive
                         // chords of a quadratic with control point (16,16).
                         const u32 first = index - index % 4u;
                         const float2 control{16.0f, 16.0f};
-                        const float2 from = control - xy(points[chords[first].m_a]);
-                        const float2 to = xy(points[chords[first + 3u].m_b]) - control;
+                        const float2 from = control - pointXY(points[chords[first].m_a]);
+                        const float2 to = pointXY(points[chords[first + 3u].m_b]) - control;
                         const float i = static_cast<float>(index - first);
-                        normal_a = outward((4.0f - i) * from + i * to);
-                        normal_b = outward((3.0f - i) * from + (i + 1.0f) * to);
+                        normal_a = outwardNormal((4.0f - i) * from + i * to);
+                        normal_b = outwardNormal((3.0f - i) * from + (i + 1.0f) * to);
                     }
 
                     const u32 flags = chord.m_component_bits | kSlabWall;
@@ -460,26 +633,20 @@ namespace pP {
                     const u32 flags_b = flags | (slabWallAoLevel(mask, b) << kSlabAoShift);
                     const SlabVertex front_a{a.word(), flags_a, normal_a.x, normal_a.y};
                     const SlabVertex front_b{b.word(), flags_b, normal_b.x, normal_b.y};
-                    const SlabVertex rear_a{a.word(), flags_a | kSlabRear, normal_a.x, normal_a.y};
-                    const SlabVertex rear_b{b.word(), flags_b | kSlabRear, normal_b.x, normal_b.y};
 
                     // Independently, all air corners see the same population;
                     // the two neighbours around a saddle's air corner make 3.
                     const u32 expected_ao = (mask == 5u or mask == 10u) ? 3u : static_cast<u32>(std::popcount(mask));
                     PPR_ASSERT((front_a.m_flags >> kSlabAoShift) == expected_ao);
                     PPR_ASSERT((front_b.m_flags >> kSlabAoShift) == expected_ao);
-                    PPR_ASSERT((rear_a.m_flags >> kSlabAoShift) == expected_ao);
-                    PPR_ASSERT((rear_b.m_flags >> kSlabAoShift) == expected_ao);
-
-                    vertices[next++] = front_a;
-                    vertices[next++] = front_b;
-                    vertices[next++] = rear_b;
-                    vertices[next++] = front_a;
-                    vertices[next++] = rear_b;
-                    vertices[next++] = rear_a;
+                    appendSlabWall(vertices, next, front_a, front_b);
                 }
             }
 
+            PPR_ASSERT(next == kSlabCanonicalVertices);
+            appendSlabBridge(vertices, next, 5u);
+            PPR_ASSERT(next == kSlabCanonicalVertices + kSlabBridgeVertices);
+            appendSlabBridge(vertices, next, 10u);
             PPR_ASSERT(next == vertices.size());
             return vertices;
         }
@@ -788,7 +955,7 @@ namespace pP {
                 desc.memoryType = rhi::MemoryType::DeviceLocal;
                 desc.usage = enumCombine(rhi::BufferUsage::VertexBuffer, rhi::BufferUsage::CopyDestination);
                 desc.defaultState = rhi::ResourceState::VertexBuffer;
-                desc.label = "canonical slab vertices";
+                desc.label = "slab template vertices";
                 PPR_RETURN_ERROR_ON_FAIL(
                     GridPass, rhi::countFrameResource(
                                   context.m_device.createBuffer(desc, nullptr, template_vertices.writeRef())));
@@ -1038,8 +1205,14 @@ namespace pP {
                 for (u32 mask = 1u; mask < counts->size(); ++mask) {
                     const u32 count = (*counts)[mask];
                     if (count != 0u) {
-                        const auto shape = math::contourCase(mask);
-                        args.push_back({shape.vertexCount(), count, shape.startVertex(), start_instance});
+                        if (mask < kSlabBridge5) {
+                            const auto shape = math::contourCase(mask);
+                            args.push_back({shape.vertexCount(), count, shape.startVertex(), start_instance});
+                        } else {
+                            const u32 first = kSlabCanonicalVertices + (mask - kSlabBridge5) * kSlabBridgeVertices;
+                            args.push_back({kSlabBridgeVertices, count, first, start_instance});
+                        }
+
                         start_instance += count;
                     }
                 }
@@ -1264,6 +1437,20 @@ namespace pP {
             rhi::ComPtr<rhi::IShaderProgram> program{};
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, device.createShaderProgram(desc, program.writeRef(), diagnostics.writeRef()));
+
+            const auto words = math::contourWords();
+            const rhi::BufferDesc contours{
+                .size = words.size_bytes(),
+                .elementSize = sizeof(u32),
+                .memoryType = rhi::MemoryType::DeviceLocal,
+                .usage = rhi::BufferUsage::ShaderResource,
+                .defaultState = rhi::ResourceState::ShaderResource,
+                .label = "slab contour words"};
+            rhi::ComPtr<rhi::IBuffer> canonical{};
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, rhi::countFrameResource(device.createBuffer(contours, words.data(), canonical.writeRef())));
+
+            m_slab_contours = std::move(canonical);
             m_slab_program = std::move(program);
         }
 
@@ -1360,6 +1547,7 @@ namespace pP {
             return {};
         };
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_staticCells", static_cells));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_slabContours", m_slab_contours.get()));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_terrain_visuals", palette));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_source_materials", m_world.m_source_materials.get()));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_thermal_lut", m_thermal_lut.get()));

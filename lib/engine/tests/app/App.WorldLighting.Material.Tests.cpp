@@ -1521,11 +1521,30 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         constexpr u32 edge = 64u;
         const u32 stone = *lighting::packCell(1u, 300.0);
-        const std::array cells{int2{20, 20}, int2{24, 24}, int2{25, 24}, int2{24, 25}, int2{25, 25}};
+        const std::array cells{
+            int2{20, 20}, int2{22, 20}, int2{23, 21}, int2{20, 24}, int2{24, 24}, int2{25, 24}, int2{21, 25},
+            int2{24, 25}, int2{25, 25}};
+        const auto material_at = [](const int2 cell) -> u16 {
+            return (cell.x == 21 and cell.y == 25) or cell.x == 25 ? 2u : 1u;
+        };
+        const u32 other = *lighting::packCell(2u, 300.0);
         Array<u32> words(edge * edge, 0u);
         for (const int2 &cell: cells) {
-            words[static_cast<u32>(cell.y) * edge + static_cast<u32>(cell.x)] = stone;
+            words[static_cast<u32>(cell.y) * edge + static_cast<u32>(cell.x)] = material_at(cell) == 1u ? stone : other;
         }
+
+        GridStagedFrame materials{};
+        materials.m_world_edge = edge;
+        materials.m_terrain_visuals = {
+            {.m_material_id = 1u,
+                .m_color_rgba = 0x0000'00ffu,
+                .m_emissive_rgb = {1.0f, 0.0f, 0.0f},
+                .m_emissive_strength = 1.0f},
+            {.m_material_id = 2u,
+                .m_color_rgba = 0x0000'00ffu,
+                .m_emissive_rgb = {0.0f, 1.0f, 0.0f},
+                .m_emissive_strength = 1.0f}};
+        PPR_TEST_ASSERT(not grid.applyStagedFrame(materials));
 
         auto terrain = SlabTerrain::create(edge, words);
         PPR_TEST_ASSERT(terrain.has_value());
@@ -1545,7 +1564,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         rhi::TextureDesc texture{};
         texture.size = {.width = raster, .height = raster, .depth = 1u};
         texture.format = rhi::Format::RGBA16Float;
-        texture.usage = rhi::TextureUsage::RenderTarget;
+        texture.usage = enumCombine(rhi::TextureUsage::RenderTarget, rhi::TextureUsage::CopySource);
         texture.defaultState = rhi::ResourceState::RenderTarget;
         rhi::ComPtr<rhi::ITexture> target{};
         PPR_TEST_ASSERT(not make_error_code(fixture.device().createTexture(texture, nullptr, target.writeRef())));
@@ -1562,7 +1581,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const rhi::RenderPassDepthStencilAttachment depth_attachment{.view = depth_view.get(), .depthClearValue = 1.0f};
         const rhi::RenderPassDesc pass{
             .colorAttachments = &color, .colorAttachmentCount = 1u, .depthStencilAttachment = &depth_attachment};
-        const auto draw = [&](const DrawContext &context) { return grid.renderGpuIndirect(context); };
+        std::pair<rhi::IBuffer *, std::size_t> indirect{};
+        const auto draw = [&](const DrawContext &context) {
+            indirect = grid.slabIndirectBufferForTest();
+            return grid.renderGpuIndirect(context);
+        };
         const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareSlabUploads(context));
             return grid.prepareGpuVisibility(context);
@@ -1600,9 +1623,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const float front = project(float3{20.5f, 20.5f, 0.0f}).z;
         const float rear = project(float3{20.5f, 20.5f, 0.5f}).z;
         const auto is_front = [&](const float depth_value) { return std::abs(depth_value - front) < 1.0e-5f; };
-        const auto plane_depth_at = [&](const float2 world) {
+        const auto plane_depth_at = [&](const TextureReadback &image, const float2 world) {
             const float3 screen = project(float3{world.x, world.y, 0.0f});
-            return depth_at(pixels, int2{static_cast<i32>(screen.x), static_cast<i32>(screen.y)});
+            return depth_at(image, int2{static_cast<i32>(screen.x), static_cast<i32>(screen.y)});
         };
 
         // Literal lobe coordinates in 32nds. Probe both sides of each of the
@@ -1620,18 +1643,24 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     const float2 outward = normalize(float2{b.y - a.y, a.x - b.x}) * 0.035f;
                     const float2 inside = float2{20.5f, 20.5f} + (mid - outward) * float2{sx, sy};
                     const float2 outside = float2{20.5f, 20.5f} + (mid + outward) * float2{sx, sy};
-                    PPR_TEST_ASSERT(is_front(plane_depth_at(inside)));
-                    PPR_TEST_ASSERT(not is_front(plane_depth_at(outside)));
+                    PPR_TEST_ASSERT(is_front(plane_depth_at(pixels, inside)));
+                    PPR_TEST_ASSERT(not is_front(plane_depth_at(pixels, outside)));
                 }
             }
         }
 
         for (const float x: {24.6f, 25.4f}) {
             for (const float y: {24.6f, 25.4f}) {
-                PPR_TEST_ASSERT(is_front(plane_depth_at(float2{x, y})));
+                PPR_TEST_ASSERT(is_front(plane_depth_at(pixels, float2{x, y})));
             }
         }
-        PPR_TEST_ASSERT(plane_depth_at(float2{22.0f, 22.0f}) == 1.0f);
+
+        for (const float along: {-0.25f, -0.125f, 0.0f, 0.125f, 0.25f}) {
+            PPR_TEST_ASSERT(is_front(plane_depth_at(pixels, float2{23.0f + along, 21.0f + along})));
+        }
+
+        PPR_TEST_ASSERT(plane_depth_at(pixels, float2{21.0f, 25.0f}) == 1.0f);
+        PPR_TEST_ASSERT(plane_depth_at(pixels, float2{22.0f, 22.0f}) == 1.0f);
 
         float wall_min = rear;
         float wall_max = front;
@@ -1650,15 +1679,71 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(wall_min < std::lerp(front, rear, 0.1f));
         PPR_TEST_ASSERT(wall_max > std::lerp(front, rear, 0.9f));
 
+        // Sweep one sample across the same straight two-material seam. Red and
+        // green carry independent unit emissions, so their sum measures the
+        // geometric coverage without a palette-opacity or lighting dependency.
+        const float3 seam_screen = project(float3{25.0f, 25.0f, 0.0f});
+        const int2 seam_pixel{static_cast<i32>(seam_screen.x), static_cast<i32>(seam_screen.y)};
+        const float pixel_world = 2.0f * -model.m_origin.z * std::tan(model.m_fov * 0.5f) / raster;
+        for (const float offset: {-0.75f, -0.5f, -0.25f, 0.0f, 0.25f, 0.5f, 0.75f}) {
+            model.m_origin.x = 25.0f - (static_cast<float>(seam_pixel.x) + 0.5f - raster * 0.5f - offset) * pixel_world;
+            camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
+            PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera.getSnapshot()));
+            std::ignore = render_depth();
+
+            const auto rgb = readTexture(fixture.device(), *target);
+            const std::size_t row = static_cast<std::size_t>(seam_pixel.y) * rgb.m_row_pitch;
+            const std::size_t pixel = static_cast<std::size_t>(seam_pixel.x) * sizeof(u16) * 4u;
+            std::array<u16, 4u> channels{};
+            std::memcpy(channels.data(), rgb.m_bytes.data() + row + pixel, sizeof(channels));
+            const float red = halfToFloat(channels[0u]);
+            const float green = halfToFloat(channels[1u]);
+            PPR_TEST_ASSERT(std::abs(red + green - 1.0f) < 0.015f);
+            PPR_TEST_ASSERT(std::abs(green - std::clamp(0.5f + offset, 0.0f, 1.0f)) < 0.035f);
+        }
+
+        PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot));
+        const SlabCellWrite repaint{23u | (21u << 16u), 1u, 2u, 300.0f, 300.0f};
+        auto split = terrain->apply({&repaint, 1u});
+        PPR_TEST_ASSERT(split and split->m_blocks.size() == 1u and split->m_blocks.front().m_block_id == 6u);
+        const auto canonical_counts = split->m_blocks.front().m_group_counts;
+        PPR_TEST_ASSERT(canonical_counts[16u] == 0u and canonical_counts[17u] == 0u);
+        PPR_TEST_ASSERT(not grid.stageSlabEdits(
+            1u, 1u, std::move(split->m_static_ranges), std::move(split->m_static_words), std::move(split->m_blocks)));
+
+        const auto separated = render_depth();
+        PPR_TEST_ASSERT(plane_depth_at(separated, float2{23.0f, 21.0f}) == 1.0f);
+
+        Array<rhi::IndirectDrawArguments> legacy_args;
+        u32 first_instance = 6u * kSlabBlockCapacity;
+        for (u32 mask = 1u; mask < 16u; ++mask) {
+            const u32 count = canonical_counts[mask];
+            if (count == 0u) {
+                continue;
+            }
+
+            const auto shape = math::contourCase(mask);
+            legacy_args.push_back({shape.vertexCount(), count, shape.startVertex(), first_instance});
+            first_instance += count;
+        }
+
+        PPR_TEST_ASSERT(indirect.first != nullptr and indirect.second == legacy_args.size());
+        Array<rhi::IndirectDrawArguments> actual_args(indirect.second);
+        const auto bytes = actual_args.size() * sizeof(rhi::IndirectDrawArguments);
+        PPR_TEST_ASSERT(
+            not make_error_code(fixture.device().readBuffer(indirect.first, 0u, bytes, actual_args.data())));
+        PPR_TEST_ASSERT(std::memcmp(actual_args.data(), legacy_args.data(), bytes) == 0);
+
         Array<SlabCellWrite> writes;
         for (const int2 &cell: cells) {
-            writes.push_back({static_cast<u32>(cell.x | (cell.y << 16)), 1u, 0u, 300.0f, 0.0f});
+            const u16 id = cell.x == 23 and cell.y == 21 ? 2u : material_at(cell);
+            writes.push_back({static_cast<u32>(cell.x | (cell.y << 16)), id, 0u, 300.0f, 0.0f});
         }
 
         auto removed = terrain->apply(writes);
         PPR_TEST_ASSERT(removed.has_value());
         PPR_TEST_ASSERT(not grid.stageSlabEdits(
-            1u, 1u, std::move(removed->m_static_ranges), std::move(removed->m_static_words),
+            2u, 2u, std::move(removed->m_static_ranges), std::move(removed->m_static_words),
             std::move(removed->m_blocks)));
 
         const u64 draws = grid.observations().m_draw_commands;

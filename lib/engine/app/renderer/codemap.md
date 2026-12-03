@@ -522,11 +522,13 @@ validation requirements; user visual acceptance is separate.
   six vertices per tile instance. Pipeline roots are per slot; signature changes
   retire old roots through the pass-owned release queue.
 - **GridPass slab:** `App.Renderer.GridPass.Slab.cpp` expands the canonical
-  front/wall templates and stages static words and block-grouped instances
-  before scene reads. For an installed slab, `prepareGpuVisibility` culls
-  against the jittered frustum and prepares one list in two fenced argument
-  slots; `renderGpuIndirect` consumes its fixed-input streams and writes D32.
-  App fixtures stage slabs directly; game presentation still stages tiles.
+  front/wall templates and appends two render-only diagonal bridges. An
+  equal-ID saddle changes group from 5/10 to 16/17 in the same record; the
+  prefix remains bounded by 256 instances and canonical collision/PB words
+  are unchanged. Repainting an incident saddle refreshes the render block.
+  `prepareGpuVisibility` culls against the jittered frustum and prepares one
+  list in two fenced argument slots; `renderGpuIndirect` consumes the fixed
+  streams, binds the immutable canonical words for seam shading, and writes D32.
 - **GridPass GPU visibility:** when no slab is installed, tiles use `prepareGpuVisibility`
   then `renderGpuIndirect`. Per-slot device-local visible-ID/argument buffers and
   compute roots share the existing completion-governed payload-ring cursor.

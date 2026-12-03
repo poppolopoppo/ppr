@@ -280,7 +280,12 @@ bloom and metering cohorts are reused only through accepted-submit fences.
 - `mesh_bindless.slang` - the live bindless static-mesh vertex/fragment program.
 - `grid_slab.slang` - `vertexSlab` and `fragmentSlab` expand the fixed vertex
   and instance streams, clip the finite world, and shade from packed static
-  cells. The rasterizer writes the slab's front and wall depth.
+  cells. The rasterizer writes front and wall depth. Render cases 16/17
+  bridge equal-ID diagonal solids using the reversed air-lobe chords.
+  Shared half-edge candidates reject against the common solid endpoint.
+  A signed contour from `math::contourWords()` partitions material seams;
+  two materials share one complementary coverage ramp and each shades its
+  own categorical material/temperature word.
 - `grid_tiles.slang` - the live debug-grid tile vertex/fragment program
   (`vertexGridMain` + `fragmentGridMain`) and particle lanes: direct gas and the
   non-gas surface field's minimum-presence marker

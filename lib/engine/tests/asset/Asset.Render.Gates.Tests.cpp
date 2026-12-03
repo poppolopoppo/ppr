@@ -4896,7 +4896,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             // cells), enough for multi-block/multi-case MDI. Excluding the rim
             // is intentional: virtual samples outside a slab are always solid.
             _.log(
-                "SLAB_DENSITY_CONFIG world=128x128 cell_m=1 thickness_m=1 window=512x512 "
+                "SLAB_DENSITY_CONFIG world=128x128 cell_m=1 visual_thickness_m=0.5 window=512x512 "
                 "pixel_scale=1 raster=512x512 samples=4 raster_sample_slots=1048576 "
                 "camera=ortho,+Z,origin(32,32,-0.5),width63 cavity_near=origin(48,48,-0.5),width31 "
                 "clip_depth=[0,4] warmup_frames=1 measured_frames=20 percentile=nearest_rank "
@@ -4940,12 +4940,11 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
                     ++expected_blocks;
                     expected_instances += block.m_records.size();
-                    for (u32 mask = 1u; mask < 16u; ++mask) {
+                    for (u32 mask = 1u; mask < block.m_group_counts.size(); ++mask) {
                         if (block.m_group_counts[mask] != 0u) {
                             ++expected_groups;
-                            expected_triangles += u64(block.m_group_counts[mask]) *
-                                                  math::contourCase(mask).vertexCount() /
-                                                  3u;
+                            const u32 vertices = mask < 16u ? math::contourCase(mask).vertexCount() : 102u;
+                            expected_triangles += u64(block.m_group_counts[mask]) * vertices / 3u;
                         }
                     }
                 }
@@ -4958,8 +4957,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
                     // Rounded corner chords have four segments, not one:
                     // 75% = 6 front + 8 wall; 25% = 4 front + 8 wall;
-                    // the saddle has two disconnected 25% components.
-                    const std::array<u64, 6u> triangles_per_cell{0u, 14u, 4u, 12u, 24u, 0u};
+                    // a joined saddle has 10 front + 16 arc walls + 8 half-edge candidates.
+                    const std::array<u64, 6u> triangles_per_cell{0u, 14u, 4u, 12u, 34u, 0u};
                     PPR_TEST_ASSERT(solid_cells == expected_solid[scenario]);
                     PPR_TEST_ASSERT(expected_instances == (scenario == 0u ? 16u : scenario == 5u ? 0u : 4096u));
                     PPR_TEST_ASSERT(
@@ -4992,8 +4991,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, int(raster_edge), int(raster_edge)}});
                 auto snapshot = camera.getSnapshot();
 
-                // Camera's default ortho depth is [0,1]. Include the entire
-                // one-metre slab, not just its front half, from eye Z=-0.5.
+                // Keep the entire front and rear inside the depth range from eye Z=-0.5.
                 const float width = near ? 31.0f : 63.0f;
                 snapshot.m_projection = float4x4::orthoD3D(0.0f, width, 0.0f, width, 0.0f, 4.0f);
                 snapshot.m_jittered_projection = snapshot.m_projection;

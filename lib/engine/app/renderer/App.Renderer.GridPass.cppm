@@ -576,15 +576,16 @@ export namespace pP {
     static_assert(PPR_OFFSETOF(SlabInstance, m_origin) == 0u);
     static_assert(PPR_OFFSETOF(SlabInstance, m_shape) == 4u);
 
-    using SlabGroupCounts = std::array<u16, 16u>;
-    static_assert(sizeof(SlabGroupCounts) == 32u and alignof(SlabGroupCounts) == 2u);
+    // Groups 16 and 17 are render-only bridges of canonical masks 5 and 10.
+    using SlabGroupCounts = std::array<u16, 18u>;
+    static_assert(sizeof(SlabGroupCounts) == 36u and alignof(SlabGroupCounts) == 2u);
 
     struct SlabBlock {
         std::array<SlabInstance, kSlabBlockCapacity> m_records{};
         SlabGroupCounts m_group_counts{};
     };
     static_assert(std::is_standard_layout_v<SlabBlock> and std::is_trivially_copyable_v<SlabBlock>);
-    static_assert(sizeof(SlabBlock) == 2080u and alignof(SlabBlock) == 4u);
+    static_assert(sizeof(SlabBlock) == 2084u and alignof(SlabBlock) == 4u);
     static_assert(PPR_OFFSETOF(SlabBlock, m_records) == 0u);
     static_assert(PPR_OFFSETOF(SlabBlock, m_group_counts) == 2048u);
 
@@ -2531,6 +2532,7 @@ export namespace pP {
         void settleSlabDraw_(FenceCompletionValue submitted) noexcept;
 
         rhi::ComPtr<rhi::IShaderProgram> m_slab_program{};
+        rhi::ComPtr<rhi::IBuffer> m_slab_contours{};
         rhi::ComPtr<rhi::IRenderPipeline> m_slab_pipeline{};
         std::optional<RenderPipelineSignature> m_slab_signature{};
         SlabWorkCounts m_slab_work{};
