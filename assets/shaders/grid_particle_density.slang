@@ -236,21 +236,10 @@ static const float kParticleMarkerRadius = 1.0;
 // a pixel whose CENTRE lies outside the coverage radius, because a scene sample of
 // that pixel can be inside it: the pixel's farthest interior point is sqrt(2)/2
 // away, so this is the exact bound that keeps every sample with F > 0 represented.
-// The reduced radius keeps the bound at 1.7071 raster samples, still inside the
-// record's representable +/-4-sample offset range.
+// The bound remains 1.7071 raster samples.
 static const float kParticleMarkerQuadRadius = kParticleMarkerRadius+0.7071067811865476;
-// The winner record's distance channels are unorm, encoded as offset/8 + 0.5: the
-// representable centre offset is +/-4 raster samples and the quantisation is
-// 8/65535 = 1.22e-4 raster sample, eight times finer than the 1/1024 coverage
-// error the selection contract allows. A written record's offset is at most
-// kParticleMarkerQuadRadius by the fragment's own bound, so the range is never
-// approached from inside.
-static const float kParticleMarkerRecordScale = 8.0;
-// The record's third channel carries the winner's material id as m/65535, which
-// every 16-bit integer round-trips exactly through unorm. Zero is the empty record.
-static const float kParticleMarkerMaterialScale = 65535.0;
-// The record's fourth channel carries the sample's linear ENERGY, because presence
-// is not radiance. A marker sample is shaded at its material's full radiance, which
+
+// The marker is shaded at its material's full radiance, which
 // is truthful only while the particle's projected reference area V = pi r^2 covers
 // a content pixel; below that the dot is a sub-pixel speck and the full-radiance
 // shading is a hot pixel. The factor is
@@ -416,22 +405,4 @@ float particleMarkerEnergy(float reference_area_content_px2) {
     return saturate(reference_area_content_px2/kParticleMarkerEnergyAreaContentPx2);
 }
 
-// Recording a centre offset relative to the texel's own centre, not in absolute
-// raster coordinates: the offset stays inside the quad's own few pixels, so one
-// fixed-point quantum serves every raster size without a large-coordinate loss.
-float2 particleMarkerEncodeCentre(float2 centre_offset_px) {
-    return centre_offset_px/kParticleMarkerRecordScale+0.5;
-}
-
-float2 particleMarkerDecodeCentre(float2 record) {
-    return (record-0.5)*kParticleMarkerRecordScale;
-}
-
-float particleMarkerEncodeMaterial(uint material) {
-    return float(material)/kParticleMarkerMaterialScale;
-}
-
-uint particleMarkerDecodeMaterial(float record) {
-    return uint(record*kParticleMarkerMaterialScale+0.5);
-}
 #endif

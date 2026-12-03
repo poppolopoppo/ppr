@@ -1274,11 +1274,12 @@ namespace pP::tests::detail {
             }
 
             template<typename T>
-            [[nodiscard]] Array<T> readRow(rhi::ITexture *const texture, const u32 y) const {
+            [[nodiscard]] Array<T> readRow(rhi::ITexture *const texture, const u32 y, const u32 layer = 0u) const {
                 PPR_TEST_ASSERT(texture != nullptr);
                 shader::ComPtr<ISlangBlob> blob{};
                 rhi::SubresourceLayout layout{};
-                PPR_TEST_ASSERT(not make_error_code(device().readTexture(texture, 0u, 0u, blob.writeRef(), &layout)));
+                PPR_TEST_ASSERT(
+                    not make_error_code(device().readTexture(texture, layer, 0u, blob.writeRef(), &layout)));
 
                 Array<T> row(static_cast<std::size_t>(texture->getDesc().size.width));
                 PPR_TEST_ASSERT(y < texture->getDesc().size.height and row.size() * sizeof(T) <= layout.rowPitch);
@@ -1308,6 +1309,7 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(not grid.shutdown());
             };
             grid.preserveParticleSelectionDepthForTest();
+            grid.preserveUnfilteredParticleFieldForTest();
 
             CameraModel model{};
             model.m_origin = float3{8.0f, 8.0f, -3.5f};
@@ -1372,6 +1374,7 @@ namespace pP::tests::detail {
             const auto single = encode({sphere(3u, large_radius, 1u)}, 1u);
             const auto labels = fixture.readRow<u32>(single.m_label, centre);
             const auto depths = fixture.readRow<float>(single.m_depth, centre);
+            const auto fronts = fixture.readRow<float>(single.m_front_depth, centre);
             const auto chords = fixture.readRow<HalfRgba>(single.m_normal, centre);
             const auto filtered_chords = fixture.readRow<HalfRgba>(single.m_filtered_normal, centre);
 
@@ -1393,7 +1396,7 @@ namespace pP::tests::detail {
                 const double device_z = far_clip / (far_clip - near_clip) * (1.0 - near_clip / view_z);
 
                 const u32 x = centre + offset;
-                const double stored_z = static_cast<double>(details::decodeHalf(static_cast<u16>(labels[x] >> 16u)));
+                const double stored_z = static_cast<double>(fronts[x]);
                 const double stored_chord = static_cast<double>(details::decodeHalf(chords[x][0]));
                 PPR_TEST_ASSERT((labels[x] & 0xffffu) == 1u);
                 PPR_TEST_ASSERT(std::abs(stored_z - (view_z + eye_z)) < 0.00025);
@@ -1427,6 +1430,7 @@ namespace pP::tests::detail {
             const auto rounded = encode({sphere(4u, large_radius, 3u)}, 4u);
             const auto solid_labels = fixture.readRow<u32>(rounded.m_label, centre);
             const auto solid_depths = fixture.readRow<float>(rounded.m_depth, centre);
+            const auto solid_fronts = fixture.readRow<float>(rounded.m_front_depth, centre);
 
             // Independent ray/shape reference: at y = 0 the rounded box's section
             // is a rounded rectangle. Its XY calibration is unchanged and its Z
@@ -1454,7 +1458,7 @@ namespace pP::tests::detail {
                 const double device_z = far_clip / (far_clip - near_clip) * (1.0 - near_clip / (upper - eye_z));
                 const u32 word = solid_labels[centre + offset];
                 PPR_TEST_ASSERT((word & 0xffffu) == 3u);
-                PPR_TEST_ASSERT(std::abs(double(details::decodeHalf(static_cast<u16>(word >> 16u))) - upper) < 0.00025);
+                PPR_TEST_ASSERT(std::abs(double(solid_fronts[centre + offset]) - upper) < 0.000025);
                 PPR_TEST_ASSERT(std::abs(double(solid_depths[centre + offset]) - device_z) < 0.000002);
             }
         };
@@ -1496,11 +1500,12 @@ namespace pP::tests::detail {
             };
 
             std::array<u32, extent * extent> label_pixels{};
+            std::array<float, extent * extent> front_pixels{};
             std::array<HalfRgba, extent * extent> geometry_pixels{}, zeros{};
             for (u32 y = 0u; y < extent; ++y) {
                 for (u32 x = 0u; x < extent; ++x) {
-                    const u16 packed_depth = details::encodeHalf(static_cast<double>(depths[x]));
-                    label_pixels[y * extent + x] = materials[x] | (u32{packed_depth} << 16u);
+                    label_pixels[y * extent + x] = materials[x];
+                    front_pixels[y * extent + x] = depths[x];
                     geometry_pixels[y * extent + x][0] = materials[x] == 1u ? 0x3400u : 0x0000u;
                 }
 
@@ -1529,18 +1534,23 @@ namespace pP::tests::detail {
                 return result;
             };
             const rhi::SubresourceData label_data{label_pixels.data(), extent * sizeof(u32), sizeof(label_pixels)};
+            const rhi::SubresourceData front_data{front_pixels.data(), extent * sizeof(float), sizeof(front_pixels)};
             const rhi::SubresourceData geometry_data{
                 geometry_pixels.data(), extent * sizeof(HalfRgba), sizeof(geometry_pixels)};
             const rhi::SubresourceData zero_data{zeros.data(), extent * sizeof(HalfRgba), sizeof(zeros)};
-            const auto bundle = [&](const rhi::SubresourceData *const label, const rhi::SubresourceData *const geometry,
-                                    const rhi::SubresourceData *const other) {
+            const auto bundle = [&](const bool initialized) {
                 return std::array{
-                    image(rhi::Format::R32Uint, label), image(rhi::Format::RGBA16Float, other),
-                    image(rhi::Format::RGBA16Float, geometry), image(rhi::Format::RGBA16Float, other)};
+                    image(rhi::Format::R32Uint, initialized ? &label_data : nullptr),
+                    image(rhi::Format::R32Float, initialized ? &front_data : nullptr),
+                    image(rhi::Format::RGBA16Float, initialized ? &zero_data : nullptr),
+                    image(rhi::Format::RGBA16Float, initialized ? &geometry_data : nullptr),
+                    image(rhi::Format::RGBA16Float, initialized ? &zero_data : nullptr)};
             };
-            const auto raw = bundle(&label_data, &geometry_data, &zero_data);
-            const auto horizontal = bundle(nullptr, nullptr, nullptr);
-            const auto vertical = bundle(nullptr, nullptr, nullptr);
+            const auto raw = bundle(true);
+            const auto horizontal = bundle(false);
+            const auto vertical = bundle(false);
+            const auto aliased = bundle(true);
+            const auto aliased_scratch = bundle(false);
 
             std::array<GridTerrainVisual, 3u> visuals{};
             for (u32 id = 1u; id < visuals.size(); ++id) {
@@ -1592,11 +1602,13 @@ namespace pP::tests::detail {
                         rhi::Binding(palette.get(), rhi::BufferRange{.offset = 0u, .size = sizeof(visuals)}))));
 
                 constexpr std::array inputs{
-                    "g_particle_filter_source_label", "g_particle_filter_source_base",
-                    "g_particle_filter_source_normal", "g_particle_filter_source_thermal"};
+                    "g_particle_filter_source_label", "g_particle_filter_source_front_depth",
+                    "g_particle_filter_source_base", "g_particle_filter_source_normal",
+                    "g_particle_filter_source_thermal"};
                 constexpr std::array outputs{
-                    "g_particle_filter_target_label", "g_particle_filter_target_base",
-                    "g_particle_filter_target_normal", "g_particle_filter_target_thermal"};
+                    "g_particle_filter_target_label", "g_particle_filter_target_front_depth",
+                    "g_particle_filter_target_base", "g_particle_filter_target_normal",
+                    "g_particle_filter_target_thermal"};
                 for (u32 index = 0u; index < inputs.size(); ++index) {
                     PPR_TEST_ASSERT(
                         not make_error_code(cursor[inputs[index]].setBinding(rhi::Binding(source[index].m_view))));
@@ -1610,6 +1622,8 @@ namespace pP::tests::detail {
             };
             encode_axis(h_pipeline, raw, horizontal);
             encode_axis(v_pipeline, horizontal, vertical);
+            encode_axis(h_pipeline, aliased, aliased_scratch);
+            encode_axis(v_pipeline, aliased_scratch, aliased);
 
             CameraModel model{};
             model.m_camera_mode = ECameraProjection::orthographic;
@@ -1636,6 +1650,7 @@ namespace pP::tests::detail {
                 not make_error_code(fixture.device().createBuffer(result_desc, nullptr, results.writeRef())));
 
             encoder->setTextureState(vertical[0].m_texture.get(), rhi::ResourceState::ShaderResource);
+            encoder->setTextureState(vertical[1].m_texture.get(), rhi::ResourceState::ShaderResource);
             auto *const pass = encoder->beginComputePass();
             PPR_TEST_ASSERT(pass != nullptr);
             rhi::ShaderCursor probe{pass->bindPipeline(normal_pipeline)};
@@ -1644,6 +1659,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not make_error_code(frame_cursor.setData(&frame, sizeof(frame))));
             PPR_TEST_ASSERT(not make_error_code(
                 probe["g_particle_filter_source_label"].setBinding(rhi::Binding(vertical[0].m_view))));
+            PPR_TEST_ASSERT(not make_error_code(
+                probe["g_particle_filter_source_front_depth"].setBinding(rhi::Binding(vertical[1].m_view))));
             PPR_TEST_ASSERT(not make_error_code(
                 probe["g_particle_depth_probe_out"].setBinding(
                     rhi::Binding(results.get(), rhi::BufferRange{.offset = 0u, .size = sizeof(samples)}))));
@@ -1663,24 +1680,24 @@ namespace pP::tests::detail {
             const double edge_chord = 0.25 * side / (1.0 + 2.0 * side);
             const double saturated_chord = 64.0 * side / (1.0 + side);
 
-            using ::pP::details::decodeHalf;
             using ::pP::details::encodeHalf;
-            for (const auto *const filtered: {&horizontal, &vertical}) {
+            for (const auto *const filtered: {&horizontal, &vertical, &aliased}) {
                 const auto words = fixture.readRow<u32>((*filtered)[0].m_texture.get(), row);
+                const auto fronts = fixture.readRow<float>((*filtered)[1].m_texture.get(), row);
                 for (u32 x = 0u; x < extent; ++x) {
-                    PPR_TEST_ASSERT((words[x] & 0xffffu) == (x < 5u ? 1u : 2u));
-                    PPR_TEST_ASSERT(static_cast<u16>(words[x] >> 16u) == encodeHalf(expected[x]));
+                    PPR_TEST_ASSERT(words[x] == (x < 5u ? 1u : 2u));
+                    PPR_TEST_ASSERT(std::abs(double(fronts[x]) - expected[x]) < 0.000001);
                 }
 
-                const auto chord_row = fixture.readRow<HalfRgba>((*filtered)[2].m_texture.get(), row);
+                const auto chord_row = fixture.readRow<HalfRgba>((*filtered)[3].m_texture.get(), row);
                 PPR_TEST_ASSERT(chord_row[0][0] == encodeHalf(edge_chord));
                 PPR_TEST_ASSERT(chord_row[4][0] == encodeHalf(0.25));
                 PPR_TEST_ASSERT(chord_row[5][0] == encodeHalf(saturated_chord));
             }
 
             for (const u32 x: {1u, 3u, 4u, 5u}) {
-                const float left = decodeHalf(encodeHalf(expected[x]));
-                const float right = x == 4u ? left : decodeHalf(encodeHalf(expected[x + 1u]));
+                const float left = static_cast<float>(expected[x]);
+                const float right = x == 4u ? left : static_cast<float>(expected[x + 1u]);
                 const float slope = right - left; // one metre per pixel
                 const float inv_length = 1.0f / std::sqrt(1.0f + slope * slope);
                 const auto sample = samples[row * (extent - 1u) + x];
@@ -2187,19 +2204,13 @@ namespace pP::tests::detail {
             // edge or change of nearest categorical texel inside the pixel.
             setOpticsParticles(stage, {opticsParticle(1u, 0.375, 1u, 7.9375)});
             std::ignore = fixture.render(stage, depths, blocker);
-            auto *const label = fixture.m_grid.particleSurfaceTargetsForTest().m_filtered_label;
-            const auto middle = gpu.readRow<u32>(label, 32u);
-            const auto above = gpu.readRow<u32>(label, 31u);
-            const auto z = [](const u32 word) {
-                PPR_TEST_ASSERT((word & 0xffffu) == 1u);
-                return details::decodeHalf(static_cast<u16>(word >> 16u));
-            };
+            auto *const front = fixture.m_grid.particleSurfaceTargetsForTest().m_filtered_front_depth;
+            const auto middle = gpu.readRow<float>(front, 32u);
+            const auto above = gpu.readRow<float>(front, 31u);
             const float near = std::lerp(
-                std::lerp(z(above[31u]), z(above[32u]), 0.875f), std::lerp(z(middle[31u]), z(middle[32u]), 0.875f),
-                0.625f);
+                std::lerp(above[31u], above[32u], 0.875f), std::lerp(middle[31u], middle[32u], 0.875f), 0.625f);
             const float far = std::lerp(
-                std::lerp(z(above[32u]), z(above[33u]), 0.375f), std::lerp(z(middle[32u]), z(middle[33u]), 0.375f),
-                0.875f);
+                std::lerp(above[32u], above[33u], 0.375f), std::lerp(middle[32u], middle[33u], 0.375f), 0.875f);
             PPR_TEST_ASSERT(far > near);
             const float divide = fixture.depthAt(std::midpoint(near, far));
             const auto split = fixture.render(stage, {divide, divide, divide, divide}, blocker);
@@ -2316,7 +2327,7 @@ namespace pP::tests::detail {
             auto stage = opticsStage({solid});
             setOpticsParticles(stage, {opticsParticle(1u, 0.375, 1u)});
             constexpr std::array no_occluder{1.0f, 1.0f, 1.0f, 1.0f};
-            constexpr u64 headroom = u64{ParticleOpticsFixture::kExtent} * ParticleOpticsFixture::kExtent * 96u;
+            constexpr u64 headroom = u64{ParticleOpticsFixture::kExtent} * ParticleOpticsFixture::kExtent * 84u;
 
             fixture.m_grid.setParticleSurfaceHeadroomForTest(headroom - 1u);
             const auto unavailable = fixture.render(stage, no_occluder, no_occluder);
@@ -2328,7 +2339,9 @@ namespace pP::tests::detail {
             fixture.m_grid.setParticleSurfaceHeadroomForTest(headroom);
             const auto recovered = fixture.render(stage, no_occluder, no_occluder);
             PPR_TEST_ASSERT(fixture.m_grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::none);
-            PPR_TEST_ASSERT(fixture.m_grid.particleSurfacePreparationForTest().m_allocation_attempts == 1u);
+            const auto preparation = fixture.m_grid.particleSurfacePreparationForTest();
+            PPR_TEST_ASSERT(preparation.m_allocation_attempts == 1u);
+            PPR_TEST_ASSERT(fixture.m_grid.particleSurfaceSlotForTest(preparation.m_slot).m_image_bytes == headroom);
             PPR_TEST_ASSERT(recovered[0u][3u] == 0.0f and recovered[0u][0u] > recovered[0u][1u]);
             PPR_TEST_ASSERT(recovered[1u][0u] >= fixture.depthAt(0.125f) - 0.000001f);
             PPR_TEST_ASSERT(recovered[1u][0u] < fixture.depthAt(0.15f));
@@ -2336,6 +2349,40 @@ namespace pP::tests::detail {
             auto *const label = fixture.m_grid.particleSurfaceTargetsForTest().m_filtered_label;
             constexpr u32 centre = ParticleOpticsFixture::kExtent / 2u;
             PPR_TEST_ASSERT((gpu.readRow<u32>(label, centre)[centre] & 0xffffu) == solid.m_material_id);
+        };
+
+        PPR_UNIT_TEST (particle_marker_selects_each_footprint_winner_from_published_rows) {
+            ParticleFieldFixture gpu{};
+            PPR_DEFER {
+                gpu.shutdown();
+            };
+            gpu.initialize();
+
+            ParticleOpticsFixture fixture{gpu};
+            PPR_DEFER {
+                fixture.finishScene();
+            };
+            fixture.prepareScene();
+
+            constexpr GridTerrainVisual liquid{
+                .m_material_id = 1u, .m_color_rgba = 0xff0000ffu, .m_surface_flags = kGridSurfaceParticleLiquid};
+            auto stage = opticsStage({liquid});
+            setOpticsParticles(stage, {opticsParticle(1u, 0.004, 1u, 7.98), opticsParticle(2u, 0.004, 1u, 8.02)});
+            constexpr std::array no_occluder{1.0f, 1.0f, 1.0f, 1.0f};
+            std::ignore = fixture.render(stage, no_occluder, no_occluder);
+
+            // Both markers reach the centre pixel, but the left and right
+            // footprints receive more energy from different source rows.
+            constexpr u32 centre = ParticleOpticsFixture::kExtent / 2u;
+            auto *const marker = fixture.m_grid.particleSurfaceTargetsForTest().m_marker;
+            PPR_TEST_ASSERT(marker != nullptr);
+            PPR_TEST_ASSERT(marker->getDesc().format == rhi::Format::R32Uint);
+            PPR_TEST_ASSERT(marker->getDesc().arrayLength == 4u);
+
+            for (u32 sample = 0u; sample < 4u; ++sample) {
+                const auto row = gpu.readRow<u32>(marker, centre, sample);
+                PPR_TEST_ASSERT(row[centre] == 1u + (sample & 1u)); // One-based row, zero is empty.
+            }
         };
 
         PPR_UNIT_TEST (particle_optics_uses_the_authored_normal_only_for_solids) {
@@ -2413,6 +2460,7 @@ namespace pP::tests {
             detail::GridTiles::particle_optics_respects_per_sample_scene_depth_and_gas_loses_a_coplanar_tie,
             detail::GridTiles::particle_optics_marker_only_film_reveals_bright_static_samples_when_it_moves,
             detail::GridTiles::particle_surface_budget_recovery_rebuilds_the_filtered_content,
+            detail::GridTiles::particle_marker_selects_each_footprint_winner_from_published_rows,
             detail::GridTiles::particle_optics_uses_the_authored_normal_only_for_solids,
         });
     };

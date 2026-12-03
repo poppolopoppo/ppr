@@ -148,6 +148,7 @@ struct ParticleSurfaceFrame {
     // which serve every admitted class in one draw and let the label choose.
     uint m_composite_class;
     float m_slab_thickness;
+    // Marker selection uses this word for the footprint index instead.
     uint m_sample_count;
 };
 ConstantBuffer<ParticleSurfaceFrame> g_particle_surface;
@@ -865,12 +866,11 @@ bool terrainOccludesParticle(uint resolved_material, uint terrain_material_id, b
 // radius, rev. 7 world-space smoothing, rev. 8 presence marker). Per rendered
 // frame and phase bundle:
 //
-//   1. marker            M = RGBA16Unorm nearest liquid centre (pixel offset from
-//                        the texel centre) + its material, Z = nearest pixel
-//                        distance. Blend off, strict Less, depth writes, one
-//                        candidate quad of 1.7071 raster samples per admitted row.
-//   2. label selection   L = R32Uint material (low) and half linear front world Z
-//                        (high), D32Float = nearest projected volume.
+//   1. marker            Four R32Uint row winners, one per sample footprint.
+//                        Rank energy-weighted coverage with strict Less, using
+//                        a candidate quad of 1.7071 raster samples per row.
+//   2. label selection   L = R32Uint material, R32Float linear front world Z,
+//                        D32Float = nearest projected volume.
 //   3. accumulation      Q = (sum w*base.rgb, sum w) and
 //                        G = (sum w*unit normal.xyz, sum w*alpha) for solids;
 //                        G = (sum chord/slab_thickness, 0, 0, sum w*alpha) for liquids.
@@ -878,7 +878,7 @@ bool terrainOccludesParticle(uint resolved_material, uint terrain_material_id, b
 //                        attributes mask foreign labels; total density does not.
 //   4. smoothing         two separable tiled label-masked Gaussian passes,
 //                        sigma = 0.15 world cell, +/-3 sigma, horizontal into
-//                        one scratch L/Q/G bundle and vertical into the next.
+//                        scratch and vertical back into the original field.
 //   5. composite         clip the reconstructed D > theta contour against each
 //                        sample footprint. Read categorical attributes from
 //                        contributing taps and integrate the energy-weighted
@@ -889,31 +889,14 @@ bool terrainOccludesParticle(uint resolved_material, uint terrain_material_id, b
 // colour and no hardware resolve before the reconstruction; D is a linear HDR
 // scalar and the attributes are linear reflectance/normal sums throughout.
 
-// One texel per guarded raster pixel. All categorical reads use the low half;
-// the high half stores the volume's front world Z in binary16 metres.
+// One texel per guarded raster pixel, with a separate categorical label and depth.
 Texture2D<uint> g_particle_label;
+Texture2D<float> g_particle_front_depth;
 Texture2D<float4> g_particle_base;
 Texture2D<float4> g_particle_normal;
 Texture2D<float4> g_particle_thermal;
-// The minimum-presence winner record of the current frame's marker pass, one
-// texel per raster pixel: .xy is the nearest liquid particle's screen-space
-// centre as an offset from THIS texel's centre in pixels (unorm, +/-4 px), .z is
-// that particle's palette material id (unorm /65535) and .w is its energy. A zero
-// material is the empty record. The composite completes the distance with its own
-// sample position, so the marker is never a stored coverage value.
-Texture2D<float4> g_particle_marker;
-
-uint particleSurfaceMaterial(uint word) {
-    return word & 0xffffu;
-}
-
-float particleSurfaceWorldZ(uint word) {
-    return f16tof32(word >> 16u);
-}
-
-uint particleSurfaceDepthWord(uint material, float world_z) {
-    return material | (packHalf(world_z) << 16u);
-}
+// Source row plus one for each of the four sample footprints. Zero is empty.
+Texture2DArray<uint> g_particle_marker;
 
 // ------------------------------------------------------------------
 // minimum-presence marker selection
@@ -926,86 +909,82 @@ uint particleSurfaceDepthWord(uint material, float world_z) {
 // as soon as the field can no longer resolve the row: a candidate must exist even
 // where no density texel does.
 
-// The marker fragment reads the centre offset, the material word and the
-// reference radius, so its vertex entry declares exactly those and SV_Position.
-// Every declared output is consumed: the stage interface carries no attribute the
-// fragment would discard. The geometry is still the one shared expansion.
+bool projectParticleMarker(ParticleGpu row, out float2 centre, out float energy) {
+    centre = 0.0;
+    energy = 0.0;
+    float4 clip = mul(float4(row.m_position, 0.5 * g_particle_surface.m_slab_thickness, 1.0),
+        g_grid_frame.m_view_projection);
+    if (!all(isfinite(clip)) || !(clip.w > 0.0))
+        return false;
+
+    float2 ndc = clip.xy / clip.w;
+    float2 scale = float2(0.5, -0.5) * g_grid_frame.m_viewport.zw;
+    centre = g_grid_frame.m_viewport.xy + 0.5 * g_grid_frame.m_viewport.zw + ndc * scale;
+    float4 x = mul(float4(1, 0, 0, 0), g_grid_frame.m_view_projection);
+    float4 y = mul(float4(0, 1, 0, 0), g_grid_frame.m_view_projection);
+    float2 dx = (x.xy - ndc * x.w) * (scale / clip.w);
+    float2 dy = (y.xy - ndc * y.w) * (scale / clip.w);
+    float projected_area_scale = abs(dx.x * dy.y - dx.y * dy.x);
+    if (!(projected_area_scale > 0.0) || !isfinite(projected_area_scale))
+        return false;
+    energy = particleMarkerEnergy(particleMarkerReferenceAreaContentPx2(row.m_radius_m, rcp(projected_area_scale)));
+    return all(isfinite(centre)) && energy > 0.0;
+}
+
+float2 particleFootprintQuadrant(uint sample) {
+    return float2(sample & 1u, sample >> 1u);
+}
+
 struct ParticleSurfaceMarkerVertexOutput {
     float4 position: SV_Position;
-    nointerpolation uint material: TEXCOORD0;
-    float2 local_m: TEXCOORD1;
-    nointerpolation float radius_m: TEXCOORD2;
+    nointerpolation uint row: TEXCOORD0;
+    nointerpolation float2 centre: TEXCOORD1;
+    nointerpolation float energy: TEXCOORD2;
 };
 
 [shader("vertex")] ParticleSurfaceMarkerVertexOutput vertexParticleSurfaceMarker(
     uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    uint row = g_particle_ids[instance];
     ParticleVertexOutput expanded = particleVertexCommon(
-        vertex, g_particle_ids[instance], true, g_particle_surface.m_pixel_world,
+        vertex, row, true, g_particle_surface.m_pixel_world,
         kParticleMarkerQuadRadius * g_particle_surface.m_pixel_world);
     ParticleSurfaceMarkerVertexOutput output;
     output.position = expanded.position;
-    output.material = expanded.material;
-    output.local_m = expanded.local_m;
-    output.radius_m = g_particles[g_particle_ids[instance]].m_radius_m;
+    output.row = row + 1u;
+    if (!projectParticleMarker(g_particles[row], output.centre, output.energy))
+        output.position = float4(2.0, 2.0, 2.0, 1.0);
     return output;
 }
 
 struct ParticleSurfaceMarkerOutput {
-    float4 m_record: SV_Target0;
-    // The nearest candidate wins, exactly like the label selection: the synthetic
-    // distance is the pixel distance to the particle centre, scaled by 1/4 so
-    // every in-quad distance stays strictly below the 1.0 clear value. An exact
-    // tie keeps the first stable instance the rasteriser delivers.
+    uint m_row: SV_Target0;
     float m_depth: SV_Depth;
 };
 
-// One fragment per raster texel. It always writes the record: unlike the label
-// selection there is no eligibility test, because the marker's whole purpose is
-// the row whose quadrature points are all outside the texel. The later
-// composite tests the marker against the same scene D32 as a body sample.
-// The marker never influences the label or the density.
+// One 1x raster pass per MSAA footprint reuses the same selection depth.
+// Strict Less keeps the greatest integrated contribution and the first row
+// in stable draw order at ties.
 [shader("fragment")] ParticleSurfaceMarkerOutput fragmentParticleSurfaceMarker(
     ParticleSurfaceMarkerVertexOutput input) {
+    float2 pixel = floor(input.position.xy);
+    float2 centre = input.centre - pixel;
+    float2 lower = 0.5 * particleFootprintQuadrant(g_particle_surface.m_sample_count);
+    float2 upper = lower + 0.5;
+    float2 separation = clamp(centre, lower, upper) - centre;
+    if (dot(separation, separation) >= kParticleMarkerRadius * kParticleMarkerRadius)
+        discard;
+
+    float score = particleContourFootprint(0.0, lower, upper, centre, input.energy).y;
+    if (!(score > 0.0))
+        discard;
+
     ParticleSurfaceMarkerOutput output;
-    output.m_record = float4(0.0);
-    output.m_depth = 1.0;
-
-    // The particle centre is the quad point whose local_m is zero. local_m is
-    // affine in the raster position over one candidate quad, so the two screen
-    // derivatives invert to the offset of this fragment from the centre:
-    // local_m = [ddx(local_m) ddy(local_m)] * offset_px. The projection is a
-    // homography, so this is the exact first-order offset at this pixel and the
-    // same interpolation the splat fragment already differentiates.
-    float2 local_x = ddx(input.local_m);
-    float2 local_y = ddy(input.local_m);
-    float determinant = local_x.x * local_y.y - local_x.y * local_y.x;
-    if (!(abs(determinant) > 0.0))
-        discard;
-
-    float2 offset = float2(
-                        local_y.y * input.local_m.x - local_y.x * input.local_m.y,
-                        local_x.x * input.local_m.y - local_x.y * input.local_m.x) /
-                    determinant;
-    float distance_px = length(offset);
-    // Only a pixel whose CENTRE is inside the candidate radius can hold a sample
-    // with positive coverage, so nothing farther is recorded. That also keeps the
-    // unorm offset inside its +/-4-pixel range when the density support quad is the
-    // larger of the two.
-    if (!(distance_px <= kParticleMarkerQuadRadius))
-        discard;
-
-    // The record's fourth channel is this sample's ENERGY, not a free slot: the dot
-    // exists so a row the field cannot resolve keeps a mark, but presence is not
-    // radiance. The row's reference area is projected through this fragment's own
-    // world-per-raster Jacobian - the determinant that already inverts to the
-    // centre offset above - and converted to content pixels, so the factor follows
-    // the camera exactly and no per-draw pixel scale is involved. The size of the
-    // record does not change and no coverage is stored: the composite still
-    // recomputes F from the decoded centre distance.
-    float reference_area_content_px2 = particleMarkerReferenceAreaContentPx2(input.radius_m, abs(determinant));
-    float energy = particleMarkerEnergy(reference_area_content_px2);
-    output.m_record = float4(particleMarkerEncodeCentre(-offset), particleMarkerEncodeMaterial(input.material), energy);
-    output.m_depth = min(distance_px * 0.25, kParticleDensityDepthCeiling);
+    output.m_row = input.row;
+    // Reverse the positive FP32 encoding to preserve the ranking of even
+    // tiny contributions. Start at the smallest normal depth so the greatest
+    // contributions never recruit subnormal depth writes.
+    uint depth_code = asuint(1.0) + 0x00800000u - asuint(saturate(score));
+    output.m_depth = min(asfloat(depth_code), kParticleDensityDepthCeiling);
     return output;
 }
 
@@ -1105,6 +1084,7 @@ struct ParticleSurfaceAccumulateVertexOutput {
 // past the original volume but cannot create a chord.
 struct ParticleSurfaceSelectionOutput {
     uint m_label: SV_Target0;
+    float m_front_depth: SV_Target1;
     float m_depth: SV_Depth;
 };
 
@@ -1153,7 +1133,8 @@ struct ParticleSurfaceSelectionOutput {
         discard;
 
     ParticleSurfaceSelectionOutput output;
-    output.m_label = particleSurfaceDepthWord(input.material, hit.z);
+    output.m_label = input.material;
+    output.m_front_depth = hit.z;
     // Reserve the private depth clear value for unclaimed samples, including
     // when a visible particle lies exactly on the far clip plane.
     output.m_depth = min(clip.z / clip.w, kParticleDensityDepthCeiling);
@@ -1281,7 +1262,7 @@ ParticleSurfaceAttributeOutput particleSurfaceAccumulate(
     gradients.m_local_x = ddx(input.local_m);
     gradients.m_local_y = ddy(input.local_m);
     int2 texel = int2(floor(input.position.xy));
-    uint material = particleSurfaceMaterial(g_particle_label.Load(int3(texel, 0)));
+    uint material = g_particle_label.Load(int3(texel, 0));
     return particleSurfaceAccumulate(input, material, gradients, g_textures, g_sampler);
 }
 
@@ -1302,7 +1283,8 @@ struct ParticleSurfaceCompositeVertexOutput {
     return output;
 }
 
-bool particleSurfaceDepthQuotient(uint4 words, uint material, float2 fraction, out float z, out float2 gradient);
+bool particleSurfaceDepthQuotient(
+    uint4 labels, float4 depths, uint material, float2 fraction, out float z, out float2 gradient);
 bool particleSurfaceDepthPoint(float2 uv, float world_z, float3 eye, out float3 relative);
 bool particleSurfaceDepthGeometry(
     float2 uv, float2 pixel_uv, float z, float2 gradient, out float3 hit, out float3 normal);
@@ -1330,7 +1312,8 @@ bool particleSurfaceReconstruct(
     float beta[4] = {
         (1.0 - fraction.x) * (1.0 - fraction.y), fraction.x * (1.0 - fraction.y), (1.0 - fraction.x) * fraction.y,
         fraction.x * fraction.y};
-    uint4 words = uint4(0u);
+    uint4 labels = uint4(0u);
+    float4 depths = float4(0.0);
     float4 attributes[4];
     uint nearest_label = 0u;
     float nearest_weight = 0.0;
@@ -1339,8 +1322,8 @@ bool particleSurfaceReconstruct(
         int2 texel = base + int2(int(tap & 1u), int(tap >> 1u));
         attributes[tap] = 0.0;
         if (all(texel >= 0) && all(texel < extent)) {
-            words[tap] = g_particle_label.Load(int3(texel, 0));
-            uint label = particleSurfaceMaterial(words[tap]);
+            uint label = g_particle_label.Load(int3(texel, 0));
+            labels[tap] = label;
             if (label != 0u) {
                 attributes[tap] = g_particle_base.Load(int3(texel, 0));
                 if (attributes[tap].a > 0.0 && beta[tap] >= nearest_weight) {
@@ -1364,11 +1347,12 @@ bool particleSurfaceReconstruct(
     bool liquid = particleMaterialLiquid(visual);
     for (uint tap = 0u; tap < 4u; ++tap) {
         int2 texel = base + int2(int(tap & 1u), int(tap >> 1u));
-        uint label = particleSurfaceMaterial(words[tap]);
+        uint label = labels[tap];
         float weight = beta[tap];
         if (label == nearest_label) {
             float4 geometry = g_particle_normal.Load(int3(texel, 0));
             float4 thermal = g_particle_thermal.Load(int3(texel, 0));
+            depths[tap] = g_particle_front_depth.Load(int3(texel, 0));
             if (liquid && asuint(geometry.r) > asuint(64.0))
                 geometry.r = 64.0;
 
@@ -1399,26 +1383,67 @@ bool particleSurfaceReconstruct(
         result.m_thermal = thermal_sum / density_denominator;
     }
 
-    return particleSurfaceDepthQuotient(words, nearest_label, fraction, result.m_world_z, result.m_depth_gradient);
+    return particleSurfaceDepthQuotient(
+        labels, depths, nearest_label, fraction, result.m_world_z, result.m_depth_gradient);
 }
 
 struct ParticleSurfaceMarker {
     float2 m_centre;
     float m_energy;
     uint m_material;
+    uint m_row;
 };
 
-ParticleSurfaceMarker particleSurfaceMarkerAt(int2 pixel) {
-    float4 record = g_particle_marker.Load(int3(pixel, 0));
-    uint material = particleMarkerDecodeMaterial(record.z);
-    if (material == 0u || record.w == 0.0 || g_terrain_visuals[material].m_material_id != material)
+ParticleSurfaceMarker particleSurfaceMarkerAt(int2 pixel, uint sample) {
+    uint record = g_particle_marker.Load(int4(pixel, sample, 0));
+    if (record == 0u)
         return (ParticleSurfaceMarker) 0;
 
-    ParticleSurfaceMarker result;
-    result.m_centre = particleMarkerDecodeCentre(record.xy);
-    result.m_energy = record.w;
+    uint index = record - 1u;
+    ParticleGpu row = g_particles[index];
+    uint material = row.m_material_flags_temperature & kParticleMaterialMask;
+    ParticleSurfaceMarker result = (ParticleSurfaceMarker) 0;
+    if (material == 0u || g_terrain_visuals[material].m_material_id != material ||
+        !projectParticleMarker(row, result.m_centre, result.m_energy))
+        return (ParticleSurfaceMarker) 0;
+
+    result.m_centre -= float2(pixel) + 0.5;
     result.m_material = material;
+    result.m_row = index;
     return result;
+}
+
+bool particleSurfaceMarkerGeometry(
+    ParticleSurfaceMarker marker, float2 uv, bool solid, out float3 hit, out float path) {
+    hit = 0.0;
+    path = 0.0;
+    ParticleGpu row = g_particles[marker.m_row];
+    float layer = 0.5 * g_particle_surface.m_slab_thickness;
+    float3 centre = float3(row.m_position, layer);
+    float2 raster = g_grid_frame.m_viewport.xy + uv * g_grid_frame.m_viewport.zw;
+    float3 direction, relative;
+    if (!particleSurfaceRasterRay(raster, centre, direction, relative))
+        return false;
+
+    float radius = min(row.m_radius_m, layer);
+    float3 shape = 0.0;
+    if (solid) {
+        ParticleConicMetric metric = particleConic(marker.m_row);
+        float support = row.m_radius_m * kParticleSurfaceRadiusScale;
+        shape = particleConicShape(float3(metric.m_a, metric.m_b, metric.m_c) / (support * support));
+    }
+
+    float3 front;
+    if (!particleGeometryInterval(relative, normalize(direction), radius, shape, solid, front, path)) {
+        float distance = relative.z / direction.z;
+        if (!(distance >= 0.0) || !isfinite(distance))
+            return false;
+        front = particleGeometryRim(distance * direction.xy - relative.xy, radius, shape, solid);
+    }
+
+    hit = centre + front;
+    hit.z = max(hit.z, 0.0);
+    return true;
 }
 
 // The marker's own material at a resolution the field cannot reach: the element's
@@ -1491,7 +1516,8 @@ struct ParticleSurfaceCompositeOutput {
 
 ParticleSurfaceCompositeOutput particleSurfaceShade(
     float2 uv, SamplerState.Handle sampler, int2 raster_pixel, uint raster_sample, uint material,
-    VisibleSurfaceSample sample, ParticleSurfaceReconstruction field, float coverage, bool body) {
+    VisibleSurfaceSample sample, ParticleSurfaceReconstruction field, ParticleSurfaceMarker marker,
+    float coverage, bool body) {
     ParticleSurfaceCompositeOutput output = {float4(0.0), 1.0};
     GridVisual visual = particleRoleVisual(g_terrain_visuals[min(material, 65535u)]);
     bool liquid = body ? field.m_liquid : particleMaterialLiquid(visual);
@@ -1503,6 +1529,7 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
 
     float3 eye = float3(g_grid_frame.m_camera_world_x, g_grid_frame.m_camera_world_y, g_grid_frame.m_camera_world_z);
     float3 hit;
+    float path = field.m_path_m;
     if (body) {
         float3 normal;
         if (!particleSurfaceDepthGeometry(uv, field.m_pixel_uv, field.m_world_z, field.m_depth_gradient, hit, normal)) {
@@ -1520,19 +1547,13 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
             sample.m_normal = normalize(tangent * sample.m_normal.x + bitangent * sample.m_normal.y +
                 normal * sample.m_normal.z);
         }
-    } else {
-        float plane = 0.5 * g_particle_surface.m_slab_thickness;
-        float3 relative;
-        if (!particleSurfaceDepthPoint(uv, plane, eye, relative))
-            return output;
-
-        hit = float3((eye + relative).xy, plane);
+    } else if (!particleSurfaceMarkerGeometry(marker, uv, !liquid, hit, path)) {
+        return output;
     }
 
     float4 clip = mul(float4(hit, 1.0), g_grid_frame.m_view_projection);
     if (!all(isfinite(clip)) || !(clip.w > 0.0) || clip.z < 0.0 || clip.z > clip.w)
         return output;
-    // A liquid marker's centre plane is a proxy, just like a skirt miss.
     if (clip.z == clip.w && liquid && !body)
         return output;
 
@@ -1546,7 +1567,7 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
     output.m_depth = clip.z / clip.w;
     if (liquid) {
         output.m_color = particleLiquidInterface(
-            visual, sample, hit, clip, view, uv, body ? field.m_path_m : 0.0, opacity, coverage, sampler);
+            visual, sample, hit, clip, view, uv, path, opacity, coverage, sampler);
     } else {
         float2 fine = hit.xy / g_grid_frame.m_cell_size_m;
         CH coefficients = {};
@@ -1599,11 +1620,12 @@ float2 particleSurfaceFootprint(
     if (any(pixel < 0) || any(pixel >= extent))
         discard;
 
-    ParticleSurfaceMarker marker = particleSurfaceMarkerAt(pixel);
+    ParticleSurfaceMarker marker = (ParticleSurfaceMarker) 0;
     float2 coverage = 0.0;
     ParticleSurfaceReconstruction field = (ParticleSurfaceReconstruction) 0;
     uint count = g_particle_surface.m_sample_count;
     if (count == 4u) {
+        marker = particleSurfaceMarkerAt(pixel, index);
         static const float2 positions[4] = {
             float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
         int2 cell;
@@ -1615,14 +1637,20 @@ float2 particleSurfaceFootprint(
         // Offscreen 1x callers get the entire pixel footprint, with the
         // largest valid quadrant supplying its categorical body attributes.
         float strongest = 0.0;
+        float strongest_marker = 0.0;
         for (uint i = 0u; i < 4u; ++i) {
             int2 cell;
-            float2 part = particleSurfaceFootprint(pixel, extent, i, marker, cell);
+            ParticleSurfaceMarker candidate_marker = particleSurfaceMarkerAt(pixel, i);
+            float2 part = particleSurfaceFootprint(pixel, extent, i, candidate_marker, cell);
             ParticleSurfaceReconstruction candidate;
             float2 fraction = 0.5 * float2(pixel - cell) + 0.25;
             if (part.x > strongest && particleSurfaceReconstruct(cell, extent, fraction, candidate)) {
                 field = candidate;
                 strongest = part.x;
+            }
+            if (part.y > strongest_marker) {
+                marker = candidate_marker;
+                strongest_marker = part.y;
             }
             coverage += part * 0.25;
         }
@@ -1642,13 +1670,14 @@ float2 particleSurfaceFootprint(
         sample.m_thermal = field.m_thermal;
         sample.m_alpha = field.m_alpha;
         sample.m_alpha_reconstructed = true;
-        body = particleSurfaceShade(uv, g_sampler, pixel, index, field.m_material, sample, field, coverage.x, true);
+        body = particleSurfaceShade(uv, g_sampler, pixel, index, field.m_material, sample, field, marker, coverage.x, true);
     }
 
     ParticleSurfaceCompositeOutput presence = {float4(0.0), 1.0};
     if (coverage.y > 0.0) {
         VisibleSurfaceSample sample = particleSurfaceMarkerSample(marker.m_material);
-        presence = particleSurfaceShade(uv, g_sampler, pixel, index, marker.m_material, sample, field, coverage.y, false);
+        presence = particleSurfaceShade(
+            uv, g_sampler, pixel, index, marker.m_material, sample, field, marker, coverage.y, false);
     }
 
     ParticleSurfaceCompositeOutput output;
@@ -1669,8 +1698,8 @@ float2 particleSurfaceFootprint(
 // one shrinks it. That is the whole point of the revision - a pixel-fixed stencil
 // silently changes the world width with the zoom.
 //
-// Two passes, in this order: horizontal writes scratch bundle A from the
-// accumulation field, vertical reads A and writes the final bundle B. Every
+// Two passes, in this order: horizontal writes scratch bundle B from the
+// accumulation field A, vertical reads B and overwrites field A. Every
 // output texel loads a 16x16 logical tile plus a one-axis halo into shared memory
 // (no subgroup intrinsic, so the shape is portable), filters from shared and
 // writes exactly one output texel. One group barrier per pass.
@@ -1681,8 +1710,8 @@ float2 particleSurfaceFootprint(
 static const float kParticleSurfaceSmoothingSigma = 0.15;
 // Logical outputs per group edge. One output per thread: 256 threads per group.
 static const uint kParticleSurfaceFilterTile = 16u;
-// Widest halo along the filtered axis. The 16 x (16 + 2*8) tile has 52 bytes
-// per source texel (uint label + three float4): 26,624 bytes, plus 68 for the
+// Widest halo along the filtered axis. The 16 x (16 + 2*8) tile has 56 bytes
+// per source texel (uint label, float depth and three float4): 28,672 bytes, plus 68 for the
 // Gaussian taps, below 32 KiB. Clamp the radius without changing sigma.
 static const uint kParticleSurfaceFilterMaxHalo = 8u;
 static const uint kParticleSurfaceFilterColumns = kParticleSurfaceFilterTile + 2u * kParticleSurfaceFilterMaxHalo;
@@ -1707,18 +1736,21 @@ ConstantBuffer<ParticleSurfaceFilterFrame> g_particle_filter;
 // entry keeps only what it uses, so the horizontal program binds the accumulation
 // field and the vertical program binds the horizontal scratch bundle.
 Texture2D<uint> g_particle_filter_source_label;
+Texture2D<float> g_particle_filter_source_front_depth;
 Texture2D<float4> g_particle_filter_source_base;
 Texture2D<float4> g_particle_filter_source_normal;
 Texture2D<float4> g_particle_filter_source_thermal;
 RWTexture2D<uint> g_particle_filter_target_label;
+RWTexture2D<float> g_particle_filter_target_front_depth;
 RWTexture2D<float4> g_particle_filter_target_base;
 RWTexture2D<float4> g_particle_filter_target_normal;
 RWTexture2D<float4> g_particle_filter_target_thermal;
 
 // The loaded tile, flat with a runtime row stride: `row` is the non-halo axis and
-// `column` runs -halo..tile+halo along the filtered one. 52 bytes per source
+// `column` runs -halo..tile+halo along the filtered one. 56 bytes per source
 // texel.
 groupshared uint s_filter_label[kParticleSurfaceFilterTile * kParticleSurfaceFilterColumns];
+groupshared float s_filter_front_depth[kParticleSurfaceFilterTile * kParticleSurfaceFilterColumns];
 groupshared float4 s_filter_base[kParticleSurfaceFilterTile * kParticleSurfaceFilterColumns];
 groupshared float4 s_filter_normal[kParticleSurfaceFilterTile * kParticleSurfaceFilterColumns];
 groupshared float4 s_filter_thermal[kParticleSurfaceFilterTile * kParticleSurfaceFilterColumns];
@@ -1760,10 +1792,12 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
                                 : int2(int(origin.x) + int(row), int(origin.y) + int(column) - int(halo));
 
         uint label = 0u;
+        float front_depth = 0.0;
         float4 base = float4(0.0), normal = float4(0.0), thermal = float4(0.0);
         if (all(texel >= int2(0)) && all(texel < int2(int(extent.x), int(extent.y)))) {
             uint2 inside = uint2(texel);
             label = g_particle_filter_source_label.Load(int3(int2(inside), 0));
+            front_depth = g_particle_filter_source_front_depth.Load(int3(int2(inside), 0));
             base = g_particle_filter_source_base.Load(int3(int2(inside), 0));
             normal = g_particle_filter_source_normal.Load(int3(int2(inside), 0));
             thermal = g_particle_filter_source_thermal.Load(int3(int2(inside), 0));
@@ -1771,6 +1805,7 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
 
         uint slot = row * stride + column;
         s_filter_label[slot] = label;
+        s_filter_front_depth[slot] = front_depth;
         s_filter_base[slot] = base;
         s_filter_normal[slot] = normal;
         s_filter_thermal[slot] = thermal;
@@ -1792,11 +1827,11 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
     // signed offset), which is the deterministic halo rule of BOTH passes; its
     // only effect is to let an existing surface extend into air, never to create
     // density on its own and never selected by density.
-    uint mask = particleSurfaceMaterial(s_filter_label[centre]);
+    uint mask = s_filter_label[centre];
     if (mask == 0u) {
         for (uint distance = 1u; distance <= halo; ++distance) {
-            uint negative = particleSurfaceMaterial(s_filter_label[centre - int(distance)]);
-            uint positive = particleSurfaceMaterial(s_filter_label[centre + int(distance)]);
+            uint negative = s_filter_label[centre - int(distance)];
+            uint positive = s_filter_label[centre + int(distance)];
             if (negative == 0u && positive == 0u)
                 continue;
             if (negative == 0u) {
@@ -1814,6 +1849,7 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
 
     if (mask == 0u) {
         g_particle_filter_target_label[texel] = 0u;
+        g_particle_filter_target_front_depth[texel] = 0.0;
         g_particle_filter_target_base[texel] = float4(0.0);
         g_particle_filter_target_normal[texel] = float4(0.0);
         g_particle_filter_target_thermal[texel] = float4(0.0);
@@ -1832,8 +1868,7 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
         total_weight += weight;
         total_density += weight * heat_and_coverage.a;
 
-        uint word = s_filter_label[neighbour];
-        uint label = particleSurfaceMaterial(word);
+        uint label = s_filter_label[neighbour];
         if (label != 0u && label != mask)
             continue;
 
@@ -1847,20 +1882,12 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
                     geometry.r = 64.0;
             }
 
-            depth_sum += weight * particleSurfaceWorldZ(word);
+            depth_sum += weight * s_filter_front_depth[neighbour];
             depth_weight += weight;
             base += weight * s_filter_base[neighbour];
             normal += weight * geometry;
             thermal += weight * heat_and_coverage.rgb;
         }
-    }
-
-    if (!(depth_weight > 0.0)) {
-        g_particle_filter_target_label[texel] = 0u;
-        g_particle_filter_target_base[texel] = float4(0.0);
-        g_particle_filter_target_normal[texel] = float4(0.0);
-        g_particle_filter_target_thermal[texel] = float4(0.0);
-        return;
     }
 
     float inverse = denominator > 0.0 ? 1.0 / denominator : 0.0;
@@ -1870,7 +1897,8 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
     if (liquid)
         geometry.r = unpackHalf(packHalf(geometry.r));
 
-    g_particle_filter_target_label[texel] = particleSurfaceDepthWord(mask, depth_sum / depth_weight);
+    g_particle_filter_target_label[texel] = mask;
+    g_particle_filter_target_front_depth[texel] = depth_weight > 0.0 ? depth_sum / depth_weight : 0.0;
     g_particle_filter_target_base[texel] = base * inverse;
     g_particle_filter_target_normal[texel] = geometry;
     g_particle_filter_target_thermal[texel] = float4(thermal * inverse, total_density / total_weight);
@@ -1893,7 +1921,8 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
 // Differentiate the very same bilinear quotient used for Z. The mask is held
 // fixed at the sample's material so depth never interpolates through air or a
 // foreign surface. Gradients are in raster pixels, +x right and +y down.
-bool particleSurfaceDepthQuotient(uint4 words, uint material, float2 fraction, out float z, out float2 gradient) {
+bool particleSurfaceDepthQuotient(
+    uint4 labels, float4 depths, uint material, float2 fraction, out float z, out float2 gradient) {
     z = 0.0;
     gradient = 0.0;
     if (material == 0u)
@@ -1906,12 +1935,11 @@ bool particleSurfaceDepthQuotient(uint4 words, uint material, float2 fraction, o
     float4 beta_y = float4(-inverse.x, -fraction.x, inverse.x, fraction.x);
     float3 numerator = 0.0, denominator = 0.0;
     for (uint tap = 0u; tap < 4u; ++tap) {
-        uint word = words[tap];
-        if (particleSurfaceMaterial(word) != material)
+        if (labels[tap] != material)
             continue;
 
         float3 weight = float3(beta[tap], beta_x[tap], beta_y[tap]);
-        numerator += weight * particleSurfaceWorldZ(word);
+        numerator += weight * depths[tap];
         denominator += weight;
     }
 
@@ -1975,17 +2003,19 @@ RWStructuredBuffer<float4> g_particle_depth_probe_out;
 [shader("compute")][numthreads(1, 1, 1)] void probeParticleSurfaceDepth(uint3 thread : SV_DispatchThreadID) {
     uint width, height;
     g_particle_filter_source_label.GetDimensions(width, height);
-    uint4 words;
+    uint4 labels;
+    float4 depths;
     int2 cell = int2(thread.xy);
     for (uint tap = 0u; tap < 4u; ++tap) {
         int2 texel = cell + int2(int(tap & 1u), int(tap >> 1u));
-        words[tap] = g_particle_filter_source_label.Load(int3(texel, 0));
+        labels[tap] = g_particle_filter_source_label.Load(int3(texel, 0));
+        depths[tap] = g_particle_filter_source_front_depth.Load(int3(texel, 0));
     }
 
     float4 result = 0.0;
     float z;
     float2 gradient;
-    if (particleSurfaceDepthQuotient(words, particleSurfaceMaterial(words.x), float2(0.5), z, gradient)) {
+    if (particleSurfaceDepthQuotient(labels, depths, labels.x, float2(0.5), z, gradient)) {
         float3 hit, normal;
         float2 pixel_uv = 1.0 / float2(width, height);
         if (particleSurfaceDepthGeometry((float2(cell) + 1.0) * pixel_uv, pixel_uv, z, gradient, hit, normal)) {
