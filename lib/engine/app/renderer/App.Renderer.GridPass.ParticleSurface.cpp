@@ -77,13 +77,9 @@ namespace pP {
         static_assert(PPR_OFFSETOF(ParticleSurfaceFilterConstants, m_halo) == 8u);
         static_assert(PPR_OFFSETOF(ParticleSurfaceFilterConstants, m_extent_x) == 16u);
 
-        // grid_tiles.slang kParticleSurfaceSmoothingSigma and
-        // kParticleSurfaceFilterMaxHalo. The sigma is the design's one admitted
-        // smoothing scale in world native cells; the halo bound is what one 16x16
-        // group's shared tile can load (26,624 bytes at the widest halo). The
-        // spatial support is capped; sigma still follows the camera.
+        // Mirrors grid_tiles.slang. Sigma is measured in world native cells;
+        // the compute passes stream the full halo through one shared tile.
         constexpr float kParticleSurfaceSmoothingSigma{0.15f};
-        constexpr u32 kParticleSurfaceFilterMaxHalo{8u};
         constexpr u32 kParticleSurfaceFilterTile{16u};
 
         // Raw L/D32/Q/G/T + marker, and two L/Q/G/T filter bundles.
@@ -113,7 +109,7 @@ namespace pP {
             return std::isfinite(samples) ? samples : 0.0f;
         }
 
-        // ceil(3*sigma*samples_per_cell), before applying the shared tile's cap.
+        // ceil(3*sigma*samples_per_cell).
         u32 particleSurfaceRequiredHalo(const float samples_per_cell) noexcept {
             if (not (samples_per_cell > 0.0f)) {
                 return 0u;
@@ -1055,7 +1051,7 @@ namespace pP {
         ParticleSurfaceFilterConstants constants{};
         constants.m_samples_per_cell = samples_per_cell;
         constants.m_sigma_cell = kParticleSurfaceSmoothingSigma;
-        constants.m_halo = std::min(halo, kParticleSurfaceFilterMaxHalo);
+        constants.m_halo = halo;
         constants.m_extent_x = width;
         constants.m_extent_y = height;
         rhi::ShaderCursor filter_cursor{};
@@ -1287,13 +1283,16 @@ namespace pP {
         auto &slot = m_particle_surface_slots[selected];
         m_particle_surface_pixel_world = particleSurfacePixelWorld_(camera);
 
-        // Sigma follows the world width; only the number of taps is capped.
+        // Sigma and the full tap range follow the world width.
         m_particle_surface_filter_samples_per_cell = particleSurfaceSamplesPerCell(
             m_world.m_cell_size_m, m_particle_surface_pixel_world);
         m_particle_surface_filter_required_halo = particleSurfaceRequiredHalo(
             m_particle_surface_filter_samples_per_cell);
-        m_particle_surface_filter_halo = std::min(
-            m_particle_surface_filter_required_halo, kParticleSurfaceFilterMaxHalo);
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, m_particle_surface_filter_required_halo <= u32{std::numeric_limits<i32>::max() / 2}
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::value_too_large));
+        m_particle_surface_filter_halo = m_particle_surface_filter_required_halo;
 
         // Labelled selection, then same-label attributes, then the two separable
         // smoothing passes: the accumulation targets clear their exact empty value

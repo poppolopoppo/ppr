@@ -1452,7 +1452,7 @@ namespace pP::tests::detail {
             bool *const admission_during_draw = nullptr, const PostProcessSettings *const post_settings = nullptr,
             const u32 pixel_scale = 1u, PostProcessPass *const retained_pass = nullptr, const bool camera_cut = false,
             const u64 world_job = 0u, const u64 world_content = 0u, const bool capture = true,
-            const float camera_roll = 0.0f, const u32 viewport_height = 0u) {
+            const float camera_roll = 0.0f, const u32 viewport_height = 0u, const float camera_z = -0.5f) {
             std::ignore = world_job;
             std::ignore = world_content;
             const auto rhi = SharedGpu::rhiService();
@@ -1480,13 +1480,13 @@ namespace pP::tests::detail {
 
             CameraModel model{};
             model.m_camera_mode = ECameraProjection::orthographic;
-            model.m_origin = float3{origin_x, origin_y, -0.5f};
+            model.m_origin = float3{origin_x, origin_y, camera_z};
             model.m_ortho_scale = width_m / static_cast<float>(scene_pixels.x);
             model.m_basis = Quaternion::rotateZ(camera_roll);
             Camera camera{ECameraProjection::orthographic};
             camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, scene_pixels.x, scene_pixels.y}});
             const float height_m = model.m_ortho_scale * static_cast<float>(scene_pixels.y);
-            const float3 centre{origin_x + width_m * 0.5f, origin_y + height_m * 0.5f, -0.5f};
+            const float3 centre{origin_x + width_m * 0.5f, origin_y + height_m * 0.5f, camera_z};
             model.m_origin = centre - camera.getRight() * (width_m * 0.5f) - camera.getUp() * (height_m * 0.5f);
             camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, scene_pixels.x, scene_pixels.y}});
             auto snapshot = camera.getSnapshot();
@@ -4221,10 +4221,21 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             static_assert(sizeof(Hot) == kGridParticleNumericalStride and sizeof(Cold) == kGridParticleReadonlyStride);
             std::array<Hot, 2u> hot{};
             std::array<Cold, 2u> cold{};
-            // Author a 0.75 m physical radius. With the deferred liquid kernel
-            // and filter, the body spans about 1 m from the center: at 16 px/m
-            // the 12 px probes are inside it and the 20 px probes are outside.
+            // At 16 px/m the calibrated contour has a radius of 16.13 px
+            // before filtering (0.881068630 * 1.525948559 * 0.75 m). The
+            // physical sphere has a 12 px radius, so the rim
+            // probe exercises the density skirt. Keep the 0.5 m skirt plane
+            // inside the camera's one-metre orthographic depth range.
             constexpr float kBodyRadius = 0.75f;
+            constexpr float kCameraZ = -0.25f;
+            const auto draw_liquid = [&](const float x = 60.0f, const float y = 60.0f, const float width = 8.0f,
+                                         const PostProcessSettings *const post = nullptr, const u32 scale = 1u,
+                                         const float roll = 0.0f, const u32 height = 0u) {
+                return drawOpticalGrid_(
+                    grid, x, y, width, 128u, nullptr, nullptr, post, scale, nullptr, false, 0u, 0u, true, roll, height,
+                    kCameraZ);
+            };
+
             for (u32 row = 0u; row < 2u; ++row) {
                 hot[row].fields[0u] = 67.0f;
                 hot[row].fields[1u] = 67.0f;
@@ -4324,9 +4335,9 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             };
 
             publish(0u);
-            const auto background = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
+            const auto background = draw_liquid();
             publish(1u);
-            const auto circle = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
+            const auto circle = draw_liquid();
             // Reference terrain rotates after particle preparation. Both slots
             // must retain this submission, and the pixel checks must draw its IDs.
             PPR_TEST_ASSERT(std::ranges::count(grid.slotCompletionValues(), renderer->lastSubmittedFenceValue()) == 2);
@@ -4351,7 +4362,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
             hot[0u].fields[0u] += 0.125f;
             publish(1u);
-            const auto moved = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
+            const auto moved = draw_liquid();
             PPR_TEST_ASSERT(changedOpticalPixels_(circle, moved) > 0u);
             // 1/8 cell at16 pixels/cell translates exactly two native pixels.
             for (u32 y = 44u; y < 84u; ++y) {
@@ -4361,7 +4372,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
             hot[0u].fields[0u] = 67.0f;
             publish(2u);
-            const auto overlap = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
+            const auto overlap = draw_liquid();
             // At 17.5 px, two coincident supports cross the body threshold
             // where one does not. The center still applies mean opacity once.
             PPR_TEST_ASSERT(gateTexel_(overlap, 64u, 64u) == centre);
@@ -4381,15 +4392,14 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             constexpr float kCornerRadius = 0.125f;
             cold[1u].fields[1u] = std::numbers::pi_v<float> * kCornerRadius * kCornerRadius;
             publish(2u);
-            const auto corner = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
+            const auto corner = draw_liquid();
             PPR_TEST_ASSERT(gateTexel_(circle, 77u, 50u) == gateTexel_(background, 77u, 50u));
             PPR_TEST_ASSERT(gateTexel_(corner, 77u, 50u)[1] < gateTexel_(background, 77u, 50u)[1]);
 
             publish(1u);
-            const auto zoomed_out = drawOpticalGrid_(grid, 56.0f, 56.0f, 16.0f);
+            const auto zoomed_out = draw_liquid(56.0f, 56.0f, 16.0f);
             PPR_TEST_ASSERT(gateTexel_(zoomed_out, 76u, 64u) == gateTexel_(background, 76u, 64u));
-            const auto aspect = drawOpticalGrid_(
-                grid, 60.0f, 62.0f, 8.0f, 128u, nullptr, nullptr, nullptr, 1u, nullptr, false, 0u, 0u, true, 0.0f, 64u);
+            const auto aspect = draw_liquid(60.0f, 62.0f, 8.0f, nullptr, 1u, 0.0f, 64u);
             // Width 8 at 128 pixels gives 16 pixels/metre on both axes. The
             // body must contain +/-12 and exclude +/-20 in the 128x64 viewport.
             PPR_TEST_ASSERT(texelDist_(gateTexel_(aspect, 64u, 32u), clear) > 2u);
@@ -4400,14 +4410,12 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 PPR_TEST_ASSERT(gateTexel_(aspect, 64u, u32(32 + direction * 20)) == clear);
             }
 
-            const auto rotated = drawOpticalGrid_(
-                grid, 60.0f, 60.0f, 8.0f, 128u, nullptr, nullptr, nullptr, 1u, nullptr, false, 0u, 0u, true,
-                std::numbers::pi_v<float> * 0.25f);
+            const auto rotated = draw_liquid(60.0f, 60.0f, 8.0f, nullptr, 1u, std::numbers::pi_v<float> * 0.25f);
             PPR_TEST_ASSERT(std::abs(int(gateTexel_(rotated, 64u, 64u)[0]) - int(centre[0])) <= 2);
             PPR_TEST_ASSERT(gateTexel_(rotated, 78u, 78u) == gateTexel_(background, 78u, 78u));
             PostProcessSettings circle_post{};
             circle_post.m_auto_exposure = false;
-            const auto pixelized = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f, 128u, nullptr, nullptr, &circle_post, 4u);
+            const auto pixelized = draw_liquid(60.0f, 60.0f, 8.0f, &circle_post, 4u);
             PPR_TEST_ASSERT(texelDist_(gateTexel_(pixelized, 64u, 64u), gateTexel_(pixelized, 80u, 80u)) > 2u);
             saveGridQa_(pixelized, "particle-circle-pixelized");
 
@@ -4430,9 +4438,9 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 buffer(sizeof(u32), safe_narrowing(winners.size()), winners.data())));
 
             publish(0u);
-            const auto terrain = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
+            const auto terrain = draw_liquid();
             publish(1u);
-            const auto occupied = drawOpticalGrid_(grid, 60.0f, 60.0f, 8.0f);
+            const auto occupied = draw_liquid();
 
             for (const auto &[x, y]: {std::pair{72u, 56u}, std::pair{65u, 62u}}) {
                 PPR_TEST_ASSERT(texelDist_(gateTexel_(circle, x, y), gateTexel_(background, x, y)) > 2u);

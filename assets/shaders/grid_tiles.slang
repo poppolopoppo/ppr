@@ -1692,7 +1692,7 @@ float2 particleSurfaceFootprint(
 // world-space surface smoothing: two separable tiled passes
 // ------------------------------------------------------------------
 // The reconstruction influence is a Gaussian of sigma world cells, truncated at
-// +/-3 sigma and clamped by the shared tile's widest halo. Both the width and the
+// +/-3 sigma. Both the width and the
 // tap count are world-sized: the per-axis scale is this frame's own raster
 // pixels-per-cell, so a closer camera grows the kernel in samples and a coarse
 // one shrinks it. That is the whole point of the revision - a pixel-fixed stencil
@@ -1700,9 +1700,8 @@ float2 particleSurfaceFootprint(
 //
 // Two passes, in this order: horizontal writes scratch bundle B from the
 // accumulation field A, vertical reads B and overwrites field A. Every
-// output texel loads a 16x16 logical tile plus a one-axis halo into shared memory
-// (no subgroup intrinsic, so the shape is portable), filters from shared and
-// writes exactly one output texel. One group barrier per pass.
+// group streams a 16x16 logical tile plus one-axis tap chunks into shared memory
+// and writes exactly one output per texel. The entire group shares each load.
 //
 // Air dilutes density, attributes and liquid chord, while foreign labels leave
 // their denominators. Linear front depth has a separate denominator that keeps
@@ -1710,11 +1709,11 @@ float2 particleSurfaceFootprint(
 static const float kParticleSurfaceSmoothingSigma = 0.15;
 // Logical outputs per group edge. One output per thread: 256 threads per group.
 static const uint kParticleSurfaceFilterTile = 16u;
-// Widest halo along the filtered axis. The 16 x (16 + 2*8) tile has 56 bytes
-// per source texel (uint label, float depth and three float4): 28,672 bytes, plus 68 for the
-// Gaussian taps, below 32 KiB. Clamp the radius without changing sigma.
-static const uint kParticleSurfaceFilterMaxHalo = 8u;
-static const uint kParticleSurfaceFilterColumns = kParticleSurfaceFilterTile + 2u * kParticleSurfaceFilterMaxHalo;
+// The 16 x (16 + 2*8) tile has 56 bytes per source texel: 28,672 bytes,
+// plus 68 for the Gaussian taps. Eight is the shared halo per side, not
+// the maximum kernel radius.
+static const uint kParticleSurfaceFilterChunk = 8u;
+static const uint kParticleSurfaceFilterColumns = kParticleSurfaceFilterTile + 2u * kParticleSurfaceFilterChunk;
 
 struct ParticleSurfaceFilterFrame {
     // Raster samples per world native cell for this frame.
@@ -1746,9 +1745,8 @@ RWTexture2D<float4> g_particle_filter_target_base;
 RWTexture2D<float4> g_particle_filter_target_normal;
 RWTexture2D<float4> g_particle_filter_target_thermal;
 
-// The loaded tile, flat with a runtime row stride: `row` is the non-halo axis and
-// `column` runs -halo..tile+halo along the filtered one. 56 bytes per source
-// texel.
+// `row` is the non-filtered axis and `column` walks a shifted range of
+// neighbours along the filtered one. 56 bytes per source texel.
 groupshared uint s_filter_label[kParticleSurfaceFilterTile * kParticleSurfaceFilterColumns];
 groupshared float s_filter_front_depth[kParticleSurfaceFilterTile * kParticleSurfaceFilterColumns];
 groupshared float4 s_filter_base[kParticleSurfaceFilterTile * kParticleSurfaceFilterColumns];
@@ -1757,50 +1755,35 @@ groupshared float4 s_filter_thermal[kParticleSurfaceFilterTile * kParticleSurfac
 // The raw Gaussian taps for this frame's scale, evaluated once per group in world
 // cells. They are NOT normalized: each output divides by the sum of the weights
 // it actually admitted for each quantity.
-groupshared float s_filter_weight[2u * kParticleSurfaceFilterMaxHalo + 1u];
+groupshared float s_filter_weight[2u * kParticleSurfaceFilterChunk + 1u];
 
-// One axis of the separable filter. `horizontal` selects which axis carries the
-// halo. Both passes share the tile shape, weights, label mask and output contract.
-void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV_GroupID, bool horizontal) {
-    // The extreme group edge and a degenerate frame are the only guards needed:
-    // halo, stride and the extent are read once so the two entry points cannot
-    // disagree about the kernel they are applying.
-    uint halo = min(g_particle_filter.m_halo, kParticleSurfaceFilterMaxHalo);
-    uint stride = kParticleSurfaceFilterTile + 2u * halo;
-    uint2 extent = uint2(g_particle_filter.m_extent_x, g_particle_filter.m_extent_y);
-    uint2 origin = uint2(group.x, group.y) * kParticleSurfaceFilterTile;
-    uint2 local = uint2(thread.x, thread.y);
-    uint lanes = kParticleSurfaceFilterTile * kParticleSurfaceFilterTile;
-    uint lane = thread.y * kParticleSurfaceFilterTile + thread.x;
-
-    // One lane per tap evaluates the exponential in WORLD CELLS; every output of
-    // the group reuses the table. The scale guard only keeps a degenerate frame
-    // from dividing by zero.
-    if (lane < 2u * halo + 1u) {
-        float cells = float(int(lane) - int(halo)) / max(g_particle_filter.m_samples_per_cell, 1.0e-6);
+void loadParticleFilterChunk(
+    uint lane, int2 origin, int2 extent, bool horizontal, int first, uint taps) {
+    uint stride = kParticleSurfaceFilterTile + taps - 1u;
+    if (lane < taps) {
+        float cells = float(first + int(lane)) / max(g_particle_filter.m_samples_per_cell, 1.0e-6);
         float width = cells / g_particle_filter.m_sigma_cell;
         s_filter_weight[lane] = exp(-0.5 * width * width);
     }
 
-    // Cooperative load of the 16 x (16 + 2*halo) source tile. Out of bounds is
-    // air, never a replicated edge texel.
+    // Out of bounds is air, never a replicated edge texel.
+    uint lanes = kParticleSurfaceFilterTile * kParticleSurfaceFilterTile;
     uint count = kParticleSurfaceFilterTile * stride;
     for (uint index = lane; index < count; index += lanes) {
         uint row = index / stride;
         uint column = index % stride;
-        int2 texel = horizontal ? int2(int(origin.x) + int(column) - int(halo), int(origin.y) + int(row))
-                                : int2(int(origin.x) + int(row), int(origin.y) + int(column) - int(halo));
+        int axis = first + int(column);
+        int2 texel = origin + (horizontal ? int2(axis, int(row)) : int2(int(row), axis));
 
         uint label = 0u;
         float front_depth = 0.0;
         float4 base = float4(0.0), normal = float4(0.0), thermal = float4(0.0);
-        if (all(texel >= int2(0)) && all(texel < int2(int(extent.x), int(extent.y)))) {
-            uint2 inside = uint2(texel);
-            label = g_particle_filter_source_label.Load(int3(int2(inside), 0));
-            front_depth = g_particle_filter_source_front_depth.Load(int3(int2(inside), 0));
-            base = g_particle_filter_source_base.Load(int3(int2(inside), 0));
-            normal = g_particle_filter_source_normal.Load(int3(int2(inside), 0));
-            thermal = g_particle_filter_source_thermal.Load(int3(int2(inside), 0));
+        if (all(texel >= 0) && all(texel < extent)) {
+            label = g_particle_filter_source_label.Load(int3(texel, 0));
+            front_depth = g_particle_filter_source_front_depth.Load(int3(texel, 0));
+            base = g_particle_filter_source_base.Load(int3(texel, 0));
+            normal = g_particle_filter_source_normal.Load(int3(texel, 0));
+            thermal = g_particle_filter_source_thermal.Load(int3(texel, 0));
         }
 
         uint slot = row * stride + column;
@@ -1811,68 +1794,67 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
         s_filter_thermal[slot] = thermal;
     }
 
-    // Every lane reaches the barrier, including the whole out-of-range edge group.
     GroupMemoryBarrierWithGroupSync();
+}
 
-    uint2 texel = origin + local;
-    if (texel.x >= extent.x || texel.y >= extent.y)
-        return;
+uint particleFilterLabel(int2 texel, int2 extent) {
+    return all(texel >= 0) && all(texel < extent) ? g_particle_filter_source_label.Load(int3(texel, 0)) : 0u;
+}
 
-    uint row = horizontal ? local.y : local.x;
-    int centre = int(row * stride + halo + (horizontal ? local.x : local.y));
-
+uint particleFilterMask(int2 texel, int2 extent, int2 axis, uint centre, uint shared_radius, uint radius) {
     // The mask label. A nonempty centre keeps its own label, so the output can
     // never acquire a foreign material's attributes. An empty centre adopts the
     // nearest nonzero tap label (ties: smaller unsigned label, then the smaller
     // signed offset), which is the deterministic halo rule of BOTH passes; its
     // only effect is to let an existing surface extend into air, never to create
     // density on its own and never selected by density.
-    uint mask = s_filter_label[centre];
-    if (mask == 0u) {
-        for (uint distance = 1u; distance <= halo; ++distance) {
-            uint negative = s_filter_label[centre - int(distance)];
-            uint positive = s_filter_label[centre + int(distance)];
-            if (negative == 0u && positive == 0u)
-                continue;
-            if (negative == 0u) {
-                mask = positive;
-                break;
-            }
-            if (positive == 0u) {
-                mask = negative;
-                break;
-            }
-            mask = negative <= positive ? negative : positive;
-            break;
+    uint label = s_filter_label[centre];
+    if (label != 0u)
+        return label;
+
+    uint last = min(radius, uint(dot(extent - 1, axis)));
+    for (uint distance = 1u; distance <= last; ++distance) {
+        uint negative, positive;
+        if (distance <= shared_radius) {
+            negative = s_filter_label[centre - distance];
+            positive = s_filter_label[centre + distance];
+        } else {
+            int2 offset = int(distance) * axis;
+            negative = particleFilterLabel(texel - offset, extent);
+            positive = particleFilterLabel(texel + offset, extent);
         }
+
+        if (negative != 0u || positive != 0u)
+            return negative == 0u ? positive : (positive == 0u ? negative : min(negative, positive));
     }
 
-    if (mask == 0u) {
-        g_particle_filter_target_label[texel] = 0u;
-        g_particle_filter_target_front_depth[texel] = 0.0;
-        g_particle_filter_target_base[texel] = float4(0.0);
-        g_particle_filter_target_normal[texel] = float4(0.0);
-        g_particle_filter_target_thermal[texel] = float4(0.0);
-        return;
-    }
+    return 0u;
+}
 
-    bool liquid = particleMaterialLiquid(g_terrain_visuals[mask]);
-    float4 base = float4(0.0), normal = float4(0.0);
-    float3 thermal = float3(0.0);
-    float denominator = 0.0, total_weight = 0.0, total_density = 0.0;
-    float depth_sum = 0.0, depth_weight = 0.0;
-    for (uint tap = 0u; tap < 2u * halo + 1u; ++tap) {
-        int neighbour = centre + int(tap) - int(halo);
+struct ParticleFilterSum {
+    float4 m_base;
+    float4 m_normal;
+    float3 m_thermal;
+    float m_denominator;
+    float m_total_weight;
+    float m_total_density;
+    float m_depth;
+    float m_depth_weight;
+};
+
+void sumParticleFilterChunk(uint start, uint taps, uint mask, bool liquid, inout ParticleFilterSum sum) {
+    for (uint tap = 0u; tap < taps; ++tap) {
+        uint neighbour = start + tap;
         float weight = s_filter_weight[tap];
         float4 heat_and_coverage = s_filter_thermal[neighbour];
-        total_weight += weight;
-        total_density += weight * heat_and_coverage.a;
+        sum.m_total_weight += weight;
+        sum.m_total_density += weight * heat_and_coverage.a;
 
         uint label = s_filter_label[neighbour];
         if (label != 0u && label != mask)
             continue;
 
-        denominator += weight;
+        sum.m_denominator += weight;
         if (label == mask) {
             float4 geometry = s_filter_normal[neighbour];
             if (liquid) {
@@ -1882,35 +1864,78 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
                     geometry.r = 64.0;
             }
 
-            depth_sum += weight * s_filter_front_depth[neighbour];
-            depth_weight += weight;
-            base += weight * s_filter_base[neighbour];
-            normal += weight * geometry;
-            thermal += weight * heat_and_coverage.rgb;
+            sum.m_depth += weight * s_filter_front_depth[neighbour];
+            sum.m_depth_weight += weight;
+            sum.m_base += weight * s_filter_base[neighbour];
+            sum.m_normal += weight * geometry;
+            sum.m_thermal += weight * heat_and_coverage.rgb;
         }
     }
+}
 
-    float inverse = denominator > 0.0 ? 1.0 / denominator : 0.0;
-    float4 geometry = normal * inverse;
+void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV_GroupID, bool horizontal) {
+    uint radius = g_particle_filter.m_halo;
+    uint shared_radius = min(radius, kParticleSurfaceFilterChunk);
+    uint taps = 2u * shared_radius + 1u;
+    int2 extent = int2(g_particle_filter.m_extent_x, g_particle_filter.m_extent_y);
+    int2 origin = int2(group.xy * kParticleSurfaceFilterTile);
+    int2 texel = origin + int2(thread.xy);
+    int2 axis = horizontal ? int2(1, 0) : int2(0, 1);
+    uint lane = thread.y * kParticleSurfaceFilterTile + thread.x;
+    uint row = horizontal ? thread.y : thread.x;
+    uint column = horizontal ? thread.x : thread.y;
+
+    loadParticleFilterChunk(lane, origin, extent, horizontal, -int(shared_radius), taps);
+    uint start = row * (kParticleSurfaceFilterTile + taps - 1u) + column;
+    bool inside = all(texel < extent);
+    uint mask = inside ? particleFilterMask(texel, extent, axis, start + shared_radius, shared_radius, radius) : 0u;
+    bool liquid = mask != 0u && particleMaterialLiquid(g_terrain_visuals[mask]);
+    ParticleFilterSum sum = (ParticleFilterSum) 0;
+    if (mask != 0u)
+        sumParticleFilterChunk(start, taps, mask, liquid, sum);
+
+    for (uint distance = shared_radius + 1u; distance <= radius; distance += kParticleSurfaceFilterChunk) {
+        taps = min(radius - distance + 1u, kParticleSurfaceFilterChunk);
+        start = row * (kParticleSurfaceFilterTile + taps - 1u) + column;
+
+        // Idle and out-of-raster lanes must also finish reading before a
+        // different chunk can overwrite the shared tile.
+        GroupMemoryBarrierWithGroupSync();
+        loadParticleFilterChunk(lane, origin, extent, horizontal, -int(distance + taps - 1u), taps);
+        if (mask != 0u)
+            sumParticleFilterChunk(start, taps, mask, liquid, sum);
+
+        GroupMemoryBarrierWithGroupSync();
+        loadParticleFilterChunk(lane, origin, extent, horizontal, int(distance), taps);
+        if (mask != 0u)
+            sumParticleFilterChunk(start, taps, mask, liquid, sum);
+    }
+
+    if (!inside)
+        return;
+
+    float inverse = sum.m_denominator > 0.0 ? 1.0 / sum.m_denominator : 0.0;
+    float4 geometry = sum.m_normal * inverse;
     // Store an exactly representable chord so the RGBA16F UAV store cannot
     // truncate it a second time on an axis that should preserve a flat value.
     if (liquid)
         geometry.r = unpackHalf(packHalf(geometry.r));
 
     g_particle_filter_target_label[texel] = mask;
-    g_particle_filter_target_front_depth[texel] = depth_weight > 0.0 ? depth_sum / depth_weight : 0.0;
-    g_particle_filter_target_base[texel] = base * inverse;
+    g_particle_filter_target_front_depth[texel] = sum.m_depth_weight > 0.0 ? sum.m_depth / sum.m_depth_weight : 0.0;
+    g_particle_filter_target_base[texel] = sum.m_base * inverse;
     g_particle_filter_target_normal[texel] = geometry;
-    g_particle_filter_target_thermal[texel] = float4(thermal * inverse, total_density / total_weight);
+    float density = sum.m_total_weight > 0.0 ? sum.m_total_density / sum.m_total_weight : 0.0;
+    g_particle_filter_target_thermal[texel] = float4(sum.m_thermal * inverse, density);
 }
 
 // Horizontal: halo along x, accumulation field in, first scratch bundle out.
 [shader("compute")][numthreads(16, 16, 1)] void smoothParticleSurfaceHorizontal(
     uint3 thread : SV_GroupThreadID, uint3 group : SV_GroupID) { particleSurfaceFilterTile(thread, group, true); }
 
-    // Vertical: halo along y, first scratch bundle in, final field out.
-    [shader("compute")][numthreads(16, 16, 1)] void smoothParticleSurfaceVertical(
-        uint3 thread : SV_GroupThreadID, uint3 group : SV_GroupID) {
+// Vertical: halo along y, first scratch bundle in, final field out.
+[shader("compute")][numthreads(16, 16, 1)] void smoothParticleSurfaceVertical(
+    uint3 thread : SV_GroupThreadID, uint3 group : SV_GroupID) {
     particleSurfaceFilterTile(thread, group, false);
 }
 

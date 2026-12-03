@@ -1463,6 +1463,71 @@ namespace pP::tests::detail {
             }
         };
 
+        PPR_UNIT_TEST (particle_marker_integral_is_continuous_as_body_coverage_appears) {
+            ParticleFieldFixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            shader::SharedModule module{};
+            const auto shader_path = std::filesystem::current_path() /
+                                     "shaders" /
+                                     "tests" /
+                                     "grid_particle_footprint_probe.slang";
+            PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+                shader_path, "grid_particle_footprint_probe", module.writeRef()));
+            shader::ComPtr<slang::IEntryPoint> entry{};
+            PPR_TEST_ASSERT(
+                not make_error_code(module->findEntryPointByName("sweepParticleThreshold", entry.writeRef())));
+            slang::IComponentType *entries[]{entry.get()};
+            rhi::ShaderProgramDesc desc{};
+            desc.linkingStyle = rhi::LinkingStyle::SingleProgram;
+            desc.slangGlobalScope = module.get();
+            desc.slangEntryPoints = entries;
+            desc.slangEntryPointCount = 1u;
+            rhi::ComPtr<rhi::IShaderProgram> program{};
+            PPR_TEST_ASSERT(not make_error_code(fixture.device().createShaderProgram(desc, program.writeRef())));
+
+            rhi::ComputePipelineDesc compute{};
+            compute.program = program;
+            rhi::ComPtr<rhi::IComputePipeline> pipeline{};
+            PPR_TEST_ASSERT(not make_error_code(fixture.device().createComputePipeline(compute, pipeline.writeRef())));
+
+            std::array<std::array<float, 2u>, 9u> coverage{};
+            rhi::BufferDesc output_desc{};
+            output_desc.size = sizeof(coverage);
+            output_desc.elementSize = sizeof(coverage.front());
+            output_desc.usage = static_cast<rhi::BufferUsage>(
+                static_cast<u32>(rhi::BufferUsage::UnorderedAccess) | static_cast<u32>(rhi::BufferUsage::CopySource));
+            output_desc.defaultState = rhi::ResourceState::UnorderedAccess;
+            rhi::ComPtr<rhi::IBuffer> output{};
+            PPR_TEST_ASSERT(
+                not make_error_code(fixture.device().createBuffer(output_desc, nullptr, output.writeRef())));
+
+            const auto encoder = fixture.encoder();
+            auto *const pass = encoder->beginComputePass();
+            PPR_TEST_ASSERT(pass != nullptr);
+            rhi::ShaderCursor cursor{pass->bindPipeline(pipeline)};
+            PPR_TEST_ASSERT(not make_error_code(
+                cursor["g_coverage"].setBinding(rhi::Binding(output.get(), {.offset = 0u, .size = sizeof(coverage)}))));
+            pass->dispatchCompute(static_cast<u32>(coverage.size()), 1u, 1u);
+            pass->end();
+            fixture.submitAndWait(*encoder);
+            PPR_TEST_ASSERT(
+                not make_error_code(fixture.device().readBuffer(output, 0u, sizeof(coverage), coverage.data())));
+
+            // The first half is entirely air and the largest body covers less
+            // than a millionth of the footprint. Its birth must not change the
+            // integrated marker by unrelated quadrature error.
+            PPR_TEST_ASSERT(coverage.front()[0u] == 0.0f);
+            PPR_TEST_ASSERT(coverage.front()[1u] > 0.1f and coverage.front()[1u] < 0.12f);
+            PPR_TEST_ASSERT(coverage.back()[0u] > 0.0f and coverage.back()[0u] < 0.000001f);
+            for (std::size_t sample = 1u; sample < coverage.size(); ++sample) {
+                PPR_TEST_ASSERT(std::abs(coverage[sample][1u] - coverage[sample - 1u][1u]) < 0.00001f);
+            }
+        };
+
         PPR_UNIT_TEST (particle_field_filters_a_depth_ramp_without_air_or_foreign_depth) {
             constexpr u32 extent = 7u;
             constexpr u32 row = 3u;
@@ -2456,6 +2521,7 @@ namespace pP::tests {
             detail::GridTiles::grid_particle_conic_slot_sizing_matches_the_peer_review,
             detail::GridTiles::particle_field_publishes_nearest_sphere_depth_and_additive_same_label_chords,
             detail::GridTiles::particle_field_filters_a_depth_ramp_without_air_or_foreign_depth,
+            detail::GridTiles::particle_marker_integral_is_continuous_as_body_coverage_appears,
             detail::GridTiles::particle_optics_refracts_only_artwork_and_absorbs_the_additive_view_chord,
             detail::GridTiles::particle_optics_respects_per_sample_scene_depth_and_gas_loses_a_coplanar_tie,
             detail::GridTiles::particle_optics_marker_only_film_reveals_bright_static_samples_when_it_moves,
