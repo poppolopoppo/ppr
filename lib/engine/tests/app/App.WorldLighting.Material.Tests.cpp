@@ -1810,7 +1810,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 .m_normal_texture_index = 1u,
                 .m_roughness = 1.0f,
                 .m_ior = 1.0f},
-            GridTerrainVisual{.m_material_id = 3u, .m_color_rgba = 0xff0000ffu, .m_roughness = 1.0f, .m_ior = 1.0f},
+            GridTerrainVisual{
+                .m_material_id = 3u,
+                .m_color_rgba = 0xff0000ffu,
+                .m_roughness = 1.0f,
+                .m_emissive_rgb = {0.0f, 0.0f, 0.2f},
+                .m_emissive_strength = 1.0f,
+                .m_ior = 1.0f},
             GridTerrainVisual{
                 .m_material_id = 4u,
                 .m_color_rgba = 0x000000ffu,
@@ -1848,6 +1854,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
             put(24u, y, 2u);
         }
 
+        put(19u, 17u, 3u);
+        put(20u, 17u, 3u);
+        put(19u, 18u, 3u);
+        put(20u, 18u, 3u);
         put(24u, 16u, 3u);
         put(25u, 27u, 3u);
         put(24u, 28u, 3u);
@@ -2014,9 +2024,39 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(concave > 0.4f and concave < 0.83f * convex);
         PPR_TEST_ASSERT(flat > 0.94f and flat > convex);
 
+        // Probe the same material under uniform diffuse light near convex
+        // and concave front contours, and at the centre of a full dual.
+        const float3 full_front{20.0f, 18.0f, 0.0f};
+        const float3 convex_front{24.155f, 16.845f, 0.0f};
+        const float3 concave_front{24.895f, 27.895f, 0.0f};
+        const float full_diffuse = red_diffuse(uniform, full_front);
+        const float convex_response = red_diffuse(uniform, convex_front) / full_diffuse;
+        const float concave_response = red_diffuse(uniform, concave_front) / full_diffuse;
+        PPR_TEST_ASSERT(std::abs(full_diffuse - flat) < 0.005f);
+        PPR_TEST_ASSERT(std::abs(convex_response - (1.0f - 0.45f * 0.35f / 3.0f)) < 0.025f);
+        PPR_TEST_ASSERT(std::abs(concave_response - (1.0f - 0.45f * 0.35f)) < 0.035f);
+
+        const float3 join_wall{24.875f, 27.875f, 0.18f};
+        float join_depth{};
+        read_projected(written_depth, join_wall, join_depth);
+        const float wall_z = model.m_origin.z +
+                             snapshot.m_projection[3][2] / (join_depth - snapshot.m_projection[2][2]);
+        PPR_TEST_ASSERT(wall_z > 0.0f and wall_z < 0.4f);
+        const float wall_occlusion = 1.0f - red_diffuse(uniform, join_wall) / full_diffuse;
+        const float at_join = 1.0f - wall_occlusion * 0.35f / (0.35f + 0.65f * wall_z);
+        PPR_TEST_ASSERT(std::abs(at_join - concave_response) < 0.035f);
+
+        for (const float3 &point: {full_front, convex_front, concave_front, join_wall}) {
+            const float3 value = rgb(uniform, point);
+            // Blue emission shares the gray specular term that green also receives.
+            PPR_TEST_ASSERT(std::abs(value.z - value.y - 0.2f) < 0.003f);
+        }
+
         const float3 cold = rgb(uniform, float3{22.5f, 18.5f, 0.0f});
         const float3 hot = rgb(uniform, float3{22.5f, 19.5f, 0.0f});
+        const float3 hot_rim = rgb(uniform, float3{22.04f, 19.5f, 0.0f});
         PPR_TEST_ASSERT(hot.x - cold.x > 0.1f and hot.x - cold.x > hot.z - cold.z);
+        PPR_TEST_ASSERT(close3(hot, hot_rim, 0.003f));
 
         const auto bake = capture(0.0f, true);
         const auto clear_depth = readTexture(fixture.device(), *depth);

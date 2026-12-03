@@ -261,6 +261,67 @@ SlabMaterialMix slabMaterials(SlabRaster input, float2 pixelX, float2 pixelY) {
 }
 
 // ------------------------------------------------------------------
+// voxel occlusion at the silhouette
+// ------------------------------------------------------------------
+
+float slabOccupied(int2 cell) {
+    return unpackCellMaterial(slabCellWord(cell)) != 0u ? 1.0 : 0.0;
+}
+
+float4 slabVoxelOcclusion(int2 cell) {
+    const int2 x = int2(1, 0), y = int2(0, 1);
+    const float4 sides = float4(
+        slabOccupied(cell - y), slabOccupied(cell + x), slabOccupied(cell + y), slabOccupied(cell - x));
+    const float4 corners = float4(
+        slabOccupied(cell - x - y), slabOccupied(cell + x - y),
+        slabOccupied(cell + x + y), slabOccupied(cell - x + y));
+    const float4 adjacent = sides.wxyz;
+    return (sides + adjacent + max(corners, sides * adjacent)) / 3.0;
+}
+
+float slabAmbientOcclusion(SlabRaster input) {
+    const float frontWeight = 0.35;
+    const float strength = 0.45;
+    if (input.wall != 0u) {
+        return 1.0 - strength * (input.aoLevel / 3.0) *
+            lerp(frontWeight, 1.0, saturate(input.world.z / g_slabFrame.T));
+    }
+
+    if (input.shapeCase == 15u)
+        return 1.0;
+
+    const bool joined = input.shapeCase >= 16u;
+    const uint mask = joined ? (input.shapeCase == 16u ? 5u : 10u) : input.shapeCase;
+    const float2 fine = input.world.xy / g_slabFrame.h;
+    const float2 p = fine - (float2(input.dualOrigin) + 0.5);
+    const SlabContourSample field = slabContour(p, joined ? 15u ^ mask : mask, joined);
+    const float inside = smoothstep(0.0, 0.5, field.score);
+    if (inside >= 1.0)
+        return 1.0;
+
+    // Sample the 3x3 neighborhood of the air voxel facing this fragment.
+    // At the join its vertex toward the solid is exactly the wall's corner.
+    uint air = 0u;
+    float best = 3.402823466e+38;
+    [unroll] for (uint corner = 0u; corner < 4u; ++corner) {
+        const float2 offset = p - float2(kSlabCorners[corner]);
+        const float distance = dot(offset, offset);
+        if ((mask & (1u << corner)) == 0u && distance < best) {
+            air = corner;
+            best = distance;
+        }
+    }
+
+    const int2 cell = input.dualOrigin + kSlabCorners[air];
+    const float4 levels = slabVoxelOcclusion(cell);
+    const float2 uv = saturate(fine - float2(cell));
+    const float localLevel = lerp(lerp(levels.x, levels.y, uv.x), lerp(levels.w, levels.z, uv.x), uv.y);
+    const float joinLevel = levels[air ^ 2u];
+    const float level = lerp(joinLevel, localLevel, inside) * (1.0 - inside);
+    return 1.0 - strength * frontWeight * level;
+}
+
+// ------------------------------------------------------------------
 // authored maps in the slab's material frame
 // ------------------------------------------------------------------
 
@@ -369,7 +430,7 @@ float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal
 }
 
 float4 shadeSlabMaterial(
-    SlabRaster input, uint word, CH coefficients, float3 dx, float3 dy,
+    SlabRaster input, uint word, CH coefficients, float3 dx, float3 dy, float voxelAO,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     const float2 xy = input.world.xy;
     const uint material = unpackCellMaterial(word);
@@ -380,10 +441,8 @@ float4 shadeSlabMaterial(
     const bool orthographic = (g_slabFrame.flags & kSlabOrtho) != 0u;
     const float3 view = surfaceToCamera(input.world, g_slabFrame.eye, g_slabMaterial.cameraForward, orthographic);
     SlabProjectionSample projection;
-    float voxelAO = 1.0;
     if (input.wall != 0u) {
         projection = sampleSlabWall(visual, input.world, dx, dy, normalize(input.normal), textures, sampler);
-        voxelAO = 1.0 - 0.45 * (input.aoLevel / 3.0) * (0.35 + 0.65 * saturate(input.world.z / g_slabFrame.T));
     } else {
         const VisibleUvContext context = worldUvContext(xy, dx.xy, dy.xy, visual.m_texture_period_m);
         projection = sampleSlabProjection(visual, context, view, true, orthographic, textures, sampler);
@@ -440,18 +499,19 @@ float4 shadeSlabMaterial(
         return float4(0.0, 0.0, 0.0, 1.0);
 
     const SlabMaterialMix materials = slabMaterials(input, pixelX.xy / g_slabFrame.h, pixelY.xy / g_slabFrame.h);
+    const float voxelAO = slabAmbientOcclusion(input);
     // Both sides of the seam receive lighting at the same raster hit.
     CH coefficients = {};
     if ((g_slabFrame.flags & kSlabHasFineCH) != 0u)
         coefficients = sampleFineCHBilinear(xy / g_slabFrame.h, 0u, int2(input.position.xy), sampleIndex);
 
     if (materials.secondCoverage >= 1.0)
-        return shadeSlabMaterial(input, materials.second, coefficients, dx, dy, g_textures, g_sampler);
+        return shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, g_textures, g_sampler);
 
-    const float4 first = shadeSlabMaterial(input, materials.first, coefficients, dx, dy, g_textures, g_sampler);
+    const float4 first = shadeSlabMaterial(input, materials.first, coefficients, dx, dy, voxelAO, g_textures, g_sampler);
     if (materials.secondCoverage <= 0.0)
         return first;
 
-    const float4 second = shadeSlabMaterial(input, materials.second, coefficients, dx, dy, g_textures, g_sampler);
+    const float4 second = shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, g_textures, g_sampler);
     return float4(lerp(first.rgb, second.rgb, materials.secondCoverage), min(first.a, second.a));
 }
