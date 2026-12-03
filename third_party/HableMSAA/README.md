@@ -55,8 +55,9 @@ backdrop ray when all samples are clear, and applies that motion to the resolved
 output centre. Mixed current depths remain eligible. Bilinear history taps are
 bounded only by Hable's contributing-cross colour clamp; the stored positive
 view distance is diagnostic, not a rejection gate. A per-phase depth comparison
-rejects a silhouette on alternate jitter phases and flickers it. Every nonzero
-out-of-R history tap rejects the lookup; there is no weight floor. Invalid or offscreen history falls back to the current
+rejects a silhouette on alternate jitter phases and flickers it. Positive alpha
+is still required for static validity: a dynamic (alpha-zero) or nonzero
+out-of-R tap rejects the lookup; there is no weight floor. Invalid or offscreen history falls back to the current
 reconstruction; the article's boundary snippet is not used to retain a clamped
 out-of-frame sample.
 
