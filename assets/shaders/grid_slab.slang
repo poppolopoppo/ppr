@@ -55,6 +55,8 @@ static const uint kSlabWall = 1u << 4u;
 static const uint kSlabRear = 1u << 5u;
 static const uint kSlabAoShift = 6u;
 static const uint kSlabPerimeter = 1u << 8u;
+static const uint kSlabApron = 1u << 9u;
+static const float kSlabApronCap = 1.0 / 32.0; // Native-cell units; mirrors the slab draw bounds.
 
 static const uint kSlabHasFineCH = 1u;
 static const uint kSlabHasBackdrop = 2u;
@@ -71,7 +73,10 @@ static const uint kSlabHableEligibility = 16u;
     const int2 dual = int2(origin & 0xffffu, origin >> 16u) - int2(1, 1);
     const float2 size = float2(shape & 0xffu, (shape >> 8u) & 0xffu);
     const float2 xy32 = float2(local & 0xffu, (local >> 8u) & 0xffu);
-    const float2 xy = g_slabFrame.h * (float2(dual) + 0.5f + xy32 * (1.0f / 32.0f) * size);
+    float2 localXY = xy32 * (1.0f / 32.0f) * size;
+    if ((flags & kSlabApron) != 0u)
+        localXY += (2.0 * localXY - 1.0) * kSlabApronCap;
+    const float2 xy = g_slabFrame.h * (float2(dual) + 0.5f + localXY);
     const float z = (flags & kSlabRear) != 0u ? g_slabFrame.T : 0.0f;
 
     SlabRaster result;
@@ -80,7 +85,7 @@ static const uint kSlabHableEligibility = 16u;
     result.wall = flags & (kSlabWall | kSlabPerimeter);
     result.normal = result.wall != 0u ? float3(input.normalXY, 0.0f) : float3(0.0f, 0.0f, -1.0f);
     result.dualOrigin = dual;
-    result.shapeCase = (shape >> 16u) & 0xffu;
+    result.shapeCase = ((shape >> 16u) & 0xffu) | (flags & kSlabApron);
     result.component = flags & 0xfu;
     result.aoLevel = float((flags >> kSlabAoShift) & 3u);
     return result;
@@ -261,6 +266,73 @@ SlabMaterialMix slabMaterials(SlabRaster input, float2 pixelX, float2 pixelY) {
 }
 
 // ------------------------------------------------------------------
+// front-only relief apron
+// ------------------------------------------------------------------
+
+uint slabApronShape(int2 dual) {
+    uint4 labels;
+    [unroll] for (uint corner = 0u; corner < 4u; ++corner)
+        labels[corner] = unpackCellMaterial(slabCellWord(dual + kSlabCorners[corner]));
+
+    const uint mask = dot(uint4(labels != 0u), uint4(1u, 2u, 4u, 8u));
+    if (mask == 5u && labels.x == labels.z)
+        return 16u;
+    if (mask == 10u && labels.y == labels.w)
+        return 17u;
+    return mask;
+}
+
+uint slabShapeMask(uint shape) {
+    return shape < 16u ? shape : (shape == 16u ? 5u : 10u);
+}
+
+SlabContourSample slabShapeContour(float2 p, uint shape) {
+    const uint mask = slabShapeMask(shape);
+    return slabContour(p, shape < 16u ? mask : 15u ^ mask, shape >= 16u);
+}
+
+SlabContourSample slabApronContour(SlabRaster input) {
+    const float2 fine = input.world.xy / g_slabFrame.h - 0.5;
+    const SlabContourSample field = slabShapeContour(fine - float2(input.dualOrigin), input.shapeCase);
+    if (abs(field.score) >= kSlabApronCap)
+        discard;
+
+    const int2 destination = int2(floor(fine));
+    if (all(destination == input.dualOrigin)) {
+        if (field.score > 0.0)
+            discard;
+    } else {
+        const uint shape = slabApronShape(destination);
+        if (shape == 15u || (shape != 0u && slabShapeContour(fine - float2(destination), shape).score > 0.0))
+            discard;
+    }
+
+    // Both sides of a dual seam visit the same candidate set. Only the closest
+    // canonical chord's proxy may write; equal distances belong to the
+    // earlier dual. Interior fragments need no neighboring probes.
+    const float2 local = fine - float2(destination);
+    const int2 lower = destination - int2(local <= kSlabApronCap);
+    const int2 upper = destination + int2(local >= 1.0 - kSlabApronCap);
+    for (int y = lower.y; y <= upper.y; ++y) {
+        for (int x = lower.x; x <= upper.x; ++x) {
+            const int2 other = int2(x, y);
+            if (all(other == input.dualOrigin))
+                continue;
+
+            const uint shape = slabApronShape(other);
+            if (shape == 0u || shape == 15u)
+                continue;
+
+            const float distance = abs(slabShapeContour(fine - float2(other), shape).score);
+            const bool earlier = y < input.dualOrigin.y || (y == input.dualOrigin.y && x < input.dualOrigin.x);
+            if (distance < abs(field.score) || (distance == abs(field.score) && earlier))
+                discard;
+        }
+    }
+    return field;
+}
+
+// ------------------------------------------------------------------
 // voxel occlusion at the silhouette
 // ------------------------------------------------------------------
 
@@ -290,11 +362,10 @@ float slabAmbientOcclusion(SlabRaster input) {
     if (input.shapeCase == 15u)
         return 1.0;
 
-    const bool joined = input.shapeCase >= 16u;
-    const uint mask = joined ? (input.shapeCase == 16u ? 5u : 10u) : input.shapeCase;
+    const uint mask = slabShapeMask(input.shapeCase);
     const float2 fine = input.world.xy / g_slabFrame.h;
     const float2 p = fine - (float2(input.dualOrigin) + 0.5);
-    const SlabContourSample field = slabContour(p, joined ? 15u ^ mask : mask, joined);
+    const SlabContourSample field = slabShapeContour(p, input.shapeCase);
     const float inside = smoothstep(0.0, 0.5, field.score);
     if (inside >= 1.0)
         return 1.0;
@@ -403,6 +474,12 @@ SlabProjectionSample sampleSlabWall(
 // lighting and one depth-writing optical interface
 // ------------------------------------------------------------------
 
+float3 slabBackdropColor(float2 pixel, SamplerState.Handle sampler) {
+    const float4 viewport = g_slabMaterial.backdropViewport;
+    const float2 uv = clamp((pixel - viewport.xy) / viewport.zw, 0.5 / viewport.zw, 1.0 - 0.5 / viewport.zw);
+    return g_backdrop.SampleLevel(sampler, uv, 0.0).rgb;
+}
+
 float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal, SamplerState.Handle sampler) {
     if ((g_slabFrame.flags & kSlabHasBackdrop) == 0u)
         return float3(0.0);
@@ -422,9 +499,7 @@ float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal
         }
     }
 
-    const float2 uv = clamp(
-        (input.position.xy + offset - viewport.xy) / viewport.zw, 0.5 / viewport.zw, 1.0 - 0.5 / viewport.zw);
-    const float3 artwork = g_backdrop.SampleLevel(sampler, uv, 0.0).rgb;
+    const float3 artwork = slabBackdropColor(input.position.xy + offset, sampler);
     const float3 sigma = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
     return artwork * exp(-sigma * visual.m_refraction_depth_m);
 }
@@ -481,6 +556,48 @@ float4 shadeSlabMaterial(
     return float4(lerp(artwork, shaded.rgb, shaded.a), sceneAlpha);
 }
 
+float4 shadeSlabApron(
+    SlabRaster input, CH coefficients, float3 dx, float3 dy, float2 pixelX, float2 pixelY,
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+    input.shapeCase &= 255u;
+    input.component = slabShapeMask(input.shapeCase);
+    const SlabContourSample field = slabApronContour(input);
+
+    // Choose the same categorical material on the chord. Height is sampled
+    // at its fixed world XY, keeping the offset independent of the air-side
+    // distance and of which conservative proxy triangle produced the hit.
+    SlabRaster chord = input;
+    chord.world.xy -= (field.score * g_slabFrame.h) * field.gradient;
+    const SlabMaterialMix mix = slabMaterials(chord, pixelX, pixelY);
+    const uint word = mix.secondCoverage > 0.5 ? mix.second : mix.first;
+    const uint material = unpackCellMaterial(word);
+    const GridVisual visual = g_terrain_visuals[material];
+    if (material == 0u || visual.m_material_id != material || visual.m_height_scale_m <= 0.0)
+        discard;
+
+    const VisibleUvContext context = worldUvContext(chord.world.xy, dx.xy, dy.xy, visual.m_texture_period_m);
+    const TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
+    const bool repeated = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
+    const float height = sampleTerrainArh(visual.m_surface_texture_index, patches, repeated, context, textures, sampler).b;
+    // Air distance is positive; subtract the outward displacement. Keep the
+    // AA fringe inside the same cutoff, including at the hard cap.
+    const float offset = min(kSlabApronCap, saturate(height) * visual.m_height_scale_m / g_slabFrame.h);
+    const float signedCutoff = abs(field.score) - offset;
+    if (offset <= 0.0 || signedCutoff >= 0.0)
+        discard;
+
+    const float fringe = 0.5 * length(float2(dot(field.gradient, pixelX), dot(field.gradient, pixelY)));
+    const float coverage = saturate(-signedCutoff / max(1.0e-6, min(offset, fringe)));
+    const float4 shaded = shadeSlabMaterial(input, word, coefficients, dx, dy, slabAmbientOcclusion(input), textures, sampler);
+    if (coverage >= 1.0)
+        return shaded;
+
+    const float3 backdrop = (g_slabFrame.flags & kSlabHasBackdrop) != 0u
+        ? slabBackdropColor(input.position.xy, sampler) : float3(0.0);
+    const float alpha = (g_slabFrame.flags & kSlabHableEligibility) != 0u ? 0.0 : shaded.a;
+    return float4(lerp(backdrop, shaded.rgb, coverage), alpha);
+}
+
 [shader("fragment")] float4 fragmentSlab(
     SlabRaster input, uint sampleIndex : SV_SampleIndex,
     uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler)
@@ -498,12 +615,18 @@ float4 shadeSlabMaterial(
     if ((g_slabFrame.flags & kSlabHasPalette) == 0u)
         return float4(0.0, 0.0, 0.0, 1.0);
 
-    const SlabMaterialMix materials = slabMaterials(input, pixelX.xy / g_slabFrame.h, pixelY.xy / g_slabFrame.h);
-    const float voxelAO = slabAmbientOcclusion(input);
     // Both sides of the seam receive lighting at the same raster hit.
     CH coefficients = {};
     if ((g_slabFrame.flags & kSlabHasFineCH) != 0u)
         coefficients = sampleFineCHBilinear(xy / g_slabFrame.h, 0u, int2(input.position.xy), sampleIndex);
+
+    const float2 px = pixelX.xy / g_slabFrame.h;
+    const float2 py = pixelY.xy / g_slabFrame.h;
+    if ((input.shapeCase & kSlabApron) != 0u)
+        return shadeSlabApron(input, coefficients, dx, dy, px, py, g_textures, g_sampler);
+
+    const SlabMaterialMix materials = slabMaterials(input, px, py);
+    const float voxelAO = slabAmbientOcclusion(input);
 
     if (materials.secondCoverage >= 1.0)
         return shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, g_textures, g_sampler);

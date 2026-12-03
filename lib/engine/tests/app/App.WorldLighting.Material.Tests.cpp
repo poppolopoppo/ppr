@@ -1788,6 +1788,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // Use exact 8-bit gray so the far layer's blue is 0.8 * 0.75 = 0.6.
         const auto artwork = makeConstantImage(float4{0.8f, 0.8f, 0.8f, 1.0f});
         const auto zero_ao = makeConstantImage(float4{0.0f, 1.0f, 0.5f, 1.0f});
+        const auto zero_height = makeConstantImage(float4{0.0f, 1.0f, 0.0f, 1.0f});
+        const auto low_height = makeConstantImage(float4{0.0f, 1.0f, 0.25f, 1.0f});
+        const auto maximum_height = makeConstantImage(float4{0.0f, 1.0f, 1.0f, 1.0f});
 
         constexpr u32 edge = WorldLightingPass::kWorldEdge;
         GridStagedFrame stage{};
@@ -1795,7 +1798,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // Keep the 1 m visual wall used to locate the texture-stripe probes.
         stage.m_reference_thickness_m = 2.0f;
         stage.m_has_background = true;
-        stage.m_terrain_images = {striped, tangent, artwork, zero_ao};
+        stage.m_terrain_images = {striped, tangent, artwork, zero_ao, zero_height, low_height, maximum_height};
         stage.m_terrain_visuals = {
             GridTerrainVisual{
                 .m_material_id = 1u,
@@ -1829,6 +1832,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 .m_opacity = 0.0f,
                 .m_ior = 1.0f,
                 .m_surface_flags = kGridSurfaceOpticalBlend}};
+        for (u32 material = 6u; material <= 8u; ++material) {
+            stage.m_terrain_visuals.push_back(
+                {.m_material_id = material,
+                    .m_color_rgba = 0xffffffffu,
+                    .m_roughness = 1.0f,
+                    .m_surface_texture_index = material - 2u,
+                    .m_height_scale_m = 0.05f});
+        }
+
         for (u32 layer = 0u; layer < stage.m_background_layers.size(); ++layer) {
             stage.m_background_layers[layer] = GridBackgroundLayer{
                 .m_texture_index = 2u,
@@ -1865,6 +1877,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
         put(22u, 18u, 4u);
         put(22u, 19u, 4u, 4096.0f);
         put(22u, 22u, 5u);
+        for (u32 y = 22u; y <= 27u; ++y) {
+            put(16u, y, 7u);
+            put(18u, y, 8u);
+            put(19u, y, 6u);
+        }
+
         const auto terrain = SlabTerrain::create(edge, words);
         PPR_TEST_ASSERT(terrain.has_value());
         PPR_TEST_ASSERT(not grid.stageSlabInitial(edge, 1u, std::move(words), terrain->initialBlocks()));
@@ -1877,7 +1895,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         model.m_z_far = 33.0f;
         Camera camera{ECameraProjection::perspective};
         camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
-        const CameraSnapshot snapshot = camera.getSnapshot();
+        CameraSnapshot snapshot = camera.getSnapshot();
         const auto viewport = rhi::Viewport::fromSize(float(raster), float(raster));
         const auto scissor = rhi::ScissorRect::fromSize(raster, raster);
 
@@ -2103,6 +2121,31 @@ namespace pP::tests::detail::WorldLightingMaterial {
             .depthStencilAttachment = &spatial_depth_attachment};
         const auto spatial = capture(0.0f, false, &spatial_pass);
         PPR_TEST_ASSERT(close3(rgb(spatial, glass), baked_artwork, 0.003f));
+
+        model.m_origin = float3{18.0f, 24.0f, -5.0f};
+        model.m_z_near = 2.0f;
+        model.m_z_far = 20.0f;
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
+        snapshot = camera.getSnapshot();
+        std::ignore = capture(0.0f, false);
+        const auto apron_depth = readTexture(fixture.device(), *depth);
+
+        // Coverage on the air side is still at Z=0, including where two
+        // boundary duals share an edge. Zero ARH height keeps the former edge.
+        const auto slab_depth = [&](const float x, const float y) {
+            float value{};
+            read_projected(apron_depth, float3{x, y, 0.0f}, value);
+            return value;
+        };
+        const float front_depth = slab_depth(16.29f, 24.0f);
+        for (const float y: {23.49f, 23.5f, 23.51f, 24.49f, 24.5f, 24.51f}) {
+            PPR_TEST_ASSERT(std::abs(slab_depth(15.991f, y) - front_depth) < 1.0e-5f);
+            PPR_TEST_ASSERT(slab_depth(15.980f, y) == 1.0f);
+            PPR_TEST_ASSERT(std::abs(slab_depth(17.973f, y) - front_depth) < 1.0e-5f);
+            PPR_TEST_ASSERT(slab_depth(17.962f, y) == 1.0f);
+            PPR_TEST_ASSERT(slab_depth(17.5f, y) == 1.0f);
+            PPR_TEST_ASSERT(slab_depth(20.009f, y) == 1.0f);
+        }
     };
 
     // ------------------------------------------------------------------

@@ -288,6 +288,10 @@ bloom and metering cohorts are reused only through accepted-submit fences.
   own categorical material/temperature word. Front voxel AO samples the
   3×3 neighborhood of the air voxel facing an exposed contour. It matches
   the wall's AO at the front join and attenuates only diffuse lighting.
+  Authored ARH height can extend the visible front into air by at most
+  `h / 32`. Neighboring proxies select the same closest canonical chord,
+  and the displaced level set and its inner AA fringe write at `z = 0`.
+  The wall and physical silhouette still follow the canonical contour.
 - `grid_tiles.slang` - the live debug-grid tile vertex/fragment program
   (`vertexGridMain` + `fragmentGridMain`) and particle lanes: direct gas and the
   non-gas surface field's minimum-presence marker
