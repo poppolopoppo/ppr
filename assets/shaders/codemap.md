@@ -290,10 +290,10 @@ bloom and metering cohorts are reused only through accepted-submit fences.
 - `grid_particle_density.slang` - include-only screen-space particle-surface mathematics: shared
   radius (R = 1.525948559 r), area-normalized cubic sigmoid over the liquid disk or
   solid rounded-square metric, retained 5/28 threshold,
-  squared-radius selection metric, binary body occupancy (B = [D > theta], no per-sample ramp) and the
-  revision-8 minimum-presence marker (F = saturate((R - d) / (R - core)) unioned as max(B, F), radius in raster
-  samples = 2 content pixels, with the winner record's fourth channel carrying the sample's linear energy
-  E = saturate(pi r^2 in content pixels / 1.0) so a sub-pixel row fades instead of rendering a hot dot);
+  squared-radius selection metric, and threshold contour clipped to each sample's quarter-pixel
+  footprint. The minimum-presence marker is integrated over the part outside the body; its
+  radius is two content pixels, and its linear energy is `saturate(pi r^2 in content pixels)`
+  so a subpixel row fades.
   constants and pure functions only, consumed by `grid_tiles.slang`.
 - `world_lighting_material.slang` - include-only visible CH diffuse/specular filters and material response.
 - `material_brdf_lut.slang` - one-time 64x128 RG16F isotropic VNDF/Smith integration entry and sampling helper.

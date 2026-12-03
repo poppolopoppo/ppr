@@ -58,12 +58,12 @@ namespace pP {
             float m_pixel_world{};
             u32 m_composite_class{};
             float m_slab_thickness{};
-            u32 m_pad1{};
+            u32 m_sample_count{};
         };
         static_assert(sizeof(ParticleSurfaceConstants) == 16u and alignof(ParticleSurfaceConstants) == 4u);
         static_assert(PPR_OFFSETOF(ParticleSurfaceConstants, m_composite_class) == 4u);
         static_assert(PPR_OFFSETOF(ParticleSurfaceConstants, m_slab_thickness) == 8u);
-        static_assert(PPR_OFFSETOF(ParticleSurfaceConstants, m_pad1) == 12u);
+        static_assert(PPR_OFFSETOF(ParticleSurfaceConstants, m_sample_count) == 12u);
         // A resolved-cell publication can outlive the CH available to this
         // submission. Only advertise CH when the bound view is complete.
         constexpr u32 kParticleSurfaceHasFineCH{4u};
@@ -470,9 +470,9 @@ namespace pP {
                               lane_frame->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(ParticleSurfaceConstants)
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
-        for (const auto &[name, offset]:
-            std::array<std::pair<const char *, u32>, 4u>{
-                std::pair{"m_pixel_world", 0u}, {"m_composite_class", 4u}, {"m_slab_thickness", 8u}, {"m_pad1", 12u}}) {
+        for (const auto &[name, offset]: std::array<std::pair<const char *, u32>, 4u>{
+                 std::pair{"m_pixel_world", 0u}, {"m_composite_class", 4u}, {"m_slab_thickness", 8u},
+                 {"m_sample_count", 12u}}) {
             bool matched = false;
             const auto scalar = offset == 0u or offset == 8u ? slang::TypeReflection::Float32
                                                              : slang::TypeReflection::UInt32;
@@ -1364,6 +1364,8 @@ namespace pP {
         constants.m_pixel_world = m_particle_surface_pixel_world;
         constants.m_composite_class = static_cast<u32>(draw_class);
         constants.m_slab_thickness = m_world.m_reference_thickness_m;
+        const auto &signature = static_cast<const RenderPipelineSignature &>(context.m_render_pipeline_key);
+        constants.m_sample_count = static_cast<u32>(signature.m_sample_count);
         rhi::ShaderCursor lane_cursor{};
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_surface"].getDereferenced(lane_cursor));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, lane_cursor.setData(&constants, sizeof(constants)));
