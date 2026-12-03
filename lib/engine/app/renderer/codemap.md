@@ -291,14 +291,20 @@ alternate as A → B → A. Sharing one D32 selection surface and storing four
 marker rows gives 84 bytes per field texel. Completion-fenced slots are rewritten
 on each rendered frame. Callers prepare the field before drawing non-gas particles.
 
-The offscreen particle layer uses `GridPass::particleLayerCamera` for a matched
-visibility draw and an unjittered field on the half-resolution raster. Its
-read-only depth input tests each body and marker contribution separately before
-adding their disjoint premultiplied colours. A 1× layer draw shades all four
-footprints against the pixel's depth before averaging. A 4× draw can resolve to
-a single-sample colour texture for `grid_particle_resolve.slang`, which samples
-the padded 2× lattice and blends over the cropped picture. The Editor scene
-still uses its in-scene composite; layer placement is pending.
+Offscreen `GridPass::particleLayerRaster` builds the unjittered half-resolution
+raster. `guardParticleRaster` adds the full Gaussian halo, one field texel for
+footprint reconstruction and two taps for cubic resolve. Culling and field
+preparation use the extended camera; the crop origin keeps visible samples at
+their logical coordinates. The layer tests body and marker against matched
+read-only depth before adding their disjoint premultiplied colours. The 4×
+layer resolves to a single-sample source for `grid_particle_resolve.slang`.
+
+The experimental S-blend instead pads the existing jittered scene camera, then
+reads the field through its crop offset and tests against a pre-particle opaque
+depth snapshot at the original scene sample. Its RGB blend preserves or vetoes
+scene history eligibility separately from opacity. Only full opaque coverage
+writes depth; a scalar D32 sample cannot preserve fractional opaque occlusion for
+later draws. The Editor still uses its existing scene path.
 
 Historical: Task 11 retired `App.Renderer.GridPass.Fluids.cpp`, `App.Renderer.GridPass.Solids.cpp`,
 `grid_liquid_kernel.slang`, `grid_solid_kernel.slang`, `grid_fluid_filter.slang`,

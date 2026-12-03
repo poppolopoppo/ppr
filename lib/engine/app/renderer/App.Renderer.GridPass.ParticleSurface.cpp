@@ -247,7 +247,8 @@ namespace pP {
         for (auto *const cache:
             {&m_particle_surface_marker_pipeline, &m_particle_surface_select_pipeline,
                 &m_particle_surface_accumulate_pipeline, &m_particle_surface_composite_opaque_pipeline,
-                &m_particle_surface_composite_optical_pipeline, &m_particle_surface_layer_pipeline}) {
+                &m_particle_surface_composite_optical_pipeline, &m_particle_surface_layer_pipeline,
+                &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u], &m_particle_scene_pipelines[2u]}) {
             if (not *cache) {
                 continue;
             }
@@ -627,11 +628,26 @@ namespace pP {
                                       AspectBlendDesc{rhi::BlendFactor::Zero, rhi::BlendFactor::Zero, rhi::BlendOp::Add}
                                 : target.color;
                         break;
+                    case EParticleSurfacePipelineState::scene_preserve:
+                    case EParticleSurfacePipelineState::scene_veto:
+                        target.enableBlend = true;
+                        target.color = {rhi::BlendFactor::One, rhi::BlendFactor::InvSrcAlpha, rhi::BlendOp::Add};
+                        target.alpha = {
+                            rhi::BlendFactor::Zero,
+                            state == EParticleSurfacePipelineState::scene_preserve ? rhi::BlendFactor::One
+                                                                                   : rhi::BlendFactor::Zero,
+                            rhi::BlendOp::Add};
+                        break;
+                    case EParticleSurfacePipelineState::scene_opaque_depth:
+                        target.writeMask = static_cast<rhi::RenderTargetWriteMask>(0u);
+                        break;
                 }
             }
 
             const bool selection = state == EParticleSurfacePipelineState::selection;
-            const bool depth_test = selection or composite;
+            const bool depth_test = selection or
+                                    composite or
+                                    state == EParticleSurfacePipelineState::scene_opaque_depth;
             rhi::RenderPipelineDesc desc{};
             desc.program = program;
             desc.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
@@ -1118,6 +1134,31 @@ namespace pP {
     std::error_code GridPass::prepareParticleSurface(
         const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
         const rhi::ScissorRect &scissor) {
+        return prepareParticleSurface_(context, camera, viewport, scissor, std::nullopt);
+    }
+
+    std::error_code GridPass::prepareParticleSurfaceLayer(
+        const PreRenderContext &context, const ParticleLayerRaster &raster) {
+        const auto &limits = context.m_device.getInfo().limits;
+        const auto fits = [&](const i32 extent, const u32 axis) {
+            return extent > 0 and
+                   u32(extent) <= limits.maxTextureDimension2D and
+                   u32(extent) <= limits.maxFramebufferDimensions[axis] and
+                   u32(extent) <= limits.maxViewportDimensions[axis];
+        };
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, fits(raster.m_extent.x, 0u) and fits(raster.m_extent.y, 1u)
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::value_too_large));
+
+        const auto viewport = rhi::Viewport::fromSize(float(raster.m_extent.x), float(raster.m_extent.y));
+        const auto scissor = rhi::ScissorRect::fromSize(u32(raster.m_extent.x), u32(raster.m_extent.y));
+        return prepareParticleSurface_(context, raster.m_camera, viewport, scissor, raster.m_pixel_world);
+    }
+
+    std::error_code GridPass::prepareParticleSurface_(
+        const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
+        const rhi::ScissorRect &scissor, const std::optional<float> fixed_pixel_world) {
         // Composite admission is per frame: a field that was not encoded in this
         // submission is never read, and no previous frame's bundle can be shown.
         m_particle_surface_preparation = EParticleSurfacePreparation::unprepared;
@@ -1289,7 +1330,7 @@ namespace pP {
 
         m_particle_surface_slot = selected;
         auto &slot = m_particle_surface_slots[selected];
-        m_particle_surface_pixel_world = particleSurfacePixelWorld_(camera);
+        m_particle_surface_pixel_world = fixed_pixel_world ? *fixed_pixel_world : particleSurfacePixelWorld_(camera);
 
         // Sigma and the full tap range follow the world width.
         m_particle_surface_filter_samples_per_cell = particleSurfaceSamplesPerCell(
@@ -1317,7 +1358,8 @@ namespace pP {
     // per-scene-sample deferred composite
     // ------------------------------------------------------------------
 
-    Expected<CameraSnapshot> GridPass::particleLayerCamera(const CameraSnapshot &camera, const PresentationGrid &grid) {
+    Expected<GridPass::ParticleLayerRaster> GridPass::particleLayerRaster(
+        const CameraSnapshot &camera, const PresentationGrid &grid) const {
         const auto checked_grid = makePresentationGrid(grid.m_window, grid.m_pixel_scale);
         PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, checked_grid);
         const float2 window{float(grid.m_window.x), float(grid.m_window.y)};
@@ -1346,17 +1388,58 @@ namespace pP {
         layer.m_view_projection = layer.m_view * layer.m_projection;
         layer.m_invert_projection = inverse(layer.m_projection);
         layer.m_invert_view_projection = inverse(layer.m_view_projection);
-        layer.m_frustum = makeZeroToOneFrustum(layer.m_view_projection);
-        const float4x4 depth_remap{
-            float4{1.0f, 0.0f, 0.0f, 0.0f}, float4{0.0f, 1.0f, 0.0f, 0.0f}, float4{0.0f, 0.0f, 2.0f, 0.0f},
-            float4{0.0f, 0.0f, -1.0f, 1.0f}};
-        layer.m_ray_frustum = RayFrustum(layer.m_view_projection * depth_remap);
-
         layer.m_jitter = float2{0.0f, 0.0f};
         layer.m_jittered_projection = layer.m_projection;
         layer.m_jittered_view_projection = layer.m_view_projection;
         layer.m_invert_jittered_view_projection = layer.m_invert_view_projection;
-        return layer;
+        return guardParticleRaster(layer);
+    }
+
+    Expected<GridPass::ParticleLayerRaster> GridPass::guardParticleRaster(const CameraSnapshot &camera) const {
+        const float pixel_world = particleSurfacePixelWorld_(camera);
+        const u32 halo = particleSurfaceRequiredHalo(particleSurfaceSamplesPerCell(m_world.m_cell_size_m, pixel_world));
+        // Two source taps beyond the crop for cubic reconstruction, then one
+        // adjacent field texel for the footprint, then the full Gaussian.
+        constexpr u32 support = 3u;
+        const u64 border = u64{halo} + support;
+        const double max_extent = double(std::numeric_limits<i32>::max()) - double(2u * border);
+        const auto fits = [&](const float size) {
+            return size > 0.0f and std::trunc(size) == size and double(size) <= max_extent;
+        };
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            GridPass, fits(camera.m_viewport_size.x) and fits(camera.m_viewport_size.y) and pixel_world > 0.0f
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::invalid_argument));
+
+        ParticleLayerRaster raster{};
+        raster.m_pixel_world = pixel_world;
+        raster.m_crop_origin = int2{i32(border), i32(border)};
+        const i32 padding = i32(2u * border);
+        raster.m_extent = int2{i32(camera.m_viewport_size.x) + padding, i32(camera.m_viewport_size.y) + padding};
+
+        // Symmetric padding adds pixels at the same pitch; even a jittered
+        // scene sample moves by exactly the integer crop offset.
+        auto &guarded = raster.m_camera;
+        guarded = camera;
+        guarded.m_viewport_size = float2{float(raster.m_extent.x), float(raster.m_extent.y)};
+        guarded.m_aspect_ratio = guarded.m_viewport_size.x / guarded.m_viewport_size.y;
+        const float2 scale = camera.m_viewport_size / guarded.m_viewport_size;
+        const auto inset = float4x4::scale(scale.x, scale.y, 1.0f);
+        guarded.m_jitter *= scale;
+        guarded.m_projection = camera.m_projection * inset;
+        guarded.m_jittered_projection = camera.m_jittered_projection * inset;
+        guarded.m_view_projection = guarded.m_view * guarded.m_projection;
+        guarded.m_jittered_view_projection = guarded.m_view * guarded.m_jittered_projection;
+        guarded.m_invert_projection = inverse(guarded.m_projection);
+        guarded.m_invert_view_projection = inverse(guarded.m_view_projection);
+        guarded.m_invert_jittered_view_projection = inverse(guarded.m_jittered_view_projection);
+
+        guarded.m_frustum = makeZeroToOneFrustum(guarded.m_jittered_view_projection);
+        const float4x4 depth_remap{
+            float4{1.0f, 0.0f, 0.0f, 0.0f}, float4{0.0f, 1.0f, 0.0f, 0.0f}, float4{0.0f, 0.0f, 2.0f, 0.0f},
+            float4{0.0f, 0.0f, -1.0f, 1.0f}};
+        guarded.m_ray_frustum = RayFrustum(guarded.m_view_projection * depth_remap);
+        return raster;
     }
 
     std::error_code GridPass::renderParticleSurface(
@@ -1442,9 +1525,82 @@ namespace pP {
         return drawParticleSurface_(context, **pipeline, EGridParticleDrawClass::opaque, &visibility);
     }
 
+    std::error_code GridPass::renderParticlesBeforeHable(
+        const DrawContext &context, rhi::ITextureView &opaque_depth, const ParticleLayerRaster &raster,
+        const bool history_stable) {
+        if (not m_world.m_particle_surface.admitted() or
+            m_particle_surface_preparation == EParticleSurfacePreparation::skipped) {
+            return {};
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, m_particle_surface_preparation == EParticleSurfacePreparation::ready
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::operation_not_permitted));
+
+        const auto &signature = static_cast<const RenderPipelineSignature &>(context.m_render_pipeline_key);
+        const auto &source = opaque_depth.getTexture()->getDesc();
+        const auto &slot = m_particle_surface_slots[m_particle_surface_slot];
+        const auto &viewport = context.m_viewport;
+        const auto &origin = raster.m_crop_origin;
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, signature.m_sample_count == SampleCount::x4 and
+                              signature.m_depth_stencil_format == rhi::Format::D32Float and
+                              signature.colorFormats().size() == 1u and
+                              signature.colorFormats().front() == rhi::Format::RGBA16Float and
+                              source.sampleCount == 4u and
+                              source.sampleQuality == signature.m_sample_quality and
+                              (source.format == rhi::Format::D32Float or source.format == rhi::Format::R32Float) and
+                              viewport.originX == 0.0f and
+                              viewport.originY == 0.0f and
+                              viewport.extentX == float(source.size.width) and
+                              viewport.extentY == float(source.size.height) and
+                              origin.x >= 0 and
+                              origin.y >= 0 and
+                              slot.m_width == u64{source.size.width} + 2u * u32(origin.x) and
+                              slot.m_height == u64{source.size.height} + 2u * u32(origin.y)
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::invalid_argument));
+
+        if (not m_particle_scene_program) {
+            shader::SharedModule module{};
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass,
+                m_shader_service->loadModuleFromFile(
+                    m_content_dir / TEXT("shaders") / TEXT("grid_tiles.slang"), "grid_tiles", module.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, createParticleSurfaceProgram(
+                              context.m_device, module, "vertexParticleSurfaceComposite",
+                              "fragmentParticleSurfaceScene", m_particle_scene_program));
+        }
+
+        constexpr std::array modes{
+            EParticleSurfacePipelineState::scene_preserve, EParticleSurfacePipelineState::scene_veto,
+            EParticleSurfacePipelineState::scene_opaque_depth};
+        const u32 color_index = history_stable ? 0u : 1u;
+        for (const u32 index: {color_index, 2u}) {
+            const bool depth_write = index == 2u;
+            if (depth_write and not particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque)) {
+                break;
+            }
+
+            const auto pipeline = particleSurfacePipeline_(
+                context.m_device, signature, m_particle_scene_program.get(), m_particle_scene_keys[index],
+                m_particle_scene_pipelines[index], modes[index], depth_write, "grid particle experimental S-blend");
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, pipeline);
+
+            const std::array<i32, 4u> scene{origin.x, origin.y, depth_write ? 1 : 0, 0};
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass,
+                drawParticleSurface_(context, **pipeline, EGridParticleDrawClass::opaque, &opaque_depth, &scene));
+        }
+
+        return {};
+    }
+
     std::error_code GridPass::drawParticleSurface_(
         const DrawContext &context, GridCachedPipeline &composite, const EGridParticleDrawClass draw_class,
-        rhi::ITextureView *const visibility) {
+        rhi::ITextureView *const visibility, const std::array<i32, 4u> *const scene) {
         auto *const root = composite.m_slot_roots[m_particle_surface_slot].get();
         rhi::ShaderCursor cursor{root};
 
@@ -1489,7 +1645,13 @@ namespace pP {
         }
 
         const auto &viewport = context.m_viewport;
-        const std::array raster_viewport{viewport.originX, viewport.originY, viewport.extentX, viewport.extentY};
+        const auto &slot = m_particle_surface_slots[m_particle_surface_slot];
+        std::array raster_viewport{viewport.originX, viewport.originY, viewport.extentX, viewport.extentY};
+        if (scene) {
+            raster_viewport = {0.0f, 0.0f, float(slot.m_width), float(slot.m_height)};
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_scene"].setData(scene->data(), sizeof(*scene)));
+        }
+
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, composite.m_slot_frame_cursors[m_particle_surface_slot]["m_viewport"].setData(
                           raster_viewport.data(), sizeof(raster_viewport)));
@@ -1505,7 +1667,6 @@ namespace pP {
 
         // The vertical filter has overwritten the raw field, except in the
         // explicit unaliased reference used for readback tests.
-        const auto &slot = m_particle_surface_slots[m_particle_surface_slot];
         const auto &field = slot.filtered();
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, field.complete() ? std::error_code{} : std::make_error_code(std::errc::state_not_recoverable));

@@ -10172,9 +10172,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
         std::vector<DensityMaterialSpec> m_materials{};
         std::vector<image::ImageAsset> m_images{};
         std::optional<std::array<float, 3u>> m_radiance{};
+        std::optional<PresentationGrid> m_layer_grid{};
 
         // Subpixel camera translation in raster pixels (+x right, +y down).
         double m_camera_offset_px{};
+        double m_camera_offset_y_px{};
         // Keep the 0.5 m particle layer inside the orthographic [0, 1) view range.
         float m_camera_z{-0.25f};
         // Submit prepared rows once without the surface passes before the
@@ -10202,6 +10204,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // it). Zero material is empty.
         std::vector<std::array<double, 4u>> m_marker{};
         std::vector<float> m_composite{}; // premultiplied RGBA per composite pixel
+        std::vector<std::array<float, 4u>> m_layer_crop{};
         u32 m_raster{};
         u32 m_class_mask{};
         float m_pixel_world{};
@@ -10220,8 +10223,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
     [[nodiscard]] DensityFrameResult readDensityFrame(
         rhi::IDevice &device, const GridPass::ParticleSurfaceTargetsForTest &targets, rhi::ITexture &composite,
-        const DensityCohortSpec &spec) {
-        const u32 raster = spec.m_raster;
+        const DensityCohortSpec &spec, const int2 crop_origin = int2{0, 0}) {
+        const u32 raster = composite.getDesc().size.width;
         DensityFrameResult result{};
         result.m_raster = raster;
         result.m_class_mask = targets.m_class_mask;
@@ -10314,8 +10317,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
                     PPR_TEST_ASSERT(selected <= spec.m_particles.size());
                     const auto &row = spec.m_particles[selected - 1u];
-                    const double px = row.m_x_m / double(result.m_pixel_world) - spec.m_camera_offset_px;
-                    const double py = double(raster) - row.m_y_m / double(result.m_pixel_world);
+                    const double px = row.m_x_m / double(result.m_pixel_world) -
+                                      spec.m_camera_offset_px +
+                                      crop_origin.x;
+                    const double py = double(spec.m_raster) -
+                                      row.m_y_m / double(result.m_pixel_world) +
+                                      spec.m_camera_offset_y_px +
+                                      crop_origin.y;
                     record = {
                         px - (double(x) + 0.5), py - (double(y) + 0.5), double(row.m_material),
                         markerEnergyForFrame(result, row.m_radius_m)};
@@ -10342,6 +10350,91 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
     using DensityFrameTiming = std::array<double, 9u>;
 
+    [[nodiscard]] std::vector<std::array<float, 4u>> resolveParticleCrop(
+        Fixture &fixture, Renderer &renderer, rhi::ITexture &layer, const int2 extent, const int2 origin) {
+        auto &device = fixture.device();
+        shader::SharedModule module{};
+        PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+            std::filesystem::current_path() / "shaders" / "grid_particle_resolve.slang", "grid_particle_resolve",
+            module.writeRef()));
+        shader::ComPtr<slang::IEntryPoint> vertex{}, fragment{};
+        PPR_TEST_ASSERT(not make_error_code(module->findEntryPointByName("vertexParticleResolve", vertex.writeRef())));
+        PPR_TEST_ASSERT(
+            not make_error_code(module->findEntryPointByName("fragmentParticleResolve", fragment.writeRef())));
+        slang::IComponentType *entries[]{vertex.get(), fragment.get()};
+        rhi::ShaderProgramDesc desc{};
+        desc.linkingStyle = rhi::LinkingStyle::SingleProgram;
+        desc.slangGlobalScope = module.get();
+        desc.slangEntryPoints = entries;
+        desc.slangEntryPointCount = 2u;
+        rhi::ComPtr<rhi::IShaderProgram> program{};
+        PPR_TEST_ASSERT(not make_error_code(device.createShaderProgram(desc, program.writeRef())));
+
+        rhi::ColorTargetDesc color{};
+        color.format = rhi::Format::RGBA16Float;
+        color.enableBlend = true;
+        color.color = {rhi::BlendFactor::One, rhi::BlendFactor::InvSrcAlpha, rhi::BlendOp::Add};
+        color.alpha = color.color;
+        rhi::RenderPipelineDesc render{};
+        render.program = program;
+        render.targets = &color;
+        render.targetCount = 1u;
+        rhi::ComPtr<rhi::IRenderPipeline> pipeline{};
+        PPR_TEST_ASSERT(not make_error_code(device.createRenderPipeline(render, pipeline.writeRef())));
+
+        rhi::SamplerDesc sampling{};
+        sampling.minFilter = rhi::TextureFilteringMode::Linear;
+        sampling.magFilter = rhi::TextureFilteringMode::Linear;
+        sampling.addressU = rhi::TextureAddressingMode::ClampToEdge;
+        sampling.addressV = rhi::TextureAddressingMode::ClampToEdge;
+        rhi::ComPtr<rhi::ISampler> sampler{};
+        PPR_TEST_ASSERT(not make_error_code(device.createSampler(sampling, sampler.writeRef())));
+
+        rhi::TextureDesc texture{};
+        texture.size = {u32(extent.x), u32(extent.y), 1u};
+        texture.format = color.format;
+        texture.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::CopySource));
+        texture.defaultState = rhi::ResourceState::RenderTarget;
+        rhi::ComPtr<rhi::ITexture> target{};
+        PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, nullptr, target.writeRef())));
+        const auto layer_view = layer.getDefaultView();
+
+        const auto draw = [&](const DrawContext &context) -> std::error_code {
+            rhi::ShaderCursor cursor{context.m_pass.bindPipeline(pipeline)};
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_layer"].setBinding(rhi::Binding(layer_view)));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_layer_sampler"].setBinding(rhi::Binding(sampler)));
+            const std::array<i32, 2u> crop{origin.x, origin.y};
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_crop_origin"].setData(crop.data(), sizeof(crop)));
+
+            context.m_pass.draw({.vertexCount = 3u});
+            return {};
+        };
+        const DrawSubmission submission{"particle visible crop", DrawCallback{draw}};
+        const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
+            context.m_encoder.setTextureState(&layer, rhi::ResourceState::ShaderResource);
+            return {};
+        };
+        PPR_TEST_ASSERT(not renderer.renderToTexture(
+            *target, {submission}, ColorAttachmentOps{.m_clear_color = float4{0.0f, 0.0f, 0.0f, 0.0f}},
+            PreRenderCallback{prepare}));
+        PPR_TEST_ASSERT(not renderer.waitOnHost());
+
+        const auto readback = readTexture(device, *target);
+        std::vector<std::array<float, 4u>> pixels(static_cast<std::size_t>(extent.x) * u32(extent.y));
+        for (u32 y = 0u; y < u32(extent.y); ++y) {
+            const auto *const row = reinterpret_cast<const u16 *>(readback.m_bytes.data() + y * readback.m_row_pitch);
+            for (u32 x = 0u; x < u32(extent.x); ++x) {
+                auto &pixel = pixels[std::size_t{y} * u32(extent.x) + x];
+                for (u32 channel = 0u; channel < 4u; ++channel) {
+                    pixel[channel] = halfToFloat(row[x * 4u + channel]);
+                }
+            }
+        }
+
+        return pixels;
+    }
+
     // Runs `frames` frames of one cohort and returns each frame's readback. A
     // `hold_after_first` run advances the shared live epoch after the first
     // accepted frame so the next preparation takes the retained-row hold path.
@@ -10367,6 +10460,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         auto &device = fixture.device();
         const u32 raster = spec.m_raster;
         const bool time_layer = timings != nullptr and std::getenv("PPR_TEST_PARTICLE_LAYER_TIMING") != nullptr;
+        const bool draw_layer = time_layer or spec.m_layer_grid.has_value();
         rhi::ComPtr<rhi::IQueryPool> queries;
         if (timings != nullptr) {
             rhi::QueryPoolDesc description{};
@@ -10614,20 +10708,36 @@ namespace pP::tests::detail::WorldLightingMaterial {
         // A +x camera shift moves the rendered field left in the image.
         model.m_origin = model.m_origin +
                          camera.getRight() * static_cast<float>(spec.m_camera_offset_px) * model.m_ortho_scale;
+        model.m_origin += camera.getUp() * static_cast<float>(spec.m_camera_offset_y_px) * model.m_ortho_scale;
         camera.updateModel(
             TimeSpan{}, model, Viewport{PixelRect{0, 0, static_cast<int>(raster), static_cast<int>(raster)}});
         auto snapshot = camera.getSnapshot();
         snapshot.m_has_camera_cut = false;
-        if (time_layer) {
+        std::optional<GridPass::ParticleLayerRaster> layer_raster;
+        if (spec.m_layer_grid) {
+            const auto &picture = *spec.m_layer_grid;
+            model.m_ortho_scale /= 2.0f * float(picture.m_pixel_scale);
+            camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, picture.m_window.x, picture.m_window.y}});
+            const auto guarded = grid.particleLayerRaster(camera.getSnapshot(), picture);
+            PPR_TEST_ASSERT(guarded.has_value());
+            layer_raster = *guarded;
+        } else if (time_layer) {
             const int window_extent = static_cast<int>(2u * raster);
             const auto checked_grid = makePresentationGrid(int2{window_extent, window_extent}, 1u);
             PPR_TEST_ASSERT(checked_grid.has_value());
 
             snapshot.m_viewport_size = float2{float(window_extent), float(window_extent)};
             snapshot.m_ortho_scale *= 0.5f;
-            const auto layer_camera = GridPass::particleLayerCamera(snapshot, *checked_grid);
-            PPR_TEST_ASSERT(layer_camera.has_value());
-            snapshot = *layer_camera;
+            const auto guarded = grid.particleLayerRaster(snapshot, *checked_grid);
+            PPR_TEST_ASSERT(guarded.has_value());
+            layer_raster = *guarded;
+        }
+
+        u32 field_extent = raster;
+        if (layer_raster) {
+            snapshot = layer_raster->m_camera;
+            PPR_TEST_ASSERT(layer_raster->m_extent.x == layer_raster->m_extent.y);
+            field_extent = u32(layer_raster->m_extent.x);
         }
 
         // Production-shaped scene target for the composite: 4x RGBA16F colour
@@ -10640,7 +10750,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto make_color_target = [&](const u32 sample_count, const char *const label) {
             rhi::TextureDesc description{};
             description.type = sample_count > 1u ? rhi::TextureType::Texture2DMS : rhi::TextureType::Texture2D;
-            description.size = {.width = raster, .height = raster, .depth = 1u};
+            description.size = {.width = field_extent, .height = field_extent, .depth = 1u};
             description.arrayLength = 1u;
             description.mipCount = 1u;
             description.format = rhi::Format::RGBA16Float;
@@ -10649,6 +10759,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
             description.memoryType = rhi::MemoryType::DeviceLocal;
             description.usage = static_cast<rhi::TextureUsage>(
                 static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::CopySource));
+            if (spec.m_layer_grid and sample_count == 1u) {
+                description.usage = static_cast<rhi::TextureUsage>(
+                    static_cast<u32>(description.usage) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
+            }
             description.defaultState = rhi::ResourceState::RenderTarget;
             description.label = label;
             rhi::ComPtr<rhi::ITexture> texture{};
@@ -10661,7 +10775,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         rhi::TextureDesc depth_description{};
         depth_description.type = rhi::TextureType::Texture2DMS;
-        depth_description.size = {.width = raster, .height = raster, .depth = 1u};
+        depth_description.size = {.width = field_extent, .height = field_extent, .depth = 1u};
         depth_description.arrayLength = 1u;
         depth_description.mipCount = 1u;
         depth_description.format = rhi::Format::D32Float;
@@ -10669,7 +10783,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         depth_description.sampleQuality = scene_sample_quality;
         depth_description.memoryType = rhi::MemoryType::DeviceLocal;
         depth_description.usage = rhi::TextureUsage::DepthStencil;
-        if (time_layer) {
+        if (draw_layer) {
             depth_description.usage = static_cast<rhi::TextureUsage>(
                 static_cast<u32>(depth_description.usage) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
         }
@@ -10692,8 +10806,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             scene_resolve_view.get() != nullptr and
             scene_depth_view.get() != nullptr);
 
-        const auto viewport = rhi::Viewport::fromSize(static_cast<float>(raster), static_cast<float>(raster));
-        const auto scissor = rhi::ScissorRect::fromSize(raster, raster);
+        const auto viewport = rhi::Viewport::fromSize(float(field_extent), float(field_extent));
+        const auto scissor = rhi::ScissorRect::fromSize(field_extent, field_extent);
 
         const u32 missing_frames = spec.m_check_missing_surface ? 1u : 0u;
         for (u32 frame = 0u; frame < frames + missing_frames; ++frame) {
@@ -10723,7 +10837,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     return {};
                 }
 
-                if (time_layer) {
+                if (draw_layer) {
                     // Matched visibility with no geometry, for the same dense
                     // unobstructed cohort the in-scene cost fixture uses.
                     context.m_encoder.setTextureState(scene_depth, rhi::ResourceState::DepthWrite);
@@ -10739,7 +10853,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     context.m_encoder.writeTimestamp(queries, 8u);
                 }
 
-                return grid.prepareParticleSurface(context, snapshot, viewport, scissor);
+                return layer_raster ? grid.prepareParticleSurfaceLayer(context, *layer_raster)
+                                    : grid.prepareParticleSurface(context, snapshot, viewport, scissor);
             };
 
             std::error_code missing_surface_error{};
@@ -10752,8 +10867,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     return {};
                 }
 
-                if (time_layer) {
-                    context.m_pass.writeTimestamp(queries, 10u);
+                if (draw_layer) {
+                    if (queries) {
+                        context.m_pass.writeTimestamp(queries, 10u);
+                    }
                     PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.renderParticleSurfaceLayer(context, *scene_depth_view));
                 } else {
                     PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.renderSolidLiquidParticles(context));
@@ -10783,7 +10900,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 rhi::RenderPassDesc{
                     .colorAttachments = &color_attachment,
                     .colorAttachmentCount = 1u,
-                    .depthStencilAttachment = time_layer ? nullptr : &depth_attachment,
+                    .depthStencilAttachment = draw_layer ? nullptr : &depth_attachment,
                 },
                 {submission}, PreRenderCallback{prepare}));
             const double cpu_ms =
@@ -10819,7 +10936,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
             // The resolve target is the 1x image the pass writes at end-of-pass;
             // the readback samples that resolved texel, never the 4x surface.
             if (not queries or frame + 1u == frames) {
-                results.push_back(readDensityFrame(device, grid.particleSurfaceTargetsForTest(), *scene_resolve, spec));
+                const int2 origin = layer_raster ? layer_raster->m_crop_origin : int2{0, 0};
+                results.push_back(
+                    readDensityFrame(device, grid.particleSurfaceTargetsForTest(), *scene_resolve, spec, origin));
+                if (spec.m_layer_grid) {
+                    results.back().m_layer_crop = resolveParticleCrop(
+                        fixture, renderer, *scene_resolve, spec.m_layer_grid->m_resolved, origin);
+                }
             }
         }
 
@@ -12539,6 +12662,75 @@ namespace pP::tests::detail::WorldLightingMaterial {
         run_particle_surface_filter_matches_the_documented_operator(_, fixture, 41.0);
     };
 
+    PPR_UNIT_TEST (particle_layer_odd_p3_crop_matches_liquid_across_an_edge_and_corner) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+
+        constexpr u32 raster = 65u;
+        constexpr u32 margin = 32u;
+        constexpr double samples_per_cell = 41.0;
+        constexpr int window = 387;
+        DensityCohortSpec cohort{};
+        cohort.m_raster = raster;
+        cohort.m_world_extent_m = float(raster / samples_per_cell);
+        cohort.m_camera_offset_px = 164.0;
+        cohort.m_camera_offset_y_px = 164.0;
+        cohort.m_optical = true;
+        const auto grid = makePresentationGrid(int2{window, window}, 3u);
+        PPR_TEST_ASSERT(grid.has_value() and grid->m_backing.x == 130 and grid->m_resolved.x == 129);
+        cohort.m_layer_grid = *grid;
+
+        // A pool crosses the top and left edges, but also has a real contour
+        // inside the crop. Both renders consume exactly the same particle rows.
+        for (u32 j = 0u; j < 5u; ++j) {
+            for (u32 i = 0u; i < 5u; ++i) {
+                cohort.m_particles.push_back({.m_x_m = 3.15 + 0.5 * i, .m_y_m = 4.65 + 0.5 * j});
+            }
+        }
+
+        DensityCohortSpec reference = cohort;
+        reference.m_raster += 2u * margin;
+        reference.m_world_extent_m = float(reference.m_raster / samples_per_cell);
+        reference.m_camera_offset_px -= margin;
+        reference.m_camera_offset_y_px -= margin;
+        constexpr int reference_window = window + 12 * int(margin);
+        const auto reference_grid = makePresentationGrid(int2{reference_window, reference_window}, 3u);
+        PPR_TEST_ASSERT(reference_grid.has_value());
+        reference.m_layer_grid = *reference_grid;
+
+        const auto actual_frames = runDensityCohort(fixture, cohort, 1u, false, nullptr, false);
+        const auto reference_frames = runDensityCohort(fixture, reference, 1u, false, nullptr, false);
+        PPR_TEST_ASSERT(actual_frames.size() == 1u and reference_frames.size() == 1u);
+        const auto &actual = actual_frames.front();
+        const auto &larger = reference_frames.front();
+        PPR_TEST_ASSERT(actual.m_halo == 19u and larger.m_halo == 19u);
+
+        const auto reference_pixel = [&](const u32 x, const u32 y) -> const std::array<float, 4u> & {
+            return larger
+                .m_layer_crop[std::size_t{y + 2u * margin} * u32(reference_grid->m_resolved.x) + x + 2u * margin];
+        };
+        PPR_TEST_ASSERT(reference_pixel(0u, 0u)[3u] > 0.4f);
+        PPR_TEST_ASSERT(reference_pixel(0u, 34u)[3u] > 0.4f);
+        PPR_TEST_ASSERT(reference_pixel(128u, 128u)[3u] < 0.04f);
+
+        float error = 0.0f;
+        for (u32 y = 0u; y < u32(grid->m_resolved.y); ++y) {
+            for (u32 x = 0u; x < u32(grid->m_resolved.x); ++x) {
+                const auto &pixel = actual.m_layer_crop[std::size_t{y} * u32(grid->m_resolved.x) + x];
+                const auto &expected = reference_pixel(x, y);
+                for (u32 channel = 0u; channel < 4u; ++channel) {
+                    error = std::max(error, std::abs(pixel[channel] - expected[channel]));
+                }
+            }
+        }
+
+        _.log(std::format("halo 19 odd-P3 visible crop max RGBA difference {:.6f}", error));
+        PPR_TEST_ASSERT(error < 0.003f);
+    };
+
     void run_particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair(
         UnitTest::IRun &_, Fixture &fixture) {
         // The revision's headline requirement. Two neutral same-label particles at
@@ -13675,6 +13867,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::particle_surface_requires_the_prepared_field,
                 detail::WorldLightingMaterial::particle_surface_packed_boundary_coverage,
                 detail::WorldLightingMaterial::particle_surface_filter_matches_the_documented_operator,
+                detail::WorldLightingMaterial::particle_layer_odd_p3_crop_matches_liquid_across_an_edge_and_corner,
                 detail::WorldLightingMaterial::
                     particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair,
                 detail::WorldLightingMaterial::particle_surface_filter_keeps_the_isolated_droplet_growth_bounded,
