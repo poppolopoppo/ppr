@@ -678,7 +678,7 @@ namespace pP {
         key.m_guard = m_world.m_particle_surface.admitted()
                           ? kParticleMarkerQuadRadiusPixels * particleSurfacePixelWorld_(m_camera_view)
                           : 0.0f;
-        key.m_centre_layer = 0.5f * m_world.m_reference_thickness_m;
+        key.m_centre_layer = 0.5f * visualSlabThickness_();
         key.m_count = count;
         return key;
     }

@@ -4201,6 +4201,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             visual.m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend;
             auto stage = opticalGridFixture_(visual, 0u);
             stage.m_has_background = false;
+            // These fixed pixel probes use a 0.5 m sphere and skirt plane.
+            stage.m_reference_thickness_m = 2.0f;
             auto terrain_visual = visual;
             terrain_visual.m_material_id = 2u;
             terrain_visual.m_color_rgba = 0x0000ffffu;

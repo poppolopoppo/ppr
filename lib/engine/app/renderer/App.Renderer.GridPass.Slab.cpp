@@ -540,7 +540,7 @@ namespace pP {
                           : std::make_error_code(std::errc::operation_in_progress));
 
         const float h = m_world.m_cell_size_m;
-        const float thickness = m_world.m_reference_thickness_m;
+        const float thickness = visualSlabThickness_();
         const u32 boundary_material = m_world.m_boundary_material_id;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, h >= 0.32f / std::sqrt(34.0f) and

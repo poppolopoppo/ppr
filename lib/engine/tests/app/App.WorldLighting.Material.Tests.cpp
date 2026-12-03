@@ -1598,7 +1598,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const auto pixels = render_depth();
         const float front = project(float3{20.5f, 20.5f, 0.0f}).z;
-        const float rear = project(float3{20.5f, 20.5f, 1.0f}).z;
+        const float rear = project(float3{20.5f, 20.5f, 0.5f}).z;
         const auto is_front = [&](const float depth_value) { return std::abs(depth_value - front) < 1.0e-5f; };
         const auto plane_depth_at = [&](const float2 world) {
             const float3 screen = project(float3{world.x, world.y, 0.0f});
@@ -1707,6 +1707,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         constexpr u32 edge = WorldLightingPass::kWorldEdge;
         GridStagedFrame stage{};
         stage.m_world_edge = edge;
+        // Keep the 1 m visual wall used to locate the texture-stripe probes.
+        stage.m_reference_thickness_m = 2.0f;
         stage.m_has_background = true;
         stage.m_terrain_images = {striped, tangent, artwork, zero_ao};
         stage.m_terrain_visuals = {
@@ -2574,9 +2576,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 {"m_material_gradient_scale_x", 336u}, {"m_material_gradient_scale_y", 340u},
                 {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u}, {"m_ambient_irradiance", 352u}});
         verify_frame(
-            "grid_background.slang", "grid_background", 224u,
+            "grid_background.slang", "grid_background", 240u,
             {{"m_inverse_view_projection", 0u}, {"m_layers", 64u}, {"m_camera_origin", 192u}, {"m_raster_extent", 200u},
-                {"m_cell_size_m", 208u}, {"m_receiver_z", 212u}, {"m_sampling", 216u}, {"m_lighting_flags", 220u}});
+                {"m_cell_size_m", 208u}, {"m_receiver_z", 212u}, {"m_sampling", 216u}, {"m_lighting_flags", 220u},
+                {"m_far_artwork_z", 224u}, {"m_reserved0", 228u}});
     };
 
     // ------------------------------------------------------------------
@@ -3211,7 +3214,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
         constexpr u32 kOffAxisX = 55u;
         constexpr u32 kMidY = kEdge / 2u;
         constexpr float kCentre = 512.0f;
-        constexpr float kRearZ = 9.0f;
+        constexpr float kRearZ = 3.5f + 1.0f / 1024.0f;
+        PPR_TEST_ASSERT(grid.backdropReceiverZ() == kRearZ);
+        PPR_TEST_ASSERT(grid.backdropReceiverZ(0u) == 9.0f);
+        for (u32 layer = 1u; layer < 4u; ++layer) {
+            PPR_TEST_ASSERT(grid.backdropReceiverZ(layer) <= grid.backdropReceiverZ(layer - 1u));
+        }
+
         constexpr float kNearHeight = 8.0f;
         constexpr float kFarHeight = 1024.0f;
         const auto make_snapshot = [&](const float height, const bool clips_rear = false) {
@@ -10447,6 +10456,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(not renderer.initialize(*fixture.m_rhi));
         GridPass grid{};
         PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+        // The cohort copies the field textures to the host on both backends.
+        grid.preserveParticleSelectionDepthForTest();
         if (unaliased_reference) {
             grid.preserveUnfilteredParticleFieldForTest();
         }
@@ -10489,6 +10500,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         GridStagedFrame stage{};
         stage.m_world_edge = WorldLightingPass::kWorldEdge;
         stage.m_cell_size_m = 1.0f;
+        // The chord and clipping oracles below are calibrated to a 1 m
+        // visual slab. Resident particle volume is already in cell units.
+        stage.m_reference_thickness_m = 2.0f;
+
         // A cohort that names a texture it did not stage is a fixture defect: the
         // stage's admission gate rejects it with nothing but the gate's source line.
         // Name the offending reference here instead. 0xffffffff means "no texture".

@@ -913,7 +913,8 @@ export namespace pP {
             const rhi::ScissorRect &scissor);
         [[nodiscard]] std::error_code renderBackground(const DrawContext &context);
 
-        [[nodiscard]] float backdropReceiverZ() const noexcept;
+        // Layer order is back to front; the default is the receiver used by reconstruction.
+        [[nodiscard]] float backdropReceiverZ(u32 layer_order = 3u) const noexcept;
 
 
         // After the slab and opaque actors: composite the prepared field's
@@ -1910,6 +1911,9 @@ export namespace pP {
         // backdrop receiver and immutable artwork
         // ------------------------------------------------------------------
 
+        static constexpr float kVisualSlabThicknessScale{0.5f};
+        [[nodiscard]] float visualSlabThickness_() const noexcept;
+
         struct alignas(16) BackgroundFrame {
             static constexpr u32 kHasFineCH{1u};
             static constexpr u32 kHasProbeExclusion{2u};
@@ -1922,8 +1926,10 @@ export namespace pP {
             float m_receiver_z{};
             u32 m_sampling{};
             u32 m_lighting_flags{};
+            float m_far_artwork_z{};
+            std::array<u32, 3u> m_reserved{};
         };
-        static_assert(sizeof(BackgroundFrame) == 224u and alignof(BackgroundFrame) == 16u);
+        static_assert(sizeof(BackgroundFrame) == 240u and alignof(BackgroundFrame) == 16u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_inverse_view_projection) == 0u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_layers) == 64u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_origin) == 192u);
@@ -1932,6 +1938,8 @@ export namespace pP {
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_receiver_z) == 212u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_sampling) == 216u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_lighting_flags) == 220u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_far_artwork_z) == 224u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_reserved) == 228u);
 
         void fillBackgroundFrame_(BackgroundFrame &frame) const noexcept;
         [[nodiscard]] std::error_code bindBackgroundFineCH_(

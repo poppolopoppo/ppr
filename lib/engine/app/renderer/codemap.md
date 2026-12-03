@@ -36,7 +36,8 @@ keeps the logical crop at one leading raster texel and renders two trailing
 texels per axis. Stage-A depth, viewport and scissor use the physical raster;
 history, reprojection, post-processing and presentation remain logical.
 Stage B reads the leased Stage-A depth samples. An all-clear stencil reprojects
-the camera ray's hit on the same rear plane as the backdrop (`T + 2h`);
+the camera ray's hit on the nearest backdrop receiver just behind the visual
+slab;
 geometry unprojects the foremost covered stencil sample at its admitted native
 sample position and rejects mixed depths. The all-clear ray stays on the logical centre.
 `beginFrame` proposes resources and phase without committing; `notifySceneSubmitted` pins stage-A
@@ -313,6 +314,8 @@ The 1× pixel-debug path averages four footprints against the same opaque depth
 and writes the farthest particle depth only when all four footprints are opaque.
 Translucent terrain and direct gas follow in their existing order.
 
+Particle display depth uses the same half-reference visual thickness as the
+slab, while the seed volume conversion uses the full reference thickness.
 The Gaussian guard follows projected pixel pitch. A zoom that changes the tap
 count can resize the particle field even when the scene attachments stay fixed.
 

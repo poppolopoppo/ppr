@@ -422,7 +422,7 @@ namespace pP {
 
         // Perspective may change the pitch over the raster. Take the largest
         // of the centre and four edge midpoints on the particle centre layer.
-        const float layer = 0.5f * m_world.m_reference_thickness_m;
+        const float layer = 0.5f * visualSlabThickness_();
         const auto plane_point = [&camera, layer](const float2 ndc) noexcept {
             const float4 near_h = float4{ndc.x, ndc.y, 0.0f, 1.0f} * camera.m_invert_jittered_view_projection;
             const float4 far_h = float4{ndc.x, ndc.y, 1.0f, 1.0f} * camera.m_invert_jittered_view_projection;
@@ -743,7 +743,7 @@ namespace pP {
 
             ParticleSurfaceConstants constants{};
             constants.m_pixel_world = m_particle_surface_pixel_world;
-            constants.m_slab_thickness = m_world.m_reference_thickness_m;
+            constants.m_slab_thickness = visualSlabThickness_();
             constants.m_sample_count = marker_sample;
             const rhi::ShaderCursor lane_field = cursor["g_particle_surface"];
             PPR_RETURN_ERROR_ON_FAIL(
@@ -1184,7 +1184,7 @@ namespace pP {
             return {};
         }
 
-        const float thickness = m_world.m_reference_thickness_m;
+        const float thickness = visualSlabThickness_();
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, std::isnormal(thickness) and thickness > 0.0f and thickness <= 65'504.0f
                           ? std::error_code{}
@@ -1674,7 +1674,7 @@ namespace pP {
         ParticleSurfaceConstants constants{};
         constants.m_pixel_world = m_particle_surface_pixel_world;
         constants.m_composite_class = static_cast<u32>(draw_class);
-        constants.m_slab_thickness = m_world.m_reference_thickness_m;
+        constants.m_slab_thickness = visualSlabThickness_();
         constants.m_sample_count = static_cast<u32>(signature.m_sample_count);
         rhi::ShaderCursor lane_cursor{};
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_surface"].getDereferenced(lane_cursor));

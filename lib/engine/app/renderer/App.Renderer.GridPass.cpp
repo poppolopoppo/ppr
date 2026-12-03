@@ -657,8 +657,9 @@ namespace pP {
     }
 
     std::error_code GridPass::applyStagedFrame_(const GridStagedFrame &stage, const bool live_attempt) {
+        const float visual_thickness = kVisualSlabThicknessScale * stage.m_reference_thickness_m;
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, std::isfinite(stage.m_reference_thickness_m) and stage.m_reference_thickness_m > 0.0f
+            GridPass, std::isfinite(visual_thickness) and visual_thickness > 0.0f
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
         if (stage.m_has_background) {
@@ -4517,8 +4518,20 @@ namespace pP {
     // backdrop receiver and immutable artwork
     // ------------------------------------------------------------------
 
-    float GridPass::backdropReceiverZ() const noexcept {
-        return m_world.m_reference_thickness_m + 2.0f * m_world.m_cell_size_m;
+    float GridPass::visualSlabThickness_() const noexcept {
+        return kVisualSlabThicknessScale * m_world.m_reference_thickness_m;
+    }
+
+    float GridPass::backdropReceiverZ(const u32 layer_order) const noexcept {
+        PPR_ASSERT(layer_order < m_world.m_background_layers.size());
+        if (layer_order < 3u) {
+            return m_world.m_reference_thickness_m + 2.0f * m_world.m_cell_size_m;
+        }
+
+        const float rear = visualSlabThickness_();
+        const float clearance = std::max(
+            m_world.m_cell_size_m / 1024.0f, rear * (4.0f * std::numeric_limits<float>::epsilon()));
+        return rear + clearance;
     }
 
     void GridPass::fillBackgroundFrame_(BackgroundFrame &frame) const noexcept {
@@ -4529,6 +4542,7 @@ namespace pP {
         frame.m_raster_extent[1] = m_background_viewport.extentY;
         frame.m_cell_size_m = m_world.m_cell_size_m;
         frame.m_receiver_z = backdropReceiverZ();
+        frame.m_far_artwork_z = backdropReceiverZ(0u);
         frame.m_sampling = m_sampling_key;
         frame.m_layers = m_world.m_background_layers;
 
