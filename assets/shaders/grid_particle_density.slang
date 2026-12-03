@@ -31,6 +31,11 @@
 // (1.344465407 r). The old 5R/6 point is only the half-PEAK radius (0.306755372)
 // under this calibration and is not the drawn contour.
 //
+// A packed-pebble vacancy probe kept this calibration: a 2% larger solid
+// support left the P3 holes unchanged and removed four P1 hole pixels out
+// of 150. A wider solid falloff or a higher threshold enlarged the holes.
+// The hole samples still reconstructed the material at its authored alpha.
+//
 // Physical meaning: D = sum_p w_p(x) is a reconstructed reference-area
 // concentration per unit world area, sampled in screen space. Under a uniform
 // rest distribution its spatial mean is one. It is not particles per pixel, not
