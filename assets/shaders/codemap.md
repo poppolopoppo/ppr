@@ -285,7 +285,9 @@ bloom and metering cohorts are reused only through accepted-submit fences.
   Shared half-edge candidates reject against the common solid endpoint.
   A signed contour from `math::contourWords()` partitions material seams;
   two materials share one complementary coverage ramp and each shades its
-  own categorical material/temperature word.
+  own categorical material/temperature word. Front voxel AO samples the
+  3×3 neighborhood of the air voxel facing an exposed contour. It matches
+  the wall's AO at the front join and attenuates only diffuse lighting.
 - `grid_tiles.slang` - the live debug-grid tile vertex/fragment program
   (`vertexGridMain` + `fragmentGridMain`) and particle lanes: direct gas and the
   non-gas surface field's minimum-presence marker
