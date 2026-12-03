@@ -2215,6 +2215,160 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(std::abs(output.m_rgb[index].x - old_expected) > 0.01f);
         };
 
+        PPR_UNIT_TEST (gpu_particle_spline_crops_odd_p3_without_stretching) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+            const auto checked_grid = makePresentationGrid(int2{1280, 720}, 3u);
+            PPR_TEST_ASSERT(checked_grid.has_value());
+            const auto &grid = *checked_grid;
+            PPR_TEST_ASSERT(same(grid.m_raster, int2{214, 120}));
+            PPR_TEST_ASSERT(same(grid.m_backing, int2{428, 240}));
+            PPR_TEST_ASSERT(same(grid.m_resolved, int2{427, 240}));
+
+            auto &device = fixture.m_rhi->getDevice();
+            const auto sourceColor = [](const i32 x, const i32 y) {
+                const float alpha = float((x + 2 * y) % 4) * 0.25f;
+                return float4{alpha * float(x % 3) * 0.375f, alpha * 0.5f, alpha * float(y % 2), alpha};
+            };
+            std::vector<std::array<u16, 4u>> upload;
+            upload.reserve(static_cast<std::size_t>(grid.m_raster.x * grid.m_raster.y));
+            for (i32 y = 0; y < grid.m_raster.y; ++y) {
+                for (i32 x = 0; x < grid.m_raster.x; ++x) {
+                    const float4 value = sourceColor(x, y);
+                    upload.push_back(
+                        {Gpu::toHalf(value.x), Gpu::toHalf(value.y), Gpu::toHalf(value.z), Gpu::toHalf(value.w)});
+                }
+            }
+
+            rhi::TextureDesc texture{};
+            texture.size = {static_cast<u32>(grid.m_raster.x), static_cast<u32>(grid.m_raster.y), 1u};
+            texture.format = rhi::Format::RGBA16Float;
+            texture.usage = rhi::TextureUsage::ShaderResource;
+            texture.defaultState = rhi::ResourceState::ShaderResource;
+            const rhi::SubresourceData data{
+                .data = upload.data(),
+                .rowPitch = static_cast<std::size_t>(grid.m_raster.x) * sizeof(upload.front()),
+                .slicePitch = upload.size() * sizeof(upload.front())};
+            rhi::ComPtr<rhi::ITexture> source{};
+            PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, &data, source.writeRef())));
+            const auto source_view = source->getDefaultView();
+
+            texture.size = {static_cast<u32>(grid.m_resolved.x), static_cast<u32>(grid.m_resolved.y), 1u};
+            texture.usage = static_cast<rhi::TextureUsage>(
+                static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::CopySource));
+            texture.defaultState = rhi::ResourceState::RenderTarget;
+            rhi::ComPtr<rhi::ITexture> target{};
+            PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, nullptr, target.writeRef())));
+            const auto target_view = target->getDefaultView();
+
+            shader::SharedModule module{};
+            PPR_TEST_ASSERT(not fixture.m_shaders->loadModuleFromFile(
+                std::filesystem::current_path() / "shaders" / "grid_particle_resolve.slang", "grid_particle_resolve",
+                module.writeRef()));
+            shader::ComPtr<slang::IEntryPoint> vertex{}, fragment{};
+            PPR_TEST_ASSERT(
+                not make_error_code(module->findEntryPointByName("vertexParticleResolve", vertex.writeRef())));
+            PPR_TEST_ASSERT(
+                not make_error_code(module->findEntryPointByName("fragmentParticleResolve", fragment.writeRef())));
+            slang::IComponentType *entries[]{vertex.get(), fragment.get()};
+            rhi::ShaderProgramDesc desc{};
+            desc.linkingStyle = rhi::LinkingStyle::SingleProgram;
+            desc.slangGlobalScope = module.get();
+            desc.slangEntryPoints = entries;
+            desc.slangEntryPointCount = 2u;
+            rhi::ComPtr<rhi::IShaderProgram> program{};
+            PPR_TEST_ASSERT(not make_error_code(device.createShaderProgram(desc, program.writeRef())));
+
+            rhi::ColorTargetDesc color{};
+            color.format = texture.format;
+            color.enableBlend = true;
+            color.color = {rhi::BlendFactor::One, rhi::BlendFactor::InvSrcAlpha, rhi::BlendOp::Add};
+            color.alpha = color.color;
+            rhi::RenderPipelineDesc render{};
+            render.program = program;
+            render.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
+            render.targets = &color;
+            render.targetCount = 1u;
+            rhi::ComPtr<rhi::IRenderPipeline> pipeline{};
+            PPR_TEST_ASSERT(not make_error_code(device.createRenderPipeline(render, pipeline.writeRef())));
+
+            rhi::SamplerDesc sampler_desc{};
+            sampler_desc.minFilter = rhi::TextureFilteringMode::Linear;
+            sampler_desc.magFilter = rhi::TextureFilteringMode::Linear;
+            sampler_desc.addressU = rhi::TextureAddressingMode::ClampToEdge;
+            sampler_desc.addressV = rhi::TextureAddressingMode::ClampToEdge;
+            rhi::ComPtr<rhi::ISampler> sampler{};
+            PPR_TEST_ASSERT(not make_error_code(device.createSampler(sampler_desc, sampler.writeRef())));
+
+            const float4 background{0.25f, 0.375f, 0.5f, 0.5f};
+            rhi::RenderPassColorAttachment attachment{};
+            attachment.view = target_view.get();
+            attachment.loadOp = rhi::LoadOp::Clear;
+            attachment.storeOp = rhi::StoreOp::Store;
+            for (u32 channel = 0u; channel < 4u; ++channel) {
+                attachment.clearValue[channel] = background[channel];
+            }
+
+            rhi::ComPtr<rhi::ICommandEncoder> encoder;
+            PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
+            auto *const pass = encoder->beginRenderPass({.colorAttachments = &attachment, .colorAttachmentCount = 1u});
+            PPR_TEST_ASSERT(pass != nullptr);
+            rhi::ShaderCursor cursor{pass->bindPipeline(pipeline)};
+            PPR_TEST_ASSERT(not make_error_code(cursor["g_particle_layer"].setBinding(rhi::Binding(source_view))));
+            PPR_TEST_ASSERT(not make_error_code(cursor["g_particle_layer_sampler"].setBinding(rhi::Binding(sampler))));
+            pass->setRenderState(
+                {.viewports = {rhi::Viewport::fromSize(float(grid.m_resolved.x), float(grid.m_resolved.y))},
+                    .viewportCount = 1u,
+                    .scissorRects = {rhi::ScissorRect::fromSize(texture.size.width, texture.size.height)},
+                    .scissorRectCount = 1u,
+                    .vertexBuffers = {},
+                    .indexBuffer = {}});
+            pass->draw({.vertexCount = 3u});
+            pass->end();
+            fixture.submit(*encoder, true);
+
+            PresentationGrid crop = grid;
+            crop.m_backing = grid.m_resolved;
+            const auto pixels = fixture.readResolved(ResolvedHdrView{.m_view = target_view, .m_world = {}}, crop);
+            constexpr std::array<double, 4u> quarter{27.0 / 384, 235.0 / 384, 121.0 / 384, 1.0 / 384};
+            const auto weight = [&](const i32 pixel, const u32 tap) {
+                return float(quarter[(pixel & 1) != 0 ? tap : 3u - tap]);
+            };
+
+            // Independent, clamped sixteen-tap oracle evaluated on the fixed
+            // 2S lattice. The right edge is the last pixel of R, not of 2S.
+            float worst_error = 0.0f;
+            for (i32 y = 0; y < grid.m_resolved.y; ++y) {
+                for (i32 x = 0; x < grid.m_resolved.x; ++x) {
+                    const i32 base_x = (x + 1) / 2 - 1;
+                    const i32 base_y = (y + 1) / 2 - 1;
+                    float4 layer{0.0f, 0.0f, 0.0f, 0.0f};
+                    for (u32 j = 0u; j < 4u; ++j) {
+                        for (u32 i = 0u; i < 4u; ++i) {
+                            const i32 sx = std::clamp(base_x + i32(i) - 1, 0, grid.m_raster.x - 1);
+                            const i32 sy = std::clamp(base_y + i32(j) - 1, 0, grid.m_raster.y - 1);
+                            layer += sourceColor(sx, sy) * (weight(x, i) * weight(y, j));
+                        }
+                    }
+
+                    const float4 expected = layer + background * (1.0f - layer.w);
+                    const auto pixel = static_cast<std::size_t>(y * grid.m_resolved.x + x);
+                    const float3 rgb = pixels.m_rgb[pixel];
+                    worst_error = std::max(
+                        {worst_error, std::abs(rgb.x - expected.x), std::abs(rgb.y - expected.y),
+                            std::abs(rgb.z - expected.z), std::abs(pixels.m_alpha[pixel] - expected.w)});
+                }
+            }
+
+            _.log(std::format("odd-P3 particle spline max RGBA error {:.6f}", worst_error));
+            // Hardware bilinear coordinates can round at subtexel precision;
+            // the blend target also rounds the composite to binary16.
+            PPR_TEST_ASSERT(worst_error < 0.002f);
+        };
+
         PPR_UNIT_TEST (gpu_stationary_covered_history_samples_the_output_centre) {
             Gpu::Fixture fixture{};
             fixture.initialize();
@@ -3958,6 +4112,7 @@ namespace pP::tests::detail {
                 gpu_perspective_front_backdrop_and_wall_at_zoom_limits,
                 gpu_sloped_wall_uses_foremost_sample_hit,
                 gpu_stationary_covered_history_samples_the_output_centre,
+                gpu_particle_spline_crops_odd_p3_without_stretching,
                 gpu_mixed_depth_silhouette_accepts_and_blends_history,
                 gpu_dynamic_tap_rejects_but_mixed_clear_tap_preserves_history,
                 gpu_history_depth_does_not_gate_a_contributing_tap,

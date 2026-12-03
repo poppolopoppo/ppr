@@ -4,6 +4,7 @@ module;
 
 module engine.app;
 import :renderer.grid_pass;
+import :renderer.presentation;
 import :renderer.world_lighting;
 import :renderer.world_lighting_pass;
 import std;
@@ -123,6 +124,25 @@ namespace pP {
             const double max_halo = static_cast<double>(std::numeric_limits<u32>::max());
             return static_cast<u32>(std::min(static_cast<double>(required), max_halo));
         }
+
+        std::error_code createParticleSurfaceProgram(
+            rhi::IDevice &device, const shader::SharedModule module, const char *const vertex,
+            const char *const fragment, rhi::ComPtr<rhi::IShaderProgram> &program) {
+            shader::ComPtr<slang::IEntryPoint> vertex_ep, fragment_ep;
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, module->findEntryPointByName(vertex, vertex_ep.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, module->findEntryPointByName(fragment, fragment_ep.writeRef()));
+
+            slang::IComponentType *entries[] = {vertex_ep.get(), fragment_ep.get()};
+            rhi::ShaderProgramDesc desc{};
+            desc.linkingStyle = rhi::LinkingStyle::SingleProgram;
+            desc.slangGlobalScope = module.get();
+            desc.slangEntryPoints = entries;
+            desc.slangEntryPointCount = 2u;
+            shader::Diagnose diagnostics;
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, device.createShaderProgram(desc, program.writeRef(), diagnostics.writeRef()));
+            return {};
+        }
     }
 
     // ------------------------------------------------------------------
@@ -227,7 +247,7 @@ namespace pP {
         for (auto *const cache:
             {&m_particle_surface_marker_pipeline, &m_particle_surface_select_pipeline,
                 &m_particle_surface_accumulate_pipeline, &m_particle_surface_composite_opaque_pipeline,
-                &m_particle_surface_composite_optical_pipeline}) {
+                &m_particle_surface_composite_optical_pipeline, &m_particle_surface_layer_pipeline}) {
             if (not *cache) {
                 continue;
             }
@@ -502,19 +522,7 @@ namespace pP {
 
         const auto create = [&](const char *const vertex, const char *const fragment,
                                 rhi::ComPtr<rhi::IShaderProgram> &program) -> std::error_code {
-            shader::ComPtr<slang::IEntryPoint> vertex_ep, fragment_ep;
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, module->findEntryPointByName(vertex, vertex_ep.writeRef()));
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, module->findEntryPointByName(fragment, fragment_ep.writeRef()));
-            slang::IComponentType *entries[] = {vertex_ep.get(), fragment_ep.get()};
-            rhi::ShaderProgramDesc desc{};
-            desc.linkingStyle = rhi::LinkingStyle::SingleProgram;
-            desc.slangGlobalScope = module.get();
-            desc.slangEntryPoints = entries;
-            desc.slangEntryPointCount = 2u;
-            shader::Diagnose diagnostics;
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, device.createShaderProgram(desc, program.writeRef(), diagnostics.writeRef()));
-            return {};
+            return createParticleSurfaceProgram(device, module, vertex, fragment, program);
         };
 
         // Selection is a separate program: it writes the integer label plus
@@ -536,7 +544,6 @@ namespace pP {
             GridPass, create(
                           "vertexParticleSurfaceComposite", "fragmentParticleSurfaceComposite",
                           m_particle_surface_composite_program));
-
         // The two separable smoothing passes. Each is its own compute program with
         // its own pipeline and one root per ring slot: a root's bindings are
         // authored once per frame, so the two dispatches cannot share one root even
@@ -597,7 +604,8 @@ namespace pP {
                 target.format = formats[index];
                 switch (state) {
                     case EParticleSurfacePipelineState::selection:
-                        // Winner record or integer label: no blend, full write mask.
+                    case EParticleSurfacePipelineState::layer:
+                        // Winners and composed layer samples replace the clear.
                         target.enableBlend = false;
                         break;
                     case EParticleSurfacePipelineState::attributes:
@@ -1309,6 +1317,48 @@ namespace pP {
     // per-scene-sample deferred composite
     // ------------------------------------------------------------------
 
+    Expected<CameraSnapshot> GridPass::particleLayerCamera(const CameraSnapshot &camera, const PresentationGrid &grid) {
+        const auto checked_grid = makePresentationGrid(grid.m_window, grid.m_pixel_scale);
+        PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, checked_grid);
+        const float2 window{float(grid.m_window.x), float(grid.m_window.y)};
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            GridPass,
+            *checked_grid == grid and camera.m_viewport_size.x == window.x and camera.m_viewport_size.y == window.y
+                ? std::error_code{}
+                : std::make_error_code(std::errc::invalid_argument));
+
+        const float pitch = 2.0f * float(grid.m_pixel_scale);
+        const float2 extent{float(grid.m_raster.x), float(grid.m_raster.y)};
+        const float2 scale = window / (extent * pitch);
+        // The entire window starts at the top-left of the padded 2S lattice.
+        // The extra right/bottom pixels extend the projection at the same pitch.
+        float4x4 crop = float4x4::identity();
+        crop[0][0] = scale.x;
+        crop[1][1] = scale.y;
+        crop[3][0] = scale.x - 1.0f;
+        crop[3][1] = 1.0f - scale.y;
+
+        CameraSnapshot layer = camera;
+        layer.m_viewport_size = extent;
+        layer.m_aspect_ratio = extent.x / extent.y;
+        layer.m_ortho_scale *= pitch;
+        layer.m_projection = camera.m_projection * crop;
+        layer.m_view_projection = layer.m_view * layer.m_projection;
+        layer.m_invert_projection = inverse(layer.m_projection);
+        layer.m_invert_view_projection = inverse(layer.m_view_projection);
+        layer.m_frustum = makeZeroToOneFrustum(layer.m_view_projection);
+        const float4x4 depth_remap{
+            float4{1.0f, 0.0f, 0.0f, 0.0f}, float4{0.0f, 1.0f, 0.0f, 0.0f}, float4{0.0f, 0.0f, 2.0f, 0.0f},
+            float4{0.0f, 0.0f, -1.0f, 1.0f}};
+        layer.m_ray_frustum = RayFrustum(layer.m_view_projection * depth_remap);
+
+        layer.m_jitter = float2{0.0f, 0.0f};
+        layer.m_jittered_projection = layer.m_projection;
+        layer.m_jittered_view_projection = layer.m_view_projection;
+        layer.m_invert_jittered_view_projection = layer.m_invert_view_projection;
+        return layer;
+    }
+
     std::error_code GridPass::renderParticleSurface(
         const DrawContext &context, const EGridParticleDrawClass draw_class) {
         PPR_RETURN_ERROR_ON_FAIL(
@@ -1330,7 +1380,71 @@ namespace pP {
             optical ? "grid particle surface optical composite pipeline" : "grid particle surface composite pipeline");
         PPR_RETURN_ERROR_ON_FAIL(GridPass, pipeline);
 
-        auto &composite = **pipeline;
+        return drawParticleSurface_(context, **pipeline, draw_class, nullptr);
+    }
+
+    std::error_code GridPass::renderParticleSurfaceLayer(const DrawContext &context, rhi::ITextureView &visibility) {
+        if (not m_world.m_particle_surface.admitted() or
+            m_particle_surface_preparation == EParticleSurfacePreparation::skipped) {
+            return {};
+        }
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, m_particle_surface_preparation == EParticleSurfacePreparation::ready
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::operation_not_permitted));
+
+        const auto &signature = static_cast<const RenderPipelineSignature &>(context.m_render_pipeline_key);
+        const bool msaa = signature.m_sample_count == SampleCount::x4;
+        const auto &slot = m_particle_surface_slots[m_particle_surface_slot];
+        const auto &source = visibility.getTexture()->getDesc();
+        const auto &viewport = context.m_viewport;
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, (msaa or signature.m_sample_count == SampleCount::x1) and
+                              m_camera_view.m_jitter.x == 0.0f and
+                              m_camera_view.m_jitter.y == 0.0f and
+                              not signature.m_depth_stencil_format and
+                              signature.colorFormats().size() == 1u and
+                              signature.colorFormats().front() == rhi::Format::RGBA16Float and
+                              (source.format == rhi::Format::D32Float or source.format == rhi::Format::R32Float) and
+                              source.arrayLength == 1u and
+                              source.mipCount == 1u and
+                              viewport.originX == 0.0f and
+                              viewport.originY == 0.0f and
+                              viewport.extentX == float(slot.m_width) and
+                              viewport.extentY == float(slot.m_height) and
+                              source.sampleCount == static_cast<u32>(signature.m_sample_count) and
+                              source.sampleQuality == signature.m_sample_quality and
+                              source.size.width == slot.m_width and
+                              source.size.height == slot.m_height
+                          ? std::error_code{}
+                          : std::make_error_code(std::errc::invalid_argument));
+
+        auto &program = m_particle_surface_layer_programs[msaa ? 1u : 0u];
+        if (not program) {
+            shader::SharedModule module{};
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass,
+                m_shader_service->loadModuleFromFile(
+                    m_content_dir / TEXT("shaders") / TEXT("grid_tiles.slang"), "grid_tiles", module.writeRef()));
+            const char *const fragment = msaa ? "fragmentParticleSurfaceLayerMsaa"
+                                              : "fragmentParticleSurfaceLayerSingle";
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, createParticleSurfaceProgram(
+                              context.m_device, module, "vertexParticleSurfaceComposite", fragment, program));
+        }
+
+        const auto pipeline = particleSurfacePipeline_(
+            context.m_device, signature, program.get(), m_particle_surface_layer_key, m_particle_surface_layer_pipeline,
+            EParticleSurfacePipelineState::layer, false, "grid particle current-frame layer");
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, pipeline);
+
+        return drawParticleSurface_(context, **pipeline, EGridParticleDrawClass::opaque, &visibility);
+    }
+
+    std::error_code GridPass::drawParticleSurface_(
+        const DrawContext &context, GridCachedPipeline &composite, const EGridParticleDrawClass draw_class,
+        rhi::ITextureView *const visibility) {
         auto *const root = composite.m_slot_roots[m_particle_surface_slot].get();
         rhi::ShaderCursor cursor{root};
 
@@ -1346,13 +1460,34 @@ namespace pP {
 
         u32 availability{};
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bindParticleSurfaceInputs_(context.m_device, cursor, availability));
+        const auto &signature = static_cast<const RenderPipelineSignature &>(context.m_render_pipeline_key);
+        if (visibility) {
+            if (std::ranges::none_of(owners, [&](const auto &owner) { return owner.get() == visibility; })) {
+                owners.emplace_back(visibility);
+            }
+
+            const char *const depth_field = signature.m_sample_count == SampleCount::x4 ? "g_particle_visibility_msaa"
+                                                                                        : "g_particle_visibility";
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor[depth_field].setBinding(rhi::Binding(visibility)));
+        }
+
         owners.clear();
         owners.push_back(backdrop_view);
+        if (visibility) {
+            owners.emplace_back(visibility);
+        }
         composite.m_slot_backdrop_views[m_particle_surface_slot] = backdrop_view.get();
 
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
             uploadParticleSurfaceFrame_(composite.m_slot_frame_cursors[m_particle_surface_slot], availability));
+        if (visibility) {
+            constexpr u32 no_history{};
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, composite.m_slot_frame_cursors[m_particle_surface_slot]["m_reserved_sampling0"].setData(
+                              &no_history, sizeof(no_history)));
+        }
+
         const auto &viewport = context.m_viewport;
         const std::array raster_viewport{viewport.originX, viewport.originY, viewport.extentX, viewport.extentY};
         PPR_RETURN_ERROR_ON_FAIL(
@@ -1363,7 +1498,6 @@ namespace pP {
         constants.m_pixel_world = m_particle_surface_pixel_world;
         constants.m_composite_class = static_cast<u32>(draw_class);
         constants.m_slab_thickness = m_world.m_reference_thickness_m;
-        const auto &signature = static_cast<const RenderPipelineSignature &>(context.m_render_pipeline_key);
         constants.m_sample_count = static_cast<u32>(signature.m_sample_count);
         rhi::ShaderCursor lane_cursor{};
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_particle_surface"].getDereferenced(lane_cursor));
