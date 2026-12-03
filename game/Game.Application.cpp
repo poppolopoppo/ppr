@@ -242,6 +242,17 @@ namespace demo {
         u64 m_acceptance_peak_textures{};
         bool m_acceptance_warming{};
         bool m_acceptance_seam_presented{};
+        /// A temporary, acceptance-only display scale. The user's requested
+        /// PixelDisplaySettings is never mutated; the effective scale is used
+        /// only while rendering the seam/preview transition.
+        static constexpr u32 kTransitionPixelScale = 2u;
+        bool m_transition_pixel_scale_override{};
+        bool m_acceptance_p2_requested{};
+        bool m_acceptance_p1_requested{};
+        bool m_acceptance_p1_restored{};
+        u32 m_acceptance_presented_pixel_scale{};
+        u64 m_acceptance_presented_picture_serial{};
+        u64 m_acceptance_scale_witness_serial{};
         u64 m_acceptance_initial_texture_entries{};
         u64 m_acceptance_initial_texture_slots{};
         float m_acceptance_plane_height{};
@@ -1021,6 +1032,13 @@ namespace demo {
             return {}; // The propagation macro above returns for this nonzero error.
         }
 
+        /// The effective pixel scale for this render: the user's requested
+        /// scale, or the temporary transition override during acceptance.
+        [[nodiscard]] u32 effectivePixelScale_() const noexcept {
+            return m_worldgen_acceptance and m_transition_pixel_scale_override ? kTransitionPixelScale
+                                                                               : m_ui_state.m_pixel_scale;
+        }
+
         [[nodiscard]] std::error_code advanceAcceptance_() {
             if (not m_worldgen_acceptance or m_acceptance_phase == AcceptancePhase::done) {
                 return {};
@@ -1093,6 +1111,18 @@ namespace demo {
                                   m_acceptance_plane_height * (1.0f + 0.25f * std::sin(t * 4.0f))));
 
                     if (window_complete) {
+                        if (not m_acceptance_p2_requested) {
+                            // Enter the transition at P2 before the seam edit is
+                            // issued, and wait for a matching presented picture.
+                            m_acceptance_p2_requested = true;
+                            m_transition_pixel_scale_override = true;
+                            m_acceptance_scale_witness_serial = m_acceptance_presented_picture_serial;
+                            return {};
+                        }
+                        if (m_acceptance_presented_pixel_scale != kTransitionPixelScale or
+                            m_acceptance_presented_picture_serial <= m_acceptance_scale_witness_serial) {
+                            return {};
+                        }
                         PPR_RETURN_ERROR_ON_FAIL(Demo, reportAcceptancePhase_());
                         PPR_RETURN_ERROR_ON_FAIL(Demo, startAcceptanceSeam_());
                     }
@@ -1122,6 +1152,22 @@ namespace demo {
                     PPR_RETURN_ERROR_ON_FAIL(Demo, requestPreview_(EGridDiagnosticMode::textured));
                     break;
                 case AcceptancePhase::textured:
+                    if (not m_acceptance_p1_requested) {
+                        // Restore the user's scale only after the textured
+                        // preview has been drawn; witness a matching P1 picture
+                        // before moving to the reload.
+                        m_acceptance_p1_requested = true;
+                        m_transition_pixel_scale_override = false;
+                        m_acceptance_scale_witness_serial = m_acceptance_presented_picture_serial;
+                        return {};
+                    }
+                    if (not m_acceptance_p1_restored) {
+                        if (m_acceptance_presented_pixel_scale != effectivePixelScale_() or
+                            m_acceptance_presented_picture_serial <= m_acceptance_scale_witness_serial) {
+                            return {};
+                        }
+                        m_acceptance_p1_restored = true;
+                    }
                     PPR_RETURN_ERROR_ON_FAIL(Demo, reportAcceptancePhase_());
                     beginAcceptancePhase_(AcceptancePhase::reload_one);
                     PPR_RETURN_ERROR_ON_FAIL(Demo, requestWorld_(1u));
@@ -1163,7 +1209,7 @@ namespace demo {
                         requestExit();
                     }
                     break;
-                case AcceptancePhase::done: break;
+                case AcceptancePhase::done: m_transition_pixel_scale_override = false; break;
             }
             return {};
         }
@@ -9051,7 +9097,7 @@ namespace demo {
             // the game-owned session values are pushed before the render work
             // reads them, with no display transaction and no wait.
             game::applyPostProcessSettings(m_ui_state.m_post_process, m_ui_state.m_post);
-            setPostProcessSettings(m_ui_state.m_post_process, m_ui_state.m_pixel_scale);
+            setPostProcessSettings(m_ui_state.m_post_process, effectivePixelScale_());
             setMsaaUpsampling(m_ui_state.m_msaa_upsampling);
             const float cell_size_m = m_driver ? 1.0f / static_cast<float>(m_driver->cellsPerMetre()) : 1.0f;
             setLightingInspectionSettings(
@@ -10553,6 +10599,8 @@ namespace demo {
             observeGpuTimings_(result);
             if (m_worldgen_acceptance and surface_presented and picture) {
                 ++m_acceptance_presentations;
+                m_acceptance_presented_pixel_scale = picture->m_grid.m_pixel_scale;
+                m_acceptance_presented_picture_serial = picture->m_presentation_serial;
             }
             if (m_worldgen_report and result.m_cpu_observations) {
                 auto &sample = m_worldgen_observations[observationPhase_()];
