@@ -299,7 +299,8 @@ their logical coordinates. The layer tests body and marker against matched
 read-only depth before adding their disjoint premultiplied colours. The 4×
 layer resolves to a single-sample source for `grid_particle_resolve.slang`.
 
-The Editor prepares its particle field with the guarded, jittered scene camera.
+When the solid/liquid lane is admitted, the Editor prepares its field with the
+guarded, jittered scene camera.
 Gas culling and the backdrop, terrain and gas draws use the original scene
 camera. After opaque drawing, the Editor copies the scene-slot D32 without
 resolving it and resumes with color and depth loaded in the same submission.

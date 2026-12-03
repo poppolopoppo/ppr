@@ -2187,6 +2187,7 @@ export namespace pP {
         // return, so a held frame's direct draws exclude the same phases the
         // surface passes reconstruct.
         void deriveParticleSurfaceLane_(bool released_scene = false) noexcept;
+        [[nodiscard]] std::error_code prepareSceneParticleGuard_();
         void retireParticleSurfaceSlot_(u32 index) noexcept;
         [[nodiscard]] Expected<EParticleSurfaceUnavailable> allocateParticleSurfaceTarget_(
             rhi::IDevice &device, ParticleSurfaceSlot &slot, u32 width, u32 height, u64 image_bytes);
@@ -2638,8 +2639,8 @@ export namespace pP {
         std::unique_ptr<WorldResources> m_retiring_world{};
 
         CameraSnapshot m_camera_view;
-        // Borrowed only during scene preparation. Gas keeps the ordinary frustum.
-        const CameraSnapshot *m_particle_guard_camera{};
+        // Borrowed while scene row preparation qualifies and culls the surface lane.
+        ParticleLayerRaster *m_scene_particle_raster{};
         float2 m_material_gradient_scale{1.0f, 1.0f};
         float3 m_ambient_irradiance{0.0f, 0.0f, 0.0f};
         // This frame's reconstruction sampling key; zero on the deterministic path.

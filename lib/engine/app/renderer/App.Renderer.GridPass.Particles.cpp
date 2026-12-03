@@ -661,8 +661,9 @@ namespace pP {
         // this key from the same call, so the reuse decision cannot disagree with
         // the encoded cull.
         ParticleCullKey key{};
-        const auto &surface_frustum = m_particle_guard_camera ? m_particle_guard_camera->m_frustum
-                                                              : m_camera_view.m_frustum;
+        const auto &surface_frustum = m_scene_particle_raster and m_world.m_particle_surface.admitted()
+                                          ? m_scene_particle_raster->m_camera.m_frustum
+                                          : m_camera_view.m_frustum;
         for (u32 plane = 0u; plane < 6u; ++plane) {
             const auto &source = m_camera_view.m_frustum.clip[plane];
             std::memcpy(key.m_planes[plane].data(), source.data(), sizeof(key.m_planes[plane]));
@@ -1262,6 +1263,9 @@ namespace pP {
             m_world.m_particle_presentation = EParticlePresentation::held;
         }
 
+        deriveParticleSurfaceLane_(true);
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareSceneParticleGuard_());
+
         return preparePackedParticleHold_(context, true);
     }
 
@@ -1282,6 +1286,7 @@ namespace pP {
         // Qualify newly installed seed views and holds from the same draw
         // authority, before any path chooses which packed rows to encode.
         deriveParticleSurfaceLane_();
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, prepareSceneParticleGuard_());
 
         if (not m_world.m_gpu_particles) {
             // No committed view has ever been installed. A held stage still

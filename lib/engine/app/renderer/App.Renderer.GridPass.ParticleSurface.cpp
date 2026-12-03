@@ -213,6 +213,17 @@ namespace pP {
         }
     }
 
+    std::error_code GridPass::prepareSceneParticleGuard_() {
+        if (not m_scene_particle_raster or not m_world.m_particle_surface.admitted()) {
+            return {};
+        }
+
+        const auto guarded = guardParticleRaster(m_scene_particle_raster->m_camera);
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, guarded);
+        *m_scene_particle_raster = *guarded;
+        return {};
+    }
+
     void GridPass::setParticleTargetAllocationFailureForTest(
         const u32 successful_creates_before_failure, const std::error_code error) noexcept {
         // A clear code disarms: the seam must never report success in place of a
