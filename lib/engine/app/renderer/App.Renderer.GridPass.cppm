@@ -3,6 +3,7 @@ module;
 export module engine.app:renderer.grid_pass;
 
 import :renderer.types;
+import :renderer.presentation;
 import :renderer.frame_fence;
 import :renderer.gpu_caches;
 import :renderer.world_lighting;
@@ -947,6 +948,14 @@ export namespace pP {
             const rhi::ScissorRect &scissor);
         [[nodiscard]] std::error_code renderParticleSurface(
             const DrawContext &context, EGridParticleDrawClass draw_class);
+
+        // Draw into a cleared premultiplied layer without a depth attachment.
+        // The visibility SRV must be rendered with the field's camera, raster,
+        // and sampling pattern and transitioned before this draw.
+        [[nodiscard]] static Expected<CameraSnapshot> particleLayerCamera(
+            const CameraSnapshot &camera, const PresentationGrid &grid);
+        [[nodiscard]] std::error_code renderParticleSurfaceLayer(
+            const DrawContext &context, rhi::ITextureView &visibility);
         [[nodiscard]] EParticleSurfaceUnavailable particleSurfaceUnavailable() const noexcept {
             return m_particle_surface_preparation == EParticleSurfacePreparation::skipped
                        ? m_particle_surface_unavailable
@@ -1663,19 +1672,21 @@ export namespace pP {
         // Every signature-keyed render pipeline cache this pass owns. Update,
         // submission accounting, retirement and backdrop release walk this one
         // list so a new lane cannot be missed by one of them.
-        [[nodiscard]] std::array<std::optional<GridCachedPipeline> *, 10u> cachedPipelines_() noexcept {
+        [[nodiscard]] std::array<std::optional<GridCachedPipeline> *, 11u> cachedPipelines_() noexcept {
             return {
                 &m_cached_pipeline, &m_particle_gas_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
                 &m_background_spatial_pipeline, &m_particle_surface_marker_pipeline,
                 &m_particle_surface_select_pipeline, &m_particle_surface_accumulate_pipeline,
-                &m_particle_surface_composite_opaque_pipeline, &m_particle_surface_composite_optical_pipeline};
+                &m_particle_surface_composite_opaque_pipeline, &m_particle_surface_composite_optical_pipeline,
+                &m_particle_surface_layer_pipeline};
         }
-        [[nodiscard]] std::array<const std::optional<GridCachedPipeline> *, 10u> cachedPipelines_() const noexcept {
+        [[nodiscard]] std::array<const std::optional<GridCachedPipeline> *, 11u> cachedPipelines_() const noexcept {
             return {
                 &m_cached_pipeline, &m_particle_gas_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
                 &m_background_spatial_pipeline, &m_particle_surface_marker_pipeline,
                 &m_particle_surface_select_pipeline, &m_particle_surface_accumulate_pipeline,
-                &m_particle_surface_composite_opaque_pipeline, &m_particle_surface_composite_optical_pipeline};
+                &m_particle_surface_composite_opaque_pipeline, &m_particle_surface_composite_optical_pipeline,
+                &m_particle_surface_layer_pipeline};
         }
 
         struct ParticleChunk {
@@ -2206,7 +2217,7 @@ export namespace pP {
             rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &availability);
         [[nodiscard]] std::error_code uploadParticleSurfaceFrame_(rhi::ShaderCursor &frame_cursor, u32 availability);
 
-        // The three surface pipeline states. Selection (the label pass and the
+        // Selection (the label pass and the
         // marker pass) is an integer/no-blend strict-Less depth-writing pass,
         // attributes are additive One/One on every channel with no depth, and the
         // composite is premultiplied One/InvSrcAlpha against the scene plane depth.
@@ -2214,11 +2225,15 @@ export namespace pP {
             selection,
             attributes,
             composite,
+            layer,
         };
         [[nodiscard]] Expected<GridCachedPipeline *> particleSurfacePipeline_(
             rhi::IDevice &device, const RenderPipelineSignature &signature, rhi::IShaderProgram *program,
             std::optional<RenderPipelineKey> &key, std::optional<GridCachedPipeline> &cache,
             EParticleSurfacePipelineState state, bool depth_write, const char *label);
+        [[nodiscard]] std::error_code drawParticleSurface_(
+            const DrawContext &context, GridCachedPipeline &pipeline, EGridParticleDrawClass draw_class,
+            rhi::ITextureView *visibility);
 
         rhi::ComPtr<rhi::IShaderProgram> m_particle_surface_select_program{};
         rhi::ComPtr<rhi::IShaderProgram> m_particle_surface_accumulate_program{};
@@ -2229,6 +2244,7 @@ export namespace pP {
         // One composite program for both liquid classes: only the pipeline's
         // depth state and the lane's composite-class constant differ.
         rhi::ComPtr<rhi::IShaderProgram> m_particle_surface_composite_program{};
+        std::array<rhi::ComPtr<rhi::IShaderProgram>, 2u> m_particle_surface_layer_programs{};
         std::optional<RenderPipelineKey> m_particle_surface_select_key{};
         std::optional<GridCachedPipeline> m_particle_surface_select_pipeline{};
         std::optional<RenderPipelineKey> m_particle_surface_marker_key{};
@@ -2239,12 +2255,14 @@ export namespace pP {
         std::optional<GridCachedPipeline> m_particle_surface_composite_opaque_pipeline{};
         std::optional<RenderPipelineKey> m_particle_surface_composite_optical_key{};
         std::optional<GridCachedPipeline> m_particle_surface_composite_optical_pipeline{};
+        std::optional<RenderPipelineKey> m_particle_surface_layer_key{};
+        std::optional<GridCachedPipeline> m_particle_surface_layer_pipeline{};
         // The separable smoothing pair. The horizontal pass reads the accumulation
         // targets and writes m_horizontal; the vertical pass reads that and
         // overwrites m_field before the composite reads it.
         ParticleSurfaceFilterProgram m_particle_surface_filter_horizontal{};
         ParticleSurfaceFilterProgram m_particle_surface_filter_vertical{};
-        // The unclamped ceil(3*sigma*samples_per_cell), for the cost fixture.
+        // The requested ceil(3*sigma*samples_per_cell), for the cost fixture.
         u32 m_particle_surface_filter_required_halo{};
         std::array<ParticleSurfaceSlot, kTileRingSize> m_particle_surface_slots{};
         // The slot this frame encoded. Recorded by notifyFrameSubmitted; a
@@ -2253,8 +2271,7 @@ export namespace pP {
         float m_particle_surface_pixel_world{};
         // This frame's smoothing scale, derived once in the preparation from the
         // camera's pixel size and the world's cell size, and mirrored into the
-        // filter constant block: raster samples per native cell and the clamped
-        // tap halo.
+        // filter constant block: raster samples per native cell and the tap halo.
         float m_particle_surface_filter_samples_per_cell{};
         u32 m_particle_surface_filter_halo{};
         bool m_particle_surface_encoded{};

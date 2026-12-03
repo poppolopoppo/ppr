@@ -1610,6 +1610,28 @@ float2 particleSurfaceFootprint(
     return particleContourFootprint(density, lower, upper, centre, energy);
 }
 
+static const float2 kParticleSurfaceSamplePositions[4] = {
+    float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
+
+ParticleSurfaceCompositeOutput shadeParticleSurfaceBody(
+    float2 uv, SamplerState.Handle sampler, int2 pixel, uint index,
+    ParticleSurfaceReconstruction field, float coverage) {
+    VisibleSurfaceSample sample = (VisibleSurfaceSample) 0;
+    sample.m_base = float4(field.m_base, 1.0);
+    sample.m_normal = field.m_normal;
+    sample.m_thermal = field.m_thermal;
+    sample.m_alpha = field.m_alpha;
+    sample.m_alpha_reconstructed = true;
+    return particleSurfaceShade(uv, sampler, pixel, index, field.m_material, sample, field,
+        (ParticleSurfaceMarker) 0, coverage, true);
+}
+
+ParticleSurfaceCompositeOutput shadeParticleSurfacePresence(
+    float2 uv, SamplerState.Handle sampler, int2 pixel, uint index, ParticleSurfaceMarker marker, float coverage) {
+    return particleSurfaceShade(uv, sampler, pixel, index, marker.m_material, particleSurfaceMarkerSample(marker.m_material),
+        (ParticleSurfaceReconstruction) 0, marker, coverage, false);
+}
+
 [shader("fragment")] ParticleSurfaceCompositeOutput fragmentParticleSurfaceComposite(
     ParticleSurfaceCompositeVertexOutput input, uint index : SV_SampleIndex, uniform SamplerState.Handle g_sampler) {
     float2 uv = EvaluateAttributeAtSample(input.uv, index);
@@ -1626,11 +1648,9 @@ float2 particleSurfaceFootprint(
     uint count = g_particle_surface.m_sample_count;
     if (count == 4u) {
         marker = particleSurfaceMarkerAt(pixel, index);
-        static const float2 positions[4] = {
-            float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
         int2 cell;
         coverage = particleSurfaceFootprint(pixel, extent, index, marker, cell);
-        float2 fraction = float2(pixel - cell) + positions[index] - 0.5;
+        float2 fraction = float2(pixel - cell) + kParticleSurfaceSamplePositions[index] - 0.5;
         if (coverage.x > 0.0 && !particleSurfaceReconstruct(cell, extent, fraction, field))
             coverage.x = 0.0;
     } else {
@@ -1663,22 +1683,12 @@ float2 particleSurfaceFootprint(
         discard;
 
     ParticleSurfaceCompositeOutput body = {float4(0.0), 1.0};
-    if (coverage.x > 0.0) {
-        VisibleSurfaceSample sample = (VisibleSurfaceSample) 0;
-        sample.m_base = float4(field.m_base, 1.0);
-        sample.m_normal = field.m_normal;
-        sample.m_thermal = field.m_thermal;
-        sample.m_alpha = field.m_alpha;
-        sample.m_alpha_reconstructed = true;
-        body = particleSurfaceShade(uv, g_sampler, pixel, index, field.m_material, sample, field, marker, coverage.x, true);
-    }
+    if (coverage.x > 0.0)
+        body = shadeParticleSurfaceBody(uv, g_sampler, pixel, index, field, coverage.x);
 
     ParticleSurfaceCompositeOutput presence = {float4(0.0), 1.0};
-    if (coverage.y > 0.0) {
-        VisibleSurfaceSample sample = particleSurfaceMarkerSample(marker.m_material);
-        presence = particleSurfaceShade(
-            uv, g_sampler, pixel, index, marker.m_material, sample, field, marker, coverage.y, false);
-    }
+    if (coverage.y > 0.0)
+        presence = shadeParticleSurfacePresence(uv, g_sampler, pixel, index, marker, coverage.y);
 
     ParticleSurfaceCompositeOutput output;
     output.m_color = body.m_color + presence.m_color;
@@ -1686,6 +1696,73 @@ float2 particleSurfaceFootprint(
     if (!(output.m_color.a > 0.0) || !all(isfinite(output.m_color)))
         discard;
     return output;
+}
+
+// ------------------------------------------------------------------
+// current-frame premultiplied layer
+// ------------------------------------------------------------------
+
+Texture2D<float> g_particle_visibility;
+Texture2DMS<float, 4> g_particle_visibility_msaa;
+
+float4 visibleParticlePiece(ParticleSurfaceCompositeOutput piece, float occluder_depth) {
+    return piece.m_depth < occluder_depth && all(isfinite(piece.m_color)) ? piece.m_color : float4(0.0);
+}
+
+float4 particleSurfaceLayerSample(
+    float2 uv, SamplerState.Handle sampler, int2 pixel, int2 extent, uint index, float occluder_depth) {
+    ParticleSurfaceMarker marker = particleSurfaceMarkerAt(pixel, index);
+    int2 cell;
+    float2 coverage = particleSurfaceFootprint(pixel, extent, index, marker, cell);
+    float2 fraction = float2(pixel - cell) + kParticleSurfaceSamplePositions[index] - 0.5;
+    ParticleSurfaceReconstruction field;
+    float4 color = 0.0;
+    if (coverage.x > 0.0 && particleSurfaceReconstruct(cell, extent, fraction, field)) {
+        ParticleSurfaceCompositeOutput body = shadeParticleSurfaceBody(uv, sampler, pixel, index, field, coverage.x);
+        color += visibleParticlePiece(body, occluder_depth);
+    }
+
+    if (coverage.y > 0.0) {
+        ParticleSurfaceCompositeOutput presence = shadeParticleSurfacePresence(uv, sampler, pixel, index, marker, coverage.y);
+        color += visibleParticlePiece(presence, occluder_depth);
+    }
+
+    // Both contributions carry their own material response and visibility.
+    // Their areas are disjoint, so they add before the layer is blended.
+    return color;
+}
+
+[shader("fragment")] float4 fragmentParticleSurfaceLayerMsaa(
+    ParticleSurfaceCompositeVertexOutput input, uint index : SV_SampleIndex, uniform SamplerState.Handle g_sampler) : SV_Target {
+    int2 pixel = int2(floor(input.position.xy));
+    uint width, height;
+    g_particle_label.GetDimensions(width, height);
+    int2 extent = int2(width, height);
+    if (any(pixel < 0) || any(pixel >= extent))
+        return 0.0;
+
+    return particleSurfaceLayerSample(EvaluateAttributeAtSample(input.uv, index), g_sampler, pixel, extent, index,
+        g_particle_visibility_msaa.Load(pixel, int(index)));
+}
+
+[shader("fragment")] float4 fragmentParticleSurfaceLayerSingle(
+    ParticleSurfaceCompositeVertexOutput input, uniform SamplerState.Handle g_sampler) : SV_Target {
+    int2 pixel = int2(floor(input.position.xy));
+    uint width, height;
+    g_particle_label.GetDimensions(width, height);
+    int2 extent = int2(width, height);
+    if (any(pixel < 0) || any(pixel >= extent))
+        return 0.0;
+
+    float depth = g_particle_visibility.Load(int3(pixel, 0));
+    float2 pixel_uv = 1.0 / g_grid_frame.m_viewport.zw;
+    float4 color = 0.0;
+    for (uint index = 0u; index < 4u; ++index) {
+        float2 uv = input.uv + (kParticleSurfaceSamplePositions[index] - 0.5) * pixel_uv;
+        color += particleSurfaceLayerSample(uv, g_sampler, pixel, extent, index, depth);
+    }
+
+    return 0.25 * color;
 }
 
 // ------------------------------------------------------------------

@@ -291,6 +291,15 @@ alternate as A → B → A. Sharing one D32 selection surface and storing four
 marker rows gives 84 bytes per field texel. Completion-fenced slots are rewritten
 on each rendered frame. Callers prepare the field before drawing non-gas particles.
 
+The offscreen particle layer uses `GridPass::particleLayerCamera` for a matched
+visibility draw and an unjittered field on the half-resolution raster. Its
+read-only depth input tests each body and marker contribution separately before
+adding their disjoint premultiplied colours. A 1× layer draw shades all four
+footprints against the pixel's depth before averaging. A 4× draw can resolve to
+a single-sample colour texture for `grid_particle_resolve.slang`, which samples
+the padded 2× lattice and blends over the cropped picture. The Editor scene
+still uses its in-scene composite; layer placement is pending.
+
 Historical: Task 11 retired `App.Renderer.GridPass.Fluids.cpp`, `App.Renderer.GridPass.Solids.cpp`,
 `grid_liquid_kernel.slang`, `grid_solid_kernel.slang`, `grid_fluid_filter.slang`,
 their screen-space attachments, splat/filter/composite pipelines and spatial

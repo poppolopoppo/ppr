@@ -1236,6 +1236,11 @@ namespace pP::tests::detail {
 
             void initialize() {
                 PPR_TEST_ASSERT(not m_shaders->initialize());
+                const auto validation = config::getenvLookup("PPR_TEST_GPU_VALIDATION");
+                if (validation and *validation == "1") {
+                    m_rhi->setCoreValidation(true);
+                    m_rhi->setGpuAssistedValidation(true);
+                }
 #ifdef _WIN32
                 constexpr auto backend = rhi::DeviceType::D3D12;
 #else
@@ -1787,7 +1792,25 @@ namespace pP::tests::detail {
             ConstantBuffer<Probe> g_probe;
             Texture2DMS<float4, 4> g_color;
             Texture2DMS<float, 4> g_depth;
+            Texture2D<float4> g_single_color;
             RWStructuredBuffer<float4> g_samples;
+
+            RWTexture2D<uint> g_body_label;
+            RWTexture2D<float> g_body_front;
+            RWTexture2D<float4> g_body_base;
+            RWTexture2D<float4> g_body_normal;
+            RWTexture2D<float4> g_body_thermal;
+
+            [shader("compute")][numthreads(1, 1, 1)]
+            void probeMixedRim(uint3 thread : SV_DispatchThreadID) {
+                uint2 texel = thread.xy + uint2(31, 31);
+                float density = texel.x < 32u ? 0.05357143 : g_probe.depths.y;
+                g_body_label[texel] = 1u;
+                g_body_front[texel] = g_probe.depths.x;
+                g_body_base[texel] = float4(density, 0.0, 0.0, density);
+                g_body_normal[texel] = float4(0.0, 0.0, density, density);
+                g_body_thermal[texel] = float4(0.0, 0.0, 0.0, density);
+            }
 
             [shader("vertex")]
             float4 probeVertex(uint vertex : SV_VertexID) : SV_Position {
@@ -1817,12 +1840,23 @@ namespace pP::tests::detail {
                     g_samples[target + 1u] = float4(g_depth.Load(pixel, sample), 0.0, 0.0, 0.0);
                 }
             }
+
+            [shader("compute")][numthreads(1, 1, 1)]
+            void probeSingleSceneSample(uint3 thread : SV_DispatchThreadID) {
+                g_samples[0] = g_single_color.Load(int3(32, 32, 0));
+            }
         )slang";
 
         struct ParticleOpticsFixture {
             static constexpr u32 kExtent{65u};
             static constexpr u32 kProbedPixels{4u};
             using SceneSamples = std::array<std::array<float, 4u>, kProbedPixels * 8u>;
+
+            struct LayerProbe {
+                float m_body_z{};
+                float m_body_density{};
+                bool m_single_sample{};
+            };
 
             ParticleFieldFixture &m_gpu;
             GridPass m_grid{};
@@ -1964,9 +1998,48 @@ namespace pP::tests::detail {
                 return result;
             }
 
+            void seedMixedRim(rhi::ICommandEncoder &commands, const LayerProbe &probe) {
+                auto &device = m_gpu.device();
+                const auto probe_program = program({"probeMixedRim"});
+                rhi::ComputePipelineDesc desc{};
+                desc.program = probe_program;
+                rhi::ComPtr<rhi::IComputePipeline> pipeline{};
+                PPR_TEST_ASSERT(not make_error_code(device.createComputePipeline(desc, pipeline.writeRef())));
+
+                const auto field = m_grid.particleSurfaceTargetsForTest();
+                const std::array<std::pair<const char *, rhi::ITexture *>, 5u> fields{
+                    {{"g_body_label", field.m_filtered_label}, {"g_body_front", field.m_filtered_front_depth},
+                        {"g_body_base", field.m_filtered_base}, {"g_body_normal", field.m_filtered_normal},
+                        {"g_body_thermal", field.m_filtered_thermal}}};
+                for (const auto &[name, texture]: fields) {
+                    std::ignore = name;
+                    commands.setTextureState(texture, rhi::ResourceState::UnorderedAccess);
+                }
+
+                auto *const pass = commands.beginComputePass();
+                PPR_TEST_ASSERT(pass != nullptr);
+                rhi::ShaderCursor cursor{pass->bindPipeline(pipeline)};
+                for (const auto &[name, texture]: fields) {
+                    PPR_TEST_ASSERT(
+                        not make_error_code(cursor[name].setBinding(rhi::Binding(texture->getDefaultView()))));
+                }
+                rhi::ShaderCursor frame{};
+                PPR_TEST_ASSERT(not make_error_code(cursor["g_probe"].getDereferenced(frame)));
+                const std::array values{probe.m_body_z, probe.m_body_density, 0.0f, 0.0f};
+                PPR_TEST_ASSERT(not make_error_code(frame["depths"].setData(values.data(), sizeof(values))));
+
+                pass->dispatchCompute(3u, 3u, 1u);
+                pass->end();
+                for (const auto &[name, texture]: fields) {
+                    std::ignore = name;
+                    commands.setTextureState(texture, rhi::ResourceState::ShaderResource);
+                }
+            }
+
             [[nodiscard]] SceneSamples render(
                 const GridPass::GridStagedFrame &stage, const std::array<float, 4u> &depths,
-                const std::array<float, 4u> &occluder_color, const bool particles = true, const bool gas = false) {
+                const std::array<float, 4u> &occluder_color, const bool particles = true, const bool gas = false,
+                const LayerProbe *const layer = nullptr) {
                 PPR_TEST_ASSERT(not m_grid.applyStagedFrame(stage));
                 if (stage.m_gpu_particles) {
                     PPR_TEST_ASSERT(not m_grid.applyGpuParticleView(*stage.m_gpu_particles));
@@ -1987,18 +2060,41 @@ namespace pP::tests::detail {
                 }
 
                 PPR_TEST_ASSERT(published);
+
+                CameraSnapshot camera = m_camera;
+                if (layer) {
+                    constexpr int logical_extent = int(kExtent) * 6;
+                    const auto grid = makePresentationGrid(int2{logical_extent, logical_extent}, 3u);
+                    PPR_TEST_ASSERT(grid.has_value());
+                    camera.m_viewport_size = float2{float(logical_extent), float(logical_extent)};
+                    // Incoming temporal scene matrices must never move the
+                    // particles or the visibility input on the fixed lattice.
+                    const float phase = (m_frame & 1u) == 0u ? 1.0f : -1.0f;
+                    camera.m_jitter = phase * float2{0.013f, -0.02f};
+                    camera.m_jittered_view_projection = camera.m_view_projection *
+                                                        float4x4::translate(camera.m_jitter.x, camera.m_jitter.y, 0.0f);
+                    camera.m_invert_jittered_view_projection = inverse(camera.m_jittered_view_projection);
+                    const auto fixed_camera = GridPass::particleLayerCamera(camera, *grid);
+                    PPR_TEST_ASSERT(fixed_camera.has_value());
+                    camera = *fixed_camera;
+                }
+
                 PPR_TEST_ASSERT(
-                    not m_grid.update(TimeSpan{}, m_camera, true, float2{1.0f, 1.0f}, 0u, float3{1.0f, 1.0f, 1.0f}));
+                    not m_grid.update(TimeSpan{}, camera, true, float2{1.0f, 1.0f}, 0u, float3{1.0f, 1.0f, 1.0f}));
 
                 const auto viewport = rhi::Viewport::fromSize(float{kExtent}, float{kExtent});
                 const auto scissor = rhi::ScissorRect::fromSize(kExtent, kExtent);
                 const auto commands = m_gpu.encoder();
                 const PreRenderContext prepare{device, *commands, m_frame};
-                PPR_TEST_ASSERT(not m_grid.prepareBackgroundInputs(prepare, m_camera, viewport, scissor));
-                PPR_TEST_ASSERT(not m_grid.prepareBackground(prepare, m_camera, viewport, scissor));
+                PPR_TEST_ASSERT(not m_grid.prepareBackgroundInputs(prepare, camera, viewport, scissor));
+                PPR_TEST_ASSERT(not m_grid.prepareBackground(prepare, camera, viewport, scissor));
                 if (particles or gas) {
                     PPR_TEST_ASSERT(not m_grid.prepareGpuParticles(prepare));
-                    PPR_TEST_ASSERT(not m_grid.prepareParticleSurface(prepare, m_camera, viewport, scissor));
+                    PPR_TEST_ASSERT(not m_grid.prepareParticleSurface(prepare, camera, viewport, scissor));
+                }
+
+                if (layer and layer->m_body_density > 0.0f) {
+                    seedMixedRim(*commands, *layer);
                 }
 
                 commands->setTextureState(m_color, rhi::ResourceState::RenderTarget);
@@ -2040,7 +2136,7 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(not make_error_code(constants.setData(parameters.data(), sizeof(parameters))));
                 pass->draw({.vertexCount = 3u});
 
-                if (particles) {
+                if (particles and not layer) {
                     PPR_TEST_ASSERT(not m_grid.renderSolidLiquidParticles(draw));
                 }
                 if (gas) {
@@ -2048,24 +2144,114 @@ namespace pP::tests::detail {
                 }
                 pass->end();
 
-                commands->setTextureState(m_color, rhi::ResourceState::ShaderResource);
+                rhi::ComPtr<rhi::ITexture> single_color{}, single_depth{}, resolved_layer{};
+                rhi::ComPtr<rhi::ITextureView> resolved_view{};
+                auto result_view = m_color_view;
+                auto visibility = m_depth_view;
+                const bool single = layer and layer->m_single_sample;
+                if (single) {
+                    rhi::TextureDesc texture{};
+                    texture.size = {kExtent, kExtent, 1u};
+                    texture.format = rhi::Format::R32Float;
+                    texture.usage = rhi::TextureUsage::ShaderResource;
+                    texture.defaultState = rhi::ResourceState::ShaderResource;
+                    const std::vector<float> clear(kExtent * kExtent, depths[0u]);
+                    const rhi::SubresourceData data{
+                        .data = clear.data(),
+                        .rowPitch = kExtent * sizeof(float),
+                        .slicePitch = clear.size() * sizeof(float)};
+                    PPR_TEST_ASSERT(not make_error_code(device.createTexture(texture, &data, single_depth.writeRef())));
+                    visibility = single_depth->getDefaultView();
+
+                    texture.format = rhi::Format::RGBA16Float;
+                    texture.usage = static_cast<rhi::TextureUsage>(
+                        static_cast<u32>(rhi::TextureUsage::RenderTarget) |
+                        static_cast<u32>(rhi::TextureUsage::ShaderResource));
+                    texture.defaultState = rhi::ResourceState::RenderTarget;
+                    PPR_TEST_ASSERT(
+                        not make_error_code(device.createTexture(texture, nullptr, single_color.writeRef())));
+                    result_view = single_color->getDefaultView();
+                    signature.m_sample_count = SampleCount::x1;
+                    signature.m_sample_quality = 0u;
+                } else if (layer) {
+                    rhi::TextureDesc texture{};
+                    texture.size = {kExtent, kExtent, 1u};
+                    texture.format = rhi::Format::RGBA16Float;
+                    texture.usage = static_cast<rhi::TextureUsage>(
+                        static_cast<u32>(rhi::TextureUsage::RenderTarget) |
+                        static_cast<u32>(rhi::TextureUsage::CopySource));
+                    texture.defaultState = rhi::ResourceState::RenderTarget;
+                    PPR_TEST_ASSERT(
+                        not make_error_code(device.createTexture(texture, nullptr, resolved_layer.writeRef())));
+                    resolved_view = resolved_layer->getDefaultView();
+                }
+
+                if (layer) {
+                    commands->setTextureState(m_depth, rhi::ResourceState::ShaderResource);
+                    rhi::RenderPassColorAttachment layer_color{};
+                    layer_color.view = result_view;
+                    layer_color.resolveTarget = resolved_view.get();
+                    layer_color.loadOp = rhi::LoadOp::Clear;
+                    layer_color.storeOp = rhi::StoreOp::Store;
+                    std::ranges::fill(layer_color.clearValue, 0.0f);
+                    auto *const layer_pass = commands->beginRenderPass(
+                        {.colorAttachments = &layer_color, .colorAttachmentCount = 1u});
+                    PPR_TEST_ASSERT(layer_pass != nullptr);
+
+                    signature.m_depth_stencil_format.reset();
+                    const RenderPipelineKey layer_key{signature};
+                    const DrawContext layer_draw{
+                        device, *layer_pass, layer_key, viewport, scissor, int2{kExtent, kExtent}, m_frame};
+                    PPR_TEST_ASSERT(not m_grid.renderParticleSurfaceLayer(layer_draw, *visibility));
+                    layer_pass->end();
+                }
+
+                commands->setTextureState(result_view->getTexture(), rhi::ResourceState::ShaderResource);
                 commands->setTextureState(m_depth, rhi::ResourceState::ShaderResource);
                 commands->setBufferState(m_samples, rhi::ResourceState::UnorderedAccess);
+                auto dump_pipeline = m_dump;
+                if (single) {
+                    const auto compute_program = program({"probeSingleSceneSample"});
+                    rhi::ComputePipelineDesc compute{};
+                    compute.program = compute_program;
+                    dump_pipeline.setNull();
+                    PPR_TEST_ASSERT(
+                        not make_error_code(device.createComputePipeline(compute, dump_pipeline.writeRef())));
+                }
+
                 auto *const dump = commands->beginComputePass();
                 PPR_TEST_ASSERT(dump != nullptr);
-                rhi::ShaderCursor reader{dump->bindPipeline(m_dump)};
-                PPR_TEST_ASSERT(not make_error_code(reader["g_color"].setBinding(rhi::Binding(m_color_view))));
-                PPR_TEST_ASSERT(not make_error_code(reader["g_depth"].setBinding(rhi::Binding(m_depth_view))));
+                rhi::ShaderCursor reader{dump->bindPipeline(dump_pipeline)};
+                if (single) {
+                    PPR_TEST_ASSERT(
+                        not make_error_code(reader["g_single_color"].setBinding(rhi::Binding(result_view))));
+                } else {
+                    PPR_TEST_ASSERT(not make_error_code(reader["g_color"].setBinding(rhi::Binding(result_view))));
+                    PPR_TEST_ASSERT(not make_error_code(reader["g_depth"].setBinding(rhi::Binding(m_depth_view))));
+                }
                 PPR_TEST_ASSERT(not make_error_code(
                     reader["g_samples"].setBinding(
                         rhi::Binding(m_samples.get(), rhi::BufferRange{.offset = 0u, .size = sizeof(SceneSamples)}))));
-                dump->dispatchCompute(kProbedPixels, 1u, 1u);
+                dump->dispatchCompute(single ? 1u : kProbedPixels, 1u, 1u);
                 dump->end();
                 m_gpu.submitAndWait(*commands);
                 m_grid.notifyFrameSubmitted(++m_frame);
 
                 SceneSamples samples{};
                 PPR_TEST_ASSERT(not make_error_code(device.readBuffer(m_samples, 0u, sizeof(samples), samples.data())));
+                if (resolved_layer) {
+                    constexpr u32 centre = kExtent / 2u;
+                    const auto row = m_gpu.readRow<std::array<u16, 4u>>(resolved_layer.get(), centre);
+                    for (u32 channel = 0u; channel < 4u; ++channel) {
+                        const float mean = (samples[0u][channel] +
+                                               samples[2u][channel] +
+                                               samples[4u][channel] +
+                                               samples[6u][channel]) *
+                                           0.25f;
+                        PPR_TEST_ASSERT(std::abs(details::decodeHalf(row[centre][channel]) - mean) < 0.002f);
+                    }
+                }
+
                 return samples;
             }
         };
@@ -2431,10 +2617,14 @@ namespace pP::tests::detail {
 
             constexpr GridTerrainVisual liquid{
                 .m_material_id = 1u, .m_color_rgba = 0xff0000ffu, .m_surface_flags = kGridSurfaceParticleLiquid};
-            auto stage = opticsStage({liquid});
-            setOpticsParticles(stage, {opticsParticle(1u, 0.004, 1u, 7.98), opticsParticle(2u, 0.004, 1u, 8.02)});
+            auto blue = liquid;
+            blue.m_material_id = 2u;
+            blue.m_color_rgba = 0x0000ffffu;
+            auto stage = opticsStage({liquid, blue});
+            setOpticsParticles(stage, {opticsParticle(1u, 0.020, 1u, 7.98), opticsParticle(2u, 0.020, 2u, 8.02)});
             constexpr std::array no_occluder{1.0f, 1.0f, 1.0f, 1.0f};
-            std::ignore = fixture.render(stage, no_occluder, no_occluder);
+            constexpr ParticleOpticsFixture::LayerProbe msaa_probe{};
+            const auto msaa = fixture.render(stage, no_occluder, no_occluder, true, false, &msaa_probe);
 
             // Both markers reach the centre pixel, but the left and right
             // footprints receive more energy from different source rows.
@@ -2448,6 +2638,73 @@ namespace pP::tests::detail {
                 const auto row = gpu.readRow<u32>(marker, centre, sample);
                 PPR_TEST_ASSERT(row[centre] == 1u + (sample & 1u)); // One-based row, zero is empty.
             }
+
+            constexpr ParticleOpticsFixture::LayerProbe single_probe{.m_single_sample = true};
+            const auto pixel = fixture.render(stage, no_occluder, no_occluder, true, false, &single_probe)[0u];
+            PPR_TEST_ASSERT(pixel[0u] > 0.01f and pixel[2u] > 0.01f);
+            for (const u32 channel: {0u, 2u, 3u}) {
+                const float mean = (msaa[0u][channel] + msaa[2u][channel] + msaa[4u][channel] + msaa[6u][channel]) *
+                                   0.25f;
+                PPR_TEST_ASSERT(std::abs(pixel[channel] - mean) < 0.002f);
+            }
+        };
+
+        PPR_UNIT_TEST (particle_layer_tests_each_mixed_rim_piece_against_the_occluder) {
+            ParticleFieldFixture gpu{};
+            gpu.initialize();
+            PPR_DEFER {
+                gpu.shutdown();
+            };
+
+            ParticleOpticsFixture fixture{gpu};
+            PPR_DEFER {
+                fixture.finishScene();
+            };
+            fixture.prepareScene();
+
+            constexpr GridTerrainVisual opaque{.m_material_id = 1u, .m_color_rgba = 0xff0000ffu};
+            constexpr GridTerrainVisual liquid{
+                .m_material_id = 2u,
+                .m_color_rgba = 0x0000ffffu,
+                .m_opacity = 0.5f,
+                .m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend};
+            auto stage = opticsStage({opaque, liquid});
+            setOpticsParticles(
+                stage,
+                {opticsParticle(1u, 0.027, liquid.m_material_id), opticsParticle(2u, 0.10, opaque.m_material_id, 9.5)});
+
+            constexpr std::array no_occluder{1.0f, 1.0f, 1.0f, 1.0f};
+            constexpr std::array wall_color{0.0f, 1.0f, 0.0f, 1.0f};
+            const auto render_layer = [&](const ParticleOpticsFixture::LayerProbe &probe, const float world_z) {
+                std::array<float, 4u> occluder;
+                occluder.fill(fixture.depthAt(world_z));
+                const auto samples = fixture.render(stage, occluder, wall_color, true, false, &probe);
+                PPR_TEST_ASSERT(samples[1u][0u] == occluder[0u]);
+                return samples[0u];
+            };
+
+            // The seeded density crosses the left quarter-pixel, which also
+            // has a blue liquid marker. Force both orders around an opaque
+            // occluder while holding area and material fixed.
+            constexpr float density = 0.215f;
+            const ParticleOpticsFixture::LayerProbe near_body{0.15f, density};
+            const ParticleOpticsFixture::LayerProbe far_body{0.65f, density};
+            const auto open = fixture.render(stage, no_occluder, wall_color, true, false, &far_body)[0u];
+            const auto marker = render_layer(far_body, 0.56f);
+            const auto body = render_layer(near_body, 0.40f);
+            PPR_TEST_ASSERT(marker[2u] > 0.01f and marker[0u] < 0.01f);
+            PPR_TEST_ASSERT(body[0u] > 0.02f and body[2u] < 0.002f);
+            for (const u32 channel: {0u, 2u, 3u}) {
+                PPR_TEST_ASSERT(std::abs(open[channel] - (marker[channel] + body[channel])) < 0.002f);
+            }
+
+            // At body birth, visibility of the optical area must have a
+            // continuous limit even while the body is completely hidden.
+            const auto no_body = render_layer({}, 0.56f);
+            const auto tiny_body = render_layer({0.65f, 0.178711f}, 0.56f);
+            PPR_TEST_ASSERT(no_body[2u] > marker[2u]);
+            PPR_TEST_ASSERT(std::abs(no_body[2u] - tiny_body[2u]) < 0.002f);
+            PPR_TEST_ASSERT(std::abs(no_body[3u] - tiny_body[3u]) < 0.002f);
         };
 
         PPR_UNIT_TEST (particle_optics_uses_the_authored_normal_only_for_solids) {
@@ -2527,6 +2784,7 @@ namespace pP::tests {
             detail::GridTiles::particle_optics_marker_only_film_reveals_bright_static_samples_when_it_moves,
             detail::GridTiles::particle_surface_budget_recovery_rebuilds_the_filtered_content,
             detail::GridTiles::particle_marker_selects_each_footprint_winner_from_published_rows,
+            detail::GridTiles::particle_layer_tests_each_mixed_rim_piece_against_the_occluder,
             detail::GridTiles::particle_optics_uses_the_authored_normal_only_for_solids,
         });
     };

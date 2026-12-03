@@ -10366,6 +10366,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         auto &device = fixture.device();
         const u32 raster = spec.m_raster;
+        const bool time_layer = timings != nullptr and std::getenv("PPR_TEST_PARTICLE_LAYER_TIMING") != nullptr;
         rhi::ComPtr<rhi::IQueryPool> queries;
         if (timings != nullptr) {
             rhi::QueryPoolDesc description{};
@@ -10617,6 +10618,17 @@ namespace pP::tests::detail::WorldLightingMaterial {
             TimeSpan{}, model, Viewport{PixelRect{0, 0, static_cast<int>(raster), static_cast<int>(raster)}});
         auto snapshot = camera.getSnapshot();
         snapshot.m_has_camera_cut = false;
+        if (time_layer) {
+            const int window_extent = static_cast<int>(2u * raster);
+            const auto checked_grid = makePresentationGrid(int2{window_extent, window_extent}, 1u);
+            PPR_TEST_ASSERT(checked_grid.has_value());
+
+            snapshot.m_viewport_size = float2{float(window_extent), float(window_extent)};
+            snapshot.m_ortho_scale *= 0.5f;
+            const auto layer_camera = GridPass::particleLayerCamera(snapshot, *checked_grid);
+            PPR_TEST_ASSERT(layer_camera.has_value());
+            snapshot = *layer_camera;
+        }
 
         // Production-shaped scene target for the composite: 4x RGBA16F colour
         // with a 1x resolve, plus a 4x D32Float depth attachment. The composite
@@ -10657,6 +10669,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         depth_description.sampleQuality = scene_sample_quality;
         depth_description.memoryType = rhi::MemoryType::DeviceLocal;
         depth_description.usage = rhi::TextureUsage::DepthStencil;
+        if (time_layer) {
+            depth_description.usage = static_cast<rhi::TextureUsage>(
+                static_cast<u32>(depth_description.usage) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
+        }
         depth_description.defaultState = rhi::ResourceState::DepthWrite;
         depth_description.label = "grid particle density scene depth 4x";
         rhi::ComPtr<rhi::ITexture> scene_depth{};
@@ -10693,12 +10709,30 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 PPR_TEST_ASSERT(not make_error_code(queries->reset(0u, 12u)));
             }
 
+            rhi::RenderPassDepthStencilAttachment depth_attachment{};
+            depth_attachment.view = scene_depth_view.get();
+            depth_attachment.depthLoadOp = rhi::LoadOp::Clear;
+            depth_attachment.depthStoreOp = rhi::StoreOp::Store;
+            depth_attachment.depthClearValue = 1.0f;
+
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareBackgroundInputs(context, snapshot, viewport, scissor));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareBackground(context, snapshot, viewport, scissor));
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareGpuParticles(context));
                 if (missing_surface) {
                     return {};
+                }
+
+                if (time_layer) {
+                    // Matched visibility with no geometry, for the same dense
+                    // unobstructed cohort the in-scene cost fixture uses.
+                    context.m_encoder.setTextureState(scene_depth, rhi::ResourceState::DepthWrite);
+                    rhi::RenderPassDesc visibility{};
+                    visibility.depthStencilAttachment = &depth_attachment;
+                    auto *const pass = context.m_encoder.beginRenderPass(visibility);
+                    PPR_TEST_ASSERT(pass != nullptr);
+                    pass->end();
+                    context.m_encoder.setTextureState(scene_depth, rhi::ResourceState::ShaderResource);
                 }
 
                 if (queries) {
@@ -10718,7 +10752,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     return {};
                 }
 
-                PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.renderSolidLiquidParticles(context));
+                if (time_layer) {
+                    context.m_pass.writeTimestamp(queries, 10u);
+                    PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.renderParticleSurfaceLayer(context, *scene_depth_view));
+                } else {
+                    PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.renderSolidLiquidParticles(context));
+                }
+
                 if (queries) {
                     context.m_pass.writeTimestamp(queries, 11u);
                 }
@@ -10737,19 +10777,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
             for (float &component: color_attachment.clearValue)
                 component = 0.0f;
 
-            rhi::RenderPassDepthStencilAttachment depth_attachment{};
-            depth_attachment.view = scene_depth_view.get();
-            depth_attachment.depthLoadOp = rhi::LoadOp::Clear;
-            depth_attachment.depthStoreOp = rhi::StoreOp::Store;
-            depth_attachment.depthClearValue = 1.0f;
-
             const auto cpu_start = std::chrono::steady_clock::now();
             PPR_TEST_ASSERT(not renderer.render(
                 string_literal{std::in_place, "grid particle density fixture"},
                 rhi::RenderPassDesc{
                     .colorAttachments = &color_attachment,
                     .colorAttachmentCount = 1u,
-                    .depthStencilAttachment = &depth_attachment,
+                    .depthStencilAttachment = time_layer ? nullptr : &depth_attachment,
                 },
                 {submission}, PreRenderCallback{prepare}));
             const double cpu_ms =

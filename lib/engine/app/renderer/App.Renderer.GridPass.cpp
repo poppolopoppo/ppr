@@ -5232,6 +5232,7 @@ namespace pP {
         m_particle_surface_accumulate_program.setNull();
         m_particle_surface_marker_program.setNull();
         m_particle_surface_composite_program.setNull();
+        m_particle_surface_layer_programs = {};
         m_particle_surface_select_key.reset();
         m_particle_surface_select_pipeline.reset();
         m_particle_surface_marker_key.reset();
@@ -5242,6 +5243,8 @@ namespace pP {
         m_particle_surface_composite_opaque_pipeline.reset();
         m_particle_surface_composite_optical_key.reset();
         m_particle_surface_composite_optical_pipeline.reset();
+        m_particle_surface_layer_key.reset();
+        m_particle_surface_layer_pipeline.reset();
         m_particle_surface_filter_horizontal = {};
         m_particle_surface_filter_vertical = {};
         m_particle_surface_filter_required_halo = 0u;
