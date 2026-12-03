@@ -238,9 +238,9 @@ bool reconstructSurface(
 // ------------------------------------------------------------------
 // temporal tail
 // ------------------------------------------------------------------
-bool reprojectPrevious(float3 world, out float2 previous_pixel, out float view_z) {
+bool reprojectPrevious(float3 world, out float2 previous_pixel) {
     const float4 previous_clip = mul(float4(world, 1.0), g_reconstruction.m_previous_view_projection);
-    view_z = previous_clip.w;
+    const float view_z = previous_clip.w;
     previous_pixel = float2(0.0);
     if (!validDistance(view_z)) { return false; }
 
@@ -254,14 +254,13 @@ bool reprojectPrevious(float3 world, out float2 previous_pixel, out float view_z
 }
 
 // Bilinear prior history only when every nonzero-weight texel is inside the
-// valid R rectangle. Invalid history is never clamped into the image. Taps
-// whose stored view distance disagrees with the reprojected foreground are
-// excluded individually: a silhouette keeps the compatible layer instead of
-// losing all history, and retained bilinear weight becomes history confidence.
-bool sampleHistory(float2 previous_pixel, float view_z, out float3 color, out float confidence) {
+// valid R rectangle. Invalid history is never clamped into the image. Hable's
+// clamp below, not a per-tap depth gate, decides how much of it survives; a
+// phase-dependent depth comparison at a silhouette would reject history on
+// alternate jitter phases and make the edge flicker.
+bool sampleHistory(float2 previous_pixel, out float3 color) {
     const float2 centre = previous_pixel - 0.5;
     color = float3(0.0, 0.0, 0.0);
-    confidence = 0.0;
     if (any(centre < 0.0) || any(centre > float2(g_reconstruction.m_resolved_extent - 1))) {
         return false;
     }
@@ -271,9 +270,6 @@ bool sampleHistory(float2 previous_pixel, float view_z, out float3 color, out fl
     const float2 weights_x = float2(1.0 - fraction.x, fraction.x);
     const float2 weights_y = float2(1.0 - fraction.y, fraction.y);
 
-    const float tolerance = max(0.02 * g_reconstruction.m_h, 2.0 * halfUlp(view_z));
-    float retained_weight = 0.0;
-    float3 retained_color = float3(0.0, 0.0, 0.0);
     [unroll]
     for (int y = 0; y < 2; ++y) {
         [unroll]
@@ -288,18 +284,10 @@ bool sampleHistory(float2 previous_pixel, float view_z, out float3 color, out fl
                 texel.y >= g_reconstruction.m_resolved_extent.y) {
                 return false;
             }
-            const float4 history = g_history_previous.Load(int3(texel, 0));
-            if (!validDistance(history.a) || abs(history.a - view_z) > tolerance) { continue; }
-
-            retained_weight += weight;
-            retained_color += weight * history.rgb;
+            color += weight * g_history_previous.Load(int3(texel, 0)).rgb;
         }
     }
 
-    if (retained_weight <= 0.0) { return false; }
-
-    color = retained_color / retained_weight;
-    confidence = saturate(retained_weight);
     return true;
 }
 
@@ -337,22 +325,19 @@ void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint r
     float3 result = current.m_color;
     if (g_reconstruction.m_history_valid != 0) {
         float2 previous_pixel;
-        float previous_view_z;
         float3 history;
-        float confidence;
-        if (reprojectPrevious(world, previous_pixel, previous_view_z)) {
+        if (reprojectPrevious(world, previous_pixel)) {
             // The previous position belongs to the foremost sample, while the
             // history belongs to this output pixel. Apply the sample's motion
             // to the output centre; do not use its absolute previous position.
             const float2 sample_motion = previous_pixel - sample_current;
             const float2 history_pixel = current_pixel + sample_motion;
-            if (sampleHistory(history_pixel, previous_view_z, history, confidence)) {
+            if (sampleHistory(history_pixel, history)) {
                 const float motion = length(sample_motion);
                 const float motion_t = saturate((motion - 0.1) / 0.4);
                 const float current_weight = lerp(0.05, 0.25, motion_t);
-                const float history_weight = (1.0 - current_weight) * confidence;
-                result = lerp(
-                    current.m_color, clamp(history, current.m_minimum, current.m_maximum), history_weight);
+                result = current.m_color * current_weight +
+                         clamp(history, current.m_minimum, current.m_maximum) * (1.0 - current_weight);
             }
         }
     }

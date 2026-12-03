@@ -52,12 +52,11 @@ luminance-gradient diamond, contributing-original-sample RGB bounds, and the
 motion-dependent 5%/25% current-frame blend. PPR's 2.5D extension derives
 camera motion from the nearest actual covered sample, or the output-centre
 backdrop ray when all samples are clear, and applies that motion to the resolved
-output centre. Mixed current depths remain eligible. Previous bilinear taps are
-individually depth-qualified; retained bilinear weight scales history confidence
-before the existing colour clamp. This depth-confidence extension is
-PPR-specific; Hable's published algorithm and the original/main implementation
-have no depth rejection. Every nonzero out-of-R history tap rejects the lookup;
-there is no weight floor. Invalid or offscreen history falls back to the current
+output centre. Mixed current depths remain eligible. Bilinear history taps are
+bounded only by Hable's contributing-cross colour clamp; the stored positive
+view distance is diagnostic, not a rejection gate. A per-phase depth comparison
+rejects a silhouette on alternate jitter phases and flickers it. Every nonzero
+out-of-R history tap rejects the lookup; there is no weight floor. Invalid or offscreen history falls back to the current
 reconstruction; the article's boundary snippet is not used to retain a clamped
 out-of-frame sample.
 
