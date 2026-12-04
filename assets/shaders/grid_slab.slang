@@ -58,6 +58,9 @@ static const uint kSlabPerimeter = 1u << 8u;
 static const uint kSlabApron = 1u << 9u;
 static const float kSlabApronCap = 0.5; // Native-cell units; mirrors the slab draw bounds.
 static const float kSlabApronFadeMaximum = 0.25;
+static const uint kSlabApronFullOpaque = 1u;
+static const uint kSlabApronPreserve = 2u;
+static const uint kSlabApronOptical = 3u;
 
 static const uint kSlabHasFineCH = 1u;
 static const uint kSlabHasBackdrop = 2u;
@@ -518,7 +521,9 @@ float4 ineligibleSlabApron(float4 layer) {
 
 float4 shadeSlabMaterial(
     SlabRaster input, uint word, CH coefficients, float3 dx, float3 dy, float voxelAO,
-    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron) {
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron,
+    out bool opticalContribution) {
+    opticalContribution = false;
     const float2 xy = input.world.xy;
     const uint material = unpackCellMaterial(word);
     const GridVisual visual = g_terrain_visuals[material];
@@ -559,8 +564,10 @@ float4 shadeSlabMaterial(
     // The scene alpha lane carries Hable eligibility independently of the
     // optical opacity used to compose RGB. Standalone draws still write one.
     const bool optical = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
-    if (apron)
+    if (apron) {
+        opticalContribution = optical && shaded.a > 0.0;
         return optical ? ineligibleSlabApron(shaded) : shaded;
+    }
 
     const bool writeEligibility = (g_slabFrame.flags & kSlabHableEligibility) != 0u;
     const float sceneAlpha = writeEligibility && optical ? 0.0 : 1.0;
@@ -573,20 +580,24 @@ float4 shadeSlabMaterial(
 
 float4 shadeSlabMaterials(
     SlabRaster input, SlabMaterialMix materials, CH coefficients, float3 dx, float3 dy, float voxelAO,
-    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron) {
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron,
+    out bool opticalContribution) {
     if (materials.secondCoverage >= 1.0)
-        return shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron);
+        return shadeSlabMaterial(
+            input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron, opticalContribution);
 
     const float4 first = shadeSlabMaterial(
-        input, materials.first, coefficients, dx, dy, voxelAO, textures, sampler, apron);
+        input, materials.first, coefficients, dx, dy, voxelAO, textures, sampler, apron, opticalContribution);
     if (materials.secondCoverage <= 0.0)
         return first;
 
+    bool secondOptical;
     const float4 second = shadeSlabMaterial(
-        input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron);
+        input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron, secondOptical);
     if (apron) {
+        opticalContribution = opticalContribution || secondOptical;
         const float4 layer = lerp(first, second, materials.secondCoverage);
-        return min(first.a, second.a) < 1.0 ? ineligibleSlabApron(layer) : layer;
+        return opticalContribution ? ineligibleSlabApron(layer) : layer;
     }
 
     return float4(lerp(first.rgb, second.rgb, materials.secondCoverage), min(first.a, second.a));
@@ -609,7 +620,7 @@ float slabApronOffset(
 
 float4 shadeSlabApron(
     SlabRaster input, CH coefficients, float3 dx, float3 dy, float2 pixelX, float2 pixelY,
-    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, uint apronPass) {
     input.shapeCase &= 255u;
     const SlabContourSample field = slabApronContour(input);
     input.component = input.shapeCase < 16u ? field.component : slabShapeMask(input.shapeCase);
@@ -641,18 +652,45 @@ float4 shadeSlabApron(
     const float fade = min(offset, kSlabApronFadeMaximum);
     const bool fullCoverage = distance <= offset - fade;
     const float coverage = fullCoverage ? 1.0 : smoothstep(0.0, fade, insideCutoff);
+    if (coverage <= 0.0)
+        discard;
+
+    // Reject the other opaque-apron draws before evaluating material shading.
+    // An optical material may have zero sampled opacity, so its contribution
+    // is decided below using the same sample that supplies the RGB.
+    if (apronPass != 0u) {
+        const bool mayBeOptical =
+            (materials.secondCoverage < 1.0 &&
+                (g_terrain_visuals[unpackCellMaterial(materials.first)].m_surface_flags & kSurfaceOpticalBlend) != 0u) ||
+            (materials.secondCoverage > 0.0 &&
+                (g_terrain_visuals[unpackCellMaterial(materials.second)].m_surface_flags & kSurfaceOpticalBlend) != 0u);
+        if (apronPass == kSlabApronFullOpaque && (!fullCoverage || mayBeOptical))
+            discard;
+        if (apronPass == kSlabApronPreserve && fullCoverage && !mayBeOptical)
+            discard;
+        if (apronPass == kSlabApronOptical && !mayBeOptical)
+            discard;
+    }
+
+    bool opticalContribution;
     const float4 layer = coverage * shadeSlabMaterials(
-        input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), textures, sampler, true);
+        input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), textures, sampler, true,
+        opticalContribution);
+    if (apronPass == kSlabApronPreserve && opticalContribution)
+        discard;
+    if (apronPass == kSlabApronOptical && !opticalContribution)
+        discard;
 
     // The blend unit composites against the live colour of this depth-tested
-    // sample, which can include actors. An empty footprint already discarded
-    // above; any surviving coverage writes the front depth.
-    return fullCoverage ? layer : ineligibleSlabApron(layer);
+    // sample, which can include actors. Keep geometric coverage in source
+    // alpha; the selected draw controls the stored eligibility independently.
+    return opticalContribution && !fullCoverage ? ineligibleSlabApron(layer) : layer;
 }
 
 [shader("fragment")] float4 fragmentSlab(
     SlabRaster input, uint sampleIndex : SV_SampleIndex,
-    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler)
+    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler,
+    uniform uint g_slabApronPass)
     : SV_Target {
     const float3 pixelX = ddx(input.world);
     const float3 pixelY = ddy(input.world);
@@ -675,9 +713,11 @@ float4 shadeSlabApron(
     const float2 px = pixelX.xy / g_slabFrame.h;
     const float2 py = pixelY.xy / g_slabFrame.h;
     if ((input.shapeCase & kSlabApron) != 0u)
-        return shadeSlabApron(input, coefficients, dx, dy, px, py, g_textures, g_sampler);
+        return shadeSlabApron(input, coefficients, dx, dy, px, py, g_textures, g_sampler, g_slabApronPass);
 
     const SlabMaterialMix materials = slabMaterials(input, px, py);
+    bool unusedOpticalContribution;
     return shadeSlabMaterials(
-        input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), g_textures, g_sampler, false);
+        input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), g_textures, g_sampler, false,
+        unusedOpticalContribution);
 }
