@@ -2127,7 +2127,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         model.m_z_far = 20.0f;
         camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
         snapshot = camera.getSnapshot();
-        std::ignore = capture(0.0f, false);
+        const auto apron = capture(0.0f, false);
         const auto apron_depth = readTexture(fixture.device(), *depth);
 
         // Coverage on the air side is still at Z=0, including where two
@@ -2141,10 +2141,31 @@ namespace pP::tests::detail::WorldLightingMaterial {
         for (const float y: {23.49f, 23.5f, 23.51f, 24.49f, 24.5f, 24.51f}) {
             PPR_TEST_ASSERT(std::abs(slab_depth(15.991f, y) - front_depth) < 1.0e-5f);
             PPR_TEST_ASSERT(slab_depth(15.980f, y) == 1.0f);
-            PPR_TEST_ASSERT(std::abs(slab_depth(17.973f, y) - front_depth) < 1.0e-5f);
-            PPR_TEST_ASSERT(slab_depth(17.962f, y) == 1.0f);
+            PPR_TEST_ASSERT(std::abs(slab_depth(17.955f, y) - front_depth) < 1.0e-5f);
+            PPR_TEST_ASSERT(slab_depth(17.940f, y) == 1.0f);
             PPR_TEST_ASSERT(slab_depth(17.5f, y) == 1.0f);
             PPR_TEST_ASSERT(slab_depth(20.009f, y) == 1.0f);
+
+            // Blue backdrop exceeds the shaded strip, so its contribution
+            // increases toward the air cutoff on both sides of each dual seam.
+            const float inside = rgb(apron, float3{18.003f, y, 0.0f}).z;
+            const float just_outside = rgb(apron, float3{17.997f, y, 0.0f}).z;
+            PPR_TEST_ASSERT(std::abs(inside - just_outside) < 0.025f);
+
+            float previous = just_outside;
+            for (const float x: {17.990f, 17.982f, 17.974f, 17.966f, 17.955f}) {
+                const float value = rgb(apron, float3{x, y, 0.0f}).z;
+                PPR_TEST_ASSERT(value + 0.003f >= previous);
+                previous = value;
+            }
+
+            PPR_TEST_ASSERT(previous > just_outside + 0.25f);
+        }
+
+        for (const float seam: {23.5f, 24.5f}) {
+            const float blue_below = rgb(apron, float3{17.974f, seam - 0.01f, 0.0f}).z;
+            const float blue_above = rgb(apron, float3{17.974f, seam + 0.01f, 0.0f}).z;
+            PPR_TEST_ASSERT(std::abs(blue_below - blue_above) < 0.025f);
         }
     };
 

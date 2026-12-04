@@ -56,7 +56,8 @@ static const uint kSlabRear = 1u << 5u;
 static const uint kSlabAoShift = 6u;
 static const uint kSlabPerimeter = 1u << 8u;
 static const uint kSlabApron = 1u << 9u;
-static const float kSlabApronCap = 1.0 / 32.0; // Native-cell units; mirrors the slab draw bounds.
+static const float kSlabApronCap = 0.5; // Native-cell units; mirrors the slab draw bounds.
+static const float kSlabApronFadeMaximum = 0.25;
 
 static const uint kSlabHasFineCH = 1u;
 static const uint kSlabHasBackdrop = 2u;
@@ -126,6 +127,7 @@ float2 slabContourPoint(uint index) {
 struct SlabContourSample {
     float score;
     float2 gradient;
+    uint component;
 };
 
 SlabContourSample slabContour(float2 p, uint mask, bool complement) {
@@ -136,6 +138,7 @@ SlabContourSample slabContour(float2 p, uint mask, bool complement) {
     float best = 3.402823466e+38;
     float2 delta = 0.0;
     float2 normal = 0.0;
+    uint component = 0u;
     for (uint i = 0u; i < count; ++i) {
         const uint chord = g_slabContours[150u + first + i];
         const float2 a = slabContourPoint(chord & 255u);
@@ -147,13 +150,14 @@ SlabContourSample slabContour(float2 p, uint mask, bool complement) {
             best = distanceSquared;
             delta = candidate;
             normal = normalize(float2(-edge.y, edge.x));
+            component = (chord >> 16u) & 15u;
         }
     }
 
     const float distance = sqrt(best);
     const float side = dot(normal, delta) < 0.0 ? -1.0 : 1.0;
     const float sign = complement ? -side : side;
-    return {sign * distance, distance > 1.0e-6 ? sign * delta / distance : (complement ? -normal : normal)};
+    return {sign * distance, distance > 1.0e-6 ? sign * delta / distance : (complement ? -normal : normal), component};
 }
 
 uint slabMaterialWord(uint4 words, uint mask, float2 p) {
@@ -234,7 +238,7 @@ SlabMaterialMix slabMaterials(SlabRaster input, float2 pixelX, float2 pixelY) {
     }
 
     uint bestMask = 0u;
-    SlabContourSample best = {-3.402823466e+38, float2(0.0)};
+    SlabContourSample best = {-3.402823466e+38, float2(0.0), 0u};
     SlabContourSample alternate = best;
     uint visited = 0u;
     for (uint corner = 0u; corner < 4u; ++corner) {
@@ -261,7 +265,7 @@ SlabMaterialMix slabMaterials(SlabRaster input, float2 pixelX, float2 pixelY) {
     if (secondMask != remaining)
         return {winner, 0u, 0.0};
 
-    const SlabContourSample seam = {best.score - alternate.score, best.gradient - alternate.gradient};
+    const SlabContourSample seam = {best.score - alternate.score, best.gradient - alternate.gradient, 0u};
     return {winner, slabMaterialWord(words, occupied ^ bestMask, p), 1.0 - slabSeamCoverage(seam, pixelX, pixelY)};
 }
 
@@ -556,39 +560,68 @@ float4 shadeSlabMaterial(
     return float4(lerp(artwork, shaded.rgb, shaded.a), sceneAlpha);
 }
 
+float4 shadeSlabMaterials(
+    SlabRaster input, SlabMaterialMix materials, CH coefficients, float3 dx, float3 dy, float voxelAO,
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+    if (materials.secondCoverage >= 1.0)
+        return shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler);
+
+    const float4 first = shadeSlabMaterial(input, materials.first, coefficients, dx, dy, voxelAO, textures, sampler);
+    if (materials.secondCoverage <= 0.0)
+        return first;
+
+    const float4 second = shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler);
+    return float4(lerp(first.rgb, second.rgb, materials.secondCoverage), min(first.a, second.a));
+}
+
+float slabApronOffset(
+    uint word, float2 chord, float2 dx, float2 dy,
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+    const uint material = unpackCellMaterial(word);
+    const GridVisual visual = g_terrain_visuals[material];
+    if (material == 0u || visual.m_material_id != material || visual.m_height_scale_m <= 0.0)
+        return 0.0;
+
+    const VisibleUvContext context = worldUvContext(chord, dx, dy, visual.m_texture_period_m);
+    const TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
+    const bool repeated = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
+    const float height = sampleTerrainArh(visual.m_surface_texture_index, patches, repeated, context, textures, sampler).b;
+    return saturate(height) * visual.m_height_scale_m / g_slabFrame.h;
+}
+
 float4 shadeSlabApron(
     SlabRaster input, CH coefficients, float3 dx, float3 dy, float2 pixelX, float2 pixelY,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     input.shapeCase &= 255u;
-    input.component = slabShapeMask(input.shapeCase);
     const SlabContourSample field = slabApronContour(input);
+    input.component = input.shapeCase < 16u ? field.component : slabShapeMask(input.shapeCase);
 
-    // Choose the same categorical material on the chord. Height is sampled
-    // at its fixed world XY, keeping the offset independent of the air-side
-    // distance and of which conservative proxy triangle produced the hit.
+    // Sample height on the fixed chord and continue the canonical material
+    // AA into the air. In a disconnected saddle the owning chord supplies
+    // its lobe's material, just as on the adjacent canonical front.
     SlabRaster chord = input;
     chord.world.xy -= (field.score * g_slabFrame.h) * field.gradient;
-    const SlabMaterialMix mix = slabMaterials(chord, pixelX, pixelY);
-    const uint word = mix.secondCoverage > 0.5 ? mix.second : mix.first;
-    const uint material = unpackCellMaterial(word);
-    const GridVisual visual = g_terrain_visuals[material];
-    if (material == 0u || visual.m_material_id != material || visual.m_height_scale_m <= 0.0)
+    const SlabMaterialMix materials = slabMaterials(chord, pixelX, pixelY);
+    float offset = 0.0;
+    if (materials.secondCoverage < 1.0) {
+        offset = (1.0 - materials.secondCoverage) *
+            slabApronOffset(materials.first, chord.world.xy, dx.xy, dy.xy, textures, sampler);
+    }
+    if (materials.secondCoverage > 0.0) {
+        offset += materials.secondCoverage *
+            slabApronOffset(materials.second, chord.world.xy, dx.xy, dy.xy, textures, sampler);
+    }
+
+    offset = min(offset, kSlabApronCap);
+    const float insideCutoff = offset - abs(field.score);
+    if (insideCutoff <= 0.0)
         discard;
 
-    const VisibleUvContext context = worldUvContext(chord.world.xy, dx.xy, dy.xy, visual.m_texture_period_m);
-    const TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
-    const bool repeated = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
-    const float height = sampleTerrainArh(visual.m_surface_texture_index, patches, repeated, context, textures, sampler).b;
-    // Air distance is positive; subtract the outward displacement. Keep the
-    // AA fringe inside the same cutoff, including at the hard cap.
-    const float offset = min(kSlabApronCap, saturate(height) * visual.m_height_scale_m / g_slabFrame.h);
-    const float signedCutoff = abs(field.score) - offset;
-    if (offset <= 0.0 || signedCutoff >= 0.0)
-        discard;
-
-    const float fringe = 0.5 * length(float2(dot(field.gradient, pixelX), dot(field.gradient, pixelY)));
-    const float coverage = saturate(-signedCutoff / max(1.0e-6, min(offset, fringe)));
-    const float4 shaded = shadeSlabMaterial(input, word, coefficients, dx, dy, slabAmbientOcclusion(input), textures, sampler);
+    // The full-coverage end reaches the canonical front with zero slope.
+    // The outer end is the same zero-coverage level set as the raster cutoff.
+    const float coverage = smoothstep(0.0, min(offset, kSlabApronFadeMaximum), insideCutoff);
+    const float4 shaded = shadeSlabMaterials(
+        input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), textures, sampler);
     if (coverage >= 1.0)
         return shaded;
 
@@ -626,15 +659,5 @@ float4 shadeSlabApron(
         return shadeSlabApron(input, coefficients, dx, dy, px, py, g_textures, g_sampler);
 
     const SlabMaterialMix materials = slabMaterials(input, px, py);
-    const float voxelAO = slabAmbientOcclusion(input);
-
-    if (materials.secondCoverage >= 1.0)
-        return shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, g_textures, g_sampler);
-
-    const float4 first = shadeSlabMaterial(input, materials.first, coefficients, dx, dy, voxelAO, g_textures, g_sampler);
-    if (materials.secondCoverage <= 0.0)
-        return first;
-
-    const float4 second = shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, g_textures, g_sampler);
-    return float4(lerp(first.rgb, second.rgb, materials.secondCoverage), min(first.a, second.a));
+    return shadeSlabMaterials(input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), g_textures, g_sampler);
 }

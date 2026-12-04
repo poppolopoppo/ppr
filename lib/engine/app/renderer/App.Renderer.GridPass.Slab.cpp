@@ -426,7 +426,7 @@ namespace pP {
         constexpr u32 kSlabApronStart{kSlabCanonicalVertices + 2u * kSlabBridgeVertices};
         constexpr u32 kSlabApronVertices{6u};
         constexpr u32 kSlabVertexCount{kSlabApronStart + kSlabApronVertices};
-        constexpr float kSlabApronCap{1.0f / 32.0f}; // Native-cell units; mirrors grid_slab.slang.
+        constexpr float kSlabApronCap{0.5f}; // Native-cell units; mirrors grid_slab.slang.
 
         constexpr u32 kSlabWall{1u << 4u};
         constexpr u32 kSlabRear{1u << 5u};
@@ -1165,20 +1165,22 @@ namespace pP {
             return {};
         }
 
-        // A half-cell guard keeps the coarse range conservative at shared block
-        // boundaries and under inverse projection roundoff. Planes decide the rest.
-        const auto block_at = [h, edge](const float coordinate) {
-            return static_cast<u32>(pprTerrainDualAddress(coordinate, h, static_cast<i32>(edge)) + 1) / kSlabBlockEdge;
-        };
-        const u32 first_x = block_at(lo.x - 0.5f * h);
-        const u32 first_y = block_at(lo.y - 0.5f * h);
-        const u32 last_x = block_at(hi.x + 0.5f * h);
-        const u32 last_y = block_at(hi.y + 0.5f * h);
-        const auto frustum = makeZeroToOneFrustum(m_camera_view.m_jittered_view_projection);
-
         const bool front_apron = std::ranges::any_of(
             m_world.m_terrain_visuals, [](const GridTerrainVisual &visual) { return visual.m_height_scale_m > 0.0f; });
         const float relief_guard = front_apron ? kSlabApronCap * h : 0.0f;
+
+        // Include the proxy reach as well as a half cell for the coarse
+        // block range and inverse projection roundoff.
+        const auto block_at = [h, edge](const float coordinate) {
+            return static_cast<u32>(pprTerrainDualAddress(coordinate, h, static_cast<i32>(edge)) + 1) / kSlabBlockEdge;
+        };
+        const float coarse_guard = 0.5f * h + relief_guard;
+        const u32 first_x = block_at(lo.x - coarse_guard);
+        const u32 first_y = block_at(lo.y - coarse_guard);
+        const u32 last_x = block_at(hi.x + coarse_guard);
+        const u32 last_y = block_at(hi.y + coarse_guard);
+        const auto frustum = makeZeroToOneFrustum(m_camera_view.m_jittered_view_projection);
+
         const auto bounds = [edge, h, extent, relief_guard](const u32 block) {
             const u32 low = block * kSlabBlockEdge;
             const u32 end = (std::min) (low + kSlabBlockEdge, edge + 1u);
