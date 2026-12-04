@@ -1434,8 +1434,10 @@ namespace pP {
         }
     }
 
-    std::error_code GridPass::ensureSlabPipeline_(rhi::IDevice &device, const RenderPipelineSignature &signature) {
-        if (m_slab_signature == signature) {
+    std::error_code GridPass::ensureSlabPipeline_(
+        rhi::IDevice &device, const RenderPipelineSignature &signature, const bool apron) {
+        const bool same_signature = m_slab_signature == signature;
+        if (same_signature and (not apron or m_slab_apron_pipeline)) {
             return {};
         }
 
@@ -1516,18 +1518,40 @@ namespace pP {
         desc.depthStencil.depthFunc = rhi::ComparisonFunc::Less;
         desc.rasterizer.frontFace = decltype(desc.rasterizer.frontFace)::Clockwise;
         desc.rasterizer.cullMode = rhi::CullMode::Back;
-        desc.label = "grid slab";
-        rhi::ComPtr<rhi::IRenderPipeline> pipeline{};
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, rhi::countFrameResource(device.createRenderPipeline(desc, pipeline.writeRef())));
 
-        if (m_slab_pipeline) {
-            auto old = m_slab_pipeline;
-            m_deferred_releases.defer(m_last_submitted_value, [held = std::move(old)]() mutable { held.setNull(); });
+        desc.label = "grid slab";
+        rhi::ComPtr<rhi::IRenderPipeline> canonical{};
+        if (not same_signature) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, rhi::countFrameResource(device.createRenderPipeline(desc, canonical.writeRef())));
         }
 
-        m_slab_pipeline = std::move(pipeline);
-        m_slab_signature = signature;
+        rhi::ComPtr<rhi::IRenderPipeline> blended{};
+        if (apron) {
+            color.enableBlend = true;
+            color.color = {rhi::BlendFactor::One, rhi::BlendFactor::InvSrcAlpha, rhi::BlendOp::Add};
+            // Write the layer's own eligibility; destination alpha must not
+            // turn a partial-coverage sample into a fully eligible one.
+            color.alpha = {rhi::BlendFactor::One, rhi::BlendFactor::Zero, rhi::BlendOp::Add};
+            desc.label = "grid slab apron";
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, rhi::countFrameResource(device.createRenderPipeline(desc, blended.writeRef())));
+        }
+
+        if (not same_signature) {
+            if (m_slab_pipeline) {
+                m_deferred_releases.defer(
+                    m_last_submitted_value, [old = m_slab_pipeline, old_apron = m_slab_apron_pipeline]() mutable {
+                        old.setNull();
+                        old_apron.setNull();
+                    });
+            }
+
+            m_slab_pipeline = std::move(canonical);
+            m_slab_signature = signature;
+        }
+
+        m_slab_apron_pipeline = std::move(blended);
         return {};
     }
 
@@ -1559,7 +1583,15 @@ namespace pP {
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
 
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, ensureSlabPipeline_(context.m_device, context.m_render_pipeline_key));
+        // Preparation appends the apron proxies after the canonical prefix.
+        const auto first_apron = std::ranges::partition_point(
+            slot.m_args, [](const auto &record) { return record.startVertexLocation != kSlabApronStart; });
+        const std::size_t canonical_size = static_cast<std::size_t>(first_apron - slot.m_args.begin());
+        const u32 canonical_count = safe_narrowing(canonical_size);
+        const u32 apron_count = safe_narrowing(slot.m_args.size() - canonical_size);
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, ensureSlabPipeline_(context.m_device, context.m_render_pipeline_key, apron_count != 0u));
+
         rhi::ComPtr<rhi::IShaderObject> root{};
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
@@ -1646,14 +1678,22 @@ namespace pP {
                 .vertexBuffers = {{slab.m_template_vertices.get(), 0u}, {slab.m_instances.get(), 0u}},
                 .vertexBufferCount = 2u,
                 .indexBuffer = {}});
-        context.m_pass.drawIndirect(safe_narrowing(slot.m_args.size()), rhi::BufferOffsetPair{slot.m_buffer});
+        context.m_pass.drawIndirect(canonical_count, rhi::BufferOffsetPair{slot.m_buffer});
+
+        if (apron_count != 0u) {
+            context.m_pass.bindPipeline(m_slab_apron_pipeline, root);
+            context.m_pass.drawIndirect(
+                apron_count,
+                rhi::BufferOffsetPair{slot.m_buffer, canonical_count * sizeof(rhi::IndirectDrawArguments)});
+        }
+
+        m_draw_commands += apron_count != 0u ? 2u : 1u;
         m_slab_work.m_indirect_records = slot.m_args.size();
         for (const auto &record: slot.m_args) {
             m_slab_work.m_triangles += static_cast<u64>(record.vertexCountPerInstance) * record.instanceCount / 3u;
         }
 
         slab.m_args_read = true;
-        ++m_draw_commands;
         return {};
     }
 }

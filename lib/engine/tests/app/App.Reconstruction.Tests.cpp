@@ -801,7 +801,8 @@ namespace pP::tests::detail {
                 }
 
                 [[nodiscard]] std::vector<SceneSample> dumpScene(
-                    rhi::ITexture &scene, const PresentationGrid &grid, rhi::ITextureView *const depth = nullptr) {
+                    rhi::ITexture &scene, const PresentationGrid &grid, rhi::ITextureView *const depth = nullptr,
+                    const bool dump_alpha = false) {
                     auto &device = m_rhi->getDevice();
                     PPR_TEST_ASSERT(grid.m_raster.x > 0 and grid.m_raster.y > 0);
                     const bool msaa = scene.getDesc().sampleCount == 4u;
@@ -851,6 +852,8 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(not make_error_code(cursor["g_probe"].getDereferenced(constants)));
                     PPR_TEST_ASSERT(not make_error_code(constants["m_extent"].setData(extent.data(), sizeof(extent))));
                     if (depth) {
+                        const u32 mode = dump_alpha ? 1u : 0u;
+                        PPR_TEST_ASSERT(not make_error_code(constants["m_mode"].setData(&mode, sizeof(mode))));
                         const char *const color_name = msaa ? "g_scene" : "g_scene_single";
                         const char *const depth_name = msaa ? "g_scene_depth" : "g_scene_depth_single";
                         PPR_TEST_ASSERT(not make_error_code(cursor[color_name].setBinding(rhi::Binding(scene_view))));
@@ -2760,6 +2763,267 @@ namespace pP::tests::detail {
                 full, terrain_error, gas_error);
         };
 
+        PPR_UNIT_TEST (gpu_slab_apron_blends_live_scene_and_writes_depth) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            auto &device = fixture.m_rhi->getDevice();
+            GridPass slab{};
+            PPR_TEST_ASSERT(not slab.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not fixture.m_queue->waitOnHost());
+                PPR_TEST_ASSERT(not slab.shutdown());
+            };
+
+            constexpr u32 edge = WorldLightingPass::kWorldEdge;
+            GridStagedFrame stage{};
+            stage.m_world_edge = edge;
+            stage.m_has_background = true;
+            stage.m_terrain_images = {makeConstantRgbaMipFixture(
+                4u, 4u, {std::byte{255u}, std::byte{255u}, std::byte{255u}, std::byte{255u}}, 3u)};
+            for (u32 layer = 0u; layer < stage.m_background_layers.size(); ++layer) {
+                stage.m_background_layers[layer] = {
+                    .m_texture_index = 0u,
+                    .m_order = layer,
+                    .m_color_rgba = layer == 0u ? 0xffffffffu : 0u,
+                    .m_repeat_period_m = 8.0f};
+            }
+
+            stage.m_terrain_visuals = {
+                GridTerrainVisual{
+                    .m_material_id = 1u,
+                    .m_color_rgba = 0xff0000ffu,
+                    .m_emissive_rgb = {0.5f, 0.0f, 0.0f},
+                    .m_emissive_strength = 1.0f,
+                    .m_ior = 1.0f,
+                    .m_surface_texture_index = 0u,
+                    .m_height_scale_m = 0.05f},
+                GridTerrainVisual{
+                    .m_material_id = 2u,
+                    .m_color_rgba = 0xffffff80u,
+                    .m_ior = 1.0f,
+                    .m_surface_flags = kGridSurfaceOpticalBlend}};
+            PPR_TEST_ASSERT(not slab.applyStagedFrame(stage));
+
+            const auto opaque = lighting::packCell(1u, 0.0);
+            const auto optical = lighting::packCell(2u, 0.0);
+            PPR_TEST_ASSERT(opaque.has_value() and optical.has_value());
+            Array<u32> words(std::size_t{edge} * edge, 0u);
+            for (u32 y = 6u; y <= 10u; ++y) {
+                for (u32 x = 8u; x <= 9u; ++x) {
+                    words[std::size_t{y} * edge + x] = y < 9u ? *opaque : *optical;
+                }
+            }
+
+            const auto terrain = SlabTerrain::create(edge, words);
+            PPR_TEST_ASSERT(terrain.has_value());
+            PPR_TEST_ASSERT(not slab.stageSlabInitial(edge, 1u, std::move(words), terrain->initialBlocks()));
+
+            const int2 window{128, 80};
+            const auto grid = makePresentationGrid(window, 1u);
+            PPR_TEST_ASSERT(grid.has_value());
+
+            // The straight right chord at x = 10 is a non-inclusive raster
+            // edge of the canonical front. Put one 1x sample just outside it:
+            // its coverage is near one, but Hable must see a value below one.
+            constexpr float pixel_size = 1.0f / 512.0f;
+            constexpr float chord_x = 10.0f;
+            constexpr float seam_y = 9.0f;
+            constexpr float near_full_x = chord_x + 5.0f * 0x1p-20f;
+            constexpr float seam_sample_y = seam_y - 0.25f * pixel_size;
+            const auto camera_at = [&](const float sample_x) {
+                CameraModel model{};
+                model.m_origin = float3{sample_x - 8.5f * pixel_size, seam_sample_y - 39.5f * pixel_size, -0.25f};
+                model.m_ortho_scale = pixel_size;
+                model.m_camera_mode = ECameraProjection::orthographic;
+                Camera camera{ECameraProjection::orthographic};
+                camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, window.x, window.y}});
+                return camera.getSnapshot();
+            };
+
+            const auto snapshot = camera_at(near_full_x);
+            const float3 background{0.25f, 0.0f, 0.75f};
+            const float3 actor{0.0f, 0.75f, 0.25f};
+            constexpr float actor_depth = 0.75f;
+
+            struct SceneReadback {
+                std::vector<float4> m_color{};
+                std::vector<Gpu::Fixture::SceneSample> m_depth{};
+                float4x4 m_inverse_view_projection;
+                int2 m_raster;
+            };
+
+            u64 cut = 0u;
+            for (const bool single_sample: {true, false}) {
+                const auto capture = [&](const CameraSnapshot &view, const float3 tint, const float behind_depth) {
+                    PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
+                        device, view, *grid, Gpu::worldIdentity(82u), ++cut, fixture.m_fence.completed(),
+                        single_sample));
+                    const auto effective = fixture.m_pass.effectiveGrid();
+                    const auto &scene_camera = fixture.m_pass.sceneCamera();
+                    const auto raster = effective.m_raster;
+                    const auto viewport = rhi::Viewport::fromSize(float(raster.x), float(raster.y));
+                    const auto scissor = rhi::ScissorRect::fromSize(
+                        static_cast<u32>(raster.x), static_cast<u32>(raster.y));
+                    PPR_TEST_ASSERT(not slab.update(TimeSpan{}, scene_camera, not single_sample));
+
+                    auto &scene = fixture.m_pass.sceneTexture();
+                    auto &depth = fixture.m_pass.sceneDepthView();
+                    auto *sampled_depth = &depth;
+                    const auto prepare = [&](const PreRenderContext &pre) {
+                        // Provision the catalog without encoding an artwork bake.
+                        PPR_TEST_ASSERT(not slab.prepareBackgroundInputs(pre, scene_camera, viewport, scissor));
+                        PPR_TEST_ASSERT(not slab.prepareGpuVisibility(pre));
+                    };
+                    const auto draw = [&](const PreRenderContext &pre) {
+                        const auto scene_view = scene.getDefaultView();
+                        const rhi::RenderPassColorAttachment color{
+                            .view = scene_view, .loadOp = rhi::LoadOp::Load, .storeOp = rhi::StoreOp::Store};
+                        const rhi::RenderPassDepthStencilAttachment depth_attachment{
+                            .view = &depth, .depthLoadOp = rhi::LoadOp::Load, .depthStoreOp = rhi::StoreOp::Store};
+                        const rhi::RenderPassDesc attachments{
+                            .colorAttachments = &color,
+                            .colorAttachmentCount = 1u,
+                            .depthStencilAttachment = &depth_attachment};
+                        auto *const pass = pre.m_encoder.beginRenderPass(attachments);
+                        PPR_TEST_ASSERT(pass != nullptr);
+
+                        RenderPipelineSignature signature{};
+                        signature.m_color_formats[0u] = rhi::Format::RGBA16Float;
+                        signature.m_color_format_count = 1u;
+                        signature.m_depth_stencil_format = rhi::Format::D32Float;
+                        signature.m_sample_count = single_sample ? SampleCount::x1 : SampleCount::x4;
+                        signature.m_sample_quality = scene.getDesc().sampleQuality;
+                        const RenderPipelineKey key{signature};
+                        const DrawContext draw_context{
+                            device, *pass, key, viewport, scissor, raster, fixture.m_fence.completed()};
+                        const auto error = slab.renderGpuIndirect(draw_context, true);
+                        pass->end();
+                        PPR_TEST_ASSERT(not error);
+
+                        if (single_sample) {
+                            // Pixel-debug depth is copyable but is not a shader resource.
+                            const auto copied = fixture.m_pass.snapshotOpaqueDepth(pre);
+                            PPR_TEST_ASSERT(copied.has_value());
+                            sampled_depth = *copied;
+                        }
+                    };
+
+                    const auto serial = fixture.renderScene(
+                        *grid, 3u, float4{tint, behind_depth}, true,
+                        std23::function_ref<void(const PreRenderContext &)>{draw},
+                        std23::function_ref<void(const PreRenderContext &)>{prepare});
+                    slab.notifyFrameSubmitted(fixture.m_last_value);
+
+                    SceneReadback read{
+                        .m_inverse_view_projection = scene_camera.m_invert_jittered_view_projection,
+                        .m_raster = raster};
+                    read.m_depth = fixture.dumpScene(scene, *sampled_depth, effective);
+                    for (const auto &rgba: fixture.dumpScene(scene, effective, sampled_depth, true)) {
+                        read.m_color.emplace_back(
+                            std::bit_cast<float>(rgba[0]), std::bit_cast<float>(rgba[1]), std::bit_cast<float>(rgba[2]),
+                            std::bit_cast<float>(rgba[3]));
+                    }
+
+                    std::ignore = fixture.resolveScene(serial);
+                    return read;
+                };
+
+                const auto over_background = capture(snapshot, background, 1.0f);
+                const auto over_actor = capture(snapshot, actor, actor_depth);
+                const u32 samples = single_sample ? 1u : 4u;
+                const u32 width = static_cast<u32>(over_background.m_raster.x);
+                const float height = static_cast<float>(over_background.m_raster.y);
+                u32 partial = 0u, uncovered = 0u, near_full = 0u, optical_seam = 0u;
+                for (std::size_t i = 0u; i < over_background.m_color.size(); ++i) {
+                    // Use the pixel centre and stay away from the straight chord
+                    // by at least the 4x sample displacement.
+                    const float x = float((i / samples) % width) + 0.5f;
+                    const float y = float((i / samples) / width) + 0.5f;
+                    const float4 world = float4{2.0f * x / float(width) - 1.0f, 1.0f - 2.0f * y / height, 0.0f, 1.0f} *
+                                         over_background.m_inverse_view_projection;
+                    const bool opaque_row = world.y > seam_y - 0.1f and world.y < seam_y - 0.02f;
+                    const bool near_chord = single_sample and std::abs(world.x - near_full_x) < 0x1p-21f;
+                    const bool opaque_apron = opaque_row and (world.x > chord_x + pixel_size or near_chord);
+                    const bool seam_apron = near_chord and std::abs(world.y - seam_sample_y) < 0.1f * pixel_size;
+                    if (not opaque_apron and not seam_apron) {
+                        continue;
+                    }
+
+                    const auto image = over_background.m_color[i];
+                    const auto object = over_actor.m_color[i];
+                    const float3 image_rgb{image.x, image.y, image.z};
+                    const float3 object_rgb{object.x, object.y, object.z};
+                    const float bg_depth = std::bit_cast<float>(over_background.m_depth[i][3u]);
+                    const float obj_depth = std::bit_cast<float>(over_actor.m_depth[i][3u]);
+                    PPR_TEST_ASSERT(image.w == object.w);
+
+                    if (world.x > chord_x + 0.05f + pixel_size) {
+                        ++uncovered;
+                        PPR_TEST_ASSERT(bg_depth == 1.0f and obj_depth == actor_depth and image.w == 1.0f);
+                        Gpu::assertClose(image_rgb, background, 0.001f);
+                        Gpu::assertClose(object_rgb, actor, 0.001f);
+                        continue;
+                    }
+
+                    if (world.x >= chord_x + 0.05f - pixel_size) {
+                        continue;
+                    }
+
+                    PPR_TEST_ASSERT(std::abs(bg_depth - 0.25f) <= 1.0e-6f and bg_depth == obj_depth);
+                    if (seam_apron) {
+                        ++optical_seam;
+                        PPR_TEST_ASSERT(image.w > 0.84f and image.w < 0.91f);
+                    } else if (near_chord) {
+                        ++near_full;
+                        if (image.w != 0.99951171875f) {
+                            std::println("Near-full apron at sample {}: alpha={}", i, float(image.w));
+                        }
+
+                        PPR_TEST_ASSERT(image.w == 0.99951171875f);
+                    } else {
+                        ++partial;
+                        PPR_TEST_ASSERT(image.w > 0.0f and image.w < 1.0f);
+                    }
+
+                    const float3 measured = object_rgb - image_rgb;
+                    const float3 expected = (1.0f - image.w) * (actor - background);
+                    if (std::max(
+                            {std::abs(measured.x - expected.x), std::abs(measured.y - expected.y),
+                                std::abs(measured.z - expected.z)}) > 0.002f) {
+                        _.log(
+                            std::format(
+                                "{}x sample {}: alpha={}, depth={}, measured RGB=({},{},{}), expected=({},{},{})",
+                                single_sample ? 1u : 4u, i, float(image.w), bg_depth, float(measured.x),
+                                float(measured.y), float(measured.z), float(expected.x), float(expected.y),
+                                float(expected.z)));
+                    }
+
+                    Gpu::assertClose(measured, expected, 0.002f);
+                }
+
+                PPR_TEST_ASSERT(partial > 0u and uncovered > 0u);
+                if (single_sample) {
+                    PPR_TEST_ASSERT(near_full > 0u and optical_seam > 0u);
+
+                    // Snap the same sample column onto the chord. The apron
+                    // now reaches full opacity where the front excludes its edge.
+                    const auto on_chord = capture(camera_at(chord_x), actor, actor_depth);
+                    const std::size_t sample = 56u * width + 8u;
+                    PPR_TEST_ASSERT(on_chord.m_color[sample].w == 1.0f);
+                    PPR_TEST_ASSERT(std::abs(std::bit_cast<float>(on_chord.m_depth[sample][3u]) - 0.25f) <= 1.0e-6f);
+                }
+
+                _.log(
+                    std::format(
+                        "{}x slab apron samples: partial={}, uncovered={}, near full={}, optical seam={}", samples,
+                        partial, uncovered, near_full, optical_seam));
+            }
+        };
+
         PPR_UNIT_TEST (gpu_stationary_covered_history_samples_the_output_centre) {
             Gpu::Fixture fixture{};
             fixture.initialize();
@@ -4623,6 +4887,7 @@ namespace pP::tests::detail {
                 gpu_resource_reuse_waits_for_reader_fence,
                 gpu_perspective_front_backdrop_and_wall_at_zoom_limits,
                 gpu_sloped_wall_uses_foremost_sample_hit,
+                gpu_slab_apron_blends_live_scene_and_writes_depth,
                 gpu_stationary_covered_history_samples_the_output_centre,
                 gpu_stationary_history_reads_only_the_same_texel,
                 gpu_opaque_snapshot_copies_depth_at_both_sample_counts,

@@ -1925,7 +1925,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         const auto capture = [&](const float sine, const bool background_only,
                                  const rhi::RenderPassDesc *const spatial_pass = nullptr,
-                                 const std::span<const lighting::PackedCH> ch_override = {}) {
+                                 const std::span<const lighting::PackedCH> ch_override = {},
+                                 const bool include_background = false) {
             auto ch = uniformCH(float3{1.0f, 1.0f, 1.0f});
             ch.m_coefficients[2u] = float3{sine, sine, sine} / static_cast<float>(kInvSqrtPi);
             const auto packed = lighting::packCH(ch);
@@ -1944,8 +1945,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
                 return {};
             };
-            const auto draw = [&](const DrawContext &context) {
-                return background_only ? grid.renderBackground(context) : grid.renderGpuIndirect(context);
+            const auto draw = [&](const DrawContext &context) -> std::error_code {
+                if (background_only or include_background) {
+                    PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.renderBackground(context));
+                }
+
+                return background_only ? std::error_code{} : grid.renderGpuIndirect(context);
             };
             const DrawSubmission submission{"slab material", DrawCallback{draw}};
             PPR_TEST_ASSERT(not renderer.render(
@@ -2127,7 +2132,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         model.m_z_far = 20.0f;
         camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
         snapshot = camera.getSnapshot();
-        const auto apron = capture(0.0f, false);
+        const auto apron = capture(0.0f, false, nullptr, {}, true);
         const auto apron_depth = readTexture(fixture.device(), *depth);
 
         // Coverage on the air side is still at Z=0, including where two
