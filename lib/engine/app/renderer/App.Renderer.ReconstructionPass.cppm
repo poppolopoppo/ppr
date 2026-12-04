@@ -290,8 +290,9 @@ export namespace pP {
 
         // Committed accepted state. The phase and previous camera only move on
         // an accepted stage-B submission.
+        float4x4 m_history_view_projection{identity_v};
+        float4x4 m_history_jittered_view_projection{identity_v};
         PresentationGrid m_history_grid{};
-        CameraSnapshot m_history_camera{};
         GridWorldIdentity m_history_world{};
         u64 m_history_camera_cut{};
         u64 m_history_coverage_revision{};

@@ -2838,6 +2838,118 @@ namespace pP::tests::detail {
             }
         };
 
+        PPR_UNIT_TEST (gpu_stationary_history_reads_only_the_same_texel) {
+            Gpu::Fixture fixture{};
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            auto &device = fixture.m_rhi->getDevice();
+            for (const u32 scale: {1u, 3u}) {
+                const int2 window{96, 60};
+                const auto grid = makePresentationGrid(window, scale);
+                PPR_TEST_ASSERT(grid.has_value());
+
+                CameraSnapshot camera{};
+                camera.m_origin = float3{8.0f, 8.0f, -7.0f};
+                camera.m_view = float4x4::translate(-8.0f, -8.0f, 7.0f);
+                camera.m_projection = rhi::getPerspectiveMatrix(1.0f, 1.6f, 0.01f, 1000.0f);
+                camera.m_viewport_size = float2{96.0f, 60.0f};
+                const auto forward = camera.m_view;
+
+                // Covered, mixed coverage, and clear depth. Each phase has
+                // exactly one valid history texel. A nonzero neighbor weight
+                // rejects the entire lookup. The rear-facing clear case must
+                // still reject a backdrop whose previous clip w is negative.
+                for (const auto &[mode, faces_backdrop]:
+                    std::array{std::pair{0u, false}, std::pair{8u, true}, std::pair{9u, true}, std::pair{0u, true}}) {
+                    camera.m_view = faces_backdrop ? forward : forward * float4x4::scale(-1.0f, 1.0f, -1.0f);
+                    camera.m_view_projection = camera.m_view * camera.m_projection;
+                    camera.m_invert_view_projection = inverse(camera.m_view_projection);
+                    const float4 clip = float4{8.0f, 8.0f, 0.0f, 1.0f} * camera.m_view_projection;
+                    const float depth = mode == 0u ? 1.0f : clip.z / clip.w;
+
+                    const auto world = Gpu::worldIdentity(70u + mode);
+                    auto previous = fixture.runFrame(camera, *grid, world, 1u, mode, float4{0.0f, 0.0f, 0.0f, depth});
+                    auto seed = fixture.readResolved(previous.m_view, *grid);
+                    std::ranges::fill(seed.m_alpha, 0.0f);
+                    auto accepted = fixture.m_pass.historyStamp().m_presentation_serial;
+
+                    for (u32 frame = 0u; frame < 8u; ++frame) {
+                        PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
+                            device, camera, *grid, world, 1u, fixture.m_fence.completed()));
+                        const auto effective = fixture.m_pass.effectiveGrid();
+                        const auto scene = fixture.m_pass.sceneCamera();
+                        const float2 jitter{
+                            scene.m_jitter.x * 0.5f * float(effective.m_raster.x),
+                            -scene.m_jitter.y * 0.5f * float(effective.m_raster.y)};
+                        auto &color = fixture.m_pass.sceneTexture();
+                        auto &scene_depth = fixture.m_pass.sceneDepthView();
+                        const auto serial = fixture.renderScene(*grid, mode, float4{jitter.x, jitter.y, 0.0f, depth});
+                        const auto taps = fixture.dumpScene(color, scene_depth, effective);
+
+                        std::vector<float3> samples;
+                        samples.reserve(taps.size());
+                        for (const auto &tap: taps) {
+                            samples.emplace_back(
+                                std::bit_cast<float>(tap[0]), std::bit_cast<float>(tap[1]),
+                                std::bit_cast<float>(tap[2]));
+                        }
+
+                        int2 pixel{9, 7};
+                        if (mode == 9u) {
+                            std::optional<int2> mixed;
+                            for (i32 y = 2; y < grid->m_resolved.y - 2 and not mixed; ++y) {
+                                for (i32 x = 2; x < grid->m_resolved.x - 2 and not mixed; ++x) {
+                                    u32 clear = 0u;
+                                    const auto references = Oracle::requestedReferences(int2{x, y}, jitter);
+                                    for (const auto &ref: references) {
+                                        const auto tap = Oracle::sampleIndex(
+                                            effective.m_raster, ref.m_pixel + Oracle::kSceneCrop, ref.m_index);
+                                        clear += std::bit_cast<float>(taps[tap][3u]) == 1.0f ? 1u : 0u;
+                                    }
+
+                                    if (clear > 0u and clear < references.size()) {
+                                        mixed.emplace(x, y);
+                                    }
+                                }
+                            }
+
+                            PPR_TEST_ASSERT(mixed.has_value());
+                            pixel = *mixed;
+                        }
+
+                        const auto spatial = Oracle::reconstructResolved(pixel, samples, effective.m_raster, jitter);
+                        PPR_TEST_ASSERT(spatial.has_value());
+                        const auto index = static_cast<std::size_t>(pixel.y * grid->m_backing.x + pixel.x);
+                        const float3 to_min = spatial->m_color - spatial->m_minimum;
+                        const float3 to_max = spatial->m_maximum - spatial->m_color;
+                        seed.m_rgb[index] = dot(to_min, to_min) > dot(to_max, to_max) ? spatial->m_minimum
+                                                                                      : spatial->m_maximum;
+                        const float3 difference = seed.m_rgb[index] - spatial->m_color;
+                        PPR_TEST_ASSERT(dot(difference, difference) > 0.001f);
+
+                        seed.m_alpha[index] = 7.0f;
+                        fixture.writeHistory(previous.m_view, *grid, seed);
+                        seed.m_alpha[index] = 0.0f;
+
+                        previous = fixture.resolveScene(serial);
+                        const auto output = fixture.readResolved(previous.m_view, *grid);
+                        const auto stamp = fixture.m_pass.historyStamp();
+                        PPR_TEST_ASSERT(stamp.m_established and not stamp.m_reset);
+                        PPR_TEST_ASSERT(stamp.m_presentation_serial == accepted + 1u);
+                        accepted = stamp.m_presentation_serial;
+
+                        PPR_TEST_ASSERT(output.m_alpha[index] > 0.0f);
+                        const float3 expected = faces_backdrop ? spatial->m_color * 0.05f + seed.m_rgb[index] * 0.95f
+                                                               : spatial->m_color;
+                        Gpu::assertClose(output.m_rgb[index], expected, 0.002f);
+                    }
+                }
+            }
+        };
+
         PPR_UNIT_TEST (gpu_mixed_depth_silhouette_accepts_and_blends_history) {
             Gpu::Fixture fixture{};
             fixture.initialize();
@@ -4512,6 +4624,7 @@ namespace pP::tests::detail {
                 gpu_perspective_front_backdrop_and_wall_at_zoom_limits,
                 gpu_sloped_wall_uses_foremost_sample_hit,
                 gpu_stationary_covered_history_samples_the_output_centre,
+                gpu_stationary_history_reads_only_the_same_texel,
                 gpu_opaque_snapshot_copies_depth_at_both_sample_counts,
                 gpu_scene_without_particle_surface_fits_at_device_limit,
                 gpu_frozen_liquid_keeps_scene_history_eligibility,

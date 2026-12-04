@@ -26,17 +26,17 @@ namespace pP {
 
     namespace {
         // The inverse is stage A's actual guarded, jittered raster VP. The
-        // previous matrix is the last accepted logical, unjittered VP.
+        // History keeps both the last accepted logical VP and its raster VP.
         struct alignas(16) ReconstructionParameters {
             float4x4 m_current_inverse_view_projection{identity_v};
             float4x4 m_previous_view_projection{identity_v};
             int2 m_resolved_extent{0, 0};
             int2 m_scene_crop_origin{0, 0};
             int2 m_backing_extent{0, 0};
-            std::array<u32, 2> m_reserved0{};
+            float2 m_previous_jitter{0.0f, 0.0f};
             int2 m_previous_window_extent{0, 0};
             float2 m_jitter{0.0f, 0.0f};
-            u32 m_reserved1{};
+            u32 m_stationary_view{};
             u32 m_previous_pixel_scale{};
             u32 m_history_valid{};
             float m_backdrop_world_z{};
@@ -44,13 +44,16 @@ namespace pP {
             float m_h{};
             float m_current_eye_z{};
             std::array<float4, 4> m_sample_positions{float4{zero_v}, float4{zero_v}, float4{zero_v}, float4{zero_v}};
+            float4x4 m_previous_jittered_view_projection{identity_v};
         };
-        static_assert(sizeof(ReconstructionParameters) == 272u);
+        static_assert(sizeof(ReconstructionParameters) == 336u);
         static_assert(alignof(ReconstructionParameters) == 16u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_resolved_extent) == 128u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_scene_crop_origin) == 136u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_jitter) == 152u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_window_extent) == 160u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_jitter) == 168u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_stationary_view) == 176u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_pixel_scale) == 180u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_history_valid) == 184u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_backdrop_world_z) == 188u);
@@ -58,6 +61,7 @@ namespace pP {
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_h) == 200u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_current_eye_z) == 204u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_sample_positions) == 208u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_jittered_view_projection) == 272u);
         static_assert(sizeof(float4) == 16u);
 
         [[nodiscard]] rhi::SubresourceRange baseRange() noexcept {
@@ -128,7 +132,11 @@ namespace pP {
                 hasFieldOffset(
                     layout, "m_previous_window_extent",
                     PPR_OFFSETOF(ReconstructionParameters, m_previous_window_extent)) and
+                hasFieldOffset(
+                    layout, "m_previous_jitter", PPR_OFFSETOF(ReconstructionParameters, m_previous_jitter)) and
                 hasFieldOffset(layout, "m_jitter", PPR_OFFSETOF(ReconstructionParameters, m_jitter)) and
+                hasFieldOffset(
+                    layout, "m_stationary_view", PPR_OFFSETOF(ReconstructionParameters, m_stationary_view)) and
                 hasFieldOffset(layout, "m_history_valid", PPR_OFFSETOF(ReconstructionParameters, m_history_valid)) and
                 hasFieldOffset(
                     layout, "m_backdrop_world_z", PPR_OFFSETOF(ReconstructionParameters, m_backdrop_world_z)) and
@@ -136,7 +144,10 @@ namespace pP {
                 hasFieldOffset(layout, "m_h", PPR_OFFSETOF(ReconstructionParameters, m_h)) and
                 hasFieldOffset(layout, "m_current_eye_z", PPR_OFFSETOF(ReconstructionParameters, m_current_eye_z)) and
                 hasFieldOffset(
-                    layout, "m_sample_positions", PPR_OFFSETOF(ReconstructionParameters, m_sample_positions));
+                    layout, "m_sample_positions", PPR_OFFSETOF(ReconstructionParameters, m_sample_positions)) and
+                hasFieldOffset(
+                    layout, "m_previous_jittered_view_projection",
+                    PPR_OFFSETOF(ReconstructionParameters, m_previous_jittered_view_projection));
 
             PPR_RETURN_ERROR_ON_FAIL(
                 Reconstruction, fields_match ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
@@ -487,7 +498,8 @@ namespace pP {
         }
 
         m_history_grid = {};
-        m_history_camera = CameraSnapshot{};
+        m_history_view_projection = float4x4::identity();
+        m_history_jittered_view_projection = float4x4::identity();
         m_history_world = {};
         m_history_camera_cut = 0u;
         m_history_coverage_revision = 0u;
@@ -832,13 +844,17 @@ namespace pP {
         rhi::ITexture *const next = resources.m_history[write_index].get();
         ReconstructionParameters parameters{};
         parameters.m_current_inverse_view_projection = scene.m_scene_camera.m_invert_jittered_view_projection;
-        parameters.m_previous_view_projection = history_valid ? m_history_camera.m_view_projection
+        parameters.m_previous_view_projection = history_valid ? m_history_view_projection
                                                               : scene.m_camera.m_view_projection;
+        parameters.m_previous_jittered_view_projection = history_valid
+                                                             ? m_history_jittered_view_projection
+                                                             : scene.m_scene_camera.m_jittered_view_projection;
         parameters.m_resolved_extent = scene.m_grid.m_resolved;
         parameters.m_scene_crop_origin = int2{kSceneGuardLead, kSceneGuardLead};
         parameters.m_backing_extent = extent;
         parameters.m_previous_window_extent = history_valid ? m_history_grid.m_window : scene.m_grid.m_window;
         parameters.m_jitter = phaseJitter_(scene.m_raster_phase);
+        parameters.m_previous_jitter = history_valid ? phaseJitter_(m_history_raster_phase) : parameters.m_jitter;
         parameters.m_previous_pixel_scale = history_valid ? m_history_grid.m_pixel_scale : scene.m_grid.m_pixel_scale;
         parameters.m_history_valid = history_valid ? 1u : 0u;
         parameters.m_backdrop_world_z = scene.m_inputs.m_backdrop_world_z;
@@ -846,6 +862,12 @@ namespace pP {
         parameters.m_h = scene.m_inputs.m_cell_size_m;
         parameters.m_current_eye_z = scene.m_camera.m_origin.z;
         parameters.m_sample_positions = m_sample_positions;
+
+        // A matched grid and identical logical projection have exactly zero
+        // motion; do not introduce a subpixel offset through a matrix round trip.
+        const auto previous_view = std::as_bytes(std::span{&parameters.m_previous_view_projection, 1u});
+        const auto current_view = std::as_bytes(std::span{&scene.m_camera.m_view_projection, 1u});
+        parameters.m_stationary_view = history_valid and std::ranges::equal(previous_view, current_view) ? 1u : 0u;
 
         PPR_RETURN_ERROR_ON_FAIL(
             Reconstruction, configureResolveRoot(
@@ -942,7 +964,8 @@ namespace pP {
         m_cycle = (m_cycle + 1u) & kCommittedCycleMask;
         m_history_world = scene.m_world;
         m_history_grid = scene.m_grid;
-        m_history_camera = scene.m_camera;
+        m_history_view_projection = scene.m_camera.m_view_projection;
+        m_history_jittered_view_projection = scene.m_scene_camera.m_jittered_view_projection;
         m_history_camera_cut = scene.m_camera_cut;
         m_history_coverage_revision = scene.m_inputs.m_coverage_revision;
         m_history_serial = serial;

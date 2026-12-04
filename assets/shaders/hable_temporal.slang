@@ -10,10 +10,10 @@ struct ReconstructionParameters {
     int2 m_resolved_extent;
     int2 m_scene_crop_origin;
     int2 m_backing_extent;
-    uint2 m_reserved0;
+    float2 m_previous_jitter;
     int2 m_previous_window_extent;
     float2 m_jitter;
-    uint m_reserved1;
+    uint m_stationary_view;
     uint m_previous_pixel_scale;
     uint m_history_valid;
     float m_backdrop_world_z;
@@ -22,6 +22,7 @@ struct ReconstructionParameters {
     float m_current_eye_z;
     // xy are admitted native-index positions; zw are reserved zero.
     float4 m_sample_positions[4];
+    float4x4 m_previous_jittered_view_projection;
 };
 ConstantBuffer<ReconstructionParameters> g_reconstruction;
 
@@ -202,7 +203,8 @@ bool validDistance(float distance) {
 }
 
 bool reconstructSurface(
-    int2 origin, StencilAddress addresses[7], float2 current_pixel, out float3 world, out float2 sample_current) {
+    int2 origin, StencilAddress addresses[7], float2 current_pixel, out float3 world, out float2 sample_current,
+    out bool covered) {
     float nearest = 1.0;
     StencilAddress foremost = addresses[0];
 
@@ -211,6 +213,7 @@ bool reconstructSurface(
     // position so the caller can derive that sample's screen motion.
     world = float3(0.0);
     sample_current = current_pixel;
+    covered = false;
     [unroll]
     for (int i = 0; i < 7; ++i) {
         const StencilAddress address = addresses[i];
@@ -224,6 +227,7 @@ bool reconstructSurface(
 
     if (nearest == 1.0) { return backdropPoint(logicalCentreInRaster(current_pixel), world); }
 
+    covered = true;
     // A covered depth belongs to its exact raster sample, not the logical
     // centre ray. Mixed clear/covered and local depth span do not invalidate
     // history: the nearest covered sample is the surface this output follows.
@@ -238,18 +242,27 @@ bool reconstructSurface(
 // ------------------------------------------------------------------
 // temporal tail
 // ------------------------------------------------------------------
-bool reprojectPrevious(float3 world, out float2 previous_pixel) {
-    const float4 previous_clip = mul(float4(world, 1.0), g_reconstruction.m_previous_view_projection);
+bool reprojectPrevious(float3 world, bool covered, out float2 previous_pixel) {
+    const float4 previous_clip = covered
+        ? mul(float4(world, 1.0), g_reconstruction.m_previous_jittered_view_projection)
+        : mul(float4(world, 1.0), g_reconstruction.m_previous_view_projection);
     const float view_z = previous_clip.w;
     previous_pixel = float2(0.0);
     if (!validDistance(view_z)) { return false; }
 
     const float2 previous_ndc = previous_clip.xy / view_z;
-    const float previous_scale = float(g_reconstruction.m_previous_pixel_scale);
-    previous_pixel = float2(
-        (previous_ndc.x + 1.0) * 0.5 * float(g_reconstruction.m_previous_window_extent.x) / previous_scale,
-        (1.0 - previous_ndc.y) * 0.5 * float(g_reconstruction.m_previous_window_extent.y) /
-            previous_scale);
+    const float2 screen = float2(previous_ndc.x + 1.0, 1.0 - previous_ndc.y) * 0.5;
+    if (covered) {
+        // Valid history has the same grid and guard. Remove the accepted
+        // raster's jitter just as reconstructSurface does for the current sample.
+        const float2 raster = screen * float2(g_reconstruction.m_raster_extent);
+        previous_pixel = 2.0 * (raster - float2(g_reconstruction.m_scene_crop_origin) -
+                               g_reconstruction.m_previous_jitter);
+    } else {
+        previous_pixel = screen * float2(g_reconstruction.m_previous_window_extent) /
+                         float(g_reconstruction.m_previous_pixel_scale);
+    }
+
     return isfinite(previous_pixel.x) && isfinite(previous_pixel.y);
 }
 
@@ -315,7 +328,8 @@ void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint r
     const float2 current_pixel = float2(pixel) + 0.5;
     float3 world;
     float2 sample_current;
-    if (!reconstructSurface(origin, addresses, current_pixel, world, sample_current)) {
+    bool covered;
+    if (!reconstructSurface(origin, addresses, current_pixel, world, sample_current, covered)) {
         g_history_next[pixel] = float4(current.m_color, 0.0);
         return;
     }
@@ -330,11 +344,15 @@ void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint r
     if (g_reconstruction.m_history_valid != 0) {
         float2 previous_pixel;
         float3 history;
-        if (reprojectPrevious(world, previous_pixel)) {
+        if (reprojectPrevious(world, covered, previous_pixel)) {
             // The previous position belongs to the foremost sample, while the
             // history belongs to this output pixel. Apply the sample's motion
             // to the output centre; do not use its absolute previous position.
-            const float2 sample_motion = previous_pixel - sample_current;
+            // After checking the projection, stationary cameras can use
+            // exact zero rather than the error from a projection round trip.
+            const float2 sample_motion = g_reconstruction.m_stationary_view != 0
+                ? float2(0.0)
+                : previous_pixel - sample_current;
             const float2 history_pixel = current_pixel + sample_motion;
             if (sampleHistory(history_pixel, history)) {
                 const float motion = length(sample_motion);
