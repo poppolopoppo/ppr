@@ -531,8 +531,11 @@ validation requirements; user visual acceptance is separate.
   streams, binds the immutable canonical words for seam shading, and writes D32.
   A catalog that enables authored height appends a six-vertex front proxy per
   visible boundary group. The proxy uses the same instances and can overhang
-  the physical chord into air by at most `h / 32`. It leaves the canonical
-  front/wall templates, physical silhouette, and reference thickness intact.
+  the physical chord into air by at most half a cell (`h / 2`), fading inward
+  over the lesser of the displacement and a quarter cell (`h / 4`). A separate
+  indirect draw consumes only the apron suffix, blends with the live colour
+  attachment, and writes front depth. The canonical front/wall templates,
+  physical silhouette, and reference thickness stay intact.
 - **GridPass GPU visibility:** when no slab is installed, tiles use `prepareGpuVisibility`
   then `renderGpuIndirect`. Per-slot device-local visible-ID/argument buffers and
   compute roots share the existing completion-governed payload-ring cursor.
