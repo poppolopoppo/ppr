@@ -35,6 +35,8 @@
 // support left the P3 holes unchanged and removed four P1 hole pixels out
 // of 150. A wider solid falloff or a higher threshold enlarged the holes.
 // The hole samples still reconstructed the material at its authored alpha.
+// Lowering theta to half left one P3 vacancy pixel and bridged the separator;
+// at 40% of theta the P3 holes closed, but the separator was already bridged.
 //
 // Physical meaning: D = sum_p w_p(x) is a reconstructed reference-area
 // concentration per unit world area, sampled in screen space. Under a uniform
