@@ -39,7 +39,8 @@ Stage B reads the leased Stage-A depth samples. An all-clear stencil reprojects
 the camera ray's hit on the nearest backdrop receiver just behind the visual
 slab;
 geometry unprojects the foremost covered stencil sample at its admitted native
-sample position and rejects mixed depths. The all-clear ray stays on the logical centre.
+sample position. Mixed depths alone do not veto history. The all-clear ray stays
+on the logical centre.
 `beginFrame` proposes resources and phase without committing; `notifySceneSubmitted` pins stage-A
 scene writes; `notifySubmitted` commits camera/grid/cut/history role/phase.
 `historyStamp()` publishes that accepted role as a value-only observation
@@ -50,7 +51,9 @@ sky edits preserve it. There is no reactive image, velocity field or alternate A
 `assets/shaders/hable_temporal.slang` kernel is the temporal article's algorithm, not the spatial
 snippet. One `Hable.Resolve` dispatch reconstructs the valid rectangle from
 real 4× samples, including the guards, and writes zero to backing padding.
-The 1× bypass still renders directly at the resolved extent without guards.
+The 1× pixel-debug control is unjittered and history-free and renders directly
+at the resolved extent without guards. See the [reconstruction quality panel and
+4× writer contract](../../../../docs/reconstruction-quality.md).
 
 ### Submission boundary
 
