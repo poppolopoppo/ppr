@@ -3052,16 +3052,25 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(canonical_optical_seam > 0u);
 
                 // The right edge is non-inclusive for the canonical front.
-                // The full apron must erase both the moving destination's
-                // color and its zero eligibility on the chord.
-                const auto on_chord = capture(camera_at(chord_x + anchor_shift), actor, actor_depth, 11u);
+                // Full replacement on the chord must have identical RGB,
+                // D32 and eligibility over either destination.
+                const auto chord_view = camera_at(chord_x + anchor_shift);
+                const auto on_chord = capture(chord_view, actor, actor_depth, 11u);
+                const auto on_eligible_chord = capture(chord_view, background, 1.0f, 3u);
                 const u32 chord_row = single_sample ? 56u : 29u;
                 const u32 chord_column = single_sample ? 8u : 5u;
                 const auto chord_index = (std::size_t{chord_row} * width + chord_column) * samples;
+
                 const auto on_edge = on_chord.m_color[chord_index];
                 Gpu::assertClose(float3{on_edge.x, on_edge.y, on_edge.z}, float3{0.5f, 0.0f, 0.0f}, 0.001f);
                 PPR_TEST_ASSERT(on_edge.w == 1.0f);
                 PPR_TEST_ASSERT(std::abs(std::bit_cast<float>(on_chord.m_depth[chord_index][3u]) - 0.25f) <= 1.0e-6f);
+
+                const auto over_eligible = on_eligible_chord.m_color[chord_index];
+                for (u32 channel = 0u; channel < 4u; ++channel) {
+                    PPR_TEST_ASSERT(over_eligible[channel] == on_edge[channel]);
+                }
+                PPR_TEST_ASSERT(on_eligible_chord.m_depth[chord_index][3u] == on_chord.m_depth[chord_index][3u]);
 
                 _.log(
                     std::format(
