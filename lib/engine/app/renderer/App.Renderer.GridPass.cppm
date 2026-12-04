@@ -2534,7 +2534,7 @@ export namespace pP {
         rhi::ComPtr<rhi::IShaderProgram> m_slab_program{};
         rhi::ComPtr<rhi::IBuffer> m_slab_contours{};
         rhi::ComPtr<rhi::IRenderPipeline> m_slab_pipeline{};
-        rhi::ComPtr<rhi::IRenderPipeline> m_slab_apron_pipeline{};
+        std::array<rhi::ComPtr<rhi::IRenderPipeline>, 3u> m_slab_apron_pipelines{};
         std::optional<RenderPipelineSignature> m_slab_signature{};
         SlabWorkCounts m_slab_work{};
 

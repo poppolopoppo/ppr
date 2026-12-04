@@ -1437,7 +1437,7 @@ namespace pP {
     std::error_code GridPass::ensureSlabPipeline_(
         rhi::IDevice &device, const RenderPipelineSignature &signature, const bool apron) {
         const bool same_signature = m_slab_signature == signature;
-        if (same_signature and (not apron or m_slab_apron_pipeline)) {
+        if (same_signature and (not apron or m_slab_apron_pipelines.front())) {
             return {};
         }
 
@@ -1526,24 +1526,31 @@ namespace pP {
                 GridPass, rhi::countFrameResource(device.createRenderPipeline(desc, canonical.writeRef())));
         }
 
-        rhi::ComPtr<rhi::IRenderPipeline> blended{};
+        decltype(m_slab_apron_pipelines) blended{};
         if (apron) {
             color.enableBlend = true;
             color.color = {rhi::BlendFactor::One, rhi::BlendFactor::InvSrcAlpha, rhi::BlendOp::Add};
-            // Write the layer's own eligibility; destination alpha must not
-            // turn a partial-coverage sample into a fully eligible one.
-            color.alpha = {rhi::BlendFactor::One, rhi::BlendFactor::Zero, rhi::BlendOp::Add};
-            desc.label = "grid slab apron";
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, rhi::countFrameResource(device.createRenderPipeline(desc, blended.writeRef())));
+
+            // Same order as the shader's full opaque, preserve, and optical passes.
+            constexpr std::array alpha_states{
+                rhi::AspectBlendDesc{rhi::BlendFactor::One, rhi::BlendFactor::Zero, rhi::BlendOp::Add},
+                rhi::AspectBlendDesc{rhi::BlendFactor::Zero, rhi::BlendFactor::One, rhi::BlendOp::Add},
+                rhi::AspectBlendDesc{rhi::BlendFactor::Zero, rhi::BlendFactor::Zero, rhi::BlendOp::Add}};
+            constexpr std::array labels{"grid slab apron", "grid slab apron preserve", "grid slab apron optical"};
+            for (std::size_t index = 0u; index < blended.size(); ++index) {
+                color.alpha = alpha_states[index];
+                desc.label = labels[index];
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, rhi::countFrameResource(device.createRenderPipeline(desc, blended[index].writeRef())));
+            }
         }
 
         if (not same_signature) {
             if (m_slab_pipeline) {
                 m_deferred_releases.defer(
-                    m_last_submitted_value, [old = m_slab_pipeline, old_apron = m_slab_apron_pipeline]() mutable {
+                    m_last_submitted_value, [old = m_slab_pipeline, old_aprons = m_slab_apron_pipelines]() mutable {
                         old.setNull();
-                        old_apron.setNull();
+                        old_aprons = {};
                     });
             }
 
@@ -1551,7 +1558,7 @@ namespace pP {
             m_slab_signature = signature;
         }
 
-        m_slab_apron_pipeline = std::move(blended);
+        m_slab_apron_pipelines = std::move(blended);
         return {};
     }
 
@@ -1592,47 +1599,8 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, ensureSlabPipeline_(context.m_device, context.m_render_pipeline_key, apron_count != 0u));
 
-        rhi::ComPtr<rhi::IShaderObject> root{};
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass,
-            rhi::countFrameResource(context.m_device.createRootShaderObject(m_slab_program, root.writeRef())));
-        rhi::ShaderCursor cursor{root.get()}, constants{}, material_constants{};
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_slabFrame"].getDereferenced(constants));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_slabMaterial"].getDereferenced(material_constants));
-
-        const auto bind_buffer = [&](const char *name, rhi::IBuffer *const buffer) -> std::error_code {
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, buffer != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, cursor[name].setBinding(rhi::Binding(buffer, rhi::BufferRange{0u, buffer->getDesc().size})));
-            return {};
-        };
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_staticCells", static_cells));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_slabContours", m_slab_contours.get()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_terrain_visuals", palette));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_source_materials", m_world.m_source_materials.get()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_thermal_lut", m_thermal_lut.get()));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, bind_buffer("g_textures", m_world.m_texture_inventory->m_cache->descriptorBuffer()));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_sampler"].setDescriptorHandle(m_terrain_sampler_handle));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_brdf_lut"].setBinding(rhi::Binding(m_brdf_lut_view)));
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_brdf_sampler"].setBinding(rhi::Binding(m_brdf_sampler)));
-
         const bool current_ch = m_world.m_lighting and m_world.m_lighting->currentFineCHAvailable();
         const bool fixture_ch = not current_ch and m_test_fine_ch != nullptr;
-        if (current_ch) {
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindFineCH(cursor));
-        } else {
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, lighting::bindDisplayCH(
-                              cursor, fixture_ch ? m_test_fine_ch_dc.get() : m_lighting_fallback_dc.get(),
-                              fixture_ch ? m_test_fine_ch.get() : m_lighting_fallback_ac.get()));
-        }
-
-        const auto &backdrop = m_background_ready ? m_background_slots[m_background_cursor].m_view
-                                                  : m_terrain_fallback_view;
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_backdrop"].setBinding(rhi::Binding(backdrop)));
-
         SlabFrame frame{};
         const auto &vp = m_camera_view.m_jittered_view_projection;
         for (u32 row = 0u; row < 4u; ++row) {
@@ -1657,8 +1625,6 @@ namespace pP {
         frame.m_raster_height = safe_narrowing(context.m_target_extent.y);
         frame.m_seed_lo = static_cast<u32>(slab.m_seed);
         frame.m_seed_hi = static_cast<u32>(slab.m_seed >> 32u);
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, constants.setData(&frame, sizeof(frame)));
-
         const SlabMaterialFrame material{
             .m_camera_forward = {m_camera_view.m_forward.x, m_camera_view.m_forward.y, m_camera_view.m_forward.z},
             .m_gradient_scale_x = m_material_gradient_scale.x,
@@ -1667,9 +1633,57 @@ namespace pP {
             .m_backdrop_viewport = {
                 m_background_viewport.originX, m_background_viewport.originY, m_background_viewport.extentX,
                 m_background_viewport.extentY}};
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, material_constants.setData(&material, sizeof(material)));
 
-        context.m_pass.bindPipeline(m_slab_pipeline, root);
+        const auto bind_draw = [&](rhi::IRenderPipeline &pipeline, const u32 apron_pass) -> std::error_code {
+            rhi::ComPtr<rhi::IShaderObject> root{};
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass,
+                rhi::countFrameResource(context.m_device.createRootShaderObject(m_slab_program, root.writeRef())));
+            rhi::ShaderCursor cursor{root.get()}, constants{}, material_constants{};
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_slabFrame"].getDereferenced(constants));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_slabMaterial"].getDereferenced(material_constants));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, constants.setData(&frame, sizeof(frame)));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, material_constants.setData(&material, sizeof(material)));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_slabApronPass"].setData(&apron_pass, sizeof(apron_pass)));
+
+            const auto bind_buffer = [&](const char *name, rhi::IBuffer *const buffer) -> std::error_code {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, buffer != nullptr ? std::error_code{} : std::make_error_code(std::errc::not_connected));
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass,
+                    cursor[name].setBinding(rhi::Binding(buffer, rhi::BufferRange{0u, buffer->getDesc().size})));
+                return {};
+            };
+
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_staticCells", static_cells));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_slabContours", m_slab_contours.get()));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_terrain_visuals", palette));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_source_materials", m_world.m_source_materials.get()));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_buffer("g_thermal_lut", m_thermal_lut.get()));
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, bind_buffer("g_textures", m_world.m_texture_inventory->m_cache->descriptorBuffer()));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_sampler"].setDescriptorHandle(m_terrain_sampler_handle));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_brdf_lut"].setBinding(rhi::Binding(m_brdf_lut_view)));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_brdf_sampler"].setBinding(rhi::Binding(m_brdf_sampler)));
+
+            if (current_ch) {
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindFineCH(cursor));
+            } else {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, lighting::bindDisplayCH(
+                                  cursor, fixture_ch ? m_test_fine_ch_dc.get() : m_lighting_fallback_dc.get(),
+                                  fixture_ch ? m_test_fine_ch.get() : m_lighting_fallback_ac.get()));
+            }
+
+            const auto &backdrop = m_background_ready ? m_background_slots[m_background_cursor].m_view
+                                                      : m_terrain_fallback_view;
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_backdrop"].setBinding(rhi::Binding(backdrop)));
+
+            context.m_pass.bindPipeline(&pipeline, root);
+            return {};
+        };
+
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_draw(*m_slab_pipeline, 0u));
         context.m_pass.setRenderState(
             {.viewports = {context.m_viewport},
                 .viewportCount = 1u,
@@ -1680,17 +1694,22 @@ namespace pP {
                 .indexBuffer = {}});
         context.m_pass.drawIndirect(canonical_count, rhi::BufferOffsetPair{slot.m_buffer});
 
-        if (apron_count != 0u) {
-            context.m_pass.bindPipeline(m_slab_apron_pipeline, root);
-            context.m_pass.drawIndirect(
-                apron_count,
-                rhi::BufferOffsetPair{slot.m_buffer, canonical_count * sizeof(rhi::IndirectDrawArguments)});
+        const u32 apron_draws = apron_count == 0u
+                                    ? 0u
+                                    : (hable_eligibility ? safe_narrowing(m_slab_apron_pipelines.size()) : 1u);
+        for (u32 index = 0u; index < apron_draws; ++index) {
+            // Standalone rendering still draws the whole apron and stores opacity.
+            const u32 apron_pass = hable_eligibility ? index + 1u : 0u;
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_draw(*m_slab_apron_pipelines[index], apron_pass));
+            const rhi::BufferOffsetPair args{slot.m_buffer, canonical_count * sizeof(rhi::IndirectDrawArguments)};
+            context.m_pass.drawIndirect(apron_count, args);
         }
 
-        m_draw_commands += apron_count != 0u ? 2u : 1u;
-        m_slab_work.m_indirect_records = slot.m_args.size();
+        m_draw_commands += 1u + apron_draws;
+        m_slab_work.m_indirect_records = canonical_count + u64{apron_count} * apron_draws;
         for (const auto &record: slot.m_args) {
-            m_slab_work.m_triangles += static_cast<u64>(record.vertexCountPerInstance) * record.instanceCount / 3u;
+            const u32 draws = record.startVertexLocation == kSlabApronStart ? apron_draws : 1u;
+            m_slab_work.m_triangles += u64{record.vertexCountPerInstance} * record.instanceCount / 3u * draws;
         }
 
         slab.m_args_read = true;
