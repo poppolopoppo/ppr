@@ -519,6 +519,30 @@ float4 ineligibleSlabApron(float4 layer) {
         ? layer * (maxIneligible / layer.a) : layer;
 }
 
+// RGBA16F stores these codes exactly. Eligibility, optical provenance and
+// registration are properties of the surviving colour, not an ordering of tags.
+struct SlabHistoryTag {
+    bool eligible;
+    bool optical;
+    bool registered;
+};
+
+SlabHistoryTag decodeSlabHistoryTag(float tag) {
+    return {tag == 1.0 || tag == 3.0, tag == 2.0 || tag == 3.0, tag == 3.0};
+}
+
+float combineSlabHistoryTags(float firstTag, float secondTag, bool sameMapping) {
+    const SlabHistoryTag first = decodeSlabHistoryTag(firstTag);
+    const SlabHistoryTag second = decodeSlabHistoryTag(secondTag);
+    const bool eligible = first.eligible && second.eligible;
+    if (!first.optical && !second.optical)
+        return eligible ? 1.0 : 0.0;
+
+    // Both sides have nonzero RGB weight here. A registered optical source
+    // cannot certify unrelated opaque colour or a different optical mapping.
+    return eligible && first.registered && second.registered && sameMapping ? 3.0 : 2.0;
+}
+
 float4 shadeSlabMaterial(
     SlabRaster input, uint word, CH coefficients, float3 dx, float3 dy, float voxelAO,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron,
@@ -570,7 +594,7 @@ float4 shadeSlabMaterial(
     }
 
     const bool writeEligibility = (g_slabFrame.flags & kSlabHableEligibility) != 0u;
-    const float sceneAlpha = writeEligibility && optical ? 0.0 : 1.0;
+    const float sceneAlpha = writeEligibility && optical ? 2.0 : 1.0;
     if (shaded.a >= 1.0)
         return float4(shaded.rgb, sceneAlpha);
 
@@ -600,7 +624,11 @@ float4 shadeSlabMaterials(
         return opticalContribution ? ineligibleSlabApron(layer) : layer;
     }
 
-    return float4(lerp(first.rgb, second.rgb, materials.secondCoverage), min(first.a, second.a));
+    // The full replacements above have already removed the zero-weight side.
+    // Matching material IDs use the same authored mapping at this raster hit.
+    const bool sameMapping = unpackCellMaterial(materials.first) == unpackCellMaterial(materials.second);
+    return float4(
+        lerp(first.rgb, second.rgb, materials.secondCoverage), combineSlabHistoryTags(first.a, second.a, sameMapping));
 }
 
 float slabApronOffset(
