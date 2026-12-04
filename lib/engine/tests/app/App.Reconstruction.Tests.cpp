@@ -5046,7 +5046,7 @@ namespace pP::tests::detail {
 
                     // The green surface has equal red and blue specular terms.
                     // Glass adds red artwork, including on the green side of
-                    // the seam, where the sample is still ineligible.
+                    // the seam, where the sample is optical and uncertified.
                     const auto is_opaque = [&](const std::size_t sample) {
                         const float3 &rgb = colors[sample];
                         return rgb.x == rgb.z and rgb.y > rgb.x;
@@ -5054,8 +5054,8 @@ namespace pP::tests::detail {
                     u32 mixed_samples = 0u;
                     for (std::size_t sample = 0u; sample < a1.size(); ++sample) {
                         if (a1[sample][3u] == front_depth) {
-                            const float alpha = std::bit_cast<float>(a1_color[sample][3u]);
-                            PPR_TEST_ASSERT(alpha == (is_opaque(sample) ? 1.0f : 0.0f));
+                            const float tag = std::bit_cast<float>(a1_color[sample][3u]);
+                            PPR_TEST_ASSERT(tag == (is_opaque(sample) ? 1.0f : 2.0f));
                             if (colors[sample].x > colors[sample].z and colors[sample].y > colors[sample].z) {
                                 ++mixed_samples;
                             }
