@@ -508,9 +508,17 @@ float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal
     return artwork * exp(-sigma * visual.m_refraction_depth_m);
 }
 
+float4 ineligibleSlabApron(float4 layer) {
+    // Keep an ineligible alpha below one even after an RGBA16F store. The
+    // premultiplied colour and destination weight must use the same opacity.
+    const float maxIneligible = 0.99951171875; // Largest binary16 below one.
+    return (g_slabFrame.flags & kSlabHableEligibility) != 0u && layer.a > maxIneligible
+        ? layer * (maxIneligible / layer.a) : layer;
+}
+
 float4 shadeSlabMaterial(
     SlabRaster input, uint word, CH coefficients, float3 dx, float3 dy, float voxelAO,
-    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron) {
     const float2 xy = input.world.xy;
     const uint material = unpackCellMaterial(word);
     const GridVisual visual = g_terrain_visuals[material];
@@ -546,11 +554,14 @@ float4 shadeSlabMaterial(
                               (projection.arh.r * voxelAO);
     const float roughness = terrainMaterialRoughness(visual, projection.arh.g);
     const float4 shaded = categoricalSurfaceResponse(
-        visual, material, word, view, coefficients, surface, false, roughness, 1.0, irradiance, projection.arh.a);
+        visual, material, word, view, coefficients, surface, apron, roughness, 1.0, irradiance, projection.arh.a);
 
     // The scene alpha lane carries Hable eligibility independently of the
     // optical opacity used to compose RGB. Standalone draws still write one.
     const bool optical = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
+    if (apron)
+        return optical ? ineligibleSlabApron(shaded) : shaded;
+
     const bool writeEligibility = (g_slabFrame.flags & kSlabHableEligibility) != 0u;
     const float sceneAlpha = writeEligibility && optical ? 0.0 : 1.0;
     if (shaded.a >= 1.0)
@@ -562,15 +573,22 @@ float4 shadeSlabMaterial(
 
 float4 shadeSlabMaterials(
     SlabRaster input, SlabMaterialMix materials, CH coefficients, float3 dx, float3 dy, float voxelAO,
-    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron) {
     if (materials.secondCoverage >= 1.0)
-        return shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler);
+        return shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron);
 
-    const float4 first = shadeSlabMaterial(input, materials.first, coefficients, dx, dy, voxelAO, textures, sampler);
+    const float4 first = shadeSlabMaterial(
+        input, materials.first, coefficients, dx, dy, voxelAO, textures, sampler, apron);
     if (materials.secondCoverage <= 0.0)
         return first;
 
-    const float4 second = shadeSlabMaterial(input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler);
+    const float4 second = shadeSlabMaterial(
+        input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron);
+    if (apron) {
+        const float4 layer = lerp(first, second, materials.secondCoverage);
+        return min(first.a, second.a) < 1.0 ? ineligibleSlabApron(layer) : layer;
+    }
+
     return float4(lerp(first.rgb, second.rgb, materials.secondCoverage), min(first.a, second.a));
 }
 
@@ -613,22 +631,23 @@ float4 shadeSlabApron(
     }
 
     offset = min(offset, kSlabApronCap);
-    const float insideCutoff = offset - abs(field.score);
+    const float distance = abs(field.score);
+    const float insideCutoff = offset - distance;
     if (insideCutoff <= 0.0)
         discard;
 
     // The full-coverage end reaches the canonical front with zero slope.
     // The outer end is the same zero-coverage level set as the raster cutoff.
-    const float coverage = smoothstep(0.0, min(offset, kSlabApronFadeMaximum), insideCutoff);
-    const float4 shaded = shadeSlabMaterials(
-        input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), textures, sampler);
-    if (coverage >= 1.0)
-        return shaded;
+    const float fade = min(offset, kSlabApronFadeMaximum);
+    const bool fullCoverage = distance <= offset - fade;
+    const float coverage = fullCoverage ? 1.0 : smoothstep(0.0, fade, insideCutoff);
+    const float4 layer = coverage * shadeSlabMaterials(
+        input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), textures, sampler, true);
 
-    const float3 backdrop = (g_slabFrame.flags & kSlabHasBackdrop) != 0u
-        ? slabBackdropColor(input.position.xy, sampler) : float3(0.0);
-    const float alpha = (g_slabFrame.flags & kSlabHableEligibility) != 0u ? 0.0 : shaded.a;
-    return float4(lerp(backdrop, shaded.rgb, coverage), alpha);
+    // The blend unit composites against the live colour of this depth-tested
+    // sample, which can include actors. An empty footprint already discarded
+    // above; any surviving coverage writes the front depth.
+    return fullCoverage ? layer : ineligibleSlabApron(layer);
 }
 
 [shader("fragment")] float4 fragmentSlab(
@@ -659,5 +678,6 @@ float4 shadeSlabApron(
         return shadeSlabApron(input, coefficients, dx, dy, px, py, g_textures, g_sampler);
 
     const SlabMaterialMix materials = slabMaterials(input, px, py);
-    return shadeSlabMaterials(input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), g_textures, g_sampler);
+    return shadeSlabMaterials(
+        input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), g_textures, g_sampler, false);
 }

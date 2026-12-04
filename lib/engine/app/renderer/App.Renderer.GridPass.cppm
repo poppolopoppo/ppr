@@ -2526,7 +2526,7 @@ export namespace pP {
         [[nodiscard]] std::error_code applySlabPublication_(const GridStagedFrame &stage);
         [[nodiscard]] std::error_code renderSlab_(const DrawContext &context, bool hable_eligibility);
         [[nodiscard]] std::error_code ensureSlabPipeline_(
-            rhi::IDevice &device, const RenderPipelineSignature &signature);
+            rhi::IDevice &device, const RenderPipelineSignature &signature, bool apron);
 
         void commitSlabUploads_() noexcept;
         void settleSlabDraw_(FenceCompletionValue submitted) noexcept;
@@ -2534,6 +2534,7 @@ export namespace pP {
         rhi::ComPtr<rhi::IShaderProgram> m_slab_program{};
         rhi::ComPtr<rhi::IBuffer> m_slab_contours{};
         rhi::ComPtr<rhi::IRenderPipeline> m_slab_pipeline{};
+        rhi::ComPtr<rhi::IRenderPipeline> m_slab_apron_pipeline{};
         std::optional<RenderPipelineSignature> m_slab_signature{};
         SlabWorkCounts m_slab_work{};
 

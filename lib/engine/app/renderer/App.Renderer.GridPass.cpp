@@ -5239,6 +5239,7 @@ namespace pP {
         m_reactive_background_program.setNull();
         m_reactive_particle_gas_program.setNull();
         m_slab_pipeline.setNull();
+        m_slab_apron_pipeline.setNull();
         m_slab_signature.reset();
         m_slab_program.setNull();
         m_slab_contours.setNull();

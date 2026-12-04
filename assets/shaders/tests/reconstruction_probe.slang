@@ -98,9 +98,9 @@ ProbeFragment fragmentReconstructionProbe(ProbeOutput input, uint sample : SV_Sa
 void dumpReconstructionProbe(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= uint2(g_probe.m_extent))) { return; }
     for (uint sample = 0u; sample < 4u; ++sample) {
-        float3 rgb = g_scene.Load(int2(id.xy), sample).rgb;
-        float depth = g_scene_depth.Load(int2(id.xy), sample);
-        g_dump[uint2(id.x * 4u + sample, id.y)] = uint4(asuint(rgb), asuint(depth));
+        float4 color = g_scene.Load(int2(id.xy), sample);
+        float last = g_probe.m_mode == 0u ? g_scene_depth.Load(int2(id.xy), sample) : color.a;
+        g_dump[uint2(id.x * 4u + sample, id.y)] = uint4(asuint(color.rgb), asuint(last));
     }
 }
 
@@ -108,7 +108,7 @@ void dumpReconstructionProbe(uint3 id : SV_DispatchThreadID) {
 [numthreads(8, 8, 1)]
 void dumpReconstructionProbeSingle(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= uint2(g_probe.m_extent))) { return; }
-    float3 rgb = g_scene_single.Load(int3(id.xy, 0)).rgb;
-    float depth = g_scene_depth_single.Load(int3(id.xy, 0));
-    g_dump[id.xy] = uint4(asuint(rgb), asuint(depth));
+    float4 color = g_scene_single.Load(int3(id.xy, 0));
+    float last = g_probe.m_mode == 0u ? g_scene_depth_single.Load(int3(id.xy, 0)) : color.a;
+    g_dump[id.xy] = uint4(asuint(color.rgb), asuint(last));
 }
