@@ -3012,6 +3012,7 @@ namespace pP::tests::detail {
                 }
 
                 u32 optical_seam = 0u;
+                u32 canonical_optical_seam = 0u;
                 const float raster_dy = 2.0f * seam_background.m_inverse_view_projection[1][1] / height;
                 for (std::size_t i = 0u; i < seam_background.m_color.size(); ++i) {
                     const float2 at = single_sample ? float2{0.5f, 0.5f} : Oracle::kSamplePositions[i % samples];
@@ -3021,6 +3022,14 @@ namespace pP::tests::detail {
                                          seam_background.m_inverse_view_projection;
                     const float distance = world.x - chord_x;
                     const float seam_row = (world.y - seam_y) / raster_dy;
+                    if (distance < -pixel_size and distance > -0.02f and std::abs(seam_row) < 0.35f) {
+                        // This fixture requests history tags at both sample
+                        // counts. Both materials contribute on the front.
+                        PPR_TEST_ASSERT(seam_background.m_color[i].w == 2.0f);
+                        PPR_TEST_ASSERT(seam_actor.m_color[i].w == 2.0f);
+                        ++canonical_optical_seam;
+                    }
+
                     if (distance <= 0.0f or distance > pixel_size or std::abs(seam_row) >= 0.35f) {
                         continue;
                     }
@@ -3039,6 +3048,8 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(image.w == 0.0f and object.w == 0.0f);
                     ++optical_seam;
                 }
+
+                PPR_TEST_ASSERT(canonical_optical_seam > 0u);
 
                 // The right edge is non-inclusive for the canonical front.
                 // The full apron must erase both the moving destination's
