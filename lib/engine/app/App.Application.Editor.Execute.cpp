@@ -193,6 +193,7 @@ namespace pP {
             Editor, m_lane_rhi_service.isValid() ? std::error_code{} : std::make_error_code(std::errc::not_connected));
 
         PPR_RETURN_ERROR_ON_FAIL(Editor, validatePostProcessSettings(request.m_post));
+        PPR_RETURN_ERROR_ON_FAIL(Editor, validateGridRenderTuning(request.m_grid_tuning));
         PPR_RETURN_ERROR_ON_FAIL(Editor, validateLightingInspectionSettings(request.m_inspection));
         PPR_RETURN_ERROR_ON_FAIL(Editor, validateWorldLightingControls(request.m_lighting));
         PPR_RETURN_ERROR_ON_FAIL(

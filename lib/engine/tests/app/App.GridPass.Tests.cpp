@@ -49,7 +49,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(std::is_standard_layout_v<GridTilePayload>);
 
             // GridFrame's matrix, visibility selector and metric share the shader ABI.
-            PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 368u);
+            PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 400u);
             PPR_TEST_ASSERT(alignof(GridPass::GridFrame) == 16u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_view_projection) == 0u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_use_visible_ids) == 64u);
@@ -71,6 +71,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling1) == 344u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling2) == 348u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_ambient_irradiance) == 352u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_tuning) == 368u);
             PPR_TEST_ASSERT(sizeof(GridBackgroundLayer) == 32u);
             PPR_TEST_ASSERT(alignof(GridBackgroundLayer) == 16u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridBackgroundLayer, m_texture_index) == 0u);
@@ -259,6 +260,21 @@ namespace pP::tests::detail {
 
             PPR_TEST_ASSERT(not grid.update(TimeSpan{}, camera));
             PPR_TEST_ASSERT(grid.update(TimeSpan{}, camera, false, float2{1.0f, 0.0f}) == std::errc::invalid_argument);
+        };
+
+        PPR_UNIT_TEST (grid_render_tuning_accepts_off_and_rejects_invalid_values) {
+            PPR_TEST_ASSERT(not validateGridRenderTuning({}));
+            PPR_TEST_ASSERT(not validateGridRenderTuning(
+                {.m_headlight_strength = 0.0f,
+                    .m_relief_depth = 0.0f,
+                    .m_rim_reach = 0.0f,
+                    .m_backdrop_occlusion = 0.0f,
+                    .m_refraction_strength = 0.0f}));
+
+            const auto nan = std::numeric_limits<float>::quiet_NaN();
+            PPR_TEST_ASSERT(validateGridRenderTuning({.m_headlight_radius = 0.0f}) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(validateGridRenderTuning({.m_headlight_falloff = nan}) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(validateGridRenderTuning({.m_backdrop_occlusion = 1.0f}) == std::errc::invalid_argument);
         };
 
         // ------------------------------------------------------------------
@@ -2050,7 +2066,7 @@ namespace pP::tests::detail {
             [[nodiscard]] SceneSamples render(
                 const GridPass::GridStagedFrame &stage, const std::array<float, 4u> &depths,
                 const std::array<float, 4u> &occluder_color, const bool particles = true, const bool gas = false,
-                const LayerProbe *const layer = nullptr) {
+                const LayerProbe *const layer = nullptr, const GridRenderTuning &tuning = {}) {
                 PPR_TEST_ASSERT(not m_grid.applyStagedFrame(stage));
                 if (stage.m_gpu_particles) {
                     PPR_TEST_ASSERT(not m_grid.applyGpuParticleView(*stage.m_gpu_particles));
@@ -2096,8 +2112,8 @@ namespace pP::tests::detail {
                 const u32 extent = raster ? u32(raster->m_extent.x) : kExtent;
                 resizeSceneTargets(extent);
 
-                PPR_TEST_ASSERT(
-                    not m_grid.update(TimeSpan{}, camera, true, float2{1.0f, 1.0f}, 0u, float3{1.0f, 1.0f, 1.0f}));
+                PPR_TEST_ASSERT(not m_grid.update(
+                    TimeSpan{}, camera, true, float2{1.0f, 1.0f}, 0u, float3{1.0f, 1.0f, 1.0f}, std::nullopt, tuning));
 
                 const auto viewport = rhi::Viewport::fromSize(float(extent), float(extent));
                 const auto scissor = rhi::ScissorRect::fromSize(extent, extent);
@@ -2419,10 +2435,14 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(refracted[off_axis] == changed_wall[off_axis]);
             PPR_TEST_ASSERT(refracted[off_axis][1u] < 0.001f and refracted[off_axis][3u] == 0.0f);
 
+            const auto distortion_off = fixture.render(
+                stage, wall_behind, wall_color, true, false, nullptr, {.m_refraction_strength = 0.0f});
+
             fixture.replaceCatalog();
             stage.m_terrain_visuals[0u].m_ior = 1.0f;
             const auto unshifted = fixture.render(stage, wall_behind, wall_color);
             PPR_TEST_ASSERT(std::abs(refracted[off_axis][0u] - unshifted[off_axis][0u]) > 0.01f);
+            PPR_TEST_ASSERT(distortion_off[off_axis] == unshifted[off_axis]);
 
             fixture.replaceCatalog();
             stage.m_terrain_visuals[0u].m_ior = 2.0f;
@@ -2794,6 +2814,7 @@ namespace pP::tests {
             detail::GridTiles::slab_blocks_merge_only_full_rectangles_and_horizontal_runs,
             detail::GridTiles::slab_incremental_words_and_padded_blocks_match_fresh_extraction,
             detail::GridTiles::grid_material_footprint_requires_positive_gradient_scales,
+            detail::GridTiles::grid_render_tuning_accepts_off_and_rejects_invalid_values,
             detail::GridTiles::grid_material_validation_rejects_invalid_values,
             detail::GridTiles::grid_normal_flag_matches_the_admitted_texture,
             detail::GridTiles::grid_filtered_albedo_mean_accepts_full_and_truncated_chains,

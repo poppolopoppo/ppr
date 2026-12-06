@@ -467,9 +467,9 @@ float4 categoricalSurfaceResponse(
 // backdrop refraction
 // ------------------------------------------------------------------
 
-float2 artworkRefractionDisplacement(float2 normal_xy, float normal_z, float optical_shift) {
+float2 artworkRefractionDisplacement(float2 normal_xy, float normal_z, float optical_shift, float strength) {
     // Exaggerate the visible offset without changing the absorption path.
-    return (2.0 * optical_shift) * normal_xy / max(normal_z, 0.25);
+    return (strength * optical_shift) * normal_xy / max(normal_z, 0.25);
 }
 
 float2 limitArtworkRefraction(float2 offset_pixels) {
@@ -607,14 +607,15 @@ float terrainMaterialRoughness(GridVisual visual, float green) {
     return saturate(visual.m_roughness * (green / visual.m_roughness_reference));
 }
 
-float2 terrainReliefOffsetUV(GridVisual visual, float height, float cell_size_m, float3 view, bool orthographic) {
+float2 terrainReliefOffsetUV(
+    GridVisual visual, float height, float cell_size_m, float3 view, bool orthographic, float relief_depth) {
     if (visual.m_surface_texture_index == 0xffffffffu ||
         (visual.m_surface_flags & (kSurfaceOpticalBlend | kSurfaceParticleLiquid)) != 0u)
         return float2(0.0);
 
     float period = visual.m_texture_period_m;
     float cap = min(cell_size_m / 4.0, period / 24.0);
-    float amplitude = min(4.0 * visual.m_height_scale_m, 2.0 * cap);
+    float amplitude = min(relief_depth * visual.m_height_scale_m, 2.0 * cap);
     float depth = (height - 0.5) * amplitude;
     if (depth == 0.0)
         return float2(0.0);
@@ -642,8 +643,8 @@ float2 terrainReliefOffsetUV(GridVisual visual, float height, float cell_size_m,
 
 float4 categoricalMaterialSurface(
     GridVisual visual, uint material, uint resolved, VisibleUvContext context, float3 view, float cell_size_m,
-    bool orthographic, float3 ambient, CH coefficients, StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures,
-    SamplerState.Handle sampler, bool premultiplied) {
+    bool orthographic, float relief_depth, float3 ambient, CH coefficients,
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool premultiplied) {
     bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
     TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
 
@@ -653,7 +654,7 @@ float4 categoricalMaterialSurface(
     if (visual.m_surface_texture_index != 0xffffffffu) {
         uint index = visual.m_surface_texture_index;
         const float4 arh = sampleTerrainArh(index, patches, repeat_texture, context, textures, sampler);
-        float2 offset = terrainReliefOffsetUV(visual, arh.b, cell_size_m, view, orthographic);
+        float2 offset = terrainReliefOffsetUV(visual, arh.b, cell_size_m, view, orthographic, relief_depth);
         // Only albedo and normal follow relief. AO, roughness and the emission
         // mask reuse the unshifted sample.
         if (any(offset != 0.0)) {

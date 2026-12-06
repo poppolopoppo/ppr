@@ -145,6 +145,9 @@ export namespace pP {
         bool m_capture_final_frame{false};
         bool m_observe_work{};
 
+        // Session shading overrides copied with fresh scene work.
+        GridRenderTuning m_grid_tuning{};
+
         // Independent post-processing settings for this frame: value-only,
         // clamped by the client before publication. Pixelization is the
         // rendering-resolution control; the lane never reads live client state.

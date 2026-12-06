@@ -905,6 +905,36 @@ namespace pP::game::tests::detail::presentation {
             PPR_TEST_ASSERT(not frame().m_intent);
         }
 
+        // The Debug popup keeps its capture action on every tab and resets
+        // only the session's rendering tuning.
+        const auto open_debug = click(itemCenter(topbar, topbar->GetID(pP::ui::icons::kDebugLabel.data())));
+        PPR_TEST_ASSERT(not open_debug.m_intent and state.m_popup_visible_last_frame);
+        PPR_TEST_ASSERT(not context->OpenPopupStack.empty());
+        auto *const debug = context->OpenPopupStack.back().Window;
+        PPR_TEST_ASSERT(debug != nullptr and debug->Active);
+
+        const auto tuning_tab = ImHashStr("Tuning", 0u, debug->GetID("##render_debug_tabs"));
+        PPR_TEST_ASSERT(not click(itemCenter(debug, tuning_tab)).m_intent);
+        std::ignore = frame();
+        state.m_grid_tuning.m_headlight_strength = 0.0f;
+        const auto headlight_strength = ImHashStr("Strength", 0u, tuning_tab);
+        PPR_TEST_ASSERT(not click(itemCenter(debug, headlight_strength)).m_intent);
+        PPR_TEST_ASSERT(state.m_grid_tuning.m_headlight_strength > 0.0f);
+
+        state.m_grid_tuning.m_headlight_strength = 0.0f;
+        state.m_grid_tuning.m_refraction_strength = 3.0f;
+        state.m_pixel_scale = 4u;
+        const auto reset_tuning = ImHashStr("Reset rendering tuning", 0u, tuning_tab);
+        PPR_TEST_ASSERT(not click(itemCenter(debug, reset_tuning)).m_intent);
+        PPR_TEST_ASSERT(state.m_grid_tuning.m_headlight_strength == GridRenderTuning{}.m_headlight_strength);
+        PPR_TEST_ASSERT(state.m_grid_tuning.m_refraction_strength == GridRenderTuning{}.m_refraction_strength);
+        PPR_TEST_ASSERT(state.m_pixel_scale == 4u);
+
+        const auto capture = click(itemCenter(debug, debug->GetID("Save screenshot (PNG)")));
+        PPR_TEST_ASSERT(capture.m_intent and capture.m_intent->m_kind == colony::EColonyIntent::save_screenshot);
+        PPR_TEST_ASSERT(not click(ImVec2{400.0f, 600.0f}).m_intent);
+        PPR_TEST_ASSERT(not state.m_popup_visible_last_frame);
+
         // The rail uses the same typed actions as keyboard dispatch. Build opens
         // the native popup on the next draw, and a menu choice selects a tool.
         auto *const rail = ImGui::FindWindowByName("##tool_rail");

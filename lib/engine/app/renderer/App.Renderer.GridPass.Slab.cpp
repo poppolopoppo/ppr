@@ -1168,8 +1168,10 @@ namespace pP {
             return {};
         }
 
-        const bool relief_apron = std::ranges::any_of(
-            m_world.m_terrain_visuals, [](const GridTerrainVisual &visual) { return visual.m_height_scale_m > 0.0f; });
+        const bool relief_apron = m_render_tuning.m_rim_reach > 0.0f and
+                                  std::ranges::any_of(m_world.m_terrain_visuals, [](const GridTerrainVisual &visual) {
+                                      return visual.m_height_scale_m > 0.0f;
+                                  });
         const float relief_guard = relief_apron ? kSlabApronCap * h : 0.0f;
 
         // Include the proxy reach as well as a half cell for the coarse
@@ -1353,14 +1355,16 @@ namespace pP {
             float m_camera_forward[3]{}, m_gradient_scale_x{};
             float m_ambient_irradiance[3]{}, m_gradient_scale_y{};
             float m_backdrop_viewport[4]{};
+            GridRenderTuning m_tuning{};
         };
         static_assert(std::is_standard_layout_v<SlabMaterialFrame> and std::is_trivially_copyable_v<SlabMaterialFrame>);
-        static_assert(sizeof(SlabMaterialFrame) == 48u and alignof(SlabMaterialFrame) == 16u);
+        static_assert(sizeof(SlabMaterialFrame) == 80u and alignof(SlabMaterialFrame) == 16u);
         static_assert(PPR_OFFSETOF(SlabMaterialFrame, m_camera_forward) == 0u);
         static_assert(PPR_OFFSETOF(SlabMaterialFrame, m_gradient_scale_x) == 12u);
         static_assert(PPR_OFFSETOF(SlabMaterialFrame, m_ambient_irradiance) == 16u);
         static_assert(PPR_OFFSETOF(SlabMaterialFrame, m_gradient_scale_y) == 28u);
         static_assert(PPR_OFFSETOF(SlabMaterialFrame, m_backdrop_viewport) == 32u);
+        static_assert(PPR_OFFSETOF(SlabMaterialFrame, m_tuning) == 48u);
 
         [[nodiscard]] std::error_code validateSlabLayout(slang::IModule &module) noexcept {
             auto *const layout = module.getLayout();
@@ -1426,7 +1430,8 @@ namespace pP {
                 std::pair{"gradientScaleX", PPR_OFFSETOF(SlabMaterialFrame, m_gradient_scale_x)},
                 std::pair{"ambientIrradiance", PPR_OFFSETOF(SlabMaterialFrame, m_ambient_irradiance)},
                 std::pair{"gradientScaleY", PPR_OFFSETOF(SlabMaterialFrame, m_gradient_scale_y)},
-                std::pair{"backdropViewport", PPR_OFFSETOF(SlabMaterialFrame, m_backdrop_viewport)}};
+                std::pair{"backdropViewport", PPR_OFFSETOF(SlabMaterialFrame, m_backdrop_viewport)},
+                std::pair{"tuning", PPR_OFFSETOF(SlabMaterialFrame, m_tuning)}};
             PPR_RETURN_ERROR_ON_FAIL(GridPass, validate_fields(*frame, frame_fields));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, validate_fields(*material, material_fields));
 
@@ -1643,9 +1648,10 @@ namespace pP {
             .m_gradient_scale_x = m_material_gradient_scale.x,
             .m_ambient_irradiance = {m_ambient_irradiance.x, m_ambient_irradiance.y, m_ambient_irradiance.z},
             .m_gradient_scale_y = m_material_gradient_scale.y,
-            .m_backdrop_viewport = {
-                m_background_viewport.originX, m_background_viewport.originY, m_background_viewport.extentX,
-                m_background_viewport.extentY}};
+            .m_backdrop_viewport =
+                {m_background_viewport.originX, m_background_viewport.originY, m_background_viewport.extentX,
+                    m_background_viewport.extentY},
+            .m_tuning = m_render_tuning};
 
         const auto bind_draw = [&](rhi::IRenderPipeline &pipeline, const u32 apron_pass) -> std::error_code {
             rhi::ComPtr<rhi::IShaderObject> root{};

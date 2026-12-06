@@ -544,12 +544,36 @@ namespace pP {
 
         frame.m_camera_spot_center[0] = m_camera_spot_center_raster.x;
         frame.m_camera_spot_center[1] = m_camera_spot_center_raster.y;
+        frame.m_tuning = m_render_tuning;
+    }
+
+    std::error_code validateGridRenderTuning(const GridRenderTuning &tuning) noexcept {
+        const auto in_range = [](const float value, const float min, const float max) noexcept {
+            return value >= min and value <= max;
+        };
+        const bool valid = in_range(tuning.m_headlight_strength, 0.0f, GridRenderTuning::kMaxHeadlightStrength) and
+                           in_range(
+                               tuning.m_headlight_radius, GridRenderTuning::kMinHeadlightRadius,
+                               GridRenderTuning::kMaxHeadlightRadius) and
+                           in_range(
+                               tuning.m_headlight_falloff, GridRenderTuning::kMinHeadlightFalloff,
+                               GridRenderTuning::kMaxHeadlightFalloff) and
+                           in_range(tuning.m_relief_depth, 0.0f, GridRenderTuning::kMaxReliefDepth) and
+                           in_range(tuning.m_rim_reach, 0.0f, GridRenderTuning::kMaxRimReach) and
+                           in_range(tuning.m_backdrop_occlusion, 0.0f, GridRenderTuning::kMaxBackdropOcclusion) and
+                           in_range(tuning.m_refraction_strength, 0.0f, GridRenderTuning::kMaxRefractionStrength) and
+                           tuning.m_reserved == 0u;
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+
+        return {};
     }
 
     std::error_code GridPass::update(
         [[maybe_unused]] TimeSpan dt, const CameraSnapshot &camera_view, const bool spatial_msaa,
         const float2 material_gradient_scale, const u32 sampling_key, const float3 ambient_irradiance,
-        const std::optional<rhi::Viewport> camera_spot_window) {
+        const std::optional<rhi::Viewport> camera_spot_window, const GridRenderTuning &tuning) {
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, validateGridRenderTuning(tuning));
         const bool valid_material_scale = std::isfinite(material_gradient_scale.x) and
                                           std::isfinite(material_gradient_scale.y) and
                                           material_gradient_scale.x > 0.0f and
@@ -571,7 +595,7 @@ namespace pP {
                 GridPass, valid_window ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
 
             spot_center = float2{window.originX + 0.5f * window.extentX, window.originY + 0.5f * window.extentY};
-            spot_inverse_width = 1.0f / window.extentX;
+            spot_inverse_width = tuning.m_headlight_strength > 0.0f ? 1.0f / window.extentX : 0.0f;
         }
 
         if (spatial_msaa) {
@@ -581,6 +605,7 @@ namespace pP {
         }
 
         m_spatial_msaa = spatial_msaa;
+        m_render_tuning = tuning;
         m_camera_spot_center_raster = spot_center;
         m_camera_spot_inverse_width = spot_inverse_width;
         m_visibility_prepared = false;
@@ -4575,6 +4600,7 @@ namespace pP {
         frame.m_camera_spot_center[0] = m_camera_spot_center_raster.x;
         frame.m_camera_spot_center[1] = m_camera_spot_center_raster.y;
         frame.m_camera_spot_inverse_width = m_camera_spot_inverse_width;
+        frame.m_tuning = m_render_tuning;
 
         const auto linear_channel = [](const u32 rgba, const u32 shift) {
             const float encoded = static_cast<float>((rgba >> shift) & 255u) / 255.0f;

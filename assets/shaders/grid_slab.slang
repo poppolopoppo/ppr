@@ -1,4 +1,5 @@
 #include "terrain_numeric.h"
+#include "grid_render_tuning.slang"
 #include "grid_surface_material.slang"
 #include "grid_voxel_ao.slang"
 
@@ -23,6 +24,7 @@ struct SlabMaterialFrame {
     float3 ambientIrradiance;
     float gradientScaleY;
     float4 backdropViewport;
+    GridRenderTuning tuning;
 };
 
 ConstantBuffer<SlabFrame> g_slabFrame;
@@ -431,7 +433,8 @@ SlabProjectionSample sampleSlabProjection(
             visual.m_surface_texture_index, patches, repeatTexture, context, textures, sampler);
         if (front) {
             // Relief moves only the fetch coordinates of albedo and normal.
-            const float2 offset = terrainReliefOffsetUV(visual, sample.arh.b, g_slabFrame.h, view, orthographic);
+            const float2 offset = terrainReliefOffsetUV(
+                visual, sample.arh.b, g_slabFrame.h, view, orthographic, g_slabMaterial.tuning.m_relief_depth);
             patches.uv0 += offset;
             patches.uv1 += offset;
             patches.uv2 += offset;
@@ -506,9 +509,10 @@ float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal
 
     const float4 viewport = g_slabMaterial.backdropViewport;
     float2 offset = float2(0.0);
-    if (visual.m_ior > 1.0 && visual.m_refraction_depth_m > 0.0) {
+    const float refraction = g_slabMaterial.tuning.m_refraction_strength;
+    if (refraction > 0.0 && visual.m_ior > 1.0 && visual.m_refraction_depth_m > 0.0) {
         const float2 displacement = artworkRefractionDisplacement(
-            normal.xy, abs(normal.z), (1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m);
+            normal.xy, abs(normal.z), (1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m, refraction);
         const float4 start = mul(float4(input.world, 1.0), g_slabFrame.viewProjection);
         const float4 shifted = mul(
             float4(input.world.xy + displacement, input.world.z, 1.0), g_slabFrame.viewProjection);
@@ -600,7 +604,8 @@ float4 shadeSlabMaterial(
     CameraSpotResponse spot = {};
     if ((g_slabFrame.flags & kSlabCameraSpotlight) != 0u && shaded.a > 0.0) {
         const float4 beam_raster = g_slabFrame.cameraSpotRaster;
-        const float beam = cameraSpotBeam((input.position.xy - beam_raster.xy) * beam_raster.z);
+        const float beam = cameraSpotBeam(
+            (input.position.xy - beam_raster.xy) * beam_raster.z, g_slabMaterial.tuning);
         spot = cameraSpotResponse(
             beam, surface.m_normal, view, surface.m_base.rgb, visual.m_metallic, roughness, visual.m_ior);
     }
@@ -668,7 +673,7 @@ float slabApronOffset(
     const TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
     const bool repeated = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
     const float height = sampleTerrainArh(visual.m_surface_texture_index, patches, repeated, context, textures, sampler).b;
-    return (2.0 * saturate(height)) * visual.m_height_scale_m / g_slabFrame.h;
+    return (g_slabMaterial.tuning.m_rim_reach * saturate(height)) * visual.m_height_scale_m / g_slabFrame.h;
 }
 
 float4 shadeSlabApron(

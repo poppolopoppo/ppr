@@ -84,7 +84,7 @@ float4 probeField(uint index, uint field) {
     visual.m_roughness_reference = surface.z;
 
     float2 offset = terrainReliefOffsetUV(
-        visual, surface.x, parameters.y, probeField(thread.x, 3u).xyz, controls.x != 0.0);
+        visual, surface.x, parameters.y, probeField(thread.x, 3u).xyz, controls.x != 0.0, 4.0);
     g_probe_output[thread.x] = float4(offset, terrainMaterialRoughness(visual, surface.y), 0.0);
 }
 

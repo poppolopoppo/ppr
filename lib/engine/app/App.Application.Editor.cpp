@@ -494,6 +494,10 @@ namespace pP {
         m_lighting = lighting;
     }
 
+    void ApplicationEditor::setGridRenderTuning(const GridRenderTuning &tuning) noexcept {
+        m_grid_tuning = tuning;
+    }
+
     void ApplicationEditor::setSceneVisibility(const SceneVisibility &visibility) noexcept {
         m_scene_visibility = visibility;
     }
@@ -1618,6 +1622,7 @@ namespace pP {
         request.m_observe_work = m_observe_work;
         request.m_capture_final_frame = m_frame_capture_requested and m_frame_capture_eligible;
         request.m_post = m_post_settings;
+        request.m_grid_tuning = m_grid_tuning;
         request.m_pixel_scale = m_pixel_scale;
         request.m_inspection = m_inspection;
         request.m_sky_hour = m_sky_hour;
@@ -1897,8 +1902,13 @@ namespace pP {
     PostProcessPass::AppliedPictureKey ApplicationEditor::pictureKey_(
         const RenderFrameRequest &request, const PresentationGrid &grid, const SurfaceIdentity surface) noexcept {
         const auto &packet = *request.m_packet;
+        const auto &tuning = request.m_grid_tuning;
         PostProcessPass::AppliedPictureKey view{
             .m_surface = surface,
+            .m_grid_tuning =
+                {tuning.m_headlight_strength, tuning.m_headlight_radius, tuning.m_headlight_falloff,
+                    tuning.m_relief_depth, tuning.m_rim_reach, tuning.m_backdrop_occlusion,
+                    tuning.m_refraction_strength},
             .m_viewport = packet.m_viewport,
             .m_grid = grid,
             .m_cut = packet.m_render_camera_cut,

@@ -23,6 +23,43 @@ export namespace pP {
     class ApplicationEditor;
 
     // ------------------------------------------------------------------
+    // per-frame terrain and optical tuning
+    // ------------------------------------------------------------------
+
+    struct alignas(16) GridRenderTuning {
+        static constexpr float kMaxHeadlightStrength{2.0f};
+        static constexpr float kMinHeadlightRadius{0.25f};
+        static constexpr float kMaxHeadlightRadius{1.20f};
+        static constexpr float kMinHeadlightFalloff{4.0f};
+        static constexpr float kMaxHeadlightFalloff{32.0f};
+        static constexpr float kMaxReliefDepth{6.0f};
+        static constexpr float kMaxRimReach{3.0f};
+        static constexpr float kMaxBackdropOcclusion{0.75f};
+        static constexpr float kMaxRefractionStrength{4.0f};
+
+        float m_headlight_strength{1.0f};
+        float m_headlight_radius{0.85f}; // Fraction of the visible window width.
+        float m_headlight_falloff{16.0f};
+        float m_relief_depth{4.0f};
+        float m_rim_reach{2.0f};
+        float m_backdrop_occlusion{0.45f};
+        float m_refraction_strength{2.0f};
+        u32 m_reserved{};
+    };
+    static_assert(std::is_standard_layout_v<GridRenderTuning> and std::is_trivially_copyable_v<GridRenderTuning>);
+    static_assert(sizeof(GridRenderTuning) == 32u and alignof(GridRenderTuning) == 16u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_headlight_strength) == 0u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_headlight_radius) == 4u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_headlight_falloff) == 8u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_relief_depth) == 12u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_rim_reach) == 16u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_backdrop_occlusion) == 20u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_refraction_strength) == 24u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_reserved) == 28u);
+
+    [[nodiscard]] std::error_code validateGridRenderTuning(const GridRenderTuning &tuning) noexcept;
+
+    // ------------------------------------------------------------------
     // grid pass: chunk-sized tile quads over the cell world
     // ------------------------------------------------------------------
     // Content-specific pass owning its shader/pipeline/buffers/GPU tile
@@ -853,6 +890,7 @@ export namespace pP {
             u32 m_reserved_sampling2{};
             // RGB is ambient irradiance; W admits the independent camera beam.
             float m_ambient_irradiance[4]{};
+            GridRenderTuning m_tuning{};
         };
 
         // Reconstruction sampling key layout. The phase and cycle are the
@@ -885,7 +923,7 @@ export namespace pP {
         // The per-cell role publication (empty/terrain/particle) is available.
         static constexpr u32 kFrameHasCellRoles{8u};
 
-        static_assert(sizeof(GridFrame) == 368u);
+        static_assert(sizeof(GridFrame) == 400u);
         static_assert(alignof(GridFrame) == 16u);
         // Mango matrices have non-trivial copy/destruction; their established
         // row-major wire representation is pinned by these size/offset checks.
@@ -903,6 +941,7 @@ export namespace pP {
         static_assert(PPR_OFFSETOF(GridFrame, m_reserved_sampling1) == 344u);
         static_assert(PPR_OFFSETOF(GridFrame, m_reserved_sampling2) == 348u);
         static_assert(PPR_OFFSETOF(GridFrame, m_ambient_irradiance) == 352u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_tuning) == 368u);
 
         // Background prerequisites (seeds, visuals/palette, camera/viewport,
         // ring slot) separate from the cached-backdrop encoding. The Editor
@@ -1287,7 +1326,7 @@ export namespace pP {
             TimeSpan dt, const CameraSnapshot &camera_view, bool spatial_msaa = false,
             float2 material_gradient_scale = float2{1.0f, 1.0f}, u32 sampling_key = 0u,
             float3 ambient_irradiance = float3{0.0f, 0.0f, 0.0f},
-            std::optional<rhi::Viewport> camera_spot_window = std::nullopt);
+            std::optional<rhi::Viewport> camera_spot_window = std::nullopt, const GridRenderTuning &tuning = {});
         [[nodiscard]] std::error_code validateSpatialContent() const noexcept;
 
         // CPU reference draw path: plan (cull) -> resolve payloads (cache hit, or
@@ -1938,8 +1977,9 @@ export namespace pP {
             float m_camera_spot_inverse_width{};
             u32 m_terrain_visual_count{};
             u32 m_reserved[2]{};
+            GridRenderTuning m_tuning{};
         };
-        static_assert(sizeof(BackgroundFrame) == 256u and alignof(BackgroundFrame) == 16u);
+        static_assert(sizeof(BackgroundFrame) == 288u and alignof(BackgroundFrame) == 16u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_inverse_view_projection) == 0u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_layers) == 64u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_origin) == 192u);
@@ -1953,6 +1993,7 @@ export namespace pP {
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_spot_center) == 232u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_spot_inverse_width) == 240u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_terrain_visual_count) == 244u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_tuning) == 256u);
 
         void fillBackgroundFrame_(BackgroundFrame &frame) const noexcept;
         [[nodiscard]] std::error_code bindBackgroundLighting_(
@@ -2664,6 +2705,7 @@ export namespace pP {
         CameraSnapshot m_camera_view;
         // Borrowed while scene row preparation qualifies and culls the surface lane.
         ParticleLayerRaster *m_scene_particle_raster{};
+        GridRenderTuning m_render_tuning{};
         float2 m_material_gradient_scale{1.0f, 1.0f};
         float2 m_camera_spot_center_raster{zero_v};
         float3 m_ambient_irradiance{0.0f, 0.0f, 0.0f};

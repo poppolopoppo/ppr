@@ -1944,7 +1944,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto capture = [&](const float sine, const bool background_only,
                                  const rhi::RenderPassDesc *const spatial_pass = nullptr,
                                  const std::span<const lighting::PackedCH> ch_override = {},
-                                 const bool include_background = false, const bool camera_spotlight = false) {
+                                 const bool include_background = false, const bool camera_spotlight = false,
+                                 const GridRenderTuning &tuning = {}) {
             auto ch = uniformCH(float3{1.0f, 1.0f, 1.0f});
             ch.m_coefficients[2u] = float3{sine, sine, sine} / static_cast<float>(kInvSqrtPi);
             const auto packed = lighting::packCH(ch);
@@ -1963,7 +1964,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
 
             PPR_TEST_ASSERT(not grid.update(
-                TimeSpan{}, snapshot, spatial_pass != nullptr, float2{1.0f, 1.0f}, 0u, float3{zero_v}, spot_window));
+                TimeSpan{}, snapshot, spatial_pass != nullptr, float2{1.0f, 1.0f}, 0u, float3{zero_v}, spot_window,
+                tuning));
 
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareBackgroundInputs(context, snapshot, viewport, scissor));
@@ -2126,6 +2128,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(std::abs(open_artwork - 0.6f) <= 0.003f);
         PPR_TEST_ASSERT(rim_artwork < open_artwork - 0.03f and joined_artwork < rim_artwork - 0.03f);
 
+        const auto unoccluded = capture(0.0f, true, nullptr, {}, false, false, {.m_backdrop_occlusion = 0.0f});
+        PPR_TEST_ASSERT(std::abs(rgb(unoccluded, joined_receiver).z - open_artwork) < 0.003f);
+
         const float3 transmitted = rgb(uniform, glass);
         PPR_TEST_ASSERT(transmitted.z > 0.25f and close3(transmitted, baked_artwork, 0.003f));
 
@@ -2220,6 +2225,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(std::abs(blue_below - blue_above) < 0.025f);
         }
 
+        std::ignore = capture(0.0f, false, nullptr, {}, true, false, {.m_rim_reach = 0.0f});
+        const auto no_rim_depth = readTexture(fixture.device(), *depth);
+        float former_rim{}, still_solid{};
+        read_projected(no_rim_depth, float3{17.955f, 24.0f, 0.0f}, former_rim);
+        read_projected(no_rim_depth, float3{16.29f, 24.0f, 0.0f}, still_solid);
+        PPR_TEST_ASSERT(former_rim == 1.0f and std::abs(still_solid - front_depth) < 1.0e-5f);
+
         // The metal has no diffuse lobe and the probe field contributes no
         // radiance. Moving the camera must move the bright spot off this hit.
         const auto dark = lighting::packCH(uniformCH(float3{0.0f, 0.0f, 0.0f}));
@@ -2234,6 +2246,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const float3 centred = rgb(lit, metal);
         PPR_TEST_ASSERT(centred.x > 0.07f and centred.x < 0.14f);
         PPR_TEST_ASSERT(centred.x > 3.0f * centred.y and centred.z < 0.001f);
+
+        const auto headlight_off = capture(
+            0.0f, false, nullptr, dark_probes, false, true, {.m_headlight_strength = 0.0f});
+        PPR_TEST_ASSERT(close3(rgb(headlight_off, metal), float3{zero_v}, 0.0001f));
 
         const float3 dielectric = rgb(lit, float3{21.5f, 24.5f, 0.0f});
         PPR_TEST_ASSERT(dielectric.x > 0.001f and dielectric.x < centred.x);
@@ -2854,7 +2870,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             fixture.shutdown();
         };
 
-        PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 368u);
+        PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 400u);
         const auto verify_frame = [&](const char *const file, const char *const module_name, const std::size_t size,
                                       const std::initializer_list<std::pair<const char *, u32>> fields) {
             shader::SharedModule module{};
@@ -2909,6 +2925,21 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
                 PPR_TEST_ASSERT(matched);
             }
+
+            const auto tuning_index = frame->findFieldIndexByName("m_tuning");
+            PPR_TEST_ASSERT(tuning_index >= 0);
+            auto *const tuning = frame->getFieldByIndex(static_cast<unsigned int>(tuning_index))->getTypeLayout();
+            PPR_TEST_ASSERT(tuning->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(GridRenderTuning));
+
+            constexpr std::array tuning_fields{
+                "m_headlight_strength", "m_headlight_radius", "m_headlight_falloff", "m_relief_depth", "m_rim_reach",
+                "m_backdrop_occlusion", "m_refraction_strength", "m_reserved"};
+            PPR_TEST_ASSERT(tuning->getFieldCount() == tuning_fields.size());
+            for (u32 index = 0u; index < tuning_fields.size(); ++index) {
+                auto *const field = tuning->getFieldByIndex(index);
+                PPR_TEST_ASSERT(std::string_view{field->getName()} == tuning_fields[index]);
+                PPR_TEST_ASSERT(field->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM) == index * sizeof(float));
+            }
         };
 
         verify_frame(
@@ -2918,14 +2949,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 {"m_camera_forward_y", 320u}, {"m_camera_forward_z", 324u}, {"m_camera_ortho", 328u},
                 {"m_has_resolved_cells", 332u}, {"m_material_gradient_scale_x", 336u},
                 {"m_material_gradient_scale_y", 340u}, {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u},
-                {"m_ambient_irradiance", 352u}});
+                {"m_ambient_irradiance", 352u}, {"m_tuning", 368u}});
         verify_frame(
-            "grid_background.slang", "grid_background", 256u,
+            "grid_background.slang", "grid_background", 288u,
             {{"m_inverse_view_projection", 0u}, {"m_layers", 64u}, {"m_camera_origin", 192u}, {"m_raster_extent", 200u},
                 {"m_cell_size_m", 208u}, {"m_receiver_z", 212u}, {"m_sampling", 216u}, {"m_lighting_flags", 220u},
                 {"m_far_artwork_z", 224u}, {"m_terrain_edge", 228u}, {"m_camera_spot_center", 232u},
                 {"m_camera_spot_inverse_width", 240u}, {"m_terrain_visual_count", 244u}, {"m_reserved0", 248u},
-                {"m_reserved1", 252u}});
+                {"m_reserved1", 252u}, {"m_tuning", 256u}});
     };
 
     // ------------------------------------------------------------------

@@ -135,6 +135,8 @@ export namespace pP {
         struct AppliedPictureKey {
             SurfaceIdentity m_surface{};
             std::array<float, 32u> m_matrices{};
+            // Compare appearance, so restoring tuning can reuse an existing picture.
+            std::array<float, 7u> m_grid_tuning{};
             Viewport m_viewport{};
             PresentationGrid m_grid{};
             u64 m_cut{};

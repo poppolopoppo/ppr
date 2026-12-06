@@ -1310,6 +1310,17 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const auto unauthorized = choose(sealed, wrong_publication);
         PPR_TEST_ASSERT(not unauthorized and unauthorized.error() == PictureAbsence::WorldPictureUnavailable);
 
+        auto tuned = desired;
+        tuned.m_key.m_grid_tuning[0u] = 2.0f;
+        const auto tuned_scene = selectPictureSource(sealed, tuned, held);
+        PPR_TEST_ASSERT(tuned_scene and std::get<ReleasedAB>(*tuned_scene).scene.m_stamp == scene);
+
+        const auto tuned_read_only = selectPictureSource(read_only, tuned, held);
+        PPR_TEST_ASSERT(not tuned_read_only and tuned_read_only.error() == PictureAbsence::WorldPictureUnavailable);
+        tuned.m_key.m_grid_tuning = desired.m_key.m_grid_tuning;
+        const auto restored = selectPictureSource(read_only, tuned, held);
+        PPR_TEST_ASSERT(restored and std::get<RetainedB>(*restored).picture == all.m_accepted->m_picture);
+
         // Same S, world, surface and extent; V1 must redraw S while sealed.
         CameraSnapshot zoom = camera;
         ++zoom.m_revision;

@@ -1,6 +1,7 @@
 #include "grid_background_world.slang"
 #include "world_lighting_codec.slang"
 #include "grid_background_probe_dc.slang"
+#include "grid_render_tuning.slang"
 #include "grid_visual.slang"
 #include "grid_voxel_ao.slang"
 #include "world_lighting_material.slang"
@@ -29,7 +30,7 @@ struct BackgroundLayer {
     float m_linear_tint_b;
 };
 
-// 256-byte GridPass::BackgroundFrame. Artwork uses two planes, with one
+// 288-byte GridPass::BackgroundFrame. Artwork uses two planes, with one
 // lighting and reconstruction receiver immediately behind the visual slab.
 struct BackgroundFrame {
     float4x4 m_inverse_view_projection;
@@ -47,6 +48,7 @@ struct BackgroundFrame {
     uint m_terrain_visual_count;
     uint m_reserved0;
     uint m_reserved1;
+    GridRenderTuning m_tuning;
 };
 
 ConstantBuffer<BackgroundFrame> g_grid_frame;
@@ -102,7 +104,7 @@ float backgroundVoxelVisibility(float2 world_cells) {
         backgroundVoxelOccupancy(cell - x - y, edge), backgroundVoxelOccupancy(cell + x - y, edge),
         backgroundVoxelOccupancy(cell + x + y, edge), backgroundVoxelOccupancy(cell - x + y, edge));
     const float4 levels = voxelCornerOcclusion(center, sides, corners);
-    return 1.0 - 0.45 * voxelOcclusionAt(levels, frac(world_cells));
+    return 1.0 - g_grid_frame.m_tuning.m_backdrop_occlusion * voxelOcclusionAt(levels, frac(world_cells));
 }
 
 struct BackgroundVertexOutput {
@@ -220,7 +222,7 @@ float4 shadeBackground(BackgroundVertexOutput input, uint raster_sample, uint sa
         const float2 extent = g_grid_frame.m_raster_extent;
         const float2 offset = (input.uv * extent - g_grid_frame.m_camera_spot_center) *
             g_grid_frame.m_camera_spot_inverse_width;
-        incident += kCameraSpotHalo * cameraSpotBeam(offset);
+        incident += kCameraSpotHalo * cameraSpotBeam(offset, g_grid_frame.m_tuning);
     }
 
     float3 result = float3(0.0);

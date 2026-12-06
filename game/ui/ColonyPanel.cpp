@@ -628,6 +628,163 @@ namespace pP::colony {
         }
 
         // ------------------------------------------------------------------
+        // render debug popup
+        // ------------------------------------------------------------------
+
+        void drawGridRenderTuning_(GridRenderTuning &tuning) {
+            const auto slider = [](const char *const label, float &value, const float min, const float max,
+                                    const char *const format) {
+                float draft = value;
+                if (ImGui::SliderFloat(label, &draft, min, max, format, ImGuiSliderFlags_AlwaysClamp) and
+                    std::isfinite(draft)) {
+                    value = std::clamp(draft, min, max);
+                }
+            };
+
+            if (ImGui::CollapsingHeader("Headlight", ImGuiTreeNodeFlags_DefaultOpen)) {
+                slider("Strength", tuning.m_headlight_strength, 0.0f, GridRenderTuning::kMaxHeadlightStrength, "%.2fx");
+                slider(
+                    "Radius", tuning.m_headlight_radius, GridRenderTuning::kMinHeadlightRadius,
+                    GridRenderTuning::kMaxHeadlightRadius, "%.2fx");
+                ImGui::SetItemTooltip("Radius as a fraction of the visible window width.");
+                slider(
+                    "Falloff", tuning.m_headlight_falloff, GridRenderTuning::kMinHeadlightFalloff,
+                    GridRenderTuning::kMaxHeadlightFalloff, "%.1f");
+                ImGui::SetItemTooltip("Higher values concentrate the beam around the centre.");
+            }
+
+            if (ImGui::CollapsingHeader("Terrain", ImGuiTreeNodeFlags_DefaultOpen)) {
+                slider("Surface relief", tuning.m_relief_depth, 0.0f, GridRenderTuning::kMaxReliefDepth, "%.2fx");
+                slider("Chipped-rim reach", tuning.m_rim_reach, 0.0f, GridRenderTuning::kMaxRimReach, "%.2fx");
+                ImGui::SetItemTooltip("Changes the visible rim without moving collision geometry.");
+                slider(
+                    "Backdrop contact shadow", tuning.m_backdrop_occlusion, 0.0f,
+                    GridRenderTuning::kMaxBackdropOcclusion, "%.2f");
+            }
+
+            if (ImGui::CollapsingHeader("Transmission", ImGuiTreeNodeFlags_DefaultOpen)) {
+                slider(
+                    "Refraction strength", tuning.m_refraction_strength, 0.0f, GridRenderTuning::kMaxRefractionStrength,
+                    "%.2fx");
+                ImGui::SetItemTooltip("Zero removes backdrop distortion while preserving tint and absorption.");
+            }
+
+            if (ImGui::Button("Reset rendering tuning")) {
+                tuning = GridRenderTuning{};
+            }
+            ImGui::SetItemTooltip("Restores the default tuning for this session.");
+        }
+
+        void drawRenderDebug_(ColonyUiState &state, const bool simulation_paused, std::optional<ColonyIntent> &intent) {
+            const float fs = ImGui::GetFontSize();
+            const float width = std::min(28.0f * fs, ImGui::GetMainViewport()->WorkSize.x);
+            ImGui::SetNextWindowSize(ImVec2{width, 0.0f}, ImGuiCond_Always);
+            if (not ImGui::BeginPopup("##render_debug")) {
+                return;
+            }
+            PPR_DEFER {
+                ImGui::EndPopup();
+            };
+
+            if (ImGui::Button("Save screenshot (PNG)")) {
+                intent = ColonyIntent{.m_kind = EColonyIntent::save_screenshot};
+            }
+            ImGui::SetItemTooltip("Writes the presented frame to captures/ and logs the reproduction record.");
+
+            ImGui::SameLine();
+            bool running = not simulation_paused;
+            if (ImGui::Checkbox("Simulation running", &running)) {
+                intent = ColonyIntent{.m_kind = EColonyIntent::pause_toggle};
+            }
+
+            if (not ImGui::BeginTabBar("##render_debug_tabs")) {
+                return;
+            }
+            PPR_DEFER {
+                ImGui::EndTabBar();
+            };
+            ImGui::PushItemWidth(fs * 9.0f);
+            PPR_DEFER {
+                ImGui::PopItemWidth();
+            };
+
+            if (ImGui::BeginTabItem("Scene")) {
+                if (ImGui::BeginMenu("Overlay")) {
+                    for (const auto &entry: lighting_diagnostic_domain.m_entries) {
+                        if (ImGui::MenuItem(
+                                entry.m_name.data(), nullptr, state.m_world_light.m_diagnostic == entry.m_value)) {
+                            state.m_world_light.m_diagnostic = entry.m_value;
+                        }
+                    }
+
+                    ImGui::EndMenu();
+                }
+
+                ImGui::SeparatorText("Frame parts");
+                ImGui::Checkbox("Background", &state.m_scene_visibility.m_background);
+                ImGui::SetItemTooltip("Hide the scene draw without removing the optical backdrop.");
+                ImGui::Checkbox("Terrain (opaque + translucent)", &state.m_scene_visibility.m_terrain);
+                ImGui::SetItemTooltip("Terrain still participates in occupancy, backdrop rejection and lighting.");
+                ImGui::Checkbox("Particles (solid/liquid/gas)", &state.m_scene_visibility.m_particles);
+                ImGui::SetItemTooltip("Particle projection, preparation, lighting and terrain retirement continue.");
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("Lighting")) {
+                auto &light = state.m_world_light;
+                int sky_hour = static_cast<int>(std::clamp(light.m_sky_hour, -1, 23));
+                if (ImGui::SliderInt("Sky hour", &sky_hour, -1, 23, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                    light.m_sky_hour = static_cast<i32>(sky_hour);
+                }
+
+                ui::editLightingGain(
+                    "Sky intensity", light.m_sky_intensity, WorldLightingControls::kMaxSkyIntensity, "%.2fx");
+                ui::editLightingAmbientColor("Ambient color", light.m_ambient_color);
+                ui::editLightingGain("Ambient intensity", light.m_ambient_intensity, 1.0f, "%.2f");
+                ui::editLightingGain(
+                    "Diffuse boost", light.m_diffuse_boost, WorldLightingControls::kMaxDiffuseBoost, "%.2f");
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("Tuning")) {
+                drawGridRenderTuning_(state.m_grid_tuning);
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("Post")) {
+                int pixel_scale = static_cast<int>(std::clamp(state.m_pixel_scale, 1u, 8u));
+                if (ImGui::SliderInt("Pixel scale (1/P)", &pixel_scale, 1, 8, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                    state.m_pixel_scale = static_cast<u32>(pixel_scale);
+                }
+
+                ImGui::Checkbox("4× MSAA upsampling", &state.m_msaa_upsampling);
+                ImGui::SetItemTooltip("Off renders one sample per resolved pixel without temporal reconstruction.");
+                if (not state.m_msaa_upsampling) {
+                    ImGui::TextDisabled("1× pixel debug — not the shipping image.");
+                }
+
+                ImGui::Checkbox("Bloom", &state.m_post.m_bloom);
+
+                ImGui::SeparatorText("Exposure");
+                bool fixed_exposure = not state.m_post.m_auto_exposure;
+                if (ImGui::Checkbox("Fixed exposure", &fixed_exposure)) {
+                    state.m_post.m_auto_exposure = not fixed_exposure;
+                }
+                ImGui::SetItemTooltip("Checked disables histogram adaptation; total exposure is exp2(offset).");
+
+                float exposure_offset = state.m_post.m_exposure_ev;
+                if (ImGui::SliderFloat(
+                        "Exposure offset (EV)", &exposure_offset, -16.0f, 16.0f, "%+.2f",
+                        ImGuiSliderFlags_AlwaysClamp) and
+                    std::isfinite(exposure_offset)) {
+                    state.m_post.m_exposure_ev = std::clamp(exposure_offset, -16.0f, 16.0f);
+                }
+
+                ImGui::EndTabItem();
+            }
+        }
+
+        // ------------------------------------------------------------------
         // top bar
         // ------------------------------------------------------------------
 
@@ -797,89 +954,7 @@ namespace pP::colony {
                 ImGui::OpenPopup("##render_debug");
             }
 
-            if (ImGui::BeginPopup("##render_debug")) {
-                if (ImGui::BeginMenu("Overlay")) {
-                    for (const auto &entry: lighting_diagnostic_domain.m_entries) {
-                        if (ImGui::MenuItem(
-                                entry.m_name.data(), nullptr, state.m_world_light.m_diagnostic == entry.m_value)) {
-                            state.m_world_light.m_diagnostic = entry.m_value;
-                        }
-                    }
-
-                    ImGui::EndMenu();
-                }
-
-                if (ImGui::Button("Save screenshot (PNG)")) {
-                    intent = ColonyIntent{.m_kind = EColonyIntent::save_screenshot};
-                }
-                ImGui::SetItemTooltip("Writes the presented frame to captures/ and logs the reproduction record.");
-
-                ImGui::TextDisabled("Pixel scale (1/P)");
-                ImGui::SetNextItemWidth(fs * 8.0f);
-                int pixel_scale = static_cast<int>(std::clamp(state.m_pixel_scale, 1u, 8u));
-                if (ImGui::SliderInt("##debug_pixel_scale", &pixel_scale, 1, 8)) {
-                    state.m_pixel_scale = static_cast<u32>(pixel_scale);
-                }
-
-                ImGui::Checkbox("4× MSAA upsampling", &state.m_msaa_upsampling);
-                ImGui::SetItemTooltip("Off renders one sample per resolved pixel without temporal reconstruction.");
-                if (not state.m_msaa_upsampling) {
-                    ImGui::TextDisabled("1× pixel debug — not the shipping image.");
-                }
-
-                ImGui::TextDisabled("Sky hour");
-                ImGui::SetNextItemWidth(fs * 8.0f);
-                int sky_hour = static_cast<int>(std::clamp(state.m_world_light.m_sky_hour, -1, 23));
-                if (ImGui::SliderInt("##debug_sky_hour", &sky_hour, -1, 23)) {
-                    state.m_world_light.m_sky_hour = static_cast<i32>(sky_hour);
-                }
-
-                ImGui::SetNextItemWidth(fs * 8.0f);
-                ui::editLightingGain(
-                    "Sky intensity", state.m_world_light.m_sky_intensity, WorldLightingControls::kMaxSkyIntensity,
-                    "%.2fx");
-
-                ImGui::SetNextItemWidth(fs * 8.0f);
-                ui::editLightingAmbientColor("Ambient color", state.m_world_light.m_ambient_color);
-
-                ImGui::SetNextItemWidth(fs * 8.0f);
-                ui::editLightingGain("Ambient intensity", state.m_world_light.m_ambient_intensity, 1.0f, "%.2f");
-
-                ImGui::SetNextItemWidth(fs * 8.0f);
-                ui::editLightingGain(
-                    "Diffuse boost", state.m_world_light.m_diffuse_boost, WorldLightingControls::kMaxDiffuseBoost,
-                    "%.2f");
-
-                if (ImGui::MenuItem("Simulation running", nullptr, not colony.m_paused)) {
-                    intent = ColonyIntent{.m_kind = EColonyIntent::pause_toggle};
-                }
-
-                ImGui::SeparatorText("Frame parts");
-                ImGui::MenuItem("Background", nullptr, &state.m_scene_visibility.m_background);
-                ImGui::SetItemTooltip("Hide the scene draw without removing the optical backdrop.");
-                ImGui::MenuItem("Terrain (opaque + translucent)", nullptr, &state.m_scene_visibility.m_terrain);
-                ImGui::SetItemTooltip("Terrain still participates in occupancy, backdrop rejection and lighting.");
-                ImGui::MenuItem("Particles (solid/liquid/gas)", nullptr, &state.m_scene_visibility.m_particles);
-                ImGui::SetItemTooltip("Particle projection, preparation, lighting and terrain retirement continue.");
-
-                ImGui::Checkbox("Bloom", &state.m_post.m_bloom);
-
-                ImGui::SeparatorText("Exposure");
-                bool fixed_exposure = not state.m_post.m_auto_exposure;
-                if (ImGui::Checkbox("Fixed exposure", &fixed_exposure)) {
-                    state.m_post.m_auto_exposure = not fixed_exposure;
-                }
-                ImGui::SetItemTooltip("Checked disables histogram adaptation; total exposure is exp2(offset).");
-
-                ImGui::TextDisabled("Exposure offset (EV)");
-                ImGui::SetNextItemWidth(fs * 8.0f);
-                float exposure_offset = state.m_post.m_exposure_ev;
-                if (ImGui::SliderFloat("##debug_exposure_offset", &exposure_offset, -16.0f, 16.0f, "%+.2f")) {
-                    state.m_post.m_exposure_ev = std::clamp(exposure_offset, -16.0f, 16.0f);
-                }
-
-                ImGui::EndPopup();
-            }
+            drawRenderDebug_(state, colony.m_paused, intent);
 
             management(ui::icons::kChartLabel, EColonyIntent::toggle_performance);
             management(ui::icons::kHelpLabel, EColonyIntent::help);

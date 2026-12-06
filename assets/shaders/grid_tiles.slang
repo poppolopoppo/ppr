@@ -1,4 +1,5 @@
 #include "world_lighting_codec.slang"
+#include "grid_render_tuning.slang"
 // The one particle shape constant set, shared with the prepare cull.
 #include "grid_particle_native.slang"
 // Screen-space density kernel and composite mathematics. The 1x accumulation
@@ -59,6 +60,7 @@ struct GridFrame {
     uint m_reserved_sampling1;
     uint m_reserved_sampling2;
     float4 m_ambient_irradiance; // RGB: ambient fill; W: inverse visible window width, or zero with spotlight off.
+    GridRenderTuning m_tuning;
 };
 static const uint kGridFrameHasResolvedCells = 1u;
 static const uint kGridFrameHasParticleOwnership = 2u;
@@ -324,9 +326,11 @@ float4 liquidSurfaceResponse(
     }
 
     float2 offset_pixels = float2(0.0);
-    if (optical_blend && visual.m_ior > 1.0 && visual.m_refraction_depth_m > 0.0 && any(normal.xy != 0.0)) {
+    const float refraction = g_grid_frame.m_tuning.m_refraction_strength;
+    if (refraction > 0.0 && optical_blend && visual.m_ior > 1.0 && visual.m_refraction_depth_m > 0.0 &&
+        any(normal.xy != 0.0)) {
         float2 displacement = artworkRefractionDisplacement(
-            normal.xy, normal.z, (1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m);
+            normal.xy, normal.z, (1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m, refraction);
         float4 start = mul(float4(hit, 1.0), g_grid_frame.m_view_projection);
         float4 shifted = mul(float4(hit.xy + displacement, hit.z, 1.0), g_grid_frame.m_view_projection);
         if (abs(start.w) > 1.0e-6 && abs(shifted.w) > 1.0e-6) {
@@ -502,8 +506,8 @@ float4 shadeGridReactive(
         const CH coefficients = sampleFineCH(
             input.fine_position, g_grid_frame.m_reserved_sampling0, int2(floor(input.position.xy)), raster_sample);
         return categoricalMaterialSurface(
-            visual, material, resolved, context, view, h, orthographic, g_grid_frame.m_ambient_irradiance.rgb,
-            coefficients, g_textures, g_sampler, point_sample);
+            visual, material, resolved, context, view, h, orthographic, g_grid_frame.m_tuning.m_relief_depth,
+            g_grid_frame.m_ambient_irradiance.rgb, coefficients, g_textures, g_sampler, point_sample);
     }
 
     float4 surface = materialSurface(
@@ -792,7 +796,8 @@ float4 shadeParticleReactive(
     if (g_grid_frame.m_ambient_irradiance.w > 0.0) {
         const float4 viewport = g_grid_frame.m_viewport;
         const float2 center = viewport.xy + g_grid_frame.m_camera_spot_center;
-        lighting += kCameraSpotHalo * cameraSpotBeam((input.position.xy - center) * g_grid_frame.m_ambient_irradiance.w);
+        const float2 offset = (input.position.xy - center) * g_grid_frame.m_ambient_irradiance.w;
+        lighting += kCameraSpotHalo * cameraSpotBeam(offset, g_grid_frame.m_tuning);
     }
 
     float3 color = tint * element.rgb * lighting;
@@ -1496,9 +1501,10 @@ float4 particleLiquidInterface(
 
     float2 extent = g_grid_frame.m_viewport.zw;
     float2 offset = 0.0;
-    if (visual.m_ior > 1.0 && path_m > 0.0 && visual.m_refraction_depth_m > 0.0) {
+    const float refraction = g_grid_frame.m_tuning.m_refraction_strength;
+    if (refraction > 0.0 && visual.m_ior > 1.0 && path_m > 0.0 && visual.m_refraction_depth_m > 0.0) {
         float distance = (1.0 - 1.0 / visual.m_ior) * min(path_m, visual.m_refraction_depth_m);
-        float2 displacement = artworkRefractionDisplacement(normal.xy, abs(normal.z), distance);
+        float2 displacement = artworkRefractionDisplacement(normal.xy, abs(normal.z), distance, refraction);
         float4 shifted = mul(float4(hit.xy + displacement, hit.z, 1.0), g_grid_frame.m_view_projection);
         if (all(isfinite(shifted)) && shifted.w > 1.0e-6) {
             offset = (shifted.xy / shifted.w - clip.xy / clip.w) * float2(0.5, -0.5) * extent;
@@ -1579,7 +1585,7 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
     if (g_grid_frame.m_ambient_irradiance.w > 0.0) {
         const float2 extent = g_grid_frame.m_viewport.zw;
         const float2 offset = (uv * extent - g_grid_frame.m_camera_spot_center) * g_grid_frame.m_ambient_irradiance.w;
-        const float beam = cameraSpotBeam(offset);
+        const float beam = cameraSpotBeam(offset, g_grid_frame.m_tuning);
         spot = cameraSpotResponse(
             beam, sample.m_normal, view, sample.m_base.rgb, visual.m_metallic, visual.m_roughness, visual.m_ior);
     }

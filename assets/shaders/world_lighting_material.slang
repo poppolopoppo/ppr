@@ -122,19 +122,6 @@ float3 materialF0(float3 reflectance, float metallic, float eta) {
 // Keep the diffuse halo faint so the headlight reads through material highlights.
 static const float kCameraSpotHalo = 0.001;
 
-// The circular beam reaches zero at 85% of the viewport width.
-float cameraSpotBeam(float2 offset) {
-    const float radius = 0.85;
-    const float distanceSquared = dot(offset, offset) / (radius * radius);
-    if (distanceSquared >= 1.0)
-        return 0.0;
-
-    // Remove the remaining exponential tail at the rim without dimming the centre.
-    const float falloff = 16.0;
-    const float rim = exp2(-falloff);
-    return (exp2(-falloff * distanceSquared) - rim) / (1.0 - rim);
-}
-
 struct CameraSpotResponse {
     float3 diffuse;
     float3 specular;

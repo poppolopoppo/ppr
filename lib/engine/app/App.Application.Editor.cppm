@@ -112,6 +112,7 @@ export namespace pP {
             const WorldLightingControls &lighting = {}) noexcept;
 
         // Session diagnostics; changes are snapshotted in the next request.
+        void setGridRenderTuning(const GridRenderTuning &tuning) noexcept;
         void setSceneVisibility(const SceneVisibility &visibility) noexcept;
         void setMsaaUpsampling(bool enabled) noexcept;
 
@@ -496,6 +497,7 @@ export namespace pP {
         std::unique_ptr<GridPass> m_grid_pass{};
         std::unique_ptr<PostProcessPass> m_post_process{};
         std::unique_ptr<ReconstructionPass> m_reconstruction{};
+        GridRenderTuning m_grid_tuning{};
         PostProcessSettings m_post_settings{};
         u32 m_pixel_scale{3u};
         LightingInspectionSettings m_inspection{};

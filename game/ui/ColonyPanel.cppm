@@ -201,6 +201,8 @@ export namespace pP::colony {
         /// transaction, and never persisted). Pixelization is the retained
         /// resolution control P1..8, default 3.
         PostProcessSettings m_post_process{};
+        // Rendering debug overrides live for this session only.
+        GridRenderTuning m_grid_tuning{};
         u32 m_pixel_scale{3u};
         SceneVisibility m_scene_visibility{};
         bool m_msaa_upsampling{true};

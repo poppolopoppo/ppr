@@ -169,7 +169,7 @@ namespace pP {
         const auto grid_update = m_grid_pass->update(
             request.m_packet->m_delta_time, scene_camera, spatial_msaa, m_reconstruction->materialGradientScale(),
             GridPass::packSamplingKey(sampling.m_phase, sampling.m_history_usable, sampling.m_cycle),
-            ambient_irradiance, m_reconstruction->sceneWindowViewport());
+            ambient_irradiance, m_reconstruction->sceneWindowViewport(), request.m_grid_tuning);
         if (grid_update) {
             return grid_update;
         }

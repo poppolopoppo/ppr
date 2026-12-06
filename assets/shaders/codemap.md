@@ -189,11 +189,14 @@ resulting immutable texture.
   looks it up by string.
 - `grid_tiles.slang` shares the row-major, row-vector convention (`mul(world, m_view_projection)`,
   `view * projection`, `[0,1]` depth, no transpose/Y flip) on the z = 0 plane. Its
-  368-byte `ConstantBuffer<GridFrame> g_grid_frame` carries the raster matrix, visibility lookup
+  400-byte `ConstantBuffer<GridFrame> g_grid_frame` carries the raster matrix, visibility lookup
   flag, cell metric, surface/diagnostic mode and boundary material ID. Terrain sampling uses
   the per-axis source-to-target lattice pitch (Hable `S/B`, otherwise native unity).
   Ortho relief uses a fixed world-space tilt and one unshifted ARH sample; only albedo
   and normal move. Perspective relief uses the real ray. Former lens words are reserved.
+  `grid_render_tuning.slang` shares the 32-byte live tuning block across the grid,
+  slab and backdrop frames. These values tune visible shading and apron reach;
+  optical absorption, collision geometry and Hable's history rules stay independent.
 - `grid_tiles.slang` draws six non-indexed verts (two triangles) per tile rect from
   `StructuredBuffer<GridTilePayload> g_tiles` (CPU-mirrored 32 B: rect + material + cell-word base +
   flags + pad); rasterizer culling is off. Payload tables begin at zero; the
