@@ -32,14 +32,17 @@ namespace pP {
             float m_bloom_intensity;
             float m_manual_ev;
             u32 m_bloom_enabled;
-            u32 m_reserved0;
-            u32 m_reserved1;
-            u32 m_reserved2;
+            float m_fusion_strength;
+            float m_short_exposure;
+            float m_highlight_start;
         };
         static_assert(sizeof(PostParameters) == 32u and alignof(PostParameters) == 16u);
         static_assert(PPR_OFFSETOF(PostParameters, m_bloom_intensity) == 8u);
         static_assert(PPR_OFFSETOF(PostParameters, m_manual_ev) == 12u);
         static_assert(PPR_OFFSETOF(PostParameters, m_bloom_enabled) == 16u);
+        static_assert(PPR_OFFSETOF(PostParameters, m_fusion_strength) == 20u);
+        static_assert(PPR_OFFSETOF(PostParameters, m_short_exposure) == 24u);
+        static_assert(PPR_OFFSETOF(PostParameters, m_highlight_start) == 28u);
 
         // Mirrors present_scene.slang: exact integer resolved pixels, the single
         // SDR sRGB encoding decision for the acquired surface, and the
@@ -112,8 +115,29 @@ namespace pP {
         static_assert(PPR_OFFSETOF(AutoExposureParameters, m_ev_max) == 8u);
         static_assert(PPR_OFFSETOF(AutoExposureParameters, m_enabled) == 12u);
 
+        struct alignas(16) FusionParameters {
+            u32 m_width;
+            u32 m_height;
+            float m_manual_ev;
+            u32 m_levels;
+            float m_bloom_intensity;
+            u32 m_bloom_enabled;
+            float m_short_exposure;
+            u32 m_reserved1;
+        };
+        static_assert(sizeof(FusionParameters) == 32u and alignof(FusionParameters) == 16u);
+        static_assert(PPR_OFFSETOF(FusionParameters, m_height) == 4u);
+        static_assert(PPR_OFFSETOF(FusionParameters, m_manual_ev) == 8u);
+        static_assert(PPR_OFFSETOF(FusionParameters, m_levels) == 12u);
+        static_assert(PPR_OFFSETOF(FusionParameters, m_bloom_intensity) == 16u);
+        static_assert(PPR_OFFSETOF(FusionParameters, m_bloom_enabled) == 20u);
+        static_assert(PPR_OFFSETOF(FusionParameters, m_short_exposure) == 24u);
+
         constexpr std::array<const char *, 3> kBloomEntryPoints{"prefilterBloom", "downsampleBloom", "upsampleBloom"};
         constexpr std::array<const char *, 2> kHistogramEntryPoints{"computeLuminanceAndClear", "buildHistogram"};
+        constexpr std::array<const char *, 3u> kFusionEntryPoints{
+            "seedExposureFusion", "reduceExposureFusion", "reconstructExposureFusion"};
+        constexpr u32 kFusionBlockSize{4u};
 
         [[nodiscard]] rhi::BufferRange fullRange(rhi::IBuffer *const buffer) noexcept {
             return {.offset = 0u, .size = buffer->getDesc().size};
@@ -426,7 +450,10 @@ namespace pP {
                 PostProcess,
                 hasFieldOffset(layout, "m_bloom_intensity", PPR_OFFSETOF(PostParameters, m_bloom_intensity)) and
                         hasFieldOffset(layout, "m_manual_ev", PPR_OFFSETOF(PostParameters, m_manual_ev)) and
-                        hasFieldOffset(layout, "m_bloom_enabled", PPR_OFFSETOF(PostParameters, m_bloom_enabled))
+                        hasFieldOffset(layout, "m_bloom_enabled", PPR_OFFSETOF(PostParameters, m_bloom_enabled)) and
+                        hasFieldOffset(layout, "m_fusion_strength", PPR_OFFSETOF(PostParameters, m_fusion_strength)) and
+                        hasFieldOffset(layout, "m_short_exposure", PPR_OFFSETOF(PostParameters, m_short_exposure)) and
+                        hasFieldOffset(layout, "m_highlight_start", PPR_OFFSETOF(PostParameters, m_highlight_start))
                     ? std::error_code{}
                     : std::make_error_code(std::errc::invalid_argument));
         }
@@ -568,6 +595,39 @@ namespace pP {
                 PostProcess, device.createComputePipeline(pipeline, m_bloom_pipelines[index].writeRef()));
         }
 
+        shader::SharedModule fusion_module{};
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess, shader_service.loadModuleFromFile(
+                             content_dir / TEXT("shaders") / TEXT("exposure_fusion.slang"), "exposure_fusion",
+                             fusion_module.writeRef()));
+        auto *const fusion_layout = parameterLayout(fusion_module.get(), "g_fusion");
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess,
+            fusion_layout != nullptr and
+                    fusion_layout->getSize(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(FusionParameters) and
+                    hasFieldOffset(fusion_layout, "m_height", PPR_OFFSETOF(FusionParameters, m_height)) and
+                    hasFieldOffset(fusion_layout, "m_manual_ev", PPR_OFFSETOF(FusionParameters, m_manual_ev)) and
+                    hasFieldOffset(fusion_layout, "m_levels", PPR_OFFSETOF(FusionParameters, m_levels)) and
+                    hasFieldOffset(
+                        fusion_layout, "m_bloom_intensity", PPR_OFFSETOF(FusionParameters, m_bloom_intensity)) and
+                    hasFieldOffset(
+                        fusion_layout, "m_bloom_enabled", PPR_OFFSETOF(FusionParameters, m_bloom_enabled)) and
+                    hasFieldOffset(fusion_layout, "m_short_exposure", PPR_OFFSETOF(FusionParameters, m_short_exposure))
+                ? std::error_code{}
+                : std::make_error_code(std::errc::invalid_argument));
+
+        for (u32 index = 0u; index < m_fusion_programs.size(); ++index) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess,
+                createProgram(
+                    device, fusion_module.get(), std::span{&kFusionEntryPoints[index], 1u}, m_fusion_programs[index]));
+            rhi::ComputePipelineDesc pipeline{};
+            pipeline.program = m_fusion_programs[index];
+            pipeline.label = kFusionEntryPoints[index];
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess, device.createComputePipeline(pipeline, m_fusion_pipelines[index].writeRef()));
+        }
+
         return {};
     }
 
@@ -588,6 +648,52 @@ namespace pP {
             PostProcess,
             rhi::countFrameResource(device.createTexture(description, &initial, slot.m_exposure.writeRef())));
         PPR_RETURN_ERROR_ON_FAIL(PostProcess, slot.m_exposure->getDefaultView(slot.m_exposure_view.writeRef()));
+        return {};
+    }
+
+    std::error_code PostProcessPass::createFusionScratch_(
+        rhi::IDevice &device, const int2 resolved_extent, FusionScratch &scratch) {
+        const u32 width = (static_cast<u32>(resolved_extent.x) + kFusionBlockSize - 1u) / kFusionBlockSize;
+        const u32 height = (static_cast<u32>(resolved_extent.y) + kFusionBlockSize - 1u) / kFusionBlockSize;
+        const u32 levels = std::min(kMaxFusionLevels, static_cast<u32>(std::bit_width(std::max(width, height))));
+
+        rhi::TextureDesc description{};
+        description.type = rhi::TextureType::Texture2D;
+        description.size = {width, height, 1u};
+        description.arrayLength = 1u;
+        description.mipCount = levels;
+        description.format = rhi::Format::RGBA16Float;
+        description.memoryType = rhi::MemoryType::DeviceLocal;
+        description.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::ShaderResource) | static_cast<u32>(rhi::TextureUsage::UnorderedAccess));
+        description.defaultState = rhi::ResourceState::UnorderedAccess;
+        description.label = "post exposure fusion pyramid";
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess,
+            rhi::countFrameResource(device.createTexture(description, nullptr, scratch.m_pyramid.writeRef())));
+        PPR_RETURN_ERROR_ON_FAIL(PostProcess, scratch.m_pyramid->getDefaultView(scratch.m_pyramid_view.writeRef()));
+
+        for (u32 level = 0u; level < levels; ++level) {
+            rhi::TextureViewDesc view{};
+            view.subresourceRange = {.layer = 0u, .layerCount = 1u, .mip = level, .mipCount = 1u};
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess, scratch.m_pyramid->createView(view, scratch.m_levels[level].writeRef()));
+        }
+
+        description.mipCount = 1u;
+        description.label = "post fused exposure lightness";
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess,
+            rhi::countFrameResource(device.createTexture(description, nullptr, scratch.m_reconstructed.writeRef())));
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess, scratch.m_reconstructed->getDefaultView(scratch.m_reconstructed_view.writeRef()));
+
+        for (u32 index = 0u; index < scratch.m_roots.size(); ++index) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess,
+                device.createRootShaderObject(m_fusion_programs[index], scratch.m_roots[index].writeRef()));
+        }
+
         return {};
     }
 
@@ -612,7 +718,9 @@ namespace pP {
         output.format = rhi::Format::RGBA16Float;
         output.memoryType = rhi::MemoryType::DeviceLocal;
         output.usage = static_cast<rhi::TextureUsage>(
-            static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
+            static_cast<u32>(rhi::TextureUsage::RenderTarget) |
+            static_cast<u32>(rhi::TextureUsage::ShaderResource) |
+            static_cast<u32>(rhi::TextureUsage::CopySource));
         output.defaultState = rhi::ResourceState::ShaderResource;
         output.label = "post display-linear output";
 
@@ -698,6 +806,8 @@ namespace pP {
         rhi::ComPtr<rhi::IShaderObject> auto_root;
         PPR_RETURN_ERROR_ON_FAIL(
             PostProcess, device.createRootShaderObject(m_auto_exposure_program, auto_root.writeRef()));
+        FusionScratch fusion;
+        PPR_RETURN_ERROR_ON_FAIL(PostProcess, createFusionScratch_(device, resolved_extent, fusion));
 
         // Commit the new cohort together. The caller proved the slot's previous
         // use complete, so replacing these objects cannot invalidate in-flight work.
@@ -714,6 +824,7 @@ namespace pP {
         slot.m_histogram_roots = std::move(histogram_roots);
         slot.m_bloom_roots = std::move(bloom_roots);
         slot.m_auto_exposure_root = std::move(auto_root);
+        slot.m_fusion = std::move(fusion);
         slot.m_extent = resolved_extent;
         slot.m_bloom_levels = bloom_levels;
         return {};
@@ -745,6 +856,8 @@ namespace pP {
         m_auto_exposure_pipeline.setNull();
         m_bloom_programs = {};
         m_bloom_pipelines = {};
+        m_fusion_programs = {};
+        m_fusion_pipelines = {};
         m_linear_sampler.setNull();
         m_linear_sampler_handle = {};
         m_empty_exposure_view.setNull();
@@ -905,6 +1018,7 @@ namespace pP {
             };
             PPR_RETURN_ERROR_ON_FAIL(PostProcess, encodeMetering_(context, slot));
         }
+
         if (settings.m_bloom_enabled) {
             context.m_encoder.pushDebugGroup("Post.Bloom", {});
             PPR_DEFER {
@@ -913,6 +1027,10 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(PostProcess, encodeBloom_(context, slot));
         } else {
             context.m_encoder.setTextureState(slot.m_bloom[0], baseRange(), rhi::ResourceState::ShaderResource);
+        }
+
+        if (settings.m_auto_exposure and settings.m_fusion.m_strength > 0.0f) {
+            PPR_RETURN_ERROR_ON_FAIL(PostProcess, encodeFusion_(context, slot));
         }
 
         m_prepared = true;
@@ -1182,6 +1300,105 @@ namespace pP {
     }
 
     // ------------------------------------------------------------------
+    // multiscale exposure fusion
+    // ------------------------------------------------------------------
+
+    std::error_code PostProcessPass::encodeFusion_(const PreRenderContext &context, OutputSlot &slot) {
+        const hal::ProfileScope scope{"App.Pass.PostProcess.ExposureFusion"};
+        context.m_encoder.pushDebugGroup("Post.ExposureFusion", {});
+        PPR_DEFER {
+            context.m_encoder.popDebugGroup();
+        };
+
+        auto &scratch = slot.m_fusion;
+        const auto &pyramid = scratch.m_pyramid->getDesc();
+        const FusionParameters parameters{
+            .m_width = static_cast<u32>(slot.m_extent.x),
+            .m_height = static_cast<u32>(slot.m_extent.y),
+            .m_manual_ev = m_pending_settings.m_exposure_ev,
+            .m_levels = pyramid.mipCount,
+            .m_bloom_intensity = m_pending_settings.m_bloom_intensity,
+            .m_bloom_enabled = m_pending_settings.m_bloom_enabled ? 1u : 0u,
+            .m_short_exposure = std::exp2(-m_pending_settings.m_fusion.m_short_stops),
+            .m_reserved1 = 0u,
+        };
+
+        const auto mip_range = [](const u32 level) {
+            return rhi::SubresourceRange{.layer = 0u, .layerCount = 1u, .mip = level, .mipCount = 1u};
+        };
+        const auto dispatch = [&](const u32 program, const u32 level) -> std::error_code {
+            const u32 width = std::max(1u, pyramid.size.width >> level);
+            const u32 height = std::max(1u, pyramid.size.height >> level);
+            auto *const pass = context.m_encoder.beginComputePass();
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess, pass != nullptr ? std::error_code{} : std::make_error_code(std::errc::io_error));
+            pass->bindPipeline(m_fusion_pipelines[program], scratch.m_roots[program]);
+            pass->dispatchCompute((width + 7u) / 8u, (height + 7u) / 8u, 1u);
+            pass->end();
+            return {};
+        };
+
+        {
+            rhi::ShaderCursor seed{scratch.m_roots[0u]};
+            rhi::ShaderCursor constants;
+            PPR_RETURN_ERROR_ON_FAIL(PostProcess, seed["g_fusion"].getDereferenced(constants));
+            PPR_RETURN_ERROR_ON_FAIL(PostProcess, constants.setData(&parameters, sizeof(parameters)));
+            PPR_RETURN_ERROR_ON_FAIL(PostProcess, seed["g_exposure"].setBinding(rhi::Binding(slot.m_exposure_view)));
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess,
+                seed["g_bloom"].setBinding(
+                    rhi::Binding(parameters.m_bloom_enabled != 0u ? slot.m_bloom_views[0u] : m_empty_exposure_view)));
+            PPR_RETURN_ERROR_ON_FAIL(PostProcess, seed["g_linear"].setDescriptorHandle(m_linear_sampler_handle));
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess, seed["g_fusion_target"].setBinding(rhi::Binding(scratch.m_levels[0u])));
+
+            const auto scene = seed["g_scene"];
+            PPR_RETURN_ERROR_ON_FAIL(PostProcess, scene.setBinding(rhi::Binding(slot.m_retained_view.m_view)));
+            context.m_encoder.setTextureState(scratch.m_pyramid, mip_range(0u), rhi::ResourceState::UnorderedAccess);
+            auto error = dispatch(0u, 0u);
+
+            // Dispatch records its own view reference. Do not retain the
+            // producer in the cached root across a switch to fixed exposure.
+            PPR_RETAIN_ERROR_ON_FAIL(
+                PostProcess, error, scene.setBinding(rhi::Binding(static_cast<rhi::ITextureView *>(nullptr))));
+            PPR_RETURN_ERROR_ON_FAIL(PostProcess, error);
+        }
+
+        // Each reduction reads a single completed mip and writes the next.
+        // Finish the final mip transition before assembling from the whole chain.
+        rhi::ShaderCursor reduce{scratch.m_roots[1u]};
+        PPR_RETURN_ERROR_ON_FAIL(PostProcess, reduce["g_linear"].setDescriptorHandle(m_linear_sampler_handle));
+        for (u32 level = 1u; level < pyramid.mipCount; ++level) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess, reduce["g_fusion_source"].setBinding(rhi::Binding(scratch.m_levels[level - 1u])));
+            PPR_RETURN_ERROR_ON_FAIL(
+                PostProcess, reduce["g_fusion_target"].setBinding(rhi::Binding(scratch.m_levels[level])));
+
+            context.m_encoder.setTextureState(
+                scratch.m_pyramid, mip_range(level - 1u), rhi::ResourceState::ShaderResource);
+            context.m_encoder.setTextureState(scratch.m_pyramid, mip_range(level), rhi::ResourceState::UnorderedAccess);
+            PPR_RETURN_ERROR_ON_FAIL(PostProcess, dispatch(1u, level));
+        }
+
+        rhi::ShaderCursor reconstruct{scratch.m_roots[2u]};
+        rhi::ShaderCursor constants;
+        PPR_RETURN_ERROR_ON_FAIL(PostProcess, reconstruct["g_fusion"].getDereferenced(constants));
+        PPR_RETURN_ERROR_ON_FAIL(PostProcess, constants.setData(&parameters, sizeof(parameters)));
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess, reconstruct["g_fusion_source"].setBinding(rhi::Binding(scratch.m_pyramid_view)));
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess, reconstruct["g_fusion_target"].setBinding(rhi::Binding(scratch.m_reconstructed_view)));
+        PPR_RETURN_ERROR_ON_FAIL(PostProcess, reconstruct["g_linear"].setDescriptorHandle(m_linear_sampler_handle));
+
+        context.m_encoder.setTextureState(
+            scratch.m_pyramid, mip_range(pyramid.mipCount - 1u), rhi::ResourceState::ShaderResource);
+        context.m_encoder.setTextureState(scratch.m_reconstructed, baseRange(), rhi::ResourceState::UnorderedAccess);
+        PPR_RETURN_ERROR_ON_FAIL(PostProcess, dispatch(2u, 0u));
+        context.m_encoder.setTextureState(scratch.m_reconstructed, baseRange(), rhi::ResourceState::ShaderResource);
+        return {};
+    }
+
+    // ------------------------------------------------------------------
     // display treatment and presentation
     // ------------------------------------------------------------------
 
@@ -1210,6 +1427,10 @@ namespace pP {
         parameters.m_bloom_intensity = m_pending_settings.m_bloom_intensity;
         parameters.m_manual_ev = m_pending_settings.m_exposure_ev;
         parameters.m_bloom_enabled = m_pending_settings.m_bloom_enabled ? 1u : 0u;
+        const auto &fusion = m_pending_settings.m_fusion;
+        parameters.m_fusion_strength = m_pending_settings.m_auto_exposure ? fusion.m_strength : 0.0f;
+        parameters.m_short_exposure = std::exp2(-fusion.m_short_stops);
+        parameters.m_highlight_start = fusion.m_highlight_start;
 
         rhi::ShaderCursor cursor{slot.m_post_root};
         rhi::ShaderCursor constants;
@@ -1222,6 +1443,11 @@ namespace pP {
                 rhi::Binding(
                     m_pending_settings.m_bloom_enabled ? slot.m_bloom_views[0] : slot.m_retained_view.m_view)));
         PPR_RETURN_ERROR_ON_FAIL(PostProcess, cursor["g_exposure"].setBinding(rhi::Binding(slot.m_exposure_view)));
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess,
+            cursor["g_fused_lightness"].setBinding(
+                rhi::Binding(
+                    parameters.m_fusion_strength > 0.0f ? slot.m_fusion.m_reconstructed_view : m_empty_exposure_view)));
         PPR_RETURN_ERROR_ON_FAIL(PostProcess, cursor["g_linear"].setDescriptorHandle(m_linear_sampler_handle));
 
         context.m_pass.pushDebugGroup("Post.ToneMap", {});

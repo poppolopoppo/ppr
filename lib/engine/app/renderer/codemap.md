@@ -599,8 +599,14 @@ validation requirements; user visual acceptance is separate.
   (min(R,256) integer blocks, fractional 10-90% trim), adaptive exposure (per-slot 1x1 offsets, previous role
   committed only on acceptance, world replacement restarts at 0) and bloom (ceil(R/2) level 0, ceil-halved
   separate unweighted images to 1x1 or six levels, edge-replicated 2x2 boxes, then a weighted descent
-  `w_l*raw_l + tent(result_(l+1))` with each weight applied once, linear-clamped [1,2,1]/4 tent). `render` combines scene + `intensity*bloom0` and invokes AgX once into its own
-  RGBA16F output. `present` loads exact integer resolved pixels at fixed P, sharpens the resolved
+  `w_l*raw_l + tent(result_(l+1))` with each weight applied once, linear-clamped [1,2,1]/4 tent).
+  Auto exposure also builds a quarter-resolution exposure-fusion pyramid (up
+  to four levels) from valid scene + `intensity*bloom0`, anchored to the adapted
+  EV. `render` combines the spatial correction with the pixel's own bracket
+  lightness in highlights while preserving the metered hue. The Debug → Post
+  tab tunes strength, short-bracket stops and highlight start for the session.
+  Fixed exposure and zero fusion strength use the direct AgX path. `present`
+  loads exact integer resolved pixels at fixed P, sharpens the resolved
   display-linear texels (one full-screen presentation-pass effect; cross taps one resolved texel apart,
   extent-clamped, so the nearest enlargement replicates the sharpened value; strength 0 = identity,
   independent of P) and encodes sRGB once. Per-slot roots
@@ -680,7 +686,7 @@ validation requirements; user visual acceptance is separate.
 - `App.Renderer.GridPass.cppm` — `GridPass` declaration (boundary structs, tile payload mirror, snapshot cache, CPU tile cache, pipeline helper)
 - `App.Renderer.GridPass.cpp` — GridPass implementations (validation/planTiles, shader program, single pipeline, upload lane, ring upload, single-draw encode)
 - `App.Renderer.Presentation.cppm/.cpp` — presentation grid math, `ResolvedHdrView`, post settings and validation
-- `App.Renderer.PostProcessPass.cppm/.cpp` — independent post owner: output cohorts, metering/adaptation, ceil bloom, once-only AgX, fixed-P presentation and settlement
+- `App.Renderer.PostProcessPass.cppm/.cpp` — independent post owner: output cohorts, metering/adaptation, ceil bloom, AgX and highlight fusion, fixed-P presentation and settlement
 - `App.Renderer.ReconstructionPass.cppm/.cpp` — always-on Hable temporal owner: padded 4x scene target, resolved history pair, padded/jittered camera, lattice reconstruction, accepted-history settlement and fenced allocation retirement
 - `App.Renderer.GpuCaches.cppm` — pass-owned cache vocabulary (handles, `TriangleBagRange`, `ResolvedBag`, `GpuMaterial`, caches)
 - `App.Renderer.GpuCaches.cpp` — cache implementations (uploads, dedup, pack, teardown)

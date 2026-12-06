@@ -631,39 +631,42 @@ namespace pP::colony {
         // render debug popup
         // ------------------------------------------------------------------
 
-        void drawGridRenderTuning_(GridRenderTuning &tuning) {
-            const auto slider = [](const char *const label, float &value, const float min, const float max,
-                                    const char *const format) {
-                float draft = value;
-                if (ImGui::SliderFloat(label, &draft, min, max, format, ImGuiSliderFlags_AlwaysClamp) and
-                    std::isfinite(draft)) {
-                    value = std::clamp(draft, min, max);
-                }
-            };
+        void editDebugSlider_(
+            const char *const label, float &value, const float min, const float max, const char *const format) {
+            float draft = value;
+            if (ImGui::SliderFloat(label, &draft, min, max, format, ImGuiSliderFlags_AlwaysClamp) and
+                std::isfinite(draft)) {
+                value = std::clamp(draft, min, max);
+            }
+        }
 
+        void drawGridRenderTuning_(GridRenderTuning &tuning) {
             if (ImGui::CollapsingHeader("Headlight", ImGuiTreeNodeFlags_DefaultOpen)) {
-                slider("Strength", tuning.m_headlight_strength, 0.0f, GridRenderTuning::kMaxHeadlightStrength, "%.2fx");
-                slider(
+                editDebugSlider_(
+                    "Strength", tuning.m_headlight_strength, 0.0f, GridRenderTuning::kMaxHeadlightStrength, "%.2fx");
+                editDebugSlider_(
                     "Radius", tuning.m_headlight_radius, GridRenderTuning::kMinHeadlightRadius,
                     GridRenderTuning::kMaxHeadlightRadius, "%.2fx");
                 ImGui::SetItemTooltip("Radius as a fraction of the visible window width.");
-                slider(
+                editDebugSlider_(
                     "Falloff", tuning.m_headlight_falloff, GridRenderTuning::kMinHeadlightFalloff,
                     GridRenderTuning::kMaxHeadlightFalloff, "%.1f");
                 ImGui::SetItemTooltip("Higher values concentrate the beam around the centre.");
             }
 
             if (ImGui::CollapsingHeader("Terrain", ImGuiTreeNodeFlags_DefaultOpen)) {
-                slider("Surface relief", tuning.m_relief_depth, 0.0f, GridRenderTuning::kMaxReliefDepth, "%.2fx");
-                slider("Chipped-rim reach", tuning.m_rim_reach, 0.0f, GridRenderTuning::kMaxRimReach, "%.2fx");
+                editDebugSlider_(
+                    "Surface relief", tuning.m_relief_depth, 0.0f, GridRenderTuning::kMaxReliefDepth, "%.2fx");
+                editDebugSlider_(
+                    "Chipped-rim reach", tuning.m_rim_reach, 0.0f, GridRenderTuning::kMaxRimReach, "%.2fx");
                 ImGui::SetItemTooltip("Changes the visible rim without moving collision geometry.");
-                slider(
+                editDebugSlider_(
                     "Backdrop contact shadow", tuning.m_backdrop_occlusion, 0.0f,
                     GridRenderTuning::kMaxBackdropOcclusion, "%.2f");
             }
 
             if (ImGui::CollapsingHeader("Transmission", ImGuiTreeNodeFlags_DefaultOpen)) {
-                slider(
+                editDebugSlider_(
                     "Refraction strength", tuning.m_refraction_strength, 0.0f, GridRenderTuning::kMaxRefractionStrength,
                     "%.2fx");
                 ImGui::SetItemTooltip("Zero removes backdrop distortion while preserving tint and absorption.");
@@ -673,6 +676,30 @@ namespace pP::colony {
                 tuning = GridRenderTuning{};
             }
             ImGui::SetItemTooltip("Restores the default tuning for this session.");
+        }
+
+        void drawExposureFusionTuning_(ExposureFusionSettings &fusion, const bool fixed_exposure) {
+            ImGui::SeparatorText("Exposure fusion");
+            if (fixed_exposure) {
+                ImGui::TextDisabled("Requires auto exposure.");
+            }
+
+            ImGui::BeginDisabled(fixed_exposure);
+            editDebugSlider_("Fusion strength", fusion.m_strength, 0.0f, 1.0f, "%.2f");
+            ImGui::SetItemTooltip("Zero keeps global auto exposure and skips local tone mapping.");
+            editDebugSlider_(
+                "Short exposure (stops)", fusion.m_short_stops, ExposureFusionSettings::kMinShortStops,
+                ExposureFusionSettings::kMaxShortStops, "%.2f");
+            ImGui::SetItemTooltip("Number of stops below the metered exposure in the shorter bracket.");
+            editDebugSlider_(
+                "Highlight start", fusion.m_highlight_start, ExposureFusionSettings::kMinHighlightStart,
+                ExposureFusionSettings::kMaxHighlightStart, "%.2f");
+            ImGui::SetItemTooltip("Metered lightness where fusion begins; raise it to protect more midtones.");
+            ImGui::EndDisabled();
+
+            if (ImGui::Button("Reset exposure fusion")) {
+                fusion = ExposureFusionSettings{};
+            }
         }
 
         void drawRenderDebug_(ColonyUiState &state, const bool simulation_paused, std::optional<ColonyIntent> &intent) {
@@ -772,14 +799,9 @@ namespace pP::colony {
                 }
                 ImGui::SetItemTooltip("Checked disables histogram adaptation; total exposure is exp2(offset).");
 
-                float exposure_offset = state.m_post.m_exposure_ev;
-                if (ImGui::SliderFloat(
-                        "Exposure offset (EV)", &exposure_offset, -16.0f, 16.0f, "%+.2f",
-                        ImGuiSliderFlags_AlwaysClamp) and
-                    std::isfinite(exposure_offset)) {
-                    state.m_post.m_exposure_ev = std::clamp(exposure_offset, -16.0f, 16.0f);
-                }
+                editDebugSlider_("Exposure offset (EV)", state.m_post.m_exposure_ev, -16.0f, 16.0f, "%+.2f");
 
+                drawExposureFusionTuning_(state.m_post_process.m_fusion, fixed_exposure);
                 ImGui::EndTabItem();
             }
         }

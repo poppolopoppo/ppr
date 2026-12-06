@@ -113,6 +113,20 @@ namespace pP {
                               ? std::error_code{}
                               : std::make_error_code(std::errc::invalid_argument));
 
+        const auto &fusion = settings.m_fusion;
+        PPR_RETURN_ERROR_ON_FAIL(
+            Presentation, std::isfinite(fusion.m_strength) and
+                                  fusion.m_strength >= 0.0f and
+                                  fusion.m_strength <= 1.0f and
+                                  std::isfinite(fusion.m_short_stops) and
+                                  fusion.m_short_stops >= ExposureFusionSettings::kMinShortStops and
+                                  fusion.m_short_stops <= ExposureFusionSettings::kMaxShortStops and
+                                  std::isfinite(fusion.m_highlight_start) and
+                                  fusion.m_highlight_start >= ExposureFusionSettings::kMinHighlightStart and
+                                  fusion.m_highlight_start <= ExposureFusionSettings::kMaxHighlightStart
+                              ? std::error_code{}
+                              : std::make_error_code(std::errc::invalid_argument));
+
         return {};
     }
 }

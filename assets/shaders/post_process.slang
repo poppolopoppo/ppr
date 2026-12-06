@@ -3,10 +3,11 @@
 // ------------------------------------------------------------------
 // Runs at the resolved content extent after world reconstruction. It consumes
 // the immutable resolved scene view and the pass-owned bloom chain, then writes
-// display-linear RGBA16F. Exposure and AgX are applied exactly once here; the
-// scene/history values stay unexposed, and presentation never repeats them.
+// display-linear RGBA16F. AgX supplies the bracket colors for this treatment;
+// scene/history stays unexposed, and presentation never tonemaps again.
 
 #include "display_agx.slang"
+#include "exposure_fusion_common.slang"
 
 struct PostProcessParameters {
     uint m_width;
@@ -14,9 +15,9 @@ struct PostProcessParameters {
     float m_bloom_intensity;
     float m_manual_ev;
     uint m_bloom_enabled;
-    uint m_reserved0;
-    uint m_reserved1;
-    uint m_reserved2;
+    float m_fusion_strength;
+    float m_short_exposure;
+    float m_highlight_start;
 };
 ConstantBuffer<PostProcessParameters> g_post;
 
@@ -25,7 +26,8 @@ Texture2D<float4> g_bloom;
 // 1x1 adapted EV offset around the manual exposure. Manual mode binds a zero
 // offset texture, so the total exposure remains exp2(manual EV).
 Texture2D<float4> g_exposure;
-SamplerState.Handle g_linear;
+Texture2D<float4> g_fused_lightness;
+uniform SamplerState.Handle g_linear;
 
 struct PostProcessVertexOutput {
     float4 position : SV_Position;
@@ -54,5 +56,37 @@ float4 fragmentPostProcess(PostProcessVertexOutput input) : SV_Target {
 
     float adapted = g_exposure.Load(int3(0, 0, 0)).x;
     float exposure = exp2(g_post.m_manual_ev + adapted);
-    return float4(displayAgxPunchy(combined, exposure), 1.0);
+    const float3 base = displayAgxPunchy(combined, exposure);
+    if (g_post.m_fusion_strength == 0.0)
+        return float4(base, 1.0);
+
+    const float mid = fusionLightness(base);
+    const float shoulderStart = g_post.m_highlight_start;
+    if (mid <= shoulderStart)
+        return float4(base, 1.0);
+
+    const float3 shortColor = displayAgxPunchy(combined, exposure * g_post.m_short_exposure);
+    const float shortLightness = fusionLightness(shortColor);
+    if (shortLightness >= mid)
+        return float4(base, 1.0);
+
+    // Apply the multiscale correction where the coarse brackets represent this
+    // pixel. Across an HDR edge, the coarse sample can describe mostly the
+    // neighboring cell; fall back smoothly to the pixel's own bracket blend.
+    const float3 coarse = g_fused_lightness.SampleLevel(g_linear, uv, 0.0).xyz;
+    const float2 lightness = float2(mid, shortLightness);
+    const float local = lerp(mid, shortLightness, fusionShortWeight(lightness));
+    const float coarseCorrection = coarse.z * fusionRangeWeight(lightness, coarse.xy);
+
+    // Well-exposedness can favor the short bracket faster than either bracket
+    // brightens. Limit that drop with a monotonic shoulder that joins the
+    // untouched midtones at unit slope.
+    const float excess = mid - shoulderStart;
+    const float shoulder = shoulderStart + excess / (1.0 + 3.0 * excess);
+    const float recovered = clamp(local + coarseCorrection, max(shortLightness, shoulder), mid);
+
+    // Apply the fused lightness while preserving the metered bracket's hue.
+    // The scale can only darken a channel, even for saturated highlights.
+    const float scale = recovered / mid;
+    return float4(base * lerp(1.0, scale * scale, g_post.m_fusion_strength), 1.0);
 }

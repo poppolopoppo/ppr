@@ -63,11 +63,25 @@ export namespace pP {
         int2 m_backing{zero_v}, m_valid{zero_v};
     };
 
+    struct ExposureFusionSettings {
+        static constexpr float kMinShortStops{1.0f}, kMaxShortStops{5.0f};
+
+        // Keep the five-stop bracket from reversing the order of midtone lightness.
+        static constexpr float kMinHighlightStart{0.52f}, kMaxHighlightStart{0.85f};
+
+        float m_strength{1.0f};
+        float m_short_stops{3.0f};
+        float m_highlight_start{0.55f};
+
+        [[nodiscard]] bool operator==(const ExposureFusionSettings &) const noexcept = default;
+    };
+
     struct PostProcessSettings {
         float m_exposure_ev{0.0f}, m_adaptation_tau{0.7f};
         float m_ev_min{-4.0f}, m_ev_max{4.0f};
         float m_bloom_intensity{0.125f}, m_bloom_threshold{1.0f};
         float m_sharpen_strength{0.5f};
+        ExposureFusionSettings m_fusion{};
         bool m_auto_exposure{true}, m_bloom_enabled{true};
         bool m_sharpen_enabled{true};
 
@@ -75,8 +89,7 @@ export namespace pP {
     };
 
     /// Finite fields, a positive adaptation time constant, an ordered EV clamp,
-    /// non-negative bloom controls and a sharpen strength inside [0,1]. These are
-    /// physical pass preconditions; the application owns its narrower
-    /// user-control domains.
+    /// Non-negative bloom controls, a sharpen strength inside [0,1] and
+    /// exposure fusion controls inside their declared domains.
     [[nodiscard]] std::error_code validatePostProcessSettings(const PostProcessSettings &settings);
 }

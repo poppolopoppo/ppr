@@ -243,8 +243,16 @@ resulting immutable texture.
   zero evaluates the original fractional-percentile mean and adaptation in order.
   The standalone entries remain for reference-vs-fused GPU qualification. The
   Luminance, Histogram and Adaptation debug scopes distinguish these dispatches.
-- `display_agx.slang` is the attributed Filament Punchy approximation invoked by
-  `post_process.slang` and never by reconstruction/history/presentation.
+- `display_agx.slang` is the attributed Filament Punchy approximation used for
+  the display transform and the synthetic exposure brackets. Reconstruction
+  and presentation never tone-map the picture.
+- `exposure_fusion.slang` seeds a quarter-resolution pyramid from the valid
+  scene-plus-bloom signal. It filters the lightness and relative weights of
+  the metered and shorter AgX brackets (three stops by default), then accumulates the
+  signed corrections from their detail bands. Range weights limit corrections
+  across HDR edges. `post_process.slang` combines those corrections with the
+  full-resolution bracket blend in highlights and scales the metered color
+  to the fused lightness. Fixed exposure and zero fusion strength bypass fusion.
 - CPU mirrors and cursor bindings live in `TrianglePass`, `GpuCaches`, and `Mesh.Types`.
 - The ImGui shader remains embedded in `App.UI.ImGui.cpp`, not under this asset directory.
 - CMake stages the whole shader directory beside application and relevant test executables, so
@@ -259,10 +267,11 @@ data, the structured buffers, the `g_draw` constants per draw group, and the des
 each draw. `GridPass::initialize` follows the same chain for `<content_dir>/shaders/grid_tiles.slang`
 (`vertexGridMain` + `fragmentGridMain`), binding frame constants, tile/cell and
    diagnostic buffers, and the bindless texture heap/shared sampler. `PostProcessPass::initialize`
-loads `luminance_histogram.slang`, `auto_exposure.slang`, `spd_bloom.slang`,
-`post_process.slang` and `present_scene.slang`, then binds the resolved scene,
-adapted exposure and bloom level 0 before the single AgX draw. Offscreen output,
-bloom and metering cohorts are reused only through accepted-submit fences.
+loads `luminance_histogram.slang`, `auto_exposure.slang`, `exposure_fusion.slang`,
+`spd_bloom.slang`, `post_process.slang` and `present_scene.slang`, then binds the
+resolved scene, adapted exposure, fused lightness and bloom level 0 for the
+display draw. Offscreen output, fusion, bloom and metering cohorts are reused
+only through accepted-submit fences.
 
 ## Integration
 
@@ -319,7 +328,8 @@ bloom and metering cohorts are reused only through accepted-submit fences.
 - `world_lighting_hrc.slang` - medium/source, scalar transport and the visible CH bridge.
 - `world_lighting_ch.slang` - include-only CH basis/fit and angular-mean helper.
 - `world_lighting_sky.slang` - analytic terminal sky sector integration (include-only).
-- `post_process.slang` - resolved-size bloom combine and once-only AgX treatment.
+- `post_process.slang` - resolved-size bloom combine, AgX treatment and highlight fusion.
+- `exposure_fusion.slang` - quarter-resolution lightness pyramid and range-guided reconstruction.
 - `present_scene.slang` - fixed-P nearest enlargement/crop, display-referred CAS and single sRGB decision.
 - `luminance_histogram.slang` / `auto_exposure.slang` - metering and adaptation.
 - `display_agx.slang` - display treatment included by `post_process.slang`:
@@ -423,8 +433,8 @@ stopping at 1x1 or six separately allocated RGBA16F images. The reflected 64-byt
 soft knee, manual EV, level, the upsample-add flag and reserved words. The prefilter samples the 1x1
 adapted offset and converts threshold/knee to scene units exactly once:
 `threshold/E`, `0.5/E` with `E=exp2(manual_ev+adapted)`.
-`post_process.slang` adds level 0 once, scaled by `m_bloom_intensity`, before the
-single exposure/AgX evaluation.
+`exposure_fusion.slang` and `post_process.slang` add level 0, scaled by
+`m_bloom_intensity`, to their own samples before evaluating the AgX brackets.
 
 ## Retired reconstruction programs
 

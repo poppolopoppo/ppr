@@ -163,6 +163,26 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(rejects(defaults));
         };
 
+        PPR_UNIT_TEST (post_settings_reject_invalid_fusion_tuning) {
+            PostProcessSettings settings{};
+            settings.m_fusion = {.m_strength = 0.0f, .m_short_stops = 1.0f, .m_highlight_start = 0.52f};
+            PPR_TEST_ASSERT(not validatePostProcessSettings(settings));
+            settings.m_fusion = {.m_strength = 1.0f, .m_short_stops = 5.0f, .m_highlight_start = 0.85f};
+            PPR_TEST_ASSERT(not validatePostProcessSettings(settings));
+
+            settings.m_fusion.m_strength = 1.01f;
+            PPR_TEST_ASSERT(validatePostProcessSettings(settings) == std::errc::invalid_argument);
+            settings.m_fusion = {};
+            settings.m_fusion.m_short_stops = 0.0f;
+            PPR_TEST_ASSERT(validatePostProcessSettings(settings) == std::errc::invalid_argument);
+            settings.m_fusion = {};
+            settings.m_fusion.m_highlight_start = 0.40f;
+            PPR_TEST_ASSERT(validatePostProcessSettings(settings) == std::errc::invalid_argument);
+            settings.m_fusion = {};
+            settings.m_fusion.m_highlight_start = std::numeric_limits<float>::quiet_NaN();
+            PPR_TEST_ASSERT(validatePostProcessSettings(settings) == std::errc::invalid_argument);
+        };
+
         PPR_UNIT_TEST (teardown_is_idempotent_before_initialize) {
             PostProcessPass pass;
             PPR_TEST_ASSERT(not pass.shutdown());
@@ -1847,14 +1867,24 @@ namespace pP::tests::detail {
                 // `padding_value`. Returns the resolved output luminance per pixel.
                 [[nodiscard]] std::vector<float> run(
                     const int2 valid, const int2 backing, const float valid_value, const float padding_value,
-                    const PostProcessSettings &settings) {
+                    const PostProcessSettings &settings, const std::span<const float> valid_pixels = {},
+                    const TimeSpan active_elapsed = std::chrono::milliseconds{16}) {
                     auto &device = m_rhi->getDevice();
+                    const auto valid_width = static_cast<std::size_t>(valid.x);
+                    PPR_TEST_ASSERT(
+                        valid_pixels.empty() or valid_pixels.size() == valid_width * static_cast<std::size_t>(valid.y));
+
                     std::vector<u16> scene(
                         static_cast<std::size_t>(backing.x) * static_cast<std::size_t>(backing.y) * 4u);
                     for (i32 y = 0; y < backing.y; ++y) {
                         for (i32 x = 0; x < backing.x; ++x) {
                             const bool inside = x < valid.x and y < valid.y;
-                            const float value = inside ? valid_value : padding_value;
+                            float value = inside ? valid_value : padding_value;
+                            if (inside and not valid_pixels.empty()) {
+                                value = valid_pixels
+                                    [static_cast<std::size_t>(y) * valid_width + static_cast<std::size_t>(x)];
+                            }
+
                             const u16 half = toHalf(value);
                             const std::size_t pixel = static_cast<std::size_t>(y) *
                                                           static_cast<std::size_t>(backing.x) +
@@ -1899,7 +1929,7 @@ namespace pP::tests::detail {
                         .m_backing = backing,
                         .m_valid = valid,
                     };
-                    PPR_TEST_ASSERT(not m_pass.prepare(pre, view, settings, std::chrono::milliseconds{16}));
+                    PPR_TEST_ASSERT(not m_pass.prepare(pre, view, settings, active_elapsed));
 
                     rhi::ITexture &output = m_pass.outputTexture();
                     const rhi::ComPtr<rhi::ITextureView> output_view = output.getDefaultView();
@@ -2057,12 +2087,182 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(unpadded[index] == padded[index]);
                 }
             };
+
+            PPR_UNIT_TEST (gpu_auto_exposure_fusion_recovers_highlights_without_a_dark_halo) {
+                Capture capture;
+                capture.initialize();
+                PPR_DEFER {
+                    capture.shutdown();
+                };
+
+                const int2 valid{65, 33};
+                const auto index = [&](const i32 x, const i32 y) { return static_cast<std::size_t>(y * valid.x + x); };
+                std::vector<float> scene(index(0, valid.y), 0.0625f);
+                for (i32 y = 8; y < 24; ++y) {
+                    for (i32 x = 20; x < 42; ++x) {
+                        scene[index(x, y)] = x < 31 ? 8.0f : 16.0f;
+                    }
+                }
+                scene[index(56, 16)] = 16.0f;
+
+                // Pin both paths to the same global EV, so only fusion can
+                // recover contrast. Metering and its adaptation have their own
+                // tests with unpinned EV.
+                PostProcessSettings settings{};
+                settings.m_auto_exposure = false;
+                settings.m_bloom_enabled = false;
+                const auto global = capture.run(valid, valid, 0.0f, 0.0f, settings, scene);
+                settings.m_auto_exposure = true;
+                settings.m_ev_min = 0.0f;
+                settings.m_ev_max = 0.0f;
+                const auto fused = capture.run(valid, valid, 0.0f, 0.0f, settings, scene);
+                const auto padded = capture.run(valid, int2{68, 36}, 0.0f, 2048.0f, settings, scene);
+
+                const auto lower = index(25, 16);
+                const auto upper = index(36, 16);
+                const auto point = index(56, 16);
+                PPR_TEST_ASSERT(fused[upper] < global[upper] - 0.07f);
+                PPR_TEST_ASSERT(fused[upper] - fused[lower] > global[upper] - global[lower] + 0.02f);
+                PPR_TEST_ASSERT(fused[point] < global[point] - 0.07f);
+
+                for (std::size_t i = 0; i < scene.size(); ++i) {
+                    PPR_TEST_ASSERT(std::isfinite(fused[i]));
+                    PPR_TEST_ASSERT(fused[i] == padded[i]);
+                    if (scene[i] == 0.0625f) {
+                        PPR_TEST_ASSERT(fused[i] == global[i]);
+                    }
+                }
+
+                const auto one = capture.run(int2{1, 1}, int2{1, 1}, 0.0625f, 0.0f, settings);
+                PPR_TEST_ASSERT(one.size() == 1u and one[0] == global[index(0, 0)]);
+            };
+
+            PPR_UNIT_TEST (gpu_exposure_fusion_preserves_the_order_of_uniform_highlights) {
+                Capture capture;
+                capture.initialize();
+                PPR_DEFER {
+                    capture.shutdown();
+                };
+
+                PostProcessSettings settings{};
+                settings.m_auto_exposure = true;
+                settings.m_bloom_enabled = false;
+                settings.m_ev_min = 0.0f;
+                settings.m_ev_max = 0.0f;
+
+                const int2 extent{1, 1};
+                const ExposureFusionSettings aggressive{
+                    .m_short_stops = ExposureFusionSettings::kMaxShortStops,
+                    .m_highlight_start = ExposureFusionSettings::kMinHighlightStart};
+                for (const auto tuning: {ExposureFusionSettings{}, aggressive}) {
+                    settings.m_fusion = tuning;
+                    float previous{};
+                    for (const float value: {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 4.0f, 8.0f, 16.0f}) {
+                        const auto picture = capture.run(extent, extent, value, 0.0f, settings);
+                        PPR_TEST_ASSERT(picture.size() == 1u);
+                        PPR_TEST_ASSERT(picture[0] > previous);
+                        previous = picture[0];
+                    }
+                }
+            };
+
+            PPR_UNIT_TEST (gpu_exposure_fusion_tuning_controls_the_picture) {
+                Capture capture;
+                capture.initialize();
+                PPR_DEFER {
+                    capture.shutdown();
+                };
+
+                PostProcessSettings settings{};
+                settings.m_bloom_enabled = false;
+                settings.m_ev_min = 0.0f;
+                settings.m_ev_max = 0.0f;
+                const int2 extent{1, 1};
+                const auto sample = [&](const float value) {
+                    return capture.run(extent, extent, value, 0.0f, settings).front();
+                };
+
+                const float default_highlight = sample(16.0f);
+                const float default_midtone = sample(1.5f);
+                settings.m_fusion.m_strength = 0.5f;
+                const float half_strength = sample(16.0f);
+                settings.m_fusion.m_strength = 0.0f;
+                const float global_highlight = sample(16.0f);
+                const float global_midtone = sample(1.5f);
+                PPR_TEST_ASSERT(default_highlight < half_strength and half_strength < global_highlight);
+
+                settings.m_fusion = {};
+                settings.m_fusion.m_short_stops = 1.0f;
+                PPR_TEST_ASSERT(sample(16.0f) > default_highlight + 0.05f);
+
+                settings.m_fusion = {};
+                settings.m_fusion.m_highlight_start = 0.85f;
+                PPR_TEST_ASSERT(default_midtone < global_midtone);
+                PPR_TEST_ASSERT(sample(1.5f) == global_midtone);
+
+                settings.m_auto_exposure = false;
+                settings.m_fusion = {};
+                PPR_TEST_ASSERT(sample(16.0f) == global_highlight);
+
+                settings = {};
+                settings.m_bloom_enabled = false;
+                settings.m_fusion.m_strength = 0.0f;
+                const int2 meter_extent{9, 9};
+                const auto before = capture.run(meter_extent, meter_extent, 0.0625f, 0.0f, settings);
+                const auto after = capture.run(
+                    meter_extent, meter_extent, 0.0625f, 0.0f, settings, {}, std::chrono::milliseconds{2000});
+                PPR_TEST_ASSERT(after.front() > before.front() + 0.02f);
+            };
+
+            PPR_UNIT_TEST (gpu_exposure_fusion_does_not_outline_bright_edges) {
+                Capture capture;
+                capture.initialize();
+                PPR_DEFER {
+                    capture.shutdown();
+                };
+
+                const int2 extent{129, 5};
+                const i32 boundary = 64;
+                std::vector<float> scene(static_cast<std::size_t>(extent.x * extent.y));
+                for (i32 y = 0; y < extent.y; ++y) {
+                    const auto row = scene.begin() + y * extent.x;
+                    std::fill(row, row + boundary, 0.5f);
+                    std::fill(row + boundary, row + extent.x, 16.0f);
+                }
+
+                PostProcessSettings settings{};
+                settings.m_auto_exposure = true;
+                settings.m_bloom_enabled = false;
+                settings.m_ev_min = 0.0f;
+                settings.m_ev_max = 0.0f;
+                const auto picture = capture.run(extent, extent, 0.0f, 0.0f, settings, scene);
+                const auto row = static_cast<std::size_t>((extent.y / 2) * extent.x);
+                const float interior = picture[row + 108u];
+                for (std::size_t x = boundary; x < boundary + 12u; ++x) {
+                    PPR_TEST_ASSERT(std::abs(picture[row + x] - interior) < 0.035f);
+                }
+
+                for (i32 y = 0; y < extent.y; ++y) {
+                    const auto begin = scene.begin() + y * extent.x;
+                    std::reverse(begin, begin + extent.x);
+                }
+
+                const auto mirrored = capture.run(extent, extent, 0.0f, 0.0f, settings, scene);
+                const auto width = static_cast<std::size_t>(extent.x);
+                for (std::size_t x = 0; x < width; ++x) {
+                    PPR_TEST_ASSERT(std::abs(picture[row + x] - mirrored[row + width - 1u - x]) < 0.006f);
+                }
+            };
         }
 
         const UnitTest backing = UnitTest::Named("backing") / [](UnitTest::IRun &run) -> void {
             run.recurse({
                 Backing::gpu_padding_does_not_reach_metering_or_bloom,
                 Backing::gpu_r1_and_odd_non_square_render,
+                Backing::gpu_auto_exposure_fusion_recovers_highlights_without_a_dark_halo,
+                Backing::gpu_exposure_fusion_preserves_the_order_of_uniform_highlights,
+                Backing::gpu_exposure_fusion_tuning_controls_the_picture,
+                Backing::gpu_exposure_fusion_does_not_outline_bright_edges,
             });
         };
     }
@@ -2077,6 +2277,7 @@ namespace pP::tests {
         _.recurse({
             detail::PostProcess::presentation_grid_uses_checked_ceil_arithmetic,
             detail::PostProcess::post_settings_reject_nonfinite_and_invalid_tuples,
+            detail::PostProcess::post_settings_reject_invalid_fusion_tuning,
             detail::PostProcess::teardown_is_idempotent_before_initialize,
             detail::PostProcess::HistogramAdaptation::histogram_adaptation,
             detail::PostProcess::SpdBloom::spd_bloom,

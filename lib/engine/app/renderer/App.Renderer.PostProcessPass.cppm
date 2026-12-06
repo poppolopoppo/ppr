@@ -21,7 +21,7 @@ export namespace pP {
     // independent post-processing owner
     // ------------------------------------------------------------------
     // Consumes an immutable resolved scene-linear HDR view and owns exposure
-    // adaptation, bloom and the single AgX display treatment. It has no scene
+    // adaptation, bloom, exposure fusion and the AgX display treatment. It has no scene
     // callback, AA mode or reconstruction-history policy: reconstruction owns
     // its samples/history and supplies the resolved image. The caller renders
     // content through its own stage A, evaluates outputTexture() for stage B's
@@ -101,7 +101,7 @@ export namespace pP {
             rhi::IDevice &device, int2 resolved_extent, FenceCompletionValue completed);
 
         // Validates the resolved binding against the selected output, retains it
-        // through B completion, and encodes metering/adaptation/bloom. The view
+        // through B completion, and encodes metering, adaptation, bloom and fusion. The view
         // may carry backing larger than its valid content rectangle.
         [[nodiscard]] std::error_code prepare(
             const PreRenderContext &context, const ResolvedHdrView &view, const PostProcessSettings &settings,
@@ -109,7 +109,7 @@ export namespace pP {
 
         [[nodiscard]] rhi::ITexture &outputTexture() const;
 
-        // Encodes the single AgX treatment into this pass's own R-sized output
+        // Encodes the display treatment into this pass's own R-sized output
         // attachment (one RGBA16F color attachment, no depth).
         [[nodiscard]] std::error_code render(const DrawContext &context);
 
@@ -268,6 +268,17 @@ export namespace pP {
         // metering storage and root objects are replaced together on extent
         // change; the 1x1 exposure state survives resize so adaptation is
         // independent of sample/history grid changes.
+        static constexpr u32 kMaxFusionLevels{4u};
+
+        struct FusionScratch {
+            rhi::ComPtr<rhi::ITexture> m_pyramid{};
+            rhi::ComPtr<rhi::ITextureView> m_pyramid_view{};
+            std::array<rhi::ComPtr<rhi::ITextureView>, kMaxFusionLevels> m_levels{};
+            rhi::ComPtr<rhi::ITexture> m_reconstructed{};
+            rhi::ComPtr<rhi::ITextureView> m_reconstructed_view{};
+            std::array<rhi::ComPtr<rhi::IShaderObject>, 3u> m_roots{};
+        };
+
         struct OutputSlot {
             rhi::ComPtr<rhi::ITexture> m_output{};
             rhi::ComPtr<rhi::ITextureView> m_output_view{};
@@ -284,6 +295,7 @@ export namespace pP {
             std::array<rhi::ComPtr<rhi::IShaderObject>, 2> m_histogram_roots{};
             std::array<rhi::ComPtr<rhi::IShaderObject>, 3> m_bloom_roots{};
             rhi::ComPtr<rhi::IShaderObject> m_auto_exposure_root{};
+            FusionScratch m_fusion{};
             ResolvedHdrView m_retained_view{};
             PictureSource m_picture_source{};
             FenceCompletionValue m_picture_generation{kFenceValueNone};
@@ -302,6 +314,8 @@ export namespace pP {
         [[nodiscard]] std::error_code createSlot_(
             rhi::IDevice &device, OutputSlot &slot, int2 resolved_extent, bool create_cohort);
         [[nodiscard]] std::error_code createExposure_(rhi::IDevice &device, OutputSlot &slot);
+        [[nodiscard]] std::error_code createFusionScratch_(
+            rhi::IDevice &device, int2 resolved_extent, FusionScratch &scratch);
         [[nodiscard]] bool outputWritable_(u32 index, FenceCompletionValue completed) const noexcept;
         [[nodiscard]] static bool outputMatches_(const OutputSlot &slot, int2 extent) noexcept;
         [[nodiscard]] std::error_code ensurePresentPipeline_(
@@ -309,6 +323,7 @@ export namespace pP {
 
         [[nodiscard]] std::error_code encodeMetering_(const PreRenderContext &context, OutputSlot &slot);
         [[nodiscard]] std::error_code encodeBloom_(const PreRenderContext &context, OutputSlot &slot);
+        [[nodiscard]] std::error_code encodeFusion_(const PreRenderContext &context, OutputSlot &slot);
 
         void releaseGpuResources_() noexcept;
 
@@ -325,6 +340,8 @@ export namespace pP {
         rhi::ComPtr<rhi::IComputePipeline> m_auto_exposure_pipeline{};
         std::array<rhi::ComPtr<rhi::IShaderProgram>, 3> m_bloom_programs{};
         std::array<rhi::ComPtr<rhi::IComputePipeline>, 3> m_bloom_pipelines{};
+        std::array<rhi::ComPtr<rhi::IShaderProgram>, 3u> m_fusion_programs{};
+        std::array<rhi::ComPtr<rhi::IComputePipeline>, 3u> m_fusion_pipelines{};
         rhi::ComPtr<rhi::ISampler> m_linear_sampler{};
         rhi::DescriptorHandle m_linear_sampler_handle{};
         rhi::ComPtr<rhi::ITexture> m_empty_exposure{};

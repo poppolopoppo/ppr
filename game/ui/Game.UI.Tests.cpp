@@ -930,6 +930,32 @@ namespace pP::game::tests::detail::presentation {
         PPR_TEST_ASSERT(state.m_grid_tuning.m_refraction_strength == GridRenderTuning{}.m_refraction_strength);
         PPR_TEST_ASSERT(state.m_pixel_scale == 4u);
 
+        const auto post_tab = ImHashStr("Post", 0u, debug->GetID("##render_debug_tabs"));
+        PPR_TEST_ASSERT(not click(itemCenter(debug, post_tab)).m_intent);
+        std::ignore = frame();
+        auto &fusion = state.m_post_process.m_fusion;
+        fusion.m_short_stops = 1.0f;
+        fusion.m_highlight_start = ExposureFusionSettings::kMinHighlightStart;
+        state.m_post.m_exposure_ev = 1.5f;
+
+        const auto fusion_strength = ImHashStr("Fusion strength", 0u, post_tab);
+        PPR_TEST_ASSERT(not click(itemCenter(debug, fusion_strength)).m_intent);
+        PPR_TEST_ASSERT(fusion.m_strength > 0.0f and fusion.m_strength < 1.0f);
+
+        const auto short_exposure = ImHashStr("Short exposure (stops)", 0u, post_tab);
+        PPR_TEST_ASSERT(not click(itemCenter(debug, short_exposure)).m_intent);
+        PPR_TEST_ASSERT(fusion.m_short_stops > 1.0f);
+
+        const auto highlight_start = ImHashStr("Highlight start", 0u, post_tab);
+        PPR_TEST_ASSERT(not click(itemCenter(debug, highlight_start)).m_intent);
+        PPR_TEST_ASSERT(fusion.m_highlight_start > ExposureFusionSettings::kMinHighlightStart);
+
+        const auto reset_fusion = ImHashStr("Reset exposure fusion", 0u, post_tab);
+        PPR_TEST_ASSERT(not click(itemCenter(debug, reset_fusion)).m_intent);
+        PPR_TEST_ASSERT(fusion == ExposureFusionSettings{});
+        PPR_TEST_ASSERT(state.m_post.m_auto_exposure and state.m_post.m_exposure_ev == 1.5f);
+        PPR_TEST_ASSERT(state.m_pixel_scale == 4u);
+
         const auto capture = click(itemCenter(debug, debug->GetID("Save screenshot (PNG)")));
         PPR_TEST_ASSERT(capture.m_intent and capture.m_intent->m_kind == colony::EColonyIntent::save_screenshot);
         PPR_TEST_ASSERT(not click(ImVec2{400.0f, 600.0f}).m_intent);
