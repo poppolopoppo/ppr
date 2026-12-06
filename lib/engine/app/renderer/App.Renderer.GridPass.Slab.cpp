@@ -425,7 +425,8 @@ namespace pP {
         constexpr u32 kSlabBridgeVertices{3u * (kSlabBridgeLoopSize - 2u) + 6u * kSlabBridgeLoopSize};
         constexpr u32 kSlabApronStart{kSlabCanonicalVertices + 2u * kSlabBridgeVertices};
         constexpr u32 kSlabApronVertices{6u};
-        constexpr u32 kSlabVertexCount{kSlabApronStart + kSlabApronVertices};
+        constexpr u32 kSlabFrontApronStart{kSlabApronStart + kSlabApronVertices};
+        constexpr u32 kSlabVertexCount{kSlabFrontApronStart + kSlabApronVertices};
         constexpr float kSlabApronCap{0.5f}; // Native-cell units; mirrors grid_slab.slang.
 
         constexpr u32 kSlabWall{1u << 4u};
@@ -653,8 +654,10 @@ namespace pP {
             appendSlabBridge(vertices, next, 10u);
             PPR_ASSERT(next == kSlabApronStart);
 
-            for (const u32 corner: {0u, 2u, 1u, 0u, 3u, 2u}) {
-                vertices[next++] = {points[corner].word(), kSlabApron};
+            for (const u32 plane: {kSlabRear, 0u}) {
+                for (const u32 corner: {0u, 2u, 1u, 0u, 3u, 2u}) {
+                    vertices[next++] = {points[corner].word(), kSlabApron | plane};
+                }
             }
 
             PPR_ASSERT(next == vertices.size());
@@ -1165,9 +1168,9 @@ namespace pP {
             return {};
         }
 
-        const bool front_apron = std::ranges::any_of(
+        const bool relief_apron = std::ranges::any_of(
             m_world.m_terrain_visuals, [](const GridTerrainVisual &visual) { return visual.m_height_scale_m > 0.0f; });
-        const float relief_guard = front_apron ? kSlabApronCap * h : 0.0f;
+        const float relief_guard = relief_apron ? kSlabApronCap * h : 0.0f;
 
         // Include the proxy reach as well as a half cell for the coarse
         // block range and inverse projection roundoff.
@@ -1240,16 +1243,23 @@ namespace pP {
             return {};
         }
 
-        if (front_apron) {
-            // Reuse every visible mixed group once, with a six-vertex
-            // conservative front proxy. Keep base draws and instance bytes intact.
+        if (relief_apron) {
+            // A straight-on orthographic camera cannot see the rear rim.
+            const bool rear_visible = m_camera_view.m_camera_mode != ECameraProjection::orthographic or
+                                      m_camera_view.m_forward.x != 0.0f or
+                                      m_camera_view.m_forward.y != 0.0f;
             const auto group_count = args.size();
             const u32 full_start = math::contourCase(15u).startVertex();
-            for (std::size_t group = 0u; group < group_count; ++group) {
-                const auto base = args[group];
-                if (base.startVertexLocation != full_start) {
-                    args.push_back(
-                        {kSlabApronVertices, base.instanceCount, kSlabApronStart, base.startInstanceLocation});
+            for (const u32 start: {kSlabApronStart, kSlabFrontApronStart}) {
+                if (start == kSlabApronStart and not rear_visible) {
+                    continue;
+                }
+
+                for (std::size_t group = 0u; group < group_count; ++group) {
+                    const auto base = args[group];
+                    if (base.startVertexLocation != full_start) {
+                        args.push_back({kSlabApronVertices, base.instanceCount, start, base.startInstanceLocation});
+                    }
                 }
             }
         }
@@ -1319,13 +1329,14 @@ namespace pP {
         constexpr u32 kSlabHasPalette{4u};
         constexpr u32 kSlabOrtho{8u};
         constexpr u32 kSlabHableEligibility{16u};
+        constexpr u32 kSlabCameraSpotlight{32u};
 
         struct alignas(16) SlabFrame {
             float m_view_projection[4][4]{};
             float m_eye[3]{}, m_cell_size_m{};
             float m_thickness_m{};
             u32 m_extent{}, m_boundary_material_id{}, m_flags{};
-            u32 m_raster_width{}, m_raster_height{}, m_seed_lo{}, m_seed_hi{};
+            float m_camera_spot_raster[4]{};
         };
         static_assert(std::is_standard_layout_v<SlabFrame> and std::is_trivially_copyable_v<SlabFrame>);
         static_assert(sizeof(SlabFrame) == 112u and alignof(SlabFrame) == 16u);
@@ -1336,10 +1347,7 @@ namespace pP {
         static_assert(PPR_OFFSETOF(SlabFrame, m_extent) == 84u);
         static_assert(PPR_OFFSETOF(SlabFrame, m_boundary_material_id) == 88u);
         static_assert(PPR_OFFSETOF(SlabFrame, m_flags) == 92u);
-        static_assert(PPR_OFFSETOF(SlabFrame, m_raster_width) == 96u);
-        static_assert(PPR_OFFSETOF(SlabFrame, m_raster_height) == 100u);
-        static_assert(PPR_OFFSETOF(SlabFrame, m_seed_lo) == 104u);
-        static_assert(PPR_OFFSETOF(SlabFrame, m_seed_hi) == 108u);
+        static_assert(PPR_OFFSETOF(SlabFrame, m_camera_spot_raster) == 96u);
 
         struct alignas(16) SlabMaterialFrame {
             float m_camera_forward[3]{}, m_gradient_scale_x{};
@@ -1412,10 +1420,7 @@ namespace pP {
                 std::pair{"E", PPR_OFFSETOF(SlabFrame, m_extent)},
                 std::pair{"boundaryMaterialId", PPR_OFFSETOF(SlabFrame, m_boundary_material_id)},
                 std::pair{"flags", PPR_OFFSETOF(SlabFrame, m_flags)},
-                std::pair{"rasterWidth", PPR_OFFSETOF(SlabFrame, m_raster_width)},
-                std::pair{"rasterHeight", PPR_OFFSETOF(SlabFrame, m_raster_height)},
-                std::pair{"seedLo", PPR_OFFSETOF(SlabFrame, m_seed_lo)},
-                std::pair{"seedHi", PPR_OFFSETOF(SlabFrame, m_seed_hi)}};
+                std::pair{"cameraSpotRaster", PPR_OFFSETOF(SlabFrame, m_camera_spot_raster)}};
             constexpr std::array material_fields{
                 std::pair{"cameraForward", PPR_OFFSETOF(SlabMaterialFrame, m_camera_forward)},
                 std::pair{"gradientScaleX", PPR_OFFSETOF(SlabMaterialFrame, m_gradient_scale_x)},
@@ -1531,11 +1536,12 @@ namespace pP {
             color.enableBlend = true;
             color.color = {rhi::BlendFactor::One, rhi::BlendFactor::InvSrcAlpha, rhi::BlendOp::Add};
 
-            // Same order as the shader's full opaque, preserve, and optical passes.
+            // Same order as the shader's full opaque, preserve, and optical
+            // passes. A partial composite retains the live destination tag.
             constexpr std::array alpha_states{
                 rhi::AspectBlendDesc{rhi::BlendFactor::One, rhi::BlendFactor::Zero, rhi::BlendOp::Add},
                 rhi::AspectBlendDesc{rhi::BlendFactor::Zero, rhi::BlendFactor::One, rhi::BlendOp::Add},
-                rhi::AspectBlendDesc{rhi::BlendFactor::Zero, rhi::BlendFactor::Zero, rhi::BlendOp::Add}};
+                rhi::AspectBlendDesc{rhi::BlendFactor::Zero, rhi::BlendFactor::One, rhi::BlendOp::Add}};
             constexpr std::array labels{"grid slab apron", "grid slab apron preserve", "grid slab apron optical"};
             for (std::size_t index = 0u; index < blended.size(); ++index) {
                 color.alpha = alpha_states[index];
@@ -1590,12 +1596,17 @@ namespace pP {
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
 
-        // Preparation appends the apron proxies after the canonical prefix.
+        // Preparation appends separate rear and front ranges after the canonical prefix.
         const auto first_apron = std::ranges::partition_point(
-            slot.m_args, [](const auto &record) { return record.startVertexLocation != kSlabApronStart; });
+            slot.m_args, [](const auto &record) { return record.startVertexLocation < kSlabApronStart; });
+        const auto first_front = std::partition_point(first_apron, slot.m_args.end(), [](const auto &record) {
+            return record.startVertexLocation < kSlabFrontApronStart;
+        });
         const std::size_t canonical_size = static_cast<std::size_t>(first_apron - slot.m_args.begin());
         const u32 canonical_count = safe_narrowing(canonical_size);
-        const u32 apron_count = safe_narrowing(slot.m_args.size() - canonical_size);
+        const u32 rear_count = safe_narrowing(first_front - first_apron);
+        const u32 front_count = safe_narrowing(slot.m_args.end() - first_front);
+        const u32 apron_count = rear_count + front_count;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, ensureSlabPipeline_(context.m_device, context.m_render_pipeline_key, apron_count != 0u));
 
@@ -1621,10 +1632,12 @@ namespace pP {
         frame.m_flags |= m_world.m_terrain_visuals.empty() ? 0u : kSlabHasPalette;
         frame.m_flags |= m_camera_view.m_camera_mode == ECameraProjection::orthographic ? kSlabOrtho : 0u;
         frame.m_flags |= hable_eligibility ? kSlabHableEligibility : 0u;
-        frame.m_raster_width = safe_narrowing(context.m_target_extent.x);
-        frame.m_raster_height = safe_narrowing(context.m_target_extent.y);
-        frame.m_seed_lo = static_cast<u32>(slab.m_seed);
-        frame.m_seed_hi = static_cast<u32>(slab.m_seed >> 32u);
+        frame.m_flags |= m_camera_spot_inverse_width > 0.0f ? kSlabCameraSpotlight : 0u;
+
+        frame.m_camera_spot_raster[0] = context.m_viewport.originX + m_camera_spot_center_raster.x;
+        frame.m_camera_spot_raster[1] = context.m_viewport.originY + m_camera_spot_center_raster.y;
+        frame.m_camera_spot_raster[2] = m_camera_spot_inverse_width;
+
         const SlabMaterialFrame material{
             .m_camera_forward = {m_camera_view.m_forward.x, m_camera_view.m_forward.y, m_camera_view.m_forward.z},
             .m_gradient_scale_x = m_material_gradient_scale.x,
@@ -1697,18 +1710,31 @@ namespace pP {
         const u32 apron_draws = apron_count == 0u
                                     ? 0u
                                     : (hable_eligibility ? safe_narrowing(m_slab_apron_pipelines.size()) : 1u);
-        for (u32 index = 0u; index < apron_draws; ++index) {
-            // Standalone rendering still draws the whole apron and stores opacity.
-            const u32 apron_pass = hable_eligibility ? index + 1u : 0u;
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_draw(*m_slab_apron_pipelines[index], apron_pass));
-            const rhi::BufferOffsetPair args{slot.m_buffer, canonical_count * sizeof(rhi::IndirectDrawArguments)};
-            context.m_pass.drawIndirect(apron_count, args);
+        u64 apron_offset = canonical_size * sizeof(rhi::IndirectDrawArguments);
+        u32 draw_commands = 1u;
+
+        // Finish the rear's color and depth before any partial front hit can
+        // block it. This includes rear samples that mix optical materials.
+        for (const u32 count: {rear_count, front_count}) {
+            if (count == 0u) {
+                continue;
+            }
+
+            for (u32 index = 0u; index < apron_draws; ++index) {
+                // Standalone rendering draws the whole apron and stores opacity.
+                const u32 apron_pass = hable_eligibility ? index + 1u : 0u;
+                PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_draw(*m_slab_apron_pipelines[index], apron_pass));
+                context.m_pass.drawIndirect(count, rhi::BufferOffsetPair{slot.m_buffer, apron_offset});
+            }
+
+            apron_offset += count * sizeof(rhi::IndirectDrawArguments);
+            draw_commands += apron_draws;
         }
 
-        m_draw_commands += 1u + apron_draws;
+        m_draw_commands += draw_commands;
         m_slab_work.m_indirect_records = canonical_count + u64{apron_count} * apron_draws;
         for (const auto &record: slot.m_args) {
-            const u32 draws = record.startVertexLocation == kSlabApronStart ? apron_draws : 1u;
+            const u32 draws = record.startVertexLocation >= kSlabApronStart ? apron_draws : 1u;
             m_slab_work.m_triangles += u64{record.vertexCountPerInstance} * record.instanceCount / 3u * draws;
         }
 

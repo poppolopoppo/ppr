@@ -189,7 +189,7 @@ resulting immutable texture.
   looks it up by string.
 - `grid_tiles.slang` shares the row-major, row-vector convention (`mul(world, m_view_projection)`,
   `view * projection`, `[0,1]` depth, no transpose/Y flip) on the z = 0 plane. Its
-  352-byte `ConstantBuffer<GridFrame> g_grid_frame` carries the raster matrix, visibility lookup
+  368-byte `ConstantBuffer<GridFrame> g_grid_frame` carries the raster matrix, visibility lookup
   flag, cell metric, surface/diagnostic mode and boundary material ID. Terrain sampling uses
   the per-axis source-to-target lattice pitch (Hable `S/B`, otherwise native unity).
   Ortho relief uses a fixed world-space tilt and one unshifted ARH sample; only albedo
@@ -288,12 +288,14 @@ bloom and metering cohorts are reused only through accepted-submit fences.
   own categorical material/temperature word. Front voxel AO samples the
   3×3 neighborhood of the air voxel facing an exposed contour. It matches
   the wall's AO at the front join and attenuates only diffuse lighting.
-  Authored ARH height can extend the visible front into air by at most
-  half a cell (`h / 2`). The inward fade spans the lesser of the
-  displacement and a quarter cell (`h / 4`). Neighboring proxies select
-  the same closest canonical chord. The apron blends over the live scene
-  samples and writes their front depth at `z = 0` wherever coverage is nonzero.
-  The wall and physical silhouette still follow the canonical contour.
+  `grid_voxel_ao.slang` supplies the shared corner rule for both the slab
+  and nearest backdrop receiver.
+  Authored ARH height can extend the visible front and rear rims into air by
+  at most half a cell (`h / 2`). The rear apron contributes where the wall is
+  visible from the air side. Neighboring proxies select the same closest
+  canonical chord. A narrow, raster-sized fade blends the outer edge over
+  the live scene, and nonzero coverage writes depth at the corresponding
+  slab plane. The wall and collision contour still follow the canonical chord.
 - `grid_tiles.slang` - the live debug-grid tile vertex/fragment program
   (`vertexGridMain` + `fragmentGridMain`) and particle lanes: direct gas and the
   non-gas surface field's minimum-presence marker
@@ -395,7 +397,12 @@ The existing smooth 1x/legacy temporal entry remains distinct, with unchanged
 `grid_background.slang` intersects each jittered camera ray with the nearest
 backdrop receiver just behind the visual slab. One DC reconstruction at this
 hit lights the composited artwork, and Hable uses the same plane for all-clear
-depth. The three deeper layers retain their original artwork plane at reference
+depth. Native slab occupancy at the receiver attenuates the indirect fill
+in both the spatial draw and the optical bake; optical cells are weighted by
+their authored coverage. The camera beam adds direct
+light after that attenuation, independently of CH. Its projected centre follows
+the camera through the same raster crop and jitter as the shading point. The
+three deeper layers retain their original artwork plane at reference
 thickness plus two cells, their parallax factors, and their back-to-front order.
 The sample-rate entries write defined colour throughout the
 viewport without terrain coverage tests. Optical surfaces read the immutable

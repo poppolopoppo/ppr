@@ -2,57 +2,11 @@
 #define PPR_GRID_SURFACE_MATERIAL_SLANG
 
 #include "world_lighting_codec.slang"
+#include "grid_visual.slang"
 
 // ------------------------------------------------------------------
 // material palette and particle form
 // ------------------------------------------------------------------
-
-// CPU GridTerrainVisual: 128 bytes. Scalar mean components occupy offsets 20/24/28.
-// Texture index here is
-// the resident descriptor slot, resolved from the catalog's source index.
-struct GridVisual {
-    uint m_material_id;
-    uint m_color_rgba;
-    uint m_texture_index;
-    float m_texture_period_m;
-    uint m_reserved_geometry; // Zero; retained ABI word at byte 16.
-    // Scalar padding keeps SPIR-V std430 array stride identical to the CPU mirror.
-    float m_filtered_mean_r;
-    float m_filtered_mean_g;
-    float m_filtered_mean_b;
-    uint m_normal_texture_index;
-    float m_metallic;
-    float m_roughness;
-    float m_opacity;
-    float3 m_emissive_rgb;
-    float m_emissive_strength;
-    float m_ior;
-    float m_normal_scale;
-    float m_refraction_depth_m;
-    uint m_surface_flags;
-    uint m_transport_model;
-    float m_sigma_r_per_m, m_sigma_g_per_m, m_sigma_b_per_m;
-    float m_particle_opacity;
-    float m_particle_sigma_r_per_m, m_particle_sigma_g_per_m, m_particle_sigma_b_per_m;
-    uint m_surface_texture_index;
-    float m_height_scale_m;
-    float m_roughness_reference;
-    uint m_reserved_surface;
-};
-
-static const uint kSurfaceOpticalBlend = 1u;
-
-static const uint kSurfaceTextureRepeat = 2u;
-
-static const uint kSurfaceParticleSolid = 4u;
-
-static const uint kSurfaceParticleLiquid = 8u;
-
-// The material publishes a translucent particle form. Only particle shading may
-// substitute it; intact terrain keeps the base row.
-static const uint kSurfaceParticleForm = 16u;
-
-static const uint kSurfaceOctNormal = 0x20u;
 
 // The particle form of one palette row. A dug terrain material keeps its opaque
 // terrain row and publishes this translucent substitute; a particle-
@@ -510,6 +464,20 @@ float4 categoricalSurfaceResponse(
 }
 
 // ------------------------------------------------------------------
+// backdrop refraction
+// ------------------------------------------------------------------
+
+float2 artworkRefractionDisplacement(float2 normal_xy, float normal_z, float optical_shift) {
+    // Exaggerate the visible offset without changing the absorption path.
+    return (2.0 * optical_shift) * normal_xy / max(normal_z, 0.25);
+}
+
+float2 limitArtworkRefraction(float2 offset_pixels) {
+    const float limit = 12.0;
+    return offset_pixels * min(1.0, limit / max(length(offset_pixels), 1.0e-6));
+}
+
+// ------------------------------------------------------------------
 // texture coordinate context and material attributes
 // ------------------------------------------------------------------
 
@@ -645,8 +613,8 @@ float2 terrainReliefOffsetUV(GridVisual visual, float height, float cell_size_m,
         return float2(0.0);
 
     float period = visual.m_texture_period_m;
-    float cap = min(cell_size_m / 12.0, period / 64.0);
-    float amplitude = min(visual.m_height_scale_m, 2.0 * cap);
+    float cap = min(cell_size_m / 4.0, period / 24.0);
+    float amplitude = min(4.0 * visual.m_height_scale_m, 2.0 * cap);
     float depth = (height - 0.5) * amplitude;
     if (depth == 0.0)
         return float2(0.0);

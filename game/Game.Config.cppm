@@ -255,8 +255,8 @@ export namespace pP::game {
 
         float m_sky_intensity{1.0f};
         u32 m_ambient_color{WorldLightingControls::kDefaultAmbientColor};
-        float m_ambient_intensity{0.05f};
-        float m_diffuse_boost{0.25f};
+        float m_ambient_intensity{WorldLightingControls::kDefaultAmbientIntensity};
+        float m_diffuse_boost{WorldLightingControls::kDefaultDiffuseBoost};
 
         [[nodiscard]] static constexpr auto describe() {
             using namespace config;

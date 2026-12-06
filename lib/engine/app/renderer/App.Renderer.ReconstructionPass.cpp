@@ -710,6 +710,22 @@ namespace pP {
         return materialGradientScaleForSpans(scene.m_grid.m_raster, scene.m_grid.m_backing);
     }
 
+    rhi::Viewport ReconstructionPass::sceneWindowViewport() const noexcept {
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        const SceneSlot &scene = m_scenes[m_staged_scene];
+        const auto &grid = scene.m_effective_grid;
+        const float pitch = (scene.m_pixel_debug ? 1.0f : 2.0f) * static_cast<float>(grid.m_pixel_scale);
+        const float lead = scene.m_pixel_debug ? 0.0f : static_cast<float>(kSceneGuardLead);
+        const auto &camera = scene.m_scene_camera;
+        const float2 jitter = 0.5f * camera.m_jitter * camera.m_viewport_size;
+
+        return {
+            .originX = lead + jitter.x,
+            .originY = lead - jitter.y,
+            .extentX = static_cast<float>(grid.m_window.x) / pitch,
+            .extentY = static_cast<float>(grid.m_window.y) / pitch};
+    }
+
     PresentationGrid ReconstructionPass::effectiveGrid() const noexcept {
         PPR_ASSERT(m_staged_scene < kFrameRingSlots);
         return m_scenes[m_staged_scene].m_effective_grid;

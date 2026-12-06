@@ -22,13 +22,16 @@ export namespace pP {
 
     struct WorldLightingControls {
         static constexpr u32 kDefaultAmbientColor{0x808c99u}; // Cool grey, linear RGB.
+        static constexpr float kDefaultAmbientIntensity{0.01f};
+        static constexpr float kDefaultDiffuseBoost{0.33f};
+
         static constexpr float kMaxSkyIntensity{16.0f};
         static constexpr float kMaxDiffuseBoost{2.0f};
 
         float m_sky_intensity{1.0f};
         u32 m_ambient_color{kDefaultAmbientColor}; // Packed RRGGBB, linear RGB.
-        float m_ambient_intensity{0.05f};
-        float m_diffuse_boost{0.25f};
+        float m_ambient_intensity{kDefaultAmbientIntensity};
+        float m_diffuse_boost{kDefaultDiffuseBoost};
 
         [[nodiscard]] bool operator==(const WorldLightingControls &) const noexcept = default;
     };

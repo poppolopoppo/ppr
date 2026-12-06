@@ -98,13 +98,13 @@ For each covered **native sample**, write down four answers:
    or an occluded fragment changes neither target. A partial actor or particle
    layer cannot claim depth across its uncovered area. The terrain apron
    is a physical sheet with its own positive-coverage depth rule.
-3. **Eligibility:** Does the surviving colour have one known static
-   provenance? Scene alpha is exact-one eligibility for Hable, separate from
-   the opacity needed by blending. Preserve destination eligibility when its
-   RGB still contributes and the source is known ordinary. An unknown
-   surviving optical or moving contribution must leave a non-one value.
-   A genuine full known-opaque replacement can establish one because it
-   erases the prior destination. `2` is optical provenance, not eligibility.
+3. **Eligibility:** Does the surviving colour contain a dynamic contribution?
+   Scene alpha carries provenance separately from the opacity needed by
+   blending. Ordinary static samples carry `1`; slab optics can carry `2`
+   or `3`. Preserve destination alpha when a static apron blends over
+   surviving destination RGB. A genuine full known-opaque replacement
+   establishes `1` because it erases the prior destination. Moving writers
+   clear eligibility where they contribute.
 4. **Coverage:** Exercise zero, partial and genuinely full coverage separately.
    Check positive fractional coverage near one as partial. Opacity, geometry
    coverage and eligibility are not interchangeable.
@@ -117,13 +117,12 @@ have distinct RGB/depth/alpha outcomes:
 | Apron contribution after strict depth test | RGB | D32 | Scene eligibility |
 |---|---|---|---|
 | Zero | Discard; preserve destination | Preserve destination | Preserve destination |
-| Static ordinary partial, including near-full | Premultiplied live-source over live destination | Apron sheet depth for the surviving sample | Preserve destination alpha exactly |
+| Partial, including near-full and mixed optical | Premultiplied live-source over live destination | Apron sheet depth for the surviving sample | Preserve destination alpha exactly |
 | Genuine full, ordinary opaque replacement | Source replaces destination | Apron sheet depth | Write exact `1` |
-| Surviving unknown optical contribution | Its shaded premultiplied over; don't sample a stale scene colour | Apron sheet depth for the surviving sample | Invalidate via the optical path; never establish `1` |
 
 [`reconstructTemporal`](../assets/shaders/hable_temporal.slang) selects all
 four residue stencils in production. Keep each stencil's seven original
-inputs: any alpha other than exactly `1` vetoes history. Per-sample D32
+inputs: alpha values other than `1`, `2`, or `3` veto history. Per-sample D32
 distinguishes all-clear from covered and picks the foremost covered sample
 for reprojection; mixed clear/covered and mixed covered depths alone do not
 veto history. Keep the 1× pixel-debug control unjittered and history-free.

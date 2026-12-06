@@ -941,8 +941,9 @@ namespace pP::game::tests::detail::compat {
         const WorldLightDisplaySettings defaults{};
         PPR_TEST_ASSERT(defaults.m_sky_intensity == 1.0f);
         PPR_TEST_ASSERT(defaults.m_ambient_color == 0x808c99u);
-        PPR_TEST_ASSERT(defaults.m_ambient_intensity == 0.05f);
-        PPR_TEST_ASSERT(defaults.m_diffuse_boost == 0.25f);
+        PPR_TEST_ASSERT(defaults.m_ambient_intensity == 0.01f);
+        PPR_TEST_ASSERT(defaults.m_diffuse_boost == 0.33f);
+        PPR_TEST_ASSERT(lightingControlsFrom(defaults) == WorldLightingControls{});
 
         const auto assert_rejected = [](const WorldLightDisplaySettings &draft) {
             config::Diagnostics diagnostics{};

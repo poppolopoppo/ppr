@@ -316,7 +316,9 @@ void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint r
         const StencilAddress address = addresses[i];
         const float4 sample = g_scene.Load(origin + address.m_offset, address.m_sample);
         samples[i] = sample.rgb;
-        has_dynamic_sample = has_dynamic_sample || sample.a != 1.0;
+        // Optical slab tags carry provenance, but do not veto history. A
+        // dynamic writer still clears eligibility independently of the mix.
+        has_dynamic_sample = has_dynamic_sample || (sample.a != 1.0 && sample.a != 2.0 && sample.a != 3.0);
     }
 
     const Reconstructed current = reconstructColor(samples, residue);

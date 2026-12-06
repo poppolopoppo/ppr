@@ -1,6 +1,9 @@
 #include "grid_background_world.slang"
 #include "world_lighting_codec.slang"
 #include "grid_background_probe_dc.slang"
+#include "grid_visual.slang"
+#include "grid_voxel_ao.slang"
+#include "world_lighting_material.slang"
 
 // ------------------------------------------------------------------
 // background frame and lighting bindings
@@ -8,6 +11,8 @@
 Texture2D<float4> g_fine_ch_dc;
 SamplerState g_background_dc_sampler;
 StructuredBuffer<HrcMediumRecord> g_hrc_medium;
+StructuredBuffer<uint> g_background_terrain_cells;
+StructuredBuffer<GridVisual> g_background_terrain_visuals;
 
 static const uint kBackgroundHasFineCH = 1u;
 static const uint kBackgroundHasProbeExclusion = 2u;
@@ -24,7 +29,7 @@ struct BackgroundLayer {
     float m_linear_tint_b;
 };
 
-// 240-byte GridPass::BackgroundFrame. Artwork uses two planes, with one
+// 256-byte GridPass::BackgroundFrame. Artwork uses two planes, with one
 // lighting and reconstruction receiver immediately behind the visual slab.
 struct BackgroundFrame {
     float4x4 m_inverse_view_projection;
@@ -36,16 +41,19 @@ struct BackgroundFrame {
     uint m_sampling;
     uint m_lighting_flags;
     float m_far_artwork_z;
+    uint m_terrain_edge;
+    float2 m_camera_spot_center; // Local to the scene raster, in pixels.
+    float m_camera_spot_inverse_width;
+    uint m_terrain_visual_count;
     uint m_reserved0;
     uint m_reserved1;
-    uint m_reserved2;
 };
 
 ConstantBuffer<BackgroundFrame> g_grid_frame;
 Texture2D<float4> g_backdrop;
 
 // ------------------------------------------------------------------
-// backdrop artwork
+// backdrop artwork and contact occlusion
 // ------------------------------------------------------------------
 // Layers composite from the farthest (order 0) to the nearest (order 3). A
 // gentle luminance gain stands in for height fog: the farthest layer keeps 75%
@@ -56,6 +64,45 @@ static const float kBackgroundFogFloor = 0.75;
 
 float backgroundFogGain(uint order) {
     return lerp(1.0, kBackgroundFogFloor, float(3u - min(order, 3u)) / 3.0);
+}
+
+float backgroundVoxelOccupancy(int2 cell, uint edge) {
+    if (any(cell < 0) || any(cell >= int(edge)))
+        return 0.0;
+
+    const uint material = unpackCellMaterial(g_background_terrain_cells[uint(cell.y) * edge + uint(cell.x)]);
+    if (material == 0u)
+        return 0.0;
+
+    // A slab without a catalog has only the palette sentinel.
+    if (material >= g_grid_frame.m_terrain_visual_count)
+        return 1.0;
+
+    // Use material coverage for the voxel-scale shadow. A clear pane still
+    // writes its interface depth but must not darken the backdrop through AO.
+    const GridVisual visual = g_background_terrain_visuals[material];
+    if ((visual.m_surface_flags & kSurfaceOpticalBlend) != 0u)
+        return visual.m_opacity * (float(visual.m_color_rgba & 255u) / 255.0);
+
+    return 1.0;
+}
+
+float backgroundVoxelVisibility(float2 world_cells) {
+    const uint edge = g_grid_frame.m_terrain_edge;
+    if (edge == 0u || any(world_cells < 0.0) || any(world_cells >= float(edge)))
+        return 1.0;
+
+    const int2 cell = int2(floor(world_cells));
+    const int2 x = int2(1, 0), y = int2(0, 1);
+    const float center = backgroundVoxelOccupancy(cell, edge);
+    const float4 sides = float4(
+        backgroundVoxelOccupancy(cell - y, edge), backgroundVoxelOccupancy(cell + x, edge),
+        backgroundVoxelOccupancy(cell + y, edge), backgroundVoxelOccupancy(cell - x, edge));
+    const float4 corners = float4(
+        backgroundVoxelOccupancy(cell - x - y, edge), backgroundVoxelOccupancy(cell + x - y, edge),
+        backgroundVoxelOccupancy(cell + x + y, edge), backgroundVoxelOccupancy(cell - x + y, edge));
+    const float4 levels = voxelCornerOcclusion(center, sides, corners);
+    return 1.0 - 0.45 * voxelOcclusionAt(levels, frac(world_cells));
 }
 
 struct BackgroundVertexOutput {
@@ -156,16 +203,24 @@ float4 shadeBackground(BackgroundVertexOutput input, uint raster_sample, uint sa
     const float2 nearDy = ddy(world);
     const float2 farDx = ddx(deep);
     const float2 farDy = ddy(deep);
+    const float2 world_cells = hit ? world / g_grid_frame.m_cell_size_m : float2(-1.0);
     float3 incident = float3(1.0);
     if (lit) {
-        const float2 world_cells = world / g_grid_frame.m_cell_size_m;
         if (!hit || any(world_cells < 0.0) || any(world_cells >= float(kBackgroundFieldEdge))) {
             return float4(0.0, 0.0, 0.0, 1.0);
         }
 
         // Lighting reconstructs one unshifted 2D receiver. Parallax only
         // changes the artwork, which shares this incident value after blending.
-        incident = backgroundIncident(world_cells, sampling, int2(floor(input.position.xy)), raster_sample);
+        incident = backgroundIncident(world_cells, sampling, int2(floor(input.position.xy)), raster_sample) *
+            backgroundVoxelVisibility(world_cells);
+    }
+
+    if (hit && g_grid_frame.m_camera_spot_inverse_width > 0.0) {
+        const float2 extent = g_grid_frame.m_raster_extent;
+        const float2 offset = (input.uv * extent - g_grid_frame.m_camera_spot_center) *
+            g_grid_frame.m_camera_spot_inverse_width;
+        incident += kCameraSpotHalo * cameraSpotBeam(offset);
     }
 
     float3 result = float3(0.0);

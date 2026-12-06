@@ -1,5 +1,6 @@
 #include "terrain_numeric.h"
 #include "grid_surface_material.slang"
+#include "grid_voxel_ao.slang"
 
 // ------------------------------------------------------------------
 // fixed-input slab geometry
@@ -13,10 +14,7 @@ struct SlabFrame {
     uint E;
     uint boundaryMaterialId;
     uint flags;
-    uint rasterWidth;
-    uint rasterHeight;
-    uint seedLo;
-    uint seedHi;
+    float4 cameraSpotRaster; // XY: projected centre; Z: inverse visible window width in raster pixels.
 };
 
 struct SlabMaterialFrame {
@@ -56,6 +54,7 @@ static const uint kSlabRear = 1u << 5u;
 static const uint kSlabAoShift = 6u;
 static const uint kSlabPerimeter = 1u << 8u;
 static const uint kSlabApron = 1u << 9u;
+static const uint kSlabRearApron = 1u << 10u;
 static const float kSlabApronCap = 0.5; // Native-cell units; mirrors the slab draw bounds.
 static const float kSlabApronFadeMaximum = 0.25;
 static const uint kSlabApronFullOpaque = 1u;
@@ -67,6 +66,7 @@ static const uint kSlabHasBackdrop = 2u;
 static const uint kSlabHasPalette = 4u;
 static const uint kSlabOrtho = 8u;
 static const uint kSlabHableEligibility = 16u;
+static const uint kSlabCameraSpotlight = 32u;
 
 [shader("vertex")] SlabRaster vertexSlab(SlabInput input) {
     const uint origin = input.originShape.x;
@@ -90,6 +90,8 @@ static const uint kSlabHableEligibility = 16u;
     result.normal = result.wall != 0u ? float3(input.normalXY, 0.0f) : float3(0.0f, 0.0f, -1.0f);
     result.dualOrigin = dual;
     result.shapeCase = ((shape >> 16u) & 0xffu) | (flags & kSlabApron);
+    if ((flags & (kSlabApron | kSlabRear)) == (kSlabApron | kSlabRear))
+        result.shapeCase |= kSlabRearApron;
     result.component = flags & 0xfu;
     result.aoLevel = float((flags >> kSlabAoShift) & 3u);
     return result;
@@ -273,7 +275,7 @@ SlabMaterialMix slabMaterials(SlabRaster input, float2 pixelX, float2 pixelY) {
 }
 
 // ------------------------------------------------------------------
-// front-only relief apron
+// front and rear relief aprons
 // ------------------------------------------------------------------
 
 uint slabApronShape(int2 dual) {
@@ -298,11 +300,19 @@ SlabContourSample slabShapeContour(float2 p, uint shape) {
     return slabContour(p, shape < 16u ? mask : 15u ^ mask, shape >= 16u);
 }
 
-SlabContourSample slabApronContour(SlabRaster input) {
+SlabContourSample slabApronContour(SlabRaster input, bool rear) {
     const float2 fine = input.world.xy / g_slabFrame.h - 0.5;
     const SlabContourSample field = slabShapeContour(fine - float2(input.dualOrigin), input.shapeCase);
     if (abs(field.score) >= kSlabApronCap)
         discard;
+
+    if (rear) {
+        // Only a ray that enters the solid can see its rear rim past the wall.
+        const float2 ray = (g_slabFrame.flags & kSlabOrtho) != 0u
+            ? g_slabMaterial.cameraForward.xy : input.world.xy - g_slabFrame.eye.xy;
+        if (dot(ray, field.gradient) <= 0.0)
+            discard;
+    }
 
     const int2 destination = int2(floor(fine));
     if (all(destination == input.dualOrigin)) {
@@ -354,8 +364,7 @@ float4 slabVoxelOcclusion(int2 cell) {
     const float4 corners = float4(
         slabOccupied(cell - x - y), slabOccupied(cell + x - y),
         slabOccupied(cell + x + y), slabOccupied(cell - x + y));
-    const float4 adjacent = sides.wxyz;
-    return (sides + adjacent + max(corners, sides * adjacent)) / 3.0;
+    return voxelCornerOcclusion(0.0, sides, corners);
 }
 
 float slabAmbientOcclusion(SlabRaster input) {
@@ -393,7 +402,7 @@ float slabAmbientOcclusion(SlabRaster input) {
     const int2 cell = input.dualOrigin + kSlabCorners[air];
     const float4 levels = slabVoxelOcclusion(cell);
     const float2 uv = saturate(fine - float2(cell));
-    const float localLevel = lerp(lerp(levels.x, levels.y, uv.x), lerp(levels.w, levels.z, uv.x), uv.y);
+    const float localLevel = voxelOcclusionAt(levels, uv);
     const float joinLevel = levels[air ^ 2u];
     const float level = lerp(joinLevel, localLevel, inside) * (1.0 - inside);
     return 1.0 - strength * frontWeight * level;
@@ -431,6 +440,10 @@ SlabProjectionSample sampleSlabProjection(
 
     sample.base = visibleBaseColor(
         visual, patches, repeatTexture, context.m_gradient_x, context.m_gradient_y, textures, sampler);
+    // Boost relief on opaque terrain. Optical maps keep the authored normal
+    // strength because the same normal steers transmitted artwork.
+    if ((visual.m_surface_flags & kSurfaceOpticalBlend) == 0u)
+        visual.m_normal_scale *= 2.5;
     sample.tangentNormal = sampleVisibleNormal(
         visual, patches, repeatTexture, context.m_gradient_x, context.m_gradient_y, textures, sampler);
     return sample;
@@ -494,15 +507,14 @@ float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal
     const float4 viewport = g_slabMaterial.backdropViewport;
     float2 offset = float2(0.0);
     if (visual.m_ior > 1.0 && visual.m_refraction_depth_m > 0.0) {
-        const float2 displacement = normal.xy /
-                                    max(abs(normal.z), 0.25) *
-                                    ((1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m);
+        const float2 displacement = artworkRefractionDisplacement(
+            normal.xy, abs(normal.z), (1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m);
         const float4 start = mul(float4(input.world, 1.0), g_slabFrame.viewProjection);
         const float4 shifted = mul(
             float4(input.world.xy + displacement, input.world.z, 1.0), g_slabFrame.viewProjection);
         if (abs(start.w) > 1.0e-6 && abs(shifted.w) > 1.0e-6) {
             offset = (shifted.xy / shifted.w - start.xy / start.w) * float2(0.5, -0.5) * viewport.zw;
-            offset *= min(1.0, 8.0 / max(length(offset), 1.0e-6));
+            offset = limitArtworkRefraction(offset);
         }
     }
 
@@ -582,13 +594,22 @@ float4 shadeSlabMaterial(
                                   coefficients, surface.m_normal, g_slabMaterial.ambientIrradiance) *
                               (projection.arh.r * voxelAO);
     const float roughness = terrainMaterialRoughness(visual, projection.arh.g);
-    const float4 shaded = categoricalSurfaceResponse(
+    float4 shaded = categoricalSurfaceResponse(
         visual, material, word, view, coefficients, surface, apron, roughness, 1.0, irradiance, projection.arh.a);
+
+    CameraSpotResponse spot = {};
+    if ((g_slabFrame.flags & kSlabCameraSpotlight) != 0u && shaded.a > 0.0) {
+        const float4 beam_raster = g_slabFrame.cameraSpotRaster;
+        const float beam = cameraSpotBeam((input.position.xy - beam_raster.xy) * beam_raster.z);
+        spot = cameraSpotResponse(
+            beam, surface.m_normal, view, surface.m_base.rgb, visual.m_metallic, roughness, visual.m_ior);
+    }
 
     // The scene alpha lane carries Hable eligibility independently of the
     // optical opacity used to compose RGB. Standalone draws still write one.
     const bool optical = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
     if (apron) {
+        shaded.rgb += shaded.a * (spot.diffuse + spot.specular);
         opticalContribution = optical && shaded.a > 0.0;
         return optical ? ineligibleSlabApron(shaded) : shaded;
     }
@@ -596,10 +617,14 @@ float4 shadeSlabMaterial(
     const bool writeEligibility = (g_slabFrame.flags & kSlabHableEligibility) != 0u;
     const float sceneAlpha = writeEligibility && optical ? 2.0 : 1.0;
     if (shaded.a >= 1.0)
-        return float4(shaded.rgb, sceneAlpha);
+        return float4(shaded.rgb + spot.diffuse + spot.specular, sceneAlpha);
 
     const float3 artwork = slabTransmittedArtwork(visual, input, surface.m_normal, sampler);
-    return float4(lerp(artwork, shaded.rgb, shaded.a), sceneAlpha);
+    // Let clear glass reflect without making the interface opaque. Fade
+    // the highlight to zero along with the material at zero coverage.
+    const float3 composed = lerp(artwork, shaded.rgb + spot.diffuse, shaded.a) +
+        saturate(4.0 * shaded.a) * spot.specular;
+    return float4(composed, sceneAlpha);
 }
 
 float4 shadeSlabMaterials(
@@ -643,14 +668,15 @@ float slabApronOffset(
     const TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
     const bool repeated = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
     const float height = sampleTerrainArh(visual.m_surface_texture_index, patches, repeated, context, textures, sampler).b;
-    return saturate(height) * visual.m_height_scale_m / g_slabFrame.h;
+    return (2.0 * saturate(height)) * visual.m_height_scale_m / g_slabFrame.h;
 }
 
 float4 shadeSlabApron(
     SlabRaster input, CH coefficients, float3 dx, float3 dy, float2 pixelX, float2 pixelY,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, uint apronPass) {
+    const bool rear = (input.shapeCase & kSlabRearApron) != 0u;
     input.shapeCase &= 255u;
-    const SlabContourSample field = slabApronContour(input);
+    const SlabContourSample field = slabApronContour(input, rear);
     input.component = input.shapeCase < 16u ? field.component : slabShapeMask(input.shapeCase);
 
     // Sample height on the fixed chord and continue the canonical material
@@ -675,10 +701,11 @@ float4 shadeSlabApron(
     if (insideCutoff <= 0.0)
         discard;
 
-    // The full-coverage end reaches the canonical front with zero slope.
-    // The outer end is the same zero-coverage level set as the raster cutoff.
-    const float fade = min(offset, kSlabApronFadeMaximum);
-    const bool fullCoverage = distance <= offset - fade;
+    // Restrict blending to the outer raster footprint so even bright artwork
+    // does not show through the bulk of a chip.
+    const float footprint = abs(dot(field.gradient, pixelX)) + abs(dot(field.gradient, pixelY));
+    const float fade = min(offset, min(kSlabApronFadeMaximum, footprint));
+    const bool fullCoverage = insideCutoff >= fade;
     const float coverage = fullCoverage ? 1.0 : smoothstep(0.0, fade, insideCutoff);
     if (coverage <= 0.0)
         discard;

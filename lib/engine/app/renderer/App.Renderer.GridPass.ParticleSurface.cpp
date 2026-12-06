@@ -1665,6 +1665,12 @@ namespace pP {
             const auto &inverse = scene->m_camera.m_invert_jittered_view_projection;
             PPR_RETURN_ERROR_ON_FAIL(GridPass, frame["m_view_projection"].setData(&forward, sizeof(forward)));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, frame["m_inverse_view_projection"].setData(&inverse, sizeof(inverse)));
+
+            const std::array spot_center{
+                m_camera_spot_center_raster.x + float(scene->m_crop_origin.x),
+                m_camera_spot_center_raster.y + float(scene->m_crop_origin.y)};
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, frame["m_camera_spot_center"].setData(spot_center.data(), sizeof(spot_center)));
         }
 
         PPR_RETURN_ERROR_ON_FAIL(

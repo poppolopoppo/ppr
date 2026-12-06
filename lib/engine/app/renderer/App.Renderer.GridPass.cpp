@@ -540,17 +540,39 @@ namespace pP {
         frame.m_ambient_irradiance[0] = m_ambient_irradiance.x;
         frame.m_ambient_irradiance[1] = m_ambient_irradiance.y;
         frame.m_ambient_irradiance[2] = m_ambient_irradiance.z;
+        frame.m_ambient_irradiance[3] = m_camera_spot_inverse_width;
+
+        frame.m_camera_spot_center[0] = m_camera_spot_center_raster.x;
+        frame.m_camera_spot_center[1] = m_camera_spot_center_raster.y;
     }
 
     std::error_code GridPass::update(
         [[maybe_unused]] TimeSpan dt, const CameraSnapshot &camera_view, const bool spatial_msaa,
-        const float2 material_gradient_scale, const u32 sampling_key, const float3 ambient_irradiance) {
+        const float2 material_gradient_scale, const u32 sampling_key, const float3 ambient_irradiance,
+        const std::optional<rhi::Viewport> camera_spot_window) {
         const bool valid_material_scale = std::isfinite(material_gradient_scale.x) and
                                           std::isfinite(material_gradient_scale.y) and
                                           material_gradient_scale.x > 0.0f and
                                           material_gradient_scale.y > 0.0f;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, valid_material_scale ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+
+        float2 spot_center{zero_v};
+        float spot_inverse_width{};
+        if (camera_spot_window) {
+            const auto &window = *camera_spot_window;
+            const bool valid_window = std::isfinite(window.originX) and
+                                      std::isfinite(window.originY) and
+                                      std::isfinite(window.extentX) and
+                                      std::isfinite(window.extentY) and
+                                      window.extentX >= std::numeric_limits<float>::min() and
+                                      window.extentY > 0.0f;
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, valid_window ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
+
+            spot_center = float2{window.originX + 0.5f * window.extentX, window.originY + 0.5f * window.extentY};
+            spot_inverse_width = 1.0f / window.extentX;
+        }
 
         if (spatial_msaa) {
             PPR_RETURN_ERROR_ON_FAIL(
@@ -559,6 +581,8 @@ namespace pP {
         }
 
         m_spatial_msaa = spatial_msaa;
+        m_camera_spot_center_raster = spot_center;
+        m_camera_spot_inverse_width = spot_inverse_width;
         m_visibility_prepared = false;
         settleSlabDraw_(kFenceValueNone);
         if (m_world.m_slab) {
@@ -4543,8 +4567,14 @@ namespace pP {
         frame.m_cell_size_m = m_world.m_cell_size_m;
         frame.m_receiver_z = backdropReceiverZ();
         frame.m_far_artwork_z = backdropReceiverZ(0u);
+        frame.m_terrain_edge = m_world.m_slab and m_world.m_terrain_cells ? m_world.m_world_edge : 0u;
+        frame.m_terrain_visual_count = materialPaletteSize(not m_world.m_terrain_visuals.empty());
         frame.m_sampling = m_sampling_key;
         frame.m_layers = m_world.m_background_layers;
+
+        frame.m_camera_spot_center[0] = m_camera_spot_center_raster.x;
+        frame.m_camera_spot_center[1] = m_camera_spot_center_raster.y;
+        frame.m_camera_spot_inverse_width = m_camera_spot_inverse_width;
 
         const auto linear_channel = [](const u32 rgba, const u32 shift) {
             const float encoded = static_cast<float>((rgba >> shift) & 255u) / 255.0f;
@@ -4562,27 +4592,33 @@ namespace pP {
         }
     }
 
-    std::error_code GridPass::bindBackgroundFineCH_(
-        rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &lighting_flags) {
+    std::error_code GridPass::bindBackgroundLighting_(
+        rhi::IDevice &device, rhi::ShaderCursor &cursor, BackgroundFrame &frame) {
+        auto *const terrain = frame.m_terrain_edge != 0u ? m_world.m_terrain_cells.get() : m_lighting_fallback.get();
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, cursor["g_background_terrain_cells"].setBinding(rhi::Binding(terrain, makeFullRange(terrain))));
+        auto *const visuals = m_world.m_terrain_palette.get();
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, cursor["g_background_terrain_visuals"].setBinding(rhi::Binding(visuals, makeFullRange(visuals))));
+
         // The DC reconstruction uses clamp-to-edge; authored artwork uses wrap.
         PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_background_dc_sampler"].setBinding(rhi::Binding(m_brdf_sampler)));
 
-        lighting_flags = 0u;
         if (m_world.m_lighting and
             m_world.m_world_edge == WorldLightingPass::kWorldEdge and
             m_world.m_lighting->currentFineCHAvailable()) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindFineCH(cursor));
-            lighting_flags = BackgroundFrame::kHasFineCH;
+            frame.m_lighting_flags |= BackgroundFrame::kHasFineCH;
 
             bool bound = false;
             PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->bindProbeExclusion(cursor, bound));
             if (bound) {
-                lighting_flags |= BackgroundFrame::kHasProbeExclusion;
+                frame.m_lighting_flags |= BackgroundFrame::kHasProbeExclusion;
                 return {};
             }
         } else if (m_test_resolved and m_test_fine_ch) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, lighting::bindDisplayCH(cursor, m_test_fine_ch_dc, m_test_fine_ch));
-            lighting_flags = BackgroundFrame::kHasFineCH;
+            frame.m_lighting_flags |= BackgroundFrame::kHasFineCH;
         } else {
             // No current field: bind a defined resource and let the authored
             // unlit artwork pass through without reconstructing the field.
@@ -5079,7 +5115,7 @@ namespace pP {
         fillBackgroundFrame_(frame);
         frame.m_raster_extent[0] = static_cast<float>(width);
         frame.m_raster_extent[1] = static_cast<float>(height);
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_lighting_flags));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, bindBackgroundLighting_(context.m_device, cursor, frame));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, (*pipeline)->m_slot_frame_cursors[selected].setData(&frame, sizeof(frame)));
         auto *const descriptors = m_world.m_texture_inventory->m_cache->descriptorBuffer();
         PPR_RETURN_ERROR_ON_FAIL(
@@ -5160,7 +5196,7 @@ namespace pP {
             rhi::ShaderCursor cursor{root};
             BackgroundFrame frame{};
             fillBackgroundFrame_(frame);
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, bindBackgroundFineCH_(context.m_device, cursor, frame.m_lighting_flags));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bindBackgroundLighting_(context.m_device, cursor, frame));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, (*pipeline)->m_slot_frame_cursors[slot].setData(&frame, sizeof(frame)));
             auto *const descriptors = m_world.m_texture_inventory->m_cache->descriptorBuffer();
             PPR_RETURN_ERROR_ON_FAIL(

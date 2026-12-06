@@ -206,12 +206,12 @@ on the submitted encoder without a host wait.
 
 The live lighting controls travel with the queued or inline frame snapshot.
 HRC uses `lighting.sky_intensity` (`1.0`, range `[0,16]`) to scale the analytic
-sky and sun's original intensity of `5.0`. `lighting.diffuse_boost` (`0.0`, range
+sky and sun's original intensity of `5.0`. `lighting.diffuse_boost` (`0.33`, range
 `[0,2]`) applies `1 + boost` to previous-frame irradiance re-injected by diffuse
 scatter and solid hit faces. It does not multiply the emission or specular terms;
 specular still sees the resulting shared probe field.
 The Grid pass adds `lighting.ambient_color` (linear packed RGB `0x808C99`, a
-cool grey) times `lighting.ambient_intensity` (`0.0`, range `[0,1]`) to diffuse
+cool grey) times `lighting.ambient_intensity` (`0.01`, range `[0,1]`) to diffuse
 irradiance before the BRDF and surface occlusion. It does not feed ambient
 back into transport.
 
@@ -532,13 +532,14 @@ validation requirements; user visual acceptance is separate.
   `prepareGpuVisibility` culls against the jittered frustum and prepares one
   list in two fenced argument slots; `renderGpuIndirect` consumes the fixed
   streams, binds the immutable canonical words for seam shading, and writes D32.
-  A catalog that enables authored height appends a six-vertex front proxy per
-  visible boundary group. The proxy uses the same instances and can overhang
-  the physical chord into air by at most half a cell (`h / 2`), fading inward
-  over the lesser of the displacement and a quarter cell (`h / 4`). A separate
-  indirect draw consumes only the apron suffix, blends with the live colour
-  attachment, and writes front depth. The canonical front/wall templates,
-  physical silhouette, and reference thickness stay intact.
+  A catalog that enables authored height draws front and rear proxies from
+  the same apron suffix and group instances, with all rear blends completed
+  before the front draws. Both can overhang the physical
+  chord into air by at most half a cell (`h / 2`); the rear proxy fills out
+  the silhouette where the wall faces the view. A narrow outer edge blends
+  with the live colour attachment and writes depth on its slab plane. The
+  canonical front/wall templates, collision contour, and reference thickness
+  stay intact.
 - **GridPass GPU visibility:** when no slab is installed, tiles use `prepareGpuVisibility`
   then `renderGpuIndirect`. Per-slot device-local visible-ID/argument buffers and
   compute roots share the existing completion-governed payload-ring cursor.

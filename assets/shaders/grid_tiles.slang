@@ -36,7 +36,7 @@ struct GridFrame {
     uint m_boundary_material_id;
     float4x4 m_inverse_view_projection;
     float4 m_viewport;
-    float2 m_camera_origin;
+    float2 m_camera_spot_center; // Local to the current raster, in pixels.
     uint m_has_background;
     uint m_reserved_sampling0;
     BackgroundLayer m_layers[4];
@@ -58,7 +58,7 @@ struct GridFrame {
     float m_material_gradient_scale_y;
     uint m_reserved_sampling1;
     uint m_reserved_sampling2;
-    float4 m_ambient_irradiance;
+    float4 m_ambient_irradiance; // RGB: ambient fill; W: inverse visible window width, or zero with spotlight off.
 };
 static const uint kGridFrameHasResolvedCells = 1u;
 static const uint kGridFrameHasParticleOwnership = 2u;
@@ -325,15 +325,14 @@ float4 liquidSurfaceResponse(
 
     float2 offset_pixels = float2(0.0);
     if (optical_blend && visual.m_ior > 1.0 && visual.m_refraction_depth_m > 0.0 && any(normal.xy != 0.0)) {
-        float2 displacement = normal.xy /
-                              max(normal.z, 0.25) *
-                              ((1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m);
+        float2 displacement = artworkRefractionDisplacement(
+            normal.xy, normal.z, (1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m);
         float4 start = mul(float4(hit, 1.0), g_grid_frame.m_view_projection);
         float4 shifted = mul(float4(hit.xy + displacement, hit.z, 1.0), g_grid_frame.m_view_projection);
         if (abs(start.w) > 1.0e-6 && abs(shifted.w) > 1.0e-6) {
             float2 delta_ndc = shifted.xy / shifted.w - start.xy / start.w;
             offset_pixels = delta_ndc * float2(0.5, -0.5) * g_grid_frame.m_viewport.zw;
-            offset_pixels *= min(1.0, 8.0 / max(length(offset_pixels), 1.0e-6));
+            offset_pixels = limitArtworkRefraction(offset_pixels);
         }
     }
 
@@ -788,6 +787,12 @@ float4 shadeParticleReactive(
     float3 lighting = float3(0.0);
     if ((g_grid_frame.m_has_resolved_cells & kGridFrameHasParticleSurfaceFineCH) != 0u) {
         lighting = angularMean(g_fine_ch_dc, input.fine_position);
+    }
+
+    if (g_grid_frame.m_ambient_irradiance.w > 0.0) {
+        const float4 viewport = g_grid_frame.m_viewport;
+        const float2 center = viewport.xy + g_grid_frame.m_camera_spot_center;
+        lighting += kCameraSpotHalo * cameraSpotBeam((input.position.xy - center) * g_grid_frame.m_ambient_irradiance.w);
     }
 
     float3 color = tint * element.rgb * lighting;
@@ -1473,7 +1478,7 @@ VisibleSurfaceSample particleSurfaceMarkerSample(uint material) {
 
 float4 particleLiquidInterface(
     GridVisual visual, VisibleSurfaceSample sample, float3 hit, float4 clip, float3 view, float2 uv, float path_m,
-    float opacity, float coverage, SamplerState.Handle sampler, int2 crop_origin) {
+    float opacity, float coverage, CameraSpotResponse spot, SamplerState.Handle sampler, int2 crop_origin) {
     float3 normal = sample.m_normal;
     float3 light = normalize(float3(-0.35, 0.45, -1.0));
     float facing = saturate(dot(normal, light));
@@ -1481,22 +1486,23 @@ float4 particleLiquidInterface(
     float3 f0 = lerp(float3(0.04), sample.m_base.rgb, visual.m_metallic);
     float3 surface = sample.m_base.rgb * (0.72 + 0.28 * facing) + 0.12 * f0 * specular;
     surface += 1.0 - exp(-visual.m_emissive_rgb * min(visual.m_emissive_strength, 80.0));
+    surface += spot.diffuse;
 
     if (opacity >= 1.0)
-        return float4(coverage * surface, coverage);
+        return float4(coverage * (surface + spot.specular), coverage);
     if (g_grid_frame.m_has_background == 0u) {
-        return float4(coverage * opacity * surface, coverage * opacity);
+        return float4(coverage * opacity * (surface + spot.specular), coverage * opacity);
     }
 
     float2 extent = g_grid_frame.m_viewport.zw;
     float2 offset = 0.0;
     if (visual.m_ior > 1.0 && path_m > 0.0 && visual.m_refraction_depth_m > 0.0) {
         float distance = (1.0 - 1.0 / visual.m_ior) * min(path_m, visual.m_refraction_depth_m);
-        float2 displacement = normal.xy * (distance / max(abs(normal.z), 0.25));
+        float2 displacement = artworkRefractionDisplacement(normal.xy, abs(normal.z), distance);
         float4 shifted = mul(float4(hit.xy + displacement, hit.z, 1.0), g_grid_frame.m_view_projection);
         if (all(isfinite(shifted)) && shifted.w > 1.0e-6) {
             offset = (shifted.xy / shifted.w - clip.xy / clip.w) * float2(0.5, -0.5) * extent;
-            offset *= min(1.0, 8.0 / max(length(offset), 1.0e-6));
+            offset = limitArtworkRefraction(offset);
         }
     }
 
@@ -1511,7 +1517,7 @@ float4 particleLiquidInterface(
     float3 artwork = g_backdrop.SampleLevel(sampler, backdrop_uv, 0.0).rgb;
     float3 sigma = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
     float3 transmitted = exp(-sigma * path_m) * artwork;
-    float3 composed = lerp(transmitted, surface, opacity);
+    float3 composed = lerp(transmitted, surface, opacity) + saturate(4.0 * opacity) * spot.specular;
     return float4(coverage * composed, coverage);
 }
 
@@ -1569,11 +1575,20 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
     if (!liquid && dot(sample.m_normal, view) < 0.0)
         sample.m_normal = -sample.m_normal;
 
+    CameraSpotResponse spot = {};
+    if (g_grid_frame.m_ambient_irradiance.w > 0.0) {
+        const float2 extent = g_grid_frame.m_viewport.zw;
+        const float2 offset = (uv * extent - g_grid_frame.m_camera_spot_center) * g_grid_frame.m_ambient_irradiance.w;
+        const float beam = cameraSpotBeam(offset);
+        spot = cameraSpotResponse(
+            beam, sample.m_normal, view, sample.m_base.rgb, visual.m_metallic, visual.m_roughness, visual.m_ior);
+    }
+
     // Scene depth uses the physical value and retains its strict tie rule.
     output.m_depth = clip.z / clip.w;
     if (liquid) {
         output.m_color = particleLiquidInterface(
-            visual, sample, hit, clip, view, uv, path, opacity, coverage, sampler, crop_origin);
+            visual, sample, hit, clip, view, uv, path, opacity, coverage, spot, sampler, crop_origin);
     } else {
         float2 fine = hit.xy / g_grid_frame.m_cell_size_m;
         CH coefficients = {};
@@ -1585,6 +1600,7 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
         float3 irradiance = diffuseIrradiance(coefficients, sample.m_normal, g_grid_frame.m_ambient_irradiance.rgb);
         float4 surface = categoricalSurfaceResponse(
             visual, material, material, view, coefficients, sample, true, visual.m_roughness, 1.0, irradiance, 1.0);
+        surface.rgb += surface.a * (spot.diffuse + spot.specular);
         output.m_color = coverage * surface;
     }
 

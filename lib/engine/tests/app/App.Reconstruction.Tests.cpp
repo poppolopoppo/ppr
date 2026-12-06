@@ -1306,6 +1306,10 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(same(fixture.m_pass.materialGradientScale(), float2{0.5f, 0.5f}));
             assertSceneCrop(camera, fixture.m_pass.sceneCamera(), *grid, float2{0.0f, 0.0f});
 
+            const auto guarded_window = fixture.m_pass.sceneWindowViewport();
+            PPR_TEST_ASSERT(guarded_window.originX == 1.0f and guarded_window.originY == 1.0f);
+            PPR_TEST_ASSERT(guarded_window.extentX == 479.75f and guarded_window.extentY == 269.75f);
+
             fixture.m_pass.discardUnsubmitted();
 
             // The 1x bypass keeps the window framing but reports the resolved
@@ -1321,6 +1325,10 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(std::abs(pixel_camera.m_ortho_scale - 1919.0f / 960.0f) <= 1.0e-6f);
             PPR_TEST_ASSERT(same(pixel_camera.m_jitter, float2{0.0f, 0.0f}));
             PPR_TEST_ASSERT(same(fixture.m_pass.materialGradientScale(), float2{1.0f, 1.0f}));
+
+            const auto pixel_window = fixture.m_pass.sceneWindowViewport();
+            PPR_TEST_ASSERT(pixel_window.originX == 0.0f and pixel_window.originY == 0.0f);
+            PPR_TEST_ASSERT(pixel_window.extentX == 959.5f and pixel_window.extentY == 539.5f);
 
             for (const float4 &point: {float4{0.0f, 0.0f, 0.0f, 1.0f}, float4{1919.0f, 1079.0f, 0.0f, 1.0f}}) {
                 const float4 expected = point * camera.m_view_projection;
@@ -1345,6 +1353,11 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(same(fixture.m_pass.materialGradientScale(), float2{0.5f, 0.5f}));
                 PPR_TEST_ASSERT(same(fixture.m_pass.sceneCamera().m_jitter, float2{0.5f * jitter.x, -0.5f * jitter.y}));
                 assertSceneCrop(single_camera, fixture.m_pass.sceneCamera(), *single, jitter);
+
+                const auto jittered_window = fixture.m_pass.sceneWindowViewport();
+                PPR_TEST_ASSERT(jittered_window.originX == 1.0f + jitter.x);
+                PPR_TEST_ASSERT(jittered_window.originY == 1.0f + jitter.y);
+
                 const auto result = fixture.finishFrame(*single, 1u, float4{0.5f, 0.5f, 0.5f, 1.0f});
                 PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_grid == *single);
                 PPR_TEST_ASSERT(same(result.m_view.m_valid, int2(1, 1)));
@@ -2826,8 +2839,8 @@ namespace pP::tests::detail {
             const auto grid = makePresentationGrid(window, 1u);
             PPR_TEST_ASSERT(grid.has_value());
 
-            // With a 5-cm apron and 1-m cells, the full-opacity endpoint
-            // lies exactly on the straight chord; the fade extends 5 cm.
+            // A white height map and 5-cm authored scale give a 10-cm apron.
+            constexpr float apron_reach = 0.1f;
             constexpr float pixel_size = 1.0f / 512.0f;
             constexpr float chord_x = 10.0f;
             constexpr float seam_y = 9.0f;
@@ -2931,6 +2944,56 @@ namespace pP::tests::detail {
                     return read;
                 };
 
+                // From the air side, the rear rim projects past the front apron.
+                // The chipped lip must survive over artwork here, at rear depth.
+                CameraModel rear_model{};
+                rear_model.m_origin = float3{chord_x + 0.75f, 7.5f, -0.7f};
+                rear_model.m_z_near = 0.1f;
+                Camera rear_camera{ECameraProjection::perspective};
+                rear_camera.updateModel(TimeSpan{}, rear_model, Viewport{PixelRect{0, 0, window.x, window.y}});
+                const auto rear = capture(rear_camera.getSnapshot(), background, 1.0f, 3u);
+                const auto occluded_rear = capture(rear_camera.getSnapshot(), actor, actor_depth, 11u);
+
+                const u32 samples = single_sample ? 1u : 4u;
+                const float4 rear_hit{chord_x + 0.045f, 7.5f, 0.5f, 1.0f};
+                const float4 clip = rear_hit * inverse(rear.m_inverse_view_projection);
+                const auto rear_x = static_cast<u32>(0.5f * (1.0f + clip.x / clip.w) * float(rear.m_raster.x));
+                const auto rear_y = static_cast<u32>(0.5f * (1.0f - clip.y / clip.w) * float(rear.m_raster.y));
+                PPR_TEST_ASSERT(
+                    rear_x < static_cast<u32>(rear.m_raster.x) and rear_y < static_cast<u32>(rear.m_raster.y));
+
+                const auto rear_index = (std::size_t{rear_y} * static_cast<u32>(rear.m_raster.x) + rear_x) * samples;
+                const float rear_depth = std::bit_cast<float>(rear.m_depth[rear_index][3u]);
+                PPR_TEST_ASSERT(std::abs(rear_depth - clip.z / clip.w) < 1.0e-5f);
+                const auto rear_color = rear.m_color[rear_index];
+                Gpu::assertClose(float3{rear_color.x, rear_color.y, rear_color.z}, float3{0.5f, 0.0f, 0.0f}, 0.002f);
+
+                const auto occluder = occluded_rear.m_color[rear_index];
+                PPR_TEST_ASSERT(std::bit_cast<float>(occluded_rear.m_depth[rear_index][3u]) == actor_depth);
+                Gpu::assertClose(float3{occluder.x, occluder.y, occluder.z}, actor, 0.002f);
+
+                if (single_sample) {
+                    // This ray hits the opaque front fringe and then the rear's
+                    // optical seam. Artwork must pass through both layers.
+                    constexpr u32 row = 23u, column = 56u;
+                    const float front_step = 1.4f * std::tan(0.5f * rear_model.m_fov) / float(window.y);
+                    const float rear_step = front_step * (1.2f / 0.7f);
+                    const float y_from_center = 0.5f * float(window.y) - (float(row) + 0.5f);
+                    rear_model.m_origin = float3{chord_x + 0.172f, seam_y - y_from_center * rear_step, -0.7f};
+                    rear_camera.updateModel(TimeSpan{}, rear_model, Viewport{PixelRect{0, 0, window.x, window.y}});
+                    const auto overlap = capture(rear_camera.getSnapshot(), background, 1.0f, 3u);
+
+                    const float x_from_center = float(column) + 0.5f - 0.5f * float(window.x);
+                    const float front_x = rear_model.m_origin.x + x_from_center * front_step;
+                    const float t = (chord_x + apron_reach - front_x) / front_step;
+                    PPR_TEST_ASSERT(t > 0.0f and t < 1.0f);
+
+                    const float front_only_blue = (1.0f - t * t * (3.0f - 2.0f * t)) * background.z;
+                    const float blue =
+                        overlap.m_color[std::size_t{row} * static_cast<u32>(overlap.m_raster.x) + column].z;
+                    PPR_TEST_ASSERT(blue > 0.2f * front_only_blue and blue < 0.85f * front_only_blue);
+                }
+
                 // MSAA sample 0 at raster x = 5.375 maps to window x = 8.75.
                 const float anchor_shift = single_sample ? 0.0f : -0.25f * pixel_size;
                 const auto snapshot = camera_at(near_full_x + anchor_shift);
@@ -2938,9 +3001,9 @@ namespace pP::tests::detail {
                 const auto over_actor = capture(snapshot, actor, actor_depth, 11u);
                 const auto seam_background = capture(camera_at(chord_x + 0.25f * pixel_size), background, 1.0f, 3u);
                 const auto seam_actor = capture(camera_at(chord_x + 0.25f * pixel_size), actor, actor_depth, 11u);
-                const u32 samples = single_sample ? 1u : 4u;
                 const u32 width = static_cast<u32>(over_background.m_raster.x);
                 const float height = static_cast<float>(over_background.m_raster.y);
+                const float raster_dx = 2.0f * over_background.m_inverse_view_projection[0][0] / float(width);
                 u32 partial = 0u, uncovered = 0u, near_full = 0u;
                 for (std::size_t i = 0u; i < over_background.m_color.size(); ++i) {
                     const float2 at = single_sample ? float2{0.5f, 0.5f} : Oracle::kSamplePositions[i % samples];
@@ -2962,7 +3025,7 @@ namespace pP::tests::detail {
                     const float3 object_rgb{object.x, object.y, object.z};
                     const float bg_depth = std::bit_cast<float>(over_background.m_depth[i][3u]);
                     const float obj_depth = std::bit_cast<float>(over_actor.m_depth[i][3u]);
-                    if (world.x >= chord_x + 0.05f) {
+                    if (world.x >= chord_x + apron_reach) {
                         ++uncovered;
                         PPR_TEST_ASSERT(bg_depth == 1.0f and obj_depth == actor_depth);
                         PPR_TEST_ASSERT(image.w == 1.0f and object.w == 0.0f);
@@ -2972,16 +3035,17 @@ namespace pP::tests::detail {
                     }
 
                     PPR_TEST_ASSERT(std::abs(bg_depth - 0.25f) <= 1.0e-6f and bg_depth == obj_depth);
-                    const float t = std::min((chord_x + 0.05f - world.x) / 0.05f, 1.0f);
+                    const float t = std::min((chord_x + apron_reach - world.x) / raster_dx, 1.0f);
                     const float coverage = t * t * (3.0f - 2.0f * t);
-                    if (image.w != 1.0f or object.w != 0.0f) {
+                    const float tag = t == 1.0f ? 1.0f : 0.0f;
+                    if (image.w != 1.0f or object.w != tag) {
                         _.log(
                             std::format(
                                 "{}x partial sample: x={}, y={}, alpha={}/{}", samples, float(world.x), float(world.y),
                                 float(image.w), float(object.w)));
                     }
 
-                    PPR_TEST_ASSERT(image.w == 1.0f and object.w == 0.0f);
+                    PPR_TEST_ASSERT(image.w == 1.0f and object.w == tag);
 
                     if (coverage > 0.99999f) {
                         ++near_full;
@@ -3036,16 +3100,15 @@ namespace pP::tests::detail {
 
                     // This straight two-label seam has a one-raster-pixel
                     // transition. The optical material has no height and
-                    // transmits 127/255 of the destination light.
+                    // transmits 127/255 of the destination light. These hits
+                    // are inside the chip's outer antialiasing band.
                     const float optical_weight = 0.5f + seam_row;
-                    const float reach = 0.05f * (1.0f - optical_weight);
-                    const float t = (reach - distance) / reach;
-                    const float opacity = t * t * (3.0f - 2.0f * t) * (1.0f - optical_weight * (127.0f / 255.0f));
+                    const float opacity = 1.0f - optical_weight * (127.0f / 255.0f);
                     const auto image = seam_background.m_color[i];
                     const auto object = seam_actor.m_color[i];
                     const float3 measured{object.x - image.x, object.y - image.y, object.z - image.z};
                     Gpu::assertClose(measured, (1.0f - opacity) * (actor - background), 0.025f);
-                    PPR_TEST_ASSERT(image.w == 0.0f and object.w == 0.0f);
+                    PPR_TEST_ASSERT(image.w == 1.0f and object.w == 0.0f);
                     ++optical_seam;
                 }
 
@@ -3087,15 +3150,16 @@ namespace pP::tests::detail {
             };
 
             // Move a green opaque mesh at depth .75 behind the red fringe.
+            constexpr float lip_x = chord_x + apron_reach;
             constexpr std::array vertices{
                 mesh::StaticMeshVertex{
-                    .m_position = {chord_x + 0.015f, seam_y - 0.025f, 0.5f}, .m_normal = {0.0f, 0.0f, 1.0f}},
+                    .m_position = {lip_x - 0.007f, seam_y - 0.025f, 0.5f}, .m_normal = {0.0f, 0.0f, 1.0f}},
                 mesh::StaticMeshVertex{
-                    .m_position = {chord_x + 0.042f, seam_y - 0.025f, 0.5f}, .m_normal = {0.0f, 0.0f, 1.0f}},
+                    .m_position = {lip_x + 0.020f, seam_y - 0.025f, 0.5f}, .m_normal = {0.0f, 0.0f, 1.0f}},
                 mesh::StaticMeshVertex{
-                    .m_position = {chord_x + 0.042f, seam_y - 0.008f, 0.5f}, .m_normal = {0.0f, 0.0f, 1.0f}},
+                    .m_position = {lip_x + 0.020f, seam_y - 0.008f, 0.5f}, .m_normal = {0.0f, 0.0f, 1.0f}},
                 mesh::StaticMeshVertex{
-                    .m_position = {chord_x + 0.015f, seam_y - 0.008f, 0.5f}, .m_normal = {0.0f, 0.0f, 1.0f}}};
+                    .m_position = {lip_x - 0.007f, seam_y - 0.008f, 0.5f}, .m_normal = {0.0f, 0.0f, 1.0f}}};
             constexpr std::array indices{0u, 1u, 2u, 0u, 2u, 3u};
             const auto bag = actors.uploadMesh(vertices, indices);
             mesh::MaterialAsset green{};
@@ -3115,7 +3179,7 @@ namespace pP::tests::detail {
                 TrianglePass::TriangleStagedFrame actor_stage{};
                 actor_stage.m_instances.push_back({.m_bag = *bag, .m_material = *material});
                 for (u32 frame = 0u; frame < 6u; ++frame) {
-                    const float anchor = chord_x + 0.022f + (frame > 2u ? (float(frame) - 2.0f) * pixel_size : 0.0f);
+                    const float anchor = lip_x - 0.002f + (frame > 2u ? (float(frame) - 2.0f) * pixel_size : 0.0f);
                     PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
                         device, camera_at(anchor), *grid, Gpu::worldIdentity(82u), cut, fixture.m_fence.completed()));
                     const auto effective = fixture.m_pass.effectiveGrid();
@@ -5098,11 +5162,13 @@ namespace pP::tests::detail {
                                 const auto offset = offset_of(ref);
                                 return a1[offset][3u] == front_depth and is_opaque(offset);
                             });
+                            if (interior_glass or interior_opaque) {
+                                PPR_TEST_ASSERT(std::abs(b1.m_alpha[index] - (-eye_z)) < 0.001f);
+                            }
+
                             if (interior_glass) {
-                                PPR_TEST_ASSERT(b1.m_alpha[index] == 0.0f);
                                 ++glass_pixels;
                             } else if (interior_opaque) {
-                                PPR_TEST_ASSERT(std::abs(b1.m_alpha[index] - (-eye_z)) < 0.001f);
                                 ++opaque_pixels;
                             }
                         }

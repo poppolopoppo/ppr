@@ -58,7 +58,7 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_boundary_material_id) == 76u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_inverse_view_projection) == 80u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_viewport) == 144u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_origin) == 160u);
+            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_spot_center) == 160u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_has_background) == 168u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling0) == 172u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_layers) == 176u);
@@ -2426,6 +2426,14 @@ namespace pP::tests::detail {
 
             fixture.replaceCatalog();
             stage.m_terrain_visuals[0u].m_ior = 2.0f;
+            stage.m_terrain_visuals[0u].m_refraction_depth_m = 0.0625f;
+            const auto shallow = fixture.render(stage, wall_behind, wall_color);
+            const float shallow_shift = std::abs(shallow[off_axis][0u] - unshifted[off_axis][0u]);
+            _.log(std::format("Shallow artwork displacement witness: red change {}", shallow_shift));
+            PPR_TEST_ASSERT(shallow_shift > 0.025f);
+
+            fixture.replaceCatalog();
+            stage.m_terrain_visuals[0u].m_refraction_depth_m = 1.0f;
             setOpticsArtwork(stage, true, true);
             const auto changed_artwork = fixture.render(stage, wall_behind, wall_color);
             PPR_TEST_ASSERT(std::abs(refracted[off_axis][0u] - changed_artwork[off_axis][0u]) > 0.05f);

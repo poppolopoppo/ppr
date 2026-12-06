@@ -1830,7 +1830,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 .m_material_id = 5u,
                 .m_color_rgba = 0xffffffffu,
                 .m_opacity = 0.0f,
-                .m_ior = 1.0f,
+                .m_ior = 1.5f,
                 .m_surface_flags = kGridSurfaceOpticalBlend}};
         for (u32 material = 6u; material <= 8u; ++material) {
             stage.m_terrain_visuals.push_back(
@@ -1840,6 +1840,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     .m_surface_texture_index = material - 2u,
                     .m_height_scale_m = 0.05f});
         }
+
+        stage.m_terrain_visuals.push_back(
+            {.m_material_id = 9u, .m_color_rgba = 0xff8000ffu, .m_metallic = 1.0f, .m_roughness = 0.18f});
+        stage.m_terrain_visuals.push_back(
+            {.m_material_id = 10u, .m_color_rgba = 0x808080ffu, .m_roughness = 0.18f, .m_ior = 1.5f});
+        stage.m_terrain_visuals.push_back(
+            {.m_material_id = 11u, .m_color_rgba = 0xb08040ffu, .m_roughness = 0.92f, .m_ior = 1.5f});
+        stage.m_terrain_visuals.push_back(
+            {.m_material_id = 12u,
+                .m_color_rgba = 0x00000080u,
+                .m_roughness = 0.18f,
+                .m_ior = 1.5f,
+                .m_surface_flags = kGridSurfaceOpticalBlend});
 
         for (u32 layer = 0u; layer < stage.m_background_layers.size(); ++layer) {
             stage.m_background_layers[layer] = GridBackgroundLayer{
@@ -1877,6 +1890,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         put(22u, 18u, 4u);
         put(22u, 19u, 4u, 4096.0f);
         put(22u, 22u, 5u);
+        put(21u, 23u, 9u);
+        put(21u, 24u, 10u);
+        put(22u, 24u, 11u);
+        put(21u, 25u, 12u);
         for (u32 y = 22u; y <= 27u; ++y) {
             put(16u, y, 7u);
             put(18u, y, 8u);
@@ -1896,8 +1913,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         Camera camera{ECameraProjection::perspective};
         camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
         CameraSnapshot snapshot = camera.getSnapshot();
-        const auto viewport = rhi::Viewport::fromSize(float(raster), float(raster));
-        const auto scissor = rhi::ScissorRect::fromSize(raster, raster);
+        auto viewport = rhi::Viewport::fromSize(float(raster), float(raster));
+        auto scissor = rhi::ScissorRect::fromSize(raster, raster);
+        float camera_spot_width = float(raster);
 
         rhi::TextureDesc texture{};
         texture.size = {.width = raster, .height = raster, .depth = 1u};
@@ -1926,7 +1944,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto capture = [&](const float sine, const bool background_only,
                                  const rhi::RenderPassDesc *const spatial_pass = nullptr,
                                  const std::span<const lighting::PackedCH> ch_override = {},
-                                 const bool include_background = false) {
+                                 const bool include_background = false, const bool camera_spotlight = false) {
             auto ch = uniformCH(float3{1.0f, 1.0f, 1.0f});
             ch.m_coefficients[2u] = float3{sine, sine, sine} / static_cast<float>(kInvSqrtPi);
             const auto packed = lighting::packCH(ch);
@@ -1934,7 +1952,18 @@ namespace pP::tests::detail::WorldLightingMaterial {
             const Array<lighting::PackedCH> records(lighting::kFineCHRecordCount, *packed);
             const auto uploaded = ch_override.empty() ? std::span<const lighting::PackedCH>{records} : ch_override;
             PPR_TEST_ASSERT(not DisplayCHTest::set(grid, fixture.device(), resolved_buffer, uploaded));
-            PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, spatial_pass != nullptr));
+
+            std::optional<rhi::Viewport> spot_window;
+            if (camera_spotlight) {
+                spot_window = rhi::Viewport{
+                    .originX = 0.5f * (viewport.extentX - camera_spot_width + snapshot.m_jitter.x * viewport.extentX),
+                    .originY = -0.5f * snapshot.m_jitter.y * viewport.extentY,
+                    .extentX = camera_spot_width,
+                    .extentY = viewport.extentY};
+            }
+
+            PPR_TEST_ASSERT(not grid.update(
+                TimeSpan{}, snapshot, spatial_pass != nullptr, float2{1.0f, 1.0f}, 0u, float3{zero_v}, spot_window));
 
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareBackgroundInputs(context, snapshot, viewport, scissor));
@@ -1952,7 +1981,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
                 return background_only ? std::error_code{} : grid.renderGpuIndirect(context);
             };
-            const DrawSubmission submission{"slab material", DrawCallback{draw}};
+            DrawSubmission submission{"slab material", DrawCallback{draw}};
+            submission.m_viewport = viewport;
+            submission.m_scissor = scissor;
             PPR_TEST_ASSERT(not renderer.render(
                 string_literal{std::in_place, "slab material readback"}, spatial_pass ? *spatial_pass : pass,
                 {submission}, PreRenderCallback{prepare}));
@@ -1966,7 +1997,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto project = [&](const float3 world) {
             const float4 clip = float4{world.x, world.y, world.z, 1.0f} * snapshot.m_jittered_view_projection;
             return float3{
-                (clip.x / clip.w + 1.0f) * raster * 0.5f, (1.0f - clip.y / clip.w) * raster * 0.5f, clip.z / clip.w};
+                (clip.x / clip.w + 1.0f) * viewport.extentX * 0.5f, (1.0f - clip.y / clip.w) * viewport.extentY * 0.5f,
+                clip.z / clip.w};
         };
         const auto read_projected = [&](const TextureReadback &pixels, const float3 world, auto &value) {
             const float3 screen = project(world);
@@ -2085,7 +2117,14 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto clear_depth = readTexture(fixture.device(), *depth);
         const float3 glass{22.5f, 22.5f, 0.0f};
         const float3 baked_artwork = rgb(bake, glass);
-        PPR_TEST_ASSERT(std::abs(baked_artwork.z - 0.6f) <= 0.003f);
+        const float3 open_receiver{17.0f, 18.4f, grid.backdropReceiverZ()};
+        const float3 rim_receiver{23.95f, 20.5f, grid.backdropReceiverZ()};
+        const float3 joined_receiver{20.0f, 18.0f, grid.backdropReceiverZ()};
+        const float open_artwork = rgb(bake, open_receiver).z;
+        const float rim_artwork = rgb(bake, rim_receiver).z;
+        const float joined_artwork = rgb(bake, joined_receiver).z;
+        PPR_TEST_ASSERT(std::abs(open_artwork - 0.6f) <= 0.003f);
+        PPR_TEST_ASSERT(rim_artwork < open_artwork - 0.03f and joined_artwork < rim_artwork - 0.03f);
 
         const float3 transmitted = rgb(uniform, glass);
         PPR_TEST_ASSERT(transmitted.z > 0.25f and close3(transmitted, baked_artwork, 0.003f));
@@ -2127,6 +2166,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto spatial = capture(0.0f, false, &spatial_pass);
         PPR_TEST_ASSERT(close3(rgb(spatial, glass), baked_artwork, 0.003f));
 
+        const auto spatial_background = capture(0.0f, true, &spatial_pass);
+        PPR_TEST_ASSERT(std::abs(rgb(spatial_background, open_receiver).z - open_artwork) < 0.003f);
+        PPR_TEST_ASSERT(std::abs(rgb(spatial_background, rim_receiver).z - rim_artwork) < 0.01f);
+        PPR_TEST_ASSERT(std::abs(rgb(spatial_background, joined_receiver).z - joined_artwork) < 0.01f);
+
         model.m_origin = float3{18.0f, 24.0f, -5.0f};
         model.m_z_near = 2.0f;
         model.m_z_far = 20.0f;
@@ -2145,26 +2189,29 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const float front_depth = slab_depth(16.29f, 24.0f);
         for (const float y: {23.49f, 23.5f, 23.51f, 24.49f, 24.5f, 24.51f}) {
             PPR_TEST_ASSERT(std::abs(slab_depth(15.991f, y) - front_depth) < 1.0e-5f);
-            PPR_TEST_ASSERT(slab_depth(15.980f, y) == 1.0f);
+            PPR_TEST_ASSERT(slab_depth(15.970f, y) == 1.0f);
             PPR_TEST_ASSERT(std::abs(slab_depth(17.955f, y) - front_depth) < 1.0e-5f);
-            PPR_TEST_ASSERT(slab_depth(17.940f, y) == 1.0f);
+            PPR_TEST_ASSERT(slab_depth(17.890f, y) == 1.0f);
             PPR_TEST_ASSERT(slab_depth(17.5f, y) == 1.0f);
             PPR_TEST_ASSERT(slab_depth(20.009f, y) == 1.0f);
 
-            // Blue backdrop exceeds the shaded strip, so its contribution
-            // increases toward the air cutoff on both sides of each dual seam.
+            // Blue artwork must only show through at the narrow outer AA
+            // band, so it cannot wash the chip out across its full width.
             const float inside = rgb(apron, float3{18.003f, y, 0.0f}).z;
             const float just_outside = rgb(apron, float3{17.997f, y, 0.0f}).z;
             PPR_TEST_ASSERT(std::abs(inside - just_outside) < 0.025f);
 
             float previous = just_outside;
-            for (const float x: {17.990f, 17.982f, 17.974f, 17.966f, 17.955f}) {
+            for (const float x: {17.990f, 17.980f, 17.970f, 17.950f, 17.930f, 17.910f}) {
                 const float value = rgb(apron, float3{x, y, 0.0f}).z;
                 PPR_TEST_ASSERT(value + 0.003f >= previous);
                 previous = value;
             }
 
-            PPR_TEST_ASSERT(previous > just_outside + 0.25f);
+            const float near_tip = rgb(apron, float3{17.920f, y, 0.0f}).z;
+            const float clear = rgb(apron, float3{17.890f, y, 0.0f}).z;
+            PPR_TEST_ASSERT(std::abs(near_tip - inside) < 0.025f);
+            PPR_TEST_ASSERT(clear > previous + 0.25f);
         }
 
         for (const float seam: {23.5f, 24.5f}) {
@@ -2172,6 +2219,108 @@ namespace pP::tests::detail::WorldLightingMaterial {
             const float blue_above = rgb(apron, float3{17.974f, seam + 0.01f, 0.0f}).z;
             PPR_TEST_ASSERT(std::abs(blue_below - blue_above) < 0.025f);
         }
+
+        // The metal has no diffuse lobe and the probe field contributes no
+        // radiance. Moving the camera must move the bright spot off this hit.
+        const auto dark = lighting::packCH(uniformCH(float3{0.0f, 0.0f, 0.0f}));
+        PPR_TEST_ASSERT(dark.has_value());
+        const Array<lighting::PackedCH> dark_probes(lighting::kFineCHRecordCount, *dark);
+        const float3 metal{21.5f, 23.5f, 0.0f};
+
+        model.m_origin = float3{21.5f, 23.5f, -16.0f};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
+        snapshot = camera.getSnapshot();
+        const auto lit = capture(0.0f, false, nullptr, dark_probes, false, true);
+        const float3 centred = rgb(lit, metal);
+        PPR_TEST_ASSERT(centred.x > 0.07f and centred.x < 0.14f);
+        PPR_TEST_ASSERT(centred.x > 3.0f * centred.y and centred.z < 0.001f);
+
+        const float3 dielectric = rgb(lit, float3{21.5f, 24.5f, 0.0f});
+        PPR_TEST_ASSERT(dielectric.x > 0.001f and dielectric.x < centred.x);
+        PPR_TEST_ASSERT(close3(dielectric, float3{dielectric.x, dielectric.x, dielectric.x}, 0.0002f));
+
+        const auto lit_bake = capture(0.0f, true, nullptr, dark_probes, false, true);
+        const auto halo = rgb(lit_bake, glass);
+        PPR_TEST_ASSERT(halo.z > 0.0003f and halo.z < 0.002f);
+        PPR_TEST_ASSERT(close3(rgb(lit, glass), halo, 0.001f));
+
+        const float3 black_glass{21.5f, 25.5f, 0.0f};
+        model.m_origin.y = 25.0f;
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
+        snapshot = camera.getSnapshot();
+        const auto lit_glass = capture(0.0f, false, nullptr, dark_probes, false, true);
+        const auto behind_glass = capture(0.0f, true, nullptr, dark_probes, false, true);
+        const float3 specular = rgb(lit_glass, black_glass) - rgb(behind_glass, black_glass) * (127.0f / 255.0f);
+        PPR_TEST_ASSERT(specular.x > 0.0015f and specular.x < 0.006f);
+        PPR_TEST_ASSERT(close3(specular, float3{specular.x, specular.x, specular.x}, 0.001f));
+
+        // Compare the same physical raster hit on the beam's falloff before
+        // and after an integer sample-grid translation. Integer offsets
+        // isolate the beam's displacement from changes to the hit's position.
+        model.m_origin = float3{18.0f, 23.5f, -16.0f};
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
+        snapshot = camera.getSnapshot();
+        const auto falloff = rgb(capture(0.0f, false, nullptr, dark_probes, false, true), metal);
+
+        const std::array offsets{float2{32.0f, -16.0f}};
+        camera.setJitterSamples(CameraJitterSamples{std::span<const float2>{offsets}});
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
+        snapshot = camera.getSnapshot();
+        const auto translated = rgb(capture(0.0f, false, nullptr, dark_probes, false, true), metal);
+        PPR_TEST_ASSERT(falloff.x > 0.11f * centred.x and falloff.x < 0.18f * centred.x);
+        PPR_TEST_ASSERT(close3(falloff, translated, 0.001f));
+
+        camera.setJitterSamples(std::nullopt);
+        model.m_origin.x = 16.0f;
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
+        snapshot = camera.getSnapshot();
+        const float3 outer = rgb(capture(0.0f, false, nullptr, dark_probes, false, true), metal);
+        PPR_TEST_ASSERT(outer.x > 0.0005f and outer.x < 0.2f * falloff.x);
+
+        // At the saved Hollows distance, rough terrain should pick up only
+        // a trace of light, even with no probe lighting.
+        const float3 rough_terrain{22.5f, 24.5f, 0.0f};
+        model.m_origin = float3{rough_terrain.x, rough_terrain.y, -206.0f};
+        model.m_z_far = 400.0f;
+        camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, raster, raster}});
+        snapshot = camera.getSnapshot();
+        const auto far_terrain = rgb(capture(0.0f, false, nullptr, dark_probes, false, true), rough_terrain);
+        PPR_TEST_ASSERT(far_terrain.x > 0.0005f and far_terrain.x < 0.006f);
+
+        // The orthographic camera's origin is at the corner of the image.
+        // A camera spotlight should reach the centre of its view as well.
+        CameraModel ortho_model{};
+        ortho_model.m_camera_mode = ECameraProjection::orthographic;
+        ortho_model.m_ortho_scale = 0.02f;
+        const float half_view = 0.5f * raster * ortho_model.m_ortho_scale;
+        ortho_model.m_origin = float3{rough_terrain.x - half_view, rough_terrain.y - half_view, -0.5f};
+        Camera ortho{ECameraProjection::orthographic};
+        ortho.updateModel(TimeSpan{}, ortho_model, Viewport{PixelRect{0, 0, raster, raster}});
+        snapshot = ortho.getSnapshot();
+        const auto ortho_terrain = rgb(capture(0.0f, false, nullptr, dark_probes, false, true), rough_terrain);
+        PPR_TEST_ASSERT(close3(ortho_terrain, far_terrain, 0.0002f));
+
+        // The beam uses the visible width in a rectangular raster with horizontal padding.
+        constexpr i32 wide_height = raster / 2;
+        viewport = rhi::Viewport::fromSize(float(raster), float(wide_height));
+        scissor = rhi::ScissorRect::fromSize(raster, wide_height);
+        camera_spot_width = 560.0f;
+        const Viewport wide{PixelRect{0, 0, raster, wide_height}};
+
+        // At the same viewing angle a narrower visible span rolls off faster.
+        model.m_origin = float3{14.0f, 23.5f, -16.0f};
+        camera.updateModel(TimeSpan{}, model, wide);
+        snapshot = camera.getSnapshot();
+        const auto padded = rgb(capture(0.0f, false, nullptr, dark_probes, false, true), metal);
+
+        camera_spot_width = float(raster);
+        const auto unpadded = rgb(capture(0.0f, false, nullptr, dark_probes, false, true), metal);
+        PPR_TEST_ASSERT(padded.x > 0.0005f and padded.x < 0.55f * unpadded.x);
+
+        // A visible backing-raster hit beyond 85% of the window width gets no direct light.
+        camera_spot_width = 220.0f;
+        const auto outside = rgb(capture(0.0f, false, nullptr, dark_probes, false, true), metal);
+        PPR_TEST_ASSERT(close3(outside, float3{zero_v}, 0.0001f));
     };
 
     // ------------------------------------------------------------------
@@ -2764,16 +2913,19 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
         verify_frame(
             "grid_tiles.slang", "grid_tiles", sizeof(GridPass::GridFrame),
-            {{"m_reserved_sampling0", 172u}, {"m_camera_world_x", 304u}, {"m_camera_world_y", 308u},
-                {"m_camera_world_z", 312u}, {"m_camera_forward_x", 316u}, {"m_camera_forward_y", 320u},
-                {"m_camera_forward_z", 324u}, {"m_camera_ortho", 328u}, {"m_has_resolved_cells", 332u},
-                {"m_material_gradient_scale_x", 336u}, {"m_material_gradient_scale_y", 340u},
-                {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u}, {"m_ambient_irradiance", 352u}});
+            {{"m_camera_spot_center", 160u}, {"m_reserved_sampling0", 172u}, {"m_camera_world_x", 304u},
+                {"m_camera_world_y", 308u}, {"m_camera_world_z", 312u}, {"m_camera_forward_x", 316u},
+                {"m_camera_forward_y", 320u}, {"m_camera_forward_z", 324u}, {"m_camera_ortho", 328u},
+                {"m_has_resolved_cells", 332u}, {"m_material_gradient_scale_x", 336u},
+                {"m_material_gradient_scale_y", 340u}, {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u},
+                {"m_ambient_irradiance", 352u}});
         verify_frame(
-            "grid_background.slang", "grid_background", 240u,
+            "grid_background.slang", "grid_background", 256u,
             {{"m_inverse_view_projection", 0u}, {"m_layers", 64u}, {"m_camera_origin", 192u}, {"m_raster_extent", 200u},
                 {"m_cell_size_m", 208u}, {"m_receiver_z", 212u}, {"m_sampling", 216u}, {"m_lighting_flags", 220u},
-                {"m_far_artwork_z", 224u}, {"m_reserved0", 228u}});
+                {"m_far_artwork_z", 224u}, {"m_terrain_edge", 228u}, {"m_camera_spot_center", 232u},
+                {"m_camera_spot_inverse_width", 240u}, {"m_terrain_visual_count", 244u}, {"m_reserved0", 248u},
+                {"m_reserved1", 252u}});
     };
 
     // ------------------------------------------------------------------
@@ -3087,16 +3239,16 @@ namespace pP::tests::detail::WorldLightingMaterial {
         for (const float height: heights) {
             auto item = reference;
             item.m_direction.x = height;
-            add(item, (height - 0.5f) * 0.015f, (height - 0.5f) * 0.02f);
+            add(item, (height - 0.5f) * 0.05f, (height - 0.5f) / 15.0f);
         }
 
         // Ortho relief takes no fragment position or logical-camera position.
         // Changing its real light-view ray must not change the lookup either.
         auto item = reference;
         item.m_view = float4{-0.6f, 0.0f, 0.8f, 0.0f};
-        add(item, 0.0075f, 0.0100f);
+        add(item, 0.025f, 1.0f / 30.0f);
         item.m_view = float4{0.0f, 0.8f, -0.6f, 0.0f};
-        add(item, 0.0075f, 0.0100f);
+        add(item, 0.025f, 1.0f / 30.0f);
 
         item = reference;
         item.m_direction.w = 0.0f;
@@ -3120,32 +3272,34 @@ namespace pP::tests::detail::WorldLightingMaterial {
         item = reference;
         item.m_direction.y = 0.0f;
         item.m_direction.z = 0.0f;
-        add(item, 0.0075f, 0.0100f);
+        add(item, 0.025f, 1.0f / 30.0f);
 
         // The period and the cell each independently reduce the amplitude.
         item = reference;
         item.m_parameters.z = 1.0f;
-        add(item, 0.009375f, 0.0125f);
+        add(item, 0.025f, 1.0f / 30.0f);
         item.m_parameters.z = 2.0f;
         item.m_parameters.y = 0.12f;
-        add(item, 0.003f, 0.004f);
+        add(item, 0.009f, 0.012f);
 
         item = reference;
         item.m_environment.x = 0.0f;
         add(item, 0.0f, 0.0f);
 
+        item.m_parameters.x = 0.025f;
         const auto perspective = [&](const float slope, const float expected_length) {
             const float z = 1.0f / std::sqrt(1.0f + slope * slope);
             item.m_view = float4{0.6f * slope * z, 0.8f * slope * z, z, 0.0f};
             add(item, 0.6f * expected_length, 0.8f * expected_length);
         };
-        perspective(1.0f, 0.0125f);
-        perspective(1.10f, 0.01375f);
-        perspective(10.0f / 9.0f, 1.0f / 72.0f);
-        perspective(1.12f, 1.0f / 72.0f);
+        perspective(0.0f, 0.0f);
+        perspective(1.0f, 0.025f);
+        perspective(1.50f, 0.0375f);
+        perspective(5.0f / 3.0f, 1.0f / 24.0f);
+        perspective(1.70f, 1.0f / 24.0f);
 
         item.m_view = float4{0.6f, 0.8f, 0.0f, 0.0f};
-        add(item, 0.6f / 72.0f, 0.8f / 72.0f);
+        add(item, 0.6f / 24.0f, 0.8f / 24.0f);
         item.m_view = float4{std::numeric_limits<float>::infinity(), 0.0f, 0.0f, 0.0f};
         add(item, 0.0f, 0.0f);
 

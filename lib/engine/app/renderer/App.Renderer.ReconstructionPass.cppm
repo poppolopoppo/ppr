@@ -86,6 +86,8 @@ export namespace pP {
         // is rendered, with original framing. Valid after beginFrame.
         [[nodiscard]] const CameraSnapshot &sceneCamera() const noexcept;
         [[nodiscard]] float2 materialGradientScale() const noexcept;
+        /// The visible window in jittered scene raster coordinates, excluding padding.
+        [[nodiscard]] rhi::Viewport sceneWindowViewport() const noexcept;
         [[nodiscard]] PresentationGrid effectiveGrid() const noexcept;
         [[nodiscard]] rhi::ITexture &sceneTexture() const noexcept;
         [[nodiscard]] rhi::ITextureView &sceneDepthView() const noexcept;

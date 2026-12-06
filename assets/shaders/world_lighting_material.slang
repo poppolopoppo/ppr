@@ -110,6 +110,59 @@ float3 visibleFresnel(float3 f0, float roughness, float n_dot_v) {
     return f0 + (max(float3(1.0 - roughness), f0) - f0) * materialPow5(1.0 - saturate(n_dot_v));
 }
 
+float3 materialF0(float3 reflectance, float metallic, float eta) {
+    float dielectric = (eta - 1.0) / (eta + 1.0);
+    return lerp(float3(dielectric * dielectric), reflectance, metallic);
+}
+
+// ------------------------------------------------------------------
+// camera spotlight
+// ------------------------------------------------------------------
+
+// Keep the diffuse halo faint so the headlight reads through material highlights.
+static const float kCameraSpotHalo = 0.001;
+
+// The circular beam reaches zero at 85% of the viewport width.
+float cameraSpotBeam(float2 offset) {
+    const float radius = 0.85;
+    const float distanceSquared = dot(offset, offset) / (radius * radius);
+    if (distanceSquared >= 1.0)
+        return 0.0;
+
+    // Remove the remaining exponential tail at the rim without dimming the centre.
+    const float falloff = 16.0;
+    const float rim = exp2(-falloff);
+    return (exp2(-falloff * distanceSquared) - rim) / (1.0 - rim);
+}
+
+struct CameraSpotResponse {
+    float3 diffuse;
+    float3 specular;
+};
+
+// The light sits at the eye, so its direction and the halfway vector are both
+// the surface-to-camera direction. This direct contribution never enters CH.
+CameraSpotResponse cameraSpotResponse(
+    float beam, float3 normal, float3 view,
+    float3 base_color, float metallic, float roughness, float eta) {
+    const float facing = saturate(dot(normal, view));
+    if (!(beam > 0.0) || !(facing > 0.0))
+        return {float3(0.0), float3(0.0)};
+
+    const float3 reflectance = saturate(base_color);
+    const float3 f0 = materialF0(reflectance, metallic, eta);
+    const float width = 0.02 + 0.40 * roughness * roughness;
+    const float lobe = width / (width + 1.0 - facing);
+    const float incident = beam * facing;
+    return {
+        kCameraSpotHalo * incident * (1.0 - metallic) * (1.0 - f0) * reflectance,
+        0.12 * incident * f0 * lobe * lobe * (1.0 - 0.6 * roughness)};
+}
+
+// ------------------------------------------------------------------
+// indirect material response
+// ------------------------------------------------------------------
+
 // The continuous world-UV derivative divided by the authored texture period.
 // Callers capture the gradient before any cell or material selection.
 float2 textureUvGradient(float2 world_gradient, float period) {
@@ -129,8 +182,7 @@ float3 visibleMaterialResponseWithDiffuse(
     float r = roughness;
 
     float n_dot_v = visibleNoV(normal, view);
-    float dielectric_f0 = (eta - 1.0) / (eta + 1.0);
-    float3 f0 = lerp(float3(dielectric_f0 * dielectric_f0), reflectance, m);
+    float3 f0 = materialF0(reflectance, m, eta);
     float3 fresnel = visibleFresnel(f0, r, n_dot_v);
 
     float3 reflection = reflect(-view, normal);

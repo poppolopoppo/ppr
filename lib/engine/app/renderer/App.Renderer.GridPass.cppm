@@ -814,7 +814,7 @@ export namespace pP {
             u32 m_boundary_material_id{1u};
             float4x4 m_inverse_view_projection{identity_v};
             float m_viewport[4]{};
-            float m_camera_origin[2]{};
+            float m_camera_spot_center[2]{};
             u32 m_has_background{};
             // Reconstruction sampling key, mirrored by
             // `g_grid_frame.m_reserved_sampling0` in grid_tiles.slang and
@@ -851,6 +851,7 @@ export namespace pP {
             float m_material_gradient_scale_y{1.0f};
             u32 m_reserved_sampling1{};
             u32 m_reserved_sampling2{};
+            // RGB is ambient irradiance; W admits the independent camera beam.
             float m_ambient_irradiance[4]{};
         };
 
@@ -890,6 +891,7 @@ export namespace pP {
         // row-major wire representation is pinned by these size/offset checks.
         static_assert(PPR_OFFSETOF(GridFrame, m_inverse_view_projection) == 80u);
         static_assert(PPR_OFFSETOF(GridFrame, m_viewport) == 144u);
+        static_assert(PPR_OFFSETOF(GridFrame, m_camera_spot_center) == 160u);
         static_assert(PPR_OFFSETOF(GridFrame, m_reserved_sampling0) == 172u);
         static_assert(PPR_OFFSETOF(GridFrame, m_layers) == 176u);
         static_assert(PPR_OFFSETOF(GridFrame, m_camera_world_x) == 304u);
@@ -1279,10 +1281,13 @@ export namespace pP {
         // `sampling_key` is the reconstruction owner's packSamplingKey output for
         // the frame being prepared; zero keeps every display-field reader on the
         // deterministic cubic B-spline.
+        // `camera_spot_window` is the visible window in jittered scene raster
+        // coordinates; absence disables direct camera lighting.
         [[nodiscard]] std::error_code update(
             TimeSpan dt, const CameraSnapshot &camera_view, bool spatial_msaa = false,
             float2 material_gradient_scale = float2{1.0f, 1.0f}, u32 sampling_key = 0u,
-            float3 ambient_irradiance = float3{0.0f, 0.0f, 0.0f});
+            float3 ambient_irradiance = float3{0.0f, 0.0f, 0.0f},
+            std::optional<rhi::Viewport> camera_spot_window = std::nullopt);
         [[nodiscard]] std::error_code validateSpatialContent() const noexcept;
 
         // CPU reference draw path: plan (cull) -> resolve payloads (cache hit, or
@@ -1928,9 +1933,13 @@ export namespace pP {
             u32 m_sampling{};
             u32 m_lighting_flags{};
             float m_far_artwork_z{};
-            std::array<u32, 3u> m_reserved{};
+            u32 m_terrain_edge{};
+            float m_camera_spot_center[2]{};
+            float m_camera_spot_inverse_width{};
+            u32 m_terrain_visual_count{};
+            u32 m_reserved[2]{};
         };
-        static_assert(sizeof(BackgroundFrame) == 240u and alignof(BackgroundFrame) == 16u);
+        static_assert(sizeof(BackgroundFrame) == 256u and alignof(BackgroundFrame) == 16u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_inverse_view_projection) == 0u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_layers) == 64u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_origin) == 192u);
@@ -1940,11 +1949,14 @@ export namespace pP {
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_sampling) == 216u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_lighting_flags) == 220u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_far_artwork_z) == 224u);
-        static_assert(PPR_OFFSETOF(BackgroundFrame, m_reserved) == 228u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_terrain_edge) == 228u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_spot_center) == 232u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_spot_inverse_width) == 240u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_terrain_visual_count) == 244u);
 
         void fillBackgroundFrame_(BackgroundFrame &frame) const noexcept;
-        [[nodiscard]] std::error_code bindBackgroundFineCH_(
-            rhi::IDevice &device, rhi::ShaderCursor &cursor, u32 &lighting_flags);
+        [[nodiscard]] std::error_code bindBackgroundLighting_(
+            rhi::IDevice &device, rhi::ShaderCursor &cursor, BackgroundFrame &frame);
         void clearOpticalResources_() noexcept;
         [[nodiscard]] std::error_code ensureSpatialPrograms_(rhi::IDevice &device, bool reactive = false);
 
@@ -2653,7 +2665,9 @@ export namespace pP {
         // Borrowed while scene row preparation qualifies and culls the surface lane.
         ParticleLayerRaster *m_scene_particle_raster{};
         float2 m_material_gradient_scale{1.0f, 1.0f};
+        float2 m_camera_spot_center_raster{zero_v};
         float3 m_ambient_irradiance{0.0f, 0.0f, 0.0f};
+        float m_camera_spot_inverse_width{};
         // This frame's reconstruction sampling key; zero on the deterministic path.
         u32 m_sampling_key{};
         std::array<BackgroundSlot, kTileRingSize> m_background_slots{};
