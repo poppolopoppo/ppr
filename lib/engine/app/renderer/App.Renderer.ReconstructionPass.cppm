@@ -106,6 +106,8 @@ export namespace pP {
         [[nodiscard]] rhi::ITextureView &sceneDepthView() const noexcept;
         // Borrowed from the staged scene. Pixel debug has no temporal attachments.
         [[nodiscard]] rhi::ITextureView *sceneMotionView() const noexcept;
+        // Enable the staged scene's motion attachment and name the history its vectors read.
+        void stageMotionBaseline(u64 serial) noexcept;
 
         // After the opaque pass has ended, copy all native samples into the
         // staged scene slot. The live attachment returns to DepthWrite.
@@ -231,6 +233,7 @@ export namespace pP {
             SceneInputs m_inputs{};
             u64 m_camera_cut{};
             u64 m_serial{};
+            u64 m_motion_baseline{};
             FenceCompletionValue m_last_use{kFenceValueNone};
             FenceCompletionValue m_scene_submit{kFenceValueNone};
             PresentationGrid m_grid{};
@@ -238,11 +241,14 @@ export namespace pP {
             u32 m_raster_phase{};
             bool m_pixel_debug{};
             bool m_provisioned{};
+            bool m_motion_enabled{};
         };
 
         struct HistoryResources {
             std::array<rhi::ComPtr<rhi::ITexture>, 2> m_history{};
             std::array<rhi::ComPtr<rhi::ITextureView>, 2> m_history_views{};
+            std::array<rhi::ComPtr<rhi::ITexture>, 2> m_visibility{};
+            std::array<rhi::ComPtr<rhi::ITextureView>, 2> m_visibility_views{};
             FenceCompletionValue m_history_use{kFenceValueNone};
             int2 m_backing_extent{zero_v};
         };
@@ -320,6 +326,7 @@ export namespace pP {
         u64 m_history_camera_cut{};
         u64 m_history_coverage_revision{};
         u64 m_history_serial{};
+        float m_history_eye_z{};
         SceneInputs::Shading m_history_shading{};
         u32 m_history_index{};
         u32 m_phase{};

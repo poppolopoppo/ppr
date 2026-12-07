@@ -45,8 +45,12 @@ namespace pP {
             float m_current_eye_z{};
             std::array<float4, 4> m_sample_positions{float4{zero_v}, float4{zero_v}, float4{zero_v}, float4{zero_v}};
             float4x4 m_previous_jittered_view_projection{identity_v};
+            u32 m_motion_enabled{};
+            u32 m_motion_baseline_matches{};
+            float m_previous_eye_z{};
+            u32 m_reserved{};
         };
-        static_assert(sizeof(ReconstructionParameters) == 336u);
+        static_assert(sizeof(ReconstructionParameters) == 352u);
         static_assert(alignof(ReconstructionParameters) == 16u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_resolved_extent) == 128u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_scene_crop_origin) == 136u);
@@ -62,6 +66,9 @@ namespace pP {
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_current_eye_z) == 204u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_sample_positions) == 208u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_jittered_view_projection) == 272u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_motion_enabled) == 336u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_motion_baseline_matches) == 340u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_eye_z) == 344u);
         static_assert(sizeof(float4) == 16u);
 
         [[nodiscard]] rhi::SubresourceRange baseRange() noexcept {
@@ -147,7 +154,12 @@ namespace pP {
                     layout, "m_sample_positions", PPR_OFFSETOF(ReconstructionParameters, m_sample_positions)) and
                 hasFieldOffset(
                     layout, "m_previous_jittered_view_projection",
-                    PPR_OFFSETOF(ReconstructionParameters, m_previous_jittered_view_projection));
+                    PPR_OFFSETOF(ReconstructionParameters, m_previous_jittered_view_projection)) and
+                hasFieldOffset(layout, "m_motion_enabled", PPR_OFFSETOF(ReconstructionParameters, m_motion_enabled)) and
+                hasFieldOffset(
+                    layout, "m_motion_baseline_matches",
+                    PPR_OFFSETOF(ReconstructionParameters, m_motion_baseline_matches)) and
+                hasFieldOffset(layout, "m_previous_eye_z", PPR_OFFSETOF(ReconstructionParameters, m_previous_eye_z));
 
             PPR_RETURN_ERROR_ON_FAIL(
                 Reconstruction, fields_match ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
@@ -156,16 +168,15 @@ namespace pP {
 
         [[nodiscard]] std::error_code configureResolveRoot(
             rhi::IShaderObject &root, const ReconstructionParameters &parameters,
-            const rhi::ComPtr<rhi::ITextureView> &scene, const rhi::ComPtr<rhi::ITextureView> &depth,
-            const rhi::ComPtr<rhi::ITextureView> &previous, const rhi::ComPtr<rhi::ITextureView> &next) {
+            std::span<const std::pair<const char *, rhi::ITextureView *>> textures) {
             rhi::ShaderCursor cursor{&root};
             rhi::ShaderCursor constants;
             PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor["g_reconstruction"].getDereferenced(constants));
             PPR_RETURN_ERROR_ON_FAIL(Reconstruction, constants.setData(&parameters, sizeof(parameters)));
-            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor["g_scene"].setBinding(rhi::Binding(scene)));
-            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor["g_scene_depth"].setBinding(rhi::Binding(depth)));
-            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor["g_history_previous"].setBinding(rhi::Binding(previous)));
-            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor["g_history_next"].setBinding(rhi::Binding(next)));
+            for (const auto &[name, view]: textures) {
+                PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor[name].setBinding(rhi::Binding(view)));
+            }
+
             return {};
         }
     }
@@ -465,6 +476,19 @@ namespace pP {
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 Reconstruction,
                 resources.m_history[index]->getDefaultView(resources.m_history_views[index].writeRef()));
+
+            auto visibility_description = history_description;
+            visibility_description.format = rhi::Format::R32Uint;
+            visibility_description.usage = static_cast<rhi::TextureUsage>(
+                static_cast<u32>(rhi::TextureUsage::ShaderResource) |
+                static_cast<u32>(rhi::TextureUsage::UnorderedAccess));
+            visibility_description.label = "reconstruction resolved visibility";
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                Reconstruction, rhi::countFrameResource(device.createTexture(
+                                    visibility_description, nullptr, resources.m_visibility[index].writeRef())));
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                Reconstruction,
+                resources.m_visibility[index]->getDefaultView(resources.m_visibility_views[index].writeRef()));
         }
 
         resources.m_backing_extent = extent;
@@ -472,17 +496,9 @@ namespace pP {
     }
 
     void ReconstructionPass::deferHistory_(HistoryResources &&resources) noexcept {
-        for (u32 index = 0u; index < resources.m_history.size(); ++index) {
-            if (resources.m_history[index]) {
-                m_deferred_releases.defer(
-                    resources.m_history_use,
-                    [held = std::move(resources.m_history[index])]() mutable { held.setNull(); });
-            }
-            if (resources.m_history_views[index]) {
-                m_deferred_releases.defer(
-                    resources.m_history_use,
-                    [held = std::move(resources.m_history_views[index])]() mutable { held.setNull(); });
-            }
+        if (resources.m_history.front()) {
+            const auto fence = resources.m_history_use;
+            m_deferred_releases.defer(fence, [held = std::move(resources)]() mutable { held = {}; });
         }
     }
 
@@ -531,6 +547,7 @@ namespace pP {
         m_history_shading = {};
         m_history_stationary_particles.reset();
         m_history_serial = 0u;
+        m_history_eye_z = 0.0f;
         m_history_index = 0u;
         m_phase = 0u;
         m_history_raster_phase = 0u;
@@ -695,6 +712,8 @@ namespace pP {
         slot.m_effective_grid = effective;
         slot.m_pixel_debug = pixel_debug;
         slot.m_provisioned = provisioned;
+        slot.m_motion_enabled = false;
+        slot.m_motion_baseline = 0u;
 
         // A's jitter is fixed when rasterized. Predict from the latest scene,
         // then let B derive the committed sampling phase independently if an
@@ -772,6 +791,13 @@ namespace pP {
     rhi::ITextureView *ReconstructionPass::sceneMotionView() const noexcept {
         PPR_ASSERT(m_staged_scene < kFrameRingSlots);
         return m_scenes[m_staged_scene].m_motion_view.get();
+    }
+
+    void ReconstructionPass::stageMotionBaseline(const u64 serial) noexcept {
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots and not m_scenes[m_staged_scene].m_pixel_debug);
+        auto &scene = m_scenes[m_staged_scene];
+        scene.m_motion_baseline = serial;
+        scene.m_motion_enabled = true;
     }
 
     Expected<rhi::ITextureView *> ReconstructionPass::snapshotOpaqueDepth(const PreRenderContext &context) {
@@ -912,6 +938,9 @@ namespace pP {
         parameters.m_h = scene.m_inputs.m_cell_size_m;
         parameters.m_current_eye_z = scene.m_camera.m_origin.z;
         parameters.m_sample_positions = m_sample_positions;
+        parameters.m_motion_enabled = scene.m_motion_enabled ? 1u : 0u;
+        parameters.m_motion_baseline_matches = history_valid and scene.m_motion_baseline == m_history_serial ? 1u : 0u;
+        parameters.m_previous_eye_z = history_valid ? m_history_eye_z : parameters.m_current_eye_z;
 
         // A matched grid and identical logical projection have exactly zero
         // motion; do not introduce a subpixel offset through a matrix round trip.
@@ -919,16 +948,25 @@ namespace pP {
         const auto current_view = std::as_bytes(std::span{&scene.m_camera.m_view_projection, 1u});
         parameters.m_stationary_view = history_valid and std::ranges::equal(previous_view, current_view) ? 1u : 0u;
 
-        PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction, configureResolveRoot(
-                                *m_resolve.m_roots[root], parameters, scene.m_color_view, scene.m_depth_view,
-                                resources.m_history_views[previous_index], resources.m_history_views[write_index]));
+        const std::array textures{
+            std::pair{"g_scene", scene.m_color_view.get()}, std::pair{"g_scene_depth", scene.m_depth_view.get()},
+            std::pair{"g_scene_motion", scene.m_motion_view.get()},
+            std::pair{"g_history_previous", resources.m_history_views[previous_index].get()},
+            std::pair{"g_history_next", resources.m_history_views[write_index].get()},
+            std::pair{"g_visibility_previous", resources.m_visibility_views[previous_index].get()},
+            std::pair{"g_visibility_next", resources.m_visibility_views[write_index].get()}};
+        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, configureResolveRoot(*m_resolve.m_roots[root], parameters, textures));
 
         const rhi::SubresourceRange range = baseRange();
         context.m_encoder.setTextureState(scene.m_color, range, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(scene.m_depth, range, rhi::ResourceState::ShaderResource);
+        context.m_encoder.setTextureState(scene.m_motion, range, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(previous, range, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(next, range, rhi::ResourceState::UnorderedAccess);
+        context.m_encoder.setTextureState(
+            resources.m_visibility[previous_index], range, rhi::ResourceState::ShaderResource);
+        context.m_encoder.setTextureState(
+            resources.m_visibility[write_index], range, rhi::ResourceState::UnorderedAccess);
 
         const hal::ProfileScope scope{"Hable.Resolve"};
         context.m_encoder.pushDebugGroup("Hable.Resolve", {});
@@ -941,6 +979,8 @@ namespace pP {
         // Post-processing in the same stage-B submission reads the written
         // history as a shader resource.
         context.m_encoder.setTextureState(next, range, rhi::ResourceState::ShaderResource);
+        context.m_encoder.setTextureState(
+            resources.m_visibility[write_index], range, rhi::ResourceState::ShaderResource);
         m_writer.m_prepared = true;
         return {};
     }
@@ -968,6 +1008,10 @@ namespace pP {
         const rhi::SubresourceRange range = baseRange();
 
         context.m_encoder.setTextureState(scene.m_color, range, rhi::ResourceState::RenderTarget);
+        if (scene.m_motion) {
+            context.m_encoder.setTextureState(scene.m_motion, range, rhi::ResourceState::RenderTarget);
+        }
+
         return {};
     }
 
@@ -1026,6 +1070,7 @@ namespace pP {
         m_history_shading = scene.m_inputs.m_shading;
         m_history_stationary_particles = scene.m_inputs.m_stationary_particles;
         m_history_serial = serial;
+        m_history_eye_z = scene.m_camera.m_origin.z;
         m_committed_scene_texture = scene.m_color;
 
         scene.m_serial = 0u;

@@ -78,7 +78,9 @@ ProbeFragment shadeReconstructionProbe(float2 pixel, uint sample) {
         if (g_probe.m_mode == 11u) { output.m_color.a = 0.0; }
         if (g_probe.m_mode == 13u) { output.m_color.a = 0.5; }
         if (g_probe.m_mode == 5u && first_tap) { output.m_depth = 1.0; }
-        if (g_probe.m_mode == 6u || g_probe.m_mode == 7u) {
+        if (g_probe.m_mode >= 14u) {
+            output.m_color.rgb = float3(sample < 2u ? 0.0 : 1.0);
+        } else if (g_probe.m_mode == 6u || g_probe.m_mode == 7u) {
             output.m_color.rgb = float3(sample == 0u ? 0.0 : 1.0);
         }
         if (g_probe.m_mode == 7u) {
@@ -107,7 +109,18 @@ struct MotionProbeFragment {
 MotionProbeFragment fragmentReconstructionMotionProbe(ProbeOutput input, uint sample : SV_SampleIndex) {
     const float2 pixel = EvaluateAttributeAtSample(input.m_uv, sample) * float2(g_probe.m_extent);
     const ProbeFragment scene = shadeReconstructionProbe(pixel, sample);
-    return {scene.m_color, float4(float(sample + 1u), -float(sample + 1u), 0.5, 1.0), scene.m_depth};
+    float4 motion = float4(float(sample + 1u), -float(sample + 1u), 0.5, 1.0);
+    if (g_probe.m_mode >= 14u) {
+        const bool unmatched = g_probe.m_mode == 14u ||
+            (g_probe.m_mode == 16u && all(int2(pixel) == int2(3, 3)) && sample == 0u);
+        const uint meta = (255u << 16u) | (0x2001u << 2u) | (unmatched ? 2u : 1u);
+        const uint x = f32tof16(g_probe.m_base.x) | ((meta & 255u) << 16u);
+        const uint y = ((meta >> 8u) & 255u) << 16u;
+        const uint z = 0x3c00u | ((meta >> 16u) << 16u);
+        motion = g_probe.m_mode == 17u ? float4(0.0) : float4(float(x), float(y), float(z), unmatched ? 0.0 : 1.0);
+    }
+
+    return {scene.m_color, motion, scene.m_depth};
 }
 
 [shader("compute")]

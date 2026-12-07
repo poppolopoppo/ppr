@@ -1636,6 +1636,137 @@ namespace pP::tests::detail {
             }
         };
 
+        struct SceneMotionProbe {
+            Gpu::Fixture m_fixture{};
+            PresentationGrid m_grid{};
+            CameraSnapshot m_camera{};
+
+            void initialize() {
+                m_fixture.initialize();
+                const int2 window{24, 24};
+                const auto grid = makePresentationGrid(window, 1u);
+                PPR_TEST_ASSERT(grid.has_value());
+                m_grid = *grid;
+                m_camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
+            }
+
+            u64 render(const u32 mode, const float motion = 0.0f, const std::optional<u64> baseline = std::nullopt) {
+                auto &pass = m_fixture.m_pass;
+                PPR_TEST_ASSERT(not pass.beginFrame(
+                    m_fixture.m_rhi->getDevice(), m_camera, m_grid, Gpu::worldIdentity(21u), 0u,
+                    m_fixture.m_fence.completed()));
+                pass.stageMotionBaseline(baseline.value_or(pass.historyStamp().m_presentation_serial));
+                const float depth = mode == 17u ? 1.0f : 0.5f;
+                return m_fixture.renderScene(
+                    m_grid, mode, float4{motion, 0.0f, 0.0f, depth}, true, std::nullopt, std::nullopt,
+                    pass.sceneMotionView());
+            }
+
+            [[nodiscard]] std::size_t offset(const int2 pixel) const noexcept {
+                return static_cast<std::size_t>(pixel.y * m_grid.m_backing.x + pixel.x);
+            }
+
+            [[nodiscard]] float3 spatial(const int2 pixel, const u32 phase) const {
+                const int2 raster = m_grid.m_raster + int2{3, 3};
+                std::vector<float3> samples(static_cast<std::size_t>(raster.x * raster.y) * 4u, float3{1.0f});
+                for (std::size_t i = 0u; i < samples.size(); i += 4u) {
+                    samples[i] = float3{0.0f};
+                    samples[i + 1u] = float3{0.0f};
+                }
+
+                const auto expected = Oracle::reconstructResolved(pixel, samples, raster, Gpu::phaseJitter(phase));
+                PPR_TEST_ASSERT(expected.has_value());
+                return expected->m_color;
+            }
+
+            void seed(const ResolvedHdrView &view, const int2 shifted) {
+                auto history = m_fixture.readResolved(view, m_grid);
+                std::ranges::fill(history.m_rgb, float3{0.125f});
+                std::ranges::fill(history.m_alpha, 1.0f);
+                history.m_rgb[offset(shifted)] = float3{0.875f};
+                m_fixture.writeHistory(view, m_grid, history);
+            }
+        };
+
+        PPR_UNIT_TEST (gpu_explicit_motion_reprojects_at_fixed_camera) {
+            SceneMotionProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.m_fixture.shutdown();
+            };
+
+            const int2 pixel{8, 8};
+            const int2 shifted{6, 8};
+            auto previous = probe.m_fixture.resolveScene(probe.render(14u));
+            for (const float motion: {-2.0f, 0.0f}) {
+                for (u32 count = 0u; count < 4u; ++count) {
+                    probe.seed(previous.m_view, shifted);
+                    previous = probe.m_fixture.resolveScene(probe.render(15u, motion));
+                    const auto phase = probe.m_fixture.m_pass.historyStamp().m_phase;
+                    const auto current = probe.spatial(pixel, phase);
+                    const auto output = probe.m_fixture.readResolved(previous.m_view, probe.m_grid);
+                    const float weight = motion == 0.0f ? 0.95f : 0.75f;
+                    const float3 prior{motion == 0.0f ? 0.125f : 0.875f};
+                    Gpu::assertClose(
+                        output.m_rgb[probe.offset(pixel)], (1.0f - weight) * current + weight * prior, 0.002f);
+                }
+            }
+        };
+
+        PPR_UNIT_TEST (gpu_motion_baseline_mismatch_uses_current_surface) {
+            SceneMotionProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.m_fixture.shutdown();
+            };
+
+            const int2 pixel{8, 8};
+            std::ignore = probe.m_fixture.resolveScene(probe.render(14u));
+            const auto oldest = probe.render(15u, -2.0f);
+            const auto delayed = probe.render(15u, -2.0f);
+            const auto accepted = probe.m_fixture.resolveScene(oldest);
+            probe.seed(accepted.m_view, int2{6, 8});
+
+            const auto stale = probe.m_fixture.resolveScene(delayed);
+            const auto phase = probe.m_fixture.m_pass.historyStamp().m_phase;
+            const auto output = probe.m_fixture.readResolved(stale.m_view, probe.m_grid);
+            Gpu::assertClose(output.m_rgb[probe.offset(pixel)], probe.spatial(pixel, phase), 0.001f);
+
+            probe.seed(stale.m_view, int2{6, 8});
+            const auto recovered = probe.m_fixture.resolveScene(probe.render(15u, -2.0f));
+            const auto recovered_phase = probe.m_fixture.m_pass.historyStamp().m_phase;
+            const auto next = probe.m_fixture.readResolved(recovered.m_view, probe.m_grid);
+            Gpu::assertClose(
+                next.m_rgb[probe.offset(pixel)], 0.25f * probe.spatial(pixel, recovered_phase) + float3{0.65625f},
+                0.002f);
+        };
+
+        PPR_UNIT_TEST (gpu_motion_fresh_then_reused_and_revealed) {
+            SceneMotionProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.m_fixture.shutdown();
+            };
+
+            const int2 pixel{4, 4};
+            const auto offset = probe.offset(pixel);
+            const auto born = probe.m_fixture.resolveScene(probe.render(14u));
+            const auto first = probe.m_fixture.readResolved(born.m_view, probe.m_grid);
+            Gpu::assertClose(first.m_rgb[offset], probe.spatial(pixel, 0u), 0.001f);
+
+            // This phase's stencil includes (3,3)/0, the only unmatched tap.
+            probe.seed(born.m_view, pixel);
+            const auto matched = probe.m_fixture.resolveScene(probe.render(16u));
+            const auto blended = probe.m_fixture.readResolved(matched.m_view, probe.m_grid);
+            PPR_TEST_ASSERT(blended.m_rgb[offset].x > probe.spatial(pixel, 1u).x + 0.01f);
+
+            probe.seed(matched.m_view, pixel);
+            const auto revealed = probe.m_fixture.resolveScene(probe.render(17u));
+            const auto fresh = probe.m_fixture.readResolved(revealed.m_view, probe.m_grid);
+            const auto current = probe.spatial(pixel, 2u);
+            PPR_TEST_ASSERT(Gpu::toHalf(fresh.m_rgb[offset].x) == Gpu::toHalf(current.x));
+        };
+
         PPR_UNIT_TEST (gpu_temporal_motion_and_offscreen_history) {
             Gpu::Fixture fixture;
             fixture.initialize();
@@ -5363,6 +5494,9 @@ namespace pP::tests::detail {
                 gpu_lattice_matches_independent_oracle_all_phases,
                 gpu_rendered_guard_contributes_on_all_sides,
                 gpu_constant_color_every_phase,
+                gpu_explicit_motion_reprojects_at_fixed_camera,
+                gpu_motion_baseline_mismatch_uses_current_surface,
+                gpu_motion_fresh_then_reused_and_revealed,
                 gpu_temporal_motion_and_offscreen_history,
                 gpu_padding_history_is_never_read,
                 gpu_history_reset_and_preserve_matrix,

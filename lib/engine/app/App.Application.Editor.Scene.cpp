@@ -246,6 +246,10 @@ namespace pP {
             return preparation;
         };
         auto *const motion = m_reconstruction->sceneMotionView();
+        if (motion) {
+            m_reconstruction->stageMotionBaseline(m_reconstruction->historyStamp().m_presentation_serial);
+        }
+
         const std::array scene_colors{
             rhi::RenderPassColorAttachment{.view = m_scene_color_view, .clearValue = {0.1f, 0.1f, 0.2f, 1.0f}},
             rhi::RenderPassColorAttachment{.view = motion, .clearValue = {0.0f, 0.0f, 0.0f, 0.0f}}};

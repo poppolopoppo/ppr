@@ -4,6 +4,8 @@
 // the earlier spatial absolute-gradient snippet. Scene-linear and unexposed:
 // exposure, bloom and display encoding belong to PostProcessPass.
 //
+#include "scene_motion.slang"
+
 struct ReconstructionParameters {
     float4x4 m_current_inverse_view_projection;
     float4x4 m_previous_view_projection;
@@ -23,13 +25,20 @@ struct ReconstructionParameters {
     // xy are admitted native-index positions; zw are reserved zero.
     float4 m_sample_positions[4];
     float4x4 m_previous_jittered_view_projection;
+    uint m_motion_enabled;
+    uint m_motion_baseline_matches;
+    float m_previous_eye_z;
+    uint m_reserved;
 };
 ConstantBuffer<ReconstructionParameters> g_reconstruction;
 
 Texture2DMS<float4, 4> g_scene;
 Texture2DMS<float, 4> g_scene_depth;
+Texture2DMS<float4, 4> g_scene_motion;
 Texture2D<float4> g_history_previous;
 RWTexture2D<float4> g_history_next;
+Texture2D<uint> g_visibility_previous;
+RWTexture2D<uint> g_visibility_next;
 
 // ------------------------------------------------------------------
 // sample pattern and lattice arithmetic
@@ -53,8 +62,7 @@ int2 latticeBase(int2 pixel) {
 // known sample and which row/column brackets the other three need. Each
 // residue therefore has one static stencil whose seven distinct source
 // samples are loaded once and reused by every diamond and by the bounds.
-// RGB, alpha and D32 use these same addresses; the D32 loads are skipped
-// altogether if any of the original colour samples is dynamic.
+// RGB, alpha, D32 and motion use these same addresses.
 struct StencilAddress {
     int2 m_offset;
     int m_sample;
@@ -183,7 +191,7 @@ float2 logicalCentreInRaster(float2 current_pixel) {
     return float2(g_reconstruction.m_scene_crop_origin) + 0.5 * current_pixel + g_reconstruction.m_jitter;
 }
 
-bool backdropPoint(float2 raster, out float3 world) {
+bool worldPointOnPlane(float2 raster, float plane, out float3 world) {
     float3 near_point, far_point;
     world = float3(0.0);
     if (!unprojectRaster(raster, 0.0, near_point) || !unprojectRaster(raster, 1.0, far_point)) {
@@ -193,7 +201,6 @@ bool backdropPoint(float2 raster, out float3 world) {
     const float3 direction = far_point - near_point;
     if (abs(direction.z) < 1.0e-12) { return false; }
 
-    const float plane = g_reconstruction.m_backdrop_world_z;
     world = float3(near_point.xy + ((plane - near_point.z) / direction.z) * direction.xy, plane);
     return all(isfinite(world));
 }
@@ -225,7 +232,9 @@ bool reconstructSurface(
         }
     }
 
-    if (nearest == 1.0) { return backdropPoint(logicalCentreInRaster(current_pixel), world); }
+    if (nearest == 1.0) {
+        return worldPointOnPlane(logicalCentreInRaster(current_pixel), g_reconstruction.m_backdrop_world_z, world);
+    }
 
     covered = true;
     // A covered depth belongs to its exact raster sample, not the logical
@@ -266,14 +275,23 @@ bool reprojectPrevious(float3 world, bool covered, out float2 previous_pixel) {
     return isfinite(previous_pixel.x) && isfinite(previous_pixel.y);
 }
 
-// Bilinear prior history only when every nonzero-weight texel is inside the
-// valid R rectangle. Invalid history is never clamped into the image. Hable's
-// clamp below, not a per-tap depth gate, decides how much of it survives; a
-// phase-dependent depth comparison at a silhouette would reject history on
-// alternate jitter phases and make the edge flicker.
-bool sampleHistory(float2 previous_pixel, out float3 color) {
+bool compatibleDepth(float first, float second) {
+    return validDistance(first) && validDistance(second) &&
+        abs(first - second) <= 4.0 * halfUlp(max(first, second)) + 0.125 * g_reconstruction.m_h;
+}
+
+uint packVisibility(uint key, float view_z, uint support) {
+    return f32tof16(view_z) | (key << 16u) | (support << 30u);
+}
+
+// Keep the full-footprint bounds rule. A moving or mixed surface can lose
+// incompatible taps without giving their weight to the surviving history.
+bool sampleHistory(
+    float2 previous_pixel, uint key, float expected_depth, bool motion_aware,
+    out float3 color, out float retained_weight) {
     const float2 centre = previous_pixel - 0.5;
     color = float3(0.0, 0.0, 0.0);
+    retained_weight = 0.0;
     if (any(centre < 0.0) || any(centre > float2(g_reconstruction.m_resolved_extent - 1))) {
         return false;
     }
@@ -282,6 +300,7 @@ bool sampleHistory(float2 previous_pixel, out float3 color) {
     const float2 fraction = centre - float2(base);
     const float2 weights_x = float2(1.0 - fraction.x, fraction.x);
     const float2 weights_y = float2(1.0 - fraction.y, fraction.y);
+    bool rejected_tap = false;
 
     [unroll]
     for (int y = 0; y < 2; ++y) {
@@ -298,30 +317,57 @@ bool sampleHistory(float2 previous_pixel, out float3 color) {
                 return false;
             }
             const float4 history = g_history_previous.Load(int3(texel, 0));
-            // Preserve dynamic-history validity without comparing depths: a
-            // zero alpha is a moving/invalid source and cannot be reused.
-            if (!(history.a > 0.0)) { return false; }
+            const uint visibility = g_visibility_previous.Load(int3(texel, 0));
+            const bool were_motion_aware = (visibility >> 30u) != 0u;
+            if (motion_aware) {
+                if (!(history.a > 0.0) || ((visibility >> 16u) & 16383u) != key ||
+                    !compatibleDepth(f16tof32(visibility & 65535u), expected_depth)) {
+                    rejected_tap = true;
+                    continue;
+                }
+            } else {
+                // A previously mixed/moving sample may be a reveal now.
+                // Legacy silhouettes otherwise retain their original rule.
+                if (were_motion_aware) {
+                    rejected_tap = true;
+                    continue;
+                }
+                if (!(history.a > 0.0)) { return false; }
+            }
+
             color += weight * history.rgb;
+            retained_weight += weight;
         }
     }
 
+    if (!(retained_weight > 0.0)) { return false; }
+    if (rejected_tap) {
+        color /= retained_weight;
+    } else {
+        retained_weight = 1.0;
+    }
     return true;
 }
 
-void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint residue) {
-    float3 samples[7];
-    bool has_dynamic_sample = false;
-    [unroll]
-    for (int i = 0; i < 7; ++i) {
-        const StencilAddress address = addresses[i];
-        const float4 sample = g_scene.Load(origin + address.m_offset, address.m_sample);
-        samples[i] = sample.rgb;
-        // Optical slab tags carry provenance, but do not veto history. A
-        // dynamic writer still clears eligibility independently of the mix.
-        has_dynamic_sample = has_dynamic_sample || (sample.a != 1.0 && sample.a != 2.0 && sample.a != 3.0);
+float3 blendHistory(
+    Reconstructed current, float2 current_pixel, float2 delta, uint key, float expected_depth,
+    bool motion_aware, float support) {
+    float3 history;
+    float retained_weight;
+    if (!sampleHistory(current_pixel + delta, key, expected_depth, motion_aware, history, retained_weight)) {
+        return current.m_color;
     }
 
-    const Reconstructed current = reconstructColor(samples, residue);
+    const float motion_t = saturate((length(delta) - 0.1) / 0.4);
+    const float current_weight = lerp(0.05, 0.25, motion_t);
+    const float3 temporal = current.m_color * current_weight +
+        clamp(history, current.m_minimum, current.m_maximum) * (1.0 - current_weight);
+    return lerp(current.m_color, temporal, support * retained_weight);
+}
+
+void resolveLegacy(
+    int2 pixel, int2 origin, StencilAddress addresses[7], Reconstructed current, bool has_dynamic_sample) {
+    g_visibility_next[pixel] = 0u;
     if (has_dynamic_sample) {
         g_history_next[pixel] = float4(current.m_color, 0.0);
         return;
@@ -343,9 +389,9 @@ void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint r
     }
 
     float3 result = current.m_color;
+    const uint key = covered ? kMotionStaticKey : kMotionBackdropKey;
     if (g_reconstruction.m_history_valid != 0) {
         float2 previous_pixel;
-        float3 history;
         if (reprojectPrevious(world, covered, previous_pixel)) {
             // The previous position belongs to the foremost sample, while the
             // history belongs to this output pixel. Apply the sample's motion
@@ -355,18 +401,153 @@ void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint r
             const float2 sample_motion = g_reconstruction.m_stationary_view != 0
                 ? float2(0.0)
                 : previous_pixel - sample_current;
-            const float2 history_pixel = current_pixel + sample_motion;
-            if (sampleHistory(history_pixel, history)) {
-                const float motion = length(sample_motion);
-                const float motion_t = saturate((motion - 0.1) / 0.4);
-                const float current_weight = lerp(0.05, 0.25, motion_t);
-                result = current.m_color * current_weight +
-                         clamp(history, current.m_minimum, current.m_maximum) * (1.0 - current_weight);
+            result = blendHistory(current, current_pixel, sample_motion, key, 0.0, false, 1.0);
+        }
+    }
+
+    g_visibility_next[pixel] = packVisibility(key, current_view_z, 0u);
+    g_history_next[pixel] = float4(result, current_view_z);
+}
+
+// ------------------------------------------------------------------
+// motion-aware surface selection
+// ------------------------------------------------------------------
+float2 nativeRaster(int2 origin, StencilAddress address) {
+    return float2(origin + address.m_offset) + g_reconstruction.m_sample_positions[address.m_sample].xy;
+}
+
+void prepareMotionTap(
+    int2 origin, StencilAddress address, bool legacy_eligible, inout SceneMotionRecord record) {
+    if (record.m_state == kMotionExplicit || record.m_state == kMotionUnmatched) {
+        if (g_reconstruction.m_motion_baseline_matches == 0) { record.m_previous_view_z = 0.0; }
+        return;
+    }
+
+    const float2 raster = nativeRaster(origin, address);
+    float3 world;
+    bool covered = true;
+    if (record.m_state == kMotionStaticOverlay) {
+        if (!worldPointOnPlane(raster, g_reconstruction.m_current_eye_z + record.m_view_z, world)) { return; }
+    } else {
+        const float depth = g_scene_depth.Load(origin + address.m_offset, address.m_sample);
+        if (!isfinite(depth) || depth < 0.0 || depth > 1.0) { return; }
+
+        covered = depth < 1.0;
+        if (covered) {
+            if (!unprojectRaster(raster, depth, world)) { return; }
+        } else if (!worldPointOnPlane(raster, g_reconstruction.m_backdrop_world_z, world)) {
+            return;
+        }
+
+        record.m_key = covered ? kMotionStaticKey : kMotionBackdropKey;
+        record.m_view_z = world.z - g_reconstruction.m_current_eye_z;
+        record.m_confidence = 1.0;
+    }
+
+    float2 previous_pixel;
+    if (legacy_eligible && g_reconstruction.m_history_valid != 0 && reprojectPrevious(world, covered, previous_pixel)) {
+        const float2 sample_current = 2.0 * (raster - float2(g_reconstruction.m_scene_crop_origin) -
+                                            g_reconstruction.m_jitter);
+        record.m_delta = g_reconstruction.m_stationary_view != 0 ? float2(0.0) : previous_pixel - sample_current;
+        record.m_previous_view_z = world.z - g_reconstruction.m_previous_eye_z;
+    }
+}
+
+bool sameSurface(SceneMotionRecord a, SceneMotionRecord b) {
+    return a.m_key != 0u && a.m_key == b.m_key && compatibleDepth(a.m_view_z, b.m_view_z);
+}
+
+void resolveMoving(
+    int2 pixel, int2 origin, StencilAddress addresses[7], Reconstructed current, uint eligible,
+    SceneMotionRecord records[7]) {
+    for (int i = 0; i < 7; ++i) {
+        prepareMotionTap(origin, addresses[i], (eligible & (1u << i)) != 0u, records[i]);
+    }
+
+    int surface = -1;
+    float surface_weight = 0.0;
+    float surface_depth = 0.0;
+    for (int i = 0; i < 7; ++i) {
+        float weight = 0.0;
+        for (int j = 0; j < 7; ++j) {
+            if (sameSurface(records[i], records[j])) { weight += records[j].m_confidence; }
+        }
+
+        if (weight > surface_weight || (weight == surface_weight && records[i].m_view_z < surface_depth)) {
+            surface = i;
+            surface_weight = weight;
+            surface_depth = records[i].m_view_z;
+        }
+    }
+
+    if (surface < 0) {
+        g_history_next[pixel] = float4(current.m_color, 0.0);
+        g_visibility_next[pixel] = 0u;
+        return;
+    }
+
+    const SceneMotionRecord visible = records[surface];
+    int match = -1;
+    float matched_weight = 0.0;
+    if (g_reconstruction.m_history_valid != 0u) {
+        for (int i = 0; i < 7; ++i) {
+            const SceneMotionRecord candidate = records[i];
+            if (!sameSurface(visible, candidate) || !validDistance(candidate.m_previous_view_z)) { continue; }
+
+            float weight = 0.0;
+            for (int j = 0; j < 7; ++j) {
+                const SceneMotionRecord other = records[j];
+                if (sameSurface(visible, other) && compatibleDepth(candidate.m_previous_view_z, other.m_previous_view_z) &&
+                    all(abs(candidate.m_delta - other.m_delta) <= 0.5)) {
+                    weight += other.m_confidence;
+                }
+            }
+
+            if (weight > matched_weight) {
+                match = i;
+                matched_weight = weight;
             }
         }
     }
 
-    g_history_next[pixel] = float4(result, current_view_z);
+    float3 result = current.m_color;
+    if (match >= 0) {
+        const SceneMotionRecord selected = records[match];
+        result = blendHistory(current, float2(pixel) + 0.5, selected.m_delta, selected.m_key,
+                              selected.m_previous_view_z, true, matched_weight / 7.0);
+    }
+
+    const uint support = surface_weight == 7.0 ? 3u : (surface_weight >= 3.5 ? 2u : 1u);
+    g_visibility_next[pixel] = packVisibility(visible.m_key, visible.m_view_z, support);
+    g_history_next[pixel] = float4(result, visible.m_view_z);
+}
+
+void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint residue) {
+    float3 samples[7];
+    SceneMotionRecord records[7];
+    uint eligible = 0u;
+    bool has_motion = false;
+    [unroll]
+    for (int i = 0; i < 7; ++i) {
+        const StencilAddress address = addresses[i];
+        const int2 source = origin + address.m_offset;
+        const float4 sample = g_scene.Load(source, address.m_sample);
+        samples[i] = sample.rgb;
+        if (sample.a == 1.0 || sample.a == 2.0 || sample.a == 3.0) { eligible |= 1u << i; }
+
+        records[i] = (SceneMotionRecord) 0;
+        if (g_reconstruction.m_motion_enabled != 0u) {
+            records[i] = unpackSceneMotion(g_scene_motion.Load(source, address.m_sample));
+            has_motion = has_motion || records[i].m_state != kMotionLegacy;
+        }
+    }
+
+    const Reconstructed current = reconstructColor(samples, residue);
+    if (has_motion) {
+        resolveMoving(pixel, origin, addresses, current, eligible, records);
+    } else {
+        resolveLegacy(pixel, origin, addresses, current, eligible != 127u);
+    }
 }
 
 // ------------------------------------------------------------------
@@ -382,6 +563,7 @@ void reconstructTemporal(uint3 id : SV_DispatchThreadID) {
     const int2 pixel = int2(id.xy);
     if (any(pixel >= g_reconstruction.m_resolved_extent)) {
         g_history_next[pixel] = float4(0.0);
+        g_visibility_next[pixel] = 0u;
         return;
     }
 
