@@ -121,7 +121,7 @@ namespace pP::game::tests::detail::lighting_lab {
         const u16 red = materialId(world, "lab_red");
         const u16 green = materialId(world, "lab_green");
         const u16 emitter = materialId(world, "lab_emitter");
-        const u16 glass = materialId(world, "lab_glass");
+        const u16 glass = materialId(world, "glass");
         const u16 hot = materialId(world, "lab_hot_metal");
         const u16 pbr[4]{
             materialId(world, "lab_pbr_0"), materialId(world, "lab_pbr_1"), materialId(world, "lab_pbr_2"),
@@ -180,8 +180,29 @@ namespace pP::game::tests::detail::lighting_lab {
         expectVacuum(world, 104u, 575u);
         expectCell(world, 303u, 552u, wall, 300.0f);
         expectCell(world, 304u, 575u, wall, 300.0f);
-        expectCell(world, 503u, 552u, glass, 300.0f);
-        expectCell(world, 504u, 575u, glass, 300.0f);
+
+        const u16 red_glass = materialId(world, "lab_red_glass");
+        const u16 amber_glass = materialId(world, "lab_amber_glass");
+        const u16 ice = materialId(world, "ice");
+        const u16 quartz = materialId(world, "clear_quartz");
+        const std::array door_bands{
+            std::array{red_glass, amber_glass}, std::array{glass, amber_glass},
+            std::array{materialId(world, "polluted_ice"), ice}, std::array{quartz, ice},
+            std::array{materialId(world, "crystal"), glass}, std::array{quartz, glass}};
+
+        for (u32 row = 0u; row < 24u; ++row) {
+            const auto &band = door_bands[row / 4u];
+            PPR_TEST_ASSERT(cellAt(world, 503u, 552u + row).m_element != cellAt(world, 504u, 552u + row).m_element);
+
+            for (u32 column = 0u; column < 2u; ++column) {
+                const u16 material = band[(row + column) % 2u];
+                expectCell(world, 503u + column, 552u + row, material, 300.0f);
+
+                if (row > 0u) {
+                    PPR_TEST_ASSERT(material != cellAt(world, 503u + column, 551u + row).m_element);
+                }
+            }
+        }
 
         // Separate one-cell enclosure with an exterior emitter.
         expectCell(world, 632u, 512u, wall, 300.0f);
@@ -250,7 +271,7 @@ namespace pP::game::tests::detail::lighting_lab {
         const auto *const red_material = catalog.findMaterial("lab_red");
         const auto *const green_material = catalog.findMaterial("lab_green");
         const auto *const emitter_material = catalog.findMaterial("lab_emitter");
-        const auto *const glass_material = catalog.findMaterial("lab_glass");
+        const auto *const glass_material = catalog.findMaterial("glass");
         const auto *const hot_material = catalog.findMaterial("lab_hot_metal");
         const auto *const magma_material = catalog.findMaterial("lab_magma");
         const auto *const water_material = catalog.findMaterial("water");
@@ -322,20 +343,14 @@ namespace pP::game::tests::detail::lighting_lab {
         expectVacuum(world, 726u, 55u);
 
         PPR_TEST_ASSERT(glass_material->m_alpha_mode == EMaterialAlphaMode::blend);
-        expectLinearColor(glass_material->m_color_rgba, 1.0, 1.0, 1.0);
-        PPR_TEST_ASSERT((glass_material->m_color_rgba & 0xffu) == 0x40u);
-        PPR_TEST_ASSERT(glass_material->m_roughness == 0.1 and glass_material->m_metallic == 0.0);
-        PPR_TEST_ASSERT(glass_material->m_ior == 1.5);
+        PPR_TEST_ASSERT(glass_material->m_surface_texture and glass_material->m_albedo_texture);
+        PPR_TEST_ASSERT(glass_material->m_normal_texture and glass_material->m_refraction_depth_m > 0.0);
+        PPR_TEST_ASSERT(
+            glass_material->m_transport and glass_material->m_transport->m_model == EMaterialOpticalModel::absorbing);
+        PPR_TEST_ASSERT(glass_material->m_transport->m_sigma_r_per_m > 0.0);
+
+        // The clear door admits light under the engine's receive-only rule.
         PPR_TEST_ASSERT(glass_material->m_emissive_strength == 0.0);
-        PPR_TEST_ASSERT(glass_material->m_transport.has_value());
-        PPR_TEST_ASSERT(glass_material->m_transport->m_model == EMaterialOpticalModel::absorbing);
-        PPR_TEST_ASSERT(
-            glass_material->m_transport->m_sigma_r_per_m == 0.0 and
-            glass_material->m_transport->m_sigma_g_per_m == 0.0 and
-            glass_material->m_transport->m_sigma_b_per_m == 0.0);
-        // The engine's receive-only rule: optical blend with zero authored strength.
-        PPR_TEST_ASSERT(
-            glass_material->m_alpha_mode == EMaterialAlphaMode::blend and glass_material->m_emissive_strength == 0.0);
         PPR_TEST_ASSERT(
             lighting::receiveOnlyCell(
                 kGridSurfaceOpticalBlend, static_cast<float>(glass_material->m_emissive_strength)));
@@ -476,7 +491,9 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(prepared.has_value());
         const auto &world = *prepared;
         const auto &catalog = world.catalog();
-        const u16 lamp = materialId(world, "lab_transmission_lamp");
+        const u16 amber = materialId(world, "lab_spectrum_lamp");
+        const u16 teal = materialId(world, "lab_pillar_lamp_teal");
+        const u16 violet = materialId(world, "lab_pillar_lamp_violet");
         const u16 seal = materialId(world, "lab_seal");
         const u16 warm = materialId(world, "lab_pane_warm");
         const u16 cool = materialId(world, "lab_pane_cool");
@@ -500,13 +517,17 @@ namespace pP::game::tests::detail::lighting_lab {
             expectCell(world, 904u, 794u + row, cool, 300.0f);
         }
 
-        // The ceiling lines the full interior width without replacing the roof.
-        // Everywhere outside the free-standing panes and liner is open volume.
+        // Three separated emitters below the roof give the panes distinct
+        // incident spectra. Everywhere else outside the panes is open volume.
         for (u32 y = 770u; y < 878u; ++y) {
             for (u32 x = 834u; x < 974u; ++x) {
                 const bool pane_span = x >= 880u and x < 928u;
-                if (y >= 876u) {
-                    expectCell(world, x, y, lamp, 300.0f);
+                if (y >= 876u and x >= 872u and x < 884u) {
+                    expectCell(world, x, y, amber, 300.0f);
+                } else if (y >= 876u and x >= 898u and x < 910u) {
+                    expectCell(world, x, y, teal, 300.0f);
+                } else if (y >= 876u and x >= 924u and x < 936u) {
+                    expectCell(world, x, y, violet, 300.0f);
                 } else if (pane_span and y >= 848u and y < 854u) {
                     expectCell(world, x, y, warm, 300.0f);
                 } else if (pane_span and y >= 794u and y < 800u) {
@@ -517,9 +538,9 @@ namespace pP::game::tests::detail::lighting_lab {
             }
         }
 
-        const auto &source = expectLabLamp(catalog, lamp, {0.85, 1.0, 0.90});
-        PPR_TEST_ASSERT(lamp != materialId(world, "lab_spectrum_lamp"));
-        PPR_TEST_ASSERT(lamp != materialId(world, "lab_pile_lamp"));
+        const auto &source = expectLabLamp(catalog, amber, {1.0, 0.68, 0.35});
+        expectLabLamp(catalog, teal, {0.12, 1.0, 0.70});
+        expectLabLamp(catalog, violet, {0.50, 0.18, 1.0});
 
         const auto *const profile = catalog.findWorld(world.descriptor().m_profile);
         PPR_TEST_ASSERT(profile != nullptr and profile->m_default_wall_material_id == seal);
@@ -577,7 +598,7 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(north[0u] > north[1u] and north[1u] > north[2u]);
         PPR_TEST_ASSERT(south[2u] > south[1u] and south[1u] > south[0u]);
 
-        // In isolation the panes shift the same ceiling spectrum in opposite
+        // In isolation the panes shift the same amber spectrum in opposite
         // directions. The open side paths can illuminate the lower pane
         // without first crossing the upper one.
         const auto &rgb = source.m_emissive_rgb;
@@ -595,7 +616,12 @@ namespace pP::game::tests::detail::lighting_lab {
         const u16 teal = materialId(world, "lab_pillar_lamp_teal");
         const u16 violet = materialId(world, "lab_pillar_lamp_violet");
         const u16 seal = materialId(world, "lab_seal");
-        const u16 glass = materialId(world, "lab_pillar_glass");
+        const u16 quartz = materialId(world, "clear_quartz");
+        const u16 ice = materialId(world, "ice");
+        const u16 polluted_ice = materialId(world, "polluted_ice");
+        const u16 crystal = materialId(world, "crystal");
+        const u16 red_glass = materialId(world, "lab_red_glass");
+        const u16 amber_glass = materialId(world, "lab_amber_glass");
 
         expectLabLamp(catalog, lamp, {1.0, 0.68, 0.35});
         expectLabLamp(catalog, teal, {0.12, 1.0, 0.70});
@@ -606,19 +632,37 @@ namespace pP::game::tests::detail::lighting_lab {
         PPR_TEST_ASSERT(outer != nullptr and not outer->m_particle_optics);
         PPR_TEST_ASSERT(outer->m_alpha_mode == EMaterialAlphaMode::opaque);
         PPR_TEST_ASSERT(outer->m_transport and outer->m_transport->m_model == EMaterialOpticalModel::opaque);
-        const auto *const inner = catalog.findMaterial(glass);
-        PPR_TEST_ASSERT(inner != nullptr and not inner->m_particle_optics);
-        PPR_TEST_ASSERT(inner->m_representation == EMaterialRepresentation::terrain and inner->m_diggable == false);
-        PPR_TEST_ASSERT(inner->m_alpha_mode == EMaterialAlphaMode::blend and inner->m_color_rgba == 0x46D8B4A0u);
-        PPR_TEST_ASSERT(inner->m_emissive_rgb == std::array{0.0, 0.0, 0.0} and inner->m_emissive_strength == 1.0);
-        PPR_TEST_ASSERT(not lighting::receiveOnlyCell(kGridSurfaceOpticalBlend, 1.0f));
-        PPR_TEST_ASSERT(inner->m_transport and inner->m_transport->m_model == EMaterialOpticalModel::absorbing);
-        const auto &sigma = *inner->m_transport;
-        PPR_TEST_ASSERT(
-            std::array{sigma.m_sigma_r_per_m, sigma.m_sigma_g_per_m, sigma.m_sigma_b_per_m} ==
-            std::array{0.10, 0.065, 0.04});
+
         const double width_m = 5.0 * world.generated().m_plan.recipe().m_cell_size_m;
-        PPR_TEST_ASSERT(std::exp(-width_m * sigma.m_sigma_r_per_m) > 0.8);
+        const auto transmission = [&](const u16 id) {
+            const auto *const inner = catalog.findMaterial(id);
+            PPR_TEST_ASSERT(inner != nullptr and inner->m_representation == EMaterialRepresentation::terrain);
+            PPR_TEST_ASSERT(inner->m_alpha_mode == EMaterialAlphaMode::blend);
+            PPR_TEST_ASSERT(inner->m_surface_texture and inner->m_albedo_texture);
+            PPR_TEST_ASSERT(inner->m_normal_texture and inner->m_refraction_depth_m > 0.0);
+
+            PPR_TEST_ASSERT(not lighting::receiveOnlyCell(
+                kGridSurfaceOpticalBlend, static_cast<float>(inner->m_emissive_strength)));
+            PPR_TEST_ASSERT(inner->m_transport and inner->m_transport->m_model == EMaterialOpticalModel::absorbing);
+
+            const auto &sigma = *inner->m_transport;
+            return std::array{
+                std::exp(-width_m * sigma.m_sigma_r_per_m), std::exp(-width_m * sigma.m_sigma_g_per_m),
+                std::exp(-width_m * sigma.m_sigma_b_per_m)};
+        };
+
+        const auto clear = transmission(quartz);
+        const auto cool = transmission(ice);
+        const auto green = transmission(polluted_ice);
+        const auto violet_filter = transmission(crystal);
+        const auto red_filter = transmission(red_glass);
+        const auto amber_filter = transmission(amber_glass);
+        PPR_TEST_ASSERT(std::ranges::min(clear) > 0.9 and std::ranges::max(clear) - std::ranges::min(clear) < 0.05);
+        PPR_TEST_ASSERT(cool[2u] > cool[1u] and cool[1u] > cool[0u]);
+        PPR_TEST_ASSERT(green[1u] > std::max(green[0u], green[2u]) + 0.2);
+        PPR_TEST_ASSERT(violet_filter[2u] > violet_filter[0u] and violet_filter[0u] > violet_filter[1u]);
+        PPR_TEST_ASSERT(red_filter[0u] > 0.8 and std::max(red_filter[1u], red_filter[2u]) < 0.2);
+        PPR_TEST_ASSERT(amber_filter[0u] > 0.8 and amber_filter[1u] > 0.5 and amber_filter[2u] < 0.2);
 
         expectCell(world, 832u, 512u, seal, 300.0f);
         expectCell(world, 975u, 623u, seal, 300.0f);
@@ -643,22 +687,25 @@ namespace pP::game::tests::detail::lighting_lab {
             expectVacuum(world, cx, cy + 5u);
         }
 
-        constexpr std::array inner_centres{
-            std::pair{889u, 568u}, std::pair{893u, 557u}, std::pair{904u, 553u}, std::pair{915u, 557u},
-            std::pair{919u, 568u}, std::pair{915u, 579u}, std::pair{904u, 583u}, std::pair{893u, 579u}};
+        const std::array inner_pillars{
+            std::tuple{889u, 568u, polluted_ice}, std::tuple{893u, 557u, ice}, std::tuple{904u, 553u, crystal},
+            std::tuple{915u, 557u, red_glass}, std::tuple{919u, 568u, polluted_ice}, std::tuple{915u, 579u, quartz},
+            std::tuple{904u, 583u, crystal}, std::tuple{893u, 579u, amber_glass}};
 
-        // Check every cell against independently listed centres and half-widths.
-        // This pins both rings' mirror symmetry, the lamp masses and the vacuum gaps.
+        // Check both ring footprints, the material placements, the lamps and the vacuum gaps.
         const auto within = [](const u32 x, const u32 y, const u32 cx, const u32 cy, const u32 radius) {
             return x + radius >= cx and x <= cx + radius and y + radius >= cy and y <= cy + radius;
         };
 
         for (u32 y = 514u; y < 622u; ++y) {
             for (u32 x = 834u; x < 974u; ++x) {
-                const auto in_ring = [&](const auto &ring, const u32 radius) {
-                    return std::ranges::any_of(
-                        ring, [&](const auto &centre) { return within(x, y, centre.first, centre.second, radius); });
+                const auto in_outer_ring = [&](const auto &centre) {
+                    return within(x, y, centre.first, centre.second, 4u);
                 };
+                const auto inner = std::ranges::find_if(inner_pillars, [&](const auto &pillar) {
+                    const auto &[cx, cy, material] = pillar;
+                    return within(x, y, cx, cy, 2u);
+                });
 
                 if (within(x, y, 904u, 568u, 2u)) {
                     expectCell(world, x, y, lamp, 300.0f);
@@ -666,9 +713,9 @@ namespace pP::game::tests::detail::lighting_lab {
                     expectCell(world, x, y, teal, 300.0f);
                 } else if (within(x, y, 911u, 568u, 1u)) {
                     expectCell(world, x, y, violet, 300.0f);
-                } else if (in_ring(inner_centres, 2u)) {
-                    expectCell(world, x, y, glass, 300.0f);
-                } else if (in_ring(centres, 4u)) {
+                } else if (inner != inner_pillars.end()) {
+                    expectCell(world, x, y, std::get<2u>(*inner), 300.0f);
+                } else if (std::ranges::any_of(centres, in_outer_ring)) {
                     expectCell(world, x, y, seal, 300.0f);
                 } else {
                     expectVacuum(world, x, y);

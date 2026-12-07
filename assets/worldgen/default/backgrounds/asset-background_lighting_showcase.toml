@@ -29,5 +29,5 @@ parallax_factor = 0.45
 order = 3
 texture = "texture_color_textures_background_lighting_showcase_backwall_png"
 color_rgba = "FFFFFFFF"
-repeat_period_m = 64.0
+repeat_period_m = 24.0
 parallax_factor = 0.7

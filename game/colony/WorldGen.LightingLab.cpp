@@ -101,22 +101,17 @@ namespace pP::colony {
         constexpr u32 kHotMetalTemperatureCount = 5u;
         constexpr u32 kPbrSquareCount = 4u;
 
-        // The ceiling lines the full interior width; the panes are free-standing.
-        constexpr CellRect transmissionCeiling{834u, 876u, 140u, 2u};
+        // The panes are free-standing below the three ceiling emitters.
         constexpr CellRect warmPane{880u, 848u, 48u, 6u};
         constexpr CellRect coolPane{880u, 794u, 48u, 6u};
 
-        // One outer opaque ring, one inner transparent ring and three colored
-        // lamps. Mirrored integer centres keep the shafts symmetric.
+        // One outer opaque ring, one inner absorbing ring and three colored lamps.
         constexpr CellRect pillarLamp{902u, 566u, 5u, 5u};
         constexpr CellRect pillarTeal{896u, 567u, 3u, 3u};
         constexpr CellRect pillarViolet{910u, 567u, 3u, 3u};
         constexpr std::array pillarCentres{
             std::pair{876u, 568u}, std::pair{884u, 548u}, std::pair{904u, 540u}, std::pair{924u, 548u},
             std::pair{932u, 568u}, std::pair{924u, 588u}, std::pair{904u, 596u}, std::pair{884u, 588u}};
-        constexpr std::array innerPillarCentres{
-            std::pair{889u, 568u}, std::pair{893u, 557u}, std::pair{904u, 553u}, std::pair{915u, 557u},
-            std::pair{919u, 568u}, std::pair{915u, 579u}, std::pair{904u, 583u}, std::pair{893u, 579u}};
 
         constexpr CellRect pileLamp{918u, 296u, 5u, 5u};
         constexpr std::array pileLayerWidths{7u, 5u, 3u};
@@ -149,9 +144,9 @@ namespace pP::colony {
 
         struct LabPalette {
             const MaterialDefinition *m_seal{}, *m_dig_wall{}, *m_red{}, *m_green{}, *m_emitter{}, *m_glass{};
-            const MaterialDefinition *m_pillar_lamp{}, *m_pillar_lamp_teal{}, *m_pillar_lamp_violet{},
-                *m_pillar_glass{};
-            const MaterialDefinition *m_transmission_lamp{}, *m_pile_lamp{};
+            const MaterialDefinition *m_amber_lamp{}, *m_teal_lamp{}, *m_violet_lamp{};
+            const MaterialDefinition *m_quartz{}, *m_ice{}, *m_polluted_ice{}, *m_crystal{};
+            const MaterialDefinition *m_red_glass{}, *m_amber_glass{}, *m_pile_lamp{};
             const MaterialDefinition *m_warm_pane{}, *m_cool_pane{};
             const MaterialDefinition *m_hot_metal{}, *m_pbr_0{}, *m_pbr_1{}, *m_pbr_2{}, *m_pbr_3{};
             const MaterialDefinition *m_magma{}, *m_sand{}, *m_water{}, *m_oxygen{}, *m_clay{}, *m_snow{}, *m_steam{};
@@ -168,11 +163,15 @@ namespace pP::colony {
                        m_green and
                        m_emitter and
                        m_glass and
-                       m_pillar_lamp and
-                       m_pillar_lamp_teal and
-                       m_pillar_lamp_violet and
-                       m_pillar_glass and
-                       m_transmission_lamp and
+                       m_amber_lamp and
+                       m_teal_lamp and
+                       m_violet_lamp and
+                       m_quartz and
+                       m_ice and
+                       m_polluted_ice and
+                       m_crystal and
+                       m_red_glass and
+                       m_amber_glass and
                        m_pile_lamp and
                        m_warm_pane and
                        m_cool_pane and
@@ -198,12 +197,16 @@ namespace pP::colony {
                 .m_red = terrainMaterial(catalog, "lab_red"),
                 .m_green = terrainMaterial(catalog, "lab_green"),
                 .m_emitter = terrainMaterial(catalog, "lab_emitter"),
-                .m_glass = terrainMaterial(catalog, "lab_glass"),
-                .m_pillar_lamp = terrainMaterial(catalog, "lab_spectrum_lamp"),
-                .m_pillar_lamp_teal = terrainMaterial(catalog, "lab_pillar_lamp_teal"),
-                .m_pillar_lamp_violet = terrainMaterial(catalog, "lab_pillar_lamp_violet"),
-                .m_pillar_glass = terrainMaterial(catalog, "lab_pillar_glass"),
-                .m_transmission_lamp = terrainMaterial(catalog, "lab_transmission_lamp"),
+                .m_glass = terrainMaterial(catalog, "glass"),
+                .m_amber_lamp = terrainMaterial(catalog, "lab_spectrum_lamp"),
+                .m_teal_lamp = terrainMaterial(catalog, "lab_pillar_lamp_teal"),
+                .m_violet_lamp = terrainMaterial(catalog, "lab_pillar_lamp_violet"),
+                .m_quartz = terrainMaterial(catalog, "clear_quartz"),
+                .m_ice = terrainMaterial(catalog, "ice"),
+                .m_polluted_ice = terrainMaterial(catalog, "polluted_ice"),
+                .m_crystal = terrainMaterial(catalog, "crystal"),
+                .m_red_glass = terrainMaterial(catalog, "lab_red_glass"),
+                .m_amber_glass = terrainMaterial(catalog, "lab_amber_glass"),
                 .m_pile_lamp = terrainMaterial(catalog, "lab_pile_lamp"),
                 .m_warm_pane = terrainMaterial(catalog, "lab_pane_warm"),
                 .m_cool_pane = terrainMaterial(catalog, "lab_pane_cool"),
@@ -421,9 +424,28 @@ namespace pP::colony {
 
         PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, clearRect(grid, {296u, 878u, 16u, 2u}));
         PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, clearRect(grid, doorway(matchedDoors[0u])));
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation,
-            fillRect(grid, doorway(matchedDoors[2u]), materials.m_glass->m_numeric_id, kNormalTemperatureK));
+
+        // Alternate the two materials across each four-row band. The two
+        // layers give the same total RGB absorption in either order.
+        const CellRect stainedDoor = doorway(matchedDoors[2u]);
+        const std::array doorBands{
+            std::array{materials.m_red_glass, materials.m_amber_glass},
+            std::array{materials.m_glass, materials.m_amber_glass},
+            std::array{materials.m_polluted_ice, materials.m_ice}, std::array{materials.m_quartz, materials.m_ice},
+            std::array{materials.m_crystal, materials.m_glass}, std::array{materials.m_quartz, materials.m_glass}};
+        constexpr u32 bandHeight = 4u;
+        static_assert(doorBands.size() * bandHeight == kDoorHeight);
+
+        for (u32 row = 0u; row < stainedDoor.m_height; ++row) {
+            const auto &band = doorBands[row / bandHeight];
+            for (u32 column = 0u; column < stainedDoor.m_width; ++column) {
+                const auto *const material = band[(row + column) % band.size()];
+                PPR_RETURN_ERROR_ON_FAIL(
+                    WorldPreparation, grid.setCell(
+                                          {stainedDoor.m_x + column, stainedDoor.m_y + row},
+                                          {material->m_numeric_id, kNormalTemperatureK}));
+            }
+        }
 
         for (const auto &basin: basinShells) {
             PPR_RETURN_ERROR_ON_FAIL(
@@ -464,32 +486,45 @@ namespace pP::colony {
         PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, cornellFloorBlock, seal, kNormalTemperatureK));
         PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, cornellFloatingBlock, seal, kNormalTemperatureK));
 
+        const std::array paneLamps{
+            std::pair{CellRect{872u, 876u, 12u, 2u}, materials.m_amber_lamp},
+            std::pair{CellRect{898u, 876u, 12u, 2u}, materials.m_teal_lamp},
+            std::pair{CellRect{924u, 876u, 12u, 2u}, materials.m_violet_lamp}};
+
+        for (const auto &[rect, material]: paneLamps) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                WorldPreparation, fillRect(grid, rect, material->m_numeric_id, kNormalTemperatureK));
+        }
+
         const u16 warm = materials.m_warm_pane->m_numeric_id;
         const u16 cool = materials.m_cool_pane->m_numeric_id;
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation,
-            fillRect(grid, transmissionCeiling, materials.m_transmission_lamp->m_numeric_id, kNormalTemperatureK));
         PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, warmPane, warm, kNormalTemperatureK));
         PPR_RETURN_ERROR_ON_FAIL(WorldPreparation, fillRect(grid, coolPane, cool, kNormalTemperatureK));
 
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation, fillRect(grid, pillarLamp, materials.m_pillar_lamp->m_numeric_id, kNormalTemperatureK));
+            WorldPreparation, fillRect(grid, pillarLamp, materials.m_amber_lamp->m_numeric_id, kNormalTemperatureK));
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation,
-            fillRect(grid, pillarTeal, materials.m_pillar_lamp_teal->m_numeric_id, kNormalTemperatureK));
+            WorldPreparation, fillRect(grid, pillarTeal, materials.m_teal_lamp->m_numeric_id, kNormalTemperatureK));
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldPreparation,
-            fillRect(grid, pillarViolet, materials.m_pillar_lamp_violet->m_numeric_id, kNormalTemperatureK));
+            WorldPreparation, fillRect(grid, pillarViolet, materials.m_violet_lamp->m_numeric_id, kNormalTemperatureK));
 
         for (const auto &[x, y]: pillarCentres) {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldPreparation, fillRect(grid, {x - 4u, y - 4u, 9u, 9u}, seal, kNormalTemperatureK));
         }
 
-        for (const auto &[x, y]: innerPillarCentres) {
+        // The axes compare a single filter under different lamps; the diagonals
+        // add warm filters alongside the ice and quartz references.
+        const std::array innerPillars{
+            std::tuple{889u, 568u, materials.m_polluted_ice}, std::tuple{893u, 557u, materials.m_ice},
+            std::tuple{904u, 553u, materials.m_crystal}, std::tuple{915u, 557u, materials.m_red_glass},
+            std::tuple{919u, 568u, materials.m_polluted_ice}, std::tuple{915u, 579u, materials.m_quartz},
+            std::tuple{904u, 583u, materials.m_crystal}, std::tuple{893u, 579u, materials.m_amber_glass}};
+
+        for (const auto &[x, y, material]: innerPillars) {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldPreparation,
-                fillRect(grid, {x - 2u, y - 2u, 5u, 5u}, materials.m_pillar_glass->m_numeric_id, kNormalTemperatureK));
+                fillRect(grid, {x - 2u, y - 2u, 5u, 5u}, material->m_numeric_id, kNormalTemperatureK));
         }
 
         PPR_RETURN_ERROR_ON_FAIL(

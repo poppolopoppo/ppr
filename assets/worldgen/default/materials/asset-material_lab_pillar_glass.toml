@@ -19,7 +19,7 @@ emissive_strength = 1.0
 alpha_mode = "blend"
 ior = 1.5
 normal_scale = 0.0
-refraction_depth_m = 0.0
+refraction_depth_m = 0.36
 texture_sampling = "repeat"
 
 [appearance.transport]

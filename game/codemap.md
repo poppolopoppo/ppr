@@ -165,7 +165,7 @@ actor start without procedural rasterization, then constructs the normal
 | Fine-cell area | HRC station |
 |---|---|
 | `y=768`, `x=32/232/432/632/832` | Dark, aperture, emitter, colored L, and spectral panes |
-| `y=512`, `x=32/232/432/632/832` | Open/sealed/clear doors, one-cell seal control, and concentric pillar rings |
+| `y=512`, `x=32/232/432/632/832` | Open/sealed/stained doors, one-cell seal control, and concentric pillar rings |
 | `y=256`, `x=32/432/800/876` | Chunk seam, thermal/PBR swatches, 48×48 Cornell room, and 88×56 translucent pile room |
 | `y=32`, `x=32/152/272/392/512` | Sand, water, magma, cohesive clay, and compacting snow basins |
 | `y=32`, `x=752/872` | Sealed oxygen and steam chambers |
@@ -174,18 +174,25 @@ Permanent walls use non-diggable `lab_seal`, an opaque cell material with no
 particle form. The `lab_wall` coupon at `(724,40)` remains an ordinary dig and
 rebuild target outside the rooms. The pillar room has an amber 5×5 lamp at
 `(904,568)` and teal and violet 3×3 lamps at `(897,568)` and `(911,568)`.
-Each of its two rings has eight pillars around `(904,568)`: inner 5×5 glass
+Each of its two rings has eight pillars around `(904,568)`: inner 5×5 translucent
 pillars at axial distance 15 and diagonal offsets `(±11,±11)`, and outer
 9×9 opaque pillars at axial distance 28 and diagonal offsets `(±20,±20)`.
+Polluted ice occupies the horizontal pair and crystal the vertical pair. The
+four diagonals use ice, clear quartz, ruby glass, and amber glass. The two
+warm filters reuse authored ruby and quartz texture sets with selective RGB
+absorption. The stained doorway uses seven translucent materials arranged in
+six four-row bands. The two materials in each band alternate across both rows
+and columns, with each straight crossing seeing the same pair.
 
-The spectral room's green-white lamp spans `x=834..973`, `y=876..877` just
-inside the sealed roof. Its free-standing amber and cyan panes span
+The spectral room has separated amber, teal, and violet sources along
+`y=876..877` just inside the sealed roof. Its free-standing amber and cyan panes span
 `x=880..927` at `y=848..853` and `y=794..799`, respectively. The gaps above,
 between, below and beside the panes are vacuum. The separate pile room places
 a white lamp at `(920,298)` over three stepped rows of amber and cyan blocks.
-The panes, blocks, and inner pillars use authored absorbing media. Until
-explicit medium participation replaces HRC's receive-only rule, these media
-use emission strength `1` with RGB `(0,0,0)` to participate without glowing.
+The panes, blocks, and inner pillars use authored RGB absorption. The
+non-emissive members of those stations use nonzero emission strength with RGB
+`(0,0,0)` to participate in HRC without glowing. The crystal pillars also
+retain their authored emission.
 
 `game.tests.lighting_lab` covers exact cells, complete seals, both rings,
 the lamp and pane palette, transmission ordering, translucent pile colors and

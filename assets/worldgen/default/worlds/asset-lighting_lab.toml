@@ -1095,3 +1095,11 @@ id = 84
 [palette.materials.lab_pillar_glass]
 asset = "lab_pillar_glass"
 id = 85
+
+[palette.materials.lab_red_glass]
+asset = "lab_red_glass"
+id = 86
+
+[palette.materials.lab_amber_glass]
+asset = "lab_amber_glass"
+id = 87

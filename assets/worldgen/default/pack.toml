@@ -2175,6 +2175,14 @@ descriptor = "materials/asset-material_lab_pillar_lamp_violet.toml"
 kind = "sim.material"
 descriptor = "materials/asset-material_lab_pillar_glass.toml"
 
+[assets.lab_red_glass]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_red_glass.toml"
+
+[assets.lab_amber_glass]
+kind = "sim.material"
+descriptor = "materials/asset-material_lab_amber_glass.toml"
+
 [assets.lab_pane_warm]
 kind = "sim.material"
 descriptor = "materials/asset-material_lab_pane_warm.toml"
