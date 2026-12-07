@@ -283,6 +283,7 @@ namespace pP {
         auto &result = attempt.m_result;
         result.m_presented_grid = {};
         result.m_presented_particles.reset();
+        result.m_omitted_particles.reset();
         result.m_presented_reconstruction.reset();
         result.m_presented_picture_generation = kFenceValueNone;
         result.m_world_boundary.reset();

@@ -251,10 +251,15 @@ namespace pP::game {
             input.m_frame and
             transition.m_expected and
             transition.m_expected_boundary and
-            input.m_frame->m_world_boundary == transition.m_expected_boundary and
-            hasSessionWorldPresentation(
-                *input.m_frame, transition.m_reservation_epoch, transition.m_expected->m_world, true, true,
-                transition.m_expected)) {
+            input.m_frame->m_world_boundary == transition.m_expected_boundary) {
+            const auto &frame = *input.m_frame;
+            const bool omitted = not frame.m_presented_particles and frame.m_omitted_particles == transition.m_expected;
+            if (not hasSessionWorldPresentation(
+                    frame, transition.m_reservation_epoch, transition.m_expected->m_world, true, true,
+                    omitted ? std::nullopt : transition.m_expected)) {
+                return Step::wait;
+            }
+
             if (current) {
                 current->setPaused(transition.m_returning ? transition.m_previous.m_paused : false);
             }

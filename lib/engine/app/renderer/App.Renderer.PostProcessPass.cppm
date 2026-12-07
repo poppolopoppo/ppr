@@ -153,6 +153,7 @@ export namespace pP {
             ReleasedContentIdentity m_content{};
             AppliedPictureKey m_key{};
             std::optional<GridParticlePresentationIdentity> m_particles{};
+            std::optional<GridParticlePresentationIdentity> m_omitted_particles{};
             ReconstructionHistoryStamp m_history{};
             // Writer of the transport actually used by A. The key compares
             // the controls/sky; a request cannot predict the transport fence.

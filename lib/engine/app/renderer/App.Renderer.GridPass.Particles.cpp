@@ -613,6 +613,24 @@ namespace pP {
         return releasedParticleIdentity();
     }
 
+    std::optional<GridParticlePresentationIdentity> GridPass::omittedParticleIdentity(
+        const bool particles_enabled) const noexcept {
+        const auto unavailable = particleSurfaceUnavailable();
+        const bool target_denied = unavailable == EParticleSurfaceUnavailable::capacity_unavailable or
+                                   unavailable == EParticleSurfaceUnavailable::budget_exhausted or
+                                   unavailable == EParticleSurfaceUnavailable::allocation_failed;
+        const auto *const particles = m_world.m_gpu_particles.get();
+        if ((particles_enabled and not target_denied) or
+            not particles or
+            not particles->m_prepared or
+            m_world.m_particle_presentation != EParticlePresentation::current or
+            not retainedGpuParticleCurrent_()) {
+            return std::nullopt;
+        }
+
+        return releasedParticleIdentity();
+    }
+
     bool GridPass::gpuParticleFrameCurrent(const std::optional<GridParticleGpuView> &view) const noexcept {
         // A frame that offers no view carries CPU admission seeds or a hold.
         // Neither reads solver storage, so neither rejects the frame; a hold is

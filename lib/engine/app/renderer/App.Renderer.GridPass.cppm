@@ -1164,6 +1164,8 @@ export namespace pP {
         [[nodiscard]] std::optional<GridParticlePresentationIdentity> activeParticlePresentation() const noexcept;
         [[nodiscard]] std::optional<GridParticlePresentationIdentity> drawnParticleIdentity(
             bool released_scene) const noexcept;
+        [[nodiscard]] std::optional<GridParticlePresentationIdentity> omittedParticleIdentity(
+            bool particles_enabled) const noexcept;
         [[nodiscard]] std::error_code applyGpuParticleView(const GridParticleGpuView &view);
         [[nodiscard]] std::error_code prepareGpuParticles(const PreRenderContext &context, u32 census_world_edge = 0u);
         [[nodiscard]] Expected<GridParticleCensus> readParticleCensus(

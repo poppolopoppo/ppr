@@ -47,6 +47,9 @@ namespace pP {
             .m_particles = attempt.m_request.m_scene.m_particles
                                ? m_grid_pass->drawnParticleIdentity(released != nullptr)
                                : std::nullopt,
+            .m_omitted_particles = boundary and not released
+                                       ? m_grid_pass->omittedParticleIdentity(attempt.m_request.m_scene.m_particles)
+                                       : std::nullopt,
             .m_lighting_publication = attempt.m_lighting_armed and key.m_lighting ? lighting_publication
                                                                                   : kFenceValueNone,
             .m_presentation_serial = scene.m_serial,

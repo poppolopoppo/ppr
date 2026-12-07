@@ -286,6 +286,12 @@ namespace pP::game::tests::detail {
         stale.m_presented_particles.reset();
         pending(stale);
 
+        auto omitted = stale;
+        omitted.m_omitted_particles = resident;
+        stale = omitted;
+        --stale.m_omitted_particles->m_publication;
+        pending(stale);
+
         stale = resident_frame;
         stale.m_presented = false;
         stale.m_submit_value = 91u;
@@ -302,7 +308,11 @@ namespace pP::game::tests::detail {
         const auto activation_only = advanceSessionWorldTransition(
             returning, nullptr, nullptr, runtime, {.m_activated = true});
         PPR_TEST_ASSERT(activation_only and *activation_only == ESessionWorldStep::wait);
-        PPR_TEST_ASSERT(observe(resident_frame) == ESessionWorldStep::finish);
+        auto drawn = returning;
+        const auto drawn_step = advanceSessionWorldTransition(
+            drawn, nullptr, nullptr, runtime, {.m_frame = &resident_frame});
+        PPR_TEST_ASSERT(drawn_step and *drawn_step == ESessionWorldStep::finish);
+        PPR_TEST_ASSERT(observe(omitted) == ESessionWorldStep::finish);
         PPR_TEST_ASSERT(returning.m_phase == ESessionWorldPhase::complete);
         PPR_TEST_ASSERT(observe(resident_frame) == ESessionWorldStep::wait);
 

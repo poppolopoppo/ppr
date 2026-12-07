@@ -3091,6 +3091,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
             const auto still_degraded = draw_until_presented();
             PPR_TEST_ASSERT(still_degraded.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted);
             PPR_TEST_ASSERT(not still_degraded.m_presented_particles.has_value());
+            PPR_TEST_ASSERT(still_degraded.m_omitted_particles.has_value());
             PPR_TEST_ASSERT(grid.particleSurfaceUnavailable() == EParticleSurfaceUnavailable::allocation_failed);
             PPR_TEST_ASSERT(
                 grid.particleSurfacePreparationForTest().m_allocation_attempts == degraded.m_allocation_attempts);
@@ -3101,6 +3102,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const RenderFrameResult recovered = draw_until_presented();
         PPR_TEST_ASSERT(recovered.m_presented);
         PPR_TEST_ASSERT(recovered.m_presented_particles.has_value());
+        PPR_TEST_ASSERT(not recovered.m_omitted_particles);
         PPR_TEST_ASSERT(grid.particleSurfacePreparationForTest().m_preparation == EParticleSurfacePreparation::ready);
         PPR_TEST_ASSERT(
             grid.particleSurfacePreparationForTest().m_allocation_attempts == degraded.m_allocation_attempts + 1u);
@@ -3111,6 +3113,12 @@ namespace pP::tests::detail::WorldLightingSettlement {
         for (const RenderStageResult &stage: recovered.m_stages) {
             PPR_TEST_ASSERT(stage.m_settlement == FrameSettlement::kSubmitted);
         }
+
+        test_app.setSceneRenderSettings(SceneRenderSettings{.m_particles = false});
+        const auto hidden = draw_until_presented();
+        PPR_TEST_ASSERT(not hidden.m_presented_particles);
+        PPR_TEST_ASSERT(hidden.m_omitted_particles == recovered.m_presented_particles);
+        test_app.setSceneRenderSettings({});
 
         PPR_TEST_ASSERT(not renderer.waitOnHost());
         const auto recovered_samples = grid.particleSurfacePreparationForTest().m_budget_samples;

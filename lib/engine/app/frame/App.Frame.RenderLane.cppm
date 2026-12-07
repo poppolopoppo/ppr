@@ -430,6 +430,9 @@ export namespace pP {
         // Same actual-present proof for the selected jointly committed resident
         // state. CPU preparation frames and every non-present fate leave it empty.
         std::optional<GridParticlePresentationIdentity> m_presented_particles{};
+        // The accepted live picture omitted the matching resident particles
+        // because they were hidden or the field targets could not be allocated.
+        std::optional<GridParticlePresentationIdentity> m_omitted_particles{};
         // C-stage inspection proof: the diagnostic actually drawn, the
         // matching submitted world identity, the captured camera revision and
         // the accepted C submission. Absent when no overlay was drawn.

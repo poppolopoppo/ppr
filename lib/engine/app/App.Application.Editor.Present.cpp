@@ -106,6 +106,7 @@ namespace pP {
             out_result.m_world_boundary = source.m_content.m_boundary;
             out_result.m_presented_grid = source.m_content.m_grid;
             out_result.m_presented_particles = source.m_particles;
+            out_result.m_omitted_particles = source.m_omitted_particles;
             out_result.m_presented_reconstruction = source.m_history;
             out_result.m_presented_picture_generation = picture.generation();
             out_result.m_presented_picture_slot = picture.slot();
