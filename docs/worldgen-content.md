@@ -467,11 +467,11 @@ region closeups remain ordinary camera zoom/pan operations.
 
 ## Full world checkpoints
 
-The descriptor pipeline uses checkpoint envelope version 6 and rejects earlier
+The descriptor pipeline uses checkpoint envelope version 10 and rejects earlier
 envelopes. Raw sim snapshot version 5 is a separate format.
 
 `game.colony.checkpoint` wraps the dimensioned low-level sim snapshot v5 in a
-version-6 game envelope (versioned `PPRWGEN1` magic). It stores the exact pack
+version-10 game envelope (versioned `PPRWGEN1` magic). It stores the exact pack
 schema/generator
 version, profile, unsigned seed, content fingerprint and 3:1 metric, plus the
 sorted numeric-ID/material-key manifest (including reserved vacuum ID 0), biome
@@ -490,10 +490,16 @@ mirror body state and defer all live access and acknowledgments while leased.
 The worker captures every resident chunk, including clean chunks, without
 changing dirty rectangles. Durable ECS/body state and awake flags are retained;
 Plan, PathReq and PathComp rows are discarded because they are derived work.
-The result owns its data. After preparation, move it with `takeCheckpoint`,
-return the identical session with `takeCaptured`, restore the prior pause state
-and clear held input. Encoding and file I/O must run off-main from the owned
-result. No production save UI, save slots or autosave are provided.
+When a save slot is supplied, the worker encodes and publishes the checkpoint
+directly. A capture without a slot returns the owned checkpoint through
+`takeCheckpoint()` for separate off-main encoding and file I/O. Both paths
+return the same session through `takeCaptured()`; the caller restores its prior
+pause state and clears held input.
+
+The game menu provides **Save world** and **Open saved world** for the
+`world.checkpoint` slot next to the executable. Saving captures the current
+world at a completed tick; opening prepares the saved world through the normal
+world replacement flow.
 
 Decoding rejects unsupported identity/metric, malformed/truncated/trailing
 bytes, excessive counts, unknown or particle terrain IDs, bad entity selection,
