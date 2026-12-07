@@ -693,6 +693,19 @@ ParticleVertexOutput particleVertexCommon(
     float3 offset = (right * corners[vertex].x + up * corners[vertex].y) * extent;
     float3 world = centre + offset;
     output.position = mul(float4(world, 1), g_grid_frame.m_view_projection);
+    if (volume_bounds && output.position.w > 0.0 && output.position.z > output.position.w) {
+        // Selection writes the physical hit depth. Let a volume that crosses
+        // the far plane reach that test without extending wholly clipped rows.
+        float4x4 projection = g_grid_frame.m_view_projection;
+        float3 far_normal = float3(
+            projection[0].w - projection[0].z, projection[1].w - projection[1].z,
+            projection[2].w - projection[2].z);
+        float4 centre_clip = mul(float4(centre, 1.0), projection);
+        float radius = output.solid != 0u ? length(float2(support_extent, sphere_radius)) : sphere_radius;
+        if (centre_clip.z - centre_clip.w <= radius * length(far_normal))
+            output.position.z = output.position.w;
+    }
+
     output.fine_position = world.xy / g_grid_frame.m_cell_size_m;
     output.uv = corners[vertex] * 0.5 + 0.5;
     output.material = material;
@@ -1839,12 +1852,21 @@ ParticleLayerSample particleSurfaceLayerSample(
             result.m_opaque_depth = body.m_depth;
     }
 
-    if (coverage.y > 0.0) {
+    float marker_coverage = coverage.y;
+    if (coverage.x > 0.0 && !(result.m_color.a > 0.0) && marker.m_energy > 0.0) {
+        // A body that contributes no visible colour owns none of this
+        // footprint. Give the marker its full area before its own depth test.
+        float2 lower = 0.5 * (1.0 - particleFootprintQuadrant(index));
+        float2 centre = marker.m_centre + float2(pixel - cell);
+        marker_coverage = marker.m_energy * particleMarkerRectangle(lower, lower + 0.5, centre);
+    }
+
+    if (marker_coverage > 0.0) {
         ParticleSurfaceCompositeOutput presence = shadeParticleSurfacePresence(uv, sampler, pixel, index, marker,
-            coverage.y, complementarySamples, crop_origin);
+            marker_coverage, complementarySamples, crop_origin);
         float4 visible = visibleParticlePiece(presence, occluder_depth);
         result.m_color += visible;
-        if (coverage.y == 1.0 && visible.a == 1.0 && particleSurfaceClass(marker.m_material) != kParticleDrawOptical)
+        if (marker_coverage == 1.0 && visible.a == 1.0 && particleSurfaceClass(marker.m_material) != kParticleDrawOptical)
             result.m_opaque_depth = presence.m_depth;
     }
 

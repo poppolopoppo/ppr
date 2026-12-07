@@ -4230,13 +4230,18 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             // density skirt. Keep the 0.5 m skirt plane
             // inside the camera's one-metre orthographic depth range.
             constexpr float kBodyRadius = 0.75f;
-            constexpr float kCameraZ = -0.25f;
             const auto draw_liquid = [&](const float x = 60.0f, const float y = 60.0f, const float width = 8.0f,
                                          const PostProcessSettings *const post = nullptr, const u32 scale = 1u,
-                                         const float roll = 0.0f, const u32 height = 0u) {
+                                         const float roll = 0.0f, const u32 height = 0u,
+                                         const float camera_z = -0.25f) {
                 return drawOpticalGrid_(
                     grid, x, y, width, 128u, nullptr, nullptr, post, scale, nullptr, false, 0u, 0u, true, roll, height,
-                    kCameraZ);
+                    camera_z);
+            };
+
+            const auto draw_with_far_plane_through_particle = [&] {
+                // The far plane at z=0.25 m separates the front hit and sphere centre.
+                return draw_liquid(60.0f, 60.0f, 8.0f, nullptr, 1u, 0.0f, 0u, -0.75f);
             };
 
             for (u32 row = 0u; row < 2u; ++row) {
@@ -4339,6 +4344,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
 
             publish(0u);
             const auto background = draw_liquid();
+            const auto clipped_background = draw_with_far_plane_through_particle();
             publish(1u);
             const auto circle = draw_liquid();
             // Reference terrain rotates after particle preparation. Both slots
@@ -4362,6 +4368,10 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(gateTexel_(circle, 78u, 78u) == gateTexel_(background, 78u, 78u));
             PPR_TEST_ASSERT(texelDist_(gateTexel_(circle, 76u, 64u), gateTexel_(background, 76u, 64u)) > 2u);
             saveGridQa_(circle, "particle-circle-native");
+
+            const auto clipped_circle = draw_with_far_plane_through_particle();
+            PPR_TEST_ASSERT(
+                texelDist_(gateTexel_(clipped_circle, 64u, 64u), gateTexel_(clipped_background, 64u, 64u)) > 2u);
 
             hot[0u].fields[0u] += 0.125f;
             publish(1u);

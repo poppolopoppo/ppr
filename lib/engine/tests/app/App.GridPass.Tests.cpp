@@ -2764,17 +2764,17 @@ namespace pP::tests::detail {
             const auto body = render_layer(near_body, 0.40f);
             PPR_TEST_ASSERT(marker[2u] > 0.01f and marker[0u] < 0.01f);
             PPR_TEST_ASSERT(body[0u] > 0.02f and body[2u] < 0.002f);
-            for (const u32 channel: {0u, 2u, 3u}) {
-                PPR_TEST_ASSERT(std::abs(open[channel] - (marker[channel] + body[channel])) < 0.002f);
-            }
+            PPR_TEST_ASSERT(std::abs(open[0u] - body[0u]) < 0.002f);
+            PPR_TEST_ASSERT(open[2u] > 0.0f and open[2u] < marker[2u]);
 
-            // At body birth, visibility of the optical area must have a
-            // continuous limit even while the body is completely hidden.
+            // A rejected body cannot reduce the visible marker's coverage,
+            // either at the contour threshold or well above it.
             const auto no_body = render_layer({}, 0.56f);
             const auto tiny_body = render_layer({0.65f, 0.178711f}, 0.56f);
-            PPR_TEST_ASSERT(no_body[2u] > marker[2u]);
-            PPR_TEST_ASSERT(std::abs(no_body[2u] - tiny_body[2u]) < 0.002f);
-            PPR_TEST_ASSERT(std::abs(no_body[3u] - tiny_body[3u]) < 0.002f);
+            for (const u32 channel: {2u, 3u}) {
+                PPR_TEST_ASSERT(std::abs(no_body[channel] - marker[channel]) < 0.002f);
+                PPR_TEST_ASSERT(std::abs(no_body[channel] - tiny_body[channel]) < 0.002f);
+            }
         };
 
         PPR_UNIT_TEST (particle_optics_uses_the_authored_normal_only_for_solids) {
