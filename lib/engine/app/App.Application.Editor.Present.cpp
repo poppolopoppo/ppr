@@ -154,24 +154,19 @@ namespace pP {
             passes.back().m_draws = {};
         };
 
-        if (capture) {
-            m_frame_capture_attempted_sequence = request.m_surface_capture_sequence;
-            out_result.m_surface_capture_attempted = true;
-            out_result.m_surface_capture_sequence = request.m_surface_capture_sequence;
-        }
-
         if (attempt.m_injected_stage == kRenderStagePresent) {
             renderer.setInjectedSubmitFailure(true);
         }
 
         std::error_code frame_error{};
+        bool image_acquired = false;
         const FenceCompletionValue before = renderer.lastSubmittedFenceValue();
         {
             const CpuObservationScope cpu_surface{attempt.m_clock, attempt.m_cpu.m_surface};
             try {
                 frame_error = renderer.renderAndPresent(
                     window_snapshot, passes, packet_surface, &out_result.m_presented,
-                    capture ? &out_result.m_surface_pixels : nullptr, nullptr,
+                    capture ? &out_result.m_surface_pixels : nullptr, &image_acquired,
                     capture ? &out_result.m_surface_capture_error : nullptr,
                     GpuStageIdentity{packet.m_frame_id, out_result.m_surface_generation, kRenderStagePresent});
             } catch (const std::bad_alloc &) {
@@ -182,12 +177,28 @@ namespace pP {
         }
         settlePresentStage_(out_result, before, frame_error);
 
-        // Capture runs only with a fresh accepted B, so the attempt is spent
-        // even if the surface rejects acquisition.
-        if (capture and frame_error) {
+        if (not capture) {
+            return;
+        }
+
+        const bool retryable = not frame_error or
+                               frame_error == std::errc::resource_unavailable_try_again or
+                               frame_error == std::errc::device_or_resource_busy or
+                               frame_error == std::errc::operation_would_block;
+        if (retryable and
+            not image_acquired and
+            out_result.m_stages[kRenderStagePresent].m_settlement == FrameSettlement::kRejected and
+            renderer.lastSubmittedFenceValue() == before) {
+            return; // A transient miss before acquisition leaves the sequence armed.
+        }
+
+        m_frame_capture_attempted_sequence = request.m_surface_capture_sequence;
+        out_result.m_surface_capture_attempted = true;
+        out_result.m_surface_capture_sequence = request.m_surface_capture_sequence;
+
+        if (frame_error) {
             out_result.m_surface_capture_error = frame_error;
-        } else if (capture and
-                   not out_result.m_surface_capture_error and
+        } else if (not out_result.m_surface_capture_error and
                    (not out_result.m_presented or not out_result.m_surface_pixels)) {
             out_result.m_surface_capture_error = std::make_error_code(std::errc::io_error);
         }

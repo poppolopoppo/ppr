@@ -79,8 +79,8 @@ export namespace pP {
 
         [[nodiscard]] std::error_code unloadScene();
 
-        // Main-side one-shot request. Loading/held pictures are never captured;
-        // the worker latches the first eligible attempt, including failure.
+        // Main-side one-shot request. Loading/held pictures are never captured.
+        // A transient rejection before acquisition leaves the request pending.
         [[nodiscard]] std::error_code requestFrameCapture();
 
         [[nodiscard]] TrianglePass &getTrianglePass() noexcept {

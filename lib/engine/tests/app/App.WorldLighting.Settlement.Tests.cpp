@@ -3283,9 +3283,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(windows.isValid());
         SharedWindow main_window = windows->getMainWindow();
         PPR_TEST_ASSERT(main_window.isValid());
-        const auto resized = windows->configureDisplayWindow(
-            *main_window, nullptr, main_window->m_window_position, int2{1281, 721}, std::nullopt);
-        PPR_TEST_ASSERT(resized.has_value());
+        resizeEditorWindow(*windows, *main_window, int2{1281, 721});
         // A native resize can leave the acquired swapchain outdated: that
         // frame is an explicit non-presenting outcome (the Renderer refreshes
         // the surface and leaves the frame unpresented), never an app error.
@@ -3298,6 +3296,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
             PPR_TEST_ASSERT(test_app.m_last_result.has_value());
             PPR_TEST_ASSERT(not test_app.m_last_result->m_error);
             resized_presented = test_app.m_last_result->m_presented;
+            if (not resized_presented) {
+                PPR_TEST_ASSERT(not renderer.waitOnHost());
+                PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+            }
         }
         PPR_TEST_ASSERT(resized_presented);
         for (const RenderStageResult &stage: test_app.m_last_result->m_stages) {
@@ -3914,6 +3916,42 @@ namespace pP::tests::detail::WorldLightingSettlement {
         torn_down = true;
     };
 
+    PPR_UNIT_TEST (editor_retries_surface_capture_after_preacquire_capacity_miss) {
+        SettlementEditorApp test_app{std::span<const char *const>{}};
+        PPR_TEST_ASSERT(not test_app.enableSurfaceReadbackAtStartup());
+        PPR_TEST_ASSERT(not test_app.boot());
+        PPR_DEFER {
+            std::ignore = test_app.teardown();
+        };
+        test_app.presentInitialFrame();
+
+        Renderer &renderer = test_app.getRenderer();
+        const auto rhi = test_app.getServices().get<IRhiService>();
+        PPR_TEST_ASSERT(rhi.isValid());
+        rhi::ComPtr<rhi::ITexture> filler;
+        holdCreditsLeaving(renderer, rhi->getDevice(), 2u, filler);
+        PPR_TEST_ASSERT(not test_app.requestFrameCapture());
+
+        constexpr auto frame_delta = std::chrono::milliseconds{16};
+        PPR_TEST_ASSERT(not test_app.tick(frame_delta));
+        retainEditorTerrain(test_app);
+        PPR_TEST_ASSERT(not test_app.draw());
+        PPR_TEST_ASSERT(test_app.m_last_result.has_value());
+        const auto &missed = *test_app.m_last_result;
+        PPR_TEST_ASSERT(missed.m_stages[kRenderStageScene].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(missed.m_stages[kRenderStageResolve].m_settlement == FrameSettlement::kSubmitted);
+        PPR_TEST_ASSERT(missed.m_stages[kRenderStagePresent].m_error == std::errc::device_or_resource_busy);
+        PPR_TEST_ASSERT(not missed.m_surface_capture_attempted);
+        PPR_TEST_ASSERT(not missed.m_surface_capture_error);
+
+        releaseCredits(renderer, filler);
+        test_app.drawAfterClientProvisioning([&] { retainEditorTerrain(test_app); });
+        const auto &captured = *test_app.m_last_result;
+        PPR_TEST_ASSERT(captured.m_presented and captured.m_surface_capture_attempted);
+        PPR_TEST_ASSERT(not captured.m_surface_capture_error and captured.m_surface_pixels);
+        PPR_TEST_ASSERT(captured.m_surface_pixels->m_submission == captured.m_stages[kRenderStagePresent].m_submission);
+    };
+
     PPR_UNIT_TEST (editor_ambiguous_present_keeps_scene_and_resolve_values) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
@@ -4324,6 +4362,7 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::lighting_status_failure_is_observed_at_pass_shutdown,
                 detail::WorldLightingSettlement::accepted_resolve_commits_history_and_exposure_exactly_once,
                 detail::WorldLightingSettlement::editor_ambiguous_scene_stops_before_resolve_and_present,
+                detail::WorldLightingSettlement::editor_retries_surface_capture_after_preacquire_capacity_miss,
                 detail::WorldLightingSettlement::editor_ambiguous_present_keeps_scene_and_resolve_values,
                 detail::WorldLightingSettlement::editor_stale_publication_without_a_picture_does_not_encode,
                 detail::WorldLightingSettlement::editor_world_activation_expires_a_held_publication,
