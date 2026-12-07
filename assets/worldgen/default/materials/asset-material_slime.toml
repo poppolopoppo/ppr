@@ -7,20 +7,20 @@ diggable = true
 surface_texture = "arh_slime"
 height_scale_m = 0.0
 display_name = "Slime"
-color_rgba = "72974DE0"
+color_rgba = "72974DC4"
 albedo_texture = "texture_color_textures_slime_png"
 normal_texture = "texture_normal_textures_slime_normal_png"
 texture_period_m = 4.0
 metallic = 0.0
-roughness = 0.31
+roughness = 0.26
 emissive_r = 0.0
 emissive_g = 0.0
 emissive_b = 0.0
 emissive_strength = 1.0
 alpha_mode = "blend"
 ior = 1.38
-normal_scale = 0.65
-refraction_depth_m = 0.08
+normal_scale = 1.12
+refraction_depth_m = 0.17
 
 [appearance.transport]
 contract_version = 1

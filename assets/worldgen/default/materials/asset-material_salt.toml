@@ -7,12 +7,12 @@ diggable = true
 surface_texture = "arh_salt"
 height_scale_m = 0.0
 display_name = "Rock salt"
-color_rgba = "F5E9D6DA"
+color_rgba = "F5E9D6C4"
 albedo_texture = "texture_color_textures_salt_png"
 normal_texture = "texture_normal_textures_salt_normal_png"
 texture_period_m = 2.0
 metallic = 0.0
-roughness = 0.36
+roughness = 0.32
 emissive_r = 0.0
 emissive_g = 0.0
 emissive_b = 0.0
@@ -20,7 +20,7 @@ emissive_strength = 1.0
 alpha_mode = "blend"
 ior = 1.54
 normal_scale = 0.65
-refraction_depth_m = 0.06
+refraction_depth_m = 0.12
 
 [appearance.transport]
 contract_version = 1

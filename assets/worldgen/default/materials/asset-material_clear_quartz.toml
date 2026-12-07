@@ -12,7 +12,7 @@ albedo_texture = "texture_color_textures_clear_quartz_png"
 normal_texture = "texture_normal_textures_clear_quartz_normal_png"
 texture_period_m = 4.0
 metallic = 0.0
-roughness = 0.73
+roughness = 0.20
 emissive_r = 0.0
 emissive_g = 0.0
 emissive_b = 0.0
@@ -20,7 +20,7 @@ emissive_strength = 1.0
 alpha_mode = "blend"
 ior = 1.46
 normal_scale = 0.65
-refraction_depth_m = 0.24
+refraction_depth_m = 0.30
 
 [appearance.transport]
 contract_version = 1

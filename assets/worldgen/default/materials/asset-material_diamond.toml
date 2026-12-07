@@ -12,15 +12,15 @@ albedo_texture = "texture_color_textures_diamond_png"
 normal_texture = "texture_normal_textures_diamond_normal_png"
 texture_period_m = 2.0
 metallic = 0.0
-roughness = 0.73
+roughness = 0.08
 emissive_r = 0.0
 emissive_g = 0.0
 emissive_b = 0.0
 emissive_strength = 1.0
 alpha_mode = "blend"
 ior = 2.42
-normal_scale = 0.65
-refraction_depth_m = 0.28
+normal_scale = 0.55
+refraction_depth_m = 0.32
 
 [appearance.transport]
 contract_version = 1

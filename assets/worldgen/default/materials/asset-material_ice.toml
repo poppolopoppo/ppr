@@ -7,7 +7,7 @@ diggable = true
 surface_texture = "arh_ice"
 height_scale_m = 0.0
 display_name = "Ice"
-color_rgba = "A4D9EFA0"
+color_rgba = "A4D9EF90"
 albedo_texture = "texture_color_textures_ice_png"
 normal_texture = "texture_normal_textures_ice_normal_png"
 texture_period_m = 4.0
@@ -19,8 +19,8 @@ emissive_b = 0.0
 emissive_strength = 1.0
 alpha_mode = "blend"
 ior = 1.31
-normal_scale = 0.65
-refraction_depth_m = 0.18
+normal_scale = 0.95
+refraction_depth_m = 0.24
 
 [appearance.transport]
 contract_version = 1

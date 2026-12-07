@@ -19,8 +19,8 @@ emissive_b = 0.0
 emissive_strength = 0.0
 alpha_mode = "blend"
 ior = 1.5
-normal_scale = 0.65
-refraction_depth_m = 0.3
+normal_scale = 1.0
+refraction_depth_m = 0.37
 
 [appearance.transport]
 contract_version = 1
