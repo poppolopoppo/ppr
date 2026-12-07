@@ -2600,6 +2600,7 @@ export namespace pP {
         std::array<rhi::ComPtr<rhi::IRenderPipeline>, 3u> m_slab_apron_pipelines{};
         std::optional<RenderPipelineSignature> m_slab_signature{};
         SlabWorkCounts m_slab_work{};
+        u32 m_slab_indirect_draw_limit{1u};
 
         // ------------------------------------------------------------------
         // per-world resources

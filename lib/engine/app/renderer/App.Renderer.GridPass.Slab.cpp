@@ -1717,13 +1717,25 @@ namespace pP {
                 .vertexBuffers = {{slab.m_template_vertices.get(), 0u}, {slab.m_instances.get(), 0u}},
                 .vertexBufferCount = 2u,
                 .indexBuffer = {}});
-        context.m_pass.drawIndirect(canonical_count, rhi::BufferOffsetPair{slot.m_buffer});
+
+        u32 draw_commands = 0u;
+        const auto draw_records = [&](u32 count, u64 offset) {
+            while (count != 0u) {
+                const u32 batch = std::min(count, m_slab_indirect_draw_limit);
+                context.m_pass.drawIndirect(batch, rhi::BufferOffsetPair{slot.m_buffer, offset});
+
+                offset += u64{batch} * sizeof(rhi::IndirectDrawArguments);
+                count -= batch;
+                ++draw_commands;
+            }
+        };
+
+        draw_records(canonical_count, 0u);
 
         const u32 apron_draws = apron_count == 0u
                                     ? 0u
                                     : (hable_eligibility ? safe_narrowing(m_slab_apron_pipelines.size()) : 1u);
         u64 apron_offset = canonical_size * sizeof(rhi::IndirectDrawArguments);
-        u32 draw_commands = 1u;
 
         // Finish the rear's color and depth before any partial front hit can
         // block it. This includes rear samples that mix optical materials.
@@ -1736,11 +1748,10 @@ namespace pP {
                 // Standalone rendering draws the whole apron and stores opacity.
                 const u32 apron_pass = hable_eligibility ? index + 1u : 0u;
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, bind_draw(*m_slab_apron_pipelines[index], apron_pass));
-                context.m_pass.drawIndirect(count, rhi::BufferOffsetPair{slot.m_buffer, apron_offset});
+                draw_records(count, apron_offset);
             }
 
             apron_offset += count * sizeof(rhi::IndirectDrawArguments);
-            draw_commands += apron_draws;
         }
 
         m_draw_commands += draw_commands;

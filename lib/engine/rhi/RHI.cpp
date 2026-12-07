@@ -656,31 +656,33 @@ namespace pP {
 
     namespace {
 #if defined(PPR_RHI_VULKAN_MEMORY_BUDGET)
-        // Resolve the loader's Vulkan 1.1 export once. Its trampoline
-        // dispatches through the physical handle, so there is no instance
-        // pointer to invalidate when the RHI destroys and recreates a device.
-        // The loader reference is retained for process lifetime.
-        [[nodiscard]] PFN_vkGetPhysicalDeviceMemoryProperties2 vulkanMemoryPropertiesQuery() noexcept {
-            static const auto properties = [] -> PFN_vkGetPhysicalDeviceMemoryProperties2 {
+        // Loader trampolines dispatch through the physical device. Retain the
+        // loader reference for process lifetime, independently of any RHI device.
+        [[nodiscard]] auto vulkanLoaderProc(const char *const name) noexcept {
+            static const auto loader = [] {
 #if defined(_WIN32)
-                const auto loader = ::LoadLibraryW(L"vulkan-1.dll");
-                return loader ? std::bit_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
-                                    ::GetProcAddress(loader, "vkGetPhysicalDeviceMemoryProperties2"))
-                              : nullptr;
+                return ::LoadLibraryW(L"vulkan-1.dll");
 #elif defined(__APPLE__)
                 auto loader = ::dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
                 if (not loader) {
                     loader = ::dlopen("libvulkan.dylib", RTLD_NOW | RTLD_LOCAL);
                 }
+                return loader;
 #else
-                const auto loader = ::dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-#endif
-#if not defined(_WIN32)
-                return loader ? reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
-                                    ::dlsym(loader, "vkGetPhysicalDeviceMemoryProperties2"))
-                              : nullptr;
+                return ::dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
 #endif
             }();
+
+#if defined(_WIN32)
+            return loader ? ::GetProcAddress(loader, name) : nullptr;
+#else
+            return loader ? ::dlsym(loader, name) : nullptr;
+#endif
+        }
+
+        [[nodiscard]] PFN_vkGetPhysicalDeviceMemoryProperties2 vulkanMemoryPropertiesQuery() noexcept {
+            static const auto properties = std::bit_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                vulkanLoaderProc("vkGetPhysicalDeviceMemoryProperties2"));
             return properties;
         }
 
@@ -777,6 +779,44 @@ namespace pP {
     // ------------------------------------------------------------------
     // 4x scene attachment capabilities
     // ------------------------------------------------------------------
+
+    u32 rhi::indirectDrawBatchLimit(IDevice &device) noexcept {
+        if (device.getDeviceType() == DeviceType::D3D12) {
+            return (std::numeric_limits<u32>::max)();
+        }
+
+#if defined(PPR_RHI_VULKAN_MEMORY_BUDGET)
+        if (device.getDeviceType() == DeviceType::Vulkan) {
+            // IndirectDrawFirstInstance is only advertised for devices whose
+            // supported Vulkan base features were enabled by Slang-RHI.
+            if (not device.hasFeature(Feature::IndirectDrawFirstInstance)) {
+                return 1u;
+            }
+
+            static const auto features = std::bit_cast<PFN_vkGetPhysicalDeviceFeatures>(
+                vulkanLoaderProc("vkGetPhysicalDeviceFeatures"));
+            static const auto properties = std::bit_cast<PFN_vkGetPhysicalDeviceProperties>(
+                vulkanLoaderProc("vkGetPhysicalDeviceProperties"));
+            slang_rhi::DeviceNativeHandles handles{};
+            if (not features or not properties or device.getNativeDeviceHandles(&handles) != SLANG_OK) {
+                return 1u;
+            }
+
+            const auto physical = reinterpret_cast<VkPhysicalDevice>(handles.handles[1].value);
+            if (not physical) {
+                return 1u;
+            }
+
+            VkPhysicalDeviceFeatures supported{};
+            VkPhysicalDeviceProperties limits{};
+            features(physical, &supported);
+            properties(physical, &limits);
+            return supported.multiDrawIndirect ? (std::max) (1u, limits.limits.maxDrawIndirectCount) : 1u;
+        }
+#endif
+
+        return 1u;
+    }
 
     namespace {
         [[nodiscard]] rhi::SceneMsaa4Capabilities probeSceneMsaa4_(rhi::IDevice &device) noexcept {

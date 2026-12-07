@@ -5036,6 +5036,8 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                     .colorAttachmentCount = 1u,
                     .depthStencilAttachment = &depth_attachment};
 
+                const u32 draw_limit = rhi::indirectDrawBatchLimit(device);
+                const u64 expected_draws = expected_groups == 0u ? 0u : 1u + (expected_groups - 1u) / draw_limit;
                 std::array<double, frame_count> encode_ms{}, wait_ms{};
                 u64 completed{}, warmup_upload_bytes{}, measured_upload_bytes{}, indirect_bytes{};
                 std::ignore = grid.takeSlabWorkCounts();
@@ -5066,7 +5068,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                     PPR_TEST_ASSERT(work.m_indirect_records == expected_groups);
                     PPR_TEST_ASSERT(work.m_triangles == expected_triangles);
                     const u64 draws = grid.observations().m_draw_commands - before.m_draw_commands;
-                    PPR_TEST_ASSERT(draws == (expected_groups == 0u ? 0u : 1u));
+                    PPR_TEST_ASSERT(draws == expected_draws);
                     PPR_TEST_ASSERT(indirect_count == expected_groups);
 
                     // The draw callback captured the args before consuming

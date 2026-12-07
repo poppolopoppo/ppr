@@ -119,6 +119,10 @@ export namespace pP::rhi {
         bool m_indirect_first_instance{};
     };
 
+    // Maximum records that may be submitted in one non-counted indirect draw.
+    // A device without a proven multi-draw limit uses one record per submission.
+    [[nodiscard]] u32 indirectDrawBatchLimit(IDevice &device) noexcept;
+
     // ------------------------------------------------------------------
     // device-local memory budget
     // ------------------------------------------------------------------

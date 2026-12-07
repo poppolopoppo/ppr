@@ -456,14 +456,18 @@ namespace pP {
         const auto capabilities = rhi_service.sceneMsaa4Capabilities();
         if (not capabilities.m_standard_sample_locations or
             not capabilities.m_sample_rate_shading or
-            not capabilities.m_sampleable_depth) {
+            not capabilities.m_sampleable_depth or
+            not capabilities.m_indirect_first_instance) {
             PPR_LOG(
-                GridPass, error, "4x scene grid capabilities unavailable",
+                GridPass, error, "scene grid capabilities unavailable",
                 {{"standard_sample_locations", capabilities.m_standard_sample_locations},
                     {"sample_rate_shading", capabilities.m_sample_rate_shading},
-                    {"sampleable_d32", capabilities.m_sampleable_depth}});
+                    {"sampleable_d32", capabilities.m_sampleable_depth},
+                    {"indirect_first_instance", capabilities.m_indirect_first_instance}});
             PPR_RETURN_ERROR_ON_FAIL(GridPass, std::make_error_code(std::errc::function_not_supported));
         }
+
+        m_slab_indirect_draw_limit = rhi::indirectDrawBatchLimit(device);
 
         bool shader_state_started = false;
         bool initialization_complete = false;
