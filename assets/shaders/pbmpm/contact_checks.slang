@@ -282,16 +282,20 @@ StructuredBuffer<float2> g_wave_query_points;
 StructuredBuffer<uint> g_wave_query_enabled;
 RWStructuredBuffer<uint> g_wave_query_results;
 
+static const uint kWaveResultWords = 14u;
+
 [shader("compute")]
 [numthreads(64,1,1)]
 void compareWaveTerrainSearch(uint lane : SV_GroupIndex) {
     float2 point = g_wave_query_points[lane];
     bool enabled = g_wave_query_enabled[lane] != 0u;
-    Contact actual = terrainContactWave(point, enabled, lane, lane);
+    TerrainFeature feature;
+    bool bandContact;
+    Contact actual = terrainContactWave(point, enabled, lane, lane, feature, bandContact);
     DeviceMemoryBarrierWithGroupSync();
     if (lane == 0u) {
         for (uint field = 0u; field < 6u; ++field) {
-            g_wave_query_results[64u * 13u + field] = g_errors[field];
+            g_wave_query_results[64u * kWaveResultWords + field] = g_errors[field];
             g_errors[field] = 0u;
         }
     }
@@ -300,7 +304,19 @@ void compareWaveTerrainSearch(uint lane : SV_GroupIndex) {
     Contact expected = {false, 0.0, float2(0.0), float2(0.0)};
     if (enabled) expected = referenceTerrainContact(point, lane, lane);
 
-    uint at = lane * 13u;
+    TerrainFeature referenceFeature;
+    bool referenceBand = false;
+    if (enabled && g_environment.hasTerrain != 0u)
+        referenceBand = referenceTerrainBandFeature(point - terrainOrigin(), referenceFeature);
+
+    uint bandMatch = uint(bandContact == referenceBand);
+    if (referenceBand && bandContact) {
+        bool sameFeature = all(feature.cell == referenceFeature.cell) && feature.edge == referenceFeature.edge &&
+            asuint(feature.fraction) == asuint(referenceFeature.fraction);
+        bandMatch = sameFeature ? 2u : 0u;
+    }
+
+    uint at = lane * kWaveResultWords;
     g_wave_query_results[at] = actual.collides ? 1u : 0u;
     g_wave_query_results[at + 1u] = asuint(actual.penetration);
     g_wave_query_results[at + 2u] = asuint(actual.normal.x);
@@ -314,11 +330,12 @@ void compareWaveTerrainSearch(uint lane : SV_GroupIndex) {
     g_wave_query_results[at + 10u] = asuint(expected.point.x);
     g_wave_query_results[at + 11u] = asuint(expected.point.y);
     g_wave_query_results[at + 12u] = WaveGetLaneCount();
+    g_wave_query_results[at + 13u] = bandMatch;
 
     DeviceMemoryBarrierWithGroupSync();
     if (lane == 0u) {
         for (uint field = 0u; field < 6u; ++field)
-            g_wave_query_results[64u * 13u + 6u + field] = g_errors[field];
+            g_wave_query_results[64u * kWaveResultWords + 6u + field] = g_errors[field];
     }
 }
 

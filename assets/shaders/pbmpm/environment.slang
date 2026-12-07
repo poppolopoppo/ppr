@@ -117,16 +117,27 @@ float2 terrainNearestOffset(float2 fromQuery, float2 edge, out float fraction) {
     return fromQuery + fraction * edge;
 }
 
-float terrainIncidentFeature(float2 local, out TerrainFeature feature) {
+float terrainIncidentFeature<let BandOnly : bool>(float2 local, float epsilon, out TerrainFeature feature) {
     feature = {int2(0), 0u, 0.0, float2(0.0)};
     float bestSquared = 3.402823466e38;
     if ((g_environment.reserved & 1u) == 0u || !all(isfinite(local)) ||
         any(local < -1.0) || any(local > terrainExtent() + 1.0)) return bestSquared;
 
     int2 home = terrainHome(local);
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            int2 cell = home + int2(x, y);
+    int2 first = home - 1;
+    int2 last = home + 1;
+    if (BandOnly) {
+        // Chords are confined to their owning square. Near a seam retain
+        // both sides and their original tie order, with slack for FP32 math.
+        float2 fraction = local - float2(home);
+        float halo = 2.0 * epsilon;
+        first += int2(fraction > halo);
+        last -= int2(fraction < 1.0 - halo);
+    }
+
+    for (int y = first.y; y <= last.y; ++y) {
+        for (int x = first.x; x <= last.x; ++x) {
+            int2 cell = int2(x, y);
             if (!terrainTileHasBoundary(cell)) continue;
 
             ContourCase shape = terrainCase(cell);
@@ -147,9 +158,13 @@ float terrainIncidentFeature(float2 local, out TerrainFeature feature) {
     return bestSquared;
 }
 
+float terrainIncidentFeature(float2 local, out TerrainFeature feature) {
+    return terrainIncidentFeature<false>(local, 0.0, feature);
+}
+
 bool terrainBandFeature(float2 local, out TerrainFeature feature) {
     float eps = terrainEpsilon();
-    return terrainIncidentFeature(local, feature) <= eps * eps;
+    return terrainIncidentFeature<true>(local, eps, feature) <= eps * eps;
 }
 
 bool terrainOnBoundary(float2 local) {
@@ -216,11 +231,15 @@ bool terrainSearchPending(float2 p, inout Contact result, out int2 home, out flo
     return containsTerrain(terrainCase(home), fraction);
 }
 
-Contact terrainContact(float2 p, uint node, uint particle, out TerrainFeature closest) {
+Contact terrainContact(float2 p, uint node, uint particle, out TerrainFeature closest, out bool bandContact) {
     Contact result = {false, 0.0, float2(0.0), float2(0.0)};
     int2 home;
     float2 fraction;
-    if (!terrainSearchPending(p, result, home, fraction, closest)) return result;
+    bandContact = false;
+    if (!terrainSearchPending(p, result, home, fraction, closest)) {
+        bandContact = result.collides;
+        return result;
+    }
 
     if ((g_environment.reserved & 1u) == 0u) {
         recordError(16u, node, 0xffffffffu, particle);
@@ -293,6 +312,11 @@ Contact terrainContact(float2 p, uint node, uint particle, out TerrainFeature cl
     return result;
 }
 
+Contact terrainContact(float2 p, uint node, uint particle, out TerrainFeature closest) {
+    bool bandContact;
+    return terrainContact(p, node, particle, closest, bandContact);
+}
+
 Contact terrainContact(float2 p, uint node, uint particle) {
     TerrainFeature closest;
     return terrainContact(p, node, particle, closest);
@@ -302,13 +326,15 @@ Contact terrainContact(float2 p, uint node, uint particle) {
 // converged grid-query waves; endpoint queries retain the serial search
 // ------------------------------------------------------------------
 
-Contact terrainContactWave(float2 p, bool enabled, uint node, uint particle) {
+Contact terrainContactWave(float2 p, bool enabled, uint node, uint particle,
+    out TerrainFeature bandFeature, out bool bandContact) {
     Contact result = {false, 0.0, float2(0.0), float2(0.0)};
     int2 home = int2(0);
     float2 fraction = float2(0.0);
     bool pending = false;
-    TerrainFeature closest = {int2(0), 0u, 0.0, p};
-    if (enabled) pending = terrainSearchPending(p, result, home, fraction, closest);
+    bandFeature = {int2(0), 0u, 0.0, p};
+    if (enabled) pending = terrainSearchPending(p, result, home, fraction, bandFeature);
+    bandContact = result.collides;
     if (pending && (g_environment.reserved & 1u) == 0u) {
         recordError(16u, node, 0xffffffffu, particle);
         pending = false;
@@ -352,6 +378,7 @@ Contact terrainContactWave(float2 p, bool enabled, uint node, uint particle) {
 
                 float cellSquared = 3.402823466e38;
                 float2 cellVector = float2(0.0);
+                TerrainFeature closest = {int2(0), 0u, 0.0, queryPoint};
                 // This retains the original per-segment expressions and the
                 // first segment on equal distance within a cell.
                 nearestInCell(cell, queryHome, queryFraction, cellSquared, cellVector, closest);

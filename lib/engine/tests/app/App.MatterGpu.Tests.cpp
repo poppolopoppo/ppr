@@ -294,6 +294,8 @@ namespace pP::tests::detail::MatterGpu {
     // fixed single-node execution of the production grid-contact entry
     // ------------------------------------------------------------------
 
+    constexpr u32 kWaveResultWords{14u}; // Mirrors contact_checks.slang.
+
     struct GridResult {
         Array<u32> m_wave_contacts;
         std::array<i32, 4u> m_node{};
@@ -384,7 +386,7 @@ namespace pP::tests::detail::MatterGpu {
         const Array<i32> zero_node(
             inspect_bootstrap ? 13u
             : inspect_codec   ? 64u + 202u
-            : wave            ? 64u * 13u + 12u
+            : wave            ? 64u * kWaveResultWords + 12u
                               : 12u,
             0);
         auto result_buffer = buffer(zero_node.size() * sizeof(i32), sizeof(i32), zero_node.data());
@@ -7263,9 +7265,9 @@ namespace pP::tests::detail::MatterGpu {
         u32 maximum_width = 0u;
         const auto compare_group = [&](const TerrainView terrain, const u32 expected_flags) {
             const auto result = contactProbe(fixture, terrain, {}, 0.0f, {}, 10'000'000, 0.0f, {}, points, enabled);
-            PPR_TEST_ASSERT(result.m_wave_contacts.size() == 64u * 13u + 12u);
+            PPR_TEST_ASSERT(result.m_wave_contacts.size() == 64u * kWaveResultWords + 12u);
             for (std::size_t lane = 0u; lane < 64u; ++lane) {
-                const std::size_t at = lane * 13u;
+                const std::size_t at = lane * kWaveResultWords;
                 for (std::size_t field = 0u; field < 6u; ++field) {
                     PPR_TEST_ASSERT(result.m_wave_contacts[at + field] == result.m_wave_contacts[at + 6u + field]);
                 }
@@ -7274,9 +7276,12 @@ namespace pP::tests::detail::MatterGpu {
                 PPR_TEST_ASSERT(width >= 4u and width <= 128u);
                 minimum_width = std::min(minimum_width, width);
                 maximum_width = std::max(maximum_width, width);
+
+                const u32 band_match = result.m_wave_contacts[at + 13u];
+                PPR_TEST_ASSERT(band_match == 1u or band_match == 2u);
             }
 
-            constexpr std::size_t errors_at = 64u * 13u;
+            constexpr std::size_t errors_at = 64u * kWaveResultWords;
             PPR_TEST_ASSERT(result.m_wave_contacts[errors_at] == expected_flags);
             for (std::size_t field = 0u; field < 6u; ++field) {
                 PPR_TEST_ASSERT(
@@ -7297,8 +7302,13 @@ namespace pP::tests::detail::MatterGpu {
             enabled[lane] = lane % 5u != 0u ? 1u : 0u;
         }
 
+        // The contour crosses the x=128 dual seam here. Both chords touch
+        // the point, while lane 1 needs a ring search in the same wave.
+        points[2u] = {131.5f, 183.5f};
         const auto deep = compare_group({deep_masks, 256u, 200u, 3.5f, 3.0f}, 0u);
-        PPR_TEST_ASSERT(deep.m_wave_contacts[13u] == 1u);
+        PPR_TEST_ASSERT(deep.m_wave_contacts[kWaveResultWords] == 1u);
+        PPR_TEST_ASSERT(deep.m_wave_contacts[kWaveResultWords + 1u] > 0u);
+        PPR_TEST_ASSERT(deep.m_wave_contacts[2u * kWaveResultWords + 13u] == 2u);
 
         // Owners near the end of the cohort exercise uniform dynamic broadcasts
         // and exact equal-distance nearest-boundary tie selection.

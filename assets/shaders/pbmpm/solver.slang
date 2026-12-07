@@ -302,10 +302,12 @@ float4 projectGridContacts<let Cooperative : bool, let SandFriction : bool>(
     float2 terrainNode = float2(node) + 0.5;
     float2 terrainEndpoint = terrainNode + d;
     Contact terrain = {false, 0.0, float2(0.0), float2(0.0)};
+    TerrainFeature feature = {int2(0), 0u, 0.0, terrainEndpoint};
+    bool bandContact = false;
     if (Cooperative) {
-        terrain = terrainContactWave(terrainEndpoint, valid && mass > 0.0, key, 0xffffffffu);
+        terrain = terrainContactWave(terrainEndpoint, valid && mass > 0.0, key, 0xffffffffu, feature, bandContact);
     } else if (valid && mass > 0.0) {
-        terrain = terrainContact(terrainEndpoint, key, 0xffffffffu);
+        terrain = terrainContact(terrainEndpoint, key, 0xffffffffu, feature, bandContact);
     }
 
     // Extensions apply only where encoded mass represents material. Empty
@@ -315,7 +317,9 @@ float4 projectGridContacts<let Cooperative : bool, let SandFriction : bool>(
         if (terrain.collides) {
             float2 incoming = d;
             if (terrain.penetration == 0.0) {
-                TerrainFeature feature = terrainNearestFeature(terrainEndpoint, 0xffffffffu);
+                if (!bandContact)
+                    feature = terrainNearestFeature(terrainEndpoint, 0xffffffffu);
+
                 d = terrainConstrain(terrainFeatureCone(feature, 0xffffffffu), d);
             } else {
                 // Preserve the interior grid response at the queried endpoint;

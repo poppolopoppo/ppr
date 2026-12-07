@@ -28,13 +28,18 @@ void referenceNearestInCell(int2 cell, int2 home, float2 fraction, inout float b
 // frozen complete contour ring traversal
 // ------------------------------------------------------------------
 
+bool referenceTerrainBandFeature(float2 local, out TerrainFeature feature) {
+    float epsilon = terrainEpsilon();
+    return terrainIncidentFeature(local, feature) <= epsilon * epsilon;
+}
+
 Contact referenceTerrainContact(float2 p, uint node, uint particle) {
     Contact result = {false, 0.0, float2(0.0), float2(0.0)};
     if (g_environment.hasTerrain == 0u) return result;
 
     float2 local = p - terrainOrigin();
     TerrainFeature feature;
-    if (terrainBandFeature(local, feature)) {
+    if (referenceTerrainBandFeature(local, feature)) {
         result.collides = true;
         result.point = feature.point;
         return result;
