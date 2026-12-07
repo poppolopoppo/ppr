@@ -353,6 +353,10 @@ only through accepted-submit fences.
   `ReconstructionPass`, not in this shader. Four fixed residue stencils each
   load seven distinct samples once, including rendered guard samples at the
   logical edges. Padding outside the valid rectangle is explicitly zero.
+- `scene_motion.slang` - shared native-sample motion record encoding for
+  Hable. Particle writers record accepted-frame displacement, positive
+  view depth and contributor confidence. Static partial overdraw updates
+  the overlay marker while preserving lower record lanes.
 - `tests/reconstruction_probe.slang` - test-only per-sample scene writer and
   MSAA sample dump used by the reconstruction lattice/oracle agreement tests.
 

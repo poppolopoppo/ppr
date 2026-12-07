@@ -974,7 +974,8 @@ export namespace pP {
 
         // After the field composite: gas tests at the front plane, with no
         // depth write. Its vertex entry rejects moving rows.
-        [[nodiscard]] std::error_code renderGasParticles(const DrawContext &context);
+        [[nodiscard]] std::error_code renderGasParticles(
+            const DrawContext &context, const GridParticleMotionFrame *motion = nullptr);
 
         // ------------------------------------------------------------------
         // screen-space particle surface (label + deferred attributes)
@@ -1023,7 +1024,7 @@ export namespace pP {
         // The independent snapshot matches the live D32 samples before particles draw.
         [[nodiscard]] std::error_code renderParticlesBeforeHable(
             const DrawContext &context, rhi::ITextureView &opaque_depth, const ParticleLayerRaster &raster,
-            bool stationary = false);
+            bool stationary = false, const GridParticleMotionFrame *motion = nullptr);
         [[nodiscard]] EParticleSurfaceUnavailable particleSurfaceUnavailable() const noexcept {
             return m_particle_surface_preparation == EParticleSurfacePreparation::skipped
                        ? m_particle_surface_unavailable
@@ -1934,7 +1935,10 @@ export namespace pP {
         // a rejected candidate can never be drawn or committed later. An ambiguous
         // submission never reaches these paths; it stays quarantined.
         void settleParticleAttempt_() noexcept;
-        [[nodiscard]] std::error_code renderGpuGasParticles_(const DrawContext &context);
+        [[nodiscard]] std::error_code renderGpuGasParticles_(
+            const DrawContext &context, const GridParticleMotionFrame *motion);
+        [[nodiscard]] static std::error_code bindParticleMotion_(
+            rhi::ShaderCursor &cursor, const GridParticleMotionFrame &motion);
         [[nodiscard]] std::error_code createOpticalPrograms_(
             IShaderService &service, rhi::IDevice &device, const std::filesystem::path &content_dir);
 
@@ -1948,6 +1952,7 @@ export namespace pP {
             bool m_depth_test{false};
             bool m_depth_write{false};
             bool m_dynamic_alpha{false};
+            bool m_write_motion{false};
         };
 
         // Every caller supplies the state explicitly: a `= {}` default would
@@ -1961,7 +1966,7 @@ export namespace pP {
             std::optional<RenderPipelineKey> &key, std::optional<GridCachedPipeline> &cache, GridPipelineState state,
             rhi::ComPtr<rhi::IShaderProgram> *reactive_program = nullptr);
         [[nodiscard]] Expected<GridCachedPipeline *> particlePipeline_(
-            rhi::IDevice &device, const RenderPipelineSignature &signature);
+            rhi::IDevice &device, const RenderPipelineSignature &signature, bool write_motion);
         void fillOpticalFrame_(GridFrame &frame) const noexcept;
         void fillTerrainSamplingFrame_(GridFrame &frame) const noexcept;
         // Ensures the zero resolved-cell/CH fallback used by the material roots
@@ -2153,7 +2158,9 @@ export namespace pP {
         // their pipeline depth/blend state differs.
         rhi::ComPtr<rhi::IShaderProgram> m_gpu_particle_gas_program{};
         rhi::ComPtr<rhi::IShaderProgram> m_gpu_particle_gas_spatial_program{};
+        rhi::ComPtr<rhi::IShaderProgram> m_gpu_particle_gas_motion_program{};
         rhi::ComPtr<rhi::IShaderProgram> m_reactive_particle_gas_program{};
+        rhi::ComPtr<rhi::IShaderProgram> m_translucent_motion_program{};
         std::optional<RenderPipelineKey> m_particle_gas_key{};
         std::optional<GridCachedPipeline> m_particle_gas_pipeline{};
 
@@ -2337,10 +2344,11 @@ export namespace pP {
         [[nodiscard]] Expected<GridCachedPipeline *> particleSurfacePipeline_(
             rhi::IDevice &device, const RenderPipelineSignature &signature, rhi::IShaderProgram *program,
             std::optional<RenderPipelineKey> &key, std::optional<GridCachedPipeline> &cache,
-            EParticleSurfacePipelineState state, bool depth_write, const char *label);
+            EParticleSurfacePipelineState state, bool depth_write, const char *label, bool write_motion = false);
         [[nodiscard]] std::error_code drawParticleSurface_(
             const DrawContext &context, GridCachedPipeline &pipeline, EGridParticleDrawClass draw_class,
-            rhi::ITextureView *visibility, const ParticleLayerRaster *scene = nullptr, bool depth_only = false);
+            rhi::ITextureView *visibility, const ParticleLayerRaster *scene = nullptr, bool depth_only = false,
+            const GridParticleMotionFrame *motion = nullptr);
 
         rhi::ComPtr<rhi::IShaderProgram> m_particle_surface_select_program{};
         rhi::ComPtr<rhi::IShaderProgram> m_particle_surface_accumulate_program{};
@@ -2364,7 +2372,7 @@ export namespace pP {
         std::optional<GridCachedPipeline> m_particle_surface_composite_optical_pipeline{};
         std::optional<RenderPipelineKey> m_particle_surface_layer_key{};
         std::optional<GridCachedPipeline> m_particle_surface_layer_pipeline{};
-        std::array<rhi::ComPtr<rhi::IShaderProgram>, 2u> m_particle_scene_programs{};
+        std::array<rhi::ComPtr<rhi::IShaderProgram>, 3u> m_particle_scene_programs{};
         std::array<std::optional<RenderPipelineKey>, 3u> m_particle_scene_keys{};
         std::array<std::optional<GridCachedPipeline>, 3u> m_particle_scene_pipelines{};
         // The separable smoothing pair. The horizontal pass reads the accumulation
@@ -2608,6 +2616,7 @@ export namespace pP {
         void settleSlabDraw_(FenceCompletionValue submitted) noexcept;
 
         rhi::ComPtr<rhi::IShaderProgram> m_slab_program{};
+        rhi::ComPtr<rhi::IShaderProgram> m_slab_motion_program{};
         rhi::ComPtr<rhi::IBuffer> m_slab_contours{};
         rhi::ComPtr<rhi::IRenderPipeline> m_slab_pipeline{};
         std::array<rhi::ComPtr<rhi::IRenderPipeline>, 3u> m_slab_apron_pipelines{};

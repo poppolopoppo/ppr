@@ -2636,11 +2636,12 @@ namespace pP {
             mask.writeMask = rhi::RenderTargetWriteMask::Red;
         } else if (scene_motion) {
             targets[1].format = formats[1];
-            targets[1].writeMask = rhi::RenderTargetWriteMask::None;
+            targets[1].writeMask = rhi::RenderTargetWriteMask::Alpha;
         }
 
         rhi::RenderPipelineDesc pipeline_desc{};
-        pipeline_desc.program = reactive         ? m_reactive_shader_program.get()
+        pipeline_desc.program = scene_motion     ? m_translucent_motion_program.get()
+                                : reactive       ? m_reactive_shader_program.get()
                                 : m_spatial_msaa ? m_spatial_shader_program.get()
                                                  : m_shader_program.get();
         pipeline_desc.inputLayout = nullptr;
@@ -3683,12 +3684,6 @@ namespace pP {
         }
 
         if (m_world.m_particle_surface.admitted()) {
-            const CameraSnapshot original = m_camera_view;
-            m_camera_view = particle_raster.m_camera;
-            PPR_DEFER {
-                m_camera_view = original;
-            };
-
             PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareParticleSurfaceLayer(context, particle_raster));
         }
         particle_timing.end(context.m_encoder, encodedCommandCount() != before);
@@ -4801,6 +4796,14 @@ namespace pP {
                           m_gpu_particle_gas_program));
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, create(
+                          "grid_tiles.slang", "grid_tiles", "vertexParticleMotion", "fragmentParticleMotion",
+                          m_gpu_particle_gas_motion_program));
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, create(
+                          "grid_tiles.slang", "grid_tiles", "vertexGridMain", "fragmentGridTranslucentMotion",
+                          m_translucent_motion_program));
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass, create(
                           "grid_background.slang", "grid_background", "vertexBackgroundMain", "fragmentBackgroundMain",
                           m_background_program));
         PPR_RETURN_ERROR_ON_FAIL(
@@ -4866,7 +4869,7 @@ namespace pP {
             target.alpha.op = rhi::BlendOp::Add;
             if (state.m_dynamic_alpha and not reactive) {
                 target.alpha.srcFactor = rhi::BlendFactor::Zero;
-                target.alpha.dstFactor = rhi::BlendFactor::Zero;
+                target.alpha.dstFactor = state.m_write_motion ? rhi::BlendFactor::One : rhi::BlendFactor::Zero;
             }
 
             if (reactive) {
@@ -4878,7 +4881,8 @@ namespace pP {
                 mask.writeMask = rhi::RenderTargetWriteMask::Red;
             } else if (scene_motion) {
                 targets[1].format = formats[1];
-                targets[1].writeMask = rhi::RenderTargetWriteMask::None;
+                targets[1].writeMask = state.m_write_motion ? rhi::RenderTargetWriteMask::All
+                                                            : rhi::RenderTargetWriteMask::None;
             }
 
             rhi::RenderPipelineDesc desc{};
@@ -4923,9 +4927,10 @@ namespace pP {
     }
 
     Expected<GridPass::GridCachedPipeline *> GridPass::particlePipeline_(
-        rhi::IDevice &device, const RenderPipelineSignature &signature) {
-        auto *const program = m_spatial_msaa ? m_gpu_particle_gas_spatial_program.get()
-                                             : m_gpu_particle_gas_program.get();
+        rhi::IDevice &device, const RenderPipelineSignature &signature, const bool write_motion) {
+        auto *const program = write_motion     ? m_gpu_particle_gas_motion_program.get()
+                              : m_spatial_msaa ? m_gpu_particle_gas_spatial_program.get()
+                                               : m_gpu_particle_gas_program.get();
 
         // Gas premultiplies only in the sample-rate entry and never writes scene
         // depth. The strict depth test gives the coplanar static slab the tie.
@@ -4935,7 +4940,8 @@ namespace pP {
             .m_premultiplied = m_spatial_msaa,
             .m_depth_test = true,
             .m_depth_write = false,
-            .m_dynamic_alpha = m_spatial_msaa};
+            .m_dynamic_alpha = m_spatial_msaa,
+            .m_write_motion = write_motion};
         return opticalPipeline_(
             device, signature, program, m_particle_gas_key, m_particle_gas_pipeline, state,
             std::addressof(m_reactive_particle_gas_program));
@@ -5338,6 +5344,7 @@ namespace pP {
         m_slab_apron_pipelines = {};
         m_slab_signature.reset();
         m_slab_program.setNull();
+        m_slab_motion_program.setNull();
         m_slab_contours.setNull();
         m_shader_service = nullptr;
         m_content_dir.clear();
@@ -5350,6 +5357,8 @@ namespace pP {
 
         m_gpu_particle_gas_program.setNull();
         m_gpu_particle_gas_spatial_program.setNull();
+        m_gpu_particle_gas_motion_program.setNull();
+        m_translucent_motion_program.setNull();
         m_particle_prepare_programs = {};
         m_particle_motion_programs = {};
         m_world.m_gpu_particles.reset();

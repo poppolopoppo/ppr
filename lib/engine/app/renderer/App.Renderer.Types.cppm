@@ -246,13 +246,29 @@ export namespace pP {
         u32 m_drawn_classes{};
     };
 
+    struct alignas(16) SceneMotionProjection {
+        float4x4 m_previous_view_projection{identity_v};
+        float2 m_current_jitter{zero_v};
+        float2 m_previous_jitter{zero_v};
+        float2 m_raster_extent{zero_v};
+        float m_previous_eye_z{};
+        u32 m_stationary_view{};
+    };
+
+    static_assert(sizeof(SceneMotionProjection) == 96u and alignof(SceneMotionProjection) == 16u);
+    static_assert(PPR_OFFSETOF(SceneMotionProjection, m_current_jitter) == 64u);
+    static_assert(PPR_OFFSETOF(SceneMotionProjection, m_raster_extent) == 80u);
+    static_assert(PPR_OFFSETOF(SceneMotionProjection, m_stationary_view) == 92u);
+
     struct GridParticleMotionFrame {
+        SceneMotionProjection m_projection{};
         std::shared_ptr<const GridParticleMotionSnapshot> m_snapshot{};
         std::shared_ptr<const GridParticleMotionSnapshot> m_previous{};
         rhi::ComPtr<rhi::IBuffer> m_deltas{};
         std::array<rhi::ComPtr<rhi::IShaderObject>, 2u> m_compute_roots{};
         u32 m_previous_classes{};
         u32 m_drawn_classes{};
+        u32 m_slot{};
     };
 
     // ------------------------------------------------------------------

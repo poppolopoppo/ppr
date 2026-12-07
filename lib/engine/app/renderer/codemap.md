@@ -309,13 +309,16 @@ When the solid/liquid lane is admitted, the Editor prepares its field with the
 guarded, jittered scene camera.
 Gas culling and the backdrop, terrain and gas draws use the original scene
 camera. After opaque drawing, the Editor copies the scene-slot D32 without
-resolving it and resumes with color and depth loaded in the same submission.
+resolving it and resumes with color, depth and motion loaded in the same submission.
 Body and marker test the opaque snapshot independently at their original scene
 sample and add their disjoint premultiplied contributions. RGB uses
-`One/InvSrcAlpha`. Live particles clear eligibility on contributing 4× samples;
-immutable released particles preserve it. Reconstruction keys any released
-particle publication that actually draws, so a skipped field or a return to
-live particles cannot reuse history containing the old frozen contribution.
+`One/InvSrcAlpha`. Solid, liquid and gas write a motion record only where
+they contribute. The record follows the visible contributor and reduces
+confidence for fractional coverage and incompatible motion. GridPass matches
+stable IDs against an immutable GPU snapshot of the packed centres drawn by
+the last accepted Stage B; Stage A alone cannot advance that baseline.
+Hable follows the chosen native sample's motion and checks the corresponding
+resolved visibility before blending history.
 Optical particles never write D32. Fully opaque coverage may write scene depth;
 fractional opaque coverage cannot occlude later draws exactly with one D32 value.
 The 1× pixel-debug path averages four footprints against the same opaque depth

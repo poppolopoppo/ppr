@@ -10767,7 +10767,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
     struct DensityFrameResult {
         std::vector<float> m_density{}; // Q.a per raster texel
-        std::vector<u32> m_label{}; // Material ID from the low half of L.
+        std::vector<u32> m_label{}; // Material ID from the low 12 bits of L.
         std::vector<std::array<float, 4u>> m_base{}; // Q per raster texel
         std::vector<std::array<float, 4u>> m_normal_alpha{}; // G per raster texel
         // The SMOOTHED field the composite reconstructs, read beside the
@@ -10824,7 +10824,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             for (u32 x = 0u; x < raster; ++x) {
                 const auto *const words = reinterpret_cast<const u32 *>(
                     label.m_bytes.data() + std::size_t{y} * label.m_row_pitch + std::size_t{x} * 4u);
-                result.m_label[std::size_t{y} * raster + x] = *words & 0xffffu;
+                result.m_label[std::size_t{y} * raster + x] = *words & 0xfffu;
             }
         }
 
@@ -10860,7 +10860,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 const auto *const words = reinterpret_cast<const u32 *>(
                     filtered_label.m_bytes.data() + std::size_t{y} * filtered_label.m_row_pitch + std::size_t{x} * 4u);
                 const std::size_t index = std::size_t{y} * raster + x;
-                result.m_filtered_label[index] = *words;
+                result.m_filtered_label[index] = *words & 0xfffu;
                 std::memcpy(
                     &result.m_filtered_front_depth[index],
                     filtered_front.m_bytes.data() + std::size_t{y} * filtered_front.m_row_pitch + std::size_t{x} * 4u,

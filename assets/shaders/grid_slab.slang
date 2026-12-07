@@ -2,6 +2,7 @@
 #include "grid_render_tuning.slang"
 #include "grid_surface_material.slang"
 #include "grid_voxel_ao.slang"
+#include "scene_motion.slang"
 
 // ------------------------------------------------------------------
 // fixed-input slab geometry
@@ -69,8 +70,8 @@ static const uint kSlabHasPalette = 4u;
 static const uint kSlabOrtho = 8u;
 static const uint kSlabHableEligibility = 16u;
 static const uint kSlabCameraSpotlight = 32u;
-static const uint kSlabBicubicHrcProbes = 64u;
 static const uint kSlabMultisampled = 128u;
+static const uint kSlabBicubicHrcProbes = 64u;
 
 [shader("vertex")] SlabRaster vertexSlab(SlabInput input) {
     const uint origin = input.originShape.x;
@@ -798,11 +799,9 @@ float4 shadeSlabApron(
     return opticalContribution && !fullCoverage ? ineligibleSlabApron(layer) : layer;
 }
 
-[shader("fragment")] float4 fragmentSlab(
-    SlabRaster input, uint sampleIndex : SV_SampleIndex,
-    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler,
-    uniform uint g_slabApronPass)
-    : SV_Target {
+float4 shadeSlab(
+    SlabRaster input, uint sampleIndex, StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
+    SamplerState.Handle g_sampler, uint g_slabApronPass) {
     const float3 pixelX = ddx(input.world);
     const float3 pixelY = ddy(input.world);
     const float3 dx = clamp(pixelX * g_slabMaterial.gradientScaleX, -2048.0, 2048.0);
@@ -828,4 +827,32 @@ float4 shadeSlabApron(
     return shadeSlabMaterials(
         input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), g_textures, g_sampler, false,
         sampleIndex, unusedOpticalContribution);
+}
+
+[shader("fragment")] float4 fragmentSlab(
+    SlabRaster input, uint sampleIndex : SV_SampleIndex,
+    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler,
+    uniform uint g_slabApronPass) : SV_Target {
+    return shadeSlab(input, sampleIndex, g_textures, g_sampler, g_slabApronPass);
+}
+
+struct SlabMotionOutput {
+    float4 color : SV_Target0;
+    float4 motion : SV_Target1;
+};
+
+[shader("fragment")] SlabMotionOutput fragmentSlabMotion(
+    SlabRaster input, uint sampleIndex : SV_SampleIndex,
+    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler,
+    uniform uint g_slabApronPass) {
+    const float4 color = shadeSlab(input, sampleIndex, g_textures, g_sampler, g_slabApronPass);
+    float4 motion = float4(0.0);
+    if ((input.shapeCase & kSlabApron) != 0u) {
+        if (!(color.a > 0.0)) { discard; }
+        if (g_slabApronPass != kSlabApronFullOpaque) {
+            motion.w = packSceneMotionOverlay(input.world.z - g_slabFrame.eye.z, color.a);
+        }
+    }
+
+    return {color, motion};
 }

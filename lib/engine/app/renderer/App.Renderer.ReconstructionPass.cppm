@@ -110,12 +110,8 @@ export namespace pP {
         void stageMotionBaseline(u64 serial) noexcept;
 
         struct SceneMotionReference {
-            float4x4 m_previous_view_projection{identity_v};
+            SceneMotionProjection m_projection{};
             u64 m_serial{};
-            float2 m_current_jitter{zero_v};
-            float2 m_previous_jitter{zero_v};
-            int2 m_raster{zero_v};
-            float m_previous_eye_z{};
         };
 
         [[nodiscard]] SceneMotionReference stagedMotionReference() const noexcept;

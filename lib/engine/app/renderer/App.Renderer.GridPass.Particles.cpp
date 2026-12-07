@@ -1986,25 +1986,42 @@ namespace pP {
         return {};
     }
 
+    std::error_code GridPass::bindParticleMotion_(rhi::ShaderCursor &cursor, const GridParticleMotionFrame &motion) {
+        rhi::ShaderCursor projection;
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_scene_motion_projection"].getDereferenced(projection));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, projection.setData(&motion.m_projection, sizeof(motion.m_projection)));
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass,
+            cursor["g_particle_motion"].setBinding(rhi::Binding(motion.m_deltas, particleRange(motion.m_deltas))));
+        return {};
+    }
+
     // ------------------------------------------------------------------
     // direct gas drawing
     // ------------------------------------------------------------------
-    std::error_code GridPass::renderGpuGasParticles_(const DrawContext &context) {
+    std::error_code GridPass::renderGpuGasParticles_(
+        const DrawContext &context, const GridParticleMotionFrame *const motion) {
         auto &storage = *m_world.m_gpu_particles;
         const u32 particle_slot = storage.m_selected_slot;
+        const auto &signature = static_cast<const RenderPipelineSignature &>(context.m_render_pipeline_key);
+        const bool write_motion = signature.hasSceneMotion() and motion and motion->m_snapshot;
+        const u32 root_slot = write_motion ? motion->m_slot : particle_slot;
 
-        const auto pipeline = particlePipeline_(context.m_device, context.m_render_pipeline_key);
+        const auto pipeline = particlePipeline_(context.m_device, signature, write_motion);
         PPR_RETURN_ERROR_ON_FAIL(GridPass, pipeline);
 
-        auto *const root = (*pipeline)->m_slot_roots[particle_slot].get();
+        auto *const root = (*pipeline)->m_slot_roots[root_slot].get();
         rhi::ShaderCursor cursor{root};
         // Gas shares the particle palette, textures and committed CH. Scene
         // depth supplies occlusion, so the root needs no contour or ownership.
         u32 availability{};
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bindParticleSurfaceInputs_(context.m_device, cursor, availability));
         PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, uploadParticleSurfaceFrame_((*pipeline)->m_slot_frame_cursors[particle_slot], availability));
+            GridPass, uploadParticleSurfaceFrame_((*pipeline)->m_slot_frame_cursors[root_slot], availability));
         PPR_RETURN_ERROR_ON_FAIL(GridPass, bindGridPass_(cursor, 0u, EGridParticleDrawClass::gas));
+        if (write_motion) {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bindParticleMotion_(cursor, *motion));
+        }
 
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
@@ -2012,7 +2029,7 @@ namespace pP {
         auto &slot = storage.m_slots[particle_slot];
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, cursor["g_particle_ids"].setBinding(rhi::Binding(slot.m_ids, particleRange(slot.m_ids))));
-        (*pipeline)->m_slot_particle_buffers[particle_slot] = storage.m_packed;
+        (*pipeline)->m_slot_particle_buffers[root_slot] = storage.m_packed;
         context.m_pass.setRenderState(
             {.viewports = {context.m_viewport},
                 .viewportCount = 1u,
@@ -2022,7 +2039,7 @@ namespace pP {
                 .indexBuffer = {}});
 
         context.m_pass.bindPipeline((*pipeline)->m_pipeline, root);
-        markPipelineUse_(**pipeline, particle_slot);
+        markPipelineUse_(**pipeline, root_slot);
         context.m_pass.drawIndirect(1u, rhi::BufferOffsetPair{slot.m_args});
         ++m_draw_commands;
 
@@ -2095,7 +2112,8 @@ namespace pP {
         return {};
     }
 
-    std::error_code GridPass::renderGasParticles(const DrawContext &context) {
+    std::error_code GridPass::renderGasParticles(
+        const DrawContext &context, const GridParticleMotionFrame *const motion) {
         if (m_spatial_msaa) {
             PPR_RETURN_ERROR_ON_FAIL(GridPass, validateSpatialContent());
         }
@@ -2119,7 +2137,7 @@ namespace pP {
             return {};
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, renderGpuGasParticles_(context));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, renderGpuGasParticles_(context, motion));
         // ...and closes after the last particle draw.
         if (m_particle_timing_queries) {
             context.m_pass.writeTimestamp(m_particle_timing_queries, 11u);

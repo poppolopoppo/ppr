@@ -98,15 +98,18 @@ For each covered **native sample**, write down four answers:
    or an occluded fragment changes neither target. A partial actor or particle
    layer cannot claim depth across its uncovered area. The terrain apron
    is a physical sheet with its own positive-coverage depth rule.
-3. **Eligibility:** Does the surviving colour contain a dynamic contribution?
+3. **Reprojection:** Which visible surface can be followed into the accepted history?
    Scene alpha carries provenance separately from the opacity needed by
    blending. Ordinary static samples carry `1`; slab optics can carry `2`
    or `3`. Preserve destination alpha when a static apron blends over
    surviving destination RGB. A genuine full known-opaque replacement
-   establishes `1` because it erases the prior destination. Moving writers
-   clear eligibility where they contribute. Solid and liquid particles retain
-   eligibility on immutable released scenes. A change to that particle
-   publication, including a return to live particles, resets the history.
+   establishes `1` because it erases the prior destination. Moving actors
+   still clear legacy eligibility. Solid, liquid and gas particles use the
+   shared motion attachment for their surviving samples. A record carries
+   the displacement in unjittered resolved pixels, visibility depth and
+   confidence, or identifies a current surface without a prior match.
+   Positions are matched to the last accepted resolve, including across
+   held or skipped publications.
 4. **Coverage:** Exercise zero, partial and genuinely full coverage separately.
    Check positive fractional coverage near one as partial. Opacity, geometry
    coverage and eligibility are not interchangeable.
@@ -123,11 +126,13 @@ have distinct RGB/depth/alpha outcomes:
 | Genuine full, ordinary opaque replacement | Source replaces destination | Apron sheet depth | Write exact `1` |
 
 [`reconstructTemporal`](../assets/shaders/hable_temporal.slang) selects all
-four residue stencils in production. Keep each stencil's seven original
-inputs: alpha values other than `1`, `2`, or `3` veto history. Per-sample D32
-distinguishes all-clear from covered and picks the foremost covered sample
-for reprojection; mixed clear/covered and mixed covered depths alone do not
-veto history. Keep the 1× pixel-debug control unjittered and history-free.
+four residue stencils in production. A legacy stencil uses the original
+alpha eligibility and foremost covered D32 hit, or the backdrop plane.
+A motion-aware stencil follows a representative visible surface and reduces
+history weight when its native samples disagree. Accepted visibility is
+stored alongside resolved colour, so newly exposed background does not
+reuse a departed contributor's colour. Keep the 1× pixel-debug control
+unjittered and history-free.
 
 ### Reusable conformance fixture
 

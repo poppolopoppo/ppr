@@ -347,7 +347,6 @@ export namespace pP {
             std::variant<LiveAB, GridPass::ReleasedSceneFacts> m_source;
             WorldLightingFrame m_lighting{};
             GridWorldIdentity m_world{};
-            std::optional<GridParticlePresentationIdentity> m_stationary_particles{};
             u64 m_coverage{};
             u64 m_serial{};
             GridPass::SceneStaging m_staging{};
@@ -395,7 +394,7 @@ export namespace pP {
 
         [[nodiscard]] std::error_code drawSceneTransparency_(
             const DrawContext &context, const RenderAttempt &attempt, const GridPass::ParticleLayerRaster &raster,
-            rhi::ITextureView *opaque_depth, bool stationary_particles = false);
+            rhi::ITextureView *opaque_depth);
         void executeSceneStage_(RenderAttempt &attempt, SceneAttempt &scene);
         void submitSceneStage_(
             RenderAttempt &attempt, SceneAttempt &scene, const rhi::RenderPassDesc &desc, const DrawSubmission &draw,

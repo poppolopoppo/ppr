@@ -54,9 +54,6 @@ namespace pP {
             if (released) {
                 scene.m_world = released->m_world;
                 scene.m_coverage = released->m_coverage_revision;
-                if (request.m_scene.m_particles) {
-                    scene.m_stationary_particles = m_grid_pass->releasedParticleIdentity();
-                }
             } else {
                 const auto staged = stageLiveInputs_(attempt, scene.m_staging, device);
                 PPR_RETURN_UNEXPECTED_ON_FAIL(Editor, staged);
@@ -126,7 +123,6 @@ namespace pP {
 
         const auto &tuning = request.m_grid_tuning;
         const ReconstructionPass::SceneInputs history_inputs{
-            .m_stationary_particles = scene.m_stationary_particles,
             .m_coverage_revision = scene.m_coverage,
             .m_cell_size_m = cell_size,
             .m_backdrop_world_z = m_grid_pass->backdropReceiverZ(),
@@ -211,10 +207,6 @@ namespace pP {
             split_scene = attempt.m_request.m_scene.m_particles and
                           (m_grid_pass->particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque) or
                               m_grid_pass->particleSurfaceClassAdmitted(EGridParticleDrawClass::optical));
-            if (not split_scene and scene.m_stationary_particles) {
-                m_reconstruction->omitStagedStationaryParticles();
-            }
-
             PPR_RETURN_ERROR_ON_FAIL(Editor, drawSceneContent_(context, attempt, released));
             return split_scene ? std::error_code{} : drawSceneTransparency_(context, attempt, particle_raster, nullptr);
         };
@@ -307,9 +299,7 @@ namespace pP {
                 const DrawContext draw{
                     context.m_device, *pass, key, viewport, scissor, scene_grid.m_raster,
                     context.m_completed_fence_value, wait_for_fence};
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Editor, drawSceneTransparency_(
-                                draw, attempt, particle_raster, *snapshot, scene.m_stationary_particles.has_value()));
+                PPR_RETURN_ERROR_ON_FAIL(Editor, drawSceneTransparency_(draw, attempt, particle_raster, *snapshot));
             }
 
             return attempt.m_lighting_armed ? m_grid_pass->finalizeWorldLighting(context) : std::error_code{};
@@ -421,10 +411,12 @@ namespace pP {
 
     std::error_code ApplicationEditor::drawSceneTransparency_(
         const DrawContext &context, const RenderAttempt &attempt, const GridPass::ParticleLayerRaster &raster,
-        rhi::ITextureView *const opaque_depth, const bool stationary_particles) {
+        rhi::ITextureView *const opaque_depth) {
         const auto &request = attempt.m_request;
         auto &renderer = getRenderer();
         const CpuObservationScope cpu_draw{attempt.m_clock, attempt.m_cpu.m_grid_draw};
+        const auto *const motion = m_reconstruction->sceneMotionView() ? &m_reconstruction->stagedParticleMotionFrame()
+                                                                       : nullptr;
 
         if (opaque_depth) {
             const hal::ProfileScope scope{"Scene.Particles"};
@@ -436,7 +428,7 @@ namespace pP {
             const u64 before = m_grid_pass->encodedCommandCount();
             timing.begin(context.m_pass);
             PPR_RETURN_ERROR_ON_FAIL(
-                Editor, m_grid_pass->renderParticlesBeforeHable(context, *opaque_depth, raster, stationary_particles));
+                Editor, m_grid_pass->renderParticlesBeforeHable(context, *opaque_depth, raster, false, motion));
             const bool drew = m_grid_pass->encodedCommandCount() != before;
             timing.end(context.m_pass, drew);
             if (drew and m_reconstruction->sceneMotionView()) {
@@ -469,7 +461,7 @@ namespace pP {
             const auto timing = renderer.sceneGpuRange(EGpuSceneRange::gas);
             const u64 before = m_grid_pass->encodedCommandCount();
             timing.begin(context.m_pass);
-            PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGasParticles(context));
+            PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGasParticles(context, motion));
             const bool drew = m_grid_pass->encodedCommandCount() != before;
             timing.end(context.m_pass, drew);
             if (drew and m_reconstruction->sceneMotionView()) {

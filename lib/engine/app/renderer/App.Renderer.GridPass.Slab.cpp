@@ -1461,7 +1461,8 @@ namespace pP {
                 ? std::error_code{}
                 : std::make_error_code(std::errc::invalid_argument));
 
-        if (not m_slab_program) {
+        auto &selected_program = scene_motion ? m_slab_motion_program : m_slab_program;
+        if (not selected_program) {
             shader::SharedModule module{};
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, m_shader_service->loadModuleFromFile(
@@ -1470,7 +1471,8 @@ namespace pP {
 
             shader::ComPtr<slang::IEntryPoint> vertex, fragment;
             PPR_RETURN_ERROR_ON_FAIL(GridPass, module->findEntryPointByName("vertexSlab", vertex.writeRef()));
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, module->findEntryPointByName("fragmentSlab", fragment.writeRef()));
+            const char *const fragment_name = scene_motion ? "fragmentSlabMotion" : "fragmentSlab";
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, module->findEntryPointByName(fragment_name, fragment.writeRef()));
 
             slang::IComponentType *entry_points[]{vertex.get(), fragment.get()};
             rhi::ShaderProgramDesc desc{};
@@ -1483,20 +1485,21 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, device.createShaderProgram(desc, program.writeRef(), diagnostics.writeRef()));
 
-            const auto words = math::contourWords();
-            const rhi::BufferDesc contours{
-                .size = words.size_bytes(),
-                .elementSize = sizeof(u32),
-                .memoryType = rhi::MemoryType::DeviceLocal,
-                .usage = rhi::BufferUsage::ShaderResource,
-                .defaultState = rhi::ResourceState::ShaderResource,
-                .label = "slab contour words"};
-            rhi::ComPtr<rhi::IBuffer> canonical{};
-            PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, rhi::countFrameResource(device.createBuffer(contours, words.data(), canonical.writeRef())));
+            if (not m_slab_contours) {
+                const auto words = math::contourWords();
+                const rhi::BufferDesc contours{
+                    .size = words.size_bytes(),
+                    .elementSize = sizeof(u32),
+                    .memoryType = rhi::MemoryType::DeviceLocal,
+                    .usage = rhi::BufferUsage::ShaderResource,
+                    .defaultState = rhi::ResourceState::ShaderResource,
+                    .label = "slab contour words"};
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass,
+                    rhi::countFrameResource(device.createBuffer(contours, words.data(), m_slab_contours.writeRef())));
+            }
 
-            m_slab_contours = std::move(canonical);
-            m_slab_program = std::move(program);
+            selected_program = std::move(program);
         }
 
         constexpr rhi::InputElementDesc elements[]{
@@ -1520,11 +1523,10 @@ namespace pP {
         color.format = formats.front();
         if (scene_motion) {
             targets[1].format = formats[1];
-            targets[1].writeMask = rhi::RenderTargetWriteMask::None;
         }
 
         rhi::RenderPipelineDesc desc{};
-        desc.program = m_slab_program;
+        desc.program = selected_program;
         desc.inputLayout = layout;
         desc.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
         desc.targets = targets.data();
@@ -1559,6 +1561,10 @@ namespace pP {
             constexpr std::array labels{"grid slab apron", "grid slab apron preserve", "grid slab apron optical"};
             for (std::size_t index = 0u; index < blended.size(); ++index) {
                 color.alpha = alpha_states[index];
+                if (scene_motion and index != 0u) {
+                    targets[1].writeMask = rhi::RenderTargetWriteMask::Alpha;
+                }
+
                 desc.label = labels[index];
                 PPR_RETURN_ERROR_ON_FAIL(
                     GridPass, rhi::countFrameResource(device.createRenderPipeline(desc, blended[index].writeRef())));
@@ -1669,8 +1675,8 @@ namespace pP {
         const auto bind_draw = [&](rhi::IRenderPipeline &pipeline, const u32 apron_pass) -> std::error_code {
             rhi::ComPtr<rhi::IShaderObject> root{};
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass,
-                rhi::countFrameResource(context.m_device.createRootShaderObject(m_slab_program, root.writeRef())));
+                GridPass, rhi::countFrameResource(
+                              context.m_device.createRootShaderObject(pipeline.getProgram(), root.writeRef())));
             rhi::ShaderCursor cursor{root.get()}, constants{}, material_constants{};
             PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_slabFrame"].getDereferenced(constants));
             PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_slabMaterial"].getDereferenced(material_constants));

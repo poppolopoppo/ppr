@@ -745,6 +745,8 @@ namespace pP {
         slot.m_scene_camera = makeSceneCamera_(camera, effective, phaseJitter_(raster_phase), pixel_debug);
         m_staged_scene = selected;
         m_scene_cursor = (selected + 1u) % kFrameRingSlots;
+        motion.m_slot = selected;
+        motion.m_projection = stagedMotionReference().m_projection;
         return {};
     }
 
@@ -812,14 +814,20 @@ namespace pP {
         PPR_ASSERT(m_staged_scene < kFrameRingSlots);
         const auto &scene = m_scenes[m_staged_scene];
         const bool compatible = not scene.m_pixel_debug and historyMatches_(scene);
+        const auto previous = std::as_bytes(std::span{&m_history_view_projection, 1u});
+        const auto current = std::as_bytes(std::span{&scene.m_camera.m_view_projection, 1u});
+        const auto jitter = phaseJitter_(scene.m_raster_phase);
+        const auto raster = scene.m_effective_grid.m_raster;
         return {
-            .m_previous_view_projection = compatible ? m_history_jittered_view_projection
-                                                     : scene.m_scene_camera.m_jittered_view_projection,
-            .m_serial = compatible ? m_history_serial : 0u,
-            .m_current_jitter = phaseJitter_(scene.m_raster_phase),
-            .m_previous_jitter = compatible ? phaseJitter_(m_history_raster_phase) : phaseJitter_(scene.m_raster_phase),
-            .m_raster = scene.m_effective_grid.m_raster,
-            .m_previous_eye_z = compatible ? m_history_eye_z : scene.m_camera.m_origin.z};
+            .m_projection =
+                {.m_previous_view_projection = compatible ? m_history_jittered_view_projection
+                                                          : scene.m_scene_camera.m_jittered_view_projection,
+                    .m_current_jitter = jitter,
+                    .m_previous_jitter = compatible ? phaseJitter_(m_history_raster_phase) : jitter,
+                    .m_raster_extent = float2{float(raster.x), float(raster.y)},
+                    .m_previous_eye_z = compatible ? m_history_eye_z : scene.m_camera.m_origin.z,
+                    .m_stationary_view = compatible and std::ranges::equal(previous, current) ? 1u : 0u},
+            .m_serial = compatible ? m_history_serial : 0u};
     }
 
     GridParticleMotionFrame &ReconstructionPass::stagedParticleMotionFrame() noexcept {
@@ -939,7 +947,8 @@ namespace pP {
         }
 
         const bool history_valid = historyMatches_(scene) and
-                                   m_history_stationary_particles == scene.m_inputs.m_stationary_particles;
+                                   (scene.m_motion_enabled or
+                                       m_history_stationary_particles == scene.m_inputs.m_stationary_particles);
         const u32 write_index = m_tentative ? 0u : 1u - m_history_index;
         m_writer = PendingWriter{
             .m_scene = oldest,

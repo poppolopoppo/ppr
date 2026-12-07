@@ -7,6 +7,7 @@
 // direct entries below are unchanged.
 #include "grid_particle_density.slang"
 #include "grid_particle_geometry.slang"
+#include "scene_motion.slang"
 
 // ------------------------------------------------------------------
 // generic tile and particle frame inputs
@@ -532,6 +533,14 @@ struct GridReactiveOutput {
     float reactive: SV_Target1;
 };
 
+struct GridMotionOutput {
+    float4 color : SV_Target0;
+    float4 motion : SV_Target1;
+};
+
+static const float2 kSceneMotionSamplePositions[4] = {
+    float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
+
 [shader("fragment")] float4 fragmentGridMain(
     GridVertexOutput input, uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     uniform SamplerState.Handle g_sampler)
@@ -555,6 +564,20 @@ struct GridReactiveOutput {
     input.local_cell = local;
     input.position.xy = floor(input.position.xy) + positions[sample_index];
     return shadeGrid(input, g_textures, g_sampler, true, sample_index);
+}
+
+[shader("fragment")] GridMotionOutput fragmentGridTranslucentMotion(
+    GridVertexOutput input, uint sample_index : SV_SampleIndex,
+    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler) {
+    const float2 fine = EvaluateAttributeAtSample(input.fine_position, sample_index);
+    const float2 local = EvaluateAttributeAtSample(input.local_cell, sample_index);
+    input.fine_position = fine;
+    input.local_cell = local;
+    input.position.xy = floor(input.position.xy) + kSceneMotionSamplePositions[sample_index];
+    const float4 color = shadeGrid(input, g_textures, g_sampler, true, sample_index);
+    if (!(color.a > 0.0)) { discard; }
+
+    return {color, float4(0.0, 0.0, 0.0, packSceneMotionOverlay(-g_grid_frame.m_camera_world_z, color.a))};
 }
 
 [shader("fragment")] GridReactiveOutput fragmentGridReactive(
@@ -611,6 +634,7 @@ struct ParticleVertexOutput {
     nointerpolation float3 shape: TEXCOORD12;
     nointerpolation uint solid: TEXCOORD13;
     nointerpolation float4 sphere: TEXCOORD15;
+    float world_z;
 };
 
 // Surface entries share one padded conic quad. The marker can widen it at far
@@ -714,10 +738,56 @@ ParticleVertexOutput particleVertexCommon(
     output.canonical = material | (particle.m_material_flags_temperature & 0xffff0000u);
     output.conic = conic;
     output.sphere = float4(centre, sphere_radius);
+    output.world_z = world.z;
     return output;
 }
 
 StructuredBuffer<uint> g_particle_ids;
+
+struct ParticleMotionDelta {
+    float m_x;
+    float m_y;
+    uint m_matched;
+};
+
+struct SceneMotionProjection {
+    float4x4 m_previous_view_projection;
+    float2 m_current_jitter;
+    float2 m_previous_jitter;
+    float2 m_raster_extent;
+    float m_previous_eye_z;
+    uint m_stationary_view;
+};
+
+ConstantBuffer<SceneMotionProjection> g_scene_motion_projection;
+StructuredBuffer<ParticleMotionDelta> g_particle_motion;
+
+float4 particleMotionRecord(
+    uint key, float3 hit, float2 raster, float2 displacement, bool matched, float confidence) {
+    SceneMotionRecord record = (SceneMotionRecord) 0;
+    record.m_key = key;
+    record.m_state = kMotionUnmatched;
+    record.m_view_z = hit.z - g_grid_frame.m_camera_world_z;
+    record.m_confidence = confidence;
+    if (matched) {
+        const float3 previous = hit + float3(displacement, 0.0);
+        const float4 clip = mul(float4(previous, 1.0), g_scene_motion_projection.m_previous_view_projection);
+        if (all(isfinite(clip)) && clip.w > 0.0 && clip.z >= 0.0 && clip.z <= clip.w) {
+            const float2 ndc = clip.xy / clip.w;
+            const float2 previous_raster = (ndc * float2(0.5, -0.5) + 0.5) * g_scene_motion_projection.m_raster_extent;
+            // Both coordinates have the same guarded origin. Remove each
+            // raster's jitter before converting to resolved pixel units.
+            record.m_delta = g_scene_motion_projection.m_stationary_view != 0u && all(displacement == 0.0)
+                ? float2(0.0)
+                : 2.0 * ((previous_raster - g_scene_motion_projection.m_previous_jitter) -
+                         (raster - g_scene_motion_projection.m_current_jitter));
+            record.m_previous_view_z = previous.z - g_scene_motion_projection.m_previous_eye_z;
+            record.m_state = kMotionExplicit;
+        }
+    }
+
+    return packSceneMotion(record);
+}
 
 // The gas entries (standard, reactive and spatial) all read the
 // clip position, the native-cell offset, the material word, the seeded texture
@@ -743,6 +813,28 @@ ParticleDirectVertexOutput particleVertex(uint vertex, uint instance) {
     output.material = expanded.material;
     output.uv_seed = expanded.uv_seed;
     output.local_m = expanded.local_m;
+    return output;
+}
+
+struct ParticleMotionVertexOutput {
+    ParticleDirectVertexOutput m_particle;
+    float m_world_z : TEXCOORD5;
+    nointerpolation uint m_row : TEXCOORD6;
+};
+
+[shader("vertex")] ParticleMotionVertexOutput vertexParticleMotion(
+    uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    const uint row = g_particle_ids[instance];
+    const ParticleVertexOutput expanded = particleVertexCommon(vertex, row, false, 0.0, 0.0);
+    ParticleMotionVertexOutput output;
+    output.m_particle.position = expanded.position;
+    output.m_particle.fine_position = expanded.fine_position;
+    output.m_particle.uv = expanded.uv;
+    output.m_particle.material = expanded.material;
+    output.m_particle.uv_seed = expanded.uv_seed;
+    output.m_particle.local_m = expanded.local_m;
+    output.m_world_z = expanded.world_z;
+    output.m_row = row;
     return output;
 }
 
@@ -847,6 +939,23 @@ float4 shadeParticle(
     return shadeParticle(input, g_textures, g_sampler, true);
 }
 
+[shader("fragment")] GridMotionOutput fragmentParticleMotion(
+    ParticleMotionVertexOutput input, uint index : SV_SampleIndex,
+    uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler) {
+    ParticleDirectVertexOutput particle = input.m_particle;
+    particle.fine_position = EvaluateAttributeAtSample(input.m_particle.fine_position, index);
+    particle.uv = EvaluateAttributeAtSample(input.m_particle.uv, index);
+    particle.position.xy = floor(particle.position.xy) + kSceneMotionSamplePositions[index];
+    const float world_z = EvaluateAttributeAtSample(input.m_world_z, index);
+    const float4 color = shadeParticle(particle, g_textures, g_sampler, true);
+    const float3 hit = float3(particle.fine_position * g_grid_frame.m_cell_size_m, world_z);
+    const ParticleMotionDelta movement = g_particle_motion[input.m_row];
+    const float4 motion = particleMotionRecord(
+        (3u << 12u) | particle.material, hit, particle.position.xy, float2(movement.m_x, movement.m_y),
+        movement.m_matched != 0u, color.a);
+    return {color, motion};
+}
+
 [shader("fragment")] GridReactiveOutput fragmentParticleReactive(
     ParticleDirectVertexOutput input, uint index : SV_SampleIndex,
     uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures, uniform SamplerState.Handle g_sampler) {
@@ -915,6 +1024,9 @@ bool terrainOccludesParticle(uint resolved_material, uint terrain_material_id, b
 
 // One texel per guarded raster pixel, with a separate categorical label and depth.
 Texture2D<uint> g_particle_label;
+
+uint particleFieldMaterial(uint record) { return record & kParticleMaterialMask; }
+uint particleFieldRow(uint record) { return record >> 12u; }
 Texture2D<float> g_particle_front_depth;
 Texture2D<float4> g_particle_base;
 Texture2D<float4> g_particle_normal;
@@ -1059,12 +1171,14 @@ struct ParticleSurfaceSelectVertexOutput {
     nointerpolation float3 shape: TEXCOORD4;
     nointerpolation uint solid: TEXCOORD5;
     nointerpolation float4 sphere: TEXCOORD6;
+    nointerpolation uint row: TEXCOORD7;
 };
 
 [shader("vertex")] ParticleSurfaceSelectVertexOutput vertexParticleSurfaceSelect(
     uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    const uint row = g_particle_ids[instance];
     ParticleVertexOutput expanded = particleVertexCommon(
-        vertex, g_particle_ids[instance], true, g_particle_surface.m_pixel_world, 0.0, true);
+        vertex, row, true, g_particle_surface.m_pixel_world, 0.0, true);
     ParticleSurfaceSelectVertexOutput output;
     output.position = expanded.position;
     output.local_m = expanded.local_m;
@@ -1073,6 +1187,7 @@ struct ParticleSurfaceSelectVertexOutput {
     output.shape = expanded.shape;
     output.solid = expanded.solid;
     output.sphere = expanded.sphere;
+    output.row = row;
     return output;
 }
 
@@ -1157,7 +1272,8 @@ struct ParticleSurfaceSelectionOutput {
         discard;
 
     ParticleSurfaceSelectionOutput output;
-    output.m_label = input.material;
+    // The existing R32Uint winner carries the 12-bit material and 20-bit row.
+    output.m_label = input.material | (input.row << 12u);
     output.m_front_depth = hit.z;
     // Reserve the private depth clear value for unclaimed samples, including
     // when a visible particle lies exactly on the far clip plane.
@@ -1297,7 +1413,7 @@ ParticleSurfaceAttributeOutput particleSurfaceAccumulate(
     gradients.m_local_x = ddx(input.local_m);
     gradients.m_local_y = ddy(input.local_m);
     int2 texel = int2(floor(input.position.xy));
-    uint material = g_particle_label.Load(int3(texel, 0));
+    uint material = particleFieldMaterial(g_particle_label.Load(int3(texel, 0)));
     return particleSurfaceAccumulate(input, material, gradients, g_textures, g_sampler);
 }
 
@@ -1336,6 +1452,8 @@ struct ParticleSurfaceReconstruction {
     float m_path_m;
     float2 m_depth_gradient;
     float2 m_pixel_uv;
+    uint4 m_rows;
+    float4 m_motion_weights;
 };
 
 // The contour decides coverage independently of material. From the same
@@ -1358,8 +1476,10 @@ bool particleSurfaceReconstruct(
         int2 texel = base + int2(int(tap & 1u), int(tap >> 1u));
         attributes[tap] = 0.0;
         if (all(texel >= 0) && all(texel < extent)) {
-            uint label = g_particle_label.Load(int3(texel, 0));
+            const uint owner = g_particle_label.Load(int3(texel, 0));
+            uint label = particleFieldMaterial(owner);
             labels[tap] = label;
+            result.m_rows[tap] = particleFieldRow(owner);
             if (label != 0u) {
                 attributes[tap] = g_particle_base.Load(int3(texel, 0));
                 if (attributes[tap].a > 0.0 && beta[tap] >= nearest_weight) {
@@ -1396,6 +1516,7 @@ bool particleSurfaceReconstruct(
             base_sum += weight * attributes[tap];
             normal_sum += weight * geometry;
             lighting_sum += weight * lighting.rgb;
+            if (attributes[tap].a > 0.0) { result.m_motion_weights[tap] = weight; }
         } else if (label == 0u) {
             admitted += weight;
         }
@@ -1591,11 +1712,17 @@ struct ParticleSurfaceCompositeOutput {
     float m_depth: SV_Depth;
 };
 
-ParticleSurfaceCompositeOutput particleSurfaceShade(
+struct ParticleSurfacePiece {
+    float4 m_color;
+    float m_depth;
+    float3 m_hit;
+};
+
+ParticleSurfacePiece particleSurfaceShade(
     float2 uv, SamplerState.Handle sampler, int2 raster_pixel, uint raster_sample, uint material,
     VisibleSurfaceSample sample, ParticleSurfaceReconstruction field, ParticleSurfaceMarker marker,
     float coverage, bool body, bool complementarySamples, int2 crop_origin) {
-    ParticleSurfaceCompositeOutput output = {float4(0.0), 1.0};
+    ParticleSurfacePiece output = {float4(0.0), 1.0, float3(0.0)};
     GridVisual visual = particleRoleVisual(g_terrain_visuals[min(material, 65535u)]);
     bool liquid = body ? field.m_liquid : particleMaterialLiquid(visual);
     bool optical = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
@@ -1661,6 +1788,7 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
 
     // Scene depth uses the physical value and retains its strict tie rule.
     output.m_depth = clip.z / clip.w;
+    output.m_hit = hit;
     const float2 fine = hit.xy / g_grid_frame.m_cell_size_m;
     const bool hasProbes = (g_grid_frame.m_has_resolved_cells & kGridFrameHasParticleSurfaceFineCH) != 0u;
     if (liquid) {
@@ -1730,7 +1858,7 @@ float2 particleSurfaceFootprint(
 static const float2 kParticleSurfaceSamplePositions[4] = {
     float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875)};
 
-ParticleSurfaceCompositeOutput shadeParticleSurfaceBody(
+ParticleSurfacePiece shadeParticleSurfaceBody(
     float2 uv, SamplerState.Handle sampler, int2 pixel, uint index,
     ParticleSurfaceReconstruction field, float coverage, bool complementarySamples, int2 crop_origin = int2(0)) {
     VisibleSurfaceSample sample = (VisibleSurfaceSample) 0;
@@ -1743,7 +1871,7 @@ ParticleSurfaceCompositeOutput shadeParticleSurfaceBody(
         (ParticleSurfaceMarker) 0, coverage, true, complementarySamples, crop_origin);
 }
 
-ParticleSurfaceCompositeOutput shadeParticleSurfacePresence(
+ParticleSurfacePiece shadeParticleSurfacePresence(
     float2 uv, SamplerState.Handle sampler, int2 pixel, uint index, ParticleSurfaceMarker marker, float coverage,
     bool complementarySamples, int2 crop_origin = int2(0)) {
     return particleSurfaceShade(uv, sampler, pixel, index, marker.m_material, particleSurfaceMarkerSample(marker.m_material),
@@ -1800,11 +1928,11 @@ ParticleSurfaceCompositeOutput shadeParticleSurfacePresence(
     if (owner == 0u || particleSurfaceClass(owner) != g_particle_surface.m_composite_class)
         discard;
 
-    ParticleSurfaceCompositeOutput body = {float4(0.0), 1.0};
+    ParticleSurfacePiece body = {float4(0.0), 1.0, float3(0.0)};
     if (coverage.x > 0.0)
         body = shadeParticleSurfaceBody(uv, g_sampler, pixel, index, field, coverage.x, count == 4u);
 
-    ParticleSurfaceCompositeOutput presence = {float4(0.0), 1.0};
+    ParticleSurfacePiece presence = {float4(0.0), 1.0, float3(0.0)};
     if (coverage.y > 0.0)
         presence = shadeParticleSurfacePresence(uv, g_sampler, pixel, index, marker, coverage.y, count == 4u);
 
@@ -1823,31 +1951,74 @@ ParticleSurfaceCompositeOutput shadeParticleSurfacePresence(
 Texture2D<float> g_particle_visibility;
 Texture2DMS<float, 4> g_particle_visibility_msaa;
 
-float4 visibleParticlePiece(ParticleSurfaceCompositeOutput piece, float occluder_depth) {
+float4 visibleParticlePiece(ParticleSurfacePiece piece, float occluder_depth) {
     return piece.m_depth < occluder_depth && all(isfinite(piece.m_color)) ? piece.m_color : float4(0.0);
 }
 
 struct ParticleLayerSample {
     float4 m_color;
     float m_opaque_depth;
+    float4 m_motion;
 };
+
+float4 particleBodyMotion(ParticleSurfaceReconstruction field, float3 hit, float2 raster, float coverage) {
+    ParticleMotionDelta deltas[4];
+    float reference_weight = 0.0;
+    float2 reference = float2(0.0);
+    for (uint tap = 0u; tap < 4u; ++tap) {
+        deltas[tap] = (ParticleMotionDelta) 0;
+        const float weight = field.m_motion_weights[tap];
+        if (!(weight > 0.0)) { continue; }
+
+        const ParticleMotionDelta delta = g_particle_motion[field.m_rows[tap]];
+        deltas[tap] = delta;
+        if (delta.m_matched != 0u && weight > reference_weight) {
+            reference = float2(delta.m_x, delta.m_y);
+            reference_weight = weight;
+        }
+    }
+
+    float2 sum = float2(0.0);
+    float admitted = 0.0;
+    const float world_tolerance = 0.25 * g_particle_surface.m_pixel_world;
+    for (uint tap = 0u; tap < 4u; ++tap) {
+        const float2 delta = float2(deltas[tap].m_x, deltas[tap].m_y);
+        if (deltas[tap].m_matched != 0u && all(abs(delta - reference) <= world_tolerance)) {
+            admitted += field.m_motion_weights[tap];
+            sum += field.m_motion_weights[tap] * delta;
+        }
+    }
+
+    const float total = dot(field.m_motion_weights, float4(1.0));
+    const bool matched = admitted > 0.0;
+    const float confidence = matched ? coverage * admitted / total : coverage;
+    const uint cls = particleSurfaceClass(field.m_material) == kParticleDrawOptical ? 2u : 1u;
+    return particleMotionRecord((cls << 12u) | field.m_material, hit, raster,
+        matched ? sum / admitted : float2(0.0), matched, confidence);
+}
 
 ParticleLayerSample particleSurfaceLayerSample(
     float2 uv, SamplerState.Handle sampler, int2 pixel, int2 extent, uint index, float occluder_depth,
-    int2 crop_origin = int2(0)) {
+    int2 crop_origin = int2(0), bool write_motion = false) {
+    // Both layer entries shade four complementary footprints.
+    const bool complementarySamples = true;
     ParticleSurfaceMarker marker = particleSurfaceMarkerAt(pixel, index);
     int2 cell;
     float2 coverage = particleSurfaceFootprint(pixel, extent, index, marker, cell);
     float2 fraction = float2(pixel - cell) + kParticleSurfaceSamplePositions[index] - 0.5;
     ParticleSurfaceReconstruction field;
-    ParticleLayerSample result = {float4(0.0), 1.0};
-    // Both MSAA and single-sample layer entries shade four complementary footprints.
-    const bool complementarySamples = true;
+    ParticleLayerSample result = {float4(0.0), 1.0, float4(0.0)};
+    const float2 raster = float2(pixel - crop_origin) + kParticleSurfaceSamplePositions[index];
+    float body_coverage = 0.0;
     if (coverage.x > 0.0 && particleSurfaceReconstruct(cell, extent, fraction, field)) {
-        ParticleSurfaceCompositeOutput body = shadeParticleSurfaceBody(uv, sampler, pixel, index, field, coverage.x,
+        ParticleSurfacePiece body = shadeParticleSurfaceBody(uv, sampler, pixel, index, field, coverage.x,
             complementarySamples, crop_origin);
         float4 visible = visibleParticlePiece(body, occluder_depth);
         result.m_color += visible;
+        body_coverage = visible.a;
+        if (write_motion && body_coverage > 0.0) {
+            result.m_motion = particleBodyMotion(field, body.m_hit, raster, body_coverage);
+        }
         if (coverage.x == 1.0 && visible.a == 1.0 && particleSurfaceClass(field.m_material) != kParticleDrawOptical)
             result.m_opaque_depth = body.m_depth;
     }
@@ -1862,10 +2033,16 @@ ParticleLayerSample particleSurfaceLayerSample(
     }
 
     if (marker_coverage > 0.0) {
-        ParticleSurfaceCompositeOutput presence = shadeParticleSurfacePresence(uv, sampler, pixel, index, marker,
+        ParticleSurfacePiece presence = shadeParticleSurfacePresence(uv, sampler, pixel, index, marker,
             marker_coverage, complementarySamples, crop_origin);
         float4 visible = visibleParticlePiece(presence, occluder_depth);
         result.m_color += visible;
+        if (write_motion && visible.a > body_coverage) {
+            const uint cls = particleSurfaceClass(marker.m_material) == kParticleDrawOptical ? 2u : 1u;
+            const ParticleMotionDelta delta = g_particle_motion[marker.m_row];
+            result.m_motion = particleMotionRecord((cls << 12u) | marker.m_material, presence.m_hit, raster,
+                float2(delta.m_x, delta.m_y), delta.m_matched != 0u, visible.a);
+        }
         if (marker_coverage == 1.0 && visible.a == 1.0 && particleSurfaceClass(marker.m_material) != kParticleDrawOptical)
             result.m_opaque_depth = presence.m_depth;
     }
@@ -1937,13 +2114,36 @@ ParticleSurfaceCompositeOutput particleSceneOutput(ParticleLayerSample particle,
     return particleSceneOutput(particle, g_particle_scene.z != 0);
 }
 
+struct ParticleSurfaceSceneMotionOutput {
+    float4 m_color : SV_Target0;
+    float4 m_motion : SV_Target1;
+    float m_depth : SV_Depth;
+};
+
+[shader("fragment")] ParticleSurfaceSceneMotionOutput fragmentParticleSurfaceSceneMotion(
+    ParticleSurfaceCompositeVertexOutput input, uint index : SV_SampleIndex, uniform SamplerState.Handle g_sampler,
+    uniform int4 g_particle_scene) {
+    const float2 native_uv = EvaluateAttributeAtSample(input.uv, index);
+    uint width, height, samples;
+    g_particle_visibility_msaa.GetDimensions(width, height, samples);
+    const int2 scene_pixel = int2(floor(input.position.xy));
+    const int2 pixel = scene_pixel + g_particle_scene.xy;
+    const int2 extent = int2(g_grid_frame.m_viewport.zw);
+    const float2 uv = (native_uv * float2(width, height) + float2(g_particle_scene.xy)) / float2(extent);
+    const ParticleLayerSample particle = particleSurfaceLayerSample(
+        uv, g_sampler, pixel, extent, index, g_particle_visibility_msaa.Load(scene_pixel, int(index)),
+        g_particle_scene.xy, g_particle_scene.z == 0);
+    const ParticleSurfaceCompositeOutput scene = particleSceneOutput(particle, g_particle_scene.z != 0);
+    return {scene.m_color, particle.m_motion, scene.m_depth};
+}
+
 [shader("fragment")] ParticleSurfaceCompositeOutput fragmentParticleSurfaceSceneSingle(
     ParticleSurfaceCompositeVertexOutput input, uniform SamplerState.Handle g_sampler, uniform int4 g_particle_scene) {
     int2 scene_pixel = int2(floor(input.position.xy));
     int2 pixel = scene_pixel + g_particle_scene.xy;
     int2 extent = int2(g_grid_frame.m_viewport.zw);
     float depth = g_particle_visibility.Load(int3(scene_pixel, 0));
-    ParticleLayerSample result = {float4(0.0), 0.0};
+    ParticleLayerSample result = {float4(0.0), 0.0, float4(0.0)};
     for (uint index = 0u; index < 4u; ++index) {
         float2 uv = (float2(pixel) + kParticleSurfaceSamplePositions[index]) / float2(extent);
         ParticleLayerSample footprint = particleSurfaceLayerSample(
@@ -2093,8 +2293,11 @@ uint particleFilterMask(int2 texel, int2 extent, int2 axis, uint centre, uint sh
             positive = particleFilterLabel(texel + offset, extent);
         }
 
-        if (negative != 0u || positive != 0u)
-            return negative == 0u ? positive : (positive == 0u ? negative : min(negative, positive));
+        if (negative != 0u || positive != 0u) {
+            return negative == 0u ||
+                (positive != 0u && particleFieldMaterial(positive) < particleFieldMaterial(negative))
+                ? positive : negative;
+        }
     }
 
     return 0u;
@@ -2119,7 +2322,7 @@ void sumParticleFilterChunk(uint start, uint taps, uint mask, bool liquid, inout
         sum.m_total_weight += weight;
         sum.m_total_density += weight * heat_and_coverage.a;
 
-        uint label = s_filter_label[neighbour];
+        uint label = particleFieldMaterial(s_filter_label[neighbour]);
         if (label != 0u && label != mask)
             continue;
 
@@ -2157,7 +2360,8 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
     loadParticleFilterChunk(lane, origin, extent, horizontal, -int(shared_radius), taps);
     uint start = row * (kParticleSurfaceFilterTile + taps - 1u) + column;
     bool inside = all(texel < extent);
-    uint mask = inside ? particleFilterMask(texel, extent, axis, start + shared_radius, shared_radius, radius) : 0u;
+    const uint owner = inside ? particleFilterMask(texel, extent, axis, start + shared_radius, shared_radius, radius) : 0u;
+    uint mask = particleFieldMaterial(owner);
     bool liquid = mask != 0u && particleMaterialLiquid(g_terrain_visuals[mask]);
     ParticleFilterSum sum = (ParticleFilterSum) 0;
     if (mask != 0u)
@@ -2190,7 +2394,7 @@ void particleSurfaceFilterTile(uint3 thread : SV_GroupThreadID, uint3 group : SV
     if (liquid)
         geometry.r = unpackHalf(packHalf(geometry.r));
 
-    g_particle_filter_target_label[texel] = mask;
+    g_particle_filter_target_label[texel] = owner;
     g_particle_filter_target_front_depth[texel] = sum.m_depth_weight > 0.0 ? sum.m_depth / sum.m_depth_weight : 0.0;
     g_particle_filter_target_base[texel] = sum.m_base * inverse;
     g_particle_filter_target_normal[texel] = geometry;
@@ -2302,7 +2506,7 @@ RWStructuredBuffer<float4> g_particle_depth_probe_out;
     int2 cell = int2(thread.xy);
     for (uint tap = 0u; tap < 4u; ++tap) {
         int2 texel = cell + int2(int(tap & 1u), int(tap >> 1u));
-        labels[tap] = g_particle_filter_source_label.Load(int3(texel, 0));
+        labels[tap] = particleFieldMaterial(g_particle_filter_source_label.Load(int3(texel, 0)));
         depths[tap] = g_particle_filter_source_front_depth.Load(int3(texel, 0));
     }
 

@@ -590,7 +590,8 @@ namespace pP {
     Expected<GridPass::GridCachedPipeline *> GridPass::particleSurfacePipeline_(
         rhi::IDevice &device, const RenderPipelineSignature &signature, rhi::IShaderProgram *const program,
         std::optional<RenderPipelineKey> &key, std::optional<GridCachedPipeline> &cache,
-        const EParticleSurfacePipelineState state, const bool depth_write, const char *const label) {
+        const EParticleSurfacePipelineState state, const bool depth_write, const char *const label,
+        const bool write_motion) {
         const auto formats = signature.colorFormats();
         PPR_RETURN_UNEXPECTED_ON_FAIL(
             GridPass, program != nullptr and not formats.empty() and formats.size() <= 3u
@@ -615,7 +616,8 @@ namespace pP {
                 auto &target = targets[index];
                 target.format = formats[index];
                 if (index == 1u and signature.hasSceneMotion()) {
-                    target.writeMask = rhi::RenderTargetWriteMask::None;
+                    target.writeMask = write_motion and not depth_write ? rhi::RenderTargetWriteMask::All
+                                                                        : rhi::RenderTargetWriteMask::None;
                     continue;
                 }
 
@@ -1170,6 +1172,12 @@ namespace pP {
 
         const auto viewport = rhi::Viewport::fromSize(float(raster.m_extent.x), float(raster.m_extent.y));
         const auto scissor = rhi::ScissorRect::fromSize(u32(raster.m_extent.x), u32(raster.m_extent.y));
+        const CameraSnapshot original = m_camera_view;
+        m_camera_view = raster.m_camera;
+        PPR_DEFER {
+            m_camera_view = original;
+        };
+
         return prepareParticleSurface_(context, raster.m_camera, viewport, scissor, raster.m_pixel_world);
     }
 
@@ -1544,7 +1552,7 @@ namespace pP {
 
     std::error_code GridPass::renderParticlesBeforeHable(
         const DrawContext &context, rhi::ITextureView &opaque_depth, const ParticleLayerRaster &raster,
-        const bool stationary) {
+        const bool stationary, const GridParticleMotionFrame *const motion) {
         if (not m_world.m_particle_surface.admitted() or
             m_particle_surface_preparation == EParticleSurfacePreparation::skipped) {
             return {};
@@ -1580,7 +1588,8 @@ namespace pP {
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
 
-        auto &program = m_particle_scene_programs[msaa ? 1u : 0u];
+        const bool write_motion = signature.hasSceneMotion() and motion and motion->m_snapshot;
+        auto &program = m_particle_scene_programs[write_motion ? 2u : (msaa ? 1u : 0u)];
         if (not program) {
             shader::SharedModule module{};
             PPR_RETURN_ERROR_ON_FAIL(
@@ -1588,15 +1597,18 @@ namespace pP {
                 m_shader_service->loadModuleFromFile(
                     m_content_dir / TEXT("shaders") / TEXT("grid_tiles.slang"), "grid_tiles", module.writeRef()));
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass, createParticleSurfaceProgram(
-                              context.m_device, module, "vertexParticleSurfaceComposite",
-                              msaa ? "fragmentParticleSurfaceScene" : "fragmentParticleSurfaceSceneSingle", program));
+                GridPass,
+                createParticleSurfaceProgram(
+                    context.m_device, module, "vertexParticleSurfaceComposite",
+                    write_motion ? "fragmentParticleSurfaceSceneMotion"
+                                 : (msaa ? "fragmentParticleSurfaceScene" : "fragmentParticleSurfaceSceneSingle"),
+                    program));
         }
 
         constexpr std::array modes{
             EParticleSurfacePipelineState::scene_preserve, EParticleSurfacePipelineState::scene_dynamic,
             EParticleSurfacePipelineState::scene_opaque_depth};
-        const u32 color_pass = msaa and not stationary ? 1u : 0u;
+        const u32 color_pass = msaa and not stationary and not write_motion ? 1u : 0u;
         for (const u32 index: {color_pass, 2u}) {
             const bool depth_write = modes[index] == EParticleSurfacePipelineState::scene_opaque_depth;
             if (depth_write and not particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque)) {
@@ -1606,13 +1618,13 @@ namespace pP {
             const auto pipeline = particleSurfacePipeline_(
                 context.m_device, signature, program.get(), m_particle_scene_keys[index],
                 m_particle_scene_pipelines[index], modes[index], depth_write,
-                depth_write ? "grid particle opaque depth" : "grid particle scene blend");
+                depth_write ? "grid particle opaque depth" : "grid particle scene blend", write_motion);
             PPR_RETURN_ERROR_ON_FAIL(GridPass, pipeline);
 
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass,
-                drawParticleSurface_(
-                    context, **pipeline, EGridParticleDrawClass::opaque, &opaque_depth, &raster, depth_write));
+                GridPass, drawParticleSurface_(
+                              context, **pipeline, EGridParticleDrawClass::opaque, &opaque_depth, &raster, depth_write,
+                              write_motion ? motion : nullptr));
         }
 
         return {};
@@ -1620,9 +1632,13 @@ namespace pP {
 
     std::error_code GridPass::drawParticleSurface_(
         const DrawContext &context, GridCachedPipeline &composite, const EGridParticleDrawClass draw_class,
-        rhi::ITextureView *const visibility, const ParticleLayerRaster *const scene, const bool depth_only) {
+        rhi::ITextureView *const visibility, const ParticleLayerRaster *const scene, const bool depth_only,
+        const GridParticleMotionFrame *const motion) {
         auto *const root = composite.m_slot_roots[m_particle_surface_slot].get();
         rhi::ShaderCursor cursor{root};
+        if (motion) {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, bindParticleMotion_(cursor, *motion));
+        }
 
         // Shading lives here, so this root carries the deferred response's own
         // inputs and retains the backdrop it samples until the submission

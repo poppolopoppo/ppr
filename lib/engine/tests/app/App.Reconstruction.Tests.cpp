@@ -2979,6 +2979,263 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(same(resolved.m_view.m_valid, extent));
         };
 
+        struct ParticleWriterProbe {
+            using Sample = Gpu::Fixture::SceneSample;
+            Gpu::Fixture m_gpu{};
+            GridPass m_grid{};
+            PresentationGrid m_presentation{};
+            std::shared_ptr<std::atomic<u64>> m_live{std::make_shared<std::atomic<u64>>(1u)};
+
+            void initialize() {
+                m_gpu.initialize();
+                PPR_TEST_ASSERT(not m_grid.initialize(*m_gpu.m_rhi, *m_gpu.m_shaders, std::filesystem::current_path()));
+                const auto grid = makePresentationGrid(int2{144, 96}, 3u);
+                PPR_TEST_ASSERT(grid.has_value());
+                m_presentation = *grid;
+
+                GridStagedFrame stage{};
+                stage.m_world_edge = WorldLightingPass::kWorldEdge;
+                stage.m_terrain_visuals = {
+                    {.m_material_id = 1u, .m_color_rgba = 0xff0000ffu, .m_ior = 1.0f},
+                    {.m_material_id = 2u,
+                        .m_color_rgba = 0x0080ff80u,
+                        .m_ior = 1.0f,
+                        .m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend},
+                    {.m_material_id = 3u, .m_color_rgba = 0x00ff00ffu, .m_ior = 1.0f}};
+                PPR_TEST_ASSERT(not m_grid.applyStagedFrame(stage));
+            }
+
+            void shutdown() {
+                PPR_TEST_ASSERT(not m_gpu.m_queue->waitOnHost());
+                PPR_TEST_ASSERT(not m_grid.shutdown());
+                m_gpu.shutdown();
+            }
+
+            void publish(const u64 epoch, const float shift) {
+                auto &device = m_gpu.m_rhi->getDevice();
+                const auto buffer = [&](const auto &data) {
+                    rhi::BufferDesc desc{};
+                    desc.elementSize = static_cast<u32>(sizeof(data.front()));
+                    desc.size = data.size() * sizeof(data.front());
+                    desc.usage = rhi::BufferUsage::ShaderResource;
+                    desc.defaultState = rhi::ResourceState::ShaderResource;
+                    rhi::ComPtr<rhi::IBuffer> result;
+                    PPR_TEST_ASSERT(not make_error_code(device.createBuffer(desc, data.data(), result.writeRef())));
+                    return result;
+                };
+
+                std::array<GridParticleMetadataRow, 3u> rows{};
+                std::array<std::array<float, 18u>, 2u> hot{};
+                std::array<std::array<float, 7u>, 2u> cold{};
+                for (u32 row = 0u; row < rows.size(); ++row) {
+                    rows[row] = {
+                        .m_id_low = row + 1u,
+                        .m_source_row = row,
+                        .m_material_temperature = row + 1u,
+                        .m_radius = 0.21f};
+                }
+
+                hot[0][0] = 10.36f + shift;
+                hot[1][0] = 11.0f + shift;
+                for (u32 row = 0u; row < hot.size(); ++row) {
+                    hot[row][1] = 11.0f;
+                    hot[row][15] = 1.0f;
+                    cold[row][1] = 0.15f;
+                    cold[row][2] = 1.0f;
+                }
+
+                rows[2].m_source_row = 0xffff'ffffu;
+                rows[2].m_gas_x = 8.64f + shift;
+                rows[2].m_gas_y = 8.0f;
+                const auto metadata = prepareGridParticleMetadata(device, rows, 2u, 1.0, epoch);
+                PPR_TEST_ASSERT(metadata.has_value());
+                m_live->store(epoch, std::memory_order_release);
+                PPR_TEST_ASSERT(not m_grid.applyGpuParticleView(
+                    GridParticleGpuView{
+                        .m_numerical = buffer(hot),
+                        .m_readonly = buffer(cold),
+                        .m_metadata = *metadata,
+                        .m_live_epoch = m_live,
+                        .m_world = m_grid.activeWorldIdentity(),
+                        .m_device_epoch = epoch,
+                        .m_publication = epoch,
+                        .m_joint_tick = epoch}));
+            }
+
+            struct Result {
+                std::vector<Sample> m_motion{};
+                std::vector<Sample> m_scene{};
+                float m_projection_scale{};
+            };
+
+            static void drawParticles(
+                GridPass &grid, const DrawContext &draw, rhi::ITextureView &depth,
+                const GridPass::ParticleLayerRaster &raster, const GridParticleMotionFrame *motion) {
+                PPR_TEST_ASSERT(not grid.renderParticlesBeforeHable(draw, depth, raster, false, motion));
+                PPR_TEST_ASSERT(not grid.renderGasParticles(draw, motion));
+            }
+
+            Result draw(const u64 cut, const bool write_motion = true, const float camera_pan = 0.0f) {
+                auto &pass = m_gpu.m_pass;
+                auto &device = m_gpu.m_rhi->getDevice();
+                CameraModel model{};
+                model.m_origin = float3{8.0f + camera_pan, 8.0f, -3.5f};
+                model.m_fov = 0.65f;
+                model.m_z_near = 0.125f;
+                model.m_z_far = 16.0f;
+                Camera camera{ECameraProjection::perspective};
+                const auto window = m_presentation.m_window;
+                camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, window.x, window.y}});
+                PPR_TEST_ASSERT(not pass.beginFrame(
+                    device, camera.getSnapshot(), m_presentation, m_grid.activeWorldIdentity(), cut,
+                    m_gpu.m_fence.completed()));
+
+                auto *const motion_view = write_motion ? pass.sceneMotionView() : nullptr;
+                auto *const motion = write_motion ? &pass.stagedParticleMotionFrame() : nullptr;
+                if (motion) {
+                    pass.stageMotionBaseline(pass.stagedMotionReference().m_serial);
+                }
+
+                const auto effective = pass.effectiveGrid();
+                const auto raster = effective.m_raster;
+                const auto scene_camera = pass.sceneCamera();
+                const auto viewport = rhi::Viewport::fromSize(float(raster.x), float(raster.y));
+                const auto scissor = rhi::ScissorRect::fromSize(u32(raster.x), u32(raster.y));
+                const auto guarded = m_grid.guardParticleRaster(scene_camera);
+                PPR_TEST_ASSERT(guarded.has_value());
+                auto &color = pass.sceneTexture();
+                auto &depth = pass.sceneDepthView();
+                const auto color_view = color.getDefaultView();
+
+                const auto composite = [&](const PreRenderContext &context) {
+                    PPR_TEST_ASSERT(not m_grid.update(TimeSpan{}, scene_camera, true));
+                    PPR_TEST_ASSERT(not m_grid.prepareBackgroundInputs(context, scene_camera, viewport, scissor));
+                    PPR_TEST_ASSERT(not m_grid.prepareBackground(context, scene_camera, viewport, scissor));
+                    PPR_TEST_ASSERT(not m_grid.prepareGpuParticles(context));
+                    if (motion) {
+                        PPR_TEST_ASSERT(not m_grid.prepareParticleMotion(context, *motion));
+                        pass.stageParticleDrawnClasses(7u);
+                    }
+
+                    PPR_TEST_ASSERT(not m_grid.prepareParticleSurfaceLayer(context, *guarded));
+                    const auto snapshot = pass.snapshotOpaqueDepth(context);
+                    PPR_TEST_ASSERT(snapshot.has_value());
+
+                    const std::array colors{
+                        rhi::RenderPassColorAttachment{.view = color_view, .loadOp = rhi::LoadOp::Load},
+                        rhi::RenderPassColorAttachment{.view = motion_view, .loadOp = rhi::LoadOp::Load}};
+                    const rhi::RenderPassDepthStencilAttachment loaded_depth{
+                        .view = &depth, .depthLoadOp = rhi::LoadOp::Load};
+                    const rhi::RenderPassDesc desc{
+                        .colorAttachments = colors.data(),
+                        .colorAttachmentCount = write_motion ? 2u : 1u,
+                        .depthStencilAttachment = &loaded_depth};
+                    auto *const resumed = context.m_encoder.beginRenderPass(desc);
+                    PPR_TEST_ASSERT(resumed != nullptr);
+                    PPR_DEFER {
+                        resumed->end();
+                    };
+
+                    RenderPipelineSignature signature{};
+                    signature.m_color_formats = {rhi::Format::RGBA16Float, rhi::Format::RGBA32Float};
+                    signature.m_color_format_count = write_motion ? 2u : 1u;
+                    signature.m_sample_count = SampleCount::x4;
+                    signature.m_sample_quality = color.getDesc().sampleQuality;
+                    signature.m_depth_stencil_format = rhi::Format::D32Float;
+                    const RenderPipelineKey key{signature};
+                    const DrawContext draw{device, *resumed, key, viewport, scissor, raster, m_gpu.m_fence.completed()};
+                    drawParticles(m_grid, draw, **snapshot, *guarded, motion);
+                };
+
+                const u64 serial = m_gpu.renderScene(
+                    m_presentation, 17u, float4{0.0f, 0.0f, 0.0f, 1.0f}, true, composite, std::nullopt, motion_view);
+                m_grid.notifyFrameSubmitted(m_gpu.m_last_value);
+                Result result;
+                result.m_scene = m_gpu.dumpScene(color, depth, effective);
+                if (motion_view) {
+                    result.m_motion = m_gpu.dumpScene(*motion_view->getTexture(), effective);
+                }
+
+                result.m_projection_scale = scene_camera.m_jittered_view_projection[0].x * float(raster.x);
+                std::ignore = m_gpu.resolveScene(serial);
+                return result;
+            }
+
+            static u32 key(const Sample &sample) {
+                const u32 first = static_cast<u32>(std::bit_cast<float>(sample[0]));
+                const u32 second = static_cast<u32>(std::bit_cast<float>(sample[1]));
+                return ((first >> 16u) | ((second >> 16u) << 8u)) >> 2u;
+            }
+        };
+
+        PPR_UNIT_TEST (gpu_live_particle_motion_tracks_fixed_camera) {
+            ParticleWriterProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.shutdown();
+            };
+            probe.publish(1u, 0.0f);
+            std::ignore = probe.draw(0u);
+            probe.publish(2u, 0.125f);
+            const auto frame = probe.draw(0u);
+            std::array<u32, 3u> matched{};
+            for (const auto &sample: frame.m_motion) {
+                const float prior_view_z = std::bit_cast<float>(sample[3]);
+                const u32 key = probe.key(sample);
+                if (key == 0u or prior_view_z <= 0.0f) {
+                    continue;
+                }
+
+                const auto channel = static_cast<u32>(std::bit_cast<float>(sample[0]));
+                const float dx = Gpu::fromHalf(static_cast<u16>(channel));
+                PPR_TEST_ASSERT(std::abs(dx + 0.125f * frame.m_projection_scale / prior_view_z) < 0.012f);
+                const u32 draw_class = key >> 12u;
+                PPR_TEST_ASSERT(draw_class >= 1u and draw_class <= matched.size());
+                ++matched[draw_class - 1u];
+            }
+
+            PPR_TEST_ASSERT(std::ranges::all_of(matched, [](u32 samples) { return samples > 0u; }));
+        };
+
+        PPR_UNIT_TEST (gpu_frozen_live_liquid_blends_across_phases) {
+            ParticleWriterProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.shutdown();
+            };
+            probe.publish(1u, 0.0f);
+            std::ignore = probe.draw(0u);
+            for (u32 phase = 0u; phase < 4u; ++phase) {
+                const auto frame = probe.draw(0u);
+                const auto visible = std::ranges::find_if(frame.m_motion, [&](const auto &sample) {
+                    return probe.key(sample) == 0x2002u and std::bit_cast<float>(sample[3]) > 0.0f;
+                });
+                PPR_TEST_ASSERT(visible != frame.m_motion.end());
+                const auto channel = static_cast<u32>(std::bit_cast<float>((*visible)[0]));
+                PPR_TEST_ASSERT(std::abs(Gpu::fromHalf(static_cast<u16>(channel))) < 0.001f);
+            }
+
+            const auto panned = probe.draw(0u, true, 0.125f);
+            PPR_TEST_ASSERT(std::ranges::any_of(panned.m_motion, [&](const auto &sample) {
+                return probe.key(sample) == 0x2002u and
+                       Gpu::fromHalf(static_cast<u16>(static_cast<u32>(std::bit_cast<float>(sample[0])))) > 0.5f;
+            }));
+        };
+
+        PPR_UNIT_TEST (gpu_particle_motion_respects_msaa_composition) {
+            ParticleWriterProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.shutdown();
+            };
+            probe.publish(1u, 0.0f);
+            const auto baseline = probe.draw(1u, false);
+            const auto motion = probe.draw(2u);
+            PPR_TEST_ASSERT(motion.m_scene == baseline.m_scene);
+            PPR_TEST_ASSERT(
+                std::ranges::any_of(motion.m_motion, [&](const auto &sample) { return probe.key(sample) == 0x2002u; }));
+        };
+
         PPR_UNIT_TEST (gpu_frozen_liquid_keeps_scene_history_eligibility) {
             Gpu::Fixture fixture{};
             fixture.initialize();
@@ -5690,6 +5947,9 @@ namespace pP::tests::detail {
                 gpu_opaque_snapshot_copies_depth_at_both_sample_counts,
                 gpu_scene_without_particle_surface_fits_at_device_limit,
                 gpu_frozen_liquid_keeps_scene_history_eligibility,
+                gpu_live_particle_motion_tracks_fixed_camera,
+                gpu_frozen_live_liquid_blends_across_phases,
+                gpu_particle_motion_respects_msaa_composition,
                 gpu_particle_spline_crops_odd_p3_without_stretching,
                 gpu_mixed_depth_silhouette_accepts_and_blends_history,
                 gpu_dynamic_tap_rejects_but_mixed_clear_tap_preserves_history,
