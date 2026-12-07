@@ -3,6 +3,16 @@ module;
 #include "pP/UnitTest.h"
 #include <cstdio>
 #include <cstdlib>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 module game.tests;
 
@@ -1303,6 +1313,69 @@ namespace pP::game::tests::detail::checkpoint {
     // durable two-generation publication
     // ------------------------------------------------------------------
 
+    PPR_UNIT_TEST (checkpoint_slot_contention_returns_busy_until_released) {
+        Fixture fixture;
+        const auto &catalog = *fixture.m_catalog;
+        auto checkpoint = editedCheckpoint(catalog);
+        WorldCheckpointSlot slot{fixture.m_root / "world"};
+        PPR_TEST_ASSERT(not slot.publish(checkpoint, catalog));
+
+        checkpoint.m_tick = 20u;
+        checkpoint.m_snapshot.m_bodies.m_replay_ticks = 20u;
+        const auto path = fixture.m_root / "world.lock";
+        std::future<std::pair<std::error_code, std::error_code>> contender;
+        bool returned_while_locked{};
+        {
+#if defined(_WIN32)
+            const HANDLE holder = ::CreateFileW(
+                path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            PPR_TEST_ASSERT(holder != INVALID_HANDLE_VALUE);
+            PPR_DEFER {
+                std::ignore = ::CloseHandle(holder);
+            };
+
+            OVERLAPPED range{};
+            PPR_TEST_ASSERT(
+                ::LockFileEx(holder, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0u, 1u, 0u, &range));
+#else
+            const int holder = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+            PPR_TEST_ASSERT(holder >= 0);
+            PPR_DEFER {
+                std::ignore = ::close(holder);
+            };
+
+            PPR_TEST_ASSERT(::flock(holder, LOCK_EX | LOCK_NB) == 0);
+#endif
+
+            // Release the independent handle before testing the deadline so a
+            // regression to a blocking lock cannot strand the future.
+            contender = std::async(std::launch::async, [&] {
+                const auto recovered = slot.recover(catalog);
+                const auto recovery_error = recovered ? std::error_code{} : recovered.error();
+                return std::pair{recovery_error, slot.publish(checkpoint, catalog)};
+            });
+            returned_while_locked = contender.wait_for(std::chrono::seconds{5}) == std::future_status::ready;
+
+#if defined(_WIN32)
+            PPR_TEST_ASSERT(::UnlockFileEx(holder, 0u, 1u, 0u, &range) != 0);
+#else
+            PPR_TEST_ASSERT(::flock(holder, LOCK_UN) == 0);
+#endif
+        }
+
+        PPR_TEST_ASSERT(returned_while_locked);
+        const auto [recovery_error, publication_error] = contender.get();
+        PPR_TEST_ASSERT(recovery_error == std::errc::device_or_resource_busy);
+        PPR_TEST_ASSERT(publication_error == std::errc::device_or_resource_busy);
+
+        const auto previous = slot.recover(catalog);
+        PPR_TEST_ASSERT(previous and previous->m_tick == 19u);
+        PPR_TEST_ASSERT(not slot.publish(checkpoint, catalog));
+        const auto current = slot.recover(catalog);
+        PPR_TEST_ASSERT(current and current->m_tick == 20u);
+    };
+
     PPR_UNIT_TEST (checkpoint_slot_pins_last_durable_generation_until_exact_final_name_is_proven) {
         constexpr const char *child_slot = "PPR_TEST_CHECKPOINT_SLOT_REOPEN";
         const auto executable = hal::process::currentExecutablePath();
@@ -1927,6 +2000,7 @@ namespace pP::game::tests {
                 malformed_identity_metric_counts_and_payload_are_rejected_before_restore,
                 checkpoint_blob_references_ranges_and_wire_counts_are_checked,
                 envelope_ten_manifest_one_and_raw_snapshot_five_have_distinct_headers,
+                checkpoint_slot_contention_returns_busy_until_released,
                 checkpoint_slot_pins_last_durable_generation_until_exact_final_name_is_proven,
                 service_bay_restores_explicit_source_state_and_rejects_mismatched_cells,
                 saved_schedule_and_table_reject_invalid_values_without_mutating_live_world,

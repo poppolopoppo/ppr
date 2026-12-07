@@ -28,6 +28,7 @@ namespace pP::colony {
 #if defined(_WIN32)
             HANDLE m_file{INVALID_HANDLE_VALUE};
             static inline const HANDLE invalid_file = INVALID_HANDLE_VALUE;
+            bool m_locked{};
 #else
             int m_file{-1};
             static constexpr int invalid_file = -1;
@@ -74,16 +75,27 @@ namespace pP::colony {
 
             [[nodiscard]] std::error_code lock(const bool exclusive = true) {
 #if defined(_WIN32)
+                PPR_ASSERT(not m_locked);
                 OVERLAPPED range{};
-                const DWORD flags = exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0u;
+                const DWORD flags = LOCKFILE_FAIL_IMMEDIATELY | (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0u);
                 const bool locked = ::LockFileEx(m_file, flags, 0u, 1u, 0u, &range) != 0;
+                const bool contended = not locked and ::GetLastError() == ERROR_LOCK_VIOLATION;
+                m_locked = locked;
 #else
+                const int flags = LOCK_NB | (exclusive ? LOCK_EX : LOCK_SH);
                 int result;
                 do {
-                    result = ::flock(m_file, exclusive ? LOCK_EX : LOCK_SH);
+                    result = ::flock(m_file, flags);
                 } while (result == -1 and errno == EINTR);
                 const bool locked = result == 0;
+                const bool contended = not locked and errno == EWOULDBLOCK;
 #endif
+                if (contended) {
+                    // Report expected contention to the caller without waiting
+                    // on another process to release the slot.
+                    return std::make_error_code(std::errc::device_or_resource_busy);
+                }
+
                 PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, locked ? std::error_code{} : nativeCheckpointError());
                 return {};
             }
@@ -109,14 +121,25 @@ namespace pP::colony {
                 }
 
                 const auto file = std::exchange(m_file, invalid_file);
+                std::error_code first{};
 #if defined(_WIN32)
+                if (std::exchange(m_locked, false)) {
+                    // Closing a Win32 handle can release its lock later. A
+                    // caller may try to acquire this slot again immediately.
+                    OVERLAPPED range{};
+                    const bool unlocked = ::UnlockFileEx(file, 0u, 1u, 0u, &range) != 0;
+                    PPR_RETAIN_ERROR_ON_FAIL(
+                        CheckpointStorage, first, unlocked ? std::error_code{} : nativeCheckpointError());
+                }
+
                 const bool closed = ::CloseHandle(file) != 0;
 #else
                 // Linux closes the descriptor even on EINTR; retry could close a reused descriptor.
                 const bool closed = ::close(file) == 0;
 #endif
-                PPR_RETURN_ERROR_ON_FAIL(CheckpointStorage, closed ? std::error_code{} : nativeCheckpointError());
-                return {};
+                PPR_RETAIN_ERROR_ON_FAIL(
+                    CheckpointStorage, first, closed ? std::error_code{} : nativeCheckpointError());
+                return first;
             }
 
             [[nodiscard]] std::error_code sync() const {
