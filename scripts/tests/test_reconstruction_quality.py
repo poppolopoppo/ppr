@@ -1,11 +1,14 @@
 import contextlib
+import csv
 import io
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import reconstruction_quality as quality
@@ -75,6 +78,24 @@ class FirstVisibilityTests(unittest.TestCase):
         samples = np.zeros((4, 1, 1, 3), dtype=np.uint8)
         measured = quality.first_visibility(samples, samples, (2, 3, 0, 1), 2)
         self.assertEqual(measured.first_passing_cycle, (0, 3))
+
+    def test_reference_only_reset_at_phase_zero_invalidates_pair(self):
+        fields = ("sequence", "phase", "width", "height", "pixel_scale",
+                  "joint_tick", "terrain_revision", "reset")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, reset in (("capture", None), ("reference", 5)):
+                arm = root / name
+                arm.mkdir()
+                with (arm / "frames.csv").open("w", newline="", encoding="utf-8") as stream:
+                    writer = csv.writer(stream)
+                    writer.writerow(fields)
+                    for sequence, phase in enumerate((0, 1, 2, 3, 0, 1, 2, 3), 1):
+                        writer.writerow((sequence, phase, 1280, 720, 1, 42, 17, int(sequence == reset)))
+                        Image.new("RGB", (1280, 720)).save(arm / f"frame-{sequence:03}.png")
+
+            with self.assertRaisesRegex(ValueError, "reference.*reset.*A5"):
+                quality.measure_pair(root / "capture", root / "reference", 1, 1, 8, 2)
 
     def test_reveal_requires_zero_weight_as_well_as_exact_fp16(self):
         new = np.array([[True, True, False]])

@@ -166,6 +166,8 @@ def measure_pair(capture, reference, first, reference_first, last, tolerance):
             raise ValueError(f"{capture}: A{seq} and reference A{ref} differ in camera or sky")
         if seq != first and a["reset"] != "0":
             raise ValueError(f"{capture}: new camera/history reset inside the measured segment at A{seq}")
+        if ref != reference_first and b["reset"] != "0":
+            raise ValueError(f"{reference}: new camera/history reset inside the reference segment at A{ref}")
         phases.append(int(a["phase"]))
     return first_visibility(load(capture, sequence, rows), load(reference, paired, target), phases, tolerance)
 
