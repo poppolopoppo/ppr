@@ -106,8 +106,8 @@ function(ppr_add_test_entry)
     set_property(TEST "${ppr_test_entry_name}" APPEND PROPERTY ENVIRONMENT_MODIFICATION
       "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=set:1"
       "LSAN_OPTIONS=string_append::suppressions=${CMAKE_SOURCE_DIR}/cmake/sanitizers/nvidia.lsan.supp"
-      "ASAN_OPTIONS=set:${ppr_asan_options_joined}"
-      "LD_PRELOAD=set:libX11.so.6"
+      "ASAN_OPTIONS=string_append::${ppr_asan_options_joined}"
+      "LD_PRELOAD=path_list_prepend:libX11.so.6"
     )
   endif()
   if(PPR_ENABLE_SANITIZER_UNDEFINED AND NOT MSVC)
