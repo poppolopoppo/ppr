@@ -3398,7 +3398,9 @@ namespace pP::game::tests::detail::checkpoint {
 
             const auto after = owner.m_runtime.accounting();
             PPR_TEST_ASSERT(after.has_value());
-            PPR_TEST_ASSERT(after->m_dispatches - before->m_dispatches == 152u);
+            PPR_TEST_ASSERT(
+                after->m_dispatches - before->m_dispatches ==
+                matter::kGameSubsteps * (7u + 2u * matter::kDefaultIterations));
             PPR_TEST_ASSERT(driver.matterState()->m_iterations == matter::kDefaultIterations);
         }
 
@@ -3441,10 +3443,10 @@ namespace pP::game::tests::detail::checkpoint {
 
                 const auto after = owner.m_runtime.accounting();
                 PPR_TEST_ASSERT(after.has_value());
-                // Nine discovery dispatches per substep, then initialization
+                // Seven discovery dispatches per substep, then initialization
                 // and one fused dispatch per admitted iteration.
                 PPR_TEST_ASSERT(
-                    after->m_dispatches - before->m_dispatches == matter::kGameSubsteps * (9u + 2u * iterations));
+                    after->m_dispatches - before->m_dispatches == matter::kGameSubsteps * (7u + 2u * iterations));
                 PPR_TEST_ASSERT(driver.matterState()->m_iterations == iterations);
             };
 

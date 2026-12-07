@@ -1987,7 +1987,7 @@ namespace pP::tests::detail::MatterGpu {
 
         for (std::size_t index = 0u; index < kCounts.size(); ++index) {
             const u32 iterations = kCounts[index];
-            const u64 expected_dispatches = static_cast<u64>(kSubsteps) * (9u + 2u * iterations);
+            const u64 expected_dispatches = static_cast<u64>(kSubsteps) * (7u + 2u * iterations);
             Array<double> wall_ms(kSampleTicks, 0.0);
             Array<double> gpu_ms(kSampleTicks, 0.0);
             u64 previous_signal = 0u, previous_gpu = 0u;
@@ -2033,7 +2033,7 @@ namespace pP::tests::detail::MatterGpu {
                 PPR_TEST_ASSERT(after.m_epoch == epoch + 1u and after.m_particle_count == kRows);
                 PPR_TEST_ASSERT(after.m_substeps == kSubsteps and after.m_last_readback_bytes == 6u * sizeof(u32));
 
-                // Attribution: nine maintenance dispatches around discovery plus one
+                // Attribution: seven maintenance dispatches around discovery plus one
                 // destination initialization and one fused dispatch per stage, in
                 // each of the eight substeps. The delta therefore scales with K.
                 const u64 dispatches = after.m_dispatches - before.m_dispatches;
@@ -2110,7 +2110,7 @@ namespace pP::tests::detail::MatterGpu {
         const u64 expected_row_copy = static_cast<u64>(kRows) * (sizeof(ParticleWrite) + sizeof(ParticleReadonly));
         for (std::size_t index = 0u; index < kCounts.size(); ++index) {
             PPR_TEST_ASSERT(
-                samples[index].m_dispatches_per_tick == static_cast<u64>(kSubsteps) * (9u + 2u * kCounts[index]));
+                samples[index].m_dispatches_per_tick == static_cast<u64>(kSubsteps) * (7u + 2u * kCounts[index]));
             PPR_TEST_ASSERT(samples[index].m_row_copy_bytes_per_tick == expected_row_copy);
         }
 
@@ -6945,9 +6945,9 @@ namespace pP::tests::detail::MatterGpu {
 
             const auto complete = fixture.m_solver.pollTick();
             PPR_TEST_ASSERT(complete and *complete);
-            // Nine maintenance dispatches around discovery, then one destination
+            // Seven maintenance dispatches around discovery, then one destination
             // initialization and one fused dispatch per stage.
-            PPR_TEST_ASSERT(fixture.m_solver.accounting().m_dispatches - dispatches == 9u + 2u * iterations);
+            PPR_TEST_ASSERT(fixture.m_solver.accounting().m_dispatches - dispatches == 7u + 2u * iterations);
 
             const auto state = fixture.publishCompletedTick();
             PPR_TEST_ASSERT(state.size() == 1u);

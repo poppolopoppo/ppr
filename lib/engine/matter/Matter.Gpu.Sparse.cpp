@@ -420,12 +420,19 @@ namespace pP::matter {
         encoder.setBufferState(&hot, rhi::ResourceState::UnorderedAccess);
         encoder.setBufferState(&cold, rhi::ResourceState::ShaderResource);
         encoder.clearBuffer(state.m_buffers.m_counters, sparseRange(state.m_buffers.m_counters));
-        encoder.clearBuffer(state.m_buffers.m_arguments, sparseRange(state.m_buffers.m_arguments));
         encoder.globalBarrier();
 
+        // The bucket count is fixed after discovery. Both indirect bucket
+        // consumers reuse that record, and insertion is direct. The first
+        // finalizer overwrites every argument word, including on failure.
+        // The producers flag overflow before publishing, so later kernels stop on error.
+        // Publish the page and fused-group records only after insertion.
+        constexpr auto dispatches = std::to_array<std::pair<u32, i32>>(
+            {{0u, -1}, {1u, -1}, {2u, 0}, {3u, -1}, {4u, 0}, {5u, -1}, {1u, -1}});
+        static_assert(dispatches.size() == kDiscoveryDispatchCount);
         const u32 row_groups = (profile.m_particle_count + 63u) / 64u;
-        for (const auto [kernel, indirect]: std::array<std::pair<u32, i32>, 9u>{
-                 {{0u, -1}, {1u, -1}, {2u, 0}, {1u, -1}, {3u, -1}, {4u, 0}, {1u, -1}, {5u, -1}, {1u, -1}}}) {
+
+        for (const auto [kernel, indirect]: dispatches) {
             encoder.pushDebugGroup(kSparseEntries[kernel], {});
             PPR_DEFER {
                 encoder.popDebugGroup();

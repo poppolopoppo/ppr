@@ -1947,7 +1947,7 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
                             state.m_particles.m_sparse.discover(
                                 *encoder, *state.m_particles.m_working_hot, *state.m_particles.m_working_cold,
                                 state.m_profile, not source_a, state.m_dispatch_roots));
-                        state.m_accounting.m_dispatches += 9u;
+                        state.m_accounting.m_dispatches += SparseGridStorage::kDiscoveryDispatchCount;
                         if (timing)
                             timing->mark(*encoder);
                     }

@@ -71,6 +71,8 @@ export namespace pP::matter {
             u32 admitted_row_capacity, u32 width, u32 height, const SparseGridStorage *donor);
 
     public:
+        static constexpr u32 kDiscoveryDispatchCount{7u};
+
         SparseGridStorage();
         ~SparseGridStorage();
         SparseGridStorage(SparseGridStorage &&) noexcept;
