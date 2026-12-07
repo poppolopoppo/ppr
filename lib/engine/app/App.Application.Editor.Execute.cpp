@@ -202,7 +202,25 @@ namespace pP {
                         : std::make_error_code(std::errc::invalid_argument));
 
         Renderer &renderer = getRenderer();
-        const auto lighting_error = m_grid_pass->collectWorldLightingCompleted(renderer.completedFenceValue());
+        auto *const trace = frameTrace();
+        const auto record_lighting = [trace](const WorldLightingPass::HrcGpuTiming &timing) noexcept {
+            trace->lane(
+                FrameTraceEvent{
+                    .m_event = "hrc",
+                    .m_phase = "completed",
+                    .m_mode = timing.m_full_solve ? "cold" : "warm",
+                    .m_fence = timing.m_submission,
+                    .m_lighting = {
+                        .m_projection_ms = timing.m_pairs[WorldLightingPass::kHrcTimingProjection],
+                        .m_exposure_ms = timing.m_pairs[WorldLightingPass::kHrcTimingExposure],
+                        .m_total_ms = timing.m_pairs[WorldLightingPass::kHrcTimingTotal],
+                        .m_stages_ms = timing.m_stages}});
+        };
+
+        const auto observer = trace ? std::optional<WorldLightingPass::HrcTimingObserver>{record_lighting}
+                                    : std::nullopt;
+        const auto lighting_error = m_grid_pass->collectWorldLightingCompleted(
+            renderer.completedFenceValue(), observer);
         if (lighting_error) {
             invalidateReleasedScene_();
             m_post_process->invalidateRetainedPicture();

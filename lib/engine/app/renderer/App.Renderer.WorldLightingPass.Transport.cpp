@@ -453,7 +453,14 @@ namespace pP {
         auto &attempt = resources.m_status[resources.m_attempt_slot];
         auto &encoder = context.m_encoder;
 
+        if (attempt.m_hrc_timing) {
+            encoder.writeTimestamp(attempt.m_hrc_timing, 2u * kHrcTimingExposure);
+        }
+
         PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encodeExposure_(context, frame.m_cell_size_m));
+        if (attempt.m_hrc_timing) {
+            encoder.writeTimestamp(attempt.m_hrc_timing, 2u * kHrcTimingExposure + 1u);
+        }
 
         // One root per stage entry. Slang may reflect unused module globals, so
         // bind from the entry call graphs, not by probing every root for a name.
@@ -462,19 +469,6 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldLighting, context.m_device.createRootShaderObject(
                                    resources.m_hrc_programs[entry].m_program, roots[entry].writeRef()));
-        }
-
-        if (attempt.m_hrc_timing) {
-            const std::error_code error = make_error_code(
-                attempt.m_hrc_timing->reset(0u, 2u * WorldLightingPass::kHrcTimingPairCount));
-            if (error) {
-                // Timing is optional; a pool that cannot be reset is disabled
-                // instead of failing the lighting submission, and a repeat
-                // failure must not warn on every solve.
-                resources.m_hrc_timing_disabled = true;
-                attempt.m_hrc_timing.setNull();
-                PPR_LOG_WARNING_ON_FAIL(WorldLighting, error);
-            }
         }
 
         // The attempt writes the tentative medium slot that rotates with the
@@ -617,11 +611,9 @@ namespace pP {
         PPR_DEFER {
             encoder.popDebugGroup();
         };
-        // Time slicing: the first accepted solve after a world/transport change
-        // is full so all four planes are seeded; afterwards one quadrant is
-        // solved per accepted attempt, rotating 0-3. The DC sum stays populated
-        // because the other three planes keep their published values.
-        const bool full_solve = resources.m_hrc_quadrant_cold > 0u;
+        // The first accepted solve seeds all four planes; later attempts
+        // rotate one quadrant while the other three retain their values.
+        const bool full_solve = attempt.m_hrc_full_solve;
         const u32 directional_planes = full_solve ? 4u : 1u;
         HrcStageFrame stage{
             .m_stage = EHrcStage::source,
@@ -639,9 +631,6 @@ namespace pP {
         // transition below, which already orders them.
         encoder.setBufferState(candidate_medium, rhi::ResourceState::ShaderResource);
 
-        // Reference dispatch strategy: one dispatch covers all four rotations
-        // (both parities are rows of the same grid) for a level. The source stage
-        // is single-plane.
         stage.m_batch_interval_stride = kHrcOffsets.back();
         stage.m_status = kNumericStageTerminal;
         for (u32 level = 0u; level <= kHrcTop; ++level) {
@@ -674,19 +663,16 @@ namespace pP {
             stage.m_stage = EHrcStage::down;
             stage.m_offset = kHrcOffsets[level];
             stage.m_adjacent = kHrcOffsets[level + 1u];
-            const u32 timing_pair = kHrcTimingDownFirst + (kHrcTop - 1u - level);
+            const u32 pair = kHrcTimingDownFirst + (kHrcTop - 1u - level);
             PPR_RETURN_ERROR_ON_FAIL(
                 WorldLighting,
-                dispatch(kHrcEntryDown, stage, hrcLevelRecords(level, false), directional_planes, false, timing_pair));
+                dispatch(kHrcEntryDown, stage, hrcLevelRecords(level, false), directional_planes, false, pair));
         }
 
         write ^= 1u;
         stage.m_stage = EHrcStage::draw;
         stage.m_status = kNumericStageFine;
-        // Bridge re-binds octants and display incident as shader-read resources
-        // below, so those transitions order Draw's writes, and Bridge's own root
-        // binds the status buffer as unordered access, which orders the shared
-        // atomic minima. Draw writes no sidecar.
+        // Bridge's read-only transitions order the sector and incident writes.
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, dispatch(kHrcEntryDraw, stage, kCellCount, directional_planes, false, kHrcTimingDraw));
 

@@ -156,7 +156,7 @@ namespace pP {
                 "tx=%llu revision=%llu baseline_frame=%llu expected_gen=%llu writer_sealed=%d "
                 "boundary_owner=%llu boundary_world=%llu boundary_sequence=%llu boundary_phase=%u "
                 "fence=%llu error=%d picture_frame=%llu picture_gen=%llu picture_camera=%llu picture_cut=%llu "
-                "picture_extent=%dx%d picture_slot=%u picture_serial=%llu picture_fence=%llu\n",
+                "picture_extent=%dx%d picture_slot=%u picture_serial=%llu picture_fence=%llu",
                 static_cast<long long>(nanos(entry.m_time - m_origin).count()), main ? "main" : "lane",
                 text(event.m_event), text(event.m_phase), text(event.m_reason), text(event.m_mode),
                 number(event.m_frame), number(event.m_generation), number(event.m_camera), number(event.m_camera_cut),
@@ -172,6 +172,22 @@ namespace pP {
                 number(picture.m_generation), number(picture.m_camera), number(picture.m_camera_cut),
                 static_cast<int>(picture.m_extent.x), static_cast<int>(picture.m_extent.y),
                 static_cast<unsigned>(picture.m_slot), number(picture.m_scene_serial), number(picture.m_fence));
+
+            if (event.m_lighting.m_total_ms > 0.0f) {
+                const auto &lighting = event.m_lighting;
+                std::fprintf(
+                    output, " projection_ms=%.6f exposure_ms=%.6f hrc_ms=%.6f",
+                    static_cast<double>(lighting.m_projection_ms), static_cast<double>(lighting.m_exposure_ms),
+                    static_cast<double>(lighting.m_total_ms));
+
+                constexpr std::array stages{"source", "trace", "upsweep", "sky", "down", "draw", "bridge"};
+                for (std::size_t stage = 0u; stage < stages.size(); ++stage) {
+                    std::fprintf(
+                        output, " %s_ms=%.6f", stages[stage], static_cast<double>(lighting.m_stages_ms[stage]));
+                }
+            }
+
+            std::fputc('\n', output);
         }
 
         std::fprintf(output, "# dropped_main=%zu dropped_lane=%zu\n", m_main->m_lost, m_lane->m_lost);

@@ -1285,7 +1285,9 @@ export namespace pP {
         // editor's definite pre-submit rejection calls this beside the lighting
         // discard; the ambiguous-submission quarantine is untouched.
         void discardUnsubmittedParticles() noexcept;
-        [[nodiscard]] std::error_code collectWorldLightingCompleted(FenceCompletionValue completed);
+        [[nodiscard]] std::error_code collectWorldLightingCompleted(
+            FenceCompletionValue completed,
+            std::optional<WorldLightingPass::HrcTimingObserver> observer = std::nullopt);
         [[nodiscard]] WorldLightingPass *activeWorldLightingForTest() const noexcept {
             return m_world.m_lighting.get();
         }

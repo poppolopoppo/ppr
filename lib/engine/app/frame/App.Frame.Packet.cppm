@@ -88,6 +88,11 @@ export namespace pP {
         u32 m_slot{std::numeric_limits<u32>::max()};
     };
 
+    struct FrameTraceLightingTiming {
+        float m_projection_ms{}, m_exposure_ms{}, m_total_ms{};
+        std::array<float, 7u> m_stages_ms{};
+    };
+
     struct FrameTraceEvent {
         // All text is a stable literal; the record owns only value stamps.
         const char *m_event{}, *m_phase{}, *m_reason{}, *m_mode{};
@@ -97,6 +102,7 @@ export namespace pP {
         WorldBoundary m_boundary{};
         FrameTracePicture m_picture{};
         FenceCompletionValue m_fence{};
+        FrameTraceLightingTiming m_lighting{};
         int2 m_extent{zero_v};
         int2 m_target{zero_v};
         float3 m_camera_origin{zero_v};

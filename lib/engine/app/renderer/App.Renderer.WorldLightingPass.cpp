@@ -325,9 +325,9 @@ namespace pP {
         }
 
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, projectionStorageBuffer(
-                               device, kResolvedCellBytes, sizeof(u32), nullptr, resources.m_cell_role,
-                               "world-lighting cell roles"));
+            WorldLighting,
+            projectionStorageBuffer(
+                device, kResolvedCellBytes, sizeof(u32), nullptr, resources.m_cell_role, "world-lighting cell roles"));
 
         const GridParticleMetadataRow empty_metadata{};
         PPR_RETURN_ERROR_ON_FAIL(
@@ -508,8 +508,24 @@ namespace pP {
         resources.m_bound_source_materials = inputs.m_source_materials;
         resources.m_bound_thermal_lut = inputs.m_thermal_lut;
         attempt.m_active_elapsed = frame.m_active_elapsed;
+        attempt.m_hrc_full_solve = resources.m_hrc_quadrant_cold > 0u;
         resources.m_world = inputs.m_particles.current() ? inputs.m_particles.m_world : GridWorldIdentity{};
         resources.m_last_sky_hour = frame.m_sky_hour;
+
+        if (attempt.m_hrc_timing) {
+            const auto error = make_error_code(attempt.m_hrc_timing->reset(0u, 2u * kHrcTimingPairCount));
+            if (error) {
+                // Timing is optional. Disable further queries for this resource generation.
+                resources.m_hrc_timing_disabled = true;
+                attempt.m_hrc_timing.setNull();
+                PPR_LOG_WARNING_ON_FAIL(WorldLighting, error);
+            }
+        }
+
+        if (attempt.m_hrc_timing) {
+            context.m_encoder.writeTimestamp(attempt.m_hrc_timing, 2u * kHrcTimingTotal);
+            context.m_encoder.writeTimestamp(attempt.m_hrc_timing, 2u * kHrcTimingProjection);
+        }
 
         if (auto encoding = encodeProjection_(context); encoding) {
             // Encoding failed before any submission: release the armed slot so
@@ -518,11 +534,19 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
         }
 
+        if (attempt.m_hrc_timing) {
+            context.m_encoder.writeTimestamp(attempt.m_hrc_timing, 2u * kHrcTimingProjection + 1u);
+        }
+
         // The resolved cells are now ordered before the scalar readers inside
         // the same encoder.
         if (auto encoding = encodeScalar_(context, frame); encoding) {
             discardUnsubmitted();
             PPR_RETURN_ERROR_ON_FAIL(WorldLighting, encoding);
+        }
+
+        if (attempt.m_hrc_timing) {
+            context.m_encoder.writeTimestamp(attempt.m_hrc_timing, 2u * kHrcTimingTotal + 1u);
         }
 
         return {};
@@ -698,7 +722,8 @@ namespace pP {
         }
     }
 
-    void WorldLightingPass::collectHrcTiming_(ProjectionStatusSlot &slot) noexcept {
+    void WorldLightingPass::collectHrcTiming_(
+        ProjectionStatusSlot &slot, const std::optional<HrcTimingObserver> observer) noexcept {
         if (not slot.m_hrc_timing or slot.m_submission == kFenceValueNone or m_device == nullptr) {
             return;
         }
@@ -721,6 +746,7 @@ namespace pP {
 
         HrcGpuTiming timing{};
         timing.m_submission = slot.m_submission;
+        timing.m_full_solve = slot.m_hrc_full_solve;
         for (u32 pair = 0u; pair < kHrcTimingPairCount; ++pair) {
             const u64 begin = ticks[2u * pair];
             const u64 end = ticks[2u * pair + 1u];
@@ -730,7 +756,9 @@ namespace pP {
 
             const float milliseconds = static_cast<float>(static_cast<double>(end - begin) * 1000.0 / frequency);
             timing.m_pairs[pair] = milliseconds;
-            timing.m_milliseconds += milliseconds;
+            if (pair <= kHrcTimingBridge) {
+                timing.m_milliseconds += milliseconds;
+            }
         }
 
         const auto sum_pairs = [&](const u32 first, const u32 count) {
@@ -751,6 +779,10 @@ namespace pP {
         // fence so the editor never pairs an older solve with this frame.
         if (not m_last_hrc_timing or m_last_hrc_timing->m_submission <= timing.m_submission) {
             m_last_hrc_timing = timing;
+        }
+
+        if (observer) {
+            (*observer)(timing);
         }
     }
 
@@ -805,7 +837,8 @@ namespace pP {
         return first_err;
     }
 
-    std::error_code WorldLightingPass::collectCompleted(const FenceCompletionValue completed) {
+    std::error_code WorldLightingPass::collectCompleted(
+        const FenceCompletionValue completed, const std::optional<HrcTimingObserver> observer) {
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting, m_resources ? std::error_code{} : std::make_error_code(std::errc::not_connected));
 
@@ -824,7 +857,7 @@ namespace pP {
                 continue;
             }
 
-            collectHrcTiming_(attempt);
+            collectHrcTiming_(attempt, observer);
             PPR_RETAIN_ERROR_ON_FAIL(WorldLighting, first_err, inspectAttempt_(attempt));
         }
 
@@ -999,15 +1032,13 @@ namespace pP {
         }
 
         PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, m_resources and m_resources->m_cell_role
-                               ? std::error_code{}
-                               : std::make_error_code(std::errc::not_connected));
+            WorldLighting, m_resources and m_resources->m_cell_role ? std::error_code{}
+                                                                    : std::make_error_code(std::errc::not_connected));
         PPR_RETURN_ERROR_ON_FAIL(
             WorldLighting,
             ownershipAvailable() ? std::error_code{} : std::make_error_code(std::errc::resource_unavailable_try_again));
         rhi::IBuffer *const cell_role = m_resources->m_cell_role.get();
-        PPR_RETURN_ERROR_ON_FAIL(
-            WorldLighting, roles.setBinding(rhi::Binding(cell_role, projectionRange(cell_role))));
+        PPR_RETURN_ERROR_ON_FAIL(WorldLighting, roles.setBinding(rhi::Binding(cell_role, projectionRange(cell_role))));
         roles_bound = true;
         return {};
     }

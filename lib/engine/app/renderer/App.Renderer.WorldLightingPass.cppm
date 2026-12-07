@@ -183,6 +183,7 @@ export namespace pP {
         static constexpr u32 kHrcTop{9u};
         // Timestamp pair order inside one accepted attempt: source, trace L0,
         // trace L1, upsweep L2..kHrcTop, sky, down kHrcTop-1..L0, draw, bridge.
+        // Setup ranges and the enclosing range are stored after the scalar pairs.
         static constexpr u32 kHrcTimingSource{0u};
         static constexpr u32 kHrcTimingTraceFirst{1u};
         static constexpr u32 kHrcTimingUpsweepFirst{3u};
@@ -190,7 +191,10 @@ export namespace pP {
         static constexpr u32 kHrcTimingDownFirst{kHrcTimingSky + 1u};
         static constexpr u32 kHrcTimingDraw{kHrcTimingDownFirst + kHrcTop};
         static constexpr u32 kHrcTimingBridge{kHrcTimingDraw + 1u};
-        static constexpr u32 kHrcTimingPairCount{kHrcTimingBridge + 1u};
+        static constexpr u32 kHrcTimingProjection{kHrcTimingBridge + 1u};
+        static constexpr u32 kHrcTimingExposure{kHrcTimingProjection + 1u};
+        static constexpr u32 kHrcTimingTotal{kHrcTimingExposure + 1u};
+        static constexpr u32 kHrcTimingPairCount{kHrcTimingTotal + 1u};
 
         // Fixed projection dispatch order. The status record index is the
         // numeric stage constant, not this count: the transport and fine stages
@@ -364,12 +368,35 @@ export namespace pP {
         // whose completion is unknown stays quarantined (never released).
         void discardUnsubmitted() noexcept;
 
+        // ------------------------------------------------------------------
+        // completed-attempt timing and settlement
+        // ------------------------------------------------------------------
+
+        static constexpr u32 kHrcStageGroupCount{7u};
+
+        struct HrcGpuTiming {
+            u64 m_submission{};
+            float m_milliseconds{};
+            // Source, trace L0-L1, upsweep L2-L9, sky, down L8-L0, draw, bridge.
+            std::array<float, kHrcStageGroupCount> m_stages{};
+            // Scalar pairs followed by projection, exposure and enclosing time.
+            std::array<float, kHrcTimingPairCount> m_pairs{};
+            bool m_full_solve{};
+        };
+
+        using HrcTimingObserver = std23::function_ref<void(const HrcGpuTiming &) noexcept>;
+
+        [[nodiscard]] std::optional<HrcGpuTiming> lastHrcGpuTiming() const noexcept;
+
         // Inspects every attempt whose submission completed at or below
         // `completed`. A completed failure stops further admission by returning
         // result_out_of_range (representational overflow) or
         // state_not_recoverable (invalid GPU arithmetic/state) after recording
-        // category/index/frame diagnostics.
-        [[nodiscard]] std::error_code collectCompleted(FenceCompletionValue completed);
+        // category/index/frame diagnostics. The optional borrowed callback
+        // observes each resolved timing synchronously, in slot order. It must
+        // not re-enter the pass.
+        [[nodiscard]] std::error_code collectCompleted(
+            FenceCompletionValue completed, std::optional<HrcTimingObserver> observer = std::nullopt);
 
         // Teardown: drains and inspects outstanding tickets. A pending or
         // failed attempt is reported instead of a successful teardown.
@@ -428,21 +455,6 @@ export namespace pP {
         // Last validated prepare sky selection, independent of submission.
         [[nodiscard]] i32 lastPreparedSkyHourForTest() const noexcept;
 
-        // One timestamp pair per scalar stage/level, grouped for display.
-        static constexpr u32 kHrcStageGroupCount{7u};
-
-        struct HrcGpuTiming {
-            u64 m_submission{};
-            float m_milliseconds{};
-            // Source, trace L0-L1, upsweep L2-L9, sky, down L8-L0, draw, bridge.
-            std::array<float, kHrcStageGroupCount> m_stages{};
-            // Per-pair values in submission order: source, trace L0/L1,
-            // upsweep L2..L9, sky, down L8..L0, draw, bridge.
-            std::array<float, kHrcTimingPairCount> m_pairs{};
-        };
-
-        [[nodiscard]] std::optional<HrcGpuTiming> lastHrcGpuTiming() const noexcept;
-
     private:
         // ------------------------------------------------------------------
         // projection ownership
@@ -479,6 +491,7 @@ export namespace pP {
             u64 m_accepted_frame{};
             bool m_pending{};
             bool m_copy_encoded{};
+            bool m_hrc_full_solve{};
         };
 
         struct DisplayField {
@@ -584,7 +597,7 @@ export namespace pP {
         [[nodiscard]] std::error_code encodeExposure_(const PreRenderContext &context, float cell_size);
         [[nodiscard]] std::error_code encodeScalar_(const PreRenderContext &context, const WorldLightingFrame &frame);
         [[nodiscard]] std::error_code inspectAttempt_(ProjectionStatusSlot &slot);
-        void collectHrcTiming_(ProjectionStatusSlot &slot) noexcept;
+        void collectHrcTiming_(ProjectionStatusSlot &slot, std::optional<HrcTimingObserver> observer) noexcept;
         void clearAttempt_(ProjectionStatusSlot &slot) noexcept;
         std::optional<HrcGpuTiming> m_last_hrc_timing{};
         void releaseResources_() noexcept;

@@ -3897,12 +3897,13 @@ namespace pP {
         settleParticleAttempt_();
     }
 
-    std::error_code GridPass::collectWorldLightingCompleted(const FenceCompletionValue completed) {
+    std::error_code GridPass::collectWorldLightingCompleted(
+        const FenceCompletionValue completed, const std::optional<WorldLightingPass::HrcTimingObserver> observer) {
         if (not m_world.m_lighting) {
             return {};
         }
 
-        PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->collectCompleted(completed));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, m_world.m_lighting->collectCompleted(completed, observer));
         return {};
     }
 

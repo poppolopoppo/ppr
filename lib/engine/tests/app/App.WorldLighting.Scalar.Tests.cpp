@@ -708,22 +708,48 @@ namespace pP::tests::detail::WorldLightingCascade {
         WorldLightingFrame lighting{};
         lighting.m_sky_hour = -1;
 
-        auto encoder = makeEncoder(fixture);
-        PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
-        PPR_TEST_ASSERT(not pass.prepare(context, inputs.inputs(), lighting));
-        PPR_TEST_ASSERT(not pass.finalize(context));
-        submit(fixture, *encoder);
-        pass.notifySubmitted(1u);
-        PPR_TEST_ASSERT(not pass.collectCompleted(1u));
+        for (const FenceCompletionValue fence: {1u, 2u}) {
+            auto encoder = makeEncoder(fixture);
+            PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
+            PPR_TEST_ASSERT(not pass.prepare(context, inputs.inputs(), lighting));
+            PPR_TEST_ASSERT(not pass.finalize(context));
+            submit(fixture, *encoder);
+            pass.notifySubmitted(fence);
+        }
 
-        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 1u);
+        std::array<std::optional<WorldLightingPass::HrcGpuTiming>, 2u> timing_by_fence{};
+        u32 observed{};
+        const auto observe = [&](const WorldLightingPass::HrcGpuTiming &timing) noexcept {
+            ++observed;
+            if (timing.m_submission >= 1u and timing.m_submission <= timing_by_fence.size()) {
+                timing_by_fence[timing.m_submission - 1u] = timing;
+            }
+        };
 
-        const auto timing = pass.lastHrcGpuTiming();
-        PPR_TEST_ASSERT(timing.has_value() and "HRC timestamp queries must resolve for the scalar timing gate");
+        const WorldLightingPass::HrcTimingObserver observer{observe};
+        PPR_TEST_ASSERT(not pass.collectCompleted(2u, observer));
+        PPR_TEST_ASSERT(not pass.collectCompleted(2u, observer));
+
+        PPR_TEST_ASSERT(pass.acceptedFrameForTest() == 2u);
+        PPR_TEST_ASSERT(observed == 2u);
+        PPR_TEST_ASSERT(timing_by_fence[0u] and timing_by_fence[1u]);
+        PPR_TEST_ASSERT(not timing_by_fence[1u]->m_full_solve);
+        const auto latest = pass.lastHrcGpuTiming();
+        PPR_TEST_ASSERT(latest and latest->m_submission == 2u);
+
+        const auto &timing = timing_by_fence[0u];
+        PPR_TEST_ASSERT(timing->m_submission == 1u);
+        PPR_TEST_ASSERT(timing->m_full_solve);
         PPR_TEST_ASSERT(timing->m_milliseconds > 0.0f);
 
         const float grouped = std::ranges::fold_left(timing->m_stages, 0.0f, std::plus{});
         PPR_TEST_ASSERT(std::abs(grouped - timing->m_milliseconds) <= 1.0e-3f * timing->m_milliseconds + 1.0e-3f);
+
+        const float projection = timing->m_pairs[WorldLightingPass::kHrcTimingProjection];
+        const float exposure = timing->m_pairs[WorldLightingPass::kHrcTimingExposure];
+        const float total = timing->m_pairs[WorldLightingPass::kHrcTimingTotal];
+        PPR_TEST_ASSERT(projection > 0.0f and exposure > 0.0f);
+        PPR_TEST_ASSERT(total + 1.0e-3f >= timing->m_milliseconds + projection + exposure);
     };
 
     PPR_UNIT_TEST (hrc_draw_quadrant_cost_matches_fixed_inputs) {
@@ -753,6 +779,15 @@ namespace pP::tests::detail::WorldLightingCascade {
 
         constexpr u64 accepted_frame = 0u;
         const WorldLightingFrame lighting{.m_sky_hour = -1};
+        {
+            auto abandoned = makeEncoder(fixture);
+            PreRenderContext context{fixture.device(), *abandoned, kFenceValueNone, {}};
+            PPR_TEST_ASSERT(not pass.prepare(context, fixed_inputs, lighting));
+            pass.discardUnsubmitted();
+            PPR_TEST_ASSERT(pass.acceptedFrameForTest() == accepted_frame);
+            PPR_TEST_ASSERT(not pass.lastHrcGpuTiming());
+        }
+
         const auto solve = [&](const FenceCompletionValue submission) {
             // Reset the accepted-frame seam so every solve has identical authored inputs.
             pass.setAcceptedFrameForTest(accepted_frame);
@@ -771,6 +806,8 @@ namespace pP::tests::detail::WorldLightingCascade {
         // notifySubmitted consumes the cold full seed without advancing quadrant 0.
         // Each non-cold solve advances afterwards, so the four warm solves use 0,1,2,3.
         solve(1u);
+        const auto cold_timing = pass.lastHrcGpuTiming();
+        PPR_TEST_ASSERT(cold_timing and cold_timing->m_full_solve and cold_timing->m_submission == 1u);
 
         // Pair order: source, trace L0/L1, upsweep L2..L9, sky, down L8..L0, draw, bridge.
         // Thus draw is pair 21; encodeScalar_ brackets its draw dispatch with this pair.
@@ -784,7 +821,7 @@ namespace pP::tests::detail::WorldLightingCascade {
 
             const auto timing = pass.lastHrcGpuTiming();
             PPR_TEST_ASSERT(timing.has_value() and "HRC timestamp queries must resolve for every warm quadrant");
-            PPR_TEST_ASSERT(timing->m_submission == submission);
+            PPR_TEST_ASSERT(timing->m_submission == submission and not timing->m_full_solve);
 
             const float draw = timing->m_pairs[draw_pair];
             PPR_TEST_ASSERT(std::isfinite(draw) and draw > 0.0f);
