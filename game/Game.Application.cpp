@@ -9104,7 +9104,7 @@ namespace demo {
                 game::lightingInspectionFrom(m_ui_state.m_world_light), m_ui_state.m_world_light.m_sky_hour,
                 cell_size_m, game::lightingControlsFrom(m_ui_state.m_world_light));
             setGridRenderTuning(m_ui_state.m_grid_tuning);
-            setSceneVisibility(m_ui_state.m_scene_visibility);
+            setSceneRenderSettings(m_ui_state.m_scene_render_settings);
 
             return super_t::render();
         }

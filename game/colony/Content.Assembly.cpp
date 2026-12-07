@@ -130,8 +130,8 @@ namespace pP::colony {
     }
 
     std::error_code validateMaterialSurface(
-        const MaterialAppearance &appearance, const bool terrain, const std::string_view source,
-        const std::string_view appearance_path, config::Diagnostics &diagnostics) {
+        const MaterialAppearance &appearance, const bool terrain, const EMaterialPhase phase,
+        const std::string_view source, const std::string_view appearance_path, config::Diagnostics &diagnostics) {
         const auto property = [&](const std::string_view name) {
             return std::string{appearance_path} + "." + std::string{name};
         };
@@ -155,10 +155,11 @@ namespace pP::colony {
 
         if (appearance.m_surface_texture) {
             PPR_RETURN_ERROR_ON_FAIL(
-                ContentAssembly, terrain ? std::error_code{}
-                                         : asset::reject(
-                                               diagnostics, source, property("surface_texture"),
-                                               "Only terrain materials may reference surface textures"));
+                ContentAssembly, terrain or phase == EMaterialPhase::liquid
+                                     ? std::error_code{}
+                                     : asset::reject(
+                                           diagnostics, source, property("surface_texture"),
+                                           "Only terrain and liquid materials may reference surface textures"));
             PPR_RETURN_ERROR_ON_FAIL(
                 ContentAssembly,
                 appearance.m_texture_period_m and

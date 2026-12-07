@@ -120,9 +120,11 @@ clipped 8×8 support and renormalise the retained cubic weights. All-open
 supports alias display DC. Solid receivers and pre-publication fallback use
 the ordinary spline.
 
-Slab cells carry normals and reconstruct their seven stored fine-CH coefficients
-with four bilinear taps in `sampleFineCHBilinear`; tile/preview and background
-readers retain the cubic path. Both kernels form weights before clamping addresses.
+Slab cells reconstruct their seven stored fine-CH coefficients with a cubic
+B-spline by default. `sampleSlabFineCH` shares the background's four
+hardware-filtered DC fetches, and folds the cubic weight into each packed AC
+probe's decode scale. **Debug → Scene → Bicubic HRC probes** can restore the
+bilinear slab reader. Both kernels form weights before clamping addresses.
 
 The archived 4× stochastic draw has an independent compile-time gate,
 `PPR_CH_STOCHASTIC_PROBE_DRAW_ENABLED` (default 0). When it is one and
@@ -189,7 +191,7 @@ resulting immutable texture.
   looks it up by string.
 - `grid_tiles.slang` shares the row-major, row-vector convention (`mul(world, m_view_projection)`,
   `view * projection`, `[0,1]` depth, no transpose/Y flip) on the z = 0 plane. Its
-  400-byte `ConstantBuffer<GridFrame> g_grid_frame` carries the raster matrix, visibility lookup
+  416-byte `ConstantBuffer<GridFrame> g_grid_frame` carries the raster matrix, visibility lookup
   flag, cell metric, surface/diagnostic mode and boundary material ID. Terrain sampling uses
   the per-axis source-to-target lattice pitch (Hable `S/B`, otherwise native unity).
   Ortho relief uses a fixed world-space tilt and one unshifted ARH sample; only albedo
@@ -365,6 +367,37 @@ columns in a separate 16 KiB constant buffer. The existing 304-byte frame
 carries its enable flag and cell metric. Above each column's surface it draws
 a sky gradient; below it retains the four authored parallax layers. The same
 rendered backdrop supplies optical terrain and particle refraction.
+
+Translucent beauty shading separates probe reflection from the opacity-weighted
+body. Slabs and liquid bodies sample authored normal detail and use the same
+direct and indirect reflection helpers. Both shade mapped AO as diffuse-only
+and use reference-normalized roughness for the BRDF and probe filter. The
+liquid depth field supplies the geometric normal; only shading sees the
+perturbed normal. Height remains an opaque-terrain relief channel.
+
+Slab and liquid surfaces with a sampled backdrop use
+Beer extinction and a single-scatter estimate from the back-facing HRC
+hemisphere. Slabs use authored depth with a bounded grazing scale; liquids use
+their reconstructed chord. Materials without explicit display absorption use
+the palette tint, and authored roughness is the bulk haze proxy. Absorption
+is exaggerated in the beauty pass to distinguish short paths
+from dense or grazing views. **Debug → Tuning → Transmission** controls the
+subsurface scattering coefficient from 0× to 4× independently of absorption.
+
+Optical aprons and solid particles retain their premultiplied destination blend and
+trade part of their local body lighting for scatter. Refraction and liquid
+backdrop replacement fade at very low opacity. Slabs and liquids bend the
+view ray through the mapped normal and material IOR and compare the rays on an
+exit plane parallel to the geometric interface. Slabs derive the travel length
+from their thickness; liquids use the chord capped by the authored refraction
+depth. **Refraction strength** ranges
+from 0× to 12× and defaults to 6×. **Red/blue split** ranges from 0× to 4×
+and defaults to 2.5×. With the split enabled, displacement of at least a
+quarter raster pixel adds one red or blue backdrop tap. A fixed spatial
+blue-noise mask alternates the band across MSAA samples; only multisampled
+pixels amplify the offset to compensate for that band's partial coverage.
+Green keeps the base refraction.
+These beauty-pass effects leave transport publication, coverage and depth intact.
 
 ## Selected-fork conformance fixture
 

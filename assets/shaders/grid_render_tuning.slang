@@ -1,7 +1,7 @@
 #ifndef PPR_GRID_RENDER_TUNING_SLANG
 #define PPR_GRID_RENDER_TUNING_SLANG
 
-// CPU GridRenderTuning: two 16-byte rows in the grid, slab and backdrop frames.
+// CPU GridRenderTuning: three 16-byte rows in the grid, slab and backdrop frames.
 struct GridRenderTuning {
     float m_headlight_strength;
     float m_headlight_radius;
@@ -10,7 +10,11 @@ struct GridRenderTuning {
     float m_rim_reach;
     float m_backdrop_occlusion;
     float m_refraction_strength;
-    uint m_reserved;
+    float m_subsurface_strength;
+    float m_dispersion_strength;
+    uint m_padding0;
+    uint m_padding1;
+    uint m_padding2;
 };
 
 // Offset and radius are both measured in visible window widths.

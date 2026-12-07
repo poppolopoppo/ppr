@@ -40,13 +40,14 @@ export namespace pP {
     /// Source-raster texels per target texel along the same projected span.
     [[nodiscard]] float2 materialGradientScaleForSpans(int2 raster_span, int2 target_span) noexcept;
 
-    // Scene draws only; preparation and transport are independent.
-    struct SceneVisibility {
+    // Scene draw settings; preparation and lighting transport are independent.
+    struct SceneRenderSettings {
         bool m_background{true};
         bool m_terrain{true};
         bool m_particles{true};
+        bool m_bicubic_hrc_probes{true};
 
-        [[nodiscard]] bool operator==(const SceneVisibility &) const noexcept = default;
+        [[nodiscard]] bool operator==(const SceneRenderSettings &) const noexcept = default;
     };
 
     // ------------------------------------------------------------------

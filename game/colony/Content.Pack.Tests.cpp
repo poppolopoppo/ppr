@@ -858,6 +858,7 @@ namespace pP::game::tests::detail::pack {
 
         const auto basalt = fixture.read("basalt.toml");
         const auto sandstone = fixture.read("sandstone.toml");
+        const auto water = fixture.read("water.toml") + "\nsurface_texture = 'arh'\n";
         const auto basalt_map = [&](const std::string_view reference, const std::string_view height) {
             auto mapped = basalt;
             const auto start = mapped.find("height_scale_m = ");
@@ -871,6 +872,7 @@ namespace pP::game::tests::detail::pack {
 
         fixture.write("basalt.toml", basalt_map("ppr.test:arh", "0.01"));
         fixture.write("sandstone.toml", sandstone + "\nsurface_texture = 'arh'\n");
+        fixture.write("water.toml", water);
 
         auto selected = fixture.load(diagnostics);
         PPR_TEST_ASSERT(selected.has_value());
@@ -879,6 +881,7 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(selected->textureDefinitions().size() == 3u);
         PPR_TEST_ASSERT(selected->findMaterial("basalt")->m_surface_texture == "ppr.test:arh");
         PPR_TEST_ASSERT(selected->findMaterial("sandstone")->m_surface_texture == "ppr.test:arh");
+        PPR_TEST_ASSERT(selected->findMaterial("water")->m_surface_texture == "ppr.test:arh");
 
         auto owner = std::make_shared<const ContentCatalog>(std::move(*selected));
         const auto prepared = present(owner, diagnostics);
@@ -902,7 +905,7 @@ namespace pP::game::tests::detail::pack {
         PPR_TEST_ASSERT(index < prepared->textures().size());
         PPR_TEST_ASSERT(visual("sandstone").m_surface_texture_index == index);
         PPR_TEST_ASSERT(visual("masonry").m_surface_texture_index == 0xffffffffu);
-        PPR_TEST_ASSERT(visual("water").m_surface_texture_index == 0xffffffffu);
+        PPR_TEST_ASSERT(visual("water").m_surface_texture_index == index and visual("water").m_height_scale_m == 0.0f);
         PPR_TEST_ASSERT(visual("basalt").m_height_scale_m == 0.01f and visual("sandstone").m_height_scale_m == 0.0f);
         PPR_TEST_ASSERT(visual("basalt").m_roughness_reference == 1.0f);
 

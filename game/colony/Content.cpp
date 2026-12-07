@@ -320,13 +320,14 @@ namespace pP::colony {
             const auto &numeric = materials[i];
             const auto &visual = *findEntry(appearance.m_materials, binding.m_key);
             const auto &semantic = *findEntry(source.m_materials, binding.m_key);
+            const auto phase = static_cast<EMaterialPhase>(numeric.m_matter);
             const std::string root = "appearance.materials." + binding.m_key;
             auto tint = color(visual.m_color_rgba, root + ".color_rgba", document, diagnostics);
             PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyContent, tint);
 
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 ColonyContent,
-                validateMaterialSurface(visual, numeric.m_terrain, location(document, root), root, diagnostics));
+                validateMaterialSurface(visual, numeric.m_terrain, phase, location(document, root), root, diagnostics));
 
             if (numeric.m_terrain and (not visual.m_albedo_texture or not visual.m_texture_period_m)) {
                 PPR_RETURN_UNEXPECTED_ON_FAIL(
@@ -363,7 +364,7 @@ namespace pP::colony {
             }
 
             catalog.m_materials.push_back(
-                {binding.m_key, binding.m_id, visual.m_display_name, static_cast<EMaterialPhase>(numeric.m_matter),
+                {binding.m_key, binding.m_id, visual.m_display_name, phase,
                     numeric.m_terrain ? EMaterialRepresentation::terrain : EMaterialRepresentation::particle, *tint,
                     visual.m_albedo_texture, visual.m_texture_period_m, semantic.m_diggable,
                     numeric.m_reference_density_kg_m3, std::string{location(document, root + ".albedo_texture")},

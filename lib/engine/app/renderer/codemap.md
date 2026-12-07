@@ -288,9 +288,11 @@ reflectance, normals, radiance or opacity. The composite clips the reconstructed
 threshold contour to each sample footprint and integrates the energy-weighted marker
 only over the uncovered part. Body attributes come from valid contributing taps.
 Both classes reconstruct the front and geometric normal from the same
-categorical depth field. Liquids keep their sphere chord and optical response;
-solids intersect a conic-deformed rounded box and apply authored normal detail
-to its geometric normal for the categorical CH response. Two 32-byte bundles
+categorical depth field and apply authored normal detail to that geometric
+normal. Liquids keep their sphere chord alongside the two tangent-normal
+components and store AO, roughness and emission mask in the three lanes used
+for thermal RGB by solids. Solids intersect a conic-deformed rounded box.
+Two 32-byte bundles
 alternate as A → B → A. Sharing one D32 selection surface and storing four
 marker rows gives 84 bytes per field texel. Completion-fenced slots are rewritten
 on each rendered frame. Callers prepare the field before drawing non-gas particles.
@@ -532,6 +534,10 @@ validation requirements; user visual acceptance is separate.
   `prepareGpuVisibility` culls against the jittered frustum and prepares one
   list in two fenced argument slots; `renderGpuIndirect` consumes the fixed
   streams, binds the immutable canonical words for seam shading, and writes D32.
+  The slab uses cubic B-spline HRC probe sampling by default. The Debug → Scene
+  toggle travels with the scene request and retained picture key, and selects
+  the bilinear fallback in the slab draw. A filter switch starts fresh screen
+  history so the previous mode cannot blend into the comparison.
   A catalog that enables authored height draws front and rear proxies from
   the same apron suffix and group instances, with all rear blends completed
   before the front draws. Both can overhang the physical

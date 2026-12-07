@@ -1332,6 +1332,8 @@ namespace pP {
         constexpr u32 kSlabOrtho{8u};
         constexpr u32 kSlabHableEligibility{16u};
         constexpr u32 kSlabCameraSpotlight{32u};
+        constexpr u32 kSlabBicubicHrcProbes{64u};
+        constexpr u32 kSlabMultisampled{128u}; // Mirrors grid_slab.slang.
 
         struct alignas(16) SlabFrame {
             float m_view_projection[4][4]{};
@@ -1358,7 +1360,7 @@ namespace pP {
             GridRenderTuning m_tuning{};
         };
         static_assert(std::is_standard_layout_v<SlabMaterialFrame> and std::is_trivially_copyable_v<SlabMaterialFrame>);
-        static_assert(sizeof(SlabMaterialFrame) == 80u and alignof(SlabMaterialFrame) == 16u);
+        static_assert(sizeof(SlabMaterialFrame) == 96u and alignof(SlabMaterialFrame) == 16u);
         static_assert(PPR_OFFSETOF(SlabMaterialFrame, m_camera_forward) == 0u);
         static_assert(PPR_OFFSETOF(SlabMaterialFrame, m_gradient_scale_x) == 12u);
         static_assert(PPR_OFFSETOF(SlabMaterialFrame, m_ambient_irradiance) == 16u);
@@ -1573,7 +1575,8 @@ namespace pP {
         return {};
     }
 
-    std::error_code GridPass::renderSlab_(const DrawContext &context, const bool hable_eligibility) {
+    std::error_code GridPass::renderSlab_(
+        const DrawContext &context, const bool hable_eligibility, const bool bicubic_hrc_probes) {
         auto &slab = *m_world.m_slab;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
@@ -1638,6 +1641,9 @@ namespace pP {
         frame.m_flags |= m_camera_view.m_camera_mode == ECameraProjection::orthographic ? kSlabOrtho : 0u;
         frame.m_flags |= hable_eligibility ? kSlabHableEligibility : 0u;
         frame.m_flags |= m_camera_spot_inverse_width > 0.0f ? kSlabCameraSpotlight : 0u;
+        frame.m_flags |= bicubic_hrc_probes ? kSlabBicubicHrcProbes : 0u;
+        const auto &signature = static_cast<const RenderPipelineSignature &>(context.m_render_pipeline_key);
+        frame.m_flags |= signature.m_sample_count != SampleCount::x1 ? kSlabMultisampled : 0u;
 
         frame.m_camera_spot_raster[0] = context.m_viewport.originX + m_camera_spot_center_raster.x;
         frame.m_camera_spot_raster[1] = context.m_viewport.originY + m_camera_spot_center_raster.y;

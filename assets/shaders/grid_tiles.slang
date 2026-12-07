@@ -883,7 +883,8 @@ bool terrainOccludesParticle(uint resolved_material, uint terrain_material_id, b
 //                        D32Float = nearest projected volume.
 //   3. accumulation      Q = (sum w*base.rgb, sum w) and
 //                        G = (sum w*unit normal.xyz, sum w*alpha) for solids;
-//                        G = (sum chord/slab_thickness, 0, 0, sum w*alpha) for liquids.
+//                        G = (sum chord/slab_thickness, sum w*unit normal.xy, sum w*alpha) for liquids.
+//                        T.rgb stores weighted thermal for solids or weighted AO, roughness and emission mask for liquids.
 //                        One/One/Add on every channel, no depth attachment,
 //                        attributes mask foreign labels; total density does not.
 //   4. smoothing         two separable tiled label-masked Gaussian passes,
@@ -1158,9 +1159,9 @@ struct ParticleSurfaceSelectionOutput {
 struct ParticleSurfaceAttributeOutput {
     // Q: rgb = sum w * base reflectance, a = sum w (density).
     float4 m_base_density: SV_Target0;
-    // G: solid weighted normal or liquid chord/T in R (G/B zero); weighted alpha.
+    // G: solid weighted normal or liquid chord/T in R and weighted tangent XY in G/B; weighted alpha.
     float4 m_normal_alpha: SV_Target1;
-    // T: rgb = sum w * thermal radiance of the winner; a = all visible weight.
+    // T: weighted thermal RGB or liquid surface attributes; a = all visible weight.
     float4 m_thermal: SV_Target2;
 };
 
@@ -1233,15 +1234,26 @@ ParticleSurfaceAttributeOutput particleSurfaceAccumulate(
         input.uv_seed, input.local_m, gradients.m_local_x, gradients.m_local_y, period);
     VisibleSurfaceSample sample = (VisibleSurfaceSample) 0;
     float3 geometry = 0.0;
+    float3 lightingAttributes;
     if (input.solid != 0u) {
         sample = categoricalSurfaceSampleAt(visual, input.canonical, uv, g_textures, g_sampler);
         geometry = sample.m_normal * weight;
+        lightingAttributes = sample.m_thermal;
     } else {
         bool repeat_texture = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
         TexturePatches patches = visibleTexturePatches(visual, uv.m_unwrapped);
         sample.m_base = visibleBaseColor(
             visual, patches, repeat_texture, uv.m_gradient_x, uv.m_gradient_y, g_textures, g_sampler);
         sample.m_tint_alpha = diagnosticTint(visual.m_color_rgba, 1.0).a;
+        const float3 detail = sampleVisibleNormal(
+            visual, patches, repeat_texture, uv.m_gradient_x, uv.m_gradient_y, g_textures, g_sampler);
+        geometry.gb = weight * detail.xy;
+
+        lightingAttributes = float3(1.0);
+        if (visual.m_surface_texture_index != 0xffffffffu) {
+            lightingAttributes = sampleTerrainArh(
+                visual.m_surface_texture_index, patches, repeat_texture, uv, g_textures, g_sampler).rga;
+        }
 
         float3 direction, relative;
         if (particleSurfaceRasterRay(input.position.xy, input.sphere.xyz, direction, relative)) {
@@ -1258,7 +1270,7 @@ ParticleSurfaceAttributeOutput particleSurfaceAccumulate(
 
     output.m_base_density = float4(sample.m_base.rgb * weight, weight);
     output.m_normal_alpha = float4(geometry, alpha * weight);
-    output.m_thermal.rgb = sample.m_thermal * weight;
+    output.m_thermal.rgb = lightingAttributes * weight;
     return output;
 }
 
@@ -1305,6 +1317,7 @@ struct ParticleSurfaceReconstruction {
     float3 m_base;
     float3 m_normal;
     float3 m_thermal;
+    float3 m_liquid_surface;
     float m_alpha;
     float m_world_z;
     float m_path_m;
@@ -1353,7 +1366,7 @@ bool particleSurfaceReconstruct(
     float admitted = 0.0;
     float4 base_sum = float4(0.0);
     float4 normal_sum = float4(0.0);
-    float3 thermal_sum = float3(0.0);
+    float3 lighting_sum = float3(0.0);
     bool liquid = particleMaterialLiquid(visual);
     for (uint tap = 0u; tap < 4u; ++tap) {
         int2 texel = base + int2(int(tap & 1u), int(tap >> 1u));
@@ -1361,7 +1374,7 @@ bool particleSurfaceReconstruct(
         float weight = beta[tap];
         if (label == nearest_label) {
             float4 geometry = g_particle_normal.Load(int3(texel, 0));
-            float4 thermal = g_particle_thermal.Load(int3(texel, 0));
+            float4 lighting = g_particle_thermal.Load(int3(texel, 0));
             depths[tap] = g_particle_front_depth.Load(int3(texel, 0));
             if (liquid && asuint(geometry.r) > asuint(64.0))
                 geometry.r = 64.0;
@@ -1369,7 +1382,7 @@ bool particleSurfaceReconstruct(
             admitted += weight;
             base_sum += weight * attributes[tap];
             normal_sum += weight * geometry;
-            thermal_sum += weight * thermal.rgb;
+            lighting_sum += weight * lighting.rgb;
         } else if (label == 0u) {
             admitted += weight;
         }
@@ -1386,11 +1399,16 @@ bool particleSurfaceReconstruct(
     result.m_pixel_uv = 1.0 / float2(extent);
     if (liquid) {
         result.m_path_m = g_particle_surface.m_slab_thickness * clamp(normal_sum.r / admitted, 0.0, 64.0);
+        const float2 xy = normal_sum.gb / density_denominator;
+        if (all(isfinite(xy))) {
+            result.m_normal = float3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+        }
+        result.m_liquid_surface = saturate(lighting_sum / density_denominator);
     } else {
         float3 authored = normal_sum.rgb / density_denominator;
         result.m_normal = dot(authored, authored) > 1.0e-12 && all(isfinite(authored)) && authored.z > 0.0
                               ? normalize(authored) : float3(0.0, 0.0, 1.0);
-        result.m_thermal = thermal_sum / density_denominator;
+        result.m_thermal = lighting_sum / density_denominator;
     }
 
     return particleSurfaceDepthQuotient(
@@ -1482,49 +1500,77 @@ VisibleSurfaceSample particleSurfaceMarkerSample(uint material) {
 }
 
 float4 particleLiquidInterface(
-    GridVisual visual, VisibleSurfaceSample sample, float3 hit, float4 clip, float3 view, float2 uv, float path_m,
-    float opacity, float coverage, CameraSpotResponse spot, SamplerState.Handle sampler, int2 crop_origin) {
+    GridVisual visual, VisibleSurfaceSample sample, float3 geometricNormal, float3 hit, float4 clip, float3 view,
+    float2 uv, float path_m, float opacity, float coverage, float roughness, float3 surfaceMap,
+    CameraSpotResponse spot, CH coefficients, bool hasProbes, SamplerState.Handle sampler,
+    uint raster_sample, bool complementarySamples, int2 crop_origin) {
     float3 normal = sample.m_normal;
     float3 light = normalize(float3(-0.35, 0.45, -1.0));
     float facing = saturate(dot(normal, light));
-    float specular = pow(saturate(dot(normal, normalize(light + view))), lerp(48.0, 2.0, visual.m_roughness));
-    float3 f0 = lerp(float3(0.04), sample.m_base.rgb, visual.m_metallic);
-    float3 surface = sample.m_base.rgb * (0.72 + 0.28 * facing) + 0.12 * f0 * specular;
-    surface += 1.0 - exp(-visual.m_emissive_rgb * min(visual.m_emissive_strength, 80.0));
-    surface += spot.diffuse;
+    const float3 emission = surfaceMap.z * (1.0 - exp(-visual.m_emissive_rgb * min(visual.m_emissive_strength, 80.0)));
 
-    if (opacity >= 1.0)
+    if ((visual.m_surface_flags & kSurfaceOpticalBlend) == 0u) {
+        const float3 body = surfaceMap.x * liquidDiffuseBody(sample.m_base.rgb, facing, float3(1.0));
+        const float specular = pow(saturate(dot(normal, normalize(light + view))), lerp(48.0, 2.0, roughness));
+        const float3 f0 = lerp(float3(0.04), sample.m_base.rgb, visual.m_metallic);
+        const float3 surface = body + 0.12 * f0 * specular + emission + spot.diffuse;
         return float4(coverage * (surface + spot.specular), coverage);
+    }
+
+    const float2 environment = brdfLutPair(g_brdf_lut, g_brdf_sampler, visibleNoV(normal, view), roughness);
+    VisibleProbeReflection reflected;
+    const float3 ambient = g_grid_frame.m_ambient_irradiance.rgb;
+    float3 body;
+    if (hasProbes || any(ambient > 0.0)) {
+        const float3 irradiance = surfaceMap.x * terrainDiffuseIrradiance(coefficients, normal, ambient);
+        const float3 shaded = visibleMaterialResponseWithDiffuse(
+            sample.m_base.rgb, visual.m_metallic, roughness, visual.m_ior, normal, view, coefficients, environment,
+            float3(0.0), float3(0.0), irradiance, 1.0, reflected);
+        body = max(0.0, shaded - reflected.radiance);
+    } else {
+        reflected = visibleProbeReflection(
+            materialF0(saturate(sample.m_base.rgb), visual.m_metallic, visual.m_ior), roughness, normal, view,
+            coefficients, environment);
+        body = surfaceMap.x * liquidDiffuseBody(sample.m_base.rgb, facing, reflected.transmissionBudget);
+    }
+
+    const float3 surface = body + emission + spot.diffuse;
+    if (opacity >= 1.0)
+        return coverage * float4(surface + reflected.radiance + spot.specular, 1.0);
+
+    const VisibleOpticalVolume volume =
+        visibleOpticalVolume(visual, path_m, coefficients, geometricNormal, g_grid_frame.m_tuning.m_subsurface_strength);
     if (g_grid_frame.m_has_background == 0u) {
-        return float4(coverage * opacity * (surface + spot.specular), coverage * opacity);
+        const float3 local = premultipliedOpticalColor(surface, opacity, reflected, spot.specular, volume);
+        return coverage * float4(local, opacity);
     }
 
     float2 extent = g_grid_frame.m_viewport.zw;
     float2 offset = 0.0;
-    const float refraction = g_grid_frame.m_tuning.m_refraction_strength;
+    const float interfaceWeight = opticalInterfaceWeight(opacity);
+    const float refraction = g_grid_frame.m_tuning.m_refraction_strength * interfaceWeight;
     if (refraction > 0.0 && visual.m_ior > 1.0 && path_m > 0.0 && visual.m_refraction_depth_m > 0.0) {
-        float distance = (1.0 - 1.0 / visual.m_ior) * min(path_m, visual.m_refraction_depth_m);
-        float2 displacement = artworkRefractionDisplacement(normal.xy, abs(normal.z), distance, refraction);
-        float4 shifted = mul(float4(hit.xy + displacement, hit.z, 1.0), g_grid_frame.m_view_projection);
+        const float path = min(path_m, visual.m_refraction_depth_m);
+        const float3 displacement = opticalRayDisplacement(normal, geometricNormal, view, path, visual.m_ior, refraction);
+        float4 shifted = mul(float4(hit + displacement, 1.0), g_grid_frame.m_view_projection);
         if (all(isfinite(shifted)) && shifted.w > 1.0e-6) {
             offset = (shifted.xy / shifted.w - clip.xy / clip.w) * float2(0.5, -0.5) * extent;
-            offset = limitArtworkRefraction(offset);
+            offset = limitArtworkRefraction(offset, kOpticalRefractionLimit);
         }
     }
 
-    // Sample the immutable artwork bake once. The scene colour attachment
+    // Sample the immutable artwork bake. The scene colour attachment
     // and scene depth can never be refracted into a neighbouring sample.
     // The background bake remains at scene pitch and extent, without the
     // particle field's guard. Refraction offsets are already in raster pixels.
     float2 crop = float2(crop_origin);
     float2 backdrop_extent = extent - 2.0 * crop;
-    float2 backdrop_uv = clamp((uv * extent + offset - crop) / backdrop_extent,
-        0.5 / backdrop_extent, 1.0 - 0.5 / backdrop_extent);
-    float3 artwork = g_backdrop.SampleLevel(sampler, backdrop_uv, 0.0).rgb;
-    float3 sigma = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
-    float3 transmitted = exp(-sigma * path_m) * artwork;
-    float3 composed = lerp(transmitted, surface, opacity) + saturate(4.0 * opacity) * spot.specular;
-    return float4(coverage * composed, coverage);
+    const float3 artwork = sampleOpticalBackdrop(
+        g_backdrop, sampler, uv * extent - crop, backdrop_extent, offset, visual.m_ior,
+        g_grid_frame.m_tuning.m_dispersion_strength, raster_sample, complementarySamples);
+    const float3 composed = composeOpticalBackdrop(artwork, surface, opacity, reflected, spot.specular, volume);
+    // At vanishing opacity the bake must give way to the live destination.
+    return (coverage * interfaceWeight) * float4(composed, 1.0);
 }
 
 struct ParticleSurfaceCompositeOutput {
@@ -1535,7 +1581,7 @@ struct ParticleSurfaceCompositeOutput {
 ParticleSurfaceCompositeOutput particleSurfaceShade(
     float2 uv, SamplerState.Handle sampler, int2 raster_pixel, uint raster_sample, uint material,
     VisibleSurfaceSample sample, ParticleSurfaceReconstruction field, ParticleSurfaceMarker marker,
-    float coverage, bool body, int2 crop_origin) {
+    float coverage, bool body, bool complementarySamples, int2 crop_origin) {
     ParticleSurfaceCompositeOutput output = {float4(0.0), 1.0};
     GridVisual visual = particleRoleVisual(g_terrain_visuals[min(material, 65535u)]);
     bool liquid = body ? field.m_liquid : particleMaterialLiquid(visual);
@@ -1547,23 +1593,24 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
 
     float3 eye = float3(g_grid_frame.m_camera_world_x, g_grid_frame.m_camera_world_y, g_grid_frame.m_camera_world_z);
     float3 hit;
+    float3 geometricNormal = sample.m_normal;
     float path = field.m_path_m;
     if (body) {
-        float3 normal;
-        if (!particleSurfaceDepthGeometry(uv, field.m_pixel_uv, field.m_world_z, field.m_depth_gradient, hit, normal)) {
+        if (!particleSurfaceDepthGeometry(
+                uv, field.m_pixel_uv, field.m_world_z, field.m_depth_gradient, hit, geometricNormal)) {
             return output;
         }
 
-        if (liquid) {
-            sample.m_normal = normal;
+        if (liquid && all(sample.m_normal.xy == 0.0)) {
+            sample.m_normal = geometricNormal;
         } else {
             // Preserve the authored tangent normal as detail on the shared
             // depth-derived geometry. Flat authored detail leaves it intact.
-            float3 tangent = float3(-normal.z, 0.0, normal.x);
+            float3 tangent = float3(-geometricNormal.z, 0.0, geometricNormal.x);
             tangent = dot(tangent, tangent) > 1.0e-8 ? normalize(tangent) : float3(1.0, 0.0, 0.0);
-            float3 bitangent = cross(tangent, normal);
+            float3 bitangent = cross(tangent, geometricNormal);
             sample.m_normal = normalize(tangent * sample.m_normal.x + bitangent * sample.m_normal.y +
-                normal * sample.m_normal.z);
+                geometricNormal * sample.m_normal.z);
         }
     } else if (!particleSurfaceMarkerGeometry(marker, uv, !liquid, hit, path)) {
         return output;
@@ -1578,35 +1625,63 @@ ParticleSurfaceCompositeOutput particleSurfaceShade(
     float3 forward = float3(
         g_grid_frame.m_camera_forward_x, g_grid_frame.m_camera_forward_y, g_grid_frame.m_camera_forward_z);
     float3 view = surfaceToCamera(hit, eye, forward, g_grid_frame.m_camera_ortho != 0u);
-    if (!liquid && dot(sample.m_normal, view) < 0.0)
-        sample.m_normal = -sample.m_normal;
+    if (liquid) {
+        if (dot(sample.m_normal, view) <= 0.0)
+            sample.m_normal = geometricNormal;
+    } else {
+        if (dot(sample.m_normal, view) < 0.0)
+            sample.m_normal = -sample.m_normal;
+        if (dot(geometricNormal, view) < 0.0)
+            geometricNormal = -geometricNormal;
+    }
 
+    const float3 surfaceMap = liquid && body ? field.m_liquid_surface : float3(1.0);
+    const float roughness = liquid && body ? terrainMaterialRoughness(visual, surfaceMap.y) : visual.m_roughness;
     CameraSpotResponse spot = {};
     if (g_grid_frame.m_ambient_irradiance.w > 0.0) {
         const float2 extent = g_grid_frame.m_viewport.zw;
         const float2 offset = (uv * extent - g_grid_frame.m_camera_spot_center) * g_grid_frame.m_ambient_irradiance.w;
         const float beam = cameraSpotBeam(offset, g_grid_frame.m_tuning);
         spot = cameraSpotResponse(
-            beam, sample.m_normal, view, sample.m_base.rgb, visual.m_metallic, visual.m_roughness, visual.m_ior);
+            beam, sample.m_normal, view, sample.m_base.rgb, visual.m_metallic, roughness, visual.m_ior);
     }
 
     // Scene depth uses the physical value and retains its strict tie rule.
     output.m_depth = clip.z / clip.w;
+    const float2 fine = hit.xy / g_grid_frame.m_cell_size_m;
+    const bool hasProbes = (g_grid_frame.m_has_resolved_cells & kGridFrameHasParticleSurfaceFineCH) != 0u;
     if (liquid) {
-        output.m_color = particleLiquidInterface(
-            visual, sample, hit, clip, view, uv, path, opacity, coverage, spot, sampler, crop_origin);
-    } else {
-        float2 fine = hit.xy / g_grid_frame.m_cell_size_m;
         CH coefficients = {};
-        if ((g_grid_frame.m_has_resolved_cells & kGridFrameHasParticleSurfaceFineCH) != 0u) {
+        if (optical && hasProbes) {
+            coefficients = sampleFineCH(fine, g_grid_frame.m_reserved_sampling0, raster_pixel - crop_origin,
+                raster_sample);
+        }
+        output.m_color = particleLiquidInterface(
+            visual, sample, geometricNormal, hit, clip, view, uv, path, opacity, coverage, roughness, surfaceMap, spot,
+            coefficients, hasProbes, sampler, raster_sample, complementarySamples, crop_origin);
+    } else {
+        CH coefficients = {};
+        if (hasProbes) {
             coefficients = sampleFineCH(fine, g_grid_frame.m_reserved_sampling0, raster_pixel - crop_origin,
                 raster_sample);
         }
 
         float3 irradiance = diffuseIrradiance(coefficients, sample.m_normal, g_grid_frame.m_ambient_irradiance.rgb);
+        VisibleProbeReflection reflected;
         float4 surface = categoricalSurfaceResponse(
-            visual, material, material, view, coefficients, sample, true, visual.m_roughness, 1.0, irradiance, 1.0);
-        surface.rgb += surface.a * (spot.diffuse + spot.specular);
+            visual, material, material, view, coefficients, sample, false, visual.m_roughness, 1.0, irradiance, 1.0,
+            reflected);
+        if (optical && opacity < 1.0) {
+            const float fallbackThickness = visual.m_refraction_depth_m > 0.0 ? visual.m_refraction_depth_m :
+                min(g_grid_frame.m_cell_size_m, g_particle_surface.m_slab_thickness);
+            const VisibleOpticalVolume volume = visibleOpticalVolume(visual, path > 0.0 ? path : fallbackThickness,
+                coefficients, geometricNormal, g_grid_frame.m_tuning.m_subsurface_strength);
+            const float3 bodyColor = max(0.0, surface.rgb - reflected.radiance) + spot.diffuse;
+            surface.rgb = premultipliedOpticalColor(bodyColor, surface.a, reflected, spot.specular, volume);
+        } else {
+            surface.rgb *= surface.a;
+            surface.rgb += surface.a * (spot.diffuse + spot.specular);
+        }
         output.m_color = coverage * surface;
     }
 
@@ -1644,7 +1719,7 @@ static const float2 kParticleSurfaceSamplePositions[4] = {
 
 ParticleSurfaceCompositeOutput shadeParticleSurfaceBody(
     float2 uv, SamplerState.Handle sampler, int2 pixel, uint index,
-    ParticleSurfaceReconstruction field, float coverage, int2 crop_origin = int2(0)) {
+    ParticleSurfaceReconstruction field, float coverage, bool complementarySamples, int2 crop_origin = int2(0)) {
     VisibleSurfaceSample sample = (VisibleSurfaceSample) 0;
     sample.m_base = float4(field.m_base, 1.0);
     sample.m_normal = field.m_normal;
@@ -1652,14 +1727,14 @@ ParticleSurfaceCompositeOutput shadeParticleSurfaceBody(
     sample.m_alpha = field.m_alpha;
     sample.m_alpha_reconstructed = true;
     return particleSurfaceShade(uv, sampler, pixel, index, field.m_material, sample, field,
-        (ParticleSurfaceMarker) 0, coverage, true, crop_origin);
+        (ParticleSurfaceMarker) 0, coverage, true, complementarySamples, crop_origin);
 }
 
 ParticleSurfaceCompositeOutput shadeParticleSurfacePresence(
     float2 uv, SamplerState.Handle sampler, int2 pixel, uint index, ParticleSurfaceMarker marker, float coverage,
-    int2 crop_origin = int2(0)) {
+    bool complementarySamples, int2 crop_origin = int2(0)) {
     return particleSurfaceShade(uv, sampler, pixel, index, marker.m_material, particleSurfaceMarkerSample(marker.m_material),
-        (ParticleSurfaceReconstruction) 0, marker, coverage, false, crop_origin);
+        (ParticleSurfaceReconstruction) 0, marker, coverage, false, complementarySamples, crop_origin);
 }
 
 [shader("fragment")] ParticleSurfaceCompositeOutput fragmentParticleSurfaceComposite(
@@ -1714,11 +1789,11 @@ ParticleSurfaceCompositeOutput shadeParticleSurfacePresence(
 
     ParticleSurfaceCompositeOutput body = {float4(0.0), 1.0};
     if (coverage.x > 0.0)
-        body = shadeParticleSurfaceBody(uv, g_sampler, pixel, index, field, coverage.x);
+        body = shadeParticleSurfaceBody(uv, g_sampler, pixel, index, field, coverage.x, count == 4u);
 
     ParticleSurfaceCompositeOutput presence = {float4(0.0), 1.0};
     if (coverage.y > 0.0)
-        presence = shadeParticleSurfacePresence(uv, g_sampler, pixel, index, marker, coverage.y);
+        presence = shadeParticleSurfacePresence(uv, g_sampler, pixel, index, marker, coverage.y, count == 4u);
 
     ParticleSurfaceCompositeOutput output;
     output.m_color = body.m_color + presence.m_color;
@@ -1753,9 +1828,11 @@ ParticleLayerSample particleSurfaceLayerSample(
     float2 fraction = float2(pixel - cell) + kParticleSurfaceSamplePositions[index] - 0.5;
     ParticleSurfaceReconstruction field;
     ParticleLayerSample result = {float4(0.0), 1.0};
+    // Both MSAA and single-sample layer entries shade four complementary footprints.
+    const bool complementarySamples = true;
     if (coverage.x > 0.0 && particleSurfaceReconstruct(cell, extent, fraction, field)) {
         ParticleSurfaceCompositeOutput body = shadeParticleSurfaceBody(uv, sampler, pixel, index, field, coverage.x,
-            crop_origin);
+            complementarySamples, crop_origin);
         float4 visible = visibleParticlePiece(body, occluder_depth);
         result.m_color += visible;
         if (coverage.x == 1.0 && visible.a == 1.0 && particleSurfaceClass(field.m_material) != kParticleDrawOptical)
@@ -1764,7 +1841,7 @@ ParticleLayerSample particleSurfaceLayerSample(
 
     if (coverage.y > 0.0) {
         ParticleSurfaceCompositeOutput presence = shadeParticleSurfacePresence(uv, sampler, pixel, index, marker,
-            coverage.y, crop_origin);
+            coverage.y, complementarySamples, crop_origin);
         float4 visible = visibleParticlePiece(presence, occluder_depth);
         result.m_color += visible;
         if (coverage.y == 1.0 && visible.a == 1.0 && particleSurfaceClass(marker.m_material) != kParticleDrawOptical)

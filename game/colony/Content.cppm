@@ -579,8 +579,8 @@ export namespace pP::colony {
         const MaterialAppearance &appearance, std::string_view source, std::string_view appearance_path,
         config::Diagnostics &diagnostics);
     [[nodiscard]] std::error_code validateMaterialSurface(
-        const MaterialAppearance &appearance, bool terrain, std::string_view source, std::string_view appearance_path,
-        config::Diagnostics &diagnostics);
+        const MaterialAppearance &appearance, bool terrain, EMaterialPhase phase, std::string_view source,
+        std::string_view appearance_path, config::Diagnostics &diagnostics);
     // A particle form is meaningful only for a diggable terrain material: a
     // particle-representation material already is its own particle form.
     [[nodiscard]] std::error_code validateMaterialParticleOptics(

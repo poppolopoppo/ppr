@@ -913,6 +913,16 @@ namespace pP::game::tests::detail::presentation {
         auto *const debug = context->OpenPopupStack.back().Window;
         PPR_TEST_ASSERT(debug != nullptr and debug->Active);
 
+        const auto scene_tab = ImHashStr("Scene", 0u, debug->GetID("##render_debug_tabs"));
+        PPR_TEST_ASSERT(not click(itemCenter(debug, scene_tab)).m_intent);
+        std::ignore = frame();
+        const auto cubic_probes = ImHashStr("Bicubic HRC probes", 0u, scene_tab);
+        PPR_TEST_ASSERT(state.m_scene_render_settings.m_bicubic_hrc_probes);
+        PPR_TEST_ASSERT(not click(itemCenter(debug, cubic_probes)).m_intent);
+        PPR_TEST_ASSERT(not state.m_scene_render_settings.m_bicubic_hrc_probes);
+        PPR_TEST_ASSERT(not click(itemCenter(debug, cubic_probes)).m_intent);
+        PPR_TEST_ASSERT(state.m_scene_render_settings.m_bicubic_hrc_probes);
+
         const auto tuning_tab = ImHashStr("Tuning", 0u, debug->GetID("##render_debug_tabs"));
         PPR_TEST_ASSERT(not click(itemCenter(debug, tuning_tab)).m_intent);
         std::ignore = frame();
@@ -921,13 +931,27 @@ namespace pP::game::tests::detail::presentation {
         PPR_TEST_ASSERT(not click(itemCenter(debug, headlight_strength)).m_intent);
         PPR_TEST_ASSERT(state.m_grid_tuning.m_headlight_strength > 0.0f);
 
+        state.m_grid_tuning.m_subsurface_strength = 0.0f;
+        const auto subsurface_strength = ImHashStr("Subsurface scattering", 0u, tuning_tab);
+        PPR_TEST_ASSERT(not click(itemCenter(debug, subsurface_strength)).m_intent);
+        PPR_TEST_ASSERT(state.m_grid_tuning.m_subsurface_strength > 0.0f);
+
+        state.m_grid_tuning.m_dispersion_strength = 0.0f;
+        const auto red_blue_split = ImHashStr("Red/blue split", 0u, tuning_tab);
+        PPR_TEST_ASSERT(not click(itemCenter(debug, red_blue_split)).m_intent);
+        PPR_TEST_ASSERT(state.m_grid_tuning.m_dispersion_strength > 0.0f);
+
         state.m_grid_tuning.m_headlight_strength = 0.0f;
         state.m_grid_tuning.m_refraction_strength = 3.0f;
+        state.m_grid_tuning.m_subsurface_strength = 3.0f;
+        state.m_grid_tuning.m_dispersion_strength = 0.0f;
         state.m_pixel_scale = 4u;
         const auto reset_tuning = ImHashStr("Reset rendering tuning", 0u, tuning_tab);
         PPR_TEST_ASSERT(not click(itemCenter(debug, reset_tuning)).m_intent);
         PPR_TEST_ASSERT(state.m_grid_tuning.m_headlight_strength == GridRenderTuning{}.m_headlight_strength);
         PPR_TEST_ASSERT(state.m_grid_tuning.m_refraction_strength == GridRenderTuning{}.m_refraction_strength);
+        PPR_TEST_ASSERT(state.m_grid_tuning.m_subsurface_strength == GridRenderTuning{}.m_subsurface_strength);
+        PPR_TEST_ASSERT(state.m_grid_tuning.m_dispersion_strength == GridRenderTuning{}.m_dispersion_strength);
         PPR_TEST_ASSERT(state.m_pixel_scale == 4u);
 
         const auto post_tab = ImHashStr("Post", 0u, debug->GetID("##render_debug_tabs"));

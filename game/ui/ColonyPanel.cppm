@@ -204,7 +204,7 @@ export namespace pP::colony {
         // Rendering debug overrides live for this session only.
         GridRenderTuning m_grid_tuning{};
         u32 m_pixel_scale{3u};
-        SceneVisibility m_scene_visibility{};
+        SceneRenderSettings m_scene_render_settings{};
         bool m_msaa_upsampling{true};
 
         /// Live sky and post display settings, session-only: the host applies

@@ -62,6 +62,31 @@ ChSplineAxis chSplineAxis(float world_cell_position) {
     return axis;
 }
 
+// Fold adjacent spline weights into a sampler position and a pair mass. The
+// two masses are positive throughout a knot interval; clamp the pair addresses
+// before interpolating to keep their entire mass at a collapsed edge.
+float2 chSplinePairUV(ChSplineAxis axis, out float2 mass) {
+    const int last = int(kFineCHEdge) - 1;
+    const int2 first = clamp(axis.m_base + int2(-1, 1), 0, last);
+    const int2 second = clamp(axis.m_base + int2(0, 2), 0, last);
+    mass = axis.m_weights.xz + axis.m_weights.yw;
+    const float2 pair = float2(first) + float2(second - first) * (axis.m_weights.yw / mass);
+    return (pair + 0.5) / float(kFineCHEdge);
+}
+
+// The separable cubic B-spline of the filterable DC field in four hardware
+// bilinear fetches. Returns the raw coefficient; angular mean is C0 * Y0.
+float3 chSampleSplineDC(Texture2D<float4> dc, SamplerState linear_clamp, ChSplineAxis x, ChSplineAxis y) {
+    float2 mass_x, mass_y;
+    const float2 u = chSplinePairUV(x, mass_x);
+    const float2 v = chSplinePairUV(y, mass_y);
+
+    return dc.SampleLevel(linear_clamp, float2(u.x, v.x), 0.0).rgb * (mass_x.x * mass_y.x) +
+           dc.SampleLevel(linear_clamp, float2(u.x, v.y), 0.0).rgb * (mass_x.x * mass_y.y) +
+           dc.SampleLevel(linear_clamp, float2(u.y, v.x), 0.0).rgb * (mass_x.y * mass_y.x) +
+           dc.SampleLevel(linear_clamp, float2(u.y, v.y), 0.0).rgb * (mass_x.y * mass_y.y);
+}
+
 // ------------------------------------------------------------------
 // stochastic probe pilot (archived 4x experiment)
 // ------------------------------------------------------------------

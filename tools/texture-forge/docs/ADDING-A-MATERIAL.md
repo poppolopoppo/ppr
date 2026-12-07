@@ -65,7 +65,9 @@ also supplies these single-frame, 8-bit inputs from the same run under
 ### Height scale
 
 `appearance.height_scale_m` is the material's authored relief scale in metres.
-The height plane provides normalized variation.
+The height plane provides normalized variation for mapped opaque terrain.
+Liquid declarations may bind a surface map for diffuse AO, roughness and the
+emission mask; liquid optical thickness comes from geometry.
 
 ### Roughness semantics
 

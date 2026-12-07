@@ -205,7 +205,7 @@ namespace pP::colony {
                 ContentDescriptors,
                 validateMaterialSurface(
                     value.m_appearance, value.m_representation == sim::definition::EMaterialRepresentation::terrain,
-                    source, "appearance", diagnostics));
+                    static_cast<EMaterialPhase>(physical->m_phase), source, "appearance", diagnostics));
 
             if (value.m_appearance.m_albedo_texture) {
                 PPR_RETURN_ERROR_ON_FAIL(

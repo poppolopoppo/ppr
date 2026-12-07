@@ -113,7 +113,7 @@ export namespace pP {
 
         // Session diagnostics; changes are snapshotted in the next request.
         void setGridRenderTuning(const GridRenderTuning &tuning) noexcept;
-        void setSceneVisibility(const SceneVisibility &visibility) noexcept;
+        void setSceneRenderSettings(const SceneRenderSettings &settings) noexcept;
         void setMsaaUpsampling(bool enabled) noexcept;
 
         [[nodiscard]] bool msaaUpsamplingEffective() const noexcept {
@@ -513,7 +513,7 @@ export namespace pP {
         // camera-cut generation that resets screen history.
         TimeSpan m_active_elapsed{};
         u64 m_camera_cut_generation{};
-        SceneVisibility m_scene_visibility{};
+        SceneRenderSettings m_scene_render_settings{};
         bool m_msaa_upsampling{true};
         bool m_msaa_committed{true};
         // TESTS ONLY: arm the renderer's possibly-executed submit failure for

@@ -269,12 +269,26 @@ namespace pP::tests::detail {
                     .m_relief_depth = 0.0f,
                     .m_rim_reach = 0.0f,
                     .m_backdrop_occlusion = 0.0f,
-                    .m_refraction_strength = 0.0f}));
+                    .m_refraction_strength = 0.0f,
+                    .m_subsurface_strength = 0.0f,
+                    .m_dispersion_strength = 0.0f}));
+            PPR_TEST_ASSERT(
+                not validateGridRenderTuning({.m_subsurface_strength = GridRenderTuning::kMaxSubsurfaceStrength}));
 
             const auto nan = std::numeric_limits<float>::quiet_NaN();
             PPR_TEST_ASSERT(validateGridRenderTuning({.m_headlight_radius = 0.0f}) == std::errc::invalid_argument);
             PPR_TEST_ASSERT(validateGridRenderTuning({.m_headlight_falloff = nan}) == std::errc::invalid_argument);
             PPR_TEST_ASSERT(validateGridRenderTuning({.m_backdrop_occlusion = 1.0f}) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(validateGridRenderTuning({.m_subsurface_strength = nan}) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(validateGridRenderTuning({.m_subsurface_strength = -1.0f}) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(
+                validateGridRenderTuning({.m_subsurface_strength = GridRenderTuning::kMaxSubsurfaceStrength + 1.0f}) ==
+                std::errc::invalid_argument);
+            PPR_TEST_ASSERT(validateGridRenderTuning({.m_dispersion_strength = nan}) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(validateGridRenderTuning({.m_dispersion_strength = -1.0f}) == std::errc::invalid_argument);
+            PPR_TEST_ASSERT(
+                validateGridRenderTuning({.m_dispersion_strength = GridRenderTuning::kMaxDispersionStrength + 1.0f}) ==
+                std::errc::invalid_argument);
         };
 
         // ------------------------------------------------------------------

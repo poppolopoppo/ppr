@@ -160,7 +160,7 @@ export namespace pP {
         i32 m_sky_hour{-1};
         float m_cell_size_m{1.0f};
         WorldLightingControls m_lighting{};
-        SceneVisibility m_scene{};
+        SceneRenderSettings m_scene{};
         bool m_msaa_upsampling{true};
 
         std::optional<FramePacket> m_packet{};

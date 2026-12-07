@@ -35,7 +35,9 @@ export namespace pP {
         static constexpr float kMaxReliefDepth{6.0f};
         static constexpr float kMaxRimReach{3.0f};
         static constexpr float kMaxBackdropOcclusion{0.75f};
-        static constexpr float kMaxRefractionStrength{4.0f};
+        static constexpr float kMaxRefractionStrength{12.0f};
+        static constexpr float kMaxSubsurfaceStrength{4.0f};
+        static constexpr float kMaxDispersionStrength{4.0f};
 
         float m_headlight_strength{1.0f};
         float m_headlight_radius{0.85f}; // Fraction of the visible window width.
@@ -43,11 +45,13 @@ export namespace pP {
         float m_relief_depth{4.0f};
         float m_rim_reach{2.0f};
         float m_backdrop_occlusion{0.45f};
-        float m_refraction_strength{2.0f};
-        u32 m_reserved{};
+        float m_refraction_strength{6.0f};
+        float m_subsurface_strength{1.0f};
+        float m_dispersion_strength{2.5f};
+        u32 m_padding0{}, m_padding1{}, m_padding2{};
     };
     static_assert(std::is_standard_layout_v<GridRenderTuning> and std::is_trivially_copyable_v<GridRenderTuning>);
-    static_assert(sizeof(GridRenderTuning) == 32u and alignof(GridRenderTuning) == 16u);
+    static_assert(sizeof(GridRenderTuning) == 48u and alignof(GridRenderTuning) == 16u);
     static_assert(PPR_OFFSETOF(GridRenderTuning, m_headlight_strength) == 0u);
     static_assert(PPR_OFFSETOF(GridRenderTuning, m_headlight_radius) == 4u);
     static_assert(PPR_OFFSETOF(GridRenderTuning, m_headlight_falloff) == 8u);
@@ -55,7 +59,11 @@ export namespace pP {
     static_assert(PPR_OFFSETOF(GridRenderTuning, m_rim_reach) == 16u);
     static_assert(PPR_OFFSETOF(GridRenderTuning, m_backdrop_occlusion) == 20u);
     static_assert(PPR_OFFSETOF(GridRenderTuning, m_refraction_strength) == 24u);
-    static_assert(PPR_OFFSETOF(GridRenderTuning, m_reserved) == 28u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_subsurface_strength) == 28u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_dispersion_strength) == 32u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_padding0) == 36u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_padding1) == 40u);
+    static_assert(PPR_OFFSETOF(GridRenderTuning, m_padding2) == 44u);
 
     [[nodiscard]] std::error_code validateGridRenderTuning(const GridRenderTuning &tuning) noexcept;
 
@@ -923,7 +931,7 @@ export namespace pP {
         // The per-cell role publication (empty/terrain/particle) is available.
         static constexpr u32 kFrameHasCellRoles{8u};
 
-        static_assert(sizeof(GridFrame) == 400u);
+        static_assert(sizeof(GridFrame) == 416u);
         static_assert(alignof(GridFrame) == 16u);
         // Mango matrices have non-trivial copy/destruction; their established
         // row-major wire representation is pinned by these size/offset checks.
@@ -1339,7 +1347,8 @@ export namespace pP {
         [[nodiscard]] std::error_code prepareGpuVisibility(
             const PreRenderContext &context, bool released_scene = false);
         [[nodiscard]] std::error_code prepareReleasedParticles(const PreRenderContext &context);
-        [[nodiscard]] std::error_code renderGpuIndirect(const DrawContext &context, bool hable_eligibility = false);
+        [[nodiscard]] std::error_code renderGpuIndirect(
+            const DrawContext &context, bool hable_eligibility = false, bool bicubic_hrc_probes = true);
 
         // Translucent terrain second pass (Task 9). Draws the same chunk quad
         // geometry as renderGpuIndirect but discards opaque cells and uses a
@@ -1979,7 +1988,7 @@ export namespace pP {
             u32 m_reserved[2]{};
             GridRenderTuning m_tuning{};
         };
-        static_assert(sizeof(BackgroundFrame) == 288u and alignof(BackgroundFrame) == 16u);
+        static_assert(sizeof(BackgroundFrame) == 304u and alignof(BackgroundFrame) == 16u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_inverse_view_projection) == 0u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_layers) == 64u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_origin) == 192u);
@@ -2577,7 +2586,8 @@ export namespace pP {
 
         [[nodiscard]] std::error_code prepareSlabDraw_(const PreRenderContext &context, bool released_scene);
         [[nodiscard]] std::error_code applySlabPublication_(const GridStagedFrame &stage);
-        [[nodiscard]] std::error_code renderSlab_(const DrawContext &context, bool hable_eligibility);
+        [[nodiscard]] std::error_code renderSlab_(
+            const DrawContext &context, bool hable_eligibility, bool bicubic_hrc_probes);
         [[nodiscard]] std::error_code ensureSlabPipeline_(
             rhi::IDevice &device, const RenderPipelineSignature &signature, bool apron);
 

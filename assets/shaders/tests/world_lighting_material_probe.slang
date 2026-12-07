@@ -68,6 +68,83 @@ float4 probeField(uint index, uint field) {
     g_probe_output[thread.x] = float4(hdr, 0.0);
 }
 
+[shader("compute")][numthreads(64, 1, 1)] void probeOpticalVolume(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
+
+    const float3 absorption = probeField(thread.x, 6u).rgb;
+    const float3 normal = probeField(thread.x, 2u).xyz;
+    const float2 tuning = probeField(thread.x, 7u).xy;
+    GridVisual visual = {};
+    const uint4 tint = uint4(round(255.0 * saturate(probeField(thread.x, 0u))));
+    visual.m_color_rgba = tint.r << 24u | tint.g << 16u | tint.b << 8u | tint.a;
+    visual.m_roughness = probeField(thread.x, 1u).y;
+    visual.m_sigma_r_per_m = absorption.r;
+    visual.m_sigma_g_per_m = absorption.g;
+    visual.m_sigma_b_per_m = absorption.b;
+    const VisibleOpticalVolume volume =
+        visibleOpticalVolume(visual, tuning.x, unpackCH(g_probe_ch[thread.x]), normal, tuning.y);
+    g_probe_output[thread.x] = float4(volume.transmittance, 0.0);
+    g_probe_detail[thread.x] = float4(volume.scattered, 0.0);
+}
+
+[shader("compute")][numthreads(64, 1, 1)] void probeClearReflection(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
+
+    const float4 base = probeField(thread.x, 0u);
+    const float3 normal = probeField(thread.x, 2u).xyz;
+    const float3 view = probeField(thread.x, 3u).xyz;
+    const float3 artwork = probeField(thread.x, 5u).rgb;
+    const CH coefficients = unpackCH(g_probe_ch[thread.x]);
+    const VisibleProbeReflection reflected = visibleProbeReflection(
+        float3(0.04), 0.1, normal, view, coefficients, probeField(thread.x, 4u).xy);
+    const uint mode = uint(probeField(thread.x, 7u).w);
+    if (mode == 1u) {
+        GridVisual visual = {};
+        visual.m_color_rgba = 0xffffffffu;
+        visual.m_roughness = 0.5;
+        const VisibleOpticalVolume volume = visibleOpticalVolume(visual, 1.0, coefficients, normal, 1.0);
+        g_probe_output[thread.x] = float4(premultipliedOpticalColor(
+            base.rgb, base.a, reflected, float3(0.0), volume), base.a);
+        return;
+    }
+
+    const VisibleOpticalVolume volume = {float3(1.0), float3(0.0), float3(0.0)};
+    const float3 body = mode >= 2u ? liquidDiffuseBody(base.rgb, 1.0, reflected.transmissionBudget) : base.rgb;
+    if (mode == 3u) {
+        g_probe_output[thread.x] = float4(premultipliedOpticalColor(
+            body, base.a, reflected, float3(0.0), volume), base.a);
+        return;
+    }
+
+    g_probe_output[thread.x] = float4(composeOpticalBackdrop(
+        artwork, body, base.a, reflected, float3(0.0), volume), base.a);
+}
+
+[shader("compute")][numthreads(64, 1, 1)] void probeOpticalBand(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
+
+    const float4 hit = probeField(thread.x, 7u);
+    const float4 material = probeField(thread.x, 1u);
+    const OpticalBandSample band = opticalBandSample(
+        hit.xy, material.z, material.x, int2(hit.zw), uint(material.w), material.y != 0.0);
+    g_probe_output[thread.x] = float4(band.offset, band.blue ? 1.0 : 0.0, 0.0);
+}
+
+[shader("compute")][numthreads(64, 1, 1)] void probeOpticalRay(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= g_material_probe.m_count)
+        return;
+
+    const float4 parameters = probeField(thread.x, 1u);
+    const float3 normal = probeField(thread.x, 2u).xyz;
+    const float3 view = probeField(thread.x, 3u).xyz;
+    const float rayLength = parameters.y / max(abs(dot(normal, view)), 0.25);
+    const float3 shift = opticalRayDisplacement(normal, normal, view, rayLength, parameters.z, parameters.x);
+    g_probe_output[thread.x] = float4(shift, 0.0);
+}
+
     [shader("compute")][numthreads(64, 1, 1)] void probeTerrainRelief(uint3 thread : SV_DispatchThreadID) {
     if (thread.x >= g_material_probe.m_count)
         return;
@@ -281,14 +358,13 @@ float3 preP4Specular(CH coefficients, float3 reflection, float roughness) {
 // terrain probe interpolation
 // ------------------------------------------------------------------
 
-// Slab-only coefficient readout. Keep the tile/preview boundary probe below
-// cubic: its exact kernel is also the background reader's reference.
+// Slab-only coefficient readout: the lookup's last component selects bicubic.
 [shader("compute")][numthreads(64, 1, 1)] void probeSlabFineCH(uint3 thread : SV_DispatchThreadID) {
     if (thread.x >= g_material_probe.m_count)
         return;
 
     const float4 lookup = probeField(thread.x, 7u);
-    const CH field = sampleFineCHBilinear(lookup.xy, 0u, int2(0), 0u);
+    const CH field = sampleSlabFineCH(lookup.xy, lookup.w != 0.0, int2(0), 0u);
     g_probe_output[thread.x] = float4(field.m_coefficients[uint(lookup.z)], 0.0);
 }
 

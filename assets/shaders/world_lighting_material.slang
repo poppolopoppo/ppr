@@ -150,6 +150,20 @@ CameraSpotResponse cameraSpotResponse(
 // indirect material response
 // ------------------------------------------------------------------
 
+struct VisibleProbeReflection {
+    float3 radiance;
+    float3 transmissionBudget;
+};
+
+VisibleProbeReflection visibleProbeReflection(
+    float3 f0, float roughness, float3 normal, float3 view, CH coefficients, float2 environment) {
+    const float3 energyCompensation = 1.0 + f0 * (1.0 / max(environment.y, 1.0e-5) - 1.0);
+    const float3 weight = max(float3(0.0), lerp(float3(environment.x), float3(environment.y), f0) * energyCompensation);
+    return {
+        weight * specularRadiance(coefficients, reflect(-view, normal), roughness),
+        saturate(1.0 - saturate(weight))};
+}
+
 // The continuous world-UV derivative divided by the authored texture period.
 // Callers capture the gradient before any cell or material selection.
 float2 textureUvGradient(float2 world_gradient, float period) {
@@ -163,7 +177,8 @@ float2 textureUvGradient(float2 world_gradient, float period) {
 // normal and same roughness.
 float3 visibleMaterialResponseWithDiffuse(
     float3 base_color, float metallic, float roughness, float eta, float3 normal, float3 view, CH coefficients,
-    float2 environment, float3 authored_emission, float3 thermal_emission, float3 irradiance, float occlusion) {
+    float2 environment, float3 authored_emission, float3 thermal_emission, float3 irradiance, float occlusion,
+    out VisibleProbeReflection reflected) {
     float3 reflectance = saturate(base_color);
     float m = metallic;
     float r = roughness;
@@ -172,20 +187,27 @@ float3 visibleMaterialResponseWithDiffuse(
     float3 f0 = materialF0(reflectance, m, eta);
     float3 fresnel = visibleFresnel(f0, r, n_dot_v);
 
-    float3 reflection = reflect(-view, normal);
-    float3 energy_compensation = 1.0 + f0 * (1.0 / max(environment.y, 1.0e-5) - 1.0);
-    float3 specular_weight = max(
-        float3(0.0), lerp(float3(environment.x), float3(environment.y), f0) * energy_compensation);
+    reflected = visibleProbeReflection(f0, r, normal, view, coefficients, environment);
 
     // White-furnace budget: the diffuse lobe only receives what the integrated
     // specular lobe does not already reflect, so diffuse plus specular cannot
     // exceed the incident energy at any roughness or view angle.
-    float3 diffuse_budget = saturate(1.0 - saturate(specular_weight));
+    float3 diffuse_budget = reflected.transmissionBudget;
     float3 diffuse_weight = (1.0 - fresnel) * (1.0 - m) * reflectance / kMaterialPi * diffuse_budget;
 
-    float3 indirect = diffuse_weight * irradiance + specular_weight * specularRadiance(coefficients, reflection, r);
+    float3 indirect = diffuse_weight * irradiance + reflected.radiance;
+    reflected.radiance *= occlusion;
 
     return occlusion * indirect + authored_emission + thermal_emission;
+}
+
+float3 visibleMaterialResponseWithDiffuse(
+    float3 base_color, float metallic, float roughness, float eta, float3 normal, float3 view, CH coefficients,
+    float2 environment, float3 authored_emission, float3 thermal_emission, float3 irradiance, float occlusion) {
+    VisibleProbeReflection reflected;
+    return visibleMaterialResponseWithDiffuse(
+        base_color, metallic, roughness, eta, normal, view, coefficients, environment, authored_emission,
+        thermal_emission, irradiance, occlusion, reflected);
 }
 
 // Non-terrain uses the existing diffuse filter without surface occlusion.

@@ -61,9 +61,19 @@ export namespace pP {
         [[nodiscard]] std::error_code notifyDeviceLost() noexcept;
 
         struct SceneInputs {
+            struct Shading {
+                float m_refraction_strength{};
+                float m_subsurface_strength{};
+                float m_dispersion_strength{};
+                bool m_bicubic_hrc_probes{};
+
+                [[nodiscard]] bool operator==(const Shading &) const noexcept = default;
+            };
+
             u64 m_coverage_revision{};
             float m_cell_size_m{1.0f};
             float m_backdrop_world_z{};
+            Shading m_shading{};
         };
 
         // Chooses the frame extents/resources and proposes the next phase
@@ -299,6 +309,7 @@ export namespace pP {
         u64 m_history_camera_cut{};
         u64 m_history_coverage_revision{};
         u64 m_history_serial{};
+        SceneInputs::Shading m_history_shading{};
         u32 m_history_index{};
         u32 m_phase{};
         u32 m_history_raster_phase{};

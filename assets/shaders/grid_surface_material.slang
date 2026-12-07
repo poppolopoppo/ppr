@@ -244,8 +244,7 @@ CH sampleFineCH(float2 world_cell_position, uint sampling, int2 raster_pixel, ui
     return result;
 }
 
-// Slab cells carry normals, so their fine CH uses a four-tap bilinear
-// reconstruction. Tile/preview and background consumers retain cubic B-splines.
+// The fallback slab mode reconstructs fine CH bilinearly.
 // Hardware filters DC with the existing linear clamp sampler; signed AC keeps
 // explicit weights formed before address clamping over the same four taps.
 // Sink-containing blocks remain ordinary published samples.
@@ -280,6 +279,41 @@ CH sampleFineCHBilinear(float2 world_cell_position, uint sampling, int2 raster_p
             const CH decoded = unpackDisplayCH(float3(0.0), g_fine_ch_ac[index.y * int(kFineCHEdge) + index.x]);
             for (uint coefficient = 1u; coefficient < 7u; ++coefficient) {
                 result.m_coefficients[coefficient] += decoded.m_coefficients[coefficient] * weight;
+            }
+        }
+    }
+
+    return result;
+}
+
+CH sampleSlabFineCH(float2 world_cell_position, bool bicubic, int2 raster_pixel, uint raster_sample) {
+    [branch]
+    if (!bicubic)
+        return sampleFineCHBilinear(world_cell_position, 0u, raster_pixel, raster_sample);
+
+    const ChSplineAxis x = chSplineAxis(world_cell_position.x);
+    const ChSplineAxis y = chSplineAxis(world_cell_position.y);
+    const int last = int(kFineCHEdge) - 1;
+    const int4 offsets = int4(-1, 0, 1, 2);
+    const int4 columns = clamp(x.m_base + offsets, 0, last);
+    const int4 rows = clamp(y.m_base + offsets, 0, last) * int(kFineCHEdge);
+
+    CH result = {};
+    result.m_coefficients[0] = chSampleSplineDC(g_fine_ch_dc, g_brdf_sampler, x, y);
+
+    // Signed AC bytes have a scale per probe and cannot be filtered by the
+    // sampler. Fold the spline weight into that scale before decoding RGB.
+    for (uint j = 0u; j < 4u; ++j) {
+        for (uint i = 0u; i < 4u; ++i) {
+            const PackedDisplayCHAC packed = g_fine_ch_ac[rows[j] + columns[i]];
+            const float step = asfloat(packed.m_words[4] & 0xffff0000u) * (x.m_weights[i] * y.m_weights[j]);
+            [unroll]
+            for (uint coefficient = 0u; coefficient < 6u; ++coefficient) {
+                const uint base = coefficient * 3u;
+                result.m_coefficients[coefficient + 1u] += float3(
+                    decodeDisplayCHAC(packed, base, step),
+                    decodeDisplayCHAC(packed, base + 1u, step),
+                    decodeDisplayCHAC(packed, base + 2u, step));
             }
         }
     }
@@ -348,7 +382,7 @@ float3 sampleVisibleNormal(
     GridVisual visual, TexturePatches patches, bool repeat_texture, float2 uv_gradient_x, float2 uv_gradient_y,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
     float3 normal = float3(0.0, 0.0, 1.0);
-    if (visual.m_normal_texture_index == 0xffffffffu)
+    if (visual.m_normal_texture_index == 0xffffffffu || visual.m_normal_scale == 0.0)
         return normal;
 
     float3 n0 = decodeStoredNormal(
@@ -435,7 +469,8 @@ float visibleSurfaceAlpha(GridVisual visual, VisibleSurfaceSample sample) {
 // use their authored scalar roughness.
 float4 categoricalSurfaceResponse(
     GridVisual visual, uint material, uint resolved, float3 view, CH coefficients, VisibleSurfaceSample sample,
-    bool premultiplied, float roughness, float occlusion, float3 irradiance, float emission_mask) {
+    bool premultiplied, float roughness, float occlusion, float3 irradiance, float emission_mask,
+    out VisibleProbeReflection reflected) {
     float metallic = visual.m_metallic;
     float eta = visual.m_ior;
 
@@ -453,7 +488,7 @@ float4 categoricalSurfaceResponse(
     float3 authored = occupied ? unpackSourceEmission(g_source_materials[material]) * emission_mask : float3(0.0);
     float3 hdr = visibleMaterialResponseWithDiffuse(
         sample.m_base.rgb, metallic, roughness, eta, sample.m_normal, view, coefficients, environment, authored,
-        sample.m_thermal, irradiance, occlusion);
+        sample.m_thermal, irradiance, occlusion, reflected);
 
     bool optical_blend = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
     float opacity = sample.m_alpha_reconstructed ? (optical_blend ? saturate(sample.m_alpha) : 1.0)
@@ -463,18 +498,153 @@ float4 categoricalSurfaceResponse(
     return float4(hdr, opacity);
 }
 
+float4 categoricalSurfaceResponse(
+    GridVisual visual, uint material, uint resolved, float3 view, CH coefficients, VisibleSurfaceSample sample,
+    bool premultiplied, float roughness, float occlusion, float3 irradiance, float emission_mask) {
+    VisibleProbeReflection reflected;
+    return categoricalSurfaceResponse(visual, material, resolved, view, coefficients, sample, premultiplied,
+        roughness, occlusion, irradiance, emission_mask, reflected);
+}
+
 // ------------------------------------------------------------------
-// backdrop refraction
+// optical interfaces
 // ------------------------------------------------------------------
+
+struct VisibleOpticalVolume {
+    float3 transmittance;
+    float3 scattered;
+    float3 scatterWeight;
+};
+
+// Fade optics with the material at very low opacity, independently of the
+// geometric coverage. Most authored glass reaches the full interface weight.
+float opticalInterfaceWeight(float opacity) {
+    return saturate(4.0 * opacity);
+}
+
+float3 liquidDiffuseBody(float3 baseColor, float facing, float3 transmissionBudget) {
+    return baseColor * (0.72 + 0.28 * facing) * transmissionBudget;
+}
+
+VisibleOpticalVolume visibleOpticalVolume(
+    GridVisual visual, float path, CH coefficients, float3 geometricNormal, float subsurfaceStrength) {
+    float3 absorption = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
+    // Some gems are opaque to world transport but translucent in the beauty
+    // pass. Their palette tint supplies display absorption without changing HRC.
+    if (!any(absorption > 0.0))
+        absorption = 4.0 * (1.0 - particleTint(visual.m_color_rgba));
+
+    // Use the authored roughness as a bulk haze proxy. Texture roughness only
+    // changes the surface reflection, so the interior does not crawl with it.
+    const float scattering = subsurfaceStrength * (4.0 * visual.m_roughness * visual.m_roughness);
+    // Amplify the visible optical depth so the transmitted colour deepens
+    // across a longer path. HRC transport still uses the authored coefficients.
+    const float absorptionScale = 2.5;
+    const float3 transmittance = exp(-(absorptionScale * absorption + scattering) * path);
+
+    // A broad rear-light estimate from DC and the first circular harmonic.
+    // At a straight-on slab front, there is no preferred XY azimuth.
+    const float3 mean = max(0.0, coefficients.m_coefficients[0] * kMaterialInvSqrtTwoPi);
+    const float3 directional = (coefficients.m_coefficients[1] * geometricNormal.x +
+        coefficients.m_coefficients[2] * geometricNormal.y) * (0.5 * kMaterialInvSqrtPi);
+    const float3 rear = clamp(mean - directional, 0.0, 2.0 * mean);
+
+    // Single forward scatter through a homogeneous segment. x*exp(-x) is
+    // bounded by 1-exp(-x), and the rear-light contribution fades in thick media.
+    const float3 scatterWeight = (scattering * path) * transmittance;
+    return {transmittance, rear * scatterWeight, scatterWeight};
+}
+
+float3 composeOpticalBackdrop(
+    float3 artwork, float3 body, float opacity, VisibleProbeReflection reflected, float3 directReflection,
+    VisibleOpticalVolume volume) {
+    const float interfaceWeight = opticalInterfaceWeight(opacity);
+    const float3 through = lerp(1.0, reflected.transmissionBudget, interfaceWeight);
+    const float3 interior = lerp(artwork, artwork * volume.transmittance + volume.scattered, interfaceWeight);
+    return (1.0 - opacity) * through * interior + opacity * body +
+        interfaceWeight * (reflected.radiance + directReflection);
+}
+
+// The live destination already owns (1 - opacity) in source-over. Keep the
+// authored alpha and trade part of the local body budget for scatter.
+float3 premultipliedOpticalColor(
+    float3 body, float opacity, VisibleProbeReflection reflected, float3 directReflection,
+    VisibleOpticalVolume volume) {
+    const float3 interior = (1.0 - volume.scatterWeight) * body + reflected.transmissionBudget * volume.scattered;
+    return opacity * (interior + reflected.radiance + directReflection);
+}
 
 float2 artworkRefractionDisplacement(float2 normal_xy, float normal_z, float optical_shift, float strength) {
     // Exaggerate the visible offset without changing the absorption path.
     return (strength * optical_shift) * normal_xy / max(normal_z, 0.25);
 }
 
-float2 limitArtworkRefraction(float2 offset_pixels) {
-    const float limit = 12.0;
+float3 opticalRayDisplacement(
+    float3 normal, float3 geometricNormal, float3 view, float rayLength, float ior, float strength) {
+    const float3 incident = -view;
+    const float3 facing = dot(geometricNormal, view) >= 0.0 ? geometricNormal : -geometricNormal;
+    const float3 bent = refract(incident, dot(normal, view) >= 0.0 ? normal : facing, 1.0 / ior);
+
+    // Intersect both rays with a virtual exit parallel to the geometric
+    // interface. Bound the intersection at grazing angles; a micro-normal
+    // must not send the ray back through the entry face.
+    const float straightCosine = dot(facing, view);
+    const float bentCosine = -dot(facing, bent);
+    if (bentCosine <= 0.0)
+        return float3(0.0);
+
+    const float3 tangentShift = bent * straightCosine - incident * bentCosine;
+    return (strength * rayLength / max(bentCosine, 0.25)) * tangentShift;
+}
+
+static const float kOpticalRefractionLimit = 32.0;
+static const float kOpticalBandLimit = 48.0;
+
+float2 limitArtworkRefraction(float2 offset_pixels, float limit = 12.0) {
     return offset_pixels * min(1.0, limit / max(length(offset_pixels), 1.0e-6));
+}
+
+struct OpticalBandSample {
+    float2 offset;
+    bool blue;
+};
+
+OpticalBandSample opticalBandSample(
+    float2 refractionOffset, float ior, float dispersionStrength, int2 pixel, uint rasterSample,
+    bool complementarySamples) {
+    // A balanced, toroidal 16x16 blue-noise mask, packed two rows per word.
+    // Adjacent MSAA sample indices take opposite bands without a frame seed.
+    static const uint bandMask[8] = {
+        0x55499976u, 0xea962555u, 0xb0c48eb2u, 0x5ac5a73du,
+        0xaa9924b5u, 0x5a5aab66u, 0x69b9a545u, 0xe6921aadu};
+    const uint2 tile = uint2(pixel) & 15u;
+    const uint bit = 16u * (tile.y & 1u) + tile.x;
+    const bool blue = (((bandMask[tile.y >> 1u] >> bit) ^ rasterSample) & 1u) != 0u;
+
+    // Approximate normal dispersion around the authored green-band IOR.
+    // At MSAA resolve each band owns half of the covered sample pattern.
+    // Strengthen its offset from green when complementary taps share the pixel.
+    const float skew = (blue ? 0.18 : -0.18) * dispersionStrength;
+    const float bandIor = ior + skew * (ior - 1.0);
+    const float compensation = complementarySamples ? 2.0 : 1.0;
+    const float scale = max(0.0, 1.0 + compensation * ((1.0 + skew) * ior / bandIor - 1.0));
+    return {limitArtworkRefraction(refractionOffset * scale, kOpticalBandLimit), blue};
+}
+
+float3 sampleOpticalBackdrop(
+    Texture2D<float4> backdrop, SamplerState.Handle sampler, float2 pixel, float2 extent, float2 refractionOffset,
+    float ior, float dispersionStrength, uint rasterSample, bool complementarySamples) {
+    const float2 inset = 0.5 / extent;
+    const float2 uv = clamp((pixel + refractionOffset) / extent, inset, 1.0 - inset);
+    float3 artwork = backdrop.SampleLevel(sampler, uv, 0.0).rgb;
+    if (dispersionStrength == 0.0 || dot(refractionOffset, refractionOffset) < 0.0625)
+        return artwork;
+
+    const OpticalBandSample band = opticalBandSample(
+        refractionOffset, ior, dispersionStrength, int2(floor(pixel)), rasterSample, complementarySamples);
+    const float2 bandUv = clamp((pixel + band.offset) / extent, inset, 1.0 - inset);
+    const float4 chromatic = backdrop.SampleLevel(sampler, bandUv, 0.0);
+    return band.blue ? float3(artwork.rg, chromatic.b) : float3(chromatic.r, artwork.gb);
 }
 
 // ------------------------------------------------------------------

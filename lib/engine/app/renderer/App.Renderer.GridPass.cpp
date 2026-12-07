@@ -321,7 +321,8 @@ namespace pP {
                               visual.m_height_scale_m >= 0.0f and
                               visual.m_height_scale_m <= 0.05f and
                               (visual.m_height_scale_m == 0.0f or
-                                  (mapped and (visual.m_surface_flags & kGridSurfaceOpticalBlend) == 0u)) and
+                                  (mapped and (visual.m_surface_flags &
+                                                  (kGridSurfaceOpticalBlend | kGridSurfaceParticleLiquid)) == 0u)) and
                               visual.m_roughness_reference == 1.0f and
                               visual.m_reserved_surface == 0u
                           ? std::error_code{}
@@ -562,7 +563,11 @@ namespace pP {
                            in_range(tuning.m_rim_reach, 0.0f, GridRenderTuning::kMaxRimReach) and
                            in_range(tuning.m_backdrop_occlusion, 0.0f, GridRenderTuning::kMaxBackdropOcclusion) and
                            in_range(tuning.m_refraction_strength, 0.0f, GridRenderTuning::kMaxRefractionStrength) and
-                           tuning.m_reserved == 0u;
+                           in_range(tuning.m_subsurface_strength, 0.0f, GridRenderTuning::kMaxSubsurfaceStrength) and
+                           in_range(tuning.m_dispersion_strength, 0.0f, GridRenderTuning::kMaxDispersionStrength) and
+                           tuning.m_padding0 == 0u and
+                           tuning.m_padding1 == 0u and
+                           tuning.m_padding2 == 0u;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, valid ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
 
@@ -4273,9 +4278,10 @@ namespace pP {
         return {};
     }
 
-    std::error_code GridPass::renderGpuIndirect(const DrawContext &context, const bool hable_eligibility) {
+    std::error_code GridPass::renderGpuIndirect(
+        const DrawContext &context, const bool hable_eligibility, const bool bicubic_hrc_probes) {
         if (m_world.m_slab) {
-            return renderSlab_(context, hable_eligibility);
+            return renderSlab_(context, hable_eligibility, bicubic_hrc_probes);
         }
 
         m_surface_retained_table = true;

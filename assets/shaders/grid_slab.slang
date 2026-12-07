@@ -69,6 +69,8 @@ static const uint kSlabHasPalette = 4u;
 static const uint kSlabOrtho = 8u;
 static const uint kSlabHableEligibility = 16u;
 static const uint kSlabCameraSpotlight = 32u;
+static const uint kSlabBicubicHrcProbes = 64u;
+static const uint kSlabMultisampled = 128u;
 
 [shader("vertex")] SlabRaster vertexSlab(SlabInput input) {
     const uint origin = input.originShape.x;
@@ -497,34 +499,31 @@ SlabProjectionSample sampleSlabWall(
 // lighting and one depth-writing optical interface
 // ------------------------------------------------------------------
 
-float3 slabBackdropColor(float2 pixel, SamplerState.Handle sampler) {
-    const float4 viewport = g_slabMaterial.backdropViewport;
-    const float2 uv = clamp((pixel - viewport.xy) / viewport.zw, 0.5 / viewport.zw, 1.0 - 0.5 / viewport.zw);
-    return g_backdrop.SampleLevel(sampler, uv, 0.0).rgb;
-}
-
-float3 slabTransmittedArtwork(GridVisual visual, SlabRaster input, float3 normal, SamplerState.Handle sampler) {
+float3 slabRefractedArtwork(
+    GridVisual visual, SlabRaster input, float3 normal, float3 geometricNormal, float3 view, float opacity,
+    SamplerState.Handle sampler,
+    uint rasterSample) {
     if ((g_slabFrame.flags & kSlabHasBackdrop) == 0u)
         return float3(0.0);
 
     const float4 viewport = g_slabMaterial.backdropViewport;
     float2 offset = float2(0.0);
-    const float refraction = g_slabMaterial.tuning.m_refraction_strength;
+    const float refraction = g_slabMaterial.tuning.m_refraction_strength * opticalInterfaceWeight(opacity);
     if (refraction > 0.0 && visual.m_ior > 1.0 && visual.m_refraction_depth_m > 0.0) {
-        const float2 displacement = artworkRefractionDisplacement(
-            normal.xy, abs(normal.z), (1.0 - 1.0 / visual.m_ior) * visual.m_refraction_depth_m, refraction);
+        const float rayLength = visual.m_refraction_depth_m / max(abs(dot(geometricNormal, view)), 0.25);
+        const float3 displacement = opticalRayDisplacement(
+            normal, geometricNormal, view, rayLength, visual.m_ior, refraction);
         const float4 start = mul(float4(input.world, 1.0), g_slabFrame.viewProjection);
-        const float4 shifted = mul(
-            float4(input.world.xy + displacement, input.world.z, 1.0), g_slabFrame.viewProjection);
-        if (abs(start.w) > 1.0e-6 && abs(shifted.w) > 1.0e-6) {
+        const float4 shifted = mul(float4(input.world + displacement, 1.0), g_slabFrame.viewProjection);
+        if (start.w > 1.0e-6 && shifted.w > 1.0e-6) {
             offset = (shifted.xy / shifted.w - start.xy / start.w) * float2(0.5, -0.5) * viewport.zw;
-            offset = limitArtworkRefraction(offset);
+            offset = limitArtworkRefraction(offset, kOpticalRefractionLimit);
         }
     }
 
-    const float3 artwork = slabBackdropColor(input.position.xy + offset, sampler);
-    const float3 sigma = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
-    return artwork * exp(-sigma * visual.m_refraction_depth_m);
+    return sampleOpticalBackdrop(
+        g_backdrop, sampler, input.position.xy - viewport.xy, viewport.zw, offset, visual.m_ior,
+        g_slabMaterial.tuning.m_dispersion_strength, rasterSample, (g_slabFrame.flags & kSlabMultisampled) != 0u);
 }
 
 float4 ineligibleSlabApron(float4 layer) {
@@ -562,7 +561,7 @@ float combineSlabHistoryTags(float firstTag, float secondTag, bool sameMapping) 
 float4 shadeSlabMaterial(
     SlabRaster input, uint word, CH coefficients, float3 dx, float3 dy, float voxelAO,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron,
-    out bool opticalContribution) {
+    uint rasterSample, out bool opticalContribution) {
     opticalContribution = false;
     const float2 xy = input.world.xy;
     const uint material = unpackCellMaterial(word);
@@ -598,8 +597,10 @@ float4 shadeSlabMaterial(
                                   coefficients, surface.m_normal, g_slabMaterial.ambientIrradiance) *
                               (projection.arh.r * voxelAO);
     const float roughness = terrainMaterialRoughness(visual, projection.arh.g);
+    VisibleProbeReflection reflected;
     float4 shaded = categoricalSurfaceResponse(
-        visual, material, word, view, coefficients, surface, apron, roughness, 1.0, irradiance, projection.arh.a);
+        visual, material, word, view, coefficients, surface, false, roughness, 1.0, irradiance, projection.arh.a,
+        reflected);
 
     CameraSpotResponse spot = {};
     if ((g_slabFrame.flags & kSlabCameraSpotlight) != 0u && shaded.a > 0.0) {
@@ -613,41 +614,53 @@ float4 shadeSlabMaterial(
     // The scene alpha lane carries Hable eligibility independently of the
     // optical opacity used to compose RGB. Standalone draws still write one.
     const bool optical = (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u;
-    if (apron) {
-        shaded.rgb += shaded.a * (spot.diffuse + spot.specular);
-        opticalContribution = optical && shaded.a > 0.0;
-        return optical ? ineligibleSlabApron(shaded) : shaded;
-    }
-
     const bool writeEligibility = (g_slabFrame.flags & kSlabHableEligibility) != 0u;
     const float sceneAlpha = writeEligibility && optical ? 2.0 : 1.0;
-    if (shaded.a >= 1.0)
-        return float4(shaded.rgb + spot.diffuse + spot.specular, sceneAlpha);
+    if (!optical || shaded.a >= 1.0) {
+        shaded.rgb += spot.diffuse + spot.specular;
+        if (apron) {
+            opticalContribution = optical && shaded.a > 0.0;
+            return optical ? ineligibleSlabApron(shaded) : shaded;
+        }
+        return float4(shaded.rgb, sceneAlpha);
+    }
 
-    const float3 artwork = slabTransmittedArtwork(visual, input, surface.m_normal, sampler);
-    // Let clear glass reflect without making the interface opaque. Fade
-    // the highlight to zero along with the material at zero coverage.
-    const float3 composed = lerp(artwork, shaded.rgb + spot.diffuse, shaded.a) +
-        saturate(4.0 * shaded.a) * spot.specular;
-    return float4(composed, sceneAlpha);
+    // Measure against the slab face, not the textured micro-normal. Limit the
+    // grazing path to twice the authored depth and leave refraction unchanged.
+    const float3 geometricNormal = normalize(input.normal);
+    const float path = visual.m_refraction_depth_m / max(abs(dot(geometricNormal, view)), 0.5);
+    const VisibleOpticalVolume volume =
+        visibleOpticalVolume(visual, path, coefficients, geometricNormal, g_slabMaterial.tuning.m_subsurface_strength);
+    const float3 body = max(0.0, shaded.rgb - reflected.radiance) + spot.diffuse;
+    if (apron) {
+        opticalContribution = shaded.a > 0.0;
+        shaded.rgb = premultipliedOpticalColor(body, shaded.a, reflected, spot.specular, volume);
+        return ineligibleSlabApron(shaded);
+    }
+
+    const float3 artwork = slabRefractedArtwork(
+        visual, input, surface.m_normal, geometricNormal, view, shaded.a, sampler, rasterSample);
+    return float4(composeOpticalBackdrop(artwork, body, shaded.a, reflected, spot.specular, volume), sceneAlpha);
 }
 
 float4 shadeSlabMaterials(
     SlabRaster input, SlabMaterialMix materials, CH coefficients, float3 dx, float3 dy, float voxelAO,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron,
-    out bool opticalContribution) {
+    uint rasterSample, out bool opticalContribution) {
     if (materials.secondCoverage >= 1.0)
         return shadeSlabMaterial(
-            input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron, opticalContribution);
+            input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron, rasterSample,
+            opticalContribution);
 
     const float4 first = shadeSlabMaterial(
-        input, materials.first, coefficients, dx, dy, voxelAO, textures, sampler, apron, opticalContribution);
+        input, materials.first, coefficients, dx, dy, voxelAO, textures, sampler, apron, rasterSample,
+        opticalContribution);
     if (materials.secondCoverage <= 0.0)
         return first;
 
     bool secondOptical;
     const float4 second = shadeSlabMaterial(
-        input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron, secondOptical);
+        input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron, rasterSample, secondOptical);
     if (apron) {
         opticalContribution = opticalContribution || secondOptical;
         const float4 layer = lerp(first, second, materials.secondCoverage);
@@ -735,7 +748,7 @@ float4 shadeSlabApron(
     bool opticalContribution;
     const float4 layer = coverage * shadeSlabMaterials(
         input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), textures, sampler, true,
-        opticalContribution);
+        0u, opticalContribution);
     if (apronPass == kSlabApronPreserve && opticalContribution)
         discard;
     if (apronPass == kSlabApronOptical && !opticalContribution)
@@ -768,7 +781,8 @@ float4 shadeSlabApron(
     // Both sides of the seam receive lighting at the same raster hit.
     CH coefficients = {};
     if ((g_slabFrame.flags & kSlabHasFineCH) != 0u)
-        coefficients = sampleFineCHBilinear(xy / g_slabFrame.h, 0u, int2(input.position.xy), sampleIndex);
+        coefficients = sampleSlabFineCH(
+            xy / g_slabFrame.h, (g_slabFrame.flags & kSlabBicubicHrcProbes) != 0u, int2(input.position.xy), sampleIndex);
 
     const float2 px = pixelX.xy / g_slabFrame.h;
     const float2 py = pixelY.xy / g_slabFrame.h;
@@ -779,5 +793,5 @@ float4 shadeSlabApron(
     bool unusedOpticalContribution;
     return shadeSlabMaterials(
         input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), g_textures, g_sampler, false,
-        unusedOpticalContribution);
+        sampleIndex, unusedOpticalContribution);
 }

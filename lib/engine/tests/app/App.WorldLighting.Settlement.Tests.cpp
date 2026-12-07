@@ -1311,7 +1311,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not unauthorized and unauthorized.error() == PictureAbsence::WorldPictureUnavailable);
 
         auto tuned = desired;
-        tuned.m_key.m_grid_tuning[0u] = 2.0f;
+        tuned.m_key.m_grid_tuning.back() = 2.0f;
         const auto tuned_scene = selectPictureSource(sealed, tuned, held);
         PPR_TEST_ASSERT(tuned_scene and std::get<ReleasedAB>(*tuned_scene).scene.m_stamp == scene);
 
@@ -3734,6 +3734,71 @@ namespace pP::tests::detail::WorldLightingSettlement {
         torn_down = true;
     };
 
+    PPR_UNIT_TEST (editor_probe_filter_switch_resets_incompatible_screen_history) {
+        SettlementEditorApp test_app{std::span<const char *const>{}};
+        PPR_TEST_ASSERT(not test_app.boot());
+        bool torn_down = false;
+        PPR_DEFER {
+            if (not torn_down) {
+                std::ignore = test_app.teardown();
+            }
+        };
+
+        const auto draw = [&](const bool retain) {
+            Renderer &renderer = test_app.getRenderer();
+            PPR_TEST_ASSERT(not renderer.waitForFenceValue(renderer.lastSubmittedFenceValue()));
+            PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
+            test_app.drawAfterClientProvisioning([&] {
+                if (retain) {
+                    retainEditorTerrain(test_app);
+                } else {
+                    stageEditorChunk(test_app);
+                }
+            });
+
+            PPR_TEST_ASSERT(test_app.m_last_result and test_app.m_last_result->m_presented);
+            return test_app.getReconstructionPassForTest().historyStamp();
+        };
+
+        std::ignore = draw(false);
+        std::ignore = draw(true);
+        const auto cubic = draw(true);
+        PPR_TEST_ASSERT(cubic.m_established and not cubic.m_reset);
+
+        test_app.setSceneRenderSettings({.m_bicubic_hrc_probes = false});
+        const auto bilinear = draw(true);
+        PPR_TEST_ASSERT(bilinear.m_established and bilinear.m_reset and bilinear.m_phase == 0u);
+        PPR_TEST_ASSERT(not draw(true).m_reset);
+
+        test_app.setSceneRenderSettings({.m_bicubic_hrc_probes = true});
+        const auto restored = draw(true);
+        PPR_TEST_ASSERT(restored.m_established and restored.m_reset and restored.m_phase == 0u);
+        PPR_TEST_ASSERT(not draw(true).m_reset);
+
+        test_app.setGridRenderTuning({.m_subsurface_strength = 0.0f});
+        const auto scattering_off = draw(true);
+        PPR_TEST_ASSERT(scattering_off.m_established and scattering_off.m_reset and scattering_off.m_phase == 0u);
+        PPR_TEST_ASSERT(not draw(true).m_reset);
+
+        test_app.setGridRenderTuning({});
+        const auto scattering_on = draw(true);
+        PPR_TEST_ASSERT(scattering_on.m_established and scattering_on.m_reset and scattering_on.m_phase == 0u);
+        PPR_TEST_ASSERT(not draw(true).m_reset);
+
+        test_app.setGridRenderTuning({.m_dispersion_strength = 0.0f});
+        const auto dispersion_off = draw(true);
+        PPR_TEST_ASSERT(dispersion_off.m_established and dispersion_off.m_reset and dispersion_off.m_phase == 0u);
+        PPR_TEST_ASSERT(not draw(true).m_reset);
+
+        test_app.setGridRenderTuning({});
+        const auto dispersion_on = draw(true);
+        PPR_TEST_ASSERT(dispersion_on.m_established and dispersion_on.m_reset and dispersion_on.m_phase == 0u);
+        PPR_TEST_ASSERT(not draw(true).m_reset);
+
+        torn_down = true;
+        PPR_TEST_ASSERT(not test_app.teardown());
+    };
+
     PPR_UNIT_TEST (editor_ambiguous_resolve_quarantines_and_teardown_recovers) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
@@ -4240,6 +4305,7 @@ namespace pP::tests {
                 detail::WorldLightingSettlement::editor_scene_survives_a_rejected_resolve_and_settles_its_fence,
                 detail::WorldLightingSettlement::editor_inspection_stamp_matches_submitted_world_camera_and_revision,
                 detail::WorldLightingSettlement::editor_mid_history_edits_do_not_reset_or_contaminate,
+                detail::WorldLightingSettlement::editor_probe_filter_switch_resets_incompatible_screen_history,
                 detail::WorldLightingSettlement::editor_ambiguous_resolve_quarantines_and_teardown_recovers,
                 detail::WorldLightingSettlement::lighting_status_failure_is_observed_at_pass_shutdown,
                 detail::WorldLightingSettlement::accepted_resolve_commits_history_and_exposure_exactly_once,

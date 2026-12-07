@@ -670,6 +670,15 @@ namespace pP::colony {
                     "Refraction strength", tuning.m_refraction_strength, 0.0f, GridRenderTuning::kMaxRefractionStrength,
                     "%.2fx");
                 ImGui::SetItemTooltip("Zero removes backdrop distortion while preserving tint and absorption.");
+                editDebugSlider_(
+                    "Red/blue split", tuning.m_dispersion_strength, 0.0f, GridRenderTuning::kMaxDispersionStrength,
+                    "%.2fx");
+                ImGui::SetItemTooltip("Controls colour separation. Zero keeps ordinary refraction.");
+                editDebugSlider_(
+                    "Subsurface scattering", tuning.m_subsurface_strength, 0.0f,
+                    GridRenderTuning::kMaxSubsurfaceStrength, "%.2fx");
+                ImGui::SetItemTooltip(
+                    "Zero disables subsurface scattering while preserving absorption and refraction.");
             }
 
             if (ImGui::Button("Reset rendering tuning")) {
@@ -748,12 +757,17 @@ namespace pP::colony {
                 }
 
                 ImGui::SeparatorText("Frame parts");
-                ImGui::Checkbox("Background", &state.m_scene_visibility.m_background);
+                auto &scene = state.m_scene_render_settings;
+                ImGui::Checkbox("Background", &scene.m_background);
                 ImGui::SetItemTooltip("Hide the scene draw without removing the optical backdrop.");
-                ImGui::Checkbox("Terrain (opaque + translucent)", &state.m_scene_visibility.m_terrain);
+                ImGui::Checkbox("Terrain (opaque + translucent)", &scene.m_terrain);
                 ImGui::SetItemTooltip("Terrain still participates in occupancy, backdrop rejection and lighting.");
-                ImGui::Checkbox("Particles (solid/liquid/gas)", &state.m_scene_visibility.m_particles);
+                ImGui::Checkbox("Particles (solid/liquid/gas)", &scene.m_particles);
                 ImGui::SetItemTooltip("Particle projection, preparation, lighting and terrain retirement continue.");
+
+                ImGui::SeparatorText("Terrain lighting");
+                ImGui::Checkbox("Bicubic HRC probes", &scene.m_bicubic_hrc_probes);
+                ImGui::SetItemTooltip("Smooths slab-terrain lighting. Off restores bilinear probe sampling.");
                 ImGui::EndTabItem();
             }
 

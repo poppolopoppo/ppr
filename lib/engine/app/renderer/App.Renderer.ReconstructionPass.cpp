@@ -333,7 +333,8 @@ namespace pP {
                m_history_world == scene.m_world and
                m_history_camera_cut == scene.m_camera_cut and
                m_history_grid == scene.m_grid and
-               m_history_coverage_revision == scene.m_inputs.m_coverage_revision;
+               m_history_coverage_revision == scene.m_inputs.m_coverage_revision and
+               m_history_shading == scene.m_inputs.m_shading;
     }
 
     u32 ReconstructionPass::oldestScene_() const noexcept {
@@ -503,6 +504,7 @@ namespace pP {
         m_history_world = {};
         m_history_camera_cut = 0u;
         m_history_coverage_revision = 0u;
+        m_history_shading = {};
         m_history_serial = 0u;
         m_history_index = 0u;
         m_phase = 0u;
@@ -679,7 +681,8 @@ namespace pP {
                 latest->m_world == world and
                 latest->m_camera_cut == camera_cut and
                 latest->m_grid == grid and
-                latest->m_inputs.m_coverage_revision == inputs.m_coverage_revision) {
+                latest->m_inputs.m_coverage_revision == inputs.m_coverage_revision and
+                latest->m_inputs.m_shading == inputs.m_shading) {
                 raster_phase = (latest->m_raster_phase + 1u) % kPhaseCount;
             } else if (latest == nullptr and historyMatches_(slot)) {
                 raster_phase = (m_history_raster_phase + 1u) % kPhaseCount;
@@ -984,6 +987,7 @@ namespace pP {
         m_history_jittered_view_projection = scene.m_scene_camera.m_jittered_view_projection;
         m_history_camera_cut = scene.m_camera_cut;
         m_history_coverage_revision = scene.m_inputs.m_coverage_revision;
+        m_history_shading = scene.m_inputs.m_shading;
         m_history_serial = serial;
         m_committed_scene_texture = scene.m_color;
 

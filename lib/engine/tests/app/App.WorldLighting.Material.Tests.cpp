@@ -819,9 +819,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         return result;
     }
 
-    // Slab DC is a single hardware bilinear fetch of raw RGBA16F C0, not an
-    // FP32 weighted sum. Allow half of a 1/256 fraction step per axis, each
-    // bounded by this four-tap span, plus the existing filter-value precision.
+    // Both slab modes filter raw RGBA16F C0 in hardware. Allow half of a 1/256
+    // fraction step per axis, bounded by the footprint's span, plus the existing
+    // filter-value precision. Cubic pair masses sum to one.
     // Unlike hardwareBound, this is in coefficient units (no Y0 scaling).
     // AC still uses kReconstructionTolerance; absent slots 7/8 stay exactly zero.
     [[nodiscard]] Double3 slabDcHardwareTolerance(const ReferenceProbeSample &sample) noexcept {
@@ -1499,6 +1499,173 @@ namespace pP::tests::detail::WorldLightingMaterial {
     };
 
     // ------------------------------------------------------------------
+    // thin optical volume
+    // ------------------------------------------------------------------
+
+    PPR_UNIT_TEST (optical_volume_absorbs_and_scatters_backlight_over_the_material_path) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        ProbeCase example{};
+        example.m_base = float4{1.0f};
+        example.m_parameters = float4{0.0f, 0.5f, 1.5f, 0.0f};
+        example.m_direction = float4{1.0f, 0.0f, 0.0f, 0.0f};
+        example.m_thermal = float4{0.0f, 1.0f, 2.0f, 0.0f};
+        example.m_lookup = float4{0.5f, 1.0f, 0.0f, 0.0f};
+        example.m_ch = uniformCH(float3{1.0f, 1.0f, 1.0f});
+        example.m_ch.m_coefficients[1u] = float3{0.5f, 0.5f, 0.5f};
+
+        std::array cases{example, example, example, example, example, example, example, example, example};
+        cases[1].m_lookup.x = 0.0f;
+        cases[2].m_lookup.x = 8.0f;
+        cases[3].m_ch = uniformCH(float3{zero_v});
+        cases[4].m_direction.x = -1.0f;
+        cases[5].m_base = float4{0.9f, 0.15f, 0.25f, 1.0f};
+        cases[5].m_thermal = float4{zero_v};
+        cases[6].m_lookup.y = 0.0f;
+        cases[7].m_lookup.y = 2.0f;
+        cases[8].m_lookup.x = 0.25f;
+
+        std::vector<float4> scatter;
+        const auto transmitted = runProbe(fixture, "probeOpticalVolume", cases, nullptr, nullptr, &scatter);
+        PPR_TEST_ASSERT(scatter[6u].x == 0.0f and scatter[6u].y == 0.0f and scatter[6u].z == 0.0f);
+        PPR_TEST_ASSERT(scatter[7u].x > scatter[0u].x and transmitted[7u].x < transmitted[0u].x);
+        PPR_TEST_ASSERT(scatter[0].x > 0.15f and scatter[0].x < scatter[4].x);
+        PPR_TEST_ASSERT(scatter[0].x > scatter[0].y and scatter[0].y > scatter[0].z);
+        PPR_TEST_ASSERT(scatter[2].x < 0.01f and scatter[3].x == 0.0f);
+
+        PPR_TEST_ASSERT(std::abs(transmitted[0].x - 0.60653f) < 0.001f);
+        PPR_TEST_ASSERT(std::abs(transmitted[0].y - 0.17377f) < 0.001f);
+        PPR_TEST_ASSERT(std::abs(transmitted[0].z - 0.04979f) < 0.001f);
+        PPR_TEST_ASSERT(transmitted[6u].x == 1.0f and std::abs(transmitted[6u].z - 0.08208f) < 0.001f);
+        PPR_TEST_ASSERT(transmitted[8u].z > 0.22f);
+        PPR_TEST_ASSERT(transmitted[1].x == 1.0f and scatter[1].x == 0.0f);
+        PPR_TEST_ASSERT(transmitted[5].x > transmitted[5].z and transmitted[5].z > transmitted[5].y);
+    };
+
+    PPR_UNIT_TEST (optical_refraction_selects_complementary_ior_bands_across_samples) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        const ProbeCase sample{
+            .m_base = float4{zero_v},
+            .m_parameters = float4{2.5f, 1.0f, 1.5f, 0.0f},
+            .m_direction = float4{zero_v},
+            .m_view = float4{zero_v},
+            .m_environment = float4{zero_v},
+            .m_authored = float4{zero_v},
+            .m_thermal = float4{zero_v},
+            .m_lookup = float4{6.0f, 0.0f, 37.0f, 13.0f},
+            .m_ch = uniformCH(float3{zero_v})};
+
+        std::array cases{sample, sample, sample, sample, sample, sample, sample, sample};
+        cases[1u].m_parameters.w = 1.0f;
+        cases[2u].m_lookup.x = 32.0f;
+        cases[2u].m_parameters.w = 2.0f;
+        cases[3u].m_lookup.x = 0.0f;
+        cases[4u].m_parameters.z = 2.42f;
+        cases[5u].m_parameters.x = 0.0f;
+        cases[6u].m_parameters.x = 4.0f;
+        cases[7u].m_parameters.y = 0.0f;
+
+        const auto offsets = runProbe(fixture, "probeOpticalBand", cases);
+        PPR_TEST_ASSERT(offsets[0u].z + offsets[1u].z == 1.0f);
+        PPR_TEST_ASSERT(std::min(offsets[0u].x, offsets[1u].x) < 6.0f);
+        PPR_TEST_ASSERT(std::max(offsets[0u].x, offsets[1u].x) > 6.0f);
+        PPR_TEST_ASSERT(offsets[2u].z == offsets[0u].z and offsets[2u].x > 12.0f and offsets[2u].x <= 48.001f);
+        PPR_TEST_ASSERT(offsets[3u].x == 0.0f and offsets[3u].y == 0.0f);
+        PPR_TEST_ASSERT(std::abs(offsets[5u].x - 6.0f) < 0.001f);
+        PPR_TEST_ASSERT(std::abs(offsets[0u].x - offsets[1u].x) > 3.0f);
+        PPR_TEST_ASSERT(std::abs(offsets[4u].x - 6.0f) < std::abs(offsets[0u].x - 6.0f));
+        PPR_TEST_ASSERT(std::abs(offsets[6u].x - 6.0f) > std::abs(offsets[0u].x - 6.0f));
+        PPR_TEST_ASSERT(offsets[7u].z == offsets[0u].z and std::abs(offsets[7u].x - 6.0f) > 0.5f);
+        PPR_TEST_ASSERT(std::abs(offsets[7u].x - 6.0f) < std::abs(offsets[0u].x - 6.0f));
+    };
+
+    PPR_UNIT_TEST (flat_optical_faces_bend_the_backdrop_at_oblique_incidence) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        const ProbeCase flat{
+            .m_base = float4{zero_v},
+            .m_parameters = float4{6.0f, 0.5f, 1.5f, 0.0f},
+            .m_direction = float4{0.0f, 0.0f, -1.0f, 0.0f},
+            .m_view = float4{0.6f, 0.0f, -0.8f, 0.0f},
+            .m_environment = float4{zero_v},
+            .m_authored = float4{zero_v},
+            .m_thermal = float4{zero_v},
+            .m_lookup = float4{zero_v},
+            .m_ch = uniformCH(float3{zero_v})};
+
+        std::array cases{flat, flat, flat, flat, flat, flat, flat};
+        cases[1u].m_view.x = -flat.m_view.x;
+        cases[2u].m_view = flat.m_direction;
+        cases[3u].m_parameters.z = 1.0f;
+        cases[4u].m_parameters.x = 0.0f;
+        cases[5u].m_direction = float4{-1.0f, 0.0f, 0.0f, 0.0f};
+        cases[5u].m_view = float4{-0.8f, 0.0f, -0.6f, 0.0f};
+        cases[6u].m_view = float4{std::sqrt(0.99f), 0.0f, -0.1f, 0.0f};
+
+        const auto shifts = runProbe(fixture, "probeOpticalRay", cases);
+        PPR_TEST_ASSERT(shifts[0u].x > 0.75f and shifts[0u].y == 0.0f);
+        PPR_TEST_ASSERT(std::abs(shifts[1u].x + shifts[0u].x) < 0.001f);
+        PPR_TEST_ASSERT(shifts[2u].x == 0.0f and std::abs(shifts[3u].x) < 0.001f and shifts[4u].x == 0.0f);
+        PPR_TEST_ASSERT(std::abs(shifts[5u].z + shifts[0u].x) < 0.001f);
+        PPR_TEST_ASSERT(shifts[6u].x > 0.75f and std::abs(shifts[6u].z) < 0.001f);
+    };
+
+    PPR_UNIT_TEST (clear_optical_reflection_survives_without_hiding_zero_opacity_backdrop) {
+        Fixture fixture{};
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        ProbeCase clear{};
+        clear.m_base = float4{0.0f, 0.0f, 0.0f, 0.25f};
+        clear.m_direction = float4{0.0f, 0.0f, -1.0f, 0.0f};
+        clear.m_view = clear.m_direction;
+        clear.m_environment = float4{0.0f, 0.9f, 0.0f, 0.0f};
+        clear.m_ch = uniformCH(float3{1.0f, 1.0f, 1.0f});
+        clear.m_authored = float4{zero_v};
+
+        std::array cases{clear, clear, clear, clear, clear, clear, clear, clear};
+        cases[1].m_base.w = 0.5f;
+        cases[2].m_base.w = 0.0f;
+        cases[2].m_authored = float4{0.3f, 0.2f, 0.1f, 0.0f};
+        cases[3].m_ch = uniformCH(float3{zero_v});
+        cases[4].m_lookup = float4{0.0f, 0.0f, 0.0f, 1.0f};
+        cases[5] = cases[4];
+        cases[5].m_base = float4{0.9f, 0.9f, 0.9f, 0.25f};
+        cases[6].m_base = float4{1.0f, 1.0f, 1.0f, 0.25f};
+        cases[6].m_authored = float4{1.0f, 1.0f, 1.0f, 0.0f};
+        cases[6].m_lookup = float4{0.0f, 0.0f, 0.0f, 2.0f};
+        cases[7] = cases[6];
+        cases[7].m_lookup.w = 3.0f;
+
+        const auto color = runProbe(fixture, "probeClearReflection", cases);
+        PPR_TEST_ASSERT(color[0].x > 0.03f and color[0].x == color[1].x);
+        PPR_TEST_ASSERT(color[2].x == 0.3f and color[2].y == 0.2f and color[2].z == 0.1f);
+        PPR_TEST_ASSERT(color[3].x == 0.0f);
+
+        // The hardware layer blends over a live white destination with exactly
+        // this source alpha; reflection and scatter must share its local budget.
+        PPR_TEST_ASSERT(color[4].x + (1.0f - color[4].w) <= 1.001f);
+        PPR_TEST_ASSERT(color[5].x + (1.0f - color[5].w) <= 1.001f);
+        PPR_TEST_ASSERT(color[6].x <= 1.001f);
+        PPR_TEST_ASSERT(color[7].x + (1.0f - color[7].w) <= 1.001f);
+    };
+
+    // ------------------------------------------------------------------
     // slab mesh and material readback
     // ------------------------------------------------------------------
 
@@ -1945,7 +2112,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
                                  const rhi::RenderPassDesc *const spatial_pass = nullptr,
                                  const std::span<const lighting::PackedCH> ch_override = {},
                                  const bool include_background = false, const bool camera_spotlight = false,
-                                 const GridRenderTuning &tuning = {}) {
+                                 const GridRenderTuning &tuning = {},
+                                 const std::optional<bool> bicubic_hrc_probes = std::nullopt) {
             auto ch = uniformCH(float3{1.0f, 1.0f, 1.0f});
             ch.m_coefficients[2u] = float3{sine, sine, sine} / static_cast<float>(kInvSqrtPi);
             const auto packed = lighting::packCH(ch);
@@ -1981,7 +2149,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.renderBackground(context));
                 }
 
-                return background_only ? std::error_code{} : grid.renderGpuIndirect(context);
+                if (background_only) {
+                    return {};
+                }
+
+                return bicubic_hrc_probes ? grid.renderGpuIndirect(context, false, *bicubic_hrc_probes)
+                                          : grid.renderGpuIndirect(context);
             };
             DrawSubmission submission{"slab material", DrawCallback{draw}};
             submission.m_viewport = viewport;
@@ -2025,8 +2198,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(front.x > front.y + 0.5f);
         PPR_TEST_ASSERT(wall.y > wall.x + 0.3f);
 
-        // The real slab draw must use bilinear CH, independently of the tile and
-        // background probes. A checker field distinguishes it from cubic; the
+        // A checker field distinguishes the real slab's cubic and bilinear paths. The
         // red-minus-green front response cancels the gray specular contribution.
         constexpr std::array<float, 4u> means{0.25f, 0.75f, 1.25f, 2.0f};
         std::array<lighting::PackedCH, means.size()> checker{};
@@ -2056,12 +2228,21 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto slab_reference = referenceSlabProbeCoefficient(published, 0u, position);
         const double slab_mean = slab_reference.m_value.x * kInvSqrtTwoPi;
         const double slab_mean_tolerance = slabDcHardwareTolerance(slab_reference).x * kInvSqrtTwoPi;
-        const double cubic_mean = referenceProbeSample(published, 0u, position).m_value.x * kInvSqrtTwoPi;
+        const auto cubic_reference = referenceProbeSample(published, 0u, position);
+        const double cubic_mean = cubic_reference.m_value.x * kInvSqrtTwoPi;
+        const double cubic_tolerance = static_cast<double>(hardwareBound(
+            static_cast<float>(cubic_reference.m_maximum.x - cubic_reference.m_minimum.x),
+            static_cast<float>(cubic_mean)));
         PPR_TEST_ASSERT(std::abs(slab_mean - cubic_mean) > 0.01);
         PPR_TEST_ASSERT(std::abs(slab_mean - cubic_mean) > 2.0 * slab_mean_tolerance);
 
-        const auto bilinear = capture(0.0f, false, nullptr, patterned);
         const double uniform_response = static_cast<double>(red_diffuse(uniform, receiver));
+        const auto cubic = capture(0.0f, false, nullptr, patterned);
+        PPR_TEST_ASSERT(
+            std::abs(static_cast<double>(red_diffuse(cubic, receiver)) - uniform_response * cubic_mean) <=
+            0.003 + std::abs(uniform_response) * cubic_tolerance);
+
+        const auto bilinear = capture(0.0f, false, nullptr, patterned, false, false, {}, false);
         // Retain the render/readback allowance and propagate only the DC filter
         // tolerance through the linear diffuse response.
         PPR_TEST_ASSERT(
@@ -2870,7 +3051,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             fixture.shutdown();
         };
 
-        PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 400u);
+        PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 416u);
         const auto verify_frame = [&](const char *const file, const char *const module_name, const std::size_t size,
                                       const std::initializer_list<std::pair<const char *, u32>> fields) {
             shader::SharedModule module{};
@@ -2933,12 +3114,15 @@ namespace pP::tests::detail::WorldLightingMaterial {
 
             constexpr std::array tuning_fields{
                 "m_headlight_strength", "m_headlight_radius", "m_headlight_falloff", "m_relief_depth", "m_rim_reach",
-                "m_backdrop_occlusion", "m_refraction_strength", "m_reserved"};
+                "m_backdrop_occlusion", "m_refraction_strength", "m_subsurface_strength", "m_dispersion_strength",
+                "m_padding0", "m_padding1", "m_padding2"};
             PPR_TEST_ASSERT(tuning->getFieldCount() == tuning_fields.size());
             for (u32 index = 0u; index < tuning_fields.size(); ++index) {
                 auto *const field = tuning->getFieldByIndex(index);
                 PPR_TEST_ASSERT(std::string_view{field->getName()} == tuning_fields[index]);
                 PPR_TEST_ASSERT(field->getOffset(SLANG_PARAMETER_CATEGORY_UNIFORM) == index * sizeof(float));
+                const auto type = index < 9u ? slang::TypeReflection::Float32 : slang::TypeReflection::UInt32;
+                PPR_TEST_ASSERT(field->getTypeLayout()->getScalarType() == type);
             }
         };
 
@@ -2951,7 +3135,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 {"m_material_gradient_scale_y", 340u}, {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u},
                 {"m_ambient_irradiance", 352u}, {"m_tuning", 368u}});
         verify_frame(
-            "grid_background.slang", "grid_background", 288u,
+            "grid_background.slang", "grid_background", 304u,
             {{"m_inverse_view_projection", 0u}, {"m_layers", 64u}, {"m_camera_origin", 192u}, {"m_raster_extent", 200u},
                 {"m_cell_size_m", 208u}, {"m_receiver_z", 212u}, {"m_sampling", 216u}, {"m_lighting_flags", 220u},
                 {"m_far_artwork_z", 224u}, {"m_terrain_edge", 228u}, {"m_camera_spot_center", 232u},
@@ -3899,7 +4083,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         check(*mixed, kMixedBlocks, "mixed");
         check(*open, kOpenBlocks, "open");
 
-        // Slabs have a separate bilinear contract; retain every cubic expectation
+        // Check both slab modes against their own footprints; retain the cubic expectations
         // above for tiles/previews. A nonlinear 2D field distinguishes the kernels,
         // tests all seven decoded RGB coefficients, and checks zero orders 7/8.
         for (u32 y = 0u; y < lighting::kFineCHEdge; ++y) {
@@ -3929,9 +4113,11 @@ namespace pP::tests::detail::WorldLightingMaterial {
         std::vector<ProbeCase> slab_cases;
         for (const auto &position: positions) {
             for (u32 coefficient = 0u; coefficient < 9u; ++coefficient) {
-                auto item = terrainProbeCase();
-                item.m_lookup = float4{position.x, position.y, float(coefficient), 0.0f};
-                slab_cases.push_back(item);
+                for (const float mode: {0.0f, 1.0f}) {
+                    auto item = terrainProbeCase();
+                    item.m_lookup = float4{position.x, position.y, float(coefficient), mode};
+                    slab_cases.push_back(item);
+                }
             }
         }
 
@@ -3939,7 +4125,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         for (std::size_t index = 0u; index < slab_cases.size(); ++index) {
             const float4 lookup = slab_cases[index].m_lookup;
             const u32 coefficient = static_cast<u32>(lookup.z);
-            const auto reference = referenceSlabProbeCoefficient(slab_grid, coefficient, float2{lookup.x, lookup.y});
+            const float2 position{lookup.x, lookup.y};
+            const auto reference = lookup.w != 0.0f ? referenceProbeSample(slab_grid, coefficient, position)
+                                                    : referenceSlabProbeCoefficient(slab_grid, coefficient, position);
             const Double3 expected = reference.m_value;
             const double exact_tolerance = coefficient < 7u ? static_cast<double>(kReconstructionTolerance) : 0.0;
             const Double3 tolerance = coefficient == 0u ? slabDcHardwareTolerance(reference)
@@ -3950,7 +4138,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             PPR_TEST_ASSERT(std::abs(static_cast<double>(slab_samples[index].z) - expected.z) <= tolerance.z);
         }
 
-        // This fixture must reject silently routing the slab back to cubic.
+        // Confirm this input distinguishes the modes despite hardware precision.
         const float2 witness{2.25f, 2.75f};
         const auto bilinear = referenceSlabProbeCoefficient(slab_grid, 0u, witness);
         const double cubic = referenceProbeSample(slab_grid, 0u, witness).m_value.x;
@@ -10526,9 +10714,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
         u32 m_material{1u};
         u32 m_albedo_image{0xffff'ffffu};
         u32 m_normal_image{0xffff'ffffu};
+        u32 m_surface_image{0xffff'ffffu};
         bool m_repeat{false};
         float m_texture_period_m{1.0f};
         float m_normal_scale{1.0f};
+        float m_roughness{1.0f};
+        float m_ior{1.0f};
+        float m_refraction_depth_m{};
         // Authored emission per channel, as plain floats. A `float3` member would be
         // an indeterminate read when a cohort omits the initializer: Mango's own
         // camera header warns that "bare `{}` does not reliably zero simd vectors",
@@ -10561,6 +10753,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
         std::vector<image::ImageAsset> m_images{};
         std::optional<std::array<float, 3u>> m_radiance{};
         std::optional<PresentationGrid> m_layer_grid{};
+        GridRenderTuning m_tuning{};
 
         // Subpixel camera translation in raster pixels (+x right, +y down).
         double m_camera_offset_px{};
@@ -10889,7 +11082,10 @@ namespace pP::tests::detail::WorldLightingMaterial {
         for (const DensityMaterialSpec &material: spec.m_materials) {
             const auto staged = [&spec](
                                     const u32 index) { return index == 0xffff'ffffu or index < spec.m_images.size(); };
-            PPR_TEST_ASSERT(staged(material.m_albedo_image) and staged(material.m_normal_image));
+            PPR_TEST_ASSERT(
+                staged(material.m_albedo_image) and
+                staged(material.m_normal_image) and
+                staged(material.m_surface_image));
 
             // The same reasoning for authored emission: the gate range-checks each
             // channel to 0..1, so an out-of-range or non-finite spec is a fixture
@@ -10936,8 +11132,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 visual.m_color_rgba = authored->m_color_rgba;
                 visual.m_texture_index = authored->m_albedo_image;
                 visual.m_normal_texture_index = authored->m_normal_image;
+                visual.m_surface_texture_index = authored->m_surface_image;
                 visual.m_texture_period_m = authored->m_texture_period_m;
                 visual.m_normal_scale = authored->m_normal_scale;
+                visual.m_roughness = authored->m_roughness;
+                visual.m_ior = authored->m_ior;
+                visual.m_refraction_depth_m = authored->m_refraction_depth_m;
                 visual.m_emissive_rgb[0u] = authored->m_emissive_r;
                 visual.m_emissive_rgb[1u] = authored->m_emissive_g;
                 visual.m_emissive_rgb[2u] = authored->m_emissive_b;
@@ -11212,7 +11412,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 live_epoch->fetch_add(1u, std::memory_order_release);
             }
 
-            PPR_TEST_ASSERT(not grid.update(TimeSpan{}, snapshot, false));
+            PPR_TEST_ASSERT(not grid.update(
+                TimeSpan{}, snapshot, false, float2{1.0f, 1.0f}, 0u, float3{zero_v}, std::nullopt, spec.m_tuning));
             if (queries) {
                 PPR_TEST_ASSERT(not make_error_code(queries->reset(0u, 12u)));
             }
@@ -12167,13 +12368,26 @@ namespace pP::tests::detail::WorldLightingMaterial {
                     }
 
                     // This material has one sphere; with a 1 m slab the
-                    // normalized chord equals its length in metres. The
-                    // authored normal map remains bound but cannot enter G.
+                    // normalized chord equals its length in metres. The other
+                    // lanes keep the same winning material's tangent detail.
                     const double chord_squared = radius_m * radius_m - local.x * local.x - local.y * local.y;
                     const double chord = 2.0 * std::sqrt(std::max(0.0, chord_squared));
                     const auto &geometry = frame.m_normal_alpha[index];
                     PPR_TEST_ASSERT(std::abs(double(geometry[0u]) - chord) <= 0.01);
-                    PPR_TEST_ASSERT(geometry[1u] == 0.0f and geometry[2u] == 0.0f);
+                    if (measured > 1.0e-5) {
+                        const auto encoded = seededAlbedoCpu(normal_map, seeds[winner], local, period_m);
+                        const auto slope = [](const double component) {
+                            const double decoded = 2.0 * component - 1.0;
+                            return std::abs(decoded) <= 1.0 / 255.0 + 1.0e-6 ? 0.0 : decoded;
+                        };
+
+                        const double nx = slope(encoded[0u]);
+                        const double ny = slope(encoded[1u]);
+                        const double nz = 2.0 * encoded[2u] - 1.0;
+                        const double length = std::hypot(nx, ny, nz);
+                        PPR_TEST_ASSERT(std::abs(double(geometry[1u]) / measured - nx / length) < 0.02);
+                        PPR_TEST_ASSERT(std::abs(double(geometry[2u]) / measured - ny / length) < 0.02);
+                    }
                 }
             }
         }
@@ -12761,8 +12975,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(d.m_composite[left * 4u] == 0.0f);
         PPR_TEST_ASSERT(l.m_composite[left * 4u] > 0.05f);
         PPR_TEST_ASSERT(l.m_composite[mid * 4u] == d.m_composite[mid * 4u]);
-        PPR_TEST_ASSERT(l.m_composite[right * 4u] == d.m_composite[right * 4u]);
-        PPR_TEST_ASSERT(d.m_composite[right * 4u] > 0.25f);
+
+        // The optical liquid receives the probe lighting like a glass slab;
+        // the opaque liquid keeps its local shading.
+        PPR_TEST_ASSERT(l.m_composite[right * 4u] > d.m_composite[right * 4u]);
+        PPR_TEST_ASSERT(l.m_composite[right * 4u + 3u] == d.m_composite[right * 4u + 3u]);
+        PPR_TEST_ASSERT(d.m_composite[right * 4u] == 0.0f);
 
         // A dug material whose base row is opaque admits only the optical
         // composite when the role substitutes its authored particle opacity.
@@ -13054,6 +13272,128 @@ namespace pP::tests::detail::WorldLightingMaterial {
         run_particle_surface_filter_matches_the_documented_operator(_, fixture);
         // 19 taps each side exercises multiple shared-memory chunks.
         run_particle_surface_filter_matches_the_documented_operator(_, fixture, 41.0);
+    };
+
+    PPR_UNIT_TEST (nearly_clear_liquid_leaves_the_live_destination_visible) {
+        Fixture fixture;
+        fixture.initialize();
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+
+        std::array<std::byte, 4u * 4u * 4u> stripes{};
+        for (u32 texel = 0u; texel < 16u; ++texel) {
+            stripes[texel * 4u + (texel < 8u ? 0u : 2u)] = std::byte{255u};
+            stripes[texel * 4u + 3u] = std::byte{255u};
+        }
+
+        const std::array levels{std::span<const std::byte>{stripes}};
+        DensityCohortSpec cohort{};
+        cohort.m_raster = 96u;
+        cohort.m_world_extent_m = 4.0f;
+        cohort.m_optical = true;
+        cohort.m_materials = {{.m_color_rgba = 0xffff'ff01u}};
+        cohort.m_particles = {{.m_x_m = 2.0, .m_y_m = 2.0}};
+        cohort.m_images = {makeRgbaMipFixture(4u, 4u, image::ENativeImageFormat::rgba8_linear, levels)};
+
+        const auto frames = runDensityCohort(fixture, cohort, 1u);
+        PPR_TEST_ASSERT(frames.size() == 1u);
+        const auto &rgba = frames.front().m_composite;
+        float max_alpha = 0.0f;
+        for (std::size_t channel = 3u; channel < rgba.size(); channel += 4u) {
+            max_alpha = std::max(max_alpha, rgba[channel]);
+        }
+
+        PPR_TEST_ASSERT(max_alpha > 0.002f and max_alpha < 0.02f);
+    };
+
+    PPR_UNIT_TEST (liquid_normal_map_changes_shading_without_changing_the_surface) {
+        Fixture fixture;
+        PPR_DEFER {
+            fixture.shutdown();
+        };
+        fixture.initialize();
+
+        DensityCohortSpec cohort{};
+        cohort.m_raster = 96u;
+        cohort.m_optical = true;
+        cohort.m_radiance = std::array{1.0f, 1.0f, 1.0f};
+        // The orthographic fixture has a one-metre depth range. Keep both
+        // the front hit (~0.15 m) and the backdrop (~1.001 m) in that range.
+        cohort.m_camera_z = 0.125f;
+        cohort.m_particles = {{.m_x_m = 4.0, .m_y_m = 4.0, .m_radius_m = 0.35}};
+
+        // A grayscale ramp aligned with the normal's X tilt exposes ray
+        // movement without mistaking texture colour for spectral separation.
+        PatternImage backdrop{};
+        for (u32 texel = 0u; texel < backdrop.m_texels.size(); ++texel) {
+            const auto gray = static_cast<u8>((texel % 4u) * 85u);
+            backdrop.m_texels[texel] = {gray, gray, gray, 255u};
+        }
+
+        cohort.m_images = {
+            patternAsset(backdrop), makeConstantImage(float4{0.85f, 0.7f, 0.8f, 1.0f}),
+            makeConstantImage(float4{0.65f, 0.65f, 0.65f, 1.0f}), makeConstantImage(float4{0.0f, 0.5f, 0.0f, 1.0f})};
+        cohort.m_materials = {
+            {.m_albedo_image = 2u,
+                .m_normal_image = 1u,
+                .m_repeat = true,
+                .m_normal_scale = 0.0f,
+                .m_roughness = 0.4f,
+                .m_ior = 1.5f,
+                .m_refraction_depth_m = 0.5f,
+                .m_color_rgba = 0x99ccff80u}};
+
+        const auto flat_frames = runDensityCohort(fixture, cohort, 1u);
+        cohort.m_materials.front().m_normal_scale = 1.0f;
+        const auto mapped_frames = runDensityCohort(fixture, cohort, 1u);
+        cohort.m_tuning.m_dispersion_strength = 0.0f;
+        const auto unsplit = runDensityCohort(fixture, cohort, 1u);
+        cohort.m_tuning.m_refraction_strength = 0.0f;
+        const auto unbent = runDensityCohort(fixture, cohort, 1u);
+        cohort.m_tuning.m_subsurface_strength = 0.0f;
+        const auto no_scatter = runDensityCohort(fixture, cohort, 1u);
+        cohort.m_materials.front().m_surface_image = 3u;
+        const auto occluded = runDensityCohort(fixture, cohort, 1u);
+
+        const auto color_change = [](const auto &first, const auto &second) {
+            PPR_TEST_ASSERT(first.size() == 1u and second.size() == 1u);
+            const auto &a = first.front();
+            const auto &b = second.front();
+            PPR_TEST_ASSERT(a.m_filtered_front_depth == b.m_filtered_front_depth);
+
+            std::array<float, 3u> change{};
+            for (std::size_t pixel = 0u; pixel < a.m_composite.size(); pixel += 4u) {
+                const float alpha = a.m_composite[pixel + 3u];
+                PPR_TEST_ASSERT(alpha == b.m_composite[pixel + 3u]);
+                if (alpha <= 0.4f) {
+                    continue;
+                }
+
+                for (std::size_t channel = 0u; channel < change.size(); ++channel) {
+                    change[channel] = std::max(
+                        change[channel], std::abs(a.m_composite[pixel + channel] - b.m_composite[pixel + channel]));
+                }
+            }
+
+            return change;
+        };
+
+        const auto split = color_change(mapped_frames, unsplit);
+        const auto bend = color_change(unsplit, unbent);
+        const auto scatter = color_change(unbent, no_scatter);
+        const auto ao = color_change(no_scatter, occluded);
+        const auto normal = color_change(flat_frames, mapped_frames);
+        _.log(
+            std::format(
+                "liquid optics: normal G {}, split RGB ({}, {}, {}), bend G {}, scatter G {}, AO G {}", normal[1u],
+                split[0u], split[1u], split[2u], bend[1u], scatter[1u], ao[1u]));
+
+        PPR_TEST_ASSERT(normal[1u] > 0.01f);
+        PPR_TEST_ASSERT(split[0u] > 0.002f and split[1u] < 0.001f and split[2u] > 0.002f);
+        PPR_TEST_ASSERT(bend[1u] > 0.01f);
+        PPR_TEST_ASSERT(scatter[1u] > 0.01f);
+        PPR_TEST_ASSERT(ao[1u] > 0.04f);
     };
 
     PPR_UNIT_TEST (particle_layer_odd_p3_crop_matches_liquid_across_an_edge_and_corner) {
@@ -14261,6 +14601,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::particle_surface_requires_the_prepared_field,
                 detail::WorldLightingMaterial::particle_surface_packed_boundary_coverage,
                 detail::WorldLightingMaterial::particle_surface_filter_matches_the_documented_operator,
+                detail::WorldLightingMaterial::liquid_normal_map_changes_shading_without_changing_the_surface,
                 detail::WorldLightingMaterial::particle_layer_odd_p3_crop_matches_liquid_across_an_edge_and_corner,
                 detail::WorldLightingMaterial::
                     particle_surface_filter_bridges_the_reference_gap_and_keeps_the_detached_pair,
@@ -14280,6 +14621,11 @@ namespace pP::tests {
             run.recurse({
                 detail::WorldLightingMaterial::brdf_lut_matches_independent_binary64_integration,
                 detail::WorldLightingMaterial::brdf_lut_sampling_clamps_at_both_edges,
+                detail::WorldLightingMaterial::optical_volume_absorbs_and_scatters_backlight_over_the_material_path,
+                detail::WorldLightingMaterial::optical_refraction_selects_complementary_ior_bands_across_samples,
+                detail::WorldLightingMaterial::flat_optical_faces_bend_the_backdrop_at_oblique_incidence,
+                detail::WorldLightingMaterial::clear_optical_reflection_survives_without_hiding_zero_opacity_backdrop,
+                detail::WorldLightingMaterial::nearly_clear_liquid_leaves_the_live_destination_visible,
                 detail::WorldLightingMaterial::slab_indirect_draw_writes_faceted_fronts_walls_and_clears_after_shrink,
                 detail::WorldLightingMaterial::slab_material_projects_maps_lights_walls_and_composes_artwork_at_depth,
                 detail::WorldLightingMaterial::black_environment_and_no_emission_is_black,

@@ -339,7 +339,8 @@ namespace pP::colony {
                                          ? std::error_code{}
                                          : std::make_error_code(std::errc::invalid_argument));
 
-                if (visual.m_surface_texture_index != 0xffffffffu) {
+                if (visual.m_surface_texture_index != 0xffffffffu and
+                    (visual.m_surface_flags & kGridSurfaceParticleLiquid) == 0u) {
                     PPR_RETURN_ERROR_ON_FAIL(
                         SimPresentation, std::ranges::find(packet.m_particle_material_ids, visual.m_material_id) ==
                                                  packet.m_particle_material_ids.end()

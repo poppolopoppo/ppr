@@ -120,10 +120,17 @@ namespace pP {
         const auto &request = attempt.m_request;
         auto &result = attempt.m_result;
         auto &renderer = getRenderer();
+
+        const auto &tuning = request.m_grid_tuning;
         const ReconstructionPass::SceneInputs history_inputs{
             .m_coverage_revision = scene.m_coverage,
             .m_cell_size_m = cell_size,
             .m_backdrop_world_z = m_grid_pass->backdropReceiverZ(),
+            .m_shading =
+                {.m_refraction_strength = tuning.m_refraction_strength,
+                    .m_subsurface_strength = tuning.m_subsurface_strength,
+                    .m_dispersion_strength = tuning.m_dispersion_strength,
+                    .m_bicubic_hrc_probes = request.m_scene.m_bicubic_hrc_probes},
         };
         const auto scene_begin = m_reconstruction->beginFrame(
             device, scene.m_camera, scene.m_grid, scene.m_world, request.m_packet->m_render_camera_cut,
@@ -381,7 +388,9 @@ namespace pP {
             PPR_DEFER {
                 context.m_pass.popDebugGroup();
             };
-            PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGpuIndirect(context, request.m_msaa_upsampling));
+            PPR_RETURN_ERROR_ON_FAIL(
+                Editor, m_grid_pass->renderGpuIndirect(
+                            context, request.m_msaa_upsampling, request.m_scene.m_bicubic_hrc_probes));
         }
 
         return {};

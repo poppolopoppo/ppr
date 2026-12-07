@@ -498,8 +498,8 @@ namespace pP {
         m_grid_tuning = tuning;
     }
 
-    void ApplicationEditor::setSceneVisibility(const SceneVisibility &visibility) noexcept {
-        m_scene_visibility = visibility;
+    void ApplicationEditor::setSceneRenderSettings(const SceneRenderSettings &settings) noexcept {
+        m_scene_render_settings = settings;
     }
 
     void ApplicationEditor::setMsaaUpsampling(const bool enabled) noexcept {
@@ -1628,7 +1628,7 @@ namespace pP {
         request.m_sky_hour = m_sky_hour;
         request.m_cell_size_m = m_cell_size_m;
         request.m_lighting = m_lighting;
-        request.m_scene = m_scene_visibility;
+        request.m_scene = m_scene_render_settings;
         request.m_msaa_upsampling = m_msaa_upsampling;
 
         request.m_packet.emplace(std::move(packet));
@@ -1908,13 +1908,13 @@ namespace pP {
             .m_grid_tuning =
                 {tuning.m_headlight_strength, tuning.m_headlight_radius, tuning.m_headlight_falloff,
                     tuning.m_relief_depth, tuning.m_rim_reach, tuning.m_backdrop_occlusion,
-                    tuning.m_refraction_strength},
+                    tuning.m_refraction_strength, tuning.m_subsurface_strength, tuning.m_dispersion_strength},
             .m_viewport = packet.m_viewport,
             .m_grid = grid,
             .m_cut = packet.m_render_camera_cut,
             .m_post = request.m_post,
             .m_lighting = PostProcessPass::PictureLighting{request.m_lighting, request.m_sky_hour},
-            .m_visibility = request.m_scene,
+            .m_scene = request.m_scene,
             .m_upsampling = request.m_msaa_upsampling,
         };
 
