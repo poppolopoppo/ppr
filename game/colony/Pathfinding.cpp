@@ -366,11 +366,14 @@ namespace pP::colony {
         }
 
         if (has_opening) {
+            Array<sim::Entity> partial_paths;
             for (auto &&[entity, path]: registry.view<PathComp>()) {
-                if (entity == controlled or not path.m_partial) {
-                    continue;
+                if (entity != controlled and path.m_partial) {
+                    partial_paths.push_back(entity);
                 }
+            }
 
+            for (const auto entity: partial_paths) {
                 if (auto *const req = registry.get<PathReq>(entity)) {
                     retryFromCurrent(registry, finder, entity, *req, cells_per_metre, world_edge);
                 }
