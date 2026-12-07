@@ -1,4 +1,6 @@
 // Test-only sample writer: one deterministic colour per source pixel/sample.
+#include "../scene_motion.slang"
+
 struct ProbeParameters {
     int2 m_extent;
     uint m_mode;
@@ -108,7 +110,7 @@ struct MotionProbeFragment {
 [shader("fragment")]
 MotionProbeFragment fragmentReconstructionMotionProbe(ProbeOutput input, uint sample : SV_SampleIndex) {
     const float2 pixel = EvaluateAttributeAtSample(input.m_uv, sample) * float2(g_probe.m_extent);
-    const ProbeFragment scene = shadeReconstructionProbe(pixel, sample);
+    ProbeFragment scene = shadeReconstructionProbe(pixel, sample);
     float4 motion = float4(float(sample + 1u), -float(sample + 1u), 0.5, 1.0);
     if (g_probe.m_mode >= 14u) {
         const bool unmatched = g_probe.m_mode == 14u ||
@@ -117,7 +119,26 @@ MotionProbeFragment fragmentReconstructionMotionProbe(ProbeOutput input, uint sa
         const uint x = f32tof16(g_probe.m_base.x) | ((meta & 255u) << 16u);
         const uint y = ((meta >> 8u) & 255u) << 16u;
         const uint z = 0x3c00u | ((meta >> 16u) << 16u);
-        motion = g_probe.m_mode == 17u ? float4(0.0) : float4(float(x), float(y), float(z), unmatched ? 0.0 : 1.0);
+        const uint previous = (255u << 16u) | (unmatched ? 0u : 0x3c00u);
+        motion = g_probe.m_mode == 17u ? float4(0.0) : float4(float(x), float(y), float(z), float(previous));
+    }
+
+    if (g_probe.m_mode >= 18u && g_probe.m_mode <= 20u) {
+        const uint witness = g_probe.m_mode == 19u ? 3u : 0u;
+        const bool particle = all(int2(pixel) == int2(3, 3)) && sample == witness;
+        if (!particle) { motion = float4(0.0); }
+        if (g_probe.m_mode == 20u) { scene.m_color.a = 0.0; }
+    }
+
+    if (g_probe.m_mode == 21u) {
+        // Five optical taps with weak correspondence compete with two
+        // backdrop taps in the first phase. Their coverage is full.
+        motion = sample == 2u ? float4(0.0) : float4(motion.xy, float(0x203e00u), motion.w);
+    }
+
+    if (g_probe.m_mode == 22u) {
+        if (sample < 2u) { motion.xyz = float3(0.0); }
+        motion.w = packSceneMotionOverlay(2.0, 1.0);
     }
 
     return {scene.m_color, motion, scene.m_depth};

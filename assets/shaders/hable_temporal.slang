@@ -318,9 +318,12 @@ bool sampleHistory(
             }
             const float4 history = g_history_previous.Load(int3(texel, 0));
             const uint visibility = g_visibility_previous.Load(int3(texel, 0));
-            const bool were_motion_aware = (visibility >> 30u) != 0u;
+            const uint previous_key = (visibility >> 16u) & 16383u;
+            const uint prior_support = visibility >> 30u;
+            const bool prior_mixed = prior_support == 1u || prior_support == 2u;
+            const bool static_surface = key == kMotionBackdropKey || key == kMotionStaticKey;
             if (motion_aware) {
-                if (!(history.a > 0.0) || ((visibility >> 16u) & 16383u) != key ||
+                if (!(history.a > 0.0) || previous_key != key || (static_surface && prior_mixed) ||
                     !compatibleDepth(f16tof32(visibility & 65535u), expected_depth)) {
                     rejected_tap = true;
                     continue;
@@ -328,7 +331,7 @@ bool sampleHistory(
             } else {
                 // A previously mixed/moving sample may be a reveal now.
                 // Legacy silhouettes otherwise retain their original rule.
-                if (were_motion_aware) {
+                if (prior_support != 0u && (prior_mixed || !static_surface || previous_key != key)) {
                     rejected_tap = true;
                     continue;
                 }
@@ -439,8 +442,9 @@ void prepareMotionTap(
             return;
         }
 
-        record.m_key = covered ? kMotionStaticKey : kMotionBackdropKey;
+        record.m_key = legacy_eligible ? (covered ? kMotionStaticKey : kMotionBackdropKey) : kMotionIneligibleKey;
         record.m_view_z = world.z - g_reconstruction.m_current_eye_z;
+        record.m_coverage = 1.0;
         record.m_confidence = 1.0;
     }
 
@@ -470,7 +474,7 @@ void resolveMoving(
     for (int i = 0; i < 7; ++i) {
         float weight = 0.0;
         for (int j = 0; j < 7; ++j) {
-            if (sameSurface(records[i], records[j])) { weight += records[j].m_confidence; }
+            if (sameSurface(records[i], records[j])) { weight += records[j].m_coverage; }
         }
 
         if (weight > surface_weight || (weight == surface_weight && records[i].m_view_z < surface_depth)) {
@@ -487,6 +491,12 @@ void resolveMoving(
     }
 
     const SceneMotionRecord visible = records[surface];
+    if (visible.m_key == kMotionIneligibleKey) {
+        g_visibility_next[pixel] = 0u;
+        g_history_next[pixel] = float4(current.m_color, 0.0);
+        return;
+    }
+
     int match = -1;
     float matched_weight = 0.0;
     if (g_reconstruction.m_history_valid != 0u) {
@@ -499,7 +509,7 @@ void resolveMoving(
                 const SceneMotionRecord other = records[j];
                 if (sameSurface(visible, other) && compatibleDepth(candidate.m_previous_view_z, other.m_previous_view_z) &&
                     all(abs(candidate.m_delta - other.m_delta) <= 0.5)) {
-                    weight += other.m_confidence;
+                    weight += other.m_coverage * other.m_confidence;
                 }
             }
 

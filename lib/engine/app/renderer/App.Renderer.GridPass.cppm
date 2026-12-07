@@ -1940,7 +1940,9 @@ export namespace pP {
         [[nodiscard]] static std::error_code bindParticleMotion_(
             rhi::ShaderCursor &cursor, const GridParticleMotionFrame &motion);
         [[nodiscard]] std::error_code createOpticalPrograms_(
-            IShaderService &service, rhi::IDevice &device, const std::filesystem::path &content_dir);
+            IShaderService &service, rhi::IDevice &device, const std::filesystem::path &content_dir,
+            bool motion_only = false);
+        [[nodiscard]] std::error_code ensureMotionDrawPrograms_(rhi::IDevice &device);
 
         // Blend and depth state of one signature-keyed render pipeline. The
         // terrain and background lanes keep the depth-disabled defaults; the

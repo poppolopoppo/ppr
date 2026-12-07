@@ -2616,6 +2616,10 @@ namespace pP {
             return &m_translucent_pipeline.value();
         }
 
+        if (scene_motion) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, ensureMotionDrawPrograms_(device));
+        }
+
         std::array<rhi::ColorTargetDesc, 2u> targets{};
         auto &color_target = targets[0];
         color_target.format = signature.colorFormats().front();
@@ -4769,7 +4773,7 @@ namespace pP {
     // ------------------------------------------------------------------
 
     std::error_code GridPass::createOpticalPrograms_(
-        IShaderService &service, rhi::IDevice &device, const fs::path &content_dir) {
+        IShaderService &service, rhi::IDevice &device, const fs::path &content_dir, const bool motion_only) {
         const auto create = [&](const char *file, const char *module_name, const char *vertex, const char *fragment,
                                 rhi::ComPtr<rhi::IShaderProgram> &program) -> std::error_code {
             shader::SharedModule module{};
@@ -4790,18 +4794,24 @@ namespace pP {
                 GridPass, device.createShaderProgram(desc, program.writeRef(), diagnostics.writeRef()));
             return {};
         };
+        if (motion_only) {
+            rhi::ComPtr<rhi::IShaderProgram> gas, translucent;
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass,
+                create("grid_tiles.slang", "grid_tiles", "vertexParticleMotion", "fragmentParticleMotion", gas));
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass,
+                create(
+                    "grid_tiles.slang", "grid_tiles", "vertexGridMain", "fragmentGridTranslucentMotion", translucent));
+            m_gpu_particle_gas_motion_program = std::move(gas);
+            m_translucent_motion_program = std::move(translucent);
+            return {};
+        }
+
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, create(
                           "grid_tiles.slang", "grid_tiles", "vertexParticleIndirectMain", "fragmentParticleMain",
                           m_gpu_particle_gas_program));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, create(
-                          "grid_tiles.slang", "grid_tiles", "vertexParticleMotion", "fragmentParticleMotion",
-                          m_gpu_particle_gas_motion_program));
-        PPR_RETURN_ERROR_ON_FAIL(
-            GridPass, create(
-                          "grid_tiles.slang", "grid_tiles", "vertexGridMain", "fragmentGridTranslucentMotion",
-                          m_translucent_motion_program));
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, create(
                           "grid_background.slang", "grid_background", "vertexBackgroundMain", "fragmentBackgroundMain",
@@ -4811,6 +4821,14 @@ namespace pP {
                           "grid_background.slang", "grid_background", "vertexBackgroundMain", "fragmentBackgroundCopy",
                           m_background_copy_program));
         return {};
+    }
+
+    std::error_code GridPass::ensureMotionDrawPrograms_(rhi::IDevice &device) {
+        if (m_gpu_particle_gas_motion_program and m_translucent_motion_program) {
+            return {};
+        }
+
+        return createOpticalPrograms_(*m_shader_service, device, m_content_dir, true);
     }
 
     Expected<GridPass::GridCachedPipeline *> GridPass::opticalPipeline_(
@@ -4928,6 +4946,10 @@ namespace pP {
 
     Expected<GridPass::GridCachedPipeline *> GridPass::particlePipeline_(
         rhi::IDevice &device, const RenderPipelineSignature &signature, const bool write_motion) {
+        if (write_motion) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, ensureMotionDrawPrograms_(device));
+        }
+
         auto *const program = write_motion     ? m_gpu_particle_gas_motion_program.get()
                               : m_spatial_msaa ? m_gpu_particle_gas_spatial_program.get()
                                                : m_gpu_particle_gas_program.get();

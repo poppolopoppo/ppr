@@ -1656,7 +1656,7 @@ namespace pP::tests::detail {
                     m_fixture.m_rhi->getDevice(), m_camera, m_grid, Gpu::worldIdentity(21u), 0u,
                     m_fixture.m_fence.completed()));
                 pass.stageMotionBaseline(baseline.value_or(pass.historyStamp().m_presentation_serial));
-                const float depth = mode == 17u ? 1.0f : 0.5f;
+                const float depth = mode >= 17u ? 1.0f : 0.5f;
                 return m_fixture.renderScene(
                     m_grid, mode, float4{motion, 0.0f, 0.0f, depth}, true, std::nullopt, std::nullopt,
                     pass.sceneMotionView());
@@ -1765,6 +1765,50 @@ namespace pP::tests::detail {
             const auto fresh = probe.m_fixture.readResolved(revealed.m_view, probe.m_grid);
             const auto current = probe.spatial(pixel, 2u);
             PPR_TEST_ASSERT(Gpu::toHalf(fresh.m_rgb[offset].x) == Gpu::toHalf(current.x));
+        };
+
+        PPR_UNIT_TEST (gpu_motion_coverage_selects_current_visibility) {
+            SceneMotionProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.m_fixture.shutdown();
+            };
+
+            const auto frame = probe.m_fixture.resolveScene(probe.render(21u));
+            const auto output = probe.m_fixture.readResolved(frame.m_view, probe.m_grid);
+            PPR_TEST_ASSERT(output.m_alpha[probe.offset(int2{4, 4})] == 1.5f);
+        };
+
+        PPR_UNIT_TEST (gpu_motion_mixed_reveal_and_ineligible_actor) {
+            SceneMotionProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.m_fixture.shutdown();
+            };
+
+            const int2 pixel{4, 4};
+            const auto offset = probe.offset(pixel);
+            const auto prior = probe.m_fixture.resolveScene(probe.render(18u));
+            probe.seed(prior.m_view, pixel);
+            const auto revealed = probe.m_fixture.resolveScene(probe.render(19u));
+            const auto output = probe.m_fixture.readResolved(revealed.m_view, probe.m_grid);
+            PPR_TEST_ASSERT(Gpu::toHalf(output.m_rgb[offset].x) == Gpu::toHalf(probe.spatial(pixel, 1u).x));
+
+            const auto actor = probe.m_fixture.resolveScene(probe.render(20u));
+            const auto actor_output = probe.m_fixture.readResolved(actor.m_view, probe.m_grid);
+            PPR_TEST_ASSERT(actor_output.m_alpha[offset] == 0.0f);
+        };
+
+        PPR_UNIT_TEST (gpu_motion_full_overlay_supersedes_every_prior_sample) {
+            SceneMotionProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.m_fixture.shutdown();
+            };
+
+            const auto frame = probe.m_fixture.resolveScene(probe.render(22u));
+            const auto output = probe.m_fixture.readResolved(frame.m_view, probe.m_grid);
+            PPR_TEST_ASSERT(output.m_alpha[probe.offset(int2{4, 4})] == 2.0f);
         };
 
         void exerciseParticleMotionRows(SceneMotionProbe &probe, ReconstructionPass &pass, GridPass &grid) {
@@ -3166,6 +3210,11 @@ namespace pP::tests::detail {
                 const u32 second = static_cast<u32>(std::bit_cast<float>(sample[1]));
                 return ((first >> 16u) | ((second >> 16u) << 8u)) >> 2u;
             }
+
+            static float previousDepth(const Sample &sample) {
+                const auto packed = static_cast<u32>(std::bit_cast<float>(sample[3]));
+                return Gpu::fromHalf(static_cast<u16>(packed));
+            }
         };
 
         PPR_UNIT_TEST (gpu_live_particle_motion_tracks_fixed_camera) {
@@ -3180,7 +3229,7 @@ namespace pP::tests::detail {
             const auto frame = probe.draw(0u);
             std::array<u32, 3u> matched{};
             for (const auto &sample: frame.m_motion) {
-                const float prior_view_z = std::bit_cast<float>(sample[3]);
+                const float prior_view_z = probe.previousDepth(sample);
                 const u32 key = probe.key(sample);
                 if (key == 0u or prior_view_z <= 0.0f) {
                     continue;
@@ -3208,7 +3257,7 @@ namespace pP::tests::detail {
             for (u32 phase = 0u; phase < 4u; ++phase) {
                 const auto frame = probe.draw(0u);
                 const auto visible = std::ranges::find_if(frame.m_motion, [&](const auto &sample) {
-                    return probe.key(sample) == 0x2002u and std::bit_cast<float>(sample[3]) > 0.0f;
+                    return probe.key(sample) == 0x2002u and probe.previousDepth(sample) > 0.0f;
                 });
                 PPR_TEST_ASSERT(visible != frame.m_motion.end());
                 const auto channel = static_cast<u32>(std::bit_cast<float>((*visible)[0]));
@@ -5930,6 +5979,9 @@ namespace pP::tests::detail {
                 gpu_explicit_motion_reprojects_at_fixed_camera,
                 gpu_motion_baseline_mismatch_uses_current_surface,
                 gpu_motion_fresh_then_reused_and_revealed,
+                gpu_motion_coverage_selects_current_visibility,
+                gpu_motion_mixed_reveal_and_ineligible_actor,
+                gpu_motion_full_overlay_supersedes_every_prior_sample,
                 gpu_particle_motion_matches_accepted_rows,
                 gpu_particle_motion_snapshot_follows_resolve_fence,
                 gpu_temporal_motion_and_offscreen_history,

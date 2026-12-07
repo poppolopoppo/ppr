@@ -763,11 +763,12 @@ ConstantBuffer<SceneMotionProjection> g_scene_motion_projection;
 StructuredBuffer<ParticleMotionDelta> g_particle_motion;
 
 float4 particleMotionRecord(
-    uint key, float3 hit, float2 raster, float2 displacement, bool matched, float confidence) {
+    uint key, float3 hit, float2 raster, float2 displacement, bool matched, float coverage, float confidence = 1.0) {
     SceneMotionRecord record = (SceneMotionRecord) 0;
     record.m_key = key;
     record.m_state = kMotionUnmatched;
     record.m_view_z = hit.z - g_grid_frame.m_camera_world_z;
+    record.m_coverage = coverage;
     record.m_confidence = confidence;
     if (matched) {
         const float3 previous = hit + float3(displacement, 0.0);
@@ -1991,10 +1992,10 @@ float4 particleBodyMotion(ParticleSurfaceReconstruction field, float3 hit, float
 
     const float total = dot(field.m_motion_weights, float4(1.0));
     const bool matched = admitted > 0.0;
-    const float confidence = matched ? coverage * admitted / total : coverage;
+    const float confidence = matched ? admitted / total : 0.0;
     const uint cls = particleSurfaceClass(field.m_material) == kParticleDrawOptical ? 2u : 1u;
     return particleMotionRecord((cls << 12u) | field.m_material, hit, raster,
-        matched ? sum / admitted : float2(0.0), matched, confidence);
+        matched ? sum / admitted : float2(0.0), matched, coverage, confidence);
 }
 
 ParticleLayerSample particleSurfaceLayerSample(
