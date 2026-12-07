@@ -288,6 +288,17 @@ namespace pP {
             Reconstruction, (static_cast<u32>(support) & required) == required
                                 ? std::error_code{}
                                 : std::make_error_code(std::errc::function_not_supported));
+
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, device.getFormatSupport(RenderPipelineSignature::kSceneMotionFormat, &support));
+        constexpr u32 motion_required = required & ~static_cast<u32>(rhi::FormatSupport::ShaderUavStore);
+        const bool independent_writes = device.getDeviceType() != rhi::DeviceType::Vulkan or
+                                        device.hasFeature("independent-blend-enabled");
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, (static_cast<u32>(support) & motion_required) == motion_required and independent_writes
+                                ? std::error_code{}
+                                : std::make_error_code(std::errc::function_not_supported));
+
         PPR_RETURN_ERROR_ON_FAIL(Reconstruction, createPrograms_(shader_service, device, content_dir));
 
         m_scene_sample_quality = capabilities.m_sample_quality;
@@ -363,7 +374,7 @@ namespace pP {
             return {};
         }
 
-        // The reservation is already fence-complete. Replace both attachments
+        // The reservation is already fence-complete. Replace the attachments
         // together after creation succeeds, keeping the old slot on failure.
         rhi::TextureDesc scene_description{};
         scene_description.type = pixel_debug ? rhi::TextureType::Texture2D : rhi::TextureType::Texture2DMS;
@@ -403,10 +414,23 @@ namespace pP {
             rhi::countFrameResource(device.createTexture(depth_description, nullptr, depth.writeRef())));
         PPR_RETURN_ERROR_ON_FAIL(Reconstruction, depth->getDefaultView(depth_view.writeRef()));
 
+        rhi::ComPtr<rhi::ITexture> motion;
+        rhi::ComPtr<rhi::ITextureView> motion_view;
+        if (not pixel_debug) {
+            auto description = scene_description;
+            description.format = RenderPipelineSignature::kSceneMotionFormat;
+            description.label = "reconstruction scene motion";
+            PPR_RETURN_ERROR_ON_FAIL(
+                Reconstruction, rhi::countFrameResource(device.createTexture(description, nullptr, motion.writeRef())));
+            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, motion->getDefaultView(motion_view.writeRef()));
+        }
+
         slot.m_color = std::move(color);
         slot.m_color_view = std::move(color_view);
         slot.m_depth = std::move(depth);
         slot.m_depth_view = std::move(depth_view);
+        slot.m_motion = std::move(motion);
+        slot.m_motion_view = std::move(motion_view);
         slot.m_opaque_depth_snapshot.setNull();
         slot.m_effective_grid.m_raster = extent;
         slot.m_pixel_debug = pixel_debug;
@@ -743,6 +767,11 @@ namespace pP {
     rhi::ITextureView &ReconstructionPass::sceneDepthView() const noexcept {
         PPR_ASSERT(m_staged_scene < kFrameRingSlots);
         return *m_scenes[m_staged_scene].m_depth_view;
+    }
+
+    rhi::ITextureView *ReconstructionPass::sceneMotionView() const noexcept {
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        return m_scenes[m_staged_scene].m_motion_view.get();
     }
 
     Expected<rhi::ITextureView *> ReconstructionPass::snapshotOpaqueDepth(const PreRenderContext &context) {

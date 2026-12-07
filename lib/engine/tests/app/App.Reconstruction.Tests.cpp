@@ -486,6 +486,9 @@ namespace pP::tests::detail {
                 rhi::ComPtr<rhi::IRenderPipeline> m_probe_pipeline{};
                 rhi::ComPtr<rhi::IRenderPipeline> m_probe_single_pipeline{};
                 rhi::ComPtr<rhi::IShaderObject> m_probe_root{};
+                rhi::ComPtr<rhi::IShaderProgram> m_motion_probe_program{};
+                rhi::ComPtr<rhi::IRenderPipeline> m_motion_probe_pipeline{};
+                rhi::ComPtr<rhi::IShaderObject> m_motion_probe_root{};
                 rhi::ComPtr<rhi::IShaderProgram> m_dump_program{};
                 rhi::ComPtr<rhi::IComputePipeline> m_dump_pipeline{};
                 rhi::ComPtr<rhi::IShaderObject> m_dump_root{};
@@ -512,27 +515,16 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(not m_shaders->loadModuleFromFile(
                         std::filesystem::current_path() / "shaders" / "tests" / "reconstruction_probe.slang",
                         "reconstruction_probe", module.writeRef()));
-                    const char *const entries[] = {"vertexReconstructionProbe", "fragmentReconstructionProbe"};
-                    shader::ComPtr<slang::IEntryPoint> vertex;
-                    shader::ComPtr<slang::IEntryPoint> fragment;
-                    PPR_TEST_ASSERT(not make_error_code(module->findEntryPointByName(entries[0], vertex.writeRef())));
-                    PPR_TEST_ASSERT(not make_error_code(module->findEntryPointByName(entries[1], fragment.writeRef())));
-                    slang::IComponentType *components[] = {vertex.get(), fragment.get()};
-                    rhi::ShaderProgramDesc description{};
-                    description.linkingStyle = rhi::LinkingStyle::SingleProgram;
-                    description.slangGlobalScope = module.get();
-                    description.slangEntryPoints = components;
-                    description.slangEntryPointCount = 2u;
-                    shader::Diagnose diagnostics;
-                    PPR_TEST_ASSERT(not make_error_code(
-                        device.createShaderProgram(description, m_probe_program.writeRef(), diagnostics.writeRef())));
+                    makeProbeProgram(module, "fragmentReconstructionProbe", m_probe_program);
+                    makeProbeProgram(module, "fragmentReconstructionMotionProbe", m_motion_probe_program);
 
-                    rhi::ColorTargetDesc target{};
-                    target.format = rhi::Format::RGBA16Float;
+                    std::array<rhi::ColorTargetDesc, 2u> targets{};
+                    targets[0].format = rhi::Format::RGBA16Float;
+                    targets[1].format = rhi::Format::RGBA32Float;
                     rhi::RenderPipelineDesc pipeline{};
                     pipeline.program = m_probe_program;
                     pipeline.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
-                    pipeline.targets = &target;
+                    pipeline.targets = targets.data();
                     pipeline.targetCount = 1u;
                     pipeline.multisample.sampleCount = 4u;
                     pipeline.multisample.sampleQuality = m_rhi->sceneMsaa4Capabilities().m_sample_quality;
@@ -546,7 +538,34 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(
                         not make_error_code(device.createRootShaderObject(m_probe_program, m_probe_root.writeRef())));
 
+                    pipeline.program = m_motion_probe_program;
+                    pipeline.targetCount = 2u;
+                    PPR_TEST_ASSERT(
+                        not make_error_code(device.createRenderPipeline(pipeline, m_motion_probe_pipeline.writeRef())));
+                    PPR_TEST_ASSERT(not make_error_code(
+                        device.createRootShaderObject(m_motion_probe_program, m_motion_probe_root.writeRef())));
+
                     makeDumpPipeline(module, "dumpReconstructionProbe", m_dump_program, m_dump_pipeline, m_dump_root);
+                }
+
+                void makeProbeProgram(
+                    shader::SharedModule module, const char *fragment_entry,
+                    rhi::ComPtr<rhi::IShaderProgram> &program) {
+                    shader::ComPtr<slang::IEntryPoint> vertex;
+                    shader::ComPtr<slang::IEntryPoint> fragment;
+                    PPR_TEST_ASSERT(not make_error_code(
+                        module->findEntryPointByName("vertexReconstructionProbe", vertex.writeRef())));
+                    PPR_TEST_ASSERT(
+                        not make_error_code(module->findEntryPointByName(fragment_entry, fragment.writeRef())));
+                    slang::IComponentType *components[] = {vertex.get(), fragment.get()};
+                    rhi::ShaderProgramDesc description{};
+                    description.linkingStyle = rhi::LinkingStyle::SingleProgram;
+                    description.slangGlobalScope = module.get();
+                    description.slangEntryPoints = components;
+                    description.slangEntryPointCount = 2u;
+                    shader::Diagnose diagnostics;
+                    PPR_TEST_ASSERT(not make_error_code(m_rhi->getDevice().createShaderProgram(
+                        description, program.writeRef(), diagnostics.writeRef())));
                 }
 
                 void makeDumpPipeline(
@@ -600,7 +619,8 @@ namespace pP::tests::detail {
                     const std::optional<std23::function_ref<void(const PreRenderContext &)>> after_opaque =
                         std::nullopt,
                     const std::optional<std23::function_ref<void(const PreRenderContext &)>> before_opaque =
-                        std::nullopt) {
+                        std::nullopt,
+                    rhi::ITextureView *const motion = nullptr) {
                     const auto &effective = m_pass.effectiveGrid();
                     PPR_TEST_ASSERT(same(effective.m_resolved, grid.m_resolved));
                     const int2 raster = effective.m_raster;
@@ -623,16 +643,18 @@ namespace pP::tests::detail {
                     parameters.m_mode = mode;
                     parameters.m_scene_crop_lead = msaa ? 1u : 0u;
                     parameters.m_base = base;
-                    rhi::ShaderCursor cursor{m_probe_root};
+                    auto *const root = motion ? m_motion_probe_root.get() : m_probe_root.get();
+                    rhi::ShaderCursor cursor{root};
                     rhi::ShaderCursor constants;
                     PPR_TEST_ASSERT(not make_error_code(cursor["g_probe"].getDereferenced(constants)));
                     PPR_TEST_ASSERT(not make_error_code(constants.setData(&parameters, sizeof(parameters))));
 
-                    const std::array<rhi::RenderPassColorAttachment, 1> colors{
-                        rhi::RenderPassColorAttachment{.view = view, .clearValue = {0.0f, 0.0f, 0.0f, 0.0f}}};
+                    const std::array colors{
+                        rhi::RenderPassColorAttachment{.view = view, .clearValue = {0.0f, 0.0f, 0.0f, 0.0f}},
+                        rhi::RenderPassColorAttachment{.view = motion, .clearValue = {0.0f, 0.0f, 0.0f, 0.0f}}};
                     rhi::RenderPassDesc pass_description{};
                     pass_description.colorAttachments = colors.data();
-                    pass_description.colorAttachmentCount = 1u;
+                    pass_description.colorAttachmentCount = motion ? 2u : 1u;
                     rhi::RenderPassDepthStencilAttachment depth{};
                     depth.view = &m_pass.sceneDepthView();
                     depth.depthClearValue = 1.0f;
@@ -654,7 +676,8 @@ namespace pP::tests::detail {
                             .scissorRectCount = 1u,
                             .vertexBuffers = {},
                             .indexBuffer = {}});
-                    pass->bindPipeline(msaa ? m_probe_pipeline : m_probe_single_pipeline, m_probe_root);
+                    auto *const scene_pipeline = msaa ? m_probe_pipeline.get() : m_probe_single_pipeline.get();
+                    pass->bindPipeline(motion ? m_motion_probe_pipeline.get() : scene_pipeline, root);
                     pass->draw({.vertexCount = 3u});
                     pass->end();
                     if (after_opaque) {
@@ -905,6 +928,9 @@ namespace pP::tests::detail {
 
                     PPR_TEST_ASSERT(not m_pass.shutdown());
                     PPR_TEST_ASSERT(not m_fence.shutdown());
+                    m_motion_probe_root.setNull();
+                    m_motion_probe_pipeline.setNull();
+                    m_motion_probe_program.setNull();
                     m_probe_root.setNull();
                     m_probe_single_pipeline.setNull();
                     m_probe_pipeline.setNull();
@@ -1270,6 +1296,78 @@ namespace pP::tests::detail {
                 }
             }
         }
+
+        PPR_UNIT_TEST (gpu_motion_attachment_retains_native_samples) {
+            Gpu::Fixture fixture;
+            fixture.initialize();
+            PPR_DEFER {
+                fixture.shutdown();
+            };
+
+            const int2 window{48, 32};
+            const auto grid = makePresentationGrid(window, 2u);
+            PPR_TEST_ASSERT(grid.has_value());
+            const auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
+            const auto world = Gpu::worldIdentity(1u);
+            auto &device = fixture.m_rhi->getDevice();
+            auto &pass = fixture.m_pass;
+            const float4 base{0.0f, 0.0f, 0.0f, 1.0f};
+
+            PPR_TEST_ASSERT(not pass.beginFrame(device, camera, *grid, world, 0u, fixture.m_fence.completed()));
+            auto &baseline_color = pass.sceneTexture();
+            auto &baseline_depth = pass.sceneDepthView();
+            const auto effective = pass.effectiveGrid();
+            const u64 baseline_serial = fixture.renderScene(*grid, 0u, base);
+            const auto baseline = fixture.dumpScene(baseline_color, baseline_depth, effective);
+            pass.discardUnsubmitted(baseline_serial);
+
+            PPR_TEST_ASSERT(not pass.beginFrame(device, camera, *grid, world, 0u, fixture.m_fence.completed()));
+            auto *const motion = pass.sceneMotionView();
+            PPR_TEST_ASSERT(motion != nullptr);
+            const auto &motion_desc = motion->getTexture()->getDesc();
+            auto &color = pass.sceneTexture();
+            auto &depth = pass.sceneDepthView();
+            const auto &color_desc = color.getDesc();
+            PPR_TEST_ASSERT(motion_desc.format == rhi::Format::RGBA32Float);
+            PPR_TEST_ASSERT(motion_desc.sampleCount == 4u and motion_desc.sampleQuality == color_desc.sampleQuality);
+            PPR_TEST_ASSERT(motion_desc.size.width == color_desc.size.width);
+            PPR_TEST_ASSERT(motion_desc.size.height == color_desc.size.height);
+
+            const auto resume = [&](const PreRenderContext &context) {
+                PPR_TEST_ASSERT(pass.snapshotOpaqueDepth(context).has_value());
+                const std::array colors{
+                    rhi::RenderPassColorAttachment{.view = color.getDefaultView(), .loadOp = rhi::LoadOp::Load},
+                    rhi::RenderPassColorAttachment{.view = motion, .loadOp = rhi::LoadOp::Load}};
+                const rhi::RenderPassDepthStencilAttachment loaded_depth{
+                    .view = &depth, .depthLoadOp = rhi::LoadOp::Load};
+                const rhi::RenderPassDesc desc{
+                    .colorAttachments = colors.data(),
+                    .colorAttachmentCount = 2u,
+                    .depthStencilAttachment = &loaded_depth};
+                auto *const resumed = context.m_encoder.beginRenderPass(desc);
+                PPR_TEST_ASSERT(resumed != nullptr);
+                resumed->end();
+            };
+            const u64 serial = fixture.renderScene(*grid, 0u, base, true, resume, std::nullopt, motion);
+            const auto samples = fixture.dumpScene(color, depth, effective);
+            PPR_TEST_ASSERT(samples == baseline);
+
+            const auto vectors = fixture.dumpScene(*motion->getTexture(), effective);
+            PPR_TEST_ASSERT(vectors.size() == samples.size());
+            for (std::size_t index = 0u; index < vectors.size(); ++index) {
+                const float value = static_cast<float>(index % 4u + 1u);
+                const Gpu::Fixture::SceneSample expected{
+                    std::bit_cast<u32>(value), std::bit_cast<u32>(-value), std::bit_cast<u32>(0.5f),
+                    std::bit_cast<u32>(1.0f)};
+                PPR_TEST_ASSERT(vectors[index] == expected);
+            }
+
+            pass.discardUnsubmitted(serial);
+
+            PPR_TEST_ASSERT(not pass.beginFrame(device, camera, *grid, world, 0u, fixture.m_fence.completed(), true));
+            PPR_TEST_ASSERT(pass.sceneMotionView() == nullptr);
+            pass.discardUnsubmitted();
+        };
 
         PPR_UNIT_TEST (gpu_exact_extents_projection_and_caller_suspension) {
             Gpu::Fixture fixture;
@@ -5259,6 +5357,7 @@ namespace pP::tests::detail {
 
         const UnitTest gpu = UnitTest::Named("gpu") / [](UnitTest::IRun &run) -> void {
             run.recurse({
+                gpu_motion_attachment_retains_native_samples,
                 gpu_exact_extents_projection_and_caller_suspension,
                 gpu_probe_samples_match_cpu_pattern,
                 gpu_lattice_matches_independent_oracle_all_phases,

@@ -614,6 +614,11 @@ namespace pP {
             for (u32 index = 0u; index < formats.size(); ++index) {
                 auto &target = targets[index];
                 target.format = formats[index];
+                if (index == 1u and signature.hasSceneMotion()) {
+                    target.writeMask = rhi::RenderTargetWriteMask::None;
+                    continue;
+                }
+
                 switch (state) {
                     case EParticleSurfacePipelineState::selection:
                     case EParticleSurfacePipelineState::layer:
@@ -1559,7 +1564,7 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, (msaa or signature.m_sample_count == SampleCount::x1) and
                               signature.m_depth_stencil_format == rhi::Format::D32Float and
-                              signature.colorFormats().size() == 1u and
+                              (signature.colorFormats().size() == 1u or signature.hasSceneMotion()) and
                               signature.colorFormats().front() == rhi::Format::RGBA16Float and
                               source.sampleCount == static_cast<u32>(signature.m_sample_count) and
                               source.sampleQuality == signature.m_sample_quality and

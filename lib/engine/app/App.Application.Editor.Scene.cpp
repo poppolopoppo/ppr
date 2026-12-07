@@ -245,8 +245,10 @@ namespace pP {
             preparation = *prepared;
             return preparation;
         };
-        const std::array<rhi::RenderPassColorAttachment, 1> scene_colors{
-            rhi::RenderPassColorAttachment{.view = m_scene_color_view, .clearValue = {0.1f, 0.1f, 0.2f, 1.0f}}};
+        auto *const motion = m_reconstruction->sceneMotionView();
+        const std::array scene_colors{
+            rhi::RenderPassColorAttachment{.view = m_scene_color_view, .clearValue = {0.1f, 0.1f, 0.2f, 1.0f}},
+            rhi::RenderPassColorAttachment{.view = motion, .clearValue = {0.0f, 0.0f, 0.0f, 0.0f}}};
         rhi::RenderPassDepthStencilAttachment scene_depth{};
         scene_depth.view = &m_reconstruction->sceneDepthView();
         scene_depth.depthClearValue = 1.0f;
@@ -254,7 +256,7 @@ namespace pP {
 
         rhi::RenderPassDesc desc{};
         desc.colorAttachments = scene_colors.data();
-        desc.colorAttachmentCount = 1u;
+        desc.colorAttachmentCount = motion ? 2u : 1u;
         desc.depthStencilAttachment = &scene_depth;
 
         const auto finalize = [&](const PreRenderContext &context) -> std::error_code {
@@ -275,12 +277,15 @@ namespace pP {
                 }();
                 PPR_RETURN_ERROR_ON_FAIL(Editor, snapshot);
 
-                auto color = scene_colors.front();
-                color.loadOp = rhi::LoadOp::Load;
+                auto colors = scene_colors;
+                for (auto &color: std::span{colors}.first(desc.colorAttachmentCount)) {
+                    color.loadOp = rhi::LoadOp::Load;
+                }
+
                 auto depth = scene_depth;
                 depth.depthLoadOp = rhi::LoadOp::Load;
                 auto resumed = desc;
-                resumed.colorAttachments = &color;
+                resumed.colorAttachments = colors.data();
                 resumed.depthStencilAttachment = &depth;
                 auto *const pass = context.m_encoder.beginRenderPass(resumed);
                 PPR_RETURN_ERROR_ON_FAIL(Editor, pass ? std::error_code{} : std::make_error_code(std::errc::io_error));

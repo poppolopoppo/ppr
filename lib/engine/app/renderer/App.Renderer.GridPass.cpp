@@ -2434,7 +2434,8 @@ namespace pP {
                               signature.m_sample_count == SampleCount::x4 and
                               signature.m_depth_stencil_format == rhi::Format::D32Float and
                               m_spatial_msaa;
-        if (formats.size() != 1u and not reactive) {
+        const bool scene_motion = signature.hasSceneMotion();
+        if (formats.size() != 1u and not reactive and not scene_motion) {
             PPR_LOG(
                 GridPass, error, "unsupported render pipeline signature",
                 {
@@ -2507,6 +2508,9 @@ namespace pP {
             mask.color = {rhi::BlendFactor::One, rhi::BlendFactor::One, rhi::BlendOp::Max};
             mask.alpha = mask.color;
             mask.writeMask = rhi::RenderTargetWriteMask::Red;
+        } else if (scene_motion) {
+            targets[1].format = formats[1];
+            targets[1].writeMask = rhi::RenderTargetWriteMask::None;
         }
 
         rhi::RenderPipelineDesc pipeline_desc{};
@@ -2516,7 +2520,7 @@ namespace pP {
         pipeline_desc.inputLayout = nullptr;
         pipeline_desc.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
         pipeline_desc.targets = targets.data();
-        pipeline_desc.targetCount = reactive ? 2u : 1u;
+        pipeline_desc.targetCount = static_cast<u32>(formats.size());
         pipeline_desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
         pipeline_desc.multisample.sampleQuality = signature.m_sample_quality;
         pipeline_desc.depthStencil.format = signature.m_depth_stencil_format.value_or(rhi::Format::Undefined);
@@ -2554,7 +2558,8 @@ namespace pP {
                               signature.m_sample_count == SampleCount::x4 and
                               signature.m_depth_stencil_format == rhi::Format::D32Float and
                               m_spatial_msaa;
-        if (formats.size() != 1u and not reactive) {
+        const bool scene_motion = signature.hasSceneMotion();
+        if (formats.size() != 1u and not reactive and not scene_motion) {
             PPR_LOG(
                 GridPass, error, "unsupported translucent render pipeline signature",
                 {
@@ -2623,6 +2628,9 @@ namespace pP {
             mask.color = {rhi::BlendFactor::One, rhi::BlendFactor::One, rhi::BlendOp::Max};
             mask.alpha = mask.color;
             mask.writeMask = rhi::RenderTargetWriteMask::Red;
+        } else if (scene_motion) {
+            targets[1].format = formats[1];
+            targets[1].writeMask = rhi::RenderTargetWriteMask::None;
         }
 
         rhi::RenderPipelineDesc pipeline_desc{};
@@ -2632,7 +2640,7 @@ namespace pP {
         pipeline_desc.inputLayout = nullptr;
         pipeline_desc.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
         pipeline_desc.targets = targets.data();
-        pipeline_desc.targetCount = reactive ? 2u : 1u;
+        pipeline_desc.targetCount = static_cast<u32>(formats.size());
         pipeline_desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
         pipeline_desc.multisample.sampleQuality = signature.m_sample_quality;
         pipeline_desc.depthStencil.format = signature.m_depth_stencil_format.value_or(rhi::Format::Undefined);
@@ -4802,8 +4810,9 @@ namespace pP {
                               signature.m_sample_count == SampleCount::x4 and
                               signature.m_depth_stencil_format == rhi::Format::D32Float and
                               m_spatial_msaa;
+        const bool scene_motion = signature.hasSceneMotion();
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GridPass, (formats.size() == 1u or reactive) and program != nullptr
+            GridPass, (formats.size() == 1u or reactive or scene_motion) and program != nullptr
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
 
@@ -4856,13 +4865,16 @@ namespace pP {
                 mask.color = {rhi::BlendFactor::One, rhi::BlendFactor::One, rhi::BlendOp::Max};
                 mask.alpha = mask.color;
                 mask.writeMask = rhi::RenderTargetWriteMask::Red;
+            } else if (scene_motion) {
+                targets[1].format = formats[1];
+                targets[1].writeMask = rhi::RenderTargetWriteMask::None;
             }
 
             rhi::RenderPipelineDesc desc{};
             desc.program = selected_program;
             desc.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
             desc.targets = targets.data();
-            desc.targetCount = reactive ? 2u : 1u;
+            desc.targetCount = static_cast<u32>(formats.size());
             desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
             desc.multisample.sampleQuality = signature.m_sample_quality;
             desc.depthStencil.format = signature.m_depth_stencil_format.value_or(rhi::Format::Undefined);

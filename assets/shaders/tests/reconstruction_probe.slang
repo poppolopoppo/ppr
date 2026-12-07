@@ -31,9 +31,7 @@ struct ProbeFragment {
     float m_depth : SV_Depth;
 };
 
-[shader("fragment")]
-ProbeFragment fragmentReconstructionProbe(ProbeOutput input, uint sample : SV_SampleIndex) {
-    float2 pixel = EvaluateAttributeAtSample(input.m_uv, sample) * float2(g_probe.m_extent);
+ProbeFragment shadeReconstructionProbe(float2 pixel, uint sample) {
     int2 physical = int2(floor(pixel));
     int2 source = physical - int2(int(g_probe.m_scene_crop_lead));
 
@@ -91,6 +89,25 @@ ProbeFragment fragmentReconstructionProbe(ProbeOutput input, uint sample : SV_Sa
     }
 
     return output;
+}
+
+[shader("fragment")]
+ProbeFragment fragmentReconstructionProbe(ProbeOutput input, uint sample : SV_SampleIndex) {
+    const float2 pixel = EvaluateAttributeAtSample(input.m_uv, sample) * float2(g_probe.m_extent);
+    return shadeReconstructionProbe(pixel, sample);
+}
+
+struct MotionProbeFragment {
+    float4 m_color : SV_Target0;
+    float4 m_motion : SV_Target1;
+    float m_depth : SV_Depth;
+};
+
+[shader("fragment")]
+MotionProbeFragment fragmentReconstructionMotionProbe(ProbeOutput input, uint sample : SV_SampleIndex) {
+    const float2 pixel = EvaluateAttributeAtSample(input.m_uv, sample) * float2(g_probe.m_extent);
+    const ProbeFragment scene = shadeReconstructionProbe(pixel, sample);
+    return {scene.m_color, float4(float(sample + 1u), -float(sample + 1u), 0.5, 1.0), scene.m_depth};
 }
 
 [shader("compute")]

@@ -1453,9 +1453,11 @@ namespace pP {
             return {};
         }
 
+        const auto formats = signature.colorFormats();
+        const bool scene_motion = signature.hasSceneMotion();
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass,
-            signature.colorFormats().size() == 1u and signature.m_depth_stencil_format == rhi::Format::D32Float
+            (formats.size() == 1u or scene_motion) and signature.m_depth_stencil_format == rhi::Format::D32Float
                 ? std::error_code{}
                 : std::make_error_code(std::errc::invalid_argument));
 
@@ -1513,15 +1515,20 @@ namespace pP {
         rhi::ComPtr<rhi::IInputLayout> layout{};
         PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createInputLayout(input, layout.writeRef()));
 
-        rhi::ColorTargetDesc color{};
-        color.format = signature.colorFormats().front();
-        color.enableBlend = false;
+        std::array<rhi::ColorTargetDesc, 2u> targets{};
+        auto &color = targets[0];
+        color.format = formats.front();
+        if (scene_motion) {
+            targets[1].format = formats[1];
+            targets[1].writeMask = rhi::RenderTargetWriteMask::None;
+        }
+
         rhi::RenderPipelineDesc desc{};
         desc.program = m_slab_program;
         desc.inputLayout = layout;
         desc.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
-        desc.targets = &color;
-        desc.targetCount = 1u;
+        desc.targets = targets.data();
+        desc.targetCount = static_cast<u32>(formats.size());
         desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
         desc.multisample.sampleQuality = signature.m_sample_quality;
         desc.depthStencil.format = rhi::Format::D32Float;

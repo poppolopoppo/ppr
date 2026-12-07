@@ -172,7 +172,7 @@ namespace pP {
                                   formats[1] == rhi::Format::R8Unorm and
                                   signature.m_sample_count == SampleCount::x4 and
                                   signature.m_depth_stencil_format == rhi::Format::D32Float;
-            if (formats.size() != 1u and not reactive) {
+            if (formats.size() != 1u and not reactive and not signature.hasSceneMotion()) {
                 PPR_LOG(
                     TrianglePass, error, "unsupported render pipeline signature",
                     {
@@ -848,9 +848,10 @@ namespace pP {
         PPR_RETURN_UNEXPECTED_ON_FAIL(TrianglePass, checkRenderSignature_(device, signature));
 
         const auto formats = signature.colorFormats();
-        const bool reactive = formats.size() == 2u;
+        const bool scene_motion = signature.hasSceneMotion();
+        const bool reactive = formats.size() == 2u and formats[1] == rhi::Format::R8Unorm;
         const bool hable_actor = scene_actors and
-                                 formats.size() == 1u and
+                                 (formats.size() == 1u or scene_motion) and
                                  formats.front() == rhi::Format::RGBA16Float and
                                  signature.m_sample_count == SampleCount::x4 and
                                  signature.m_depth_stencil_format == rhi::Format::D32Float;
@@ -897,6 +898,9 @@ namespace pP {
             mask.color = {rhi::BlendFactor::One, rhi::BlendFactor::One, rhi::BlendOp::Max};
             mask.alpha = mask.color;
             mask.writeMask = rhi::RenderTargetWriteMask::Red;
+        } else if (scene_motion) {
+            targets[1].format = formats[1];
+            targets[1].writeMask = rhi::RenderTargetWriteMask::None;
         }
 
         rhi::RenderPipelineDesc pipeline_desc{};
@@ -904,7 +908,7 @@ namespace pP {
         pipeline_desc.inputLayout = nullptr;
         pipeline_desc.primitiveTopology = rhi::PrimitiveTopology::TriangleList;
         pipeline_desc.targets = targets.data();
-        pipeline_desc.targetCount = reactive ? 2u : 1u;
+        pipeline_desc.targetCount = static_cast<u32>(formats.size());
         pipeline_desc.multisample.sampleCount = static_cast<u32>(signature.m_sample_count);
         pipeline_desc.multisample.sampleQuality = signature.m_sample_quality;
         pipeline_desc.depthStencil.format = signature.m_depth_stencil_format.value_or(rhi::Format::Undefined);

@@ -269,6 +269,7 @@ export namespace pP {
     // unequal every frame and would drop every cached pipeline on every frame.
     struct RenderPipelineSignature {
         static constexpr u32 kMaxColorFormats{4u};
+        static constexpr auto kSceneMotionFormat = rhi::Format::RGBA32Float;
 
         std::array<rhi::Format, kMaxColorFormats> m_color_formats{};
         std::optional<rhi::Format> m_depth_stencil_format{};
@@ -281,6 +282,14 @@ export namespace pP {
         [[nodiscard]] std::span<const rhi::Format> colorFormats() const noexcept {
             const u32 count = std::min<u32>(m_color_format_count, kMaxColorFormats);
             return {m_color_formats.data(), count};
+        }
+
+        [[nodiscard]] bool hasSceneMotion() const noexcept {
+            return m_color_format_count == 2u and
+                   m_color_formats[0] == rhi::Format::RGBA16Float and
+                   m_color_formats[1] == kSceneMotionFormat and
+                   m_sample_count == SampleCount::x4 and
+                   m_depth_stencil_format == rhi::Format::D32Float;
         }
 
         [[nodiscard]] bool operator==(const RenderPipelineSignature &other) const noexcept {

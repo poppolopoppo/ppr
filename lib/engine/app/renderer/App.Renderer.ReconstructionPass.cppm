@@ -104,6 +104,8 @@ export namespace pP {
         [[nodiscard]] PresentationGrid effectiveGrid() const noexcept;
         [[nodiscard]] rhi::ITexture &sceneTexture() const noexcept;
         [[nodiscard]] rhi::ITextureView &sceneDepthView() const noexcept;
+        // Borrowed from the staged scene. Pixel debug has no temporal attachments.
+        [[nodiscard]] rhi::ITextureView *sceneMotionView() const noexcept;
 
         // After the opaque pass has ended, copy all native samples into the
         // staged scene slot. The live attachment returns to DepthWrite.
@@ -220,6 +222,8 @@ export namespace pP {
             rhi::ComPtr<rhi::ITextureView> m_color_view{};
             rhi::ComPtr<rhi::ITexture> m_depth{};
             rhi::ComPtr<rhi::ITextureView> m_depth_view{};
+            rhi::ComPtr<rhi::ITexture> m_motion{};
+            rhi::ComPtr<rhi::ITextureView> m_motion_view{};
             rhi::ComPtr<rhi::ITextureView> m_opaque_depth_snapshot{};
             CameraSnapshot m_scene_camera{};
             CameraSnapshot m_camera{};
