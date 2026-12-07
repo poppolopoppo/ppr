@@ -1909,8 +1909,11 @@ namespace pP {
                 if (continuation_pending or m_last_sweep_outstanding.load(std::memory_order_acquire) != 0u) {
                     if (not wake.waitFor(
                             std::chrono::duration_cast<std::chrono::milliseconds>(FramePacer::kWakeQuantum))) {
+                        const bool retried_operation = continuation_pending;
                         continuation_pending = runOperationIfPending_();
-                        if (m_last_sweep_outstanding.load(std::memory_order_acquire) != 0u) {
+
+                        // A retry can create the first outstanding submission.
+                        if (retried_operation or m_last_sweep_outstanding.load(std::memory_order_acquire) != 0u) {
                             sweepEstimateOnLane_();
                         }
 

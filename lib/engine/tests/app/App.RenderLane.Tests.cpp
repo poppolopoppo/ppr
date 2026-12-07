@@ -2132,6 +2132,40 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(completed.load(std::memory_order_acquire) == 1u);
         };
 
+        PPR_UNIT_TEST (idle_continuation_can_start_gpu_retirement) {
+            std::binary_semaphore retired{0};
+            u32 calls{}, sweeps{};
+            bool submitted{};
+            RenderLane lane{};
+
+            PPR_TEST_ASSERT(not lane.start(
+                {}, {}, RenderLaneSweep{[&](u32 &outstanding) {
+                    if (submitted) {
+                        ++sweeps;
+                        if (sweeps == 2u) {
+                            retired.release();
+                        }
+                    }
+
+                    outstanding = submitted and sweeps == 1u ? 1u : 0u;
+                    return std::error_code{};
+                }},
+                {}));
+
+            auto operation = std::make_unique<RenderLaneContinuation>([&]() -> Expected<bool> {
+                // Remain pending through the first control turn. The timed
+                // retry submits without another frame or control to wake it.
+                submitted = ++calls == 3u;
+                return submitted;
+            });
+            const auto admitted = lane.tryBeginContinuation(operation);
+            PPR_TEST_ASSERT(admitted and not operation);
+            PPR_TEST_ASSERT(retired.try_acquire_for(std::chrono::seconds{2}));
+
+            lane.requestStop();
+            PPR_TEST_ASSERT(not lane.join());
+        };
+
         // SUPERSEDED as Gate-2 item-4 evidence (kept as a lane-transport
         // unit precedent only): this test proves the admission estimate
         // with a synthetic sweep/executor and counts construction INSIDE
@@ -2447,6 +2481,7 @@ namespace pP::tests {
             detail::RenderLaneGate::ui_growth_skips_slots_released_after_the_control_pass,
             detail::RenderLaneGate::delivered_receipt_keeps_its_generation_under_slot_pressure,
             detail::RenderLaneGate::destruction_with_live_work_joins_before_members_die,
+            detail::RenderLaneGate::idle_continuation_can_start_gpu_retirement,
             detail::RenderLaneGate::third_construction_waits_for_lane_retirement,
             detail::RenderLaneGate::channel_control_independent_of_frame_capacity,
             detail::RenderLaneGate::channel_outcomes_stay_distinguishable,
