@@ -338,11 +338,13 @@ namespace pP::game::tests::detail::world_job {
             return std::error_code{};
         }));
         PPR_TEST_ASSERT(not driver);
+        PPR_TEST_ASSERT(job.captureDriverForTeardown() == address);
         PPR_TEST_ASSERT(not job.update(false));
         job.cancel();
         PPR_TEST_ASSERT(not job.update(false));
         PPR_TEST_ASSERT(job.view().m_state == EWorldJobState::prepared);
         PPR_TEST_ASSERT(job.view().m_error == std::errc::operation_canceled);
+        PPR_TEST_ASSERT(job.captureDriverForTeardown() == address);
         driver = job.takeCaptured();
         PPR_TEST_ASSERT(driver.get() == address);
         settle(job);
@@ -379,6 +381,7 @@ namespace pP::game::tests::detail::world_job {
         }));
         PPR_TEST_ASSERT(not job.update(true));
         entered.wait();
+        PPR_TEST_ASSERT(job.captureDriverForTeardown() == nullptr);
 
         for (u32 frame = 0u; frame < 64u; ++frame) {
             PPR_TEST_ASSERT(not job.update(true));

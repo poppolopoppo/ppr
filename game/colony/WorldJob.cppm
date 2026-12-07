@@ -76,6 +76,9 @@ export namespace pP::colony {
         /// publication must immediately transfer this candidate to the host;
         /// cancellation/cleanup may never send an attached driver to a worker.
         [[nodiscard]] ColonyDriver *preparedDriver() noexcept;
+        /// The main-lane capture owner before snapshot/detach or after worker
+        /// completion. Never lends the driver while the worker can read it.
+        [[nodiscard]] ColonyDriver *captureDriverForTeardown() noexcept;
         /// Main holds the prepared CPU owner while device operations acknowledge.
         void holdPreparedDeviceOwner(bool hold) noexcept;
         /// Exclusive main-lane access only after preparation; the job retains

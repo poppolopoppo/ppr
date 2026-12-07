@@ -11188,6 +11188,7 @@ namespace demo {
             PPR_RETAIN_ERROR_ON_FAIL(Demo, detach_error, detach(m_driver.get()));
             PPR_RETAIN_ERROR_ON_FAIL(Demo, detach_error, detach(m_retiring_driver.get()));
             if (m_world_job) {
+                PPR_RETAIN_ERROR_ON_FAIL(Demo, detach_error, detach(m_world_job->captureDriverForTeardown()));
                 PPR_RETAIN_ERROR_ON_FAIL(Demo, detach_error, detach(m_world_job->preparedDriver()));
             }
 

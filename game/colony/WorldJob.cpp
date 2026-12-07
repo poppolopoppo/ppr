@@ -485,6 +485,14 @@ namespace pP::colony {
                    : nullptr;
     }
 
+    ColonyDriver *WorldJob::captureDriverForTeardown() noexcept {
+        return m_job and
+                       m_job->m_is_capture and
+                       (m_view.m_state == EWorldJobState::queued or m_view.m_state == EWorldJobState::prepared)
+                   ? m_job->m_candidate.get()
+                   : nullptr;
+    }
+
     void WorldJob::holdPreparedDeviceOwner(const bool hold) noexcept {
         m_device_owner_held = hold;
     }
