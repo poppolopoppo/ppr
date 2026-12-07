@@ -145,7 +145,7 @@ namespace pP {
         PPR_RETURN_UNEXPECTED_ON_FAIL(Editor, scene_begin);
 
         const auto post_begin = m_post_process->beginFrame(
-            device, scene.m_grid.m_resolved, scene.m_world, renderer.completedFenceValue(), true);
+            device, scene.m_grid.m_resolved, scene.m_world, renderer.completedFenceValue(), request.m_post, true);
         if (post_begin) {
             m_reconstruction->discardUnsubmitted();
             if (post_begin == std::errc::device_or_resource_busy) {

@@ -4886,8 +4886,8 @@ namespace pP::tests::detail {
                                      std::optional<PostProcessPass::PictureSource> source = std::nullopt,
                                      const bool decline = false) {
                 if (source) {
-                    PPR_TEST_ASSERT(
-                        not post.beginFrame(device, presentation->m_resolved, world, renderer.completedFenceValue()));
+                    PPR_TEST_ASSERT(not post.beginFrame(
+                        device, presentation->m_resolved, world, renderer.completedFenceValue(), {}));
                 }
 
                 const auto prepare = [&](const PreRenderContext &context) -> std::error_code {

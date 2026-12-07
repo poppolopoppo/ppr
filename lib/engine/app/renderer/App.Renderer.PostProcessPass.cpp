@@ -24,6 +24,10 @@ namespace pP {
     // ------------------------------------------------------------------
 
     namespace {
+        [[nodiscard]] bool usesExposureFusion(const PostProcessSettings &settings) noexcept {
+            return settings.m_auto_exposure and settings.m_fusion.m_strength > 0.0f;
+        }
+
         // Mirrors post_process.slang: resolved extent, bloom combine controls
         // and the manual EV that is added to the adapted offset exactly once.
         struct alignas(16) PostParameters {
@@ -698,12 +702,18 @@ namespace pP {
     }
 
     std::error_code PostProcessPass::createSlot_(
-        rhi::IDevice &device, OutputSlot &slot, const int2 resolved_extent, const bool create_cohort) {
+        rhi::IDevice &device, OutputSlot &slot, const int2 resolved_extent, const bool fusion_required) {
         if (not slot.m_exposure) {
             PPR_RETURN_ERROR_ON_FAIL(PostProcess, createExposure_(device, slot));
         }
 
-        if (not create_cohort) {
+        if (outputMatches_(slot, resolved_extent)) {
+            if (fusion_required and not slot.m_fusion.m_pyramid) {
+                FusionScratch fusion;
+                PPR_RETURN_ERROR_ON_FAIL(PostProcess, createFusionScratch_(device, resolved_extent, fusion));
+                slot.m_fusion = std::move(fusion);
+            }
+
             return {};
         }
 
@@ -806,8 +816,11 @@ namespace pP {
         rhi::ComPtr<rhi::IShaderObject> auto_root;
         PPR_RETURN_ERROR_ON_FAIL(
             PostProcess, device.createRootShaderObject(m_auto_exposure_program, auto_root.writeRef()));
+
         FusionScratch fusion;
-        PPR_RETURN_ERROR_ON_FAIL(PostProcess, createFusionScratch_(device, resolved_extent, fusion));
+        if (fusion_required) {
+            PPR_RETURN_ERROR_ON_FAIL(PostProcess, createFusionScratch_(device, resolved_extent, fusion));
+        }
 
         // Commit the new cohort together. The caller proved the slot's previous
         // use complete, so replacing these objects cannot invalidate in-flight work.
@@ -900,16 +913,17 @@ namespace pP {
     }
 
     std::error_code PostProcessPass::provisionFrame(
-        rhi::IDevice &device, const int2 resolved_extent, const FenceCompletionValue completed) {
+        rhi::IDevice &device, const int2 resolved_extent, const FenceCompletionValue completed,
+        const PostProcessSettings &settings) {
+        const bool fusion_required = usesExposureFusion(settings);
         bool writable{};
         for (u32 index = 0u; index < kFrameRingSlots; ++index) {
             if (not outputWritable_(index, completed)) {
                 continue;
             }
 
-            auto &slot = m_slots[index];
             PPR_RETURN_ERROR_ON_FAIL(
-                PostProcess, createSlot_(device, slot, resolved_extent, not outputMatches_(slot, resolved_extent)));
+                PostProcess, createSlot_(device, m_slots[index], resolved_extent, fusion_required));
             writable = true;
         }
 
@@ -918,7 +932,7 @@ namespace pP {
 
     std::error_code PostProcessPass::beginFrame(
         rhi::IDevice &device, const int2 resolved_extent, const GridWorldIdentity world,
-        const FenceCompletionValue completed, const bool provisioned) {
+        const FenceCompletionValue completed, const PostProcessSettings &settings, const bool provisioned) {
         PPR_RETURN_ERROR_ON_FAIL(
             PostProcess, m_ready ? std::error_code{} : std::make_error_code(std::errc::not_connected));
         PPR_RETURN_ERROR_ON_FAIL(
@@ -928,11 +942,14 @@ namespace pP {
 
         // The committed exposure texture is read as this frame's previous
         // offset. Neither that slot nor a slot selected by C may be rewritten.
+        const bool fusion_required = usesExposureFusion(settings);
         u32 selected = kFrameRingSlots;
         for (u32 offset = 0u; offset < kFrameRingSlots; ++offset) {
             const u32 index = (m_cursor + offset) % kFrameRingSlots;
+            const auto &slot = m_slots[index];
             if (outputWritable_(index, completed) and
-                (not provisioned or outputMatches_(m_slots[index], resolved_extent))) {
+                (not provisioned or
+                    (outputMatches_(slot, resolved_extent) and (not fusion_required or slot.m_fusion.m_pyramid)))) {
                 selected = index;
                 break;
             }
@@ -945,9 +962,8 @@ namespace pP {
         }
 
         if (not provisioned) {
-            auto &slot = m_slots[selected];
             PPR_RETURN_ERROR_ON_FAIL(
-                PostProcess, createSlot_(device, slot, resolved_extent, not outputMatches_(slot, resolved_extent)));
+                PostProcess, createSlot_(device, m_slots[selected], resolved_extent, fusion_required));
         }
 
         m_cursor = (selected + 1u) % kFrameRingSlots;
@@ -1001,6 +1017,12 @@ namespace pP {
                              : std::make_error_code(std::errc::invalid_argument));
 
         OutputSlot &slot = m_slots[m_selected];
+        const bool fusion_required = usesExposureFusion(settings);
+        PPR_RETURN_ERROR_ON_FAIL(
+            PostProcess, not fusion_required or slot.m_fusion.m_pyramid
+                             ? std::error_code{}
+                             : std::make_error_code(std::errc::not_connected));
+
         // Retain the producer's binding through this submission's completion.
         slot.m_retained_view = view;
         slot.m_retained_submission = kFenceValueNone;
@@ -1029,7 +1051,7 @@ namespace pP {
             context.m_encoder.setTextureState(slot.m_bloom[0], baseRange(), rhi::ResourceState::ShaderResource);
         }
 
-        if (settings.m_auto_exposure and settings.m_fusion.m_strength > 0.0f) {
+        if (fusion_required) {
             PPR_RETURN_ERROR_ON_FAIL(PostProcess, encodeFusion_(context, slot));
         }
 
@@ -1428,7 +1450,7 @@ namespace pP {
         parameters.m_manual_ev = m_pending_settings.m_exposure_ev;
         parameters.m_bloom_enabled = m_pending_settings.m_bloom_enabled ? 1u : 0u;
         const auto &fusion = m_pending_settings.m_fusion;
-        parameters.m_fusion_strength = m_pending_settings.m_auto_exposure ? fusion.m_strength : 0.0f;
+        parameters.m_fusion_strength = usesExposureFusion(m_pending_settings) ? fusion.m_strength : 0.0f;
         parameters.m_short_exposure = std::exp2(-fusion.m_short_stops);
         parameters.m_highlight_start = fusion.m_highlight_start;
 

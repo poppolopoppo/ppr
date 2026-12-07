@@ -93,12 +93,13 @@ export namespace pP {
         // Owner-lane frame entry. Selects and allocates the output cohort before
         // the caller evaluates outputTexture(); commits no exposure state.
         // Pending output-slot exhaustion reports transient capacity without a
-        // steady-state CPU wait.
+        // steady-state CPU wait. Pass the same settings to provisioning and prepare.
         [[nodiscard]] std::error_code beginFrame(
             rhi::IDevice &device, int2 resolved_extent, GridWorldIdentity world, FenceCompletionValue completed,
-            bool provisioned = false);
+            const PostProcessSettings &settings, bool provisioned = false);
         [[nodiscard]] std::error_code provisionFrame(
-            rhi::IDevice &device, int2 resolved_extent, FenceCompletionValue completed);
+            rhi::IDevice &device, int2 resolved_extent, FenceCompletionValue completed,
+            const PostProcessSettings &settings);
 
         // Validates the resolved binding against the selected output, retains it
         // through B completion, and encodes metering, adaptation, bloom and fusion. The view
@@ -312,7 +313,7 @@ export namespace pP {
         [[nodiscard]] std::error_code createPrograms_(
             IShaderService &shader_service, rhi::IDevice &device, const std::filesystem::path &content_dir);
         [[nodiscard]] std::error_code createSlot_(
-            rhi::IDevice &device, OutputSlot &slot, int2 resolved_extent, bool create_cohort);
+            rhi::IDevice &device, OutputSlot &slot, int2 resolved_extent, bool fusion_required);
         [[nodiscard]] std::error_code createExposure_(rhi::IDevice &device, OutputSlot &slot);
         [[nodiscard]] std::error_code createFusionScratch_(
             rhi::IDevice &device, int2 resolved_extent, FusionScratch &scratch);

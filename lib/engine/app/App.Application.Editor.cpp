@@ -2017,7 +2017,8 @@ namespace pP {
             const auto ab_completed = m_test_ab_provision_frontier.value_or(completed);
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_reconstruction->provisionFrame(device, grid, ab_completed, not request.m_msaa_upsampling));
-            PPR_RETURN_ERROR_ON_FAIL(Editor, m_post_process->provisionFrame(device, grid.m_resolved, ab_completed));
+            PPR_RETURN_ERROR_ON_FAIL(
+                Editor, m_post_process->provisionFrame(device, grid.m_resolved, ab_completed, request.m_post));
 
             if (live) {
                 PPR_RETURN_ERROR_ON_FAIL(

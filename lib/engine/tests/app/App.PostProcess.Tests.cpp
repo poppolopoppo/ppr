@@ -1405,7 +1405,7 @@ namespace pP::tests::detail {
 
                 const GridWorldIdentity world{.m_job_id = 1u, .m_world_generation = 1u, .m_content_fingerprint = 1u};
                 const int2 resolved{17, 9};
-                PPR_TEST_ASSERT(not pass.beginFrame(device, resolved, world, kFenceValueNone));
+                PPR_TEST_ASSERT(not pass.beginFrame(device, resolved, world, kFenceValueNone, {}));
                 PPR_TEST_ASSERT(pass.outputTexture().getDesc().format == rhi::Format::RGBA16Float);
                 PPR_TEST_ASSERT(pass.outputTexture().getDesc().size.width == 17u);
                 PPR_TEST_ASSERT(pass.outputTexture().getDesc().size.height == 9u);
@@ -1433,7 +1433,7 @@ namespace pP::tests::detail {
                     std::errc::invalid_argument);
                 pass.discardUnsubmitted();
 
-                PPR_TEST_ASSERT(not pass.beginFrame(device, resolved, world, kFenceValueNone));
+                PPR_TEST_ASSERT(not pass.beginFrame(device, resolved, world, kFenceValueNone, {}));
                 PPR_TEST_ASSERT(pass.outputTexture().getDesc().size.width == 17u);
 
                 // Completion collection releases the retained binding exactly once.
@@ -1502,7 +1502,7 @@ namespace pP::tests::detail {
                 const auto presentOn = [&](rhi::ITexture *const target, const int2 acquired_extent,
                                            const int2 output_extent,
                                            const PresentationGrid &key_grid) -> std::error_code {
-                    PPR_TEST_ASSERT(not pass.beginFrame(device, output_extent, world, generation));
+                    PPR_TEST_ASSERT(not pass.beginFrame(device, output_extent, world, generation, {}));
                     ++generation;
                     pass.notifySubmitted(
                         generation, {.m_key = {.m_grid = key_grid}, .m_presentation_serial = generation});
@@ -1917,7 +1917,8 @@ namespace pP::tests::detail {
 
                     const GridWorldIdentity world{
                         .m_job_id = 1u, .m_world_generation = 1u, .m_content_fingerprint = 1u};
-                    PPR_TEST_ASSERT(not m_pass.beginFrame(device, valid, world, m_fence.completed()));
+                    PPR_TEST_ASSERT(not m_pass.provisionFrame(device, valid, m_fence.completed(), settings));
+                    PPR_TEST_ASSERT(not m_pass.beginFrame(device, valid, world, m_fence.completed(), settings, true));
 
                     rhi::ComPtr<rhi::ICommandEncoder> encoder;
                     PPR_TEST_ASSERT(not make_error_code(m_queue->createCommandEncoder(encoder.writeRef())));
@@ -2182,6 +2183,17 @@ namespace pP::tests::detail {
                     return capture.run(extent, extent, value, 0.0f, settings).front();
                 };
 
+                settings.m_auto_exposure = false;
+                auto &device = capture.m_rhi->getDevice();
+                const auto before_provision = rhi::frameGpuActivity().m_resource_creations;
+                PPR_TEST_ASSERT(
+                    not capture.m_pass.provisionFrame(device, extent, capture.m_fence.completed(), settings));
+                const auto provisioned = rhi::frameGpuActivity().m_resource_creations - before_provision;
+                // Exposure, display output, luminance, histogram and target EV,
+                // plus the normal bloom chain. The bypass needs no fusion textures.
+                PPR_TEST_ASSERT(provisioned == kFrameRingSlots * (5u + PostProcessPass::bloomLevelCount(extent)));
+
+                settings.m_auto_exposure = true;
                 const float default_highlight = sample(16.0f);
                 const float default_midtone = sample(1.5f);
                 settings.m_fusion.m_strength = 0.5f;

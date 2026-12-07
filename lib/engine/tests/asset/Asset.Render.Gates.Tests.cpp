@@ -1345,7 +1345,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not make_error_code(depth->getDefaultView(depth_view.writeRef())));
 
             const GridWorldIdentity world{.m_job_id = 1u, .m_world_generation = 1u, .m_content_fingerprint = 1u};
-            PPR_TEST_ASSERT(not post.beginFrame(device, resolved, world, renderer->completedFenceValue()));
+            PPR_TEST_ASSERT(
+                not post.beginFrame(device, resolved, world, renderer->completedFenceValue(), frame.m_settings));
 
             const rhi::Viewport viewport = rhi::Viewport::fromSize(
                 static_cast<float>(resolved.x), static_cast<float>(resolved.y));
@@ -2154,8 +2155,8 @@ ReactiveOutput fragmentHdrReactive(Vertex input,uint sample:SV_SampleIndex) {
 
             const GridWorldIdentity rejected_world{
                 .m_job_id = 1u, .m_world_generation = 1u, .m_content_fingerprint = 1u};
-            PPR_TEST_ASSERT(
-                not picture.beginFrame(device, int2{128, 128}, rejected_world, renderer->completedFenceValue()));
+            PPR_TEST_ASSERT(not picture.beginFrame(
+                device, int2{128, 128}, rejected_world, renderer->completedFenceValue(), accepted));
             const rhi::ComPtr<rhi::ITextureView> rejected_view = picture.outputTexture().getDefaultView();
             const PreRenderContext rejected_context{device, *rejected_encoder, renderer->completedFenceValue(), {}};
             const ResolvedHdrView mismatched_valid{
@@ -2173,8 +2174,8 @@ ReactiveOutput fragmentHdrReactive(Vertex input,uint sample:SV_SampleIndex) {
             PostProcessSettings rejected_settings = accepted;
             rejected_settings.m_bloom_threshold = std::numeric_limits<float>::quiet_NaN();
             PPR_TEST_ASSERT(validatePostProcessSettings(rejected_settings) == std::errc::invalid_argument);
-            PPR_TEST_ASSERT(
-                not picture.beginFrame(device, int2{128, 128}, rejected_world, renderer->completedFenceValue()));
+            PPR_TEST_ASSERT(not picture.beginFrame(
+                device, int2{128, 128}, rejected_world, renderer->completedFenceValue(), rejected_settings));
             const ResolvedHdrView valid_view{
                 .m_view = picture.outputTexture().getDefaultView(),
                 .m_world = rejected_world,

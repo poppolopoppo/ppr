@@ -1248,7 +1248,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         auto resolved = makeResolvedTarget(fixture.device());
         rhi::ComPtr<rhi::ITextureView> resolved_view;
         PPR_TEST_ASSERT(not make_error_code(resolved->getDefaultView(resolved_view.writeRef())));
-        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, world, kFenceValueNone));
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, world, kFenceValueNone, desired.m_key.m_post));
         {
             auto encoder = makeEncoder(fixture);
             PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
@@ -1367,7 +1367,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const PostProcessSettings settings{};
         const TimeSpan active_elapsed = std::chrono::milliseconds{250};
 
-        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, world, kFenceValueNone));
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, world, kFenceValueNone, settings));
         {
             auto encoder = makeEncoder(fixture);
             PreRenderContext context{fixture.device(), *encoder, kFenceValueNone, {}};
@@ -1397,7 +1397,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         different_key.m_lighting->m_sky_hour = 12;
         // A later resolve attempt is definitely rejected: it commits no
         // exposure role and the previously accepted picture stays presentable.
-        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, world, 1u));
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, world, 1u, settings));
         {
             auto encoder = makeEncoder(fixture);
             PreRenderContext context{fixture.device(), *encoder, 1u, {}};
@@ -1426,7 +1426,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         const GridParticlePresentationIdentity newer_particles{newer_world, 9u, 10u, 13u};
         auto newer_view = view;
         newer_view.m_world = newer_world;
-        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, newer_world, 1u));
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, newer_world, 1u, settings));
         {
             auto encoder = makeEncoder(fixture);
             PreRenderContext context{fixture.device(), *encoder, 1u, {}};
@@ -1467,7 +1467,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(unpinned and unpinned->m_picture == new_picture);
 
         // A B with unknown applied lighting can still be presented once.
-        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, newer_world, 3u));
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), extent, newer_world, 3u, settings));
         {
             auto encoder = makeEncoder(fixture);
             PreRenderContext context{fixture.device(), *encoder, 3u, {}};
@@ -1921,7 +1921,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not reconstruction.beginFrame(
             fixture.device(), attempt.m_snapshot, attempt.m_grid, attempt.m_world, 1u, kFenceValueNone));
         PPR_TEST_ASSERT(
-            not post.beginFrame(fixture.device(), attempt.m_grid.m_resolved, attempt.m_world, kFenceValueNone));
+            not post.beginFrame(fixture.device(), attempt.m_grid.m_resolved, attempt.m_world, kFenceValueNone, {}));
         const u64 first_serial = submitResolveScene(fixture, reconstruction, 9u);
         encodeResolve(fixture, reconstruction, post, attempt, 9u, first_serial);
         reconstruction.notifySubmitted(10u, first_serial);
@@ -1949,7 +1949,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         // Rejected B: its prepare is encoded but never accepted. Nothing moves.
         PPR_TEST_ASSERT(not reconstruction.beginFrame(
             fixture.device(), attempt.m_snapshot, attempt.m_grid, attempt.m_world, 1u, 10u));
-        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), attempt.m_grid.m_resolved, attempt.m_world, 10u));
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), attempt.m_grid.m_resolved, attempt.m_world, 10u, {}));
         const u64 rejected_serial = submitResolveScene(fixture, reconstruction, 11u);
         {
             auto encoder = makeEncoder(fixture);
@@ -1982,7 +1982,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         attempt.m_active_elapsed = std::chrono::milliseconds{500};
         PPR_TEST_ASSERT(not reconstruction.beginFrame(
             fixture.device(), attempt.m_snapshot, attempt.m_grid, attempt.m_world, 1u, 11u));
-        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), attempt.m_grid.m_resolved, attempt.m_world, 11u));
+        PPR_TEST_ASSERT(not post.beginFrame(fixture.device(), attempt.m_grid.m_resolved, attempt.m_world, 11u, {}));
         const u64 second_serial = submitResolveScene(fixture, reconstruction, 12u);
         encodeResolve(fixture, reconstruction, post, attempt, 12u, second_serial);
         reconstruction.notifySubmitted(13u, second_serial);
@@ -2380,7 +2380,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
                 app.getReconstructionPassForTest().provisionFrame(device, picture_grid, withheld, false) ==
                 std::errc::device_or_resource_busy);
             PPR_TEST_ASSERT(
-                app.getPostProcessPassForTest().provisionFrame(device, picture_grid.m_resolved, withheld) ==
+                app.getPostProcessPassForTest().provisionFrame(device, picture_grid.m_resolved, withheld, {}) ==
                 std::errc::device_or_resource_busy);
             app.setABProvisionFrontierForTest(withheld);
             renderer.setTestHoldSweep(true);
