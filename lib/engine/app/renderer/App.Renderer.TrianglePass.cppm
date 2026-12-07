@@ -271,6 +271,7 @@ export namespace pP {
             return m_accepted_actors.m_generation;
         }
 
+        void notifySceneActorsResolved() noexcept;
         void discardSceneActors() noexcept;
         void invalidateSceneActors() noexcept;
 
@@ -486,6 +487,7 @@ export namespace pP {
         DrawPlan m_actor_plan_spare{};
         Array<ResolvedInstance> m_resolved_scratch{};
         Array<u32> m_actor_group_scratch{};
+        ActorGeneration m_resolved_actor_generation{kFenceValueNone};
         bool m_accepted_actors_read{};
         bool m_root_slot_used{};
 

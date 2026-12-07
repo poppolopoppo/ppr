@@ -104,7 +104,9 @@ For each covered **native sample**, write down four answers:
    or `3`. Preserve destination alpha when a static apron blends over
    surviving destination RGB. A genuine full known-opaque replacement
    establishes `1` because it erases the prior destination. Moving writers
-   clear eligibility where they contribute.
+   clear eligibility where they contribute. Solid and liquid particles retain
+   eligibility on immutable released scenes. A change to that particle
+   publication, including a return to live particles, resets the history.
 4. **Coverage:** Exercise zero, partial and genuinely full coverage separately.
    Check positive fractional coverage near one as partial. Opacity, geometry
    coverage and eligibility are not interchangeable.

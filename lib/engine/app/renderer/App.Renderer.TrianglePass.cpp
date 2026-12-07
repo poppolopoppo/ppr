@@ -646,6 +646,10 @@ namespace pP {
         return {};
     }
 
+    void TrianglePass::notifySceneActorsResolved() noexcept {
+        m_resolved_actor_generation = acceptedActors();
+    }
+
     void TrianglePass::discardSceneActors() noexcept {
         if (m_candidate_actors) {
             std::swap(m_previous_instances, m_submitted_instances);
@@ -660,13 +664,16 @@ namespace pP {
 
     void TrianglePass::invalidateSceneActors() noexcept {
         m_accepted_actors.m_generation = kFenceValueNone;
+        m_resolved_actor_generation = kFenceValueNone;
     }
 
     std::error_code TrianglePass::applyStagedFrame(const TriangleStagedFrame &stage) {
-        // stageSceneActors preserves the accepted list until submission or
-        // discard. A reordered/replaced sequence has no reliable identity match.
+        // The last raster's transforms are a valid baseline only after that
+        // actor payload reaches reconstruction. Reordered sequences also
+        // have no reliable identity match.
         bool same_sequence = m_candidate_actors.has_value() and
                              acceptedActors() != kFenceValueNone and
+                             acceptedActors() == m_resolved_actor_generation and
                              stage.m_instances.size() == m_previous_instances.size();
         if (same_sequence) {
             for (std::size_t index = 0u; index < stage.m_instances.size(); ++index) {
@@ -1271,8 +1278,8 @@ namespace pP {
             m_accepted_actors.m_generation = submit_value;
             m_accepted_actors.m_last_reader = submit_value;
             m_candidate_actors.reset();
-            // The previous instance list is the motion baseline for the next
-            // staged frame; acceptance must not discard it.
+            // Keep the accepted transforms so B can confirm them as the
+            // motion baseline for the next staged frame.
         }
     }
 
@@ -1620,6 +1627,7 @@ namespace pP {
         std::error_code first_err{};
         discardSceneActors();
         m_accepted_actors = {};
+        m_resolved_actor_generation = kFenceValueNone;
         m_submitted_instances.clear();
         invalidatePlanCache_();
         m_live_scenes.clear();
@@ -1658,6 +1666,7 @@ namespace pP {
         std::error_code first_err{};
         discardSceneActors();
         m_accepted_actors = {};
+        m_resolved_actor_generation = kFenceValueNone;
         m_submitted_instances.clear();
         invalidatePlanCache_();
         // Discarded outright like the Renderer and GridPass: the GPU objects

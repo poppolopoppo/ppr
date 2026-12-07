@@ -505,6 +505,7 @@ namespace pP {
         m_history_camera_cut = 0u;
         m_history_coverage_revision = 0u;
         m_history_shading = {};
+        m_history_stationary_particles.reset();
         m_history_serial = 0u;
         m_history_index = 0u;
         m_phase = 0u;
@@ -847,7 +848,8 @@ namespace pP {
             }
         }
 
-        const bool history_valid = historyMatches_(scene);
+        const bool history_valid = historyMatches_(scene) and
+                                   m_history_stationary_particles == scene.m_inputs.m_stationary_particles;
         const u32 write_index = m_tentative ? 0u : 1u - m_history_index;
         m_writer = PendingWriter{
             .m_scene = oldest,
@@ -944,6 +946,11 @@ namespace pP {
     // settlement
     // ------------------------------------------------------------------
 
+    void ReconstructionPass::omitStagedStationaryParticles() noexcept {
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        m_scenes[m_staged_scene].m_inputs.m_stationary_particles.reset();
+    }
+
     u64 ReconstructionPass::notifySceneSubmitted(const FenceCompletionValue submit_value) noexcept {
         PPR_ASSERT(not m_admission_stopped and m_staged_scene < kFrameRingSlots and submit_value != kFenceValueNone);
 
@@ -988,6 +995,7 @@ namespace pP {
         m_history_camera_cut = scene.m_camera_cut;
         m_history_coverage_revision = scene.m_inputs.m_coverage_revision;
         m_history_shading = scene.m_inputs.m_shading;
+        m_history_stationary_particles = scene.m_inputs.m_stationary_particles;
         m_history_serial = serial;
         m_committed_scene_texture = scene.m_color;
 

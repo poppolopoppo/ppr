@@ -65,11 +65,14 @@ export namespace pP {
                 float m_refraction_strength{};
                 float m_subsurface_strength{};
                 float m_dispersion_strength{};
-                bool m_bicubic_hrc_probes{};
+                float m_rim_reach{};
+                SceneRenderSettings m_scene{};
 
                 [[nodiscard]] bool operator==(const Shading &) const noexcept = default;
             };
 
+            // Confirmed by the scene draw. This affects history reuse, not raster jitter.
+            std::optional<GridParticlePresentationIdentity> m_stationary_particles{};
             u64 m_coverage_revision{};
             float m_cell_size_m{1.0f};
             float m_backdrop_world_z{};
@@ -117,6 +120,9 @@ export namespace pP {
 
         // Pins the stage-A scene writer and returns its distinct producer serial.
         [[nodiscard]] u64 notifySceneSubmitted(FenceCompletionValue submit_value) noexcept;
+        // Corrects tentative history inputs after A declines the particle draw.
+        // The already selected raster jitter remains the one sampled by B.
+        void omitStagedStationaryParticles() noexcept;
         // Accepted stage-B settlement: commits camera, padded grid, camera
         // cut, history role and phase. Definitely unsubmitted work commits
         // nothing.
@@ -306,6 +312,7 @@ export namespace pP {
         float4x4 m_history_jittered_view_projection{identity_v};
         PresentationGrid m_history_grid{};
         GridWorldIdentity m_history_world{};
+        std::optional<GridParticlePresentationIdentity> m_history_stationary_particles{};
         u64 m_history_camera_cut{};
         u64 m_history_coverage_revision{};
         u64 m_history_serial{};

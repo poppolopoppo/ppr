@@ -259,7 +259,7 @@ namespace pP {
             {&m_particle_surface_marker_pipeline, &m_particle_surface_select_pipeline,
                 &m_particle_surface_accumulate_pipeline, &m_particle_surface_composite_opaque_pipeline,
                 &m_particle_surface_composite_optical_pipeline, &m_particle_surface_layer_pipeline,
-                &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u]}) {
+                &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u], &m_particle_scene_pipelines[2u]}) {
             if (not *cache) {
                 continue;
             }
@@ -640,10 +640,15 @@ namespace pP {
                                 : target.color;
                         break;
                     case EParticleSurfacePipelineState::scene_preserve:
+                    case EParticleSurfacePipelineState::scene_dynamic:
                         target.enableBlend = true;
                         target.color = {rhi::BlendFactor::One, rhi::BlendFactor::InvSrcAlpha, rhi::BlendOp::Add};
                         // Source alpha is coverage/opacity, destination alpha is Hable eligibility.
-                        target.alpha = {rhi::BlendFactor::Zero, rhi::BlendFactor::One, rhi::BlendOp::Add};
+                        target.alpha = {
+                            rhi::BlendFactor::Zero,
+                            state == EParticleSurfacePipelineState::scene_dynamic ? rhi::BlendFactor::Zero
+                                                                                  : rhi::BlendFactor::One,
+                            rhi::BlendOp::Add};
                         break;
                     case EParticleSurfacePipelineState::scene_opaque_depth:
                         target.writeMask = static_cast<rhi::RenderTargetWriteMask>(0u);
@@ -1533,7 +1538,8 @@ namespace pP {
     }
 
     std::error_code GridPass::renderParticlesBeforeHable(
-        const DrawContext &context, rhi::ITextureView &opaque_depth, const ParticleLayerRaster &raster) {
+        const DrawContext &context, rhi::ITextureView &opaque_depth, const ParticleLayerRaster &raster,
+        const bool stationary) {
         if (not m_world.m_particle_surface.admitted() or
             m_particle_surface_preparation == EParticleSurfacePreparation::skipped) {
             return {};
@@ -1583,8 +1589,10 @@ namespace pP {
         }
 
         constexpr std::array modes{
-            EParticleSurfacePipelineState::scene_preserve, EParticleSurfacePipelineState::scene_opaque_depth};
-        for (u32 index = 0u; index < modes.size(); ++index) {
+            EParticleSurfacePipelineState::scene_preserve, EParticleSurfacePipelineState::scene_dynamic,
+            EParticleSurfacePipelineState::scene_opaque_depth};
+        const u32 color_pass = msaa and not stationary ? 1u : 0u;
+        for (const u32 index: {color_pass, 2u}) {
             const bool depth_write = modes[index] == EParticleSurfacePipelineState::scene_opaque_depth;
             if (depth_write and not particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque)) {
                 break;

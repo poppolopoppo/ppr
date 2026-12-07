@@ -1022,7 +1022,8 @@ export namespace pP {
 
         // The independent snapshot matches the live D32 samples before particles draw.
         [[nodiscard]] std::error_code renderParticlesBeforeHable(
-            const DrawContext &context, rhi::ITextureView &opaque_depth, const ParticleLayerRaster &raster);
+            const DrawContext &context, rhi::ITextureView &opaque_depth, const ParticleLayerRaster &raster,
+            bool stationary = false);
         [[nodiscard]] EParticleSurfaceUnavailable particleSurfaceUnavailable() const noexcept {
             return m_particle_surface_preparation == EParticleSurfacePreparation::skipped
                        ? m_particle_surface_unavailable
@@ -1745,21 +1746,23 @@ export namespace pP {
         // Every signature-keyed render pipeline cache this pass owns. Update,
         // submission accounting, retirement and backdrop release walk this one
         // list so a new lane cannot be missed by one of them.
-        [[nodiscard]] std::array<std::optional<GridCachedPipeline> *, 13u> cachedPipelines_() noexcept {
+        [[nodiscard]] std::array<std::optional<GridCachedPipeline> *, 14u> cachedPipelines_() noexcept {
             return {
                 &m_cached_pipeline, &m_particle_gas_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
                 &m_background_spatial_pipeline, &m_particle_surface_marker_pipeline,
                 &m_particle_surface_select_pipeline, &m_particle_surface_accumulate_pipeline,
                 &m_particle_surface_composite_opaque_pipeline, &m_particle_surface_composite_optical_pipeline,
-                &m_particle_surface_layer_pipeline, &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u]};
+                &m_particle_surface_layer_pipeline, &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u],
+                &m_particle_scene_pipelines[2u]};
         }
-        [[nodiscard]] std::array<const std::optional<GridCachedPipeline> *, 13u> cachedPipelines_() const noexcept {
+        [[nodiscard]] std::array<const std::optional<GridCachedPipeline> *, 14u> cachedPipelines_() const noexcept {
             return {
                 &m_cached_pipeline, &m_particle_gas_pipeline, &m_background_pipeline, &m_background_copy_pipeline,
                 &m_background_spatial_pipeline, &m_particle_surface_marker_pipeline,
                 &m_particle_surface_select_pipeline, &m_particle_surface_accumulate_pipeline,
                 &m_particle_surface_composite_opaque_pipeline, &m_particle_surface_composite_optical_pipeline,
-                &m_particle_surface_layer_pipeline, &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u]};
+                &m_particle_surface_layer_pipeline, &m_particle_scene_pipelines[0u], &m_particle_scene_pipelines[1u],
+                &m_particle_scene_pipelines[2u]};
         }
 
         struct ParticleChunk {
@@ -2321,6 +2324,7 @@ export namespace pP {
             composite,
             layer,
             scene_preserve,
+            scene_dynamic,
             scene_opaque_depth,
         };
         [[nodiscard]] Expected<GridCachedPipeline *> particleSurfacePipeline_(
@@ -2354,8 +2358,8 @@ export namespace pP {
         std::optional<RenderPipelineKey> m_particle_surface_layer_key{};
         std::optional<GridCachedPipeline> m_particle_surface_layer_pipeline{};
         std::array<rhi::ComPtr<rhi::IShaderProgram>, 2u> m_particle_scene_programs{};
-        std::array<std::optional<RenderPipelineKey>, 2u> m_particle_scene_keys{};
-        std::array<std::optional<GridCachedPipeline>, 2u> m_particle_scene_pipelines{};
+        std::array<std::optional<RenderPipelineKey>, 3u> m_particle_scene_keys{};
+        std::array<std::optional<GridCachedPipeline>, 3u> m_particle_scene_pipelines{};
         // The separable smoothing pair. The horizontal pass reads the accumulation
         // targets and writes m_horizontal; the vertical pass reads that and
         // overwrites m_field before the composite reads it.

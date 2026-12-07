@@ -312,7 +312,10 @@ camera. After opaque drawing, the Editor copies the scene-slot D32 without
 resolving it and resumes with color and depth loaded in the same submission.
 Body and marker test the opaque snapshot independently at their original scene
 sample and add their disjoint premultiplied contributions. RGB uses
-`One/InvSrcAlpha`; alpha uses `Zero/One`, retaining destination eligibility.
+`One/InvSrcAlpha`. Live particles clear eligibility on contributing 4× samples;
+immutable released particles preserve it. Reconstruction keys any released
+particle publication that actually draws, so a skipped field or a return to
+live particles cannot reuse history containing the old frozen contribution.
 Optical particles never write D32. Fully opaque coverage may write scene depth;
 fractional opaque coverage cannot occlude later draws exactly with one D32 value.
 The 1× pixel-debug path averages four footprints against the same opaque depth

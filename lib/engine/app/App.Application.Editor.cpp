@@ -1518,6 +1518,8 @@ namespace pP {
             stage.m_submission = after;
             stage.m_settlement = FrameSettlement::kSubmitted;
             m_reconstruction->notifySubmitted(after, source.m_presentation_serial);
+            m_triangle_pass->notifySceneActorsResolved();
+
             out.m_accepted_upsampling = m_reconstruction->committedUpsampling();
             out.m_reconstruction = m_reconstruction->historyStamp();
             out.m_reconstruction->m_frame = out.m_frame_id;

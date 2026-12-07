@@ -1769,6 +1769,31 @@ namespace pP::tests::detail {
             camera = makeOrthoCamera(window_only, float3{0.3f, 0.0f, -1.0f});
             check(*grid_p, camera, world1, 1u, 0.35f);
             check(*grid_p, camera, world1, 1u, 0.45f);
+
+            const ReconstructionPass::SceneInputs frozen{
+                .m_stationary_particles = GridParticlePresentationIdentity{.m_world = world1, .m_publication = 1u}};
+            const auto render_frozen = [&](const bool drawn, const bool reset) {
+                PPR_TEST_ASSERT(not fixture.m_pass.beginFrame(
+                    fixture.m_rhi->getDevice(), camera, *grid_p, world1, 1u, fixture.m_fence.completed(), false,
+                    frozen));
+                const auto jitter = fixture.m_pass.sceneCamera().m_jitter;
+
+                if (not drawn) {
+                    fixture.m_pass.omitStagedStationaryParticles();
+                }
+
+                std::ignore = fixture.finishFrame(*grid_p, 0u, float4{0.0f, 0.0f, 0.0f, 0.5f});
+                PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_reset == reset);
+                return jitter;
+            };
+
+            std::ignore = render_frozen(true, true);
+            std::ignore = render_frozen(true, false);
+            std::ignore = render_frozen(false, true);
+            const auto skip_jitter = render_frozen(false, false);
+            const auto next_skip_jitter = render_frozen(false, false);
+            PPR_TEST_ASSERT(not same(skip_jitter, next_skip_jitter));
+            std::ignore = render_frozen(true, true);
         };
 
         PPR_UNIT_TEST (gpu_uncommitted_attempt_does_not_advance_history) {
@@ -2608,7 +2633,7 @@ namespace pP::tests::detail {
                                      const float3 background = float3{0.75f, 0.5f, 0.25f},
                                      const std::span<const float3> later = {},
                                      std::vector<Gpu::Fixture::SceneSample> *const scene_samples = nullptr,
-                                     const float opaque_z = 1.0f) {
+                                     const float opaque_z = 1.0f, const bool stationary = true) {
                 CameraModel model{};
                 model.m_origin = float3{8.0f, 8.0f, -3.5f};
                 model.m_fov = 0.65f;
@@ -2674,7 +2699,7 @@ namespace pP::tests::detail {
                     PPR_DEFER {
                         pass->end();
                     };
-                    PPR_TEST_ASSERT(not particles.renderParticlesBeforeHable(draw, **snapshot, *guarded));
+                    PPR_TEST_ASSERT(not particles.renderParticlesBeforeHable(draw, **snapshot, *guarded, stationary));
 
                     // Depth/blend probes for the later translucent terrain
                     // and gas slots. They isolate their D32/over contract
@@ -2726,11 +2751,15 @@ namespace pP::tests::detail {
             const auto gas_over_liquid = capture(*grid, 4u, true, backdrop, later_gas);
             PPR_TEST_ASSERT(gas_over_liquid.m_alpha[centre] == 0.0f);
 
+            const auto moving = capture(*grid, 5u, true, backdrop, {}, nullptr, 1.0f, false);
+            PPR_TEST_ASSERT(moving.m_alpha[centre] == 0.0f);
+            PPR_TEST_ASSERT(std::abs(moving.m_rgb[centre].x - picture.m_rgb[centre].x) < 0.001f);
+
             const auto rgb_error = [](const float3 a, const float3 b) {
                 return std::max({std::abs(a.x - b.x), std::abs(a.y - b.y), std::abs(a.z - b.z)});
             };
 
-            u64 cut = 5u;
+            u64 cut = 6u;
             stage_particle(8.0, 2u);
             const auto native_picture = makePresentationGrid(int2{144, 96}, 1u);
             PPR_TEST_ASSERT(native_picture.has_value());
@@ -3257,6 +3286,7 @@ namespace pP::tests::detail {
                     const auto after = fixture.dumpScene(scene, effective, &depth, true);
                     const auto after_depth = fixture.dumpScene(scene, depth, effective);
                     const auto output = fixture.resolveScene(serial);
+                    actors.notifySceneActorsResolved();
                     auto resolved = fixture.readResolved(output.m_view, *grid);
                     PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_reset == (frame == 0u));
                     if (frame == 0u) {
@@ -4380,16 +4410,16 @@ namespace pP::tests::detail {
             TrianglePass::TriangleStagedFrame stage{};
             stage.m_instances.push_back({.m_bag = *bag, .m_material = *material});
 
-            for (u32 frame = 0u; frame < 6u; ++frame) {
+            for (u32 frame = 0u; frame < 7u; ++frame) {
                 if (frame == 2u) {
                     stage.m_instances[0u].m_model = float4x4::translate(0.125f, 0.0f, 0.0f);
-                } else if (frame == 3u) {
+                } else if (frame == 4u) {
                     // Same count and transform, but a different material sequence.
                     stage.m_instances[0u].m_material = *replacement;
-                } else if (frame == 4u) {
+                } else if (frame == 5u) {
                     // A count change also invalidates an otherwise matching prefix.
                     stage.m_instances.push_back({.m_bag = *bag, .m_material = *material});
-                } else if (frame == 5u) {
+                } else if (frame == 6u) {
                     // A later sequence mismatch must invalidate the unchanged
                     // first instance too, not only the mismatching instance.
                     stage.m_instances[1u].m_material = *replacement;
@@ -4450,7 +4480,15 @@ namespace pP::tests::detail {
                             std::bit_cast<float>(sample[2u])});
                 }
 
+                if (frame == 2u) {
+                    // A accepted the motion, but B did not commit it. The next
+                    // frame must still reject history at the new transform.
+                    pass.discardUnsubmitted(serial);
+                    continue;
+                }
+
                 const auto resolved = fixture.resolveScene(serial);
+                actors.notifySceneActorsResolved();
                 auto output = fixture.readResolved(resolved.m_view, *grid);
                 const auto centre = static_cast<std::size_t>(8 * grid->m_backing.x + 8);
                 PPR_TEST_ASSERT(std::abs(output.m_alpha[centre] - (stationary ? 1.0f : 0.0f)) < 0.002f);
@@ -4673,7 +4711,9 @@ namespace pP::tests::detail {
                     .m_color_rgba = 0x0000ff80u,
                     .m_opacity = 1.0f,
                     .m_ior = 1.0f,
-                    .m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend},
+                    .m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend,
+                    .m_transport_model = kGridTransportAbsorbingV1,
+                    .m_sigma_per_m = {0.01f, 0.01f, 0.01f}},
                 GridTerrainVisual{.m_material_id = opaque, .m_color_rgba = 0x00ff00ffu, .m_ior = 1.0f}};
             stage.m_terrain_images = {makeConstantRgbaMipFixture(
                 4u, 4u, {std::byte{204u}, std::byte{204u}, std::byte{204u}, std::byte{255u}}, 3u)};
@@ -4824,7 +4864,11 @@ namespace pP::tests::detail {
                 const auto scissor = rhi::ScissorRect::fromSize(
                     static_cast<u32>(effective.m_raster.x), static_cast<u32>(effective.m_raster.y));
                 const auto &scene_camera = pass.sceneCamera();
-                PPR_TEST_ASSERT(not grid.update(TimeSpan{}, scene_camera, true, pass.materialGradientScale()));
+                // Keep both the red artwork and blue liquid visible at the rim.
+                const GridRenderTuning tuning{.m_subsurface_strength = 0.0f};
+                PPR_TEST_ASSERT(not grid.update(
+                    TimeSpan{}, scene_camera, true, pass.materialGradientScale(), 0u, float3{zero_v}, std::nullopt,
+                    tuning));
 
                 const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
                     PPR_RETURN_ERROR_ON_FAIL(

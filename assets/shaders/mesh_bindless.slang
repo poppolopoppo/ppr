@@ -107,7 +107,11 @@ struct BindlessVertexOutput {
     float3 normal : NORMAL;
     float4 tangent : TANGENT;
     nointerpolation uint material : MATERIAL;
-    // 0 = moved since the last accepted actor frame; 1 = stationary.
+};
+
+struct HableActorVertexOutput {
+    BindlessVertexOutput mesh;
+    // Nonzero when motion should reject history.
     nointerpolation uint moving : TEXCOORD1;
 };
 
@@ -140,7 +144,6 @@ BindlessVertexOutput meshVertex(uint sv_vertex_id, InstancePayload payload) {
     output.normal = mul(float4(v.m_normal[0], v.m_normal[1], v.m_normal[2], 0.0), payload.m_model).xyz;
     output.tangent = float4(mul(float4(v.m_tangent.xyz, 0.0), payload.m_model).xyz, v.m_tangent.w);
     output.material = payload.m_material;
-    output.moving = payload.m_moving;
     return output;
 }
 
@@ -154,10 +157,11 @@ BindlessVertexOutput vertexIndirectMain(
 // Only this entry pair carries motion, so ordinary and reactive programs do
 // not acquire an unconsumed vertex output or change their alpha convention.
 [shader("vertex")]
-BindlessVertexOutput vertexHableActor(
+HableActorVertexOutput vertexHableActor(
     uint sv_vertex_id : SV_VertexID,
     uint sv_instance_id : SV_InstanceID) {
-    return meshVertex(sv_vertex_id, g_payloads[g_draw.m_payload_base + sv_instance_id]);
+    InstancePayload payload = g_payloads[g_draw.m_payload_base + sv_instance_id];
+    return {meshVertex(sv_vertex_id, payload), payload.m_moving};
 }
 
 // The texture heap and shared sampler ride FRAGMENT entry-point params, keeping
@@ -224,21 +228,18 @@ float4 fragmentMain(BindlessVertexOutput input,
 }
 
 [shader("fragment")]
-float4 fragmentHableActor(BindlessVertexOutput input, uint sample_index : SV_SampleIndex,
+float4 fragmentHableActor(HableActorVertexOutput input, uint sample_index : SV_SampleIndex,
     uniform StructuredBuffer<DescriptorHandle<Texture2D<float4>>> g_textures,
     uniform SamplerState.Handle g_sampler) : SV_Target {
     // Evaluate the entry's varyings before assignment, including the UV
     // used for alpha-mask discard. Coverage and depth remain raster-owned.
-    const float3 world = EvaluateAttributeAtSample(input.world, sample_index);
-    const float2 uv = EvaluateAttributeAtSample(input.uv, sample_index);
-    const float3 normal = EvaluateAttributeAtSample(input.normal, sample_index);
-    const float4 tangent = EvaluateAttributeAtSample(input.tangent, sample_index);
-    input.world = world;
-    input.uv = uv;
-    input.normal = normal;
-    input.tangent = tangent;
+    BindlessVertexOutput mesh = input.mesh;
+    mesh.world = EvaluateAttributeAtSample(input.mesh.world, sample_index);
+    mesh.uv = EvaluateAttributeAtSample(input.mesh.uv, sample_index);
+    mesh.normal = EvaluateAttributeAtSample(input.mesh.normal, sample_index);
+    mesh.tangent = EvaluateAttributeAtSample(input.mesh.tangent, sample_index);
 
-    const float4 shaded = shadeMesh(input, g_textures, g_sampler);
+    const float4 shaded = shadeMesh(mesh, g_textures, g_sampler);
     return float4(shaded.rgb, input.moving != 0u ? 0.0 : 1.0);
 }
 

@@ -3775,6 +3775,15 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(restored.m_established and restored.m_reset and restored.m_phase == 0u);
         PPR_TEST_ASSERT(not draw(true).m_reset);
 
+        for (const auto settings:
+            {SceneRenderSettings{.m_background = false}, SceneRenderSettings{.m_terrain = false},
+                SceneRenderSettings{.m_particles = false}, SceneRenderSettings{}}) {
+            test_app.setSceneRenderSettings(settings);
+            const auto toggled = draw(true);
+            PPR_TEST_ASSERT(toggled.m_established and toggled.m_reset and toggled.m_phase == 0u);
+            PPR_TEST_ASSERT(not draw(true).m_reset);
+        }
+
         test_app.setGridRenderTuning({.m_subsurface_strength = 0.0f});
         const auto scattering_off = draw(true);
         PPR_TEST_ASSERT(scattering_off.m_established and scattering_off.m_reset and scattering_off.m_phase == 0u);
@@ -3793,6 +3802,11 @@ namespace pP::tests::detail::WorldLightingSettlement {
         test_app.setGridRenderTuning({});
         const auto dispersion_on = draw(true);
         PPR_TEST_ASSERT(dispersion_on.m_established and dispersion_on.m_reset and dispersion_on.m_phase == 0u);
+        PPR_TEST_ASSERT(not draw(true).m_reset);
+
+        test_app.setGridRenderTuning({.m_rim_reach = 0.0f});
+        const auto rim_off = draw(true);
+        PPR_TEST_ASSERT(rim_off.m_established and rim_off.m_reset and rim_off.m_phase == 0u);
         PPR_TEST_ASSERT(not draw(true).m_reset);
 
         torn_down = true;
