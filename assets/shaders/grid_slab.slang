@@ -499,6 +499,27 @@ SlabProjectionSample sampleSlabWall(
 // lighting and one depth-writing optical interface
 // ------------------------------------------------------------------
 
+SlabProjectionSample sampleSlabFront(
+    GridVisual visual, SlabRaster input, float3 view, bool orthographic, float3 dx, float3 dy,
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+    const VisibleUvContext context = worldUvContext(input.world.xy, dx.xy, dy.xy, visual.m_texture_period_m);
+    SlabProjectionSample projection = sampleSlabProjection(visual, context, view, true, orthographic, textures, sampler);
+
+    // Front U=+X, V=-Y, N=-Z. Texture v increases toward +Y, so
+    // negate that tangent component before applying the V basis.
+    const float3 tangent = projection.tangentNormal * float3(1.0, -1.0, 1.0);
+    projection.tangentNormal = tangent * float3(1.0, -1.0, -1.0);
+    return projection;
+}
+
+CH slabLighting(SlabRaster input, uint sampleIndex) {
+    CH coefficients = {};
+    if ((g_slabFrame.flags & kSlabHasFineCH) != 0u)
+        coefficients = sampleSlabFineCH(input.world.xy / g_slabFrame.h,
+            (g_slabFrame.flags & kSlabBicubicHrcProbes) != 0u, int2(input.position.xy), sampleIndex);
+    return coefficients;
+}
+
 float3 slabRefractedArtwork(
     GridVisual visual, SlabRaster input, float3 normal, float3 geometricNormal, float3 view, float opacity,
     SamplerState.Handle sampler,
@@ -563,7 +584,6 @@ float4 shadeSlabMaterial(
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron,
     uint rasterSample, out bool opticalContribution) {
     opticalContribution = false;
-    const float2 xy = input.world.xy;
     const uint material = unpackCellMaterial(word);
     const GridVisual visual = g_terrain_visuals[material];
     if (visual.m_material_id != material || material == 0u)
@@ -575,12 +595,7 @@ float4 shadeSlabMaterial(
     if (input.wall != 0u) {
         projection = sampleSlabWall(visual, input.world, dx, dy, normalize(input.normal), textures, sampler);
     } else {
-        const VisibleUvContext context = worldUvContext(xy, dx.xy, dy.xy, visual.m_texture_period_m);
-        projection = sampleSlabProjection(visual, context, view, true, orthographic, textures, sampler);
-        // Front U=+X, V=-Y, N=-Z. Texture v increases toward +Y, so
-        // negate that tangent component before applying the V basis.
-        const float3 tangent = projection.tangentNormal * float3(1.0, -1.0, 1.0);
-        projection.tangentNormal = tangent * float3(1.0, -1.0, -1.0);
+        projection = sampleSlabFront(visual, input, view, orthographic, dx, dy, textures, sampler);
     }
 
     VisibleSurfaceSample surface;
@@ -689,8 +704,28 @@ float slabApronOffset(
     return (g_slabMaterial.tuning.m_rim_reach * saturate(height)) * visual.m_height_scale_m / g_slabFrame.h;
 }
 
+bool slabApronHasOpticalOpacity(
+    uint word, SlabRaster input, float3 dx, float3 dy,
+    StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler) {
+    const uint material = unpackCellMaterial(word);
+    const GridVisual visual = g_terrain_visuals[material];
+    if (material == 0u || visual.m_material_id != material || (visual.m_surface_flags & kSurfaceOpticalBlend) == 0u)
+        return false;
+
+    // terrainReliefOffsetUV is zero for optical materials. Use the same
+    // front-face albedo patches without evaluating the other texture lanes.
+    const VisibleUvContext context = worldUvContext(input.world.xy, dx.xy, dy.xy, visual.m_texture_period_m);
+    const TexturePatches patches = visibleTexturePatches(visual, context.m_unwrapped);
+    const bool repeated = (visual.m_surface_flags & kSurfaceTextureRepeat) != 0u;
+    VisibleSurfaceSample surface = {};
+    surface.m_base = visibleBaseColor(
+        visual, patches, repeated, context.m_gradient_x, context.m_gradient_y, textures, sampler);
+    surface.m_tint_alpha = float(visual.m_color_rgba & 255u) / 255.0;
+    return visibleSurfaceAlpha(visual, surface) > 0.0;
+}
+
 float4 shadeSlabApron(
-    SlabRaster input, CH coefficients, float3 dx, float3 dy, float2 pixelX, float2 pixelY,
+    SlabRaster input, uint sampleIndex, float3 dx, float3 dy, float2 pixelX, float2 pixelY,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, uint apronPass) {
     const bool rear = (input.shapeCase & kSlabRearApron) != 0u;
     input.shapeCase &= 255u;
@@ -729,8 +764,8 @@ float4 shadeSlabApron(
         discard;
 
     // Reject the other opaque-apron draws before evaluating material shading.
-    // An optical material may have zero sampled opacity, so its contribution
-    // is decided below using the same sample that supplies the RGB.
+    // The preserve draw only needs the albedo alpha to reject an
+    // optical contribution. Leave lighting and the optical response to its writer.
     if (apronPass != 0u) {
         const bool mayBeOptical =
             (materials.secondCoverage < 1.0 &&
@@ -743,14 +778,17 @@ float4 shadeSlabApron(
             discard;
         if (apronPass == kSlabApronOptical && !mayBeOptical)
             discard;
+        if (apronPass == kSlabApronPreserve && mayBeOptical &&
+            ((materials.secondCoverage < 1.0 && slabApronHasOpticalOpacity(materials.first, input, dx, dy, textures, sampler)) ||
+             (materials.secondCoverage > 0.0 && slabApronHasOpticalOpacity(materials.second, input, dx, dy, textures, sampler))))
+            discard;
     }
 
     bool opticalContribution;
+    const CH coefficients = slabLighting(input, sampleIndex);
     const float4 layer = coverage * shadeSlabMaterials(
         input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), textures, sampler, true,
         0u, opticalContribution);
-    if (apronPass == kSlabApronPreserve && opticalContribution)
-        discard;
     if (apronPass == kSlabApronOptical && !opticalContribution)
         discard;
 
@@ -778,17 +816,13 @@ float4 shadeSlabApron(
     if ((g_slabFrame.flags & kSlabHasPalette) == 0u)
         return float4(0.0, 0.0, 0.0, 1.0);
 
-    // Both sides of the seam receive lighting at the same raster hit.
-    CH coefficients = {};
-    if ((g_slabFrame.flags & kSlabHasFineCH) != 0u)
-        coefficients = sampleSlabFineCH(
-            xy / g_slabFrame.h, (g_slabFrame.flags & kSlabBicubicHrcProbes) != 0u, int2(input.position.xy), sampleIndex);
-
     const float2 px = pixelX.xy / g_slabFrame.h;
     const float2 py = pixelY.xy / g_slabFrame.h;
     if ((input.shapeCase & kSlabApron) != 0u)
-        return shadeSlabApron(input, coefficients, dx, dy, px, py, g_textures, g_sampler, g_slabApronPass);
+        return shadeSlabApron(input, sampleIndex, dx, dy, px, py, g_textures, g_sampler, g_slabApronPass);
 
+    // Both sides of the seam receive lighting at the same raster hit.
+    const CH coefficients = slabLighting(input, sampleIndex);
     const SlabMaterialMix materials = slabMaterials(input, px, py);
     bool unusedOpticalContribution;
     return shadeSlabMaterials(
