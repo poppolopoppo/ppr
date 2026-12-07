@@ -348,15 +348,17 @@ float2 doubledAxis(float2 unit) {
 // so a row keeps its state by index with no per-row ID fetch. Only a changed
 // owner costs a same-rank ID compare and, on mismatch, a binary search of the old
 // sorted metadata (IDs, never source row, instance number, material or position).
-uint orientationSourceRow(uint row,out bool has_previous) {
-    has_previous=g_particle_prepare.orientationPreviousCount>row;
-    if (g_particle_prepare.orientationRemap==0u)
+uint findParticleMetadataRow(
+    uint row, uint previous_count, bool remap, StructuredBuffer<MetadataRow> current_metadata,
+    StructuredBuffer<MetadataRow> previous_metadata, out bool has_previous) {
+    has_previous=previous_count>row;
+    if (!remap)
         return row;
 
     has_previous=false;
-    MetadataRow current=g_metadata[row];
-    if (g_particle_prepare.orientationPreviousCount>row) {
-        MetadataRow same_rank=g_previous_metadata[row];
+    MetadataRow current=current_metadata[row];
+    if (previous_count>row) {
+        MetadataRow same_rank=previous_metadata[row];
         if (same_rank.idLow==current.idLow && same_rank.idHigh==current.idHigh) {
             has_previous=true;
             return row;
@@ -364,17 +366,17 @@ uint orientationSourceRow(uint row,out bool has_previous) {
     }
 
     uint low=0u;
-    uint high=g_particle_prepare.orientationPreviousCount;
+    uint high=previous_count;
     while (low<high) {
         uint middle=(low+high)/2u;
-        MetadataRow probe=g_previous_metadata[middle];
+        MetadataRow probe=previous_metadata[middle];
         bool less=probe.idHigh<current.idHigh ||
             (probe.idHigh==current.idHigh && probe.idLow<current.idLow);
         if (less) low=middle+1u; else high=middle;
     }
 
-    if (low<g_particle_prepare.orientationPreviousCount) {
-        MetadataRow probe=g_previous_metadata[low];
+    if (low<previous_count) {
+        MetadataRow probe=previous_metadata[low];
         if (probe.idLow==current.idLow && probe.idHigh==current.idHigh) {
             has_previous=true;
             return low;
@@ -382,6 +384,86 @@ uint orientationSourceRow(uint row,out bool has_previous) {
     }
 
     return row;
+}
+
+uint orientationSourceRow(uint row,out bool has_previous) {
+    return findParticleMetadataRow(row, g_particle_prepare.orientationPreviousCount,
+        g_particle_prepare.orientationRemap != 0u, g_metadata, g_previous_metadata, has_previous);
+}
+
+// ------------------------------------------------------------------
+// accepted scene motion correspondence
+// ------------------------------------------------------------------
+struct ParticleMotionCentre {
+    float m_x;
+    float m_y;
+    uint m_key;
+};
+
+struct ParticleMotionDelta {
+    float m_x;
+    float m_y;
+    uint m_matched;
+};
+
+struct ParticleMotionPrepare {
+    uint m_count;
+    uint m_previous_count;
+    uint m_previous_classes;
+    uint m_remap;
+};
+
+ConstantBuffer<ParticleMotionPrepare> g_motion_prepare;
+StructuredBuffer<PresentationRow> g_motion_packed;
+StructuredBuffer<ParticleMotionCentre> g_motion_centres;
+StructuredBuffer<ParticleMotionCentre> g_motion_previous_centres;
+RWStructuredBuffer<ParticleMotionCentre> g_motion_centres_out;
+RWStructuredBuffer<ParticleMotionDelta> g_motion_deltas;
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void snapshotParticleCentres(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= g_motion_prepare.m_count) { return; }
+
+    const PresentationRow row = g_motion_packed[id.x];
+    ParticleMotionCentre centre = (ParticleMotionCentre) 0;
+    if (row.radius > 0.0) {
+        const uint word = row.material_flags_temperature;
+        const uint flags = (word >> 12u) & 15u;
+        const uint cls = (flags & kParticleClassGas) != 0u ? 3u : ((flags & kParticleClassOptical) != 0u ? 2u : 1u);
+        centre.m_x = row.position.x;
+        centre.m_y = row.position.y;
+        centre.m_key = (word & 4095u) | (cls << 12u);
+    }
+
+    g_motion_centres_out[id.x] = centre;
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void matchParticleMotion(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= g_motion_prepare.m_count) { return; }
+
+    const ParticleMotionCentre current = g_motion_centres[id.x];
+    ParticleMotionDelta result = (ParticleMotionDelta) 0;
+    const uint class_bit = 1u << ((current.m_key >> 12u) % 3u);
+    if (current.m_key != 0u && (g_motion_prepare.m_previous_classes & class_bit) != 0u) {
+        bool found;
+        const uint previous_row = findParticleMetadataRow(
+            id.x, g_motion_prepare.m_previous_count, g_motion_prepare.m_remap != 0u, g_metadata,
+            g_previous_metadata, found);
+        if (found) {
+            const ParticleMotionCentre previous = g_motion_previous_centres[previous_row];
+            const float2 delta = float2(previous.m_x - current.m_x, previous.m_y - current.m_y);
+            if (previous.m_key == current.m_key && all(isfinite(delta))) {
+                result.m_x = delta.x;
+                result.m_y = delta.y;
+                result.m_matched = 1u;
+            }
+        }
+    }
+
+    g_motion_deltas[id.x] = result;
 }
 
 // Candidate row for `row`: the target from this publication's fill and packed

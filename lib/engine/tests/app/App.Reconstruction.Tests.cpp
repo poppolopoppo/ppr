@@ -1767,6 +1767,182 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(Gpu::toHalf(fresh.m_rgb[offset].x) == Gpu::toHalf(current.x));
         };
 
+        void exerciseParticleMotionRows(SceneMotionProbe &probe, ReconstructionPass &pass, GridPass &grid) {
+            auto &fixture = probe.m_fixture;
+            auto &device = fixture.m_rhi->getDevice();
+            const auto buffer = [&](const auto &data) {
+                rhi::BufferDesc desc{};
+                desc.elementSize = static_cast<u32>(sizeof(data.front()));
+                desc.size = data.size() * sizeof(data.front());
+                desc.usage = rhi::BufferUsage::ShaderResource;
+                desc.defaultState = rhi::ResourceState::ShaderResource;
+                rhi::ComPtr<rhi::IBuffer> result;
+                PPR_TEST_ASSERT(not make_error_code(device.createBuffer(desc, data.data(), result.writeRef())));
+                return result;
+            };
+
+            GridStagedFrame stage{};
+            stage.m_world_edge = WorldLightingPass::kWorldEdge;
+            stage.m_terrain_visuals = {
+                GridTerrainVisual{.m_material_id = 1u, .m_color_rgba = 0xff00ffffu, .m_ior = 1.0f},
+                GridTerrainVisual{.m_material_id = 2u, .m_color_rgba = 0x00ffffffu, .m_ior = 1.0f}};
+            PPR_TEST_ASSERT(not grid.applyStagedFrame(stage));
+
+            const auto live = std::make_shared<std::atomic<u64>>(1u);
+            const auto publish = [&](const u64 epoch, const float x) {
+                const bool relocate = epoch == 3u;
+                const u32 count = relocate ? 4u : 3u;
+                std::vector<GridParticleMetadataRow> rows(count);
+                std::vector<std::array<float, 18u>> hot(count);
+                std::vector<std::array<float, 7u>> cold(count);
+                for (u32 row = 0u; row < count; ++row) {
+                    const u32 id = (row + (relocate ? 1u : 2u)) * 10u;
+                    rows[row] = {.m_id_low = id, .m_source_row = row, .m_material_temperature = 1u, .m_radius = 0.3f};
+                    if (relocate and id == 40u) {
+                        rows[row].m_material_temperature = 2u;
+                    }
+
+                    hot[row][0u] = (id == 20u ? x : 1.5f) + 3.0f;
+                    hot[row][1u] = 4.0f;
+                    hot[row][15u] = relocate and id == 30u ? 0.0f : 1.0f;
+                    cold[row][1u] = 0.25f;
+                    cold[row][2u] = 1.0f;
+                }
+
+                const auto metadata = prepareGridParticleMetadata(device, rows, count, 1.0, epoch);
+                PPR_TEST_ASSERT(metadata.has_value());
+                live->store(epoch, std::memory_order_release);
+                const GridParticleGpuView view{
+                    .m_numerical = buffer(hot),
+                    .m_readonly = buffer(cold),
+                    .m_metadata = *metadata,
+                    .m_live_epoch = live,
+                    .m_world = grid.activeWorldIdentity(),
+                    .m_device_epoch = epoch,
+                    .m_publication = epoch,
+                    .m_joint_tick = epoch};
+                PPR_TEST_ASSERT(not grid.applyGpuParticleView(view));
+            };
+
+            using RowBits = std::array<u32, 3u>;
+            const auto draw = [&](std::span<RowBits> rows, const u32 drawn_classes = 2u) {
+                PPR_TEST_ASSERT(not pass.beginFrame(
+                    device, probe.m_camera, probe.m_grid, grid.activeWorldIdentity(), 0u, fixture.m_fence.completed()));
+                PPR_TEST_ASSERT(not grid.update(TimeSpan{}, pass.sceneCamera()));
+                auto &motion = pass.stagedParticleMotionFrame();
+                const auto prepare = [&](const PreRenderContext &context) {
+                    PPR_TEST_ASSERT(not grid.prepareGpuParticles(context));
+                    PPR_TEST_ASSERT(not grid.prepareParticleMotion(context, motion));
+                    pass.stageParticleDrawnClasses(drawn_classes);
+                };
+                const auto serial = fixture.renderScene(
+                    probe.m_grid, 6u, float4{0.0f, 0.0f, 0.0f, 0.5f}, true, std::nullopt, prepare);
+                grid.notifyFrameSubmitted(fixture.m_last_value);
+
+                if (not rows.empty()) {
+                    PPR_TEST_ASSERT(motion.m_deltas != nullptr);
+                    PPR_TEST_ASSERT(
+                        not make_error_code(device.readBuffer(motion.m_deltas, 0u, rows.size_bytes(), rows.data())));
+                }
+
+                return serial;
+            };
+
+            publish(1u, 1.0f);
+            const u64 first = draw({});
+            std::ignore = fixture.resolveScene(first);
+            PPR_TEST_ASSERT(pass.acceptedParticleMotion().m_snapshot->m_identity.m_publication == 1u);
+
+            publish(2u, 2.0f);
+            pass.discardUnsubmitted(draw({}));
+            PPR_TEST_ASSERT(pass.acceptedParticleMotion().m_snapshot->m_identity.m_publication == 1u);
+
+            publish(3u, 5.0f);
+            std::array<RowBits, 4u> rows{};
+            const u64 moved = draw(rows);
+            PPR_TEST_ASSERT(rows[0][2] == 0u);
+            PPR_TEST_ASSERT(rows[1][2] != 0u and std::bit_cast<float>(rows[1][0]) == -4.0f);
+            PPR_TEST_ASSERT(rows[2][2] == 0u and rows[3][2] == 0u);
+            std::ignore = fixture.resolveScene(moved);
+
+            // The solver can reuse its allocation. A held scene still
+            // draws the renderer-owned snapshot captured at publication 3.
+            live->store(4u, std::memory_order_release);
+            const u64 held = draw(rows);
+            PPR_TEST_ASSERT(rows[1][2] != 0u and std::bit_cast<float>(rows[1][0]) == 0.0f);
+            std::ignore = fixture.resolveScene(held);
+            PPR_TEST_ASSERT(pass.acceptedParticleMotion().m_snapshot->m_identity.m_publication == 3u);
+        }
+
+        PPR_UNIT_TEST (gpu_particle_motion_matches_accepted_rows) {
+            SceneMotionProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.m_fixture.shutdown();
+            };
+
+            GridPass grid;
+            PPR_TEST_ASSERT(not grid.initialize(
+                *probe.m_fixture.m_rhi, *probe.m_fixture.m_shaders, std::filesystem::current_path()));
+            PPR_DEFER {
+                PPR_TEST_ASSERT(not grid.shutdown());
+            };
+
+            exerciseParticleMotionRows(probe, probe.m_fixture.m_pass, grid);
+        };
+
+        void exerciseParticleMotionAcceptance(SceneMotionProbe &probe, ReconstructionPass &pass) {
+            auto &fixture = probe.m_fixture;
+            auto &device = fixture.m_rhi->getDevice();
+            const auto world = Gpu::worldIdentity(21u);
+            const auto begin = [&](const u64 publication, const u32 classes, const u64 cut = 0u) {
+                PPR_TEST_ASSERT(
+                    not pass.beginFrame(device, probe.m_camera, probe.m_grid, world, cut, fixture.m_fence.completed()));
+                auto snapshot = std::make_shared<GridParticleMotionSnapshot>();
+                snapshot->m_identity = {.m_world = world, .m_publication = publication};
+                pass.stagedParticleMotionFrame().m_snapshot = std::move(snapshot);
+                pass.stageParticleDrawnClasses(classes);
+            };
+            const auto submit = [&] { return fixture.renderScene(probe.m_grid, 6u, float4{0.0f, 0.0f, 0.0f, 0.5f}); };
+
+            begin(1u, 2u);
+            const u64 accepted = submit();
+            std::ignore = fixture.resolveScene(accepted);
+            PPR_TEST_ASSERT(pass.acceptedParticleMotion().m_drawn_classes == 2u);
+
+            begin(2u, 4u);
+            pass.discardUnsubmitted();
+            PPR_TEST_ASSERT(pass.acceptedParticleMotion().m_snapshot->m_identity.m_publication == 1u);
+
+            begin(3u, 6u);
+            const u64 rejected = submit();
+            begin(4u, 4u);
+            const u64 delayed = submit();
+            pass.discardUnsubmitted(rejected);
+            PPR_TEST_ASSERT(pass.historyStamp().m_presentation_serial == accepted);
+            PPR_TEST_ASSERT(pass.acceptedParticleMotion().m_snapshot->m_identity.m_publication == 1u);
+
+            std::ignore = fixture.resolveScene(delayed);
+            PPR_TEST_ASSERT(pass.historyStamp().m_presentation_serial == delayed);
+            PPR_TEST_ASSERT(pass.acceptedParticleMotion().m_snapshot->m_identity.m_publication == 4u);
+            PPR_TEST_ASSERT(pass.acceptedParticleMotion().m_drawn_classes == 4u);
+
+            begin(5u, 0u, 1u);
+            PPR_TEST_ASSERT(not pass.stagedParticleMotionFrame().m_previous);
+            std::ignore = fixture.resolveScene(submit());
+            PPR_TEST_ASSERT(not pass.acceptedParticleMotion().m_snapshot);
+        }
+
+        PPR_UNIT_TEST (gpu_particle_motion_snapshot_follows_resolve_fence) {
+            SceneMotionProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.m_fixture.shutdown();
+            };
+
+            exerciseParticleMotionAcceptance(probe, probe.m_fixture.m_pass);
+        };
+
         PPR_UNIT_TEST (gpu_temporal_motion_and_offscreen_history) {
             Gpu::Fixture fixture;
             fixture.initialize();
@@ -5497,6 +5673,8 @@ namespace pP::tests::detail {
                 gpu_explicit_motion_reprojects_at_fixed_camera,
                 gpu_motion_baseline_mismatch_uses_current_surface,
                 gpu_motion_fresh_then_reused_and_revealed,
+                gpu_particle_motion_matches_accepted_rows,
+                gpu_particle_motion_snapshot_follows_resolve_fence,
                 gpu_temporal_motion_and_offscreen_history,
                 gpu_padding_history_is_never_read,
                 gpu_history_reset_and_preserve_matrix,

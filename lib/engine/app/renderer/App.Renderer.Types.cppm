@@ -231,6 +231,31 @@ export namespace pP {
     };
 
     // ------------------------------------------------------------------
+    // accepted scene particle correspondence
+    // ------------------------------------------------------------------
+    struct GridParticleMotionSnapshot {
+        rhi::ComPtr<rhi::IBuffer> m_centres{};
+        std::shared_ptr<const GridParticleMetadataResource> m_metadata{};
+        std::shared_ptr<const std::atomic<u64>> m_lineage{};
+        GridParticlePresentationIdentity m_identity{};
+        u64 m_packed_epoch{};
+    };
+
+    struct GridParticleMotionAcceptance {
+        std::shared_ptr<const GridParticleMotionSnapshot> m_snapshot{};
+        u32 m_drawn_classes{};
+    };
+
+    struct GridParticleMotionFrame {
+        std::shared_ptr<const GridParticleMotionSnapshot> m_snapshot{};
+        std::shared_ptr<const GridParticleMotionSnapshot> m_previous{};
+        rhi::ComPtr<rhi::IBuffer> m_deltas{};
+        std::array<rhi::ComPtr<rhi::IShaderObject>, 2u> m_compute_roots{};
+        u32 m_previous_classes{};
+        u32 m_drawn_classes{};
+    };
+
+    // ------------------------------------------------------------------
     // sample counts
     // ------------------------------------------------------------------
 

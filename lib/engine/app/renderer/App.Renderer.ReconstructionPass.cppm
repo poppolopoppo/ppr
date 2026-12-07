@@ -109,6 +109,20 @@ export namespace pP {
         // Enable the staged scene's motion attachment and name the history its vectors read.
         void stageMotionBaseline(u64 serial) noexcept;
 
+        struct SceneMotionReference {
+            float4x4 m_previous_view_projection{identity_v};
+            u64 m_serial{};
+            float2 m_current_jitter{zero_v};
+            float2 m_previous_jitter{zero_v};
+            int2 m_raster{zero_v};
+            float m_previous_eye_z{};
+        };
+
+        [[nodiscard]] SceneMotionReference stagedMotionReference() const noexcept;
+        [[nodiscard]] GridParticleMotionFrame &stagedParticleMotionFrame() noexcept;
+        [[nodiscard]] const GridParticleMotionAcceptance &acceptedParticleMotion() const noexcept;
+        void stageParticleDrawnClasses(u32 classes) noexcept;
+
         // After the opaque pass has ended, copy all native samples into the
         // staged scene slot. The live attachment returns to DepthWrite.
         [[nodiscard]] Expected<rhi::ITextureView *> snapshotOpaqueDepth(const PreRenderContext &context);
@@ -227,6 +241,7 @@ export namespace pP {
             rhi::ComPtr<rhi::ITexture> m_motion{};
             rhi::ComPtr<rhi::ITextureView> m_motion_view{};
             rhi::ComPtr<rhi::ITextureView> m_opaque_depth_snapshot{};
+            GridParticleMotionFrame m_particle_motion{};
             CameraSnapshot m_scene_camera{};
             CameraSnapshot m_camera{};
             GridWorldIdentity m_world{};
@@ -323,6 +338,7 @@ export namespace pP {
         PresentationGrid m_history_grid{};
         GridWorldIdentity m_history_world{};
         std::optional<GridParticlePresentationIdentity> m_history_stationary_particles{};
+        GridParticleMotionAcceptance m_history_particles{};
         u64 m_history_camera_cut{};
         u64 m_history_coverage_revision{};
         u64 m_history_serial{};

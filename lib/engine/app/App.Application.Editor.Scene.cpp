@@ -222,6 +222,14 @@ namespace pP {
         draws.m_viewport = viewport;
         draws.m_scissor = scissor;
 
+        auto *const motion = m_reconstruction->sceneMotionView();
+        if (motion) {
+            m_reconstruction->stageMotionBaseline(m_reconstruction->stagedMotionReference().m_serial);
+        }
+
+        auto *const particle_motion = motion and attempt.m_request.m_scene.m_particles
+                                          ? &m_reconstruction->stagedParticleMotionFrame()
+                                          : nullptr;
         auto preparation = ERenderPreparation::ready;
         const auto prepare = [&](const PreRenderContext &context) -> PreRenderResult {
             const CpuObservationScope cpu_prepare{attempt.m_clock, attempt.m_cpu.m_grid_prepare};
@@ -237,7 +245,7 @@ namespace pP {
                 renderer.sceneGpuRange(EGpuSceneRange::lighting),
                 renderer.sceneGpuRange(EGpuSceneRange::particle_prepare),
                 released ? nullptr : &attempt.m_request.m_grid_stage, scene.m_staging,
-                released ? &released->m_stamp : nullptr, attempt.m_lighting_armed, particle_raster);
+                released ? &released->m_stamp : nullptr, attempt.m_lighting_armed, particle_raster, particle_motion);
             if (not prepared) {
                 return prepared.error();
             }
@@ -245,11 +253,6 @@ namespace pP {
             preparation = *prepared;
             return preparation;
         };
-        auto *const motion = m_reconstruction->sceneMotionView();
-        if (motion) {
-            m_reconstruction->stageMotionBaseline(m_reconstruction->historyStamp().m_presentation_serial);
-        }
-
         const std::array scene_colors{
             rhi::RenderPassColorAttachment{.view = m_scene_color_view, .clearValue = {0.1f, 0.1f, 0.2f, 1.0f}},
             rhi::RenderPassColorAttachment{.view = motion, .clearValue = {0.0f, 0.0f, 0.0f, 0.0f}}};
@@ -434,7 +437,18 @@ namespace pP {
             timing.begin(context.m_pass);
             PPR_RETURN_ERROR_ON_FAIL(
                 Editor, m_grid_pass->renderParticlesBeforeHable(context, *opaque_depth, raster, stationary_particles));
-            timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
+            const bool drew = m_grid_pass->encodedCommandCount() != before;
+            timing.end(context.m_pass, drew);
+            if (drew and m_reconstruction->sceneMotionView()) {
+                u32 classes{};
+                for (auto draw_class: {EGridParticleDrawClass::opaque, EGridParticleDrawClass::optical}) {
+                    if (m_grid_pass->particleSurfaceClassAdmitted(draw_class)) {
+                        classes |= 1u << static_cast<u32>(draw_class);
+                    }
+                }
+
+                m_reconstruction->stageParticleDrawnClasses(classes);
+            }
         }
 
         if (request.m_scene.m_terrain) {
@@ -456,7 +470,11 @@ namespace pP {
             const u64 before = m_grid_pass->encodedCommandCount();
             timing.begin(context.m_pass);
             PPR_RETURN_ERROR_ON_FAIL(Editor, m_grid_pass->renderGasParticles(context));
-            timing.end(context.m_pass, m_grid_pass->encodedCommandCount() != before);
+            const bool drew = m_grid_pass->encodedCommandCount() != before;
+            timing.end(context.m_pass, drew);
+            if (drew and m_reconstruction->sceneMotionView()) {
+                m_reconstruction->stageParticleDrawnClasses(1u << static_cast<u32>(EGridParticleDrawClass::gas));
+            }
         }
         return {};
     }

@@ -23,6 +23,29 @@ namespace pP {
             return {.offset = 0u, .size = buffer->getDesc().size};
         }
 
+        struct ParticleMotionCentre {
+            std::array<float, 2u> m_position{};
+            u32 m_key{};
+        };
+
+        struct ParticleMotionDelta {
+            std::array<float, 2u> m_delta{};
+            u32 m_matched{};
+        };
+
+        struct alignas(16) ParticleMotionPrepare {
+            u32 m_count{};
+            u32 m_previous_count{};
+            u32 m_previous_classes{};
+            u32 m_remap{};
+        };
+
+        static_assert(sizeof(ParticleMotionCentre) == 12u and alignof(ParticleMotionCentre) == 4u);
+        static_assert(PPR_OFFSETOF(ParticleMotionCentre, m_key) == 8u);
+        static_assert(sizeof(ParticleMotionDelta) == 12u and alignof(ParticleMotionDelta) == 4u);
+        static_assert(PPR_OFFSETOF(ParticleMotionDelta, m_matched) == 8u);
+        static_assert(sizeof(ParticleMotionPrepare) == 16u and alignof(ParticleMotionPrepare) == 16u);
+
         std::error_code particleBuffer(
             rhi::IDevice &device, const u64 bytes, const u32 stride, const void *const initial,
             rhi::ComPtr<rhi::IBuffer> &result, const bool indirect = false) {
@@ -484,11 +507,20 @@ namespace pP {
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, packed_layout_matches ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
 
-        constexpr std::array<const char *, 4u> entries{
-            "packParticles", "rankParticles", "scanParticleBlocks", "scatterParticles"};
-        for (u32 index = 0u; index < entries.size(); ++index) {
+        const auto motion_centre = field("g_motion_centres_out");
+        const auto motion_delta = field("g_motion_deltas");
+        PPR_RETURN_ERROR_ON_FAIL(
+            GridPass,
+            motion_centre != nullptr and
+                    motion_delta != nullptr and
+                    motion_centre->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(ParticleMotionCentre) and
+                    motion_delta->getStride(SLANG_PARAMETER_CATEGORY_UNIFORM) == sizeof(ParticleMotionDelta)
+                ? std::error_code{}
+                : std::make_error_code(std::errc::invalid_argument));
+
+        const auto build = [&](const char *entry_name, GpuParticleProgram &program) -> std::error_code {
             shader::ComPtr<slang::IEntryPoint> entry;
-            PPR_RETURN_ERROR_ON_FAIL(GridPass, module->findEntryPointByName(entries[index], entry.writeRef()));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, module->findEntryPointByName(entry_name, entry.writeRef()));
             slang::IComponentType *entry_points[]{entry.get()};
             rhi::ShaderProgramDesc desc{};
             desc.linkingStyle = rhi::LinkingStyle::SingleProgram;
@@ -496,15 +528,22 @@ namespace pP {
             desc.slangEntryPoints = entry_points;
             desc.slangEntryPointCount = 1u;
             shader::Diagnose diagnostics;
-            auto &program = m_particle_prepare_programs[index];
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, device.createShaderProgram(desc, program.m_program.writeRef(), diagnostics.writeRef()));
 
             rhi::ComputePipelineDesc pipeline{};
             pipeline.program = program.m_program;
             PPR_RETURN_ERROR_ON_FAIL(GridPass, device.createComputePipeline(pipeline, program.m_pipeline.writeRef()));
+            return {};
+        };
+
+        constexpr std::array entries{"packParticles", "rankParticles", "scanParticleBlocks", "scatterParticles"};
+        for (u32 index = 0u; index < entries.size(); ++index) {
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, build(entries[index], m_particle_prepare_programs[index]));
         }
 
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, build("snapshotParticleCentres", m_particle_motion_programs[0u]));
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, build("matchParticleMotion", m_particle_motion_programs[1u]));
         return {};
     }
 
@@ -1253,6 +1292,7 @@ namespace pP {
         // A rejected attempt's metadata owner is dropped; the accepted owner of the
         // rows that are still drawable is retained.
         particles.m_pending_packed_metadata_owner.reset();
+        particles.m_pending_motion_snapshot.reset();
         particles.m_orientation_pending = false;
         particles.m_pending_orientation_metadata.reset();
         particles.m_pending_orientation_identity = {};
@@ -1824,6 +1864,131 @@ namespace pP {
         return result;
     }
 
+    // ------------------------------------------------------------------
+    // accepted scene particle correspondence
+    // ------------------------------------------------------------------
+    std::error_code GridPass::prepareParticleMotion(const PreRenderContext &context, GridParticleMotionFrame &motion) {
+        auto *const storage = m_world.m_gpu_particles.get();
+        if (not storage or not storage->m_prepared or m_world.m_diagnostic_mode != EGridDiagnosticMode::textured) {
+            return {};
+        }
+
+        const bool packed_here = storage->m_pending_pack;
+        const auto &metadata = packed_here ? storage->m_pending_packed_metadata_owner
+                                           : storage->m_packed_metadata_owner;
+        const auto &lineage = packed_here ? storage->m_pending_owner : storage->m_packed_owner;
+        if (not metadata or metadata->m_count == 0u) {
+            return {};
+        }
+
+        const hal::ProfileScope scope{"App.Grid.Particles.Motion"};
+        context.m_encoder.pushDebugGroup("Particles.Motion", {});
+        PPR_DEFER {
+            context.m_encoder.popDebugGroup();
+        };
+
+        const auto &view = storage->m_view;
+        const auto identity =
+            packed_here
+                ? GridParticlePresentationIdentity{view.m_world, view.m_publication, view.m_terrain_revision, view.m_joint_tick}
+                : storage->m_packed_identity;
+        const u64 epoch = packed_here ? storage->m_pending_epoch : storage->m_packed_epoch;
+        const u32 count = metadata->m_count;
+        const auto dispatch = [&](u32 index, const ParticleMotionPrepare &frame,
+                                  std::span<const std::pair<const char *, rhi::IBuffer *>> buffers) -> std::error_code {
+            auto &root = motion.m_compute_roots[index];
+            const auto &program = m_particle_motion_programs[index];
+            if (not root) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, context.m_device.createRootShaderObject(program.m_program, root.writeRef()));
+            }
+
+            rhi::ShaderCursor cursor{root};
+            rhi::ShaderCursor constants;
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, cursor["g_motion_prepare"].getDereferenced(constants));
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, constants.setData(&frame, sizeof(frame)));
+            for (const auto &[name, buffer]: buffers) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    GridPass, cursor[name].setBinding(rhi::Binding(buffer, particleRange(buffer))));
+            }
+
+            auto *const compute = context.m_encoder.beginComputePass();
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, compute ? std::error_code{} : std::make_error_code(std::errc::io_error));
+            compute->bindPipeline(program.m_pipeline, root);
+            compute->dispatchCompute((count + 255u) / 256u, 1u, 1u);
+            compute->end();
+            ++m_dispatch_commands;
+            return {};
+        };
+
+        const auto &cached = storage->m_motion_snapshot;
+        if (not packed_here and
+            cached and
+            cached->m_packed_epoch == epoch and
+            cached->m_metadata == metadata and
+            cached->m_lineage == lineage and
+            cached->m_identity == identity) {
+            motion.m_snapshot = cached;
+        } else {
+            auto snapshot = std::make_shared<GridParticleMotionSnapshot>();
+            snapshot->m_metadata = metadata;
+            snapshot->m_lineage = lineage;
+            snapshot->m_identity = identity;
+            snapshot->m_packed_epoch = epoch;
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, particleBuffer(
+                              context.m_device, u64{count} * sizeof(ParticleMotionCentre), sizeof(ParticleMotionCentre),
+                              nullptr, snapshot->m_centres));
+
+            context.m_encoder.setBufferState(storage->m_packed, rhi::ResourceState::ShaderResource);
+            context.m_encoder.setBufferState(snapshot->m_centres, rhi::ResourceState::UnorderedAccess);
+            const std::array buffers{
+                std::pair{"g_motion_packed", storage->m_packed.get()},
+                std::pair{"g_motion_centres_out", snapshot->m_centres.get()}};
+            PPR_RETURN_ERROR_ON_FAIL(GridPass, dispatch(0u, ParticleMotionPrepare{.m_count = count}, buffers));
+            context.m_encoder.setBufferState(snapshot->m_centres, rhi::ResourceState::ShaderResource);
+            motion.m_snapshot = std::move(snapshot);
+            storage->m_pending_motion_snapshot = motion.m_snapshot;
+        }
+
+        const auto &previous = motion.m_previous;
+        const bool compatible = previous and
+                                previous->m_identity.m_world == identity.m_world and
+                                previous->m_lineage == lineage and
+                                (previous->m_metadata == metadata or
+                                    previous->m_metadata->m_version < metadata->m_version);
+        const auto &reference = compatible ? previous : motion.m_snapshot;
+        const ParticleMotionPrepare frame{
+            .m_count = count,
+            .m_previous_count = compatible ? reference->m_metadata->m_count : 0u,
+            .m_previous_classes = compatible ? motion.m_previous_classes : 0u,
+            .m_remap = reference->m_metadata != metadata ? 1u : 0u};
+
+        if (not motion.m_deltas or motion.m_deltas->getDesc().size < u64{count} * sizeof(ParticleMotionDelta)) {
+            rhi::ComPtr<rhi::IBuffer> deltas;
+            const u64 capacity = std::bit_ceil(u64{count});
+            PPR_RETURN_ERROR_ON_FAIL(
+                GridPass, particleBuffer(
+                              context.m_device, capacity * sizeof(ParticleMotionDelta), sizeof(ParticleMotionDelta),
+                              nullptr, deltas));
+            motion.m_deltas = std::move(deltas);
+        }
+
+        context.m_encoder.setBufferState(motion.m_deltas, rhi::ResourceState::UnorderedAccess);
+        const std::array buffers{
+            std::pair{"g_motion_centres", motion.m_snapshot->m_centres.get()},
+            std::pair{"g_motion_previous_centres", reference->m_centres.get()},
+            std::pair{"g_metadata", metadata->m_rows.get()},
+            std::pair{"g_previous_metadata", reference->m_metadata->m_rows.get()},
+            std::pair{"g_motion_deltas", motion.m_deltas.get()}};
+        PPR_RETURN_ERROR_ON_FAIL(GridPass, dispatch(1u, frame, buffers));
+        context.m_encoder.setBufferState(motion.m_deltas, rhi::ResourceState::ShaderResource);
+        return {};
+    }
+
+    // ------------------------------------------------------------------
+    // direct gas drawing
+    // ------------------------------------------------------------------
     std::error_code GridPass::renderGpuGasParticles_(const DrawContext &context) {
         auto &storage = *m_world.m_gpu_particles;
         const u32 particle_slot = storage.m_selected_slot;

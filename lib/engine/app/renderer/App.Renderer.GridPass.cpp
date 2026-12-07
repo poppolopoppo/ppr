@@ -1932,6 +1932,12 @@ namespace pP {
             m_world.m_terrain_encoded_generations.clear();
             m_world.m_terrain_staging_encoded = false;
         }
+        if (m_world.m_gpu_particles and
+            (m_world.m_gpu_particles->m_pending_pack or m_world.m_gpu_particles->m_pending_motion_snapshot)) {
+            auto &particles = *m_world.m_gpu_particles;
+            particles.m_motion_snapshot = std::move(particles.m_pending_motion_snapshot);
+        }
+
         if (m_world.m_gpu_particles and m_world.m_gpu_particles->m_pending_pack) {
             auto &particles = *m_world.m_gpu_particles;
             particles.m_packed_owner = std::move(particles.m_pending_owner);
@@ -3605,7 +3611,8 @@ namespace pP {
         const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
         const rhi::ScissorRect &scissor, const WorldLightingFrame &lighting, const GpuSceneRange &lighting_timing,
         const GpuSceneRange &particle_timing, const GridStagedFrame *const live, const SceneStaging staging,
-        const ReleasedSceneStamp *const released, bool &lighting_armed, ParticleLayerRaster &particle_raster) {
+        const ReleasedSceneStamp *const released, bool &lighting_armed, ParticleLayerRaster &particle_raster,
+        GridParticleMotionFrame *const motion) {
         PPR_ASSERT((live != nullptr) != (released != nullptr));
         const bool replace_backing = live and (m_world.m_released or m_world.m_catalog_candidate_active);
         if (live) {
@@ -3669,6 +3676,10 @@ namespace pP {
 
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 GridPass, released ? prepareReleasedParticles(context) : prepareGpuParticles(context));
+        }
+
+        if (motion) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(GridPass, prepareParticleMotion(context, *motion));
         }
 
         if (m_world.m_particle_surface.admitted()) {
@@ -5340,6 +5351,7 @@ namespace pP {
         m_gpu_particle_gas_program.setNull();
         m_gpu_particle_gas_spatial_program.setNull();
         m_particle_prepare_programs = {};
+        m_particle_motion_programs = {};
         m_world.m_gpu_particles.reset();
         m_particle_census_program = {};
         m_particle_timing_queries.setNull();

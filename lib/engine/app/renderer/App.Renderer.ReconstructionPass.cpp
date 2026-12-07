@@ -546,6 +546,7 @@ namespace pP {
         m_history_coverage_revision = 0u;
         m_history_shading = {};
         m_history_stationary_particles.reset();
+        m_history_particles = {};
         m_history_serial = 0u;
         m_history_eye_z = 0.0f;
         m_history_index = 0u;
@@ -715,6 +716,13 @@ namespace pP {
         slot.m_motion_enabled = false;
         slot.m_motion_baseline = 0u;
 
+        auto &motion = slot.m_particle_motion;
+        motion.m_snapshot.reset();
+        motion.m_drawn_classes = 0u;
+        const bool compatible = not pixel_debug and historyMatches_(slot);
+        motion.m_previous = compatible ? m_history_particles.m_snapshot : nullptr;
+        motion.m_previous_classes = compatible ? m_history_particles.m_drawn_classes : 0u;
+
         // A's jitter is fixed when rasterized. Predict from the latest scene,
         // then let B derive the committed sampling phase independently if an
         // earlier scene was declined. B always uses this actual raster jitter.
@@ -798,6 +806,33 @@ namespace pP {
         auto &scene = m_scenes[m_staged_scene];
         scene.m_motion_baseline = serial;
         scene.m_motion_enabled = true;
+    }
+
+    ReconstructionPass::SceneMotionReference ReconstructionPass::stagedMotionReference() const noexcept {
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        const auto &scene = m_scenes[m_staged_scene];
+        const bool compatible = not scene.m_pixel_debug and historyMatches_(scene);
+        return {
+            .m_previous_view_projection = compatible ? m_history_jittered_view_projection
+                                                     : scene.m_scene_camera.m_jittered_view_projection,
+            .m_serial = compatible ? m_history_serial : 0u,
+            .m_current_jitter = phaseJitter_(scene.m_raster_phase),
+            .m_previous_jitter = compatible ? phaseJitter_(m_history_raster_phase) : phaseJitter_(scene.m_raster_phase),
+            .m_raster = scene.m_effective_grid.m_raster,
+            .m_previous_eye_z = compatible ? m_history_eye_z : scene.m_camera.m_origin.z};
+    }
+
+    GridParticleMotionFrame &ReconstructionPass::stagedParticleMotionFrame() noexcept {
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        return m_scenes[m_staged_scene].m_particle_motion;
+    }
+
+    const GridParticleMotionAcceptance &ReconstructionPass::acceptedParticleMotion() const noexcept {
+        return m_history_particles;
+    }
+
+    void ReconstructionPass::stageParticleDrawnClasses(const u32 classes) noexcept {
+        stagedParticleMotionFrame().m_drawn_classes |= classes;
     }
 
     Expected<rhi::ITextureView *> ReconstructionPass::snapshotOpaqueDepth(const PreRenderContext &context) {
@@ -1069,6 +1104,10 @@ namespace pP {
         m_history_coverage_revision = scene.m_inputs.m_coverage_revision;
         m_history_shading = scene.m_inputs.m_shading;
         m_history_stationary_particles = scene.m_inputs.m_stationary_particles;
+        const auto &motion = scene.m_particle_motion;
+        m_history_particles = m_history_established and motion.m_drawn_classes != 0u and motion.m_snapshot
+                                  ? GridParticleMotionAcceptance{motion.m_snapshot, motion.m_drawn_classes}
+                                  : GridParticleMotionAcceptance{};
         m_history_serial = serial;
         m_history_eye_z = scene.m_camera.m_origin.z;
         m_committed_scene_texture = scene.m_color;

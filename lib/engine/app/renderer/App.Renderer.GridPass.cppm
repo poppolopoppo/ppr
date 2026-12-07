@@ -1168,6 +1168,8 @@ export namespace pP {
             bool particles_enabled) const noexcept;
         [[nodiscard]] std::error_code applyGpuParticleView(const GridParticleGpuView &view);
         [[nodiscard]] std::error_code prepareGpuParticles(const PreRenderContext &context, u32 census_world_edge = 0u);
+        [[nodiscard]] std::error_code prepareParticleMotion(
+            const PreRenderContext &context, GridParticleMotionFrame &motion);
         [[nodiscard]] Expected<GridParticleCensus> readParticleCensus(
             FenceCompletionValue completed, FenceCompletionValue capture_submission);
 
@@ -1257,7 +1259,8 @@ export namespace pP {
             const PreRenderContext &context, const CameraSnapshot &camera, const rhi::Viewport &viewport,
             const rhi::ScissorRect &scissor, const WorldLightingFrame &lighting, const GpuSceneRange &lighting_timing,
             const GpuSceneRange &particle_timing, const GridStagedFrame *live, SceneStaging staging,
-            const ReleasedSceneStamp *released, bool &lighting_armed, ParticleLayerRaster &particle_raster);
+            const ReleasedSceneStamp *released, bool &lighting_armed, ParticleLayerRaster &particle_raster,
+            GridParticleMotionFrame *motion = nullptr);
         void installReleasedScene(
             const GridStagedFrame &stage, const WorldBoundary &boundary, SceneStaging staging,
             const WorldLightingFrame &lighting, u64 coverage, FenceCompletionValue actors,
@@ -1862,6 +1865,7 @@ export namespace pP {
             // previous accepted publication's.
             std::shared_ptr<const GridParticleMetadataResource> m_packed_metadata_owner{},
                 m_pending_packed_metadata_owner{};
+            std::shared_ptr<const GridParticleMotionSnapshot> m_motion_snapshot{}, m_pending_motion_snapshot{};
             // Row count of the accepted packed publication. The hold recull culls
             // exactly these retained rows; it never derives a count from the
             // incoming view, which a hold does not install.
@@ -2141,6 +2145,7 @@ export namespace pP {
             rhi::ComPtr<rhi::IComputePipeline> m_pipeline{};
         };
         std::array<GpuParticleProgram, 4u> m_particle_prepare_programs{};
+        std::array<GpuParticleProgram, 2u> m_particle_motion_programs{};
         GpuParticleProgram m_particle_census_program{};
         // Particle programs: the gas lane and the restored solid/liquid lane.
         // The opaque and optical draw classes share one solid/liquid program
