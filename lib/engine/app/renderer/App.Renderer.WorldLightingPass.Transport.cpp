@@ -99,10 +99,12 @@ namespace pP {
         constexpr u32 kHrcMediumStride = 16u;
         constexpr u64 kHrcMediumBytes = static_cast<u64>(WorldLightingPass::kCellCount) * kHrcMediumStride;
 
+        [[nodiscard]] constexpr u32 hrcLevelRows(const u32 level) noexcept {
+            return ((WorldLightingPass::kWorldEdge / 2u) >> level) * WorldLightingPass::kWorldEdge;
+        }
+
         [[nodiscard]] constexpr u32 hrcLevelRecords(const u32 level, const bool intervals) noexcept {
-            return ((WorldLightingPass::kWorldEdge / 2u) >> level) *
-                   WorldLightingPass::kWorldEdge *
-                   ((2u << level) + u32(intervals));
+            return hrcLevelRows(level) * ((2u << level) + u32(intervals));
         }
 
         constexpr auto kHrcOffsets = [] {
@@ -635,20 +637,20 @@ namespace pP {
         stage.m_status = kNumericStageTerminal;
         for (u32 level = 0u; level <= kHrcTop; ++level) {
             stage.m_level = level;
-            stage.m_stage = level < 2u ? EHrcStage::trace : EHrcStage::up;
+            const bool trace = level < 2u;
+            stage.m_stage = trace ? EHrcStage::trace : EHrcStage::up;
             stage.m_offset = kHrcOffsets[level];
             stage.m_adjacent = level != 0u ? kHrcOffsets[level - 1u] : 0u;
-            const bool trace = level < 2u;
-            const u32 entry = trace ? kHrcEntryTrace : kHrcEntryUpsweep;
-            const u32 timing_pair = trace ? kHrcTimingTraceFirst + level : kHrcTimingUpsweepFirst + (level - 2u);
-            // Trace L0 writes only its own interval region: hrcTraceInterval
-            // segments the medium and reads no packed interval, so nothing in the
-            // next dispatch consumes that region before the ordered edges below.
-            const bool order_level_writes = level != 0u;
+
+            const u32 pair = trace ? kHrcTimingTraceFirst + level : kHrcTimingUpsweepFirst + (level - 2u);
+            const u32 work_items = trace ? hrcLevelRecords(level, true) : hrcLevelRows(level) * ((1u << level) + 1u);
+
+            // Trace L0 and L1 write disjoint interval slices. Only the
+            // later dispatch needs to order the writes for their consumers.
             PPR_RETURN_ERROR_ON_FAIL(
-                WorldLighting,
-                dispatch(
-                    entry, stage, hrcLevelRecords(level, true), directional_planes, order_level_writes, timing_pair));
+                WorldLighting, dispatch(
+                                   trace ? kHrcEntryTrace : kHrcEntryUpsweep, stage, work_items, directional_planes,
+                                   level != 0u, pair));
         }
 
         stage.m_stage = EHrcStage::sky;

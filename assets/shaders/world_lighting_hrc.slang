@@ -593,30 +593,12 @@ void hrcStoreR(uint index, float3 l, uint quadrant) {
     g_hrc_r_out[hrcRadianceBase(quadrant) + index] = uint2(packHalf(l.x) | (packHalf(l.y) << 16u), packHalf(l.z));
 }
 
-TaggedRay hrcPair(uint previous, int2 p, uint parity, uint first, int offset, uint second, uint index, uint quadrant) {
-    const uint base = g_hrc_stage.adjacentOffset;
-    return overTagged(hrcLoadT(previous, base, p, parity, first, index, quadrant),
-                      hrcLoadT(previous, base, p + int2(1, offset), parity, second, index, quadrant));
-}
-
 // Level 0-1 trace: the only path that walks native cells. Keeping it out of the
 // upsample/down kernels lets those dispatches compile with their own (much
 // smaller) register footprint instead of inheriting the tracer's.
 TaggedRay hrcTraceInterval(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
     const int lateral = int(direction) - int(hrcDirections(level) / 2u);
     return hrcSegment(hrcPoint(level, p, parity), hrcPoint(level, p + int2(1, lateral), parity), index, quadrant);
-}
-
-TaggedRay hrcUpsampleInterval(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
-    const int lateral = int(direction) - int(hrcDirections(level) / 2u);
-    p.x *= 2;
-    const uint lower = direction / 2u;
-    const int lo = int(floor(0.5 * float(lateral)));
-    if ((direction & 1u) == 0u) return hrcPair(level - 1u, p, parity, lower, lo, lower, index, quadrant);
-
-    const TaggedRay a = hrcPair(level - 1u, p, parity, lower, lo, lower + 1u, index, quadrant);
-    const TaggedRay b = hrcPair(level - 1u, p, parity, lower + 1u, lo + 1, lower, index, quadrant);
-    return blendTaggedHalf(a, b);
 }
 
 float3 hrcSkyTerminal(uint level, int2 p, uint parity, uint direction, uint index, uint quadrant) {
@@ -965,14 +947,36 @@ void hrcTrace(uint3 tid : SV_DispatchThreadID) {
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void hrcUpsweep(uint3 tid : SV_DispatchThreadID) {
+    const uint level = g_hrc_stage.level;
+    const uint directions = hrcDirections(level);
+    // Each lane owns an even ray and the odd ray following it. The last
+    // even ray bounds the last cone and has no odd partner.
+    const uint pairs = directions / 2u + 1u;
     HrcIntervalThread thread;
-    if (!hrcIntervalThread(tid, hrcDirections(g_hrc_stage.level) + 1u, thread)) return;
+    if (!hrcIntervalThread(tid, pairs, thread)) return;
 
-    const TaggedRay value = hrcUpsampleInterval(
-        g_hrc_stage.level, thread.m_probe, thread.m_parity, thread.m_direction, thread.m_index,
-        thread.m_quadrant);
-    g_hrc_intervals[hrcIntervalBase(thread.m_quadrant) + g_hrc_stage.intervalOffset + thread.m_index] =
-        encodeTaggedTrusted(value);
+    const uint lower = thread.m_direction;
+    const int lateral = int(lower) - int(directions / 4u);
+    const int2 probe = int2(thread.m_probe.x * 2, thread.m_probe.y);
+    const int2 far = probe + int2(1, lateral);
+    const uint adjacent = g_hrc_stage.adjacentOffset;
+    const uint previous = level - 1u;
+    const uint parity = thread.m_parity;
+    const uint quadrant = thread.m_quadrant;
+    const uint address = hrcIntervalBase(quadrant) + g_hrc_stage.intervalOffset +
+                         (thread.m_index / pairs) * (directions + 1u) + 2u * lower;
+
+    const TaggedRay first = hrcLoadT(previous, adjacent, probe, parity, lower, thread.m_index, quadrant);
+    const TaggedRay even = overTagged(first, hrcLoadT(previous, adjacent, far, parity, lower, thread.m_index, quadrant));
+    g_hrc_intervals[address] = encodeTaggedTrusted(even);
+    if (lower + 1u == pairs) return;
+
+    const TaggedRay a = overTagged(
+        first, hrcLoadT(previous, adjacent, far, parity, lower + 1u, thread.m_index, quadrant));
+    const TaggedRay b = overTagged(
+        hrcLoadT(previous, adjacent, probe, parity, lower + 1u, thread.m_index, quadrant),
+        hrcLoadT(previous, adjacent, far + int2(0, 1), parity, lower, thread.m_index, quadrant));
+    g_hrc_intervals[address + 1u] = encodeTaggedTrusted(blendTaggedHalf(a, b));
 }
 
 [shader("compute")]
