@@ -4,7 +4,7 @@ representation = "particle"
 
 [appearance]
 display_name = "Crude oil"
-color_rgba = "4C334DFF"
+color_rgba = "4C334DA0"
 albedo_texture = "texture_color_textures_crude_oil_png"
 normal_texture = "texture_normal_textures_crude_oil_normal_png"
 texture_period_m = 2.0

@@ -4,16 +4,13 @@ representation = "particle"
 
 [appearance]
 display_name = "Water"
-color_rgba = "38CEDEFF"
+color_rgba = "38CEDE70"
 albedo_texture = "texture_color_textures_water_png"
 normal_texture = "texture_normal_textures_water_normal_png"
 texture_period_m = 2.0
 metallic = 0.0
 roughness = 0.0999
-emissive_r = 0.02
-emissive_g = 0.38
-emissive_b = 0.45
-emissive_strength = 0.35
+emissive_strength = 0.0
 alpha_mode = "blend"
 ior = 1.333
 normal_scale = 0.8

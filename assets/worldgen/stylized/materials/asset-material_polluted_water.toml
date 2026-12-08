@@ -4,7 +4,7 @@ representation = "particle"
 
 [appearance]
 display_name = "Polluted water"
-color_rgba = "788D41FF"
+color_rgba = "788D416C"
 albedo_texture = "texture_color_textures_polluted_water_png"
 normal_texture = "texture_normal_textures_polluted_water_normal_png"
 texture_period_m = 2.0
