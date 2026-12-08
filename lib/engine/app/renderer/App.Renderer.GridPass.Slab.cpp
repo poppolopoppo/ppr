@@ -1333,7 +1333,6 @@ namespace pP {
         constexpr u32 kSlabHableEligibility{16u};
         constexpr u32 kSlabCameraSpotlight{32u};
         constexpr u32 kSlabBicubicHrcProbes{64u};
-        constexpr u32 kSlabMultisampled{128u}; // Mirrors grid_slab.slang.
 
         struct alignas(16) SlabFrame {
             float m_view_projection[4][4]{};
@@ -1655,8 +1654,6 @@ namespace pP {
         frame.m_flags |= hable_eligibility ? kSlabHableEligibility : 0u;
         frame.m_flags |= m_camera_spot_inverse_width > 0.0f ? kSlabCameraSpotlight : 0u;
         frame.m_flags |= bicubic_hrc_probes ? kSlabBicubicHrcProbes : 0u;
-        const auto &signature = static_cast<const RenderPipelineSignature &>(context.m_render_pipeline_key);
-        frame.m_flags |= signature.m_sample_count != SampleCount::x1 ? kSlabMultisampled : 0u;
 
         frame.m_camera_spot_raster[0] = context.m_viewport.originX + m_camera_spot_center_raster.x;
         frame.m_camera_spot_raster[1] = context.m_viewport.originY + m_camera_spot_center_raster.y;

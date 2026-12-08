@@ -17,6 +17,7 @@ StructuredBuffer<float4> g_probe_fields;
 StructuredBuffer<PackedCH> g_probe_ch;
 Texture2D<float2> g_probe_brdf;
 SamplerState g_probe_brdf_sampler;
+Texture2D<float4> g_probe_backdrop;
 RWStructuredBuffer<float4> g_probe_output;
 RWStructuredBuffer<float4> g_probe_detail;
 
@@ -122,15 +123,18 @@ float4 probeField(uint index, uint field) {
         artwork, body, base.a, reflected, float3(0.0), volume), base.a);
 }
 
-[shader("compute")][numthreads(64, 1, 1)] void probeOpticalBand(uint3 thread : SV_DispatchThreadID) {
+[shader("compute")][numthreads(64, 1, 1)] void probeOpticalBackdrop(
+    uint3 thread : SV_DispatchThreadID, uniform SamplerState.Handle g_dispersion_sampler) {
     if (thread.x >= g_material_probe.m_count)
         return;
 
-    const float4 hit = probeField(thread.x, 7u);
-    const float4 material = probeField(thread.x, 1u);
-    const OpticalBandSample band = opticalBandSample(
-        hit.xy, material.z, material.x, int2(hit.zw), uint(material.w), material.y != 0.0);
-    g_probe_output[thread.x] = float4(band.offset, band.blue ? 1.0 : 0.0, 0.0);
+    uint width, height;
+    g_probe_backdrop.GetDimensions(width, height);
+    const float4 ray = probeField(thread.x, 7u);
+    const float4 parameters = probeField(thread.x, 1u);
+    g_probe_output[thread.x] = float4(sampleOpticalBackdrop(
+        g_probe_backdrop, g_dispersion_sampler, ray.zw, float2(width, height), ray.xy,
+        parameters.z, parameters.x), 1.0);
 }
 
 [shader("compute")][numthreads(64, 1, 1)] void probeOpticalRay(uint3 thread : SV_DispatchThreadID) {

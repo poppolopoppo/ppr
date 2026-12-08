@@ -70,7 +70,6 @@ static const uint kSlabHasPalette = 4u;
 static const uint kSlabOrtho = 8u;
 static const uint kSlabHableEligibility = 16u;
 static const uint kSlabCameraSpotlight = 32u;
-static const uint kSlabMultisampled = 128u;
 static const uint kSlabBicubicHrcProbes = 64u;
 
 [shader("vertex")] SlabRaster vertexSlab(SlabInput input) {
@@ -523,8 +522,7 @@ CH slabLighting(SlabRaster input, uint sampleIndex) {
 
 float3 slabRefractedArtwork(
     GridVisual visual, SlabRaster input, float3 normal, float3 geometricNormal, float3 view, float opacity,
-    SamplerState.Handle sampler,
-    uint rasterSample) {
+    SamplerState.Handle sampler) {
     if ((g_slabFrame.flags & kSlabHasBackdrop) == 0u)
         return float3(0.0);
 
@@ -545,7 +543,7 @@ float3 slabRefractedArtwork(
 
     return sampleOpticalBackdrop(
         g_backdrop, sampler, input.position.xy - viewport.xy, viewport.zw, offset, visual.m_ior,
-        g_slabMaterial.tuning.m_dispersion_strength, rasterSample, (g_slabFrame.flags & kSlabMultisampled) != 0u);
+        g_slabMaterial.tuning.m_dispersion_strength);
 }
 
 float4 ineligibleSlabApron(float4 layer) {
@@ -583,7 +581,7 @@ float combineSlabHistoryTags(float firstTag, float secondTag, bool sameMapping) 
 float4 shadeSlabMaterial(
     SlabRaster input, uint word, CH coefficients, float3 dx, float3 dy, float voxelAO,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron,
-    uint rasterSample, out bool opticalContribution) {
+    out bool opticalContribution) {
     opticalContribution = false;
     const uint material = unpackCellMaterial(word);
     const GridVisual visual = g_terrain_visuals[material];
@@ -655,28 +653,26 @@ float4 shadeSlabMaterial(
     }
 
     const float3 artwork = slabRefractedArtwork(
-        visual, input, surface.m_normal, geometricNormal, view, shaded.a, sampler, rasterSample);
+        visual, input, surface.m_normal, geometricNormal, view, shaded.a, sampler);
     return float4(composeOpticalBackdrop(artwork, body, shaded.a, reflected, spot.specular, volume), sceneAlpha);
 }
 
 float4 shadeSlabMaterials(
     SlabRaster input, SlabMaterialMix materials, CH coefficients, float3 dx, float3 dy, float voxelAO,
     StructuredBuffer<DescriptorHandle<Texture2D<float4>>> textures, SamplerState.Handle sampler, bool apron,
-    uint rasterSample, out bool opticalContribution) {
+    out bool opticalContribution) {
     if (materials.secondCoverage >= 1.0)
         return shadeSlabMaterial(
-            input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron, rasterSample,
-            opticalContribution);
+            input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron, opticalContribution);
 
     const float4 first = shadeSlabMaterial(
-        input, materials.first, coefficients, dx, dy, voxelAO, textures, sampler, apron, rasterSample,
-        opticalContribution);
+        input, materials.first, coefficients, dx, dy, voxelAO, textures, sampler, apron, opticalContribution);
     if (materials.secondCoverage <= 0.0)
         return first;
 
     bool secondOptical;
     const float4 second = shadeSlabMaterial(
-        input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron, rasterSample, secondOptical);
+        input, materials.second, coefficients, dx, dy, voxelAO, textures, sampler, apron, secondOptical);
     if (apron) {
         opticalContribution = opticalContribution || secondOptical;
         const float4 layer = lerp(first, second, materials.secondCoverage);
@@ -789,7 +785,7 @@ float4 shadeSlabApron(
     const CH coefficients = slabLighting(input, sampleIndex);
     const float4 layer = coverage * shadeSlabMaterials(
         input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), textures, sampler, true,
-        0u, opticalContribution);
+        opticalContribution);
     if (apronPass == kSlabApronOptical && !opticalContribution)
         discard;
 
@@ -826,7 +822,7 @@ float4 shadeSlab(
     bool unusedOpticalContribution;
     return shadeSlabMaterials(
         input, materials, coefficients, dx, dy, slabAmbientOcclusion(input), g_textures, g_sampler, false,
-        sampleIndex, unusedOpticalContribution);
+        unusedOpticalContribution);
 }
 
 [shader("fragment")] float4 fragmentSlab(

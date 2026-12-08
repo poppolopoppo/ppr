@@ -396,10 +396,10 @@ exit plane parallel to the geometric interface. Slabs derive the travel length
 from their thickness; liquids use the chord capped by the authored refraction
 depth. **Refraction strength** ranges
 from 0× to 12× and defaults to 6×. **Red/blue split** ranges from 0× to 4×
-and defaults to 2.5×. With the split enabled, displacement of at least a
-quarter raster pixel adds one red or blue backdrop tap. A fixed spatial
-blue-noise mask alternates the band across MSAA samples; only multisampled
-pixels amplify the offset to compensate for that band's partial coverage.
+and defaults to 2.5×. Each covered ray samples red, green and blue at their
+individual offsets. Partial coverage and Hable reconstruction can use a
+single original MSAA sample without dropping a colour band. Zero
+dispersion or zero displacement uses one backdrop tap.
 Green keeps the base refraction.
 These beauty-pass effects leave transport publication, coverage and depth intact.
 

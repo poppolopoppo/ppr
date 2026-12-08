@@ -1637,8 +1637,7 @@ VisibleSurfaceSample particleSurfaceMarkerSample(uint material) {
 float4 particleLiquidInterface(
     GridVisual visual, VisibleSurfaceSample sample, float3 geometricNormal, float3 hit, float4 clip, float3 view,
     float2 uv, float path_m, float opacity, float coverage, float roughness, float3 surfaceMap,
-    CameraSpotResponse spot, CH coefficients, bool hasProbes, SamplerState.Handle sampler,
-    uint raster_sample, bool complementarySamples, int2 crop_origin) {
+    CameraSpotResponse spot, CH coefficients, bool hasProbes, SamplerState.Handle sampler, int2 crop_origin) {
     float3 normal = sample.m_normal;
     float3 light = normalize(float3(-0.35, 0.45, -1.0));
     float facing = saturate(dot(normal, light));
@@ -1702,7 +1701,7 @@ float4 particleLiquidInterface(
     float2 backdrop_extent = extent - 2.0 * crop;
     const float3 artwork = sampleOpticalBackdrop(
         g_backdrop, sampler, uv * extent - crop, backdrop_extent, offset, visual.m_ior,
-        g_grid_frame.m_tuning.m_dispersion_strength, raster_sample, complementarySamples);
+        g_grid_frame.m_tuning.m_dispersion_strength);
     const float3 composed = composeOpticalBackdrop(artwork, surface, opacity, reflected, spot.specular, volume);
     // At vanishing opacity the bake must give way to the live destination.
     return (coverage * interfaceWeight) * float4(composed, 1.0);
@@ -1722,7 +1721,7 @@ struct ParticleSurfacePiece {
 ParticleSurfacePiece particleSurfaceShade(
     float2 uv, SamplerState.Handle sampler, int2 raster_pixel, uint raster_sample, uint material,
     VisibleSurfaceSample sample, ParticleSurfaceReconstruction field, ParticleSurfaceMarker marker,
-    float coverage, bool body, bool complementarySamples, int2 crop_origin) {
+    float coverage, bool body, int2 crop_origin) {
     ParticleSurfacePiece output = {float4(0.0), 1.0, float3(0.0)};
     GridVisual visual = particleRoleVisual(g_terrain_visuals[min(material, 65535u)]);
     bool liquid = body ? field.m_liquid : particleMaterialLiquid(visual);
@@ -1800,7 +1799,7 @@ ParticleSurfacePiece particleSurfaceShade(
         }
         output.m_color = particleLiquidInterface(
             visual, sample, geometricNormal, hit, clip, view, uv, path, opacity, coverage, roughness, surfaceMap, spot,
-            coefficients, hasProbes, sampler, raster_sample, complementarySamples, crop_origin);
+            coefficients, hasProbes, sampler, crop_origin);
     } else {
         CH coefficients = {};
         if (hasProbes) {
@@ -1861,7 +1860,7 @@ static const float2 kParticleSurfaceSamplePositions[4] = {
 
 ParticleSurfacePiece shadeParticleSurfaceBody(
     float2 uv, SamplerState.Handle sampler, int2 pixel, uint index,
-    ParticleSurfaceReconstruction field, float coverage, bool complementarySamples, int2 crop_origin = int2(0)) {
+    ParticleSurfaceReconstruction field, float coverage, int2 crop_origin = int2(0)) {
     VisibleSurfaceSample sample = (VisibleSurfaceSample) 0;
     sample.m_base = float4(field.m_base, 1.0);
     sample.m_normal = field.m_normal;
@@ -1869,14 +1868,14 @@ ParticleSurfacePiece shadeParticleSurfaceBody(
     sample.m_alpha = field.m_alpha;
     sample.m_alpha_reconstructed = true;
     return particleSurfaceShade(uv, sampler, pixel, index, field.m_material, sample, field,
-        (ParticleSurfaceMarker) 0, coverage, true, complementarySamples, crop_origin);
+        (ParticleSurfaceMarker) 0, coverage, true, crop_origin);
 }
 
 ParticleSurfacePiece shadeParticleSurfacePresence(
     float2 uv, SamplerState.Handle sampler, int2 pixel, uint index, ParticleSurfaceMarker marker, float coverage,
-    bool complementarySamples, int2 crop_origin = int2(0)) {
+    int2 crop_origin = int2(0)) {
     return particleSurfaceShade(uv, sampler, pixel, index, marker.m_material, particleSurfaceMarkerSample(marker.m_material),
-        (ParticleSurfaceReconstruction) 0, marker, coverage, false, complementarySamples, crop_origin);
+        (ParticleSurfaceReconstruction) 0, marker, coverage, false, crop_origin);
 }
 
 [shader("fragment")] ParticleSurfaceCompositeOutput fragmentParticleSurfaceComposite(
@@ -1931,11 +1930,11 @@ ParticleSurfacePiece shadeParticleSurfacePresence(
 
     ParticleSurfacePiece body = {float4(0.0), 1.0, float3(0.0)};
     if (coverage.x > 0.0)
-        body = shadeParticleSurfaceBody(uv, g_sampler, pixel, index, field, coverage.x, count == 4u);
+        body = shadeParticleSurfaceBody(uv, g_sampler, pixel, index, field, coverage.x);
 
     ParticleSurfacePiece presence = {float4(0.0), 1.0, float3(0.0)};
     if (coverage.y > 0.0)
-        presence = shadeParticleSurfacePresence(uv, g_sampler, pixel, index, marker, coverage.y, count == 4u);
+        presence = shadeParticleSurfacePresence(uv, g_sampler, pixel, index, marker, coverage.y);
 
     ParticleSurfaceCompositeOutput output;
     output.m_color = body.m_color + presence.m_color;
@@ -2001,8 +2000,6 @@ float4 particleBodyMotion(ParticleSurfaceReconstruction field, float3 hit, float
 ParticleLayerSample particleSurfaceLayerSample(
     float2 uv, SamplerState.Handle sampler, int2 pixel, int2 extent, uint index, float occluder_depth,
     int2 crop_origin = int2(0), bool write_motion = false) {
-    // Both layer entries shade four complementary footprints.
-    const bool complementarySamples = true;
     ParticleSurfaceMarker marker = particleSurfaceMarkerAt(pixel, index);
     int2 cell;
     float2 coverage = particleSurfaceFootprint(pixel, extent, index, marker, cell);
@@ -2013,7 +2010,7 @@ ParticleLayerSample particleSurfaceLayerSample(
     float body_coverage = 0.0;
     if (coverage.x > 0.0 && particleSurfaceReconstruct(cell, extent, fraction, field)) {
         ParticleSurfacePiece body = shadeParticleSurfaceBody(uv, sampler, pixel, index, field, coverage.x,
-            complementarySamples, crop_origin);
+            crop_origin);
         float4 visible = visibleParticlePiece(body, occluder_depth);
         result.m_color += visible;
         body_coverage = visible.a;
@@ -2035,7 +2032,7 @@ ParticleLayerSample particleSurfaceLayerSample(
 
     if (marker_coverage > 0.0) {
         ParticleSurfacePiece presence = shadeParticleSurfacePresence(uv, sampler, pixel, index, marker,
-            marker_coverage, complementarySamples, crop_origin);
+            marker_coverage, crop_origin);
         float4 visible = visibleParticlePiece(presence, occluder_depth);
         result.m_color += visible;
         if (write_motion && visible.a > body_coverage) {

@@ -604,47 +604,31 @@ float2 limitArtworkRefraction(float2 offset_pixels, float limit = 12.0) {
     return offset_pixels * min(1.0, limit / max(length(offset_pixels), 1.0e-6));
 }
 
-struct OpticalBandSample {
-    float2 offset;
-    bool blue;
-};
-
-OpticalBandSample opticalBandSample(
-    float2 refractionOffset, float ior, float dispersionStrength, int2 pixel, uint rasterSample,
-    bool complementarySamples) {
-    // A balanced, toroidal 16x16 blue-noise mask, packed two rows per word.
-    // Adjacent MSAA sample indices take opposite bands without a frame seed.
-    static const uint bandMask[8] = {
-        0x55499976u, 0xea962555u, 0xb0c48eb2u, 0x5ac5a73du,
-        0xaa9924b5u, 0x5a5aab66u, 0x69b9a545u, 0xe6921aadu};
-    const uint2 tile = uint2(pixel) & 15u;
-    const uint bit = 16u * (tile.y & 1u) + tile.x;
-    const bool blue = (((bandMask[tile.y >> 1u] >> bit) ^ rasterSample) & 1u) != 0u;
-
-    // Approximate normal dispersion around the authored green-band IOR.
-    // At MSAA resolve each band owns half of the covered sample pattern.
-    // Strengthen its offset from green when complementary taps share the pixel.
-    const float skew = (blue ? 0.18 : -0.18) * dispersionStrength;
+float2 opticalBandOffset(float2 refractionOffset, float ior, float skew) {
     const float bandIor = ior + skew * (ior - 1.0);
-    const float compensation = complementarySamples ? 2.0 : 1.0;
-    const float scale = max(0.0, 1.0 + compensation * ((1.0 + skew) * ior / bandIor - 1.0));
-    return {limitArtworkRefraction(refractionOffset * scale, kOpticalBandLimit), blue};
+    const float scale = (1.0 + skew) * ior / bandIor;
+    return limitArtworkRefraction(refractionOffset * scale, kOpticalBandLimit);
 }
 
 float3 sampleOpticalBackdrop(
     Texture2D<float4> backdrop, SamplerState.Handle sampler, float2 pixel, float2 extent, float2 refractionOffset,
-    float ior, float dispersionStrength, uint rasterSample, bool complementarySamples) {
+    float ior, float dispersionStrength) {
     const float2 inset = 0.5 / extent;
     const float2 uv = clamp((pixel + refractionOffset) / extent, inset, 1.0 - inset);
-    float3 artwork = backdrop.SampleLevel(sampler, uv, 0.0).rgb;
-    if (dispersionStrength == 0.0 || dot(refractionOffset, refractionOffset) < 0.0625)
+    const float3 artwork = backdrop.SampleLevel(sampler, uv, 0.0).rgb;
+    if (dispersionStrength == 0.0 || all(refractionOffset == 0.0))
         return artwork;
 
-    const OpticalBandSample band = opticalBandSample(
-        refractionOffset, ior, dispersionStrength, int2(floor(pixel)), rasterSample, complementarySamples);
-    const float2 bandUv = clamp((pixel + band.offset) / extent, inset, 1.0 - inset);
-    const float4 chromatic = backdrop.SampleLevel(sampler, bandUv, 0.0);
-    return band.blue ? float3(artwork.rg, chromatic.b) : float3(chromatic.r, artwork.gb);
+    // Coverage and Hable can select a single original MSAA sample. Each ray
+    // needs every band, independently of its sample index or raster phase.
+    const float skew = 0.18 * dispersionStrength;
+    const float2 redOffset = opticalBandOffset(refractionOffset, ior, -skew);
+    const float2 blueOffset = opticalBandOffset(refractionOffset, ior, skew);
+    const float2 redUv = clamp((pixel + redOffset) / extent, inset, 1.0 - inset);
+    const float2 blueUv = clamp((pixel + blueOffset) / extent, inset, 1.0 - inset);
+    const float red = backdrop.SampleLevel(sampler, redUv, 0.0).r;
+    const float blue = backdrop.SampleLevel(sampler, blueUv, 0.0).b;
+    return float3(red, artwork.g, blue);
 }
 
 // ------------------------------------------------------------------

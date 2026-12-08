@@ -580,6 +580,13 @@ namespace pP::tests::detail::WorldLightingMaterial {
         rhi::ComPtr<rhi::ISampler> sampler{};
         PPR_TEST_ASSERT(not make_error_code(device.createSampler(sampling, sampler.writeRef())));
         PPR_TEST_ASSERT(not make_error_code(cursor["g_probe_brdf_sampler"].setBinding(rhi::Binding(sampler))));
+        if (const auto dispersion_sampler = cursor["g_dispersion_sampler"]; dispersion_sampler.isValid()) {
+            rhi::DescriptorHandle handle{};
+            PPR_TEST_ASSERT(not make_error_code(sampler->getDescriptorHandle(&handle)));
+            PPR_TEST_ASSERT(not make_error_code(dispersion_sampler.setDescriptorHandle(handle)));
+            PPR_TEST_ASSERT(not make_error_code(cursor["g_probe_backdrop"].setBinding(rhi::Binding(table_view))));
+        }
+
         if (cursor["g_brdf_sampler"].isValid()) {
             PPR_TEST_ASSERT(not make_error_code(cursor["g_brdf_sampler"].setBinding(rhi::Binding(sampler))));
         }
@@ -1546,46 +1553,63 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(transmitted[5].x > transmitted[5].z and transmitted[5].z > transmitted[5].y);
     };
 
-    PPR_UNIT_TEST (optical_refraction_selects_complementary_ior_bands_across_samples) {
+    PPR_UNIT_TEST (each_optical_sample_carries_both_dispersed_channels) {
         Fixture fixture{};
         fixture.initialize();
         PPR_DEFER {
             fixture.shutdown();
         };
 
-        const ProbeCase sample{
+        constexpr u32 width = 128u;
+        std::array<u16, 4u * width> texels{};
+        for (u32 x = 0u; x < width; ++x) {
+            const u16 intensity = ::pP::details::encodeHalf(static_cast<double>(x) / width);
+            std::fill_n(texels.begin() + 4u * x, 4u, intensity);
+        }
+
+        rhi::TextureDesc description{};
+        description.type = rhi::TextureType::Texture2D;
+        description.size = {.width = width, .height = 1u, .depth = 1u};
+        description.arrayLength = 1u;
+        description.mipCount = 1u;
+        description.format = rhi::Format::RGBA16Float;
+        description.usage = rhi::TextureUsage::ShaderResource;
+        description.defaultState = rhi::ResourceState::ShaderResource;
+        const rhi::SubresourceData initial{texels.data(), sizeof(texels), sizeof(texels)};
+        rhi::ComPtr<rhi::ITexture> backdrop{};
+        PPR_TEST_ASSERT(
+            not make_error_code(fixture.device().createTexture(description, &initial, backdrop.writeRef())));
+        const auto view = defaultView(backdrop);
+
+        // A grey ramp makes both colours' displacement visible in one ray.
+        const ProbeCase ray{
             .m_base = float4{zero_v},
-            .m_parameters = float4{2.5f, 1.0f, 1.5f, 0.0f},
+            .m_parameters = float4{2.5f, 0.0f, 1.5f, 0.0f},
             .m_direction = float4{zero_v},
             .m_view = float4{zero_v},
             .m_environment = float4{zero_v},
             .m_authored = float4{zero_v},
             .m_thermal = float4{zero_v},
-            .m_lookup = float4{6.0f, 0.0f, 37.0f, 13.0f},
+            .m_lookup = float4{6.0f, 0.0f, 8.5f, 0.5f},
             .m_ch = uniformCH(float3{zero_v})};
+        std::array cases{ray, ray, ray, ray};
+        cases[1u].m_parameters.x = 0.0f; // Dispersion off.
+        cases[2u].m_lookup.x = 0.0f; // No displacement.
+        cases[3u].m_parameters.x = 4.0f;
+        cases[3u].m_parameters.z = 1.01f;
+        cases[3u].m_lookup.x = 32.0f;
+        const auto color = runProbe(fixture, "probeOpticalBackdrop", cases, view.get());
 
-        std::array cases{sample, sample, sample, sample, sample, sample, sample, sample};
-        cases[1u].m_parameters.w = 1.0f;
-        cases[2u].m_lookup.x = 32.0f;
-        cases[2u].m_parameters.w = 2.0f;
-        cases[3u].m_lookup.x = 0.0f;
-        cases[4u].m_parameters.z = 2.42f;
-        cases[5u].m_parameters.x = 0.0f;
-        cases[6u].m_parameters.x = 4.0f;
-        cases[7u].m_parameters.y = 0.0f;
+        constexpr float green = 14.0f / width;
+        PPR_TEST_ASSERT(color[0u].x < green - 0.005f);
+        PPR_TEST_ASSERT(color[0u].z > green + 0.005f);
+        PPR_TEST_ASSERT(std::abs(color[0u].y - green) < 0.001f);
+        PPR_TEST_ASSERT(color[1u].x == green and color[1u].y == green and color[1u].z == green);
 
-        const auto offsets = runProbe(fixture, "probeOpticalBand", cases);
-        PPR_TEST_ASSERT(offsets[0u].z + offsets[1u].z == 1.0f);
-        PPR_TEST_ASSERT(std::min(offsets[0u].x, offsets[1u].x) < 6.0f);
-        PPR_TEST_ASSERT(std::max(offsets[0u].x, offsets[1u].x) > 6.0f);
-        PPR_TEST_ASSERT(offsets[2u].z == offsets[0u].z and offsets[2u].x > 12.0f and offsets[2u].x <= 48.001f);
-        PPR_TEST_ASSERT(offsets[3u].x == 0.0f and offsets[3u].y == 0.0f);
-        PPR_TEST_ASSERT(std::abs(offsets[5u].x - 6.0f) < 0.001f);
-        PPR_TEST_ASSERT(std::abs(offsets[0u].x - offsets[1u].x) > 3.0f);
-        PPR_TEST_ASSERT(std::abs(offsets[4u].x - 6.0f) < std::abs(offsets[0u].x - 6.0f));
-        PPR_TEST_ASSERT(std::abs(offsets[6u].x - 6.0f) > std::abs(offsets[0u].x - 6.0f));
-        PPR_TEST_ASSERT(offsets[7u].z == offsets[0u].z and std::abs(offsets[7u].x - 6.0f) > 0.5f);
-        PPR_TEST_ASSERT(std::abs(offsets[7u].x - 6.0f) < std::abs(offsets[0u].x - 6.0f));
+        constexpr float unshifted = 8.0f / width;
+        PPR_TEST_ASSERT(color[2u].x == unshifted and color[2u].y == unshifted and color[2u].z == unshifted);
+        // This IOR would move blue beyond 48 pixels at maximum strength.
+        PPR_TEST_ASSERT(std::abs(color[3u].z - 56.0f / width) < 0.001f);
     };
 
     PPR_UNIT_TEST (flat_optical_faces_bend_the_backdrop_at_oblique_incidence) {
@@ -14622,7 +14646,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::brdf_lut_matches_independent_binary64_integration,
                 detail::WorldLightingMaterial::brdf_lut_sampling_clamps_at_both_edges,
                 detail::WorldLightingMaterial::optical_volume_absorbs_and_scatters_backlight_over_the_material_path,
-                detail::WorldLightingMaterial::optical_refraction_selects_complementary_ior_bands_across_samples,
+                detail::WorldLightingMaterial::each_optical_sample_carries_both_dispersed_channels,
                 detail::WorldLightingMaterial::flat_optical_faces_bend_the_backdrop_at_oblique_incidence,
                 detail::WorldLightingMaterial::clear_optical_reflection_survives_without_hiding_zero_opacity_backdrop,
                 detail::WorldLightingMaterial::nearly_clear_liquid_leaves_the_live_destination_visible,
