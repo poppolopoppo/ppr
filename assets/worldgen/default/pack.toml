@@ -2171,6 +2171,62 @@ descriptor = "materials/asset-material_lab_pillar_lamp_teal.toml"
 kind = "sim.material"
 descriptor = "materials/asset-material_lab_pillar_lamp_violet.toml"
 
+[assets.element_lab_lamp]
+kind = "sim.element"
+descriptor = "elements/lab_lamp.toml"
+
+[assets.element_lab_stained_glass]
+kind = "sim.element"
+descriptor = "elements/lab_stained_glass.toml"
+
+[assets.lab_lamp_red]
+kind = "sim.material"
+descriptor = "materials/lab_lamp_red.toml"
+
+[assets.lab_lamp_orange]
+kind = "sim.material"
+descriptor = "materials/lab_lamp_orange.toml"
+
+[assets.lab_lamp_yellow]
+kind = "sim.material"
+descriptor = "materials/lab_lamp_yellow.toml"
+
+[assets.lab_lamp_green]
+kind = "sim.material"
+descriptor = "materials/lab_lamp_green.toml"
+
+[assets.lab_lamp_blue]
+kind = "sim.material"
+descriptor = "materials/lab_lamp_blue.toml"
+
+[assets.lab_lamp_violet]
+kind = "sim.material"
+descriptor = "materials/lab_lamp_violet.toml"
+
+[assets.lab_glass_red]
+kind = "sim.material"
+descriptor = "materials/lab_glass_red.toml"
+
+[assets.lab_glass_orange]
+kind = "sim.material"
+descriptor = "materials/lab_glass_orange.toml"
+
+[assets.lab_glass_yellow]
+kind = "sim.material"
+descriptor = "materials/lab_glass_yellow.toml"
+
+[assets.lab_glass_green]
+kind = "sim.material"
+descriptor = "materials/lab_glass_green.toml"
+
+[assets.lab_glass_blue]
+kind = "sim.material"
+descriptor = "materials/lab_glass_blue.toml"
+
+[assets.lab_glass_violet]
+kind = "sim.material"
+descriptor = "materials/lab_glass_violet.toml"
+
 [assets.lab_pillar_glass]
 kind = "sim.material"
 descriptor = "materials/asset-material_lab_pillar_glass.toml"

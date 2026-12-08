@@ -1,0 +1,28 @@
+schema_version = 1
+element = "element_lab_lamp"
+representation = "terrain"
+diggable = false
+
+[appearance]
+display_name = "Lighting lab yellow lamp"
+color_rgba = "F1DB44FF"
+albedo_texture = "lab_white"
+normal_texture = "lab_flat_normal"
+texture_period_m = 4.0
+metallic = 0.0
+roughness = 0.8
+emissive_r = 1.0
+emissive_g = 0.86
+emissive_b = 0.02
+emissive_strength = 4.0
+alpha_mode = "opaque"
+ior = 1.5
+normal_scale = 1.0
+refraction_depth_m = 0.0
+
+[appearance.transport]
+contract_version = 1
+model = "opaque"
+sigma_r_per_m = 0.0
+sigma_g_per_m = 0.0
+sigma_b_per_m = 0.0

@@ -173,16 +173,19 @@ actor start without procedural rasterization, then constructs the normal
 Permanent walls use non-diggable `lab_seal`, an opaque cell material with no
 particle form. The `lab_wall` coupon at `(724,40)` remains an ordinary dig and
 rebuild target outside the rooms. The pillar room has an amber 5×5 lamp at
-`(904,568)` and teal and violet 3×3 lamps at `(897,568)` and `(911,568)`.
-Each of its two rings has eight pillars around `(904,568)`: inner 5×5 translucent
-pillars at axial distance 15 and diagonal offsets `(±11,±11)`, and outer
-9×9 opaque pillars at axial distance 28 and diagonal offsets `(±20,±20)`.
-Polluted ice occupies the horizontal pair and crystal the vertical pair. The
-four diagonals use ice, clear quartz, ruby glass, and amber glass. The two
-warm filters reuse authored ruby and quartz texture sets with selective RGB
-absorption. The stained doorway uses seven translucent materials arranged in
-six four-row bands. The two materials in each band alternate across both rows
-and columns, with each straight crossing seeing the same pair.
+`(906,571)` and teal and violet 3×3 lamps at `(898,565)` and `(910,561)`.
+Each of its two rings has eight pillars around `(904,568)`. The inner 5×5
+translucent pillars use offsets `(±14,±6)` and `(±6,±14)` so filtered light
+can pass between the outer 9×9 opaque pillars at axial distance 28 and diagonal
+offsets `(±20,±20)`. Polluted ice and crystal each occupy opposite pairs,
+with ice, clear quartz, ruby glass, and amber glass in the other positions.
+The two warm filters reuse authored ruby and quartz texture sets with selective RGB
+absorption. The open doorway room has an 8×48 lamp strip against its inner
+left edge: six eight-row emitters from red at the top to violet at the bottom.
+The stained doorway room has an 8×24 pure-white lamp and a two-cell-thick
+window in the same colour order, with one absorbing glass per four-row band.
+The rainbow lamp and stained-glass materials are specific to the lab and
+reuse its existing texture sets.
 
 The spectral room has separated amber, teal, and violet sources along
 `y=876..877` just inside the sealed roof. Its free-standing amber and cyan panes span

@@ -1103,3 +1103,51 @@ id = 86
 [palette.materials.lab_amber_glass]
 asset = "lab_amber_glass"
 id = 87
+
+[palette.materials.lab_lamp_red]
+asset = "lab_lamp_red"
+id = 88
+
+[palette.materials.lab_lamp_orange]
+asset = "lab_lamp_orange"
+id = 89
+
+[palette.materials.lab_lamp_yellow]
+asset = "lab_lamp_yellow"
+id = 90
+
+[palette.materials.lab_lamp_green]
+asset = "lab_lamp_green"
+id = 91
+
+[palette.materials.lab_lamp_blue]
+asset = "lab_lamp_blue"
+id = 92
+
+[palette.materials.lab_lamp_violet]
+asset = "lab_lamp_violet"
+id = 93
+
+[palette.materials.lab_glass_red]
+asset = "lab_glass_red"
+id = 94
+
+[palette.materials.lab_glass_orange]
+asset = "lab_glass_orange"
+id = 95
+
+[palette.materials.lab_glass_yellow]
+asset = "lab_glass_yellow"
+id = 96
+
+[palette.materials.lab_glass_green]
+asset = "lab_glass_green"
+id = 97
+
+[palette.materials.lab_glass_blue]
+asset = "lab_glass_blue"
+id = 98
+
+[palette.materials.lab_glass_violet]
+asset = "lab_glass_violet"
+id = 99
