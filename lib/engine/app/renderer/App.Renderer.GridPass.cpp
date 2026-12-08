@@ -4629,6 +4629,11 @@ namespace pP {
         frame.m_camera_spot_center[0] = m_camera_spot_center_raster.x;
         frame.m_camera_spot_center[1] = m_camera_spot_center_raster.y;
         frame.m_camera_spot_inverse_width = m_camera_spot_inverse_width;
+
+        frame.m_ambient_irradiance[0] = m_ambient_irradiance.x;
+        frame.m_ambient_irradiance[1] = m_ambient_irradiance.y;
+        frame.m_ambient_irradiance[2] = m_ambient_irradiance.z;
+        frame.m_slab_rear_z = visualSlabThickness_();
         frame.m_tuning = m_render_tuning;
 
         const auto linear_channel = [](const u32 rgba, const u32 shift) {

@@ -447,13 +447,17 @@ The existing smooth 1x/legacy temporal entry remains distinct, with unchanged
 `grid_background.slang` intersects each jittered camera ray with the nearest
 backdrop receiver just behind the visual slab. One DC reconstruction at this
 hit lights the composited artwork, and Hable uses the same plane for all-clear
-depth. Native slab occupancy at the receiver attenuates the indirect fill
-in both the spatial draw and the optical bake; optical cells are weighted by
-their authored coverage. The camera beam adds direct
-light after that attenuation, independently of CH. Its projected centre follows
-the camera through the same raster crop and jitter as the shading point. The
-three deeper layers retain their original artwork plane at reference
-thickness plus two cells, their parallax factors, and their back-to-front order.
+depth. The separately authored ambient fill uses local contact visibility at
+each artwork plane in both the spatial draw and optical bake. The contact
+falloff uses distance from the visual slab; occluders use their authored
+transport rather than display opacity. Slab contact AO also affects only the
+ambient fill, and its authored material AO uses the same diffuse visibility
+and roughness/view-dependent specular visibility as the tile path.
+The backdrop camera beam adds direct light independently of CH and AO.
+Its projected centre follows the camera through the same raster crop and
+jitter as the shading point. The three deeper layers retain their original
+artwork plane at reference thickness plus two cells, their parallax factors,
+and their back-to-front order.
 The sample-rate entries write defined colour throughout the
 viewport without terrain coverage tests. Optical surfaces read the immutable
 1x artwork bake, which also supplies the legacy copy entry.

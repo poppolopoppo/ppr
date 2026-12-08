@@ -170,14 +170,20 @@ float2 textureUvGradient(float2 world_gradient, float period) {
     return world_gradient / period;
 }
 
+// Scalar material AO describes diffuse visibility. The Lagarde specular
+// approximation estimates how much of the reflection lobe remains visible.
+float materialSpecularVisibility(float ao, float n_dot_v, float roughness) {
+    if (ao >= 1.0)
+        return 1.0;
+
+    return saturate(pow(saturate(n_dot_v) + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
+}
+
 // Base is linear texture RGB times linear tint, saturated to [0,1].
-// Occlusion attenuates the whole indirect response: diffuse irradiance and
-// probe specular radiance alike. The BRDF pair, reflection, specular weight and
-// the emission terms are unaffected, and the BRDF still uses the original
-// normal and same roughness.
+// The visibility terms do not alter the BRDF or its transmission budget.
 float3 visibleMaterialResponseWithDiffuse(
     float3 base_color, float metallic, float roughness, float eta, float3 normal, float3 view, CH coefficients,
-    float2 environment, float3 authored_emission, float3 thermal_emission, float3 irradiance, float occlusion,
+    float2 environment, float3 authored_emission, float3 thermal_emission, float3 irradiance, float material_ao,
     out VisibleProbeReflection reflected) {
     float3 reflectance = saturate(base_color);
     float m = metallic;
@@ -195,19 +201,19 @@ float3 visibleMaterialResponseWithDiffuse(
     float3 diffuse_budget = reflected.transmissionBudget;
     float3 diffuse_weight = (1.0 - fresnel) * (1.0 - m) * reflectance / kMaterialPi * diffuse_budget;
 
-    float3 indirect = diffuse_weight * irradiance + reflected.radiance;
-    reflected.radiance *= occlusion;
+    const float3 diffuse = (diffuse_weight * irradiance) * material_ao;
+    reflected.radiance *= materialSpecularVisibility(material_ao, n_dot_v, r);
 
-    return occlusion * indirect + authored_emission + thermal_emission;
+    return (diffuse + reflected.radiance) + authored_emission + thermal_emission;
 }
 
 float3 visibleMaterialResponseWithDiffuse(
     float3 base_color, float metallic, float roughness, float eta, float3 normal, float3 view, CH coefficients,
-    float2 environment, float3 authored_emission, float3 thermal_emission, float3 irradiance, float occlusion) {
+    float2 environment, float3 authored_emission, float3 thermal_emission, float3 irradiance, float material_ao) {
     VisibleProbeReflection reflected;
     return visibleMaterialResponseWithDiffuse(
         base_color, metallic, roughness, eta, normal, view, coefficients, environment, authored_emission,
-        thermal_emission, irradiance, occlusion, reflected);
+        thermal_emission, irradiance, material_ao, reflected);
 }
 
 // Non-terrain uses the existing diffuse filter without surface occlusion.

@@ -372,8 +372,11 @@ float4 slabVoxelOcclusion(int2 cell) {
 }
 
 float slabAmbientOcclusion(SlabRaster input) {
+    if (!any(g_slabMaterial.ambientIrradiance > 0.0))
+        return 1.0;
+
     const float frontWeight = 0.35;
-    const float strength = 0.45;
+    const float strength = 0.60;
     if (input.wall != 0u) {
         return 1.0 - strength * (input.aoLevel / 3.0) *
             lerp(frontWeight, 1.0, saturate(input.world.z / g_slabFrame.T));
@@ -605,15 +608,15 @@ float4 shadeSlabMaterial(
     surface.m_alpha = 1.0;
     surface.m_alpha_reconstructed = false;
 
-    // The shared response's occlusion argument also affects specular. Modulate
-    // irradiance here instead so neither specular nor emission consumes AO.
+    // The CH transport already sees the terrain. Contact occlusion applies
+    // to the separately supplied diffuse ambient fill.
     const float3 irradiance = terrainDiffuseIrradiance(
-                                  coefficients, surface.m_normal, g_slabMaterial.ambientIrradiance) *
-                              (projection.arh.r * voxelAO);
+        coefficients, surface.m_normal, g_slabMaterial.ambientIrradiance * voxelAO);
     const float roughness = terrainMaterialRoughness(visual, projection.arh.g);
     VisibleProbeReflection reflected;
     float4 shaded = categoricalSurfaceResponse(
-        visual, material, word, view, coefficients, surface, false, roughness, 1.0, irradiance, projection.arh.a,
+        visual, material, word, view, coefficients, surface, false, roughness, projection.arh.r, irradiance,
+        projection.arh.a,
         reflected);
 
     CameraSpotResponse spot = {};

@@ -44,7 +44,7 @@ export namespace pP {
         float m_headlight_falloff{16.0f};
         float m_relief_depth{4.0f};
         float m_rim_reach{2.0f};
-        float m_backdrop_occlusion{0.45f};
+        float m_backdrop_occlusion{0.60f};
         float m_refraction_strength{6.0f};
         float m_subsurface_strength{1.0f};
         float m_dispersion_strength{2.5f};
@@ -2004,9 +2004,12 @@ export namespace pP {
             float m_camera_spot_inverse_width{};
             u32 m_terrain_visual_count{};
             u32 m_reserved[2]{};
+
+            float m_ambient_irradiance[3]{};
+            float m_slab_rear_z{};
             GridRenderTuning m_tuning{};
         };
-        static_assert(sizeof(BackgroundFrame) == 304u and alignof(BackgroundFrame) == 16u);
+        static_assert(sizeof(BackgroundFrame) == 320u and alignof(BackgroundFrame) == 16u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_inverse_view_projection) == 0u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_layers) == 64u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_origin) == 192u);
@@ -2020,7 +2023,9 @@ export namespace pP {
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_spot_center) == 232u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_camera_spot_inverse_width) == 240u);
         static_assert(PPR_OFFSETOF(BackgroundFrame, m_terrain_visual_count) == 244u);
-        static_assert(PPR_OFFSETOF(BackgroundFrame, m_tuning) == 256u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_ambient_irradiance) == 256u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_slab_rear_z) == 268u);
+        static_assert(PPR_OFFSETOF(BackgroundFrame, m_tuning) == 272u);
 
         void fillBackgroundFrame_(BackgroundFrame &frame) const noexcept;
         [[nodiscard]] std::error_code bindBackgroundLighting_(

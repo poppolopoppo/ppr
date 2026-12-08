@@ -18,6 +18,8 @@ StructuredBuffer<GridVisual> g_background_terrain_visuals;
 static const uint kBackgroundHasFineCH = 1u;
 static const uint kBackgroundHasProbeExclusion = 2u;
 static const int kBackgroundFieldEdge = 2 * int(kFineCHEdge);
+static const uint kBackgroundTransportVacuum = 0x101u;
+static const uint kBackgroundTransportAbsorbing = 0x103u;
 
 struct BackgroundLayer {
     uint m_texture_index;
@@ -30,8 +32,8 @@ struct BackgroundLayer {
     float m_linear_tint_b;
 };
 
-// 288-byte GridPass::BackgroundFrame. Artwork uses two planes, with one
-// lighting and reconstruction receiver immediately behind the visual slab.
+// 320-byte GridPass::BackgroundFrame. CH and reconstruction share the near
+// receiver, while ambient contact visibility is evaluated at each plane.
 struct BackgroundFrame {
     float4x4 m_inverse_view_projection;
     BackgroundLayer m_layers[4];
@@ -48,6 +50,8 @@ struct BackgroundFrame {
     uint m_terrain_visual_count;
     uint m_reserved0;
     uint m_reserved1;
+    float3 m_ambient_irradiance;
+    float m_slab_rear_z;
     GridRenderTuning m_tuning;
 };
 
@@ -80,18 +84,27 @@ float backgroundVoxelOccupancy(int2 cell, uint edge) {
     if (material >= g_grid_frame.m_terrain_visual_count)
         return 1.0;
 
-    // Use material coverage for the voxel-scale shadow. A clear pane still
-    // writes its interface depth but must not darken the backdrop through AO.
     const GridVisual visual = g_background_terrain_visuals[material];
-    if ((visual.m_surface_flags & kSurfaceOpticalBlend) != 0u)
-        return visual.m_opacity * (float(visual.m_color_rgba & 255u) / 255.0);
+    if (visual.m_transport_model == kBackgroundTransportAbsorbing) {
+        const float3 sigma = float3(visual.m_sigma_r_per_m, visual.m_sigma_g_per_m, visual.m_sigma_b_per_m);
+        const float3 absorbed = 1.0 - exp(-sigma * g_grid_frame.m_slab_rear_z);
+        return dot(absorbed, float3(0.2126, 0.7152, 0.0722));
+    }
+
+    // Catalog-free fixtures cannot supply absorption for blended surfaces.
+    if (visual.m_transport_model == kBackgroundTransportVacuum ||
+        (visual.m_transport_model == 0u && (visual.m_surface_flags & kSurfaceOpticalBlend) != 0u))
+        return 0.0;
 
     return 1.0;
 }
 
-float backgroundVoxelVisibility(float2 world_cells) {
+float backgroundVoxelVisibility(float2 world, float receiver_z) {
     const uint edge = g_grid_frame.m_terrain_edge;
-    if (edge == 0u || any(world_cells < 0.0) || any(world_cells >= float(edge)))
+    const float h = g_grid_frame.m_cell_size_m;
+    const float2 world_cells = world / h;
+    if (edge == 0u || g_grid_frame.m_tuning.m_backdrop_occlusion <= 0.0 ||
+        any(world_cells < 0.0) || any(world_cells >= float(edge)))
         return 1.0;
 
     const int2 cell = int2(floor(world_cells));
@@ -104,7 +117,11 @@ float backgroundVoxelVisibility(float2 world_cells) {
         backgroundVoxelOccupancy(cell - x - y, edge), backgroundVoxelOccupancy(cell + x - y, edge),
         backgroundVoxelOccupancy(cell + x + y, edge), backgroundVoxelOccupancy(cell - x + y, edge));
     const float4 levels = voxelCornerOcclusion(center, sides, corners);
-    return 1.0 - g_grid_frame.m_tuning.m_backdrop_occlusion * voxelOcclusionAt(levels, frac(world_cells));
+    // A finite voxel footprint subtends less of the ambient hemisphere as
+    // the receiver moves away from the back face.
+    const float gap = max(receiver_z - g_grid_frame.m_slab_rear_z, 0.0) / h;
+    const float strength = g_grid_frame.m_tuning.m_backdrop_occlusion / (1.0 + gap * gap);
+    return 1.0 - strength * voxelOcclusionAt(levels, frac(world_cells));
 }
 
 struct BackgroundVertexOutput {
@@ -197,7 +214,9 @@ float4 shadeBackground(BackgroundVertexOutput input, uint raster_sample, uint sa
     }
 
     float2 deep = 0.0;
-    if (!rayValid || !backgroundReceivingPointAt(nearPoint, direction, g_grid_frame.m_far_artwork_z, deep)) {
+    const bool deepHit =
+        rayValid && backgroundReceivingPointAt(nearPoint, direction, g_grid_frame.m_far_artwork_z, deep);
+    if (!deepHit) {
         deep = hit && lit ? world : backgroundWorldAt(input.uv, g_grid_frame.m_inverse_view_projection);
     }
 
@@ -212,10 +231,7 @@ float4 shadeBackground(BackgroundVertexOutput input, uint raster_sample, uint sa
             return float4(0.0, 0.0, 0.0, 1.0);
         }
 
-        // Lighting reconstructs one unshifted 2D receiver. Parallax only
-        // changes the artwork, which shares this incident value after blending.
-        incident = backgroundIncident(world_cells, sampling, int2(floor(input.position.xy)), raster_sample) *
-            backgroundVoxelVisibility(world_cells);
+        incident = backgroundIncident(world_cells, sampling, int2(floor(input.position.xy)), raster_sample);
     }
 
     if (hit && g_grid_frame.m_camera_spot_inverse_width > 0.0) {
@@ -225,7 +241,9 @@ float4 shadeBackground(BackgroundVertexOutput input, uint raster_sample, uint sa
         incident += kCameraSpotHalo * cameraSpotBeam(offset, g_grid_frame.m_tuning);
     }
 
-    float3 result = float3(0.0);
+    float3 far_artwork = float3(0.0);
+    float3 near_artwork = float3(0.0);
+    float near_alpha = 0.0;
     [unroll]
     for (uint index = 0u; index < 4u; ++index) {
         BackgroundLayer layer = g_grid_frame.m_layers[index];
@@ -248,10 +266,25 @@ float4 shadeBackground(BackgroundVertexOutput input, uint raster_sample, uint sa
         // trusting the three channels to stay equal.
         float luma = dot(texel.rgb, float3(0.2126, 0.7152, 0.0722));
         const float3 artwork = luma * tint * backgroundFogGain(layer.m_order);
-        result = lerp(result, artwork, alpha);
+        if (nearest) {
+            near_artwork = artwork;
+            near_alpha = alpha;
+        } else {
+            far_artwork = lerp(far_artwork, artwork, alpha);
+        }
     }
 
-    return float4(result * incident, 1.0);
+    float3 result = lerp(far_artwork, near_artwork, near_alpha) * incident;
+    if (lit && any(g_grid_frame.m_ambient_irradiance > 0.0)) {
+        const float far_visibility = near_alpha < 1.0 && deepHit
+            ? backgroundVoxelVisibility(deep, g_grid_frame.m_far_artwork_z) : 1.0;
+        const float near_visibility = near_alpha > 0.0
+            ? backgroundVoxelVisibility(world, g_grid_frame.m_receiver_z) : 1.0;
+        const float3 visible_artwork = lerp(far_artwork * far_visibility, near_artwork * near_visibility, near_alpha);
+        result += visible_artwork * (g_grid_frame.m_ambient_irradiance / kMaterialPi);
+    }
+
+    return float4(result, 1.0);
 }
 
 // ------------------------------------------------------------------

@@ -2044,6 +2044,17 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 .m_roughness = 0.18f,
                 .m_ior = 1.5f,
                 .m_surface_flags = kGridSurfaceOpticalBlend});
+        stage.m_terrain_visuals.push_back(
+            {.m_material_id = 13u,
+                .m_color_rgba = 0xffffff80u,
+                .m_surface_flags = kGridSurfaceOpticalBlend,
+                .m_transport_model = kGridTransportAbsorbingV1});
+        stage.m_terrain_visuals.push_back(
+            {.m_material_id = 14u,
+                .m_color_rgba = 0xffffff80u,
+                .m_surface_flags = kGridSurfaceOpticalBlend,
+                .m_transport_model = kGridTransportAbsorbingV1,
+                .m_sigma_per_m = {4.0f, 4.0f, 4.0f}});
 
         for (u32 layer = 0u; layer < stage.m_background_layers.size(); ++layer) {
             stage.m_background_layers[layer] = GridBackgroundLayer{
@@ -2085,6 +2096,9 @@ namespace pP::tests::detail::WorldLightingMaterial {
         put(21u, 24u, 10u);
         put(22u, 24u, 11u);
         put(21u, 25u, 12u);
+        put(16u, 15u, 13u);
+        put(18u, 15u, 14u);
+
         for (u32 y = 22u; y <= 27u; ++y) {
             put(16u, y, 7u);
             put(18u, y, 8u);
@@ -2137,7 +2151,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
                                  const std::span<const lighting::PackedCH> ch_override = {},
                                  const bool include_background = false, const bool camera_spotlight = false,
                                  const GridRenderTuning &tuning = {},
-                                 const std::optional<bool> bicubic_hrc_probes = std::nullopt) {
+                                 const std::optional<bool> bicubic_hrc_probes = std::nullopt,
+                                 const float3 ambient = float3{zero_v}) {
             auto ch = uniformCH(float3{1.0f, 1.0f, 1.0f});
             ch.m_coefficients[2u] = float3{sine, sine, sine} / static_cast<float>(kInvSqrtPi);
             const auto packed = lighting::packCH(ch);
@@ -2156,8 +2171,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             }
 
             PPR_TEST_ASSERT(not grid.update(
-                TimeSpan{}, snapshot, spatial_pass != nullptr, float2{1.0f, 1.0f}, 0u, float3{zero_v}, spot_window,
-                tuning));
+                TimeSpan{}, snapshot, spatial_pass != nullptr, float2{1.0f, 1.0f}, 0u, ambient, spot_window, tuning));
 
             const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
                 PPR_RETURN_ERROR_ON_FAIL(GridPass, grid.prepareBackgroundInputs(context, snapshot, viewport, scissor));
@@ -2280,23 +2294,36 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const float3 tangent_wall{24.0f, 24.0f, 0.68f};
         PPR_TEST_ASSERT(red_diffuse(negative_y, tangent_wall) > red_diffuse(positive_y, tangent_wall) + 0.25f);
 
-        const float convex = red_diffuse(uniform, float3{24.078125f, 16.796875f, 0.65f});
-        const float concave = red_diffuse(uniform, float3{24.875f, 27.875f, 0.65f});
-        const float flat = red_diffuse(uniform, float3{24.5f, 16.5f, 0.0f});
+        const float3 ambient{std::numbers::pi_v<float>};
+        const auto with_fill = capture(0.0f, false, nullptr, {}, false, false, {}, std::nullopt, ambient);
+        const auto fill_visibility = [&](const float3 point) {
+            // Both inputs supply pi irradiance. Comparing at the same hit
+            // cancels the view-dependent BRDF budget, including at a wall.
+            const float hrc = red_diffuse(uniform, point);
+            PPR_TEST_ASSERT(hrc > 0.4f);
+            return (red_diffuse(with_fill, point) - hrc) / hrc;
+        };
+
+        const float3 convex_wall{24.078125f, 16.796875f, 0.65f};
+        const float3 concave_wall{24.875f, 27.875f, 0.65f};
+        const float3 flat_point{24.5f, 16.5f, 0.0f};
+
+        const float convex = fill_visibility(convex_wall);
+        const float concave = fill_visibility(concave_wall);
+        const float flat = fill_visibility(flat_point);
         PPR_TEST_ASSERT(concave > 0.4f and concave < 0.83f * convex);
         PPR_TEST_ASSERT(flat > 0.94f and flat > convex);
 
-        // Probe the same material under uniform diffuse light near convex
-        // and concave front contours, and at the centre of a full dual.
+        // The ambient fill retains contact occlusion at convex and concave
+        // front contours and matches the wall at their join.
         const float3 full_front{20.0f, 18.0f, 0.0f};
         const float3 convex_front{24.155f, 16.845f, 0.0f};
         const float3 concave_front{24.895f, 27.895f, 0.0f};
-        const float full_diffuse = red_diffuse(uniform, full_front);
-        const float convex_response = red_diffuse(uniform, convex_front) / full_diffuse;
-        const float concave_response = red_diffuse(uniform, concave_front) / full_diffuse;
-        PPR_TEST_ASSERT(std::abs(full_diffuse - flat) < 0.005f);
-        PPR_TEST_ASSERT(std::abs(convex_response - (1.0f - 0.45f * 0.35f / 3.0f)) < 0.025f);
-        PPR_TEST_ASSERT(std::abs(concave_response - (1.0f - 0.45f * 0.35f)) < 0.035f);
+        const float convex_response = fill_visibility(convex_front);
+        const float concave_response = fill_visibility(concave_front);
+        PPR_TEST_ASSERT(std::abs(fill_visibility(full_front) - flat) < 0.005f);
+        PPR_TEST_ASSERT(std::abs(convex_response - (1.0f - 0.60f * 0.35f / 3.0f)) < 0.025f);
+        PPR_TEST_ASSERT(std::abs(concave_response - (1.0f - 0.60f * 0.35f)) < 0.035f);
 
         const float3 join_wall{24.875f, 27.875f, 0.18f};
         float join_depth{};
@@ -2304,7 +2331,8 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const float wall_z = model.m_origin.z +
                              snapshot.m_projection[3][2] / (join_depth - snapshot.m_projection[2][2]);
         PPR_TEST_ASSERT(wall_z > 0.0f and wall_z < 0.4f);
-        const float wall_occlusion = 1.0f - red_diffuse(uniform, join_wall) / full_diffuse;
+
+        const float wall_occlusion = 1.0f - fill_visibility(join_wall);
         const float at_join = 1.0f - wall_occlusion * 0.35f / (0.35f + 0.65f * wall_z);
         PPR_TEST_ASSERT(std::abs(at_join - concave_response) < 0.035f);
 
@@ -2324,17 +2352,32 @@ namespace pP::tests::detail::WorldLightingMaterial {
         const auto clear_depth = readTexture(fixture.device(), *depth);
         const float3 glass{22.5f, 22.5f, 0.0f};
         const float3 baked_artwork = rgb(bake, glass);
-        const float3 open_receiver{17.0f, 18.4f, grid.backdropReceiverZ()};
-        const float3 rim_receiver{23.95f, 20.5f, grid.backdropReceiverZ()};
-        const float3 joined_receiver{20.0f, 18.0f, grid.backdropReceiverZ()};
+        const float3 open_receiver{17.0f, 18.4f, grid.backdropReceiverZ(0u)};
+        const float3 rim_receiver{23.95f, 20.5f, grid.backdropReceiverZ(0u)};
+        const float3 joined_receiver{20.0f, 18.0f, grid.backdropReceiverZ(0u)};
         const float open_artwork = rgb(bake, open_receiver).z;
         const float rim_artwork = rgb(bake, rim_receiver).z;
         const float joined_artwork = rgb(bake, joined_receiver).z;
         PPR_TEST_ASSERT(std::abs(open_artwork - 0.6f) <= 0.003f);
-        PPR_TEST_ASSERT(rim_artwork < open_artwork - 0.03f and joined_artwork < rim_artwork - 0.03f);
+        PPR_TEST_ASSERT(std::abs(rim_artwork - open_artwork) < 0.003f);
+        PPR_TEST_ASSERT(std::abs(joined_artwork - open_artwork) < 0.003f);
 
-        const auto unoccluded = capture(0.0f, true, nullptr, {}, false, false, {.m_backdrop_occlusion = 0.0f});
-        PPR_TEST_ASSERT(std::abs(rgb(unoccluded, joined_receiver).z - open_artwork) < 0.003f);
+        const auto ambient_backdrop = capture(0.0f, true, nullptr, {}, false, false, {}, std::nullopt, ambient);
+        const auto unoccluded = capture(
+            0.0f, true, nullptr, {}, false, false, {.m_backdrop_occlusion = 0.0f}, std::nullopt, ambient);
+        PPR_TEST_ASSERT(std::abs(rgb(unoccluded, joined_receiver).z - 1.2f) < 0.003f);
+
+        // The solid join fully occludes the local corner. Three cells of separation
+        // reduce the 0.60 contact strength tenfold on the far plane.
+        const float far_contact = rgb(unoccluded, joined_receiver).z - rgb(ambient_backdrop, joined_receiver).z;
+        PPR_TEST_ASSERT(std::abs(far_contact - 0.036f) < 0.004f);
+
+        // The panes have identical display alpha. Only the absorbing pane
+        // reduces ambient visibility, even when both are seen in the bake.
+        const float3 clear_pane{16.5f, 15.5f, grid.backdropReceiverZ(0u)};
+        const float3 absorbing_pane{18.5f, 15.5f, grid.backdropReceiverZ(0u)};
+        PPR_TEST_ASSERT(close3(rgb(ambient_backdrop, clear_pane), rgb(unoccluded, clear_pane), 0.002f));
+        PPR_TEST_ASSERT(rgb(ambient_backdrop, absorbing_pane).z < rgb(unoccluded, absorbing_pane).z - 0.005f);
 
         const float3 transmitted = rgb(uniform, glass);
         PPR_TEST_ASSERT(transmitted.z > 0.25f and close3(transmitted, baked_artwork, 0.003f));
@@ -3159,12 +3202,12 @@ namespace pP::tests::detail::WorldLightingMaterial {
                 {"m_material_gradient_scale_y", 340u}, {"m_reserved_sampling1", 344u}, {"m_reserved_sampling2", 348u},
                 {"m_ambient_irradiance", 352u}, {"m_tuning", 368u}});
         verify_frame(
-            "grid_background.slang", "grid_background", 304u,
+            "grid_background.slang", "grid_background", 320u,
             {{"m_inverse_view_projection", 0u}, {"m_layers", 64u}, {"m_camera_origin", 192u}, {"m_raster_extent", 200u},
                 {"m_cell_size_m", 208u}, {"m_receiver_z", 212u}, {"m_sampling", 216u}, {"m_lighting_flags", 220u},
                 {"m_far_artwork_z", 224u}, {"m_terrain_edge", 228u}, {"m_camera_spot_center", 232u},
                 {"m_camera_spot_inverse_width", 240u}, {"m_terrain_visual_count", 244u}, {"m_reserved0", 248u},
-                {"m_reserved1", 252u}, {"m_tuning", 256u}});
+                {"m_reserved1", 252u}, {"m_ambient_irradiance", 256u}, {"m_slab_rear_z", 268u}, {"m_tuning", 272u}});
     };
 
     // ------------------------------------------------------------------
@@ -3566,7 +3609,7 @@ namespace pP::tests::detail::WorldLightingMaterial {
             cases.size(), maximum_error, float(actual[4u].x), float(actual[4u].y));
     };
 
-    PPR_UNIT_TEST (terrain_ao_modulates_the_whole_indirect_response) {
+    PPR_UNIT_TEST (terrain_material_ao_treats_diffuse_and_specular_separately) {
         Fixture fixture{};
         fixture.initialize();
         PPR_DEFER {
@@ -3578,26 +3621,29 @@ namespace pP::tests::detail::WorldLightingMaterial {
             cases[i] = terrainProbeCase();
             cases[i].m_environment.z = 0.5f * static_cast<float>(i % 3u);
             cases[i].m_parameters.x = i >= 3u ? 1.0f : 0.0f;
+            if (i >= 3u) {
+                cases[i].m_parameters.y = 0.0f;
+                cases[i].m_view = float4{std::sqrt(15.0f) / 4.0f, 0.0f, 0.25f, 0.0f};
+            }
         }
 
         const auto actual = runProbe(fixture, "probeTerrainPbr", cases);
         for (u32 channel = 0u; channel < 3u; ++channel) {
             const float emission = cases[0u].m_authored[channel] + cases[0u].m_thermal[channel];
-            // AO attenuates diffuse irradiance and probe specular together, so
-            // zero AO leaves only the emission terms and each AO step adds the
-            // same half of the complete indirect response.
+            // This IOR at normal incidence gives linear diffuse visibility.
             PPR_TEST_ASSERT(std::abs(actual[0u][channel] - emission) < 0.001f);
 
             const float step = actual[1u][channel] - actual[0u][channel];
             PPR_TEST_ASSERT(step > 0.0f);
             PPR_TEST_ASSERT(std::abs((actual[2u][channel] - actual[1u][channel]) - step) < 0.001f);
 
-            // A metal has no diffuse lobe; its probe specular must still follow AO.
+            // The smooth metal at NoV=0.25 has no diffuse lobe. At AO=0.5 its
+            // specular visibility is sqrt(0.25 + 0.5) - 0.5, not 0.5.
             PPR_TEST_ASSERT(std::abs(actual[3u][channel] - emission) < 0.001f);
 
-            const float metal_step = actual[4u][channel] - actual[3u][channel];
-            PPR_TEST_ASSERT(metal_step > 0.0f);
-            PPR_TEST_ASSERT(std::abs((actual[5u][channel] - actual[4u][channel]) - metal_step) < 0.001f);
+            const float metal_specular = actual[5u][channel] - emission;
+            PPR_TEST_ASSERT(metal_specular > 0.0f);
+            PPR_TEST_ASSERT(std::abs(actual[4u][channel] - emission - 0.3660254f * metal_specular) < 0.001f);
         }
 
         std::println(
@@ -14679,7 +14725,7 @@ namespace pP::tests {
                 detail::WorldLightingMaterial::terrain_texture_footprint_selects_one_finer_mip_in_a_fragment_draw,
                 detail::WorldLightingMaterial::terrain_relief_does_not_move_the_ao_or_roughness_sample,
                 detail::WorldLightingMaterial::terrain_relief_uses_fixed_ortho_tilt_and_bounded_perspective,
-                detail::WorldLightingMaterial::terrain_ao_modulates_the_whole_indirect_response,
+                detail::WorldLightingMaterial::terrain_material_ao_treats_diffuse_and_specular_separately,
                 detail::WorldLightingMaterial::terrain_anisotropy_preserves_dc_bounds_and_specular_bits,
                 detail::WorldLightingMaterial::background_receives_once_at_the_perspective_rear_hit,
                 detail::WorldLightingMaterial::opaque_thermal_glow_and_receive_only_thermal_exclusion,
