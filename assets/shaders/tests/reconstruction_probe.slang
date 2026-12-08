@@ -141,6 +141,12 @@ MotionProbeFragment fragmentReconstructionMotionProbe(ProbeOutput input, uint sa
         motion.w = packSceneMotionOverlay(2.0, 1.0);
     }
 
+    if (g_probe.m_mode == 23u) {
+        // The second material shares the native footprint. It must not be
+        // reused under only the dominant material's key when that key survives.
+        motion.w += 32768.0;
+    }
+
     return {scene.m_color, motion, scene.m_depth};
 }
 

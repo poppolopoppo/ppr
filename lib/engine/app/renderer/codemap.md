@@ -310,15 +310,19 @@ guarded, jittered scene camera.
 Gas culling and the backdrop, terrain and gas draws use the original scene
 camera. After opaque drawing, the Editor copies the scene-slot D32 without
 resolving it and resumes with color, depth and motion loaded in the same submission.
-Body and marker test the opaque snapshot independently at their original scene
-sample and add their disjoint premultiplied contributions. RGB uses
+The body partitions its contour coverage among the categorical taps using
+footprint-integrated weights. Each material and the marker shade and test the
+opaque snapshot independently; their disjoint premultiplied contributions add
+before the scene blend. RGB uses
 `One/InvSrcAlpha`. Solid, liquid and gas write a motion record only where
 they contribute. The record follows the visible contributor and reduces
 confidence for fractional coverage and incompatible motion. GridPass matches
 stable IDs against an immutable GPU snapshot of the packed centres drawn by
 the last accepted Stage B; Stage A alone cannot advance that baseline.
 Hable follows the chosen native sample's motion and checks the corresponding
-resolved visibility before blending history.
+resolved visibility before blending history. A footprint split between particle
+materials marks its composite color as ineligible for history under a single
+material key, including after one of those materials moves away.
 Optical particles never write D32. Fully opaque coverage may write scene depth;
 fractional opaque coverage cannot occlude later draws exactly with one D32 value.
 The 1× pixel-debug path averages four footprints against the same opaque depth

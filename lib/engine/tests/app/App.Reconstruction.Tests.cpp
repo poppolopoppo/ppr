@@ -1811,6 +1811,24 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(output.m_alpha[probe.offset(int2{4, 4})] == 2.0f);
         };
 
+        PPR_UNIT_TEST (gpu_motion_drops_interfacial_history_when_only_one_material_remains) {
+            SceneMotionProbe probe;
+            probe.initialize();
+            PPR_DEFER {
+                probe.m_fixture.shutdown();
+            };
+
+            const int2 pixel{8, 8};
+            const auto prior = probe.m_fixture.resolveScene(probe.render(23u));
+            probe.seed(prior.m_view, pixel);
+
+            const auto revealed = probe.m_fixture.resolveScene(probe.render(15u));
+            const auto output = probe.m_fixture.readResolved(revealed.m_view, probe.m_grid);
+            const auto phase = probe.m_fixture.m_pass.historyStamp().m_phase;
+            const float current = probe.spatial(pixel, phase).x;
+            PPR_TEST_ASSERT(Gpu::toHalf(output.m_rgb[probe.offset(pixel)].x) == Gpu::toHalf(current));
+        };
+
         void exerciseParticleMotionRows(SceneMotionProbe &probe, ReconstructionPass &pass, GridPass &grid) {
             auto &fixture = probe.m_fixture;
             auto &device = fixture.m_rhi->getDevice();
@@ -3213,7 +3231,7 @@ namespace pP::tests::detail {
 
             static float previousDepth(const Sample &sample) {
                 const auto packed = static_cast<u32>(std::bit_cast<float>(sample[3]));
-                return Gpu::fromHalf(static_cast<u16>(packed));
+                return Gpu::fromHalf(static_cast<u16>(packed & 0x7fffu));
             }
         };
 
@@ -5982,6 +6000,7 @@ namespace pP::tests::detail {
                 gpu_motion_coverage_selects_current_visibility,
                 gpu_motion_mixed_reveal_and_ineligible_actor,
                 gpu_motion_full_overlay_supersedes_every_prior_sample,
+                gpu_motion_drops_interfacial_history_when_only_one_material_remains,
                 gpu_particle_motion_matches_accepted_rows,
                 gpu_particle_motion_snapshot_follows_resolve_fence,
                 gpu_temporal_motion_and_offscreen_history,

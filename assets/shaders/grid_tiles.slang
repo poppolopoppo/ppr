@@ -1457,37 +1457,52 @@ struct ParticleSurfaceReconstruction {
     float4 m_motion_weights;
 };
 
+struct ParticleSurfaceTaps {
+    uint4 labels;
+    uint4 rows;
+    float4 attributes[4];
+};
+
+ParticleSurfaceTaps particleSurfaceTaps(int2 base, int2 extent) {
+    ParticleSurfaceTaps taps = (ParticleSurfaceTaps) 0;
+    [unroll]
+    for (uint tap = 0u; tap < 4u; ++tap) {
+        const int2 texel = base + int2(int(tap & 1u), int(tap >> 1u));
+        if (all(texel >= 0) && all(texel < extent)) {
+            const uint owner = g_particle_label.Load(int3(texel, 0));
+            taps.labels[tap] = particleFieldMaterial(owner);
+            taps.rows[tap] = particleFieldRow(owner);
+            if (taps.labels[tap] != 0u)
+                taps.attributes[tap] = g_particle_base.Load(int3(texel, 0));
+        }
+    }
+
+    return taps;
+}
+
+float4 particleSurfaceWeights(float2 fraction) {
+    return float4(
+        (1.0 - fraction.x) * (1.0 - fraction.y), fraction.x * (1.0 - fraction.y),
+        (1.0 - fraction.x) * fraction.y, fraction.x * fraction.y);
+}
+
 // The contour decides coverage independently of material. From the same
 // density cell, select the closest valid contributing tap, then reconstruct
 // only its label's attributes. Air can dilute the chord but cannot veto a hit.
 bool particleSurfaceReconstruct(
-    int2 base, int2 extent, float2 fraction, out ParticleSurfaceReconstruction result) {
+    int2 base, int2 extent, ParticleSurfaceTaps taps, float2 fraction, out ParticleSurfaceReconstruction result,
+    uint material = 0u) {
     result = (ParticleSurfaceReconstruction) 0;
 
-    float beta[4] = {
-        (1.0 - fraction.x) * (1.0 - fraction.y), fraction.x * (1.0 - fraction.y), (1.0 - fraction.x) * fraction.y,
-        fraction.x * fraction.y};
-    uint4 labels = uint4(0u);
+    const float4 beta = particleSurfaceWeights(fraction);
     float4 depths = float4(0.0);
-    float4 attributes[4];
-    uint nearest_label = 0u;
+    uint nearest_label = material;
     float nearest_weight = 0.0;
     [unroll]
     for (uint tap = 0u; tap < 4u; ++tap) {
-        int2 texel = base + int2(int(tap & 1u), int(tap >> 1u));
-        attributes[tap] = 0.0;
-        if (all(texel >= 0) && all(texel < extent)) {
-            const uint owner = g_particle_label.Load(int3(texel, 0));
-            uint label = particleFieldMaterial(owner);
-            labels[tap] = label;
-            result.m_rows[tap] = particleFieldRow(owner);
-            if (label != 0u) {
-                attributes[tap] = g_particle_base.Load(int3(texel, 0));
-                if (attributes[tap].a > 0.0 && beta[tap] >= nearest_weight) {
-                    nearest_label = label;
-                    nearest_weight = beta[tap];
-                }
-            }
+        if (material == 0u && taps.attributes[tap].a > 0.0 && beta[tap] >= nearest_weight) {
+            nearest_label = taps.labels[tap];
+            nearest_weight = beta[tap];
         }
     }
 
@@ -1504,7 +1519,7 @@ bool particleSurfaceReconstruct(
     bool liquid = particleMaterialLiquid(visual);
     for (uint tap = 0u; tap < 4u; ++tap) {
         int2 texel = base + int2(int(tap & 1u), int(tap >> 1u));
-        uint label = labels[tap];
+        uint label = taps.labels[tap];
         float weight = beta[tap];
         if (label == nearest_label) {
             float4 geometry = g_particle_normal.Load(int3(texel, 0));
@@ -1514,10 +1529,10 @@ bool particleSurfaceReconstruct(
                 geometry.r = 64.0;
 
             admitted += weight;
-            base_sum += weight * attributes[tap];
+            base_sum += weight * taps.attributes[tap];
             normal_sum += weight * geometry;
             lighting_sum += weight * lighting.rgb;
-            if (attributes[tap].a > 0.0) { result.m_motion_weights[tap] = weight; }
+            if (taps.attributes[tap].a > 0.0) { result.m_motion_weights[tap] = weight; }
         } else if (label == 0u) {
             admitted += weight;
         }
@@ -1527,6 +1542,7 @@ bool particleSurfaceReconstruct(
         return false;
 
     result.m_material = nearest_label;
+    result.m_rows = taps.rows;
     result.m_liquid = liquid;
     float density_denominator = max(base_sum.a, kParticleDensityEpsilon);
     result.m_base = base_sum.rgb / density_denominator;
@@ -1547,7 +1563,7 @@ bool particleSurfaceReconstruct(
     }
 
     return particleSurfaceDepthQuotient(
-        labels, depths, nearest_label, fraction, result.m_world_z, result.m_depth_gradient);
+        taps.labels, depths, nearest_label, fraction, result.m_world_z, result.m_depth_gradient);
 }
 
 struct ParticleSurfaceMarker {
@@ -1897,7 +1913,8 @@ ParticleSurfacePiece shadeParticleSurfacePresence(
         int2 cell;
         coverage = particleSurfaceFootprint(pixel, extent, index, marker, cell);
         float2 fraction = float2(pixel - cell) + kParticleSurfaceSamplePositions[index] - 0.5;
-        if (coverage.x > 0.0 && !particleSurfaceReconstruct(cell, extent, fraction, field))
+        if (coverage.x > 0.0 &&
+            !particleSurfaceReconstruct(cell, extent, particleSurfaceTaps(cell, extent), fraction, field))
             coverage.x = 0.0;
     } else {
         // Offscreen 1x callers get the entire pixel footprint, with the
@@ -1910,7 +1927,8 @@ ParticleSurfacePiece shadeParticleSurfacePresence(
             float2 part = particleSurfaceFootprint(pixel, extent, i, candidate_marker, cell);
             ParticleSurfaceReconstruction candidate;
             float2 fraction = 0.5 * float2(pixel - cell) + 0.25;
-            if (part.x > strongest && particleSurfaceReconstruct(cell, extent, fraction, candidate)) {
+            if (part.x > strongest &&
+                particleSurfaceReconstruct(cell, extent, particleSurfaceTaps(cell, extent), fraction, candidate)) {
                 field = candidate;
                 strongest = part.x;
             }
@@ -1961,6 +1979,35 @@ struct ParticleLayerSample {
     float4 m_motion;
 };
 
+// Integrate each bilinear basis over the quadrant. Its mean is the value at
+// the quadrant centre. Normalize the material shares independently of the
+// contour area so an empty corner cannot open a seam between two bodies.
+float4 particleBodyShares(ParticleSurfaceTaps taps, uint index) {
+    const float2 centre = 0.75 - 0.5 * particleFootprintQuadrant(index);
+    float4 shares = particleSurfaceWeights(centre);
+    [unroll]
+    for (uint tap = 0u; tap < 4u; ++tap) {
+        if (!(taps.attributes[tap].a > 0.0))
+            shares[tap] = 0.0;
+    }
+
+    const float total = dot(shares, float4(1.0));
+
+    // Merge repeated identities before shading. Every label within this
+    // footprint has at least one of the four original categorical taps.
+    for (uint tap = 1u; tap < 4u; ++tap) {
+        for (uint prior = 0u; prior < tap; ++prior) {
+            if (taps.labels[prior] == taps.labels[tap]) {
+                shares[prior] += shares[tap];
+                shares[tap] = 0.0;
+                break;
+            }
+        }
+    }
+
+    return total > 0.0 ? shares / total : float4(0.0);
+}
+
 float4 particleBodyMotion(ParticleSurfaceReconstruction field, float3 hit, float2 raster, float coverage) {
     ParticleMotionDelta deltas[4];
     float reference_weight = 0.0;
@@ -2004,21 +2051,47 @@ ParticleLayerSample particleSurfaceLayerSample(
     int2 cell;
     float2 coverage = particleSurfaceFootprint(pixel, extent, index, marker, cell);
     float2 fraction = float2(pixel - cell) + kParticleSurfaceSamplePositions[index] - 0.5;
-    ParticleSurfaceReconstruction field;
     ParticleLayerSample result = {float4(0.0), 1.0, float4(0.0)};
     const float2 raster = float2(pixel - crop_origin) + kParticleSurfaceSamplePositions[index];
-    float body_coverage = 0.0;
-    if (coverage.x > 0.0 && particleSurfaceReconstruct(cell, extent, fraction, field)) {
-        ParticleSurfacePiece body = shadeParticleSurfaceBody(uv, sampler, pixel, index, field, coverage.x,
-            crop_origin);
-        float4 visible = visibleParticlePiece(body, occluder_depth);
-        result.m_color += visible;
-        body_coverage = visible.a;
-        if (write_motion && body_coverage > 0.0) {
-            result.m_motion = particleBodyMotion(field, body.m_hit, raster, body_coverage);
+
+    float strongest = 0.0;
+    uint visible_material = 0u;
+    bool mixed_material = false;
+    if (coverage.x > 0.0) {
+        const ParticleSurfaceTaps taps = particleSurfaceTaps(cell, extent);
+        const float4 shares = particleBodyShares(taps, index);
+        bool fully_opaque = coverage.x == 1.0 && any(shares > 0.0);
+        float farthest = 0.0;
+        for (uint tap = 0u; tap < 4u; ++tap) {
+            const float area = coverage.x * shares[tap];
+            if (!(area > 0.0)) { continue; }
+
+            ParticleSurfaceReconstruction field;
+            if (!particleSurfaceReconstruct(cell, extent, taps, fraction, field, taps.labels[tap])) {
+                fully_opaque = false;
+                continue;
+            }
+
+            const ParticleSurfacePiece body =
+                shadeParticleSurfaceBody(uv, sampler, pixel, index, field, area, crop_origin);
+            const float4 visible = visibleParticlePiece(body, occluder_depth);
+            result.m_color += visible;
+            if (write_motion && visible.a > 0.0) {
+                mixed_material = mixed_material || (visible_material != 0u && visible_material != field.m_material);
+                visible_material = field.m_material;
+                if (visible.a > strongest) {
+                    result.m_motion = particleBodyMotion(field, body.m_hit, raster, visible.a);
+                    strongest = visible.a;
+                }
+            }
+
+            fully_opaque = fully_opaque && visible.a == area &&
+                particleSurfaceClass(field.m_material) != kParticleDrawOptical;
+            farthest = max(farthest, body.m_depth);
         }
-        if (coverage.x == 1.0 && visible.a == 1.0 && particleSurfaceClass(field.m_material) != kParticleDrawOptical)
-            result.m_opaque_depth = body.m_depth;
+
+        if (fully_opaque)
+            result.m_opaque_depth = farthest;
     }
 
     float marker_coverage = coverage.y;
@@ -2035,7 +2108,9 @@ ParticleLayerSample particleSurfaceLayerSample(
             marker_coverage, crop_origin);
         float4 visible = visibleParticlePiece(presence, occluder_depth);
         result.m_color += visible;
-        if (write_motion && visible.a > body_coverage) {
+        if (write_motion && visible.a > 0.0)
+            mixed_material = mixed_material || (visible_material != 0u && visible_material != marker.m_material);
+        if (write_motion && visible.a > strongest) {
             const uint cls = particleSurfaceClass(marker.m_material) == kParticleDrawOptical ? 2u : 1u;
             const ParticleMotionDelta delta = g_particle_motion[marker.m_row];
             result.m_motion = particleMotionRecord((cls << 12u) | marker.m_material, presence.m_hit, raster,
@@ -2047,6 +2122,9 @@ ParticleLayerSample particleSurfaceLayerSample(
 
     // Both contributions carry their own material response and visibility.
     // Their areas are disjoint, so they add before the layer is blended.
+    if (mixed_material)
+        result.m_motion.w += float(kMotionMixedMaterialBit);
+
     return result;
 }
 

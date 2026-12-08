@@ -280,8 +280,9 @@ bool compatibleDepth(float first, float second) {
         abs(first - second) <= 4.0 * halfUlp(max(first, second)) + 0.125 * g_reconstruction.m_h;
 }
 
-uint packVisibility(uint key, float view_z, uint support) {
-    return f32tof16(view_z) | (key << 16u) | (support << 30u);
+uint packVisibility(uint key, float view_z, uint support, bool mixed_material = false) {
+    const uint mixed = mixed_material ? kMotionMixedMaterialBit : 0u;
+    return f32tof16(view_z) | mixed | (key << 16u) | (support << 30u);
 }
 
 // Keep the full-footprint bounds rule. A moving or mixed surface can lose
@@ -318,13 +319,20 @@ bool sampleHistory(
             }
             const float4 history = g_history_previous.Load(int3(texel, 0));
             const uint visibility = g_visibility_previous.Load(int3(texel, 0));
+            // A split particle footprint contains multiple shaded materials.
+            // The dominant key alone cannot vouch for its combined color.
+            if ((visibility & kMotionMixedMaterialBit) != 0u) {
+                rejected_tap = true;
+                continue;
+            }
+
             const uint previous_key = (visibility >> 16u) & 16383u;
             const uint prior_support = visibility >> 30u;
             const bool prior_mixed = prior_support == 1u || prior_support == 2u;
             const bool static_surface = key == kMotionBackdropKey || key == kMotionStaticKey;
             if (motion_aware) {
                 if (!(history.a > 0.0) || previous_key != key || (static_surface && prior_mixed) ||
-                    !compatibleDepth(f16tof32(visibility & 65535u), expected_depth)) {
+                    !compatibleDepth(f16tof32(visibility & kMotionDistanceMask), expected_depth)) {
                     rejected_tap = true;
                     continue;
                 }
@@ -464,8 +472,10 @@ bool sameSurface(SceneMotionRecord a, SceneMotionRecord b) {
 void resolveMoving(
     int2 pixel, int2 origin, StencilAddress addresses[7], Reconstructed current, uint eligible,
     SceneMotionRecord records[7]) {
+    bool mixed_material = false;
     for (int i = 0; i < 7; ++i) {
         prepareMotionTap(origin, addresses[i], (eligible & (1u << i)) != 0u, records[i]);
+        mixed_material = mixed_material || records[i].m_mixed_material;
     }
 
     int surface = -1;
@@ -499,7 +509,7 @@ void resolveMoving(
 
     int match = -1;
     float matched_weight = 0.0;
-    if (g_reconstruction.m_history_valid != 0u) {
+    if (g_reconstruction.m_history_valid != 0u && !mixed_material) {
         for (int i = 0; i < 7; ++i) {
             const SceneMotionRecord candidate = records[i];
             if (!sameSurface(visible, candidate) || !validDistance(candidate.m_previous_view_z)) { continue; }
@@ -528,7 +538,7 @@ void resolveMoving(
     }
 
     const uint support = surface_weight == 7.0 ? 3u : (surface_weight >= 3.5 ? 2u : 1u);
-    g_visibility_next[pixel] = packVisibility(visible.m_key, visible.m_view_z, support);
+    g_visibility_next[pixel] = packVisibility(visible.m_key, visible.m_view_z, support, mixed_material);
     g_history_next[pixel] = float4(result, visible.m_view_z);
 }
 

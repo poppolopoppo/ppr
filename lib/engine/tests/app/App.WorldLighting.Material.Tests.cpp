@@ -12773,17 +12773,45 @@ namespace pP::tests::detail::WorldLightingMaterial {
         cohort.m_materials.push_back({.m_material = 11u, .m_color_rgba = 0xff0000ffu, .m_solid = true});
         cohort.m_materials.push_back({.m_material = 12u, .m_color_rgba = 0x00ff00ffu, .m_solid = true});
         cohort.m_radiance = std::array{0.7f, 0.7f, 0.7f};
+        const auto presentation = makePresentationGrid(int2{512, 512}, 1u);
+        PPR_TEST_ASSERT(presentation.has_value());
+        cohort.m_layer_grid = *presentation;
+
         const auto solids = runDensityCohort(fixture, cohort, 1u);
         PPR_TEST_ASSERT(solids.size() == 1u);
 
         const auto &solid = solids.front();
-        PPR_TEST_ASSERT(solid.m_label[a_centre] == 11u and solid.m_label[b_centre] == 12u);
-        PPR_TEST_ASSERT(solid.m_label[band] == 11u or solid.m_label[band] == 12u);
-        PPR_TEST_ASSERT(solid.m_density[band] > 0.0f and solid.m_density[band] <= 0.937f);
+        const u32 guard = (solid.m_raster - raster) / 2u;
+        const auto guarded = [&](const std::size_t pixel) {
+            return (pixel / raster + guard) * solid.m_raster + pixel % raster + guard;
+        };
+        const std::size_t solid_a = guarded(a_centre);
+        const std::size_t solid_b = guarded(b_centre);
+        const std::size_t solid_band = guarded(band);
 
-        PPR_TEST_ASSERT(solid.m_composite[composite_a] > solid.m_composite[composite_a + 1u]);
-        PPR_TEST_ASSERT(solid.m_composite[composite_b] < solid.m_composite[composite_b + 1u]);
-        PPR_TEST_ASSERT(solid.m_composite[band * 4u + 3u] == 1.0f);
+        PPR_TEST_ASSERT(solid.m_label[solid_a] == 11u and solid.m_label[solid_b] == 12u);
+        PPR_TEST_ASSERT(solid.m_label[solid_band] == 11u or solid.m_label[solid_band] == 12u);
+        PPR_TEST_ASSERT(solid.m_density[solid_band] > 0.0f and solid.m_density[solid_band] <= 0.937f);
+
+        PPR_TEST_ASSERT(solid.m_composite[solid_a * 4u] > solid.m_composite[solid_a * 4u + 1u]);
+        PPR_TEST_ASSERT(solid.m_composite[solid_b * 4u] < solid.m_composite[solid_b * 4u + 1u]);
+        PPR_TEST_ASSERT(solid.m_composite[solid_band * 4u + 3u] == 1.0f);
+
+        // Locate the boundary from the categorical field, independently of
+        // the shaded output. The facing footprints must both receive color
+        // from the other side without making a hole in the opaque sheet.
+        std::size_t seam = solid_a;
+        while (seam > solid_b and solid.m_filtered_label[seam - solid.m_raster] == 11u) {
+            seam -= solid.m_raster;
+        }
+
+        PPR_TEST_ASSERT(seam > solid_b and solid.m_filtered_label[seam - solid.m_raster] == 12u);
+        const std::size_t above = (seam - solid.m_raster) * 4u;
+        const std::size_t below = seam * 4u;
+        PPR_TEST_ASSERT(solid.m_composite[above + 3u] == 1.0f);
+        PPR_TEST_ASSERT(solid.m_composite[below + 3u] == 1.0f);
+        PPR_TEST_ASSERT(solid.m_composite[above] > solid.m_composite[solid_b * 4u] + 0.06f);
+        PPR_TEST_ASSERT(solid.m_composite[below + 1u] > solid.m_composite[solid_a * 4u + 1u] + 0.06f);
     }
 
     PPR_UNIT_TEST (particle_surface_two_materials_of_one_class_hold_one_label_per_texel) {
@@ -12841,6 +12869,32 @@ namespace pP::tests::detail::WorldLightingMaterial {
         PPR_TEST_ASSERT(std::abs(frame.m_composite[optical_centre * 4u + 3u] - 0.501961f) <= 2.0e-2f);
         // A double blend would leave 1.0 here; a missed class rejection would too.
         PPR_TEST_ASSERT(frame.m_composite[optical_centre * 4u + 3u] < 0.95f);
+
+        const auto presentation = makePresentationGrid(int2{512, 512}, 1u);
+        PPR_TEST_ASSERT(presentation.has_value());
+        cohort.m_layer_grid = *presentation;
+
+        const auto layers = runDensityCohort(fixture, cohort, 1u);
+        PPR_TEST_ASSERT(layers.size() == 1u);
+        const auto &layer = layers.front();
+        const u32 guard = (layer.m_raster - raster) / 2u;
+        const auto layer_texel = [&](const u32 y) {
+            return std::size_t{y + guard} * layer.m_raster + pixel_x(4.0) + guard;
+        };
+        std::size_t seam = layer_texel(pixel_y(4.0));
+        const std::size_t optical_interior = layer_texel(pixel_y(4.5));
+        while (seam > optical_interior and layer.m_filtered_label[seam - layer.m_raster] == 11u) {
+            seam -= layer.m_raster;
+        }
+
+        PPR_TEST_ASSERT(seam > optical_interior and layer.m_filtered_label[seam - layer.m_raster] == 13u);
+        const float optical_edge = layer.m_composite[(seam - layer.m_raster) * 4u + 3u];
+        const float opaque_edge = layer.m_composite[seam * 4u + 3u];
+        const float optical_alpha = layer.m_composite[optical_interior * 4u + 3u];
+        PPR_TEST_ASSERT(optical_edge > optical_alpha + 0.03f and optical_edge < opaque_edge);
+        PPR_TEST_ASSERT(opaque_edge < 0.97f and opaque_edge > 0.9f);
+        PPR_TEST_ASSERT(std::abs(optical_edge + opaque_edge - (1.0f + optical_alpha)) < 0.015f);
+
         _.log(
             std::format(
                 "WORLD_LIGHTING_MATERIAL particle_surface_two_classes label_o={} label_x={} alpha_o={:.6f} "
