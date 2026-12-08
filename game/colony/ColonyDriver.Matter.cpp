@@ -80,8 +80,8 @@ namespace pP::colony {
         const auto tiles = m_terrain_slab->tileWords();
         m_preparing_runtime = &runtime;
         auto completion = advanceMatterRequest(runtime, EMatterOperation::prepare, [&] {
-            return runtime.beginPrepareResidentWorld(*m_matter, Array<u32>(masks.begin(), masks.end()),
-                                                       Array<u32>(tiles.begin(), tiles.end()));
+            return runtime.beginPrepareResidentWorld(
+                *m_matter, Array<u32>(masks.begin(), masks.end()), Array<u32>(tiles.begin(), tiles.end()));
         });
         PPR_RETURN_UNEXPECTED_ON_FAIL(ColonyMatter, completion);
         if (not *completion) {

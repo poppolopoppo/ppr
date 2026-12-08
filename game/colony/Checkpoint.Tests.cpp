@@ -58,7 +58,8 @@ namespace pP::game::tests::detail::checkpoint {
         std::map<u32, SlabCellWrite> ordered;
         const auto solid = [&](const u16 id) {
             const auto *const material = catalog.findMaterial(id);
-            return material and material->m_representation == EMaterialRepresentation::terrain and
+            return material and
+                   material->m_representation == EMaterialRepresentation::terrain and
                    material->m_phase == EMaterialPhase::solid;
         };
         for (const auto &chunk: chunks) {
@@ -71,9 +72,9 @@ namespace pP::game::tests::detail::checkpoint {
                 const auto next = after ? (*after)[index] : sim::Cell{};
                 if (before != next) {
                     const u32 key = (y << 16u) | x;
-                    ordered.emplace(key, SlabCellWrite{
-                                             key, before.m_element, next.m_element,
-                                             before.m_temperature, next.m_temperature});
+                    ordered.emplace(
+                        key,
+                        SlabCellWrite{key, before.m_element, next.m_element, before.m_temperature, next.m_temperature});
                 }
             }
         }
@@ -111,7 +112,8 @@ namespace pP::game::tests::detail::checkpoint {
                 });
         };
         for (const auto records:
-            {std::span<const sim::MatterParticle>{state.m_records}, std::span<const sim::MatterParticle>{state.m_gas}}) {
+            {std::span<const sim::MatterParticle>{state.m_records},
+                std::span<const sim::MatterParticle>{state.m_gas}}) {
             for (const auto &record: records) {
                 if (covered(record, true) and not covered(record, false)) {
                     return std::optional<MatterState>{};

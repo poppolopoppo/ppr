@@ -2036,5 +2036,4 @@ namespace pP {
             Editor, renderer.provisionFrameCommands(request.m_packet->m_frame_id, draw_scene ? kRenderStageCount : 1u));
         return {};
     }
-
 }

@@ -101,13 +101,15 @@ export namespace pP {
         bool *m_written{};
         u32 m_first{};
 
-        template <typename Encoder> void begin(Encoder &encoder) const {
+        template<typename Encoder>
+        void begin(Encoder &encoder) const {
             if (m_pool) {
                 encoder.writeTimestamp(m_pool, m_first);
             }
         }
 
-        template <typename Encoder> void end(Encoder &encoder, const bool ran) const {
+        template<typename Encoder>
+        void end(Encoder &encoder, const bool ran) const {
             if (m_pool and ran) {
                 encoder.writeTimestamp(m_pool, m_first + 1u);
                 *m_written = true;

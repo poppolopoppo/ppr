@@ -1174,12 +1174,15 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
                 const u64 cells = static_cast<u64>(terrain.m_width) * terrain.m_height;
                 const u64 tiles = ((u64{terrain.m_width} + 7u) / 8u) * ((u64{terrain.m_height} + 7u) / 8u);
                 const auto valid_words = [](const std::span<const u32> words, const u64 bits) {
-                    return bits != 0u and words.size() == (bits + 31u) / 32u and
+                    return bits != 0u and
+                           words.size() == (bits + 31u) / 32u and
                            (bits % 32u == 0u or (words.back() >> (bits % 32u)) == 0u);
                 };
                 const bool valid = cells <= std::numeric_limits<u32>::max() and
-                                   valid_words(mask_words, cells * 4u) and valid_words(tile_words, tiles) and
-                                   std::isfinite(terrain.m_origin_x) and std::isfinite(terrain.m_origin_y) and
+                                   valid_words(mask_words, cells * 4u) and
+                                   valid_words(tile_words, tiles) and
+                                   std::isfinite(terrain.m_origin_x) and
+                                   std::isfinite(terrain.m_origin_y) and
                                    terrainContactEpsilon(
                                        terrain.m_origin_x, terrain.m_origin_y, terrain.m_width, terrain.m_height) <
                                        1.0f / 32.0f;
@@ -1592,12 +1595,13 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
         const bool append_collected = state.m_replacement and
                                       not state.m_inflight and
                                       state.m_replacement_signal == 0u and
-                                      state.m_replacement->m_terrain_masks.get() == state.m_particles.m_terrain_masks.get() and
+                                      state.m_replacement->m_terrain_masks.get() ==
+                                          state.m_particles.m_terrain_masks.get() and
                                       state.m_replacement->m_terrain_boundary_tiles.get() ==
                                           state.m_particles.m_terrain_boundary_tiles.get();
         PPR_RETURN_ERROR_ON_FAIL(
             MatterGpu, not busy() or append_collected ? std::error_code{}
-                                                       : std::make_error_code(std::errc::device_or_resource_busy));
+                                                      : std::make_error_code(std::errc::device_or_resource_busy));
 
         GpuEnvironment &environment = state.m_particles.m_environment;
         const u32 boundary_flag = has_any_boundary ? 1u : 0u;
@@ -1730,7 +1734,9 @@ void buildOccupancy(uint3 dispatchID : SV_DispatchThreadID) {
 
     void GpuSolver::publishTerrainEdit() noexcept {
         PPR_ASSERT(
-            m_state and not busy() and m_state->m_terrain_patch_signal == 0u and
+            m_state and
+            not busy() and
+            m_state->m_terrain_patch_signal == 0u and
             m_state->m_accounting.m_epoch != std::numeric_limits<u64>::max());
         ++m_state->m_accounting.m_epoch;
         m_state->m_live_epoch->store(m_state->m_accounting.m_epoch, std::memory_order_release);

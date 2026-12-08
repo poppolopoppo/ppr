@@ -411,7 +411,8 @@ y_fine=0
                 {"paint_rectangle", {0u, 0, 0, Paint{{"rock"}, definition::Rectangle{2u, 3u}}}},
                 {"paint_ellipse", {1u, 0, 0, Paint{{"rock"}, Ellipse{2u, 3u}}}},
                 {"paint_capsule", {2u, 0, 0, Paint{{"rock"}, Capsule{2, 3, 0.5}}}},
-                {"cut", {3u, 0, 0, Carve{definition::Rectangle{2u, 3u}}}}, {"carve_ellipse", {4u, 0, 0, Carve{Ellipse{2u, 3u}}}},
+                {"cut", {3u, 0, 0, Carve{definition::Rectangle{2u, 3u}}}},
+                {"carve_ellipse", {4u, 0, 0, Carve{Ellipse{2u, 3u}}}},
                 {"carve_capsule", {5u, 0, 0, Carve{Capsule{2, 3, 0.5}}}}};
             const auto expected = semanticHash(source, source);
             auto reordered = source;
