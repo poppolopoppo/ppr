@@ -333,6 +333,16 @@ export namespace pP {
                    m_depth_stencil_format == rhi::Format::D32Float;
         }
 
+        [[nodiscard]] bool hasParticleLayers() const noexcept {
+            return m_color_format_count == 4u and
+                   m_color_formats[0] == rhi::Format::RGBA16Float and
+                   m_color_formats[1] == kSceneMotionFormat and
+                   m_color_formats[2] == rhi::Format::RGBA32Uint and
+                   m_color_formats[3] == rhi::Format::RGBA32Uint and
+                   m_sample_count == SampleCount::x4 and
+                   m_depth_stencil_format == rhi::Format::D32Float;
+        }
+
         [[nodiscard]] bool operator==(const RenderPipelineSignature &other) const noexcept {
             return m_sample_count == other.m_sample_count and
                    m_sample_quality == other.m_sample_quality and

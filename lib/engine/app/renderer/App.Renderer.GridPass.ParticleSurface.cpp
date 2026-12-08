@@ -44,6 +44,22 @@ namespace pP {
             return {.offset = 0u, .size = buffer->getDesc().size};
         }
 
+        [[nodiscard]] u32 particleFootprintShift(const CameraSnapshot &camera) noexcept {
+            // NDC spans two units, so these offsets are in half-pixel steps.
+            const float x = camera.m_jitter.x * camera.m_viewport_size.x;
+            const float y = -camera.m_jitter.y * camera.m_viewport_size.y;
+            const auto half_pixel_step = [](const float value) {
+                constexpr float tolerance = 1.0e-5f;
+                return std::abs(value) < tolerance or std::abs(value - 1.0f) < tolerance;
+            };
+
+            if (not half_pixel_step(x) or not half_pixel_step(y)) {
+                return 0u;
+            }
+
+            return u32(x > 0.5f) | (u32(y > 0.5f) << 1u);
+        }
+
         // CPU mirror of grid_tiles.slang's ParticleSurfaceFrame. Field order,
         // widths and offsets are asserted where the program is created.
         struct ParticleSurfaceConstants {
@@ -593,8 +609,9 @@ namespace pP {
         const EParticleSurfacePipelineState state, const bool depth_write, const char *const label,
         const bool write_motion) {
         const auto formats = signature.colorFormats();
+        const bool particle_layers = signature.hasParticleLayers();
         PPR_RETURN_UNEXPECTED_ON_FAIL(
-            GridPass, program != nullptr and not formats.empty() and formats.size() <= 3u
+            GridPass, program != nullptr and not formats.empty() and (formats.size() <= 3u or particle_layers)
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
 
@@ -611,13 +628,18 @@ namespace pP {
         }
 
         if (not cache) {
-            std::array<rhi::ColorTargetDesc, 3u> targets{};
+            std::array<rhi::ColorTargetDesc, RenderPipelineSignature::kMaxColorFormats> targets{};
             for (u32 index = 0u; index < formats.size(); ++index) {
                 auto &target = targets[index];
                 target.format = formats[index];
-                if (index == 1u and signature.hasSceneMotion()) {
+                if (index == 1u and (signature.hasSceneMotion() or particle_layers)) {
                     target.writeMask = write_motion and not depth_write ? rhi::RenderTargetWriteMask::All
                                                                         : rhi::RenderTargetWriteMask::None;
+                    continue;
+                }
+
+                if (index >= 2u and particle_layers) {
+                    target.writeMask = depth_write ? rhi::RenderTargetWriteMask::None : rhi::RenderTargetWriteMask::All;
                     continue;
                 }
 
@@ -1174,11 +1196,21 @@ namespace pP {
         const auto scissor = rhi::ScissorRect::fromSize(u32(raster.m_extent.x), u32(raster.m_extent.y));
         const CameraSnapshot original = m_camera_view;
         m_camera_view = raster.m_camera;
+
+        // A Hable half-pixel step permutes the four footprints. Build density
+        // and markers on one camera-space grid, then remap at scene sampling.
+        if (particleFootprintShift(raster.m_camera) != 0u) {
+            m_camera_view.m_jitter = float2{0.0f};
+            m_camera_view.m_jittered_projection = m_camera_view.m_projection;
+            m_camera_view.m_jittered_view_projection = m_camera_view.m_view_projection;
+            m_camera_view.m_invert_jittered_view_projection = m_camera_view.m_invert_view_projection;
+        }
+
         PPR_DEFER {
             m_camera_view = original;
         };
 
-        return prepareParticleSurface_(context, raster.m_camera, viewport, scissor, raster.m_pixel_world);
+        return prepareParticleSurface_(context, m_camera_view, viewport, scissor, raster.m_pixel_world);
     }
 
     std::error_code GridPass::prepareParticleSurface_(
@@ -1569,10 +1601,14 @@ namespace pP {
         const auto &viewport = context.m_viewport;
         const auto &origin = raster.m_crop_origin;
         const bool msaa = signature.m_sample_count == SampleCount::x4;
+        const bool particle_layers = signature.hasParticleLayers();
+        const bool write_motion = (signature.hasSceneMotion() or particle_layers) and motion and motion->m_snapshot;
         PPR_RETURN_ERROR_ON_FAIL(
             GridPass, (msaa or signature.m_sample_count == SampleCount::x1) and
                               signature.m_depth_stencil_format == rhi::Format::D32Float and
-                              (signature.colorFormats().size() == 1u or signature.hasSceneMotion()) and
+                              (signature.colorFormats().size() == 1u or
+                                  signature.hasSceneMotion() or
+                                  (particle_layers and write_motion)) and
                               signature.colorFormats().front() == rhi::Format::RGBA16Float and
                               source.sampleCount == static_cast<u32>(signature.m_sample_count) and
                               source.sampleQuality == signature.m_sample_quality and
@@ -1588,8 +1624,7 @@ namespace pP {
                           ? std::error_code{}
                           : std::make_error_code(std::errc::invalid_argument));
 
-        const bool write_motion = signature.hasSceneMotion() and motion and motion->m_snapshot;
-        auto &program = m_particle_scene_programs[write_motion ? 2u : (msaa ? 1u : 0u)];
+        auto &program = m_particle_scene_programs[particle_layers ? 3u : (write_motion ? 2u : (msaa ? 1u : 0u))];
         if (not program) {
             shader::SharedModule module{};
             PPR_RETURN_ERROR_ON_FAIL(
@@ -1597,12 +1632,13 @@ namespace pP {
                 m_shader_service->loadModuleFromFile(
                     m_content_dir / TEXT("shaders") / TEXT("grid_tiles.slang"), "grid_tiles", module.writeRef()));
             PPR_RETURN_ERROR_ON_FAIL(
-                GridPass,
-                createParticleSurfaceProgram(
-                    context.m_device, module, "vertexParticleSurfaceComposite",
-                    write_motion ? "fragmentParticleSurfaceSceneMotion"
-                                 : (msaa ? "fragmentParticleSurfaceScene" : "fragmentParticleSurfaceSceneSingle"),
-                    program));
+                GridPass, createParticleSurfaceProgram(
+                              context.m_device, module, "vertexParticleSurfaceComposite",
+                              particle_layers ? "fragmentParticleSurfaceSceneLayers"
+                                              : (write_motion ? "fragmentParticleSurfaceSceneMotion"
+                                                              : (msaa ? "fragmentParticleSurfaceScene"
+                                                                      : "fragmentParticleSurfaceSceneSingle")),
+                              program));
         }
 
         constexpr std::array modes{
@@ -1685,7 +1721,9 @@ namespace pP {
         std::array raster_viewport{viewport.originX, viewport.originY, viewport.extentX, viewport.extentY};
         if (scene) {
             raster_viewport = {0.0f, 0.0f, float(slot.m_width), float(slot.m_height)};
-            const std::array<i32, 4u> parameters{scene->m_crop_origin.x, scene->m_crop_origin.y, depth_only ? 1 : 0, 0};
+            const auto shift = static_cast<i32>(particleFootprintShift(scene->m_camera));
+            const std::array<i32, 4u> parameters{
+                scene->m_crop_origin.x, scene->m_crop_origin.y, depth_only ? 1 : 0, shift};
             PPR_RETURN_ERROR_ON_FAIL(
                 GridPass, cursor["g_particle_scene"].setData(parameters.data(), sizeof(parameters)));
 

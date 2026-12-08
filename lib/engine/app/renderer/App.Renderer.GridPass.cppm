@@ -2379,7 +2379,7 @@ export namespace pP {
         std::optional<GridCachedPipeline> m_particle_surface_composite_optical_pipeline{};
         std::optional<RenderPipelineKey> m_particle_surface_layer_key{};
         std::optional<GridCachedPipeline> m_particle_surface_layer_pipeline{};
-        std::array<rhi::ComPtr<rhi::IShaderProgram>, 3u> m_particle_scene_programs{};
+        std::array<rhi::ComPtr<rhi::IShaderProgram>, 4u> m_particle_scene_programs{};
         std::array<std::optional<RenderPipelineKey>, 3u> m_particle_scene_keys{};
         std::array<std::optional<GridCachedPipeline>, 3u> m_particle_scene_pipelines{};
         // The separable smoothing pair. The horizontal pass reads the accumulation

@@ -39,6 +39,16 @@ ProbeFragment shadeReconstructionProbe(float2 pixel, uint sample) {
 
     ProbeFragment output;
     output.m_depth = 1.0;
+    if (g_probe.m_mode == 24u) {
+        // A stationary opaque edge crosses the liquid at a non-lattice
+        // location. m_base.x removes the native camera's horizontal jitter.
+        const float edge = 0.5 * float(g_probe.m_extent.x - 3) + float(g_probe.m_scene_crop_lead) + 0.25;
+        const bool wall = pixel.x - g_probe.m_base.x >= edge;
+        output.m_color = float4(wall ? float3(2.0, 0.75, 0.25) : float3(4.0, 1.0, 0.5), 1.0);
+        output.m_depth = wall ? 0.5 : 1.0;
+        return output;
+    }
+
     if (g_probe.m_mode >= 8u && g_probe.m_mode <= 10u) {
         // Static planar scene: m_base.xy removes the *actual* raster-camera
         // jitter, and m_base.w is its fixed D32. No animation or frame hash.
@@ -111,7 +121,10 @@ struct MotionProbeFragment {
 MotionProbeFragment fragmentReconstructionMotionProbe(ProbeOutput input, uint sample : SV_SampleIndex) {
     const float2 pixel = EvaluateAttributeAtSample(input.m_uv, sample) * float2(g_probe.m_extent);
     ProbeFragment scene = shadeReconstructionProbe(pixel, sample);
+    if (g_probe.m_mode == 24u) { return {scene.m_color, float4(0.0), scene.m_depth}; }
+
     float4 motion = float4(float(sample + 1u), -float(sample + 1u), 0.5, 1.0);
+    if (g_probe.m_mode == 1u) { motion = float4(0.0); }
     if (g_probe.m_mode >= 14u) {
         const bool unmatched = g_probe.m_mode == 14u ||
             (g_probe.m_mode == 16u && all(int2(pixel) == int2(3, 3)) && sample == 0u);

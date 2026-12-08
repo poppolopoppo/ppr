@@ -4,7 +4,7 @@
 // the earlier spatial absolute-gradient snippet. Scene-linear and unexposed:
 // exposure, bloom and display encoding belong to PostProcessPass.
 //
-#include "scene_motion.slang"
+#include "particle_reconstruction_layers.slang"
 
 struct ReconstructionParameters {
     float4x4 m_current_inverse_view_projection;
@@ -28,7 +28,7 @@ struct ReconstructionParameters {
     uint m_motion_enabled;
     uint m_motion_baseline_matches;
     float m_previous_eye_z;
-    uint m_reserved;
+    uint m_particle_history_valid;
 };
 ConstantBuffer<ReconstructionParameters> g_reconstruction;
 
@@ -39,6 +39,12 @@ Texture2D<float4> g_history_previous;
 RWTexture2D<float4> g_history_next;
 Texture2D<uint> g_visibility_previous;
 RWTexture2D<uint> g_visibility_next;
+Texture2DMS<float4, 4> g_scene_underlay;
+Texture2DMS<float, 4> g_scene_opaque_depth;
+Texture2DMS<uint4, 4> g_scene_particle_first;
+Texture2DMS<uint4, 4> g_scene_particle_second;
+Texture2DArray<uint4> g_particle_history_previous;
+RWTexture2DArray<uint4> g_particle_history_next;
 
 // ------------------------------------------------------------------
 // sample pattern and lattice arithmetic
@@ -102,9 +108,10 @@ Reconstructed knownValue(float3 color) {
 // The luminance gradient across the row and
 // the column chooses the horizontal/vertical mean, and the bounds cover all
 // four contributing original samples.
-Reconstructed diamondValue(float3 left, float3 right, float3 up, float3 down) {
-    const float horizontal = max(1.0e-5, abs(luminance(left) - luminance(right)));
-    const float vertical = max(1.0e-5, abs(luminance(up) - luminance(down)));
+Reconstructed diamondValue(float3 d[7], float guide[7], int l, int r, int u, int v) {
+    const float3 left = d[l], right = d[r], up = d[u], down = d[v];
+    const float horizontal = max(1.0e-5, abs(guide[l] - guide[r]));
+    const float vertical = max(1.0e-5, abs(guide[u] - guide[v]));
     const float weight = vertical / (horizontal + vertical);
 
     Reconstructed value;
@@ -138,28 +145,35 @@ Reconstructed latticeValue(
 }
 
 // Node order is (0,0), (1,0), (0,1), (1,1) in (dx,dy).
-Reconstructed reconstructColor(float3 d[7], uint residue) {
+Reconstructed reconstructColor(float3 d[7], float guide[7], uint residue) {
     if (residue == 0) {
         return latticeValue(
-            diamondValue(d[0], d[1], d[2], d[3]), knownValue(d[1]),
-            diamondValue(d[4], d[5], d[2], d[3]), diamondValue(d[4], d[5], d[1], d[6]));
+            diamondValue(d, guide, 0, 1, 2, 3), knownValue(d[1]),
+            diamondValue(d, guide, 4, 5, 2, 3), diamondValue(d, guide, 4, 5, 1, 6));
     }
 
     if (residue == 1) {
         return latticeValue(
-            diamondValue(d[0], d[1], d[2], d[3]), diamondValue(d[0], d[1], d[4], d[5]),
-            diamondValue(d[6], d[5], d[2], d[3]), knownValue(d[5]));
+            diamondValue(d, guide, 0, 1, 2, 3), diamondValue(d, guide, 0, 1, 4, 5),
+            diamondValue(d, guide, 6, 5, 2, 3), knownValue(d[5]));
     }
 
     if (residue == 2) {
         return latticeValue(
-            knownValue(d[0]), diamondValue(d[0], d[1], d[2], d[3]),
-            diamondValue(d[4], d[5], d[0], d[6]), diamondValue(d[4], d[5], d[2], d[3]));
+            knownValue(d[0]), diamondValue(d, guide, 0, 1, 2, 3),
+            diamondValue(d, guide, 4, 5, 0, 6), diamondValue(d, guide, 4, 5, 2, 3));
     }
 
     return latticeValue(
-        diamondValue(d[0], d[1], d[2], d[3]), diamondValue(d[0], d[1], d[4], d[5]),
-        knownValue(d[3]), diamondValue(d[3], d[6], d[4], d[5]));
+        diamondValue(d, guide, 0, 1, 2, 3), diamondValue(d, guide, 0, 1, 4, 5),
+        knownValue(d[3]), diamondValue(d, guide, 3, 6, 4, 5));
+}
+
+Reconstructed reconstructColor(float3 d[7], uint residue) {
+    float guide[7];
+    [unroll]
+    for (int i = 0; i < 7; ++i) { guide[i] = luminance(d[i]); }
+    return reconstructColor(d, guide, residue);
 }
 
 // ------------------------------------------------------------------
@@ -571,6 +585,252 @@ void resolveStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint r
 }
 
 // ------------------------------------------------------------------
+// independent particle and underlay reconstruction
+// ------------------------------------------------------------------
+
+uint2 packLayerHistory(float3 color, SceneMotionRecord record) {
+    return uint2(packRGB9E5(color), packVisibility(record.m_key, record.m_view_z, 0u));
+}
+
+float3 blendLayerHistory(Reconstructed current, int2 pixel, SceneMotionRecord record, bool particle) {
+    if ((g_reconstruction.m_particle_history_valid & 1u) == 0u || !validDistance(record.m_previous_view_z)) {
+        return current.m_color;
+    }
+
+    const float2 centre = float2(pixel) + record.m_delta;
+    if (any(centre < 0.0) || any(centre > float2(g_reconstruction.m_resolved_extent - 1))) {
+        return current.m_color;
+    }
+
+    const int2 base = int2(floor(centre));
+    const float2 fraction = centre - float2(base);
+    float3 correction = float3(0.0);
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            const float weight_x = x == 0 ? 1.0 - fraction.x : fraction.x;
+            const float weight_y = y == 0 ? 1.0 - fraction.y : fraction.y;
+            const float weight = weight_x * weight_y;
+            if (!(weight > 0.0)) { continue; }
+
+            const int2 tap = base + int2(x, y);
+            if (any(tap >= g_reconstruction.m_resolved_extent)) { return current.m_color; }
+
+            const uint4 prior = g_particle_history_previous.Load(int4(tap, particle ? 1 : 0, 0));
+            const uint2 first = prior.xy;
+            const uint2 second = prior.zw;
+            const bool match_first = ((first.y >> 16u) & 16383u) == record.m_key &&
+                compatibleDepth(f16tof32(first.y & kMotionDistanceMask), record.m_previous_view_z);
+            const bool match_second = particle && ((second.y >> 16u) & 16383u) == record.m_key &&
+                compatibleDepth(f16tof32(second.y & kMotionDistanceMask), record.m_previous_view_z);
+            if (match_first || match_second) {
+                const float3 rgb = unpackRGB9E5(match_first ? first.x : second.x);
+                correction += weight * (clamp(rgb, current.m_minimum, current.m_maximum) - current.m_color);
+            }
+        }
+    }
+
+    const float current_weight = lerp(0.05, 0.25, saturate((length(record.m_delta) - 0.1) / 0.4));
+    return current.m_color + (1.0 - current_weight) * record.m_confidence * correction;
+}
+
+SceneMotionRecord underlayMotion(int2 origin, StencilAddress address, bool eligible) {
+    const float depth = g_scene_opaque_depth.Load(origin + address.m_offset, address.m_sample);
+    const float2 raster = nativeRaster(origin, address);
+    const bool covered = depth < 1.0;
+    float3 world;
+    SceneMotionRecord record = (SceneMotionRecord) 0;
+    if (!isfinite(depth) || depth < 0.0 || depth > 1.0) { return record; }
+    if (!(covered ? unprojectRaster(raster, depth, world)
+                  : worldPointOnPlane(raster, g_reconstruction.m_backdrop_world_z, world))) {
+        return record;
+    }
+
+    record.m_key = eligible ? (covered ? kMotionStaticKey : kMotionBackdropKey) : kMotionIneligibleKey;
+    record.m_view_z = world.z - g_reconstruction.m_current_eye_z;
+    record.m_confidence = 1.0;
+    float2 previous_pixel;
+    if (eligible && reprojectPrevious(world, covered, previous_pixel)) {
+        const float2 current_pixel = 2.0 * (raster - float2(g_reconstruction.m_scene_crop_origin) -
+                                            g_reconstruction.m_jitter);
+        record.m_delta = g_reconstruction.m_stationary_view != 0u ? float2(0.0) : previous_pixel - current_pixel;
+        record.m_previous_view_z = world.z - g_reconstruction.m_previous_eye_z;
+    }
+
+    return record;
+}
+
+float3 resolveParticleMaterial(
+    int2 pixel, uint residue, uint4 center, uint4 first[7], uint4 second[7], out uint2 history) {
+    history = uint2(0u);
+    SceneMotionRecord record = unpackParticleReconstructionMotion(center);
+    if (!(record.m_coverage > 0.0)) { return float3(0.0); }
+
+    if (g_reconstruction.m_motion_baseline_matches == 0u) { record.m_previous_view_z = 0.0; }
+    float3 colors[7];
+    for (int i = 0; i < 7; ++i) {
+        const SceneMotionRecord a = unpackParticleReconstructionMotion(first[i]);
+        const SceneMotionRecord b = unpackParticleReconstructionMotion(second[i]);
+        const uint rgb = sameSurface(record, a) ? first[i].x : (sameSurface(record, b) ? second[i].x : center.x);
+        colors[i] = unpackRGB9E5(rgb);
+    }
+
+    const Reconstructed current = reconstructColor(colors, residue);
+    const float3 result = blendLayerHistory(current, pixel, record, true);
+    history = packLayerHistory(result, record);
+    return result * record.m_coverage;
+}
+
+void reconstructContact(
+    int2 origin, StencilAddress addresses[7], uint residue, uint4 first[7], uint4 second[7],
+    float3 underlay[7], out float3 transmitted, out float3 foreground) {
+    float3 transmission[7], source[7];
+    float guide[7];
+    for (int i = 0; i < 7; ++i) {
+        const StencilAddress address = addresses[i];
+        const float3 composite = g_scene.Load(origin + address.m_offset, address.m_sample).rgb;
+        const float first_coverage = f16tof32(first[i].y & 65535u);
+        const float second_coverage = f16tof32(second[i].y & 65535u);
+        transmission[i] = (1.0 - saturate(first_coverage + second_coverage)) * underlay[i];
+        source[i] = first_coverage * unpackRGB9E5(first[i].x) + second_coverage * unpackRGB9E5(second[i].x);
+        guide[i] = luminance(composite);
+    }
+
+    transmitted = reconstructColor(transmission, guide, residue).m_color;
+    foreground = reconstructColor(source, guide, residue).m_color;
+}
+
+// On an unchanged publication, four phases sample distinct shading and
+// opaque visibility within the same footprint. Latch their mean as a unit:
+// presenting a rolling partial sum would reintroduce a four-phase edge.
+bool resolveRepeatableInterface(
+    int2 pixel, bool at_interface, float3 transmitted, float3 foreground,
+    inout uint4 underlay_history, out float3 result) {
+    const uint prior_flags = g_particle_history_previous.Load(int4(pixel, 0, 0)).z;
+    const uint4 prior = g_particle_history_previous.Load(int4(pixel, 2, 0));
+    const uint count = (prior_flags & 3u) + 1u;
+    const bool cycle_interface = at_interface || (prior_flags & 4u) != 0u;
+    const float3 under = unpackRGB9E5(prior.x) + 0.25 * transmitted;
+    const float3 particles = unpackRGB9E5(prior.y) + 0.25 * foreground;
+    uint4 next = uint4(packRGB9E5(under), packRGB9E5(particles), prior.zw);
+
+    bool ready = (prior_flags & 8u) != 0u;
+    if (count == 4u) {
+        ready = cycle_interface;
+        next = uint4(uint2(0u), next.xy);
+        underlay_history.z = ready ? 8u : 0u;
+    } else {
+        underlay_history.z = count | (cycle_interface ? 4u : 0u) | (ready ? 8u : 0u);
+    }
+
+    g_particle_history_next[int3(pixel, 2)] = next;
+    result = unpackRGB9E5(next.z) + unpackRGB9E5(next.w);
+    return ready;
+}
+
+bool resolveLayeredStencil(int2 pixel, int2 origin, StencilAddress addresses[7], uint residue) {
+    g_particle_history_next[int3(pixel, 0)] = uint4(0u);
+    g_particle_history_next[int3(pixel, 1)] = uint4(0u);
+
+    uint4 first[7];
+    uint4 second[7];
+    bool has_particle = false;
+    for (int i = 0; i < 7; ++i) {
+        const StencilAddress address = addresses[i];
+        const int2 source = origin + address.m_offset;
+        const float4 motion = g_scene_motion.Load(source, address.m_sample);
+        // Later terrain/gas has already composed over these shares. Its
+        // color cannot be recovered from the pre-particle underlay.
+        if (motion.w < 0.0 || (particleReconstructionKey(motion) >> 12u) == 3u) {
+            g_particle_history_next[int3(pixel, 2)] = uint4(0u);
+            return false;
+        }
+
+        first[i] = g_scene_particle_first.Load(source, address.m_sample);
+        if (all(first[i] == kParticleReconstructionOverflow)) {
+            g_particle_history_next[int3(pixel, 2)] = uint4(0u);
+            return false;
+        }
+        second[i] = g_scene_particle_second.Load(source, address.m_sample);
+        has_particle = has_particle || (first[i].y & 65535u) != 0u;
+    }
+
+    if (!has_particle && (g_reconstruction.m_particle_history_valid & 2u) == 0u) {
+        g_particle_history_next[int3(pixel, 2)] = uint4(0u);
+        return false;
+    }
+
+    // Exactly one native sample belongs to this output footprint in each
+    // phase. Its integrated area is already on the fixed quadrant grid.
+    // Reconstruct radiance with the stencil without diluting this area into
+    // adjacent footprints using the luminance of the composited scene.
+    static const int kKnownSample[4] = {1, 5, 0, 3};
+    const int known = kKnownSample[residue];
+    const float coverage = saturate(f16tof32(first[known].y & 65535u) + f16tof32(second[known].y & 65535u));
+
+    float3 colors[7];
+    SceneMotionRecord underlay_records[7];
+    bool static_underlay = true;
+    for (int i = 0; i < 7; ++i) {
+        const StencilAddress address = addresses[i];
+        const float4 underlay = g_scene_underlay.Load(origin + address.m_offset, address.m_sample);
+        colors[i] = underlay.rgb;
+        const bool eligible = underlay.a == 1.0 || underlay.a == 2.0 || underlay.a == 3.0;
+        underlay_records[i] = underlayMotion(origin, address, eligible);
+        static_underlay = static_underlay && eligible;
+    }
+
+    const SceneMotionRecord background = underlay_records[known];
+    bool uniform_underlay = background.m_key == kMotionBackdropKey || background.m_key == kMotionStaticKey;
+    for (int i = 0; i < 7; ++i) {
+        uniform_underlay = uniform_underlay && sameSurface(background, underlay_records[i]);
+    }
+
+    uint4 underlay_history = uint4(0u);
+    const bool fixed_area = has_particle && uniform_underlay;
+    float3 transmitted = float3(0.0);
+    float3 foreground = float3(0.0);
+    if (fixed_area) {
+        const Reconstructed current = reconstructColor(colors, residue);
+        const float3 underlay = blendLayerHistory(current, pixel, background, false);
+        underlay_history.xy = packLayerHistory(underlay, background);
+        transmitted = (1.0 - coverage) * underlay;
+
+        uint2 history_first, history_second;
+        foreground = resolveParticleMaterial(pixel, residue, first[known], first, second, history_first) +
+            resolveParticleMaterial(pixel, residue, second[known], first, second, history_second);
+        g_particle_history_next[int3(pixel, 1)] = uint4(history_first, history_second);
+    }
+
+    float3 color = transmitted + foreground;
+    bool stable_interface = false;
+    if (static_underlay && (g_reconstruction.m_particle_history_valid & 2u) != 0u) {
+        if (!fixed_area) {
+            reconstructContact(origin, addresses, residue, first, second, colors, transmitted, foreground);
+        }
+
+        const bool at_interface = has_particle && (!uniform_underlay || coverage < 1.0 ||
+            (second[known].y & 65535u) != 0u);
+        float3 accumulated;
+        stable_interface = resolveRepeatableInterface(
+            pixel, at_interface, transmitted, foreground, underlay_history, accumulated);
+        if (stable_interface) { color = accumulated; }
+    } else {
+        g_particle_history_next[int3(pixel, 2)] = uint4(0u);
+    }
+
+    g_particle_history_next[int3(pixel, 0)] = underlay_history;
+    // The single fixed quadrant represents particle area reliably, but its
+    // native depth test alone cannot represent an opaque silhouette crossing
+    // that quadrant. Use the full stencil until a contact has all four tests.
+    if (!fixed_area && !stable_interface) { return false; }
+
+    g_history_next[pixel] = float4(color, background.m_view_z);
+    // A legacy resolve must never use this composed color under one key.
+    g_visibility_next[pixel] = packVisibility(0u, 0.0, 0u, true);
+    return true;
+}
+
+// ------------------------------------------------------------------
 // entries
 // ------------------------------------------------------------------
 
@@ -594,4 +854,32 @@ void reconstructTemporal(uint3 id : SV_DispatchThreadID) {
     else if (residue == 1) { resolveStencil(pixel, origin, kResidue20, 1u); }
     else if (residue == 2) { resolveStencil(pixel, origin, kResidue02, 2u); }
     else { resolveStencil(pixel, origin, kResidue22, 3u); }
+}
+
+[numthreads(8, 8, 1)]
+void reconstructParticleLayers(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= uint2(g_reconstruction.m_backing_extent))) { return; }
+
+    const int2 pixel = int2(id.xy);
+    if (any(pixel >= g_reconstruction.m_resolved_extent)) {
+        g_history_next[pixel] = float4(0.0);
+        g_visibility_next[pixel] = 0u;
+        g_particle_history_next[int3(pixel, 0)] = uint4(0u);
+        g_particle_history_next[int3(pixel, 1)] = uint4(0u);
+        g_particle_history_next[int3(pixel, 2)] = uint4(0u);
+        return;
+    }
+
+    const int2 base = latticeBase(pixel);
+    const int2 origin = base / 4 + g_reconstruction.m_scene_crop_origin;
+    const uint residue = uint(((base.x >> 1) & 1) | (base.y & 2));
+    if (residue == 0) {
+        if (!resolveLayeredStencil(pixel, origin, kResidue00, 0u)) { resolveStencil(pixel, origin, kResidue00, 0u); }
+    } else if (residue == 1) {
+        if (!resolveLayeredStencil(pixel, origin, kResidue20, 1u)) { resolveStencil(pixel, origin, kResidue20, 1u); }
+    } else if (residue == 2) {
+        if (!resolveLayeredStencil(pixel, origin, kResidue02, 2u)) { resolveStencil(pixel, origin, kResidue02, 2u); }
+    } else {
+        if (!resolveLayeredStencil(pixel, origin, kResidue22, 3u)) { resolveStencil(pixel, origin, kResidue22, 3u); }
+    }
 }

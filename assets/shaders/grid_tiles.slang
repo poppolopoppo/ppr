@@ -7,7 +7,7 @@
 // direct entries below are unchanged.
 #include "grid_particle_density.slang"
 #include "grid_particle_geometry.slang"
-#include "scene_motion.slang"
+#include "particle_reconstruction_layers.slang"
 
 // ------------------------------------------------------------------
 // generic tile and particle frame inputs
@@ -1977,6 +1977,7 @@ struct ParticleLayerSample {
     float4 m_color;
     float m_opaque_depth;
     float4 m_motion;
+    ParticleReconstructionLayers m_layers;
 };
 
 // Integrate each bilinear basis over the quadrant. Its mean is the value at
@@ -2046,12 +2047,23 @@ float4 particleBodyMotion(ParticleSurfaceReconstruction field, float3 hit, float
 
 ParticleLayerSample particleSurfaceLayerSample(
     float2 uv, SamplerState.Handle sampler, int2 pixel, int2 extent, uint index, float occluder_depth,
-    int2 crop_origin = int2(0), bool write_motion = false) {
-    ParticleSurfaceMarker marker = particleSurfaceMarkerAt(pixel, index);
+    int2 crop_origin = int2(0), bool write_motion = false, uint phase_shift = 0u, bool write_layers = false) {
+    // Sample area belongs to an unjittered quadrant; shading, depth and
+    // reprojection still belong to the original native scene sample.
+    const int2 subpixel_shift = int2(phase_shift & 1u, phase_shift >> 1u);
+    const int2 quadrant = 2 * pixel + int2(particleFootprintQuadrant(index)) - subpixel_shift;
+    const int2 field_pixel = quadrant / 2;
+    const uint field_index = uint(quadrant.x & 1) | (uint(quadrant.y & 1) << 1u);
+    ParticleSurfaceMarker marker = particleSurfaceMarkerAt(field_pixel, field_index);
+    const float2 raster_shift = 0.5 * float2(subpixel_shift);
+    marker.m_centre -= raster_shift;
+
     int2 cell;
-    float2 coverage = particleSurfaceFootprint(pixel, extent, index, marker, cell);
-    float2 fraction = float2(pixel - cell) + kParticleSurfaceSamplePositions[index] - 0.5;
-    ParticleLayerSample result = {float4(0.0), 1.0, float4(0.0)};
+    float2 coverage = particleSurfaceFootprint(field_pixel, extent, field_index, marker, cell);
+    const float2 fraction =
+        float2(pixel - cell) + kParticleSurfaceSamplePositions[index] - 0.5 - raster_shift;
+    ParticleLayerSample result = (ParticleLayerSample) 0;
+    result.m_opaque_depth = 1.0;
     const float2 raster = float2(pixel - crop_origin) + kParticleSurfaceSamplePositions[index];
 
     float strongest = 0.0;
@@ -2059,7 +2071,7 @@ ParticleLayerSample particleSurfaceLayerSample(
     bool mixed_material = false;
     if (coverage.x > 0.0) {
         const ParticleSurfaceTaps taps = particleSurfaceTaps(cell, extent);
-        const float4 shares = particleBodyShares(taps, index);
+        const float4 shares = particleBodyShares(taps, field_index);
         bool fully_opaque = coverage.x == 1.0 && any(shares > 0.0);
         float farthest = 0.0;
         for (uint tap = 0u; tap < 4u; ++tap) {
@@ -2079,8 +2091,12 @@ ParticleLayerSample particleSurfaceLayerSample(
             if (write_motion && visible.a > 0.0) {
                 mixed_material = mixed_material || (visible_material != 0u && visible_material != field.m_material);
                 visible_material = field.m_material;
+                if (visible.a > strongest || write_layers) {
+                    const float4 motion = particleBodyMotion(field, body.m_hit, raster, visible.a);
+                    if (write_layers) { addParticleReconstructionLayer(result.m_layers, visible, motion); }
+                    if (visible.a > strongest) { result.m_motion = motion; }
+                }
                 if (visible.a > strongest) {
-                    result.m_motion = particleBodyMotion(field, body.m_hit, raster, visible.a);
                     strongest = visible.a;
                 }
             }
@@ -2098,8 +2114,8 @@ ParticleLayerSample particleSurfaceLayerSample(
     if (coverage.x > 0.0 && !(result.m_color.a > 0.0) && marker.m_energy > 0.0) {
         // A body that contributes no visible colour owns none of this
         // footprint. Give the marker its full area before its own depth test.
-        float2 lower = 0.5 * (1.0 - particleFootprintQuadrant(index));
-        float2 centre = marker.m_centre + float2(pixel - cell);
+        float2 lower = 0.5 * (1.0 - particleFootprintQuadrant(field_index));
+        float2 centre = marker.m_centre + float2(field_pixel - cell);
         marker_coverage = marker.m_energy * particleMarkerRectangle(lower, lower + 0.5, centre);
     }
 
@@ -2110,11 +2126,13 @@ ParticleLayerSample particleSurfaceLayerSample(
         result.m_color += visible;
         if (write_motion && visible.a > 0.0)
             mixed_material = mixed_material || (visible_material != 0u && visible_material != marker.m_material);
-        if (write_motion && visible.a > strongest) {
+        if (write_motion && (visible.a > strongest || (write_layers && visible.a > 0.0))) {
             const uint cls = particleSurfaceClass(marker.m_material) == kParticleDrawOptical ? 2u : 1u;
             const ParticleMotionDelta delta = g_particle_motion[marker.m_row];
-            result.m_motion = particleMotionRecord((cls << 12u) | marker.m_material, presence.m_hit, raster,
+            const float4 motion = particleMotionRecord((cls << 12u) | marker.m_material, presence.m_hit, raster,
                 float2(delta.m_x, delta.m_y), delta.m_matched != 0u, visible.a);
+            if (write_layers) { addParticleReconstructionLayer(result.m_layers, visible, motion); }
+            if (visible.a > strongest) { result.m_motion = motion; }
         }
         if (marker_coverage == 1.0 && visible.a == 1.0 && particleSurfaceClass(marker.m_material) != kParticleDrawOptical)
             result.m_opaque_depth = presence.m_depth;
@@ -2186,7 +2204,7 @@ ParticleSurfaceCompositeOutput particleSceneOutput(ParticleLayerSample particle,
 
     ParticleLayerSample particle = particleSurfaceLayerSample(
         uv, g_sampler, pixel, extent, index, g_particle_visibility_msaa.Load(scene_pixel, int(index)),
-        g_particle_scene.xy);
+        g_particle_scene.xy, false, uint(g_particle_scene.w));
     return particleSceneOutput(particle, g_particle_scene.z != 0);
 }
 
@@ -2208,9 +2226,38 @@ struct ParticleSurfaceSceneMotionOutput {
     const float2 uv = (native_uv * float2(width, height) + float2(g_particle_scene.xy)) / float2(extent);
     const ParticleLayerSample particle = particleSurfaceLayerSample(
         uv, g_sampler, pixel, extent, index, g_particle_visibility_msaa.Load(scene_pixel, int(index)),
-        g_particle_scene.xy, g_particle_scene.z == 0);
+        g_particle_scene.xy, g_particle_scene.z == 0, uint(g_particle_scene.w));
     const ParticleSurfaceCompositeOutput scene = particleSceneOutput(particle, g_particle_scene.z != 0);
     return {scene.m_color, particle.m_motion, scene.m_depth};
+}
+
+struct ParticleSurfaceSceneLayerOutput {
+    float4 m_color : SV_Target0;
+    float4 m_motion : SV_Target1;
+    uint4 m_layer_first : SV_Target2;
+    uint4 m_layer_second : SV_Target3;
+    float m_depth : SV_Depth;
+};
+
+[shader("fragment")] ParticleSurfaceSceneLayerOutput fragmentParticleSurfaceSceneLayers(
+    ParticleSurfaceCompositeVertexOutput input, uint index : SV_SampleIndex, uniform SamplerState.Handle g_sampler,
+    uniform int4 g_particle_scene) {
+    const float2 native_uv = EvaluateAttributeAtSample(input.uv, index);
+    uint width, height, samples;
+    g_particle_visibility_msaa.GetDimensions(width, height, samples);
+    const int2 scene_pixel = int2(floor(input.position.xy));
+    const int2 pixel = scene_pixel + g_particle_scene.xy;
+    const int2 extent = int2(g_grid_frame.m_viewport.zw);
+    const float2 uv = (native_uv * float2(width, height) + float2(g_particle_scene.xy)) / float2(extent);
+    const bool color_pass = g_particle_scene.z == 0;
+    const ParticleLayerSample particle = particleSurfaceLayerSample(
+        uv, g_sampler, pixel, extent, index, g_particle_visibility_msaa.Load(scene_pixel, int(index)),
+        g_particle_scene.xy, color_pass, uint(g_particle_scene.w), color_pass);
+    const ParticleSurfaceCompositeOutput scene = particleSceneOutput(particle, !color_pass);
+    const uint4 first = particle.m_layers.m_overflow ? kParticleReconstructionOverflow :
+        packParticleReconstructionLayer(particle.m_layers.m_first);
+    const uint4 second = packParticleReconstructionLayer(particle.m_layers.m_second);
+    return {scene.m_color, particle.m_motion, first, second, scene.m_depth};
 }
 
 [shader("fragment")] ParticleSurfaceCompositeOutput fragmentParticleSurfaceSceneSingle(
@@ -2219,7 +2266,7 @@ struct ParticleSurfaceSceneMotionOutput {
     int2 pixel = scene_pixel + g_particle_scene.xy;
     int2 extent = int2(g_grid_frame.m_viewport.zw);
     float depth = g_particle_visibility.Load(int3(scene_pixel, 0));
-    ParticleLayerSample result = {float4(0.0), 0.0, float4(0.0)};
+    ParticleLayerSample result = (ParticleLayerSample) 0;
     for (uint index = 0u; index < 4u; ++index) {
         float2 uv = (float2(pixel) + kParticleSurfaceSamplePositions[index]) / float2(extent);
         ParticleLayerSample footprint = particleSurfaceLayerSample(

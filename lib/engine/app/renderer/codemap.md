@@ -305,11 +305,13 @@ their logical coordinates. The layer tests body and marker against matched
 read-only depth before adding their disjoint premultiplied colours. The 4×
 layer resolves to a single-sample source for `grid_particle_resolve.slang`.
 
-When the solid/liquid lane is admitted, the Editor prepares its field with the
-guarded, jittered scene camera.
-Gas culling and the backdrop, terrain and gas draws use the original scene
-camera. After opaque drawing, the Editor copies the scene-slot D32 without
-resolving it and resumes with color, depth and motion loaded in the same submission.
+When the solid/liquid lane is admitted, the Editor prepares its guarded field
+without Hable's half-pixel jitter. The composite remaps the contour and marker
+footprints between that fixed grid and the current phase. Shading rays, motion
+and opaque depth retain their native scene sample. Gas culling and the backdrop,
+terrain and gas draws use the original scene camera. After opaque drawing, the
+Editor copies the scene-slot D32 without resolving it and resumes with color,
+depth and motion loaded in the same submission.
 The body partitions its contour coverage among the categorical taps using
 footprint-integrated weights. Each material and the marker shade and test the
 opaque snapshot independently; their disjoint premultiplied contributions add
@@ -319,10 +321,17 @@ they contribute. The record follows the visible contributor and reduces
 confidence for fractional coverage and incompatible motion. GridPass matches
 stable IDs against an immutable GPU snapshot of the packed centres drawn by
 the last accepted Stage B; Stage A alone cannot advance that baseline.
-Hable follows the chosen native sample's motion and checks the corresponding
-resolved visibility before blending history. A footprint split between particle
-materials marks its composite color as ineligible for history under a single
-material key, including after one of those materials moves away.
+The motion-enabled solid/liquid pass also records two independently keyed
+material shares per MSAA sample and snapshots the opaque color for Hable.
+On a continuous underlay, the fixed quadrant supplies area while the stencil
+reconstructs each material's unassociated radiance. History requires current
+support, compatible depth and the same material key. Later overlays and
+junctions that exceed the record capacity retain the ordinary scene stencil.
+At an opaque depth edge, the full stencil supplies current visibility.
+With a stationary camera, a matching released scene and particle publication
+can retain a complete four-phase mean of the transmitted underlay and
+foreground at an interface. Opaque actor generation, coverage, or lighting
+and material tuning changes invalidate the mean.
 Optical particles never write D32. Fully opaque coverage may write scene depth;
 fractional opaque coverage cannot occlude later draws exactly with one D32 value.
 The 1× pixel-debug path averages four footprints against the same opaque depth

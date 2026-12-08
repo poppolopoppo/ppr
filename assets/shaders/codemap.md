@@ -353,6 +353,11 @@ only through accepted-submit fences.
   `ReconstructionPass`, not in this shader. Four fixed residue stencils each
   load seven distinct samples once, including rendered guard samples at the
   logical edges. Padding outside the valid rectangle is explicitly zero.
+- `particle_reconstruction_layers.slang` - compact native-sample records for
+  two visible particle materials. `fragmentParticleSurfaceSceneLayers` emits
+  them alongside the ordinary blend and motion outputs. Hable's
+  `reconstructParticleLayers` keeps their radiance and the opaque underlay in
+  separate histories before recombining with current coverage.
 - `scene_motion.slang` - shared native-sample motion record encoding for
   Hable. Particle writers record accepted-frame displacement, positive
   view depth and contributor confidence. Static partial overdraw updates

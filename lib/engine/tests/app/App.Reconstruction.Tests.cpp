@@ -3047,6 +3047,8 @@ namespace pP::tests::detail {
             GridPass m_grid{};
             PresentationGrid m_presentation{};
             std::shared_ptr<std::atomic<u64>> m_live{std::make_shared<std::atomic<u64>>(1u)};
+            FenceCompletionValue m_test_opaque_generation{kFenceValueNone};
+            bool m_test_opaque_edge{};
 
             void initialize() {
                 m_gpu.initialize();
@@ -3127,17 +3129,14 @@ namespace pP::tests::detail {
             struct Result {
                 std::vector<Sample> m_motion{};
                 std::vector<Sample> m_scene{};
+                std::vector<float3> m_resolved{};
+                int2 m_raster{zero_v};
                 float m_projection_scale{};
             };
 
-            static void drawParticles(
-                GridPass &grid, const DrawContext &draw, rhi::ITextureView &depth,
-                const GridPass::ParticleLayerRaster &raster, const GridParticleMotionFrame *motion) {
-                PPR_TEST_ASSERT(not grid.renderParticlesBeforeHable(draw, depth, raster, false, motion));
-                PPR_TEST_ASSERT(not grid.renderGasParticles(draw, motion));
-            }
-
-            Result draw(const u64 cut, const bool write_motion = true, const float camera_pan = 0.0f) {
+            Result draw(
+                const u64 cut, const bool write_motion = true, const float camera_pan = 0.0f,
+                const bool capture_resolved = false) {
                 auto &pass = m_gpu.m_pass;
                 auto &device = m_gpu.m_rhi->getDevice();
                 CameraModel model{};
@@ -3148,9 +3147,15 @@ namespace pP::tests::detail {
                 Camera camera{ECameraProjection::perspective};
                 const auto window = m_presentation.m_window;
                 camera.updateModel(TimeSpan{}, model, Viewport{PixelRect{0, 0, window.x, window.y}});
+                ReconstructionPass::SceneInputs history{};
+                if (capture_resolved) {
+                    history.m_repeatable_interface = ReconstructionPass::SceneInputs::RepeatableInterface{
+                        .m_actors = m_test_opaque_generation};
+                }
+
                 PPR_TEST_ASSERT(not pass.beginFrame(
                     device, camera.getSnapshot(), m_presentation, m_grid.activeWorldIdentity(), cut,
-                    m_gpu.m_fence.completed()));
+                    m_gpu.m_fence.completed(), false, history));
 
                 auto *const motion_view = write_motion ? pass.sceneMotionView() : nullptr;
                 auto *const motion = write_motion ? &pass.stagedParticleMotionFrame() : nullptr;
@@ -3192,11 +3197,6 @@ namespace pP::tests::detail {
                         .colorAttachments = colors.data(),
                         .colorAttachmentCount = write_motion ? 2u : 1u,
                         .depthStencilAttachment = &loaded_depth};
-                    auto *const resumed = context.m_encoder.beginRenderPass(desc);
-                    PPR_TEST_ASSERT(resumed != nullptr);
-                    PPR_DEFER {
-                        resumed->end();
-                    };
 
                     RenderPipelineSignature signature{};
                     signature.m_color_formats = {rhi::Format::RGBA16Float, rhi::Format::RGBA32Float};
@@ -3204,22 +3204,73 @@ namespace pP::tests::detail {
                     signature.m_sample_count = SampleCount::x4;
                     signature.m_sample_quality = color.getDesc().sampleQuality;
                     signature.m_depth_stencil_format = rhi::Format::D32Float;
+                    const bool layered = capture_resolved and motion;
+                    if (layered) {
+                        const auto layers = pass.prepareParticleLayers(context);
+                        PPR_TEST_ASSERT(layers.has_value());
+
+                        const std::array attachments{
+                            colors[0], colors[1], rhi::RenderPassColorAttachment{.view = (*layers)[0]},
+                            rhi::RenderPassColorAttachment{.view = (*layers)[1]}};
+                        auto layer_desc = desc;
+                        layer_desc.colorAttachments = attachments.data();
+                        layer_desc.colorAttachmentCount = static_cast<u32>(attachments.size());
+                        auto *const writer = context.m_encoder.beginRenderPass(layer_desc);
+                        PPR_TEST_ASSERT(writer != nullptr);
+                        PPR_DEFER {
+                            writer->end();
+                        };
+
+                        auto layer_signature = signature;
+                        layer_signature.m_color_format_count = static_cast<u8>(attachments.size());
+                        layer_signature.m_color_formats[2] = rhi::Format::RGBA32Uint;
+                        layer_signature.m_color_formats[3] = rhi::Format::RGBA32Uint;
+                        const RenderPipelineKey key{layer_signature};
+                        const DrawContext draw{
+                            device, *writer, key, viewport, scissor, raster, m_gpu.m_fence.completed()};
+                        PPR_TEST_ASSERT(
+                            not m_grid.renderParticlesBeforeHable(draw, **snapshot, *guarded, false, motion));
+                    }
+
+                    auto *const resumed = context.m_encoder.beginRenderPass(desc);
+                    PPR_TEST_ASSERT(resumed != nullptr);
+                    PPR_DEFER {
+                        resumed->end();
+                    };
+
                     const RenderPipelineKey key{signature};
                     const DrawContext draw{device, *resumed, key, viewport, scissor, raster, m_gpu.m_fence.completed()};
-                    drawParticles(m_grid, draw, **snapshot, *guarded, motion);
+                    if (not layered) {
+                        PPR_TEST_ASSERT(
+                            not m_grid.renderParticlesBeforeHable(draw, **snapshot, *guarded, false, motion));
+                    }
+
+                    PPR_TEST_ASSERT(not m_grid.renderGasParticles(draw, motion));
                 };
 
+                u32 mode = capture_resolved ? 1u : 17u;
+                float4 base = capture_resolved ? float4{4.0f, 1.0f, 0.5f, 1.0f} : float4{0.0f, 0.0f, 0.0f, 1.0f};
+                if (m_test_opaque_edge) {
+                    mode = 24u;
+                    base.x = 0.5f * scene_camera.m_jitter.x * float(raster.x);
+                }
+
                 const u64 serial = m_gpu.renderScene(
-                    m_presentation, 17u, float4{0.0f, 0.0f, 0.0f, 1.0f}, true, composite, std::nullopt, motion_view);
+                    m_presentation, mode, base, true, composite, std::nullopt, motion_view);
                 m_grid.notifyFrameSubmitted(m_gpu.m_last_value);
                 Result result;
+                result.m_raster = raster;
                 result.m_scene = m_gpu.dumpScene(color, depth, effective);
                 if (motion_view) {
                     result.m_motion = m_gpu.dumpScene(*motion_view->getTexture(), effective);
                 }
 
                 result.m_projection_scale = scene_camera.m_jittered_view_projection[0].x * float(raster.x);
-                std::ignore = m_gpu.resolveScene(serial);
+                const auto resolved = m_gpu.resolveScene(serial);
+                if (capture_resolved) {
+                    result.m_resolved = m_gpu.readResolved(resolved.m_view, m_presentation).m_rgb;
+                }
+
                 return result;
             }
 
@@ -3271,22 +3322,132 @@ namespace pP::tests::detail {
                 probe.shutdown();
             };
             probe.publish(1u, 0.0f);
-            std::ignore = probe.draw(0u);
-            for (u32 phase = 0u; phase < 4u; ++phase) {
-                const auto frame = probe.draw(0u);
+            const auto first = probe.draw(0u, true, 0.0f, true);
+            const int2 raster = first.m_raster;
+            const auto native_sample = [&](const int2 quadrant) {
+                const std::size_t pixel = std::size_t(quadrant.y / 2) * std::size_t(raster.x) +
+                                          std::size_t(quadrant.x / 2);
+                return 4u * pixel + std::size_t((quadrant.y & 1) * 2 + (quadrant.x & 1));
+            };
+            const auto coverage_at = [&](const ParticleWriterProbe::Result &frame, const int2 quadrant) {
+                const auto &motion = frame.m_motion[native_sample(quadrant)];
+                if (probe.key(motion) != 0x2002u) {
+                    return 0;
+                }
+
+                return i32(static_cast<u32>(std::bit_cast<float>(motion[3])) >> 16u);
+            };
+
+            const int2 extent = probe.m_presentation.m_resolved;
+            std::vector<std::size_t> liquid_rim;
+            for (i32 y = 2; y + 2 < extent.y; ++y) {
+                for (i32 x = 2; x + 2 < extent.x; ++x) {
+                    const int2 footprint{x + 2, y + 2}; // Native MSAA guard contributes one raster pixel.
+                    const i32 coverage = coverage_at(first, footprint);
+                    if (coverage <= 8 or coverage >= 247) {
+                        continue;
+                    }
+
+                    bool other_particle = false;
+                    for (i32 dy = -2; dy <= 2; ++dy) {
+                        for (i32 dx = -2; dx <= 2; ++dx) {
+                            const auto key = probe.key(first.m_motion[native_sample(footprint + int2{dx, dy})]);
+                            other_particle |= key != 0u and key != 0x2002u;
+                        }
+                    }
+
+                    if (not other_particle) {
+                        const auto offset = std::size_t(y * probe.m_presentation.m_backing.x + x);
+                        const auto &native = first.m_scene[native_sample(footprint)];
+                        // The red underlay supplies the high-contrast matte
+                        // witness; blue liquid shading varies within a footprint.
+                        const float native_red = std::bit_cast<float>(native[0]);
+                        PPR_TEST_ASSERT(std::abs(first.m_resolved[offset].x - native_red) <= 0.02f);
+                        liquid_rim.push_back(offset);
+                    }
+                }
+            }
+
+            PPR_TEST_ASSERT(not liquid_rim.empty());
+            for (u32 step = 1u; step <= 4u; ++step) {
+                const auto frame = probe.draw(0u, true, 0.0f, true);
                 const auto visible = std::ranges::find_if(frame.m_motion, [&](const auto &sample) {
                     return probe.key(sample) == 0x2002u and probe.previousDepth(sample) > 0.0f;
                 });
                 PPR_TEST_ASSERT(visible != frame.m_motion.end());
                 const auto channel = static_cast<u32>(std::bit_cast<float>((*visible)[0]));
                 PPR_TEST_ASSERT(std::abs(Gpu::fromHalf(static_cast<u16>(channel))) < 0.001f);
+
+                // Each half-pixel jitter step moves by exactly one footprint.
+                // Compare the same camera-space areas, not native indices.
+                const int2 shift{i32(step & 1u), i32((step >> 1u) & 1u)};
+                u32 covered = 0u;
+                i32 difference = 0;
+                for (i32 y = 0; y + 1 < 2 * raster.y; ++y) {
+                    for (i32 x = 0; x + 1 < 2 * raster.x; ++x) {
+                        const int2 footprint{x, y};
+                        const i32 reference = coverage_at(first, footprint);
+                        const i32 current = coverage_at(frame, footprint + shift);
+                        covered += reference > 0;
+                        difference = std::max(difference, std::abs(current - reference));
+                    }
+                }
+
+                PPR_TEST_ASSERT(covered > 10u);
+                PPR_TEST_ASSERT(difference <= 1);
+
+                for (const auto offset: liquid_rim) {
+                    const float3 delta = frame.m_resolved[offset] - first.m_resolved[offset];
+                    PPR_TEST_ASSERT(std::max({std::abs(delta.x), std::abs(delta.y), std::abs(delta.z)}) <= 0.01f);
+                }
             }
 
-            const auto panned = probe.draw(0u, true, 0.125f);
+            probe.publish(2u, 8.0f);
+            const auto revealed = probe.draw(0u, true, 0.0f, true);
+            for (const auto offset: liquid_rim) {
+                const auto color = revealed.m_resolved[offset];
+                PPR_TEST_ASSERT(color.x == 4.0f and color.y == 1.0f and color.z == 0.5f);
+            }
+
+            probe.publish(3u, 0.0f);
+            std::ignore = probe.draw(0u, true, 0.0f, true);
+            const auto panned = probe.draw(0u, true, 0.125f, true);
             PPR_TEST_ASSERT(std::ranges::any_of(panned.m_motion, [&](const auto &sample) {
                 return probe.key(sample) == 0x2002u and
                        Gpu::fromHalf(static_cast<u16>(static_cast<u32>(std::bit_cast<float>(sample[0])))) > 0.5f;
             }));
+
+            probe.m_test_opaque_edge = true;
+            probe.m_test_opaque_generation = static_cast<FenceCompletionValue>(1u);
+            std::array<std::vector<float3>, 8u> contact_frames;
+            for (auto &colors: contact_frames) {
+                colors = probe.draw(1u, true, 0.0f, true).m_resolved;
+            }
+
+            // Find rim pixels where the native depth edge really varies by
+            // phase before the complete four-phase contact mean is ready.
+            std::vector<std::size_t> latched;
+            for (const auto offset: liquid_rim) {
+                const float first_red = contact_frames[0][offset].x;
+                const float before = std::max(
+                    std::abs(contact_frames[1][offset].x - first_red),
+                    std::abs(contact_frames[2][offset].x - first_red));
+                if (before > 0.02f) {
+                    latched.push_back(offset);
+                    for (std::size_t phase = 5u; phase < contact_frames.size(); ++phase) {
+                        Gpu::assertClose(contact_frames[phase][offset], contact_frames[4][offset], 0.002f);
+                    }
+                }
+            }
+
+            PPR_TEST_ASSERT(not latched.empty());
+            probe.m_test_opaque_edge = false;
+            probe.m_test_opaque_generation = static_cast<FenceCompletionValue>(2u);
+            const auto opened = probe.draw(1u, true, 0.0f, true);
+            const auto fresh = probe.draw(2u, true, 0.0f, true);
+            for (const auto offset: latched) {
+                Gpu::assertClose(opened.m_resolved[offset], fresh.m_resolved[offset], 0.0f);
+            }
         };
 
         PPR_UNIT_TEST (gpu_particle_motion_respects_msaa_composition) {
@@ -3296,8 +3457,8 @@ namespace pP::tests::detail {
                 probe.shutdown();
             };
             probe.publish(1u, 0.0f);
-            const auto baseline = probe.draw(1u, false);
-            const auto motion = probe.draw(2u);
+            const auto baseline = probe.draw(1u, false, 0.0f, true);
+            const auto motion = probe.draw(2u, true, 0.0f, true);
             PPR_TEST_ASSERT(motion.m_scene == baseline.m_scene);
             PPR_TEST_ASSERT(
                 std::ranges::any_of(motion.m_motion, [&](const auto &sample) { return probe.key(sample) == 0x2002u; }));

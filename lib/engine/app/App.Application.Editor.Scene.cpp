@@ -122,7 +122,18 @@ namespace pP {
         auto &renderer = getRenderer();
 
         const auto &tuning = request.m_grid_tuning;
+        const auto *const released = std::get_if<GridPass::ReleasedSceneFacts>(&scene.m_source);
+        std::optional<ReconstructionPass::SceneInputs::RepeatableInterface> repeatable;
+        if (released) {
+            repeatable = ReconstructionPass::SceneInputs::RepeatableInterface{
+                .m_actors = released->m_actors,
+                .m_lighting = released->m_lighting.m_lighting,
+                .m_grid_tuning = std::bit_cast<std::array<u32, 12u>>(tuning),
+                .m_sky_hour = released->m_lighting.m_sky_hour};
+        }
+
         const ReconstructionPass::SceneInputs history_inputs{
+            .m_repeatable_interface = repeatable,
             .m_coverage_revision = scene.m_coverage,
             .m_cell_size_m = cell_size,
             .m_backdrop_world_z = m_grid_pass->backdropReceiverZ(),
@@ -208,7 +219,7 @@ namespace pP {
                           (m_grid_pass->particleSurfaceClassAdmitted(EGridParticleDrawClass::opaque) or
                               m_grid_pass->particleSurfaceClassAdmitted(EGridParticleDrawClass::optical));
             PPR_RETURN_ERROR_ON_FAIL(Editor, drawSceneContent_(context, attempt, released));
-            return split_scene ? std::error_code{} : drawSceneTransparency_(context, attempt, particle_raster, nullptr);
+            return split_scene ? std::error_code{} : drawSceneTransparency_(context, attempt);
         };
         DrawSubmission draws{string_literal{std::in_place, "scene.content"}, content_draw};
         draws.m_viewport = viewport;
@@ -286,6 +297,41 @@ namespace pP {
                 auto resumed = desc;
                 resumed.colorAttachments = colors.data();
                 resumed.depthStencilAttachment = &depth;
+                const auto wait_for_fence = [&](const FenceCompletionValue value) {
+                    return context.m_wait_for_fence(value);
+                };
+                const bool layered = particle_motion and particle_motion->m_snapshot;
+                if (layered) {
+                    const auto layers = [&] {
+                        const hal::ProfileScope scope{"Scene.ParticleUnderlaySnapshot"};
+                        return m_reconstruction->prepareParticleLayers(context);
+                    }();
+                    PPR_RETURN_ERROR_ON_FAIL(Editor, layers);
+
+                    const std::array attachments{
+                        colors[0], colors[1], rhi::RenderPassColorAttachment{.view = (*layers)[0]},
+                        rhi::RenderPassColorAttachment{.view = (*layers)[1]}};
+                    auto layer_desc = resumed;
+                    layer_desc.colorAttachments = attachments.data();
+                    layer_desc.colorAttachmentCount = static_cast<u32>(attachments.size());
+                    auto *const layer_pass = context.m_encoder.beginRenderPass(layer_desc);
+                    PPR_RETURN_ERROR_ON_FAIL(
+                        Editor, layer_pass ? std::error_code{} : std::make_error_code(std::errc::io_error));
+                    PPR_DEFER {
+                        layer_pass->end();
+                    };
+
+                    auto layer_signature = signature;
+                    layer_signature.m_color_format_count = static_cast<u8>(attachments.size());
+                    layer_signature.m_color_formats[2] = rhi::Format::RGBA32Uint;
+                    layer_signature.m_color_formats[3] = rhi::Format::RGBA32Uint;
+                    const RenderPipelineKey key{layer_signature};
+                    const DrawContext draw{
+                        context.m_device, *layer_pass, key, viewport, scissor, scene_grid.m_raster,
+                        context.m_completed_fence_value, wait_for_fence};
+                    PPR_RETURN_ERROR_ON_FAIL(Editor, drawSceneParticles_(draw, attempt, particle_raster, **snapshot));
+                }
+
                 auto *const pass = context.m_encoder.beginRenderPass(resumed);
                 PPR_RETURN_ERROR_ON_FAIL(Editor, pass ? std::error_code{} : std::make_error_code(std::errc::io_error));
                 PPR_DEFER {
@@ -293,13 +339,14 @@ namespace pP {
                 };
 
                 const RenderPipelineKey key{signature};
-                const auto wait_for_fence = [&](const FenceCompletionValue value) {
-                    return context.m_wait_for_fence(value);
-                };
                 const DrawContext draw{
                     context.m_device, *pass, key, viewport, scissor, scene_grid.m_raster,
                     context.m_completed_fence_value, wait_for_fence};
-                PPR_RETURN_ERROR_ON_FAIL(Editor, drawSceneTransparency_(draw, attempt, particle_raster, *snapshot));
+                if (not layered) {
+                    PPR_RETURN_ERROR_ON_FAIL(Editor, drawSceneParticles_(draw, attempt, particle_raster, **snapshot));
+                }
+
+                PPR_RETURN_ERROR_ON_FAIL(Editor, drawSceneTransparency_(draw, attempt));
             }
 
             return attempt.m_lighting_armed ? m_grid_pass->finalizeWorldLighting(context) : std::error_code{};
@@ -409,39 +456,47 @@ namespace pP {
         return {};
     }
 
-    std::error_code ApplicationEditor::drawSceneTransparency_(
+    std::error_code ApplicationEditor::drawSceneParticles_(
         const DrawContext &context, const RenderAttempt &attempt, const GridPass::ParticleLayerRaster &raster,
-        rhi::ITextureView *const opaque_depth) {
+        rhi::ITextureView &opaque_depth) {
+        const CpuObservationScope cpu_draw{attempt.m_clock, attempt.m_cpu.m_grid_draw};
+        const hal::ProfileScope scope{"Scene.Particles"};
+        context.m_pass.pushDebugGroup("Scene.Particles", {});
+        PPR_DEFER {
+            context.m_pass.popDebugGroup();
+        };
+
+        const auto *const motion = m_reconstruction->sceneMotionView() ? &m_reconstruction->stagedParticleMotionFrame()
+                                                                       : nullptr;
+        const auto timing = getRenderer().sceneGpuRange(EGpuSceneRange::solid_liquid);
+        const u64 before = m_grid_pass->encodedCommandCount();
+        timing.begin(context.m_pass);
+        PPR_RETURN_ERROR_ON_FAIL(
+            Editor, m_grid_pass->renderParticlesBeforeHable(context, opaque_depth, raster, false, motion));
+        const bool drew = m_grid_pass->encodedCommandCount() != before;
+        timing.end(context.m_pass, drew);
+
+        if (drew and motion) {
+            u32 classes{};
+            for (const auto draw_class: {EGridParticleDrawClass::opaque, EGridParticleDrawClass::optical}) {
+                if (m_grid_pass->particleSurfaceClassAdmitted(draw_class)) {
+                    classes |= 1u << static_cast<u32>(draw_class);
+                }
+            }
+
+            m_reconstruction->stageParticleDrawnClasses(classes);
+        }
+
+        return {};
+    }
+
+    std::error_code ApplicationEditor::drawSceneTransparency_(
+        const DrawContext &context, const RenderAttempt &attempt) {
         const auto &request = attempt.m_request;
         auto &renderer = getRenderer();
         const CpuObservationScope cpu_draw{attempt.m_clock, attempt.m_cpu.m_grid_draw};
         const auto *const motion = m_reconstruction->sceneMotionView() ? &m_reconstruction->stagedParticleMotionFrame()
                                                                        : nullptr;
-
-        if (opaque_depth) {
-            const hal::ProfileScope scope{"Scene.Particles"};
-            context.m_pass.pushDebugGroup("Scene.Particles", {});
-            PPR_DEFER {
-                context.m_pass.popDebugGroup();
-            };
-            const auto timing = renderer.sceneGpuRange(EGpuSceneRange::solid_liquid);
-            const u64 before = m_grid_pass->encodedCommandCount();
-            timing.begin(context.m_pass);
-            PPR_RETURN_ERROR_ON_FAIL(
-                Editor, m_grid_pass->renderParticlesBeforeHable(context, *opaque_depth, raster, false, motion));
-            const bool drew = m_grid_pass->encodedCommandCount() != before;
-            timing.end(context.m_pass, drew);
-            if (drew and m_reconstruction->sceneMotionView()) {
-                u32 classes{};
-                for (auto draw_class: {EGridParticleDrawClass::opaque, EGridParticleDrawClass::optical}) {
-                    if (m_grid_pass->particleSurfaceClassAdmitted(draw_class)) {
-                        classes |= 1u << static_cast<u32>(draw_class);
-                    }
-                }
-
-                m_reconstruction->stageParticleDrawnClasses(classes);
-            }
-        }
 
         if (request.m_scene.m_terrain) {
             const hal::ProfileScope scope{"Scene.Materials"};

@@ -3,6 +3,7 @@ export module engine.app:renderer.reconstruction_pass;
 import :renderer.frame_fence;
 import :renderer.presentation;
 import :renderer.types;
+import :renderer.world_lighting_pass;
 import :scene.camera;
 
 import engine.core;
@@ -71,8 +72,20 @@ export namespace pP {
                 [[nodiscard]] bool operator==(const Shading &) const noexcept = default;
             };
 
+            // The caller supplies this only when it can identify the opaque
+            // content being sampled. Live actor replacement has no such key.
+            struct RepeatableInterface {
+                FenceCompletionValue m_actors{kFenceValueNone};
+                WorldLightingControls m_lighting{};
+                std::array<u32, 12u> m_grid_tuning{};
+                i32 m_sky_hour{-1};
+
+                [[nodiscard]] bool operator==(const RepeatableInterface &) const noexcept = default;
+            };
+
             // Confirmed by the scene draw. This affects history reuse, not raster jitter.
             std::optional<GridParticlePresentationIdentity> m_stationary_particles{};
+            std::optional<RepeatableInterface> m_repeatable_interface{};
             u64 m_coverage_revision{};
             float m_cell_size_m{1.0f};
             float m_backdrop_world_z{};
@@ -122,6 +135,8 @@ export namespace pP {
         // After the opaque pass has ended, copy all native samples into the
         // staged scene slot. The live attachment returns to DepthWrite.
         [[nodiscard]] Expected<rhi::ITextureView *> snapshotOpaqueDepth(const PreRenderContext &context);
+        [[nodiscard]] Expected<std::array<rhi::ITextureView *, 2u>> prepareParticleLayers(
+            const PreRenderContext &context);
 
         // Resolves into Hable history at 4x, or exposes the 1x scene as-is.
         // Only the oldest accepted scene is eligible; a newer scene can retry.
@@ -237,6 +252,8 @@ export namespace pP {
             rhi::ComPtr<rhi::ITexture> m_motion{};
             rhi::ComPtr<rhi::ITextureView> m_motion_view{};
             rhi::ComPtr<rhi::ITextureView> m_opaque_depth_snapshot{};
+            rhi::ComPtr<rhi::ITextureView> m_particle_underlay{};
+            std::array<rhi::ComPtr<rhi::ITextureView>, 2u> m_particle_layers{};
             GridParticleMotionFrame m_particle_motion{};
             CameraSnapshot m_scene_camera{};
             CameraSnapshot m_camera{};
@@ -253,6 +270,7 @@ export namespace pP {
             bool m_pixel_debug{};
             bool m_provisioned{};
             bool m_motion_enabled{};
+            bool m_particle_layers_written{};
         };
 
         struct HistoryResources {
@@ -260,6 +278,7 @@ export namespace pP {
             std::array<rhi::ComPtr<rhi::ITextureView>, 2> m_history_views{};
             std::array<rhi::ComPtr<rhi::ITexture>, 2> m_visibility{};
             std::array<rhi::ComPtr<rhi::ITextureView>, 2> m_visibility_views{};
+            std::array<rhi::ComPtr<rhi::ITextureView>, 2> m_particle_history{};
             FenceCompletionValue m_history_use{kFenceValueNone};
             int2 m_backing_extent{zero_v};
         };
@@ -306,6 +325,7 @@ export namespace pP {
             const ResolveKernel &kernel, u32 root, int2 extent, const PreRenderContext &context);
 
         ResolveKernel m_resolve{};
+        ResolveKernel m_layered_resolve{};
 
         DeferredReleaseQueue m_deferred_releases{};
 
@@ -334,6 +354,7 @@ export namespace pP {
         PresentationGrid m_history_grid{};
         GridWorldIdentity m_history_world{};
         std::optional<GridParticlePresentationIdentity> m_history_stationary_particles{};
+        std::optional<SceneInputs::RepeatableInterface> m_history_repeatable_interface{};
         GridParticleMotionAcceptance m_history_particles{};
         u64 m_history_camera_cut{};
         u64 m_history_coverage_revision{};
@@ -348,6 +369,7 @@ export namespace pP {
         u32 m_cycle{};
         bool m_history_established{};
         bool m_history_reset{};
+        bool m_particle_history_established{};
 
         // Per-frame root objects and the retirement cursor. Nothing is
         // destroyed before its readers complete.

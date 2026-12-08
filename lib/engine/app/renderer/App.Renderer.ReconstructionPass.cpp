@@ -48,7 +48,7 @@ namespace pP {
             u32 m_motion_enabled{};
             u32 m_motion_baseline_matches{};
             float m_previous_eye_z{};
-            u32 m_reserved{};
+            u32 m_particle_history_valid{};
         };
         static_assert(sizeof(ReconstructionParameters) == 352u);
         static_assert(alignof(ReconstructionParameters) == 16u);
@@ -68,6 +68,7 @@ namespace pP {
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_jittered_view_projection) == 272u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_motion_enabled) == 336u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_motion_baseline_matches) == 340u);
+        static_assert(PPR_OFFSETOF(ReconstructionParameters, m_particle_history_valid) == 348u);
         static_assert(PPR_OFFSETOF(ReconstructionParameters, m_previous_eye_z) == 344u);
         static_assert(sizeof(float4) == 16u);
 
@@ -159,7 +160,10 @@ namespace pP {
                 hasFieldOffset(
                     layout, "m_motion_baseline_matches",
                     PPR_OFFSETOF(ReconstructionParameters, m_motion_baseline_matches)) and
-                hasFieldOffset(layout, "m_previous_eye_z", PPR_OFFSETOF(ReconstructionParameters, m_previous_eye_z));
+                hasFieldOffset(layout, "m_previous_eye_z", PPR_OFFSETOF(ReconstructionParameters, m_previous_eye_z)) and
+                hasFieldOffset(
+                    layout, "m_particle_history_valid",
+                    PPR_OFFSETOF(ReconstructionParameters, m_particle_history_valid));
 
             PPR_RETURN_ERROR_ON_FAIL(
                 Reconstruction, fields_match ? std::error_code{} : std::make_error_code(std::errc::invalid_argument));
@@ -333,20 +337,25 @@ namespace pP {
                                 content_dir / "shaders" / "hable_temporal.slang", "hable_temporal", module.writeRef()));
         PPR_RETURN_ERROR_ON_FAIL(Reconstruction, validateParameterLayout(module.get()));
 
-        PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction, createProgram(device, module.get(), "reconstructTemporal", m_resolve.m_program));
+        const auto create = [&](ResolveKernel &kernel, const char *entry, const char *label) -> std::error_code {
+            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, createProgram(device, module.get(), entry, kernel.m_program));
 
-        rhi::ComputePipelineDesc pipeline{};
-        pipeline.program = m_resolve.m_program;
-        pipeline.label = "Hable reconstruction";
-        PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction, device.createComputePipeline(pipeline, m_resolve.m_pipeline.writeRef()));
-
-        for (auto &root: m_resolve.m_roots) {
+            rhi::ComputePipelineDesc pipeline{};
+            pipeline.program = kernel.m_program;
+            pipeline.label = label;
             PPR_RETURN_ERROR_ON_FAIL(
-                Reconstruction, device.createRootShaderObject(m_resolve.m_program, root.writeRef()));
-        }
+                Reconstruction, device.createComputePipeline(pipeline, kernel.m_pipeline.writeRef()));
 
+            for (auto &root: kernel.m_roots) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Reconstruction, device.createRootShaderObject(kernel.m_program, root.writeRef()));
+            }
+
+            return {};
+        };
+        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, create(m_resolve, "reconstructTemporal", "Hable reconstruction"));
+        PPR_RETURN_ERROR_ON_FAIL(
+            Reconstruction, create(m_layered_resolve, "reconstructParticleLayers", "Hable particle reconstruction"));
         return {};
     }
 
@@ -398,7 +407,9 @@ namespace pP {
         scene_description.sampleQuality = pixel_debug ? 0u : m_scene_sample_quality;
         scene_description.memoryType = rhi::MemoryType::DeviceLocal;
         scene_description.usage = static_cast<rhi::TextureUsage>(
-            static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
+            static_cast<u32>(rhi::TextureUsage::RenderTarget) |
+            static_cast<u32>(rhi::TextureUsage::ShaderResource) |
+            static_cast<u32>(rhi::TextureUsage::CopySource));
         scene_description.defaultState = rhi::ResourceState::RenderTarget;
         scene_description.label = "reconstruction scene color";
         rhi::ComPtr<rhi::ITexture> color;
@@ -443,6 +454,8 @@ namespace pP {
         slot.m_motion = std::move(motion);
         slot.m_motion_view = std::move(motion_view);
         slot.m_opaque_depth_snapshot.setNull();
+        slot.m_particle_underlay.setNull();
+        slot.m_particle_layers = {};
         slot.m_effective_grid.m_raster = extent;
         slot.m_pixel_debug = pixel_debug;
         return {};
@@ -489,6 +502,18 @@ namespace pP {
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 Reconstruction,
                 resources.m_visibility[index]->getDefaultView(resources.m_visibility_views[index].writeRef()));
+
+            auto particle_description = visibility_description;
+            particle_description.type = rhi::TextureType::Texture2DArray;
+            particle_description.format = rhi::Format::RGBA32Uint;
+            particle_description.arrayLength = 3u;
+            particle_description.label = "reconstruction layered history";
+            rhi::ComPtr<rhi::ITexture> layered;
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                Reconstruction,
+                rhi::countFrameResource(device.createTexture(particle_description, nullptr, layered.writeRef())));
+            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                Reconstruction, layered->getDefaultView(resources.m_particle_history[index].writeRef()));
         }
 
         resources.m_backing_extent = extent;
@@ -525,6 +550,7 @@ namespace pP {
         m_provisioned_history.reset();
         m_tentative.reset();
         m_resolve = ResolveKernel{};
+        m_layered_resolve = ResolveKernel{};
         m_root_use = {};
         m_root_cursor = 0u;
 
@@ -546,6 +572,7 @@ namespace pP {
         m_history_coverage_revision = 0u;
         m_history_shading = {};
         m_history_stationary_particles.reset();
+        m_history_repeatable_interface.reset();
         m_history_particles = {};
         m_history_serial = 0u;
         m_history_eye_z = 0.0f;
@@ -555,6 +582,7 @@ namespace pP {
         m_cycle = 0u;
         m_history_established = false;
         m_history_reset = false;
+        m_particle_history_established = false;
         m_writer = {};
         m_admission_stopped = false;
         m_ready = false;
@@ -714,6 +742,7 @@ namespace pP {
         slot.m_pixel_debug = pixel_debug;
         slot.m_provisioned = provisioned;
         slot.m_motion_enabled = false;
+        slot.m_particle_layers_written = false;
         slot.m_motion_baseline = 0u;
 
         auto &motion = slot.m_particle_motion;
@@ -874,6 +903,55 @@ namespace pP {
         return slot.m_opaque_depth_snapshot.get();
     }
 
+    Expected<std::array<rhi::ITextureView *, 2u>> ReconstructionPass::prepareParticleLayers(
+        const PreRenderContext &context) {
+        PPR_ASSERT(m_staged_scene < kFrameRingSlots);
+        auto &slot = m_scenes[m_staged_scene];
+        PPR_RETURN_UNEXPECTED_ON_FAIL(
+            Reconstruction,
+            slot.m_motion_enabled and slot.m_opaque_depth_snapshot and not slot.m_particle_layers_written
+                ? std::error_code{}
+                : std::make_error_code(std::errc::operation_not_permitted));
+
+        const auto source = slot.m_color->getDesc();
+        const auto make_view = [&](const rhi::TextureDesc &desc, auto &destination) -> std::error_code {
+            if (destination) {
+                return {};
+            }
+
+            rhi::ComPtr<rhi::ITexture> texture;
+            PPR_RETURN_ERROR_ON_FAIL(
+                Reconstruction,
+                rhi::countFrameResource(context.m_device.createTexture(desc, nullptr, texture.writeRef())));
+            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, texture->getDefaultView(destination.writeRef()));
+            return {};
+        };
+
+        auto underlay = source;
+        underlay.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::CopyDestination) |
+            static_cast<u32>(rhi::TextureUsage::RenderTarget) |
+            static_cast<u32>(rhi::TextureUsage::ShaderResource));
+        underlay.defaultState = rhi::ResourceState::ShaderResource;
+        underlay.label = "scene opaque color for particle AA";
+        PPR_RETURN_UNEXPECTED_ON_FAIL(Reconstruction, make_view(underlay, slot.m_particle_underlay));
+
+        auto layer = source;
+        layer.format = rhi::Format::RGBA32Uint;
+        layer.label = "scene particle AA contributions";
+        for (auto &view: slot.m_particle_layers) {
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Reconstruction, make_view(layer, view));
+        }
+
+        const auto range = baseRange();
+        auto *const destination = slot.m_particle_underlay->getTexture();
+        context.m_encoder.copyTexture(destination, range, {}, slot.m_color, range, {}, source.size);
+        context.m_encoder.setTextureState(destination, range, rhi::ResourceState::ShaderResource);
+        context.m_encoder.setTextureState(slot.m_color, range, rhi::ResourceState::RenderTarget);
+        slot.m_particle_layers_written = true;
+        return std::array{slot.m_particle_layers[0].get(), slot.m_particle_layers[1].get()};
+    }
+
     // ------------------------------------------------------------------
     // reconstruction encoding and resolved binding
     // ------------------------------------------------------------------
@@ -985,12 +1063,30 @@ namespace pP {
         parameters.m_motion_enabled = scene.m_motion_enabled ? 1u : 0u;
         parameters.m_motion_baseline_matches = history_valid and scene.m_motion_baseline == m_history_serial ? 1u : 0u;
         parameters.m_previous_eye_z = history_valid ? m_history_eye_z : parameters.m_current_eye_z;
+        const auto &repeatable = scene.m_inputs.m_repeatable_interface;
+        parameters.m_particle_history_valid = history_valid and
+                                                      m_particle_history_established and
+                                                      repeatable == m_history_repeatable_interface
+                                                  ? 1u
+                                                  : 0u;
 
         // A matched grid and identical logical projection have exactly zero
         // motion; do not introduce a subpixel offset through a matrix round trip.
         const auto previous_view = std::as_bytes(std::span{&parameters.m_previous_view_projection, 1u});
         const auto current_view = std::as_bytes(std::span{&scene.m_camera.m_view_projection, 1u});
         parameters.m_stationary_view = history_valid and std::ranges::equal(previous_view, current_view) ? 1u : 0u;
+
+        const auto &snapshot = scene.m_particle_motion.m_snapshot;
+        const auto &prior_snapshot = m_history_particles.m_snapshot;
+        const bool repeatable_contacts = parameters.m_particle_history_valid != 0u and
+                                         parameters.m_stationary_view != 0u and
+                                         repeatable and
+                                         snapshot and
+                                         prior_snapshot and
+                                         snapshot->m_lineage == prior_snapshot->m_lineage and
+                                         snapshot->m_identity == prior_snapshot->m_identity and
+                                         scene.m_raster_phase == (m_history_raster_phase + 1u) % kPhaseCount;
+        parameters.m_particle_history_valid |= repeatable_contacts ? 2u : 0u;
 
         const std::array textures{
             std::pair{"g_scene", scene.m_color_view.get()}, std::pair{"g_scene_depth", scene.m_depth_view.get()},
@@ -999,9 +1095,36 @@ namespace pP {
             std::pair{"g_history_next", resources.m_history_views[write_index].get()},
             std::pair{"g_visibility_previous", resources.m_visibility_views[previous_index].get()},
             std::pair{"g_visibility_next", resources.m_visibility_views[write_index].get()}};
-        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, configureResolveRoot(*m_resolve.m_roots[root], parameters, textures));
-
         const rhi::SubresourceRange range = baseRange();
+        const auto &kernel = scene.m_particle_layers_written ? m_layered_resolve : m_resolve;
+        auto &shader_root = *kernel.m_roots[root];
+        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, configureResolveRoot(shader_root, parameters, textures));
+        if (scene.m_particle_layers_written) {
+            const auto &particle_previous = resources.m_particle_history[previous_index];
+            const auto &particle_next = resources.m_particle_history[write_index];
+            rhi::ShaderCursor cursor{&shader_root};
+            const std::array particle_textures{
+                std::pair{"g_scene_underlay", scene.m_particle_underlay.get()},
+                std::pair{"g_scene_opaque_depth", scene.m_opaque_depth_snapshot.get()},
+                std::pair{"g_scene_particle_first", scene.m_particle_layers[0].get()},
+                std::pair{"g_scene_particle_second", scene.m_particle_layers[1].get()},
+                std::pair{"g_particle_history_previous", particle_previous.get()},
+                std::pair{"g_particle_history_next", particle_next.get()}};
+            for (const auto &[name, view]: particle_textures) {
+                PPR_RETURN_ERROR_ON_FAIL(Reconstruction, cursor[name].setBinding(rhi::Binding(view)));
+            }
+
+            for (const auto &view: scene.m_particle_layers) {
+                context.m_encoder.setTextureState(view->getTexture(), range, rhi::ResourceState::ShaderResource);
+            }
+
+            auto layers = range;
+            layers.layerCount = 3u;
+            context.m_encoder.setTextureState(
+                particle_previous->getTexture(), layers, rhi::ResourceState::ShaderResource);
+            context.m_encoder.setTextureState(particle_next->getTexture(), layers, rhi::ResourceState::UnorderedAccess);
+        }
+
         context.m_encoder.setTextureState(scene.m_color, range, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(scene.m_depth, range, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(scene.m_motion, range, rhi::ResourceState::ShaderResource);
@@ -1018,7 +1141,7 @@ namespace pP {
             context.m_encoder.popDebugGroup();
         };
 
-        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, encodeDispatch_(m_resolve, root, extent, context));
+        PPR_RETURN_ERROR_ON_FAIL(Reconstruction, encodeDispatch_(kernel, root, extent, context));
 
         // Post-processing in the same stage-B submission reads the written
         // history as a shader resource.
@@ -1101,6 +1224,8 @@ namespace pP {
 
         m_history_established = not scene.m_pixel_debug;
         m_history_reset = m_history_established and not m_writer.m_history_valid;
+        m_particle_history_established = scene.m_particle_layers_written;
+        m_history_repeatable_interface = scene.m_inputs.m_repeatable_interface;
         m_history_index = m_writer.m_write_index;
         m_phase = m_writer.m_phase;
         m_history_raster_phase = scene.m_raster_phase;
