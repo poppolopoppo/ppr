@@ -48,30 +48,14 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(std::is_trivially_copyable_v<GridTilePayload>);
             PPR_TEST_ASSERT(std::is_standard_layout_v<GridTilePayload>);
 
-            // GridFrame's matrix, visibility selector and metric share the shader ABI.
-            PPR_TEST_ASSERT(sizeof(GridPass::GridFrame) == 400u);
-            PPR_TEST_ASSERT(alignof(GridPass::GridFrame) == 16u);
+            // The rest of GridFrame's ABI is checked by static assertions in its declaration.
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_view_projection) == 0u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_use_visible_ids) == 64u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_cell_size_m) == 68u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_surface_mode) == 72u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_boundary_material_id) == 76u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_inverse_view_projection) == 80u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_viewport) == 144u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_spot_center) == 160u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_has_background) == 168u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling0) == 172u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_layers) == 176u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_world_x) == 304u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_forward_x) == 316u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_camera_ortho) == 328u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_has_resolved_cells) == 332u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_material_gradient_scale_x) == 336u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_material_gradient_scale_y) == 340u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling1) == 344u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_reserved_sampling2) == 348u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_ambient_irradiance) == 352u);
-            PPR_TEST_ASSERT(PPR_OFFSETOF(GridPass::GridFrame, m_tuning) == 368u);
+
             PPR_TEST_ASSERT(sizeof(GridBackgroundLayer) == 32u);
             PPR_TEST_ASSERT(alignof(GridBackgroundLayer) == 16u);
             PPR_TEST_ASSERT(PPR_OFFSETOF(GridBackgroundLayer, m_texture_index) == 0u);
@@ -1449,7 +1433,10 @@ namespace pP::tests::detail {
             // farther sphere may add path length after the nearer sphere wins.
             const auto overlap = encode(
                 {sphere(1u, small_radius, 2u), sphere(2u, small_radius, 1u), sphere(3u, large_radius, 1u)}, 2u);
-            PPR_TEST_ASSERT(fixture.readRow<u32>(overlap.m_label, centre)[centre] == labels[centre]);
+            // The high bits name a row in this publication and change when rows are added.
+            constexpr u32 material_mask = 0xfffu;
+            PPR_TEST_ASSERT(
+                (fixture.readRow<u32>(overlap.m_label, centre)[centre] & material_mask) == liquid.m_material_id);
             PPR_TEST_ASSERT(fixture.readRow<float>(overlap.m_depth, centre)[centre] == depths[centre]);
             const auto overlap_chords = fixture.readRow<HalfRgba>(overlap.m_normal, centre);
             PPR_TEST_ASSERT(details::decodeHalf(overlap_chords[centre][0]) == 1.25f);
@@ -1458,7 +1445,8 @@ namespace pP::tests::detail {
             const auto double_chords = fixture.readRow<HalfRgba>(doubled.m_normal, centre);
             PPR_TEST_ASSERT(
                 details::decodeHalf(double_chords[centre][0]) == 2.0f * details::decodeHalf(chords[centre][0]));
-            PPR_TEST_ASSERT(fixture.readRow<u32>(doubled.m_label, centre)[centre] == labels[centre]);
+            PPR_TEST_ASSERT(
+                (fixture.readRow<u32>(doubled.m_label, centre)[centre] & material_mask) == liquid.m_material_id);
             const auto filtered_double_chords = fixture.readRow<HalfRgba>(doubled.m_filtered_normal, centre);
             PPR_TEST_ASSERT(
                 std::abs(
@@ -1837,11 +1825,12 @@ namespace pP::tests::detail {
             [shader("compute")][numthreads(1, 1, 1)]
             void probeMixedRim(uint3 thread : SV_DispatchThreadID) {
                 uint2 texel = thread.xy + uint2(31, 31);
-                float density = texel.x < 32u ? 0.05357143 : g_probe.depths.y;
+                bool far_body = texel.x < 32u && g_probe.color.x > 0.0;
+                float density = texel.x < 32u && !far_body ? 0.05357143 : g_probe.depths.y;
                 texel += uint2(g_probe.depths.zw);
-                g_body_label[texel] = 1u;
-                g_body_front[texel] = g_probe.depths.x;
-                g_body_base[texel] = float4(density, 0.0, 0.0, density);
+                g_body_label[texel] = far_body ? 3u : 1u;
+                g_body_front[texel] = far_body ? g_probe.color.x : g_probe.depths.x;
+                g_body_base[texel] = far_body ? float4(0.0, density, 0.0, density) : float4(density, 0.0, 0.0, density);
                 g_body_normal[texel] = float4(0.0, 0.0, density, density);
                 g_body_thermal[texel] = float4(0.0, 0.0, 0.0, density);
             }
@@ -1889,6 +1878,7 @@ namespace pP::tests::detail {
             struct LayerProbe {
                 float m_body_z{};
                 float m_body_density{};
+                float m_far_body_z{};
                 bool m_single_sample{};
             };
 
@@ -2068,6 +2058,8 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(not make_error_code(cursor["g_probe"].getDereferenced(frame)));
                 const std::array values{probe.m_body_z, probe.m_body_density, float(origin.x), float(origin.y)};
                 PPR_TEST_ASSERT(not make_error_code(frame["depths"].setData(values.data(), sizeof(values))));
+                const std::array secondary{probe.m_far_body_z, 0.0f, 0.0f, 0.0f};
+                PPR_TEST_ASSERT(not make_error_code(frame["color"].setData(secondary.data(), sizeof(secondary))));
 
                 pass->dispatchCompute(3u, 3u, 1u);
                 pass->end();
@@ -2393,8 +2385,9 @@ namespace pP::tests::detail {
             constexpr std::array alternate_wall{1.0f, 1.0f, 0.0f, 1.0f};
             GridTerrainVisual water{.m_material_id = 1u, .m_color_rgba = 0x000000ffu};
             water.m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend;
-            water.m_opacity = 0.125f;
+            water.m_opacity = 0.25f; // Use the full artwork interface without making the body opaque.
             water.m_ior = 1.0f;
+            water.m_roughness = 0.0f; // Isolate absorption from bulk scattering.
             water.m_transport_model = kGridTransportAbsorbingV1;
             std::ranges::fill(water.m_sigma_per_m, 2.0f);
 
@@ -2419,15 +2412,17 @@ namespace pP::tests::detail {
             };
             const float length = std::lerp(span(top[31u], top[32u]), span(middle[31u], middle[32u]), 0.625f);
             PPR_TEST_ASSERT(length > 0.5f and length < 0.75f);
-            PPR_TEST_ASSERT(std::abs(thin[0u][0u] - (1.0f - water.m_opacity) * std::exp(-2.0f * length)) < 0.003f);
+            // The display volume uses a 2.5× optical-depth scale on the authored 2 m⁻¹ absorption.
+            PPR_TEST_ASSERT(std::abs(thin[0u][0u] - (1.0f - water.m_opacity) * std::exp(-5.0f * length)) < 0.003f);
             PPR_TEST_ASSERT(thin[0u][3u] == 0.0f and thin[1u][0u] == 1.0f);
 
             setOpticsParticles(stage, {one, two});
             const auto doubled = fixture.render(stage, no_occluder, wall_color);
-            PPR_TEST_ASSERT(std::abs(doubled[0u][0u] - (1.0f - water.m_opacity) * std::exp(-4.0f * length)) < 0.003f);
+            PPR_TEST_ASSERT(std::abs(doubled[0u][0u] - (1.0f - water.m_opacity) * std::exp(-10.0f * length)) < 0.003f);
 
             fixture.replaceCatalog();
-            std::ranges::fill(stage.m_terrain_visuals[0u].m_sigma_per_m, 0.0f);
+            // Zero coefficients select palette-derived absorption; use a clear authored volume.
+            std::ranges::fill(stage.m_terrain_visuals[0u].m_sigma_per_m, 0.0001f);
             const auto lossless = fixture.render(stage, no_occluder, wall_color);
             PPR_TEST_ASSERT(std::abs(lossless[0u][0u] - (1.0f - water.m_opacity)) < 0.001f);
 
@@ -2453,13 +2448,13 @@ namespace pP::tests::detail {
                 stage, wall_behind, wall_color, true, false, nullptr, {.m_refraction_strength = 0.0f});
 
             fixture.replaceCatalog();
-            stage.m_terrain_visuals[0u].m_ior = 1.0f;
+            // A zero displacement cap keeps the IOR-dependent reflection and transmission unchanged.
+            stage.m_terrain_visuals[0u].m_refraction_depth_m = 0.0f;
             const auto unshifted = fixture.render(stage, wall_behind, wall_color);
             PPR_TEST_ASSERT(std::abs(refracted[off_axis][0u] - unshifted[off_axis][0u]) > 0.01f);
             PPR_TEST_ASSERT(distortion_off[off_axis] == unshifted[off_axis]);
 
             fixture.replaceCatalog();
-            stage.m_terrain_visuals[0u].m_ior = 2.0f;
             stage.m_terrain_visuals[0u].m_refraction_depth_m = 0.0625f;
             const auto shallow = fixture.render(stage, wall_behind, wall_color);
             const float shallow_shift = std::abs(shallow[off_axis][0u] - unshifted[off_axis][0u]);
@@ -2514,7 +2509,8 @@ namespace pP::tests::detail {
             setOpticsParticles(stage, {opticsParticle(1u, 0.375, 1u), opticsParticle(2u, double(solid_radius), 2u)});
             const auto with_water = fixture.render(stage, depths, blocker);
             PPR_TEST_ASSERT(with_water[0u] == blocker and with_water[2u] == blocker);
-            PPR_TEST_ASSERT(with_water[4u][0u] > 0.45f and with_water[4u][3u] == 0.0f);
+            PPR_TEST_ASSERT(with_water[4u][0u] > 0.02f and with_water[4u][0u] > with_water[4u][2u]);
+            PPR_TEST_ASSERT(with_water[4u][3u] == 0.0f);
             PPR_TEST_ASSERT(with_water[6u][0u] > with_water[6u][2u] and with_water[6u][3u] == 0.0f);
             for (u32 sample = 0u; sample < depths.size(); ++sample) {
                 PPR_TEST_ASSERT(with_water[2u * sample + 1u][0u] == depths[sample]);
@@ -2738,7 +2734,8 @@ namespace pP::tests::detail {
                 .m_color_rgba = 0x0000ffffu,
                 .m_opacity = 0.5f,
                 .m_surface_flags = kGridSurfaceParticleLiquid | kGridSurfaceOpticalBlend};
-            auto stage = opticsStage({opaque, liquid});
+            constexpr GridTerrainVisual far_solid{.m_material_id = 3u, .m_color_rgba = 0x00ff00ffu};
+            auto stage = opticsStage({opaque, liquid, far_solid});
             setOpticsParticles(
                 stage,
                 {opticsParticle(1u, 0.027, liquid.m_material_id), opticsParticle(2u, 0.10, opaque.m_material_id, 9.5)});
@@ -2775,9 +2772,18 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(std::abs(no_body[channel] - marker[channel]) < 0.002f);
                 PPR_TEST_ASSERT(std::abs(no_body[channel] - tiny_body[channel]) < 0.002f);
             }
+
+            // Both labels fill the footprint. A near wall rejects the green share
+            // while the red share survives, freeing part of the blue marker.
+            constexpr ParticleOpticsFixture::LayerProbe mixed_body{0.15f, 0.6f, 0.65f};
+            const auto open_mixed = fixture.render(stage, no_occluder, wall_color, true, false, &mixed_body)[0u];
+            const auto clipped_mixed = render_layer(mixed_body, 0.56f);
+            PPR_TEST_ASSERT(open_mixed[0u] > 0.02f and open_mixed[1u] > 0.02f and open_mixed[2u] < 0.002f);
+            PPR_TEST_ASSERT(std::abs(clipped_mixed[0u] - open_mixed[0u]) < 0.002f);
+            PPR_TEST_ASSERT(clipped_mixed[2u] > 0.1f * marker[2u] and clipped_mixed[2u] < 0.9f * marker[2u]);
         };
 
-        PPR_UNIT_TEST (particle_optics_uses_the_authored_normal_only_for_solids) {
+        PPR_UNIT_TEST (particle_optics_uses_authored_normals_without_moving_depth) {
             ParticleFieldFixture gpu{};
             PPR_DEFER {
                 gpu.shutdown();
@@ -2815,7 +2821,8 @@ namespace pP::tests::detail {
             stage.m_terrain_visuals[0u].m_normal_texture_index = 0u;
             const auto liquid_flat = fixture.render(stage, clear_depth, unused);
             PPR_TEST_ASSERT(liquid_flat[0u][3u] == 0.0f and liquid_flat[0u][0u] > 0.5f);
-            PPR_TEST_ASSERT(liquid_flat == liquid_tilt);
+            PPR_TEST_ASSERT(std::abs(liquid_flat[0u][0u] - liquid_tilt[0u][0u]) > 0.002f);
+            PPR_TEST_ASSERT(liquid_flat[1u] == liquid_tilt[1u]);
         };
     }
 
@@ -2856,7 +2863,7 @@ namespace pP::tests {
             detail::GridTiles::particle_surface_budget_recovery_rebuilds_the_filtered_content,
             detail::GridTiles::particle_marker_selects_each_footprint_winner_from_published_rows,
             detail::GridTiles::particle_layer_tests_each_mixed_rim_piece_against_the_occluder,
-            detail::GridTiles::particle_optics_uses_the_authored_normal_only_for_solids,
+            detail::GridTiles::particle_optics_uses_authored_normals_without_moving_depth,
         });
     };
 

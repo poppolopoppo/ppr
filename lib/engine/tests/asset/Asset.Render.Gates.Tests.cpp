@@ -49,6 +49,7 @@ namespace pP::tests::detail {
             u64 m_last_ui_version{};
             std::optional<GridWorldResult> m_last_world_result{};
             std::error_code m_last_render_error{};
+            ERenderFrameDrop m_last_drop_reason{};
             u32 m_capture_attempts{};
             bool m_last_presented{}, m_last_dropped{}, m_last_grid_staging_applied{};
 
@@ -67,6 +68,7 @@ namespace pP::tests::detail {
                 return ApplicationEditor::shutdown();
             }
             [[nodiscard]] std::error_code tick(const TimeSpan dt) {
+                PPR_RETURN_ERROR_ON_FAIL(GridMaterialGate, serviceControls_());
                 return ApplicationEditor::update(dt);
             }
             [[nodiscard]] std::error_code draw() {
@@ -102,6 +104,7 @@ namespace pP::tests::detail {
                 m_last_submission = result.m_submit_value;
                 m_last_ui_version = result.m_ui_font_version_applied;
                 m_last_render_error = result.m_error;
+                m_last_drop_reason = result.m_drop_reason;
                 m_last_presented = result.m_presented;
                 m_last_dropped = result.m_dropped;
                 m_last_grid_staging_applied = result.m_grid_staging_applied;
@@ -163,6 +166,10 @@ namespace pP::tests::detail {
             snapshot.m_view = float4x4::lookat(target, eye, math::axis_y);
             snapshot.m_projection = rhi::getPerspectiveMatrix(pi_v<float> / 3.0f, extent.x / extent.y, 0.05f, 100.0f);
             snapshot.m_view_projection = snapshot.m_view * snapshot.m_projection;
+            snapshot.m_jittered_projection = snapshot.m_projection;
+            snapshot.m_jittered_view_projection = snapshot.m_view_projection;
+            snapshot.m_invert_jittered_view_projection = inverse(snapshot.m_view_projection);
+
             snapshot.m_origin = eye;
             snapshot.m_viewport_size = extent;
             return snapshot;
@@ -5975,12 +5982,13 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             PPR_TEST_ASSERT(not renderer.renderToTexture(
                 targetRef_(target), {DrawSubmission{test_app.getTrianglePass()}}, ColorAttachmentOps{}));
             PPR_TEST_ASSERT(not renderer.waitOnHost());
+            PPR_TEST_ASSERT(not renderer.retireCompletedFrames());
 
             const Expected<GatePixels> pixels = readback_(device, targetRef_(target), 256u);
             PPR_TEST_ASSERT(pixels.has_value());
             PPR_TEST_ASSERT(spread_(gateTexel_(*pixels, 128u, 128u)) > 12u);
 
-            {
+            const auto stage_capture_catalog = [&] {
                 // Install the fixture catalog through the first owned frame,
                 // before GPU preparation freezes its palette.
                 GridTerrainVisual visual{};
@@ -5989,7 +5997,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 GridStagedFrame world{};
                 world.m_terrain_visuals.push_back(visual);
                 test_app.submitGridStage(std::move(world));
-            }
+            };
 
             std::array<u32, 2u> capture_ui_point{};
             const auto draw_capture_frame = [&] {
@@ -6001,9 +6009,6 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 PPR_DEFER {
                     ImGui::SetCurrentContext(nullptr);
                 };
-
-                static bool show_demo_window{true};
-                ImGui::ShowDemoWindow(&show_demo_window);
 
                 const auto scale = ImGui::GetIO().DisplayFramebufferScale;
                 PPR_TEST_ASSERT(scale.x > 0.0f and scale.y > 0.0f);
@@ -6022,7 +6027,19 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
             // A real presented frame with UI is still not capture-eligible when
             // its client says the playable transition has not completed.
             test_app.setCaptureEligibility(false);
+            stage_capture_catalog();
             draw_capture_frame();
+            if (test_app.m_last_drop_reason == ERenderFrameDrop::client_capacity) {
+                PPR_TEST_ASSERT(test_app.m_last_dropped and not test_app.m_last_grid_staging_applied);
+                PPR_TEST_ASSERT(test_app.m_last_submission == kFenceValueNone);
+
+                // The first detached draw reports the required capacity.
+                // The next control pass provisions it; restage the unconsumed catalog.
+                PPR_TEST_ASSERT(not test_app.tick(frame_delta));
+                stage_capture_catalog();
+                draw_capture_frame();
+            }
+
             PPR_TEST_ASSERT(test_app.m_last_presented and not test_app.m_capture);
             PPR_TEST_ASSERT(test_app.m_capture_attempts == 0u and not test_app.m_capture_error);
             PPR_TEST_ASSERT(test_app.m_last_grid_staging_applied);
@@ -6053,7 +6070,7 @@ void dumpSpatialSamples(uint3 id:SV_DispatchThreadID) {
                 draw_capture_frame();
                 PPR_TEST_ASSERT(not test_app.m_last_presented and not test_app.m_capture);
                 PPR_TEST_ASSERT(test_app.m_capture_attempts == 0u and not test_app.m_capture_error);
-                PPR_TEST_ASSERT(renderer.lastSubmitSettlement() == FrameSettlement::kRejected);
+                PPR_TEST_ASSERT(test_app.m_last_drop_reason == ERenderFrameDrop::stage_capacity);
                 PPR_TEST_ASSERT(renderer.lastSubmittedFenceValue() == before_busy);
             }
 

@@ -117,6 +117,7 @@ export namespace pP::rhi {
         bool m_sample_rate_shading{};
         bool m_sampleable_depth{};
         bool m_indirect_first_instance{};
+        bool m_sampled_particle_layers{};
     };
 
     // Maximum records that may be submitted in one non-counted indirect draw.
@@ -132,8 +133,8 @@ export namespace pP::rhi {
         u64 m_usage{};
     };
 
-    // Live, process-relative native budget. Use at device creation or for
-    // explicit diagnostics; the driver query can block. An absent value means
+    // Live, process-relative native budget. The driver query can block; keep
+    // it at allocation boundaries or in diagnostics. An absent value means
     // the backend cannot report usage.
     [[nodiscard]] std::optional<DeviceLocalMemoryBudget> deviceLocalMemoryBudget(IDevice &device);
 

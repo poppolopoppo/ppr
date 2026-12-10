@@ -134,6 +134,7 @@ namespace pP {
 
         const ReconstructionPass::SceneInputs history_inputs{
             .m_repeatable_interface = repeatable,
+            .m_released_scene = released ? released->m_stamp : ReleasedSceneStamp{},
             .m_coverage_revision = scene.m_coverage,
             .m_cell_size_m = cell_size,
             .m_backdrop_world_z = m_grid_pass->backdropReceiverZ(),
@@ -300,14 +301,17 @@ namespace pP {
                 const auto wait_for_fence = [&](const FenceCompletionValue value) {
                     return context.m_wait_for_fence(value);
                 };
-                const bool layered = particle_motion and particle_motion->m_snapshot;
-                if (layered) {
-                    const auto layers = [&] {
+                std::optional<std::array<rhi::ITextureView *, 2u>> layers;
+                if (particle_motion and particle_motion->m_snapshot) {
+                    const auto prepared_layers = [&] {
                         const hal::ProfileScope scope{"Scene.ParticleUnderlaySnapshot"};
                         return m_reconstruction->prepareParticleLayers(context);
                     }();
-                    PPR_RETURN_ERROR_ON_FAIL(Editor, layers);
+                    PPR_RETURN_ERROR_ON_FAIL(Editor, prepared_layers);
+                    layers = *prepared_layers;
+                }
 
+                if (layers) {
                     const std::array attachments{
                         colors[0], colors[1], rhi::RenderPassColorAttachment{.view = (*layers)[0]},
                         rhi::RenderPassColorAttachment{.view = (*layers)[1]}};
@@ -342,7 +346,7 @@ namespace pP {
                 const DrawContext draw{
                     context.m_device, *pass, key, viewport, scissor, scene_grid.m_raster,
                     context.m_completed_fence_value, wait_for_fence};
-                if (not layered) {
+                if (not layers) {
                     PPR_RETURN_ERROR_ON_FAIL(Editor, drawSceneParticles_(draw, attempt, particle_raster, **snapshot));
                 }
 

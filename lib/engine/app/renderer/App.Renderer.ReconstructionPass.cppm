@@ -86,6 +86,8 @@ export namespace pP {
             // Confirmed by the scene draw. This affects history reuse, not raster jitter.
             std::optional<GridParticlePresentationIdentity> m_stationary_particles{};
             std::optional<RepeatableInterface> m_repeatable_interface{};
+            // The held interface mean belongs to this exact published scene.
+            ReleasedSceneStamp m_released_scene{};
             u64 m_coverage_revision{};
             float m_cell_size_m{1.0f};
             float m_backdrop_world_z{};
@@ -135,7 +137,8 @@ export namespace pP {
         // After the opaque pass has ended, copy all native samples into the
         // staged scene slot. The live attachment returns to DepthWrite.
         [[nodiscard]] Expected<rhi::ITextureView *> snapshotOpaqueDepth(const PreRenderContext &context);
-        [[nodiscard]] Expected<std::array<rhi::ITextureView *, 2u>> prepareParticleLayers(
+        // Empty when the optional targets are unsupported or cannot be admitted.
+        [[nodiscard]] Expected<std::optional<std::array<rhi::ITextureView *, 2u>>> prepareParticleLayers(
             const PreRenderContext &context);
 
         // Resolves into Hable history at 4x, or exposes the 1x scene as-is.
@@ -240,10 +243,16 @@ export namespace pP {
             return m_history_established ? m_committed.m_history[m_history_index].get() : nullptr;
         }
 
+        void setParticleLayerHeadroomForTest(
+            std::optional<u64> headroom, std::optional<u32> fail_after_allocations = std::nullopt) noexcept;
+        [[nodiscard]] bool hasParticleLayerBackingForTest() const noexcept;
+
     private:
         // ------------------------------------------------------------------
         // frame allocations and pending/committed history
         // ------------------------------------------------------------------
+        using ParticleViews = std::array<rhi::ComPtr<rhi::ITextureView>, 2u>;
+
         struct SceneSlot {
             rhi::ComPtr<rhi::ITexture> m_color{};
             rhi::ComPtr<rhi::ITextureView> m_color_view{};
@@ -253,7 +262,8 @@ export namespace pP {
             rhi::ComPtr<rhi::ITextureView> m_motion_view{};
             rhi::ComPtr<rhi::ITextureView> m_opaque_depth_snapshot{};
             rhi::ComPtr<rhi::ITextureView> m_particle_underlay{};
-            std::array<rhi::ComPtr<rhi::ITextureView>, 2u> m_particle_layers{};
+            ParticleViews m_particle_layers{};
+            ParticleViews m_particle_history{};
             GridParticleMotionFrame m_particle_motion{};
             CameraSnapshot m_scene_camera{};
             CameraSnapshot m_camera{};
@@ -278,7 +288,6 @@ export namespace pP {
             std::array<rhi::ComPtr<rhi::ITextureView>, 2> m_history_views{};
             std::array<rhi::ComPtr<rhi::ITexture>, 2> m_visibility{};
             std::array<rhi::ComPtr<rhi::ITextureView>, 2> m_visibility_views{};
-            std::array<rhi::ComPtr<rhi::ITextureView>, 2> m_particle_history{};
             FenceCompletionValue m_history_use{kFenceValueNone};
             int2 m_backing_extent{zero_v};
         };
@@ -306,6 +315,8 @@ export namespace pP {
         [[nodiscard]] static bool sceneTexturesMatch_(const SceneSlot &slot, int2 extent, bool pixel_debug) noexcept;
         [[nodiscard]] std::error_code ensureSceneTextures_(
             rhi::IDevice &device, SceneSlot &slot, int2 extent, bool pixel_debug);
+        [[nodiscard]] Expected<bool> provisionParticleLayers_(
+            rhi::IDevice &device, SceneSlot &slot, ParticleViews &history);
         [[nodiscard]] static Expected<HistoryResources> createHistory_(rhi::IDevice &device, int2 extent);
         void deferHistory_(HistoryResources &&resources) noexcept;
         [[nodiscard]] const HistoryResources &writerHistory_() const noexcept;
@@ -355,7 +366,9 @@ export namespace pP {
         GridWorldIdentity m_history_world{};
         std::optional<GridParticlePresentationIdentity> m_history_stationary_particles{};
         std::optional<SceneInputs::RepeatableInterface> m_history_repeatable_interface{};
+        ReleasedSceneStamp m_history_released_scene{};
         GridParticleMotionAcceptance m_history_particles{};
+        ParticleViews m_committed_particle_history{};
         u64 m_history_camera_cut{};
         u64 m_history_coverage_revision{};
         u64 m_history_serial{};
@@ -369,13 +382,22 @@ export namespace pP {
         u32 m_cycle{};
         bool m_history_established{};
         bool m_history_reset{};
-        bool m_particle_history_established{};
 
         // Per-frame root objects and the retirement cursor. Nothing is
         // destroyed before its readers complete.
         std::array<FenceCompletionValue, kFrameRingSlots> m_root_use{};
+        std::array<FenceCompletionValue, kFrameRingSlots> m_layered_root_use{};
+        std::array<rhi::ComPtr<rhi::ITextureView>, kFrameRingSlots> m_layered_root_history{};
         u32 m_root_cursor{};
 
+        struct LayerDenial {
+            u64 m_scene_serial{};
+            PresentationGrid m_grid{};
+        };
+
+        std::optional<LayerDenial> m_layer_denial{};
+        std::optional<u64> m_layer_headroom_for_test{};
+        std::optional<u32> m_layer_failure_after_for_test{};
         PendingWriter m_writer{};
         bool m_admission_stopped{};
         bool m_ready{};

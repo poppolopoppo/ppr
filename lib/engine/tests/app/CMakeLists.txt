@@ -637,22 +637,33 @@ ppr_add_test_entry(TARGET engine.tests.app
     LABELS unit engine app gpu_device
 )
 
-# Always-on temporal Hable reconstruction: padded extents, lattice oracle,
-# history/motion policy and the real scene target/history pair. Both entries
-# claim the gpu lock; the validation twin re-runs the identical group under the
-# RHI debug layers.
+# The routine shard owns the full reconstruction oracle and writer cases.
+# GPU-assisted validation targets the distinct resource bindings and in-flight
+# transitions; repeating every output oracle pays for extra cold driver pipelines.
+set(_reconstruction_convergence_report "app/reconstruction/gpu/gpu_static_silhouette_production_history_convergence")
 ppr_add_test_entry(TARGET engine.tests.app
     NAME reconstruction
     FILTER "app/reconstruction/"
+    EXCLUDE "${_reconstruction_convergence_report}"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 300
     LABELS unit engine app gpu_device
 )
 
+set(_reconstruction_validation
+    app/reconstruction/gpu/gpu_exact_extents_projection_and_caller_suspension
+    app/reconstruction/gpu/gpu_opaque_snapshot_copies_depth_at_both_sample_counts
+    app/reconstruction/gpu/gpu_particle_motion_respects_msaa_composition
+    app/reconstruction/gpu/gpu_frozen_live_liquid_blends_across_phases
+    app/reconstruction/gpu/gpu_glass_tank_keeps_scene_attachments_owned_by_delayed_resolve
+    app/reconstruction/gpu/gpu_busy_extent_change_preserves_committed_history
+    app/reconstruction/gpu/gpu_history_writers_follow_scene_acceptance_order
+)
+list(JOIN _reconstruction_validation "," _reconstruction_validation_filter)
 ppr_add_test_entry(TARGET engine.tests.app
     NAME reconstruction_gpu_validation
-    FILTER "app/reconstruction/"
+    FILTER "${_reconstruction_validation_filter}"
     LOOPS
     RESOURCE_LOCK gpu
     TIMEOUT 480
@@ -661,6 +672,14 @@ ppr_add_test_entry(TARGET engine.tests.app
 
 set_tests_properties(engine.tests.app.reconstruction_gpu_validation PROPERTIES
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
+)
+
+ppr_add_test_entry(TARGET engine.tests.app
+    NAME reconstruction_convergence_report
+    FILTER "${_reconstruction_convergence_report}"
+    RESOURCE_LOCK gpu
+    TIMEOUT 300
+    LABELS app engine gpu_device diagnostic
 )
 
 # Backend qualification for the world-lighting storage, winner, sample-rate
@@ -793,20 +812,9 @@ set_tests_properties(engine.tests.app.world_lighting_material_gpu_validation PRO
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
 
-# Three-stage settlement (A scene / B resolve / C present): value-only stage
-# results, the submission credit bound, real Renderer settlement, the retained
-# picture, the forced lighting-status shutdown inspection and the editor's
-# inline A/B/C matrix with injected ambiguity at each stage, a stale-epoch
-# drop, the resize/world-replacement review focus and the seam guard. The
-# editor cases present through a real window, so both entries claim the gpu and
-# window locks. Measured 661 s routine / ~690 s validation on this host: the
-# real-window leaves are allocation-heavy and the entries carry the same
-# `fast_unwind_on_malloc=0` ASan property the asset editor entries use, so a
-# 900 s ceiling keeps an honest margin over the 600 s default.
-# Routine keeps the non-editor settlement leaves and one editor smoke in the
-# core subgroup. The other ten editor leaves each boot a fresh ApplicationEditor
-# (window, device, Slang session and program set), so they run only in the
-# validation lane, which still executes the full 22-leaf group.
+# Routine covers the core A/B/C settlement contracts and one editor smoke
+# case; GPU-assisted validation exercises the full settlement matrix. The
+# editor cases present through a real window, so both entries claim both locks.
 ppr_add_test_entry(TARGET engine.tests.app
     NAME world_lighting_settlement
     FILTER "app/world_lighting_settlement_core/"
@@ -828,18 +836,6 @@ ppr_add_test_entry(TARGET engine.tests.app
 set_tests_properties(engine.tests.app.world_lighting_settlement_gpu_validation PROPERTIES
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PPR_ENABLE_SANITIZER_ADDRESS)
-    # The editor cases create a real window. Retain the NVIDIA caller below
-    # those DBus frames so the existing driver-only suppressions apply, the
-    # same narrow policy the asset editor entries use.
-    foreach(ppr_app_settlement_shard IN ITEMS world_lighting_settlement world_lighting_settlement_gpu_validation)
-        set_property(TEST engine.tests.app.${ppr_app_settlement_shard} APPEND PROPERTY ENVIRONMENT_MODIFICATION
-            "ASAN_OPTIONS=string_append::fast_unwind_on_malloc=0:malloc_context_size=20"
-        )
-    endforeach()
-    unset(ppr_app_settlement_shard)
-endif()
 
 # Packed world-lighting codec and calibrated thermal lookup: CPU contracts plus
 # real GPU shader/device execution, so it claims the gpu lock.

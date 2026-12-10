@@ -93,6 +93,10 @@ namespace pP::tests::detail {
             snapshot.m_view = float4x4::lookat(target, eye, math::axis_y);
             snapshot.m_projection = rhi::getPerspectiveMatrix(pi_v<float> / 3.0f, extent.x / extent.y, 0.05f, 100.0f);
             snapshot.m_view_projection = snapshot.m_view * snapshot.m_projection;
+            snapshot.m_jittered_projection = snapshot.m_projection;
+            snapshot.m_jittered_view_projection = snapshot.m_view_projection;
+            snapshot.m_invert_jittered_view_projection = inverse(snapshot.m_view_projection);
+
             snapshot.m_origin = eye;
             snapshot.m_viewport_size = extent;
             return snapshot;
@@ -286,6 +290,7 @@ namespace pP::tests::detail {
             };
             const auto center = [&] {
                 PPR_TEST_ASSERT(not renderer->waitOnHost());
+                PPR_TEST_ASSERT(not renderer->retireCompletedFrames());
                 const auto pixels = drawsReadback_(device, *target);
                 PPR_TEST_ASSERT(pixels.has_value());
                 return drawsWindow_(*pixels, 128u, 128u, 4u);
@@ -318,6 +323,7 @@ namespace pP::tests::detail {
                 pass.stageSceneActors(red_stage, true, kFenceValueNone) == std::errc::device_or_resource_busy);
             PPR_TEST_ASSERT(pass.acceptedActors() == accepted);
             PPR_TEST_ASSERT(not renderer->waitOnHost());
+            PPR_TEST_ASSERT(not renderer->retireCompletedFrames());
 
             PPR_TEST_ASSERT(not pass.stageSceneActors(red_stage, true, renderer->completedFenceValue()));
             draw({}, false);

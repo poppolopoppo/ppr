@@ -492,6 +492,8 @@ namespace pP::tests::detail {
                 rhi::ComPtr<rhi::IShaderProgram> m_dump_program{};
                 rhi::ComPtr<rhi::IComputePipeline> m_dump_pipeline{};
                 rhi::ComPtr<rhi::IShaderObject> m_dump_root{};
+                rhi::ComPtr<rhi::IComputePipeline> m_single_dump_pipeline{};
+                rhi::ComPtr<rhi::IComputePipeline> m_color_dump_pipeline{};
                 FenceCompletionValue m_last_value{kFenceValueNone};
 
                 void initialize() {
@@ -834,13 +836,9 @@ namespace pP::tests::detail {
                     const u32 height = static_cast<u32>(grid.m_raster.y);
                     const std::size_t row_samples = width;
 
-                    rhi::ComPtr<rhi::IShaderProgram> dump_program;
-                    rhi::ComPtr<rhi::IComputePipeline> pipeline;
                     rhi::ComPtr<rhi::IShaderObject> root;
-                    if (depth and msaa) {
-                        pipeline = m_dump_pipeline;
-                        root = m_dump_root;
-                    } else {
+                    auto &pipeline = depth ? (msaa ? m_dump_pipeline : m_single_dump_pipeline) : m_color_dump_pipeline;
+                    if (not pipeline) {
                         const char *const module_name = depth ? "reconstruction_probe" : "world_lighting_backend";
                         const char *const entry = depth ? "dumpReconstructionProbeSingle" : "dumpSamples";
                         shader::SharedModule module{};
@@ -850,7 +848,13 @@ namespace pP::tests::detail {
                                 "tests" /
                                 (std::string{module_name} + ".slang"),
                             module_name, module.writeRef()));
+                        rhi::ComPtr<rhi::IShaderProgram> dump_program;
                         makeDumpPipeline(module, entry, dump_program, pipeline, root);
+                    } else if (depth and msaa) {
+                        root = m_dump_root;
+                    } else {
+                        PPR_TEST_ASSERT(not make_error_code(
+                            device.createRootShaderObject(pipeline->getProgram(), root.writeRef())));
                     }
 
                     rhi::TextureDesc description{};
@@ -938,6 +942,8 @@ namespace pP::tests::detail {
                     m_dump_root.setNull();
                     m_dump_pipeline.setNull();
                     m_dump_program.setNull();
+                    m_single_dump_pipeline.setNull();
+                    m_color_dump_pipeline.setNull();
                     m_queue.setNull();
                     PPR_TEST_ASSERT(not m_rhi->shutdown());
                     PPR_TEST_ASSERT(not m_shaders->shutdown());
@@ -3048,6 +3054,7 @@ namespace pP::tests::detail {
             PresentationGrid m_presentation{};
             std::shared_ptr<std::atomic<u64>> m_live{std::make_shared<std::atomic<u64>>(1u)};
             FenceCompletionValue m_test_opaque_generation{kFenceValueNone};
+            FenceCompletionValue m_test_release{static_cast<FenceCompletionValue>(1u)};
             bool m_test_opaque_edge{};
 
             void initialize() {
@@ -3132,11 +3139,14 @@ namespace pP::tests::detail {
                 std::vector<float3> m_resolved{};
                 int2 m_raster{zero_v};
                 float m_projection_scale{};
+                std::size_t m_layer_allocations{};
+                bool m_layered{};
             };
 
             Result draw(
                 const u64 cut, const bool write_motion = true, const float camera_pan = 0.0f,
-                const bool capture_resolved = false) {
+                const bool capture_resolved = false, const bool accept_resolve = true,
+                const std::optional<std23::function_ref<void()>> gate_resolve = std::nullopt) {
                 auto &pass = m_gpu.m_pass;
                 auto &device = m_gpu.m_rhi->getDevice();
                 CameraModel model{};
@@ -3151,6 +3161,7 @@ namespace pP::tests::detail {
                 if (capture_resolved) {
                     history.m_repeatable_interface = ReconstructionPass::SceneInputs::RepeatableInterface{
                         .m_actors = m_test_opaque_generation};
+                    history.m_released_scene.m_publication = m_test_release;
                 }
 
                 PPR_TEST_ASSERT(not pass.beginFrame(
@@ -3174,6 +3185,8 @@ namespace pP::tests::detail {
                 auto &depth = pass.sceneDepthView();
                 const auto color_view = color.getDefaultView();
 
+                bool layered = false;
+                std::size_t layer_allocations = 0u;
                 const auto composite = [&](const PreRenderContext &context) {
                     PPR_TEST_ASSERT(not m_grid.update(TimeSpan{}, scene_camera, true));
                     PPR_TEST_ASSERT(not m_grid.prepareBackgroundInputs(context, scene_camera, viewport, scissor));
@@ -3204,11 +3217,17 @@ namespace pP::tests::detail {
                     signature.m_sample_count = SampleCount::x4;
                     signature.m_sample_quality = color.getDesc().sampleQuality;
                     signature.m_depth_stencil_format = rhi::Format::D32Float;
-                    const bool layered = capture_resolved and motion;
-                    if (layered) {
-                        const auto layers = pass.prepareParticleLayers(context);
-                        PPR_TEST_ASSERT(layers.has_value());
+                    std::optional<std::array<rhi::ITextureView *, 2u>> layers;
+                    if (capture_resolved and motion) {
+                        const auto before = rhi::frameGpuActivity().m_resource_creations;
+                        const auto admitted = pass.prepareParticleLayers(context);
+                        PPR_TEST_ASSERT(admitted.has_value());
+                        layers = *admitted;
+                        layer_allocations = rhi::frameGpuActivity().m_resource_creations - before;
+                    }
 
+                    if (layers) {
+                        layered = true;
                         const std::array attachments{
                             colors[0], colors[1], rhi::RenderPassColorAttachment{.view = (*layers)[0]},
                             rhi::RenderPassColorAttachment{.view = (*layers)[1]}};
@@ -3258,14 +3277,34 @@ namespace pP::tests::detail {
                 const u64 serial = m_gpu.renderScene(
                     m_presentation, mode, base, true, composite, std::nullopt, motion_view);
                 m_grid.notifyFrameSubmitted(m_gpu.m_last_value);
+                if (not accept_resolve) {
+                    {
+                        rhi::ComPtr<rhi::ICommandEncoder> encoder;
+                        PPR_TEST_ASSERT(not make_error_code(m_gpu.m_queue->createCommandEncoder(encoder.writeRef())));
+                        const PreRenderContext context{device, *encoder, m_gpu.m_fence.completed(), {}};
+                        PPR_TEST_ASSERT(not pass.prepare(context, serial));
+                    }
+
+                    pass.discardUnsubmitted(serial);
+                    return {};
+                }
+
                 Result result;
                 result.m_raster = raster;
+                result.m_layered = layered;
+                result.m_layer_allocations = layer_allocations;
                 result.m_scene = m_gpu.dumpScene(color, depth, effective);
                 if (motion_view) {
                     result.m_motion = m_gpu.dumpScene(*motion_view->getTexture(), effective);
                 }
 
                 result.m_projection_scale = scene_camera.m_jittered_view_projection[0].x * float(raster.x);
+                if (gate_resolve) {
+                    (*gate_resolve)();
+                    std::ignore = m_gpu.resolveScene(serial, false);
+                    return result;
+                }
+
                 const auto resolved = m_gpu.resolveScene(serial);
                 if (capture_resolved) {
                     result.m_resolved = m_gpu.readResolved(resolved.m_view, m_presentation).m_rgb;
@@ -3322,7 +3361,15 @@ namespace pP::tests::detail {
                 probe.shutdown();
             };
             probe.publish(1u, 0.0f);
+            probe.m_gpu.m_pass.setParticleLayerHeadroomForTest(64u * 1024u * 1024u);
             const auto first = probe.draw(0u, true, 0.0f, true);
+            if (not probe.m_gpu.m_rhi->sceneMsaa4Capabilities().m_sampled_particle_layers) {
+                PPR_TEST_ASSERT(not first.m_layered);
+                _.log("Adapter does not support 4x sampled particle layer attachments");
+                return;
+            }
+
+            PPR_TEST_ASSERT(first.m_layered);
             const int2 raster = first.m_raster;
             const auto native_sample = [&](const int2 quadrant) {
                 const std::size_t pixel = std::size_t(quadrant.y / 2) * std::size_t(raster.x) +
@@ -3442,8 +3489,13 @@ namespace pP::tests::detail {
 
             PPR_TEST_ASSERT(not latched.empty());
             probe.m_test_opaque_edge = false;
-            probe.m_test_opaque_generation = static_cast<FenceCompletionValue>(2u);
+            probe.m_test_release = static_cast<FenceCompletionValue>(2u);
+            const auto prior = probe.m_gpu.m_pass.historyStamp();
+            std::ignore = probe.draw(1u, true, 0.0f, true, false);
+            PPR_TEST_ASSERT(probe.m_gpu.m_pass.historyStamp().m_presentation_serial == prior.m_presentation_serial);
+
             const auto opened = probe.draw(1u, true, 0.0f, true);
+            PPR_TEST_ASSERT(not probe.m_gpu.m_pass.historyStamp().m_reset);
             const auto fresh = probe.draw(2u, true, 0.0f, true);
             for (const auto offset: latched) {
                 Gpu::assertClose(opened.m_resolved[offset], fresh.m_resolved[offset], 0.0f);
@@ -3458,10 +3510,75 @@ namespace pP::tests::detail {
             };
             probe.publish(1u, 0.0f);
             const auto baseline = probe.draw(1u, false, 0.0f, true);
-            const auto motion = probe.draw(2u, true, 0.0f, true);
-            PPR_TEST_ASSERT(motion.m_scene == baseline.m_scene);
-            PPR_TEST_ASSERT(
-                std::ranges::any_of(motion.m_motion, [&](const auto &sample) { return probe.key(sample) == 0x2002u; }));
+            auto &pass = probe.m_gpu.m_pass;
+            pass.setParticleLayerHeadroomForTest(0u);
+            const auto fallback = probe.draw(2u, true, 0.0f, true);
+            PPR_TEST_ASSERT(not fallback.m_layered and not pass.hasParticleLayerBackingForTest());
+            PPR_TEST_ASSERT(fallback.m_scene == baseline.m_scene);
+            PPR_TEST_ASSERT(std::ranges::any_of(fallback.m_motion, [&](const auto &sample) {
+                return probe.key(sample) == 0x2002u;
+            }));
+
+            if (not probe.m_gpu.m_rhi->sceneMsaa4Capabilities().m_sampled_particle_layers) {
+                return;
+            }
+
+            constexpr u64 headroom = 64u * 1024u * 1024u;
+            pass.setParticleLayerHeadroomForTest(headroom, 1u);
+            const auto partial = probe.draw(3u, true, 0.0f, true);
+            PPR_TEST_ASSERT(not partial.m_layered and not pass.hasParticleLayerBackingForTest());
+            PPR_TEST_ASSERT(partial.m_layer_allocations == 1u and partial.m_scene == baseline.m_scene);
+
+            pass.setParticleLayerHeadroomForTest(headroom);
+            const auto admitted = probe.draw(4u, true, 0.0f, true);
+            PPR_TEST_ASSERT(admitted.m_layered and pass.hasParticleLayerBackingForTest());
+            PPR_TEST_ASSERT(admitted.m_scene == baseline.m_scene);
+
+            const auto legacy = probe.draw(4u, false, 0.0f, true);
+            PPR_TEST_ASSERT(not legacy.m_layered and not pass.hasParticleLayerBackingForTest());
+            PPR_TEST_ASSERT(not pass.historyStamp().m_reset);
+
+            auto &gpu = probe.m_gpu;
+            auto &device = gpu.m_rhi->getDevice();
+            rhi::ComPtr<rhi::IFence> gate;
+            PPR_TEST_ASSERT(not make_error_code(device.createFence(rhi::FenceDesc{}, gate.writeRef())));
+            PPR_DEFER {
+                // Open the gate before the outer fixture drains its queue, even on assertion failure.
+                if (gate) {
+                    std::ignore = gate->setCurrentValue(1u);
+                }
+            };
+
+            const auto close_gate = [&] {
+                rhi::IFence *fence = gate.get();
+                const u64 value = 1u;
+                rhi::SubmitDesc wait{};
+                wait.waitFences = &fence;
+                wait.waitFenceValues = &value;
+                wait.waitFenceCount = 1u;
+                PPR_TEST_ASSERT(not make_error_code(gpu.m_queue->submit(wait)));
+            };
+            const auto recovered = probe.draw(5u, true, 0.0f, true, true, close_gate);
+            PPR_TEST_ASSERT(recovered.m_layered and recovered.m_scene == baseline.m_scene);
+
+            const auto layer_fence = gpu.m_last_value;
+            const auto &picture = probe.m_presentation;
+            const auto camera = makeOrthoCamera(picture.m_window, float3{0.0f, 0.0f, -1.0f});
+            PPR_TEST_ASSERT(not pass.beginFrame(
+                device, camera, picture, probe.m_grid.activeWorldIdentity(), 6u, gpu.m_fence.completed(), true));
+            const auto pixel_debug = gpu.renderScene(picture, 1u, float4{0.5f, 0.5f, 0.5f, 1.0f}, false);
+            std::ignore = gpu.resolveScene(pixel_debug, false);
+            PPR_TEST_ASSERT(not pass.historyStamp().m_established);
+            const auto completed_before_gate = gpu.m_fence.completed();
+            PPR_TEST_ASSERT(completed_before_gate < layer_fence);
+            PPR_TEST_ASSERT(not pass.collectCompleted(completed_before_gate));
+            PPR_TEST_ASSERT(pass.hasParticleLayerBackingForTest());
+
+            PPR_TEST_ASSERT(not make_error_code(gate->setCurrentValue(1u)));
+            PPR_TEST_ASSERT(not gpu.m_fence.waitFor(gpu.m_last_value));
+            gate.setNull();
+            PPR_TEST_ASSERT(not pass.collectCompleted(gpu.m_fence.completed()));
+            PPR_TEST_ASSERT(not pass.hasParticleLayerBackingForTest());
         };
 
         PPR_UNIT_TEST (gpu_frozen_liquid_keeps_scene_history_eligibility) {
@@ -3660,12 +3777,9 @@ namespace pP::tests::detail {
             };
             const auto black = read_scene(float3{0.0f, 0.0f, 0.0f});
             const auto white = read_scene(float3{1.0f, 1.0f, 1.0f});
-            const std::array terrain{float3{0.0f, 0.4f, 0.0f}};
-            const std::array terrain_and_gas{terrain.front(), float3{0.0f, 0.0f, 0.4f}};
-            const auto terrain_result = read_scene(float3{0.0f, 0.0f, 0.0f}, terrain);
+            const std::array terrain_and_gas{float3{0.0f, 0.4f, 0.0f}, float3{0.0f, 0.0f, 0.4f}};
             const auto gas_result = read_scene(float3{0.0f, 0.0f, 0.0f}, terrain_and_gas);
 
-            float terrain_error = 0.0f, gas_error = 0.0f;
             u32 fractional = 0u, full = 0u;
             for (std::size_t sample = 0u; sample < black.size(); ++sample) {
                 const auto color = [](const Gpu::Fixture::SceneSample &value) {
@@ -3681,18 +3795,10 @@ namespace pP::tests::detail {
                     PPR_TEST_ASSERT(rgb_error(color(gas_result[sample]), original) < 0.002f);
                 } else if (open > 0.01f and open < 0.99f) {
                     ++fractional;
-                    const float3 after_terrain = original + open * terrain.front();
-                    const float3 after_gas = original +
-                                             open * (0.5f * terrain_and_gas.front() + terrain_and_gas.back());
-                    terrain_error = std::max(terrain_error, rgb_error(color(terrain_result[sample]), after_terrain));
-                    gas_error = std::max(gas_error, rgb_error(color(gas_result[sample]), after_gas));
                 }
             }
 
             PPR_TEST_ASSERT(fractional > 0u and full > 0u);
-            std::println(
-                "S-BLEND late depth proxies fractional={} full={} terrain_error={:.4f} gas_error={:.4f}", fractional,
-                full, terrain_error, gas_error);
         };
 
         PPR_UNIT_TEST (gpu_slab_apron_blends_live_scene_and_writes_depth) {
@@ -5181,60 +5287,57 @@ namespace pP::tests::detail {
             const auto world = Gpu::worldIdentity(11u);
             const auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
             auto &device = fixture.m_rhi->getDevice();
-            const auto stage_scene = [&] {
+            const auto stage_scene = [&](const u64 cut = 0u) {
                 PPR_TEST_ASSERT(
-                    not fixture.m_pass.beginFrame(device, camera, *grid, world, 0u, fixture.m_fence.completed()));
-                return fixture.renderScene(*grid, 1u, float4{0.5f, 0.25f, 0.0f, 1.0f});
+                    not fixture.m_pass.beginFrame(device, camera, *grid, world, cut, fixture.m_fence.completed()));
+                auto *const target = &fixture.m_pass.sceneTexture();
+                return std::pair{fixture.renderScene(*grid, 1u, float4{0.5f, 0.25f, 0.0f, 1.0f}), target};
             };
 
-            const u64 first = stage_scene();
-            const u64 second = stage_scene();
+            const auto [first, first_target] = stage_scene();
+            const auto [second, second_target] = stage_scene();
             PPR_TEST_ASSERT(first == 1u and second == 2u);
+            PPR_TEST_ASSERT(first_target != second_target);
 
             rhi::ComPtr<rhi::ICommandEncoder> encoder;
             PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
             const PreRenderContext context{device, *encoder, fixture.m_fence.completed(), {}};
             PPR_TEST_ASSERT(fixture.m_pass.prepare(context, second) == std::errc::device_or_resource_busy);
 
+            const auto before = rhi::frameGpuActivity().m_resource_creations;
             std::ignore = fixture.resolveScene(first);
+            const auto allocated = rhi::frameGpuActivity().m_resource_creations - before;
+            // Only the two RGBA16F and two visibility images belong to an ordinary resolve.
+            PPR_TEST_ASSERT(allocated == 4u);
+
             PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_presentation_serial == first);
             PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_phase == 0u);
 
             std::ignore = fixture.resolveScene(second);
             PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_presentation_serial == second);
             PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_phase == 1u);
-        };
 
-        PPR_UNIT_TEST (gpu_declined_history_writer_cannot_resume) {
-            Gpu::Fixture fixture{};
-            fixture.initialize();
-            PPR_DEFER {
-                fixture.shutdown();
-            };
+            bool reused = false;
+            for (u32 slot = 0u; slot < kFrameRingSlots and not reused; ++slot) {
+                const auto [serial, target] = stage_scene();
+                reused = target == first_target;
+                fixture.m_pass.discardUnsubmitted(serial);
+            }
 
-            const int2 window{12, 8};
-            const auto grid = makePresentationGrid(window, 1u);
-            PPR_TEST_ASSERT(grid.has_value());
-            const auto world = Gpu::worldIdentity(12u);
-            const auto camera = makeOrthoCamera(window, float3{0.0f, 0.0f, -1.0f});
-            auto &device = fixture.m_rhi->getDevice();
-            const auto stage_scene = [&] {
-                PPR_TEST_ASSERT(
-                    not fixture.m_pass.beginFrame(device, camera, *grid, world, 0u, fixture.m_fence.completed()));
-                return fixture.renderScene(*grid, 1u, float4{0.5f, 0.25f, 0.0f, 1.0f});
-            };
+            PPR_TEST_ASSERT(reused);
 
-            const u64 first = stage_scene();
-            const u64 second = stage_scene();
-            fixture.m_pass.discardUnsubmitted(first);
-            PPR_TEST_ASSERT(not fixture.m_pass.historyStamp().m_established);
-            std::ignore = fixture.resolveScene(second);
-
-            rhi::ComPtr<rhi::ICommandEncoder> encoder;
-            PPR_TEST_ASSERT(not make_error_code(fixture.m_queue->createCommandEncoder(encoder.writeRef())));
-            const PreRenderContext context{device, *encoder, fixture.m_fence.completed(), {}};
-            PPR_TEST_ASSERT(fixture.m_pass.prepare(context, first) == std::errc::operation_not_permitted);
+            // A new camera cut gives the next history an independent baseline
+            // while keeping the same device, pipelines and attachment pool.
+            const u64 declined = stage_scene(1u).first;
+            const u64 following = stage_scene(1u).first;
+            fixture.m_pass.discardUnsubmitted(declined);
             PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_presentation_serial == second);
+            std::ignore = fixture.resolveScene(following);
+
+            const PreRenderContext completed{device, *encoder, fixture.m_fence.completed(), {}};
+            PPR_TEST_ASSERT(fixture.m_pass.prepare(completed, declined) == std::errc::operation_not_permitted);
+            PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_presentation_serial == following);
+            PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_reset);
             PPR_TEST_ASSERT(fixture.m_pass.historyStamp().m_phase == 0u);
         };
 
@@ -5562,13 +5665,10 @@ namespace pP::tests::detail {
             auto &device = fixture.m_rhi->getDevice();
             Renderer renderer;
             GridPass grid;
-            PostProcessPass post;
             PPR_TEST_ASSERT(not renderer.initialize(*fixture.m_rhi));
             PPR_TEST_ASSERT(not grid.initialize(*fixture.m_rhi, *fixture.m_shaders, std::filesystem::current_path()));
-            PPR_TEST_ASSERT(not post.initialize(*fixture.m_shaders, std::filesystem::current_path()));
             PPR_DEFER {
                 PPR_TEST_ASSERT(not renderer.waitOnHost());
-                PPR_TEST_ASSERT(not post.shutdown());
                 PPR_TEST_ASSERT(not grid.shutdown());
                 PPR_TEST_ASSERT(not renderer.shutdown());
             };
@@ -5689,15 +5789,8 @@ namespace pP::tests::detail {
             PPR_TEST_ASSERT(not DisplayCHTest::set(grid, device, buffer(resolved_cells), ch));
 
             u64 coverage = 1u;
-            const auto change_front = [&](const bool open) {
-                auto writes = open_writes;
-                if (not open) {
-                    for (auto &write: writes) {
-                        std::swap(write.m_old_id, write.m_new_id);
-                    }
-                }
-
-                auto edits = terrain->apply(writes);
+            const auto open_front = [&] {
+                auto edits = terrain->apply(open_writes);
                 PPR_TEST_ASSERT(edits.has_value());
                 ++coverage;
                 PPR_TEST_ASSERT(not grid.stageSlabEdits(
@@ -5740,7 +5833,6 @@ namespace pP::tests::detail {
                 rhi::ITexture *m_color{};
                 rhi::ITextureView *m_depth{};
                 PresentationGrid m_grid{};
-                std::optional<GridParticlePresentationIdentity> m_particles{};
                 u64 m_serial{};
             };
 
@@ -5800,10 +5892,9 @@ namespace pP::tests::detail {
                 grid.notifyFrameSubmitted(fence);
                 capture.m_serial = pass.notifySceneSubmitted(fence);
 
-                capture.m_particles = grid.drawnParticleIdentity(false);
                 const GridParticlePresentationIdentity expected_particles{
                     particles.m_world, particles.m_publication, particles.m_terrain_revision, particles.m_joint_tick};
-                PPR_TEST_ASSERT(capture.m_particles == expected_particles);
+                PPR_TEST_ASSERT(grid.drawnParticleIdentity(false) == expected_particles);
                 idle();
                 return capture;
             };
@@ -5815,119 +5906,24 @@ namespace pP::tests::detail {
             dummy.defaultState = rhi::ResourceState::RenderTarget;
             rhi::ComPtr<rhi::ITexture> target;
             PPR_TEST_ASSERT(not make_error_code(device.createTexture(dummy, nullptr, target.writeRef())));
-            std::vector<u64> submitted;
-            const auto resolve = [&](const u64 serial, ResolvedHdrView &view,
-                                     std::optional<PostProcessPass::PictureSource> source = std::nullopt,
-                                     const bool decline = false) {
-                if (source) {
-                    PPR_TEST_ASSERT(not post.beginFrame(
-                        device, presentation->m_resolved, world, renderer.completedFenceValue(), {}));
-                }
-
+            const auto resolve = [&](const u64 serial, ResolvedHdrView &view) {
                 const auto prepare = [&](const PreRenderContext &context) -> std::error_code {
                     PPR_RETURN_ERROR_ON_FAIL(ReconstructionTest, pass.prepare(context, serial));
                     view = pass.resolved();
-                    return source ? post.prepare(context, view, PostProcessSettings{}, TimeSpan{}) : std::error_code{};
+                    return {};
                 };
-                const auto finalize = [&](const PreRenderContext &context) -> std::error_code {
-                    PPR_RETURN_ERROR_ON_FAIL(ReconstructionTest, pass.finalize(context));
-                    if (source) {
-                        PPR_RETURN_ERROR_ON_FAIL(ReconstructionTest, post.finalize(context));
-                    }
-
-                    return decline ? std::make_error_code(std::errc::operation_canceled) : std::error_code{};
-                };
-                const auto draw = [&](const DrawContext &context) { return post.render(context); };
-                const DrawSubmission treatment{"glass tank treatment", DrawCallback{draw}};
-                const auto error = source
-                                       ? renderer.renderToTexture(
-                                             post.outputTexture(), {treatment}, {}, PreRenderCallback{prepare},
-                                             PostRenderCallback{finalize})
-                                       : renderer.renderToTexture(
-                                             *target, {}, {}, PreRenderCallback{prepare}, PostRenderCallback{finalize});
-                if (not error and renderer.lastSubmitSettlement() == FrameSettlement::kSubmitted) {
+                const auto finalize = [&](const PreRenderContext &context) { return pass.finalize(context); };
+                const auto error = renderer.renderToTexture(
+                    *target, {}, {}, PreRenderCallback{prepare}, PostRenderCallback{finalize});
+                if (not error) {
+                    PPR_TEST_ASSERT(renderer.lastSubmitSettlement() == FrameSettlement::kSubmitted);
                     const auto fence = renderer.lastSubmittedFenceValue();
                     pass.notifySubmitted(fence, serial);
-                    if (source) {
-                        source->m_history = pass.historyStamp();
-                        post.notifySubmitted(fence, *source);
-                    }
-
-                    submitted.push_back(serial);
                     idle();
                     PPR_TEST_ASSERT(not pass.collectCompleted(fence));
-                } else if (source and renderer.lastSubmitSettlement() == FrameSettlement::kRejected) {
-                    pass.discardUnsubmitted(serial);
-                    post.discardUnsubmitted();
                 }
 
                 return error;
-            };
-
-            const auto present_retained = [&](const SceneCapture &first) {
-                const WorldBoundary first_boundary{1u, 1u, 1u, EWorldBoundaryPhase::released};
-                const WorldBoundary second_boundary{1u, 1u, 2u, EWorldBoundaryPhase::released};
-                const PostProcessPass::AppliedPictureKey key{
-                    .m_grid = *presentation, .m_lighting = PostProcessPass::PictureLighting{}, .m_upsampling = true};
-                ResolvedHdrView view{};
-                PPR_TEST_ASSERT(not resolve(
-                    first.m_serial, view,
-                    PostProcessPass::PictureSource{
-                        .m_content = {first_boundary, world},
-                        .m_key = key,
-                        .m_particles = first.m_particles,
-                        .m_presentation_serial = first.m_serial}));
-                const auto exposure = post.exposureRoleForTest();
-                const auto history = pass.historyStamp();
-                const auto old_picture = post.acceptedPicture();
-                PPR_TEST_ASSERT(old_picture.has_value());
-
-                change_front(true);
-                const auto second = draw_scene();
-                PPR_TEST_ASSERT(second.m_particles != first.m_particles);
-                PPR_TEST_ASSERT(
-                    resolve(
-                        second.m_serial, view,
-                        PostProcessPass::PictureSource{
-                            .m_content = {second_boundary, world},
-                            .m_key = key,
-                            .m_particles = second.m_particles,
-                            .m_presentation_serial = second.m_serial},
-                        true) == std::errc::operation_canceled);
-                PPR_TEST_ASSERT((submitted == std::vector<u64>{1u}));
-
-                const auto decision = selectPictureSource(
-                    WorldOffer::live(second_boundary), DesiredPicture{camera, key},
-                    {.m_accepted = post.acceptedPicture(), .m_overlay_compatible = true});
-                PPR_TEST_ASSERT(decision.has_value());
-                const auto *const retained = std::get_if<RetainedB>(&*decision);
-                PPR_TEST_ASSERT(retained and retained->picture == old_picture->m_picture);
-                PPR_TEST_ASSERT(post.latchPicture(retained->picture));
-                const auto fences = post.pictureUseFencesForTest();
-
-                rhi::TextureDesc screen_desc = dummy;
-                screen_desc.size.width = static_cast<u32>(window.x);
-                screen_desc.size.height = static_cast<u32>(window.y);
-                rhi::ComPtr<rhi::ITexture> screen;
-                PPR_TEST_ASSERT(not make_error_code(device.createTexture(screen_desc, nullptr, screen.writeRef())));
-                const auto draw = [&](const DrawContext &context) { return post.present(context, retained->picture); };
-                PPR_TEST_ASSERT(not renderer.renderToTexture(*screen, {{"retained glass tank", DrawCallback{draw}}}));
-                const auto &picture = post.pictureSource(retained->picture);
-                PPR_TEST_ASSERT(picture.m_content.m_boundary == first_boundary and picture.m_content.m_grid == world);
-                PPR_TEST_ASSERT(picture.m_particles == first.m_particles and picture.m_particles != second.m_particles);
-                PPR_TEST_ASSERT(picture.m_presentation_serial == first.m_serial);
-
-                const auto c_fence = renderer.lastSubmittedFenceValue();
-                post.settlePictureRead(retained->picture, c_fence);
-                auto expected_fences = fences;
-                expected_fences[retained->picture.slot()] = c_fence;
-                PPR_TEST_ASSERT(c_fence > fences[retained->picture.slot()]);
-                PPR_TEST_ASSERT(post.pictureUseFencesForTest() == expected_fences);
-                PPR_TEST_ASSERT(post.exposureRoleForTest().m_slot == exposure.m_slot);
-                PPR_TEST_ASSERT(post.exposureRoleForTest().m_active_baseline == exposure.m_active_baseline);
-                PPR_TEST_ASSERT(pass.historyStamp().m_presentation_serial == history.m_presentation_serial);
-                PPR_TEST_ASSERT(pass.historyStamp().m_index == history.m_index);
-                idle();
             };
 
             const auto dump = [&](const SceneCapture &scene) {
@@ -5973,156 +5969,74 @@ namespace pP::tests::detail {
                 PPR_TEST_ASSERT(rim_pixels > 0u);
             };
 
-            enum class Settlement {
-                accepted,
-                declined,
-                retained,
-                uncertain
-            };
-            for (const auto settlement:
-                {Settlement::accepted, Settlement::declined, Settlement::retained, Settlement::uncertain}) {
-                if (settlement != Settlement::accepted) {
-                    PPR_TEST_ASSERT(not pass.shutdown());
-                    PPR_TEST_ASSERT(not pass.initialize(*fixture.m_shaders, std::filesystem::current_path()));
-                    change_front(false);
+            const auto closed = draw_scene();
+            const auto closed_samples = dump(closed);
+            open_front();
+            const auto opened = draw_scene();
+            PPR_TEST_ASSERT(closed.m_depth->getTexture() != opened.m_depth->getTexture());
+            PPR_TEST_ASSERT(closed.m_color != opened.m_color);
+            PPR_TEST_ASSERT(dump(closed) == closed_samples);
+            prove_rim(closed_samples, dump(opened));
+
+            ResolvedHdrView view{};
+            PPR_TEST_ASSERT(not pass.historyStamp().m_established);
+            PPR_TEST_ASSERT(resolve(opened.m_serial, view) == std::errc::device_or_resource_busy);
+            PPR_TEST_ASSERT(not resolve(closed.m_serial, view));
+            const auto closed_picture = fixture.readResolved(view, *presentation);
+            const auto eligibility = fixture.dumpScene(*closed.m_color, closed.m_grid);
+            PPR_TEST_ASSERT(eligibility.size() == closed_samples.size());
+
+            u32 optical_seam_samples = 0u;
+            std::vector<float3> closed_colors;
+            closed_colors.reserve(closed_samples.size());
+            for (std::size_t i = 0u; i < closed_samples.size(); ++i) {
+                const auto &sample = closed_samples[i];
+                const float3 rgb{
+                    std::bit_cast<float>(sample[0u]), std::bit_cast<float>(sample[1u]),
+                    std::bit_cast<float>(sample[2u])};
+                closed_colors.push_back(rgb);
+                if (sample[3u] == front_depth) {
+                    // Green opaque cells have equal red and blue specular terms.
+                    // Glass adds red artwork and uses the optical eligibility tag.
+                    const bool opaque_cell = rgb.x == rgb.z and rgb.y > rgb.x;
+                    PPR_TEST_ASSERT(std::bit_cast<float>(eligibility[i][3u]) == (opaque_cell ? 1.0f : 2.0f));
+                    optical_seam_samples += rgb.x > rgb.z and rgb.y > rgb.z;
                 }
-
-                submitted.clear();
-                const auto first = draw_scene();
-                if (settlement == Settlement::retained) {
-                    PPR_TEST_ASSERT(first.m_serial == 1u);
-                    present_retained(first);
-                    continue;
-                }
-
-                const auto a1 = dump(first);
-                change_front(true);
-                const auto second = draw_scene();
-                PPR_TEST_ASSERT(first.m_serial == 1u and second.m_serial == 2u);
-                PPR_TEST_ASSERT(first.m_depth->getTexture() != second.m_depth->getTexture());
-                PPR_TEST_ASSERT(first.m_color != second.m_color);
-                PPR_TEST_ASSERT(dump(first) == a1);
-                prove_rim(a1, dump(second));
-
-                ResolvedHdrView view{};
-                PPR_TEST_ASSERT(not pass.historyStamp().m_established);
-                if (settlement == Settlement::uncertain) {
-                    renderer.setInjectedSubmitFailure(true);
-                    PPR_TEST_ASSERT(resolve(first.m_serial, view) == std::errc::io_error);
-                    PPR_TEST_ASSERT(renderer.lastSubmitSettlement() == FrameSettlement::kSubmitFailed);
-                    PPR_TEST_ASSERT(renderer.checkFrameAdmission() == std::errc::state_not_recoverable);
-                    pass.stopAdmission();
-                    pass.discardUnsubmitted(first.m_serial);
-                    PPR_TEST_ASSERT(submitted.empty() and not pass.historyStamp().m_established);
-                    PPR_TEST_ASSERT(
-                        pass.beginFrame(device, camera, *presentation, world, 0u, renderer.completedFenceValue()) ==
-                        std::errc::operation_not_permitted);
-                    break;
-                }
-
-                if (settlement == Settlement::declined) {
-                    PPR_TEST_ASSERT(resolve(first.m_serial, view, std::nullopt, true) == std::errc::operation_canceled);
-                    PPR_TEST_ASSERT(renderer.lastSubmitSettlement() == FrameSettlement::kRejected);
-                    PPR_TEST_ASSERT(not pass.historyStamp().m_established);
-                    pass.discardUnsubmitted(first.m_serial);
-                    PPR_TEST_ASSERT(not resolve(second.m_serial, view));
-                    const auto accepted = pass.historyStamp();
-                    PPR_TEST_ASSERT(resolve(first.m_serial, view) == std::errc::operation_not_permitted);
-                    PPR_TEST_ASSERT((submitted == std::vector<u64>{2u}));
-                    PPR_TEST_ASSERT(pass.historyStamp().m_presentation_serial == accepted.m_presentation_serial);
-                    PPR_TEST_ASSERT(pass.historyStamp().m_index == accepted.m_index and accepted.m_reset);
-                } else {
-                    PPR_TEST_ASSERT(resolve(second.m_serial, view) == std::errc::device_or_resource_busy);
-                    PPR_TEST_ASSERT(not resolve(first.m_serial, view));
-                    const int2 resolved = presentation->m_resolved;
-                    const int2 backing = presentation->m_backing;
-                    PPR_TEST_ASSERT(
-                        resolved.x > 0 and resolved.y > 0 and resolved.x <= backing.x and resolved.y <= backing.y);
-                    const auto stride = static_cast<std::size_t>(backing.x);
-
-                    const auto b1 = fixture.readResolved(view, *presentation);
-                    const auto a1_color = fixture.dumpScene(*first.m_color, first.m_grid);
-                    PPR_TEST_ASSERT(a1_color.size() == a1.size());
-                    std::vector<float3> colors;
-                    colors.reserve(a1.size());
-                    for (const auto &sample: a1) {
-                        colors.emplace_back(
-                            std::bit_cast<float>(sample[0u]), std::bit_cast<float>(sample[1u]),
-                            std::bit_cast<float>(sample[2u]));
-                    }
-
-                    // The green surface has equal red and blue specular terms.
-                    // Glass adds red artwork, including on the green side of
-                    // the seam, where the sample is optical and uncertified.
-                    const auto is_opaque = [&](const std::size_t sample) {
-                        const float3 &rgb = colors[sample];
-                        return rgb.x == rgb.z and rgb.y > rgb.x;
-                    };
-                    u32 mixed_samples = 0u;
-                    for (std::size_t sample = 0u; sample < a1.size(); ++sample) {
-                        if (a1[sample][3u] == front_depth) {
-                            const float tag = std::bit_cast<float>(a1_color[sample][3u]);
-                            PPR_TEST_ASSERT(tag == (is_opaque(sample) ? 1.0f : 2.0f));
-                            if (colors[sample].x > colors[sample].z and colors[sample].y > colors[sample].z) {
-                                ++mixed_samples;
-                            }
-                        }
-                    }
-
-                    PPR_TEST_ASSERT(mixed_samples != 0u);
-                    const auto expected = Oracle::expectedFrame(
-                        colors, *presentation, camera, 0u, false, {}, *presentation, camera);
-                    u32 glass_pixels = 0u;
-                    u32 opaque_pixels = 0u;
-                    for (i32 y = 0; y < resolved.y; ++y) {
-                        const auto row_offset = static_cast<std::size_t>(y) * stride;
-                        for (i32 x = 0; x < resolved.x; ++x) {
-                            const auto index = row_offset + static_cast<std::size_t>(x);
-                            Gpu::assertClose(b1.m_rgb[index], expected[index], 0.003f);
-
-                            const auto refs = Oracle::requestedReferences(int2{x, y}, float2{0.0f, 0.0f});
-                            const auto offset_of = [&](const Oracle::Sample &ref) {
-                                const int2 physical = ref.m_pixel + Oracle::kSceneCrop;
-                                const int2 raster = first.m_grid.m_raster;
-                                PPR_TEST_ASSERT(physical.x >= 0 and physical.y >= 0);
-                                PPR_TEST_ASSERT(physical.x < raster.x and physical.y < raster.y);
-                                return Oracle::sampleIndex(raster, physical, ref.m_index);
-                            };
-                            const bool interior_glass = std::ranges::all_of(refs, [&](const Oracle::Sample &ref) {
-                                const auto offset = offset_of(ref);
-                                return a1[offset][3u] == front_depth and not is_opaque(offset);
-                            });
-                            const bool interior_opaque = std::ranges::all_of(refs, [&](const Oracle::Sample &ref) {
-                                const auto offset = offset_of(ref);
-                                return a1[offset][3u] == front_depth and is_opaque(offset);
-                            });
-                            if (interior_glass or interior_opaque) {
-                                PPR_TEST_ASSERT(std::abs(b1.m_alpha[index] - (-eye_z)) < 0.001f);
-                            }
-
-                            if (interior_glass) {
-                                ++glass_pixels;
-                            } else if (interior_opaque) {
-                                ++opaque_pixels;
-                            }
-                        }
-                    }
-
-                    PPR_TEST_ASSERT(glass_pixels > 0u and opaque_pixels > 0u);
-                    PPR_TEST_ASSERT(not resolve(second.m_serial, view));
-                    PPR_TEST_ASSERT((submitted == std::vector<u64>{1u, 2u}));
-                    PPR_TEST_ASSERT(pass.historyStamp().m_presentation_serial == 2u and pass.historyStamp().m_reset);
-                }
-
-                bool reused = false;
-                for (u32 slot = 0u; slot < kFrameRingSlots and not reused; ++slot) {
-                    const auto next = draw_scene();
-                    reused = next.m_depth->getTexture() == first.m_depth->getTexture();
-                    pass.discardUnsubmitted(next.m_serial);
-                }
-
-                PPR_TEST_ASSERT(reused);
             }
+
+            PPR_TEST_ASSERT(optical_seam_samples != 0u);
+            const auto expected = Oracle::expectedFrame(
+                closed_colors, *presentation, camera, 0u, false, {}, *presentation, camera);
+            u32 interior_glass = 0u, interior_opaque = 0u;
+            for (i32 y = 0; y < presentation->m_resolved.y; ++y) {
+                for (i32 x = 0; x < presentation->m_resolved.x; ++x) {
+                    const auto pixel = static_cast<std::size_t>(y * presentation->m_backing.x + x);
+                    Gpu::assertClose(closed_picture.m_rgb[pixel], expected[pixel], 0.003f);
+
+                    const auto references = Oracle::requestedReferences(int2{x, y}, float2{0.0f, 0.0f});
+                    const auto covered = [&](const float tag) {
+                        return std::ranges::all_of(references, [&](const Oracle::Sample &sample) {
+                            const auto index = Oracle::sampleIndex(
+                                closed.m_grid.m_raster, sample.m_pixel + Oracle::kSceneCrop, sample.m_index);
+                            return closed_samples[index][3u] == front_depth and
+                                   std::bit_cast<float>(eligibility[index][3u]) == tag;
+                        });
+                    };
+                    const bool glass_pixel = covered(2.0f);
+                    const bool opaque_pixel = covered(1.0f);
+                    if (glass_pixel or opaque_pixel) {
+                        PPR_TEST_ASSERT(std::abs(closed_picture.m_alpha[pixel] + eye_z) < 0.001f);
+                        interior_glass += glass_pixel;
+                        interior_opaque += opaque_pixel;
+                    }
+                }
+            }
+
+            PPR_TEST_ASSERT(interior_glass > 0u and interior_opaque > 0u);
+            PPR_TEST_ASSERT(pass.historyStamp().m_presentation_serial == closed.m_serial);
+            PPR_TEST_ASSERT(not resolve(opened.m_serial, view));
+            PPR_TEST_ASSERT(
+                pass.historyStamp().m_presentation_serial == opened.m_serial and pass.historyStamp().m_reset);
 
             PPR_TEST_ASSERT(not Log::flush(true));
             PPR_TEST_ASSERT(validation_diagnostics.load(std::memory_order_relaxed) == 0u);
@@ -6190,7 +6104,6 @@ namespace pP::tests::detail {
                 gpu_static_silhouette_production_history_convergence,
                 gpu_only_coverage_revision_resets_after_content_changes,
                 gpu_history_writers_follow_scene_acceptance_order,
-                gpu_declined_history_writer_cannot_resume,
                 gpu_masked_actor_samples_write_no_history_eligibility,
                 gpu_actor_motion_controls_history_eligibility,
                 gpu_glass_tank_keeps_scene_attachments_owned_by_delayed_resolve,

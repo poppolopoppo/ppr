@@ -346,16 +346,20 @@ namespace pP {
             PPR_RETURN_ERROR_ON_FAIL(
                 Reconstruction, device.createComputePipeline(pipeline, kernel.m_pipeline.writeRef()));
 
-            for (auto &root: kernel.m_roots) {
-                PPR_RETURN_ERROR_ON_FAIL(
-                    Reconstruction, device.createRootShaderObject(kernel.m_program, root.writeRef()));
-            }
-
             return {};
         };
         PPR_RETURN_ERROR_ON_FAIL(Reconstruction, create(m_resolve, "reconstructTemporal", "Hable reconstruction"));
-        PPR_RETURN_ERROR_ON_FAIL(
-            Reconstruction, create(m_layered_resolve, "reconstructParticleLayers", "Hable particle reconstruction"));
+        for (auto &root: m_resolve.m_roots) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                Reconstruction, device.createRootShaderObject(m_resolve.m_program, root.writeRef()));
+        }
+
+        if (device.hasFeature(rhi::Feature::SampledParticleLayers4)) {
+            PPR_RETURN_ERROR_ON_FAIL(
+                Reconstruction,
+                create(m_layered_resolve, "reconstructParticleLayers", "Hable particle reconstruction"));
+        }
+
         return {};
     }
 
@@ -456,6 +460,7 @@ namespace pP {
         slot.m_opaque_depth_snapshot.setNull();
         slot.m_particle_underlay.setNull();
         slot.m_particle_layers = {};
+        slot.m_particle_history = {};
         slot.m_effective_grid.m_raster = extent;
         slot.m_pixel_debug = pixel_debug;
         return {};
@@ -502,18 +507,6 @@ namespace pP {
             PPR_RETURN_UNEXPECTED_ON_FAIL(
                 Reconstruction,
                 resources.m_visibility[index]->getDefaultView(resources.m_visibility_views[index].writeRef()));
-
-            auto particle_description = visibility_description;
-            particle_description.type = rhi::TextureType::Texture2DArray;
-            particle_description.format = rhi::Format::RGBA32Uint;
-            particle_description.arrayLength = 3u;
-            particle_description.label = "reconstruction layered history";
-            rhi::ComPtr<rhi::ITexture> layered;
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                Reconstruction,
-                rhi::countFrameResource(device.createTexture(particle_description, nullptr, layered.writeRef())));
-            PPR_RETURN_UNEXPECTED_ON_FAIL(
-                Reconstruction, layered->getDefaultView(resources.m_particle_history[index].writeRef()));
         }
 
         resources.m_backing_extent = extent;
@@ -552,6 +545,12 @@ namespace pP {
         m_resolve = ResolveKernel{};
         m_layered_resolve = ResolveKernel{};
         m_root_use = {};
+        m_layered_root_use = {};
+        m_layered_root_history = {};
+        m_committed_particle_history = {};
+        m_layer_denial.reset();
+        m_layer_headroom_for_test.reset();
+        m_layer_failure_after_for_test.reset();
         m_root_cursor = 0u;
 
         m_scenes = {};
@@ -573,6 +572,7 @@ namespace pP {
         m_history_shading = {};
         m_history_stationary_particles.reset();
         m_history_repeatable_interface.reset();
+        m_history_released_scene = {};
         m_history_particles = {};
         m_history_serial = 0u;
         m_history_eye_z = 0.0f;
@@ -582,7 +582,6 @@ namespace pP {
         m_cycle = 0u;
         m_history_established = false;
         m_history_reset = false;
-        m_particle_history_established = false;
         m_writer = {};
         m_admission_stopped = false;
         m_ready = false;
@@ -903,7 +902,128 @@ namespace pP {
         return slot.m_opaque_depth_snapshot.get();
     }
 
-    Expected<std::array<rhi::ITextureView *, 2u>> ReconstructionPass::prepareParticleLayers(
+    Expected<bool> ReconstructionPass::provisionParticleLayers_(
+        rhi::IDevice &device, SceneSlot &slot, ParticleViews &history) {
+        // A denied allocation may require a blocking budget refresh. Try a
+        // different extent immediately; bound retries for the same extent.
+        constexpr u64 retry_after_scenes = 120u;
+        if (m_layer_denial and
+            m_layer_denial->m_grid == slot.m_grid and
+            m_last_scene_serial - m_layer_denial->m_scene_serial < retry_after_scenes) {
+            return false;
+        }
+
+        const auto budget = m_layer_headroom_for_test.or_else([&] {
+            return rhi::deviceLocalMemoryBudget(device).transform([](const rhi::DeviceLocalMemoryBudget memory) {
+                return memory.m_budget - std::min(memory.m_budget, memory.m_usage);
+            });
+        });
+        if (not budget or *budget == 0u) {
+            m_layer_denial = LayerDenial{m_last_scene_serial, slot.m_grid};
+            return false;
+        }
+
+        auto underlay_desc = slot.m_color->getDesc();
+        underlay_desc.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::CopyDestination) |
+            static_cast<u32>(rhi::TextureUsage::RenderTarget) |
+            static_cast<u32>(rhi::TextureUsage::ShaderResource));
+        underlay_desc.defaultState = rhi::ResourceState::ShaderResource;
+        underlay_desc.label = "scene opaque color for particle AA";
+
+        auto layer_desc = underlay_desc;
+        layer_desc.format = rhi::Format::RGBA32Uint;
+        layer_desc.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::RenderTarget) | static_cast<u32>(rhi::TextureUsage::ShaderResource));
+        layer_desc.defaultState = rhi::ResourceState::RenderTarget;
+        layer_desc.label = "scene particle AA contributions";
+
+        auto history_desc = layer_desc;
+        history_desc.type = rhi::TextureType::Texture2DArray;
+        history_desc.size = {
+            .width = static_cast<u32>(slot.m_grid.m_backing.x),
+            .height = static_cast<u32>(slot.m_grid.m_backing.y),
+            .depth = 1u};
+        history_desc.arrayLength = 3u;
+        history_desc.sampleCount = 1u;
+        history_desc.sampleQuality = 0u;
+        history_desc.usage = static_cast<rhi::TextureUsage>(
+            static_cast<u32>(rhi::TextureUsage::ShaderResource) | static_cast<u32>(rhi::TextureUsage::UnorderedAccess));
+        history_desc.defaultState = rhi::ResourceState::ShaderResource;
+        history_desc.label = "reconstruction layered history";
+
+        auto underlay = slot.m_particle_underlay;
+        auto layers = slot.m_particle_layers;
+        auto history_views = history;
+        const std::array targets{
+            std::pair{&underlay_desc, std::addressof(underlay)}, std::pair{&layer_desc, std::addressof(layers[0])},
+            std::pair{&layer_desc, std::addressof(layers[1])},
+            std::pair{&history_desc, std::addressof(history_views[0])},
+            std::pair{&history_desc, std::addressof(history_views[1])}};
+
+        const auto allocate = [&]() -> std::error_code {
+            u64 headroom = *budget;
+            for (const auto &[description, view]: targets) {
+                if (*view) {
+                    continue;
+                }
+
+                std::size_t bytes{}, alignment{};
+                if (const auto error = make_error_code(
+                        device.getTextureAllocationInfo(*description, &bytes, &alignment))) {
+                    return error;
+                }
+
+                if (bytes > headroom) {
+                    return std::make_error_code(std::errc::not_enough_memory);
+                }
+
+                headroom -= bytes;
+            }
+
+            auto fail_after = m_layer_failure_after_for_test;
+            for (const auto &[description, view]: targets) {
+                if (*view) {
+                    continue;
+                }
+
+                if (fail_after and *fail_after == 0u) {
+                    return std::make_error_code(std::errc::not_enough_memory);
+                }
+
+                rhi::ComPtr<rhi::ITexture> texture;
+                const auto created = rhi::countFrameResource(
+                    device.createTexture(*description, nullptr, texture.writeRef()));
+                if (const auto error = make_error_code(created)) {
+                    return error;
+                }
+
+                if (const auto error = make_error_code(texture->getDefaultView(view->writeRef()))) {
+                    return error;
+                }
+
+                if (fail_after) {
+                    --*fail_after;
+                }
+            }
+
+            return {};
+        };
+        const auto error = allocate();
+        if (error == std::errc::not_enough_memory or error == rhi::make_error_code(rhi::errc::not_available)) {
+            m_layer_denial = LayerDenial{m_last_scene_serial, slot.m_grid};
+            return false;
+        }
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(Reconstruction, error);
+        slot.m_particle_underlay = std::move(underlay);
+        slot.m_particle_layers = std::move(layers);
+        history = std::move(history_views);
+        m_layer_denial.reset();
+        return true;
+    }
+
+    Expected<std::optional<std::array<rhi::ITextureView *, 2u>>> ReconstructionPass::prepareParticleLayers(
         const PreRenderContext &context) {
         PPR_ASSERT(m_staged_scene < kFrameRingSlots);
         auto &slot = m_scenes[m_staged_scene];
@@ -912,44 +1032,48 @@ namespace pP {
             slot.m_motion_enabled and slot.m_opaque_depth_snapshot and not slot.m_particle_layers_written
                 ? std::error_code{}
                 : std::make_error_code(std::errc::operation_not_permitted));
-
-        const auto source = slot.m_color->getDesc();
-        const auto make_view = [&](const rhi::TextureDesc &desc, auto &destination) -> std::error_code {
-            if (destination) {
-                return {};
-            }
-
-            rhi::ComPtr<rhi::ITexture> texture;
-            PPR_RETURN_ERROR_ON_FAIL(
-                Reconstruction,
-                rhi::countFrameResource(context.m_device.createTexture(desc, nullptr, texture.writeRef())));
-            PPR_RETURN_ERROR_ON_FAIL(Reconstruction, texture->getDefaultView(destination.writeRef()));
-            return {};
-        };
-
-        auto underlay = source;
-        underlay.usage = static_cast<rhi::TextureUsage>(
-            static_cast<u32>(rhi::TextureUsage::CopyDestination) |
-            static_cast<u32>(rhi::TextureUsage::RenderTarget) |
-            static_cast<u32>(rhi::TextureUsage::ShaderResource));
-        underlay.defaultState = rhi::ResourceState::ShaderResource;
-        underlay.label = "scene opaque color for particle AA";
-        PPR_RETURN_UNEXPECTED_ON_FAIL(Reconstruction, make_view(underlay, slot.m_particle_underlay));
-
-        auto layer = source;
-        layer.format = rhi::Format::RGBA32Uint;
-        layer.label = "scene particle AA contributions";
-        for (auto &view: slot.m_particle_layers) {
-            PPR_RETURN_UNEXPECTED_ON_FAIL(Reconstruction, make_view(layer, view));
+        if (not m_layered_resolve.m_pipeline) {
+            return std::nullopt;
         }
 
+        const auto matches = [&](const ParticleViews &history) {
+            if (not history.front()) {
+                return false;
+            }
+
+            const auto size = history.front()->getTexture()->getDesc().size;
+            return size.width == static_cast<u32>(slot.m_grid.m_backing.x) and
+                   size.height == static_cast<u32>(slot.m_grid.m_backing.y);
+        };
+        ParticleViews history;
+        if (matches(m_committed_particle_history)) {
+            history = m_committed_particle_history;
+        } else {
+            const auto pending = std::ranges::find_if(m_scenes, [&](const SceneSlot &scene) {
+                return scene.m_serial != 0u and scene.m_particle_layers_written and matches(scene.m_particle_history);
+            });
+            if (pending != m_scenes.end()) {
+                history = pending->m_particle_history;
+            }
+        }
+
+        if (not slot.m_particle_underlay or not history.front()) {
+            const auto provisioned = provisionParticleLayers_(context.m_device, slot, history);
+            PPR_RETURN_UNEXPECTED_ON_FAIL(Reconstruction, provisioned);
+            if (not *provisioned) {
+                return std::nullopt;
+            }
+        }
+
+        slot.m_particle_history = std::move(history);
+        const auto source = slot.m_color->getDesc();
         const auto range = baseRange();
         auto *const destination = slot.m_particle_underlay->getTexture();
         context.m_encoder.copyTexture(destination, range, {}, slot.m_color, range, {}, source.size);
         context.m_encoder.setTextureState(destination, range, rhi::ResourceState::ShaderResource);
         context.m_encoder.setTextureState(slot.m_color, range, rhi::ResourceState::RenderTarget);
         slot.m_particle_layers_written = true;
-        return std::array{slot.m_particle_layers[0].get(), slot.m_particle_layers[1].get()};
+        return std::optional{std::array{slot.m_particle_layers[0].get(), slot.m_particle_layers[1].get()}};
     }
 
     // ------------------------------------------------------------------
@@ -1065,7 +1189,9 @@ namespace pP {
         parameters.m_previous_eye_z = history_valid ? m_history_eye_z : parameters.m_current_eye_z;
         const auto &repeatable = scene.m_inputs.m_repeatable_interface;
         parameters.m_particle_history_valid = history_valid and
-                                                      m_particle_history_established and
+                                                      scene.m_particle_layers_written and
+                                                      scene.m_particle_history.front().get() ==
+                                                          m_committed_particle_history.front().get() and
                                                       repeatable == m_history_repeatable_interface
                                                   ? 1u
                                                   : 0u;
@@ -1078,9 +1204,12 @@ namespace pP {
 
         const auto &snapshot = scene.m_particle_motion.m_snapshot;
         const auto &prior_snapshot = m_history_particles.m_snapshot;
+        const auto &released = scene.m_inputs.m_released_scene;
         const bool repeatable_contacts = parameters.m_particle_history_valid != 0u and
                                          parameters.m_stationary_view != 0u and
                                          repeatable and
+                                         released.m_publication != kFenceValueNone and
+                                         released == m_history_released_scene and
                                          snapshot and
                                          prior_snapshot and
                                          snapshot->m_lineage == prior_snapshot->m_lineage and
@@ -1096,12 +1225,22 @@ namespace pP {
             std::pair{"g_visibility_previous", resources.m_visibility_views[previous_index].get()},
             std::pair{"g_visibility_next", resources.m_visibility_views[write_index].get()}};
         const rhi::SubresourceRange range = baseRange();
-        const auto &kernel = scene.m_particle_layers_written ? m_layered_resolve : m_resolve;
-        auto &shader_root = *kernel.m_roots[root];
+        auto &kernel = scene.m_particle_layers_written ? m_layered_resolve : m_resolve;
+        auto &binding = kernel.m_roots[root];
+        if (scene.m_particle_layers_written) {
+            if (not binding) {
+                PPR_RETURN_ERROR_ON_FAIL(
+                    Reconstruction, context.m_device.createRootShaderObject(kernel.m_program, binding.writeRef()));
+            }
+
+            m_layered_root_history[root] = scene.m_particle_history.front();
+        }
+
+        auto &shader_root = *binding;
         PPR_RETURN_ERROR_ON_FAIL(Reconstruction, configureResolveRoot(shader_root, parameters, textures));
         if (scene.m_particle_layers_written) {
-            const auto &particle_previous = resources.m_particle_history[previous_index];
-            const auto &particle_next = resources.m_particle_history[write_index];
+            const auto &particle_previous = scene.m_particle_history[previous_index];
+            const auto &particle_next = scene.m_particle_history[write_index];
             rhi::ShaderCursor cursor{&shader_root};
             const std::array particle_textures{
                 std::pair{"g_scene_underlay", scene.m_particle_underlay.get()},
@@ -1216,6 +1355,13 @@ namespace pP {
             m_root_use[m_writer.m_root] = submit_value;
         }
 
+        if (scene.m_particle_layers_written) {
+            m_layered_root_use[m_writer.m_root] = submit_value;
+            m_committed_particle_history = scene.m_particle_history;
+        } else {
+            m_committed_particle_history = {};
+        }
+
         if (m_tentative or scene.m_pixel_debug) {
             deferHistory_(std::move(m_committed));
             m_committed = m_tentative ? std::move(*m_tentative) : HistoryResources{};
@@ -1224,8 +1370,8 @@ namespace pP {
 
         m_history_established = not scene.m_pixel_debug;
         m_history_reset = m_history_established and not m_writer.m_history_valid;
-        m_particle_history_established = scene.m_particle_layers_written;
         m_history_repeatable_interface = scene.m_inputs.m_repeatable_interface;
+        m_history_released_scene = scene.m_inputs.m_released_scene;
         m_history_index = m_writer.m_write_index;
         m_phase = m_writer.m_phase;
         m_history_raster_phase = scene.m_raster_phase;
@@ -1267,6 +1413,15 @@ namespace pP {
             }
 
             if (m_writer.m_scene == slot) {
+                if (m_scenes[slot].m_particle_layers_written) {
+                    // This root was selected only after its previous use
+                    // completed. A definite discard has no new GPU reader.
+                    const u32 root = m_writer.m_root;
+                    m_layered_resolve.m_roots[root].setNull();
+                    m_layered_root_history[root].setNull();
+                    m_layered_root_use[root] = kFenceValueNone;
+                }
+
                 if (m_scenes[slot].m_provisioned and m_tentative) {
                     m_provisioned_history = std::move(m_tentative);
                 }
@@ -1290,6 +1445,51 @@ namespace pP {
 
     std::error_code ReconstructionPass::collectCompleted(const FenceCompletionValue completed) {
         std::ignore = m_deferred_releases.reclaim(completed);
+        if (m_admission_stopped) {
+            return {};
+        }
+
+        const auto *const active_history = m_committed_particle_history.front().get();
+        for (u32 index = 0u; index < kFrameRingSlots; ++index) {
+            auto &root_history = m_layered_root_history[index];
+            const bool pending_writer = m_writer.m_scene < kFrameRingSlots and m_writer.m_root == index;
+            if (root_history and
+                root_history.get() != active_history and
+                not pending_writer and
+                slotFenceComplete(completed, m_layered_root_use[index])) {
+                m_layered_resolve.m_roots[index].setNull();
+                root_history.setNull();
+            }
+
+            auto &scene = m_scenes[index];
+            if (index != m_staged_scene and
+                scene.m_serial == 0u and
+                scene.m_particle_underlay and
+                scene.m_particle_history.front().get() != active_history and
+                slotFenceComplete(completed, scene.m_last_use)) {
+                scene.m_particle_underlay.setNull();
+                scene.m_particle_layers = {};
+                scene.m_particle_history = {};
+            }
+        }
+
         return {};
+    }
+
+    // ------------------------------------------------------------------
+    // particle backing test seams
+    // ------------------------------------------------------------------
+
+    void ReconstructionPass::setParticleLayerHeadroomForTest(
+        const std::optional<u64> headroom, const std::optional<u32> fail_after_allocations) noexcept {
+        m_layer_headroom_for_test = headroom;
+        m_layer_failure_after_for_test = fail_after_allocations;
+        m_layer_denial.reset();
+    }
+
+    bool ReconstructionPass::hasParticleLayerBackingForTest() const noexcept {
+        return m_committed_particle_history.front() or
+               std::ranges::any_of(m_scenes, [](const SceneSlot &scene) { return bool(scene.m_particle_underlay); }) or
+               std::ranges::any_of(m_layered_root_history, [](const auto &view) { return bool(view); });
     }
 } // namespace pP

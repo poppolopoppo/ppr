@@ -227,18 +227,6 @@ ppr_add_test_entry(TARGET engine.tests.asset
 set_tests_properties(engine.tests.asset.resident_particles_gpu PROPERTIES
     ENVIRONMENT "PPR_TEST_GPU_VALIDATION=1"
 )
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PPR_ENABLE_SANITIZER_ADDRESS)
-    # Retain the NVIDIA caller below DBus frames for the existing driver-only suppressions.
-    foreach(ppr_asset_gpu_shard IN ITEMS gpu_caches gpu_picture gpu_grid_particles gpu_grid_surface gpu_misc
-            spatial_grid_gpu spatial_grid_gpu_validation
-            spatial_grading_gpu spatial_grading_gpu_validation)
-        set_property(TEST engine.tests.asset.${ppr_asset_gpu_shard} APPEND PROPERTY ENVIRONMENT_MODIFICATION
-            "ASAN_OPTIONS=string_append::fast_unwind_on_malloc=0:malloc_context_size=20"
-        )
-    endforeach()
-    unset(ppr_asset_gpu_shard)
-endif()
-
 # GPU validation entry, mirroring the app-side twin: PPR_TEST_GPU_VALIDATION=1
 # enables the RHI debug core/GPU-assisted validation layers for the grid
 # compute visibility gate, and RESOURCE_LOCK gpu serializes it against

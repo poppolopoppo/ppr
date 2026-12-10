@@ -826,7 +826,8 @@ namespace pP {
                 .m_standard_sample_locations = device.hasFeature(Feature::StandardSampleLocations4),
                 .m_sample_rate_shading = device.hasFeature(Feature::SampleRateShading),
                 .m_sampleable_depth = device.hasFeature(Feature::SampleableDepth4),
-                .m_indirect_first_instance = device.hasFeature(Feature::IndirectDrawFirstInstance)};
+                .m_indirect_first_instance = device.hasFeature(Feature::IndirectDrawFirstInstance),
+                .m_sampled_particle_layers = device.hasFeature(Feature::SampledParticleLayers4)};
 
             if (capabilities.m_standard_sample_locations) {
                 // StandardSampleLocations4 admits the API-defined D3D12/Vulkan

@@ -2069,10 +2069,13 @@ ParticleLayerSample particleSurfaceLayerSample(
     float strongest = 0.0;
     uint visible_material = 0u;
     bool mixed_material = false;
+    float rejected_body_share = 0.0;
     if (coverage.x > 0.0) {
         const ParticleSurfaceTaps taps = particleSurfaceTaps(cell, extent);
         const float4 shares = particleBodyShares(taps, field_index);
-        bool fully_opaque = coverage.x == 1.0 && any(shares > 0.0);
+        const bool has_body = any(shares > 0.0);
+        bool fully_opaque = coverage.x == 1.0 && has_body;
+        rejected_body_share = has_body ? 0.0 : 1.0;
         float farthest = 0.0;
         for (uint tap = 0u; tap < 4u; ++tap) {
             const float area = coverage.x * shares[tap];
@@ -2081,6 +2084,7 @@ ParticleLayerSample particleSurfaceLayerSample(
             ParticleSurfaceReconstruction field;
             if (!particleSurfaceReconstruct(cell, extent, taps, fraction, field, taps.labels[tap])) {
                 fully_opaque = false;
+                rejected_body_share += shares[tap];
                 continue;
             }
 
@@ -2088,6 +2092,7 @@ ParticleLayerSample particleSurfaceLayerSample(
                 shadeParticleSurfaceBody(uv, sampler, pixel, index, field, area, crop_origin);
             const float4 visible = visibleParticlePiece(body, occluder_depth);
             result.m_color += visible;
+            rejected_body_share += visible.a > 0.0 ? 0.0 : shares[tap];
             if (write_motion && visible.a > 0.0) {
                 mixed_material = mixed_material || (visible_material != 0u && visible_material != field.m_material);
                 visible_material = field.m_material;
@@ -2111,12 +2116,15 @@ ParticleLayerSample particleSurfaceLayerSample(
     }
 
     float marker_coverage = coverage.y;
-    if (coverage.x > 0.0 && !(result.m_color.a > 0.0) && marker.m_energy > 0.0) {
-        // A body that contributes no visible colour owns none of this
-        // footprint. Give the marker its full area before its own depth test.
+    if (rejected_body_share > 0.0 && marker.m_energy > 0.0) {
+        // Restore only the rejected share of contour–marker overlap before
+        // evaluating the marker against the same opaque depth.
         float2 lower = 0.5 * (1.0 - particleFootprintQuadrant(field_index));
         float2 centre = marker.m_centre + float2(field_pixel - cell);
-        marker_coverage = marker.m_energy * particleMarkerRectangle(lower, lower + 0.5, centre);
+        float full_marker = marker.m_energy * particleMarkerRectangle(lower, lower + 0.5, centre);
+        marker_coverage = result.m_color.a > 0.0
+            ? lerp(marker_coverage, full_marker, saturate(rejected_body_share))
+            : full_marker;
     }
 
     if (marker_coverage > 0.0) {

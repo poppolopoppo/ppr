@@ -50,7 +50,8 @@ set(_msaa_feature_new [=[    x(AtomicBfloat16,                           "atomic
     x(IndependentBlendEnabled,                 "independent-blend-enabled"                      ) \
     x(DeviceLocalMemoryBudget,                 "device-local-memory-budget"                     ) \
     x(SampleableDepth4,                        "sampleable-depth-4"                             ) \
-    x(IndirectDrawFirstInstance,               "indirect-draw-first-instance"                   )
+    x(IndirectDrawFirstInstance,               "indirect-draw-first-instance"                   ) \
+    x(SampledParticleLayers4,                  "sampled-particle-layers-4"                       )
 // clang-format on]=])
 _ppr_msaa_replace_once(_msaa_header "${_msaa_feature_old}" "${_msaa_feature_new}")
 
@@ -121,6 +122,11 @@ set(_msaa_vk_capability_new [=[    addFeature(Feature::Surface);
         addFeature(Feature::SampleableDepth4);
     }
 
+    if (supportsSceneImage4(Format::RGBA32Uint, TextureUsage::RenderTarget | TextureUsage::ShaderResource))
+    {
+        addFeature(Feature::SampledParticleLayers4);
+    }
+
     if (!desc.existingDeviceHandles.handles[2] && m_api.m_deviceFeatures.sampleRateShading)
     {
         // PPR: the supported base features were enabled by this device's creation path.
@@ -143,9 +149,9 @@ set(_msaa_vk_capability_new [=[    addFeature(Feature::Surface);
 _ppr_msaa_replace_once(_msaa_device "${_msaa_vk_capability_old}" "${_msaa_vk_capability_new}")
 
 # Stay within committed descriptors used by the spatial lane: device-local,
-# single-layer 2D/2DMS RGBA16F sampled colour attachments, D32 sampled depth
-# attachments, and RGBA16F single-sample sampled storage output. Copy flags are
-# included exactly when requested. Other descriptors retain the upstream path.
+# single-layer 2D/2DMS RGBA16F sampled colour attachments, 4x RGBA32Uint
+# particle layers, D32 sampled depth attachments, and RGBA16F single-sample
+# sampled storage output. Other descriptors retain the upstream path.
 set(_msaa_allocation_old [=[Result DeviceImpl::getTextureAllocationInfo(const TextureDesc& desc_, Size* outSize, Size* outAlignment)
 {
     TextureDesc desc = fixupTextureDesc(desc_);
@@ -157,7 +163,10 @@ set(_msaa_allocation_new [=[Result DeviceImpl::getTextureAllocationInfo(const Te
     const uint32_t pprColor = uint32_t(TextureUsage::ShaderResource) | uint32_t(TextureUsage::RenderTarget);
     const uint32_t pprDepth = uint32_t(TextureUsage::ShaderResource) | uint32_t(TextureUsage::DepthStencil);
     const uint32_t pprStorage = uint32_t(TextureUsage::ShaderResource) | uint32_t(TextureUsage::UnorderedAccess);
-    const bool pprColorAttachment = desc_.format == Format::RGBA16Float and (pprUsage & ~pprCopy) == pprColor;
+    const bool pprParticleLayer = desc_.type == TextureType::Texture2DMS and desc_.sampleCount == 4 and
+        desc_.format == Format::RGBA32Uint and pprUsage == pprColor;
+    const bool pprColorAttachment = pprParticleLayer or
+        (desc_.format == Format::RGBA16Float and (pprUsage & ~pprCopy) == pprColor);
     const bool pprDepthAttachment = desc_.format == Format::D32Float and (pprUsage & ~pprCopy) == pprDepth;
     const bool pprStorageOutput = desc_.format == Format::RGBA16Float and (pprUsage & ~pprCopy) == pprStorage;
     const bool pprScoped = desc_.next == nullptr and desc_.heap == nullptr and desc_.heapOffset == 0 and
@@ -215,6 +224,10 @@ set(_msaa_create_new [=[    if (pprScoped)
         {
             return SLANG_E_NOT_AVAILABLE;
         }
+        if (queryResult == VK_ERROR_OUT_OF_DEVICE_MEMORY || queryResult == VK_ERROR_OUT_OF_HOST_MEMORY)
+        {
+            return SLANG_E_OUT_OF_MEMORY;
+        }
 
         SLANG_VK_RETURN_ON_FAIL_REPORT(queryResult, this);
 
@@ -236,7 +249,13 @@ set(_msaa_create_new [=[    if (pprScoped)
     }
 
     VkImage image;
-    SLANG_VK_RETURN_ON_FAIL_REPORT(m_api.vkCreateImage(m_device, &imageInfo, nullptr, &image), this);]=])
+    const VkResult imageResult = m_api.vkCreateImage(m_device, &imageInfo, nullptr, &image);
+    if (imageResult == VK_ERROR_OUT_OF_DEVICE_MEMORY || imageResult == VK_ERROR_OUT_OF_HOST_MEMORY)
+    {
+        return SLANG_E_OUT_OF_MEMORY;
+    }
+
+    SLANG_VK_RETURN_ON_FAIL_REPORT(imageResult, this);]=])
 _ppr_msaa_replace_once(_msaa_device "${_msaa_create_old}" "${_msaa_create_new}")
 
 set(_msaa_directory "${CMAKE_CURRENT_BINARY_DIR}/ppr-slang-rhi-msaa")
@@ -400,6 +419,14 @@ if(SLANG_RHI_ENABLE_D3D12)
             supportsFormat(DXGI_FORMAT_R32_FLOAT, D3D12_FORMAT_SUPPORT1_MULTISAMPLE_LOAD))
         {
             addFeature(Feature::SampleableDepth4);
+        }
+
+        if (hasFeatureLevel11 && supports4x(DXGI_FORMAT_R32G32B32A32_UINT) &&
+            supportsFormat(DXGI_FORMAT_R32G32B32A32_UINT,
+                D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RENDERTARGET |
+                D3D12_FORMAT_SUPPORT1_MULTISAMPLE_LOAD))
+        {
+            addFeature(Feature::SampledParticleLayers4);
         }
 
         if (hasFeatureLevel11)

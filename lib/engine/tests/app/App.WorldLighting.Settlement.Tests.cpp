@@ -3114,13 +3114,16 @@ namespace pP::tests::detail::WorldLightingSettlement {
             PPR_TEST_ASSERT(stage.m_settlement == FrameSettlement::kSubmitted);
         }
 
+        // Hiding particles suppresses compositing, but scene preparation can
+        // still use a surface slot. Finish recovery before testing serial reuse.
+        PPR_TEST_ASSERT(not renderer.waitForFenceValue(renderer.lastSubmittedFenceValue()));
         test_app.setSceneRenderSettings(SceneRenderSettings{.m_particles = false});
         const auto hidden = draw_until_presented();
         PPR_TEST_ASSERT(not hidden.m_presented_particles);
         PPR_TEST_ASSERT(hidden.m_omitted_particles == recovered.m_presented_particles);
         test_app.setSceneRenderSettings({});
 
-        PPR_TEST_ASSERT(not renderer.waitOnHost());
+        PPR_TEST_ASSERT(not renderer.waitForFenceValue(renderer.lastSubmittedFenceValue()));
         const auto recovered_samples = grid.particleSurfacePreparationForTest().m_budget_samples;
         // Matching completed storage is reusable even when new allocations
         // would be denied. On a different extent the preflight cannot consume
@@ -3409,6 +3412,15 @@ namespace pP::tests::detail::WorldLightingSettlement {
             }
         };
 
+        // Every diagnostic needs a real present, but none needs a large raster.
+        {
+            const auto windows = test_app.getServices().get<IWindowService>();
+            PPR_TEST_ASSERT(windows.isValid());
+            const auto &window = windows->getMainWindow();
+            PPR_TEST_ASSERT(window.isValid());
+            resizeEditorWindow(*windows, *window, int2{320, 240});
+        }
+
         // The publication views are device children: keep them in a scope that
         // ends before the editor's RHI shutdown proves there are no live devices.
         {
@@ -3510,7 +3522,6 @@ namespace pP::tests::detail::WorldLightingSettlement {
                 auto buffers = std::array{
                     readLightingWords(device, lighting->resolvedCellsForTest()),
                     readLightingWords(device, lighting->fillCellsForTest()),
-                    readSourceWords(device, lighting->mediumForTest()),
                     readLightingWords(device, lighting->mediumForTest()),
                     readLightingWords(device, lighting->cellRolesForTest()),
                     readLightingWords(device, lighting->fineCHAcForTest())};
