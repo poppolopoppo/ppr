@@ -9,10 +9,10 @@ tag = "feature"
 [definition.payload.feature]
 feature = "crystal_geode"
 biome = "karst"
-spacing_m = 35.0
+spacing_m = 16.0
 min_count = 1
-max_count = 4
-attempts = 4096
+max_count = 24
+attempts = 2048
 priority = 88
 reflect = true
 

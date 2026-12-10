@@ -12,9 +12,9 @@ variation_k = 8.0
 [definition.composition.canopy]
 order = 10
 field = "organic_beds"
-bed_period_m = 0
-bed_warp_m = 0
-bed_dip = 0
+bed_period_m = 14
+bed_warp_m = 4
+bed_dip = 0.03
 
 [definition.composition.canopy.materials]
 
@@ -34,6 +34,10 @@ weight = 2.8
 material = "algae"
 weight = 0.6
 
+[definition.composition.canopy.materials.bed_05]
+material = "phosphorite"
+weight = 0.3
+
 [definition.composition.canopy.depth]
 min = 0
 max = 0.32
@@ -41,8 +45,8 @@ max = 0.32
 [definition.composition.galleries]
 order = 20
 field = "hearth_bedding"
-bed_period_m = 64
-bed_warp_m = 22
+bed_period_m = 35
+bed_warp_m = 28
 bed_dip = -0.045
 
 [definition.composition.galleries.materials]
@@ -63,6 +67,10 @@ weight = 0.6
 material = "clay"
 weight = 0.8
 
+[definition.composition.galleries.materials.bed_05]
+material = "breccia"
+weight = 0.4
+
 [definition.composition.galleries.depth]
 min = 0.32
 max = 1
@@ -77,10 +85,10 @@ material = "limestone"
 host_material = "dirt"
 core_coverage = 1.0
 fringe_coverage = 1.0
-sprinkle_probability = 0.00
+sprinkle_probability = 0.000000
 
 [definition.deposits.limestone_islands.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.limestone_islands.threshold]
@@ -88,12 +96,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.limestone_islands.blob]
-count = 58
-distortion = 0.3
+count = 116
+distortion = 0.3600
 
 [definition.deposits.limestone_islands.blob.radius]
-min_m = 6.4
-max_m = 16.0
+min_m = 5.1200
+max_m = 12.8000
 
 [definition.deposits.limestone_islands.blob.stretch]
 min = 1.0
@@ -111,10 +119,10 @@ material = "algae"
 host_material = "dirt"
 core_coverage = 0.82
 fringe_coverage = 0.12
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.algae.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.algae.threshold]
@@ -122,12 +130,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.algae.blob]
-count = 91
-distortion = 0.35
+count = 182
+distortion = 0.4200
 
 [definition.deposits.algae.blob.radius]
-min_m = 1.6
-max_m = 4.8
+min_m = 1.2800
+max_m = 3.8400
 
 [definition.deposits.algae.blob.stretch]
 min = 1.0
@@ -145,10 +153,10 @@ material = "phosphorite"
 host_material = "limestone"
 core_coverage = 0.96
 fringe_coverage = 0.08
-sprinkle_probability = 0.0012
+sprinkle_probability = 0.001800
 
 [definition.deposits.phosphorite.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.phosphorite.threshold]
@@ -156,12 +164,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.phosphorite.blob]
-count = 58
-distortion = 0.2
+count = 116
+distortion = 0.2400
 
 [definition.deposits.phosphorite.blob.radius]
-min_m = 1.2
-max_m = 3.2
+min_m = 0.9600
+max_m = 2.5600
 
 [definition.deposits.phosphorite.blob.stretch]
 min = 1.1
@@ -173,36 +181,36 @@ max_degrees = 360.0
 
 [definition.pore]
 field = "pore_affinity"
-probability = 0.132
+probability = 0.184800
 affinity_min = -0.02
-passes = 3
+passes = 6
 
 [definition.pore.radius]
-min_m = 2.0
-max_m = 3.0
+min_m = 1.4
+max_m = 2.1
 
 [definition.lining]
 material = "clay"
 thickness_fine = 1
 
 [definition.relaxation]
-passes = 9
+passes = 24
 adoption = 0.37
 
 [definition.sprinkle]
-probability = 0.1035
+probability = 0.155250
 
 [definition.finish]
-passes = 3
+passes = 4
 adoption = 0.12
 
 [definition.erosion]
-passes = 8
+passes = 24
 
 [definition.formation]
 material = "algae"
-probability = 0.1020
-length_m = 2.7
+probability = 0.153000
+length_m = 2.16
 
 [definition.rind]
 material = "calcite"

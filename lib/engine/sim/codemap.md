@@ -184,8 +184,8 @@ ullptr`) and `mask` (empty). Components are
   Game's `decodeWorldGenDefinition` adds required file envelope version 2 and
   source locations. `compileRecipe` resolves profile-owned rules and references
   through canonical bindings; appearance and pack documents remain game-owned.
-  Generator algorithm version 8 is the conservative compatibility boundary;
-  checkpoint envelope v3 and sim snapshot v4 are unchanged.
+  Generator algorithm version 10 marks a new generated-world baseline;
+  the checkpoint envelope remains at version 10 and the sim snapshot at version 5.
   Semantic identity uses textual variant tags, explicit presence, sorted keys
   and reference domains/owner paths; assigned IDs and storage indices are excluded.
 - `:worldgen.layout` owns macro sites and their spatial lookup; required biome

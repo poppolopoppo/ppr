@@ -9,10 +9,10 @@ tag = "feature"
 [definition.payload.feature]
 feature = "mire_gallery"
 biome = "mire"
-spacing_m = 45.0
+spacing_m = 24.0
 min_count = 1
-max_count = 2
-attempts = 4096
+max_count = 16
+attempts = 2048
 priority = 48
 reflect = true
 

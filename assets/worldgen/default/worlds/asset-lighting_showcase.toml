@@ -4,15 +4,15 @@ semantic_key = "lighting_showcase"
 [profile]
 
 [profile.layout]
-min_sites = 120
-max_sites = 150
-site_attempts = 100
-site_spacing_m = 80.0
+min_sites = 1440
+max_sites = 1920
+site_attempts = 400
+site_spacing_m = 20.0
 
 [profile.boundaries]
 material = "masonry"
 thickness_fine = 3
-warp_amplitude_m = 28.0
+warp_amplitude_m = 30.0
 warp_x_field = "warp_x"
 warp_y_field = "warp_y"
 
@@ -34,7 +34,7 @@ depth_m = 65.0
 [profile.biomes.hearth]
 biome = "hearth"
 weight = 4.0
-required_count = 2
+required_count = 24
 distance_min_m = 0.0
 distance_max_m = 2048.0
 
@@ -44,9 +44,9 @@ max = 0.42
 
 [profile.biomes.verdant]
 biome = "verdant"
-weight = 2.7
-required_count = 1
-distance_min_m = 70.0
+weight = 3.0
+required_count = 16
+distance_min_m = 16.0
 distance_max_m = 2048.0
 
 [profile.biomes.verdant.depth]
@@ -55,9 +55,9 @@ max = 0.45
 
 [profile.biomes.mire]
 biome = "mire"
-weight = 1.8
-required_count = 1
-distance_min_m = 80.0
+weight = 2.2
+required_count = 16
+distance_min_m = 18.0
 distance_max_m = 2048.0
 
 [profile.biomes.mire.depth]
@@ -66,9 +66,9 @@ max = 0.65
 
 [profile.biomes.dunes]
 biome = "dunes"
-weight = 2.5
-required_count = 1
-distance_min_m = 90.0
+weight = 2.8
+required_count = 16
+distance_min_m = 20.0
 distance_max_m = 2048.0
 
 [profile.biomes.dunes.depth]
@@ -77,9 +77,9 @@ max = 0.46
 
 [profile.biomes.rime]
 biome = "rime"
-weight = 2.5
-required_count = 1
-distance_min_m = 100.0
+weight = 2.8
+required_count = 16
+distance_min_m = 22.0
 distance_max_m = 2048.0
 
 [profile.biomes.rime.depth]
@@ -88,9 +88,9 @@ max = 0.48
 
 [profile.biomes.lode]
 biome = "lode"
-weight = 3.0
-required_count = 2
-distance_min_m = 90.0
+weight = 3.2
+required_count = 24
+distance_min_m = 20.0
 distance_max_m = 2048.0
 
 [profile.biomes.lode.depth]
@@ -99,9 +99,9 @@ max = 0.78
 
 [profile.biomes.karst]
 biome = "karst"
-weight = 2.0
-required_count = 1
-distance_min_m = 60.0
+weight = 2.4
+required_count = 16
+distance_min_m = 12.0
 distance_max_m = 2048.0
 
 [profile.biomes.karst.depth]
@@ -110,9 +110,9 @@ max = 0.74
 
 [profile.biomes.saltworks]
 biome = "saltworks"
-weight = 1.8
-required_count = 1
-distance_min_m = 80.0
+weight = 2.0
+required_count = 16
+distance_min_m = 18.0
 distance_max_m = 2048.0
 
 [profile.biomes.saltworks.depth]
@@ -121,9 +121,9 @@ max = 0.72
 
 [profile.biomes.fumaroles]
 biome = "fumaroles"
-weight = 1.3
-required_count = 1
-distance_min_m = 90.0
+weight = 2.2
+required_count = 0
+distance_min_m = 20.0
 distance_max_m = 2048.0
 
 [profile.biomes.fumaroles.depth]
@@ -132,9 +132,9 @@ max = 0.92
 
 [profile.biomes.petroleum]
 biome = "petroleum"
-weight = 1.7
-required_count = 1
-distance_min_m = 100.0
+weight = 2.2
+required_count = 0
+distance_min_m = 22.0
 distance_max_m = 2048.0
 
 [profile.biomes.petroleum.depth]
@@ -143,9 +143,9 @@ max = 0.94
 
 [profile.biomes.ember]
 biome = "ember"
-weight = 1.8
-required_count = 1
-distance_min_m = 110.0
+weight = 2.4
+required_count = 0
+distance_min_m = 24.0
 distance_max_m = 2048.0
 
 [profile.biomes.ember.depth]
@@ -312,6 +312,10 @@ id = 36
 [palette.materials.limestone]
 asset = "material_limestone"
 id = 37
+
+[palette.materials.magma_rock]
+asset = "material_magma_rock"
+id = 71
 
 [palette.materials.magma]
 asset = "material_magma"
@@ -830,14 +834,8 @@ asset = "rule_frontier_cisterns"
 [palette.rules.fill_pocket_water]
 asset = "rule_frontier_fill_pocket_water"
 
-[palette.rules.fill_pocket_oxygen]
-asset = "rule_frontier_fill_pocket_oxygen"
-
 [palette.rules.landmark_hearth_shelf]
 asset = "rule_frontier_landmark_hearth_shelf"
-
-[palette.rules.fill_hearth_shelf_oxygen]
-asset = "rule_frontier_fill_hearth_shelf_oxygen"
 
 [palette.rules.landmark_verdant_bulb]
 asset = "rule_frontier_landmark_verdant_bulb"
@@ -845,14 +843,8 @@ asset = "rule_frontier_landmark_verdant_bulb"
 [palette.rules.fill_verdant_bulb_water]
 asset = "rule_frontier_fill_verdant_bulb_water"
 
-[palette.rules.fill_verdant_bulb_oxygen]
-asset = "rule_frontier_fill_verdant_bulb_oxygen"
-
 [palette.rules.landmark_verdant_root]
 asset = "rule_frontier_landmark_verdant_root"
-
-[palette.rules.fill_verdant_root_polluted_oxygen]
-asset = "rule_frontier_fill_verdant_root_polluted_oxygen"
 
 [palette.rules.landmark_mire_pool]
 asset = "rule_frontier_landmark_mire_pool"
@@ -860,14 +852,8 @@ asset = "rule_frontier_landmark_mire_pool"
 [palette.rules.fill_mire_pool_polluted_water]
 asset = "rule_frontier_fill_mire_pool_polluted_water"
 
-[palette.rules.fill_mire_pool_polluted_oxygen]
-asset = "rule_frontier_fill_mire_pool_polluted_oxygen"
-
 [palette.rules.landmark_mire_chimney]
 asset = "rule_frontier_landmark_mire_chimney"
-
-[palette.rules.fill_mire_chimney_polluted_oxygen]
-asset = "rule_frontier_fill_mire_chimney_polluted_oxygen"
 
 [palette.rules.landmark_dune_vault]
 asset = "rule_frontier_landmark_dune_vault"
@@ -875,17 +861,11 @@ asset = "rule_frontier_landmark_dune_vault"
 [palette.rules.fill_dune_vault_regolith]
 asset = "rule_frontier_fill_dune_vault_regolith"
 
-[palette.rules.fill_dune_vault_carbon_dioxide]
-asset = "rule_frontier_fill_dune_vault_carbon_dioxide"
-
 [palette.rules.landmark_dune_bed]
 asset = "rule_frontier_landmark_dune_bed"
 
 [palette.rules.fill_dune_bed_sand]
 asset = "rule_frontier_fill_dune_bed_sand"
-
-[palette.rules.fill_dune_bed_carbon_dioxide]
-asset = "rule_frontier_fill_dune_bed_carbon_dioxide"
 
 [palette.rules.landmark_rime_shelf]
 asset = "rule_frontier_landmark_rime_shelf"
@@ -893,17 +873,11 @@ asset = "rule_frontier_landmark_rime_shelf"
 [palette.rules.fill_rime_shelf_snow]
 asset = "rule_frontier_fill_rime_shelf_snow"
 
-[palette.rules.fill_rime_shelf_carbon_dioxide]
-asset = "rule_frontier_fill_rime_shelf_carbon_dioxide"
-
 [palette.rules.landmark_ruin]
 asset = "rule_frontier_landmark_ruin"
 
 [palette.rules.fill_ruin_brine]
 asset = "rule_frontier_fill_ruin_brine"
-
-[palette.rules.fill_ruin_carbon_dioxide]
-asset = "rule_frontier_fill_ruin_carbon_dioxide"
 
 [palette.rules.landmark_room]
 asset = "rule_frontier_landmark_room"
@@ -914,17 +888,11 @@ asset = "rule_frontier_fill_room_pebbles"
 [palette.rules.landmark_lode_lens]
 asset = "rule_frontier_landmark_lode_lens"
 
-[palette.rules.fill_lode_lens_hydrogen]
-asset = "rule_frontier_fill_lode_lens_hydrogen"
-
 [palette.rules.landmark_crystal_geode]
 asset = "rule_frontier_landmark_crystal_geode"
 
 [palette.rules.fill_crystal_geode_water]
 asset = "rule_frontier_fill_crystal_geode_water"
-
-[palette.rules.fill_crystal_geode_oxygen]
-asset = "rule_frontier_fill_crystal_geode_oxygen"
 
 [palette.rules.landmark_quartz_geode]
 asset = "rule_frontier_landmark_quartz_geode"
@@ -932,17 +900,11 @@ asset = "rule_frontier_landmark_quartz_geode"
 [palette.rules.fill_quartz_geode_water]
 asset = "rule_frontier_fill_quartz_geode_water"
 
-[palette.rules.fill_quartz_geode_oxygen]
-asset = "rule_frontier_fill_quartz_geode_oxygen"
-
 [palette.rules.landmark_salt_basin]
 asset = "rule_frontier_landmark_salt_basin"
 
 [palette.rules.fill_salt_basin_brine]
 asset = "rule_frontier_fill_salt_basin_brine"
-
-[palette.rules.fill_salt_basin_carbon_dioxide]
-asset = "rule_frontier_fill_salt_basin_carbon_dioxide"
 
 [palette.rules.landmark_mine_gallery]
 asset = "rule_frontier_landmark_mine_gallery"
@@ -950,20 +912,11 @@ asset = "rule_frontier_landmark_mine_gallery"
 [palette.rules.fill_mine_gallery_sand]
 asset = "rule_frontier_fill_mine_gallery_sand"
 
-[palette.rules.fill_mine_gallery_carbon_dioxide]
-asset = "rule_frontier_fill_mine_gallery_carbon_dioxide"
-
 [palette.rules.landmark_vent]
 asset = "rule_frontier_landmark_vent"
 
-[palette.rules.fill_vent_steam]
-asset = "rule_frontier_fill_vent_steam"
-
 [palette.rules.landmark_fumarole_cluster]
 asset = "rule_frontier_landmark_fumarole_cluster"
-
-[palette.rules.fill_fumarole_cluster_chlorine]
-asset = "rule_frontier_fill_fumarole_cluster_chlorine"
 
 [palette.rules.landmark_oil_reservoir]
 asset = "rule_frontier_landmark_oil_reservoir"
@@ -971,17 +924,11 @@ asset = "rule_frontier_landmark_oil_reservoir"
 [palette.rules.fill_oil_reservoir_crude_oil]
 asset = "rule_frontier_fill_oil_reservoir_crude_oil"
 
-[palette.rules.fill_oil_reservoir_natural_gas]
-asset = "rule_frontier_fill_oil_reservoir_natural_gas"
-
 [palette.rules.landmark_oil_channels]
 asset = "rule_frontier_landmark_oil_channels"
 
 [palette.rules.fill_oil_channels_crude_oil]
 asset = "rule_frontier_fill_oil_channels_crude_oil"
-
-[palette.rules.fill_oil_channels_carbon_dioxide]
-asset = "rule_frontier_fill_oil_channels_carbon_dioxide"
 
 [palette.rules.landmark_magma_vault]
 asset = "rule_frontier_landmark_magma_vault"
@@ -994,9 +941,6 @@ asset = "rule_frontier_landmark_ember_fracture"
 
 [palette.rules.fill_ember_fracture_ash]
 asset = "rule_frontier_fill_ember_fracture_ash"
-
-[palette.rules.fill_ember_fracture_steam]
-asset = "rule_frontier_fill_ember_fracture_steam"
 
 [palette.rules.backbone]
 asset = "rule_frontier_backbone"

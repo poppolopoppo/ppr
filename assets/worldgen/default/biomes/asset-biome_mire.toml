@@ -12,9 +12,9 @@ variation_k = 10.0
 [definition.composition.peat]
 order = 10
 field = "mire_masses"
-bed_period_m = 0
-bed_warp_m = 0
-bed_dip = 0
+bed_period_m = 14
+bed_warp_m = 4
+bed_dip = 0.03
 
 [definition.composition.peat.materials]
 
@@ -34,6 +34,10 @@ weight = 1.2
 material = "coal"
 weight = 0.3
 
+[definition.composition.peat.materials.bed_05]
+material = "phosphorite"
+weight = 0.2
+
 [definition.composition.peat.depth]
 min = 0
 max = 0.38
@@ -41,8 +45,8 @@ max = 0.38
 [definition.composition.buried]
 order = 20
 field = "lode_bedding"
-bed_period_m = 52
-bed_warp_m = 21
+bed_period_m = 29
+bed_warp_m = 26
 bed_dip = 0.065
 
 [definition.composition.buried.materials]
@@ -63,6 +67,10 @@ weight = 1.9
 material = "coal"
 weight = 0.4
 
+[definition.composition.buried.materials.bed_05]
+material = "dolomite"
+weight = 0.4
+
 [definition.composition.buried.depth]
 min = 0.38
 max = 1
@@ -77,10 +85,10 @@ material = "coal"
 host_material = "slime"
 core_coverage = 0.88
 fringe_coverage = 0.2
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.coal.depth]
-min = 0.0
+min = 0
 max = 0.72
 
 [definition.deposits.coal.threshold]
@@ -88,12 +96,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.coal.blob]
-count = 65
-distortion = 0.28
+count = 130
+distortion = 0.3360
 
 [definition.deposits.coal.blob.radius]
-min_m = 1.6
-max_m = 4.0
+min_m = 1.2800
+max_m = 3.2000
 
 [definition.deposits.coal.blob.stretch]
 min = 2.0
@@ -111,10 +119,10 @@ material = "shale"
 host_material = "clay"
 core_coverage = 0.98
 fringe_coverage = 0.3
-sprinkle_probability = 0.0012
+sprinkle_probability = 0.001800
 
 [definition.deposits.shale.depth]
-min = 0.15
+min = 0
 max = 1.0
 
 [definition.deposits.shale.threshold]
@@ -122,12 +130,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.shale.blob]
-count = 50
-distortion = 0.23
+count = 100
+distortion = 0.2760
 
 [definition.deposits.shale.blob.radius]
-min_m = 2.4
-max_m = 5.6
+min_m = 1.9200
+max_m = 4.4800
 
 [definition.deposits.shale.blob.stretch]
 min = 1.5
@@ -139,36 +147,36 @@ max_degrees = 25.0
 
 [definition.pore]
 field = "pore_affinity"
-probability = 0.187
+probability = 0.200000
 affinity_min = -0.12
-passes = 3
+passes = 6
 
 [definition.pore.radius]
-min_m = 2.0
-max_m = 3.0
+min_m = 1.4
+max_m = 2.1
 
 [definition.lining]
 material = "clay"
 thickness_fine = 1
 
 [definition.relaxation]
-passes = 10
+passes = 24
 adoption = 0.4
 
 [definition.sprinkle]
-probability = 0.115
+probability = 0.172500
 
 [definition.finish]
-passes = 3
+passes = 4
 adoption = 0.12
 
 [definition.erosion]
-passes = 8
+passes = 24
 
 [definition.formation]
 material = "slime"
-probability = 0.144
-length_m = 3.2
+probability = 0.200000
+length_m = 2.56
 
 [definition.rind]
 material = "gypsum"

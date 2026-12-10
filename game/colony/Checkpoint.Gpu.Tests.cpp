@@ -5105,8 +5105,13 @@ namespace pP::game::tests::detail::checkpoint {
         auto &driver = *owner.m_driver;
         driver.setPaused(true);
         PPR_TEST_ASSERT(driver.matterState() != nullptr);
-        PPR_TEST_ASSERT(driver.matterState()->m_particles.size() == 13044u);
         const auto initial = *driver.matterState();
+        // The imported seed-42 layout seeds 21,708 solver particles and no passive gas.
+        PPR_TEST_ASSERT(initial.m_particles.size() == 21708u);
+        PPR_TEST_ASSERT(initial.m_gas.empty());
+        PPR_TEST_ASSERT(std::ranges::any_of(initial.m_records, [](const auto &record) {
+            return record.m_phase == sim::EGenerationMatter::liquid;
+        }));
         const double thickness = initial.m_thickness_metres;
         PPR_TEST_ASSERT(initial.m_profile.m_liquid_relaxation == 1.0f);
 

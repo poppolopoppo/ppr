@@ -3,12 +3,12 @@ schema_version = 1
 [definition]
 algorithm = "open_simplex2"
 fractal = "fbm"
-frequency_per_metre = 0.0350
-octaves = 3
+frequency_per_metre = 0.052500
+octaves = 4
 lacunarity = 2.0
 gain = 0.5
-warp_amplitude_m = 15.7
-warp_frequency_per_metre = 0.025
+warp_amplitude_m = 21.9800
+warp_frequency_per_metre = 0.032500
 axis_scale_x = 0.85
 axis_scale_y = 1.15
 rotation_degrees = 27.0

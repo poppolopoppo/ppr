@@ -2567,7 +2567,7 @@ thickness_fine = 1
                 {.m_key = 602u,
                     .m_phase = EGenerationPhase::stamp,
                     .m_parameters = GenerationPlacement{
-                        .m_biome = 1u, .m_max_count = 1u, .m_attempts = 1u, .m_depth_max = 1.0}}};
+                        .m_biome = 1u, .m_min_count = 1u, .m_max_count = 3u, .m_attempts = 1u, .m_depth_max = 1.0}}};
             const auto plan = compileGenerationPlan(recipe, 42u);
             PPR_TEST_ASSERT(plan.has_value());
 
@@ -2577,7 +2577,18 @@ thickness_fine = 1
             const auto geometry = compileGenerationGeometry(*plan, *absent_layout);
             PPR_TEST_ASSERT(geometry.has_value());
             PPR_TEST_ASSERT(geometry->m_blobs.empty() and geometry->m_segments.empty());
-            PPR_TEST_ASSERT(geometry->m_instances.size() == 1u and geometry->m_omitted_instances == Array<u32>{1u});
+            PPR_TEST_ASSERT(
+                geometry->m_instances.size() == 1u and geometry->m_omitted_instances == Array<u32>{1u, 1u, 1u});
+
+            recipe.m_constraints.back().m_required_count = 1u;
+            const auto required_plan = compileGenerationPlan(recipe, 42u);
+            PPR_TEST_ASSERT(required_plan.has_value());
+            const auto incomplete_layout = restoreBiomeLayout(*required_plan, absent_sites);
+            PPR_TEST_ASSERT(incomplete_layout.has_value());
+            const auto missing_required = compileGenerationGeometry(*required_plan, *incomplete_layout);
+            PPR_TEST_ASSERT(
+                not missing_required and
+                missing_required.error() == make_error_code(EGenerationErrc::constraints_exhausted));
 
             // A site makes the biome present, but this deposit lies entirely
             // below the physical border. That remains a hard error.
@@ -3302,6 +3313,98 @@ thickness_fine = 1
             PPR_TEST_ASSERT(not result and result.error() == make_error_code(EGenerationErrc::segment_limit));
             std::get<GenerationWorm>(recipe.m_rules.front().m_parameters).m_count = 1025u;
             PPR_TEST_ASSERT(validateGenerationRecipe(recipe) == std::errc::value_too_large);
+        };
+
+        PPR_UNIT_TEST (connection_uses_available_natural_anchors_without_masking_cancellation) {
+            auto recipe = numericRecipe();
+            recipe.m_rules.push_back(
+                {.m_key = 602u,
+                    .m_phase = EGenerationPhase::carve,
+                    .m_parameters = GenerationConnection{.m_radius_m = 1.0, .m_natural_anchors = 3u}});
+            const auto plan = compileGenerationPlan(std::move(recipe), 42u);
+            PPR_TEST_ASSERT(plan.has_value());
+
+            const auto layout = restoreBiomeLayout(
+                *plan, std::array{
+                           GenerationSite{680.0, 1010.0, 0u}, GenerationSite{130.0, 130.0, 0u},
+                           GenerationSite{154.0, 130.0, 0u}});
+            PPR_TEST_ASSERT(layout.has_value());
+            const auto geometry = compileGenerationGeometry(*plan, *layout);
+            PPR_TEST_ASSERT(geometry.has_value() and geometry->m_segments.size() == 2u);
+            PPR_TEST_ASSERT(geometry->m_segments.front().m_rule == 0u);
+
+            const auto [context, cancel] = context::withCancelClause(context::background());
+            const auto cause = std::make_error_code(std::errc::timed_out);
+            cancel(cause);
+            const auto cancelled = compileGenerationGeometry(*plan, *layout, context);
+            PPR_TEST_ASSERT(not cancelled and cancelled.error() == cause);
+        };
+
+        PPR_UNIT_TEST (blocked_connections_preserve_routable_links_and_report_search_scratch) {
+            auto recipe = numericRecipe();
+            recipe.m_world_edge = 1024u;
+            recipe.m_constraints.front().m_distance_max_m = 600.0;
+            recipe.m_start_x_fine = 500u;
+            recipe.m_start_y_fine = 4u;
+            recipe.m_features.front().m_bounds.m_max_y = 1016;
+            recipe.m_rules.push_back(
+                {.m_key = 602u,
+                    .m_phase = EGenerationPhase::carve,
+                    .m_parameters = GenerationConnection{.m_radius_m = 1.0, .m_natural_anchors = 5u}});
+            const auto plan = compileGenerationPlan(std::move(recipe), 42u);
+            PPR_TEST_ASSERT(plan.has_value());
+
+            const std::array sites{
+                GenerationSite{172.0, 5.0, 0u}, GenerationSite{155.0, 70.0, 0u}, GenerationSite{155.0, 150.0, 0u},
+                GenerationSite{182.0, 110.0, 0u}, GenerationSite{182.0, 190.0, 0u}, GenerationSite{182.0, 230.0, 0u}};
+            const auto layout = restoreBiomeLayout(*plan, sites);
+            PPR_TEST_ASSERT(layout.has_value());
+
+            u64 scratch{};
+            const auto geometry = compileGenerationGeometry(*plan, *layout, nullptr, &scratch);
+            PPR_TEST_ASSERT(geometry.has_value());
+            PPR_TEST_ASSERT(not geometry->m_segments.empty());
+            PPR_TEST_ASSERT(std::ranges::all_of(geometry->m_segments, [](const auto &segment) {
+                return segment.m_x0_m == 182.0 and segment.m_x1_m == 182.0;
+            }));
+            PPR_TEST_ASSERT(scratch >= 43u * 43u * (sizeof(double) + sizeof(i32) + sizeof(u8)));
+        };
+
+        PPR_UNIT_TEST (connection_segment_limit_propagates_after_worms_fill_the_budget) {
+            auto recipe = numericRecipe();
+            recipe.m_rules = {
+                {.m_key = 601u,
+                    .m_phase = EGenerationPhase::carve,
+                    .m_parameters = GenerationWorm{
+                        .m_count = kMaxGenerationSegments / 4096u,
+                        .m_depth_max = 1.0,
+                        .m_length_min_m = 4096.0,
+                        .m_length_max_m = 4096.0,
+                        .m_radius_min_m = 0.5,
+                        .m_radius_max_m = 0.5,
+                        .m_carve = true}}};
+            const std::array sites{
+                GenerationSite{680.0, 1010.0, 0u}, GenerationSite{130.0, 130.0, 0u}, GenerationSite{154.0, 130.0, 0u}};
+            const auto run = [&] {
+                const auto plan = compileGenerationPlan(recipe, 42u);
+                PPR_TEST_ASSERT(plan.has_value());
+                const auto layout = restoreBiomeLayout(*plan, sites);
+                PPR_TEST_ASSERT(layout.has_value());
+                return compileGenerationGeometry(*plan, *layout);
+            };
+
+            {
+                const auto worms = run();
+                PPR_TEST_ASSERT(worms.has_value() and worms->m_segments.size() == kMaxGenerationSegments);
+            }
+
+            recipe.m_rules.push_back(
+                {.m_key = 602u,
+                    .m_order = 1u,
+                    .m_phase = EGenerationPhase::carve,
+                    .m_parameters = GenerationConnection{.m_radius_m = 1.0, .m_natural_anchors = 2u}});
+            const auto exhausted = run();
+            PPR_TEST_ASSERT(not exhausted and exhausted.error() == make_error_code(EGenerationErrc::segment_limit));
         };
 
         PPR_UNIT_TEST (finite_blobs_and_smooth_worms_are_bounded_and_replay) {
@@ -4941,6 +5044,9 @@ namespace pP::tests {
             detail::WorldGen::macro_layout_reports_infeasible_constraints_and_cancellation,
             detail::WorldGen::macro_layout_satisfies_required_biomes_before_weighted_assignment,
             detail::WorldGen::nonlocal_geometry_replays_worms_and_links_only_traversal_rooms,
+            detail::WorldGen::connection_uses_available_natural_anchors_without_masking_cancellation,
+            detail::WorldGen::blocked_connections_preserve_routable_links_and_report_search_scratch,
+            detail::WorldGen::connection_segment_limit_propagates_after_worms_fill_the_budget,
             detail::WorldGen::nonlocal_geometry_distinguishes_required_exhaustion_optional_omission_and_limits,
             detail::WorldGen::finite_blobs_and_smooth_worms_are_bounded_and_replay,
             detail::WorldGen::coherent_vacuum_palette_is_salted_before_bounded_relaxation,

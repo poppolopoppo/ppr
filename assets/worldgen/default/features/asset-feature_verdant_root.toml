@@ -7,8 +7,8 @@ allow_horizontal_reflection = true
 
 [definition.operations.op_00]
 order = 10
-x_fine = 1
-y_fine = 1
+x_fine = 2
+y_fine = 2
 
 [definition.operations.op_00.action]
 tag = "paint"
@@ -25,25 +25,26 @@ height_fine = 46
 
 [definition.operations.op_01]
 order = 20
-x_fine = 9
-y_fine = 13
+x_fine = 7
+y_fine = 7
 
 [definition.operations.op_01.action]
-tag = "carve"
+tag = "paint"
 
-[definition.operations.op_01.action.carve]
+[definition.operations.op_01.action.paint]
+material = "dirt"
 
-[definition.operations.op_01.action.carve.shape]
+[definition.operations.op_01.action.paint.shape]
 tag = "ellipse"
 
-[definition.operations.op_01.action.carve.shape.ellipse]
-width_fine = 60
-height_fine = 24
+[definition.operations.op_01.action.paint.shape.ellipse]
+width_fine = 76
+height_fine = 36
 
 [definition.operations.op_02]
 order = 30
-x_fine = 50
-y_fine = 6
+x_fine = 15
+y_fine = 14
 
 [definition.operations.op_02.action]
 tag = "carve"
@@ -54,13 +55,13 @@ tag = "carve"
 tag = "ellipse"
 
 [definition.operations.op_02.action.carve.shape.ellipse]
-width_fine = 32
-height_fine = 29
+width_fine = 50
+height_fine = 22
 
 [definition.operations.op_03]
 order = 40
-x_fine = 13
-y_fine = 5
+x_fine = 56
+y_fine = 28
 
 [definition.operations.op_03.action]
 tag = "carve"
@@ -68,42 +69,79 @@ tag = "carve"
 [definition.operations.op_03.action.carve]
 
 [definition.operations.op_03.action.carve.shape]
-tag = "ellipse"
+tag = "capsule"
 
-[definition.operations.op_03.action.carve.shape.ellipse]
-width_fine = 36
-height_fine = 20
+[definition.operations.op_03.action.carve.shape.capsule]
+end_x_fine = 78
+end_y_fine = 34
+radius_m = 2.5
 
 [definition.operations.op_04]
 order = 50
-x_fine = 18
-y_fine = 3
+x_fine = 66
+y_fine = 14
 
 [definition.operations.op_04.action]
-tag = "paint"
+tag = "carve"
 
-[definition.operations.op_04.action.paint]
-material = "phosphorite"
+[definition.operations.op_04.action.carve]
 
-[definition.operations.op_04.action.paint.shape]
+[definition.operations.op_04.action.carve.shape]
 tag = "ellipse"
 
-[definition.operations.op_04.action.paint.shape.ellipse]
-width_fine = 30
-height_fine = 4
+[definition.operations.op_04.action.carve.shape.ellipse]
+width_fine = 14
+height_fine = 12
+
+[definition.operations.op_05]
+order = 60
+x_fine = 8
+y_fine = 40
+
+[definition.operations.op_05.action]
+tag = "paint"
+
+[definition.operations.op_05.action.paint]
+material = "phosphorite"
+
+[definition.operations.op_05.action.paint.shape]
+tag = "capsule"
+
+[definition.operations.op_05.action.paint.shape.capsule]
+end_x_fine = 40
+end_y_fine = 42
+radius_m = 1.2
+
+[definition.operations.op_06]
+order = 70
+x_fine = 24
+y_fine = 8
+
+[definition.operations.op_06.action]
+tag = "paint"
+
+[definition.operations.op_06.action.paint]
+material = "algae"
+
+[definition.operations.op_06.action.paint.shape]
+tag = "ellipse"
+
+[definition.operations.op_06.action.paint.shape.ellipse]
+width_fine = 16
+height_fine = 5
 
 [definition.markers]
 
 [definition.markers.anchor]
 role = "sealed_pocket"
-x_fine = 45
-y_fine = 24
+x_fine = 40
+y_fine = 25
 
 [definition.reservation]
 min_x_fine = 0
 min_y_fine = 0
-max_x_fine = 90
-max_y_fine = 48
+max_x_fine = 92
+max_y_fine = 50
 
 [appearance]
 display_name = "Verdant root"

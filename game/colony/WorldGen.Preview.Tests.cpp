@@ -420,6 +420,54 @@ namespace pP::game::tests::detail::worldgen_preview {
         }
     };
 
+    PPR_UNIT_TEST (hollows_places_blobs_in_sparse_warped_provinces) {
+        const auto root = hal::process::currentExecutablePath().parent_path() / "worldgen/default";
+        config::Diagnostics diagnostics;
+        auto loaded = loadContentCatalog(root, diagnostics);
+        PPR_TEST_ASSERT(loaded.has_value());
+
+        constexpr std::string_view profile{"ppr_frontier:hollows"};
+        const auto definitions = std::make_shared<const ContentDescriptorCatalog>(std::move(*loaded));
+        const auto world_id = resolveContentWorld(*definitions, profile, diagnostics);
+        PPR_TEST_ASSERT(world_id.has_value());
+
+        const auto catalog = selectWorldCatalog(definitions, *world_id, worldCompileParameters(1024u), diagnostics);
+        PPR_TEST_ASSERT(catalog.has_value());
+
+        const auto plan = compileWorldPlan(*catalog, profile, 106u);
+        PPR_TEST_ASSERT(plan.has_value());
+
+        const auto layout = sim::compileBiomeLayout(*plan);
+        PPR_TEST_ASSERT(layout.has_value());
+
+        const auto geometry = sim::compileGenerationGeometry(*plan, *layout);
+        PPR_TEST_ASSERT(geometry.has_value());
+        PPR_TEST_ASSERT(not geometry->m_blobs.empty());
+
+        for (const auto &blob: geometry->m_blobs) {
+            PPR_TEST_ASSERT(sim::generationBiomeAt(*plan, *layout, blob.m_x_m, blob.m_y_m) == blob.m_biome);
+        }
+    };
+
+    PPR_UNIT_TEST (world_diagnostics_report_scaled_landmark_counts_and_route_length) {
+        const auto root = hal::process::currentExecutablePath().parent_path() / "worldgen/default";
+        config::Diagnostics diagnostics;
+        const auto prepared = prepareWorld(root, "frontier", 42u, ITimerClock::steady(), diagnostics, {}, 1024u);
+        PPR_TEST_ASSERT(prepared.has_value());
+
+        const OutputDirectory output;
+        PPR_TEST_ASSERT(not exportWorldDiagnostics(
+            prepared->catalog(), prepared->generated(), prepared->descriptor(), output.m_root));
+
+        const auto report = readBytes(output.m_root / "report.json");
+        PPR_TEST_ASSERT(report.find("\"feature_rules\":[") != std::string::npos);
+        PPR_TEST_ASSERT(
+            report.find("\"key\":\"landmark_magma_vault\",\"min_count\":0,\"max_count\":2,\"placed\":1") !=
+            std::string::npos);
+        PPR_TEST_ASSERT(report.find("\"backbone_length_m\":0,") == std::string::npos);
+        PPR_TEST_ASSERT(report.find("\"backbone_length_m\":") != std::string::npos);
+    };
+
     PPR_UNIT_TEST (bounded_samples_replay_and_export_the_exact_visible_draft) {
         const auto root = hal::process::currentExecutablePath().parent_path() / "worldgen/default";
         const std::filesystem::path roots[] = {root};
@@ -812,6 +860,8 @@ namespace pP::game::tests {
             {detail::worldgen_preview::bounded_samples_replay_and_export_the_exact_visible_draft,
                 detail::worldgen_preview::workshop_widgets_block_invalid_actions_and_focus_nested_property_errors,
                 detail::worldgen_preview::authored_layouts_preserve_required_biomes_at_selected_sizes,
+                detail::worldgen_preview::hollows_places_blobs_in_sparse_warped_provinces,
+                detail::worldgen_preview::world_diagnostics_report_scaled_landmark_counts_and_route_length,
                 detail::worldgen_preview::whole_world_crops_preserve_production_formations_seams_and_matter});
     };
 

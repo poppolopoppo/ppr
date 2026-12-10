@@ -9,10 +9,10 @@ tag = "feature"
 [definition.payload.feature]
 feature = "oil_channels"
 biome = "petroleum"
-spacing_m = 35.0
+spacing_m = 18.0
 min_count = 1
-max_count = 3
-attempts = 4096
+max_count = 24
+attempts = 2048
 priority = 81
 reflect = true
 

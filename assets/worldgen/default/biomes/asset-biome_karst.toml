@@ -12,8 +12,8 @@ variation_k = 12.0
 [definition.composition.upper]
 order = 10
 field = "karst_bedding"
-bed_period_m = 29
-bed_warp_m = 6
+bed_period_m = 16
+bed_warp_m = 8
 bed_dip = -0.055
 
 [definition.composition.upper.materials]
@@ -34,6 +34,10 @@ weight = 2.0
 material = "gypsum"
 weight = 0.6
 
+[definition.composition.upper.materials.bed_05]
+material = "breccia"
+weight = 0.4
+
 [definition.composition.upper.depth]
 min = 0
 max = 0.26
@@ -41,8 +45,8 @@ max = 0.26
 [definition.composition.lower]
 order = 20
 field = "karst_bedding"
-bed_period_m = 46
-bed_warp_m = 11
+bed_period_m = 25
+bed_warp_m = 14
 bed_dip = 0.025
 
 [definition.composition.lower.materials]
@@ -63,6 +67,10 @@ weight = 0.9
 material = "phosphorite"
 weight = 0.9
 
+[definition.composition.lower.materials.bed_05]
+material = "calcite"
+weight = 0.5
+
 [definition.composition.lower.depth]
 min = 0.26
 max = 1
@@ -77,10 +85,10 @@ material = "dolomite"
 host_material = "limestone"
 core_coverage = 0.9
 fringe_coverage = 0.3
-sprinkle_probability = 0.00
+sprinkle_probability = 0.000000
 
 [definition.deposits.secondary_host.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.secondary_host.threshold]
@@ -88,12 +96,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.secondary_host.blob]
-count = 55
-distortion = 0.38
+count = 110
+distortion = 0.4500
 
 [definition.deposits.secondary_host.blob.radius]
-min_m = 5.6
-max_m = 15.2
+min_m = 4.4800
+max_m = 12.1600
 
 [definition.deposits.secondary_host.blob.stretch]
 min = 1.0
@@ -109,10 +117,10 @@ material = "crystal"
 host_material = "limestone"
 core_coverage = 0.92
 fringe_coverage = 0.12
-sprinkle_probability = 0.0036
+sprinkle_probability = 0.005400
 
 [definition.deposits.crystal.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.crystal.threshold]
@@ -120,12 +128,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.crystal.blob]
-count = 63
-distortion = 0.22
+count = 126
+distortion = 0.2640
 
 [definition.deposits.crystal.blob.radius]
-min_m = 1.6
-max_m = 5.6
+min_m = 1.2800
+max_m = 4.4800
 
 [definition.deposits.crystal.blob.stretch]
 min = 1.0
@@ -141,10 +149,10 @@ material = "diamond"
 host_material = "limestone"
 core_coverage = 0.88
 fringe_coverage = 0.05
-sprinkle_probability = 0.0012
+sprinkle_probability = 0.001800
 
 [definition.deposits.diamond.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.diamond.threshold]
@@ -152,12 +160,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.diamond.blob]
-count = 24
-distortion = 0.22
+count = 48
+distortion = 0.2640
 
 [definition.deposits.diamond.blob.radius]
-min_m = 0.6
-max_m = 2.0
+min_m = 0.4800
+max_m = 1.6000
 
 [definition.deposits.diamond.blob.stretch]
 min = 1.0
@@ -167,36 +175,36 @@ max = 1.8
 
 [definition.pore]
 field = "pore_affinity"
-probability = 0.165
+probability = 0.200000
 affinity_min = -0.08
-passes = 3
+passes = 6
 
 [definition.pore.radius]
-min_m = 2.0
-max_m = 3.0
+min_m = 1.4
+max_m = 2.1
 
 [definition.lining]
 material = "limestone"
 thickness_fine = 1
 
 [definition.relaxation]
-passes = 8
+passes = 24
 adoption = 0.3
 
 [definition.sprinkle]
-probability = 0.09775
+probability = 0.146625
 
 [definition.finish]
-passes = 3
+passes = 4
 adoption = 0.12
 
 [definition.erosion]
-passes = 8
+passes = 24
 
 [definition.formation]
 material = "calcite"
-probability = 0.168
-length_m = 5.5
+probability = 0.200000
+length_m = 4.40
 
 [definition.rind]
 material = "fluorite"

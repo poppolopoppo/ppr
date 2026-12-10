@@ -7,8 +7,8 @@ allow_horizontal_reflection = true
 
 [definition.operations.op_00]
 order = 10
-x_fine = 1
-y_fine = 1
+x_fine = 2
+y_fine = 2
 
 [definition.operations.op_00.action]
 tag = "paint"
@@ -25,25 +25,26 @@ height_fine = 88
 
 [definition.operations.op_01]
 order = 20
-x_fine = 11
-y_fine = 12
+x_fine = 6
+y_fine = 9
 
 [definition.operations.op_01.action]
-tag = "carve"
+tag = "paint"
 
-[definition.operations.op_01.action.carve]
+[definition.operations.op_01.action.paint]
+material = "sandstone"
 
-[definition.operations.op_01.action.carve.shape]
+[definition.operations.op_01.action.paint.shape]
 tag = "ellipse"
 
-[definition.operations.op_01.action.carve.shape.ellipse]
-width_fine = 31
-height_fine = 61
+[definition.operations.op_01.action.paint.shape.ellipse]
+width_fine = 44
+height_fine = 74
 
 [definition.operations.op_02]
 order = 30
-x_fine = 5
-y_fine = 40
+x_fine = 13
+y_fine = 16
 
 [definition.operations.op_02.action]
 tag = "carve"
@@ -54,13 +55,13 @@ tag = "carve"
 tag = "ellipse"
 
 [definition.operations.op_02.action.carve.shape.ellipse]
-width_fine = 27
-height_fine = 40
+width_fine = 30
+height_fine = 56
 
 [definition.operations.op_03]
 order = 40
-x_fine = 25
-y_fine = 6
+x_fine = 12
+y_fine = 58
 
 [definition.operations.op_03.action]
 tag = "carve"
@@ -71,39 +72,75 @@ tag = "carve"
 tag = "ellipse"
 
 [definition.operations.op_03.action.carve.shape.ellipse]
-width_fine = 21
-height_fine = 39
+width_fine = 16
+height_fine = 20
 
 [definition.operations.op_04]
 order = 50
-x_fine = 10
-y_fine = 3
+x_fine = 32
+y_fine = 12
 
 [definition.operations.op_04.action]
-tag = "paint"
+tag = "carve"
 
-[definition.operations.op_04.action.paint]
-material = "rust"
+[definition.operations.op_04.action.carve]
 
-[definition.operations.op_04.action.paint.shape]
+[definition.operations.op_04.action.carve.shape]
 tag = "ellipse"
 
-[definition.operations.op_04.action.paint.shape.ellipse]
-width_fine = 18
-height_fine = 4
+[definition.operations.op_04.action.carve.shape.ellipse]
+width_fine = 14
+height_fine = 16
+
+[definition.operations.op_05]
+order = 60
+x_fine = 6
+y_fine = 6
+
+[definition.operations.op_05.action]
+tag = "paint"
+
+[definition.operations.op_05.action.paint]
+material = "rust"
+
+[definition.operations.op_05.action.paint.shape]
+tag = "capsule"
+
+[definition.operations.op_05.action.paint.shape.capsule]
+end_x_fine = 10
+end_y_fine = 34
+radius_m = 1.0
+
+[definition.operations.op_06]
+order = 70
+x_fine = 36
+y_fine = 60
+
+[definition.operations.op_06.action]
+tag = "paint"
+
+[definition.operations.op_06.action.paint]
+material = "iron_ore"
+
+[definition.operations.op_06.action.paint.shape]
+tag = "ellipse"
+
+[definition.operations.op_06.action.paint.shape.ellipse]
+width_fine = 10
+height_fine = 6
 
 [definition.markers]
 
 [definition.markers.anchor]
 role = "sealed_pocket"
-x_fine = 27
-y_fine = 45
+x_fine = 28
+y_fine = 40
 
 [definition.reservation]
 min_x_fine = 0
 min_y_fine = 0
-max_x_fine = 54
-max_y_fine = 90
+max_x_fine = 56
+max_y_fine = 92
 
 [appearance]
 display_name = "Dune vault"

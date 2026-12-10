@@ -26,6 +26,91 @@ namespace pP::game::tests::detail::movement {
 
     using namespace colony;
 
+    PPR_UNIT_TEST (frontier_landing_copper_shaft_reaches_a_floor_gallery) {
+        constexpr u64 seed = 106u;
+        constexpr u32 edge = 1024u;
+        constexpr sim::GlobalCellPos shaft{578u, 685u};
+        constexpr u32 shaft_width = 3u, shaft_height = 17u;
+        constexpr float shaft_centre_m = (shaft.m_x + 1.5f) / kFineCellsPerMetre;
+        const auto period = TimeSpan{std::chrono::seconds{1}} / 60u;
+
+        config::Diagnostics diagnostics;
+        ParallelScheduler workers{
+            "Frontier traversal preparation", 4u, 4u * static_cast<std::size_t>(hal::page_granularity)};
+        const sim::GenerationExecution execution{.m_scheduler = &workers};
+        auto prepared = prepareWorld(
+            std::filesystem::current_path() / "worldgen/default", "frontier", seed, ITimerClock::steady(), diagnostics,
+            execution, edge);
+        PPR_TEST_ASSERT(prepared.has_value());
+
+        ColonyDriver driver;
+        PPR_TEST_ASSERT(
+            not driver.initPrepared({.m_seed = seed, .m_world_edge = edge}, std::move(*prepared), &execution));
+        const auto actor = driver.controlledEntity();
+        PPR_TEST_ASSERT(actor.has_value());
+        const auto pose = [&]() {
+            const auto *const body = driver.registry().get<sim::BodyState>(*actor);
+            PPR_TEST_ASSERT(body != nullptr);
+            return *body;
+        };
+        const auto start = pose();
+
+        // The narrow shaft starts in the exposed copper patch. Removing it
+        // through the normal dig path opens the landing floor into a cave.
+        driver.setPaused(true);
+        PPR_TEST_ASSERT(not driver.requestDig(shaft, shaft_width, shaft_height));
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
+        PPR_TEST_ASSERT(not driver.editPending() and driver.digTotal() == 42u);
+        driver.setPaused(false);
+
+        PPR_TEST_ASSERT(not driver.setPlayerCommand({1, 0}));
+        for (u32 tick = 0u; tick < 300u and pose().m_x < shaft_centre_m - 0.02f; ++tick) {
+            PPR_TEST_ASSERT(not driver.update(period));
+        }
+
+        driver.clearPlayerCommand();
+        PPR_TEST_ASSERT(std::abs(pose().m_x - shaft_centre_m) < 0.1f);
+        for (u32 tick = 0u; tick < 240u; ++tick) {
+            PPR_TEST_ASSERT(not driver.update(period));
+        }
+
+        const auto gallery = pose();
+        PPR_TEST_ASSERT(gallery.m_y < start.m_y - 12.0f);
+        PPR_TEST_ASSERT(std::abs(gallery.m_velocity_y) < 0.1f);
+
+        PPR_TEST_ASSERT(not driver.setPlayerCommand({1, 0}));
+        for (u32 tick = 0u; tick < 45u; ++tick) {
+            PPR_TEST_ASSERT(not driver.update(period));
+        }
+
+        constexpr sim::GlobalCellPos lip{582u, 651u};
+        constexpr u32 lip_width = 8u;
+        const auto blocked = pose();
+        PPR_TEST_ASSERT(blocked.m_x < static_cast<float>(lip.m_x) / kFineCellsPerMetre);
+
+        // The apparent gallery has a one-cell floor step at the shaft exit.
+        // Cut the step through the terrain tool while keeping its support.
+        driver.setPaused(true);
+        PPR_TEST_ASSERT(not driver.requestDig(lip, lip_width, 1u));
+        PPR_TEST_ASSERT(not driver.update(TimeSpan{}));
+        PPR_TEST_ASSERT(not driver.editPending() and driver.digTotal() == 42u + lip_width);
+        driver.setPaused(false);
+
+        PPR_TEST_ASSERT(not driver.setPlayerCommand({1, 0}));
+        for (u32 tick = 0u; tick < 45u; ++tick) {
+            PPR_TEST_ASSERT(not driver.update(period));
+        }
+
+        const auto reached = pose();
+        PPR_TEST_ASSERT(reached.m_x > gallery.m_x + 1.0f);
+        PPR_TEST_ASSERT(std::abs(reached.m_y - gallery.m_y) < 0.34f);
+        _.log(
+            std::format(
+                "Frontier 106 landing ({:.3f}, {:.3f}) -> shaft ({:.3f}, {:.3f}) -> gallery ({:.3f}, {:.3f})",
+                start.m_x, start.m_y, gallery.m_x, gallery.m_y, reached.m_x, reached.m_y));
+        PPR_TEST_ASSERT(not driver.shutdown());
+    };
+
     sim::Entity addFixtureActor(sim::Registry &registry) {
         const auto entity = registry.create();
         const u64 key = (static_cast<u64>(entity.m_generation) << 32u) | entity.m_index;
@@ -835,6 +920,7 @@ namespace pP::game::tests {
                 detail::movement::queued_steps_survive_edit_publication_and_each_complete_one_held_slice,
                 detail::movement::moving_interest_materializes_new_terrain_without_edits_and_retires_old_owners,
                 detail::movement::metric_actor_targets_and_ladders_use_fine_cells_without_scaling_speed_or_body,
+                detail::movement::frontier_landing_copper_shaft_reaches_a_floor_gallery,
                 detail::movement::fixed_tick_control_bypasses_planning_and_clears_held_commands,
                 detail::movement::unplanned_actor_is_idle_but_missing_required_state_fails,
                 detail::movement::movement_preserves_falling_momentum_and_restores_ladder_gravity,

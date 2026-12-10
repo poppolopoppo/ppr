@@ -244,7 +244,27 @@ namespace pP::sim {
             // for remaining space; priority orders conflicts within each pass.
             for (const bool required: {true, false}) {
                 for (const u32 r: placements) {
+                    PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, canceled(context));
+
                     const auto &placement = std::get<GenerationPlacement>(recipe.m_rules[r].m_parameters);
+                    const bool absent = std::ranges::none_of(
+                        layout.sites(), [&](const GenerationSite &site) { return site.m_biome == placement.m_biome; });
+                    if (absent) {
+                        const bool must_exist = std::ranges::any_of(recipe.m_constraints, [&](const auto &constraint) {
+                            return constraint.m_biome == placement.m_biome and constraint.m_required_count != 0u;
+                        });
+                        PPR_RETURN_ERROR_ON_FAIL(
+                            WorldGeometry,
+                            must_exist ? make_error_code(EGenerationErrc::constraints_exhausted) : std::error_code{});
+
+                        if (not required) {
+                            geometry.m_omitted_instances.insert(
+                                geometry.m_omitted_instances.end(), placement.m_max_count, r);
+                        }
+
+                        continue;
+                    }
+
                     const u32 begin = required ? 0u : placement.m_min_count;
                     const u32 end = required ? placement.m_min_count : placement.m_max_count;
                     for (u32 ordinal = begin; ordinal < end; ++ordinal) {
@@ -322,6 +342,7 @@ namespace pP::sim {
 
         struct BlobOriginRegion {
             double m_left{}, m_bottom{}, m_right{}, m_top{}, m_cumulative_area{};
+            double m_site_x{}, m_site_y{}, m_local_radius{};
         };
 
         [[nodiscard]] Expected<Array<BlobOriginRegion>> blobOriginRegions(
@@ -345,11 +366,12 @@ namespace pP::sim {
                 // Proposals follow the macro province scale rather than the
                 // deposit radius. Include the bounded displacement on both axes;
                 // the final biome query remains authoritative after domain warp.
-                const double radius = 0.5 * nearest_foreign + std::numbers::sqrt2 * recipe.m_boundary_warp_amplitude_m;
+                const double local_radius = 0.5 * nearest_foreign;
+                const double radius = local_radius + std::numbers::sqrt2 * recipe.m_boundary_warp_amplitude_m;
                 regions.push_back(
                     {std::max(boundary, site.m_x_m - radius), std::max(boundary, site.m_y_m - radius),
                         std::min(extent - boundary, site.m_x_m + radius),
-                        std::min(extent - boundary, site.m_y_m + radius), 0.0});
+                        std::min(extent - boundary, site.m_y_m + radius), 0.0, site.m_x_m, site.m_y_m, local_radius});
             }
             return regions;
         }
@@ -423,7 +445,27 @@ namespace pP::sim {
                             const double draw = random.unit() * area;
                             const auto region = std::ranges::upper_bound(
                                 regions, draw, {}, &BlobOriginRegion::m_cumulative_area);
-                            const auto &proposal = region == regions.end() ? regions.back() : *region;
+                            auto proposal = region == regions.end() ? regions.back() : *region;
+
+                            // When the warp margin dilutes a small province, alternate
+                            // wide and site-local proposals in the last quarter of the budget.
+                            if (attempt >= 3u * kGenerationBlobOriginAttempts / 4u and attempt % 2u == 0u) {
+                                const double left = std::max(
+                                    proposal.m_left, proposal.m_site_x - proposal.m_local_radius);
+                                const double right = std::min(
+                                    proposal.m_right, proposal.m_site_x + proposal.m_local_radius);
+                                const double local_bottom = std::max(
+                                    proposal.m_bottom, proposal.m_site_y - proposal.m_local_radius);
+                                const double local_top = std::min(
+                                    proposal.m_top, proposal.m_site_y + proposal.m_local_radius);
+                                if (left < right and local_bottom < local_top) {
+                                    proposal.m_left = left;
+                                    proposal.m_right = right;
+                                    proposal.m_bottom = local_bottom;
+                                    proposal.m_top = local_top;
+                                }
+                            }
+
                             x = proposal.m_left + (proposal.m_right - proposal.m_left) * random.unit();
                             y = proposal.m_bottom + (proposal.m_top - proposal.m_bottom) * random.unit();
                             const double depth = generationDepth(plan, x, y);
@@ -615,6 +657,7 @@ namespace pP::sim {
                 }
             };
             for (const auto &instance: geometry.m_instances) {
+                PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, canceled(context));
                 const auto &feature = recipe.m_features[instance.m_feature];
                 // Sealed-container protection takes precedence over room markers.
                 if (instance.m_rule == kGenerationStartRule or
@@ -640,7 +683,10 @@ namespace pP::sim {
                             (instance.m_origin_y + marker.m_y + 0.5) / (1.0 / recipe.m_cell_size_m)});
                 }
             }
+
+            const auto room_anchor_count = anchors.size();
             for (u32 r = 0u; r < recipe.m_rules.size(); ++r) {
+                PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, canceled(context));
                 const auto *const connection = std::get_if<GenerationConnection>(&recipe.m_rules[r].m_parameters);
                 if (connection == nullptr) {
                     continue;
@@ -724,6 +770,7 @@ namespace pP::sim {
                 };
                 Array<std::pair<u64, Anchor>> natural;
                 for (u32 site = 0u; site < layout.sites().size(); ++site) {
+                    PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, canceled(context));
                     if (site == 0u) {
                         continue;
                     }
@@ -735,26 +782,38 @@ namespace pP::sim {
                                 anchor});
                     }
                 }
+
                 std::ranges::sort(natural, {}, &std::pair<u64, Anchor>::first);
-                if (natural.size() < connection->m_natural_anchors or
-                    anchors.size() + connection->m_natural_anchors > 1024u) {
-                    PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, make_error_code(EGenerationErrc::constraints_exhausted));
+                if (anchors.size() + connection->m_natural_anchors > 1024u) {
+                    PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, make_error_code(EGenerationErrc::room_anchor_limit));
                 }
-                for (u32 i = 0u; i < connection->m_natural_anchors; ++i) {
+
+                const auto natural_count = std::min<std::size_t>(natural.size(), connection->m_natural_anchors);
+                for (std::size_t i = 0u; i < natural_count; ++i) {
                     anchors.push_back(natural[i].second);
                 }
+
                 if (anchors.size() < 2u) {
                     continue;
                 }
+
                 GenerationRandom route_random{
                     generationStreamSeed(plan.seed(), recipe.m_rules[r].m_key, 0x726f757465ull)};
-                const auto route = [&](const Anchor a, const Anchor b) -> std::error_code {
+
+                // A blocked link is optional; cancellation and work limits are errors.
+                const auto route = [&](const Anchor a, const Anchor b) -> Expected<bool> {
+                    PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, canceled(context));
+
                     if (connection->m_natural_anchors == 0u and
                         connection->m_roughness_m == 0.0 and
                         connection->m_wells == 0u and
                         connection->m_branches == 0u) {
-                        return addSegment(geometry, {r, a.m_x, a.m_y, b.m_x, b.m_y, connection->m_radius_m});
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(
+                            WorldGeometry,
+                            addSegment(geometry, {r, a.m_x, a.m_y, b.m_x, b.m_y, connection->m_radius_m}));
+                        return true;
                     }
+
                     Array<Anchor> path;
                     if (clearLine(a, b)) {
                         path = {a, b};
@@ -792,20 +851,35 @@ namespace pP::sim {
                             return {};
                         };
                         const auto first = endpoint(a), last = endpoint(b);
+                        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, canceled(context));
                         if (not first or not last) {
-                            PPR_RETURN_ERROR_ON_FAIL(
-                                WorldGeometry, make_error_code(EGenerationErrc::constraints_exhausted));
+                            return false;
                         }
+
                         Array<double> costs(count, (std::numeric_limits<double>::max)());
                         Array<i32> previous(count, -1);
                         Array<u8> closed(count, 0u);
                         using QueueItem = std::pair<double, u32>;
                         std::priority_queue<QueueItem, std::vector<QueueItem>, std::greater<QueueItem>> queue;
+                        PPR_DEFER {
+                            if (known_scratch_peak != nullptr) {
+                                *known_scratch_peak = std::max(
+                                    *known_scratch_peak,
+                                    costs.capacity() * sizeof(double) +
+                                        previous.capacity() * sizeof(i32) +
+                                        closed.capacity() * sizeof(u8) +
+                                        262144u * sizeof(QueueItem) +
+                                        path.capacity() * sizeof(Anchor) +
+                                        anchors.capacity() * sizeof(Anchor) +
+                                        (surface.capacity() + bedrock.capacity()) * sizeof(double));
+                            }
+                        };
+
                         costs[*first] = 0.0;
                         queue.push({0.0, *first});
                         u32 expanded = 0u;
                         while (not queue.empty() and expanded < 65536u) {
-                            PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, canceled(context));
+                            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, canceled(context));
                             const u32 current = queue.top().second;
                             queue.pop();
                             if (closed[current] != 0u) {
@@ -840,39 +914,37 @@ namespace pP::sim {
                                     costs[next] = cost;
                                     previous[next] = static_cast<i32>(current);
                                     if (queue.size() >= 262144u) {
-                                        PPR_RETURN_ERROR_ON_FAIL(
+                                        PPR_RETURN_UNEXPECTED_ON_FAIL(
                                             WorldGeometry, make_error_code(EGenerationErrc::constraints_exhausted));
                                     }
                                     queue.push({cost + std::hypot(target.m_x - b.m_x, target.m_y - b.m_y), next});
                                 }
                             }
                         }
+
                         if (closed[*last] == 0u) {
-                            PPR_RETURN_ERROR_ON_FAIL(
-                                WorldGeometry, make_error_code(EGenerationErrc::constraints_exhausted));
+                            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, canceled(context));
+                            PPR_RETURN_UNEXPECTED_ON_FAIL(
+                                WorldGeometry, queue.empty() ? std::error_code{}
+                                                             : make_error_code(EGenerationErrc::constraints_exhausted));
+                            return false;
                         }
+
                         path.push_back(b);
                         for (i32 id = static_cast<i32>(*last); id >= 0; id = previous[static_cast<u32>(id)]) {
                             path.push_back(point(static_cast<u32>(id)));
                         }
                         path.push_back(a);
                         std::ranges::reverse(path);
-                        if (known_scratch_peak != nullptr) {
-                            *known_scratch_peak = std::max(
-                                *known_scratch_peak,
-                                static_cast<u64>(count) * (sizeof(double) + sizeof(i32) + sizeof(u8)) +
-                                    262144u * sizeof(QueueItem) +
-                                    path.capacity() * sizeof(Anchor) +
-                                    anchors.capacity() * sizeof(Anchor) +
-                                    (surface.capacity() + bedrock.capacity()) * sizeof(double));
-                        }
                     }
+
                     for (u32 leg = 1u; leg < path.size(); ++leg) {
                         const Anchor from = path[leg - 1u], to = path[leg];
                         const double distance = std::hypot(to.m_x - from.m_x, to.m_y - from.m_y);
                         const u32 steps = std::max(1u, static_cast<u32>(std::ceil(distance / 12.0)));
                         Anchor previous = from;
                         for (u32 i = 1u; i <= steps; ++i) {
+                            PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, canceled(context));
                             const double t = static_cast<double>(i) / steps;
                             const Anchor target = i == steps ? to
                                                              : Anchor{
@@ -888,15 +960,15 @@ namespace pP::sim {
                             if (connection->m_roughness_m > 0.0 and
                                 clearLine(previous, middle) and
                                 clearLine(middle, target)) {
-                                PPR_RETURN_ERROR_ON_FAIL(
+                                PPR_RETURN_UNEXPECTED_ON_FAIL(
                                     WorldGeometry,
                                     addSegment(
                                         geometry, {r, previous.m_x, previous.m_y, middle.m_x, middle.m_y, radius}));
-                                PPR_RETURN_ERROR_ON_FAIL(
+                                PPR_RETURN_UNEXPECTED_ON_FAIL(
                                     WorldGeometry,
                                     addSegment(geometry, {r, middle.m_x, middle.m_y, target.m_x, target.m_y, radius}));
                             } else {
-                                PPR_RETURN_ERROR_ON_FAIL(
+                                PPR_RETURN_UNEXPECTED_ON_FAIL(
                                     WorldGeometry,
                                     addSegment(
                                         geometry, {r, previous.m_x, previous.m_y, target.m_x, target.m_y, radius}));
@@ -904,7 +976,7 @@ namespace pP::sim {
                             previous = target;
                         }
                     }
-                    return {};
+                    return true;
                 };
                 struct Edge {
                     u32 m_a{}, m_b{};
@@ -931,14 +1003,25 @@ namespace pP::sim {
                     return node;
                 };
                 Array<Edge> skipped;
+                struct RoutedLink {
+                    std::size_t m_segment_end{};
+                    u32 m_anchor{};
+                };
+                const auto first_segment = geometry.m_segments.size();
+                Array<RoutedLink> links;
+                Array<std::pair<u32, u32>> component_sizes(anchors.size());
+                Array<u32> backbone_anchors;
                 PPR_DEFER {
                     if (known_scratch_peak != nullptr) {
                         *known_scratch_peak = std::max(
                             *known_scratch_peak, anchors.capacity() * sizeof(Anchor) +
                                                      (edges.capacity() + skipped.capacity()) * sizeof(Edge) +
-                                                     parents.capacity() * sizeof(u32));
+                                                     (parents.capacity() + backbone_anchors.capacity()) * sizeof(u32) +
+                                                     links.capacity() * sizeof(RoutedLink) +
+                                                     component_sizes.capacity() * sizeof(std::pair<u32, u32>));
                     }
                 };
+
                 for (const auto &edge: edges) {
                     PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, canceled(context));
                     const u32 a = root(edge.m_a), b = root(edge.m_b);
@@ -946,17 +1029,74 @@ namespace pP::sim {
                         skipped.push_back(edge);
                         continue;
                     }
-                    parents[b] = a;
-                    PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, route(anchors[edge.m_a], anchors[edge.m_b]));
+
+                    const auto routed = route(anchors[edge.m_a], anchors[edge.m_b]);
+                    PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, routed);
+                    if (*routed) {
+                        parents[b] = a;
+                        links.push_back({geometry.m_segments.size(), edge.m_a});
+                    }
                 }
-                for (u32 i = 0u; i < std::min<std::size_t>(connection->m_extra_links, skipped.size()); ++i) {
-                    const auto &edge = skipped[i];
-                    PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, route(anchors[edge.m_a], anchors[edge.m_b]));
+
+                if (links.empty()) {
+                    continue;
                 }
+
+                // Blocked links may leave a forest. Keep one traversable
+                // backbone, preferring authored rooms to natural anchors.
+                for (u32 i = 0u; i < anchors.size(); ++i) {
+                    auto &[rooms, total] = component_sizes[root(i)];
+                    rooms += i < room_anchor_count ? 1u : 0u;
+                    ++total;
+                }
+
+                u32 backbone = root(links.front().m_anchor);
+                for (const auto &link: links) {
+                    const u32 component = root(link.m_anchor);
+                    if (component_sizes[component] > component_sizes[backbone]) {
+                        backbone = component;
+                    }
+                }
+
+                for (u32 i = 0u; i < anchors.size(); ++i) {
+                    if (root(i) == backbone) {
+                        backbone_anchors.push_back(i);
+                    }
+                }
+
+                if (backbone_anchors.size() != anchors.size()) {
+                    auto *const segments = geometry.m_segments.data();
+                    auto begin = first_segment;
+                    auto retained = first_segment;
+                    for (const auto &link: links) {
+                        if (root(link.m_anchor) == backbone) {
+                            if (retained != begin) {
+                                std::move(segments + begin, segments + link.m_segment_end, segments + retained);
+                            }
+                            retained += link.m_segment_end - begin;
+                        }
+                        begin = link.m_segment_end;
+                    }
+                    geometry.m_segments.resize(retained);
+                }
+
+                u32 extra_links = 0u;
+                for (const auto &edge: skipped) {
+                    if (extra_links == connection->m_extra_links) {
+                        break;
+                    }
+                    if (root(edge.m_a) != backbone) {
+                        continue;
+                    }
+
+                    PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, route(anchors[edge.m_a], anchors[edge.m_b]));
+                    ++extra_links;
+                }
+
                 for (u32 i = 0u; i < connection->m_wells + connection->m_branches; ++i) {
-                    bool admitted = false;
                     for (u32 attempt = 0u; attempt < 32u; ++attempt) {
-                        const Anchor origin = anchors[static_cast<u32>(route_random.bounded(anchors.size()))];
+                        PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, canceled(context));
+                        const Anchor origin = anchors[backbone_anchors[route_random.bounded(backbone_anchors.size())]];
                         const bool well = i < connection->m_wells;
                         const double angle = well ? -0.5 * std::numbers::pi
                                                   : route_random.unit() * 2.0 * std::numbers::pi;
@@ -967,13 +1107,12 @@ namespace pP::sim {
                         if (not clearLine(origin, target)) {
                             continue;
                         }
-                        PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, route(origin, target));
-                        admitted = true;
-                        break;
-                    }
-                    if (not admitted) {
-                        PPR_RETURN_ERROR_ON_FAIL(
-                            WorldGeometry, make_error_code(EGenerationErrc::constraints_exhausted));
+
+                        const auto routed = route(origin, target);
+                        PPR_RETURN_ERROR_ON_FAIL(WorldGeometry, routed);
+                        if (*routed) {
+                            break;
+                        }
                     }
                 }
             }
@@ -985,11 +1124,14 @@ namespace pP::sim {
         const GenerationPlan &plan, const BiomeLayout &layout, const SharedContext &context,
         u64 *const known_scratch_peak) {
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, canceled(context));
+
         GenerationGeometry geometry;
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, features(plan, layout, geometry, context, known_scratch_peak));
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, blobs(plan, layout, geometry, context, known_scratch_peak));
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, worms(plan, layout, geometry, context));
         PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, connections(plan, layout, geometry, context, known_scratch_peak));
+
+        PPR_RETURN_UNEXPECTED_ON_FAIL(WorldGeometry, canceled(context));
         return geometry;
     }
 

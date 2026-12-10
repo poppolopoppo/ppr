@@ -3,12 +3,12 @@ schema_version = 1
 [definition]
 algorithm = "perlin"
 fractal = "fbm"
-frequency_per_metre = 0.0630
-octaves = 2
+frequency_per_metre = 0.094500
+octaves = 3
 lacunarity = 2.0
 gain = 0.5
-warp_amplitude_m = 0.6
-warp_frequency_per_metre = 0.018
+warp_amplitude_m = 1.0000
+warp_frequency_per_metre = 0.023400
 axis_scale_x = 1.0
 axis_scale_y = 1.0
 rotation_degrees = 0.0

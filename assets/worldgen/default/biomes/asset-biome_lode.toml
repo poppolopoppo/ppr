@@ -12,8 +12,8 @@ variation_k = 18.0
 [definition.composition.upper]
 order = 10
 field = "lode_bedding"
-bed_period_m = 55
-bed_warp_m = 13
+bed_period_m = 30
+bed_warp_m = 16
 bed_dip = 0.14
 
 [definition.composition.upper.materials]
@@ -30,6 +30,10 @@ weight = 3.6
 material = "basalt"
 weight = 1.6
 
+[definition.composition.upper.materials.bed_05]
+material = "dolomite"
+weight = 0.5
+
 [definition.composition.upper.depth]
 min = 0
 max = 0.44
@@ -37,9 +41,9 @@ max = 0.44
 [definition.composition.deep]
 order = 20
 field = "beds"
-bed_period_m = 0
-bed_warp_m = 0
-bed_dip = 0
+bed_period_m = 14
+bed_warp_m = 4
+bed_dip = 0.03
 
 [definition.composition.deep.materials]
 
@@ -55,6 +59,10 @@ weight = 2.8
 material = "basalt"
 weight = 1.4
 
+[definition.composition.deep.materials.bed_05]
+material = "bedrock"
+weight = 0.4
+
 [definition.composition.deep.depth]
 min = 0.44
 max = 1
@@ -69,10 +77,10 @@ material = "basalt"
 host_material = "granite"
 core_coverage = 0.9
 fringe_coverage = 0.3
-sprinkle_probability = 0.00
+sprinkle_probability = 0.000000
 
 [definition.deposits.secondary_host.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.secondary_host.threshold]
@@ -80,12 +88,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.secondary_host.blob]
-count = 47
-distortion = 0.38
+count = 94
+distortion = 0.4500
 
 [definition.deposits.secondary_host.blob.radius]
-min_m = 7.2
-max_m = 20.0
+min_m = 5.7600
+max_m = 16.0000
 
 [definition.deposits.secondary_host.blob.stretch]
 min = 1.0
@@ -101,10 +109,10 @@ material = "iron_ore"
 host_material = "granite"
 core_coverage = 0.97
 fringe_coverage = 0.18
-sprinkle_probability = 0.0048
+sprinkle_probability = 0.007200
 
 [definition.deposits.iron_ore.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.iron_ore.threshold]
@@ -112,12 +120,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.iron_ore.blob]
-count = 78
-distortion = 0.22
+count = 156
+distortion = 0.2640
 
 [definition.deposits.iron_ore.blob.radius]
-min_m = 2.0
-max_m = 6.4
+min_m = 1.6000
+max_m = 5.1200
 
 [definition.deposits.iron_ore.blob.stretch]
 min = 1.8
@@ -133,10 +141,10 @@ material = "copper_ore"
 host_material = "granite"
 core_coverage = 0.9
 fringe_coverage = 0.12
-sprinkle_probability = 0.0036
+sprinkle_probability = 0.005400
 
 [definition.deposits.copper_ore.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.copper_ore.threshold]
@@ -144,12 +152,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.copper_ore.blob]
-count = 58
-distortion = 0.22
+count = 116
+distortion = 0.2640
 
 [definition.deposits.copper_ore.blob.radius]
-min_m = 1.6
-max_m = 4.8
+min_m = 1.2800
+max_m = 3.8400
 
 [definition.deposits.copper_ore.blob.stretch]
 min = 1.5
@@ -165,10 +173,10 @@ material = "copper"
 host_material = "granite"
 core_coverage = 0.8
 fringe_coverage = 0.05
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.copper.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.copper.threshold]
@@ -176,12 +184,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.copper.blob]
-count = 37
-distortion = 0.22
+count = 74
+distortion = 0.2640
 
 [definition.deposits.copper.blob.radius]
-min_m = 0.8
-max_m = 2.4
+min_m = 0.6400
+max_m = 1.9200
 
 [definition.deposits.copper.blob.stretch]
 min = 2.0
@@ -197,10 +205,10 @@ material = "iron"
 host_material = "granite"
 core_coverage = 0.85
 fringe_coverage = 0.07
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.iron.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.iron.threshold]
@@ -208,12 +216,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.iron.blob]
-count = 42
-distortion = 0.22
+count = 84
+distortion = 0.2640
 
 [definition.deposits.iron.blob.radius]
-min_m = 1.0
-max_m = 2.8
+min_m = 0.8000
+max_m = 2.2400
 
 [definition.deposits.iron.blob.stretch]
 min = 2.0
@@ -229,10 +237,10 @@ material = "aluminum"
 host_material = "granite"
 core_coverage = 0.8
 fringe_coverage = 0.08
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.aluminum.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.aluminum.threshold]
@@ -240,12 +248,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.aluminum.blob]
-count = 32
-distortion = 0.22
+count = 64
+distortion = 0.2640
 
 [definition.deposits.aluminum.blob.radius]
-min_m = 1.2
-max_m = 3.2
+min_m = 0.9600
+max_m = 2.5600
 
 [definition.deposits.aluminum.blob.stretch]
 min = 1.5
@@ -261,10 +269,10 @@ material = "wolframite"
 host_material = "granite"
 core_coverage = 0.93
 fringe_coverage = 0.1
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.wolframite.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.wolframite.threshold]
@@ -272,12 +280,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.wolframite.blob]
-count = 26
-distortion = 0.22
+count = 52
+distortion = 0.2640
 
 [definition.deposits.wolframite.blob.radius]
-min_m = 1.0
-max_m = 2.4
+min_m = 0.8000
+max_m = 1.9200
 
 [definition.deposits.wolframite.blob.stretch]
 min = 1.4
@@ -293,10 +301,10 @@ host_material = "gneiss"
 stage = "detail"
 core_coverage = 0.85
 fringe_coverage = 0.25
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.ruby.depth]
-min = 0.12
+min = 0
 max = 1.0
 
 [definition.deposits.ruby.threshold]
@@ -304,12 +312,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.ruby.blob]
-count = 19
-distortion = 0.3
+count = 38
+distortion = 0.3600
 
 [definition.deposits.ruby.blob.radius]
-min_m = 1.6
-max_m = 3.6
+min_m = 1.2800
+max_m = 2.8800
 
 [definition.deposits.ruby.blob.stretch]
 min = 1.0
@@ -327,10 +335,10 @@ host_material = "gneiss"
 stage = "detail"
 core_coverage = 0.85
 fringe_coverage = 0.25
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.emerald.depth]
-min = 0.12
+min = 0
 max = 1.0
 
 [definition.deposits.emerald.threshold]
@@ -338,12 +346,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.emerald.blob]
-count = 21
-distortion = 0.3
+count = 42
+distortion = 0.3600
 
 [definition.deposits.emerald.blob.radius]
-min_m = 1.6
-max_m = 4.0
+min_m = 1.2800
+max_m = 3.2000
 
 [definition.deposits.emerald.blob.stretch]
 min = 1.0
@@ -361,10 +369,10 @@ host_material = "granite"
 stage = "detail"
 core_coverage = 0.85
 fringe_coverage = 0.25
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.uranium_ore.depth]
-min = 0.12
+min = 0
 max = 1.0
 
 [definition.deposits.uranium_ore.threshold]
@@ -372,12 +380,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.uranium_ore.blob]
-count = 21
-distortion = 0.3
+count = 42
+distortion = 0.3600
 
 [definition.deposits.uranium_ore.blob.radius]
-min_m = 2.0
-max_m = 4.4
+min_m = 1.6000
+max_m = 3.5200
 
 [definition.deposits.uranium_ore.blob.stretch]
 min = 1.0
@@ -395,10 +403,10 @@ material = "autunite"
 host_material = "granite"
 core_coverage = 0.9
 fringe_coverage = 0.3
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.autunite.depth]
-min = 0.2
+min = 0
 max = 1.0
 
 [definition.deposits.autunite.threshold]
@@ -406,12 +414,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.autunite.blob]
-count = 19
-distortion = 0.35
+count = 38
+distortion = 0.4200
 
 [definition.deposits.autunite.blob.radius]
-min_m = 1.2
-max_m = 2.8
+min_m = 0.9600
+max_m = 2.2400
 
 [definition.deposits.autunite.blob.stretch]
 min = 1.0
@@ -423,36 +431,36 @@ max_degrees = 360.0
 
 [definition.pore]
 field = "pore_affinity"
-probability = 0.055
+probability = 0.077000
 affinity_min = 0.22
-passes = 3
+passes = 6
 
 [definition.pore.radius]
-min_m = 2.0
-max_m = 3.0
+min_m = 1.4
+max_m = 2.1
 
 [definition.lining]
 material = "basalt"
 thickness_fine = 3
 
 [definition.relaxation]
-passes = 9
+passes = 24
 adoption = 0.26
 
 [definition.sprinkle]
-probability = 0.06325
+probability = 0.094875
 
 [definition.finish]
-passes = 3
+passes = 4
 adoption = 0.12
 
 [definition.erosion]
-passes = 8
+passes = 24
 
 [definition.formation]
 material = "clear_quartz"
-probability = 0.0420
-length_m = 2.7
+probability = 0.063000
+length_m = 2.16
 
 [definition.rind]
 material = "autunite"

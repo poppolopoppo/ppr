@@ -12,8 +12,8 @@ variation_k = 100.0
 [definition.composition.flows]
 order = 10
 field = "lava_flows"
-bed_period_m = 43
-bed_warp_m = 10
+bed_period_m = 24
+bed_warp_m = 12
 bed_dip = 0.07
 
 [definition.composition.flows.materials]
@@ -34,6 +34,10 @@ weight = 1.5
 material = "obsidian"
 weight = 0.6
 
+[definition.composition.flows.materials.bed_05]
+material = "breccia"
+weight = 0.4
+
 [definition.composition.flows.depth]
 min = 0
 max = 0.9
@@ -41,8 +45,8 @@ max = 0.9
 [definition.composition.basement]
 order = 20
 field = "lava_flows"
-bed_period_m = 71
-bed_warp_m = 17
+bed_period_m = 39
+bed_warp_m = 21
 bed_dip = -0.055
 
 [definition.composition.basement.materials]
@@ -63,6 +67,10 @@ weight = 1.0
 material = "tuff"
 weight = 0.2
 
+[definition.composition.basement.materials.bed_05]
+material = "dolomite"
+weight = 0.3
+
 [definition.composition.basement.depth]
 min = 0.9
 max = 1
@@ -77,10 +85,10 @@ material = "glass"
 host_material = "obsidian"
 core_coverage = 0.96
 fringe_coverage = 0.18
-sprinkle_probability = 0.00
+sprinkle_probability = 0.000000
 
 [definition.deposits.glass.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.glass.threshold]
@@ -88,12 +96,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.glass.blob]
-count = 47
-distortion = 0.2
+count = 94
+distortion = 0.2400
 
 [definition.deposits.glass.blob.radius]
-min_m = 1.6
-max_m = 4.0
+min_m = 1.2800
+max_m = 3.2000
 
 [definition.deposits.glass.blob.stretch]
 min = 1.5
@@ -111,10 +119,10 @@ material = "iron"
 host_material = "basalt"
 core_coverage = 0.93
 fringe_coverage = 0.05
-sprinkle_probability = 0.00060
+sprinkle_probability = 0.000900
 
 [definition.deposits.iron.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.iron.threshold]
@@ -122,12 +130,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.iron.blob]
-count = 39
-distortion = 0.3
+count = 78
+distortion = 0.3600
 
 [definition.deposits.iron.blob.radius]
-min_m = 0.8
-max_m = 2.4
+min_m = 0.6400
+max_m = 1.9200
 
 [definition.deposits.iron.blob.stretch]
 min = 1.0
@@ -145,10 +153,10 @@ material = "obsidian"
 host_material = "basalt"
 core_coverage = 0.9
 fringe_coverage = 0.3
-sprinkle_probability = 0.00
+sprinkle_probability = 0.000000
 
 [definition.deposits.dikes.depth]
-min = 0.12
+min = 0
 max = 1
 
 [definition.deposits.dikes.threshold]
@@ -156,12 +164,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.dikes.blob]
-count = 32
-distortion = 0.35
+count = 64
+distortion = 0.4200
 
 [definition.deposits.dikes.blob.radius]
-min_m = 1.6
-max_m = 3.6
+min_m = 1.2800
+max_m = 2.8800
 
 [definition.deposits.dikes.blob.stretch]
 min = 4
@@ -179,10 +187,10 @@ material = "fluorite"
 host_material = "obsidian"
 core_coverage = 0.9
 fringe_coverage = 0.3
-sprinkle_probability = 0.0024
+sprinkle_probability = 0.003600
 
 [definition.deposits.fluorite.depth]
-min = 0.2
+min = 0
 max = 1
 
 [definition.deposits.fluorite.threshold]
@@ -190,12 +198,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.fluorite.blob]
-count = 19
-distortion = 0.35
+count = 38
+distortion = 0.4200
 
 [definition.deposits.fluorite.blob.radius]
-min_m = 2.0
-max_m = 4.0
+min_m = 1.6000
+max_m = 3.2000
 
 [definition.deposits.fluorite.blob.stretch]
 min = 1
@@ -207,36 +215,36 @@ max_degrees = 360
 
 [definition.pore]
 field = "pore_affinity"
-probability = 0.1045
+probability = 0.146300
 affinity_min = 0.06
-passes = 3
+passes = 6
 
 [definition.pore.radius]
-min_m = 2.0
-max_m = 3.0
+min_m = 1.4
+max_m = 2.1
 
 [definition.lining]
 material = "obsidian"
 thickness_fine = 3
 
 [definition.relaxation]
-passes = 9
+passes = 24
 adoption = 0.28
 
 [definition.sprinkle]
-probability = 0.05175
+probability = 0.077625
 
 [definition.finish]
-passes = 3
+passes = 4
 adoption = 0.12
 
 [definition.erosion]
-passes = 8
+passes = 24
 
 [definition.formation]
 material = "obsidian"
-probability = 0.0900
-length_m = 3.8
+probability = 0.135000
+length_m = 3.04
 
 [definition.rind]
 material = "breccia"

@@ -8,7 +8,7 @@ allow_horizontal_reflection = true
 [definition.operations.op_00]
 order = 10
 x_fine = 1
-y_fine = 1
+y_fine = 2
 
 [definition.operations.op_00.action]
 tag = "paint"
@@ -20,49 +20,49 @@ material = "limestone"
 tag = "ellipse"
 
 [definition.operations.op_00.action.paint.shape.ellipse]
-width_fine = 70
+width_fine = 72
 height_fine = 64
 
 [definition.operations.op_01]
 order = 20
-x_fine = 3
-y_fine = 4
+x_fine = 7
+y_fine = 8
 
 [definition.operations.op_01.action]
 tag = "paint"
 
 [definition.operations.op_01.action.paint]
-material = "crystal"
+material = "calcite"
 
 [definition.operations.op_01.action.paint.shape]
 tag = "ellipse"
 
 [definition.operations.op_01.action.paint.shape.ellipse]
-width_fine = 65
-height_fine = 58
+width_fine = 60
+height_fine = 52
 
 [definition.operations.op_02]
 order = 30
-x_fine = 8
-y_fine = 7
+x_fine = 13
+y_fine = 14
 
 [definition.operations.op_02.action]
 tag = "paint"
 
 [definition.operations.op_02.action.paint]
-material = "diamond"
+material = "crystal"
 
 [definition.operations.op_02.action.paint.shape]
 tag = "ellipse"
 
 [definition.operations.op_02.action.paint.shape.ellipse]
-width_fine = 55
-height_fine = 50
+width_fine = 48
+height_fine = 40
 
 [definition.operations.op_03]
 order = 40
-x_fine = 12
-y_fine = 12
+x_fine = 18
+y_fine = 19
 
 [definition.operations.op_03.action]
 tag = "carve"
@@ -73,13 +73,13 @@ tag = "carve"
 tag = "ellipse"
 
 [definition.operations.op_03.action.carve.shape.ellipse]
-width_fine = 44
-height_fine = 42
+width_fine = 38
+height_fine = 30
 
 [definition.operations.op_04]
 order = 50
-x_fine = 30
-y_fine = 22
+x_fine = 14
+y_fine = 44
 
 [definition.operations.op_04.action]
 tag = "carve"
@@ -90,13 +90,13 @@ tag = "carve"
 tag = "ellipse"
 
 [definition.operations.op_04.action.carve.shape.ellipse]
-width_fine = 30
-height_fine = 32
+width_fine = 16
+height_fine = 12
 
 [definition.operations.op_05]
 order = 60
-x_fine = 8
-y_fine = 27
+x_fine = 52
+y_fine = 14
 
 [definition.operations.op_05.action]
 tag = "carve"
@@ -104,24 +104,61 @@ tag = "carve"
 [definition.operations.op_05.action.carve]
 
 [definition.operations.op_05.action.carve.shape]
+tag = "capsule"
+
+[definition.operations.op_05.action.carve.shape.capsule]
+end_x_fine = 62
+end_y_fine = 32
+radius_m = 1.5
+
+[definition.operations.op_06]
+order = 70
+x_fine = 40
+y_fine = 40
+
+[definition.operations.op_06.action]
+tag = "paint"
+
+[definition.operations.op_06.action.paint]
+material = "diamond"
+
+[definition.operations.op_06.action.paint.shape]
 tag = "ellipse"
 
-[definition.operations.op_05.action.carve.shape.ellipse]
-width_fine = 29
-height_fine = 27
+[definition.operations.op_06.action.paint.shape.ellipse]
+width_fine = 16
+height_fine = 10
+
+[definition.operations.op_07]
+order = 80
+x_fine = 24
+y_fine = 12
+
+[definition.operations.op_07.action]
+tag = "paint"
+
+[definition.operations.op_07.action.paint]
+material = "ruby"
+
+[definition.operations.op_07.action.paint.shape]
+tag = "ellipse"
+
+[definition.operations.op_07.action.paint.shape.ellipse]
+width_fine = 8
+height_fine = 6
 
 [definition.markers]
 
 [definition.markers.anchor]
 role = "sealed_pocket"
-x_fine = 36
-y_fine = 33
+x_fine = 37
+y_fine = 34
 
 [definition.reservation]
 min_x_fine = 0
 min_y_fine = 0
-max_x_fine = 72
-max_y_fine = 66
+max_x_fine = 74
+max_y_fine = 68
 
 [appearance]
 display_name = "Crystal geode"

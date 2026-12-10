@@ -3,12 +3,12 @@ schema_version = 1
 [definition]
 algorithm = "cellular_value"
 fractal = "none"
-frequency_per_metre = 0.0350
-octaves = 4
+frequency_per_metre = 0.052500
+octaves = 5
 lacunarity = 2.0
 gain = 0.5
-warp_amplitude_m = 22.9
-warp_frequency_per_metre = 0.02
+warp_amplitude_m = 32.0600
+warp_frequency_per_metre = 0.026000
 axis_scale_x = 1
 axis_scale_y = 1.15
 rotation_degrees = 11

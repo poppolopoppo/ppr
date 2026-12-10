@@ -8,7 +8,7 @@ Definition validation does not map, hash, decode or generate mips for binary ima
 
 The pack manifest and asset descriptors use schema **1**. The separate standalone
 numeric-definition envelope remains schema **2**; the internal flattened content
-model is not a pack file format. The World checkpoint envelope is **6**, distinct
+model is not a pack file format. The World checkpoint envelope is **10**, distinct
 from raw sim snapshot **5**. Old seven-document packs and earlier checkpoint
 envelopes are rejected rather than adapted. Generator versions remain owned by
 the sim implementation. Historical acceptance below predates this migration.
@@ -441,17 +441,15 @@ preview crop and revalidates the current draft for that extent. Both preview
 modes use the selected dimensions. New Game from that authored session keeps its
 captured size; Return to Game preserves the retained world's original extent.
 
-The physical scale stays three cells per metre. Generation scales global site
-spacing, biome distance constraints, start coordinates and surface elevation to
-the selected extent. Optional site counts scale by area while preserving required
-biome occurrences. A bounded authored candidate pool supplies spatial coverage
-before retaining those required sites and the smaller optional budget. Start
-depth scales with the map, with physical headroom for the landing reservation,
-surface variation and clearance.
-Actor dimensions, authored feature footprints, bedrock, boundary
-thickness and guaranteed starting resources keep their physical meaning.
-Checkpoint envelope6 and raw snapshot5 carry the selected bounds and reject
-incompatible dimensions before applying state.
+The physical scale stays three cells per metre. Site spacing, biome distance
+minima, feature footprints, bedrock and boundary thickness keep their physical
+size at every extent. Site counts, required biome occurrences and feature, worm
+and deposit populations scale by area. Biome distance maxima are capped to the
+map. Start coordinates, surface elevation and start depth scale with the extent.
+A bounded authored candidate pool supplies spatial coverage before retaining
+required sites and the smaller optional budget. Start depth leaves room for the
+landing reservation, surface variation and clearance; actor size and guaranteed
+starting resources keep their physical scale.
 
 ## Lighting Lab
 

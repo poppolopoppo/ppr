@@ -7,8 +7,8 @@ allow_horizontal_reflection = true
 
 [definition.operations.op_00]
 order = 10
-x_fine = 1
-y_fine = 1
+x_fine = 2
+y_fine = 2
 
 [definition.operations.op_00.action]
 tag = "paint"
@@ -21,12 +21,12 @@ tag = "ellipse"
 
 [definition.operations.op_00.action.paint.shape.ellipse]
 width_fine = 58
-height_fine = 52
+height_fine = 54
 
 [definition.operations.op_01]
 order = 20
-x_fine = 3
-y_fine = 4
+x_fine = 7
+y_fine = 7
 
 [definition.operations.op_01.action]
 tag = "paint"
@@ -38,13 +38,13 @@ material = "clear_quartz"
 tag = "ellipse"
 
 [definition.operations.op_01.action.paint.shape.ellipse]
-width_fine = 53
-height_fine = 46
+width_fine = 48
+height_fine = 44
 
 [definition.operations.op_02]
 order = 30
-x_fine = 8
-y_fine = 7
+x_fine = 12
+y_fine = 12
 
 [definition.operations.op_02.action]
 tag = "paint"
@@ -56,13 +56,13 @@ material = "glass"
 tag = "ellipse"
 
 [definition.operations.op_02.action.paint.shape.ellipse]
-width_fine = 43
-height_fine = 38
+width_fine = 38
+height_fine = 34
 
 [definition.operations.op_03]
 order = 40
-x_fine = 9
-y_fine = 10
+x_fine = 16
+y_fine = 16
 
 [definition.operations.op_03.action]
 tag = "carve"
@@ -73,13 +73,13 @@ tag = "carve"
 tag = "ellipse"
 
 [definition.operations.op_03.action.carve.shape.ellipse]
-width_fine = 40
-height_fine = 34
+width_fine = 30
+height_fine = 26
 
 [definition.operations.op_04]
 order = 50
-x_fine = 23
-y_fine = 5
+x_fine = 15
+y_fine = 42
 
 [definition.operations.op_04.action]
 tag = "carve"
@@ -90,13 +90,13 @@ tag = "carve"
 tag = "ellipse"
 
 [definition.operations.op_04.action.carve.shape.ellipse]
-width_fine = 26
-height_fine = 24
+width_fine = 10
+height_fine = 8
 
 [definition.operations.op_05]
 order = 60
-x_fine = 5
-y_fine = 23
+x_fine = 46
+y_fine = 12
 
 [definition.operations.op_05.action]
 tag = "carve"
@@ -104,24 +104,61 @@ tag = "carve"
 [definition.operations.op_05.action.carve]
 
 [definition.operations.op_05.action.carve.shape]
+tag = "capsule"
+
+[definition.operations.op_05.action.carve.shape.capsule]
+end_x_fine = 52
+end_y_fine = 28
+radius_m = 1.5
+
+[definition.operations.op_06]
+order = 70
+x_fine = 30
+y_fine = 44
+
+[definition.operations.op_06.action]
+tag = "paint"
+
+[definition.operations.op_06.action.paint]
+material = "ruby"
+
+[definition.operations.op_06.action.paint.shape]
 tag = "ellipse"
 
-[definition.operations.op_05.action.carve.shape.ellipse]
-width_fine = 29
-height_fine = 21
+[definition.operations.op_06.action.paint.shape.ellipse]
+width_fine = 8
+height_fine = 6
+
+[definition.operations.op_07]
+order = 80
+x_fine = 12
+y_fine = 10
+
+[definition.operations.op_07.action]
+tag = "paint"
+
+[definition.operations.op_07.action.paint]
+material = "fluorite"
+
+[definition.operations.op_07.action.paint.shape]
+tag = "ellipse"
+
+[definition.operations.op_07.action.paint.shape.ellipse]
+width_fine = 8
+height_fine = 5
 
 [definition.markers]
 
 [definition.markers.anchor]
 role = "sealed_pocket"
-x_fine = 30
-y_fine = 27
+x_fine = 31
+y_fine = 29
 
 [definition.reservation]
 min_x_fine = 0
 min_y_fine = 0
-max_x_fine = 60
-max_y_fine = 54
+max_x_fine = 62
+max_y_fine = 58
 
 [appearance]
 display_name = "Quartz geode"

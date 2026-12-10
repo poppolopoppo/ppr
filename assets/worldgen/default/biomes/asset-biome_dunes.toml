@@ -12,8 +12,8 @@ variation_k = 15.0
 [definition.composition.crossbeds]
 order = 10
 field = "dune_beds"
-bed_period_m = 24
-bed_warp_m = 4
+bed_period_m = 13
+bed_warp_m = 5
 bed_dip = 0.16
 
 [definition.composition.crossbeds.materials]
@@ -34,6 +34,10 @@ weight = 0.5
 material = "rust"
 weight = 0.2
 
+[definition.composition.crossbeds.materials.bed_05]
+material = "tuff"
+weight = 0.4
+
 [definition.composition.crossbeds.depth]
 min = 0
 max = 0.3
@@ -41,8 +45,8 @@ max = 0.3
 [definition.composition.buried]
 order = 20
 field = "dune_beds"
-bed_period_m = 48
-bed_warp_m = 6
+bed_period_m = 26
+bed_warp_m = 8
 bed_dip = -0.075
 
 [definition.composition.buried.materials]
@@ -63,6 +67,10 @@ weight = 1.1
 material = "iron_ore"
 weight = 0.3
 
+[definition.composition.buried.materials.bed_05]
+material = "dolomite"
+weight = 0.5
+
 [definition.composition.buried.depth]
 min = 0.3
 max = 1
@@ -77,10 +85,10 @@ material = "rust"
 host_material = "sandstone"
 core_coverage = 0.9
 fringe_coverage = 0.12
-sprinkle_probability = 0.0012
+sprinkle_probability = 0.001800
 
 [definition.deposits.rust.depth]
-min = 0.0
+min = 0
 max = 1.0
 
 [definition.deposits.rust.threshold]
@@ -88,12 +96,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.rust.blob]
-count = 63
-distortion = 0.12
+count = 126
+distortion = 0.1440
 
 [definition.deposits.rust.blob.radius]
-min_m = 1.2
-max_m = 3.2
+min_m = 0.9600
+max_m = 2.5600
 
 [definition.deposits.rust.blob.stretch]
 min = 3.0
@@ -111,10 +119,10 @@ material = "iron_ore"
 host_material = "sandstone"
 core_coverage = 0.97
 fringe_coverage = 0.06
-sprinkle_probability = 0.00060
+sprinkle_probability = 0.000900
 
 [definition.deposits.iron_ore.depth]
-min = 0.12
+min = 0
 max = 1.0
 
 [definition.deposits.iron_ore.threshold]
@@ -122,12 +130,12 @@ min = -1.0
 max = 1.0
 
 [definition.deposits.iron_ore.blob]
-count = 42
-distortion = 0.25
+count = 84
+distortion = 0.3000
 
 [definition.deposits.iron_ore.blob.radius]
-min_m = 0.8
-max_m = 2.4
+min_m = 0.6400
+max_m = 1.9200
 
 [definition.deposits.iron_ore.blob.stretch]
 min = 1.0
@@ -139,36 +147,36 @@ max_degrees = 360.0
 
 [definition.pore]
 field = "pore_affinity"
-probability = 0.066
+probability = 0.092400
 affinity_min = 0.16
-passes = 3
+passes = 6
 
 [definition.pore.radius]
-min_m = 2.0
-max_m = 3.0
+min_m = 1.4
+max_m = 2.1
 
 [definition.lining]
 material = "shale"
 thickness_fine = 1
 
 [definition.relaxation]
-passes = 7
+passes = 24
 adoption = 0.27
 
 [definition.sprinkle]
-probability = 0.05175
+probability = 0.077625
 
 [definition.finish]
-passes = 3
+passes = 4
 adoption = 0.12
 
 [definition.erosion]
-passes = 8
+passes = 24
 
 [definition.formation]
 material = "gypsum"
-probability = 0.0540
-length_m = 2.3
+probability = 0.081000
+length_m = 1.84
 
 [definition.rind]
 material = "rust"

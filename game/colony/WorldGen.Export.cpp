@@ -46,6 +46,73 @@ namespace pP::colony {
             }
             return {};
         }
+
+        void appendGeometryReport(
+            std::string &result, const ContentCatalog &catalog, const sim::GeneratedWorld &world,
+            const WorldDescriptor &descriptor) {
+            const auto &recipe = world.m_plan.recipe();
+            const auto &geometry = world.m_geometry;
+            const auto *const profile = catalog.findWorld(descriptor.m_profile);
+
+            struct PlacementCount {
+                u32 m_placed{}, m_omitted{};
+            };
+            Array<PlacementCount> placements(recipe.m_rules.size());
+            for (const auto &instance: geometry.m_instances) {
+                if (instance.m_rule != sim::kGenerationStartRule) {
+                    ++placements[instance.m_rule].m_placed;
+                }
+            }
+
+            for (const u32 rule: geometry.m_omitted_instances) {
+                ++placements[rule].m_omitted;
+            }
+
+            Array<u32> sites(recipe.m_biomes.size(), 0u);
+            for (const auto &site: world.m_layout.sites()) {
+                ++sites[site.m_biome];
+            }
+
+            u32 backbone_segments{};
+            double backbone_length_m{};
+            for (const auto &segment: geometry.m_segments) {
+                if (std::holds_alternative<sim::GenerationConnection>(recipe.m_rules[segment.m_rule].m_parameters)) {
+                    ++backbone_segments;
+                    backbone_length_m += std::hypot(segment.m_x1_m - segment.m_x0_m, segment.m_y1_m - segment.m_y0_m);
+                }
+            }
+
+            result += std::format(
+                "\"backbone_segments\":{},\"backbone_length_m\":{},\n\"feature_rules\":[", backbone_segments,
+                backbone_length_m);
+            bool first = true;
+            for (std::size_t i = 0u; i < recipe.m_rules.size(); ++i) {
+                const auto *const placement = std::get_if<sim::GenerationPlacement>(&recipe.m_rules[i].m_parameters);
+                if (placement == nullptr) {
+                    continue;
+                }
+
+                const auto name = profile != nullptr and i < profile->m_rule_keys.size()
+                                      ? profile->m_rule_keys[i]
+                                      : std::format("{:016x}", recipe.m_rules[i].m_key);
+                const auto &bounds = recipe.m_features[placement->m_feature].m_bounds;
+                const double width_m = (bounds.m_max_x - bounds.m_min_x) * recipe.m_cell_size_m;
+                const double height_m = (bounds.m_max_y - bounds.m_min_y) * recipe.m_cell_size_m;
+                const auto biome = placement->m_biome < catalog.biomes().size()
+                                       ? std::string_view{catalog.biomes()[placement->m_biome].m_key}
+                                       : std::string_view{};
+                result += std::format(
+                    "{}{{\"key\":\"{}\",\"min_count\":{},\"max_count\":{},\"placed\":{},\"omitted\":{},"
+                    "\"biome\":\"{}\",\"biome_sites\":{},\"width_m\":{},\"height_m\":{},\"spacing_m\":{}}}",
+                    first ? "" : ",", name, placement->m_min_count, placement->m_max_count, placements[i].m_placed,
+                    placements[i].m_omitted, biome, sites[placement->m_biome], width_m, height_m,
+                    placement->m_spacing_m);
+                first = false;
+            }
+
+            result += "],\n";
+        }
+
         std::string report(
             const ContentCatalog &catalog, const sim::GeneratedWorld &world, const WorldDescriptor &descriptor) {
             std::string result = std::format(
@@ -76,7 +143,10 @@ namespace pP::colony {
             }
 
             result +=
-                "],\n\"memory_scope\":\"Known vector payload capacities and inline spatial heads; raster chunk buffers use a live-task requested-payload bound. Excludes allocator/reallocation overhead, opaque noise/task allocations and stacks. Not process peak memory.\",\n\"materials\":[";
+                "],\n\"memory_scope\":\"Known vector payload capacities and inline spatial heads; raster chunk buffers use a live-task requested-payload bound. Excludes allocator/reallocation overhead, opaque noise/task allocations and stacks. Not process peak memory.\",\n";
+
+            appendGeometryReport(result, catalog, world, descriptor);
+            result += "\"materials\":[";
 
             bool first = true;
 

@@ -741,22 +741,27 @@ namespace pP::game::tests::detail::checkpoint {
                 std::span{encoded->data() + table_offset + table_bytes + 8u, snapshot_bytes->size()}, *snapshot_bytes));
     };
 
-    PPR_UNIT_TEST (generator_eight_checkpoint_is_incompatible_before_material_id_restore) {
+    PPR_UNIT_TEST (old_generator_checkpoints_are_incompatible_before_material_id_restore) {
         Fixture fixture;
         const auto &catalog = *fixture.m_catalog;
         auto checkpoint = editedCheckpoint(catalog);
-        PPR_TEST_ASSERT(sim::kGeneratorAlgorithmVersion == 9u);
+        PPR_TEST_ASSERT(sim::kGeneratorAlgorithmVersion == 10u);
         PPR_TEST_ASSERT(not validateWorldCheckpoint(checkpoint, catalog));
 
-        checkpoint.m_descriptor.m_generator_version = 8u;
-        PPR_TEST_ASSERT(validateWorldCheckpoint(checkpoint, catalog) == std::errc::protocol_not_supported);
-        // Even an unknown saved cell ID cannot pass the identity boundary.
-        checkpoint.m_snapshot.m_deltas.front().m_cells.front().m_element = 60000u;
-        PPR_TEST_ASSERT(validateWorldCheckpoint(checkpoint, catalog) == std::errc::protocol_not_supported);
-        const auto restored = restoreWorldCheckpoint(fixture.m_catalog, checkpoint, 1u);
-        PPR_TEST_ASSERT(not restored and restored.error() == std::errc::protocol_not_supported);
+        for (const u32 version: {8u, 9u}) {
+            auto stale = checkpoint;
+            stale.m_descriptor.m_generator_version = version;
+            PPR_TEST_ASSERT(validateWorldCheckpoint(stale, catalog) == std::errc::protocol_not_supported);
+
+            // Even an unknown saved cell ID cannot pass the identity boundary.
+            stale.m_snapshot.m_deltas.front().m_cells.front().m_element = 60000u;
+            PPR_TEST_ASSERT(validateWorldCheckpoint(stale, catalog) == std::errc::protocol_not_supported);
+            const auto restored = restoreWorldCheckpoint(fixture.m_catalog, stale, 1u);
+            PPR_TEST_ASSERT(not restored and restored.error() == std::errc::protocol_not_supported);
+        }
 
         checkpoint.m_descriptor.m_generator_version = sim::kGeneratorAlgorithmVersion;
+        checkpoint.m_snapshot.m_deltas.front().m_cells.front().m_element = 60000u;
         PPR_TEST_ASSERT(validateWorldCheckpoint(checkpoint, catalog) == std::errc::invalid_argument);
     };
 
@@ -1283,7 +1288,7 @@ namespace pP::game::tests::detail::checkpoint {
 
         constexpr std::array<u8, 25u> header{
             0x50u, 0x50u, 0x52u, 0x57u, 0x47u, 0x45u, 0x4eu, 0x31u, 0x0au, 0x00u, 0x00u, 0x00u, 0x01u, 0x01u, 0x00u,
-            0x00u, 0x00u, 0x09u, 0x00u, 0x00u, 0x00u, 0x13u, 0x00u, 0x00u, 0x00u};
+            0x00u, 0x00u, 0x0au, 0x00u, 0x00u, 0x00u, 0x13u, 0x00u, 0x00u, 0x00u};
         PPR_TEST_ASSERT(encoded->size() > header.size());
         PPR_TEST_ASSERT(std::ranges::equal(std::span{encoded->data(), header.size()}, header));
         constexpr std::string_view profile = "checkpoint:frontier";
@@ -1985,7 +1990,7 @@ namespace pP::game::tests {
 
         _.recurse(
             {terrain_masks_match_independent_scatter_for_residency_materials_seams_and_borders,
-                generator_eight_checkpoint_is_incompatible_before_material_id_restore,
+                old_generator_checkpoints_are_incompatible_before_material_id_restore,
                 diagnostic_export_rejects_cancellation_and_unwritable_directory,
                 ui_model_preserves_authored_metadata_and_nearest_agent_for_unresident_cells,
                 round_trip_restores_edited_cells_actor_identity_and_frozen_full_capture,

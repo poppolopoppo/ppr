@@ -9,10 +9,10 @@ tag = "feature"
 [definition.payload.feature]
 feature = "hearth_promenade"
 biome = "hearth"
-spacing_m = 45.0
+spacing_m = 22.0
 min_count = 1
-max_count = 5
-attempts = 4096
+max_count = 16
+attempts = 2048
 priority = 50
 reflect = true
 

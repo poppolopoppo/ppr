@@ -7,8 +7,8 @@ allow_horizontal_reflection = true
 
 [definition.operations.op_00]
 order = 10
-x_fine = 1
-y_fine = 1
+x_fine = 2
+y_fine = 2
 
 [definition.operations.op_00.action]
 tag = "paint"
@@ -21,29 +21,87 @@ tag = "ellipse"
 
 [definition.operations.op_00.action.paint.shape.ellipse]
 width_fine = 100
-height_fine = 61
+height_fine = 62
 
 [definition.operations.op_01]
 order = 20
-x_fine = 13
-y_fine = 11
+x_fine = 8
+y_fine = 8
 
 [definition.operations.op_01.action]
-tag = "carve"
+tag = "paint"
 
-[definition.operations.op_01.action.carve]
+[definition.operations.op_01.action.paint]
+material = "basalt"
 
-[definition.operations.op_01.action.carve.shape]
+[definition.operations.op_01.action.paint.shape]
 tag = "ellipse"
 
-[definition.operations.op_01.action.carve.shape.ellipse]
-width_fine = 71
-height_fine = 40
+[definition.operations.op_01.action.paint.shape.ellipse]
+width_fine = 88
+height_fine = 50
+
+# Magma-rock rims: painted before the pocket carves so a shell of magma_rock
+# survives directly along the magma that later fills those pockets.
+[definition.operations.op_01_rim_main]
+order = 25
+x_fine = 15
+y_fine = 11
+
+[definition.operations.op_01_rim_main.action]
+tag = "paint"
+
+[definition.operations.op_01_rim_main.action.paint]
+material = "magma_rock"
+
+[definition.operations.op_01_rim_main.action.paint.shape]
+tag = "ellipse"
+
+[definition.operations.op_01_rim_main.action.paint.shape.ellipse]
+width_fine = 70
+height_fine = 44
+
+[definition.operations.op_01_rim_side]
+order = 26
+x_fine = 64
+y_fine = 28
+
+[definition.operations.op_01_rim_side.action]
+tag = "paint"
+
+[definition.operations.op_01_rim_side.action.paint]
+material = "magma_rock"
+
+[definition.operations.op_01_rim_side.action.paint.shape]
+tag = "ellipse"
+
+[definition.operations.op_01_rim_side.action.paint.shape.ellipse]
+width_fine = 30
+height_fine = 24
+
+[definition.operations.op_01_rim_channel]
+order = 27
+x_fine = 30
+y_fine = 52
+
+[definition.operations.op_01_rim_channel.action]
+tag = "paint"
+
+[definition.operations.op_01_rim_channel.action.paint]
+material = "magma_rock"
+
+[definition.operations.op_01_rim_channel.action.paint.shape]
+tag = "capsule"
+
+[definition.operations.op_01_rim_channel.action.paint.shape.capsule]
+end_x_fine = 64
+end_y_fine = 56
+radius_m = 3.0
 
 [definition.operations.op_02]
 order = 30
-x_fine = 44
-y_fine = 24
+x_fine = 19
+y_fine = 15
 
 [definition.operations.op_02.action]
 tag = "carve"
@@ -54,13 +112,13 @@ tag = "carve"
 tag = "ellipse"
 
 [definition.operations.op_02.action.carve.shape.ellipse]
-width_fine = 46
-height_fine = 29
+width_fine = 62
+height_fine = 36
 
 [definition.operations.op_03]
 order = 40
-x_fine = 8
-y_fine = 26
+x_fine = 68
+y_fine = 32
 
 [definition.operations.op_03.action]
 tag = "carve"
@@ -71,39 +129,76 @@ tag = "carve"
 tag = "ellipse"
 
 [definition.operations.op_03.action.carve.shape.ellipse]
-width_fine = 41
-height_fine = 28
+width_fine = 22
+height_fine = 16
 
 [definition.operations.op_04]
 order = 50
-x_fine = 20
-y_fine = 3
+x_fine = 30
+y_fine = 52
 
 [definition.operations.op_04.action]
+tag = "carve"
+
+[definition.operations.op_04.action.carve]
+
+[definition.operations.op_04.action.carve.shape]
+tag = "capsule"
+
+[definition.operations.op_04.action.carve.shape.capsule]
+end_x_fine = 64
+end_y_fine = 56
+radius_m = 2.5
+
+[definition.operations.op_05]
+order = 60
+x_fine = 8
+y_fine = 8
+
+[definition.operations.op_05.action]
 tag = "paint"
 
-[definition.operations.op_04.action.paint]
+[definition.operations.op_05.action.paint]
 material = "glass"
 
-[definition.operations.op_04.action.paint.shape]
+[definition.operations.op_05.action.paint.shape]
+tag = "capsule"
+
+[definition.operations.op_05.action.paint.shape.capsule]
+end_x_fine = 26
+end_y_fine = 12
+radius_m = 1.0
+
+[definition.operations.op_06]
+order = 70
+x_fine = 30
+y_fine = 8
+
+[definition.operations.op_06.action]
+tag = "paint"
+
+[definition.operations.op_06.action.paint]
+material = "sulfur"
+
+[definition.operations.op_06.action.paint.shape]
 tag = "ellipse"
 
-[definition.operations.op_04.action.paint.shape.ellipse]
-width_fine = 34
-height_fine = 4
+[definition.operations.op_06.action.paint.shape.ellipse]
+width_fine = 12
+height_fine = 6
 
 [definition.markers]
 
 [definition.markers.anchor]
 role = "sealed_pocket"
-x_fine = 51
-y_fine = 31
+x_fine = 50
+y_fine = 33
 
 [definition.reservation]
 min_x_fine = 0
 min_y_fine = 0
-max_x_fine = 102
-max_y_fine = 63
+max_x_fine = 104
+max_y_fine = 66
 
 [appearance]
 display_name = "Magma vault"
