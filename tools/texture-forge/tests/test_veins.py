@@ -101,6 +101,6 @@ def test_emissive_is_vein_dominant():
 
 
 def test_preview_mineral_decode_is_not_hardcoded():
-    text = (Path(__file__).resolve().parents[1] / "qa_preview.py").read_text()
+    text = (Path(__file__).resolve().parents[1] / "forge/qa/preview.py").read_text()
     assert "0.95 - rTex" not in text
     assert "0.73" not in text

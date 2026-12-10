@@ -44,16 +44,16 @@ def test_pending_receipt_leaves_previous_deploy_untouched(tmp_path):
     assert receipt.as_posix() in result.stderr.replace("\\", "/")
 
 
-def test_restaging_copies_only_default_and_synchronizes_deletions(tmp_path):
+def test_restaging_copies_both_packs_and_synchronizes_deletions(tmp_path):
     source = tmp_path / "source"
     pack = source / "default"
     (pack / ".forge-stage").mkdir(parents=True)
     (pack / ".forge-stage" / "scratch.dds").write_bytes(b"scratch")
     (pack / "pack.toml").write_bytes(b"manifest")
     (pack / "image.dds").write_bytes(b"cooked payload")
-    prototype = source / "stylized"
-    prototype.mkdir()
-    (prototype / "prototype.png").write_bytes(b"prototype payload")
+    stylized = source / "stylized"
+    stylized.mkdir()
+    (stylized / "pack.toml").write_bytes(b"stylized manifest")
     (source / ".forge-pending.json").write_bytes(b"outside the runtime pack")
 
     build = tmp_path / "build"
@@ -71,6 +71,8 @@ def test_restaging_copies_only_default_and_synchronizes_deletions(tmp_path):
         "default",
         "default/image.dds",
         "default/pack.toml",
+        "stylized",
+        "stylized/pack.toml",
     }
     assert (deployed / "image.dds").read_bytes() == b"cooked payload"
     assert unrelated.read_bytes() == b"keep"

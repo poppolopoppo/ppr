@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Iterable, Mapping
@@ -22,6 +23,7 @@ from ..publish.receipt import destination
 from . import gates
 
 _SLOTS = {"albedo_texture": "colour", "normal_texture": "normal", "surface_texture": "surface"}
+_PROVENANCE = "material-maker.provenance.json"
 
 
 class _RoleError(ValueError):
@@ -55,6 +57,40 @@ class Publication:
                 "files": {name: _sha256(content) for name, content in self.files.items()}}
 
 
+def _receipt_textures(document, catalogue, read):
+    materials = document["materials"]
+    assets = document["material_assets"]
+    if (document["schema_version"] != 2 or not materials or materials.keys() != assets.keys()
+            or len(set(assets.values())) != len(assets)
+            or re.fullmatch(r"[a-f0-9]{64}", document["source_lock_sha256"]) is None):
+        raise ValueError(f"{_PROVENANCE}: inconsistent Material Maker receipt inventory")
+
+    covered = set()
+    for name, material_key in assets.items():
+        material = catalogue.material(material_key)
+        bindings = {_SLOTS[field]: material.appearance[field] for field in _SLOTS if field in material.appearance}
+        if bindings.keys() != materials[name].keys():
+            raise ValueError(f"{_PROVENANCE}: {name} has a different registered role inventory")
+        for role, reference in bindings.items():
+            owner, separator, key = reference.rpartition(":")
+            texture = catalogue.textures.get(key)
+            if (separator and owner != catalogue.pack_id) or texture is None or texture.role != role:
+                raise ValueError(f"{_PROVENANCE}: {name}/{role} has no local texture binding")
+            row = materials[name][role]
+            relative = texture.source_relative.as_posix()
+            if row["path"] != relative or row["sha256"] != _sha256(read(relative)):
+                raise ValueError(f"{_PROVENANCE}: {name}/{role} provenance hash or path differs")
+            if row["decision"] != "exact" and (row["decision"] != "adapted" or not row.get("reason")):
+                raise ValueError(f"{_PROVENANCE}: {name}/{role} requires a recorded adaptation reason")
+            covered.add(key)
+    return covered
+
+
+def _descriptor_path(kind, relative):
+    return (kind == "sim.material" and relative.startswith("materials/") and relative.endswith(".toml")
+            or kind == "sim.world" and relative.startswith("worlds/") and relative.endswith(".toml"))
+
+
 def publication(root: Path, changes: Mapping[str, bytes | None]) -> Publication:
     """Inspect the complete pack after overlaying the candidate, without altering it."""
     files: dict[str, bytes] = {}
@@ -81,10 +117,28 @@ def publication(root: Path, changes: Mapping[str, bytes | None]) -> Publication:
     registrations = manifest.get("assets", {})
     original = _read_toml(manifest_path).get("assets", {}) if "pack.toml" in changes else registrations
 
-    for entry in registrations.values():
+    overlay_paths, affected_materials = set(), set()
+    for key, entry in registrations.items():
         # Every retained registration must have a descriptor, even if Forge does not cook it.
         relative = entry["descriptor"]
         read(relative)
+        kind = entry["kind"]
+        if _descriptor_path(kind, relative):
+            overlay_paths.add(relative)
+            changed = relative in changes or entry != original.get(key)
+            if kind == "sim.material" and changed:
+                affected_materials.add(key)
+            if kind == "sim.world":
+                world = read_toml(root / relative)
+                palette = world.get("palette", {}).get("materials", {})
+                for binding in palette.values():
+                    owner, separator, asset_key = binding["asset"].rpartition(":")
+                    if separator and owner != catalogue.pack_id:
+                        continue
+                    if asset_key not in catalogue.materials:
+                        raise ValueError(f"{relative}: unresolved material {binding['asset']!r}")
+                    if changed:
+                        affected_materials.add(asset_key)
         if entry["kind"] != "colony.background":
             continue
         background = read_toml(root / relative)
@@ -101,18 +155,37 @@ def publication(root: Path, changes: Mapping[str, bytes | None]) -> Publication:
     sources, affected = {}, set()
     for key, binding in catalogue.textures.items():
         descriptor = binding.descriptor_path.relative_to(root).as_posix()
-        source = read_toml(binding.descriptor_path)["source"]
+        source = binding.source_relative.as_posix()
         read(source)
         sources[key] = source
         if descriptor in changes or source in changes or registrations[key] != original.get(key):
             affected.add(key)
 
-    known = {"pack.toml", *sources.values(),
+    if affected_materials:
+        affected.update(_bindings(catalogue, tuple(sorted(affected_materials)))[0])
+
+    installed_path = destination(root, _PROVENANCE)
+    installed_receipt = json.loads(installed_path.read_bytes()) if installed_path.is_file() else None
+    if _PROVENANCE in changes:
+        replacement = json.loads(read(_PROVENANCE))
+        affected.update(_receipt_textures(replacement, catalogue, read))
+        if (installed_receipt is not None and installed_receipt["schema_version"] == 2
+                and not installed_receipt["material_assets"].items() <= replacement["material_assets"].items()):
+            raise ValueError(f"{_PROVENANCE}: replacement would drop installed Material Maker bindings")
+        overlay_paths.add(_PROVENANCE)
+    elif installed_receipt is not None and installed_receipt["schema_version"] != 1:
+        _receipt_textures(json.loads(read(_PROVENANCE)), catalogue, read)
+
+    known = {"pack.toml", *sources.values(), *overlay_paths,
              *(binding.descriptor_path.relative_to(root).as_posix() for binding in catalogue.textures.values())}
+    old_overlays = {entry["descriptor"] for entry in original.values()
+                    if _descriptor_path(entry["kind"], entry["descriptor"])}
     for relative, content in changes.items():
         destination(root, relative)
         if content is not None and relative not in known:
-            raise ValueError(f"{relative}: replacement has no registered texture binding")
+            raise ValueError(f"{relative}: replacement is not a registered texture or world/material descriptor")
+        if content is None and relative.startswith(("materials/", "worlds/")) and relative not in old_overlays:
+            raise ValueError(f"{relative}: removal is not a registered world/material descriptor")
 
     digests = {name: None if content is None else _sha256(content) for name, content in changes.items()}
     return Publication(catalogue, files, sources, affected, digests)
@@ -515,7 +588,7 @@ def render(paths: ValidationPaths, *, materials: Iterable[str], backgrounds: Ite
                  "errors": {}}
         report["assets"][key] = asset
         entry = receipt["assets"].get(key)
-        relative = f"textures/{binding.source_basename}"
+        relative = binding.source_relative.as_posix()
         if not isinstance(entry, dict) or entry.get("path") != relative:
             asset["errors"]["inventory"] = f"missing cook receipt entry for {relative}"
             continue
@@ -530,7 +603,7 @@ def render(paths: ValidationPaths, *, materials: Iterable[str], backgrounds: Ite
                 content = paths.candidate.files[asset["dds"]]
             else:
                 root = forge.pack_root if paths.published else forge.output_root
-                dds_path = root / (_read_toml(binding.descriptor_path)["source"] if paths.published else relative)
+                dds_path = root / relative
                 if not dds_path.is_relative_to(root) or dds_path.resolve() != dds_path:
                     raise ValueError(f"{dds_path}: invalid DDS path or symlink")
                 asset["dds"] = dds_path.relative_to(root).as_posix()
@@ -550,7 +623,7 @@ def render(paths: ValidationPaths, *, materials: Iterable[str], backgrounds: Ite
                      payload_bytes=info.payload_length, dds_sha256=dds_hash)
 
         try:
-            png = Path(relative).with_suffix(".png").as_posix()
+            png = binding.input_relative.as_posix()
             source = (read_file(paths.packed, packing, png) if binding.role == "surface"
                       else read_file(paths.generated, generated, png))
             source_hash = _sha256(source)

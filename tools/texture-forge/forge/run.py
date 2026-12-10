@@ -123,12 +123,12 @@ def _special_texture(binding, structure, mode, seed, calibration, sampler,
                            luminance, size=BACKGROUND_SIZE, feather=background_feather)
 
 
-def _scratch_destination(paths: ForgePaths) -> None:
+def _scratch_destination(paths: ForgePaths, *, allow_existing: bool = False) -> None:
     output = paths.output_root
     protected = (paths.pack_root, paths.authoring_root, (paths.repo_root / "assets").resolve())
     if any(output.is_relative_to(root) or root.is_relative_to(output) for root in protected):
         raise ValueError("--output-dir must be separate from pack, authoring, and runtime assets")
-    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+    if output.exists() and (not output.is_dir() or (not allow_existing and any(output.iterdir()))):
         raise ValueError("--output-dir must be absent or an empty scratch directory")
 
 
@@ -215,8 +215,7 @@ def generate_run(
         chosen = []
 
         def emit(binding, pixels):
-            name = Path(binding.source_basename).with_suffix(".png").name
-            path = generated / "textures" / name
+            path = generated / binding.input_relative
             if path not in written:
                 _write_png(path, pixels, srgb=binding.role == "colour")
                 written.add(path)
@@ -269,8 +268,7 @@ def generate_run(
                                                raw_sink=raw_sink))
         elif not requested:
             for binding in catalogue.textures.values():
-                name = Path(binding.source_basename).with_suffix(".png").name
-                if binding.role != "surface" and generated / "textures" / name not in written:
+                if binding.role != "surface" and generated / binding.input_relative not in written:
                     emit(binding, _special_texture(binding, structure, mode, seed, calibration, sampler,
                                                    background_feather=background_feather, profile=profile,
                                                    raw_sink=raw_sink))

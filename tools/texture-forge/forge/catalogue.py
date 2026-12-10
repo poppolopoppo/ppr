@@ -30,8 +30,17 @@ class Material:
 class TextureBinding:
     key: str
     descriptor_path: Path
-    source_basename: str
+    source_relative: Path
     role: str
+    source_path: Path
+
+    @property
+    def source_basename(self) -> str:
+        return self.source_relative.name
+
+    @property
+    def input_relative(self) -> Path:
+        return self.source_relative.with_suffix(".png")
 
 
 def _pack_path(root: Path, value: str, location: str) -> Path:
@@ -47,6 +56,8 @@ def _pack_path(root: Path, value: str, location: str) -> Path:
     resolved = path.resolve()
     if resolved == root or not resolved.is_relative_to(root):
         raise ValueError(f"{location}: path escapes the pack root: {value}")
+    if resolved != path:
+        raise ValueError(f"{location}: pack path uses a symlink: {value}")
     return path
 
 
@@ -68,7 +79,7 @@ def _texture_binding(root: Path, key: str, path: Path, descriptor: dict) -> Text
     source = _pack_path(root, descriptor["source"], f"{path}: source")
     if source.suffix != ".dds":
         raise ValueError(f"{path}: source must have a .dds extension")
-    return TextureBinding(key, path, source.name, role)
+    return TextureBinding(key, path, source.relative_to(root), role, source)
 
 
 @dataclass(frozen=True)
@@ -98,6 +109,7 @@ class Catalogue:
 
         materials: dict[str, Material] = {}
         textures: dict[str, TextureBinding] = {}
+        payloads: dict[str, TextureBinding] = {}
         for key, entry in manifest.get("assets", {}).items():
             kind = entry["kind"]
             if kind not in ("sim.material", "image.texture"):
@@ -108,7 +120,12 @@ class Catalogue:
             if kind == "sim.material":
                 materials[key] = Material(key, path, descriptor["representation"], descriptor.get("appearance", {}))
             else:
-                textures[key] = _texture_binding(root, key, path, descriptor)
+                texture = _texture_binding(root, key, path, descriptor)
+                folded = texture.source_relative.as_posix().casefold()
+                existing = payloads.setdefault(folded, texture)
+                if existing.source_relative != texture.source_relative or existing.role != texture.role:
+                    raise ValueError(f"{texture.source_relative}: conflicting texture binding with {existing.key}")
+                textures[key] = texture
 
         return cls(manifest["pack_id"], materials, textures, descriptor_hashes)
 

@@ -18,7 +18,10 @@ def arh_run(fixture_pack, request):
     catalogue = Catalogue.load(resolve(repo_root=fixture_pack.parent, pack_root=fixture_pack))
     stem = getattr(request, "param", "stone")
     if stem == "water":
-        binding = replace(catalogue.textures["arh_stone"], key="arh_water", source_basename="arh_water.dds")
+        original = catalogue.textures["arh_stone"]
+        binding = replace(original, key="arh_water",
+                          source_relative=original.source_relative.with_name("arh_water.dds"),
+                          source_path=original.source_path.with_name("arh_water.dds"))
         catalogue = replace(catalogue, textures={"arh_water": binding})
     generated = fixture_pack.parent / "generated"
     directory = generated / "planes" / stem

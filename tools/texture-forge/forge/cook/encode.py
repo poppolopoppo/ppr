@@ -157,6 +157,7 @@ def cook(
     version = _run([binary, "--version"]).decode("utf-8").strip()
     if not version:
         raise EncodeError("texture_forge_encode did not report its version")
+    encoder_digest = hashlib.sha256(Path(binary).read_bytes()).hexdigest()
 
     generation_path = generated / "generation.json"
     generation_hash = hashlib.sha256(generation_path.read_bytes()).hexdigest()
@@ -171,23 +172,22 @@ def cook(
     packing = _packing_record(packed, catalogue.pack_id, generation_hash) if any(
         binding.role == "surface" for binding in bindings
     ) else None
-    names = [binding.source_basename.casefold() for binding in bindings]
-    if len(names) != len(set(names)):
-        raise EncodeError("registered DDS sources must have distinct basenames")
-
     cache = None
     if cache_dir is not None:
-        encoder_digest = hashlib.sha256(Path(binary).read_bytes()).hexdigest()
         cache = _CookCache(cache_dir)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".forge-cook-", dir=output.parent) as temporary:
         candidate = Path(temporary) / "cooked"
-        textures = candidate / "textures"
-        textures.mkdir(parents=True)
+        candidate.mkdir()
         assets = {}
+        encoded = {}
         for binding in bindings:
-            relative = f"textures/{Path(binding.source_basename).with_suffix('.png').name}"
+            destination = binding.source_relative.as_posix()
+            if destination in encoded:
+                assets[binding.key] = encoded[destination]
+                continue
+            relative = binding.input_relative.as_posix()
             content = (read_file(packed, packing, relative) if binding.role == "surface" else
                        read_file(generated, record, relative))
             rgba = _decode_png(content, relative)
@@ -216,9 +216,11 @@ def cook(
             else:
                 data, dds_sha256 = hit
 
-            (textures / binding.source_basename).write_bytes(data)
-            assets[binding.key] = {
-                "path": f"textures/{binding.source_basename}",
+            target = candidate / destination
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            encoded[destination] = assets[binding.key] = {
+                "path": destination,
                 "role": binding.role,
                 "input_sha256": input_sha256,
                 "dds_sha256": dds_sha256,
@@ -228,7 +230,7 @@ def cook(
 
         receipt = {
             "schema_version": 1, "pack_id": catalogue.pack_id, "generation_sha256": generation_hash,
-            "encoder": version, "assets": assets,
+            "encoder": version, "encoder_sha256": encoder_digest, "assets": assets,
         }
         (candidate / "cook.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         if output.exists():

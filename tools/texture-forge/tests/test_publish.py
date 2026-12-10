@@ -251,6 +251,79 @@ def test_commit_installs_payloads_then_descriptors_then_removals_then_manifest(g
     assert not (pack / ".forge-pending.json").exists()
 
 
+def test_publication_material_and_world_overlays_expand_registered_closure(fixture_pack):
+    from forge.qa.report import publication
+
+    pack = fixture_pack
+    for name in ("stone", "stone_n", "arh_stone"):
+        (pack / "textures" / f"{name}.dds").write_bytes(name.encode())
+    manifest_path = pack / "pack.toml"
+    manifest_path.write_text(manifest_path.read_text() + '\n[assets.world]\nkind = "sim.world"\n'
+                             'descriptor = "worlds/world.toml"\n')
+    (pack / "worlds").mkdir()
+    world = b'[palette.materials.glow]\nasset = "glow_rock"\nid = 14\n'
+    (pack / "worlds/world.toml").write_bytes(world)
+    material = (pack / "materials/glow_rock.toml").read_bytes()
+
+    candidate = publication(pack, {"materials/glow_rock.toml": material + b"\n# reviewed\n",
+                                   "worlds/world.toml": world + b"\n# reviewed\n"})
+    assert candidate.affected == {"rock_albedo", "rock_normal", "arh_stone"}
+
+    with pytest.raises(ValueError, match="registered"):
+        publication(pack, {"materials/freeform.toml": material})
+    with pytest.raises(ValueError, match="unresolved material"):
+        publication(pack, {"worlds/world.toml": world.replace(b"glow_rock", b"missing")})
+
+
+def test_publication_receipt_cannot_claim_uninstalled_bytes(fixture_pack):
+    from forge.qa.report import publication
+
+    pack = fixture_pack
+    for name in ("stone", "stone_n", "arh_stone"):
+        (pack / "textures" / f"{name}.dds").write_bytes(name.encode())
+    paths = {"colour": "textures/stone.dds", "normal": "textures/stone_n.dds",
+             "surface": "textures/arh_stone.dds"}
+    receipt = {"schema_version": 2, "source_lock_sha256": "1" * 64, "material_assets": {"stone": "glow_rock"},
+               "materials": {"stone": {role: {"path": path, "sha256": hashlib.sha256((pack / path).read_bytes()).hexdigest(),
+                                               "decision": "exact"} for role, path in paths.items()}}}
+    path = "material-maker.provenance.json"
+    approved = publication(pack, {path: json.dumps(receipt).encode()})
+    assert approved.affected == {"rock_albedo", "rock_normal", "arh_stone"}
+
+    with pytest.raises(ValueError, match="provenance.*hash"):
+        publication(pack, {path: json.dumps(receipt).encode(), "textures/stone.dds": b"changed"})
+
+
+def test_publication_cannot_leave_an_installed_material_maker_receipt_stale(fixture_pack):
+    from forge.qa.report import publication
+
+    pack = fixture_pack
+    roles = {"colour": "textures/stone.dds", "normal": "textures/stone_n.dds",
+             "surface": "textures/arh_stone.dds"}
+    for path in roles.values():
+        (pack / path).write_bytes(path.encode())
+    provenance = {
+        "schema_version": 2, "source_lock_sha256": "1" * 64, "material_assets": {"stone": "glow_rock"},
+        "materials": {"stone": {
+            role: {"path": path, "sha256": _digest((pack / path).read_bytes()), "decision": "exact"}
+            for role, path in roles.items()
+        }},
+    }
+    (pack / "material-maker.provenance.json").write_text(json.dumps(provenance))
+
+    assert not publication(pack, {}).affected
+    with pytest.raises(ValueError, match="provenance.*hash"):
+        publication(pack, {roles["colour"]: b"changed"})
+
+    replacement = {
+        **provenance,
+        "material_assets": {"dark": "dark_rock"},
+        "materials": {"dark": {"colour": provenance["materials"]["stone"]["colour"]}},
+    }
+    with pytest.raises(ValueError, match="drop installed Material Maker"):
+        publication(pack, {"material-maker.provenance.json": json.dumps(replacement).encode()})
+
+
 @pytest.fixture
 def publication_commands(fixture_pack, cook_args):
     pack = fixture_pack
@@ -280,6 +353,70 @@ def publication_commands(fixture_pack, cook_args):
                 *candidate_args, *qa_args]
     publish = ["publish", *common, *candidate_args, *qa_args]
     return validate, publish, candidates, qa, measure
+
+
+@pytest.mark.parametrize("interrupt_at", ["materials/glow_rock.toml", "pack.toml"])
+@pytest.mark.parametrize("action", ["--resume", "--rollback"])
+def test_cli_recovers_interrupted_material_maker_overlay(
+    fixture_pack, publication_commands, monkeypatch, capsys, interrupt_at, action,
+):
+    pack = fixture_pack
+    root = pack.parent
+    validate, publish, candidate, qa, _ = publication_commands
+    material = "materials/glow_rock.toml"
+    world = "worlds/world.toml"
+    provenance = "material-maker.provenance.json"
+    roles = {"colour": "textures/stone.dds", "normal": "textures/stone_n.dds",
+             "surface": "textures/arh_stone.dds"}
+    changes = {
+        material: (pack / material).read_bytes() + b"\n# material overlay\n",
+        world: b'[palette.materials.glow]\nasset = "glow_rock"\nid = 14\n',
+        "pack.toml": (pack / "pack.toml").read_bytes()
+        + b'\n[assets.world]\nkind = "sim.world"\ndescriptor = "worlds/world.toml"\n',
+        provenance: json.dumps({
+            "schema_version": 2, "source_lock_sha256": "1" * 64, "material_assets": {"stone": "glow_rock"},
+            "materials": {"stone": {
+                role: {"path": path, "sha256": _digest((candidate / path).read_bytes()), "decision": "exact"}
+                for role, path in roles.items()
+            }},
+        }).encode(),
+    }
+    for path, data in changes.items():
+        target = candidate / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    changes.update({path: (candidate / path).read_bytes() for path in roles.values()})
+    baseline = {path: (pack / path).read_bytes() if (pack / path).is_file() else None for path in changes}
+
+    assert main(validate) == 0, capsys.readouterr().err
+    assert json.loads(qa.read_bytes())["inventory"] == {"expected": 3, "measured": 3}
+
+    replace = os.replace
+
+    def interrupt_install(source, target):
+        if Path(target) == pack / interrupt_at:
+            raise OSError("injected overlay interruption")
+        return replace(source, target)
+
+    with monkeypatch.context() as interrupt:
+        interrupt.setattr(os, "replace", interrupt_install)
+        assert main(publish) == 1
+        assert "injected overlay interruption" in capsys.readouterr().err
+
+    assert {entry.path for entry in receipt.read(pack).entries} == set(changes)
+    assert (pack / "pack.toml").read_bytes() == baseline["pack.toml"]
+    assert (pack / provenance).read_bytes() == changes[provenance]
+    assert (pack / material).read_bytes() == (changes if interrupt_at == "pack.toml" else baseline)[material]
+    assert (pack / world).exists() == (interrupt_at == "pack.toml")
+
+    assert main(["recover", action, "--repo-root", str(root), "--pack-root", str(pack)]) == 0
+    for path, expected in (changes if action == "--resume" else baseline).items():
+        installed = pack / path
+        if expected is None:
+            assert not installed.exists()
+        else:
+            assert installed.read_bytes() == expected
+    assert not (pack / ".forge-pending.json").exists()
 
 
 @pytest.mark.parametrize("damage", [None, "missing report", "gate version", "dds", "descriptor", "source",

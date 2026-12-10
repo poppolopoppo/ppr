@@ -1,0 +1,51 @@
+diff --git a/addons/material_maker/engine/multi_renderer.gd b/addons/material_maker/engine/multi_renderer.gd
+index 7c6b29e..967eb67 100644
+--- a/addons/material_maker/engine/multi_renderer.gd
++++ b/addons/material_maker/engine/multi_renderer.gd
+@@ -166,6 +166,9 @@ func thread_run(c : Callable, p : Array = [], stop_thread = false):
+ func create_rendering_device():
+ 	rendering_device = RenderingServer.create_local_rendering_device()
+ 
++func is_rendering_device_ready() -> bool:
++	return rendering_device != null
++
+ func destroy_rendering_device():
+ 	pass
+ 
+@@ -175,7 +178,8 @@ func initialize_rendering_thread():
+ 		rendering_mutex = Mutex.new()
+ 		rendering_semaphore = Semaphore.new()
+ 		rendering_thread.start(self.thread_loop, 2)
+-		thread_run(self.create_rendering_device)
++		# Await device creation on the worker before any buffer node asks for it.
++		await thread_run(self.create_rendering_device)
+ 	else:
+ 		create_rendering_device()
+ 
+diff --git a/parse_args.gd b/parse_args.gd
+index 47e5720..184d18b 100644
+--- a/parse_args.gd
++++ b/parse_args.gd
+@@ -93,12 +93,22 @@ func export_files(files, output_dir, target, target_file, image_size) -> void:
+ 			gen.queue_free()
+ 	if not export_list.is_empty():
+ 		print(",\n".join(export_list))
++	# Join the renderer worker before quitting; avoids the Linux teardown SIGSEGV.
++	await mm_renderer.stop_rendering_thread()
+ 	get_tree().quit()
+ 
+ func _ready():
+ 	RenderingServer.set_default_clear_color(Color.BLACK)
+ 	var args : PackedStringArray = OS.get_cmdline_args()
+ 	if ("--export" in args) or ("--export-material" in args):
++		# Buffer nodes in community graphs may be created during load. Drive
++		# frames until the worker has created the local RenderingDevice.
++		for _wait in range(600):
++			if mm_renderer.is_rendering_device_ready():
++				break
++			await get_tree().process_frame
++		if not mm_renderer.is_rendering_device_ready():
++			print("WARNING: rendering device did not become ready")
+ 		print("Exporting...")
+ 		var image_size : int = 2048
+ 		var dir : DirAccess = DirAccess.open(".")

@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from ..catalogue import Catalogue, Material, _read_toml
+from ..catalogue import Catalogue, Material
 from ..color import gray, hex_mean, linear_to_srgb, srgb_to_linear
 from ..compare import _font
 from ..cook import dds
@@ -208,8 +208,7 @@ def render(paths: ForgePaths, catalogue: Catalogue, *, assets: list[str], cooked
             binding = _binding(catalogue, material, field, role)
             if binding is None:
                 continue
-            path = (paths.pack_root / _read_toml(binding.descriptor_path)["source"] if cooked is None
-                    else cooked / "textures" / binding.source_basename)
+            path = binding.source_path if cooked is None else cooked / binding.source_relative
             maps[role], signatures[role] = load(path, role)
 
         x = LABEL_WIDTH + column * ROW_HEIGHT

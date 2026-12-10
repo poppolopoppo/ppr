@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from .catalogue import Catalogue
-from .cook.arh import build
+from .cook.arh import ARH_PLANES, build
 from .cook.encode import cook
 from .diffusion import GenerationMode
 from .diffusion.models import DEFAULT_PROFILE, MODEL_PROFILES, profile_of
@@ -132,6 +132,31 @@ def _packed_stems(catalogue: Catalogue, materials: list[str]) -> list[str] | Non
     return [stem for stem in dict.fromkeys(stems[ident] for ident in materials) if stem in surfaces]
 
 
+def _check_legacy_generation(args: argparse.Namespace) -> None:
+    if args.background:
+        return
+
+    pack = resolve(repo_root=args.repo_root, pack_root=args.pack_root).pack_root
+    provenance = pack / "material-maker.provenance.json"
+    if not provenance.is_file():
+        return
+
+    receipt = json.loads(provenance.read_text(encoding="utf-8"))
+    records = receipt["materials"]
+    if receipt["schema_version"] == 2:
+        assets = receipt.get("material_assets")
+        if not isinstance(assets, dict) or not isinstance(records, dict) or assets.keys() != records.keys():
+            raise ValueError(f"{provenance}: version 2 provenance requires exact material asset keys")
+        external = set(assets.values())
+    elif receipt["schema_version"] == 1 and isinstance(records, list):
+        external = {f"material_{record['id']}" for record in records}
+    else:
+        raise ValueError(f"{provenance}: unsupported Material Maker provenance schema")
+    selected = external.intersection(args.material) if args.material else external
+    if selected:
+        raise ValueError(f"{', '.join(sorted(selected))}: use forge import-maps for Material Maker materials")
+
+
 def _timed(name: str, function):
     started = time.perf_counter()
     try:
@@ -243,6 +268,121 @@ def _compare(args: argparse.Namespace, argv: list[str]) -> int:
                        mode=mode, seed=args.seed, model_dirs=model_dirs)
 
 
+def _import_maps(args: argparse.Namespace) -> None:
+    paths = resolve(repo_root=args.repo_root, pack_root=args.pack_root, output_root=args.output_dir)
+    _scratch_destination(paths)
+    source = _absolute(paths.repo_root, args.input_dir)
+    output = paths.output_root
+    if source.is_relative_to(output) or output.is_relative_to(source):
+        raise ValueError("--input-dir and --output-dir must be separate")
+
+    catalogue = Catalogue.load(paths)
+    materials = tuple(dict.fromkeys(args.material))
+    backgrounds = tuple(dict.fromkeys(args.background))
+    if not materials and not backgrounds:
+        raise ValueError("import-maps: select a --material or --background")
+    keys, _ = report._bindings(catalogue, materials, backgrounds)
+    if not keys:
+        raise ValueError("import-maps: selection has no local textures")
+
+    files = set()
+    for key in keys:
+        binding = catalogue.textures[key]
+        if binding.role == "surface":
+            stem = key.removeprefix("arh_")
+            files.update(f"planes/{stem}/{plane}.png" for plane in ARH_PLANES)
+        else:
+            files.add(binding.input_relative.as_posix())
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".forge-import-", dir=output.parent) as temporary:
+        candidate = Path(temporary) / "imported"
+        hashes = {}
+        for relative in sorted(files):
+            original = source / relative
+            if not original.is_relative_to(source) or original.resolve() != original:
+                raise ValueError(f"{original}: expected an export file without symlinks")
+            if not original.is_file():
+                raise ValueError(f"{original}: expected a regular exported PNG file")
+
+            content = original.read_bytes()
+            target = candidate / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+            hashes[relative] = hashlib.sha256(content).hexdigest()
+
+        record = {"schema_version": 1, "pack_id": catalogue.pack_id, "mode": "external",
+                  "materials": materials, "files": hashes}
+        if backgrounds:
+            record["backgrounds"] = backgrounds
+        if getattr(args, "material_maker", None) is not None:
+            record["material_maker"] = args.material_maker
+        (candidate / "generation.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        if output.exists():
+            output.rmdir()
+        candidate.rename(output)
+
+
+def _build_material_maker(args: argparse.Namespace) -> int:
+    from .material_maker.build import read_build_inputs, write_candidate
+
+    paths = resolve(repo_root=args.repo_root, pack_root=args.pack_root, output_root=args.out)
+    _scratch_destination(paths, allow_existing=True)
+    root, pack_root, out = paths.repo_root, paths.pack_root, paths.output_root
+    exports = _absolute(root, args.exports)
+    if out.is_relative_to(exports) or exports.is_relative_to(pack_root):
+        raise ValueError("build output cannot be inside the exports or read exports from the runtime pack")
+
+    generated, packed, cooked, candidate = (out / name for name in ("generated", "packed", "cooked", "candidate"))
+    evidence, approval = out / "validation.json", out / "qa.json"
+    if any(path.exists() or path.is_symlink() for path in (generated, packed, cooked, candidate, evidence, approval)):
+        raise ValueError("build requires fresh run output paths")
+    catalogue = Catalogue.load(paths)
+    inputs = read_build_inputs(catalogue, exports, args.material)
+    encoder = _resolve_tool(root, args.encoder, "TEXTURE_FORGE_ENCODER", ENCODER)
+    measure = _resolve_tool(root, args.measure, "TEXTURE_FORGE_MEASURE", MEASURER)
+    common = {"repo_root": root, "pack_root": pack_root, "authoring_root": None}
+
+    out.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".forge-build-input-", dir=out) as temporary:
+        imported = Path(temporary)
+        for relative, content in inputs.files.items():
+            path = imported / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        _timed("import", lambda: _import_maps(SimpleNamespace(
+            **common, input_dir=imported, output_dir=generated, material=inputs.materials,
+            background=[], material_maker=inputs.provenance)))
+    _timed("pack", lambda: _pack(SimpleNamespace(
+        **common, generated_dir=generated, output_dir=packed, stem=inputs.stems, mask_stem=inputs.masks,
+        legacy_masks=False)))
+    _timed("cook", lambda: _cook(SimpleNamespace(
+        **common, generated_dir=generated, packed_dir=packed, output_dir=cooked,
+        encoder=encoder, cache_dir=None, material=inputs.materials, background=[])))
+
+    complete = inputs.provenance["scope"] == "complete-export"
+    if complete:
+        with TemporaryDirectory(prefix=".forge-build-candidate-", dir=out) as temporary:
+            replacement = Path(temporary) / "candidate"
+            replacement.mkdir()
+            write_candidate(catalogue, inputs, cooked, replacement)
+            replacement.rename(candidate)
+
+    result = _timed("validate", lambda: _validation(SimpleNamespace(
+        **common, generated_dir=generated, packed_dir=packed, cooked_dir=cooked, material=inputs.materials,
+        background=[], measure=measure, published=False, qualification=False, candidate_dir=candidate if complete else None,
+        remove=[], qa_report=approval if complete else None, reuse_qa=None, exception=None,
+        material_maker=inputs.provenance)))
+    with evidence.open("x", encoding="utf-8") as stream:
+        json.dump(result, stream, indent=2)
+        stream.write("\n")
+    print(f"{inputs.provenance['scope']}: {result['inventory']['measured']}/{result['inventory']['expected']} "
+          f"measured, {len(result['violations'])} violations")
+    for violation in result["violations"]:
+        print(f"FAIL {violation}", file=sys.stderr)
+    return int(bool(result["violations"]))
+
+
 def _pack(args: argparse.Namespace) -> None:
     base = resolve(repo_root=args.repo_root, pack_root=args.pack_root, authoring_root=args.authoring_root)
     generated = (base.repo_root / args.generated_dir).resolve()
@@ -258,21 +398,25 @@ def _pack(args: argparse.Namespace) -> None:
     catalogue = Catalogue.load(paths)
     generation = generated / "generation.json"
     run_hash = hashlib.sha256(generation.read_bytes()).hexdigest()
-    candidates = build(generated, catalogue, stems=args.stem, mask_stems=args.mask_stem)
+    candidates = build(generated, catalogue, stems=args.stem, mask_stems=args.mask_stem,
+                       legacy_masks=getattr(args, "legacy_masks", True))
     if hashlib.sha256(generation.read_bytes()).hexdigest() != run_hash:
         raise ValueError(f"{generation}: generation record changed while packing")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".forge-pack-", dir=output.parent) as temporary:
         packed = Path(temporary) / "packed"
-        textures = packed / "textures"
-        textures.mkdir(parents=True)
+        packed.mkdir()
+        files = {}
         for candidate in candidates:
-            (textures / f"{candidate.ident}.png").write_bytes(candidate.png)
+            relative = catalogue.textures[candidate.ident].input_relative
+            target = packed / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(candidate.png)
+            files[relative.as_posix()] = hashlib.sha256(candidate.png).hexdigest()
 
         record = {
             "schema_version": 1, "pack_id": catalogue.pack_id, "generation_sha256": run_hash,
-            "files": {f"textures/{candidate.ident}.png": hashlib.sha256(candidate.png).hexdigest()
-                      for candidate in candidates},
+            "files": files,
         }
         (packed / "packing.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         if output.exists():
@@ -326,10 +470,13 @@ def _candidate_changes(paths: ForgePaths, args: argparse.Namespace) -> dict[str,
             raise ValueError(f"duplicate publication path: {relative}")
         changes[relative] = None
     for relative in changes:
-        if relative != "pack.toml" and (
-            not relative.startswith("textures/") or Path(relative).suffix not in (".dds", ".png", ".toml")
-        ):
-            raise ValueError(f"{relative}: expected a pack texture, descriptor, or pack.toml")
+        if relative in ("pack.toml", "material-maker.provenance.json"):
+            continue
+        suffix = Path(relative).suffix
+        if ((relative.startswith("textures/") and suffix in (".dds", ".png", ".toml"))
+                or (relative.startswith(("materials/", "worlds/")) and suffix == ".toml")):
+            continue
+        raise ValueError(f"{relative}: expected a pack texture, registered descriptor, provenance, or pack.toml")
     if not changes:
         raise ValueError("publication requires candidate files or explicit --remove paths")
     return changes
@@ -413,6 +560,8 @@ def _validation(args: argparse.Namespace) -> dict:
     paths = report.ValidationPaths(forge, generated, packed, measurement, args.published, candidate)
     result = report.render(paths, materials=args.material, backgrounds=args.background, prior=prior)
     result["violations"] = gates.check(result, thresholds=gates.THRESHOLDS)
+    if getattr(args, "material_maker", None) is not None:
+        result["material_maker"] = args.material_maker
     if args.qualification:
         result["qualification_violations"] = qualification.check_qualification(result)
     if candidate is not None:
@@ -457,7 +606,29 @@ def main(argv: list[str] | None = None) -> int:
     modes = generate.add_mutually_exclusive_group()
     modes.add_argument("--mode", choices=[mode.value for mode in GenerationMode], default="diffusion")
     modes.add_argument("--no-gpu", action="store_const", dest="mode", const="cached", help="select cached preview mode")
-    pack = verbs.add_parser("pack", help="pack the generated terrain planes in scratch")
+    imported = verbs.add_parser("import-maps", help="snapshot exported PNGs for pack and cook")
+    imported.add_argument("--repo-root", type=Path)
+    imported.add_argument("--pack-root", type=Path)
+    imported.add_argument("--input-dir", type=Path, required=True)
+    imported.add_argument("--output-dir", type=Path, required=True)
+    imported.add_argument("--material", action="append", default=[])
+    imported.add_argument("--background", action="append", default=[],
+                          help="select a registered background colour texture by stem")
+    export_mm = verbs.add_parser("export-material-maker", help="render and normalize sealed Material Maker graphs")
+    export_mm.add_argument("--lock", type=Path, required=True)
+    export_mm.add_argument("--recipes", type=Path, required=True)
+    export_mm.add_argument("--source-archive", type=Path, required=True)
+    export_mm.add_argument("--out", type=Path, required=True)
+    export_mm.add_argument("--recipe", action="append", default=[])
+    build_mm = verbs.add_parser("build", help="cook and qualify a sealed Material Maker export in scratch")
+    build_mm.add_argument("--repo-root", type=Path)
+    build_mm.add_argument("--pack-root", type=Path, required=True)
+    build_mm.add_argument("--exports", type=Path, required=True)
+    build_mm.add_argument("--out", type=Path, required=True)
+    build_mm.add_argument("--material", action="append", default=[])
+    build_mm.add_argument("--encoder", type=Path)
+    build_mm.add_argument("--measure", type=Path)
+    pack = verbs.add_parser("pack", help="pack the terrain planes in scratch")
     pack.add_argument("--repo-root", type=Path)
     pack.add_argument("--pack-root", type=Path)
     pack.add_argument("--authoring-root", type=Path)
@@ -511,6 +682,11 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--generation-report", type=Path,
                           help="signed generation report for candidate approval")
     validate.add_argument("--qualification", action="store_true", help="report trial limits without changing exit status")
+    audit = verbs.add_parser("audit", help="verify installed Material Maker DDS against provenance")
+    audit.add_argument("--pack-root", type=Path, required=True)
+    audit.add_argument("--lock", type=Path, required=True)
+    audit.add_argument("--out", type=Path, required=True)
+    audit.add_argument("--source-archive", type=Path)
     compare = verbs.add_parser("compare", help="run the same assets under several diffusion schedules")
     compare.add_argument("--repo-root", type=Path, help="checkout root; discovered by default")
     compare.add_argument("--out", type=Path, required=True, help="review directory, absent or empty")
@@ -557,10 +733,23 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if getattr(args, "background", None) and getattr(args, "material", None):
             raise ValueError("--material and --background are mutually exclusive")
+        if args.verb in ("all", "generate"):
+            _check_legacy_generation(args)
+
         if args.verb == "all":
             return _all(args, arguments)
         if args.verb == "compare":
             return _compare(args, arguments)
+        if args.verb == "import-maps":
+            _import_maps(args)
+            return 0
+        if args.verb == "export-material-maker":
+            from .material_maker.exporter import export
+
+            export(args.lock, args.recipes, args.source_archive, args.out, args.recipe)
+            return 0
+        if args.verb == "build":
+            return _build_material_maker(args)
         if args.verb == "pack":
             _pack(args)
             return 0
@@ -575,6 +764,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.verb == "validate":
             return _validate(args)
+        if args.verb == "audit":
+            from .qa.material_maker import write_audit
+
+            write_audit(args.pack_root, args.lock, args.out, args.source_archive)
+            return 0
         if len(args.model_dir) > 1:
             raise ValueError("--model-dir may be given only once")
         paths = resolve(repo_root=args.repo_root, pack_root=args.pack_root, authoring_root=args.authoring_root,

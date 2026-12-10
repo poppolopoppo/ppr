@@ -288,7 +288,11 @@ def test_cook_cache_changes_identity_when_executable_bytes_change(cache_cook):
     expected, receipt = invoke("cold")
     binary.write_bytes(b"different executable, same revision")
 
-    assert invoke("new-encoder") == (expected, receipt)
+    actual, new_receipt = invoke("new-encoder")
+    assert actual == expected
+    identity = hashlib.sha256(binary.read_bytes()).hexdigest()
+    assert receipt["encoder_sha256"] != identity
+    assert new_receipt == receipt | {"encoder_sha256": identity}
     assert len(encoded_roles) == 3
 
 

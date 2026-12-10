@@ -1,26 +1,71 @@
 # Texture Forge
 
-Forge generates texture inputs for a PPR pack, packs terrain surface planes,
-cooks role-specific DDS mip chains, and measures the results against the
-uncompressed inputs. Generation, packing, cooking, and QA use scratch runs.
-Publication installs a prepared set of pack-relative changes.
-
-All seven commands are implemented; the shipped `assets/worldgen/default` pack
-uses the final-schema descriptors, so it is the default `forge all` pack root.
+Forge takes authored texture maps, packs terrain surface planes, cooks
+role-specific DDS mip chains, and measures the results against the source
+maps. Publication installs a prepared set of pack-relative changes. The
+shipped `assets/worldgen/default` pack is the default pack root.
 
 ## Quick start
 
-From the PPR checkout root on Linux:
+After [installing Forge and the native tools](#install), run from the checkout
+root with `forge` and the native tools on `PATH`. Arrange the source PNGs as
+described in [Cook externally authored maps](docs/OPERATIONS.md#cook-externally-authored-maps).
 
 ```sh
-tools/texture-forge/.venv/bin/python -m pip install -e 'tools/texture-forge[dev,diffusion]'
-tools/texture-forge/.venv/bin/forge all --out tools/texture-forge/output/run-r1
+run=tools/texture-forge/output/granite
+forge import-maps --input-dir "$run/export" --output-dir "$run/imported" --material material_granite
+forge pack --generated-dir "$run/imported" --stem granite
+forge cook --generated-dir "$run/imported" --material material_granite
+forge validate --generated-dir "$run/imported" --material material_granite
 ```
 
-`forge all` runs `generate` -> `pack` -> `cook` -> `validate` into
-`<out>/generated`, `<out>/packed` and `<out>/cooked`, discovers the encoder,
-measurer and model, and exits with the validation gate. Add `--material` (repeatable)
-for one material, or `--download` to fetch the pinned SDXL-Turbo snapshot.
+Material Maker authoring is separate from the cook. `generate` and `all`
+require explicit legacy material or background selections when the pack
+contains Material Maker imports. Use the sealed export and build workflow
+below for Material Maker work.
+
+To inspect installed maps, use `python tools/texture-forge/qa_preview.py`
+with the Forge environment active. It reads the registered DDS bindings and
+writes one offline HTML file without exporting PNGs. For a smaller preview,
+pass `--materials granite,uranium_ore --exact`.
+
+For a pack with a v2 Material Maker provenance receipt, use
+`forge audit --pack-root <pack> --lock <sources.lock.json> --out <evidence>`.
+It verifies the DDS reached through each recorded material binding, writes an
+exact-cohort `preview.html`, and lists unregistered DDS separately. Add
+`--source-archive <directory>` to verify graph, export and reference payload
+hashes and compare decoded DDS against the locked reference and source maps.
+
+## Material Maker
+
+The Linux exporter uses Material Maker commit
+`7d6daae3c74c09720afe4138ce09699ab3591ce1`, the
+[CLI patch](material-maker/patches/0001-cli-render-thread.patch), and the
+official Godot 4.7.2 Linux x86-64 binary. Check out the pinned commit in an
+authoring directory, apply the patch with `git apply`, and import the project
+once with `godot --headless --path <project> --editor --quit`. Set
+`FORGE_MATERIAL_MAKER_PROJECT` and `FORGE_MATERIAL_MAKER_GODOT` to those
+absolute paths. The exporter checks both tool identities and uses a private
+Xvfb display and Vulkan ICD (`FORGE_MATERIAL_MAKER_VULKAN_ICD` overrides
+the default lavapipe JSON).
+
+```sh
+run=out/materials/release
+inputs=art/materials/material-maker
+forge export-material-maker --lock "$inputs/sources.lock.json" \
+  --recipes "$inputs/recipes" --source-archive out/materials/reference-locked/sources \
+  --out "$run/exports"
+forge build --pack-root assets/worldgen/default --exports "$run/exports" --out "$run"
+```
+
+`export.json` identifies the requested recipes, their graph and map hashes,
+and which surfaces need a spatial emission mask. `forge build` checks those
+records, resolves actual texture registrations, and runs the normal
+import/pack/cook/validate pipeline. A complete build stages its DDS and
+installed provenance together in `candidate/`. It writes `validation.json`
+and issues `qa.json` only if the candidate passes. Use `--recipe` on export
+and `--material` on build for targeted work. A targeted build produces
+measurements but no publication approval.
 
 ## Install
 
@@ -50,6 +95,9 @@ snapshot instead. The default `turbo` schedule is 4 steps at guidance 1.0
 
 | Verb | Purpose |
 | --- | --- |
+| `forge import-maps` | Snapshot authored maps and their hashes for pack and cook. |
+| `forge export-material-maker` | Verify sealed graph inputs and render normalized PNG maps with provenance. |
+| `forge build` | Cook a Material Maker export in scratch and qualify the exact candidate. |
 | `forge all` | Run generate, pack, cook and validate for one scratch run. |
 | `forge compare` | Run the same assets under several diffusion schedules and write review images. |
 | `forge generate` | Emit PNG inputs, hashes and generation provenance. |
@@ -57,6 +105,7 @@ snapshot instead. The default `turbo` schedule is 4 steps at guidance 1.0
 | `forge cook` | Encode the complete registered inventory into DDS and write `cook.json`. |
 | `forge publish` | Install QA-approved pack changes using a Git baseline and a pending receipt. |
 | `forge validate` | Report inventory and quality metrics for scratch or installed DDS. |
+| `forge audit` | Verify registered Material Maker DDS against a source lock and installed receipt. |
 | `forge recover` | Resume or roll back an interrupted publication. |
 
 To approve a publication, give `forge validate` the destination `--pack-root`,

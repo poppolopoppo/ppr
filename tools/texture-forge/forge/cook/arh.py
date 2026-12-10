@@ -33,7 +33,7 @@ def _descriptor(catalogue: Catalogue, stem: str) -> bytes:
     if (re.fullmatch(r"[a-z0-9_]+", stem) is None or binding is None
             or binding.role != "surface" or binding.source_basename != f"{ident}.dds"):
         raise ArhPackError(f"{stem}: no registered surface binding for {ident}")
-    return f'schema_version = 1\nsource = "textures/{ident}.dds"\nrole = "surface"\n'.encode()
+    return f'schema_version = 1\nsource = "{binding.source_relative.as_posix()}"\nrole = "surface"\n'.encode()
 
 
 def _open_png(content: bytes, location: str) -> Image.Image:
@@ -59,7 +59,7 @@ def _scalar(image: Image.Image, location: str) -> Image.Image:
 
 def build(
     generated_dir: Path, catalogue: Catalogue, *, stems: Iterable[str] | None = None,
-    mask_stems: Iterable[str] = (),
+    mask_stems: Iterable[str] = (), legacy_masks: bool = True,
 ) -> list[ArhCandidate]:
     """Return one candidate per selected registration, with no filesystem writes."""
     selected = set(stems) if stems is not None else {
@@ -69,7 +69,8 @@ def build(
     masked = set(mask_stems)
     if masked - selected:
         raise ArhPackError(f"mask stems not selected for packing: {', '.join(sorted(masked - selected))}")
-    masked.update(AUTHORED_EMISSION_MASKS & selected)
+    if legacy_masks:
+        masked.update(AUTHORED_EMISSION_MASKS & selected)
 
     root = Path(generated_dir).resolve()
     try:
