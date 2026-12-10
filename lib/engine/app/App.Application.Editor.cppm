@@ -352,23 +352,8 @@ export namespace pP {
             GridPass::SceneStaging m_staging{};
         };
 
-        class CpuObservationScope {
-        public:
-            CpuObservationScope(const ITimerClock *const clock, TimeSpan &duration) noexcept
-                : m_clock(clock), m_duration(duration), m_start(clock ? clock->now() : TimePoint{}) {
-            }
-
-            ~CpuObservationScope() noexcept {
-                if (m_clock) {
-                    m_duration += m_clock->now() - m_start;
-                }
-            }
-
-        private:
-            const ITimerClock *m_clock;
-            TimeSpan &m_duration;
-            TimePoint m_start;
-        };
+        // Shared CPU span; the nested name stays as the call-site alias.
+        using CpuObservationScope = CpuSpan;
 
         [[nodiscard]] Expected<std::optional<PresentationGrid>> claimRenderWork_(
             const RenderFrameRequest &request, RenderFrameResult &result);

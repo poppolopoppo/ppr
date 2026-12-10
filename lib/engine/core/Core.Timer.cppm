@@ -45,6 +45,34 @@ export namespace pP {
         [[nodiscard]] static const ITimerClock &steady() noexcept;
     };
 
+    // ------------------------------------------------------------------
+    // scoped CPU wall duration
+    // ------------------------------------------------------------------
+
+    /// Accumulates the wall time between construction and destruction
+    /// into the caller-owned duration. The single timing primitive for
+    /// CPU phases: use it instead of manual clock math or parallel helpers.
+    class CpuSpan {
+    public:
+        CpuSpan(const ITimerClock *clock, TimeSpan &duration) noexcept
+            : m_clock(clock), m_duration(duration), m_start(clock ? clock->now() : TimePoint{}) {
+        }
+
+        ~CpuSpan() noexcept {
+            if (m_clock) {
+                m_duration += m_clock->now() - m_start;
+            }
+        }
+
+        CpuSpan(const CpuSpan &) = delete;
+        CpuSpan &operator=(const CpuSpan &) = delete;
+
+    private:
+        const ITimerClock *m_clock;
+        TimeSpan &m_duration;
+        TimePoint m_start;
+    };
+
     class TimerManager final : public ITimerClock {
     public:
         using Callback = std23::move_only_function<std::error_code(TimePoint)>;
