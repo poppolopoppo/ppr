@@ -1,0 +1,3 @@
+schema_version = 1
+source = "textures/magma_rock.dds"
+role = "colour"

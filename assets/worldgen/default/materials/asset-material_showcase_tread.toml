@@ -6,9 +6,9 @@ diggable = true
 [appearance]
 display_name = "Service-bay raised metal tread"
 color_rgba = "FFFFFFFF"
-albedo_texture = "bay_tread_albedo"
-normal_texture = "bay_tread_normal"
-texture_period_m = 2.0
+albedo_texture = "showcase_tread_community_colour"
+normal_texture = "showcase_tread_community_normal"
+texture_period_m = 4.0
 texture_sampling = "repeat"
 metallic = 1.0
 roughness = 0.55

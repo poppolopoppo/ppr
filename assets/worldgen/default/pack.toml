@@ -2,6 +2,79 @@ schema_version = 1
 pack_id = "ppr_frontier"
 
 [assets]
+arh_water = {kind="image.texture", descriptor="textures/arh_water.toml"}
+arh_uranium_ore = {kind="image.texture", descriptor="textures/arh_uranium_ore.toml"}
+arh_tuff = {kind="image.texture", descriptor="textures/arh_tuff.toml"}
+arh_sulfur = {kind="image.texture", descriptor="textures/arh_sulfur.toml"}
+arh_slime = {kind="image.texture", descriptor="textures/arh_slime.toml"}
+arh_shale = {kind="image.texture", descriptor="textures/arh_shale.toml"}
+arh_sandstone = {kind="image.texture", descriptor="textures/arh_sandstone.toml"}
+arh_salt = {kind="image.texture", descriptor="textures/arh_salt.toml"}
+arh_rust = {kind="image.texture", descriptor="textures/arh_rust.toml"}
+arh_ruby = {kind="image.texture", descriptor="textures/arh_ruby.toml"}
+arh_pumice = {kind="image.texture", descriptor="textures/arh_pumice.toml"}
+arh_polluted_ice = {kind="image.texture", descriptor="textures/arh_polluted_ice.toml"}
+arh_phosphorite = {kind="image.texture", descriptor="textures/arh_phosphorite.toml"}
+arh_obsidian = {kind="image.texture", descriptor="textures/arh_obsidian.toml"}
+arh_masonry = {kind="image.texture", descriptor="textures/arh_masonry.toml"}
+arh_magma = {kind="image.texture", descriptor="textures/arh_magma.toml"}
+arh_limestone = {kind="image.texture", descriptor="textures/arh_limestone.toml"}
+arh_laterite = {kind="image.texture", descriptor="textures/arh_laterite.toml"}
+arh_iron_ore = {kind="image.texture", descriptor="textures/arh_iron_ore.toml"}
+arh_iron = {kind="image.texture", descriptor="textures/arh_iron.toml"}
+arh_ice = {kind="image.texture", descriptor="textures/arh_ice.toml"}
+arh_gypsum = {kind="image.texture", descriptor="textures/arh_gypsum.toml"}
+arh_granite = {kind="image.texture", descriptor="textures/arh_granite.toml"}
+arh_gneiss = {kind="image.texture", descriptor="textures/arh_gneiss.toml"}
+arh_glass = {kind="image.texture", descriptor="textures/arh_glass.toml"}
+arh_fluorite = {kind="image.texture", descriptor="textures/arh_fluorite.toml"}
+arh_emerald = {kind="image.texture", descriptor="textures/arh_emerald.toml"}
+arh_dolomite = {kind="image.texture", descriptor="textures/arh_dolomite.toml"}
+arh_dirt = {kind="image.texture", descriptor="textures/arh_dirt.toml"}
+arh_diamond = {kind="image.texture", descriptor="textures/arh_diamond.toml"}
+arh_crystal = {kind="image.texture", descriptor="textures/arh_crystal.toml"}
+arh_copper_ore = {kind="image.texture", descriptor="textures/arh_copper_ore.toml"}
+arh_copper = {kind="image.texture", descriptor="textures/arh_copper.toml"}
+arh_conglomerate = {kind="image.texture", descriptor="textures/arh_conglomerate.toml"}
+arh_coal = {kind="image.texture", descriptor="textures/arh_coal.toml"}
+arh_clear_quartz = {kind="image.texture", descriptor="textures/arh_clear_quartz.toml"}
+arh_clay = {kind="image.texture", descriptor="textures/arh_clay.toml"}
+arh_chalk = {kind="image.texture", descriptor="textures/arh_chalk.toml"}
+arh_calcite = {kind="image.texture", descriptor="textures/arh_calcite.toml"}
+arh_breccia = {kind="image.texture", descriptor="textures/arh_breccia.toml"}
+arh_bedrock = {kind="image.texture", descriptor="textures/arh_bedrock.toml"}
+arh_basalt = {kind="image.texture", descriptor="textures/arh_basalt.toml"}
+arh_azurite = {kind="image.texture", descriptor="textures/arh_azurite.toml"}
+arh_autunite = {kind="image.texture", descriptor="textures/arh_autunite.toml"}
+arh_anhydrite = {kind="image.texture", descriptor="textures/arh_anhydrite.toml"}
+arh_aluminum = {kind="image.texture", descriptor="textures/arh_aluminum.toml"}
+arh_algae = {kind="image.texture", descriptor="textures/arh_algae.toml"}
+texture_color_textures_wolframite_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_wolframite_png.toml"}
+texture_color_textures_water_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_water_png.toml"}
+texture_color_textures_uranium_ore_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_uranium_ore_png.toml"}
+texture_color_textures_tuff_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_tuff_png.toml"}
+texture_color_textures_sulfur_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_sulfur_png.toml"}
+texture_color_textures_steam_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_steam_png.toml"}
+texture_color_textures_snow_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_snow_png.toml"}
+texture_color_textures_slime_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_slime_png.toml"}
+texture_color_textures_shale_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_shale_png.toml"}
+texture_color_textures_sandstone_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_sandstone_png.toml"}
+texture_color_textures_sand_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_sand_png.toml"}
+texture_color_textures_salt_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_salt_png.toml"}
+texture_color_textures_rust_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_rust_png.toml"}
+texture_color_textures_ruby_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_ruby_png.toml"}
+texture_color_textures_regolith_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_regolith_png.toml"}
+texture_color_textures_pumice_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_pumice_png.toml"}
+texture_color_textures_polluted_water_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_polluted_water_png.toml"}
+texture_color_textures_polluted_oxygen_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_polluted_oxygen_png.toml"}
+texture_color_textures_polluted_ice_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_polluted_ice_png.toml"}
+texture_color_textures_phosphorite_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_phosphorite_png.toml"}
+texture_color_textures_pebbles_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_pebbles_png.toml"}
+arh_magma_rock = {kind="image.texture", descriptor="textures/arh_magma_rock.toml"}
+element_magma_rock = {kind="sim.element", descriptor="elements/asset-element_magma_rock.toml"}
+material_magma_rock = {kind="sim.material", descriptor="materials/asset-material_magma_rock.toml"}
+texture_color_textures_magma_rock_png = {kind="image.texture", descriptor="textures/asset-texture_color_textures_magma_rock_png.toml"}
+texture_normal_textures_magma_rock_normal_png = {kind="image.texture", descriptor="textures/asset-texture_normal_textures_magma_rock_normal_png.toml"}
 
 [assets.texture_color_textures_algae_png]
 kind = "image.texture"
@@ -387,169 +460,85 @@ descriptor = "textures/asset-texture_color_textures_oxygen_png.toml"
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_oxygen_normal_png.toml"
 
-[assets.texture_color_textures_pebbles_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_pebbles_png.toml"
-
 [assets.texture_normal_textures_pebbles_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_pebbles_normal_png.toml"
-
-[assets.texture_color_textures_phosphorite_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_phosphorite_png.toml"
 
 [assets.texture_normal_textures_phosphorite_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_phosphorite_normal_png.toml"
 
-[assets.texture_color_textures_polluted_ice_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_polluted_ice_png.toml"
-
 [assets.texture_normal_textures_polluted_ice_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_polluted_ice_normal_png.toml"
-
-[assets.texture_color_textures_polluted_oxygen_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_polluted_oxygen_png.toml"
 
 [assets.texture_normal_textures_polluted_oxygen_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_polluted_oxygen_normal_png.toml"
 
-[assets.texture_color_textures_polluted_water_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_polluted_water_png.toml"
-
 [assets.texture_normal_textures_polluted_water_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_polluted_water_normal_png.toml"
-
-[assets.texture_color_textures_pumice_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_pumice_png.toml"
 
 [assets.texture_normal_textures_pumice_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_pumice_normal_png.toml"
 
-[assets.texture_color_textures_regolith_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_regolith_png.toml"
-
 [assets.texture_normal_textures_regolith_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_regolith_normal_png.toml"
-
-[assets.texture_color_textures_ruby_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_ruby_png.toml"
 
 [assets.texture_normal_textures_ruby_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_ruby_normal_png.toml"
 
-[assets.texture_color_textures_rust_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_rust_png.toml"
-
 [assets.texture_normal_textures_rust_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_rust_normal_png.toml"
-
-[assets.texture_color_textures_salt_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_salt_png.toml"
 
 [assets.texture_normal_textures_salt_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_salt_normal_png.toml"
 
-[assets.texture_color_textures_sand_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_sand_png.toml"
-
 [assets.texture_normal_textures_sand_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_sand_normal_png.toml"
-
-[assets.texture_color_textures_sandstone_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_sandstone_png.toml"
 
 [assets.texture_normal_textures_sandstone_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_sandstone_normal_png.toml"
 
-[assets.texture_color_textures_shale_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_shale_png.toml"
-
 [assets.texture_normal_textures_shale_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_shale_normal_png.toml"
-
-[assets.texture_color_textures_slime_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_slime_png.toml"
 
 [assets.texture_normal_textures_slime_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_slime_normal_png.toml"
 
-[assets.texture_color_textures_snow_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_snow_png.toml"
-
 [assets.texture_normal_textures_snow_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_snow_normal_png.toml"
-
-[assets.texture_color_textures_steam_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_steam_png.toml"
 
 [assets.texture_normal_textures_steam_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_steam_normal_png.toml"
 
-[assets.texture_color_textures_sulfur_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_sulfur_png.toml"
-
 [assets.texture_normal_textures_sulfur_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_sulfur_normal_png.toml"
-
-[assets.texture_color_textures_tuff_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_tuff_png.toml"
 
 [assets.texture_normal_textures_tuff_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_tuff_normal_png.toml"
 
-[assets.texture_color_textures_uranium_ore_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_uranium_ore_png.toml"
-
 [assets.texture_normal_textures_uranium_ore_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_uranium_ore_normal_png.toml"
 
-[assets.texture_color_textures_water_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_water_png.toml"
-
 [assets.texture_normal_textures_water_normal_png]
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_water_normal_png.toml"
-
-[assets.texture_color_textures_wolframite_png]
-kind = "image.texture"
-descriptor = "textures/asset-texture_color_textures_wolframite_png.toml"
 
 [assets.texture_normal_textures_wolframite_normal_png]
 kind = "image.texture"
@@ -1491,17 +1480,11 @@ descriptor = "rules/asset-rule_frontier_cisterns.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_pocket_water.toml"
 
-[assets.rule_frontier_fill_pocket_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_pocket_oxygen.toml"
 
 [assets.rule_frontier_landmark_hearth_shelf]
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_landmark_hearth_shelf.toml"
 
-[assets.rule_frontier_fill_hearth_shelf_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_hearth_shelf_oxygen.toml"
 
 [assets.rule_frontier_landmark_verdant_bulb]
 kind = "sim.rule"
@@ -1511,17 +1494,11 @@ descriptor = "rules/asset-rule_frontier_landmark_verdant_bulb.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_verdant_bulb_water.toml"
 
-[assets.rule_frontier_fill_verdant_bulb_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_verdant_bulb_oxygen.toml"
 
 [assets.rule_frontier_landmark_verdant_root]
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_landmark_verdant_root.toml"
 
-[assets.rule_frontier_fill_verdant_root_polluted_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_verdant_root_polluted_oxygen.toml"
 
 [assets.rule_frontier_landmark_mire_pool]
 kind = "sim.rule"
@@ -1531,17 +1508,11 @@ descriptor = "rules/asset-rule_frontier_landmark_mire_pool.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_mire_pool_polluted_water.toml"
 
-[assets.rule_frontier_fill_mire_pool_polluted_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_mire_pool_polluted_oxygen.toml"
 
 [assets.rule_frontier_landmark_mire_chimney]
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_landmark_mire_chimney.toml"
 
-[assets.rule_frontier_fill_mire_chimney_polluted_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_mire_chimney_polluted_oxygen.toml"
 
 [assets.rule_frontier_landmark_dune_vault]
 kind = "sim.rule"
@@ -1551,9 +1522,6 @@ descriptor = "rules/asset-rule_frontier_landmark_dune_vault.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_dune_vault_regolith.toml"
 
-[assets.rule_frontier_fill_dune_vault_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_dune_vault_carbon_dioxide.toml"
 
 [assets.rule_frontier_landmark_dune_bed]
 kind = "sim.rule"
@@ -1563,9 +1531,6 @@ descriptor = "rules/asset-rule_frontier_landmark_dune_bed.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_dune_bed_sand.toml"
 
-[assets.rule_frontier_fill_dune_bed_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_dune_bed_carbon_dioxide.toml"
 
 [assets.rule_frontier_landmark_rime_shelf]
 kind = "sim.rule"
@@ -1575,9 +1540,6 @@ descriptor = "rules/asset-rule_frontier_landmark_rime_shelf.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_rime_shelf_snow.toml"
 
-[assets.rule_frontier_fill_rime_shelf_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_rime_shelf_carbon_dioxide.toml"
 
 [assets.rule_frontier_landmark_ruin]
 kind = "sim.rule"
@@ -1587,9 +1549,6 @@ descriptor = "rules/asset-rule_frontier_landmark_ruin.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_ruin_brine.toml"
 
-[assets.rule_frontier_fill_ruin_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_ruin_carbon_dioxide.toml"
 
 [assets.rule_frontier_landmark_room]
 kind = "sim.rule"
@@ -1603,9 +1562,6 @@ descriptor = "rules/asset-rule_frontier_fill_room_pebbles.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_landmark_lode_lens.toml"
 
-[assets.rule_frontier_fill_lode_lens_hydrogen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_lode_lens_hydrogen.toml"
 
 [assets.rule_frontier_landmark_crystal_geode]
 kind = "sim.rule"
@@ -1615,9 +1571,6 @@ descriptor = "rules/asset-rule_frontier_landmark_crystal_geode.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_crystal_geode_water.toml"
 
-[assets.rule_frontier_fill_crystal_geode_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_crystal_geode_oxygen.toml"
 
 [assets.rule_frontier_landmark_quartz_geode]
 kind = "sim.rule"
@@ -1627,9 +1580,6 @@ descriptor = "rules/asset-rule_frontier_landmark_quartz_geode.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_quartz_geode_water.toml"
 
-[assets.rule_frontier_fill_quartz_geode_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_quartz_geode_oxygen.toml"
 
 [assets.rule_frontier_landmark_salt_basin]
 kind = "sim.rule"
@@ -1639,9 +1589,6 @@ descriptor = "rules/asset-rule_frontier_landmark_salt_basin.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_salt_basin_brine.toml"
 
-[assets.rule_frontier_fill_salt_basin_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_salt_basin_carbon_dioxide.toml"
 
 [assets.rule_frontier_landmark_mine_gallery]
 kind = "sim.rule"
@@ -1651,25 +1598,16 @@ descriptor = "rules/asset-rule_frontier_landmark_mine_gallery.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_mine_gallery_sand.toml"
 
-[assets.rule_frontier_fill_mine_gallery_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_mine_gallery_carbon_dioxide.toml"
 
 [assets.rule_frontier_landmark_vent]
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_landmark_vent.toml"
 
-[assets.rule_frontier_fill_vent_steam]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_vent_steam.toml"
 
 [assets.rule_frontier_landmark_fumarole_cluster]
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_landmark_fumarole_cluster.toml"
 
-[assets.rule_frontier_fill_fumarole_cluster_chlorine]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_fumarole_cluster_chlorine.toml"
 
 [assets.rule_frontier_landmark_oil_reservoir]
 kind = "sim.rule"
@@ -1679,9 +1617,6 @@ descriptor = "rules/asset-rule_frontier_landmark_oil_reservoir.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_oil_reservoir_crude_oil.toml"
 
-[assets.rule_frontier_fill_oil_reservoir_natural_gas]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_oil_reservoir_natural_gas.toml"
 
 [assets.rule_frontier_landmark_oil_channels]
 kind = "sim.rule"
@@ -1691,9 +1626,6 @@ descriptor = "rules/asset-rule_frontier_landmark_oil_channels.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_oil_channels_crude_oil.toml"
 
-[assets.rule_frontier_fill_oil_channels_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_oil_channels_carbon_dioxide.toml"
 
 [assets.rule_frontier_landmark_magma_vault]
 kind = "sim.rule"
@@ -1711,9 +1643,6 @@ descriptor = "rules/asset-rule_frontier_landmark_ember_fracture.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_frontier_fill_ember_fracture_ash.toml"
 
-[assets.rule_frontier_fill_ember_fracture_steam]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_frontier_fill_ember_fracture_steam.toml"
 
 [assets.rule_frontier_backbone]
 kind = "sim.rule"
@@ -1827,17 +1756,11 @@ descriptor = "rules/asset-rule_hollows_cisterns.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_pocket_water.toml"
 
-[assets.rule_hollows_fill_pocket_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_pocket_oxygen.toml"
 
 [assets.rule_hollows_landmark_hearth_shelf]
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_landmark_hearth_shelf.toml"
 
-[assets.rule_hollows_fill_hearth_shelf_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_hearth_shelf_oxygen.toml"
 
 [assets.rule_hollows_landmark_verdant_bulb]
 kind = "sim.rule"
@@ -1847,17 +1770,11 @@ descriptor = "rules/asset-rule_hollows_landmark_verdant_bulb.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_verdant_bulb_water.toml"
 
-[assets.rule_hollows_fill_verdant_bulb_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_verdant_bulb_oxygen.toml"
 
 [assets.rule_hollows_landmark_verdant_root]
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_landmark_verdant_root.toml"
 
-[assets.rule_hollows_fill_verdant_root_polluted_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_verdant_root_polluted_oxygen.toml"
 
 [assets.rule_hollows_landmark_mire_pool]
 kind = "sim.rule"
@@ -1867,17 +1784,11 @@ descriptor = "rules/asset-rule_hollows_landmark_mire_pool.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_mire_pool_polluted_water.toml"
 
-[assets.rule_hollows_fill_mire_pool_polluted_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_mire_pool_polluted_oxygen.toml"
 
 [assets.rule_hollows_landmark_mire_chimney]
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_landmark_mire_chimney.toml"
 
-[assets.rule_hollows_fill_mire_chimney_polluted_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_mire_chimney_polluted_oxygen.toml"
 
 [assets.rule_hollows_landmark_dune_vault]
 kind = "sim.rule"
@@ -1887,9 +1798,6 @@ descriptor = "rules/asset-rule_hollows_landmark_dune_vault.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_dune_vault_regolith.toml"
 
-[assets.rule_hollows_fill_dune_vault_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_dune_vault_carbon_dioxide.toml"
 
 [assets.rule_hollows_landmark_dune_bed]
 kind = "sim.rule"
@@ -1899,9 +1807,6 @@ descriptor = "rules/asset-rule_hollows_landmark_dune_bed.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_dune_bed_sand.toml"
 
-[assets.rule_hollows_fill_dune_bed_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_dune_bed_carbon_dioxide.toml"
 
 [assets.rule_hollows_landmark_rime_shelf]
 kind = "sim.rule"
@@ -1911,9 +1816,6 @@ descriptor = "rules/asset-rule_hollows_landmark_rime_shelf.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_rime_shelf_snow.toml"
 
-[assets.rule_hollows_fill_rime_shelf_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_rime_shelf_carbon_dioxide.toml"
 
 [assets.rule_hollows_landmark_ruin]
 kind = "sim.rule"
@@ -1923,9 +1825,6 @@ descriptor = "rules/asset-rule_hollows_landmark_ruin.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_ruin_brine.toml"
 
-[assets.rule_hollows_fill_ruin_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_ruin_carbon_dioxide.toml"
 
 [assets.rule_hollows_landmark_room]
 kind = "sim.rule"
@@ -1939,9 +1838,6 @@ descriptor = "rules/asset-rule_hollows_fill_room_pebbles.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_landmark_lode_lens.toml"
 
-[assets.rule_hollows_fill_lode_lens_hydrogen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_lode_lens_hydrogen.toml"
 
 [assets.rule_hollows_landmark_crystal_geode]
 kind = "sim.rule"
@@ -1951,9 +1847,6 @@ descriptor = "rules/asset-rule_hollows_landmark_crystal_geode.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_crystal_geode_water.toml"
 
-[assets.rule_hollows_fill_crystal_geode_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_crystal_geode_oxygen.toml"
 
 [assets.rule_hollows_landmark_quartz_geode]
 kind = "sim.rule"
@@ -1963,9 +1856,6 @@ descriptor = "rules/asset-rule_hollows_landmark_quartz_geode.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_quartz_geode_water.toml"
 
-[assets.rule_hollows_fill_quartz_geode_oxygen]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_quartz_geode_oxygen.toml"
 
 [assets.rule_hollows_landmark_salt_basin]
 kind = "sim.rule"
@@ -1975,9 +1865,6 @@ descriptor = "rules/asset-rule_hollows_landmark_salt_basin.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_salt_basin_brine.toml"
 
-[assets.rule_hollows_fill_salt_basin_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_salt_basin_carbon_dioxide.toml"
 
 [assets.rule_hollows_landmark_mine_gallery]
 kind = "sim.rule"
@@ -1987,25 +1874,16 @@ descriptor = "rules/asset-rule_hollows_landmark_mine_gallery.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_mine_gallery_sand.toml"
 
-[assets.rule_hollows_fill_mine_gallery_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_mine_gallery_carbon_dioxide.toml"
 
 [assets.rule_hollows_landmark_vent]
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_landmark_vent.toml"
 
-[assets.rule_hollows_fill_vent_steam]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_vent_steam.toml"
 
 [assets.rule_hollows_landmark_fumarole_cluster]
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_landmark_fumarole_cluster.toml"
 
-[assets.rule_hollows_fill_fumarole_cluster_chlorine]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_fumarole_cluster_chlorine.toml"
 
 [assets.rule_hollows_landmark_oil_reservoir]
 kind = "sim.rule"
@@ -2015,9 +1893,6 @@ descriptor = "rules/asset-rule_hollows_landmark_oil_reservoir.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_oil_reservoir_crude_oil.toml"
 
-[assets.rule_hollows_fill_oil_reservoir_natural_gas]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_oil_reservoir_natural_gas.toml"
 
 [assets.rule_hollows_landmark_oil_channels]
 kind = "sim.rule"
@@ -2027,9 +1902,6 @@ descriptor = "rules/asset-rule_hollows_landmark_oil_channels.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_oil_channels_crude_oil.toml"
 
-[assets.rule_hollows_fill_oil_channels_carbon_dioxide]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_oil_channels_carbon_dioxide.toml"
 
 [assets.rule_hollows_landmark_magma_vault]
 kind = "sim.rule"
@@ -2047,9 +1919,6 @@ descriptor = "rules/asset-rule_hollows_landmark_ember_fracture.toml"
 kind = "sim.rule"
 descriptor = "rules/asset-rule_hollows_fill_ember_fracture_ash.toml"
 
-[assets.rule_hollows_fill_ember_fracture_steam]
-kind = "sim.rule"
-descriptor = "rules/asset-rule_hollows_fill_ember_fracture_steam.toml"
 
 [assets.rule_hollows_backbone]
 kind = "sim.rule"
@@ -2303,194 +2172,14 @@ descriptor = "textures/asset-texture_color_textures_lab_white_png.toml"
 kind = "image.texture"
 descriptor = "textures/asset-texture_normal_textures_lab_flat_normal_png.toml"
 
-[assets.arh_algae]
-kind = "image.texture"
-descriptor = "textures/arh_algae.toml"
-
-[assets.arh_aluminum]
-kind = "image.texture"
-descriptor = "textures/arh_aluminum.toml"
-
-[assets.arh_anhydrite]
-kind = "image.texture"
-descriptor = "textures/arh_anhydrite.toml"
-
-[assets.arh_autunite]
-kind = "image.texture"
-descriptor = "textures/arh_autunite.toml"
-
-[assets.arh_azurite]
-kind = "image.texture"
-descriptor = "textures/arh_azurite.toml"
-
-[assets.arh_basalt]
-kind = "image.texture"
-descriptor = "textures/arh_basalt.toml"
-
-[assets.arh_bedrock]
-kind = "image.texture"
-descriptor = "textures/arh_bedrock.toml"
-
-[assets.arh_breccia]
-kind = "image.texture"
-descriptor = "textures/arh_breccia.toml"
-
-[assets.arh_calcite]
-kind = "image.texture"
-descriptor = "textures/arh_calcite.toml"
-
-[assets.arh_chalk]
-kind = "image.texture"
-descriptor = "textures/arh_chalk.toml"
-
-[assets.arh_clay]
-kind = "image.texture"
-descriptor = "textures/arh_clay.toml"
-
-[assets.arh_clear_quartz]
-kind = "image.texture"
-descriptor = "textures/arh_clear_quartz.toml"
-
-[assets.arh_coal]
-kind = "image.texture"
-descriptor = "textures/arh_coal.toml"
-
-[assets.arh_conglomerate]
-kind = "image.texture"
-descriptor = "textures/arh_conglomerate.toml"
-
-[assets.arh_copper]
-kind = "image.texture"
-descriptor = "textures/arh_copper.toml"
-
-[assets.arh_copper_ore]
-kind = "image.texture"
-descriptor = "textures/arh_copper_ore.toml"
-
-[assets.arh_crystal]
-kind = "image.texture"
-descriptor = "textures/arh_crystal.toml"
-
-[assets.arh_diamond]
-kind = "image.texture"
-descriptor = "textures/arh_diamond.toml"
-
-[assets.arh_dirt]
-kind = "image.texture"
-descriptor = "textures/arh_dirt.toml"
-
-[assets.arh_dolomite]
-kind = "image.texture"
-descriptor = "textures/arh_dolomite.toml"
-
-[assets.arh_emerald]
-kind = "image.texture"
-descriptor = "textures/arh_emerald.toml"
-
-[assets.arh_fluorite]
-kind = "image.texture"
-descriptor = "textures/arh_fluorite.toml"
-
-[assets.arh_glass]
-kind = "image.texture"
-descriptor = "textures/arh_glass.toml"
-
-[assets.arh_gneiss]
-kind = "image.texture"
-descriptor = "textures/arh_gneiss.toml"
-
-[assets.arh_granite]
-kind = "image.texture"
-descriptor = "textures/arh_granite.toml"
-
-[assets.arh_gypsum]
-kind = "image.texture"
-descriptor = "textures/arh_gypsum.toml"
-
-[assets.arh_ice]
-kind = "image.texture"
-descriptor = "textures/arh_ice.toml"
-
-[assets.arh_iron]
-kind = "image.texture"
-descriptor = "textures/arh_iron.toml"
-
-[assets.arh_iron_ore]
-kind = "image.texture"
-descriptor = "textures/arh_iron_ore.toml"
-
-[assets.arh_laterite]
-kind = "image.texture"
-descriptor = "textures/arh_laterite.toml"
-
-[assets.arh_limestone]
-kind = "image.texture"
-descriptor = "textures/arh_limestone.toml"
-
-[assets.arh_magma]
-kind = "image.texture"
-descriptor = "textures/arh_magma.toml"
-
-[assets.arh_masonry]
-kind = "image.texture"
-descriptor = "textures/arh_masonry.toml"
-
-[assets.arh_obsidian]
-kind = "image.texture"
-descriptor = "textures/arh_obsidian.toml"
-
-[assets.arh_phosphorite]
-kind = "image.texture"
-descriptor = "textures/arh_phosphorite.toml"
-
-[assets.arh_polluted_ice]
-kind = "image.texture"
-descriptor = "textures/arh_polluted_ice.toml"
-
-[assets.arh_pumice]
-kind = "image.texture"
-descriptor = "textures/arh_pumice.toml"
-
-[assets.arh_ruby]
-kind = "image.texture"
-descriptor = "textures/arh_ruby.toml"
-
-[assets.arh_rust]
-kind = "image.texture"
-descriptor = "textures/arh_rust.toml"
-
-[assets.arh_salt]
-kind = "image.texture"
-descriptor = "textures/arh_salt.toml"
-
-[assets.arh_sandstone]
-kind = "image.texture"
-descriptor = "textures/arh_sandstone.toml"
-
-[assets.arh_shale]
-kind = "image.texture"
-descriptor = "textures/arh_shale.toml"
-
-[assets.arh_slime]
-kind = "image.texture"
-descriptor = "textures/arh_slime.toml"
-
-[assets.arh_sulfur]
-kind = "image.texture"
-descriptor = "textures/arh_sulfur.toml"
-
-[assets.arh_tuff]
-kind = "image.texture"
-descriptor = "textures/arh_tuff.toml"
-
-[assets.arh_uranium_ore]
-kind = "image.texture"
-descriptor = "textures/arh_uranium_ore.toml"
-
-[assets.arh_water]
-kind = "image.texture"
-descriptor = "textures/arh_water.toml"
-
 [assets.arh_wolframite]
 kind = "image.texture"
 descriptor = "textures/arh_wolframite.toml"
+
+[assets.showcase_tread_community_colour]
+kind = "image.texture"
+descriptor = "textures/materials/showcase_tread_community_colour.toml"
+
+[assets.showcase_tread_community_normal]
+kind = "image.texture"
+descriptor = "textures/materials/showcase_tread_community_normal.toml"

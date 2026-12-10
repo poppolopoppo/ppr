@@ -1,0 +1,3 @@
+schema_version = 1
+role = "normal"
+source = "textures/materials/showcase_tread_normal.dds"

@@ -1,0 +1,3 @@
+schema_version = 1
+role = "colour"
+source = "textures/materials/showcase_tread.dds"
