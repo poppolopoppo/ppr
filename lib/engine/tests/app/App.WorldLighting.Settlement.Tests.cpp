@@ -1487,6 +1487,10 @@ namespace pP::tests::detail::WorldLightingSettlement {
     // editor-level A/B/C settlement (real window, inline reference lane)
     // ------------------------------------------------------------------
 
+    // Every test below owns a real GLFW-backed window, so it runs a full
+    // platform init/terminate cycle. Run them in forked child processes
+    // (UnitTest::fork): repeated in-process GLX reloads fail after roughly a
+    // dozen cycles, whereas a fresh child starts with clean native state.
     struct SettlementEditorApp : ApplicationEditor {
         using ApplicationEditor::serviceControls_;
 
@@ -1590,7 +1594,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         return result.m_stages[stage].m_submission;
     }
 
-    PPR_UNIT_TEST (editor_builds_identical_offers_for_inline_and_worker) {
+    PPR_UNIT_TEST (editor_builds_identical_offers_for_inline_and_worker, UnitTest::fork) {
         struct OfferProbe : SettlementEditorApp {
             std::optional<FrameOffer> m_offer{};
             u64 m_staged_seed{};
@@ -2004,7 +2008,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(exposure_two.m_world == attempt.m_world);
     };
 
-    PPR_UNIT_TEST (editor_publishes_colony_slab_install_and_native_edit) {
+    PPR_UNIT_TEST (editor_publishes_colony_slab_install_and_native_edit, UnitTest::fork) {
         // The editor's HRC projector has the same fixed domain as a rendered
         // colony. An authoring-size grid would exercise the no-CH fallback.
         constexpr u32 edge = WorldLightingPass::kWorldEdge;
@@ -2739,7 +2743,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(failed.m_drop_reason != ERenderFrameDrop::stage_capacity);
     };
 
-    PPR_UNIT_TEST (editor_reports_the_accepted_upsampling_state_across_switches) {
+    PPR_UNIT_TEST (editor_reports_the_accepted_upsampling_state_across_switches, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -2861,7 +2865,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
     // A target-budget failure is an optional-lane skip, not a stage-A failure.
     // The admitted frame still submits terrain and gas, then recovers on the
     // same raster when its allocation budget improves.
-    PPR_UNIT_TEST (editor_particle_target_oom_skips_and_recovers_without_reusing_old_surface) {
+    PPR_UNIT_TEST (editor_particle_target_oom_skips_and_recovers_without_reusing_old_surface, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -3188,7 +3192,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         torn_down = true;
     };
 
-    PPR_UNIT_TEST (editor_scene_survives_a_rejected_resolve_and_settles_its_fence) {
+    PPR_UNIT_TEST (editor_scene_survives_a_rejected_resolve_and_settles_its_fence, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -3402,7 +3406,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
 
     // The C-stage overlay must stamp the world/camera actually submitted and
     // stop stamping (while still presenting) when the diagnostic is off.
-    PPR_UNIT_TEST (editor_inspection_stamp_matches_submitted_world_camera_and_revision) {
+    PPR_UNIT_TEST (editor_inspection_stamp_matches_submitted_world_camera_and_revision, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -3566,7 +3570,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
     // the edit itself is observed immediately; the following frame must advance
     // the normal history/lighting cadence and each setting must reach the real
     // production path (positive controls).
-    PPR_UNIT_TEST (editor_mid_history_edits_do_not_reset_or_contaminate) {
+    PPR_UNIT_TEST (editor_mid_history_edits_do_not_reset_or_contaminate, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -3755,7 +3759,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         torn_down = true;
     };
 
-    PPR_UNIT_TEST (editor_probe_filter_switch_resets_incompatible_screen_history) {
+    PPR_UNIT_TEST (editor_probe_filter_switch_resets_incompatible_screen_history, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -3834,7 +3838,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(not test_app.teardown());
     };
 
-    PPR_UNIT_TEST (editor_ambiguous_resolve_quarantines_and_teardown_recovers) {
+    PPR_UNIT_TEST (editor_ambiguous_resolve_quarantines_and_teardown_recovers, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -3894,7 +3898,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
     // ambiguity at the first and last stages, and the injection seam
     // ------------------------------------------------------------------
 
-    PPR_UNIT_TEST (editor_ambiguous_scene_stops_before_resolve_and_present) {
+    PPR_UNIT_TEST (editor_ambiguous_scene_stops_before_resolve_and_present, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -3935,7 +3939,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         torn_down = true;
     };
 
-    PPR_UNIT_TEST (editor_retries_surface_capture_after_preacquire_capacity_miss) {
+    PPR_UNIT_TEST (editor_retries_surface_capture_after_preacquire_capacity_miss, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.enableSurfaceReadbackAtStartup());
         PPR_TEST_ASSERT(not test_app.boot());
@@ -3971,7 +3975,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         PPR_TEST_ASSERT(captured.m_surface_pixels->m_submission == captured.m_stages[kRenderStagePresent].m_submission);
     };
 
-    PPR_UNIT_TEST (editor_ambiguous_present_keeps_scene_and_resolve_values) {
+    PPR_UNIT_TEST (editor_ambiguous_present_keeps_scene_and_resolve_values, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -4010,7 +4014,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         torn_down = true;
     };
 
-    PPR_UNIT_TEST (editor_stale_publication_without_a_picture_does_not_encode) {
+    PPR_UNIT_TEST (editor_stale_publication_without_a_picture_does_not_encode, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -4103,7 +4107,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         torn_down = true;
     };
 
-    PPR_UNIT_TEST (editor_world_activation_expires_a_held_publication) {
+    PPR_UNIT_TEST (editor_world_activation_expires_a_held_publication, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -4169,7 +4173,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
         torn_down = true;
     };
 
-    PPR_UNIT_TEST (editor_armed_resolve_failure_is_discarded_when_the_scene_is_rejected) {
+    PPR_UNIT_TEST (editor_armed_resolve_failure_is_discarded_when_the_scene_is_rejected, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
@@ -4225,7 +4229,7 @@ namespace pP::tests::detail::WorldLightingSettlement {
     // review focus: rejection after A across a resize and world replacement
     // ------------------------------------------------------------------
 
-    PPR_UNIT_TEST (editor_review_focus_keeps_old_screen_role_until_accepted_resolve) {
+    PPR_UNIT_TEST (editor_review_focus_keeps_old_screen_role_until_accepted_resolve, UnitTest::fork) {
         SettlementEditorApp test_app{std::span<const char *const>{}};
         PPR_TEST_ASSERT(not test_app.boot());
         bool torn_down = false;
