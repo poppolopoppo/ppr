@@ -2202,6 +2202,78 @@ descriptor = "earlier.toml"
         PPR_TEST_ASSERT(saved.contains(view.m_saved_screenshot_path));
     };
 
+    PPR_UNIT_TEST (performance_panel_aggregates_retired_frame_gpu_work) {
+        ::pP::ui::PerformanceWidget performance;
+        performance.observe(8.0f, 6.0f);
+        PPR_TEST_ASSERT(performance.frameAggregateCount() == 0u);
+        performance.noteFrameExecution(11u, ::pP::ui::EFramePicture::live);
+        performance.observeFrameAggregate(11u, ::pP::ui::FrameGpuBreakdown{0.9f, 0.5f, 0.3f});
+        performance.noteFrameExecution(12u, ::pP::ui::EFramePicture::retained);
+        performance.noteFrameExecution(13u, ::pP::ui::EFramePicture::live);
+        performance.observeFrameAggregate(13u, ::pP::ui::FrameGpuBreakdown{1.2f, 0.7f, 0.4f});
+        // Stale or duplicate deliveries never rewrite history.
+        performance.observeFrameAggregate(11u, ::pP::ui::FrameGpuBreakdown{9.9f, 0.0f, 0.0f});
+        performance.observeFrameAggregate(12u, ::pP::ui::FrameGpuBreakdown{9.9f, 0.0f, 0.0f});
+        PPR_TEST_ASSERT(performance.frameAggregateCount() == 2u);
+        const auto stats = performance.frameAggregateStatistics();
+        PPR_TEST_ASSERT(stats.m_minimum == 1.7f and stats.m_maximum == 2.3f);
+        PPR_TEST_ASSERT(performance.frameExecutionCount() == 3u);
+        PPR_TEST_ASSERT(performance.frameExecutionAt(0u).m_picture == ::pP::ui::EFramePicture::live);
+        PPR_TEST_ASSERT(performance.frameExecutionAt(1u).m_picture == ::pP::ui::EFramePicture::retained);
+        PPR_TEST_ASSERT(performance.framesPerSecond() > 124.0f and performance.framesPerSecond() < 126.0f);
+    };
+
+    PPR_UNIT_TEST (performance_panel_main_tick_reports_update_work_not_frame_cadence) {
+        ::pP::ui::PerformanceWidget performance;
+        performance.observe(16.0f, 4.0f);
+        constexpr ::pP::ui::MainTickSample tick{.m_total = 2.0f, .m_phases = {0.2f, 0.3f, 1.2f, 0.3f}};
+        performance.observeMainTick(7u, tick);
+        performance.observeMainTick(7u, tick);
+        PPR_TEST_ASSERT(performance.mainTickCount() == 1u);
+        const auto stats = performance.mainTickStatistics();
+        PPR_TEST_ASSERT(stats.m_average == 2.0f);
+        PPR_TEST_ASSERT(performance.mainPhaseStatistics(2u).m_average == 1.2f);
+        PPR_TEST_ASSERT(stats.m_average < performance.frameStatistics().m_average);
+    };
+
+    PPR_UNIT_TEST (performance_panel_draws_aggregated_gpu_and_execution_history) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        ImGui::SetCurrentContext(context);
+        ImGuiIO &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DeltaTime = 1.0f / 60.0f;
+        io.DisplaySize = ImVec2{1280.0f, 800.0f};
+        io.Fonts->AddFontDefault();
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        ::pP::ui::PerformanceWidget performance;
+        performance.observe(8.0f, 6.0f);
+        performance.noteFrameExecution(3u, ::pP::ui::EFramePicture::live);
+        performance.observeFrameAggregate(3u, ::pP::ui::FrameGpuBreakdown{0.9f, 0.5f, 0.3f});
+        performance.noteFrameExecution(4u, ::pP::ui::EFramePicture::retained);
+        constexpr ::pP::ui::MainTickSample tick{.m_total = 2.0f, .m_phases = {0.2f, 0.3f, 1.2f, 0.3f}};
+        performance.observeMainTick(4u, tick);
+
+        ImGui::NewFrame();
+        ImGui::Begin("Performance");
+        ImGui::LogToBuffer();
+        performance.drawContents();
+        const std::string text{context->LogBuffer.c_str()};
+        ImGui::LogFinish();
+        ImGui::End();
+        ImGui::Render();
+
+        PPR_TEST_ASSERT(text.contains("retired A+B+C"));
+        PPR_TEST_ASSERT(text.contains("FPS"));
+        PPR_TEST_ASSERT(text.contains("Main tick"));
+        PPR_TEST_ASSERT(text.contains("retained (present only)"));
+    };
+
     PPR_UNIT_TEST (display_panel_sharpen_control_writes_the_live_post_draft) {
         ImGuiContext *const context = ImGui::CreateContext();
         PPR_DEFER {
@@ -2452,6 +2524,9 @@ namespace pP::game::tests {
             detail::presentation::unsaved_edits_allow_cancel_while_a_save_settles,
             detail::presentation::lighting_post_draft_validates_and_resets,
             detail::presentation::performance_panel_reports_reproduction_values,
+            detail::presentation::performance_panel_aggregates_retired_frame_gpu_work,
+            detail::presentation::performance_panel_main_tick_reports_update_work_not_frame_cadence,
+            detail::presentation::performance_panel_draws_aggregated_gpu_and_execution_history,
             detail::presentation::display_panel_sharpen_control_writes_the_live_post_draft,
             detail::presentation::live_ev_limit_edits_remain_ordered_and_valid,
         });

@@ -80,6 +80,15 @@ namespace pP::ui {
                     samples, [](const float value) { return value > PerformanceWidget::kBudgetMs; }))};
         }
 
+        /// Sum one frame's retired stage costs in double so the stored total
+        /// matches the exact per-stage values the callers observe.
+        [[nodiscard]] float stageTotalMs(const FrameExecutionRecord &record) noexcept {
+            return static_cast<float>(
+                static_cast<double>(record.m_stage_ms[0]) +
+                static_cast<double>(record.m_stage_ms[1]) +
+                static_cast<double>(record.m_stage_ms[2]));
+        }
+
         /// One labeled history plot, compact: the label carries the live
         /// average and p95 inline, the caption and the full percentile set live
         /// in a hover tooltip, and the short trace keeps its average and p95
@@ -202,10 +211,122 @@ namespace pP::ui {
         }
     }
 
-    void PerformanceWidget::setGpuStageTimings(
-        const u64 frame, const std::array<EGpuCommandTiming, kGpuStageCount> &stages) noexcept {
-        m_gpu_stage_frame = frame;
-        m_gpu_stage_timings = stages;
+    void PerformanceWidget::noteFrameExecution(const u64 frame, const EFramePicture picture) noexcept {
+        if (not m_frame_executions.isEmpty() and frame <= m_last_execution_frame) {
+            return;
+        }
+
+        m_last_execution_frame = frame;
+        if (m_frame_executions.isFull()) {
+            std::ignore = m_frame_executions.popFrontAssumeNotEmpty();
+        }
+
+        FrameExecutionRecord record{};
+        record.m_frame = frame;
+        record.m_picture = picture;
+        m_frame_executions.pushBackAssumeNotFull(record);
+    }
+
+    void PerformanceWidget::observeFrameAggregate(const u64 frame, const FrameGpuBreakdown &stages) noexcept {
+        bool recorded = false;
+        for (std::size_t index = 0u; index < m_frame_executions.size(); ++index) {
+            FrameExecutionRecord &record = m_frame_executions[index];
+            if (record.m_frame != frame) {
+                continue;
+            }
+            // Only executed frames carry an A+B+C aggregate; retained frames
+            // present the latched picture and have nothing to stack.
+            if (record.m_has_aggregate or record.m_picture != EFramePicture::live) {
+                return;
+            }
+
+            record.m_has_aggregate = true;
+            record.m_stage_ms[0] = stages.m_scene;
+            record.m_stage_ms[1] = stages.m_resolve;
+            record.m_stage_ms[2] = stages.m_present;
+            recorded = true;
+            break;
+        }
+        if (not recorded) {
+            return;
+        }
+
+        std::array<float, kWindow> totals{};
+        std::size_t count = 0u;
+        for (std::size_t index = 0u; index < m_frame_executions.size(); ++index) {
+            const FrameExecutionRecord &record = m_frame_executions[index];
+            if (record.m_has_aggregate) {
+                totals[count++] = stageTotalMs(record);
+            }
+        }
+        m_aggregates = summarize(std::span{totals}.first(count));
+    }
+
+    void PerformanceWidget::observeMainTick(const u64 frame, const MainTickSample &sample) noexcept {
+        if (not m_main_ticks.isEmpty() and frame <= m_last_main_tick_frame) {
+            return;
+        }
+
+        m_last_main_tick_frame = frame;
+        if (m_main_ticks.isFull()) {
+            std::ignore = m_main_ticks.popFrontAssumeNotEmpty();
+        }
+
+        m_main_ticks.pushBackAssumeNotFull(sample);
+
+        std::array<float, kWindow> totals{};
+        std::array<float, kWindow> phase_values{};
+        for (std::size_t index = 0u; index < m_main_ticks.size(); ++index) {
+            totals[index] = m_main_ticks[index].m_total;
+        }
+        m_main_tick = summarize(std::span{totals}.first(m_main_ticks.size()));
+
+        for (std::size_t phase = 0u; phase < kMainTickPhaseCount; ++phase) {
+            for (std::size_t index = 0u; index < m_main_ticks.size(); ++index) {
+                phase_values[index] = m_main_ticks[index].m_phases[phase];
+            }
+            m_main_phases[phase] = summarize(std::span{phase_values}.first(m_main_ticks.size()));
+        }
+    }
+
+    std::size_t PerformanceWidget::frameExecutionCount() const noexcept {
+        return m_frame_executions.size();
+    }
+
+    const FrameExecutionRecord &PerformanceWidget::frameExecutionAt(const std::size_t index) const noexcept {
+        return m_frame_executions[index];
+    }
+
+    std::size_t PerformanceWidget::frameAggregateCount() const noexcept {
+        std::size_t count = 0u;
+        for (std::size_t index = 0u; index < m_frame_executions.size(); ++index) {
+            if (m_frame_executions[index].m_has_aggregate) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    const TimingStatistics &PerformanceWidget::frameAggregateStatistics() const noexcept {
+        return m_aggregates;
+    }
+
+    std::size_t PerformanceWidget::mainTickCount() const noexcept {
+        return m_main_ticks.size();
+    }
+
+    const TimingStatistics &PerformanceWidget::mainTickStatistics() const noexcept {
+        return m_main_tick;
+    }
+
+    const TimingStatistics &PerformanceWidget::mainPhaseStatistics(const std::size_t phase) const noexcept {
+        PPR_ASSERT(phase < kMainTickPhaseCount);
+        return m_main_phases[phase];
+    }
+
+    float PerformanceWidget::framesPerSecond() const noexcept {
+        const float average = m_frame.m_statistics.m_average;
+        return average > 0.0f ? 1000.0f / average : 0.0f;
     }
 
     std::size_t PerformanceWidget::gpuSampleCount() const noexcept {
@@ -267,6 +388,13 @@ namespace pP::ui {
         const auto read_sample = [](void *data, const int index) {
             return (*static_cast<const RingBuffer<float, kWindow> *>(data))[static_cast<std::size_t>(index)];
         };
+        const auto read_tick = [](void *data, const int index) {
+            return (*static_cast<const RingBuffer<MainTickSample, kWindow> *>(data))[static_cast<std::size_t>(index)]
+                .m_total;
+        };
+        const auto read_aggregate = [](void *data, const int index) {
+            return (*static_cast<const std::array<float, kWindow> *>(data))[static_cast<std::size_t>(index)];
+        };
         const auto plot_cpu = [&](const char *label, const char *description, const CpuHistory &history) {
             // ImGui borrows mutable void*, but the callback only reads.
             drawGraph(
@@ -274,35 +402,131 @@ namespace pP::ui {
                 checked_cast<int>(history.m_samples.size()), history.m_statistics, width);
         };
 
-        plot_cpu("Frame cadence", "Main-loop interval between updates, ms.", m_frame);
-        plot_cpu("Render CPU", "Lane execution per executed frame, ms.", m_render);
+        // FPS is derived from the measured main-loop cadence, not a fixed timer.
+        ImGui::Text("FPS %.1f", static_cast<double>(framesPerSecond()));
+        ImGui::SameLine();
+        ImGui::TextDisabled(
+            "· %.2f ms/frame · budget %.2f ms", static_cast<double>(m_frame.m_statistics.m_average),
+            static_cast<double>(kBudgetMs));
 
-        if (m_gpu_samples.isEmpty()) {
-            ImGui::TextDisabled("GPU C command work: no retired samples");
+        plot_cpu("Frame cadence", "Main-loop interval between updates, ms.", m_frame);
+
+        if (m_main_ticks.isEmpty()) {
+            ImGui::TextDisabled("Main tick: no update samples");
             ImGui::Dummy(ImVec2{width, 44.0f});
         } else {
             drawGraph(
-                "GPU C command work", "Retired stage-C GPU timestamps only. Excludes display latency.", read_sample,
-                const_cast<RingBuffer<float, kWindow> *>(&m_gpu_samples), checked_cast<int>(m_gpu_samples.size()),
-                m_gpu, width, 3, 0.01f);
+                "Main tick", "Main-thread update work per frame, ms. Excludes inter-lane sync and GPU waits.",
+                read_tick, const_cast<RingBuffer<MainTickSample, kWindow> *>(&m_main_ticks),
+                checked_cast<int>(m_main_ticks.size()), m_main_tick, width, 2, 0.1f);
         }
 
-        if (m_gpu_stage_frame) {
-            const auto label = [](const EGpuCommandTiming state) {
-                switch (state) {
-                    case EGpuCommandTiming::not_executed: return "not executed";
-                    case EGpuCommandTiming::not_instrumented: return "not instrumented";
-                    case EGpuCommandTiming::pending: return "pending";
-                    case EGpuCommandTiming::retired: return "retired";
-                    case EGpuCommandTiming::unsupported: return "unsupported";
-                }
-                std::unreachable();
-            };
+        plot_cpu("Render CPU", "Lane execution per executed frame, ms.", m_render);
 
-            ImGui::Text("GPU timing for frame %llu", static_cast<unsigned long long>(*m_gpu_stage_frame));
-            ImGui::TextDisabled(
-                "A: %s · B: %s · C: %s", label(m_gpu_stage_timings[0]), label(m_gpu_stage_timings[1]),
-                label(m_gpu_stage_timings[2]));
+        std::array<float, kWindow> aggregate_totals{};
+        std::size_t aggregate_count = 0u;
+        for (std::size_t index = 0u; index < m_frame_executions.size(); ++index) {
+            const FrameExecutionRecord &record = m_frame_executions[index];
+            if (record.m_has_aggregate) {
+                aggregate_totals[aggregate_count++] = stageTotalMs(record);
+            }
+        }
+        if (aggregate_count == 0u) {
+            ImGui::TextDisabled("retired A+B+C: no retired frames");
+            ImGui::Dummy(ImVec2{width, 44.0f});
+        } else {
+            drawGraph(
+                "retired A+B+C", "Retired scene+resolve+present GPU per executed frame, ms.", read_aggregate,
+                &aggregate_totals, checked_cast<int>(aggregate_count), m_aggregates, width, 3, 0.01f);
+        }
+
+        // ------------------------------------------------------------------
+        // per-frame execution history
+        // ------------------------------------------------------------------
+
+        const std::size_t executions = m_frame_executions.size();
+        const float stride = width / static_cast<float>(kWindow);
+        const float bar_width = std::max(1.0f, stride - 0.5f);
+        const std::array<ImU32, 3> stage_colors{
+            ImGui::GetColorU32(theme::kAccent.vec4(0.90f)), ImGui::GetColorU32(theme::kWarning.vec4(0.90f)),
+            ImGui::GetColorU32(theme::kTextSecondary.vec4(0.90f))};
+
+        if (executions == 0u) {
+            ImGui::TextDisabled("Per-frame execution: no processed frames");
+        } else {
+            // Stacked A+B+C bars: one column per processed frame, gaps where a
+            // frame never retired its stages.
+            ImGui::TextUnformatted("Retired A+B+C per frame");
+            constexpr float bars_height = 46.0f;
+            const ImVec2 bars_origin = ImGui::GetCursorScreenPos();
+            float peak = 1.0f;
+            for (std::size_t index = 0u; index < executions; ++index) {
+                if (m_frame_executions[index].m_has_aggregate) {
+                    peak = std::max(peak, stageTotalMs(m_frame_executions[index]));
+                }
+            }
+
+            ImDrawList *const bars = ImGui::GetWindowDrawList();
+            for (std::size_t index = 0u; index < executions; ++index) {
+                const FrameExecutionRecord &record = m_frame_executions[index];
+                if (not record.m_has_aggregate) {
+                    continue;
+                }
+
+                const float x0 = bars_origin.x + stride * static_cast<float>(index);
+                const float x1 = x0 + bar_width;
+                float y = bars_origin.y + bars_height;
+                for (std::size_t stage = 0u; stage < 3u; ++stage) {
+                    const float slice = record.m_stage_ms[stage] / peak * bars_height;
+                    y -= slice;
+                    bars->AddRectFilled(ImVec2{x0, y}, ImVec2{x1, y + slice}, stage_colors[stage]);
+                }
+            }
+            ImGui::Dummy(ImVec2{width, bars_height});
+
+            ImGui::TextColored(theme::kAccent.vec4(0.90f), "A scene");
+            ImGui::SameLine();
+            ImGui::TextColored(theme::kWarning.vec4(0.90f), "B resolve");
+            ImGui::SameLine();
+            ImGui::TextColored(theme::kTextSecondary.vec4(0.90f), "C present");
+
+            // Execution strip: what each processed frame actually did.
+            ImGui::TextUnformatted("Per-frame execution");
+            constexpr float strip_height = 10.0f;
+            const ImVec2 strip_origin = ImGui::GetCursorScreenPos();
+            ImDrawList *const strip = ImGui::GetWindowDrawList();
+            for (std::size_t index = 0u; index < executions; ++index) {
+                ImU32 color = 0u;
+                switch (m_frame_executions[index].m_picture) {
+                    case EFramePicture::live: color = ImGui::GetColorU32(theme::kAccent.vec4(0.90f)); break;
+                    case EFramePicture::retained: color = ImGui::GetColorU32(theme::kWarning.vec4(0.90f)); break;
+                    case EFramePicture::absent: color = ImGui::GetColorU32(theme::kBorder.vec4(0.90f)); break;
+                }
+
+                const float x0 = strip_origin.x + stride * static_cast<float>(index);
+                strip->AddRectFilled(
+                    ImVec2{x0, strip_origin.y}, ImVec2{x0 + bar_width, strip_origin.y + strip_height}, color);
+            }
+            ImGui::Dummy(ImVec2{width, strip_height});
+
+            ImGui::TextDisabled("live (A+B+C)");
+            ImGui::SameLine();
+            ImGui::TextDisabled("retained (present only)");
+            ImGui::SameLine();
+            ImGui::TextDisabled("absent");
+        }
+
+        // ------------------------------------------------------------------
+        // main tick phase split and GPU passes
+        // ------------------------------------------------------------------
+
+        if (not m_main_ticks.isEmpty()) {
+            ImGui::SeparatorText("Main tick phases");
+            for (std::size_t phase = 0u; phase < kMainTickPhaseCount; ++phase) {
+                ImGui::TextUnformatted(kMainTickPhaseNames[phase]);
+                ImGui::SameLine();
+                ImGui::Text("%6.3f ms avg", static_cast<double>(m_main_phases[phase].m_average));
+            }
         }
 
         const auto passes = gpuPasses();

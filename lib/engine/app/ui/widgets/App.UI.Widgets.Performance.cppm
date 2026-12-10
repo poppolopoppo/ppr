@@ -53,12 +53,40 @@ export namespace pP::ui {
         float m_milliseconds{};
     };
 
-    enum class EGpuCommandTiming : u8 {
-        not_executed,
-        not_instrumented,
-        pending,
-        retired,
-        unsupported,
+    /// Which picture the presented frame showed. Retained frames reuse the
+    /// latched picture and execute no scene work.
+    enum class EFramePicture : u8 {
+        live,
+        retained,
+        absent,
+    };
+
+    /// One presented frame: what it showed and, once all submitted
+    /// stages retired, their per-stage GPU cost. Missing aggregates are
+    /// gaps, never carried-forward values. Members carry no initializers so
+    /// the type stays trivial for RingBuffer; construct records with `{}`.
+    struct FrameExecutionRecord {
+        u64 m_frame;
+        EFramePicture m_picture;
+        bool m_has_aggregate;
+        float m_stage_ms[3];
+    };
+
+    /// Per-stage GPU cost of one retired frame, in stage order
+    /// (scene, resolve, present).
+    struct FrameGpuBreakdown {
+        float m_scene{};
+        float m_resolve{};
+        float m_present{};
+    };
+
+    /// One main-thread update: total wall time plus the fixed update-phase
+    /// split (UI observation, selection/input, sim/admission, panel/UI).
+    /// Phases a frame skipped stay zero. No initializers so the type stays
+    /// trivial for RingBuffer; construct samples with `{}`.
+    struct MainTickSample {
+        float m_total;
+        float m_phases[4];
     };
 
     /// Client-owned CPU and asynchronously completed GPU timing telemetry. Sampling never drives frame admission.
@@ -66,7 +94,9 @@ export namespace pP::ui {
     public:
         static constexpr std::size_t kWindow = 240u;
         static constexpr std::size_t kGpuPassCapacity = 16u;
-        static constexpr std::size_t kGpuStageCount = 3u;
+        static constexpr std::size_t kMainTickPhaseCount = 4u;
+        static constexpr std::array<const char *, kMainTickPhaseCount> kMainTickPhaseNames{
+            "UI observation", "Selection/input", "Sim/admit", "Panel"};
         static constexpr float kBudgetMs = 1000.0f / 60.0f;
 
         void observe(float frame_ms, float render_ms) noexcept;
@@ -74,8 +104,10 @@ export namespace pP::ui {
         void observeRenderExecution(float milliseconds) noexcept;
         void observeGpu(u64 submission, float milliseconds) noexcept;
         void observeGpuPasses(u64 submission, std::span<const GpuPassSample> passes) noexcept;
+        void noteFrameExecution(u64 frame, EFramePicture picture) noexcept;
+        void observeFrameAggregate(u64 frame, const FrameGpuBreakdown &stages) noexcept;
+        void observeMainTick(u64 frame, const MainTickSample &sample) noexcept;
         void setGpuPasses(std::span<const GpuPassSample> passes) noexcept;
-        void setGpuStageTimings(u64 frame, const std::array<EGpuCommandTiming, kGpuStageCount> &stages) noexcept;
         void draw(float bottom_inset) const;
 
         [[nodiscard]] std::span<const GpuPassSample> gpuPasses() const noexcept {
@@ -90,6 +122,14 @@ export namespace pP::ui {
         [[nodiscard]] std::size_t sampleCount() const noexcept;
         [[nodiscard]] const TimingStatistics &frameStatistics() const noexcept;
         [[nodiscard]] const TimingStatistics &renderStatistics() const noexcept;
+        [[nodiscard]] std::size_t frameExecutionCount() const noexcept;
+        [[nodiscard]] const FrameExecutionRecord &frameExecutionAt(std::size_t index) const noexcept;
+        [[nodiscard]] std::size_t frameAggregateCount() const noexcept;
+        [[nodiscard]] const TimingStatistics &frameAggregateStatistics() const noexcept;
+        [[nodiscard]] std::size_t mainTickCount() const noexcept;
+        [[nodiscard]] const TimingStatistics &mainTickStatistics() const noexcept;
+        [[nodiscard]] const TimingStatistics &mainPhaseStatistics(std::size_t phase) const noexcept;
+        [[nodiscard]] float framesPerSecond() const noexcept;
 
     private:
         struct CpuHistory {
@@ -100,12 +140,17 @@ export namespace pP::ui {
             void observe(float milliseconds) noexcept;
         };
         CpuHistory m_frame{}, m_render{};
+        RingBuffer<FrameExecutionRecord, kWindow> m_frame_executions{};
+        u64 m_last_execution_frame{};
+        u64 m_last_main_tick_frame{};
+        RingBuffer<MainTickSample, kWindow> m_main_ticks{};
+        TimingStatistics m_aggregates{};
+        TimingStatistics m_main_tick{};
+        std::array<TimingStatistics, kMainTickPhaseCount> m_main_phases{};
         RingBuffer<float, kWindow> m_gpu_samples{};
         TimingStatistics m_gpu{};
         u64 m_gpu_submission{};
         std::array<GpuPassSample, kGpuPassCapacity> m_gpu_passes{};
-        std::optional<u64> m_gpu_stage_frame{};
-        std::array<EGpuCommandTiming, kGpuStageCount> m_gpu_stage_timings{};
         u32 m_gpu_pass_count{};
         u64 m_gpu_pass_submission{};
     };

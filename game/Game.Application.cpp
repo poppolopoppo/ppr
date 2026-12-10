@@ -883,6 +883,22 @@ namespace demo {
         std::optional<RenderExecutionSample> m_last_execution{};
         std::array<std::optional<GpuFrameTiming>, kRenderStageCount> m_display_gpu_stages{};
 
+        // One in-flight live frame whose A+B+C submissions are still retiring.
+        // Measurements arrive across editor drains, so the panel aggregate is
+        // assembled here rather than from a single frame result.
+        struct PendingFrameAggregate {
+            std::array<FenceCompletionValue, kRenderStageCount> m_submission{};
+            std::array<float, kRenderStageCount> m_milliseconds{};
+            std::array<bool, kRenderStageCount> m_expected{};
+            std::array<bool, kRenderStageCount> m_retired{};
+            u64 m_frame_id{};
+            u32 m_expected_count{};
+            u32 m_retired_count{};
+            bool m_active{};
+        };
+        static constexpr std::size_t kPendingAggregateCapacity = 8u;
+        std::array<PendingFrameAggregate, kPendingAggregateCapacity> m_pending_aggregates{};
+
         [[nodiscard]] float laneExecuteMs_() const noexcept {
             return m_last_execution ? std::chrono::duration<float, std::milli>(m_last_execution->m_execution).count()
                                     : 0.0f;
@@ -10736,12 +10752,34 @@ namespace demo {
 
         void observeGpuTimings_(const RenderFrameResult &frame) {
             const auto &batch = frame.m_gpu_timings;
+
+            // Execution history is independent of GPU retirement: record what
+            // this frame presented so the panel can show live/retained runs.
+            const ui::EFramePicture picture = [&] {
+                if (not frame.m_scene_source) {
+                    return ui::EFramePicture::absent;
+                }
+                return *frame.m_scene_source == EFrameSceneSource::retained_c ? ui::EFramePicture::retained
+                                                                              : ui::EFramePicture::live;
+            }();
+            m_performance_widget.noteFrameExecution(frame.m_frame_id, picture);
+
             if (not batch.m_supported.has_value()) {
                 return;
             }
 
+            // Live frames stage A+B+C; track their submissions so their retired
+            // aggregate can be assembled across drains.
+            if (picture == ui::EFramePicture::live) {
+                registerPendingAggregate_(frame);
+            }
+
             bool changed = false;
             for (const auto &timing: std::span{batch.m_samples}.first(batch.m_count)) {
+                if (not timing.m_stage) {
+                    continue;
+                }
+
                 const auto &identity = *timing.m_stage;
                 if (identity.m_stage == kRenderStagePresent) {
                     m_performance_widget.observeGpu(timing.m_submission, timing.m_milliseconds);
@@ -10752,29 +10790,10 @@ namespace demo {
                     last = timing;
                     changed = true;
                 }
-            }
 
-            // Report the stages of this attempt separately from the latest
-            // real measurement of each stage, which may come from older frames.
-            std::array<ui::EGpuCommandTiming, kRenderStageCount> states{};
-            for (u32 stage = 0u; stage < kRenderStageCount; ++stage) {
-                using Timing = ui::EGpuCommandTiming;
-                const auto &submitted = frame.m_stages[stage];
-                const auto &last = m_display_gpu_stages[stage];
-                if (submitted.m_settlement == FrameSettlement::kRejected) {
-                    states[stage] = Timing::not_executed;
-                } else if (submitted.m_settlement == FrameSettlement::kSubmitFailed) {
-                    states[stage] = Timing::not_instrumented;
-                } else if (last and last->m_submission == submitted.m_submission) {
-                    states[stage] = Timing::retired;
-                } else if (std::ranges::contains(batch.m_pending, submitted.m_submission)) {
-                    states[stage] = Timing::pending;
-                } else {
-                    states[stage] = *batch.m_supported ? Timing::not_instrumented : Timing::unsupported;
-                }
+                collectPendingAggregate_(
+                    identity.m_frame_id, identity.m_stage, timing.m_submission, timing.m_milliseconds);
             }
-
-            m_performance_widget.setGpuStageTimings(frame.m_frame_id, states);
 
             if (changed) {
                 constexpr std::array labels{"A / Scene", "B / Resolve", "C / Present"};
@@ -10798,6 +10817,70 @@ namespace demo {
                 }
 
                 m_performance_widget.setGpuPasses(std::span{passes}.first(written));
+            }
+        }
+
+        void registerPendingAggregate_(const RenderFrameResult &frame) {
+            PendingFrameAggregate entry{};
+            entry.m_frame_id = frame.m_frame_id;
+            for (u32 stage = 0u; stage < kRenderStageCount; ++stage) {
+                if (frame.m_stages[stage].m_settlement != FrameSettlement::kSubmitted) {
+                    continue;
+                }
+                entry.m_expected[stage] = true;
+                entry.m_submission[stage] = frame.m_stages[stage].m_submission;
+                ++entry.m_expected_count;
+            }
+            if (entry.m_expected_count == 0u) {
+                return;
+            }
+
+            PendingFrameAggregate *slot = nullptr;
+            for (PendingFrameAggregate &candidate: m_pending_aggregates) {
+                if (not candidate.m_active) {
+                    slot = &candidate;
+                    break;
+                }
+            }
+            if (slot == nullptr) {
+                slot = &m_pending_aggregates.front();
+                for (PendingFrameAggregate &candidate: m_pending_aggregates) {
+                    if (candidate.m_frame_id < slot->m_frame_id) {
+                        slot = &candidate;
+                    }
+                }
+            }
+
+            entry.m_active = true;
+            *slot = entry;
+        }
+
+        void collectPendingAggregate_(
+            const u64 frame_id, const u32 stage, const FenceCompletionValue submission, const float milliseconds) {
+            if (stage >= kRenderStageCount) {
+                return;
+            }
+
+            for (PendingFrameAggregate &entry: m_pending_aggregates) {
+                if (not entry.m_active or entry.m_frame_id != frame_id) {
+                    continue;
+                }
+                if (not entry.m_expected[stage] or entry.m_retired[stage] or entry.m_submission[stage] != submission) {
+                    return;
+                }
+
+                entry.m_retired[stage] = true;
+                entry.m_milliseconds[stage] = milliseconds;
+                ++entry.m_retired_count;
+                if (entry.m_retired_count == entry.m_expected_count) {
+                    const ui::FrameGpuBreakdown breakdown{
+                        .m_scene = entry.m_milliseconds[kRenderStageScene],
+                        .m_resolve = entry.m_milliseconds[kRenderStageResolve],
+                        .m_present = entry.m_milliseconds[kRenderStagePresent]};
+                    m_performance_widget.observeFrameAggregate(entry.m_frame_id, breakdown);
+                    entry.m_active = false;
+                }
+                return;
             }
         }
 
@@ -10979,15 +11062,29 @@ namespace demo {
             m_last_client_update = observation_begin;
             const auto observation_phase = observationPhase_();
             observeUpdateStart_(observation_begin, observation_phase);
+
+            // Main-thread tick split. The wall-clock total is the update work
+            // between observation start and return, distinct from frame cadence;
+            // the four phase spans accumulate into it and a phase this frame
+            // skips stays zero. The span lives past the recording defer so the
+            // last phase is finalized before the sample is stored.
+            std::array<TimeSpan, ui::PerformanceWidget::kMainTickPhaseCount> tick_phases{};
+            ui::MainTickSample tick{};
             PPR_DEFER {
                 const auto elapsed = m_observation_clock->now() - observation_begin;
-                m_main_ms_last = static_cast<float>(time::seconds(elapsed) * 1000.0);
+                tick.m_total = static_cast<float>(time::seconds(elapsed) * 1000.0);
+                for (std::size_t phase = 0u; phase < tick_phases.size(); ++phase) {
+                    tick.m_phases[phase] = static_cast<float>(time::seconds(tick_phases[phase]) * 1000.0);
+                }
+                m_main_ms_last = tick.m_total;
+                m_performance_widget.observeMainTick(getFrameIndex(), tick);
                 if (m_worldgen_report) {
                     auto &sample = m_worldgen_observations[observation_phase];
                     sample.m_max_update_work = std::max(sample.m_max_update_work, elapsed);
                     m_last_update_work = elapsed;
                 }
             };
+            std::optional<CpuSpan> tick_phase{};
             if (m_workshop_open) {
                 if (m_workshop_open) {
                     clearControlInput_();
@@ -11012,11 +11109,14 @@ namespace demo {
             // Phase: UI observation. Notice countdown + honest inter-frame
             // timing first, so this frame's Performance section reports the
             // dt this frame is about to run with.
+            tick_phase.emplace(m_observation_clock, tick_phases[0]);
             observeFrame_(dt);
+            tick_phase.reset();
 
-            // Phase: selection. Validate the agent key and refresh an
+            // Phase: selection/input. Validate the agent key and refresh an
             // active follow target from the live position, ahead of the
             // controller update in super so this frame already tracks.
+            tick_phase.emplace(m_observation_clock, tick_phases[1]);
             if (not m_driver or m_driver->presentationBoundary()) {
                 refreshSelection_();
             }
@@ -11028,7 +11128,11 @@ namespace demo {
             PPR_RETURN_ERROR_ON_FAIL(Demo, super_t::update(dt));
             refreshControlInput_();
             PPR_RETURN_ERROR_ON_FAIL(Demo, m_input_error);
+            tick_phase.reset();
 
+            // Phase: sim/admit. Build the frame's sim staging and let the
+            // driver admit the snapshot; retained or gated frames return here.
+            tick_phase.emplace(m_observation_clock, tick_phases[2]);
             if (not m_driver) {
                 submitSessionGridStage_({});
                 submitTriangleStage(TrianglePass::TriangleStagedFrame{});
@@ -11089,6 +11193,7 @@ namespace demo {
                 submitSessionGridStage_(std::move(frame_stage));
                 present_chunks = m_sim_presentation_scratch.m_present_chunks;
             }
+            tick_phase.reset();
 
             // Phase: overlay + panel. Hover resolves first so the preview
             // outline, status line, and Inspector all describe the cell a
@@ -11098,6 +11203,7 @@ namespace demo {
             // runs ahead of the draw so acknowledgements, the trial
             // countdown, and monitor telemetry land in this same frame's
             // Display window.
+            tick_phase.emplace(m_observation_clock, tick_phases[3]);
             if (not m_world_modal) {
                 refreshHover_();
             }
