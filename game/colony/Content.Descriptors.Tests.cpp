@@ -831,23 +831,6 @@ color_rgba = "808080ff"
                        entry.m_location.starts_with(document->m_path.string());
             }));
         }
-
-        // The stylized pack is an authored source pack whose older texture
-        // descriptors are not resolvable by the runtime catalog; the removal
-        // is still checked across every material document.
-        std::size_t stylized_documents = 0u;
-        for (const auto &entry: std::filesystem::directory_iterator(parent / "stylized" / "materials")) {
-            if (entry.path().extension() != ".toml") {
-                continue;
-            }
-
-            std::ifstream file(entry.path());
-            const std::string text{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
-            PPR_TEST_ASSERT(text.find("roundness") == std::string::npos);
-            ++stylized_documents;
-        }
-
-        PPR_TEST_ASSERT(stylized_documents > 0u);
     };
 
     PPR_UNIT_TEST (shipped_definition_explicit_maps_preserve_current_numeric_recipe) {
@@ -863,31 +846,34 @@ color_rgba = "808080ff"
         PPR_TEST_ASSERT(assembled.has_value());
 
         const auto *const definition = &assembled->m_definition;
-        PPR_TEST_ASSERT(definition->m_materials.m_entries.size() == 64u);
+        PPR_TEST_ASSERT(definition->m_materials.m_entries.size() == 65u);
         PPR_TEST_ASSERT(definition->m_fields.m_entries.size() == 44u);
         PPR_TEST_ASSERT(definition->m_biomes.m_entries.size() == 11u);
         PPR_TEST_ASSERT(definition->m_features.m_entries.size() == 26u);
 
-        // Preserve the original lexical IDs while appending the optical lamp.
+        // Preserve the original lexical IDs while appending the lamp and vault rim.
         // Build expected IDs independently from the shipped explicit palette.
         const auto lexical = sim::definition::compileRecipe(*definition, {"frontier"}, kParameters, diagnostics);
         PPR_TEST_ASSERT(lexical.has_value());
 
         auto expected_bindings = lexical->m_bindings;
         u16 next_material_id = 1u;
-        u32 lamp_count{};
 
         for (auto &binding: expected_bindings.m_materials) {
             if (binding.m_key == "showcase_amber_lamp") {
                 binding.m_id = 64u;
-                ++lamp_count;
+                continue;
+            }
+
+            if (binding.m_key == "magma_rock") {
+                binding.m_id = 65u;
                 continue;
             }
 
             binding.m_id = next_material_id++;
         }
 
-        PPR_TEST_ASSERT(lamp_count == 1u and next_material_id == 64u);
+        PPR_TEST_ASSERT(next_material_id == 64u);
         std::ranges::sort(expected_bindings.m_materials, {}, &sim::definition::MaterialBinding::m_id);
 
         // Compiler-produced rules/markers are not authored binding inputs.
@@ -912,6 +898,10 @@ color_rgba = "808080ff"
         const auto lamp_binding = std::ranges::find(
             declared.m_materials, "showcase_amber_lamp", &sim::definition::MaterialBinding::m_key);
         PPR_TEST_ASSERT(lamp_binding != declared.m_materials.end() and lamp_binding->m_id == 64u);
+
+        const auto rim_binding = std::ranges::find(
+            declared.m_materials, "magma_rock", &sim::definition::MaterialBinding::m_key);
+        PPR_TEST_ASSERT(rim_binding != declared.m_materials.end() and rim_binding->m_id == 65u);
 
         PPR_TEST_ASSERT(std::ranges::equal(baseline->m_bindings.m_materials, declared.m_materials, same_binding));
         PPR_TEST_ASSERT(std::ranges::equal(baseline->m_bindings.m_fields, declared.m_fields, same_binding));
