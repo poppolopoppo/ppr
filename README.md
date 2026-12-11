@@ -18,11 +18,11 @@ with side-selected probe exclusion to avoid interpolating light across walls.
 These captures use the current textured world backgrounds, per-material
 surfaces, and HRC lighting.
 
-**Frontier colony spawn.** A live frontier start: emissive mineral seams glow
-through the excavated terrain silhouette, a small lit shelter marks the
-starting cut, and the current textured backdrop sits above the terrain.
+**Frontier colony interior.** A live frontier room lit by ceiling and wall
+lamps: the central doorway, brick bulkheads, and green/red mineral-fluid pools
+against the surrounding rock.
 
-![Frontier colony spawn](docs/screenshots/frontier-colony-overview.png)
+![Frontier colony interior](docs/screenshots/frontier-colony-overview.png)
 
 The remaining views are from the [authored Lighting Lab](game/codemap.md#authored-lighting-lab).
 
@@ -36,9 +36,9 @@ a floor block, and a suspended block.
 
 ![Cornell box with colored walls and a ceiling emitter](docs/screenshots/lighting-lab-cornell-box.png)
 
-**Pillar rings.** Amber, teal, and violet lamps light two concentric rings of
-opaque and translucent pillars, with filtered color and shadows crossing the
-ring gaps.
+**Pillar rings.** The full pillar room: amber, teal, and violet lamps light two
+concentric rings of opaque and translucent pillars, with filtered color and
+shadows crossing the ring gaps.
 
 ![Three lamps surrounded by two rings of pillars](docs/screenshots/lighting-lab-pillar-lamps.png)
 
