@@ -15,33 +15,37 @@ with side-selected probe exclusion to avoid interpolating light across walls.
 
 ## Screenshots
 
-**Frontier colony world.** The shipped map during a live run: emissive lamps
-light the excavated seam, the terrain silhouette holds above, and a particle
-surface has settled at lower left.
+These captures use the current textured world backgrounds, per-material
+surfaces, and HRC lighting.
 
-![Frontier colony overview](docs/screenshots/frontier-colony-overview.png)
+**Frontier colony spawn.** A live frontier start: emissive mineral seams glow
+through the excavated terrain silhouette, a small lit shelter marks the
+starting cut, and the current textured backdrop sits above the terrain.
+
+![Frontier colony spawn](docs/screenshots/frontier-colony-overview.png)
 
 The remaining views are from the [authored Lighting Lab](game/codemap.md#authored-lighting-lab).
+
+**Lighting Lab overview.** The authored station rooms, their colored light
+spill, and the lab's current textured stone backdrop.
+
+![Lighting Lab overview](docs/screenshots/lighting-lab-overview.png)
 
 **Cornell box.** A ceiling emitter lights a room with red and green side walls,
 a floor block, and a suspended block.
 
 ![Cornell box with colored walls and a ceiling emitter](docs/screenshots/lighting-lab-cornell-box.png)
 
-**Pillar rings.** Amber, teal, and violet lamps light two rings of pillars,
-with colored light and shadows visible between them.
+**Pillar rings.** Amber, teal, and violet lamps light two concentric rings of
+opaque and translucent pillars, with filtered color and shadows crossing the
+ring gaps.
 
 ![Three lamps surrounded by two rings of pillars](docs/screenshots/lighting-lab-pillar-lamps.png)
 
 **Translucent pile.** A white lamp hangs above stepped rows of amber and cyan
-blocks.
+blocks in the pile room.
 
 ![White lamp above a stepped pile of translucent blocks](docs/screenshots/lighting-lab-translucent-pile.png)
-
-**Water particles.** After a few seconds of live simulation, the water forms
-a continuous cyan surface with a crest against the basin's right wall.
-
-![Particle-rendered water with a wave inside the Lighting Lab basin](docs/screenshots/lighting-lab-water-particles.png)
 
 ## Architecture
 
