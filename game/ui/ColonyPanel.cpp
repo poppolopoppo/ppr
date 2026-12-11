@@ -1694,6 +1694,77 @@ namespace pP::colony {
             ImGui::PopFont();
         }
 
+        struct PerformanceWindowContext {
+            const ColonyUiView &m_view;
+            std::optional<ColonyIntent> &m_intent;
+        };
+
+        void drawPerformanceDetails_(void *const context) {
+            auto &ctx = *static_cast<PerformanceWindowContext *>(context);
+            drawPerformance_(ctx.m_view);
+
+            ImGui::SeparatorText("Visual reproduction");
+            if (not ctx.m_view.m_reproduction_text.empty()) {
+                std::string text{ctx.m_view.m_reproduction_text};
+                const float block_height = 5.0f * ImGui::GetTextLineHeight() + 2.0f * ImGui::GetStyle().FramePadding.y;
+                ImGui::InputTextMultiline(
+                    "##performance_reproduction", text.data(), text.size() + 1u, ImVec2{-1.0f, block_height},
+                    ImGuiInputTextFlags_ReadOnly);
+                ImGui::SetItemTooltip("Select and copy this block when reporting a visual issue.");
+            }
+        }
+
+        void drawPerformanceToolbarTail_(void *const context) {
+            auto &ctx = *static_cast<PerformanceWindowContext *>(context);
+            const auto &view = ctx.m_view;
+            ImGui::BeginDisabled(
+                view.m_screenshot == ui::EScreenshotState::pending or
+                view.m_screenshot == ui::EScreenshotState::unavailable);
+            if (ImGui::Button("\uf0c7 Screenshot###performance_screenshot")) {
+                ctx.m_intent = ColonyIntent{.m_kind = EColonyIntent::save_screenshot};
+                ImGui::OpenPopup("Screenshot###performance_screenshot_modal");
+            }
+            ImGui::EndDisabled();
+            if (view.m_screenshot == ui::EScreenshotState::unavailable) {
+                ImGui::SetItemTooltip("Screenshot capture is unavailable in this session.");
+            }
+        }
+
+        void drawScreenshotModal_(const ColonyUiView &view) {
+            if (not ImGui::BeginPopupModal(
+                    "Screenshot###performance_screenshot_modal", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+                return;
+            }
+
+            switch (view.m_screenshot) {
+                case ui::EScreenshotState::pending: ImGui::TextDisabled("Saving screenshot..."); break;
+                case ui::EScreenshotState::failed: ImGui::TextDisabled("Screenshot failed; see the log."); break;
+                case ui::EScreenshotState::unavailable:
+                    ImGui::TextDisabled("Screenshot capture is unavailable in this session.");
+                    break;
+                case ui::EScreenshotState::ready:
+                    if (view.m_saved_screenshot_path.empty()) {
+                        ImGui::TextDisabled("Screenshot is ready.");
+                    } else {
+                        ImGui::TextUnformatted("Saved PNG");
+                        std::string path{view.m_saved_screenshot_path};
+                        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 34.0f);
+                        ImGui::InputText(
+                            "##performance_screenshot_path", path.data(), path.size() + 1u,
+                            ImGuiInputTextFlags_ReadOnly);
+                        if (ImGui::Button("Copy path")) {
+                            ImGui::SetClipboardText(path.c_str());
+                        }
+                    }
+                    break;
+            }
+
+            if (ImGui::Button("Close")) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+
         void drawPerformanceWindow_(
             const ColonyUiView &view, ColonyUiState &state, const float top, std::optional<ColonyIntent> &intent) {
             if (not state.m_performance_open) {
@@ -1702,8 +1773,8 @@ namespace pP::colony {
 
             const auto &io = ImGui::GetIO();
             const float fs = ImGui::GetFontSize();
-            const float width = std::min(fs * 32.0f, io.DisplaySize.x);
-            const float height = std::max(1.0f, std::min(fs * 40.0f, io.DisplaySize.y - top - fs));
+            const float width = std::min(940.0f, io.DisplaySize.x);
+            const float height = std::max(1.0f, std::min(700.0f, io.DisplaySize.y - top - fs));
             ImGui::SetNextWindowPos(
                 ImVec2{std::max(0.0f, io.DisplaySize.x - width - fs * 0.5f), top + fs * 0.5f}, ImGuiCond_FirstUseEver);
             ImGui::SetNextWindowSize(ImVec2{width, height}, ImGuiCond_FirstUseEver);
@@ -1715,57 +1786,24 @@ namespace pP::colony {
                 "Performance", &state.m_performance_open, ImGuiWindowFlags_NoFocusOnAppearing);
             title_font.close();
             if (visible) {
-                // The window-level orientation note keeps the tooltip it had
-                // on the old heading row, but now rides its own marker row so
-                // the title alone reads as the header.
-                ui::helpMarker(
-                    "Inter-frame cadence (never GPU or present time), the game UI lane split, and completed GPU "
-                    "timing. Sampling never drives frame admission. Hover a graph or section marker for its detail.");
+                // Keep a saved size/position on screen without forcing a width
+                // (the panel stays resizable and scrolls when narrowed).
+                const ImVec2 position = ImGui::GetWindowPos();
+                const ImVec2 size = ImGui::GetWindowSize();
+                const float clamped_x = std::clamp(position.x, 0.0f, std::max(0.0f, io.DisplaySize.x - size.x));
+                const float clamped_y = std::clamp(position.y, 0.0f, std::max(0.0f, io.DisplaySize.y - size.y));
+                if (clamped_x != position.x or clamped_y != position.y) {
+                    ImGui::SetWindowPos(ImVec2{clamped_x, clamped_y});
+                }
 
-                // The three histories are the window's default read: drawn first
-                // and unconditionally, so opening Performance shows them without
-                // expanding or scrolling anything.
                 if (view.m_performance != nullptr) {
-                    view.m_performance->drawContents();
+                    PerformanceWindowContext context{view, intent};
+                    view.m_performance->drawContents(
+                        &drawPerformanceDetails_, &context, &drawPerformanceToolbarTail_, &context);
+                } else {
+                    drawPerformance_(view);
                 }
-
-                drawPerformance_(view);
-
-                // The visual-report block lives with the diagnostics: one
-                // copyable capture record and the one-shot screenshot action.
-                ImGui::SeparatorText("Visual reproduction");
-                if (not view.m_reproduction_text.empty()) {
-                    std::string text{view.m_reproduction_text};
-                    const float block_height = 5.0f * ImGui::GetTextLineHeight() +
-                                               2.0f * ImGui::GetStyle().FramePadding.y;
-                    ImGui::InputTextMultiline(
-                        "##performance_reproduction", text.data(), text.size() + 1u, ImVec2{-1.0f, block_height},
-                        ImGuiInputTextFlags_ReadOnly);
-                    ImGui::SetItemTooltip("Select and copy this block when reporting a visual issue.");
-                }
-
-                ImGui::BeginDisabled(
-                    view.m_screenshot == ui::EScreenshotState::pending or
-                    view.m_screenshot == ui::EScreenshotState::unavailable);
-                if (ImGui::Button("Save screenshot (PNG)")) {
-                    intent = ColonyIntent{.m_kind = EColonyIntent::save_screenshot};
-                }
-                ImGui::EndDisabled();
-                if (view.m_screenshot == ui::EScreenshotState::unavailable) {
-                    ImGui::SetItemTooltip("Screenshot capture is unavailable in this session.");
-                }
-                if (view.m_screenshot == ui::EScreenshotState::pending) {
-                    ImGui::TextDisabled("Saving screenshot…");
-                } else if (view.m_screenshot == ui::EScreenshotState::failed) {
-                    ImGui::TextDisabled("Screenshot failed; see the log.");
-                } else if (view.m_screenshot == ui::EScreenshotState::ready and
-                           not view.m_saved_screenshot_path.empty()) {
-                    ImGui::TextDisabled("Saved PNG");
-                    std::string path{view.m_saved_screenshot_path};
-                    ImGui::SetNextItemWidth(-1.0f);
-                    ImGui::InputText(
-                        "##performance_saved_screenshot", path.data(), path.size() + 1u, ImGuiInputTextFlags_ReadOnly);
-                }
+                drawScreenshotModal_(view);
             }
 
             ImGui::End();

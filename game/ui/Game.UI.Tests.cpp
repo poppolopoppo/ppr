@@ -643,8 +643,18 @@ namespace pP::game::tests::detail::presentation {
 
         colony::ColonyPresentation snapshot{.m_speed = 1u};
         pP::ui::PerformanceWidget performance;
-        performance.observe(16.0f, 4.0f);
-        performance.observeGpu(1u, 4.0f);
+        performance.observeFrameInterval(1u, 16.0f);
+        performance.noteFrameExecution(1u, pP::ui::EFramePicture::live);
+        constexpr std::array<pP::ui::ProfileLane, 1u> lanes{
+            pP::ui::ProfileLane{.m_id = "gpu", .m_label = "GPU A+B+C", .m_order = 0u}};
+        constexpr std::array<pP::ui::ProfileScopeSample, 1u> scopes{pP::ui::ProfileScopeSample{
+            .m_id = "gpu.scene",
+            .m_label = "Scene",
+            .m_lane = "gpu",
+            .m_parent = "",
+            .m_milliseconds = 4.0f,
+            .m_order = 0u}};
+        performance.observeProfileScopes(1u, {.m_lanes = lanes, .m_scopes = scopes});
         const colony::ColonyUiView view{.m_colony = &snapshot, .m_performance = &performance};
         colony::ColonyUiState state{};
         const auto frame = [&]() {
@@ -700,7 +710,7 @@ namespace pP::game::tests::detail::presentation {
         PPR_TEST_ASSERT(active("Colony###colony_summary") and active("Performance"));
         PPR_TEST_ASSERT(ImGui::FindWindowByName("##performance_widget") == nullptr);
         auto *const perf_window = ImGui::FindWindowByName("Performance");
-        PPR_TEST_ASSERT(performance.gpuSampleCount() == 1u);
+        PPR_TEST_ASSERT(performance.laneCount() == 1u and performance.scopeCount() == 1u);
         // The three histories and the four dense sections are always drawn:
         // narrowing the window below its content scrolls instead of hiding
         // the default read-out.
@@ -728,7 +738,7 @@ namespace pP::game::tests::detail::presentation {
         state.m_performance_open = false;
         PPR_TEST_ASSERT(not frame().m_intent);
         PPR_TEST_ASSERT(active("Colony###colony_summary") and not active("Performance"));
-        PPR_TEST_ASSERT(performance.sampleCount() == 1u and performance.gpuSampleCount() == 1u);
+        PPR_TEST_ASSERT(performance.sampleCount() == 1u and performance.scopeCount() == 1u);
     };
 
     PPR_UNIT_TEST (inspector_is_a_passive_pointer_readout_only_in_inspect_mode) {
@@ -2118,6 +2128,13 @@ descriptor = "earlier.toml"
         colony::ColonyUiState state{};
         state.m_performance_open = true;
 
+        // The counters, reproduction block and screenshot action live in the
+        // Details sub-panel; the toolbar owns the screenshot button.
+        ::pP::ui::PerformanceWidget performance;
+        performance.setMode(::pP::ui::EPerformanceMode::details);
+        view.m_performance = &performance;
+
+        constexpr std::string_view screenshot_label{"\uf0c7 Screenshot###performance_screenshot"};
         std::optional<colony::ColonyIntent> intent;
         const auto draw = [&] {
             ImGui::NewFrame();
@@ -2138,7 +2155,7 @@ descriptor = "earlier.toml"
         // still renders and capture is reported unavailable while disabled.
         const std::string missing = draw();
         PPR_TEST_ASSERT(not missing.contains("world   ="));
-        PPR_TEST_ASSERT(missing.contains("Save screenshot (PNG)"));
+        PPR_TEST_ASSERT(missing.contains("Screenshot"));
 
         CameraSnapshot camera{};
         camera.m_origin = float3{199.83f, -277.42f, -8.0f};
@@ -2164,7 +2181,7 @@ descriptor = "earlier.toml"
 
         ImGuiWindow *const window = ImGui::FindWindowByName("Performance");
         PPR_TEST_ASSERT(window != nullptr);
-        const ImGuiID button = ImHashStr("Save screenshot (PNG)", 0u, window->ID);
+        const ImGuiID button = ImHashStr(screenshot_label.data(), 0u, window->ID);
         ImGui::FocusWindow(window);
         ImGui::SetNavID(button, ImGuiNavLayer_Main, 0u, ImRect{});
         std::ignore = draw();
@@ -2202,38 +2219,86 @@ descriptor = "earlier.toml"
         PPR_TEST_ASSERT(saved.contains(view.m_saved_screenshot_path));
     };
 
-    PPR_UNIT_TEST (performance_panel_aggregates_retired_frame_gpu_work) {
+    [[nodiscard]] ::pP::ui::ProfileScopeSample publishedScope(
+        const char *const id, const char *const label, const char *const lane, const char *const parent,
+        const u32 order, const float milliseconds) noexcept {
+        return {
+            .m_id = id,
+            .m_label = label,
+            .m_lane = lane,
+            .m_parent = parent,
+            .m_milliseconds = milliseconds,
+            .m_order = order};
+    }
+
+    [[nodiscard]] ::pP::ui::ProfileFrame publishedProfile(
+        const std::initializer_list<::pP::ui::ProfileScopeSample> scopes) noexcept {
+        static constexpr std::array<::pP::ui::ProfileLane, 3u> lanes{
+            ::pP::ui::ProfileLane{.m_id = "main", .m_label = "Main Tick", .m_order = 0u},
+            ::pP::ui::ProfileLane{.m_id = "render", .m_label = "Render CPU", .m_order = 1u},
+            ::pP::ui::ProfileLane{.m_id = "gpu", .m_label = "GPU A+B+C", .m_order = 2u}};
+        return {.m_lanes = lanes, .m_scopes = {scopes.begin(), scopes.size()}};
+    }
+
+    PPR_UNIT_TEST (performance_panel_aggregates_published_frame_gpu_scopes) {
         ::pP::ui::PerformanceWidget performance;
-        performance.observe(8.0f, 6.0f);
-        PPR_TEST_ASSERT(performance.frameAggregateCount() == 0u);
+        performance.observeFrameInterval(11u, 8.0f);
         performance.noteFrameExecution(11u, ::pP::ui::EFramePicture::live);
-        performance.observeFrameAggregate(11u, ::pP::ui::FrameGpuBreakdown{0.9f, 0.5f, 0.3f});
+        performance.observeProfileScopes(
+            11u, publishedProfile({
+                     publishedScope("gpu.scene", "Scene", "gpu", "", 0u, 0.9f),
+                     publishedScope("gpu.resolve", "Resolve", "gpu", "", 1u, 0.5f),
+                     publishedScope("gpu.present", "Present", "gpu", "", 2u, 0.3f),
+                 }));
+
+        // A retained frame presents without executing scene or resolve work.
         performance.noteFrameExecution(12u, ::pP::ui::EFramePicture::retained);
+        performance.observeFrameInterval(13u, 8.0f);
         performance.noteFrameExecution(13u, ::pP::ui::EFramePicture::live);
-        performance.observeFrameAggregate(13u, ::pP::ui::FrameGpuBreakdown{1.2f, 0.7f, 0.4f});
-        // Stale or duplicate deliveries never rewrite history.
-        performance.observeFrameAggregate(11u, ::pP::ui::FrameGpuBreakdown{9.9f, 0.0f, 0.0f});
-        performance.observeFrameAggregate(12u, ::pP::ui::FrameGpuBreakdown{9.9f, 0.0f, 0.0f});
-        PPR_TEST_ASSERT(performance.frameAggregateCount() == 2u);
-        const auto stats = performance.frameAggregateStatistics();
-        PPR_TEST_ASSERT(stats.m_minimum == 1.7f and stats.m_maximum == 2.3f);
-        PPR_TEST_ASSERT(performance.frameExecutionCount() == 3u);
-        PPR_TEST_ASSERT(performance.frameExecutionAt(0u).m_picture == ::pP::ui::EFramePicture::live);
-        PPR_TEST_ASSERT(performance.frameExecutionAt(1u).m_picture == ::pP::ui::EFramePicture::retained);
+        performance.observeProfileScopes(
+            13u, publishedProfile({
+                     publishedScope("gpu.scene", "Scene", "gpu", "", 0u, 1.2f),
+                     publishedScope("gpu.resolve", "Resolve", "gpu", "", 1u, 0.7f),
+                     publishedScope("gpu.present", "Present", "gpu", "", 2u, 0.4f),
+                 }));
+
+        PPR_TEST_ASSERT(performance.scopeCount() == 3u);
+        PPR_TEST_ASSERT(performance.laneCount() == 3u);
+        PPR_TEST_ASSERT(performance.scopeValue("gpu.scene") == 1.2f);
+        PPR_TEST_ASSERT(performance.scopeValue("gpu.present") == 0.4f);
+        const auto scene = performance.scopeStatistics("gpu.scene");
+        PPR_TEST_ASSERT(scene.m_average > 1.04f and scene.m_average < 1.06f);
+        PPR_TEST_ASSERT(scene.m_minimum == 0.9f and scene.m_maximum == 1.2f);
         PPR_TEST_ASSERT(performance.framesPerSecond() > 124.0f and performance.framesPerSecond() < 126.0f);
     };
 
     PPR_UNIT_TEST (performance_panel_main_tick_reports_update_work_not_frame_cadence) {
         ::pP::ui::PerformanceWidget performance;
-        performance.observe(16.0f, 4.0f);
-        constexpr ::pP::ui::MainTickSample tick{.m_total = 2.0f, .m_phases = {0.2f, 0.3f, 1.2f, 0.3f}};
-        performance.observeMainTick(7u, tick);
-        performance.observeMainTick(7u, tick);
-        PPR_TEST_ASSERT(performance.mainTickCount() == 1u);
-        const auto stats = performance.mainTickStatistics();
+        performance.observeFrameInterval(16.0f);
+        const auto publish_tick = [&] {
+            performance.observeProfileScopes(
+                7u, publishedProfile({
+                        publishedScope("main.total", "Main Tick", "main", "", 0u, 2.0f),
+                        publishedScope("main.phase.ui", "UI observation", "main", "main.total", 1u, 0.2f),
+                        publishedScope("main.phase.input", "Selection/input", "main", "main.total", 2u, 0.3f),
+                        publishedScope("main.phase.sim", "Sim/admit", "main", "main.total", 3u, 1.2f),
+                        publishedScope("main.phase.panel", "Panel", "main", "main.total", 4u, 0.3f),
+                    }));
+        };
+        publish_tick();
+        // Re-publishing the same frame updates the history in place.
+        publish_tick();
+
+        const auto stats = performance.scopeStatistics("main.total");
         PPR_TEST_ASSERT(stats.m_average == 2.0f);
-        PPR_TEST_ASSERT(performance.mainPhaseStatistics(2u).m_average == 1.2f);
+        PPR_TEST_ASSERT(performance.scopeStatistics("main.phase.sim").m_average == 1.2f);
         PPR_TEST_ASSERT(stats.m_average < performance.frameStatistics().m_average);
+
+        performance.observeProfileScopes(
+            7u, publishedProfile({
+                    publishedScope("render.wait", "Wait for GPU", "render", "render.execute", 1u, 2.5f),
+                }));
+        PPR_TEST_ASSERT(performance.scopeValue("render.wait") == 2.5f);
     };
 
     PPR_UNIT_TEST (performance_panel_draws_aggregated_gpu_and_execution_history) {
@@ -2252,14 +2317,26 @@ descriptor = "earlier.toml"
         io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
 
         ::pP::ui::PerformanceWidget performance;
-        performance.observe(8.0f, 6.0f);
+        // Fill the full window so the history plot exercises every sample.
+        for (u32 index = 0u; index < 300u; ++index) {
+            performance.observeFrameInterval(7u, 8.0f + static_cast<float>(index % 7u) * 0.25f);
+        }
         performance.noteFrameExecution(3u, ::pP::ui::EFramePicture::live);
-        performance.observeFrameAggregate(3u, ::pP::ui::FrameGpuBreakdown{0.9f, 0.5f, 0.3f});
+        performance.observeProfileScopes(
+            3u, publishedProfile({
+                    publishedScope("main.total", "Main Tick", "main", "", 0u, 2.0f),
+                    publishedScope("main.phase.ui", "UI observation", "main", "main.total", 1u, 0.2f),
+                    publishedScope("render.execute", "Execute", "render", "", 0u, 3.0f),
+                    publishedScope("render.wait", "Wait for GPU", "render", "render.execute", 1u, 0.5f),
+                    publishedScope("gpu.scene", "Scene", "gpu", "", 0u, 1.2f),
+                    publishedScope("gpu.resolve", "Resolve", "gpu", "", 1u, 0.5f),
+                    publishedScope("gpu.present", "Present", "gpu", "", 2u, 0.3f),
+                }));
+        performance.observeFrameInterval(4u, 8.5f);
         performance.noteFrameExecution(4u, ::pP::ui::EFramePicture::retained);
-        constexpr ::pP::ui::MainTickSample tick{.m_total = 2.0f, .m_phases = {0.2f, 0.3f, 1.2f, 0.3f}};
-        performance.observeMainTick(4u, tick);
 
         ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2{1100.0f, 760.0f}, ImGuiCond_Always);
         ImGui::Begin("Performance");
         ImGui::LogToBuffer();
         performance.drawContents();
@@ -2268,10 +2345,207 @@ descriptor = "earlier.toml"
         ImGui::End();
         ImGui::Render();
 
-        PPR_TEST_ASSERT(text.contains("retired A+B+C"));
+        PPR_TEST_ASSERT(text.contains("Compact HUD"));
+        PPR_TEST_ASSERT(text.contains("Raw Tables"));
         PPR_TEST_ASSERT(text.contains("FPS"));
-        PPR_TEST_ASSERT(text.contains("Main tick"));
+        PPR_TEST_ASSERT(text.contains("Main Tick"));
+        PPR_TEST_ASSERT(text.contains("GPU A+B+C"));
         PPR_TEST_ASSERT(text.contains("retained (present only)"));
+        PPR_TEST_ASSERT(text.contains("Frame History"));
+        PPR_TEST_ASSERT(text.contains("Concurrency Waterfall"));
+    };
+
+    PPR_UNIT_TEST (performance_panel_draws_raw_telemetry_table) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        ImGui::SetCurrentContext(context);
+        ImGuiIO &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DeltaTime = 1.0f / 60.0f;
+        io.DisplaySize = ImVec2{1280.0f, 800.0f};
+        io.Fonts->AddFontDefault();
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        ::pP::ui::PerformanceWidget performance;
+        for (u32 index = 0u; index < 300u; ++index) {
+            performance.observeFrameInterval(3u, 8.0f + static_cast<float>(index % 7u) * 0.25f);
+        }
+        performance.noteFrameExecution(3u, ::pP::ui::EFramePicture::live);
+        performance.observeProfileScopes(
+            3u, publishedProfile({
+                    publishedScope("main.total", "Main Tick", "main", "", 0u, 2.0f),
+                    publishedScope("main.phase.sim", "Sim/admit", "main", "main.total", 1u, 1.2f),
+                    publishedScope("render.execute", "Execute", "render", "", 0u, 3.0f),
+                    publishedScope("render.wait", "Wait for GPU", "render", "render.execute", 1u, 0.5f),
+                    publishedScope("gpu.scene", "Scene", "gpu", "", 0u, 1.0f),
+                    publishedScope("gpu.scene.lighting", "Lighting", "gpu", "gpu.scene", 1u, 0.6f),
+                    publishedScope("gpu.scene.lighting.source", "Source", "gpu", "gpu.scene.lighting", 2u, 0.4f),
+                    publishedScope("gpu.scene.lighting.bridge", "Bridge", "gpu", "gpu.scene.lighting", 3u, 0.2f),
+                    publishedScope("gpu.scene.other", "Scene other", "gpu", "gpu.scene", 4u, 0.1f),
+                    publishedScope("gpu.resolve", "Resolve", "gpu", "", 1u, 0.5f),
+                    publishedScope("gpu.present", "Present", "gpu", "", 2u, 0.3f),
+                }));
+        performance.setMode(::pP::ui::EPerformanceMode::raw);
+
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2{940.0f, 700.0f}, ImGuiCond_Always);
+        ImGui::Begin("Performance");
+        ImGui::LogToBuffer();
+        performance.drawContents();
+        const std::string text{context->LogBuffer.c_str()};
+        ImGui::LogFinish();
+        ImGui::End();
+        ImGui::Render();
+
+        PPR_TEST_ASSERT(text.contains("Raw Telemetry & Spike Diff Table"));
+        PPR_TEST_ASSERT(text.contains("Baseline"));
+        PPR_TEST_ASSERT(text.contains("Budget Share"));
+        PPR_TEST_ASSERT(text.contains("Export CSV"));
+        PPR_TEST_ASSERT(text.contains("GPU A+B+C"));
+        PPR_TEST_ASSERT(text.contains("Scene"));
+        PPR_TEST_ASSERT(text.contains("- Lighting"));
+        PPR_TEST_ASSERT(text.contains("- Source"));
+        PPR_TEST_ASSERT(text.contains("- Bridge"));
+        PPR_TEST_ASSERT(text.contains("Scene other"));
+
+        // The top plots must fit without scrollbars; the hierarchical table
+        // body may scroll under the pinned toolbar.
+        const auto find_child_window = [](const std::string_view fragment) -> ImGuiWindow * {
+            for (ImGuiWindow *const window: ImGui::GetCurrentContext()->Windows) {
+                if (window->Name != nullptr and
+                    std::string_view{window->Name}.find(fragment) != std::string_view::npos) {
+                    return window;
+                }
+            }
+            return nullptr;
+        };
+        for (const char *const fragment: {"perf_history", "perf_waterfall"}) {
+            ImGuiWindow *const child_window = find_child_window(fragment);
+            PPR_TEST_ASSERT(child_window != nullptr);
+            PPR_TEST_ASSERT(child_window->ScrollMax.y == 0.0f);
+        }
+
+        // A clipped/narrow host must still pair every child with EndChild.
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2{260.0f, 200.0f}, ImGuiCond_Always);
+        ImGui::Begin("PerformanceNarrow");
+        performance.drawContents();
+        ImGui::End();
+        ImGui::Render();
+    };
+
+    PPR_UNIT_TEST (performance_panel_details_tab_delegates_body_and_toolbar_tail) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        ImGui::SetCurrentContext(context);
+        ImGuiIO &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DeltaTime = 1.0f / 60.0f;
+        io.DisplaySize = ImVec2{1280.0f, 800.0f};
+        io.Fonts->AddFontDefault();
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        ::pP::ui::PerformanceWidget performance;
+        performance.observeFrameInterval(3u, 8.0f);
+        performance.noteFrameExecution(3u, ::pP::ui::EFramePicture::live);
+        performance.observeProfileScopes(
+            3u, publishedProfile({
+                    publishedScope("main.total", "Main Tick", "main", "", 0u, 2.0f),
+                    publishedScope("render.execute", "Execute", "render", "", 0u, 3.0f),
+                    publishedScope("gpu.scene", "Scene", "gpu", "", 0u, 1.0f),
+                    publishedScope("gpu.resolve", "Resolve", "gpu", "", 1u, 0.5f),
+                    publishedScope("gpu.present", "Present", "gpu", "", 2u, 0.3f),
+                }));
+        performance.setMode(::pP::ui::EPerformanceMode::details);
+
+        bool details_ran = false;
+        const auto details = [](void *const context) {
+            *static_cast<bool *>(context) = true;
+            ImGui::TextUnformatted("DETAILS-BODY");
+        };
+        const auto toolbar_tail = [](void *) { ImGui::TextUnformatted("TOOLBAR-TAIL"); };
+
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2{1100.0f, 760.0f}, ImGuiCond_Always);
+        ImGui::Begin("PerformanceDetails");
+        ImGui::LogToBuffer();
+        performance.drawContents(details, &details_ran, toolbar_tail, nullptr);
+        const std::string text{context->LogBuffer.c_str()};
+        ImGui::LogFinish();
+        ImGui::End();
+        ImGui::Render();
+
+        PPR_TEST_ASSERT(details_ran);
+        PPR_TEST_ASSERT(text.contains("DETAILS-BODY"));
+        PPR_TEST_ASSERT(text.contains("TOOLBAR-TAIL"));
+        PPR_TEST_ASSERT(text.contains("Compact HUD"));
+        PPR_TEST_ASSERT(text.contains("Details"));
+    };
+
+    PPR_UNIT_TEST (performance_panel_accepts_a_new_lane_and_scope_without_naming_it) {
+        ImGuiContext *const context = ImGui::CreateContext();
+        PPR_DEFER {
+            ImGui::DestroyContext(context);
+        };
+        ImGui::SetCurrentContext(context);
+        ImGuiIO &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DeltaTime = 1.0f / 60.0f;
+        io.DisplaySize = ImVec2{1280.0f, 800.0f};
+        io.Fonts->AddFontDefault();
+        unsigned char *pixels{};
+        int width{}, height{};
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+        // A producer the panel has never heard of publishes a complete lane.
+        static constexpr std::array<::pP::ui::ProfileLane, 1u> lanes{
+            ::pP::ui::ProfileLane{.m_id = "audio", .m_label = "Audio Mix", .m_order = 9u}};
+        static constexpr std::array<::pP::ui::ProfileScopeSample, 2u> scopes{
+            ::pP::ui::ProfileScopeSample{
+                .m_id = "audio.total",
+                .m_label = "Audio Mix",
+                .m_lane = "audio",
+                .m_parent = "",
+                .m_milliseconds = 1.5f,
+                .m_order = 0u},
+            ::pP::ui::ProfileScopeSample{
+                .m_id = "audio.codec",
+                .m_label = "Codec",
+                .m_lane = "audio",
+                .m_parent = "audio.total",
+                .m_milliseconds = 1.1f,
+                .m_order = 1u}};
+
+        ::pP::ui::PerformanceWidget performance;
+        performance.observeFrameInterval(5u, 8.0f);
+        performance.noteFrameExecution(5u, ::pP::ui::EFramePicture::live);
+        performance.observeProfileScopes(5u, {.m_lanes = lanes, .m_scopes = scopes});
+
+        PPR_TEST_ASSERT(performance.laneCount() == 1u);
+        PPR_TEST_ASSERT(performance.scopeCount() == 2u);
+        PPR_TEST_ASSERT(performance.scopeValue("audio.codec") == 1.1f);
+
+        performance.setMode(::pP::ui::EPerformanceMode::raw);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2{1000.0f, 700.0f}, ImGuiCond_Always);
+        ImGui::Begin("PerformanceUnknownLane");
+        ImGui::LogToBuffer();
+        performance.drawContents();
+        const std::string text{context->LogBuffer.c_str()};
+        ImGui::LogFinish();
+        ImGui::End();
+        ImGui::Render();
+
+        PPR_TEST_ASSERT(text.contains("Audio Mix"));
+        PPR_TEST_ASSERT(text.contains("Codec"));
     };
 
     PPR_UNIT_TEST (display_panel_sharpen_control_writes_the_live_post_draft) {
@@ -2524,9 +2798,12 @@ namespace pP::game::tests {
             detail::presentation::unsaved_edits_allow_cancel_while_a_save_settles,
             detail::presentation::lighting_post_draft_validates_and_resets,
             detail::presentation::performance_panel_reports_reproduction_values,
-            detail::presentation::performance_panel_aggregates_retired_frame_gpu_work,
+            detail::presentation::performance_panel_aggregates_published_frame_gpu_scopes,
             detail::presentation::performance_panel_main_tick_reports_update_work_not_frame_cadence,
             detail::presentation::performance_panel_draws_aggregated_gpu_and_execution_history,
+            detail::presentation::performance_panel_draws_raw_telemetry_table,
+            detail::presentation::performance_panel_details_tab_delegates_body_and_toolbar_tail,
+            detail::presentation::performance_panel_accepts_a_new_lane_and_scope_without_naming_it,
             detail::presentation::display_panel_sharpen_control_writes_the_live_post_draft,
             detail::presentation::live_ev_limit_edits_remain_ordered_and_valid,
         });

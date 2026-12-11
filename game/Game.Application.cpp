@@ -189,6 +189,58 @@ namespace demo {
     }
 
     // ------------------------------------------------------------------
+    // published profiling scopes
+    // ------------------------------------------------------------------
+
+    inline constexpr std::string_view kMainLaneId{"main"};
+    inline constexpr std::string_view kRenderLaneId{"render"};
+    inline constexpr std::string_view kGpuLaneId{"gpu"};
+
+    inline constexpr std::size_t kMainTickPhaseCount{4u};
+    inline constexpr std::array<const char *, kMainTickPhaseCount> kMainTickPhaseNames{
+        "UI observation", "Selection/input", "Sim/admit", "Panel"};
+
+    /// Fixed-capacity writer for the scopes one producer knows about this
+    /// frame. The panel copies every string during the publish call, so
+    /// labels may borrow stack storage owned by the caller.
+    struct ProfileScopeBatch {
+        std::array<ui::ProfileLane, 8u> m_lanes{};
+        std::array<ui::ProfileScopeSample, 48u> m_scopes{};
+        std::size_t m_lane_count{};
+        std::size_t m_scope_count{};
+
+        void lane(const std::string_view id, const std::string_view label, const u32 order) noexcept {
+            PPR_ASSERT(m_lane_count < m_lanes.size());
+            if (m_lane_count == m_lanes.size()) {
+                return;
+            }
+            m_lanes[m_lane_count++] = {.m_id = id, .m_label = label, .m_order = order};
+        }
+
+        void scope(
+            const std::string_view id, const std::string_view label, const std::string_view lane_id,
+            const std::string_view parent, const u32 order, const float milliseconds) noexcept {
+            PPR_ASSERT(m_scope_count < m_scopes.size());
+            if (m_scope_count == m_scopes.size()) {
+                return;
+            }
+            m_scopes[m_scope_count++] = {
+                .m_id = id,
+                .m_label = label,
+                .m_lane = lane_id,
+                .m_parent = parent,
+                .m_milliseconds = milliseconds,
+                .m_order = order};
+        }
+
+        [[nodiscard]] ui::ProfileFrame frame() const noexcept {
+            return {
+                .m_lanes = std::span{m_lanes}.first(m_lane_count),
+                .m_scopes = std::span{m_scopes}.first(m_scope_count)};
+        }
+    };
+
+    // ------------------------------------------------------------------
     // interactive editor
     // ------------------------------------------------------------------
 
@@ -881,23 +933,38 @@ namespace demo {
         float m_main_ms_last{0.0f};
 
         std::optional<RenderExecutionSample> m_last_execution{};
-        std::array<std::optional<GpuFrameTiming>, kRenderStageCount> m_display_gpu_stages{};
 
-        // One in-flight live frame whose A+B+C submissions are still retiring.
-        // Measurements arrive across editor drains, so the panel aggregate is
-        // assembled here rather than from a single frame result.
-        struct PendingFrameAggregate {
-            std::array<FenceCompletionValue, kRenderStageCount> m_submission{};
-            std::array<float, kRenderStageCount> m_milliseconds{};
-            std::array<bool, kRenderStageCount> m_expected{};
-            std::array<bool, kRenderStageCount> m_retired{};
-            u64 m_frame_id{};
-            u32 m_expected_count{};
-            u32 m_retired_count{};
-            bool m_active{};
+        // Newest accepted scene submissions, used to attach the asynchronous
+        // HRC lighting solve to the frame that produced it.
+        struct SceneSubmissionFrame {
+            FenceCompletionValue m_submission{};
+            u64 m_frame{};
+            bool m_valid{};
         };
-        static constexpr std::size_t kPendingAggregateCapacity = 8u;
-        std::array<PendingFrameAggregate, kPendingAggregateCapacity> m_pending_aggregates{};
+        static constexpr std::size_t kSceneSubmissionFrameCapacity = 8u;
+        std::array<SceneSubmissionFrame, kSceneSubmissionFrameCapacity> m_scene_submission_frames{};
+        u32 m_scene_submission_frame_cursor{};
+
+        // A live or retained frame's submitted GPU stages retire across editor
+        // drains. Publish its aggregate only when every expected stage has a
+        // measurement so the panel never shows partial A+B or A+B+C work.
+        struct PendingGpuFrame {
+            struct Stage {
+                FenceCompletionValue m_submission{};
+                float m_milliseconds{};
+                std::array<std::optional<float>, kGpuSceneRangeCount> m_scene_ranges{};
+                bool m_expected{};
+                bool m_retired{};
+            };
+            std::array<Stage, kRenderStageCount> m_stages{};
+            u64 m_frame_id{};
+            u32 m_expected{};
+            u32 m_retired{};
+            bool m_active{};
+            bool m_has_hrc_timing{};
+        };
+        static constexpr std::size_t kPendingGpuFrameCapacity = 8u;
+        std::array<PendingGpuFrame, kPendingGpuFrameCapacity> m_pending_gpu_frames{};
 
         [[nodiscard]] float laneExecuteMs_() const noexcept {
             return m_last_execution ? std::chrono::duration<float, std::milli>(m_last_execution->m_execution).count()
@@ -7375,7 +7442,7 @@ namespace demo {
                 m_frame_max = frame_ms;
             }
 
-            m_performance_widget.observeFrameInterval(frame_ms);
+            m_performance_widget.observeFrameInterval(getFrameIndex(), frame_ms);
         }
 
         void publishPanelWorld_() {
@@ -10602,9 +10669,14 @@ namespace demo {
             }
             settleScreenshot_(result);
             settleCaptureFrame_(result);
+            // Record the presented frame (and its present timing) before the
+            // render observation so the per-frame record exists for the id.
+            observeGpuTimings_(result);
+            if (result.m_hrc_timing) {
+                publishLightingScopes_(*result.m_hrc_timing);
+            }
+            publishRenderScopes_(result);
             if (result.m_execution_sample) {
-                m_last_execution = result.m_execution_sample;
-                m_performance_widget.observeRenderExecution(laneExecuteMs_());
                 if (m_worldgen_report) {
                     auto &phase = m_worldgen_observations[observationPhase_()];
                     ++phase.m_executions;
@@ -10613,7 +10685,6 @@ namespace demo {
                 }
             }
 
-            observeGpuTimings_(result);
             if (m_worldgen_acceptance and surface_presented and picture) {
                 ++m_acceptance_presentations;
                 m_acceptance_presented_pixel_scale = picture->m_grid.m_pixel_scale;
@@ -10756,95 +10827,94 @@ namespace demo {
             // Execution history is independent of GPU retirement: record what
             // this frame presented so the panel can show live/retained runs.
             const ui::EFramePicture picture = [&] {
+                if (frame.m_dropped) {
+                    return ui::EFramePicture::rejected;
+                }
                 if (not frame.m_scene_source) {
                     return ui::EFramePicture::absent;
                 }
                 return *frame.m_scene_source == EFrameSceneSource::retained_c ? ui::EFramePicture::retained
                                                                               : ui::EFramePicture::live;
             }();
-            m_performance_widget.noteFrameExecution(frame.m_frame_id, picture);
+            const ui::EFrameReason reason = [&] {
+                if (frame.m_dropped) {
+                    switch (frame.m_drop_reason) {
+                        case ERenderFrameDrop::writer_sealed: return ui::EFrameReason::rejected_writer_sealed;
+                        case ERenderFrameDrop::stale_boundary: return ui::EFrameReason::rejected_stale_boundary;
+                        case ERenderFrameDrop::obsolete_surface: return ui::EFrameReason::rejected_obsolete_surface;
+                        case ERenderFrameDrop::queue_full: return ui::EFrameReason::rejected_queue_full;
+                        case ERenderFrameDrop::stage_capacity: return ui::EFrameReason::rejected_stage_capacity;
+                        case ERenderFrameDrop::client_capacity: return ui::EFrameReason::rejected_client_capacity;
+                        case ERenderFrameDrop::none:
+                        case ERenderFrameDrop::count: return ui::EFrameReason::rejected_unknown;
+                    }
+                    return ui::EFrameReason::rejected_unknown;
+                }
+                if (not frame.m_scene_source) {
+                    return ui::EFrameReason::absent_no_world;
+                }
+                return *frame.m_scene_source == EFrameSceneSource::retained_c ? ui::EFrameReason::retained_latched
+                                                                              : ui::EFrameReason::none;
+            }();
+            m_performance_widget.noteFrameExecution(frame.m_frame_id, picture, reason);
 
-            if (not batch.m_supported.has_value()) {
+            const RenderStageResult &scene_stage = frame.m_stages[kRenderStageScene];
+            if (scene_stage.m_settlement == FrameSettlement::kSubmitted) {
+                recordSceneSubmission_(scene_stage.m_submission, frame.m_frame_id);
+            }
+
+            if (not batch.m_supported.has_value() or not *batch.m_supported) {
                 return;
             }
 
-            // Live frames stage A+B+C; track their submissions so their retired
-            // aggregate can be assembled across drains.
-            if (picture == ui::EFramePicture::live) {
-                registerPendingAggregate_(frame);
-            }
-
-            bool changed = false;
-            for (const auto &timing: std::span{batch.m_samples}.first(batch.m_count)) {
+            // Every stage this frame submitted is expected to retire with a
+            // measurement. A retained frame submits only C, so its aggregate is
+            // the present-only cost.
+            registerPendingGpuFrame_(frame);
+            for (const GpuFrameTiming &timing: std::span{batch.m_samples}.first(batch.m_count)) {
                 if (not timing.m_stage) {
                     continue;
                 }
-
-                const auto &identity = *timing.m_stage;
-                if (identity.m_stage == kRenderStagePresent) {
-                    m_performance_widget.observeGpu(timing.m_submission, timing.m_milliseconds);
+                const GpuStageIdentity &identity = *timing.m_stage;
+                if (identity.m_stage >= kRenderStageCount) {
+                    continue;
                 }
-
-                auto &last = m_display_gpu_stages[identity.m_stage];
-                if (not last or last->m_submission < timing.m_submission) {
-                    last = timing;
-                    changed = true;
-                }
-
-                collectPendingAggregate_(
-                    identity.m_frame_id, identity.m_stage, timing.m_submission, timing.m_milliseconds);
-            }
-
-            if (changed) {
-                constexpr std::array labels{"A / Scene", "B / Resolve", "C / Present"};
-                constexpr std::array child_labels{
-                    "  Lighting (projection and HRC)", "  Particle prepare", "  Solid/liquid particles", "  Gas"};
-                std::array<ui::GpuPassSample, kRenderStageCount + kGpuSceneRangeCount> passes{};
-                u32 written{};
-                for (u32 stage = 0u; stage < kRenderStageCount; ++stage) {
-                    if (const auto &timing = m_display_gpu_stages[stage]) {
-                        passes[written++] = {
-                            std::format(
-                                "{} (frame {}, gen {}, fence {})", labels[stage], timing->m_stage->m_frame_id,
-                                timing->m_stage->m_surface_generation, timing->m_submission),
-                            timing->m_milliseconds};
-                        for (u32 child = 0u; child < timing->m_scene_ranges.size(); ++child) {
-                            if (const auto milliseconds = timing->m_scene_ranges[child]) {
-                                passes[written++] = {child_labels[child], *milliseconds};
-                            }
-                        }
-                    }
-                }
-
-                m_performance_widget.setGpuPasses(std::span{passes}.first(written));
+                collectPendingGpuStage_(identity.m_frame_id, identity.m_stage, timing.m_submission, timing);
             }
         }
 
-        void registerPendingAggregate_(const RenderFrameResult &frame) {
-            PendingFrameAggregate entry{};
+        void registerPendingGpuFrame_(const RenderFrameResult &frame) noexcept {
+            for (const PendingGpuFrame &existing: m_pending_gpu_frames) {
+                if (existing.m_active and existing.m_frame_id == frame.m_frame_id) {
+                    return;
+                }
+            }
+
+            PendingGpuFrame entry{};
             entry.m_frame_id = frame.m_frame_id;
             for (u32 stage = 0u; stage < kRenderStageCount; ++stage) {
-                if (frame.m_stages[stage].m_settlement != FrameSettlement::kSubmitted) {
+                const RenderStageResult &result = frame.m_stages[stage];
+                if (result.m_settlement != FrameSettlement::kSubmitted or result.m_submission == kFenceValueNone) {
                     continue;
                 }
-                entry.m_expected[stage] = true;
-                entry.m_submission[stage] = frame.m_stages[stage].m_submission;
-                ++entry.m_expected_count;
+                entry.m_stages[stage].m_expected = true;
+                entry.m_stages[stage].m_submission = result.m_submission;
+                ++entry.m_expected;
             }
-            if (entry.m_expected_count == 0u) {
+            if (entry.m_expected == 0u) {
                 return;
             }
 
-            PendingFrameAggregate *slot = nullptr;
-            for (PendingFrameAggregate &candidate: m_pending_aggregates) {
+            PendingGpuFrame *slot = nullptr;
+            for (PendingGpuFrame &candidate: m_pending_gpu_frames) {
                 if (not candidate.m_active) {
                     slot = &candidate;
                     break;
                 }
             }
             if (slot == nullptr) {
-                slot = &m_pending_aggregates.front();
-                for (PendingFrameAggregate &candidate: m_pending_aggregates) {
+                slot = &m_pending_gpu_frames.front();
+                for (PendingGpuFrame &candidate: m_pending_gpu_frames) {
                     if (candidate.m_frame_id < slot->m_frame_id) {
                         slot = &candidate;
                     }
@@ -10855,33 +10925,189 @@ namespace demo {
             *slot = entry;
         }
 
-        void collectPendingAggregate_(
-            const u64 frame_id, const u32 stage, const FenceCompletionValue submission, const float milliseconds) {
-            if (stage >= kRenderStageCount) {
-                return;
-            }
-
-            for (PendingFrameAggregate &entry: m_pending_aggregates) {
+        void collectPendingGpuStage_(
+            const u64 frame_id, const u32 stage, const FenceCompletionValue submission,
+            const GpuFrameTiming &timing) noexcept {
+            for (PendingGpuFrame &entry: m_pending_gpu_frames) {
                 if (not entry.m_active or entry.m_frame_id != frame_id) {
                     continue;
                 }
-                if (not entry.m_expected[stage] or entry.m_retired[stage] or entry.m_submission[stage] != submission) {
+
+                PendingGpuFrame::Stage &slot = entry.m_stages[stage];
+                if (not slot.m_expected or slot.m_retired or slot.m_submission != submission) {
                     return;
                 }
 
-                entry.m_retired[stage] = true;
-                entry.m_milliseconds[stage] = milliseconds;
-                ++entry.m_retired_count;
-                if (entry.m_retired_count == entry.m_expected_count) {
-                    const ui::FrameGpuBreakdown breakdown{
-                        .m_scene = entry.m_milliseconds[kRenderStageScene],
-                        .m_resolve = entry.m_milliseconds[kRenderStageResolve],
-                        .m_present = entry.m_milliseconds[kRenderStagePresent]};
-                    m_performance_widget.observeFrameAggregate(entry.m_frame_id, breakdown);
+                slot.m_retired = true;
+                slot.m_milliseconds = timing.m_milliseconds;
+                slot.m_scene_ranges = timing.m_scene_ranges;
+                ++entry.m_retired;
+                if (entry.m_retired == entry.m_expected) {
+                    publishPendingGpuFrame_(entry);
                     entry.m_active = false;
                 }
                 return;
             }
+        }
+
+        void publishPendingGpuFrame_(const PendingGpuFrame &entry) noexcept {
+            ProfileScopeBatch scopes;
+            scopes.lane(kGpuLaneId, "GPU A+B+C", 2u);
+            for (u32 stage = 0u; stage < kRenderStageCount; ++stage) {
+                if (entry.m_stages[stage].m_retired) {
+                    appendGpuStageScopes_(scopes, entry.m_stages[stage], stage, entry.m_has_hrc_timing);
+                }
+            }
+            if (scopes.m_scope_count != 0u) {
+                m_performance_widget.observeProfileScopes(entry.m_frame_id, scopes.frame());
+            }
+        }
+
+        void appendGpuStageScopes_(
+            ProfileScopeBatch &scopes, const PendingGpuFrame::Stage &stage, const u32 index,
+            const bool has_hrc_timing) noexcept {
+            static constexpr std::array<std::string_view, kRenderStageCount> kStageIds{
+                "gpu.scene", "gpu.resolve", "gpu.present"};
+            static constexpr std::array<const char *, kRenderStageCount> kStageLabels{"Scene", "Resolve", "Present"};
+            static constexpr std::array<std::string_view, kGpuSceneRangeCount> kSceneRangeIds{
+                "gpu.scene.lighting", "gpu.scene.particles", "gpu.scene.solid_liquid", "gpu.scene.gas",
+                "gpu.scene.background", "gpu.scene.actors", "gpu.scene.terrain", "gpu.scene.transparency"};
+            static constexpr std::array<const char *, kGpuSceneRangeCount> kSceneRangeLabels{
+                "Lighting", "Particles", "Solid/liquid", "Gas", "Background", "Actors", "Terrain", "Transparency"};
+
+            scopes.scope(kStageIds[index], kStageLabels[index], kGpuLaneId, {}, index, stage.m_milliseconds);
+            if (index != kRenderStageScene) {
+                return;
+            }
+
+            float covered = 0.0f;
+            for (u32 range = 0u; range < kGpuSceneRangeCount; ++range) {
+                const auto milliseconds = stage.m_scene_ranges[range];
+                if (not milliseconds) {
+                    continue;
+                }
+                covered += *milliseconds;
+                // An earlier HRC solve already published the detailed Lighting
+                // group for this frame; the stage A range must not replace it.
+                if (range == static_cast<u32>(EGpuSceneRange::lighting) and has_hrc_timing) {
+                    continue;
+                }
+                scopes.scope(
+                    kSceneRangeIds[range], kSceneRangeLabels[range], kGpuLaneId, kStageIds[index], 10u + range,
+                    *milliseconds);
+            }
+            if (stage.m_milliseconds > covered) {
+                scopes.scope(
+                    "gpu.scene.other", "Scene other", kGpuLaneId, kStageIds[index], 30u,
+                    stage.m_milliseconds - covered);
+            }
+        }
+
+        void recordSceneSubmission_(const FenceCompletionValue submission, const u64 frame) noexcept {
+            if (submission == kFenceValueNone) {
+                return;
+            }
+
+            SceneSubmissionFrame &slot =
+                m_scene_submission_frames[m_scene_submission_frame_cursor++ % kSceneSubmissionFrameCapacity];
+            slot = {.m_submission = submission, .m_frame = frame, .m_valid = true};
+        }
+
+        [[nodiscard]] std::optional<u64> frameForSceneSubmission_(
+            const FenceCompletionValue submission) const noexcept {
+            for (const SceneSubmissionFrame &slot: m_scene_submission_frames) {
+                if (slot.m_valid and slot.m_submission == submission) {
+                    return slot.m_frame;
+                }
+            }
+            return std::nullopt;
+        }
+
+        void publishLightingScopes_(const RenderFrameResult::HrcTimingSample &timing) noexcept {
+            const std::optional<u64> frame_id = frameForSceneSubmission_(timing.m_submission);
+            if (not frame_id) {
+                return;
+            }
+
+            // If the frame's aggregate is still waiting for B/C, remember that
+            // the detailed Lighting group already owns the lighting sample.
+            for (PendingGpuFrame &entry: m_pending_gpu_frames) {
+                if (entry.m_active and entry.m_frame_id == *frame_id) {
+                    entry.m_has_hrc_timing = true;
+                    break;
+                }
+            }
+
+            static constexpr std::array<std::string_view, 7u> kStageIds{
+                "gpu.scene.lighting.source", "gpu.scene.lighting.trace", "gpu.scene.lighting.upsweep",
+                "gpu.scene.lighting.sky", "gpu.scene.lighting.down", "gpu.scene.lighting.draw",
+                "gpu.scene.lighting.bridge"};
+            static constexpr std::array<const char *, 7u> kStageLabels{
+                "Source", "Trace", "Upsweep", "Sky", "Down", "Draw", "Bridge"};
+
+            ProfileScopeBatch scopes;
+            scopes.lane(kGpuLaneId, "GPU A+B+C", 2u);
+            float total = 0.0f;
+            for (const float milliseconds: timing.m_stages) {
+                total += milliseconds;
+            }
+            scopes.scope("gpu.scene.lighting", "Lighting", kGpuLaneId, "gpu.scene", 10u, total);
+            for (std::size_t stage = 0u; stage < timing.m_stages.size(); ++stage) {
+                scopes.scope(
+                    kStageIds[stage], kStageLabels[stage], kGpuLaneId, "gpu.scene.lighting",
+                    static_cast<u32>(100u + stage), timing.m_stages[stage]);
+            }
+            m_performance_widget.observeProfileScopes(*frame_id, scopes.frame());
+        }
+
+        void publishRenderScopes_(const RenderFrameResult &result) noexcept {
+            if (not result.m_execution_sample) {
+                return;
+            }
+            m_last_execution = result.m_execution_sample;
+
+            const auto milliseconds = [](const TimeSpan span) {
+                return std::chrono::duration<float, std::milli>(span).count();
+            };
+
+            ProfileScopeBatch scopes;
+            scopes.lane(kRenderLaneId, "Render CPU", 1u);
+            scopes.scope("render.execute", "Execute", kRenderLaneId, {}, 0u, laneExecuteMs_());
+            scopes.scope(
+                "render.wait", "Wait for GPU", kRenderLaneId, "render.execute", 1u,
+                milliseconds(m_last_execution->m_gpu_wait));
+            if (result.m_cpu_observations) {
+                const RenderCpuObservations &cpu = *result.m_cpu_observations;
+                static constexpr std::array<std::string_view, 7u> kPhaseIds{
+                    "render.cpu.staging", "render.cpu.uploads", "render.cpu.grid_prepare", "render.cpu.grid_draw",
+                    "render.cpu.triangle_draw", "render.cpu.ui_draw", "render.cpu.surface"};
+                static constexpr std::array<const char *, 7u> kPhaseLabels{
+                    "Staging", "Uploads", "Grid prepare", "Grid draw", "Triangle draw", "UI draw", "Surface"};
+                const std::array<TimeSpan, 7u> phases{
+                    cpu.m_staging, cpu.m_uploads, cpu.m_grid_prepare, cpu.m_grid_draw, cpu.m_triangle_draw,
+                    cpu.m_ui_draw, cpu.m_surface};
+                for (std::size_t phase = 0u; phase < phases.size(); ++phase) {
+                    scopes.scope(
+                        kPhaseIds[phase], kPhaseLabels[phase], kRenderLaneId, "render.execute",
+                        static_cast<u32>(2u + phase), milliseconds(phases[phase]));
+                }
+            }
+            m_performance_widget.observeProfileScopes(result.m_frame_id, scopes.frame());
+        }
+
+        void publishMainScopes_(const u64 frame, const float total, const std::span<const float> phases) noexcept {
+            static constexpr std::array<std::string_view, kMainTickPhaseCount> kPhaseIds{
+                "main.phase.ui", "main.phase.input", "main.phase.sim", "main.phase.panel"};
+
+            ProfileScopeBatch scopes;
+            scopes.lane(kMainLaneId, "Main Tick", 0u);
+            scopes.scope("main.total", "Main Tick", kMainLaneId, {}, 0u, total);
+            for (std::size_t phase = 0u; phase < phases.size(); ++phase) {
+                scopes.scope(
+                    kPhaseIds[phase], kMainTickPhaseNames[phase], kMainLaneId, "main.total",
+                    static_cast<u32>(1u + phase), phases[phase]);
+            }
+            m_performance_widget.observeProfileScopes(frame, scopes.frame());
         }
 
         [[nodiscard]] std::error_code applyDigOrder_(const game::SessionDigOrder &order, const TimePoint now) {
@@ -11068,16 +11294,17 @@ namespace demo {
             // the four phase spans accumulate into it and a phase this frame
             // skips stays zero. The span lives past the recording defer so the
             // last phase is finalized before the sample is stored.
-            std::array<TimeSpan, ui::PerformanceWidget::kMainTickPhaseCount> tick_phases{};
-            ui::MainTickSample tick{};
+            std::array<TimeSpan, kMainTickPhaseCount> tick_phases{};
+            float tick_total{};
             PPR_DEFER {
                 const auto elapsed = m_observation_clock->now() - observation_begin;
-                tick.m_total = static_cast<float>(time::seconds(elapsed) * 1000.0);
+                tick_total = static_cast<float>(time::seconds(elapsed) * 1000.0);
+                std::array<float, kMainTickPhaseCount> phase_milliseconds{};
                 for (std::size_t phase = 0u; phase < tick_phases.size(); ++phase) {
-                    tick.m_phases[phase] = static_cast<float>(time::seconds(tick_phases[phase]) * 1000.0);
+                    phase_milliseconds[phase] = static_cast<float>(time::seconds(tick_phases[phase]) * 1000.0);
                 }
-                m_main_ms_last = tick.m_total;
-                m_performance_widget.observeMainTick(getFrameIndex(), tick);
+                m_main_ms_last = tick_total;
+                publishMainScopes_(getFrameIndex(), tick_total, phase_milliseconds);
                 if (m_worldgen_report) {
                     auto &sample = m_worldgen_observations[observation_phase];
                     sample.m_max_update_work = std::max(sample.m_max_update_work, elapsed);

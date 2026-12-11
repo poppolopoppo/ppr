@@ -130,6 +130,53 @@ balanced, properly nested pairing across every supported exit. Do not span
 asynchronous handoffs or coroutine suspension, even if resumption might occur
 on the same thread: unrelated work could interleave with the open scope.
 
+## Publish scopes to the performance panel
+
+The in-game performance panel is producer-driven. A producer publishes
+`ui::ProfileLane` and `ui::ProfileScopeSample` values with
+`PerformanceWidget::observeProfileScopes(frame, profile)`. The panel owns colors,
+layout, tabs, and tree traversal; it contains no per-scope code. Adding a scope
+or a whole lane must not require a panel change.
+
+```cpp
+const std::array<ui::ProfileLane, 1u> lanes{
+    ui::ProfileLane{.m_id = "gpu", .m_label = "GPU A+B+C", .m_order = 2u}};
+const std::array<ui::ProfileScopeSample, 2u> scopes{
+    ui::ProfileScopeSample{
+        .m_id = "gpu.scene", .m_label = "Scene", .m_lane = "gpu", .m_parent = "",
+        .m_milliseconds = scene_ms, .m_order = 0u},
+    ui::ProfileScopeSample{
+        .m_id = "gpu.scene.actors", .m_label = "Actors", .m_lane = "gpu", .m_parent = "gpu.scene",
+        .m_milliseconds = actors_ms, .m_order = 1u}};
+widget.observeProfileScopes(frame_id, {.m_lanes = lanes, .m_scopes = scopes});
+```
+
+- `m_id` is the stable identity and history key. Renaming it starts a new
+  history; keep it fixed. `m_label` is display text and may change.
+- `m_lane` groups work that runs concurrently (a thread, queue, or stage).
+  `m_order` orders lanes and sibling scopes; the panel assigns colors.
+- An empty `m_parent` makes the scope a lane root. Children subdivide their
+  parent's bar; any parent time not covered by children remains visible in the
+  parent color.
+- Publish with the frame that produced the work. Repeated deliveries for one
+  frame update that sample in place. A skipped frame leaves a gap rather than
+  shifting another series.
+- Partial sets are expected: publish main-tick scopes when the update ends,
+  render scopes when the result drains, and a frame's GPU scopes only when every
+  submitted stage has retired. `m_id`, `m_label`, `m_lane`, and `m_parent` are
+  borrowed for the call only; the panel copies them on first sight.
+- Derive group totals and residuals in the producer (`Lighting` from its stages,
+  `Scene other` from the unaccounted stage time). The panel must not encode
+  domain arithmetic or know a scope's semantics.
+- Publish phases, not per-item work. Reuse the `hal::ProfileScope` boundary
+  discipline above; a scope per draw, cell, or texture multiplies history and
+  table cost without answering a different question.
+
+HAL markers and panel scopes serve different consumers: HAL markers feed
+PIX/tracing, while panel scopes are explicit numeric telemetry. Use consistent
+names where it helps, but adding a HAL marker alone does not publish a panel
+scope.
+
 ## Verify usefulness and cost
 
 ### Attribution rules for a captured frame
