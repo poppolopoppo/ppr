@@ -24,6 +24,12 @@ against the surrounding rock.
 
 ![Frontier colony interior](docs/screenshots/frontier-colony-overview.png)
 
+**Frontier lit caverns.** A wider view of the excavated frontier caverns:
+emissive seams, lamps, and mineral pools spread through the rock beneath the
+surface skyline.
+
+![Lit frontier caverns seen from afar](docs/screenshots/frontier-lit-caverns.png)
+
 The remaining views are from the [authored Lighting Lab](game/codemap.md#authored-lighting-lab).
 
 **Lighting Lab overview.** The authored station rooms, their colored light
