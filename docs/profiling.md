@@ -176,9 +176,11 @@ widget.observeProfileScopes(frame_id, {.m_lanes = lanes, .m_scopes = scopes});
 - The panel's current read-out prefers the newest **live** frame with a full
   A+B+C sample, then a retained frame's Present-only sample, then the newest
   frame. Retained frames measure only Present, so preferring them would hide
-  every Scene/Lighting row behind zeros. Both searches are bounded; if GPU
-  timing stops, the view falls back instead of freezing. A missing sample is a
-  gap, not a zero or a carried-forward value. The compact status line is a
+  every Scene/Lighting row behind zeros. During a retained/rejected streak the
+  last live A+B+C frame stays selected; only a live newest frame without a
+  sample uses the bounded fallback, so the view cannot freeze when GPU timing
+  stops. A missing sample is a gap, not a zero or a carried-forward value. The
+  compact status line is a
   curated summary of the `main`, `render`, `gpu`, and `render.wait` roles;
   renaming those producer ids changes that line. All scopes and other lanes
   remain generic.

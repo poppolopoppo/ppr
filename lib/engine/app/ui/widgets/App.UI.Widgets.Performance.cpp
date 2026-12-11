@@ -405,7 +405,14 @@ namespace pP::ui {
         // A retained frame measures only Present. Showing its C-only row makes
         // every Scene/Lighting pass read zero, so prefer the newest live frame
         // with a full aggregate even when retained frames are newer.
-        const std::size_t live_limit = std::min(newest, kMaxLiveDisplayLag);
+        //
+        // A retained/rejected newest frame means the scene simply was not
+        // re-executed; keep the last live A+B+C anywhere in the window. Only a
+        // live newest frame that has no sample (timing stopped or still
+        // pending) needs the bounded search, so the view cannot freeze on a
+        // permanently disabled lane.
+        const bool newest_is_live = m_frame_executions[newest].m_picture == EFramePicture::live;
+        const std::size_t live_limit = newest_is_live ? std::min(newest, kMaxLiveDisplayLag) : newest;
         for (std::size_t back = 0u; back <= live_limit; ++back) {
             const FrameExecutionRecord &record = m_frame_executions[newest - back];
             if (record.m_picture == EFramePicture::live and laneValueFor(kGpuLaneId, record.m_frame)) {

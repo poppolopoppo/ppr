@@ -2512,12 +2512,23 @@ descriptor = "earlier.toml"
                  }));
         PPR_TEST_ASSERT(draw("PerformanceRetiredFrameC").contains("Frame #11"));
 
-        // If the GPU lane stops entirely, the view may not freeze forever; it
-        // falls back to the newest presented frame after both bounds.
-        for (u64 frame = 13u; frame <= 28u; ++frame) {
+        // A long retained streak keeps the last live A+B+C breakdown; it is
+        // still the meaningful GPU measurement for the scene.
+        for (u64 frame = 13u; frame <= 32u; ++frame) {
+            publish_main(frame, ::pP::ui::EFramePicture::retained);
+            performance.observeProfileScopes(
+                frame, publishedProfile({
+                           publishedScope("gpu.present", "Present", "gpu", "", 2u, 0.2f),
+                       }));
+        }
+        PPR_TEST_ASSERT(draw("PerformanceRetiredFrameD").contains("Frame #11"));
+
+        // If live frames continue but their GPU samples stop entirely, the
+        // bounded search must fall back instead of freezing forever.
+        for (u64 frame = 33u; frame <= 64u; ++frame) {
             publish_main(frame, ::pP::ui::EFramePicture::live);
         }
-        PPR_TEST_ASSERT(draw("PerformanceRetiredFrameD").contains("Frame #28"));
+        PPR_TEST_ASSERT(draw("PerformanceRetiredFrameE").contains("Frame #64"));
     };
 
     PPR_UNIT_TEST (performance_panel_details_tab_delegates_body_and_toolbar_tail) {
